@@ -50,6 +50,13 @@ public:
     [[nodiscard]] const SpacePtr& domain() const noexcept override;
     [[nodiscard]] const SpacePtr& range() const noexcept override;
     void apply(const Form& x, Form& y) const override;
+    /// @brief \f$d^T y\f$; on the dual complex of a bounded grid with the data part (the extended dual cells).
+    void apply_transpose(const Form& y, Form& x) const override;
+    /// @brief \f$d^T y\f$ on one-component multi-forms.
+    void apply_transpose(const MultiForm& y, MultiForm& x) const override { LinearOperator::apply_transpose(y, x); }
+    /// @brief True on the dual complex of a grid with a non-periodic axis: \f$\tilde d\f$ reads the extended dual cells.
+    [[nodiscard]] bool reads_boundary_data() const noexcept override { return reads_data_; }
+    [[nodiscard]] bool has_data_transpose() const noexcept override { return true; }
     [[nodiscard]] OpPtr pairing_adjoint() const override;
     [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
     [[nodiscard]] std::string name() const override;
@@ -60,6 +67,7 @@ private:
     SpacePtr domain_;
     SpacePtr range_;
     std::shared_ptr<const detail::StencilOp> stencil_;
+    bool reads_data_ = false;
 };
 
 /**
@@ -160,6 +168,13 @@ public:
     [[nodiscard]] const SpacePtr& domain() const noexcept override;
     [[nodiscard]] const SpacePtr& range() const noexcept override;
     void apply(const Form& x, Form& y) const override;
+    /// @brief \f$d^T y\f$; on the dual complex of a bounded grid with the data part (the extended dual cells).
+    void apply_transpose(const Form& y, Form& x) const override;
+    /// @brief \f$d^T y\f$ on one-component multi-forms.
+    void apply_transpose(const MultiForm& y, MultiForm& x) const override { LinearOperator::apply_transpose(y, x); }
+    /// @brief True on the dual complex of a grid with a non-periodic axis: \f$\tilde d\f$ reads the extended dual cells.
+    [[nodiscard]] bool reads_boundary_data() const noexcept override { return reads_data_; }
+    [[nodiscard]] bool has_data_transpose() const noexcept override { return true; }
     [[nodiscard]] OpPtr pairing_adjoint() const override;
     [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
     [[nodiscard]] std::string name() const override;
@@ -171,6 +186,7 @@ private:
     SpacePtr range_;
     std::shared_ptr<const Connection> connection_;
     std::shared_ptr<const detail::StencilOp> stencil_;
+    bool reads_data_ = false;
 };
 
 } // namespace declib

@@ -16,7 +16,10 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/operators/pointwise.hpp"
 #include "detail/diagonal.hpp"
+#include <petscdmstag.h>
+
 #include "detail/petsc.hpp"
+#include "detail/spaces.hpp"
 
 namespace declib {
 
@@ -276,7 +279,7 @@ DerivativeQuality NaryOperator::differentiability(int s, int order) const noexce
         multilinear = multilinear && is_linear_in(t);
         pairs = pairs && has_second_derivative(s, t);
     }
-    if (is_linear() || multilinear) return DerivativeQuality::Exact;
+    if (is_affine() || multilinear) return DerivativeQuality::Exact;
     if (order == 2 && pairs)
         return q1 == DerivativeQuality::Exact ? DerivativeQuality::Exact : weakest(q1, DerivativeQuality::Piecewise);
     return DerivativeQuality::None;
@@ -292,7 +295,7 @@ NarySecond nary_second(const NaryOperator& G, int s, int t) noexcept
 {
     const int m = G.num_inputs();
     if (s < 0 || t < 0 || s >= m || t >= m) return NarySecond::None;
-    if (!G.depends_on(s) || !G.depends_on(t) || G.is_linear()) return NarySecond::Zero;
+    if (!G.depends_on(s) || !G.depends_on(t) || G.is_affine()) return NarySecond::Zero;
     if (s == t) return G.is_linear_in(s) ? NarySecond::Zero : NarySecond::None;
     return G.is_linear_in(s) && G.is_linear_in(t) ? NarySecond::Bilinear : NarySecond::None;
 }
@@ -806,6 +809,8 @@ struct Workspace {
         for (std::size_t i = 0; i < g.nodes.size(); ++i) {
             const ExprNode& n = *g.nodes[i];
             const auto& in = g.inputs[i];
+            // Shared storage: no data of an earlier node (a node that writes data writes them).
+            if (own[i] && own[i]->has_data()) own[i]->clear_data();
             switch (n.kind) {
             case NodeKind::Argument: val[i] = args[static_cast<std::size_t>(g.arg_of[i])]; break;
             case NodeKind::Parameter: break;
@@ -843,6 +848,110 @@ std::vector<bool> linearization_pins(const Impl& g)
             for (int c : g.inputs[i]) pinned[static_cast<std::size_t>(c)] = true;
     return pinned;
 }
+
+// Data of the nodes (natural boundary data and exterior values, see
+// LinearOperator): whether node n reads those of input s, writes those of
+// its result, and has derivatives (adjoint: transposes) that carry them.
+bool node_reads_data(const ExprNode& n, int s)
+{
+    switch (n.kind) {
+    case NodeKind::Linear: return n.linear->reads_boundary_data() || n.linear->reads_exterior_values();
+    case NodeKind::Bilinear: return n.bilinear->reads_data(s);
+    case NodeKind::Nonlinear: return n.nonlinear->reads_data();
+    case NodeKind::Nary: return n.nary->reads_data(s);
+    default: return false;
+    }
+}
+
+bool node_writes_data(const ExprNode& n)
+{
+    switch (n.kind) {
+    case NodeKind::Linear: return n.linear->writes_boundary_data() || n.linear->writes_exterior_values();
+    case NodeKind::Bilinear: return n.bilinear->writes_data();
+    case NodeKind::Nonlinear: return n.nonlinear->writes_data();
+    case NodeKind::Nary: return n.nary->writes_data();
+    default: return false;
+    }
+}
+
+bool node_data_derivative(const ExprNode& n, int s, bool adjoint)
+{
+    switch (n.kind) {
+    case NodeKind::Linear: return !adjoint || n.linear->has_data_transpose();
+    case NodeKind::Bilinear: return n.bilinear->has_data_derivative(s);
+    case NodeKind::Nonlinear: return n.nonlinear->has_data_derivative();
+    case NodeKind::Nary: return n.nary->has_data_derivative(s);
+    default: return true;
+    }
+}
+
+// The first node of g that reads data depending on the arguments (they
+// enter where a node injects an argument-dependent input as data, and flow
+// on through nodes that read and write data) and has no derivative or no
+// transpose in them; null if none (see check_data_paths()).
+const ExprNode* data_offender(const ComposedOperator::Impl& g)
+{
+    const std::size_t N = g.nodes.size();
+    std::vector<char> dep(N, 0), dact(N, 0);
+    for (std::size_t i = 0; i < N; ++i) {
+        const ExprNode& n = *g.nodes[i];
+        if (n.kind == NodeKind::Argument) {
+            dep[i] = 1;
+            continue;
+        }
+        const auto& in = g.inputs[i];
+        for (std::size_t s = 0; s < in.size(); ++s) {
+            const auto c = static_cast<std::size_t>(in[s]);
+            const int si = static_cast<int>(s);
+            dep[i] = dep[i] || dep[c];
+            if (n.kind == NodeKind::Nary && dep[c] && n.nary->injects_data(si)) dact[i] = 1;
+            if (!dact[c] || !node_reads_data(n, si)) continue;
+            if (!node_data_derivative(n, si, false) || !node_data_derivative(n, si, true)) return &n;
+            if (node_writes_data(n)) dact[i] = 1;
+        }
+    }
+    return nullptr;
+}
+
+// An output of the graph: the values and the data of the node.
+void copy_output(const Form& src, Form& dst)
+{
+    DECLIB_PETSC(VecCopy(src.global_vec(), dst.global_vec()));
+    dst.clear_data();
+    if (src.has_data()) dst.add_data(1, src);
+}
+
+// What the nodes of a graph do with data: whether one reads or writes
+// them, and whether every node that does has derivatives (transposes) that
+// carry them.
+struct GraphData {
+    bool reads = false, writes = false, derivative = true;
+};
+
+GraphData graph_data(const ComposedOperator::Impl& g)
+{
+    GraphData d;
+    for (const auto& np : g.nodes) {
+        const ExprNode& n = *np;
+        if (n.kind == NodeKind::Argument || n.kind == NodeKind::Parameter) continue;
+        bool touches = node_writes_data(n);
+        for (std::size_t s = 0; s < n.inputs.size(); ++s)
+            if (node_reads_data(n, static_cast<int>(s))) {
+                d.reads = true;
+                touches = true;
+                if (!node_data_derivative(n, static_cast<int>(s), true)) d.derivative = false;
+            }
+        if (node_writes_data(n)) {
+            d.writes = true;
+            for (std::size_t s = 0; s < n.inputs.size(); ++s)
+                if (!node_data_derivative(n, static_cast<int>(s), true)) d.derivative = false;
+        }
+        (void)touches;
+    }
+    return d;
+}
+
+using detail::has_data_cells;
 
 // The derivative of node n with respect to input s at x (one form per input
 // of n) with rule r (Exact, Piecewise or Approximate), as Linearizer::build
@@ -1015,6 +1124,16 @@ public:
         local_.resize(N);
         slot_.resize(N);
         last_ = last_use(g);
+        // Data that depend on the arguments and reach a node without a derivative in them: the exact and
+        // active-branch Jacobians do not exist, the approximate one freezes the data.
+        bool freeze_data = false;
+        if (const ExprNode* bad = data_offender(g)) {
+            if (kind != Linearization::Approximate)
+                throw TypeError(g.name + ": node " + bad->name +
+                                " reads boundary data or exterior values that depend on the arguments and has no "
+                                "derivative in them; use Linearization::Approximate (which freezes the data)");
+            freeze_data = true;
+        }
         for (std::size_t i = 0; i < N; ++i) {
             const ExprNode& n = *g.nodes[i];
             const auto& in = g.inputs[i];
@@ -1038,7 +1157,8 @@ public:
                     continue;
                 if (n.kind == NodeKind::Nary &&
                     (!n.nary->depends_on(static_cast<int>(s)) ||
-                     (approx && !n.nary->has_approximate_derivative(static_cast<int>(s)))))
+                     (approx && !n.nary->has_approximate_derivative(static_cast<int>(s))) ||
+                     (freeze_data && n.nary->injects_data(static_cast<int>(s)))))
                     continue;
                 edge_[i][s] = true;
                 act_[i] |= act_[c];
@@ -1132,6 +1252,7 @@ public:
                 continue;
             }
             Form& ti = *(held[i] = pool_.take(g_.nodes[i]->space));
+            ti.clear_data();
             bool first = true;
             const auto& in = g_.inputs[i];
             for (std::size_t s = 0; s < in.size(); ++s) {
@@ -1147,8 +1268,9 @@ public:
                     L.op->apply(*tc, ti);
                 } else {
                     Form* sc = pool_.take(g_.nodes[i]->space);
+                    sc->clear_data();
                     L.op->apply(*tc, *sc);
-                    ti.axpy(1, *sc);
+                    ti.axpy(1, *sc).add_data(1, *sc);
                     pool_.give(sc);
                 }
                 first = false;
@@ -1167,10 +1289,13 @@ public:
         for (std::size_t k = 0; k < y.size(); ++k) {
             if (!y[k]) continue;
             const Form* to = t[static_cast<std::size_t>(g_.outs[k])];
-            if (to)
+            y[k]->clear_data();
+            if (to) {
                 DECLIB_PETSC(VecCopy(to->global_vec(), y[k]->global_vec()));
-            else
+                y[k]->add_data(1, *to);
+            } else {
                 y[k]->fill(0);
+            }
         }
         for (Form* h : held) pool_.give(h);
     }
@@ -1197,10 +1322,12 @@ public:
             if (!w[k] || !act_[o]) continue;
             if (!adj[o]) {
                 adj[o] = pool_.take(space(o));
+                adj[o]->clear_data();
                 DECLIB_PETSC(VecCopy(w[k]->global_vec(), adj[o]->global_vec()));
             } else {
                 adj[o]->axpy(1, *w[k]);
             }
+            adj[o]->add_data(1, *w[k]);
         }
         for (std::size_t ii = N; ii-- > 0;) {
             if (!adj[ii] || g_.nodes[ii]->kind == NodeKind::Argument) continue;
@@ -1210,20 +1337,24 @@ public:
                 const auto c = static_cast<std::size_t>(in[s]);
                 const Local& L = local_[ii][s];
                 if (!edge_[ii][s]) continue;
+                // A linear combination drops data: its covector has no data part.
                 if (L.scalar) {
                     if (!adj[c]) {
                         adj[c] = pool_.take(space(c));
+                        adj[c]->clear_data();
                         DECLIB_PETSC(VecAXPBY(adj[c]->global_vec(), L.c, 0, ai.global_vec()));
                     } else {
                         adj[c]->axpy(L.c, ai);
                     }
                 } else if (!adj[c]) {
                     adj[c] = pool_.take(space(c));
+                    adj[c]->clear_data();
                     L.op->apply_transpose(ai, *adj[c]);
                 } else {
                     Form* sc = pool_.take(space(c));
+                    sc->clear_data();
                     L.op->apply_transpose(ai, *sc);
-                    adj[c]->axpy(1, *sc);
+                    adj[c]->axpy(1, *sc).add_data(1, *sc);
                     pool_.give(sc);
                 }
             }
@@ -1234,10 +1365,13 @@ public:
         for (std::size_t j = 0; j < z.size(); ++j) {
             if (!z[j]) continue;
             const auto a = static_cast<std::size_t>(g_.arg_node[j]);
-            if (adj[a])
+            z[j]->clear_data();
+            if (adj[a]) {
                 DECLIB_PETSC(VecCopy(adj[a]->global_vec(), z[j]->global_vec()));
-            else
+                z[j]->add_data(1, *adj[a]);
+            } else {
                 z[j]->fill(0);
+            }
         }
         for (Form* a : adj) pool_.give(a);
     }
@@ -1416,6 +1550,11 @@ public:
     void assemble_into(Mat A) const override { op()->assemble_into(A); }
     Mat assemble_transpose(MatType type) const override { return op()->assemble_transpose(type); }
     std::size_t symbolic_products() const noexcept override { return sym_ ? sym_->symbolic_products() : 0; }
+    bool reads_boundary_data() const noexcept override { return data().reads; }
+    bool reads_exterior_values() const noexcept override { return data().reads; }
+    bool writes_boundary_data() const noexcept override { return data().writes; }
+    bool writes_exterior_values() const noexcept override { return data().writes; }
+    bool has_data_transpose() const noexcept override { return data().derivative; }
     // Diagonal when every path of the block is (a star, a pointwise
     // derivative): the Schur and inverse helpers rely on it.
     bool is_diagonal() const noexcept override
@@ -1445,10 +1584,17 @@ private:
         return sym_;
     }
 
+    const GraphData& data() const
+    {
+        if (!data_) data_ = graph_data(P_->G->impl());
+        return *data_;
+    }
+
     std::shared_ptr<LinPoint> P_;
     std::size_t i_;
     int j_;
     mutable OpPtr sym_;
+    mutable std::optional<GraphData> data_;
 };
 
 OpPtr jacobian_block(ComposedPtr G, std::vector<const Form*> x, std::size_t i, int j, Linearization kind,
@@ -1516,6 +1662,11 @@ public:
     const SpacePtr& range() const noexcept override { return G_->range(); }
     void apply(const Form& x, Form& y) const override { G_->apply(x, y); }
     void apply_transpose(const Form& y, Form& x) const override { J_->apply_transpose(y, x); }
+    bool reads_boundary_data() const noexcept override { return J_->reads_boundary_data(); }
+    bool reads_exterior_values() const noexcept override { return J_->reads_exterior_values(); }
+    bool writes_boundary_data() const noexcept override { return J_->writes_boundary_data(); }
+    bool writes_exterior_values() const noexcept override { return J_->writes_exterior_values(); }
+    bool has_data_transpose() const noexcept override { return J_->has_data_transpose(); }
     Mat assemble(MatType type) const override { return J_->assemble(type); }
     Mat assemble_transpose(MatType type) const override { return J_->assemble_transpose(type); }
     std::string name() const override { return G_->name(); }
@@ -1541,6 +1692,9 @@ public:
     const SpacePtr& right() const noexcept override { return G_->domain(1); }
     const SpacePtr& range() const noexcept override { return G_->range(); }
     void apply(const Form& a, const Form& b, Form& c) const override { G_->apply({&a, &b}, c); }
+    bool reads_data(int) const noexcept override { return G_->reads_data(); }
+    bool writes_data() const noexcept override { return G_->writes_data(); }
+    bool has_data_derivative(int) const noexcept override { return G_->has_data_derivative(); }
     OpPtr fix_left(const Form& a) const override
     {
         auto z = std::make_shared<Form>(right()->zeros());
@@ -1578,6 +1732,9 @@ public:
         return G_->has_exact_jacobian() ? G_->jacobian(x, Linearization::Exact)
                                          : G_->jacobian(x, Linearization::Piecewise);
     }
+    bool reads_data() const noexcept override { return G_->reads_data(); }
+    bool writes_data() const noexcept override { return G_->writes_data(); }
+    bool has_data_derivative() const noexcept override { return G_->has_data_derivative(); }
     DerivativeQuality differentiability(int order) const noexcept override { return G_->derivative_quality(order); }
     bool has_second_derivative() const noexcept override
     {
@@ -1780,15 +1937,17 @@ ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr
         case NodeKind::Nary: {
             // Linear in its inputs together (a sum), multilinear in the inputs it reads, or nonlinear.
             Poly p = zero;
-            if (n.nary->is_linear()) {
+            const bool affine = n.nary->is_affine();
+            if (affine) {
                 bool first = true;
                 for (std::size_t s = 0; s < in.size(); ++s) {
                     if (!n.nary->depends_on(static_cast<int>(s))) continue;
                     p = first ? P(s) : sum(p, P(s));
                     first = false;
                 }
+                if (!n.nary->is_linear()) p = sum(p, zero);
             }
-            for (std::size_t s = 0; s < in.size() && !p.nonlinear && !n.nary->is_linear(); ++s) {
+            for (std::size_t s = 0; s < in.size() && !p.nonlinear && !affine; ++s) {
                 const int si = static_cast<int>(s);
                 if (!dep(s) || !n.nary->depends_on(si)) continue;
                 if (n.nary->is_linear_in(si))
@@ -2093,7 +2252,7 @@ void ComposedOperator::apply(const std::vector<const Form*>& x, Form& y) const
         throw TypeError(name() + ": output is a " + to_string(y.type()) + ", expected a " + to_string(range()->type()));
     auto& ws = *static_cast<Workspace*>(impl_->ws.get());
     ws.evaluate(*impl_, x);
-    DECLIB_PETSC(VecCopy(ws.val[static_cast<std::size_t>(impl_->out)]->global_vec(), y.global_vec()));
+    copy_output(*ws.val[static_cast<std::size_t>(impl_->out)], y);
 }
 
 void ComposedOperator::apply(const Form& x, Form& y) const { apply(std::vector<const Form*>{&x}, y); }
@@ -2151,7 +2310,7 @@ void ComposedOperator::apply(const std::vector<const Form*>& x, const std::vecto
     auto& ws = *static_cast<Workspace*>(impl_->ws.get());
     ws.evaluate(*impl_, x);
     for (std::size_t i = 0; i < y.size(); ++i)
-        if (y[i]) DECLIB_PETSC(VecCopy(ws.val[static_cast<std::size_t>(impl_->outs[i])]->global_vec(), y[i]->global_vec()));
+        if (y[i]) copy_output(*ws.val[static_cast<std::size_t>(impl_->outs[i])], *y[i]);
 }
 
 namespace {
@@ -2248,6 +2407,12 @@ std::vector<Real> ComposedOperator::check_jacobian(const Form& x, const Form& v,
     return r;
 }
 
+bool ComposedOperator::reads_data() const noexcept { return graph_data(*impl_).reads; }
+
+bool ComposedOperator::writes_data() const noexcept { return graph_data(*impl_).writes; }
+
+bool ComposedOperator::has_data_derivative() const noexcept { return graph_data(*impl_).derivative; }
+
 // ---------------------------------------------------------------- multi-form interfaces
 
 void ComposedOperator::apply(const MultiForm& x, MultiForm& y) const
@@ -2259,7 +2424,7 @@ void ComposedOperator::apply(const MultiForm& x, MultiForm& y) const
     auto& ws = *static_cast<Workspace*>(impl_->ws.get());
     ws.evaluate(*impl_, args);
     for (std::size_t i = 0; i < impl_->outs.size(); ++i)
-        DECLIB_PETSC(VecCopy(ws.val[static_cast<std::size_t>(impl_->outs[i])]->global_vec(), y[i].global_vec()));
+        copy_output(*ws.val[static_cast<std::size_t>(impl_->outs[i])], y[i]);
 }
 
 MultiOpPtr ComposedOperator::jacobian(const MultiForm& x, Linearization kind) const
@@ -2360,7 +2525,7 @@ bool linear_in(const ExprNode& n, int s)
         const Structure st = n.nonlinear->structure();
         return st == Structure::Linear || st == Structure::Affine || st == Structure::Constant;
     }
-    case NodeKind::Nary: return n.nary->is_linear() || n.nary->is_linear_in(s);
+    case NodeKind::Nary: return n.nary->is_affine() || n.nary->is_linear_in(s);
     default: return false;
     }
 }
@@ -2488,6 +2653,7 @@ public:
     void apply(const std::vector<const Form*>& x, Form& y) const override
     {
         const OpPtr& L = local(x);
+        y.clear_data();
         if (transpose_)
             L->apply_transpose(*x[static_cast<std::size_t>(k_)], y);
         else
@@ -2531,6 +2697,19 @@ public:
         if (!has_piecewise_derivative(r))
             throw TypeError(name() + ": the second derivative of " + node_->name + " is not available");
         return derivative(r, x);
+    }
+    // The direction (or covector) carries data where the node reads (or writes) them.
+    bool reads_data(int r) const noexcept override
+    {
+        return r == k_ && (transpose_ ? node_writes_data(*node_) : node_reads_data(*node_, s_));
+    }
+    bool writes_data() const noexcept override
+    {
+        return transpose_ ? node_reads_data(*node_, s_) : node_writes_data(*node_);
+    }
+    bool has_data_derivative(int r) const noexcept override
+    {
+        return r == k_ || NaryOperator::has_data_derivative(r);
     }
     std::string name() const override
     {
@@ -2680,9 +2859,80 @@ Expr local_term(const NodePtr& n, int s, Linearization rule, const Expr& v, bool
 
 Expr zero_of(const SpacePtr& V) { return Expr::constant(V->zeros(), "0"); }
 
+// The identity with the data: x -> x with its natural boundary data and exterior values.
+class DataCopy final : public LinearOperator {
+public:
+    explicit DataCopy(SpacePtr V) : V_(std::move(V)) {}
+    const SpacePtr& domain() const noexcept override { return V_; }
+    const SpacePtr& range() const noexcept override { return V_; }
+    void apply(const Form& x, Form& y) const override
+    {
+        DECLIB_PETSC(VecCopy(x.global_vec(), y.global_vec()));
+        y.clear_data();
+        y.add_data(1, x);
+    }
+    void apply_transpose(const Form& y, Form& x) const override { apply(y, x); }
+    bool reads_boundary_data() const noexcept override { return true; }
+    bool reads_exterior_values() const noexcept override { return true; }
+    bool writes_boundary_data() const noexcept override { return true; }
+    bool writes_exterior_values() const noexcept override { return true; }
+    bool has_data_transpose() const noexcept override { return true; }
+    Mat assemble(MatType type) const override { return identity(V_)->assemble(type); }
+    Mat assemble_transpose(MatType type) const override { return assemble(type); }
+    bool is_diagonal() const noexcept override { return true; }
+    std::string name() const override { return "I (with data)"; }
+
+private:
+    SpacePtr V_;
+};
+
+// The sum of forms with their data: the sums of derivative graphs, where a
+// term may carry the data of a tangent or the data part of a covector.
+class DataSum final : public NaryOperator {
+public:
+    DataSum(SpacePtr V, int k) : V_(std::move(V)), k_(k) {}
+    int num_inputs() const noexcept override { return k_; }
+    const SpacePtr& input(int) const override { return V_; }
+    const SpacePtr& range() const noexcept override { return V_; }
+    void apply(const std::vector<const Form*>& x, Form& y) const override
+    {
+        DECLIB_PETSC(VecCopy(x[0]->global_vec(), y.global_vec()));
+        y.clear_data();
+        y.add_data(1, *x[0]);
+        for (std::size_t s = 1; s < x.size(); ++s) y.axpy(1, *x[s]).add_data(1, *x[s]);
+    }
+    bool is_linear_in(int) const noexcept override { return true; }
+    bool is_linear() const noexcept override { return true; }
+    OpPtr derivative(int, const std::vector<const Form*>&) const override { return std::make_shared<const DataCopy>(V_); }
+    bool reads_data(int) const noexcept override { return true; }
+    bool writes_data() const noexcept override { return true; }
+    bool has_data_derivative(int) const noexcept override { return true; }
+    std::string name() const override { return "sum (with data)"; }
+
+private:
+    SpacePtr V_;
+    int k_;
+};
+
+// Whether the value of e may carry data (a leaf in a space with cells
+// outside the domain, or a node that writes data).
+bool may_carry_data(const Expr& e)
+{
+    const ExprNode& n = *e.node();
+    if (n.kind == NodeKind::Argument || n.kind == NodeKind::Parameter) return n.space && has_data_cells(*n.space);
+    return node_writes_data(n);
+}
+
 Expr sum_of_terms(std::vector<Expr> terms, const char* name)
 {
     if (terms.size() == 1) return terms.front();
+    bool data = false;
+    for (const Expr& t : terms) data = data || may_carry_data(t);
+    if (data) {
+        const SpacePtr V = terms.front().space();
+        const int k = static_cast<int>(terms.size());
+        return (*std::make_shared<const DataSum>(V, k))(terms);
+    }
     std::vector<Scalar> ones(terms.size(), 1);
     return combination(std::move(ones), std::move(terms), name);
 }
@@ -2776,6 +3026,48 @@ bool is_leaf(const ExprNode& n) { return n.kind == NodeKind::Argument || n.kind 
 
 } // namespace
 
+// Data that depend on the leaves: they enter where a node injects the
+// value of an active input as data (with_boundary_values(),
+// with_exterior_values()) and flow on through nodes that read and write
+// data. Throws TypeError at the first node that reads such data and has no
+// derivative in them (adjoint: no transpose with the data parts), unless
+// kind is Approximate: then returns true, and the derivative freezes the
+// data (no derivative through the nodes that inject them).
+bool check_data_paths(const std::vector<NodePtr>& order, const std::unordered_set<const ExprNode*>& active,
+                      bool adjoint, Linearization kind, const char* who)
+{
+    std::unordered_set<const ExprNode*> dact;
+    for (const NodePtr& n : order) {
+        if (n->kind == NodeKind::Argument || n->kind == NodeKind::Parameter) continue;
+        bool carries = false;
+        for (std::size_t s = 0; s < n->inputs.size(); ++s) {
+            const ExprNode* c = n->inputs[s].get();
+            const int si = static_cast<int>(s);
+            if (n->kind == NodeKind::Nary && active.count(c) && n->nary->injects_data(si)) carries = true;
+            if (!dact.count(c) || !node_reads_data(*n, si)) continue;
+            if (!node_data_derivative(*n, si, adjoint)) {
+                if (kind == Linearization::Approximate) return true;
+                throw TypeError(std::string(who) + ": " + n->name +
+                                " reads boundary data or exterior values that depend on the leaves and has no "
+                                "derivative in them; use Linearization::Approximate (which freezes the data)");
+            }
+            if (node_writes_data(*n)) carries = true;
+        }
+        if (carries) dact.insert(n.get());
+    }
+    return false;
+}
+
+namespace {
+
+// Whether input s of n is an injection of data that the derivative freezes.
+bool frozen_data_input(bool freeze, const ExprNode& n, int s)
+{
+    return freeze && n.kind == NodeKind::Nary && n.nary->injects_data(s);
+}
+
+} // namespace
+
 std::vector<Expr> tangent(const std::vector<Expr>& outputs, const std::vector<std::pair<Expr, Expr>>& directions,
                           Linearization kind)
 {
@@ -2789,12 +3081,24 @@ std::vector<Expr> tangent(const std::vector<Expr>& outputs, const std::vector<st
     }
     std::vector<NodePtr> roots;
     for (const auto& o : outputs) roots.push_back(require(o, "tangent"));
-    for (const NodePtr& n : topological(roots)) {
+    const std::vector<NodePtr> order = topological(roots);
+    bool freeze = false;
+    {
+        std::unordered_set<const ExprNode*> active;
+        for (const NodePtr& n : order) {
+            bool a = tan.count(n.get()) > 0;
+            for (const auto& c : n->inputs) a = a || active.count(c.get());
+            if (a) active.insert(n.get());
+        }
+        freeze = check_data_paths(order, active, false, kind, "tangent");
+    }
+    for (const NodePtr& n : order) {
         if (is_leaf(*n)) continue;
         std::vector<bool> act(n->inputs.size());
         bool any = false;
         for (std::size_t s = 0; s < n->inputs.size(); ++s)
-            any |= (act[s] = tan.count(n->inputs[s].get()) > 0 && reads(*n, static_cast<int>(s)));
+            any |= (act[s] = tan.count(n->inputs[s].get()) > 0 && reads(*n, static_cast<int>(s)) &&
+                             !frozen_data_input(freeze, *n, static_cast<int>(s)));
         if (!any) continue;
         const auto r = node_rule(*n, act, kind, "tangent");
         if (!r) continue;
@@ -2848,6 +3152,7 @@ std::vector<Expr> adjoint(const std::vector<Expr>& outputs, const std::vector<Ex
                 break;
             }
     }
+    const bool freeze = check_data_paths(order, active, true, kind, "adjoint");
     std::unordered_map<const ExprNode*, std::vector<Expr>> contrib;
     for (std::size_t i = 0; i < outputs.size(); ++i)
         if (weights[i] && active.count(roots[i].get())) contrib[roots[i].get()].push_back(weights[i]);
@@ -2860,7 +3165,8 @@ std::vector<Expr> adjoint(const std::vector<Expr>& outputs, const std::vector<Ex
         contrib.erase(ci);
         std::vector<bool> act(n->inputs.size());
         for (std::size_t s = 0; s < n->inputs.size(); ++s)
-            act[s] = active.count(n->inputs[s].get()) > 0 && reads(*n, static_cast<int>(s));
+            act[s] = active.count(n->inputs[s].get()) > 0 && reads(*n, static_cast<int>(s)) &&
+                     !frozen_data_input(freeze, *n, static_cast<int>(s));
         const auto r = node_rule(*n, act, kind, "adjoint");
         if (!r) continue;
         for (std::size_t s = 0; s < n->inputs.size(); ++s) {

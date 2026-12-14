@@ -911,6 +911,13 @@ OpPtr HodgeStar::mass() const
 
 bool HodgeStar::is_diagonal() const noexcept { return !inverse_ && !cross_mode_ && options_.is_diagonal(); }
 
+bool HodgeStar::reads_boundary_data() const noexcept
+{
+    return !is_diagonal() && detail::reads_natural_data(*domain_);
+}
+
+bool HodgeStar::writes_boundary_data() const noexcept { return options_.scheme == HodgeScheme::Collocation; }
+
 std::string HodgeStar::name() const
 {
     std::string s = "star" + std::to_string(domain_->type().degree);

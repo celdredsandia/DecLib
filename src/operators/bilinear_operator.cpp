@@ -32,6 +32,10 @@ public:
         else
             B_->apply(x, *fixed_, y);
     }
+    bool reads_boundary_data() const noexcept override { return B_->reads_data(left_ ? 1 : 0); }
+    bool reads_exterior_values() const noexcept override { return B_->reads_data(left_ ? 1 : 0); }
+    bool writes_boundary_data() const noexcept override { return B_->writes_data(); }
+    bool writes_exterior_values() const noexcept override { return B_->writes_data(); }
     std::string name() const override
     {
         return left_ ? B_->name() + "(fixed, .)" : B_->name() + "(., fixed)";
@@ -224,6 +228,9 @@ public:
     const SpacePtr& right() const noexcept override { return B_->range(); }
     const SpacePtr& range() const noexcept override { return first_ ? B_->left() : B_->right(); }
     void apply(const Form& p, const Form& w, Form& out) const override { fixed(p)->apply_transpose(w, out); }
+    // The transpose of a product that reads or writes data reads and writes data.
+    bool reads_data(int) const noexcept override { return touches(); }
+    bool writes_data() const noexcept override { return touches(); }
     OpPtr fix_left(const Form& p) const override { return transpose(fixed(p)); }
     OpPtr fix_right(const Form& w) const override;
     bool is_linear_in_left() const noexcept override
@@ -242,6 +249,8 @@ public:
     bool first() const noexcept { return first_; }
 
 private:
+    bool touches() const noexcept { return B_->reads_data(0) || B_->reads_data(1) || B_->writes_data(); }
+
     BilinearPtr B_;
     bool first_;
 };
@@ -374,6 +383,10 @@ public:
     const SpacePtr& domain() const noexcept override { return T_->left(); }
     const SpacePtr& range() const noexcept override { return T_->range(); }
     void apply(const Form& p, Form& y) const override { T_->apply(p, *w_, y); }
+    bool reads_boundary_data() const noexcept override { return T_->reads_data(0); }
+    bool reads_exterior_values() const noexcept override { return T_->reads_data(0); }
+    bool writes_boundary_data() const noexcept override { return T_->writes_data(); }
+    bool writes_exterior_values() const noexcept override { return T_->writes_data(); }
     void apply_transpose(const Form& z, Form& x) const override
     {
         if (!T_->is_linear_in_left())

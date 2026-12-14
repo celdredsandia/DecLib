@@ -45,6 +45,12 @@ struct StencilOp {
     // y = S x on global forms.
     void apply(const Form& x, Form& y) const;
 
+    // The data part of S^T y: adds coef * y(dst) to every source cell of
+    // the local vector `xloc` that lies outside the domain (natural data
+    // beyond a non-periodic boundary), for the destination cells this rank
+    // owns. Unscaled stencils only; reads y's owned values from `yloc`.
+    void transpose_outside(DM xdm, Vec xloc, DM ydm, Vec yloc) const;
+
     // Assembled matrix with rows in the layout of `ydm` and columns of `xdm`.
     Mat assemble(DM xdm, DM ydm, MatType type) const;
 };

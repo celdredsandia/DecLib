@@ -147,6 +147,8 @@ public:
      */
     [[nodiscard]] Real boundary_energy_rate(const Form& alpha) const;
 
+    /// @brief True: the transport reads natural boundary data and exterior values (inflow data).
+    [[nodiscard]] bool reads_data() const noexcept override { return true; }
     [[nodiscard]] std::string name() const override;
 
 private:

@@ -53,6 +53,11 @@ public:
     Mat assemble(MatType type) const override;
     Mat assemble_transpose(MatType type) const override;
     bool is_diagonal() const noexcept override { return T_->is_diagonal(); }
+    bool reads_boundary_data() const noexcept override { return T_->reads_boundary_data(); }
+    bool reads_exterior_values() const noexcept override { return T_->reads_exterior_values(); }
+    bool writes_boundary_data() const noexcept override { return T_->writes_boundary_data(); }
+    bool writes_exterior_values() const noexcept override { return T_->writes_exterior_values(); }
+    bool has_data_transpose() const noexcept override { return T_->has_data_transpose(); }
     std::string name() const override { return name_; }
     // T's key plus the states of the point.
     PetscObjectState cache_key() const override;

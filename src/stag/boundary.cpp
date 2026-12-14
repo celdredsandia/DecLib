@@ -73,6 +73,33 @@ void small_solve3(const Real (&M)[3][3], const Real (&b)[3], Real (&x)[3])
     }
 }
 
+// A linear combination of entries of a ghosted local vector, sum c_j l[j]:
+// the corner fill is recorded in these, so that it can be applied and
+// transposed (the transpose of the natural data's corners for adjoints).
+struct Lin {
+    std::vector<std::pair<int, Real>> t;
+    static Lin of(int j) { return Lin{{{j, Real(1)}}}; }
+    Lin& operator+=(const Lin& o)
+    {
+        t.insert(t.end(), o.t.begin(), o.t.end());
+        return *this;
+    }
+    friend Lin operator*(Real a, Lin x)
+    {
+        for (auto& e : x.t) e.second *= a;
+        return x;
+    }
+    friend Lin operator+(Lin a, const Lin& b) { return a += b; }
+    friend Lin operator-(Lin a, const Lin& b) { return a += Real(-1) * b; }
+    friend Lin operator-(const Lin& a) { return Real(-1) * a; }
+};
+
+// One recorded corner value: l[dst] = sum c l[j] over src.
+struct CornerTerm {
+    int dst = 0;
+    std::vector<std::pair<int, Real>> src;
+};
+
 struct GridSides {
     int n = 0;
     PetscInt N[3] = {1, 1, 1};
@@ -198,28 +225,31 @@ void exchange_boundary_ghosts(DM dm, Vec local)
     exchange_layers(dm, local, g, false);
 }
 
-void fill_corner_ghosts(DM dm, Vec local, int k, Vec measure)
+static std::vector<CornerTerm> record_corner_fill(DM dm, int k, Vec measure)
 {
+    std::vector<CornerTerm> terms;
     const GridSides g = grid_sides(dm);
     const int n = g.n;
     unsigned bounded = 0;
     for (int a = 0; a < n; ++a)
         if (!g.periodic[a]) bounded |= 1u << a;
-    if (std::popcount(bounded) < 2 || k > n - 2) return;
+    if (std::popcount(bounded) < 2 || k > n - 2) return terms;
     DM mdm;
     DECLIB_PETSC(VecGetDM(measure, &mdm));
     const LocalLayout lay = local_layout(dm), mlay = local_layout(mdm);
     const Slots slots = slots_of(dm, n), mslots = slots_of(mdm, n);
-    PetscScalar* l;
     const PetscScalar* mv;
-    DECLIB_PETSC(VecGetArray(local, &l));
     DECLIB_PETSC(VecGetArrayRead(measure, &mv));
     // Entries per cell: the form's fiber rank.
     const int st0 = stratum_index(complement((1u << k) - 1u, n), n);
     int r = 0;
     while (r < max_components && slots.s[st0][r] >= 0) ++r;
-    auto at = [&](const int* idx, unsigned st, int c) -> PetscScalar& {
-        return l[lay.index(idx[0], idx[1], idx[2], slots.s[stratum_index(st, n)][c])];
+    auto index_of = [&](const int* idx, unsigned st, int c) {
+        return lay.index(idx[0], idx[1], idx[2], slots.s[stratum_index(st, n)][c]);
+    };
+    auto at = [&](const int* idx, unsigned st, int c) { return Lin::of(index_of(idx, st, c)); };
+    auto put = [&](const int* idx, unsigned st, int c, Lin v) {
+        terms.push_back(CornerTerm{index_of(idx, st, c), std::move(v.t)});
     };
     auto meas = [&](const int* idx, unsigned st) {
         return PetscRealPart(mv[mlay.index(idx[0], idx[1], idx[2], mslots.s[stratum_index(st, n)][0])]);
@@ -234,10 +264,10 @@ void fill_corner_ghosts(DM dm, Vec local, int k, Vec measure)
     // stored on `st` at `idx`: the terms other than the cell `skip` (stored
     // on skip_st at skip_idx), and the coefficient of that cell. Returns
     // false if another face lies outside the domain along two axes.
-    auto piece = [&](const int* idx, unsigned st, const int* skip_idx, unsigned skip_st, int c, PetscScalar& rest,
+    auto piece = [&](const int* idx, unsigned st, const int* skip_idx, unsigned skip_st, int c, Lin& rest,
                      int& kappa) {
         const unsigned D = complement(st, n);
-        rest = 0;
+        rest = Lin{};
         kappa = 0;
         for (int b = 0; b < n; ++b) {
             if (!((D >> b) & 1u)) continue;
@@ -252,7 +282,7 @@ void fill_corner_ghosts(DM dm, Vec local, int k, Vec measure)
                     continue;
                 }
                 if (std::popcount(out_axes(f, fst)) >= 2) return false;
-                rest += Scalar(coef) * at(f, fst, c);
+                rest += Real(coef) * at(f, fst, c);
             }
         }
         return true;
@@ -293,7 +323,7 @@ void fill_corner_ghosts(DM dm, Vec local, int k, Vec measure)
             for (unsigned high = 0; high < (1u << n); ++high) {
                 if (high & ~O) continue;
                 corners(st, O, high, [&](const int* c) {
-                    PetscScalar rest[2][max_components];
+                    Lin rest[2][max_components];
                     int kap[2];
                     Real w[2];
                     for (int i = 0; i < 2; ++i) {
@@ -313,7 +343,7 @@ void fill_corner_ghosts(DM dm, Vec local, int k, Vec measure)
                     if (tot <= 0) return;
                     const Real f1 = w[0] / tot, f2 = w[1] / tot;
                     for (int cc = 0; cc < r; ++cc)
-                        at(c, st, cc) = -(f2 * Scalar(kap[0]) * rest[0][cc] + f1 * Scalar(kap[1]) * rest[1][cc]);
+                        put(c, st, cc, -(f2 * Real(kap[0]) * rest[0][cc] + f1 * Real(kap[1]) * rest[1][cc]));
                 });
             }
         }
@@ -340,8 +370,8 @@ void fill_corner_ghosts(DM dm, Vec local, int k, Vec measure)
                 for (int e = 0; e < 3; ++e)
                     for (int a = 0; a < 3; ++a) seg[e][a] = a == e ? half(high, a) : v[a];
                 for (int cc = 0; cc < r; ++cc) {
-                    Real K[3][3] = {}, rhs[3] = {}, wF[3] = {};
-                    PetscScalar in[3] = {};
+                    Real K[3][3] = {}, wF[3] = {};
+                    Lin rhs[3], in[3];
                     for (int F = 0; F < 3; ++F) {
                         int p[3];
                         for (int a = 0; a < 3; ++a) p[a] = a == F ? v[a] : half(high, a);
@@ -360,7 +390,7 @@ void fill_corner_ghosts(DM dm, Vec local, int k, Vec measure)
                                     const int e = 3 - F - b; // the segment spans the third axis
                                     K[F][e] += coef;
                                 } else {
-                                    in[F] += Scalar(coef) * at(f, fst, cc);
+                                    in[F] += Real(coef) * at(f, fst, cc);
                                 }
                             }
                         }
@@ -379,12 +409,12 @@ void fill_corner_ghosts(DM dm, Vec local, int k, Vec measure)
                         }
                     const Real tot = wF[0] + wF[1] + wF[2];
                     if (tot <= 0) continue;
-                    Real Gam = 0;
-                    for (int F = 0; F < 3; ++F) Gam += eps[F] * PetscRealPart(in[F]);
+                    Lin Gam;
+                    for (int F = 0; F < 3; ++F) Gam += eps[F] * in[F];
                     // eps_F (in_F + K_F . s) = f_F Gam
                     Real A[3][3];
                     for (int F = 0; F < 3; ++F) {
-                        rhs[F] = wF[F] / tot * Gam * eps[F] - PetscRealPart(in[F]);
+                        rhs[F] = (wF[F] / tot * eps[F]) * Gam - in[F];
                         for (int e = 0; e < 3; ++e) A[F][e] = K[F][e];
                     }
                     // Minimum-norm solution: (A^T A + w w^T) s = A^T rhs, w the null vector.
@@ -392,38 +422,261 @@ void fill_corner_ghosts(DM dm, Vec local, int k, Vec measure)
                                   A[0][0] * A[1][1] - A[0][1] * A[1][0]};
                     Real nn = nv[0] * nv[0] + nv[1] * nv[1] + nv[2] * nv[2];
                     if (nn == 0) continue;
-                    Real Mx[3][3], b3[3];
+                    Real Mx[3][3];
+                    Lin b3[3];
                     for (int i = 0; i < 3; ++i) {
-                        b3[i] = 0;
                         for (int F = 0; F < 3; ++F) b3[i] += A[F][i] * rhs[F];
                         for (int j = 0; j < 3; ++j) {
                             Mx[i][j] = nv[i] * nv[j] / nn;
                             for (int F = 0; F < 3; ++F) Mx[i][j] += A[F][i] * A[F][j];
                         }
                     }
-                    Real sol[3];
-                    small_solve3(Mx, b3, sol);
-                    for (int e = 0; e < 3; ++e) at(seg[e], 1u << ((e + 1) % 3) | 1u << ((e + 2) % 3), cc) = sol[e];
+                    // sol = Mx^{-1} b3, linear in the cell values.
+                    Real inv[3][3];
+                    for (int c2 = 0; c2 < 3; ++c2) {
+                        const Real unit[3] = {Real(c2 == 0), Real(c2 == 1), Real(c2 == 2)};
+                        Real col[3];
+                        small_solve3(Mx, unit, col);
+                        for (int e = 0; e < 3; ++e) inv[e][c2] = col[e];
+                    }
+                    for (int e = 0; e < 3; ++e) {
+                        Lin sol;
+                        for (int c2 = 0; c2 < 3; ++c2) sol += inv[e][c2] * b3[c2];
+                        put(seg[e], 1u << ((e + 1) % 3) | 1u << ((e + 2) % 3), cc, std::move(sol));
+                    }
                 }
             } else if (k == 0) {
                 // A 0-form at a box vertex: any value is consistent; take the
                 // mean of the three box-edge neighbours (the value that gives
                 // the derivative the minimum-norm box-edge segments).
                 for (int cc = 0; cc < r; ++cc) {
-                    PetscScalar sum = 0;
+                    Lin sum;
                     for (int e = 0; e < 3; ++e) {
                         int p[3] = {v[0], v[1], v[2]};
                         p[e] = ((high >> e) & 1u) ? static_cast<int>(g.N[e]) - 1 : 0;
                         sum += at(p, 7u, cc);
                     }
-                    at(v, 7u, cc) = sum / Scalar(3);
+                    put(v, 7u, cc, (Real(1) / 3) * sum);
                 }
             }
         }
     }
     DECLIB_PETSC(VecRestoreArrayRead(measure, &mv));
+    return terms;
+}
+
+void fill_corner_ghosts(DM dm, Vec local, int k, Vec measure)
+{
+    const std::vector<CornerTerm> terms = record_corner_fill(dm, k, measure);
+    if (terms.empty()) return;
+    PetscScalar* l;
+    DECLIB_PETSC(VecGetArray(local, &l));
+    // In recording order: a vertex reads the box-edge cells written before it.
+    for (const CornerTerm& t : terms) {
+        PetscScalar v = 0;
+        for (const auto& [j, c] : t.src) v += c * l[j];
+        l[t.dst] = v;
+    }
     DECLIB_PETSC(VecRestoreArray(local, &l));
-    exchange_layers(dm, local, g, true);
+    exchange_layers(dm, local, grid_sides(dm), true);
+}
+
+void fill_corner_ghosts_transpose(DM dm, Vec local, int k, Vec measure)
+{
+    const std::vector<CornerTerm> terms = record_corner_fill(dm, k, measure);
+    if (terms.empty()) return;
+    PetscScalar* l;
+    DECLIB_PETSC(VecGetArray(local, &l));
+    // Reverse order: the transpose of l[dst] = sum c l[src] (dst not among its sources).
+    for (auto it = terms.rbegin(); it != terms.rend(); ++it) {
+        const PetscScalar w = l[it->dst];
+        l[it->dst] = 0;
+        for (const auto& [j, c] : it->src) l[j] += c * w;
+    }
+    DECLIB_PETSC(VecRestoreArray(local, &l));
+}
+
+// ---------------------------------------------------------------- cells outside the domain
+
+namespace {
+
+// The cells of the ghosted local vector of a DMStag that lie outside the
+// domain (beyond a non-periodic boundary): their local indices, an index
+// in an extended global grid that names each such cell once over all ranks
+// (copies on several ranks share it), and whether this rank's copy is the
+// one that counts. Built once per DM and kept on it.
+struct OutsideCells {
+    std::vector<PetscInt> loc;
+    std::vector<char> canonical;
+    Vec seq = nullptr, ext = nullptr;
+    VecScatter scatter = nullptr;
+    bool copies = false; // some rank holds a non-canonical copy (a fold must communicate)
+
+    ~OutsideCells()
+    {
+        VecScatterDestroy(&scatter);
+        VecDestroy(&ext);
+        VecDestroy(&seq);
+    }
+};
+
+// PetscCtxDestroyFn: `ctx` points to the pointer to the context.
+PetscErrorCode destroy_outside(void* ctx)
+{
+    auto** p = static_cast<OutsideCells**>(ctx);
+    delete *p;
+    *p = nullptr;
+    return PETSC_SUCCESS;
+}
+
+const OutsideCells& outside_cells(DM dm)
+{
+    void* ctx = nullptr;
+    DECLIB_PETSC(PetscObjectContainerQuery(reinterpret_cast<PetscObject>(dm), "declib_outside_cells", &ctx));
+    if (ctx) return *static_cast<const OutsideCells*>(ctx);
+    auto* oc = new OutsideCells;
+    const GridSides g = grid_sides(dm);
+    const int n = g.n;
+    PetscInt w;
+    DECLIB_PETSC(DMStagGetStencilWidth(dm, &w));
+    const LocalLayout lay = local_layout(dm);
+    const Slots slots = slots_of(dm, n);
+    // Extended grid: w + 1 extra cells on both sides of a bounded axis.
+    PetscInt E[3] = {1, 1, 1}, shift[3] = {0, 0, 0};
+    for (int a = 0; a < n; ++a) {
+        E[a] = g.periodic[a] ? g.N[a] : g.N[a] + 2 * (w + 1);
+        shift[a] = g.periodic[a] ? 0 : w + 1;
+    }
+    std::vector<PetscInt> ids;
+    // The ghosted box, padded to three axes.
+    int lo[3] = {0, 0, 0}, hi[3] = {1, 1, 1};
+    for (int a = 0; a < n; ++a) {
+        lo[a] = static_cast<int>(g.gx[a]);
+        hi[a] = static_cast<int>(g.gx[a] + g.gm[a]);
+    }
+    for (unsigned st = 0; st < (1u << n); ++st) {
+        const int si = stratum_index(st, n);
+        const Box own = owned_cells(dm, st);
+        for (int k = lo[2]; k < hi[2]; ++k)
+            for (int j = lo[1]; j < hi[1]; ++j)
+                for (int i = lo[0]; i < hi[0]; ++i) {
+                    const int idx[3] = {i, j, k};
+                    bool out = false, canon = true;
+                    PetscInt gidx[3] = {0, 0, 0};
+                    for (int a = 0; a < n; ++a) {
+                        if (inside(g, st, a, idx[a])) {
+                            if (idx[a] < own.lo[a] || idx[a] >= own.hi[a]) canon = false;
+                        } else {
+                            out = true;
+                            const bool low = idx[a] < 0;
+                            if (low ? g.xs[a] != 0 : g.xs[a] + g.xm[a] != g.N[a]) canon = false;
+                        }
+                        PetscInt v = idx[a];
+                        if (g.periodic[a]) v = ((v % g.N[a]) + g.N[a]) % g.N[a];
+                        gidx[a] = v + shift[a];
+                    }
+                    if (!out) continue;
+                    for (int c = 0; c < max_components && slots.s[si][c] >= 0; ++c) {
+                        oc->loc.push_back(lay.index(i, j, k, slots.s[si][c]));
+                        oc->canonical.push_back(canon ? 1 : 0);
+                        ids.push_back(((gidx[2] * E[1] + gidx[1]) * E[0] + gidx[0]) * lay.epe + slots.s[si][c]);
+                        if (!canon) oc->copies = true;
+                    }
+                }
+    }
+    MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(dm));
+    int any = oc->copies ? 1 : 0, all_any = 0;
+    DECLIB_PETSC(MPIU_Allreduce(&any, &all_any, 1, MPI_INT, MPI_LOR, comm));
+    oc->copies = all_any != 0;
+    if (oc->copies) {
+        const auto m = static_cast<PetscInt>(oc->loc.size());
+        DECLIB_PETSC(VecCreateSeq(PETSC_COMM_SELF, m, &oc->seq));
+        DECLIB_PETSC(VecCreateMPI(comm, PETSC_DECIDE, E[0] * E[1] * E[2] * lay.epe, &oc->ext));
+        IS from, to;
+        DECLIB_PETSC(ISCreateStride(PETSC_COMM_SELF, m, 0, 1, &from));
+        DECLIB_PETSC(ISCreateGeneral(PETSC_COMM_SELF, m, ids.data(), PETSC_COPY_VALUES, &to));
+        DECLIB_PETSC(VecScatterCreate(oc->seq, from, oc->ext, to, &oc->scatter));
+        DECLIB_PETSC(ISDestroy(&from));
+        DECLIB_PETSC(ISDestroy(&to));
+    }
+    DECLIB_PETSC(PetscObjectContainerCompose(reinterpret_cast<PetscObject>(dm), "declib_outside_cells", oc,
+                                             destroy_outside));
+    return *oc;
+}
+
+} // namespace
+
+void fold_outside(DM dm, Vec local)
+{
+    const OutsideCells& oc = outside_cells(dm);
+    PetscScalar* l;
+    if (oc.copies) {
+        PetscScalar* s;
+        DECLIB_PETSC(VecGetArray(local, &l));
+        DECLIB_PETSC(VecGetArray(oc.seq, &s));
+        for (std::size_t i = 0; i < oc.loc.size(); ++i) s[i] = l[oc.loc[i]];
+        DECLIB_PETSC(VecRestoreArray(oc.seq, &s));
+        DECLIB_PETSC(VecRestoreArray(local, &l));
+        DECLIB_PETSC(VecSet(oc.ext, 0));
+        DECLIB_PETSC(VecScatterBegin(oc.scatter, oc.seq, oc.ext, ADD_VALUES, SCATTER_FORWARD));
+        DECLIB_PETSC(VecScatterEnd(oc.scatter, oc.seq, oc.ext, ADD_VALUES, SCATTER_FORWARD));
+        DECLIB_PETSC(VecScatterBegin(oc.scatter, oc.ext, oc.seq, INSERT_VALUES, SCATTER_REVERSE));
+        DECLIB_PETSC(VecScatterEnd(oc.scatter, oc.ext, oc.seq, INSERT_VALUES, SCATTER_REVERSE));
+        DECLIB_PETSC(VecGetArray(local, &l));
+        DECLIB_PETSC(VecGetArray(oc.seq, &s));
+        for (std::size_t i = 0; i < oc.loc.size(); ++i) l[oc.loc[i]] = s[i];
+        DECLIB_PETSC(VecRestoreArray(oc.seq, &s));
+        DECLIB_PETSC(VecRestoreArray(local, &l));
+    }
+}
+
+void outside_canonical(DM dm, Vec dst, Vec src)
+{
+    const OutsideCells& oc = outside_cells(dm);
+    PetscScalar* d;
+    const PetscScalar* v;
+    DECLIB_PETSC(VecGetArray(dst, &d));
+    DECLIB_PETSC(VecGetArrayRead(src, &v));
+    for (std::size_t i = 0; i < oc.loc.size(); ++i) d[oc.loc[i]] = oc.canonical[i] ? v[oc.loc[i]] : 0;
+    DECLIB_PETSC(VecRestoreArrayRead(src, &v));
+    DECLIB_PETSC(VecRestoreArray(dst, &d));
+}
+
+Scalar outside_dot(DM dm, Vec a, Vec b)
+{
+    const OutsideCells& oc = outside_cells(dm);
+    const PetscScalar *x, *y;
+    DECLIB_PETSC(VecGetArrayRead(a, &x));
+    DECLIB_PETSC(VecGetArrayRead(b, &y));
+    PetscScalar s = 0;
+    for (std::size_t i = 0; i < oc.loc.size(); ++i)
+        if (oc.canonical[i]) s += x[oc.loc[i]] * y[oc.loc[i]];
+    DECLIB_PETSC(VecRestoreArrayRead(b, &y));
+    DECLIB_PETSC(VecRestoreArrayRead(a, &x));
+    PetscScalar r;
+    DECLIB_PETSC(MPIU_Allreduce(&s, &r, 1, MPIU_SCALAR, MPIU_SUM, PetscObjectComm(reinterpret_cast<PetscObject>(dm))));
+    return r;
+}
+
+void outside_axpy(DM dm, Vec y, Scalar alpha, Vec x)
+{
+    const OutsideCells& oc = outside_cells(dm);
+    PetscScalar* l;
+    const PetscScalar* v;
+    DECLIB_PETSC(VecGetArray(y, &l));
+    DECLIB_PETSC(VecGetArrayRead(x, &v));
+    for (PetscInt i : oc.loc) l[i] += alpha * v[i];
+    DECLIB_PETSC(VecRestoreArrayRead(x, &v));
+    DECLIB_PETSC(VecRestoreArray(y, &l));
+}
+
+void outside_scale(DM dm, Vec y, Scalar alpha)
+{
+    const OutsideCells& oc = outside_cells(dm);
+    PetscScalar* l;
+    DECLIB_PETSC(VecGetArray(y, &l));
+    for (PetscInt i : oc.loc) l[i] *= alpha;
+    DECLIB_PETSC(VecRestoreArray(y, &l));
 }
 
 } // namespace declib::stag::detail

@@ -600,6 +600,7 @@ public:
     }
     using NonlinearOperator::apply_second_derivative;
     using NonlinearOperator::apply_second_derivative_transpose;
+    bool reads_data() const noexcept override { return true; }
     std::string name() const override { return "d i_X (cut cells)"; }
 
 private:
@@ -773,6 +774,7 @@ public:
     }
     using NonlinearOperator::apply_second_derivative;
     using NonlinearOperator::apply_second_derivative_transpose;
+    bool reads_data() const noexcept override { return true; }
     std::string name() const override { return "i_X d (cut cells)"; }
 
 private:

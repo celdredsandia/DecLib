@@ -700,6 +700,8 @@ public:
         DECLIB_PETSC(MatMultTranspose(matrix(), y.global_vec(), x.global_vec()));
     }
     Mat assemble(MatType type) const override { return core_->new_matrix(core_->values_at(*q_), type); }
+    bool reads_boundary_data() const noexcept override { return true; }
+    bool reads_exterior_values() const noexcept override { return true; }
     std::string name() const override { return "trisk-q(fixed, .)"; }
 
 protected:
@@ -753,6 +755,8 @@ public:
         core_->coefficient_transpose(y.global_vec(), F_->global_vec(), g.global_vec());
         core_->apply_stencil_transpose(S, g.global_vec(), x.global_vec());
     }
+    bool reads_boundary_data() const noexcept override { return true; }
+    bool reads_exterior_values() const noexcept override { return true; }
     std::string name() const override { return "trisk-q(., fixed)"; }
 
 protected:
@@ -841,6 +845,8 @@ public:
         core_->options().star->apply_transpose(wt, x);
         DECLIB_PETSC(VecAXPY(x.global_vec(), 1, gw.global_vec()));
     }
+    bool reads_boundary_data() const noexcept override { return true; }
+    bool reads_exterior_values() const noexcept override { return true; }
     std::string name() const override { return "trisk-q velocity derivative"; }
 
 protected:
@@ -955,6 +961,7 @@ public:
     int num_inputs() const noexcept override { return 3; }
     const SpacePtr& input(int s) const override { return in_.at(static_cast<std::size_t>(s)); }
     const SpacePtr& range() const noexcept override { return Q_->range(); }
+    bool reads_data(int) const noexcept override { return true; }
     std::string name() const override { return "trisk-q node"; }
     void apply(const std::vector<const Form*>& x, Form& y) const override
     {

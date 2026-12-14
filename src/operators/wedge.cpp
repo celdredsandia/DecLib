@@ -50,6 +50,8 @@ public:
     }
     void apply_transpose(const Form& y, Form& x) const override { kernel_->apply_transpose(*fixed_, left_, y, x); }
     Mat assemble(MatType type) const override { return kernel_->assemble(*fixed_, left_, type); }
+    bool reads_boundary_data() const noexcept override { return w_->reads_data(left_ ? 1 : 0); }
+    bool writes_boundary_data() const noexcept override { return w_->writes_data(); }
     std::string name() const override { return left_ ? "(a ^ .)" : "(. ^ b)"; }
 
 protected:
@@ -206,5 +208,12 @@ OpPtr Wedge::fix_right(const Form& b) const
 }
 
 std::string Wedge::name() const { return "Wedge(" + scheme_->name() + ")"; }
+
+bool Wedge::reads_data(int s) const noexcept
+{
+    return detail::reads_natural_data(*(s == 0 ? left() : right()));
+}
+
+bool Wedge::writes_data() const noexcept { return detail::reads_natural_data(*range()); }
 
 } // namespace declib

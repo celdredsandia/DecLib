@@ -18,4 +18,14 @@ inline void require_domain_space(const FormSpace& V, const char* who, const char
     throw TypeError(msg);
 }
 
+// Whether forms of V have cells outside the domain that hold data (natural
+// boundary data, exterior values): a domain space of a grid with a wall.
+bool has_data_cells(const FormSpace& V);
+
+// Whether forms of V carry natural boundary data that operators read: dual-hosted, with a wall.
+inline bool reads_natural_data(const FormSpace& V)
+{
+    return V.cells().complex == Complex::Dual && has_data_cells(V);
+}
+
 } // namespace declib::detail

@@ -26,6 +26,7 @@
 
 #include "declib/forms/boundary_condition.hpp"
 #include "declib/operators/composed.hpp"
+#include "declib/operators/nonlinear_operator.hpp"
 #include "declib/operators/skew.hpp"
 
 namespace declib {
@@ -95,6 +96,45 @@ namespace declib {
  * @throws TypeError if the space of @p x has no essential conditions.
  */
 [[nodiscard]] Expr with_essential_values(const Expr& x);
+
+/**
+ * @brief A form of @p space with the values its essential conditions
+ *        prescribe (set_essential_values()), for a parameter leaf.
+ *
+ * with_essential_values(x) reads the conditions when the graph is built and
+ * makes a constant. To differentiate against the essential data, or to
+ * change them without building the graph again, make them a leaf:
+ * `auto g = essential_data(V); Expr G = Expr::parameter(g, "g");` and use
+ * `with_essential_values(x, G)`. The caller refills `*g` (for instance with
+ * set_essential_values() after the conditions changed in time); adjoint()
+ * with respect to `G` gives the covector of the data on the constrained
+ * cells (zero elsewhere).
+ *
+ * @throws TypeError if @p space has no essential conditions.
+ */
+[[nodiscard]] std::shared_ptr<Form> essential_data(const SpacePtr& space);
+
+/**
+ * @brief The residual that NonlinearSolver and LinearSolver solve for a
+ *        space with essential conditions, as one graph:
+ *        \f$R(x, g) = P\, G(P x + (I - P) g) + (I - P)(x - g)\f$.
+ *
+ * \f$P\f$ is boundary_projection() of the space of @p x on @p regions:
+ * the residual of @p G at with_essential_values(x, g) on the free cells and
+ * \f$x - g\f$ on the constrained ones. At the solver's iterates, whose
+ * constrained values are \f$g\f$, it equals the residual the solver
+ * evaluates, and it is zero at the solution; so the adjoint of a model
+ * differentiates the residual its solver solved, in \f$x\f$ and in the
+ * essential data \f$g\f$ (a leaf, see essential_data()).
+ *
+ * @throws TypeError if @p G does not map the space of @p x to a space of
+ *         the same type, or @p g is not of that type.
+ */
+[[nodiscard]] Expr constrained_residual(const NonlinearPtr& G, const Expr& x, const Expr& g,
+                                        const std::vector<BoundaryRegion>& regions);
+
+/// @brief constrained_residual() on the regions of the essential conditions of the space of @p x.
+[[nodiscard]] Expr constrained_residual(const NonlinearPtr& G, const Expr& x, const Expr& g);
 
 /**
  * @brief The strong inflow condition of @p L on @p alpha: its inflow cells

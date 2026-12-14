@@ -132,7 +132,7 @@ TEST(BoundaryNodes, NaturalValuesFeedTheExteriorDerivative)
                 G->apply(xv, got);
                 EXPECT_LT(rel_diff(got, want), 1e-13);
                 EXPECT_GT(test::diff_max(got, (*d)(xv)), 1e-6);
-                EXPECT_EQ(G->structure(), Structure::Linear);
+                EXPECT_EQ(G->structure(), Structure::Affine); // the data are the constant part
                 test::check_nonlinear_contract(*G->as_nonlinear(), xv, "d(with_boundary_values) " + what);
                 // Declared data: a natural condition with a value (0-forms here).
                 if (k != 0) continue;
@@ -150,7 +150,7 @@ TEST(BoundaryNodes, NaturalValuesFeedTheExteriorDerivative)
                 Gn->apply(xs, gn);
                 EXPECT_LT(rel_diff(gn, wn), 1e-13);
                 EXPECT_GT(test::diff_max(gn, (*dn)(xs)), 1e-6);
-                EXPECT_EQ(Gn->structure(), Structure::Linear);
+                EXPECT_EQ(Gn->structure(), Structure::Affine);
                 // Linear in its input: the tangent of the tangent is zero.
                 const Expr dx = Expr::argument(Vn, "dx");
                 const Expr t = tangent(out, {{xn, dx}});
