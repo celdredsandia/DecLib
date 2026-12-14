@@ -476,7 +476,10 @@ TEST(FrozenExtrusion, BlockStencils)
         const char* spec;
         bool sharp;
     };
-    const Rule rules[] = {{"weno:5:z:eps=1e-2", false},
+    // The Z weights read tau = mean |sigma_s - sigma_0| (|beta_K - beta_1| on the multi-resolution blocks),
+    // whose kinks random data put within the steps of the Taylor tests (candidates that share most of their
+    // cells): Jiang-Shu weights here; the TENO rules on the multi-resolution blocks only.
+    const Rule rules[] = {{"weno:5:jiang_shu:eps=1e-2", false},
                           {"weno:3:jiang_shu:eps=1e-2", false},
                           {"teno:5:smooth:eps=1e-2", false},
                           {"teno:5:eps=1e-2", true},
@@ -494,9 +497,10 @@ TEST(FrozenExtrusion, BlockStencils)
                 if (n == 1 && st == ExtrusionStencil::Sector) continue; // = Directional in 1D
                 for (const Rule& r : rules) {
                     const std::string sp = r.spec;
-                    if (sp.rfind("limited", 0) == 0 && st != ExtrusionStencil::Block) continue;
+                    const bool tau = sp.rfind("teno", 0) == 0;
+                    if ((sp.rfind("limited", 0) == 0 || tau) && st != ExtrusionStencil::Block) continue;
                     // 3D: one smooth rule per stencil (dense kinks of the sharp rules, eight sector candidates).
-                    if (n == 3 && sp != (st == ExtrusionStencil::Block ? "weno:5:z:eps=1e-2" : "weno:3:jiang_shu:eps=1e-2"))
+                    if (n == 3 && sp != (st == ExtrusionStencil::Block ? "weno:5:jiang_shu:eps=1e-2" : "weno:3:jiang_shu:eps=1e-2"))
                         continue;
                     ExtrusionScheme::Options o;
                     test::apply_recon_spec(sp, o);

@@ -885,8 +885,11 @@ machines with fewer cores.
    declared qualities, the refusal of pairs with the vector field for forms
    with exterior values, the Hessian in the form with them, and a graph of
    both arguments); the same on block, directional and sector stencils
-   (multi-resolution WENO3 and WENO5-Z, smooth and sharp TENO cutoffs, the
-   Barth-Jespersen block limiter; 1D to 3D, periodic and bounded, forms on
+   (WENO3 and WENO5 with Jiang-Shu weights on every stencil; on the
+   multi-resolution blocks also the smooth and sharp TENO cutoffs and the
+   Barth-Jespersen block limiter; not the Z weights, whose
+   :math:`\tau` has kinks that random data put within the steps; 1D to 3D,
+   periodic and bounded, forms on
    the primal complex, the sign switch), with the velocity derivative of the
    active side; and
    ``frozen_apply`` of ``linearization()``, ``approximate_jacobian_left()``
