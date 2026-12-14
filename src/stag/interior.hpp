@@ -474,11 +474,17 @@ public:
 
     // Matrix of X -> i_X alpha (centered reconstruction only), with the
     // exterior values of alpha and without those of X. With Xdir, any
-    // reconstruction: the derivative in X at Xdir of i_X alpha with the upwind
-    // side and the WENO weights frozen (from Xdir, with its exterior values,
-    // and alpha), plus for a smooth upwind switch the derivative of the
-    // switch (left out of the fourth-order product term).
+    // reconstruction: the derivative in the owned values of X at Xdir of
+    // i_X alpha with the upwind side and the WENO weights frozen (from Xdir,
+    // with its exterior values, and alpha), plus for a smooth upwind switch on
+    // pencil stencils the derivative of the switch at every target of the
+    // product correction (at the face itself on block stencils and with a
+    // mixing ratio; left out with a face bound or a mixing ratio's limiter).
+    // The velocity samples use the stencils of the value at Xdir: those with
+    // exterior values where Xdir has them (the exterior values held fixed).
     Mat assemble_in_vector(const Form& alpha, MatType type, const Form* Xdir = nullptr) const;
+    // Its matrix-free action x -> y, and apply_transpose_in_vector() its transpose.
+    void apply_in_vector(const Form& alpha, const Form& x, Form& y, const Form* Xdir = nullptr) const;
 
     // Boundary fluxes for alpha hosted on the dual complex on a grid with
     // non-periodic axes. A dual k-cell cut in half by the boundary has a
@@ -528,7 +534,26 @@ public:
     void apply_transpose_in_form(const Form& X, const Form* alpha_ref, const Form& y, Form& x,
                                  bool exterior_layout = false, const Form* Xdir = nullptr,
                                  IxWeights weights = {}) const;
-    void apply_transpose_in_vector(const Form& alpha, const Form& y, Form& x) const;
+    void apply_transpose_in_vector(const Form& alpha, const Form& y, Form& x, const Form* Xdir = nullptr) const;
+
+    // The derivative in the upwind side s of the frozen application
+    // E(s, omega; w, beta) = apply_frozen(w, &omega, beta, ., false, {}, &s)
+    // under a smooth upwind switch, on pencil stencils (no face bound,
+    // mixing ratio or reference state):
+    //   D_s E[sdot] = sum_r cf_r(w) (dlam_r . beta_r) Du_r[sdot],
+    // over the targets r of the product correction, with cf_r = sum_q C[q][r]
+    // u_q(w), dlam_r = theta'(u_r) (lam_left - lam_right) the derivative of the
+    // weights in the side velocity u_r of target r (read from s with its
+    // exterior values) and Du_r its derivative in the owned values of s. It
+    // is linear in w, beta and sdot; the modes give it and its transposes:
+    //   Forward: out (range) = D_s E[sdot], from w, beta, sdot;
+    //   TransposeSide: out (vector space) = (D_s E)^T y, from w, beta, y;
+    //   TransposeVelocity: out (vector space), the transpose in w, from beta, y, sdot;
+    //   TransposeForm: out (form space), the transpose in beta, from w, y, sdot.
+    // Zero under the sign switch (away from u = 0).
+    enum class Side { Forward, TransposeSide, TransposeVelocity, TransposeForm };
+    void apply_side_derivative(Side mode, const Form& s, const Form& omega, const Form* w, const Form* beta,
+                               const Form* y, const Form* sdot, Form& out) const;
 
     // The mixed operator alpha -> A(alpha)^T c, with A(alpha) the operator
     // z -> i_z alpha whose reconstruction is frozen: the upwind side chosen

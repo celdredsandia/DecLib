@@ -311,6 +311,40 @@ TEST(Contract, TriskOperators)
                 check_linear_contract(r, label(2, m, periodic, "mass flux ratio" + what));
                 check_linear_contract(r->pairing_adjoint(), label(2, m, periodic, "mass flux ratio (straight)" + what));
                 check_linear_contract(r->mass_derivative(Gq), label(2, m, periodic, "mass flux ratio mass derivative" + what));
+                const Form Gs = test::random_form(S1q);
+                check_linear_contract(r->mass_derivative(Gs),
+                                      label(2, m, periodic, "mass flux ratio mass derivative (straight)" + what));
+                // The graph node, both parts: its derivatives in every input (the mass derivative with the WENO
+                // weights frozen is the approximate one).
+                for (MassFluxRatioPart part : {MassFluxRatioPart::Flux, MassFluxRatioPart::Gradient}) {
+                    const auto N = MassFluxRatio::node(T1q, o, part);
+                    const std::vector<const Form*> x = {&hq, &Fq, part == MassFluxRatioPart::Flux ? &Gq : &Gs};
+                    for (int k = 0; k < 3; ++k)
+                        check_linear_contract(N->has_piecewise_derivative(k) ? N->piecewise_derivative(k, x)
+                                                                             : N->approximate_derivative(k, x),
+                                              label(2, m, periodic,
+                                                    "mass flux ratio node" + what +
+                                                        (part == MassFluxRatioPart::Flux ? " flux" : " gradient") +
+                                                        " input " + std::to_string(k)));
+                }
+            }
+            // The graph node of Q with the velocity as an input: its derivatives in every input (WENO edge
+            // values: the approximate derivative in q).
+            for (QEdgeReconstruction e :
+                 {QEdgeReconstruction::Centered, QEdgeReconstruction::Apvm, QEdgeReconstruction::Weno}) {
+                TriskQOptions o;
+                o.edge = e;
+                const auto N = TriskQ::node(T1q, o);
+                const std::vector<const Form*> x = {&q, &Fq, &vel};
+                for (int k = 0; k < 3; ++k)
+                    check_linear_contract(N->has_piecewise_derivative(k) ? N->piecewise_derivative(k, x)
+                                                                         : N->approximate_derivative(k, x),
+                                          label(2, m, periodic,
+                                                std::string("trisk Q node") +
+                                                    (e == QEdgeReconstruction::Centered ? " centered"
+                                                     : e == QEdgeReconstruction::Apvm   ? " apvm"
+                                                                                        : " weno") +
+                                                    " input " + std::to_string(k)));
             }
         }
 }
@@ -351,6 +385,19 @@ TEST(Contract, InteriorProducts)
                                 test::ContractOptions tz;
                                 tz.taylor_step = 1e-4;
                                 test::check_bilinear_contract(weno, X, a, base + " weno" + std::to_string(order), tz);
+                            }
+                            // A smooth upwind switch: the exact derivative in X (the switch at every target of
+                            // the product correction of velocity order 4).
+                            for (const char* spec : {"upwind", "weno:5:z:eps=1e-2"}) {
+                                ExtrusionScheme::Options so;
+                                test::apply_recon_spec(spec, so);
+                                so.upwind_switch = UpwindSwitch::Tanh;
+                                so.switch_width = 0.5;
+                                so.velocity_order = 4;
+                                test::ContractOptions tz;
+                                tz.taylor_step = 1e-4;
+                                test::check_bilinear_contract(InteriorProduct::create(XS, V, ExtrusionScheme::create(so)),
+                                                              X, a, base + " tanh " + spec, tz);
                             }
                         }
                 }
@@ -1344,9 +1391,18 @@ TEST(Contract, FrozenExtrusionNode)
                 VecScale(X.global_vec(), 0.25);
                 VecShift(X.global_vec(), 1);
                 const Form w = test::random_form(XS), a = test::random_form(V), b = test::random_form(V);
-                for (const char* spec : {"upwind", "weno:5:jiang_shu:eps=1e-2"}) {
+                for (const char* spec : {"upwind", "weno:5:jiang_shu:eps=1e-2", "tanh:weno:5:z:eps=1e-2"}) {
+                    // "tanh:": a smooth switch, with a derivative in the side.
+                    std::string sp = spec;
+                    const bool smooth = sp.rfind("tanh:", 0) == 0;
+                    if (smooth) sp = sp.substr(5);
                     ExtrusionScheme::Options o;
-                    test::apply_recon_spec(spec, o);
+                    test::apply_recon_spec(sp, o);
+                    if (smooth) {
+                        o.upwind_switch = UpwindSwitch::Tanh;
+                        o.switch_width = 0.5;
+                        o.velocity_order = 4;
+                    }
                     const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
                     const Form y = test::random_form(ip->range());
                     const std::vector<const Form*> at[3] = {{&X, &a, &w, &b}, {&X, &a, &b, &y}, {&X, &a, &w, &y}};

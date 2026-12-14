@@ -159,11 +159,14 @@ TEST(Differentiability, InteriorProducts)
     const auto up = InteriorProduct::create(XS, V, ExtrusionScheme::upwind());
     EXPECT_EQ(up->differentiability(1), Q::Exact);
     EXPECT_EQ(up->differentiability(0), Q::Piecewise);
-    // A smooth switch: the frozen velocity derivative is only approximate.
+    // A smooth switch: the velocity derivative holds the derivative of the switch, exact on pencils, approximate
+    // on blocks (the switch at the face only).
     ExtrusionScheme::Options so;
     so.reconstruction = Reconstruction::Upwind;
     so.upwind_switch = UpwindSwitch::Tanh;
     so.switch_width = 0.5;
+    EXPECT_EQ(InteriorProduct::create(XS, V, ExtrusionScheme::create(so))->differentiability(0), Q::Exact);
+    so.stencil = ExtrusionStencil::Block;
     EXPECT_EQ(InteriorProduct::create(XS, V, ExtrusionScheme::create(so))->differentiability(0), Q::Approximate);
     // Block stencils: the velocity derivative is approximate (the weights read the direction).
     ExtrusionScheme::Options bo;

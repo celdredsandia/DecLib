@@ -557,6 +557,8 @@ with matrix-free transposes. The velocity that APVM and WENO read is held
 by reference; its derivative is not part of the bilinear structure, so
 composed operators leave it out of their Jacobians (``velocity_derivative``
 gives it for APVM; for WENO it is zero away from :math:`v_e = 0`).
+``TriskQ::node`` makes the velocity an input of a graph node with those
+derivatives (see :doc:`differentiation`).
 
 The tests check all of these identities on periodic, box and channel grids
 with every wall layout, a stretched box, a perturbed periodic map and an
@@ -625,7 +627,10 @@ stays exact too. Potential vorticity compatibility is lost when
 :math:`r \ne 1` (:math:`d(r \odot dB) \ne 0`). ``ratio()`` returns
 :math:`r`; ``mass_derivative(G)`` is
 :math:`\delta\tilde h \mapsto G \odot \partial r/\partial\tilde h\,\delta\tilde h`
-(exact for Upwind, frozen weights for WENO), with a matrix-free transpose.
+(exact for Upwind, frozen weights for WENO), with a matrix-free transpose;
+with a straight :math:`G` it is the derivative of the gradient factor.
+``MassFluxRatio::node`` makes :math:`\tilde h` and :math:`\tilde F` inputs
+of a graph node (see :doc:`differentiation`).
 Measured on a smooth density and flux (max norm, 64 to 128 cells, both
 mappings): :math:`r - 1` converges at 1.00 for Upwind and 1.98 to 1.99 for
 WENO3 and WENO5, where the centred :math:`h_e` limits it. Measures:
@@ -1787,6 +1792,14 @@ keeps it. The upwind reconstruction stays linear in the form; WENO weights
 are still taken per side. The centered reconstruction ignores the switch,
 and on a non-periodic boundary the inflow or outflow choice still follows
 the sign. The scheme name gets ``-tanh`` or ``-algebraic``.
+
+With a smooth switch :math:`i_X \alpha` is differentiable in :math:`X`:
+``approximate_jacobian_left(X, alpha)`` adds :math:`\theta'(u)` times the
+difference of the two sides at every target of the product correction (the
+fourth- and sixth-order velocity terms), on pencil stencils without a face
+bound, reference state or mixing ratio, and is then the exact derivative
+(``exact_jacobian_left``, see :doc:`differentiation`). It is matrix-free,
+with a matrix-free transpose, and assembled on request.
 
 .. code-block:: cpp
 
@@ -3762,11 +3775,12 @@ for every scheme and consistent with the mass flux (for the centered scheme
 and order 2 it is :math:`dF` on a periodic grid). The velocity is a node of
 the composed operator, so the Jacobians differentiate through
 :math:`\bar\rho` (``DensityWeightedVelocity::jacobian()``). They are exact
-for the centered scheme. For the upwind-biased schemes the derivative of
+for the centered scheme, and for the upwind scheme with a smooth upwind
+switch. For the upwind-biased schemes the derivative of
 :math:`i_X \rho` in :math:`X` keeps the reconstruction frozen
 (``InteriorProduct::approximate_jacobian_left()``, which includes the
 derivative of a smooth upwind switch): exact away from :math:`X = 0` for
-upwind, Picard in the WENO weights. Not for densities hosted on the dual
+upwind with the sign switch, Picard in the WENO weights. Not for densities hosted on the dual
 complex of a grid with a non-periodic axis.
 
 .. code-block:: cpp

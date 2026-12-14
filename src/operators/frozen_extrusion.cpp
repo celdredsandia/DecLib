@@ -2,6 +2,7 @@
 // derivatives in every input (see InteriorProduct::frozen_extrusion()).
 
 #include "operators/frozen_extrusion.hpp"
+#include "operators/node_helpers.hpp"
 
 #include <functional>
 #include <memory>
@@ -20,35 +21,6 @@ namespace declib::detail {
 namespace {
 
 using Inputs = std::vector<const Form*>;
-
-// The zero operator between two spaces.
-class ZeroMap final : public LinearOperator {
-public:
-    ZeroMap(SpacePtr d, SpacePtr r) : d_(std::move(d)), r_(std::move(r)) {}
-    const SpacePtr& domain() const noexcept override { return d_; }
-    const SpacePtr& range() const noexcept override { return r_; }
-    void apply(const Form&, Form& y) const override { y.fill(0); }
-    void apply_transpose(const Form&, Form& x) const override { x.fill(0); }
-    Mat assemble(MatType type) const override
-    {
-        const Form x = d_->zeros(), y = r_->zeros();
-        PetscInt m, n;
-        DECLIB_PETSC(VecGetLocalSize(y.global_vec(), &m));
-        DECLIB_PETSC(VecGetLocalSize(x.global_vec(), &n));
-        Mat A;
-        DECLIB_PETSC(MatCreate(PetscObjectComm(reinterpret_cast<PetscObject>(x.global_vec())), &A));
-        DECLIB_PETSC(MatSetSizes(A, m, n, PETSC_DETERMINE, PETSC_DETERMINE));
-        DECLIB_PETSC(MatSetType(A, type));
-        DECLIB_PETSC(MatSetPreallocationCOO(A, 0, nullptr, nullptr));
-        DECLIB_PETSC(MatSetValuesCOO(A, nullptr, INSERT_VALUES));
-        return A;
-    }
-    Mat assemble_transpose(MatType type) const override { return ZeroMap(r_, d_).assemble(type); }
-    std::string name() const override { return "0"; }
-
-private:
-    SpacePtr d_, r_;
-};
 
 // A derivative of the node at a point it holds by reference: its action, transpose and (where the kernel has
 // one) assembled matrix as functions of the point.
@@ -154,13 +126,13 @@ public:
     }
     bool has_exact_derivative(int s) const noexcept override
     {
-        if (s == 0) return !t_.reads_side;
+        if (s == 0) return !t_.reads_side || t_.side_exact;
         if (s == 1) return !t_.reads_weights || t_.weights_exact;
         return true;
     }
     bool has_piecewise_derivative(int s) const noexcept override
     {
-        if (s == 0) return !t_.reads_side || t_.side_piecewise;
+        if (s == 0) return !t_.reads_side || t_.side_exact || t_.side_piecewise;
         if (s == 1) return !t_.reads_weights || t_.weights_exact || t_.weights_piecewise;
         return true;
     }
@@ -175,8 +147,9 @@ public:
     OpPtr derivative(int s, const Inputs& x) const override
     {
         if (s == 0) {
+            if (t_.reads_side && t_.side_exact) return side_derivative(x);
             if (t_.reads_side && !t_.side_piecewise)
-                throw TypeError(name() + ": no derivative in the upwind side (a smooth switch or a block stencil)");
+                throw TypeError(name() + ": no derivative in the upwind side (a smooth switch on a block stencil)");
             return std::make_shared<const ZeroMap>(in_[0], out_);
         }
         if (s == 1) {
@@ -206,7 +179,10 @@ public:
     {
         if (s > t) std::swap(s, t);
         if (!depends_on(s) || !depends_on(t)) return true;
-        if (s == 0) return t_.side_piecewise; // zero: the side is piecewise constant
+        // Zero with the sign switch (the side is piecewise constant); with a smooth switch the derivative is
+        // bilinear in the linear inputs (the second derivatives of the switch and of the weights in (s, omega)
+        // are not implemented).
+        if (s == 0) return t_.side_piecewise || (t_.side_exact && t >= 2);
         if (s == 1) {
             if (t == 1) return false; // the second derivative of the weights (not yet)
             return t_.weights_exact || t_.weights_piecewise;
@@ -218,8 +194,34 @@ public:
                                  Form& y) const override
     {
         check_second(s, t, "apply_second_derivative");
-        if (!depends_on(s) || !depends_on(t) || s == 0 || t == 0 || s == t) {
+        if (!depends_on(s) || !depends_on(t) || s == t) {
             y.fill(0);
+            return;
+        }
+        if (s == 0 || t == 0) {
+            if (!t_.side_exact) {
+                y.fill(0);
+                return;
+            }
+            // sd the direction in s, l in the linear input r.
+            const Form& sd = s == 0 ? v : u;
+            const Form& l = s == 0 ? u : v;
+            const int r = s == 0 ? t : s;
+            const Form &a = *x[2], &b = *x[3];
+            switch (part_) {
+            case FrozenExtrusionPart::Value:
+                if (r == 2) side(x, Side::Forward, &l, &b, nullptr, &sd, y);
+                else side(x, Side::Forward, &a, &l, nullptr, &sd, y);
+                break;
+            case FrozenExtrusionPart::TransposeInVelocity:
+                if (r == 2) side(x, Side::TransposeVelocity, nullptr, &l, &b, &sd, y);
+                else side(x, Side::TransposeVelocity, nullptr, &a, &l, &sd, y);
+                break;
+            case FrozenExtrusionPart::TransposeInForm:
+                if (r == 2) side(x, Side::TransposeForm, &l, nullptr, &b, &sd, y);
+                else side(x, Side::TransposeForm, &a, nullptr, &l, &sd, y);
+                break;
+            }
             return;
         }
         if (s >= 2 && t >= 2) {
@@ -255,8 +257,38 @@ public:
                                            Form& z) const override
     {
         check_second(s, t, "apply_second_derivative_transpose");
-        if (!depends_on(s) || !depends_on(t) || s == 0 || t == 0 || s == t) {
+        if (!depends_on(s) || !depends_on(t) || s == t) {
             z.fill(0);
+            return;
+        }
+        if (s == 0 || t == 0) {
+            if (!t_.side_exact) {
+                z.fill(0);
+                return;
+            }
+            // Fwd(w, beta, sd), S(w, beta, y), W(beta, y, sd) and B(w, y, sd) the four modes of the kernel: v is
+            // the direction in input s, z the transpose in input t.
+            const Form &a = *x[2], &b = *x[3];
+            switch (part_) {
+            case FrozenExtrusionPart::Value: // Fwd(w, beta, sd)
+                if (s == 0 && t == 2) side(x, Side::TransposeVelocity, nullptr, &b, &w, &v, z);
+                else if (s == 2 && t == 0) side(x, Side::TransposeSide, &v, &b, &w, nullptr, z);
+                else if (s == 0 && t == 3) side(x, Side::TransposeForm, &a, nullptr, &w, &v, z);
+                else side(x, Side::TransposeSide, &a, &v, &w, nullptr, z);
+                break;
+            case FrozenExtrusionPart::TransposeInVelocity: // W(beta, y, sd)
+                if (s == 0 && t == 2) side(x, Side::TransposeForm, &w, nullptr, &b, &v, z);
+                else if (s == 2 && t == 0) side(x, Side::TransposeSide, &w, &v, &b, nullptr, z);
+                else if (s == 0 && t == 3) side(x, Side::Forward, &w, &a, nullptr, &v, z);
+                else side(x, Side::TransposeSide, &w, &a, &v, nullptr, z);
+                break;
+            case FrozenExtrusionPart::TransposeInForm: // B(w, y, sd)
+                if (s == 0 && t == 2) side(x, Side::TransposeVelocity, nullptr, &w, &b, &v, z);
+                else if (s == 2 && t == 0) side(x, Side::TransposeSide, &v, &w, &b, nullptr, z);
+                else if (s == 0 && t == 3) side(x, Side::Forward, &a, &w, nullptr, &v, z);
+                else side(x, Side::TransposeSide, &a, &w, &v, nullptr, z);
+                break;
+            }
             return;
         }
         if (s >= 2 && t >= 2) {
@@ -287,6 +319,14 @@ public:
     }
 
 private:
+    using Side = InteriorKernel::Side;
+    // The derivative in s of the kernel operations at the point x (InteriorKernel::apply_side_derivative()).
+    void side(const Inputs& x, Side mode, const Form* w, const Form* beta, const Form* y, const Form* sdot,
+              Form& out) const
+    {
+        k_->apply_side_derivative(mode, *x[0], *x[1], w, beta, y, sdot, out);
+    }
+
     // The kernel operations at the point x (s = x[0], omega = x[1]).
     void F(const Inputs& x, const Form& w, const Form& beta, IxWeights m, Form& y) const
     {
@@ -356,6 +396,43 @@ private:
                 [self](const Inputs& p, const Form& c, Form& z) { self->F(p, *p[2], c, {}, z); }, {},
                 [self](const Inputs& p, MatType type) {
                     return self->k_->assemble_in_form(*p[2], p[1], type, false, {}, p[0]);
+                });
+        }
+        throw Error(name() + ": unknown part");
+    }
+
+    // The derivative in the side s under a smooth switch: Fwd(w, beta, d) for the value, W(beta, y, d) and
+    // B(w, y, d) for the transposes, with transposes S(w, beta, c), S(c, beta, y) and S(w, c, y).
+    OpPtr side_derivative(const Inputs& x) const
+    {
+        auto self = std::static_pointer_cast<const FrozenExtrusion>(shared_from_this());
+        switch (part_) {
+        case FrozenExtrusionPart::Value:
+            return make(
+                0, x,
+                [self](const Inputs& p, const Form& d, Form& y) {
+                    self->side(p, Side::Forward, p[2], p[3], nullptr, &d, y);
+                },
+                [self](const Inputs& p, const Form& c, Form& z) {
+                    self->side(p, Side::TransposeSide, p[2], p[3], &c, nullptr, z);
+                });
+        case FrozenExtrusionPart::TransposeInVelocity:
+            return make(
+                0, x,
+                [self](const Inputs& p, const Form& d, Form& y) {
+                    self->side(p, Side::TransposeVelocity, nullptr, p[2], p[3], &d, y);
+                },
+                [self](const Inputs& p, const Form& c, Form& z) {
+                    self->side(p, Side::TransposeSide, &c, p[2], p[3], nullptr, z);
+                });
+        case FrozenExtrusionPart::TransposeInForm:
+            return make(
+                0, x,
+                [self](const Inputs& p, const Form& d, Form& y) {
+                    self->side(p, Side::TransposeForm, p[2], nullptr, p[3], &d, y);
+                },
+                [self](const Inputs& p, const Form& c, Form& z) {
+                    self->side(p, Side::TransposeSide, p[2], &c, p[3], nullptr, z);
                 });
         }
         throw Error(name() + ": unknown part");

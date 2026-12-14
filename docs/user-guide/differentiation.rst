@@ -141,7 +141,13 @@ operators:
   reference state or mixing ratio, the upwind side is constant away from
   :math:`u = 0` and the face values do not depend on the velocity there, so
   the frozen derivative ``approximate_jacobian_left()`` is the derivative of
-  the active branch. Smooth switches and block stencils keep it approximate.
+  the active branch. With a smooth switch
+  (``UpwindSwitch::Tanh``, ``UpwindSwitch::Algebraic``) on pencils it is the
+  exact derivative (:cpp:func:`declib::InteriorProduct::exact_jacobian_left`):
+  it adds the derivative of the switch at every target of the product
+  correction of velocity orders 4 and 6, and the weights do not depend on
+  the velocity. Block stencils keep it approximate (the switch at the face
+  only).
 - **Lie derivatives** (:cpp:func:`declib::LieDerivative::piecewise_jacobian`):
   the graph's Jacobian with ``Linearization::Piecewise``, also on forms with
   cut cells.
@@ -312,7 +318,8 @@ operators of the interior product are partial evaluations of it:
    * - ``linearization(X, alpha)`` applied to :math:`\beta`
      - :math:`E(X, \alpha; X, \beta)` (Picard)
    * - ``approximate_jacobian_left(X, alpha)`` applied to :math:`w`
-     - :math:`E(X, \alpha; w, \alpha)` (sign switch)
+     - :math:`E(X, \alpha; w, \alpha)` (sign switch);
+       :math:`E(X, \alpha; w, \alpha) + \partial_s E(X, \alpha; X, \alpha)[w]` (smooth switch)
    * - ``derivative_in_form(X, alpha)`` applied to :math:`\beta`
      - :math:`E(X, \alpha; X, \beta) + \partial_\omega E(X, \alpha; X, \alpha)[\beta]`
 
@@ -339,10 +346,21 @@ Derivatives, in each node:
   by the domain mean of the data, which is held fixed); zero for the
   centered and upwind reconstructions;
 - in :math:`s`: zero, the derivative of the active branch with the sign
-  switch on pencils; none yet with a smooth switch; zero for the centered
-  reconstruction, which reads no side;
+  switch on pencils; with a smooth switch on pencils the exact derivative
+
+  .. math::
+
+     \partial_s E[\dot s] = \sum_r c_r(w)\, \theta'(u_r)\,
+     (\lambda^L_r - \lambda^R_r) \cdot \beta_r\; \partial_s u_r[\dot s],
+
+  over the targets :math:`r` of the product correction, with :math:`c_r`
+  the velocity coefficient of target :math:`r`, :math:`u_r` the side
+  velocity it reads from :math:`s` and :math:`\lambda^{L,R}_r` the weights
+  of its two sides (matrix-free, with matrix-free transposes); none on
+  block stencils; zero for the centered reconstruction, which reads no side;
 - second derivatives: every pair but :math:`(\omega, \omega)`, which needs
-  second derivatives of the weights.
+  second derivatives of the weights, and with a smooth switch but
+  :math:`(s, s)` and :math:`(s, \omega)`.
 
 ``Linearization::Approximate`` drops the derivatives in :math:`s` and
 :math:`\omega`, the Picard linearization of the interior product. A model
@@ -368,6 +386,51 @@ states, mixing ratios and face bounds are refused (``TypeError``).
    X, a, b = dl.Expr.argument(XS), dl.Expr.argument(V), dl.Expr.argument(V)
    G = dl.ComposedOperator(ip.frozen_extrusion(X, a, X, b), [X, a, b])
    Tf = ip.frozen_extrusion(X, a, X, dl.Expr.argument(ip.range), part="transpose_in_form")
+
+TRiSK nodes
+-----------
+
+The TRiSK PV flux and the depth upwinding read inputs that their operators
+hold frozen: :cpp:class:`declib::TriskQ` the velocity (APVM and WENO edge
+values), :cpp:class:`declib::MassFluxRatio` the mass and the flux.
+:cpp:func:`declib::TriskQ::node` and :cpp:func:`declib::MassFluxRatio::node`
+make them inputs of graph nodes, with the derivatives the operators have:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 66
+
+   * - Node
+     - Derivatives
+   * - :math:`Q(\tilde q; u)\, \tilde F`
+     - exact in :math:`\tilde F`; in :math:`\tilde q` exact for the
+       centered and APVM edge values, approximate for WENO (the weights
+       frozen); in :math:`u` none for centered, ``velocity_derivative()``
+       for APVM (piecewise: exact away from edges with :math:`v_e = w_e = 0`),
+       zero for WENO, which reads only the signs (piecewise)
+   * - :math:`r(\tilde h, \tilde F) \odot G`
+     - exact in :math:`G`; in :math:`\tilde h` ``mass_derivative()``, exact
+       for upwind depths, approximate for WENO, none for centered
+       (:math:`r = 1`); zero in :math:`\tilde F`, which enters through its
+       signs only (piecewise)
+
+``MassFluxRatioPart::Gradient`` scales a straight 1-form, the factor of the
+gradient term :math:`r \odot dB` of the shallow water equations, so both
+uses of the ratio share its inputs. ``Linearization::Approximate`` freezes
+the velocity of :math:`Q` and the flux of :math:`r`. The nodes hold their
+operators on forms of their own and copy the inputs into them when they
+change.
+
+.. code-block:: cpp
+
+   const Expr q = Expr::argument(T0), F = Expr::argument(T1), u = Expr::argument(S1), h = Expr::argument(T2);
+   const Expr pv_flux = (*TriskQ::node(T1, {.edge = QEdgeReconstruction::Apvm}))({q, F, u});
+   const Expr mass_flux = (*MassFluxRatio::node(T1, {.reconstruction = DepthReconstruction::Upwind}))({h, F, F});
+
+.. code-block:: python
+
+   pv_flux = Q.node(q, F, u)                     # Q a TriskQ: its options, the velocity as an input
+   mass_flux = dl.MassFluxRatio.node(h, F, F, reconstruction=dl.DepthReconstruction.UPWIND)
 
 Hessian actions and Riesz representatives
 -----------------------------------------

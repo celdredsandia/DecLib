@@ -41,8 +41,11 @@ machines with fewer cores.
    either side and the kinetic energy (diagonal and Galerkin stars), the
    TRiSK Q frozen on the flux, linearized in the potential vorticity, its
    APVM velocity derivative and its (approximate) Jacobian for every edge
-   reconstruction and wall rule, every interior
-   product scheme frozen on either side and linearized, the limited
+   reconstruction and wall rule, the derivatives of the graph nodes
+   ``TriskQ::node()`` and ``MassFluxRatio::node()`` (both parts) in every
+   input, the mass derivative with a straight form, every interior
+   product scheme frozen on either side and linearized, the exact velocity
+   Jacobian under a tanh switch (upwind and WENO5-Z at velocity order 4), the limited
    (positive and mixing-ratio) linearizations, the block-stencil schemes
    (periodic, with walls and on a curved map), the interior products and
    Lie derivatives with a reference state, and the Lie
@@ -874,8 +877,28 @@ machines with fewer cores.
    ``check_second_derivative`` for linear reconstructions); and
    ``frozen_apply`` of ``linearization()``, ``approximate_jacobian_left()``
    and a pairing adjoint lowered to the node (the same values, derivatives
-   in the coefficients, ``Approximate`` keeping them frozen). In 1D–3D,
-   periodic and bounded, both grid mappings.
+   in the coefficients, ``Approximate`` keeping them frozen); and with the
+   tanh and algebraic switches the derivative in the side of each node at
+   velocities that change sign, at velocity orders 2, 4 and 6 (Taylor
+   remainders, transposes, the second derivatives with the linear inputs),
+   whose sum with the derivative in the velocity is the interior product's
+   exact velocity Jacobian. In 1D–3D, periodic and bounded, both grid
+   mappings.
+``test_velocity_derivative.cpp``
+   The derivative of the interior product in the vector field under smooth
+   upwind switches (``exact_jacobian_left()``: the switch at every target of
+   the product correction): Taylor remainders, the matrix-free transpose and
+   the assembled matrix against the action, for upwind, WENO5-Z and the MC
+   limiter at velocity orders 2, 4 and 6, with and without exterior values
+   of the velocity, in 1D–3D, periodic and bounded, both grid mappings; and
+   the TRiSK graph nodes ``TriskQ::node()`` (centered, APVM and WENO edge
+   values) and ``MassFluxRatio::node()`` (centered, upwind and WENO depths,
+   flux and gradient parts): their values against the operators they wrap,
+   the qualities, the derivatives in every input against Taylor remainders
+   and their transposes, the approximate derivatives against
+   ``linearization()`` and ``mass_derivative()``, second derivatives, and
+   ``check_adjoint`` of a graph, on 2D periodic and bounded grids, both
+   mappings.
 ``test_boundary_nodes.cpp``
    Boundary data as graph nodes: ``with_exterior_values`` feeding an upwind
    Lie derivative (values against the operator applied to a form with the

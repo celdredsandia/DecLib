@@ -102,20 +102,21 @@ Found while adding `MassFluxRatio`, `TriskWallClosure` and the example:
   the wall-crossing velocities are zero (the diagonal star); with a Galerkin
   star on a non-orthogonal map the wall flux would need its own constraint.
 - Shallow water tendencies are user code (example and tests); there is no
-  composed operator or Jacobian for the whole system yet (MassFluxRatio is
-  frozen at the state, its derivative in h is `mass_derivative`, in F zero
-  away from sign changes).
+  composed operator for the whole system yet. `MassFluxRatio::node` and
+  `TriskQ::node` make the ratio and the PV flux graph nodes of the state
+  (exact in h for upwind depths and in q, F for centered and APVM edge
+  values; approximate for the WENO depth in h and the WENO edge values in
+  q), so a user graph of the tendencies has Jacobians.
 
 Found while adding `TriskQ`:
 
 - The potential-enstrophy (Q^PE) and doubly conserving (Q^DBL) coefficients
   are not implemented.
 - `TriskQ` is a `BilinearOperator` of (q, F); the velocity that APVM and
-  WENO read is held by reference, so composed operators leave its
-  derivative out of their Jacobians. `TriskQ::velocity_derivative` gives it
-  for APVM (for WENO it is zero away from `v_e = 0`); a three-argument
-  operator, or an Expr node with a velocity argument, would make Jacobians of
-  shallow water tendencies exact with APVM.
+  WENO read is held by reference, so composed operators built from it leave
+  its derivative out of their Jacobians. `TriskQ::node` (velocity as an
+  input) has it: `velocity_derivative` for APVM, zero for WENO. The nodes
+  read the owned values of the velocity, not its boundary values.
 - The WENO edge values use their own Jiang-Shu WENO3/WENO5 in index space,
   not the reconstruction framework of `src/stag/interior.*` (whose kernels
   are tied to the extrusion geometry), so the WENO variants, epsilon scaling
@@ -909,14 +910,17 @@ of the reconstruction weights, the report of exactness
 `check_second_derivative` in the contract tests, second derivatives of
 nonlinear operators, `NaryOperator`s (also from Python) and every
 pointwise function, Hessian actions of functionals, Riesz
-representatives and the frozen extrusion node (with `frozen_apply` of
-interior-product linearizations lowered to it) are in the library. Left, in the plan's order of work:
+representatives, the frozen extrusion node (with `frozen_apply` of
+interior-product linearizations lowered to it, and its derivative in the
+side under smooth switches), the complete matrix-free derivative of the
+interior product in the velocity (exact under smooth switches on pencils)
+and `TriskQ` and `MassFluxRatio` as graph nodes are in the library. Left,
+in the plan's order of work:
 
-- the transport kernels: a complete matrix-free derivative in the velocity
-  (with the smooth switches, then the derivative in the side of the frozen
-  extrusion node; `TriskQ` and `MassFluxRatio` as nodes),
-  second derivatives of the weights, and the schemes that still refuse a
-  derivative in the form;
+- the transport kernels: second derivatives of the weights (and of the
+  smooth switch, the `(s, s)` and `(s, omega)` pairs of the frozen
+  extrusion node), and the schemes that still refuse a derivative in the
+  form;
 - natural boundary data, exterior values and essential data as
   differentiable inputs;
 - material coefficients of the diagonal Hodge star and scalar parameters

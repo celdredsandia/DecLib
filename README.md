@@ -288,8 +288,12 @@ Implemented and tested on CPU (OpenMP backend):
   derivatives; functionals give Hessian actions (`hessian_action`) and
   inner products Riesz representatives (`riesz`); frozen transports are
   differentiable in their frozen point (`InteriorProduct::frozen_extrusion`,
-  to which `frozen_apply` of interior-product linearizations lowers);
-  `check_adjoint` and
+  to which `frozen_apply` of interior-product linearizations lowers, with
+  the derivative in the upwind side under smooth switches); the derivative
+  of the interior product in the velocity is matrix-free and exact under
+  smooth upwind switches; the TRiSK PV flux and depth ratio are graph
+  nodes of the velocity, mass and flux they read (`TriskQ::node`,
+  `MassFluxRatio::node`); `check_adjoint` and
   `check_second_derivative` verify them, and the contract tests run them
   for every operator.
 - Boundary data in graphs: nodes that put exterior values, natural data

@@ -12,6 +12,7 @@
 #include "declib/operators/trisk.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "detail/petsc.hpp"
+#include "operators/node_helpers.hpp"
 #include "detail/spaces.hpp"
 #include "forms/boundary_writer.hpp"
 #include "stag/measure_reader.hpp"
@@ -264,36 +265,39 @@ public:
         ls.add_to(st.rs, true);
     }
 
-    // y = G (dr/dh dh), dh a global twisted 2-form vector.
-    void derivative(const State& st, Vec G, Vec dh, Vec y) const
+    // y = G (dr/dh dh), dh a global twisted 2-form vector; G and y twisted 1-forms, or straight ones (the
+    // gradient factor) with `straight`.
+    void derivative(const State& st, Vec G, Vec dh, Vec y, bool straight = false) const
     {
         Form drho = t2_->zeros();
         DECLIB_PETSC(VecPointwiseDivide(drho.global_vec(), dh, measures_));
         Form dhe = t1_->zeros();
         DECLIB_PETSC(MatMultTranspose(phi_, drho.global_vec(), dhe.global_vec()));
-        const LocalCopy rl(t2_->dm(), drho.global_vec()), hl(t1_->dm(), dhe.global_vec()), Gl(t1_->dm(), G);
-        LocalSum out(t1_->dm());
+        DM gdm = straight ? s1_->dm() : t1_->dm();
+        const LocalCopy rl(t2_->dm(), drho.global_vec()), hl(t1_->dm(), dhe.global_vec()), Gl(gdm, G);
+        LocalSum out(gdm);
         for (std::size_t k = 0; k < edges_.size(); ++k) {
             if (st.fixed[k]) continue;
             Real dhat = 0;
             for (int m = 0; m < 6; ++m)
                 if (st.idx[k][m] >= 0) dhat += st.lam[k][m] * PetscRealPart(rl[st.idx[k][m]]);
-            const int t = edges_[k].tloc;
-            out[t] = Gl[t] * (dhat - st.r[k] * PetscRealPart(hl[t])) / st.he[k];
+            const int t = edges_[k].tloc, g = straight ? edges_[k].sloc : t;
+            out[g] = Gl[g] * (dhat - st.r[k] * PetscRealPart(hl[t])) / st.he[k];
         }
         out.add_to(y, true);
     }
 
-    // z = (dr/dh)^T (G w).
-    void derivative_transpose(const State& st, Vec G, Vec w, Vec z) const
+    // z = (dr/dh)^T (G w), G and w as in derivative().
+    void derivative_transpose(const State& st, Vec G, Vec w, Vec z, bool straight = false) const
     {
-        const LocalCopy Gl(t1_->dm(), G), wl(t1_->dm(), w);
+        DM gdm = straight ? s1_->dm() : t1_->dm();
+        const LocalCopy Gl(gdm, G), wl(gdm, w);
         LocalSum lam(t2_->dm());
         LocalSum ra(t1_->dm());
         for (std::size_t k = 0; k < edges_.size(); ++k) {
             if (st.fixed[k]) continue;
-            const int t = edges_[k].tloc;
-            const PetscScalar a = Gl[t] * wl[t] / st.he[k];
+            const int t = edges_[k].tloc, g = straight ? edges_[k].sloc : t;
+            const PetscScalar a = Gl[g] * wl[g] / st.he[k];
             for (int m = 0; m < 6; ++m)
                 if (st.idx[k][m] >= 0) lam[st.idx[k][m]] += st.lam[k][m] * a;
             ra[t] = st.r[k] * a;
@@ -378,24 +382,25 @@ private:
     std::shared_ptr<const MassFluxRatioCache> cache_;
 };
 
-// dh -> (dr/dh dh) G.
+// dh -> (dr/dh dh) G, G a twisted 1-form or (straight) a straight one.
 class RatioMassDerivative final : public LinearOperator {
 public:
-    RatioMassDerivative(RatioCorePtr core, std::shared_ptr<const MassFluxRatioCache> cache, const Form& G)
-        : core_(std::move(core)), cache_(std::move(cache)), G_(&G)
+    RatioMassDerivative(RatioCorePtr core, std::shared_ptr<const MassFluxRatioCache> cache, const Form& G,
+                        bool straight)
+        : core_(std::move(core)), cache_(std::move(cache)), G_(&G), straight_(straight)
     {
     }
     const SpacePtr& domain() const noexcept override { return core_->t2(); }
-    const SpacePtr& range() const noexcept override { return core_->t1(); }
+    const SpacePtr& range() const noexcept override { return straight_ ? core_->s1() : core_->t1(); }
     void apply(const Form& x, Form& y) const override
     {
         check_args(x, y);
-        core_->derivative(cache_->get(), G_->global_vec(), x.global_vec(), y.global_vec());
+        core_->derivative(cache_->get(), G_->global_vec(), x.global_vec(), y.global_vec(), straight_);
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
         check_args(x, y);
-        core_->derivative_transpose(cache_->get(), G_->global_vec(), y.global_vec(), x.global_vec());
+        core_->derivative_transpose(cache_->get(), G_->global_vec(), y.global_vec(), x.global_vec(), straight_);
     }
     std::string name() const override { return "mass-flux-ratio mass derivative"; }
 
@@ -406,6 +411,7 @@ private:
     RatioCorePtr core_;
     std::shared_ptr<const MassFluxRatioCache> cache_;
     const Form* G_;
+    bool straight_;
 };
 
 } // namespace
@@ -699,10 +705,146 @@ OpPtr MassFluxRatio::pairing_adjoint() const
 
 OpPtr MassFluxRatio::mass_derivative(const Form& G) const
 {
-    if (!G.space().same_type_as(*core_->t1()))
-        throw TypeError(name() + ": the fixed flux is a " + to_string(G.type()) + ", expected a " +
-                        to_string(core_->t1()->type()));
-    return std::make_shared<const detail::RatioMassDerivative>(core_, cache_, G);
+    const bool straight = G.space().same_type_as(*core_->s1());
+    if (!straight && !G.space().same_type_as(*core_->t1()))
+        throw TypeError(name() + ": the fixed form is a " + to_string(G.type()) + ", expected a " +
+                        to_string(core_->t1()->type()) + " or a " + to_string(core_->s1()->type()));
+    return std::make_shared<const detail::RatioMassDerivative>(core_, cache_, G, straight);
+}
+
+namespace {
+
+// (h, F, G) -> r(h, F) G with G a twisted 1-form (the flux) or a straight one (the gradient factor): a
+// MassFluxRatio on held forms, refreshed from inputs 0 and 1.
+class MassFluxRatioNode final : public NaryOperator {
+public:
+    MassFluxRatioNode(const SpacePtr& fluxes, const MassFluxRatioOptions& o, MassFluxRatioPart part)
+        : recon_(o.reconstruction), part_(part)
+    {
+        if (!fluxes) throw Error("MassFluxRatio::node: null space");
+        const auto& M = fluxes->manifold();
+        h_ = std::make_shared<Form>(M.space(2, Orientation::Twisted)->zeros());
+        F_ = std::make_shared<Form>(fluxes->zeros());
+        R_ = MassFluxRatio::create(*h_, *F_, o);
+        P_ = R_->pairing_adjoint();
+        held_ = std::make_shared<detail::HeldForms>();
+        held_->forms = {h_.get(), F_.get()};
+        const SpacePtr& G = part == MassFluxRatioPart::Flux ? R_->domain() : P_->domain();
+        in_ = {h_->space_ptr(), F_->space_ptr(), G};
+    }
+    int num_inputs() const noexcept override { return 3; }
+    const SpacePtr& input(int s) const override { return in_.at(static_cast<std::size_t>(s)); }
+    const SpacePtr& range() const noexcept override { return in_[2]; }
+    std::string name() const override
+    {
+        return part_ == MassFluxRatioPart::Flux ? "mass-flux-ratio node" : "mass-flux-ratio node (gradient)";
+    }
+    void apply(const std::vector<const Form*>& x, Form& y) const override
+    {
+        held_->refresh(x);
+        ratio().apply(*x[2], y);
+    }
+    // Centered: r = 1.
+    bool depends_on(int s) const noexcept override { return s == 2 || recon_ != DepthReconstruction::Centered; }
+    bool is_linear_in(int s) const noexcept override { return s == 2 || !depends_on(s); }
+    bool has_exact_derivative(int s) const noexcept override
+    {
+        if (s == 0) return !depends_on(0) || recon_ == DepthReconstruction::Upwind;
+        return is_linear_in(s);
+    }
+    // r depends on F through its signs only: zero away from F_e = 0.
+    bool has_piecewise_derivative(int s) const noexcept override { return s != 0 || has_exact_derivative(0); }
+    // The mass derivative with the WENO weights frozen; the approximation drops F.
+    bool has_approximate_derivative(int s) const noexcept override { return s != 1 || !depends_on(1); }
+    OpPtr derivative(int s, const std::vector<const Form*>& x) const override
+    {
+        switch (s) {
+        case 0:
+            if (!depends_on(0)) return std::make_shared<const detail::ZeroMap>(in_[0], in_[2]);
+            if (!has_exact_derivative(0))
+                throw TypeError(name() + ": the WENO depth has no exact derivative in the mass; use "
+                                         "Linearization::Approximate (the weights frozen)");
+            return at(R_->mass_derivative(*x[2]), x);
+        case 1: return std::make_shared<const detail::ZeroMap>(in_[1], in_[2]);
+        case 2: return at(part_ == MassFluxRatioPart::Flux ? OpPtr(R_) : P_, x);
+        default: break;
+        }
+        throw Error(name() + ": no input " + std::to_string(s));
+    }
+    OpPtr piecewise_derivative(int s, const std::vector<const Form*>& x) const override { return derivative(s, x); }
+    OpPtr approximate_derivative(int s, const std::vector<const Form*>& x) const override
+    {
+        if (s == 0 && depends_on(0)) return at(R_->mass_derivative(*x[2]), x);
+        if (s == 1 && depends_on(1)) throw TypeError(name() + ": the approximation freezes the flux");
+        return derivative(s, x);
+    }
+
+    // Pairs with F are zero (signs only); (h, G) is the mass derivative with the direction in G, exact for
+    // Upwind; (h, h) is not implemented.
+    bool has_second_derivative(int s, int t) const noexcept override
+    {
+        if (s > t) std::swap(s, t);
+        if (!depends_on(s) || !depends_on(t)) return true;
+        if (s == 0 && t == 0) return false;
+        if (s == 0) return recon_ == DepthReconstruction::Upwind;
+        return true;
+    }
+    void apply_second_derivative(int s, int t, const std::vector<const Form*>& x, const Form& v, const Form& u,
+                                 Form& y) const override
+    {
+        check_second(s, t, "apply_second_derivative");
+        if (!((s == 0 && t == 2) || (s == 2 && t == 0)) || !depends_on(0)) {
+            y.fill(0);
+            return;
+        }
+        // (dr/dh dh) G with dh the direction in h and G the one in G.
+        const Form& dh = s == 0 ? v : u;
+        const Form& G = s == 0 ? u : v;
+        held_->refresh(x);
+        R_->mass_derivative(G)->apply(dh, y);
+    }
+    void apply_second_derivative_transpose(int s, int t, const std::vector<const Form*>& x, const Form& v,
+                                           const Form& w, Form& z) const override
+    {
+        check_second(s, t, "apply_second_derivative_transpose");
+        if (!((s == 0 && t == 2) || (s == 2 && t == 0)) || !depends_on(0)) {
+            z.fill(0);
+            return;
+        }
+        held_->refresh(x);
+        // <w, (dr v) G> = <(dr v) w, G> for v in h; = <(dr)^T (v w), dh> for v in G (a diagonal product).
+        if (s == 0) R_->mass_derivative(w)->apply(v, z);
+        else R_->mass_derivative(v)->apply_transpose(w, z);
+    }
+
+private:
+    const LinearOperator& ratio() const { return part_ == MassFluxRatioPart::Flux ? *R_ : *P_; }
+    OpPtr at(OpPtr T, const std::vector<const Form*>& x) const
+    {
+        return std::make_shared<const detail::HeldAtPoint>(std::move(T), held_, std::vector<const Form*>{x[0], x[1]},
+                                                           std::vector<const Form*>{x[0], x[1], x[2]});
+    }
+    void check_second(int s, int t, const char* what) const
+    {
+        if (s < 0 || t < 0 || s > 2 || t > 2 || !has_second_derivative(s, t))
+            throw TypeError(name() + "::" + what + ": no second derivative in inputs " + std::to_string(s) + " and " +
+                            std::to_string(t));
+    }
+
+    DepthReconstruction recon_;
+    MassFluxRatioPart part_;
+    std::shared_ptr<Form> h_, F_;
+    std::shared_ptr<detail::HeldForms> held_;
+    std::shared_ptr<const MassFluxRatio> R_;
+    OpPtr P_;
+    std::vector<SpacePtr> in_;
+};
+
+} // namespace
+
+NaryPtr MassFluxRatio::node(const SpacePtr& fluxes, const MassFluxRatioOptions& options, MassFluxRatioPart part)
+{
+    return std::make_shared<const MassFluxRatioNode>(fluxes, options, part);
 }
 
 // ------------------------------------------------------------------ wall closure
