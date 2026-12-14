@@ -409,7 +409,13 @@ struct IxGrid {
     // 1: the plans hold the derivatives of the face densities in alpha
     // instead of the frozen weights (recon_derivative() on pencils; on
     // blocks the derivative terms of block_side() and its variants).
+    // 2 and 3 (pencils, no limiter): the derivative of the weights lam(v) in the
+    // densities v of the slots, contracted with the densities w of the form
+    // `wform` (2: sum_m dlam_m/dv_k w_m over k, the weights of the derivative
+    // of lam(v) . w in v) or applied to them (3: sum_k dlam_m/dv_k w_k over m);
+    // see IxWeights.
     int derivative = 0;
+    const Scalar* wform = nullptr; // ghosted local layout of alpha, bound per call
     int block = 0;
     int blk_dir = 0; // 1: Dumbser-Kaeser directional candidates (ExtrusionStencil::Directional), 2: sectors (Sector)
     int blk_L = 0;
@@ -419,6 +425,21 @@ struct IxGrid {
     int blk_h1 = 0, blk_h2 = 0; // offsets in blk of the indicator matrices of levels 1 and 2
     const Scalar* blk = nullptr;
     const int* blk_off = nullptr;
+};
+
+// The weights a frozen application gives the densities at each face
+// (IxGrid::derivative): 0 the frozen weights lam(alpha_ref); 1 the
+// derivative in the form at alpha_ref, lam + (dlam)^T alpha_ref; 2 the
+// derivative of the weights contracted with `with`, (dlam)^T with, so that
+// the application to a direction d of alpha_ref is the derivative of the
+// frozen application to `with` in alpha_ref along d; 3 the derivative of the
+// weights along `with`, (dlam) with, applied to a form x: the same number with
+// the roles of x and `with` exchanged. Modes 2 and 3 need pencil stencils, no
+// face bound, mixing ratio or reference state. `with` is read without exterior
+// values, as the frozen applications read their input.
+struct IxWeights {
+    int mode = 0;
+    const Form* with = nullptr;
 };
 
 class InteriorKernel {
@@ -441,12 +462,15 @@ public:
     // Matrix of alpha -> i_X alpha with the reconstruction weights frozen at
     // (X, alpha_ref), exterior values included; alpha_ref is ignored by the
     // centered reconstruction. Exterior values enter no entry; exterior_layout
-    // as for apply(). With derivative (no face bound or mixing ratio), the
-    // derivative in alpha at alpha_ref instead: the weights
-    // of each face density replaced by its derivative (IxGrid::derivative).
-    // The same for apply_frozen() and apply_transpose_in_form().
+    // as for apply(). With weights.mode 1 (no face bound or mixing ratio), the
+    // derivative in alpha at alpha_ref instead: the weights of each face
+    // density replaced by its derivative (IxGrid::derivative); modes 2 and 3
+    // as IxWeights. The same for apply_frozen() and apply_transpose_in_form().
+    // With Xdir, the upwind side from Xdir (with its exterior values) and the
+    // velocity from X without its exterior values (as make_plan() does), so
+    // that the result is linear in X too; `weights` as IxWeights.
     Mat assemble_in_form(const Form& X, const Form* alpha_ref, MatType type, bool exterior_layout = false,
-                         bool derivative = false) const;
+                         IxWeights weights = {}, const Form* Xdir = nullptr) const;
 
     // Matrix of X -> i_X alpha (centered reconstruction only), with the
     // exterior values of alpha and without those of X. With Xdir, any
@@ -493,7 +517,7 @@ public:
     // Matrix-free apply of the first matrix: y = A x, with the reconstruction
     // weights frozen at (X, alpha_ref); exterior_layout as for apply().
     void apply_frozen(const Form& X, const Form* alpha_ref, const Form& x, Form& y,
-                      bool exterior_layout = false, bool derivative = false) const;
+                      bool exterior_layout = false, IxWeights weights = {}, const Form* Xdir = nullptr) const;
 
     // Matrix-free transposes of the two matrices above: x = A^T y, computed
     // by scattering the same entries with atomics and summing the ghost
@@ -503,7 +527,7 @@ public:
     // X the input z.
     void apply_transpose_in_form(const Form& X, const Form* alpha_ref, const Form& y, Form& x,
                                  bool exterior_layout = false, const Form* Xdir = nullptr,
-                                 bool derivative = false) const;
+                                 IxWeights weights = {}) const;
     void apply_transpose_in_vector(const Form& alpha, const Form& y, Form& x) const;
 
     // The mixed operator alpha -> A(alpha)^T c, with A(alpha) the operator
@@ -521,8 +545,9 @@ public:
     // data; its transpose is apply_transpose_in_form(z, &alpha_ref, c, x,
     // false, &Xdir).
     void apply_mixed(const Form& Xdir, const Form& alpha_ref, const Form& alpha, const Form& c, Form& z,
-                     bool alpha_exterior = false) const;
-    [[nodiscard]] Mat assemble_mixed(const Form& Xdir, const Form& alpha_ref, const Form& c, MatType type) const;
+                     bool alpha_exterior = false, IxWeights weights = {}) const;
+    [[nodiscard]] Mat assemble_mixed(const Form& Xdir, const Form& alpha_ref, const Form& c, MatType type,
+                                     IxWeights weights = {}) const;
 
 private:
     // The grid with `range` set from alpha (WENO reconstructions only), and

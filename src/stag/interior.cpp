@@ -1625,6 +1625,29 @@ KOKKOS_INLINE_FUNCTION void recon_derivative(const IxGrid& g, Scalar eps, const 
     for (int m = 0; m < ix_slots; ++m) grad[m] = f.d[m];
 }
 
+// The derivative of the weights lam(v) of recon() in the densities v of the
+// slots (IxGrid::derivative 2 and 3), by forward-mode differentiation as in
+// recon_derivative(): with mode 2 contracted with the densities w,
+// out_k = sum_m dlam_m/dv_k w_m; with mode 3 applied to them,
+// out_m = sum_k dlam_m/dv_k w_k. The epsilon is held fixed; for the
+// piecewise-smooth rules it is the derivative of the branch the values select.
+KOKKOS_INLINE_FUNCTION void recon_weight_derivative(const IxGrid& g, Scalar eps, const IxCell& cell, Scalar u,
+                                                    const Scalar* w, int mode, Scalar* out)
+{
+    using D = Dual<ix_slots>;
+    IxCellT<D> dc;
+    static_cast<IxCellMeta&>(dc) = cell;
+    for (int m = 0; m < ix_slots; ++m) dc.v[m] = D::input(cell.v[m], m);
+    D lam[ix_slots];
+    recon(g, D(eps), dc, u, lam);
+    for (int m = 0; m < ix_slots; ++m) out[m] = 0;
+    for (int m = 0; m < ix_slots; ++m)
+        for (int k = 0; k < ix_slots; ++k) {
+            if (mode == 2) out[k] += lam[m].d[k] * w[m];
+            else out[m] += lam[m].d[k] * w[k];
+        }
+}
+
 KOKKOS_INLINE_FUNCTION Scalar dot6(const Scalar* a, const Scalar* b)
 {
     Scalar s = 0;
@@ -2140,7 +2163,13 @@ KOKKOS_INLINE_FUNCTION void make_plan(const IxGrid& g, const IxGroup& gr, const 
         // at the neighbours with the sixth-order correction).
         const Scalar ur = r == 0 ? P.ud[0] : P.ud[ucor(r)];
         density(g, d, c, t, A, AE, ma, P.cell[r]);
-        if (g.derivative)
+        if (g.derivative >= 2) {
+            // The densities of the contracted form, read as the frozen applications read their input.
+            const IxCell& cr = P.cell[r];
+            Scalar w[ix_slots];
+            for (int m = 0; m < ix_slots; ++m) w[m] = cr.aidx[m] >= 0 ? cr.ainv[m] * g.wform[cr.aidx[m]] : Scalar(0);
+            recon_weight_derivative(g, g.eps * g.scale[d.b][c] + eps_floor, cr, ur, w, g.derivative, P.lam[r]);
+        } else if (g.derivative)
             recon_derivative(g, g.eps * g.scale[d.b][c] + eps_floor, P.cell[r], ur, P.lam[r]);
         else
             recon(g, g.eps * g.scale[d.b][c] + eps_floor, P.cell[r], ur, P.lam[r]);
@@ -3598,6 +3627,44 @@ unsigned storage_of(unsigned F, Complex complex, int n) { return complex == Comp
 // Binds the carrier of a mixing-ratio reconstruction (if any) to g for one
 // call: its ghosted local values and exterior values, as device views for
 // Kokkos kernels or host arrays for assembly.
+// Sets IxGrid::derivative from `w` (see IxWeights) and binds the contracted
+// form, host or device, after the carrier is bound. `what` names the caller.
+struct WeightsAccess {
+    Vec v = nullptr;
+    bool host = false;
+    Kokkos::View<const PetscScalar*, MemSpace> dv;
+    const PetscScalar* hv = nullptr;
+    WeightsAccess(const IxWeights& w, IxGrid& g, bool host_, bool reference) : host(host_)
+    {
+        g.wform = nullptr;
+        if (w.mode == 0) return;
+        if (mixing(g) || (g.kind >= ReconWeno3 && g.bound != BoundNone))
+            throw TypeError("interior product: the derivative in the form needs a reconstruction without face bounds "
+                            "or mixing ratios");
+        g.derivative = w.mode;
+        if (w.mode < 2) return;
+        if (g.block || reference || !w.with)
+            throw TypeError("interior product: the derivative of the reconstruction weights needs pencil stencils, "
+                            "no reference state and a form to contract with");
+        v = w.with->local_vec();
+        if (host) {
+            DECLIB_PETSC(VecGetArrayRead(v, &hv));
+            g.wform = hv;
+        } else {
+            DECLIB_PETSC(VecGetKokkosView(v, &dv));
+            g.wform = dv.data();
+        }
+    }
+    ~WeightsAccess()
+    {
+        if (!v) return;
+        if (host) VecRestoreArrayRead(v, &hv);
+        else VecRestoreKokkosView(v, &dv);
+    }
+    WeightsAccess(const WeightsAccess&) = delete;
+    WeightsAccess& operator=(const WeightsAccess&) = delete;
+};
+
 struct CarrierAccess {
     Vec v = nullptr, ve = nullptr;
     bool host = false;
@@ -4457,18 +4524,13 @@ void InteriorKernel::add_boundary_traces(const Form& X, const Form& alpha, Form&
 }
 
 Mat InteriorKernel::assemble_in_form(const Form& X, const Form* alpha_ref, MatType type, bool exterior_layout,
-                                     bool derivative) const
+                                     IxWeights weights, const Form* Xdir) const
 {
     if (grid_.kind >= ReconWeno3 && !alpha_ref)
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     IxGrid gm = grid_for(alpha_ref);
-    if (derivative) {
-        if (mixing(gm) || (gm.kind >= ReconWeno3 && gm.bound != BoundNone))
-            throw TypeError("interior product: the derivative in the form needs a reconstruction without face bounds "
-                            "or mixing ratios");
-        gm.derivative = 1;
-    }
     CarrierAccess carrier_access(carrier_, gm, true, jinv_.get(), ind_.get());
+    WeightsAccess weights_access(weights, gm, true, reference_.kind != RefNone);
     ReferenceAccess reference_access(reference_, gm, true);
     bind_tables(gm, true);
     const IxGrid g = gm;
@@ -4490,6 +4552,7 @@ Mat InteriorKernel::assemble_in_form(const Form& X, const Form* alpha_ref, MatTy
         }
     } zero_guard{adm_, &zero};
     HostArrays h(X.local_vec(), alpha_ref ? alpha_ref->local_vec() : nullptr, mx_, ma_, mt_, X.exterior_vec(), aext);
+    HostArrays hd(Xdir ? Xdir->local_vec() : nullptr, nullptr, mx_, ma_, mt_, Xdir ? Xdir->exterior_vec() : nullptr);
     std::vector<PetscInt> ri, ci;
     std::vector<PetscScalar> v;
     // Adds coef * (reconstructed density) at a target, as matrix entries.
@@ -4516,7 +4579,8 @@ Mat InteriorKernel::assemble_in_form(const Form& X, const Form* alpha_ref, MatTy
                             const Scalar w = d.sign * tm;
                             if (g.block) {
                                 auto& B = *block_plan;
-                                make_block_plan(g, grp, d, c, p, h.x, h.xe, nullptr, nullptr, h.a, h.ae, h.mx, h.ma, B);
+                                make_block_plan(g, grp, d, c, p, h.x, h.xe, hd.x, hd.xe, h.a, h.ae,
+                                                h.mx, h.ma, B);
                                 for (int m = 0; m < B.ncell; ++m) {
                                     if (B.aidx[m] < 0) continue;
                                     const Scalar coef = w * block_form_coef(B, m);
@@ -4528,7 +4592,7 @@ Mat InteriorKernel::assemble_in_form(const Form& X, const Form* alpha_ref, MatTy
                                 continue;
                             }
                             IxPlan P;
-                            make_plan(g, grp, d, c, p, h.x, h.xe, nullptr, nullptr, h.a, h.ae, h.mx, h.ma, P);
+                            make_plan(g, grp, d, c, p, h.x, h.xe, hd.x, hd.xe, h.a, h.ae, h.mx, h.ma, P);
                             for (int r = 0; r < P.n; ++r) add(row, P.cell[r], P.lam[r], w * plan_form_coef(P, r));
                         }
                     }
@@ -4702,23 +4766,20 @@ struct TransposeTarget {
 } // namespace
 
 void InteriorKernel::apply_frozen(const Form& X, const Form* alpha_ref, const Form& x, Form& y, bool exterior_layout,
-                                  bool derivative) const
+                                  IxWeights weights, const Form* Xdir) const
 {
     if (grid_.kind >= ReconWeno3 && !alpha_ref)
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     IxGrid gm = grid_for(alpha_ref);
-    if (derivative) {
-        if (mixing(gm) || (gm.kind >= ReconWeno3 && gm.bound != BoundNone))
-            throw TypeError("interior product: the derivative in the form needs a reconstruction without face bounds "
-                            "or mixing ratios");
-        gm.derivative = 1;
-    }
     CarrierAccess carrier_access(carrier_, gm, false, jinv_.get(), ind_.get());
+    WeightsAccess weights_access(weights, gm, false, reference_.kind != RefNone);
     ReferenceAccess reference_access(reference_, gm, false);
     bind_tables(gm, false);
     const IxGrid g = gm;
     ReadView xv(X.local_vec()), av(alpha_ref ? alpha_ref->local_vec() : nullptr), inv(x.local_vec());
     ReadView xev(X.exterior_vec()), aev(alpha_ref ? alpha_ref->exterior_vec() : nullptr);
+    ReadView xdv(Xdir ? Xdir->local_vec() : nullptr), xdev(Xdir ? Xdir->exterior_vec() : nullptr);
+    const PetscScalar *xdir = xdv.data(), *xdire = xdev.data();
     ZeroLocal zero(adm_, exterior_layout && !aev.data());
     ReadView zv(zero.v);
     ReadView mxv(mx_), mav(ma_), mtv(mt_);
@@ -4746,7 +4807,7 @@ void InteriorKernel::apply_frozen(const Form& X, const Form* alpha_ref, const Fo
                         for (int dd = 0; dd < gr.ndir; ++dd) {
                             const IxDir& d = gr.dirs[dd];
                             BlockPlan P;
-                            make_block_plan(g, gr, d, c, p, xd, xe, nullptr, nullptr, ad, ae, mx, ma, P);
+                            make_block_plan(g, gr, d, c, p, xd, xe, xdir, xdire, ad, ae, mx, ma, P);
                             Scalar cq[5];
                             block_vel_coefs(
                                 P, [&](int m) { return P.aidx[m] >= 0 ? P.ainv[m] * in[P.aidx[m]] : Scalar(0); }, cq);
@@ -4775,7 +4836,7 @@ void InteriorKernel::apply_frozen(const Form& X, const Form* alpha_ref, const Fo
                     for (int dd = 0; dd < gr.ndir; ++dd) {
                         const IxDir& d = gr.dirs[dd];
                         IxPlan P;
-                        make_plan(g, gr, d, c, p, xd, xe, nullptr, nullptr, ad, ae, mx, ma, P);
+                        make_plan(g, gr, d, c, p, xd, xe, xdir, xdire, ad, ae, mx, ma, P);
                         Scalar val = 0;
                         for (int r = 0; r < P.n; ++r) val += plan_form_coef(P, r) * gather(P.cell[r], P.lam[r]);
                         acc += d.sign * tm * val;
@@ -4791,18 +4852,13 @@ void InteriorKernel::apply_frozen(const Form& X, const Form* alpha_ref, const Fo
 }
 
 void InteriorKernel::apply_transpose_in_form(const Form& X, const Form* alpha_ref, const Form& y, Form& x, bool exterior_layout,
-                                             const Form* Xdir, bool derivative) const
+                                             const Form* Xdir, IxWeights weights) const
 {
     if (grid_.kind >= ReconWeno3 && !alpha_ref)
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     IxGrid gm = grid_for(alpha_ref);
-    if (derivative) {
-        if (mixing(gm) || (gm.kind >= ReconWeno3 && gm.bound != BoundNone))
-            throw TypeError("interior product: the derivative in the form needs a reconstruction without face bounds "
-                            "or mixing ratios");
-        gm.derivative = 1;
-    }
     CarrierAccess carrier_access(carrier_, gm, false, jinv_.get(), ind_.get());
+    WeightsAccess weights_access(weights, gm, false, reference_.kind != RefNone);
     ReferenceAccess reference_access(reference_, gm, false);
     bind_tables(gm, false);
     const IxGrid g = gm;
@@ -4953,10 +5009,11 @@ void InteriorKernel::apply_transpose_in_vector(const Form& alpha, const Form& y,
 }
 
 void InteriorKernel::apply_mixed(const Form& Xdir, const Form& alpha_ref, const Form& alpha, const Form& c, Form& z,
-                                 bool alpha_exterior) const
+                                 bool alpha_exterior, IxWeights weights) const
 {
     IxGrid gm = grid_for(&alpha_ref);
     CarrierAccess carrier_access(carrier_, gm, false, jinv_.get(), ind_.get());
+    WeightsAccess weights_access(weights, gm, false, reference_.kind != RefNone);
     ReferenceAccess reference_access(reference_, gm, false);
     bind_tables(gm, false);
     const IxGrid g = gm;
@@ -5051,10 +5108,12 @@ void InteriorKernel::apply_mixed(const Form& Xdir, const Form& alpha_ref, const 
     out.finish(z.global_vec());
 }
 
-Mat InteriorKernel::assemble_mixed(const Form& Xdir, const Form& alpha_ref, const Form& c, MatType type) const
+Mat InteriorKernel::assemble_mixed(const Form& Xdir, const Form& alpha_ref, const Form& c, MatType type,
+                                   IxWeights weights) const
 {
     IxGrid gm = grid_for(&alpha_ref);
     CarrierAccess carrier_access(carrier_, gm, true, jinv_.get(), ind_.get());
+    WeightsAccess weights_access(weights, gm, true, reference_.kind != RefNone);
     ReferenceAccess reference_access(reference_, gm, true);
     bind_tables(gm, true);
     const IxGrid g = gm;

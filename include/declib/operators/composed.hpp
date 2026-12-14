@@ -364,6 +364,17 @@ using NaryPtr = std::shared_ptr<const NaryOperator>;
  * linearization in them). For schemes written as \f$T(u, q)\, w\f$ whose
  * skew-symmetry needs both \f$T\f$ and \f$T^\dagger\f$ at the same
  * coefficients.
+ *
+ * The linearizations of an interior product
+ * (InteriorProduct::linearization(),
+ * InteriorProduct::approximate_jacobian_left() with the sign switch, and
+ * their pairing adjoints), on coefficients without exterior values and
+ * without a reference state, mixing ratio or face bound, are lowered to
+ * the nodes of InteriorProduct::frozen_extrusion() of the coefficient
+ * expressions: the same values, read from the expressions instead of the
+ * held forms (which are then not written), with the derivatives of the
+ * frozen extrusion in the coefficients. Linearization::Approximate keeps
+ * only the derivative in @p w, as above.
  * @throws TypeError if a coefficient expression is not in its form's space
  *         or @p w not in the domain of @p T.
  */

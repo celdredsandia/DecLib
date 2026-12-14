@@ -11,6 +11,7 @@
 #include "declib/core/error.hpp"
 #include "declib/operators/composed.hpp"
 #include "detail/petsc.hpp"
+#include "operators/frozen_extrusion.hpp"
 
 namespace declib {
 
@@ -143,6 +144,14 @@ private:
 Expr frozen_apply(OpPtr T, const std::vector<std::pair<Form*, Expr>>& coefficients, const Expr& w, std::string name)
 {
     if (!T) throw Error("frozen_apply: null operator");
+    // Operators that are partial evaluations of a differentiable node become that node of the coefficients
+    // (the checks below then come from the node).
+    if (const auto* L = dynamic_cast<const detail::Lowerable*>(T.get())) {
+        bool fits = w && w.space()->same_type_as(*T->domain());
+        for (const auto& [form, e] : coefficients) fits = fits && form && e && e.space()->same_type_as(form->space());
+        if (fits)
+            if (auto lowered = L->lower(coefficients, w)) return *lowered;
+    }
     if (name.empty()) name = "frozen " + T->name();
     auto c = std::make_shared<Coefficients>();
     std::vector<SpacePtr> spaces;

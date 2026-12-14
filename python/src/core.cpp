@@ -1724,6 +1724,16 @@ PYBIND11_MODULE(_core, m)
         .def("derivative_in_form", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
             return keep(as_interior(B).derivative_in_form(*X.p, *a.p), {X.p, a.p, B.carrier, B.reference});
         })
+        .def("frozen_extrusion", [](const PyBilinear& B, const std::string& part, const PyExpr& s, const PyExpr& omega,
+                                    const PyExpr& a, const PyExpr& b) {
+            static const std::map<std::string, FrozenExtrusionPart> parts = {
+                {"value", FrozenExtrusionPart::Value},
+                {"transpose_in_velocity", FrozenExtrusionPart::TransposeInVelocity},
+                {"transpose_in_form", FrozenExtrusionPart::TransposeInForm}};
+            const auto it = parts.find(part);
+            if (it == parts.end()) throw TypeError("frozen_extrusion: unknown part '" + part + "'");
+            return PyExpr{(*as_interior(B).frozen_extrusion(it->second))({s.e, omega.e, a.e, b.e})};
+        })
         .def("linearization_lift", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
             return new_form(as_interior(B).linearization_lift(*X.p, *a.p));
         })

@@ -54,7 +54,22 @@ skip. And the local Jacobian of a Jacobian node is kept while the ids and
 states of the vectors of its point are unchanged, so Jacobians that copy
 their point (Python ones, `diagonal`) stay right. The exponent derivative
 of `pow`, `x^y log x`, is NaN at `x = 0`, where the kernel's first
-derivative takes 0. Steps 3-6 are left.
+derivative takes 0.
+
+Step 3 runs as four pull requests (3a to 3d). 3a (the frozen extrusion
+node) is done: `InteriorProduct::frozen_extrusion()` gives
+`E(s, omega; w, beta)` and its two transposes (in the velocity and in the
+form) as `NaryOperator`s with derivatives in all four inputs and second
+derivatives in every pair but `(omega, omega)`, on new kernel weight modes
+that contract the derivative of the weights with a form or apply it to
+one; `frozen_apply` of `linearization()`, of `approximate_jacobian_left()`
+with the sign switch and of their pairing adjoints lowers to these nodes,
+keeping its Picard linearization under `Approximate`. Two choices: the
+lowered node reads the coefficient expressions directly instead of copying
+them into the held forms (code that applies the held operator outside the
+graph no longer sees the graph's coefficients), and the weight derivative
+in `omega` exists on pencils only (blocks in 3c). Steps 3b-3d and 4-6 are
+left.
 
 Forms and multi-forms are treated alike by operators and solvers now
 (`MultiOperator` is a `LinearOperator`, a `NonlinearOperator` takes forms
@@ -696,7 +711,7 @@ Steps 2 to 5 are independent of each other.
    composite operators inlined, the Python adapters, `hessian_action` and
    `riesz`, the caches of section D.
 3. **Transport kernels.** The frozen extrusion node and the derivative of
-   `frozen_apply` coefficients through it; the complete, matrix-free
+   `frozen_apply` coefficients through it (3a, done); the complete, matrix-free
    velocity derivative (interior product, `TriskQ`, `MassFluxRatio`); the
    second-order dual type and second derivatives of the weights; the
    active-branch derivatives of face bounds, mixing ratios and limiters

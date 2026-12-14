@@ -3,6 +3,7 @@
 // Jacobian and Jacobian adjoint.
 #include "mapped_common.hpp"
 #include "operator_contract.hpp"
+#include "recon_spec.hpp"
 #include "stag/collocation_tables.hpp"
 #include "stag/hodge_sbp_tables.hpp"
 
@@ -1327,6 +1328,40 @@ TEST(Contract, PointwiseOperators)
                         check_linear_contract(G->jacobian(1, x, y), L("divide partial 1"));
                         check_linear_contract(diagonal(y.copy()), L("diagonal"));
                     }
+            }
+}
+
+TEST(Contract, FrozenExtrusionNode)
+{
+    // The derivatives of the frozen extrusion node E(s, omega; w, beta) and of its two transposes in every
+    // input, at velocities away from zero: linear operators with matrix-free transposes and assembly.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3, layout);
+                const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(n, Orientation::Twisted);
+                Form X = test::random_form(XS);
+                VecScale(X.global_vec(), 0.25);
+                VecShift(X.global_vec(), 1);
+                const Form w = test::random_form(XS), a = test::random_form(V), b = test::random_form(V);
+                for (const char* spec : {"upwind", "weno:5:jiang_shu:eps=1e-2"}) {
+                    ExtrusionScheme::Options o;
+                    test::apply_recon_spec(spec, o);
+                    const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
+                    const Form y = test::random_form(ip->range());
+                    const std::vector<const Form*> at[3] = {{&X, &a, &w, &b}, {&X, &a, &b, &y}, {&X, &a, &w, &y}};
+                    const FrozenExtrusionPart parts[3] = {FrozenExtrusionPart::Value,
+                                                          FrozenExtrusionPart::TransposeInVelocity,
+                                                          FrozenExtrusionPart::TransposeInForm};
+                    for (int p = 0; p < 3; ++p) {
+                        const auto E = ip->frozen_extrusion(parts[p]);
+                        for (int k = 0; k < 4; ++k)
+                            check_linear_contract(E->piecewise_derivative(k, at[p]),
+                                                  label(n, m, periodic,
+                                                        std::string("frozen extrusion ") + spec + " part " +
+                                                            std::to_string(p) + " input " + std::to_string(k)));
+                    }
+                }
             }
 }
 
