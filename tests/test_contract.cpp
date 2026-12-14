@@ -542,6 +542,16 @@ TEST(Contract, LimitedTransport)
                     const MixingRatio mr{&rho, -0.5, 0.5};
                     check_linear_contract(InteriorProduct::create(XS, V, scheme)->linearization(X, rho),
                                           base + " positive linearization");
+                    if (rb == RatioBounds::Local) {
+                        // The derivatives of the active branch of the face bound in both arguments.
+                        ExtrusionScheme::Options ox;
+                        test::apply_recon_spec("weno:5:jiang_shu:eps=1e-2", ox);
+                        ox.bound = FaceBound::Positive;
+                        ox.velocity_order = vo;
+                        const auto ipx = InteriorProduct::create(XS, V, ExtrusionScheme::create(ox));
+                        check_linear_contract(ipx->piecewise_jacobian_right(X, rho), base + " positive derivative in alpha");
+                        check_linear_contract(ipx->piecewise_jacobian_left(X, rho), base + " positive derivative in X");
+                    }
                     check_linear_contract(InteriorProduct::create(XS, V, scheme, mr)->linearization(X, a),
                                           base + " mixing-ratio linearization");
                     test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme), rho, base + " Lie derivative");
@@ -1391,16 +1401,25 @@ TEST(Contract, FrozenExtrusionNode)
                 VecScale(X.global_vec(), 0.25);
                 VecShift(X.global_vec(), 1);
                 const Form w = test::random_form(XS), a = test::random_form(V), b = test::random_form(V);
-                for (const char* spec : {"upwind", "weno:5:jiang_shu:eps=1e-2", "tanh:weno:5:z:eps=1e-2"}) {
-                    // "tanh:": a smooth switch, with a derivative in the side.
+                for (const char* spec : {"upwind", "weno:5:jiang_shu:eps=1e-2", "tanh:weno:5:z:eps=1e-2",
+                                         "positive:weno:5:jiang_shu:eps=1e-2"}) {
+                    // "tanh:": a smooth switch, with a derivative in the side; "positive:": a face bound at
+                    // velocity order 4, whose clip of the product correction reads the side.
                     std::string sp = spec;
-                    const bool smooth = sp.rfind("tanh:", 0) == 0;
+                    const bool smooth = sp.rfind("tanh:", 0) == 0, positive = sp.rfind("positive:", 0) == 0;
+                    if (positive && n == 3) continue; // 3D: FrozenExtrusion.FaceBounds (the cost of assembly)
                     if (smooth) sp = sp.substr(5);
+                    if (positive) sp = sp.substr(9);
                     ExtrusionScheme::Options o;
                     test::apply_recon_spec(sp, o);
                     if (smooth) {
                         o.upwind_switch = UpwindSwitch::Tanh;
                         o.switch_width = 0.5;
+                        o.velocity_order = 4;
+                    }
+                    if (positive) {
+                        o.bound = FaceBound::Positive;
+                        o.bound_kappa = 1.2;
                         o.velocity_order = 4;
                     }
                     const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::create(o));

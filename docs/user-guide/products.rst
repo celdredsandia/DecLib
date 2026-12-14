@@ -3139,9 +3139,11 @@ The other rules get the derivative of their active branch and keep the
 Picard Jacobian: the domain-mean epsilon of the presets (its derivative
 adds a dense rank-one term), the sharp or adaptive TENO cutoffs, the TVD
 limiters, MP5, PPM, the MP clip, THINC-BVD and the block limiter (branch
-selections); a face bound, a mixing ratio (other than that of an unbounded
-ratio reference) or a limiter that reads a reference throws ``TypeError``
-in ``derivative_in_form``. The epsilon is a constant, and the absolute
+selections), and the face bound on pencils (the positivity limiter and the
+clip of the product correction, also with an offset reference that the
+limiter reads; see :doc:`differentiation`); a face bound on blocks, a
+mixing ratio (other than that of an unbounded ratio reference) or a bounded
+ratio reference throws ``TypeError`` in ``derivative_in_form``. The epsilon is a constant, and the absolute
 values in the Z rules' :math:`\tau` (and in the global indicator of every
 block rule, including :math:`\beta_1`) have kinks where two indicators
 cross, where the derivative is that of one side.

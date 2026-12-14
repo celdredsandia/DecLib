@@ -186,9 +186,15 @@ TEST(Differentiability, InteriorProducts)
     ExtrusionScheme::Options bounded;
     test::apply_recon_spec("weno:5:z:eps=1e-6", bounded);
     bounded.bound = FaceBound::Positive;
+    // A face bound: the derivative of its active branch on pencils, none on blocks.
     const auto ipb = InteriorProduct::create(XS, V, ExtrusionScheme::create(bounded));
-    EXPECT_EQ(ipb->differentiability(1), Q::Approximate);
-    EXPECT_THROW((void)ipb->piecewise_jacobian_right(test::random_form(XS), test::random_form(V)), TypeError);
+    EXPECT_EQ(ipb->differentiability(0), Q::Piecewise);
+    EXPECT_EQ(ipb->differentiability(1), Q::Piecewise);
+    bounded.stencil = ExtrusionStencil::Block;
+    const auto ipk = InteriorProduct::create(XS, V, ExtrusionScheme::create(bounded));
+    EXPECT_EQ(ipk->differentiability(0), Q::Approximate);
+    EXPECT_EQ(ipk->differentiability(1), Q::Approximate);
+    EXPECT_THROW((void)ipk->piecewise_jacobian_right(test::random_form(XS), test::random_form(V)), TypeError);
 }
 
 TEST(Differentiability, PiecewiseJacobiansAwayFromSwitches)
