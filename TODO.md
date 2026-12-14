@@ -797,22 +797,8 @@ Done when: WENO5 measures fifth order for every degree in
 ## Scalar nodes and composed functionals
 
 - The TRiSK energy pairings and the cross pairing are not scalar leaves yet.
-- Second derivatives of nonlinear operators (`LieDerivative` with WENO,
-  user `NonlinearOperator`s), of `abs`, `min`, `max`, `atan2` and powers of
-  two forms are not available: the Jacobian of a derivative graph through
-  them is approximate (those terms dropped). `NonlinearOperator` needs
-  second-derivative methods for them (differentiable-operators plan,
-  section E).
-- `NaryOperator` has no Python subclass adapter yet; Python reaches it
-  through the derivative graphs and scalar scaling only.
-- `tangent` and `adjoint` rebuild a Jacobian node's local Jacobian at every
-  application; caching it per point would save work for operators whose
-  Jacobian is costly to form.
 - `integral` takes scalar 0-forms and n-forms only; bundle-valued forms are
   integrated component by component by the caller.
-- Each gradient builds the linearizer of the form graph afresh (as
-  `ComposedOperator::apply_jacobian_transpose` does); keeping one per
-  functional and kind would save its allocations in optimization loops.
 
 ## Value-wise operations
 
@@ -918,12 +904,12 @@ composed functionals, bilinear transposes, the exact first derivatives
 of the reconstruction weights, the report of exactness
 (`DerivativeQuality`, `differentiability`, `derivative_quality`), the
 `Piecewise` linearization kind, the derivative operators of
-`ComposedOperator` and the checks `check_adjoint` and
-`check_second_derivative` in the contract tests are in the library. Left,
-in the plan's order of work:
+`ComposedOperator`, the checks `check_adjoint` and
+`check_second_derivative` in the contract tests, second derivatives of
+nonlinear operators, `NaryOperator`s (also from Python) and every
+pointwise function, Hessian actions of functionals and Riesz
+representatives are in the library. Left, in the plan's order of work:
 
-- second derivatives of nonlinear operators, `NaryOperator`s and the
-  pointwise functions that have none;
 - the transport kernels: the frozen extrusion as a node with derivatives
   in its frozen point, a complete matrix-free derivative in the velocity,
   second derivatives of the weights, and the schemes that still refuse a

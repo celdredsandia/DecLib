@@ -512,6 +512,28 @@ private:
 // detail::InteriorKernel::add_boundary_fluxes): the d i_X term in one node,
 // since the fluxes need both t = i_X alpha and the inflow data of alpha.
 // Holds X by reference.
+// The zero second derivative of a node that is linear in its form (its
+// exterior values are data), or TypeError when it is not.
+void zero_second_derivative(const NonlinearOperator& op, Form& y)
+{
+    if (!op.has_second_derivative())
+        throw TypeError(op.name() + ": no second derivative (the interior product is not linear in the form)");
+    y.fill(0);
+}
+
+#define DECLIB_ZERO_SECOND_DERIVATIVE(LINEAR)                                                                   \
+    bool has_second_derivative() const noexcept override { return LINEAR; }                                    \
+    void apply_second_derivative(const Form&, const Form&, const Form&, Form& y) const override                \
+    {                                                                                                           \
+        zero_second_derivative(*this, y);                                                                       \
+    }                                                                                                           \
+    void apply_second_derivative_transpose(const Form&, const Form&, const Form&, Form& z) const override      \
+    {                                                                                                           \
+        zero_second_derivative(*this, z);                                                                       \
+    }                                                                                                           \
+    using NonlinearOperator::apply_second_derivative;                                                           \
+    using NonlinearOperator::apply_second_derivative_transpose;
+
 class DualFluxDivergence final : public NonlinearOperator {
 public:
     DualFluxDivergence(const Form& X, SpacePtr space, std::shared_ptr<const InteriorProduct> ik, OpPtr d)
@@ -551,6 +573,7 @@ public:
         if (!has_piecewise_jacobian()) return NonlinearOperator::piecewise_jacobian(alpha);
         return (needs_boundary_fluxes(alpha) ? d_ + closure_ : d_) * ik_->derivative_in_form(*X_, alpha);
     }
+    DECLIB_ZERO_SECOND_DERIVATIVE(ik_->is_linear_in_right())
     std::string name() const override { return "d i_X (cut cells)"; }
 
 private:
@@ -590,6 +613,7 @@ public:
     {
         return std::make_shared<const DerivativeWithExterior>(needs_boundary_fluxes(alpha) ? d_ + trace_ : d_);
     }
+    DECLIB_ZERO_SECOND_DERIVATIVE(true)
     std::string name() const override { return d_->name() + " (cut cells)"; }
 
 private:
@@ -689,6 +713,7 @@ public:
         if (!has_piecewise_jacobian()) return NonlinearOperator::piecewise_jacobian(alpha);
         return std::make_shared<const DualInteriorJacobian>(*X_, alpha, dnode_, ik1_, true);
     }
+    DECLIB_ZERO_SECOND_DERIVATIVE(ik1_->is_linear_in_right())
     std::string name() const override { return "i_X d (cut cells)"; }
 
 private:
@@ -890,6 +915,7 @@ public:
     }
     OpPtr jacobian(const Form& m) const override { return std::make_shared<const AdjointFiberLinear>(data_, m); }
     bool has_exact_jacobian() const noexcept override { return data_->ik_->scheme().is_linear_in_form(); }
+    DECLIB_ZERO_SECOND_DERIVATIVE(data_->ik_->scheme().is_linear_in_form())
     std::string name() const override { return "-K_m^dagger u"; }
 
 private:
@@ -2204,6 +2230,34 @@ OpPtr LieDerivative::approximate_jacobian(const Form& alpha) const
 {
     check(alpha);
     return G_->jacobian(alpha, Linearization::Approximate);
+}
+
+bool LieDerivative::has_second_derivative() const noexcept
+{
+    const DerivativeQuality q = differentiability(2);
+    return q == DerivativeQuality::Exact || q == DerivativeQuality::Piecewise;
+}
+
+Linearization LieDerivative::second_kind() const noexcept
+{
+    return differentiability(2) == DerivativeQuality::Exact ? Linearization::Exact : Linearization::Piecewise;
+}
+
+void LieDerivative::apply_second_derivative(const Form& alpha, const Form& v1, const Form& v2, Form& y) const
+{
+    if (!has_second_derivative())
+        throw TypeError(name() + "::apply_second_derivative: no second derivative (has_second_derivative() is false)");
+    check(alpha);
+    G_->apply_second_derivative(alpha, v1, v2, y, second_kind());
+}
+
+void LieDerivative::apply_second_derivative_transpose(const Form& alpha, const Form& v, const Form& w, Form& z) const
+{
+    if (!has_second_derivative())
+        throw TypeError(name() +
+                        "::apply_second_derivative_transpose: no second derivative (has_second_derivative() is false)");
+    check(alpha);
+    G_->apply_second_derivative_transpose(alpha, v, w, z, second_kind());
 }
 
 void LieDerivative::apply_jacobian(const Form& alpha, const Form& v, Form& y) const

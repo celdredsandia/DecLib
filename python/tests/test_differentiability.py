@@ -125,3 +125,235 @@ def test_derivative_operators_and_checks():
     # A linear operator.
     d1 = dl.ExteriorDerivative(V0)
     assert dl.check_adjoint(d1, random_form(V0, 20), random_form(d1.range, 21)) < 1e-14
+
+
+def _arr(f):
+    return f.vec.getArray(readonly=True)
+
+
+def _set(f, a):
+    f.vec.setArray(a)
+
+
+def _quadratic(r):
+    return sum(r[i] < 1e-12 or r[i - 1] / r[i] > 3.5 for i in range(1, len(r))) >= len(r) - 2
+
+
+class Cube(dl.NonlinearOperator):
+    """F(x) = x^3 on 0-forms, with its second derivatives."""
+
+    def __init__(self, V):
+        self.domain = self.range = V
+
+    def apply(self, x, y):
+        _set(y, _arr(x) ** 3)
+
+    def jacobian(self, x):
+        d = x.copy()
+        _set(d, 3 * _arr(x) ** 2)
+        return dl.diagonal(d)
+
+    def apply_second_derivative(self, x, v1, v2, y):
+        _set(y, 6 * _arr(x) * _arr(v1) * _arr(v2))
+
+    def apply_second_derivative_transpose(self, x, v, w, z):
+        _set(z, 6 * _arr(x) * _arr(v) * _arr(w))
+
+
+class Square(dl.NonlinearOperator):
+    """F(x) = x^2 on 0-forms, without second derivatives."""
+
+    def __init__(self, V):
+        self.domain = self.range = V
+
+    def apply(self, x, y):
+        _set(y, _arr(x) ** 2)
+
+    def jacobian(self, x):
+        d = x.copy()
+        _set(d, 2 * _arr(x))
+        return dl.diagonal(d)
+
+
+class SquareTimes(dl.NaryOperator):
+    """G(a, b) = a^2 b on 0-forms, with its second derivatives."""
+
+    def __init__(self, V):
+        self.inputs, self.range = (V, V), V
+
+    def apply(self, x, y):
+        _set(y, _arr(x[0]) ** 2 * _arr(x[1]))
+
+    def is_linear_in(self, s):
+        return s == 1
+
+    def derivative(self, s, x):
+        d = x[0].copy()
+        a, b = _arr(x[0]), _arr(x[1])
+        _set(d, 2 * a * b if s == 0 else a**2)
+        return dl.diagonal(d)
+
+    def apply_second_derivative(self, s, t, x, v, u, y):
+        a, b = _arr(x[0]), _arr(x[1])
+        if s == 1 and t == 1:
+            _set(y, 0 * a)
+        elif s == 0 and t == 0:
+            _set(y, 2 * b * _arr(v) * _arr(u))
+        else:
+            _set(y, 2 * a * _arr(v) * _arr(u))
+
+    def apply_second_derivative_transpose(self, s, t, x, v, w, z):
+        a, b = _arr(x[0]), _arr(x[1])
+        if s == 1 and t == 1:
+            _set(z, 0 * a)
+        elif s == 0 and t == 0:
+            _set(z, 2 * b * _arr(v) * _arr(w))
+        else:
+            _set(z, 2 * a * _arr(v) * _arr(w))
+
+
+class Product(dl.NaryOperator):
+    """G(a, b) = a b on 0-forms: bilinear, so the default second derivatives apply."""
+
+    def __init__(self, V):
+        self.inputs, self.range = (V, V), V
+
+    def apply(self, x, y):
+        _set(y, _arr(x[0]) * _arr(x[1]))
+
+    def is_linear_in(self, s):
+        return True
+
+    def derivative(self, s, x):
+        return dl.diagonal(x[1 - s].copy())
+
+
+def _point(G, seeds):
+    x, v, u = (dl.MultiForm(G.domain_space) for _ in range(3))
+    for i in range(G.num_arguments):
+        V = G.domains[i]
+        x[i], v[i], u[i] = positive_form(V, seeds + i), random_form(V, seeds + 10 + i), random_form(V, seeds + 20 + i)
+    w = dl.MultiForm(G.range_space)
+    w[0] = random_form(G.range, seeds + 30)
+    return x, v, u, w
+
+
+def test_second_derivatives_of_pointwise_nodes():
+    V0 = manifold(2, 6).space(0, dl.Orientation.STRAIGHT)
+    f, g = dl.Expr.argument(V0, "f"), dl.Expr.argument(V0, "g")
+    smooth = dl.ComposedOperator(pw.atan2(f, g) + pw.pow(f, g), [f, g])
+    assert smooth.derivative_quality(2) == Q.EXACT
+    assert smooth.derivative_quality(3) == Q.EXACT
+    x, v, u, w = _point(smooth, 40)
+    r, sym = dl.check_second_derivative(smooth, x, v, u, w)
+    assert sym < 1e-12
+    assert _quadratic(r)
+    kinks = dl.ComposedOperator(pw.abs(f - 1.0) * f + pw.max(f, g) * g, [f, g])
+    assert kinks.derivative_quality(2) == Q.PIECEWISE
+    r, sym = dl.check_second_derivative(kinks, x, v, u, w, h0=1e-7, kind=dl.Linearization.PIECEWISE)
+    assert sym < 1e-12
+    # D^2 G[v, u] against the transpose: <w, D^2 G[v, u]> = <(D^2 G[v])^T w, u>.
+    y, z = dl.MultiForm(smooth.range_space), dl.MultiForm(smooth.domain_space)
+    smooth.apply_second_derivative(x, v, u, y)
+    smooth.apply_second_derivative_transpose(x, v, w, z)
+    assert abs(y.vec.dot(w.vec) - z.vec.dot(u.vec)) < 1e-12 * (1 + abs(y.vec.dot(w.vec)))
+    assert np.array_equal(_arr(pw.sign(random_form(V0, 1))), np.sign(_arr(random_form(V0, 1))))
+    assert dl.PointwiseMap(V0, "abs").has_second_derivative
+    assert dl.PointwiseMap(V0, "step").differentiability(1) == Q.PIECEWISE
+
+
+def test_python_nonlinear_second_derivatives():
+    V0 = manifold(2, 6).space(0, dl.Orientation.STRAIGHT)
+    F = Cube(V0)
+    assert F.has_second_derivative
+    assert F.differentiability(2) == Q.EXACT
+    x, v, u, w = positive_form(V0, 1), random_form(V0, 2), random_form(V0, 3), random_form(V0, 4)
+    r, sym = F.check_second_derivative(x, v, u, w)
+    assert sym < 1e-12 and _quadratic(r)
+    f = dl.Expr.argument(V0, "f")
+    G = dl.ComposedOperator(F(f) * pw.exp(f), [f])
+    assert G.derivative_quality(2) == Q.EXACT
+    y = V0.zeros()
+    G.apply_second_derivative(x, v, u, y)
+    r, sym = dl.check_second_derivative(G, x, v, u, w)
+    assert sym < 1e-12 and _quadratic(r)
+    # Without second-derivative methods: no exact second derivative, and the graph says so.
+    S = Square(V0)
+    assert not S.has_second_derivative
+    assert S.differentiability(2) == Q.NONE
+    with pytest.raises(TypeError):
+        S.apply_second_derivative(x, v, u, y)
+    H = dl.ComposedOperator(S(f) * f, [f])
+    assert H.derivative_quality(1) == Q.EXACT
+    assert H.derivative_quality(2) != Q.EXACT
+    with pytest.raises(Exception):
+        H.apply_second_derivative(x, v, u, y)
+    # C++ operators through the base class.
+    P = dl.PointwiseMap(V0, "exp")
+    assert P.has_second_derivative
+    r, sym = P.check_second_derivative(x, v, u, w)
+    assert sym < 1e-12 and _quadratic(r)
+
+
+def test_python_nary_operators():
+    V0 = manifold(2, 6).space(0, dl.Orientation.STRAIGHT)
+    f, g = dl.Expr.argument(V0, "f"), dl.Expr.argument(V0, "g")
+    for op in (SquareTimes(V0), Product(V0)):
+        assert op.has_second_derivative(0, 1)
+        G = dl.ComposedOperator(pw.exp(op(f, g)) + op(f, f), [f, g])
+        assert G.derivative_quality(1) == Q.EXACT
+        assert G.derivative_quality(2) == Q.EXACT
+        x, v, u, w = _point(G, 50)
+        # The node evaluates.
+        y = G(x)
+        a, b = _arr(x[0]), _arr(x[1])
+        ref = (a**2 * b if isinstance(op, SquareTimes) else a * b)
+        same = (a**3 if isinstance(op, SquareTimes) else a * a)
+        assert np.allclose(_arr(y[0]), np.exp(ref) + same)
+        assert dl.check_adjoint(G, x, v, w) < 1e-12
+        r, sym = dl.check_second_derivative(G, x, v, u, w)
+        assert sym < 1e-12 and _quadratic(r)
+    with pytest.raises(TypeError):
+        SquareTimes(V0)(f)
+    # Square in input 0 of a node linear in input 1 only: no default second derivative.
+
+    class Plain(SquareTimes):
+        apply_second_derivative = dl.NaryOperator.apply_second_derivative
+        apply_second_derivative_transpose = dl.NaryOperator.apply_second_derivative_transpose
+
+    p = Plain(V0)
+    assert not p.has_second_derivative(0, 0)
+    assert p.has_second_derivative(1, 1)
+    assert dl.ComposedOperator(p(f, g), [f, g]).derivative_quality(2) != Q.EXACT
+
+
+def test_hessian_actions_and_riesz():
+    V0 = manifold(2, 6).space(0, dl.Orientation.STRAIGHT)
+    u = dl.Expr.argument(V0, "u")
+    ip = dl.InnerProduct(V0)
+    # A quadratic functional: the Hessian action is the star of v, its Riesz representative v.
+    F = dl.ComposedFunctional(0.5 * dl.inner(u, u), [u])
+    x, v = positive_form(V0, 1), random_form(V0, 2)
+    h = V0.dual_space().zeros()
+    F.hessian_action(x, v, h)
+    r = ip.riesz(h)
+    d = r.copy()
+    d -= v
+    assert d.norm("max") < 1e-12
+    # Nonlinear: the Hessian action is the derivative of the gradient.
+    E = dl.ComposedFunctional(dl.inner(pw.exp(u), u) + dl.integral(u) ** 2, [u])
+    E.hessian_action(x, v, h)
+    g0, g1 = V0.dual_space().zeros(), V0.dual_space().zeros()
+    eps = 1e-6
+    xp, xm = x.copy(), x.copy()
+    xp.axpy(eps, v)
+    xm.axpy(-eps, v)
+    E.gradient(xp, g1)
+    E.gradient(xm, g0)
+    g1 -= g0
+    assert np.allclose(_arr(h), _arr(g1) * 0.5 / eps, rtol=1e-6, atol=1e-8)
+    # The covector form: c = signs of the pairing applied to h; riesz takes either.
+    c = V0.zeros()
+    E.hessian_covector(x, v, c)
+    r1, r2 = ip.riesz(h), dl.riesz(c, ip)
+    assert np.allclose(_arr(r1), _arr(r2), rtol=1e-10, atol=1e-12)

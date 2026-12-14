@@ -689,6 +689,26 @@ class InnerProduct:
     def __call__(self, a: Form, b: Form) -> float:
         return self._impl.inner(a._impl, b._impl)
 
+    def riesz(self, c: Form, r: Form | None = None) -> Form:
+        """The Riesz representative :math:`r` of a covector or dual form :math:`c`: :math:`(r, u) = c(u)` for every :math:`u`.
+
+        ``c`` is a coefficient covector in ``space`` (:math:`c(u) = c \\cdot u`, as
+        :meth:`~declib.composed.ComposedFunctional.covector` gives) or a form of the dual space
+        (:math:`c(u) = \\langle u, c \\rangle`, as :meth:`~declib.composed.ComposedFunctional.gradient`
+        gives); :math:`r = \\star^{-1} c` with the signs of the pairing. Writes into ``r`` when given and
+        returns it. The inverse star is diagonal for the diagonal star and a Krylov solve otherwise. See
+        :cpp:func:`declib::InnerProduct::riesz`.
+        """
+        if r is None:
+            return Form._from_impl(self.space, self._impl.riesz(c._impl))
+        self._impl.riesz_into(c._impl, r._impl)
+        return r
+
+
+def riesz(c: Form, inner_product: InnerProduct) -> Form:
+    """The Riesz representative of ``c`` in ``inner_product`` (:meth:`InnerProduct.riesz`)."""
+    return inner_product.riesz(c)
+
 
 class Trace(LinearOperator):
     """The trace :math:`\\operatorname{tr} : \\Lambda^k(M) \\to \\Lambda^k(\\partial M)`.
@@ -2249,7 +2269,81 @@ class NonlinearOperator:
             return DerivativeQuality.APPROXIMATE if self.has_approximate_jacobian else DerivativeQuality.NONE
         if self.structure in (Structure.LINEAR, Structure.AFFINE, Structure.CONSTANT):
             return DerivativeQuality.EXACT
+        if order == 2 and self.has_second_derivative:
+            first = self.differentiability(1)
+            return DerivativeQuality.EXACT if first == DerivativeQuality.EXACT else DerivativeQuality.PIECEWISE
         return DerivativeQuality.NONE
+
+    @property
+    def has_second_derivative(self) -> bool:
+        """Whether :meth:`apply_second_derivative` and :meth:`apply_second_derivative_transpose` are available.
+
+        Default: true when a subclass implements :meth:`apply_second_derivative`, or for linear,
+        affine and constant structures (whose second derivative is zero). See
+        :cpp:func:`declib::NonlinearOperator::has_second_derivative`.
+        """
+        from declib.composed import Structure
+
+        impl = getattr(self, "_impl", None)
+        if impl is not None and hasattr(impl, "has_second_derivative"):
+            return impl.has_second_derivative()
+        if type(self).apply_second_derivative is not NonlinearOperator.apply_second_derivative:
+            return True
+        return self.structure in (Structure.LINEAR, Structure.AFFINE, Structure.CONSTANT)
+
+    def apply_second_derivative(self, x: Form, v1: Form, v2: Form, y: Form) -> None:
+        """The second derivative :math:`y = D^2 F(x)[v_1, v_2]`, symmetric in :math:`v_1` and :math:`v_2`.
+
+        Exact where the Jacobian is, of the active branch otherwise. A Python subclass implements
+        it together with :meth:`apply_second_derivative_transpose` to be twice differentiable in
+        composed operators. Raises ``TypeError`` when :attr:`has_second_derivative` is false. See
+        :cpp:func:`declib::NonlinearOperator::apply_second_derivative`.
+        """
+        impl = getattr(self, "_impl", None)
+        if impl is not None and hasattr(impl, "apply_second_derivative"):
+            impl.apply_second_derivative(x._impl, v1._impl, v2._impl, y._impl)
+            return
+        self._zero_second_derivative(y, "apply_second_derivative")
+
+    def apply_second_derivative_transpose(self, x: Form, v: Form, w: Form, z: Form) -> None:
+        """The second-order adjoint product :math:`z = (D^2 F(x)[v])^T w`.
+
+        ``w`` is in ``range`` and ``z`` in ``domain``, with
+        :math:`\\langle z, u \\rangle = \\langle w, D^2 F(x)[v, u] \\rangle` for every ``u``. See
+        :cpp:func:`declib::NonlinearOperator::apply_second_derivative_transpose`.
+        """
+        impl = getattr(self, "_impl", None)
+        if impl is not None and hasattr(impl, "apply_second_derivative_transpose"):
+            impl.apply_second_derivative_transpose(x._impl, v._impl, w._impl, z._impl)
+            return
+        self._zero_second_derivative(z, "apply_second_derivative_transpose")
+
+    def _zero_second_derivative(self, y: Form, what: str) -> None:
+        from declib.composed import Structure
+
+        if self.structure not in (Structure.LINEAR, Structure.AFFINE, Structure.CONSTANT):
+            raise TypeError(f"{getattr(self, 'name', type(self).__name__)}: {what}: no second derivative")
+        y.fill(0.0)
+
+    def check_second_derivative(self, x: Form, v: Form, u: Form, w: Form, h0: float = 1e-2, n: int = 6,
+                                kind=None) -> tuple[list[float], float]:
+        """Taylor test and symmetry test of :meth:`apply_second_derivative_transpose` at ``x``.
+
+        Returns ``(remainders, symmetry)`` as :func:`declib.composed.check_second_derivative`: the
+        remainders fall by about 4 per halving of ``h``, the symmetry is round-off. ``kind`` is
+        ``EXACT`` (default) or ``PIECEWISE``. See :cpp:func:`declib::check_second_derivative`.
+        """
+        from declib.composed import Linearization
+
+        kind = Linearization.EXACT if kind is None else Linearization(kind)
+        impl = getattr(self, "_impl", None)
+        if not isinstance(impl, _core.NonlinearOperator):
+            impl = _core.NonlinearOperator.from_python(self, self.domain._impl, self.range._impl)
+        if self._multi_args(x) if hasattr(self, "_multi_args") else False:
+            r, sym = impl.check_second_derivative_multi(x._impl, v._impl, u._impl, w._impl, h0, n, kind.value)
+        else:
+            r, sym = impl.check_second_derivative(x._impl, v._impl, u._impl, w._impl, h0, n, kind.value)
+        return list(r), sym
 
     @property
     def has_approximate_jacobian(self) -> bool:
@@ -2491,6 +2585,20 @@ class _CoreNonlinear(NonlinearOperator):
             self._impl.apply_jacobian_transpose_multi(x._impl, w._impl, z._impl)
         else:
             self._impl.apply_jacobian_transpose(x._impl, w._impl, z._impl)
+
+    def apply_second_derivative(self, x, v1, v2, y) -> None:
+        """:math:`y = D^2 F(x)[v_1, v_2]` on forms or on multi-forms."""
+        if self._multi_args(x):
+            self._impl.apply_second_derivative_multi(x._impl, v1._impl, v2._impl, y._impl)
+        else:
+            self._impl.apply_second_derivative(x._impl, v1._impl, v2._impl, y._impl)
+
+    def apply_second_derivative_transpose(self, x, v, w, z) -> None:
+        """:math:`z = (D^2 F(x)[v])^T w` on forms or on multi-forms."""
+        if self._multi_args(x):
+            self._impl.apply_second_derivative_transpose_multi(x._impl, v._impl, w._impl, z._impl)
+        else:
+            self._impl.apply_second_derivative_transpose(x._impl, v._impl, w._impl, z._impl)
 
     def check_jacobian(self, x, v, h0: float = 1e-2, n: int = 6, kind=None) -> list[float]:
         """Taylor remainders; on multi-forms, ``kind`` (a :class:`~declib.composed.Linearization`) picks the linearization."""
@@ -3113,6 +3221,14 @@ class Functional:
     def gradient(self, x: Form, g: Form) -> None:
         """Write :math:`\\delta\\mathcal{F}/\\delta x` into ``g``."""
         raise NotImplementedError
+
+    def hessian_action(self, x: Form, v: Form, h: Form) -> None:
+        """Write the Hessian action :math:`D^2\\mathcal{F}(x)[v, \\cdot]` into ``h``, in ``domain.dual_space()``.
+
+        The derivative of :meth:`gradient` in the direction ``v``. Raises ``TypeError`` by default.
+        See :cpp:func:`declib::Functional::hessian_action`.
+        """
+        raise TypeError(f"{type(self).__name__}: no Hessian action")
 
 
 def _materials(materials: dict[int, Material] | None) -> dict:

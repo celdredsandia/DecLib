@@ -232,4 +232,32 @@ Scalar InnerProduct::operator()(const Form& alpha, const Form& beta) const
     return r;
 }
 
+void InnerProduct::riesz(const Form& c, Form& r) const
+{
+    if (!r.space().same_type_as(*space_)) throw TypeError("InnerProduct::riesz: the result must be in the space");
+    const bool covector = c.space().same_type_as(*space_);
+    if (!covector && !c.space().same_type_as(*space_->dual_space()))
+        throw TypeError("InnerProduct::riesz: " + to_string(c.type()) + " is neither a covector of " +
+                        to_string(space_->type()) + " nor a form of its dual space");
+    // M itself carries the pairing signs (s M is the symmetric one): the default Krylov method.
+    if (!inverse_mass_) inverse_mass_ = inverse(mass_);
+    if (!covector) {
+        inverse_mass_->apply(c, r);
+        return;
+    }
+    // g = s c, a dual form with the coefficients of c indexed like those of space().
+    Form g = space_->dual_space()->zeros();
+    DECLIB_PETSC(VecPointwiseMult(g.global_vec(), signs_, c.global_vec()));
+    inverse_mass_->apply(g, r);
+}
+
+Form InnerProduct::riesz(const Form& c) const
+{
+    Form r = space_->zeros();
+    riesz(c, r);
+    return r;
+}
+
+Form riesz(const Form& c, const InnerProduct& inner_product) { return inner_product.riesz(c); }
+
 } // namespace declib

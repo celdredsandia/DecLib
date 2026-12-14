@@ -32,7 +32,29 @@ including cut cells; abs, min, max), the derivative operators of
 on the way: `derivative_in_form` holds a domain-mean epsilon fixed, which is
 not the derivative of any branch, so schemes with `EpsilonScale::DomainMean`
 (the WENO3/WENO5 presets, and the WENO5 fallback of MP5 and PPM next to
-walls) report `Approximate`, not `Piecewise`. Steps 2-6 are left.
+walls) report `Approximate`, not `Piecewise`.
+
+Step 2 (second derivatives of the remaining nodes) is done:
+`has_second_derivative()`, `apply_second_derivative()` and
+`apply_second_derivative_transpose()` on `NonlinearOperator` (forms and
+multi-forms) and per pair of inputs on `NaryOperator`, so the Jacobian
+nodes of derivative graphs are differentiable; `abs`, `min` and `max` with
+their active-branch second derivatives (through the new pointwise `sign`
+and `step`), `atan2` and powers of two forms as expressions;
+`ComposedOperator::apply_second_derivative(_transpose)`;
+`ComposedFunctional::hessian_action` and `hessian_covector`;
+`InnerProduct::riesz`; Python subclasses twice differentiable and a Python
+`NaryOperator`; the caches of section D; second derivatives in
+`check_nonlinear_contract`. Two choices differ from the text below. The
+composite operators (`LieDerivative`, operators made from composed graphs,
+`PointwiseMap`) get their second derivatives from the derivative operators
+of their own graph instead of being inlined: a Lie derivative refreshes its
+velocity and reference state before each use, which an inlined copy would
+skip. And the local Jacobian of a Jacobian node is kept while the ids and
+states of the vectors of its point are unchanged, so Jacobians that copy
+their point (Python ones, `diagonal`) stay right. The exponent derivative
+of `pow`, `x^y log x`, is NaN at `x = 0`, where the kernel's first
+derivative takes 0. Steps 3-6 are left.
 
 Forms and multi-forms are treated alike by operators and solvers now
 (`MultiOperator` is a `LinearOperator`, a `NonlinearOperator` takes forms
@@ -668,7 +690,7 @@ Steps 2 to 5 are independent of each other.
    `check_adjoint`, `check_second_derivative`, `check_bilinear_contract`
    and the contract tests for every operator; the convenience operators of
    section D; `differentiation.rst` started.
-2. **Second derivatives of the remaining nodes.** The second-derivative
+2. **Second derivatives of the remaining nodes** (done). The second-derivative
    methods on `NonlinearOperator` and `NaryOperator`, differentiable
    Jacobian nodes, `atan2` and powers of two forms as expressions,
    composite operators inlined, the Python adapters, `hessian_action` and

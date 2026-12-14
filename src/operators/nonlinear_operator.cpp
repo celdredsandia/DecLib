@@ -17,6 +17,13 @@ thread_local const void* active_space = nullptr;
 thread_local const void* active_apply = nullptr;
 thread_local const void* active_jacobian = nullptr;
 thread_local const void* active_piecewise = nullptr;
+thread_local const void* active_second = nullptr;
+thread_local const void* active_second_transpose = nullptr;
+
+bool linear_structure(Structure s)
+{
+    return s == Structure::Linear || s == Structure::Affine || s == Structure::Constant;
+}
 
 class Reentry {
 public:
@@ -204,6 +211,23 @@ public:
         return order <= 0 ? DerivativeQuality::Exact : G_->derivative_quality(order);
     }
     Structure structure() const noexcept override { return G_->structure(); }
+    bool has_second_derivative() const noexcept override
+    {
+        const DerivativeQuality q = G_->derivative_quality(2);
+        return q == DerivativeQuality::Exact || q == DerivativeQuality::Piecewise;
+    }
+    void apply_second_derivative(const MultiForm& x, const MultiForm& v1, const MultiForm& v2,
+                                 MultiForm& y) const override
+    {
+        G_->apply_second_derivative(x, v1, v2, y, second_kind());
+    }
+    void apply_second_derivative_transpose(const MultiForm& x, const MultiForm& v, const MultiForm& w,
+                                           MultiForm& z) const override
+    {
+        G_->apply_second_derivative_transpose(x, v, w, z, second_kind());
+    }
+    using NonlinearOperator::apply_second_derivative;
+    using NonlinearOperator::apply_second_derivative_transpose;
     void apply_jacobian(const MultiForm& x, const MultiForm& v, MultiForm& y) const override
     {
         G_->apply_jacobian(x, v, y);
@@ -217,6 +241,10 @@ public:
     std::string name() const override { return G_->name(); }
 
 private:
+    Linearization second_kind() const
+    {
+        return G_->derivative_quality(2) == DerivativeQuality::Exact ? Linearization::Exact : Linearization::Piecewise;
+    }
     ComposedPtr G_;
 };
 
@@ -355,10 +383,78 @@ MultiOpPtr NonlinearOperator::piecewise_jacobian(const MultiForm& x) const
 DerivativeQuality NonlinearOperator::differentiability(int order) const noexcept
 {
     if (order <= 0) return DerivativeQuality::Exact;
-    if (order == 1) return quality_of(has_exact_jacobian(), has_piecewise_jacobian(), has_approximate_jacobian());
-    const Structure s = structure();
-    if (s == Structure::Linear || s == Structure::Affine || s == Structure::Constant) return DerivativeQuality::Exact;
+    const DerivativeQuality q1 = quality_of(has_exact_jacobian(), has_piecewise_jacobian(), has_approximate_jacobian());
+    if (order == 1) return q1;
+    if (linear_structure(structure())) return DerivativeQuality::Exact;
+    if (order == 2 && has_second_derivative())
+        return q1 == DerivativeQuality::Exact ? DerivativeQuality::Exact : weakest(q1, DerivativeQuality::Piecewise);
     return DerivativeQuality::None;
+}
+
+bool NonlinearOperator::has_second_derivative() const noexcept { return linear_structure(structure()); }
+
+namespace {
+
+void require_second(const NonlinearOperator& op, const char* what)
+{
+    if (!op.has_second_derivative())
+        throw TypeError(op.name() + ": " + what + ": no second derivative (has_second_derivative() is false)");
+}
+
+} // namespace
+
+void NonlinearOperator::apply_second_derivative(const Form& x, const Form& v1, const Form& v2, Form& y) const
+{
+    require_second(*this, "apply_second_derivative");
+    if (linear_structure(structure())) {
+        y.fill(0);
+        return;
+    }
+    Reentry guard(active_second, this, "apply_second_derivative()");
+    const auto& D = domains();
+    require_one(*this, D, "apply_second_derivative");
+    MultiForm yv = view(ranges(), y);
+    apply_second_derivative(view(D, x), view(D, v1), view(D, v2), yv);
+}
+
+void NonlinearOperator::apply_second_derivative(const MultiForm& x, const MultiForm& v1, const MultiForm& v2,
+                                                MultiForm& y) const
+{
+    require_second(*this, "apply_second_derivative");
+    if (linear_structure(structure())) {
+        DECLIB_PETSC(VecSet(y.global_vec(), 0));
+        return;
+    }
+    Reentry guard(active_second, this, "apply_second_derivative()");
+    require_one(*this, domains(), "apply_second_derivative");
+    apply_second_derivative(x[0], v1[0], v2[0], y[0]);
+}
+
+void NonlinearOperator::apply_second_derivative_transpose(const Form& x, const Form& v, const Form& w, Form& z) const
+{
+    require_second(*this, "apply_second_derivative_transpose");
+    if (linear_structure(structure())) {
+        z.fill(0);
+        return;
+    }
+    Reentry guard(active_second_transpose, this, "apply_second_derivative_transpose()");
+    const auto& D = domains();
+    require_one(*this, D, "apply_second_derivative_transpose");
+    MultiForm zv = view(D, z);
+    apply_second_derivative_transpose(view(D, x), view(D, v), view(ranges(), w), zv);
+}
+
+void NonlinearOperator::apply_second_derivative_transpose(const MultiForm& x, const MultiForm& v,
+                                                          const MultiForm& w, MultiForm& z) const
+{
+    require_second(*this, "apply_second_derivative_transpose");
+    if (linear_structure(structure())) {
+        DECLIB_PETSC(VecSet(z.global_vec(), 0));
+        return;
+    }
+    Reentry guard(active_second_transpose, this, "apply_second_derivative_transpose()");
+    require_one(*this, domains(), "apply_second_derivative_transpose");
+    apply_second_derivative_transpose(x[0], v[0], w[0], z[0]);
 }
 
 void NonlinearOperator::apply_jacobian(const Form& x, const Form& v, Form& y) const { jacobian(x)->apply(v, y); }
@@ -461,6 +557,11 @@ std::shared_ptr<const NonlinearOperator> NonlinearOperator::from_composed(std::s
 }
 
 std::string Functional::name() const { return "Functional"; }
+
+void Functional::hessian_action(const Form&, const Form&, Form&) const
+{
+    throw TypeError(name() + ": no Hessian action (Functional::hessian_action() is not implemented)");
+}
 
 const char* to_string(Linearization kind) noexcept
 {

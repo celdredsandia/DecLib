@@ -291,6 +291,41 @@ public:
     Scalar covector(const std::vector<const Form*>& x, const std::vector<Form*>& c,
                     Linearization kind = Linearization::Exact) const;
 
+    /**
+     * @brief The Hessian actions \f$h_j = \sum_l D_l\, g_j(x)[v_l]\f$, the
+     *        derivatives of the gradients along @p v, as dual forms in
+     *        `domain(j)->dual_space()` (null entries are skipped):
+     *        \f$\sum_j \langle u_j, h_j \rangle = D^2\mathcal{F}(x)[v, u]\f$.
+     *
+     * The tangent of gradient_expression() (one evaluation of a graph of
+     * about twice the size of the gradient's), built once per kind and kept.
+     * Exact where every node on the way has an exact second derivative
+     * (derivative_quality() of order 2).
+     * @throws TypeError as tangent() for @p kind.
+     */
+    void hessian_action(const std::vector<const Form*>& x, const std::vector<const Form*>& v,
+                        const std::vector<Form*>& h, Linearization kind = Linearization::Exact) const;
+
+    /// @brief hessian_action() on multi-forms: @p x, @p v in domains(), @p h in `domains()->dual_space()`.
+    void hessian_action(const MultiForm& x, const MultiForm& v, MultiForm& h,
+                        Linearization kind = Linearization::Exact) const;
+
+    /// @brief hessian_action() of a one-argument functional (Functional::hessian_action()).
+    void hessian_action(const Form& x, const Form& v, Form& h) const override;
+
+    /**
+     * @brief The Hessian actions as coefficient covectors,
+     *        \f$c_j = \sum_l \partial^2\mathcal{F} / \partial x_j \partial x_l\, v_l\f$
+     *        in `domain(j)` (null entries are skipped): the derivatives of
+     *        covector() along @p v, so that \f$\sum_j c_j \cdot u_j = D^2\mathcal{F}(x)[v, u]\f$.
+     *
+     * The tangent of covector_expression(), built once per kind and kept: the
+     * Hessian-vector product that optimizers acting on coefficients use.
+     * @throws TypeError as tangent() for @p kind.
+     */
+    void hessian_covector(const std::vector<const Form*>& x, const std::vector<const Form*>& v,
+                          const std::vector<Form*>& c, Linearization kind = Linearization::Exact) const;
+
     /// @brief True when every node that depends on an argument has an exact derivative.
     [[nodiscard]] bool has_exact_gradient() const noexcept;
 

@@ -451,6 +451,13 @@ void SkewLieDerivative::apply(const Form& alpha, Form& y) const
 
 OpPtr SkewLieDerivative::jacobian(const Form&) const { return linear_; }
 
+void SkewLieDerivative::apply_second_derivative(const Form&, const Form&, const Form&, Form& y) const { y.fill(0); }
+
+void SkewLieDerivative::apply_second_derivative_transpose(const Form&, const Form&, const Form&, Form& z) const
+{
+    z.fill(0);
+}
+
 void SkewLieDerivative::impose_inflow(Form& alpha) const
 {
     if (!bounded_) return;

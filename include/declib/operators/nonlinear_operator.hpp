@@ -201,13 +201,65 @@ public:
      *
      * Order 0 is the operator itself (DerivativeQuality::Exact). The
      * default gives quality_of(has_exact_jacobian(), has_piecewise_jacobian(),
-     * has_approximate_jacobian()) for order 1, and for higher orders
+     * has_approximate_jacobian()) for order 1. Order 2 is
      * DerivativeQuality::Exact when structure() declares a linear or affine
-     * map and DerivativeQuality::None otherwise (no second-derivative
-     * methods yet). PointwiseMap reports the kinks of \f$|x|\f$ and the
-     * derivatives of its built-in functions.
+     * map; with has_second_derivative() it is DerivativeQuality::Exact when
+     * order 1 is, DerivativeQuality::Piecewise otherwise (the second
+     * derivative of the active branch); DerivativeQuality::None without
+     * one. Higher orders: DerivativeQuality::Exact for a linear or affine
+     * map, DerivativeQuality::None otherwise. PointwiseMap reports the
+     * kinks of \f$|x|\f$ and the derivatives of its built-in functions;
+     * operators made of a graph report the graph's
+     * ComposedOperator::derivative_quality().
      */
     [[nodiscard]] virtual DerivativeQuality differentiability(int order = 1) const noexcept;
+
+    /**
+     * @brief True when apply_second_derivative() and
+     *        apply_second_derivative_transpose() are available.
+     *
+     * The default is true for a map whose structure() is linear, affine or
+     * constant (its second derivative is zero) and false otherwise.
+     * Operators override it with the two methods; the second derivative is
+     * that of jacobian() where it is exact and of piecewise_jacobian()
+     * otherwise, so the second-derivative nodes of tangent() and adjoint()
+     * through the operator are differentiable once more.
+     */
+    [[nodiscard]] virtual bool has_second_derivative() const noexcept;
+
+    /**
+     * @brief The second derivative \f$y = D^2 F(x)[v_1, v_2]\f$, symmetric in
+     *        \f$v_1\f$ and \f$v_2\f$.
+     *
+     * The derivative of \f$x \mapsto DF(x)\, v_1\f$ along \f$v_2\f$, with
+     * @p x, @p v1 and @p v2 in domain() and @p y in range(). The default
+     * writes zero for a linear or affine map and calls the multi-form
+     * version otherwise; an operator overrides the form or the multi-form
+     * version, as for apply().
+     * @throws TypeError when has_second_derivative() is false.
+     */
+    virtual void apply_second_derivative(const Form& x, const Form& v1, const Form& v2, Form& y) const;
+
+    /// @brief \f$y = D^2 F(x)[v_1, v_2]\f$ on multi-forms; the default wraps the form version.
+    virtual void apply_second_derivative(const MultiForm& x, const MultiForm& v1, const MultiForm& v2,
+                                         MultiForm& y) const;
+
+    /**
+     * @brief The second-order adjoint product \f$z = (D^2 F(x)[v])^T w\f$.
+     *
+     * The derivative of \f$x \mapsto DF(x)^T w\f$ along @p v: the
+     * vector-Hessian-vector product, with
+     * \f$\langle z, u \rangle = \langle w, D^2 F(x)[v, u] \rangle\f$ for
+     * every @p u (Euclidean products of coefficient vectors). @p x, @p v and
+     * @p z are in domain(), @p w in range(). Defaults as
+     * apply_second_derivative().
+     * @throws TypeError when has_second_derivative() is false.
+     */
+    virtual void apply_second_derivative_transpose(const Form& x, const Form& v, const Form& w, Form& z) const;
+
+    /// @brief \f$z = (D^2 F(x)[v])^T w\f$ on multi-forms; the default wraps the form version.
+    virtual void apply_second_derivative_transpose(const MultiForm& x, const MultiForm& v, const MultiForm& w,
+                                                   MultiForm& z) const;
 
     /**
      * @brief The structure of \f$F\f$ as its author declares it:
@@ -337,6 +389,14 @@ public:
 
     /// @brief \f$g = \delta\mathcal{F}/\delta x\f$, with @p g in `domain()->dual_space()`.
     virtual void gradient(const Form& x, Form& g) const = 0;
+
+    /**
+     * @brief The Hessian action \f$h = D(\delta\mathcal{F}/\delta x)(x)[v]\f$,
+     *        the derivative of gradient() along @p v, in `domain()->dual_space()`:
+     *        \f$\langle u, h \rangle = D^2\mathcal{F}(x)[v, u]\f$.
+     * @throws TypeError by default (a functional without second derivatives).
+     */
+    virtual void hessian_action(const Form& x, const Form& v, Form& h) const;
 
     /// @brief Name used in error messages.
     [[nodiscard]] virtual std::string name() const;

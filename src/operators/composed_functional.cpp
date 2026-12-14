@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -445,6 +446,8 @@ struct ComposedFunctional::Impl {
     mutable std::vector<std::unique_ptr<Form>> work; // scratch in a leaf's first space
     mutable std::vector<std::unique_ptr<Form>> dual; // scratch in its dual space (inner nodes)
     mutable std::vector<Form> cov;           // coefficient covectors (gradient path)
+    // The Hessian actions (tangents of the covector (0) and gradient (1) expressions) by kind.
+    mutable std::map<std::pair<int, Linearization>, ComposedPtr> hessians;
 
     const SpaceData& data(const SpacePtr& V)
     {
@@ -1135,6 +1138,80 @@ Expr ComposedFunctional::covector_expression(int j, Linearization kind) const
         w[k] = t;
     }
     return adjoint(g.outs, w, {g.arguments[static_cast<std::size_t>(j)]}, kind).front();
+}
+
+namespace {
+
+void require_entries(const std::string& who, std::size_t got, std::size_t want, const char* what)
+{
+    if (got != want)
+        throw TypeError(who + ": " + std::to_string(want) + " " + what + " expected, got " + std::to_string(got));
+}
+
+} // namespace
+
+void ComposedFunctional::hessian_action(const std::vector<const Form*>& x, const std::vector<const Form*>& v,
+                                        const std::vector<Form*>& h, Linearization kind) const
+{
+    const auto m = static_cast<std::size_t>(num_arguments());
+    require_entries(impl_->name + ": hessian_action", x.size(), m, "points");
+    require_entries(impl_->name + ": hessian_action", v.size(), m, "directions");
+    require_entries(impl_->name + ": hessian_action", h.size(), m, "results");
+    auto& H = impl_->hessians[{1, kind}];
+    if (!H) {
+        std::vector<Expr> g, args = impl_->arguments;
+        std::vector<std::pair<Expr, Expr>> dirs;
+        for (int j = 0; j < num_arguments(); ++j) {
+            g.push_back(gradient_expression(j, kind));
+            Expr d = Expr::argument(domain(j), "d" + std::to_string(j));
+            dirs.emplace_back(impl_->arguments[static_cast<std::size_t>(j)], d);
+            args.push_back(d);
+        }
+        H = ComposedOperator::create(tangent(g, dirs, kind), args, impl_->name + " Hessian");
+    }
+    std::vector<const Form*> in = x;
+    in.insert(in.end(), v.begin(), v.end());
+    H->apply(in, h);
+}
+
+void ComposedFunctional::hessian_action(const MultiForm& x, const MultiForm& v, MultiForm& h,
+                                        Linearization kind) const
+{
+    if (!x.space().same_type_as(*impl_->domains) || !v.space().same_type_as(*impl_->domains) ||
+        !h.space().same_type_as(*impl_->domains->dual_space()))
+        throw TypeError(impl_->name + ": hessian_action: multi-forms do not match the arguments");
+    hessian_action(x.pointers(), v.pointers(), h.pointers(), kind);
+}
+
+void ComposedFunctional::hessian_action(const Form& x, const Form& v, Form& h) const
+{
+    if (num_arguments() != 1)
+        throw TypeError(impl_->name + ": hessian_action(x, v, h) needs a one-argument functional");
+    hessian_action(std::vector<const Form*>{&x}, std::vector<const Form*>{&v}, std::vector<Form*>{&h});
+}
+
+void ComposedFunctional::hessian_covector(const std::vector<const Form*>& x, const std::vector<const Form*>& v,
+                                          const std::vector<Form*>& c, Linearization kind) const
+{
+    const auto m = static_cast<std::size_t>(num_arguments());
+    require_entries(impl_->name + ": hessian_covector", x.size(), m, "points");
+    require_entries(impl_->name + ": hessian_covector", v.size(), m, "directions");
+    require_entries(impl_->name + ": hessian_covector", c.size(), m, "results");
+    auto& H = impl_->hessians[{0, kind}];
+    if (!H) {
+        std::vector<Expr> g, args = impl_->arguments;
+        std::vector<std::pair<Expr, Expr>> dirs;
+        for (int j = 0; j < num_arguments(); ++j) {
+            g.push_back(covector_expression(j, kind));
+            Expr d = Expr::argument(domain(j), "d" + std::to_string(j));
+            dirs.emplace_back(impl_->arguments[static_cast<std::size_t>(j)], d);
+            args.push_back(d);
+        }
+        H = ComposedOperator::create(tangent(g, dirs, kind), args, impl_->name + " Hessian covector");
+    }
+    std::vector<const Form*> in = x;
+    in.insert(in.end(), v.begin(), v.end());
+    H->apply(in, c);
 }
 
 Expr ComposedFunctional::gradient_expression(int j, Linearization kind) const

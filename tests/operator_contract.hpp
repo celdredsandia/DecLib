@@ -66,6 +66,17 @@ inline void expect_taylor(const std::function<void(Real, Form&)>& f, const Form&
     EXPECT_GE(quadratic, 4) << what;
 }
 
+// Remainders of a Taylor test that fall by about 4 per halving (or sit below floor) in all but one step.
+inline void expect_quadratic(const std::vector<Real>& r, Real floor, const char* what)
+{
+    int quadratic = 0;
+    for (std::size_t i = 1; i < r.size(); ++i)
+        if (r[i] < floor || r[i - 1] / r[i] > 3.5) ++quadratic;
+    std::string list;
+    for (Real ri : r) list += " " + std::to_string(ri);
+    EXPECT_GE(quadratic, static_cast<int>(r.size()) - 2) << what << ", remainders" << list << ", floor " << floor;
+}
+
 } // namespace detail
 
 // Action, shell, assembled matrix, matrix-free and assembled transposes,
@@ -199,6 +210,22 @@ inline void check_nonlinear_contract(const NonlinearOperator& F, const Form& x, 
         EXPECT_THROW((void)F.piecewise_jacobian(x), TypeError);
     }
     EXPECT_EQ(F.differentiability(0), DerivativeQuality::Exact);
+
+    // Second derivatives where the operator declares them: a Taylor test of the second-order adjoint
+    // product, its symmetry and its agreement with apply_second_derivative(); else they throw.
+    const DerivativeQuality q2 = F.differentiability(2);
+    if (F.has_second_derivative()) {
+        EXPECT_TRUE(q2 == DerivativeQuality::Exact || q2 == DerivativeQuality::Piecewise) << to_string(q2);
+        const Form u = random_form(F.domain());
+        const auto r = check_second_derivative(
+            F, x, v, u, w, o.taylor_step, 6, F.has_exact_jacobian() ? Linearization::Exact : Linearization::Piecewise);
+        detail::expect_quadratic(r.remainders, 1e-11 * std::max<Real>(1, jt.norm_max()), "second-derivative Taylor test");
+        EXPECT_LT(r.symmetry, o.tol) << "second-derivative symmetry";
+    } else {
+        EXPECT_TRUE(q2 == DerivativeQuality::Approximate || q2 == DerivativeQuality::None) << to_string(q2);
+        Form y2 = F.range()->zeros();
+        EXPECT_THROW(F.apply_second_derivative(x, v, v, y2), TypeError);
+    }
 
     if (!F.has_exact_jacobian()) return;
     // |F(x + h v) - F(x) - h J v| = O(h^2).

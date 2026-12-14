@@ -1,5 +1,6 @@
 #include "declib/operators/checks.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <string>
 
@@ -151,6 +152,92 @@ SecondDerivativeCheck check_second_derivative(const ComposedOperator& G, const F
                                               const Form& w, Real h0, int n, Linearization kind)
 {
     return check_second_derivative(G, as_multi(x), as_multi(v), as_multi(u), as_multi(w), h0, n, kind);
+}
+
+SecondDerivativeCheck check_second_derivative(const NonlinearOperator& F, const MultiForm& x, const MultiForm& v,
+                                              const MultiForm& u, const MultiForm& w, Real h0, int n,
+                                              Linearization kind)
+{
+    const std::string who = "check_second_derivative(" + F.name() + ")";
+    require_spaces(*F.domains(), x, who, "x");
+    require_spaces(*F.domains(), v, who, "v");
+    require_spaces(*F.domains(), u, who, "u");
+    require_spaces(*F.ranges(), w, who, "w");
+    if (kind != Linearization::Exact && kind != Linearization::Piecewise)
+        throw TypeError(who + ": the kind must be Linearization::Exact or Linearization::Piecewise");
+    if (!F.has_second_derivative()) throw TypeError(who + ": the operator has no second derivative");
+    auto adjoint_at = [&](const MultiForm& y, MultiForm& out) {
+        if (kind == Linearization::Exact)
+            F.apply_jacobian_transpose(y, w, out);
+        else
+            F.piecewise_jacobian(y)->apply_transpose(w, out);
+    };
+    MultiForm Ax = F.domains()->zeros();
+    MultiForm Sv = F.domains()->zeros();
+    MultiForm Su = F.domains()->zeros();
+    MultiForm Hvu = F.ranges()->zeros();
+    adjoint_at(x, Ax);
+    F.apply_second_derivative_transpose(x, v, w, Sv);
+    F.apply_second_derivative_transpose(x, u, w, Su);
+    F.apply_second_derivative(x, v, u, Hvu);
+    SecondDerivativeCheck r;
+    MultiForm xh = F.domains()->zeros();
+    MultiForm Ah = F.domains()->zeros();
+    Real h = h0;
+    for (int i = 0; i < n; ++i, h /= 2) {
+        DECLIB_PETSC(VecCopy(x.global_vec(), xh.global_vec()));
+        xh.axpy(h, v);
+        adjoint_at(xh, Ah);
+        Ah.axpy(-1, Ax).axpy(-h, Sv);
+        r.remainders.push_back(Ah.norm_max());
+    }
+    r.symmetry = std::max(relative(Sv.dot(u), Su.dot(v), Sv.norm2() * u.norm2() + Su.norm2() * v.norm2()),
+                          relative(Hvu.dot(w), Sv.dot(u), Hvu.norm2() * w.norm2() + Sv.norm2() * u.norm2()));
+    return r;
+}
+
+SecondDerivativeCheck check_second_derivative(const NonlinearOperator& F, const Form& x, const Form& v, const Form& u,
+                                              const Form& w, Real h0, int n, Linearization kind)
+{
+    // On forms, so that the operator sees the boundary data and exterior values of x.
+    const std::string who = "check_second_derivative(" + F.name() + ")";
+    if (!F.domain() || !F.range()) throw TypeError(who + ": the operator acts on several forms; pass multi-forms");
+    for (const Form* f : {&x, &v, &u})
+        if (!f->space().same_type_as(*F.domain())) throw TypeError(who + ": a point or direction is not in the domain");
+    if (!w.space().same_type_as(*F.range())) throw TypeError(who + ": w is not in the range");
+    if (kind != Linearization::Exact && kind != Linearization::Piecewise)
+        throw TypeError(who + ": the kind must be Linearization::Exact or Linearization::Piecewise");
+    if (!F.has_second_derivative()) throw TypeError(who + ": the operator has no second derivative");
+    auto dot = [](const Form& a, const Form& b) {
+        Scalar r;
+        DECLIB_PETSC(VecDot(a.global_vec(), b.global_vec(), &r));
+        return r;
+    };
+    auto adjoint_at = [&](const Form& y, Form& out) {
+        if (kind == Linearization::Exact)
+            F.apply_jacobian_transpose(y, w, out);
+        else
+            F.piecewise_jacobian(y)->apply_transpose(w, out);
+    };
+    Form Ax = F.domain()->zeros(), Sv = F.domain()->zeros(), Su = F.domain()->zeros();
+    Form Hvu = F.range()->zeros();
+    adjoint_at(x, Ax);
+    F.apply_second_derivative_transpose(x, v, w, Sv);
+    F.apply_second_derivative_transpose(x, u, w, Su);
+    F.apply_second_derivative(x, v, u, Hvu);
+    SecondDerivativeCheck r;
+    Form Ah = F.domain()->zeros();
+    Real h = h0;
+    for (int i = 0; i < n; ++i, h /= 2) {
+        Form xh = x.copy();
+        xh.axpy(h, v);
+        adjoint_at(xh, Ah);
+        Ah.axpy(-1, Ax).axpy(-h, Sv);
+        r.remainders.push_back(Ah.norm_max());
+    }
+    r.symmetry = std::max(relative(dot(Sv, u), dot(Su, v), Sv.norm2() * u.norm2() + Su.norm2() * v.norm2()),
+                          relative(dot(Hvu, w), dot(Sv, u), Hvu.norm2() * w.norm2() + Sv.norm2() * u.norm2()));
+    return r;
 }
 
 } // namespace declib

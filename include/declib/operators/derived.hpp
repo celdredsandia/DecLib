@@ -602,6 +602,15 @@ public:
     ///        limiter reads a reference state.
     [[nodiscard]] DerivativeQuality differentiability(int order = 1) const noexcept override;
 
+    /// @brief True when differentiability() of order 2 is DerivativeQuality::Exact or DerivativeQuality::Piecewise:
+    ///        the schemes linear in the form (centered, upwind with the sign switch), whose second derivative in
+    ///        the form is zero.
+    [[nodiscard]] bool has_second_derivative() const noexcept override;
+    /// @brief \f$D^2 L(\alpha)[v_1, v_2]\f$ from composed() (ComposedOperator::apply_second_derivative()).
+    void apply_second_derivative(const Form& alpha, const Form& v1, const Form& v2, Form& y) const override;
+    /// @brief \f$(D^2 L(\alpha)[v])^T w\f$ from composed() (ComposedOperator::apply_second_derivative_transpose()).
+    void apply_second_derivative_transpose(const Form& alpha, const Form& v, const Form& w, Form& z) const override;
+
     /// @brief \f$J(\alpha) v\f$ by a forward sweep of composed().
     void apply_jacobian(const Form& alpha, const Form& v, Form& y) const override;
     /// @brief \f$J(\alpha)^T w\f$ by a reverse sweep of composed().
@@ -660,6 +669,7 @@ private:
     void refresh_velocity() const;
     void refresh_reference() const;
     [[nodiscard]] Linearization kind() const noexcept;
+    [[nodiscard]] Linearization second_kind() const noexcept;
     [[nodiscard]] bool limited_by_reference() const noexcept;
 
     const Form* X_;

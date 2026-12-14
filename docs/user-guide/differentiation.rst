@@ -50,13 +50,16 @@ Each operator declares the quality of its derivatives of every order:
 
 - :cpp:func:`declib::NonlinearOperator::differentiability` (order 1 from
   ``has_exact_jacobian()``, ``has_piecewise_jacobian()`` and
-  ``has_approximate_jacobian()``; higher orders exact for linear and affine
+  ``has_approximate_jacobian()``; order 2 from ``has_second_derivative()``,
+  of the quality of order 1; higher orders exact for linear and affine
   operators);
 - :cpp:func:`declib::BilinearOperator::differentiability` per argument;
-- :cpp:func:`declib::NaryOperator::differentiability` per input;
+- :cpp:func:`declib::NaryOperator::differentiability` per input (order 2
+  from ``has_second_derivative(s, t)`` for every input the node reads);
 - :cpp:func:`declib::PointwiseMap::differentiability`: the built-in
-  functions are exact to any order, except :math:`|x|`, whose first
-  derivative is that of the active branch.
+  functions are exact to any order, except :math:`|x|` and the two step
+  functions ``sign`` and ``step``, whose derivatives of every order are those
+  of the active branch.
 
 A graph reports the weakest node on the paths from the leaves to the
 outputs: :cpp:func:`declib::derivative_quality` for expressions with
@@ -68,11 +71,13 @@ functional, whose maxima, minima and absolute values of scalars are
 piecewise. The second order is read off the derivative graph: it is the
 weaker of the first order and the first order of the adjoint graph, so it
 reports exactly what a second-order adjoint built from the graph gives.
-Linear and multilinear graphs and the smooth pointwise functions are exact
-to any order; a node that only applies a Jacobian at the point (nonlinear
-operators, WENO-type interior products, :math:`|x|`, :math:`\min`,
-:math:`\max`) makes the second order approximate, since the Jacobian of
-that node is not available.
+Linear and multilinear graphs and the smooth pointwise functions
+(:math:`\operatorname{atan2}` and powers of two forms included) are exact
+to any order; :math:`|x|`, :math:`\min` and :math:`\max` are piecewise to
+any order. A node that only applies a Jacobian at the point and has no
+second derivative (a nonlinear operator that declares none, WENO-type
+interior products in the form) makes the second order approximate, since
+the Jacobian of that node is not available (see `Second derivatives`_).
 
 .. code-block:: cpp
 
@@ -199,6 +204,122 @@ operator: it can be applied, linearized, assembled and differentiated again.
    S = G.second_order_adjoint_operator()
    Tc = G.tangent_operator([c])
 
+Second derivatives
+------------------
+
+The derivative graphs hold, for every nonlinear node, a node that applies
+its local Jacobian at the point. Differentiating such a graph again needs
+the second derivatives of the node, which operators declare and provide:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 66
+
+   * - Operator
+     - Second derivatives
+   * - :cpp:class:`declib::NonlinearOperator`
+     - ``has_second_derivative()``,
+       ``apply_second_derivative(x, v1, v2, y)`` (:math:`D^2 F(x)[v_1, v_2]`)
+       and ``apply_second_derivative_transpose(x, v, w, z)``
+       (:math:`(D^2 F(x)[v])^T w`), on forms and on multi-forms. Zero for
+       linear, affine and constant structures; ``TypeError`` otherwise unless
+       the operator overrides them.
+   * - :cpp:class:`declib::NaryOperator`
+     - The same per pair of inputs :math:`(s, t)`. By default zero for an
+       input the node does not read, for a linear node and for an input it is
+       linear in with :math:`s = t`, and the node itself with the two
+       directions in place of inputs :math:`s` and :math:`t` when it is
+       linear in both.
+   * - Built-in pointwise and value-wise functions
+     - Exact; :math:`|x|`, :math:`\min` and :math:`\max` of the active branch
+       (zero away from the kink), :math:`\operatorname{atan2}` and
+       :math:`x^y` of two forms through their derivatives as expressions.
+   * - :cpp:class:`declib::LieDerivative`, operators from composed graphs,
+       :cpp:class:`declib::PointwiseMap`
+     - From their own graphs, to the quality of their nodes.
+   * - :cpp:class:`declib::KineticEnergy`, :cpp:class:`declib::SkewLieDerivative`
+     - Exact (quadratic and affine).
+
+The partial derivatives of :math:`x^y` in the exponent,
+:math:`x^y \log x`, are not defined at :math:`x = 0` (NaN), where the
+kernel's first derivative takes 0; keep the base positive when
+differentiating in the exponent.
+
+A composite operator (a Lie derivative, an operator made from a composed
+graph) gets its second derivatives from the derivative operators of its own
+graph rather than by splicing that graph into the caller's: a Lie
+derivative refreshes its velocity and reference state before each use,
+which an inlined copy would skip.
+
+:cpp:func:`declib::ComposedOperator::apply_second_derivative` and
+:cpp:func:`declib::ComposedOperator::apply_second_derivative_transpose`
+apply :math:`D^2 G(x)[v_1, v_2]` and :math:`(D^2 G(x)[v])^T w` through the
+tangent of the tangent graph and the tangent of the adjoint graph, with
+``Linearization::Exact`` or ``Piecewise``.
+
+.. code-block:: cpp
+
+   auto G = ComposedOperator::create(pointwise::atan2(f, g) + pointwise::abs(f) * g, {f, g});
+   G->derivative_quality(2);                                      // Piecewise
+   G->apply_second_derivative(x, v1, v2, y, Linearization::Piecewise);
+   G->apply_second_derivative_transpose(x, v, w, z, Linearization::Piecewise);
+
+Python operators are differentiable once through the methods they have, and
+twice when the subclass implements the two second-derivative methods. A node
+of several inputs is a subclass of :py:class:`declib.composed.NaryOperator`:
+
+.. code-block:: python
+
+   class SquareTimes(dl.NaryOperator):          # G(a, b) = a^2 b on 0-forms
+       def __init__(self, V):
+           self.inputs, self.range = (V, V), V
+       def apply(self, x, y): ...
+       def is_linear_in(self, s): return s == 1
+       def derivative(self, s, x): ...           # a LinearOperator
+       def apply_second_derivative(self, s, t, x, v, u, y): ...
+       def apply_second_derivative_transpose(self, s, t, x, v, w, z): ...
+
+   G = dl.ComposedOperator(pw.exp(SquareTimes(V)(f, g)), [f, g])
+   assert G.derivative_quality(2) == dl.DerivativeQuality.EXACT
+
+Hessian actions and Riesz representatives
+-----------------------------------------
+
+:cpp:func:`declib::ComposedFunctional::hessian_action` applies the Hessian
+of a functional, :math:`h_j = \sum_k \partial^2 \mathcal{F} / \partial x_j
+\partial x_k\, v_k`: the tangent of its gradient graph, a dual form like the
+gradient. :cpp:func:`declib::ComposedFunctional::hessian_covector` gives the
+same as coefficient covectors. A gradient or Hessian action is a dual form
+(or a covector); optimization methods that work in the :math:`L^2` geometry
+of the forms need its Riesz representative :math:`r`, with
+:math:`(r, u) = c(u)` for every :math:`u`, which
+:cpp:func:`declib::InnerProduct::riesz` gives: the inverse of the star,
+diagonal for the diagonal star and a Krylov solve otherwise.
+
+.. code-block:: cpp
+
+   auto F = ComposedFunctional::create(0.5 * inner(u, u) + integral(pointwise::exp(u)), {u});
+   Form h = V->dual_space()->zeros();
+   F->hessian_action(x, v, h);
+   InnerProduct ip(V, HodgeOptions{});
+   Form r = ip.riesz(h);                     // the Hessian action as a form of V
+
+.. code-block:: python
+
+   F.hessian_action(x, v, h)
+   r = dl.InnerProduct(V).riesz(h)
+
+Caches
+------
+
+The derivative operators of a composed operator are built once per kind and
+leaves and kept. A Jacobian node of a derivative graph keeps the local
+Jacobian of its operator while the forms of the point keep their values, and
+rebuilds it when they change. A composed operator keeps one linearizer per
+kind for its Jacobian-vector and vector-Jacobian products, so repeated
+products and functional gradients do not rebuild it, and a composed
+functional keeps its Hessian operators per kind.
+
 Checks
 ------
 
@@ -215,7 +336,12 @@ every operator.
   :math:`A(x) = DG(x)^T w` with :math:`S(x; v) = (D^2 G(x)[v])^T w`, which
   fall by four per halving of :math:`h` when the second derivative is exact,
   and the symmetry :math:`\langle S(x; v), u \rangle = \langle S(x; u), v \rangle`
-  to round-off.
+  to round-off; for a composed operator (through its derivative operators)
+  or for a nonlinear operator with second derivatives (through
+  ``apply_second_derivative_transpose()``, whose symmetry is checked against
+  ``apply_second_derivative()`` too). The contract tests run it for every
+  nonlinear operator that declares second derivatives, and check that the
+  others refuse them.
 
 .. code-block:: cpp
 
