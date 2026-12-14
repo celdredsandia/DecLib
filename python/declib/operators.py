@@ -2222,7 +2222,7 @@ class InteriorProduct(BilinearOperator):
         return Expr._make(impl, spaces[part], refs)
 
     def with_carrier(self, X, alpha, carrier):
-        """:math:`i_X \alpha` with a mixing ratio whose carrier :math:`\rho` is an input of the graph.
+        r""":math:`i_X \alpha` with a mixing ratio whose carrier :math:`\rho` is an input of the graph.
 
         The node :math:`E(X, \alpha; X, \alpha; \rho)` of :meth:`frozen_extrusion`: the interior product
         itself holds its ``carrier`` and has no derivative in it; this node is differentiable in
