@@ -1308,18 +1308,19 @@ OpPtr InteriorProduct::derivative_in_form(const Form& X, const Form& alpha) cons
     if (scheme_->is_linear_in_form()) return linearization(X, alpha);
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     if (!e) throw TypeError(name() + "::derivative_in_form: needs an extrusion scheme");
-    if (e->options().bound != FaceBound::None && e->options().stencil != ExtrusionStencil::Pencil)
-        throw TypeError(name() + "::derivative_in_form: face bounds need pencil stencils");
+    if (block_bound() && reference_.form)
+        throw TypeError(name() + "::derivative_in_form: face bounds on block stencils need no reference state");
     if (limited_reference_ && reference_.carrier)
         throw TypeError(name() + "::derivative_in_form: limited ratio references are not supported");
     auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
-    if (mixing_ratio_.carrier && !reference_.carrier) {
-        // The frozen extrusion node with the carrier: the derivatives in the weights and in the form.
+    if ((mixing_ratio_.carrier && !reference_.carrier) || block_bound()) {
+        // The frozen extrusion node of the limiter (with the carrier of a mixing ratio): the derivatives in the
+        // weights and in the form.
         const NaryPtr E = frozen_extrusion();
         if (!E->has_piecewise_derivative(1))
-            throw TypeError(name() + "::derivative_in_form: no derivative of the mixing ratio (an epsilon scaled by the "
-                                     "domain mean of the data, or the sixth-order product correction without a face "
-                                     "bound)");
+            throw TypeError(name() + "::derivative_in_form: no derivative of the limiter (an epsilon scaled by the "
+                                     "domain mean of the data, or the sixth-order product correction of a mixing "
+                                     "ratio without a face bound)");
         const auto x = node_point(X, alpha, mixing_ratio_.carrier);
         return E->piecewise_derivative(1, x) + E->derivative(3, x);
     }
@@ -1342,21 +1343,19 @@ NaryPtr InteriorProduct::frozen_extrusion(FrozenExtrusionPart part) const
     const bool reads_epsilon = o.reconstruction != Reconstruction::Limited;
     const bool domain_mean =
         reads_epsilon && resolved_epsilon_scale(o.reconstruction, o.recon, o.stencil) == EpsilonScale::DomainMean;
-    if (mixing_ratio_.carrier) {
-        // The carrier is input 4. The derivatives in s (the clips of the product correction, under the sign
-        // switch), omega and the carrier are those of the active branch, with the fourth-order product
-        // correction at most.
-        if (!pencil) throw TypeError(name() + "::frozen_extrusion: mixing ratios need pencil stencils");
-        const bool sixth = o.velocity_order == 6 && o.bound == FaceBound::None;
+    const bool bound = o.bound != FaceBound::None && !scheme_->is_bilinear();
+    if (mixing_ratio_.carrier || (bound && !pencil)) {
+        // The limiters whose derivatives the kernel gives as derivatives of <y, E> (a mixing ratio, the carrier
+        // as input 4; a face bound on block stencils): those in s (the clips of the product correction, under the
+        // sign switch), omega and the carrier are those of the active branch. Pencils take the fourth-order
+        // product correction at most (blocks have no other).
+        const bool sixth = pencil && o.velocity_order == 6 && o.bound == FaceBound::None;
         detail::FrozenExtrusionTraits t;
         t.side_piecewise = o.upwind_switch == UpwindSwitch::Sign && !sixth;
         t.weights_piecewise = !domain_mean && !sixth;
-        return detail::make_mixing_extrusion(std::static_pointer_cast<const InteriorProduct>(shared_from_this()),
-                                             kernel_, part, t);
+        return detail::make_limited_extrusion(std::static_pointer_cast<const InteriorProduct>(shared_from_this()),
+                                              kernel_, part, t, mixing_ratio_.carrier != nullptr);
     }
-    const bool bound = o.bound != FaceBound::None && !scheme_->is_bilinear();
-    if (bound && !pencil)
-        throw TypeError(name() + "::frozen_extrusion: face bounds need pencil stencils");
     detail::FrozenExtrusionTraits t;
     t.reads_side = !scheme_->is_bilinear();
     t.reads_weights = !scheme_->is_linear_in_form();
@@ -1420,7 +1419,7 @@ void InteriorProduct::apply_second_derivative(int s, int t, const Form& X, const
         BilinearOperator::apply_second_derivative(s, t, X, alpha, v, u, y);
         return;
     }
-    if (s == 1 && t == 1 && !mixing_ratio_.carrier) {
+    if (s == 1 && t == 1 && !mixing_ratio_.carrier && !block_bound()) {
         // The Hessian of the face densities in alpha (with its exterior values) applied to v, as weights for u.
         if (is_linear_in_right()) y.fill(0);
         else kernel_->apply_frozen(X, &alpha, u, y, alpha.has_exterior_values(), {6, nullptr, &v});
@@ -1449,7 +1448,7 @@ void InteriorProduct::apply_second_derivative_transpose(int s, int t, const Form
         BilinearOperator::apply_second_derivative_transpose(s, t, X, alpha, v, w, z);
         return;
     }
-    if (s == 1 && t == 1 && !mixing_ratio_.carrier) {
+    if (s == 1 && t == 1 && !mixing_ratio_.carrier && !block_bound()) {
         if (is_linear_in_right()) z.fill(0);
         else kernel_->apply_transpose_in_form(X, &alpha, w, z, alpha.has_exterior_values(), nullptr, {6, nullptr, &v});
         return;
@@ -1467,22 +1466,29 @@ void InteriorProduct::apply_second_derivative_transpose(int s, int t, const Form
         }
 }
 
-// True if the frozen extrusion node of a mixing ratio (without a reference state) has the derivative of the active
-// branch in input s.
-bool InteriorProduct::mixing_derivative(int s) const noexcept
+bool InteriorProduct::block_bound() const noexcept
 {
-    if (!mixing_ratio_.carrier || reference_.form) return false;
+    const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+    return e && !scheme_->is_bilinear() && e->options().bound != FaceBound::None &&
+           e->options().stencil != ExtrusionStencil::Pencil;
+}
+
+// True if the frozen extrusion node of a limiter (a mixing ratio, or a face bound on block stencils; without a
+// reference state) has the derivative of the active branch in input s.
+bool InteriorProduct::limited_derivative(int s) const noexcept
+{
+    if (reference_.form || !(mixing_ratio_.carrier || block_bound())) return false;
     try {
         return frozen_extrusion()->has_piecewise_derivative(s);
     } catch (...) {
-        return false; // block stencils
+        return false;
     }
 }
 
 bool InteriorProduct::has_piecewise_jacobian_right() const noexcept
 {
     if (has_exact_jacobian_right()) return true;
-    if (mixing_ratio_.carrier && !reference_.carrier) return mixing_derivative(1);
+    if ((mixing_ratio_.carrier && !reference_.carrier) || block_bound()) return limited_derivative(1);
     if (limited_reference_ && reference_.carrier) return false;
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     // Face bounds (also with an offset reference) on pencils.
@@ -1499,10 +1505,10 @@ OpPtr InteriorProduct::piecewise_jacobian_right(const Form& X, const Form& alpha
 {
     if (has_exact_jacobian_right()) return exact_jacobian_right(X, alpha);
     if (!has_piecewise_jacobian_right())
-        throw TypeError(name() + "::piecewise_jacobian_right: no derivative of the active branch (face bounds on "
-                                 "block stencils and limited ratio references are not supported, nor mixing ratios on "
-                                 "block stencils, with an epsilon scaled by the domain mean of the data or with the "
-                                 "sixth-order product correction without a face bound)");
+        throw TypeError(name() + "::piecewise_jacobian_right: no derivative of the active branch (limited ratio "
+                                 "references, face bounds on block stencils with a reference state, and limiters with "
+                                 "an epsilon scaled by the domain mean of the data or mixing ratios with the "
+                                 "sixth-order product correction without a face bound are not supported)");
     return derivative_in_form(X, alpha);
 }
 
@@ -1535,7 +1541,7 @@ bool InteriorProduct::has_piecewise_jacobian_left() const noexcept
     if (has_exact_jacobian_left()) return true;
     // A mixing ratio: the frozen extrusion node's derivatives in s (the clips of the product correction under the
     // sign switch) and w.
-    if (mixing_ratio_.carrier) return mixing_derivative(0);
+    if (mixing_ratio_.carrier || block_bound()) return limited_derivative(0);
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     if (!e) return false;
     const auto& o = e->options();
@@ -1551,11 +1557,11 @@ OpPtr InteriorProduct::piecewise_jacobian_left(const Form& X, const Form& alpha)
     if (has_exact_jacobian_left()) return exact_jacobian_left(X, alpha);
     if (!has_piecewise_jacobian_left())
         throw TypeError(name() + "::piecewise_jacobian_left: the derivative in the vector field is only "
-                                 "approximate (smooth switch on a block stencil or with a face bound, face bound on a "
-                                 "block stencil, reference without a limiter, or mixing ratio with a reference state, on a "
-                                 "block stencil, with a smooth switch or with the sixth-order product correction "
-                                 "without a face bound)");
-    if (mixing_ratio_.carrier) {
+                                 "approximate (smooth switch on a block stencil or with a limiter, face bound on a "
+                                 "block stencil with a reference state, reference without a limiter, or mixing ratio "
+                                 "with a reference state or with the sixth-order product correction without a face "
+                                 "bound)");
+    if (mixing_ratio_.carrier || block_bound()) {
         const NaryPtr E = frozen_extrusion();
         const auto x = node_point(X, alpha, mixing_ratio_.carrier);
         return E->piecewise_derivative(0, x) + E->derivative(2, x);

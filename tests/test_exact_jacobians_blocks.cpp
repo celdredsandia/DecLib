@@ -306,12 +306,12 @@ TEST(ExactJacobiansBlocks, Errors)
     test::apply_recon_spec("weno:5:z:eps=1e-6", o);
     o.stencil = ExtrusionStencil::Block;
     o.bound = FaceBound::Positive;
-    EXPECT_THROW((void)InteriorProduct::create(XS, V, ExtrusionScheme::create(o))->derivative_in_form(X, a), TypeError);
+    EXPECT_NO_THROW((void)InteriorProduct::create(XS, V, ExtrusionScheme::create(o))->derivative_in_form(X, a));
     o.bound = FaceBound::None;
     Form rho = V->zeros();
     rho.fill(3);
     const auto ipm = InteriorProduct::create(XS, V, ExtrusionScheme::create(o), MixingRatio{&rho});
-    EXPECT_THROW((void)ipm->derivative_in_form(X, a), TypeError);
+    EXPECT_NO_THROW((void)ipm->derivative_in_form(X, a));
     // The block limiters: exact_jacobian_right() throws, derivative_in_form() works.
     const auto ipl = InteriorProduct::create(XS, V, block_scheme("limited:barth_jespersen", ExtrusionStencil::Block));
     EXPECT_FALSE(ipl->has_exact_jacobian_right());

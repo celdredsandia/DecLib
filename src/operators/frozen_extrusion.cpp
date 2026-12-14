@@ -588,20 +588,21 @@ private:
     SpacePtr out_;
 };
 
-// The frozen extrusion E(s, omega; w, beta; rho) of an interior product with a mixing ratio, with the carrier rho
-// as input 4. Every derivative is a gradient of a derivative of the scalar Psi(y, w, beta; s, omega, rho) = <y, E>
-// (InteriorKernel::apply_mixing_derivative()): the part's output is the gradient in its slot (y for the value, w
+// The frozen extrusion E(s, omega; w, beta; rho) of an interior product with a limiter whose derivatives the kernel
+// gives through InteriorKernel::apply_limited_derivative(): a mixing ratio, with the carrier rho as input 4, or a
+// face bound on block stencils (four inputs, no carrier). Every derivative is a gradient of a derivative of the scalar Psi(y, w, beta; s, omega, rho) = <y, E>
+// (InteriorKernel::apply_limited_derivative()): the part's output is the gradient in its slot (y for the value, w
 // for the transpose in the velocity, beta for the transpose in the form), its linear inputs fill the other two
 // linear slots. The value and the derivatives in the linear inputs run the kernel's own applications, with the
-// carrier rho (InteriorKernel::with_carrier()).
+// carrier rho (InteriorKernel::with_carrier()) if there is one.
 class MixingExtrusion final : public NaryOperator {
 public:
-    using Spec = InteriorKernel::MixingSpec;
+    using Spec = InteriorKernel::LimitedSpec;
     enum Slot : int { Y = 0, W = 1, B = 2, S = 3, O = 4, R = 5 };
 
     MixingExtrusion(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const InteriorKernel> k,
-                    FrozenExtrusionPart part, FrozenExtrusionTraits traits)
-        : ip_(std::move(ip)), k_(std::move(k)), part_(part), t_(traits)
+                    FrozenExtrusionPart part, FrozenExtrusionTraits traits, bool carrier)
+        : ip_(std::move(ip)), k_(std::move(k)), part_(part), t_(traits), carrier_(carrier)
     {
         const SpacePtr &V = ip_->left(), &F = ip_->right(), &Rg = ip_->range();
         switch (part_) {
@@ -613,19 +614,20 @@ public:
             in_ = {V, F, V, Rg, F}, out_ = F, slots_ = {S, O, W, Y, R}, out_slot_ = B;
             break;
         }
+        if (!carrier_) in_.pop_back();
     }
 
-    int num_inputs() const noexcept override { return 5; }
+    int num_inputs() const noexcept override { return carrier_ ? 5 : 4; }
     const SpacePtr& input(int s) const override { return in_.at(static_cast<std::size_t>(s)); }
     const SpacePtr& range() const noexcept override { return out_; }
     std::string name() const override
     {
         switch (part_) {
-        case FrozenExtrusionPart::Value: return "frozen extrusion (mixing ratio)";
-        case FrozenExtrusionPart::TransposeInVelocity: return "frozen extrusion^T (velocity, mixing ratio)";
-        case FrozenExtrusionPart::TransposeInForm: return "frozen extrusion^T (form, mixing ratio)";
+        case FrozenExtrusionPart::Value: return std::string("frozen extrusion (") + what() + ")";
+        case FrozenExtrusionPart::TransposeInVelocity: return std::string("frozen extrusion^T (velocity, ") + what() + ")";
+        case FrozenExtrusionPart::TransposeInForm: return std::string("frozen extrusion^T (form, ") + what() + ")";
         }
-        return "frozen extrusion (mixing ratio)";
+        return std::string("frozen extrusion (") + what() + ")";
     }
 
     void apply(const Inputs& x, Form& y) const override { run(x, out_slot_, linear(x), {}, y); }
@@ -643,7 +645,7 @@ public:
 
     OpPtr derivative(int s, const Inputs& x) const override
     {
-        if (s < 0 || s > 4) throw TypeError(name() + ": no input " + std::to_string(s));
+        if (s < 0 || s >= num_inputs()) throw TypeError(name() + ": no input " + std::to_string(s));
         if (!available(s))
             throw TypeError(name() + ": no derivative in input " + std::to_string(s) +
                             (s == 0 ? " (the upwind side needs the sign switch)"
@@ -677,7 +679,7 @@ public:
 
     bool has_second_derivative(int s, int t) const noexcept override
     {
-        if (s < 0 || t < 0 || s > 4 || t > 4) return false;
+        if (s < 0 || t < 0 || s >= num_inputs() || t >= num_inputs()) return false;
         return available(s) && available(t);
     }
 
@@ -721,7 +723,7 @@ public:
     {
         FrozenExtrusionTraits t = t_;
         t.approximate_linear = mask;
-        return std::make_shared<const MixingExtrusion>(ip_, k_, part_, t);
+        return std::make_shared<const MixingExtrusion>(ip_, k_, part_, t, carrier_);
     }
 
 private:
@@ -731,9 +733,12 @@ private:
         const Form* f;
     };
 
+    const char* what() const noexcept { return carrier_ ? "mixing ratio" : "face bound"; }
+
     // Input s has a derivative (exact in the linear inputs, of the active branch in the others).
     bool available(int s) const noexcept
     {
+        if (s < 0 || s >= num_inputs()) return false;
         if (s == 2 || s == 3) return true;
         if (s == 0) return t_.side_piecewise;
         return t_.weights_piecewise; // omega and the carrier
@@ -749,12 +754,13 @@ private:
     }
 
     // The gradient in slot `out` of the derivative of Psi along `dirs`, with the linear slots from l. Without
-    // directions and with a linear output, the kernel's own application with the carrier x[4].
+    // directions and with a linear output, the kernel's own application with the carrier x[4] (if any).
     void run(const Inputs& x, int out, const Lin& l, const std::vector<Dir>& dirs, Form& z) const
     {
-        const Form &s = *x[0], &omega = *x[1], &rho = *x[4];
+        const Form &s = *x[0], &omega = *x[1];
+        const Form* rho = carrier_ ? x[4] : nullptr;
         if (dirs.empty() && out <= B) {
-            const InteriorKernel k = k_->with_carrier(&rho);
+            const InteriorKernel k = carrier_ ? k_->with_carrier(rho) : *k_;
             switch (out) {
             case Y: k.apply_frozen(*l[W], &omega, *l[B], z, false, {}, &s); return;
             case W: k.apply_mixed(s, omega, *l[B], *l[Y], z); return;
@@ -771,7 +777,7 @@ private:
             sp.dslot[k] = dirs[k].slot;
             sp.dir[k] = dirs[k].f;
         }
-        k_->apply_mixing_derivative(s, omega, rho, sp, z);
+        k_->apply_limited_derivative(s, omega, rho, sp, z);
     }
 
     void check_second(int s, int t, const char* what) const
@@ -789,6 +795,7 @@ private:
     SpacePtr out_;
     std::array<int, 5> slots_{};
     int out_slot_ = Y;
+    bool carrier_ = true;
 };
 
 } // namespace
@@ -801,10 +808,10 @@ NaryPtr with_approximate_linear(const NaryPtr& E, unsigned mask)
     return f->with_mask(mask);
 }
 
-NaryPtr make_mixing_extrusion(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const InteriorKernel> kernel,
-                              FrozenExtrusionPart part, FrozenExtrusionTraits traits)
+NaryPtr make_limited_extrusion(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const InteriorKernel> kernel,
+                               FrozenExtrusionPart part, FrozenExtrusionTraits traits, bool carrier)
 {
-    return std::make_shared<const MixingExtrusion>(std::move(ip), std::move(kernel), part, traits);
+    return std::make_shared<const MixingExtrusion>(std::move(ip), std::move(kernel), part, traits, carrier);
 }
 
 NaryPtr make_frozen_extrusion(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const InteriorKernel> kernel,

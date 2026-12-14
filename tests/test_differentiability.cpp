@@ -186,15 +186,18 @@ TEST(Differentiability, InteriorProducts)
     ExtrusionScheme::Options bounded;
     test::apply_recon_spec("weno:5:z:eps=1e-6", bounded);
     bounded.bound = FaceBound::Positive;
-    // A face bound: the derivative of its active branch on pencils, none on blocks.
+    // A face bound: the derivative of its active branch on pencils and blocks (none with a smooth switch in X).
     const auto ipb = InteriorProduct::create(XS, V, ExtrusionScheme::create(bounded));
     EXPECT_EQ(ipb->differentiability(0), Q::Piecewise);
     EXPECT_EQ(ipb->differentiability(1), Q::Piecewise);
     bounded.stencil = ExtrusionStencil::Block;
     const auto ipk = InteriorProduct::create(XS, V, ExtrusionScheme::create(bounded));
-    EXPECT_EQ(ipk->differentiability(0), Q::Approximate);
-    EXPECT_EQ(ipk->differentiability(1), Q::Approximate);
-    EXPECT_THROW((void)ipk->piecewise_jacobian_right(test::random_form(XS), test::random_form(V)), TypeError);
+    EXPECT_EQ(ipk->differentiability(0), Q::Piecewise);
+    EXPECT_EQ(ipk->differentiability(1), Q::Piecewise);
+    EXPECT_NO_THROW((void)ipk->piecewise_jacobian_right(test::random_form(XS), test::random_form(V)));
+    bounded.upwind_switch = UpwindSwitch::Tanh;
+    bounded.switch_width = 0.3;
+    EXPECT_EQ(InteriorProduct::create(XS, V, ExtrusionScheme::create(bounded))->differentiability(0), Q::Approximate);
 }
 
 TEST(Differentiability, PiecewiseJacobiansAwayFromSwitches)

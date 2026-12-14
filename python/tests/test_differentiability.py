@@ -214,6 +214,34 @@ def test_mixing_ratio_derivatives():
         ip.frozen_extrusion(eX, ea, eX, ea)
 
 
+def test_block_limiter_derivatives():
+    # A face bound and a mixing ratio on block stencils: the derivatives of the active branch in both arguments
+    # through the limiter's node (four inputs with the face bound alone, five with the carrier).
+    recon = dl.ReconstructionOptions(5, dl.WenoWeights.JIANG_SHU, epsilon_scale=dl.EpsilonScale.FIXED,
+                                     fixed_epsilon=1e-2)
+    sch = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=recon, velocity_order=4, bound=dl.FaceBound.POSITIVE,
+                             stencil=dl.ExtrusionStencil.BLOCK)
+    M = manifold(2, 10, stencil_width=sch.stencil_width)
+    XS, V = M.space(1, dl.Orientation.TWISTED), M.space(2, dl.Orientation.TWISTED)
+    rho = positive_form(V, 5)
+    X, a = positive_form(XS, 1), positive_form(V, 2)
+    eX, ea, er = dl.Expr.argument(XS, "X"), dl.Expr.argument(V, "alpha"), dl.Expr.argument(V, "rho")
+    for ip in (dl.InteriorProduct(XS, V, sch), dl.InteriorProduct(XS, V, sch, carrier=rho, lower=0.0, upper=10.0)):
+        assert ip.has_piecewise_jacobian_left and ip.has_piecewise_jacobian_right
+        assert ip.differentiability(0) == Q.PIECEWISE and ip.differentiability(1) == Q.PIECEWISE
+        check_linear(ip.piecewise_jacobian_left(X, a))
+        check_linear(ip.piecewise_jacobian_right(X, a))
+        G = dl.ComposedOperator(ip(eX, ea), [eX, ea])
+        x = dl.MultiForm(G.domain_space)
+        x[0], x[1] = X, a
+        v, w = dl.MultiForm(G.domain_space), dl.MultiForm(G.range_space)
+        for i in range(2):
+            v[i] = random_form(G.domains[i], 6 + i)
+        w[0] = random_form(ip.range, 9)
+        assert dl.check_adjoint(G, x, v, w, kind=dl.Linearization.PIECEWISE) < 1e-12
+    assert dl.InteriorProduct(XS, V, sch).frozen_extrusion(eX, ea, eX, ea) is not None
+
+
 def test_trisk_nodes():
     # TriskQ.node and MassFluxRatio.node: the values of the operators they wrap, in graphs with their derivatives.
     M = manifold(2, 12, stencil_width=3)

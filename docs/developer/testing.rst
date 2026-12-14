@@ -929,7 +929,16 @@ machines with fewer cores.
    Taylor test in 1D and 2D, against the node's derivatives in 3D,
    ``check_adjoint``). A carrier much closer to zero turns small steps of the
    form into large steps of the ratio, which cross the kinks of the ratio
-   interval at every step size.
+   interval at every step size. The face bound, the mixing ratio and both
+   together on block stencils (WENO3 and WENO5 with Jiang-Shu weights, 1D
+   to 3D; directional and sector stencils with WENO3 in 2D; periodic and
+   bounded, forms on the primal complex; velocity orders 2 and 4, 3D at
+   order 4 on one periodic grid): the limiter acting, the node (four inputs
+   with the face bound alone, five with the carrier) against the interior
+   product, the first and second derivatives of each node in every input and
+   pair as on pencils, the derivative in the side not zero where the clip
+   runs, and the interior product's Jacobians and second derivatives through
+   the node.
 ``test_velocity_derivative.cpp``
    The derivative of the interior product in the vector field under smooth
    upwind switches (``exact_jacobian_left()``: the switch at every target of

@@ -159,7 +159,23 @@ a clipped face ratio, the carrier's clipped flux), now in the value path
 too; the mixing ratio's derivatives need the fourth-order product
 correction at most (none with velocity order 6 without a face bound); and
 the kernel is the simple one (one 30-entry dual number per face), with a
-two-stage chain left as an optimization. Steps 3d-3 and 4-6 are left.
+two-stage chain left as an optimization.
+
+3d-3 is done: a face bound (without a reference state) and a mixing ratio
+on block, directional and sector stencils go through the same node
+(`InteriorKernel::apply_limited_derivative`, the former mixing-ratio
+operation; with a face bound alone the node has four inputs). On blocks
+the limiters read only a few numbers of the unlimited reconstructions (the
+face value, the product derivatives, the upwind density; the carrier's
+same and the pencil cells of the ratio interval), so the limiter is one
+templated function of those numbers and the side velocities
+(`block_limit`), giving the limited plan as coefficients on the unlimited
+weights, the product weights and the upwind cell. The value path now
+evaluates the same function (values at a clip snapped to its bound); the
+derivatives differentiate it by forward mode over forward mode in those
+numbers and chain to the densities through the block weight modes (one
+unlimited reconstruction per mode and face). A face bound with an offset
+reference on blocks still refuses derivatives. Steps 4-6 are left.
 
 Forms and multi-forms are treated alike by operators and solvers now
 (`MultiOperator` is a `LinearOperator`, a `NonlinearOperator` takes forms
@@ -805,9 +821,8 @@ Steps 2 to 5 are independent of each other.
    velocity derivative (interior product, `TriskQ`, `MassFluxRatio`; 3b, done); the
    second-order dual type and second derivatives of the weights (3c, done on
    every stencil); face bounds on pencils (3d-1, done); mixing ratios on
-   pencils with the carrier as an input (3d-2, done); the
-   active-branch derivatives of face bounds, mixing ratios and limiters
-   with a reference.
+   pencils with the carrier as an input (3d-2, done); face bounds and
+   mixing ratios on block stencils (3d-3, done).
 4. **Boundary data and essential data as inputs.** Data parts of tangents
    and covectors; transposes with data parts, operator by operator
    (exterior derivative, the stars, traces, wedges and extrusions, the
