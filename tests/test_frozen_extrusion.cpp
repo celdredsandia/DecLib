@@ -106,13 +106,13 @@ Form moved(const NaryOperator& E, const std::vector<const Form*>& x, int k, cons
 // The Taylor remainders r_i = |f(h_i) - f(0) - h_i d| for h_i = 1e-3 4^-i fall by 16 per step where f is
 // smooth along the line. Branches of piecewise-smooth rules can change at the larger steps (some weights
 // switch within 1e-6 of the point): the last three steps must be quadratic or at round-off.
-void expect_taylor(const std::function<Form(Real)>& f, const Form& d, const char* what)
+void expect_taylor(const std::function<Form(Real)>& f, const Form& d, const char* what, Real h0 = 1e-3)
 {
     const Form f0 = f(0);
     const Real floor = 1e-11 * std::max<Real>({1, f0.norm_max(), 1e-3 * d.norm_max()});
     std::vector<Real> r;
     for (int i = 0; i < 8; ++i) {
-        const Real h = 1e-3 * std::ldexp(1.0, -2 * i);
+        const Real h = h0 * std::ldexp(1.0, -2 * i);
         Form e = f(h);
         e.axpy(-1, f0);
         e.axpy(-h, d);
@@ -150,8 +150,10 @@ void check_first(const NaryOperator& E, const std::vector<const Form*>& x, int k
 }
 
 // The second derivative in inputs (k, t) against a central difference of the first derivative in t along
-// input k, and its transpose against it.
-void check_second(const NaryOperator& E, const std::vector<const Form*>& x, int k, int t, const std::string& what)
+// input k, and its transpose against it. h0: the first step (smaller for the active branches of the sharp
+// rules, which can switch within 1e-6 of the point).
+void check_second(const NaryOperator& E, const std::vector<const Form*>& x, int k, int t, const std::string& what,
+                  Real h0 = 1e-3)
 {
     SCOPED_TRACE(what + ", inputs " + std::to_string(k) + ", " + std::to_string(t));
     ASSERT_TRUE(E.has_second_derivative(k, t));
@@ -166,7 +168,7 @@ void check_second(const NaryOperator& E, const std::vector<const Form*>& x, int 
         xs[static_cast<std::size_t>(k)] = &p;
         return (*E.piecewise_derivative(t, xs))(u);
     };
-    expect_taylor(first, y, "second derivative");
+    expect_taylor(first, y, "second derivative", h0);
     Form z = E.input(t)->zeros();
     E.apply_second_derivative_transpose(k, t, x, v, w, z);
     EXPECT_NEAR(test::dot(y, w), test::dot(z, u), 1e-11 * std::max<Real>(1, y.norm2() * w.norm2() + z.norm2()))
@@ -298,9 +300,10 @@ TEST(FrozenExtrusion, DerivativesInEveryInput)
                 for (int k = 0; k < 4; ++k) check_first(*E, x, k, what);
                 // Every pair but the zero ones (s with the sign switch, a linear input with itself), with the
                 // second derivative of the weights in (omega, omega).
+                const bool sharp = sp.rfind("teno", 0) == 0 || sp.rfind("limited", 0) == 0;
                 for (int k = 1; k < 4; ++k)
                     for (int t = 1; t < 4; ++t)
-                        if (k != t || k == 1) check_second(*E, x, k, t, what);
+                        if (k != t || k == 1) check_second(*E, x, k, t, what, sharp ? 1e-5 : 1e-3);
                 // Pairs with the side: zero.
                 Form z = E->input(2)->zeros();
                 E->apply_second_derivative_transpose(0, 2, x, test::random_form(E->input(0)),

@@ -211,15 +211,21 @@ inline void check_nonlinear_contract(const NonlinearOperator& F, const Form& x, 
     }
     EXPECT_EQ(F.differentiability(0), DerivativeQuality::Exact);
 
-    // Second derivatives where the operator declares them: a Taylor test of the second-order adjoint
-    // product, its symmetry and its agreement with apply_second_derivative(); else they throw.
+    // Second derivatives where the operator declares them: the symmetry of the second-order adjoint product
+    // and its agreement with apply_second_derivative(), and where they are exact a Taylor test (active
+    // branches of the piecewise-smooth rules switch along random steps, as for the first order); else they
+    // throw.
     const DerivativeQuality q2 = F.differentiability(2);
     if (F.has_second_derivative()) {
         EXPECT_TRUE(q2 == DerivativeQuality::Exact || q2 == DerivativeQuality::Piecewise) << to_string(q2);
         const Form u = random_form(F.domain());
-        const auto r = check_second_derivative(
-            F, x, v, u, w, o.taylor_step, 6, F.has_exact_jacobian() ? Linearization::Exact : Linearization::Piecewise);
-        detail::expect_quadratic(r.remainders, 1e-11 * std::max<Real>(1, jt.norm_max()), "second-derivative Taylor test");
+        // Steps a tenth of those of the first order: the remainders of the second order hold third derivatives
+        // (of the reconstruction weights: large for small epsilons and random data).
+        const auto r = check_second_derivative(F, x, v, u, w, o.taylor_step / 10, 6,
+                                               F.has_exact_jacobian() ? Linearization::Exact : Linearization::Piecewise);
+        if (q2 == DerivativeQuality::Exact)
+            detail::expect_quadratic(r.remainders, 1e-11 * std::max<Real>(1, jt.norm_max()),
+                                     "second-derivative Taylor test");
         EXPECT_LT(r.symmetry, o.tol) << "second-derivative symmetry";
     } else {
         EXPECT_TRUE(q2 == DerivativeQuality::Approximate || q2 == DerivativeQuality::None) << to_string(q2);
@@ -337,7 +343,7 @@ inline void check_bilinear_contract(const BilinearPtr& B, const Form& a, const F
                     const OpPtr J = t == 0 ? B->piecewise_jacobian_left(ap, bp) : B->piecewise_jacobian_right(ap, bp);
                     J->apply(u, out);
                 },
-                y, o.taylor_step, "second-derivative Taylor test");
+                y, o.taylor_step / 10, "second-derivative Taylor test");
         }
     for (int side = 0; side < 2; ++side) {
         const DerivativeQuality q2 = B->differentiability(side, 2);

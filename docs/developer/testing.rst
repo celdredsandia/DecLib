@@ -24,8 +24,9 @@ machines with fewer cores.
    ``apply_jacobian_transpose``, ``check_adjoint``, the declared
    differentiability against the Jacobians on offer (and the contract of the
    active-branch Jacobian), a Taylor test of exact Jacobians, and the second
-   derivatives: ``check_second_derivative`` (Taylor remainders and symmetry
-   against ``apply_second_derivative``) for an operator that declares them,
+   derivatives: ``check_second_derivative`` (symmetry against
+   ``apply_second_derivative``, and Taylor remainders where they are exact)
+   for an operator that declares them,
    a refusal for one that does not;
    ``check_bilinear_contract`` checks a bilinear or partly nonlinear operator
    at a point: both partial operators where it is linear, their agreement

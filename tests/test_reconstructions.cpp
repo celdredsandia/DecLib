@@ -273,8 +273,12 @@ TEST(Reconstructions, WenoFamilyContract)
             for (WenoWeights rule : all_rules) {
                 test::check_linear_contract(InteriorProduct::create(XS, V, rule_scheme(5, rule))->linearization(X, a),
                                             what + " linearization");
+                // The fixed (tiny) epsilon of Z: exact first and second derivatives, whose Taylor remainders
+                // are quadratic below steps of 1e-3 on random data.
+                test::ContractOptions o;
+                if (rule == WenoWeights::Z) o.taylor_step = 1e-4;
                 test::check_nonlinear_contract(*LieDerivative::create(X, V, rule_scheme(3, rule, rule == WenoWeights::Z)),
-                                               a, what + " Lie derivative");
+                                               a, what + " Lie derivative", o);
             }
         }
     }
