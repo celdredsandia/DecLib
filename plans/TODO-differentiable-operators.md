@@ -121,8 +121,25 @@ The node's derivative in `omega` and every second derivative run on all
 stencils; with the sign switch the side is piecewise constant on blocks too
 (`piecewise_jacobian_left()` of the interior product and the node's
 derivative in `s`). Left: the derivative in `s` of a smooth switch on
-blocks (the block correction reads the switch at the face only). Steps 3d
-and 4-6 are left.
+blocks (the block correction reads the switch at the face only).
+
+3d runs as three pull requests (decided): 3d-1 face bounds on pencils, also
+with an offset reference; 3d-2 mixing ratios on pencils, with the carrier
+as a node input; 3d-3 both on blocks. 3d-1 is done: the limiters are
+templates on the number type, and the weight modes differentiate the
+bounded values of the targets and the clip `theta` of the product
+correction (a second-order dual number over the targets' values, the
+upwind density and the side velocities). `theta` reads the side velocities,
+so with a face bound the node's derivative in `s` under the sign switch is
+not zero but that of the active branch of the clip, with second
+derivatives in every pair; `approximate_jacobian_left()` adds it, and
+`derivative_in_form()` covers the offset reference whose limiter reads it.
+Two choices: a value the limiter holds at a bound (to round-off) counts as
+that bound, so that a correction between targets held at the same bound is
+zero rather than round-off that switches `theta` between 0 and 1; and with
+an offset reference only the first derivatives (the node refuses reference
+states, as before). A smooth switch with a face bound has no derivative in
+`s`. Steps 3d-2, 3d-3 and 4-6 are left.
 
 Forms and multi-forms are treated alike by operators and solvers now
 (`MultiOperator` is a `LinearOperator`, a `NonlinearOperator` takes forms
@@ -767,7 +784,7 @@ Steps 2 to 5 are independent of each other.
    `frozen_apply` coefficients through it (3a, done); the complete, matrix-free
    velocity derivative (interior product, `TriskQ`, `MassFluxRatio`; 3b, done); the
    second-order dual type and second derivatives of the weights (3c, done on
-   every stencil); the
+   every stencil); face bounds on pencils (3d-1, done); the
    active-branch derivatives of face bounds, mixing ratios and limiters
    with a reference.
 4. **Boundary data and essential data as inputs.** Data parts of tangents

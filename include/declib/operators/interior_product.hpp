@@ -1057,7 +1057,7 @@ public:
      * derivative, a dense rank-one term, is left out), the sharp and adaptive TENO cutoffs, the limiters
      * (Reconstruction::Limited on pencils and blocks with every BlockLimiter, MP5, PPM, the MP clip), THINC-BVD
      * (a selection) and face bounds. InteriorProduct::derivative_in_form() still gives the derivative of the
-     * branch the data select for all of them but the face bounds.
+     * branch the data select for all of them (face bounds on pencil stencils).
      */
     [[nodiscard]] bool is_differentiable_in_form() const noexcept override;
     [[nodiscard]] int stencil_width() const noexcept override;
@@ -1179,16 +1179,23 @@ public:
      * \partial_s u_r\f$ over the targets \f$r\f$ of the product correction
      * (\f$c_r\f$ the velocity coefficient of target \f$r\f$, \f$u_r\f$ its
      * side velocity, \f$\lambda^{L,R}_r\f$ the weights of the two sides), none
-     * with a smooth switch on block stencils. Linearization::Approximate drops
+     * with a smooth switch on block stencils. With a face bound (pencils) the
+     * weights are those of the bounded face values, and the clip
+     * \f$\theta\f$ of the product correction reads the side velocities:
+     * with the sign switch the derivative in \f$s\f$ is that of the active
+     * branch of the clip, none with a smooth switch.
+     * Linearization::Approximate drops
      * the derivatives in \f$s\f$ and \f$\omega\f$ (Picard). Second
      * derivatives: every pair whose first derivatives exist (the second
-     * derivative of the weights in \f$(\omega, \omega)\f$).
+     * derivative of the weights in \f$(\omega, \omega)\f$; with a face bound
+     * the Hessian of the clip in \f$(s, s)\f$ and its mixed derivative in
+     * \f$(s, \omega)\f$).
      *
      * frozen_apply() of linearization(), of approximate_jacobian_left() with
      * the sign switch and of their pairing adjoints lowers to these nodes, so
      * that their coefficients are differentiable.
      *
-     * @throws TypeError with a reference state, a mixing ratio or a face bound.
+     * @throws TypeError with a reference state, a mixing ratio or a face bound on a block stencil.
      */
     [[nodiscard]] NaryPtr frozen_extrusion(FrozenExtrusionPart part = FrozenExtrusionPart::Value) const;
 
@@ -1277,10 +1284,12 @@ public:
      * matrix-free and transposed like linearization() (the transpose by the same scatter kernels). With a
      * reference state it is the derivative at the deviation \f$\alpha - \alpha_{\mathrm{ref}}\f$ (of an
      * offset reference) or \f$\alpha - \sigma_{\mathrm{ref}}\rho\f$ (of a ratio reference with an unbounded
-     * MixingRatio, the carrier held fixed); the reference's own part does not depend on \f$\alpha\f$. Holds
-     * both forms by reference and follows their changes.
-     * @throws TypeError for face bounds, mixing ratios without a ratio reference and limiters that read a
-     *         reference state (not implemented yet).
+     * MixingRatio, the carrier held fixed); the reference's own part does not depend on \f$\alpha\f$. With a
+     * face bound (FaceBound::Positive, pencil stencils, also with an offset reference that it reads) it is the
+     * derivative of the active branch of the positivity limiter of every face value and of the clip of the
+     * product correction. Holds both forms by reference and follows their changes.
+     * @throws TypeError for face bounds on block stencils, mixing ratios without a ratio reference and
+     *         bounded ratio references (not implemented yet).
      */
     [[nodiscard]] OpPtr derivative_in_form(const Form& X, const Form& alpha) const;
 
@@ -1293,8 +1302,8 @@ public:
     [[nodiscard]] OpPtr exact_jacobian_right(const Form& X, const Form& alpha) const override;
     /**
      * @brief True when derivative_in_form() is the exact derivative of the smooth schemes or the derivative
-     *        of the active branch of the piecewise-smooth ones (Linearization::Piecewise): no face bound, no
-     *        limiter that reads a reference state, no mixing ratio without a ratio reference, and no epsilon
+     *        of the active branch of the piecewise-smooth ones (Linearization::Piecewise): no face bound on a
+     *        block stencil, no bounded ratio reference, no mixing ratio without a ratio reference, and no epsilon
      *        of EpsilonScale::DomainMean (the WENO3 and WENO5 presets, and MP5 and PPM, whose fallback next to
      *        walls and irregular cells reads it, unless ReconstructionOptions::epsilon_scale is Fixed).
      */
@@ -1318,7 +1327,9 @@ public:
      *        stencil with the UpwindSwitch::Sign switch, without a face bound, reference state or mixing
      *        ratio: the upwind side is then constant away from \f$u = 0\f$ on each face, the reconstructed
      *        face values do not depend on \f$X\f$ there, and approximate_jacobian_left() is the derivative of
-     *        the active branch.
+     *        the active branch. Also with the sign switch and a face bound on pencils (with an offset
+     *        reference too): approximate_jacobian_left() then holds the derivative of the active branch of
+     *        the clip of the product correction in the velocities.
      */
     [[nodiscard]] bool has_piecewise_jacobian_left() const noexcept override;
     /// @brief exact_jacobian_left() where there is one, else approximate_jacobian_left().
@@ -1333,7 +1344,8 @@ public:
      * In \f$(\alpha, \alpha)\f$ they need the second derivative of the weights (a rule
      * differentiable in the form or piecewise smooth, no epsilon of EpsilonScale::DomainMean); in pairs with
      * \f$X\f$, the derivative in the upwind side (the sign switch, piecewise constant, or a smooth switch on
-     * pencils). Never with a face bound, reference state or mixing ratio.
+     * pencils, or the sign switch with a face bound on pencils). Never with a reference state, a mixing ratio
+     * or a face bound on a block stencil.
      */
     [[nodiscard]] bool has_second_derivative(int s, int t) const noexcept override;
     /**
@@ -1368,7 +1380,9 @@ public:
      * includes the derivative of the switch, at every target of the product
      * correction of velocity interpolation of order 4 or 6 on pencil
      * stencils (at the face only on block stencils and with a mixing ratio;
-     * none with a face bound or a mixing ratio's limiter): on pencils without
+     * none with a face bound or a mixing ratio's limiter). With a face bound
+     * on pencils it holds the derivative of the clip of the product
+     * correction in the velocities (the active branch). On pencils without
      * a face bound, reference state or mixing ratio it is then the exact
      * derivative (exact_jacobian_left()), since the weights depend on
      * \f$\alpha\f$ only. With the sign switch it is the derivative of the

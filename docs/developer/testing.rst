@@ -49,7 +49,9 @@ machines with fewer cores.
    input, the mass derivative with a straight form, every interior
    product scheme frozen on either side and linearized, the exact velocity
    Jacobian under a tanh switch (upwind and WENO5-Z at velocity order 4), the limited
-   (positive and mixing-ratio) linearizations, the block-stencil schemes
+   (positive and mixing-ratio) linearizations, the active-branch derivatives
+   of the face bound in both arguments, the frozen extrusion node with a face
+   bound at velocity order 4 (its clip reads the side), the block-stencil schemes
    (periodic, with walls and on a curved map), the interior products and
    Lie derivatives with a reference state, and the Lie
    derivative for every scheme and limiter, in 1D–3D, both mappings, both orientations,
@@ -902,7 +904,15 @@ machines with fewer cores.
    form),
    whose sum with the derivative in the velocity is the interior product's
    exact velocity Jacobian. In 1D–3D, periodic and bounded, both grid
-   mappings.
+   mappings. With ``FaceBound::Positive`` (pencils, the sign switch, kappa
+   1.2, WENO3 and WENO5 with Jiang-Shu weights, velocity orders 2 and 4, on
+   a square wave near zero where the positivity limiter and the clip of the
+   product correction act): the first and second derivatives of each node in
+   every input and pair, the side included (Taylor remainders from steps of
+   1e-6, transposes, second-order adjoints), the derivative in the side not
+   zero where the clip runs, the interior product's Jacobians and second
+   derivatives through the node, and with an offset reference that the bound
+   reads its first derivatives in both arguments (not on cut cells).
 ``test_velocity_derivative.cpp``
    The derivative of the interior product in the vector field under smooth
    upwind switches (``exact_jacobian_left()``: the switch at every target of

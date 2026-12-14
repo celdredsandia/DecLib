@@ -282,7 +282,8 @@ Implemented and tested on CPU (OpenMP backend):
   active branch, approximate, none) and graphs report the weakest node
   (`derivative_quality`); the `Piecewise` linearization kind takes the
   active-branch derivative of piecewise-smooth schemes (sharp TENO,
-  limiters, MP5, PPM, THINC-BVD, the upwind side, abs/min/max);
+  limiters, MP5, PPM, THINC-BVD, face bounds on pencils with the clip of the
+  product correction in the velocity too, the upwind side, abs/min/max);
   `ComposedOperator` builds and keeps its tangent, adjoint and second-order
   adjoint (vector-Hessian-vector) operators and applies second
   derivatives; functionals give Hessian actions (`hessian_action`) and

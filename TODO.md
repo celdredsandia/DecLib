@@ -702,8 +702,9 @@ Other interior product items:
   than i_X α on coarse grids, because it differences the WENO error.
   Investigate whether a different splitting helps.
 - Exact Jacobians (`InteriorProduct::derivative_in_form`) cover the pencil
-  and block rules. Still Picard: face bounds and the mixing ratio (the
-  active-branch derivative of the limiter), the adjoint fiber term of
+  and block rules, and face bounds on pencils (the active branch). Still
+  Picard: face bounds on blocks and the mixing ratio (the active-branch
+  derivative of the limiter), the adjoint fiber term of
   `LieDerivative` (`fiber = Adjoint` with a nonlinear scheme), and the
   domain-mean epsilon, also the scale of Venkatakrishnan's block limiter
   (its derivative is a dense rank-one term, which a matrix-free Jacobian
@@ -823,7 +824,7 @@ Done when: WENO5 measures fifth order for every degree in
   products). Operators it does not lower to a differentiable node (anything
   but the linearizations of an interior product and their pairing
   adjoints, and those with a reference state, a mixing ratio, a face bound
-  or exterior values in their coefficients) keep coefficients without a
+  on blocks or exterior values in their coefficients) keep coefficients without a
   derivative. Its copy records live in a process-wide map keyed by the held
   form's address and are never removed.
 
@@ -921,7 +922,9 @@ and of Lie derivatives) are in the library. Left, in the
 plan's order of work:
 
 - the transport kernels: the schemes that still refuse a derivative in
-  the form (face bounds, mixing ratios, limiters with a reference), and
+  the form (mixing ratios, bounded ratio references, face bounds on
+  blocks; face bounds on pencils, also with an offset reference, are
+  done), second derivatives with an offset reference, and
   the derivative in the side of a smooth upwind switch on block stencils
   (their correction reads the switch at the face);
 - natural boundary data, exterior values and essential data as

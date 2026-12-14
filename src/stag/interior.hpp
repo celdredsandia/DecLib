@@ -445,8 +445,12 @@ struct IxGrid {
 // application to `with` along dir and d; 5 (d2lam[dir, with]) applied to a
 // form x; 6 the derivative of mode 1 along `dir`, the Hessian of the face
 // densities in alpha_ref applied to dir (with the exterior values of
-// alpha_ref, as mode 1), as weights for x. Modes 2 to 6 need no face bound,
-// mixing ratio or reference state. `with` and `dir` are read without exterior values, as the
+// alpha_ref, as mode 1), as weights for x. With a face bound (pencils) the
+// weights are the bounded ones, and the modes differentiate the limiter and
+// the clip of the product correction too; modes 1, 4 and 6 then fold the
+// velocity coefficients into the weights (no per-sample form: apply_mixed()
+// and assemble_mixed() refuse them). No mode takes a mixing ratio, modes 2
+// to 6 no reference state. `with` and `dir` are read without exterior values, as the
 // frozen applications read their input.
 struct IxWeights {
     int mode = 0;
@@ -483,7 +487,7 @@ public:
     // Matrix of alpha -> i_X alpha with the reconstruction weights frozen at
     // (X, alpha_ref), exterior values included; alpha_ref is ignored by the
     // centered reconstruction. Exterior values enter no entry; exterior_layout
-    // as for apply(). With weights.mode 1 (no face bound or mixing ratio), the
+    // as for apply(). With weights.mode 1 (no mixing ratio), the
     // derivative in alpha at alpha_ref instead: the weights of each face
     // density replaced by its derivative (IxGrid::derivative); modes 2 and 3
     // as IxWeights. The same for apply_frozen() and apply_transpose_in_form().
@@ -501,6 +505,8 @@ public:
     // pencil stencils the derivative of the switch at every target of the
     // product correction (at the face itself on block stencils and with a
     // mixing ratio; left out with a face bound or a mixing ratio's limiter).
+    // With a face bound, the derivative of its clip of the product correction
+    // in the side velocities (the active branch; bound_theta()).
     // The velocity samples use the stencils of the value at Xdir: those with
     // exterior values where Xdir has them (the exterior values held fixed).
     Mat assemble_in_vector(const Form& alpha, MatType type, const Form* Xdir = nullptr) const;
@@ -559,8 +565,9 @@ public:
 
     // The derivative in the upwind side s of the frozen application
     // E(s, omega; w, beta) = apply_frozen(w, &omega, beta, ., false, {}, &s)
-    // under a smooth upwind switch, on pencil stencils (no face bound,
-    // mixing ratio or reference state):
+    // under a smooth upwind switch, on pencil stencils (no mixing ratio or
+    // reference state; with a face bound only the sign switch, and the term
+    // of its clip of the product correction, bound_side_term()):
     //   D_s E[sdot] = sum_r cf_r(w) (dlam_r . beta_r) Du_r[sdot],
     // over the targets r of the product correction, with cf_r = sum_q C[q][r]
     // u_q(w), dlam_r = theta'(u_r) (lam_left - lam_right) the derivative of the

@@ -81,12 +81,19 @@ def test_errors():
     a = random_form(V, seed=2)
     ip = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5))
     assert not ip.has_exact_jacobian_right
-    # Face bounds throw; the block limiters give the derivative of the active branch.
+    # Face bounds give the derivative of the active branch on pencils and throw on blocks; the block limiters
+    # give the derivative of the active branch.
     bnd = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=fixed(5),
                                                             bound=dl.FaceBound.POSITIVE))
     assert not bnd.has_exact_jacobian_right
+    assert bnd.has_piecewise_jacobian_right
+    check_linear(bnd.derivative_in_form(X, a))
+    blk = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=fixed(5),
+                                                            bound=dl.FaceBound.POSITIVE,
+                                                            stencil=dl.ExtrusionStencil.BLOCK))
+    assert not blk.has_piecewise_jacobian_right
     with pytest.raises(TypeError):
-        bnd.derivative_in_form(X, a)
+        blk.derivative_in_form(X, a)
     lim = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.LIMITED,
                                                             stencil=dl.ExtrusionStencil.BLOCK))
     assert not lim.has_exact_jacobian_right

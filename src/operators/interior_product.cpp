@@ -433,7 +433,7 @@ private:
         try {
             E = ip_->frozen_extrusion(part);
         } catch (const TypeError&) {
-            return std::nullopt; // face bounds, mixing ratios: kept as they are
+            return std::nullopt; // face bounds on blocks, references, mixing ratios: kept as they are
         }
         // A reconstruction linear in the form reads no weights: any form of the form space stands in.
         const Expr& omega = eref ? *eref : x;
@@ -1279,10 +1279,10 @@ OpPtr InteriorProduct::derivative_in_form(const Form& X, const Form& alpha) cons
     if (scheme_->is_linear_in_form()) return linearization(X, alpha);
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     if (!e) throw TypeError(name() + "::derivative_in_form: needs an extrusion scheme");
-    if (e->options().bound != FaceBound::None)
-        throw TypeError(name() + "::derivative_in_form: face bounds are not supported");
-    if (limited_reference_)
-        throw TypeError(name() + "::derivative_in_form: limiters that read a reference state are not supported");
+    if (e->options().bound != FaceBound::None && e->options().stencil != ExtrusionStencil::Pencil)
+        throw TypeError(name() + "::derivative_in_form: face bounds need pencil stencils");
+    if (limited_reference_ && reference_.carrier)
+        throw TypeError(name() + "::derivative_in_form: limited ratio references are not supported");
     if (mixing_ratio_.carrier && !reference_.carrier)
         throw TypeError(name() + "::derivative_in_form: mixing ratios are not supported (a ratio reference with an "
                                  "unbounded MixingRatio is)");
@@ -1302,15 +1302,19 @@ NaryPtr InteriorProduct::frozen_extrusion(FrozenExtrusionPart part) const
     if (reference_.form) throw TypeError(name() + "::frozen_extrusion: reference states are not supported");
     if (mixing_ratio_.carrier) throw TypeError(name() + "::frozen_extrusion: mixing ratios are not supported");
     const auto& o = e->options();
-    if (o.bound != FaceBound::None) throw TypeError(name() + "::frozen_extrusion: face bounds are not supported");
     const bool pencil = o.stencil == ExtrusionStencil::Pencil;
+    const bool bound = o.bound != FaceBound::None && !scheme_->is_bilinear();
+    if (bound && !pencil)
+        throw TypeError(name() + "::frozen_extrusion: face bounds need pencil stencils");
     detail::FrozenExtrusionTraits t;
     t.reads_side = !scheme_->is_bilinear();
     t.reads_weights = !scheme_->is_linear_in_form();
     // The sign switch picks a side (zero is the active-branch derivative) on every stencil; the derivative of
-    // a smooth switch runs on pencils.
+    // a smooth switch runs on pencils without a face bound. A face bound's clip of the product correction
+    // reads the side velocities: under the sign switch its derivative in s is that of the active branch.
     t.side_piecewise = o.upwind_switch == UpwindSwitch::Sign;
-    t.side_exact = o.upwind_switch != UpwindSwitch::Sign && pencil;
+    t.side_exact = o.upwind_switch != UpwindSwitch::Sign && pencil && !bound;
+    t.side_clip = bound && t.side_piecewise;
     t.weights_exact = scheme_->is_differentiable_in_form();
     // An epsilon scaled by the domain mean of the data is held fixed: not the derivative of any branch.
     const bool reads_epsilon = o.reconstruction != Reconstruction::Limited;
@@ -1412,9 +1416,11 @@ void InteriorProduct::apply_second_derivative_transpose(int s, int t, const Form
 bool InteriorProduct::has_piecewise_jacobian_right() const noexcept
 {
     if (has_exact_jacobian_right()) return true;
-    if (limited_reference_ || (mixing_ratio_.carrier && !reference_.carrier)) return false;
+    if ((limited_reference_ && reference_.carrier) || (mixing_ratio_.carrier && !reference_.carrier)) return false;
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
-    if (!e || e->options().bound != FaceBound::None) return false;
+    // Face bounds (also with an offset reference) on pencils.
+    if (!e || (e->options().bound != FaceBound::None && e->options().stencil != ExtrusionStencil::Pencil))
+        return false;
     // derivative_in_form() holds an epsilon scaled by the domain mean of the data fixed: not the derivative of
     // any branch (MP5 and PPM read it in their WENO5 fallback next to walls and irregular cells).
     const auto& o = e->options();
@@ -1426,8 +1432,8 @@ OpPtr InteriorProduct::piecewise_jacobian_right(const Form& X, const Form& alpha
 {
     if (has_exact_jacobian_right()) return exact_jacobian_right(X, alpha);
     if (!has_piecewise_jacobian_right())
-        throw TypeError(name() + "::piecewise_jacobian_right: no derivative of the active branch (face bounds, "
-                                 "limiters that read a reference state and mixing ratios are not supported)");
+        throw TypeError(name() + "::piecewise_jacobian_right: no derivative of the active branch (face bounds on "
+                                 "block stencils, limited ratio references and mixing ratios are not supported)");
     return derivative_in_form(X, alpha);
 }
 
@@ -1458,11 +1464,15 @@ OpPtr InteriorProduct::exact_jacobian_left(const Form& X, const Form& alpha) con
 bool InteriorProduct::has_piecewise_jacobian_left() const noexcept
 {
     if (has_exact_jacobian_left()) return true;
-    if (reference_.form || mixing_ratio_.carrier) return false;
+    if (mixing_ratio_.carrier) return false;
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     if (!e) return false;
     const auto& o = e->options();
-    return o.upwind_switch == UpwindSwitch::Sign && o.bound == FaceBound::None;
+    // A face bound on pencils, also with an offset reference its limiter reads: the frozen derivative holds the
+    // derivative of the clip of the product correction in the side velocities.
+    if (reference_.form && !(limited_reference_ && o.stencil == ExtrusionStencil::Pencil)) return false;
+    return o.upwind_switch == UpwindSwitch::Sign &&
+           (o.bound == FaceBound::None || o.stencil == ExtrusionStencil::Pencil);
 }
 
 OpPtr InteriorProduct::piecewise_jacobian_left(const Form& X, const Form& alpha) const
@@ -1470,7 +1480,8 @@ OpPtr InteriorProduct::piecewise_jacobian_left(const Form& X, const Form& alpha)
     if (has_exact_jacobian_left()) return exact_jacobian_left(X, alpha);
     if (!has_piecewise_jacobian_left())
         throw TypeError(name() + "::piecewise_jacobian_left: the derivative in the vector field is only "
-                                 "approximate (smooth switch on a block stencil, face bound, reference or mixing ratio)");
+                                 "approximate (smooth switch on a block stencil or with a face bound, face bound on a "
+                                 "block stencil, reference without a limiter, or mixing ratio)");
     return approximate_jacobian_left(X, alpha);
 }
 

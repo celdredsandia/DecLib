@@ -147,9 +147,10 @@ public:
     OpPtr derivative(int s, const Inputs& x) const override
     {
         if (s == 0) {
-            if (t_.reads_side && t_.side_exact) return side_derivative(x);
+            if (t_.reads_side && side_active()) return side_derivative(x);
             if (t_.reads_side && !t_.side_piecewise)
-                throw TypeError(name() + ": no derivative in the upwind side (a smooth switch on a block stencil)");
+                throw TypeError(name() + ": no derivative in the upwind side (a smooth switch on a block stencil or "
+                                         "with a face bound)");
             return std::make_shared<const ZeroMap>(in_[0], out_);
         }
         if (s == 1) {
@@ -180,9 +181,10 @@ public:
         if (s > t) std::swap(s, t);
         if (!depends_on(s) || !depends_on(t)) return true;
         const bool weights = t_.weights_exact || t_.weights_piecewise;
-        // Zero with the sign switch (the side is piecewise constant); with a smooth switch the second derivative
-        // of the switch in (s, s), the derivative of the weights in (s, omega), and bilinear in the linear inputs.
-        if (s == 0) return t_.side_piecewise || (t_.side_exact && (t != 1 || weights));
+        // Zero with the sign switch (the side is piecewise constant) unless a face bound's clip reads s; with a
+        // smooth switch or the clip the second derivative of the switch or the clip in (s, s), the derivative of
+        // the weights in (s, omega), and bilinear in the linear inputs.
+        if (s == 0) return (t_.side_piecewise && !t_.side_clip) || (side_active() && (t != 1 || weights));
         // (omega, omega): the second derivative of the weights; (omega, linear input): the first.
         if (s == 1) return weights;
         return true; // (2, 3): bilinear; (2, 2), (3, 3): zero
@@ -192,7 +194,7 @@ public:
                                  Form& y) const override
     {
         check_second(s, t, "apply_second_derivative");
-        if (!depends_on(s) || !depends_on(t) || (s == t && s >= 2) || (s == 0 && t == 0 && !t_.side_exact)) {
+        if (!depends_on(s) || !depends_on(t) || (s == t && s >= 2) || (s == 0 && t == 0 && !side_active())) {
             y.fill(0);
             return;
         }
@@ -213,7 +215,7 @@ public:
             return;
         }
         if ((s == 0 && t == 1) || (s == 1 && t == 0)) {
-            if (!t_.side_exact) {
+            if (!side_active()) {
                 y.fill(0);
                 return;
             }
@@ -224,7 +226,7 @@ public:
             return;
         }
         if (s == 0 || t == 0) {
-            if (!t_.side_exact) {
+            if (!side_active()) {
                 y.fill(0);
                 return;
             }
@@ -280,7 +282,7 @@ public:
                                            Form& z) const override
     {
         check_second(s, t, "apply_second_derivative_transpose");
-        if (!depends_on(s) || !depends_on(t) || (s == t && s >= 2) || (s == 0 && t == 0 && !t_.side_exact)) {
+        if (!depends_on(s) || !depends_on(t) || (s == t && s >= 2) || (s == 0 && t == 0 && !side_active())) {
             z.fill(0);
             return;
         }
@@ -300,7 +302,7 @@ public:
             return;
         }
         if (s == 1 && t == 0) {
-            if (!t_.side_exact) {
+            if (!side_active()) {
                 z.fill(0);
                 return;
             }
@@ -309,7 +311,7 @@ public:
             return;
         }
         if (s == 0 && t == 1) {
-            if (!t_.side_exact) {
+            if (!side_active()) {
                 z.fill(0);
                 return;
             }
@@ -330,7 +332,7 @@ public:
             return;
         }
         if (s == 0 || t == 0) {
-            if (!t_.side_exact) {
+            if (!side_active()) {
                 z.fill(0);
                 return;
             }
@@ -387,6 +389,8 @@ public:
     }
 
 private:
+    // The kernel's derivative in s runs: a smooth switch, or the clip of a face bound under the sign switch.
+    bool side_active() const noexcept { return t_.side_exact || t_.side_clip; }
     using Side = InteriorKernel::Side;
     using SideSecond = InteriorKernel::SideSecond;
     // The derivative in s of the kernel operations at the point x (InteriorKernel::apply_side_derivative()).
@@ -498,8 +502,9 @@ private:
         throw Error(name() + ": unknown part");
     }
 
-    // The derivative in the side s under a smooth switch: Fwd(w, beta, d) for the value, W(beta, y, d) and
-    // B(w, y, d) for the transposes, with transposes S(w, beta, c), S(c, beta, y) and S(w, c, y).
+    // The derivative in the side s under a smooth switch or a face bound's clip: Fwd(w, beta, d) for the value,
+    // W(beta, y, d) and B(w, y, d) for the transposes, with transposes S(w, beta, c), S(c, beta, y) and
+    // S(w, c, y).
     OpPtr side_derivative(const Inputs& x) const
     {
         auto self = std::static_pointer_cast<const FrozenExtrusion>(shared_from_this());

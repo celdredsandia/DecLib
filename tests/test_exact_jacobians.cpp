@@ -240,11 +240,17 @@ TEST(ExactJacobians, Errors)
     const auto V = M->space(2, Orientation::Twisted);
     const Form X = test::random_form(XS);
     const Form a = smooth_form(V);
-    // Face bounds and mixing ratios.
+    // Face bounds on blocks (on pencils the derivative of the active branch) and mixing ratios.
     ExtrusionScheme::Options o;
     test::apply_recon_spec("weno:5:z:eps=1e-6", o);
     o.bound = FaceBound::Positive;
+    const auto bounded = InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
+    EXPECT_FALSE(bounded->has_exact_jacobian_right());
+    EXPECT_THROW((void)bounded->exact_jacobian_right(X, a), TypeError);
+    EXPECT_NO_THROW((void)bounded->derivative_in_form(X, a));
+    o.stencil = ExtrusionStencil::Block;
     EXPECT_THROW((void)InteriorProduct::create(XS, V, ExtrusionScheme::create(o))->derivative_in_form(X, a), TypeError);
+    o.stencil = ExtrusionStencil::Pencil;
     o.bound = FaceBound::None;
     const auto s = ExtrusionScheme::create(o);
     const Form rho = smooth_form(V);

@@ -1761,25 +1761,29 @@ KOKKOS_INLINE_FUNCTION bool limit_kind(const IxGrid& g)
 // 0 <= face value <= kappa v[up] (FaceBound::Positive): the largest theta in
 // [0, 1] of up + theta (lam - up). A nonpositive upwind density gives the
 // upwind value itself.
-KOKKOS_INLINE_FUNCTION Scalar positive_theta(Real kappa, const Scalar* v, int up, const Scalar* lam)
+template <class Num>
+KOKKOS_INLINE_FUNCTION Num positive_theta(Real kappa, const Num* v, int up, const Num* lam)
 {
-    const Scalar a = v[up];
-    const Scalar f = dot6(lam, v);
-    if (!(a > Scalar(0))) return 0;
-    if (f < Scalar(0)) return a / (a - f);
-    if (f > Scalar(kappa) * a) return (Scalar(kappa) - Scalar(1)) * a / (f - a);
-    return 1;
+    const Num a = v[up];
+    Num f(0);
+    for (int m = 0; m < ix_slots; ++m) f += lam[m] * v[m];
+    if (!(a > Num(0))) return Num(0);
+    if (f < Num(0)) return a / (a - f);
+    if (f > Num(Scalar(kappa)) * a) return (Num(Scalar(kappa)) - Num(1)) * a / (f - a);
+    return Num(1);
 }
 
 // lam <- up + theta (lam - up).
-KOKKOS_INLINE_FUNCTION void blend_upwind(Scalar th, int up, Scalar* lam)
+template <class Num>
+KOKKOS_INLINE_FUNCTION void blend_upwind(const Num& th, int up, Num* lam)
 {
-    if (th >= Scalar(1)) return;
+    if (th >= Num(1)) return;
     for (int m = 0; m < ix_slots; ++m) lam[m] *= th;
-    lam[up] += Scalar(1) - th;
+    lam[up] += Num(1) - th;
 }
 
-KOKKOS_INLINE_FUNCTION void bound_positive(Real kappa, const Scalar* v, int up, Scalar* lam)
+template <class Num>
+KOKKOS_INLINE_FUNCTION void bound_positive(Real kappa, const Num* v, int up, Num* lam)
 {
     blend_upwind(positive_theta(kappa, v, up, lam), up, lam);
 }
@@ -1824,13 +1828,13 @@ KOKKOS_INLINE_FUNCTION void ratio_bounds(const IxGrid& g, const IxCell& r, int j
 // face value just past its bound) gives 0 when the target lies further out:
 // the unclamped quotient would be negative, and huge when target - base is
 // tiny.
-KOKKOS_INLINE_FUNCTION Scalar clip_theta(Scalar base, Scalar target, Real lo, Real hi)
+template <class Num, class L, class H>
+KOKKOS_INLINE_FUNCTION Num clip_theta(const Num& base, const Num& target, const L& lo_, const H& hi_)
 {
-    if (target < Scalar(lo))
-        return target < base ? Kokkos::max(Scalar(0), (base - Scalar(lo)) / (base - target)) : Scalar(1);
-    if (target > Scalar(hi))
-        return target > base ? Kokkos::max(Scalar(0), (Scalar(hi) - base) / (target - base)) : Scalar(1);
-    return 1;
+    const Num lo(lo_), hi(hi_);
+    if (target < lo) return target < base ? ad::max(Num(0), (base - lo) / (base - target)) : Num(1);
+    if (target > hi) return target > base ? ad::max(Num(0), (hi - base) / (target - base)) : Num(1);
+    return Num(1);
 }
 
 // FaceBound::Positive with an offset reference: the densities v are those of
@@ -1848,35 +1852,38 @@ KOKKOS_INLINE_FUNCTION Scalar clip_theta(Scalar base, Scalar target, Real lo, Re
 // face value is the composition lam . w + rf, and at an equilibrium (w
 // uniform) nothing is blended unless the clamp acts. A nonpositive a_u gives
 // the upwind total itself.
-KOKKOS_INLINE_FUNCTION void bound_positive_ref(Real kappa, const Scalar* v, int up, Scalar ru, Scalar rf, Scalar* lam,
-                                               Scalar& k)
+template <class Num>
+KOKKOS_INLINE_FUNCTION void bound_positive_ref(Real kappa, const Num* v, int up, Scalar ru, Scalar rf, Num* lam,
+                                               Num& k)
 {
-    const Scalar wu = v[up], au = wu + ru;
-    if (!(au > Scalar(0))) {
-        for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
-        lam[up] = 1;
-        k = ru;
+    const Num wu = v[up], au = wu + Num(ru);
+    if (!(au > Num(0))) {
+        for (int m = 0; m < ix_slots; ++m) lam[m] = Num(0);
+        lam[up] = Num(1);
+        k = Num(ru);
         return;
     }
-    const Scalar top = Scalar(kappa) * au;
-    Scalar aL = rf + wu;
+    const Num top = Num(Scalar(kappa)) * au;
+    Num aL = Num(rf) + wu;
     int clamp = 0;
-    if (aL < Scalar(0)) {
-        aL = 0;
+    if (aL < Num(0)) {
+        aL = Num(0);
         clamp = 1;
     } else if (aL > top) {
         aL = top;
         clamp = 2;
     }
-    const Scalar th = clip_theta(aL, dot6(lam, v) + rf, 0, Real(top));
+    Num f(rf);
+    for (int m = 0; m < ix_slots; ++m) f += lam[m] * v[m];
+    const Num th = clip_theta(aL, f, Num(0), top);
     for (int m = 0; m < ix_slots; ++m) lam[m] *= th;
-    k = th * rf;
+    k = th * Num(rf);
     if (clamp == 0) {
-        lam[up] += Scalar(1) - th;
-        k = rf;
+        lam[up] += Num(1) - th;
+        k = Num(rf);
     } else if (clamp == 2) {
-        lam[up] += (Scalar(1) - th) * Scalar(kappa);
-        k += (Scalar(1) - th) * Scalar(kappa) * ru;
+        lam[up] += (Num(1) - th) * Num(Scalar(kappa));
+        k += (Num(1) - th) * Num(Scalar(kappa) * ru);
     }
 }
 
@@ -2042,6 +2049,68 @@ KOKKOS_INLINE_FUNCTION bool limited(const IxGrid& g)
 
 
 
+// True if the face bound (FaceBound::Positive without a mixing ratio) runs at the faces of g.
+KOKKOS_INLINE_FUNCTION bool face_bounded(const IxGrid& g)
+{
+    return limit_kind(g) && g.bound == BoundPositive && !mixing(g);
+}
+
+// recon() followed by the face bound of limit_face() (FaceBound::Positive, also with an offset reference:
+// ru its density in the upwind cell, rf its face value), as weights lam and a constant k, for any number
+// type (Dual: the derivative of the branch the values select).
+template <class Num>
+KOKKOS_INLINE_FUNCTION void recon_bounded(const IxGrid& g, Scalar eps, const IxCellT<Num>& cell, Scalar u, Scalar ru,
+                                          Scalar rf, Num* lam, Num& k)
+{
+    recon(g, Num(eps), cell, u, lam);
+    k = Num(g.refkind == RefOffset ? rf : Scalar(0));
+    if (!face_bounded(g)) return;
+    const int up = u < Scalar(0) ? ix_right : ix_left;
+    if (g.refkind == RefOffset) bound_positive_ref(g.kappa, cell.v, up, ru, rf, lam, k);
+    else bound_positive(g.kappa, cell.v, up, lam);
+}
+
+// The derivatives of the bounded weights lam(v) and of the face value a(v) = lam . v + k of one target in
+// its densities v (recon_bounded()), by forward mode over forward mode with the inner part along z:
+// dl[k][m] = dlam_m/dv_k, dlz[m] = dlam_m[z], ddl[k][m] = d/dv_k dlam_m[z], g = grad a, Hz = (Hess a) z,
+// gz = g . z.
+// Not initialized: target_derivatives() writes every member (make_plan() keeps a few on the stack).
+struct IxTargetDer {
+    Scalar lam[ix_slots], dlz[ix_slots];
+    Scalar dl[ix_slots][ix_slots], ddl[ix_slots][ix_slots];
+    Scalar a, gz;
+    Scalar g[ix_slots], Hz[ix_slots];
+};
+
+KOKKOS_INLINE_FUNCTION void target_derivatives(const IxGrid& g, Scalar eps, const IxCell& cell, Scalar u, Scalar ru,
+                                               Scalar rf, const Scalar* z, IxTargetDer& T)
+{
+    using D = Dual2<ix_slots>;
+    IxCellT<D> dc;
+    static_cast<IxCellMeta&>(dc) = cell;
+    for (int m = 0; m < ix_slots; ++m) {
+        Dual<1> x(cell.v[m]);
+        x.d[0] = z[m];
+        dc.v[m] = D::input(x, m);
+    }
+    D lam[ix_slots], k;
+    recon_bounded(g, eps, dc, u, ru, rf, lam, k);
+    D f = k;
+    for (int m = 0; m < ix_slots; ++m) f += lam[m] * dc.v[m];
+    for (int m = 0; m < ix_slots; ++m) {
+        T.lam[m] = lam[m].v.v;
+        T.dlz[m] = lam[m].v.d[0];
+        for (int q = 0; q < ix_slots; ++q) {
+            T.dl[q][m] = lam[m].d[q].v;
+            T.ddl[q][m] = lam[m].d[q].d[0];
+        }
+        T.g[m] = f.d[m].v;
+        T.Hz[m] = f.d[m].d[0];
+    }
+    T.a = f.v.v;
+    T.gz = f.v.d[0];
+}
+
 // True if the product correction along axis a applies at p: the target and
 // both its neighbours along a are full cells.
 KOKKOS_INLINE_FUNCTION bool product_axis(const IxGrid& g, const IxGroup& gr, const int* p, int a)
@@ -2144,6 +2213,9 @@ KOKKOS_INLINE_FUNCTION bool product6_axis(const IxGrid& g, const IxGroup& gr, co
 inline constexpr int ix_plan_max = 14; // velocity samples (targets: one fewer)
 inline constexpr int ix_plan_terms = 9;
 
+inline constexpr int ix_bound_max = 5;                        // targets of a plan with a face bound
+inline constexpr int ix_theta_inputs = 2 * ix_bound_max + 1; // a_r, aup, ud_q
+
 struct IxPlan {
     int n = 1;                   // targets in use
     int q[ix_plan_max][3] = {};  // their indices
@@ -2161,6 +2233,23 @@ struct IxPlan {
     int uo[ix_plan_max] = {};    // and order indices (see velocity_points)
     Scalar u[ix_plan_max] = {}, ud[ix_plan_max] = {}; // velocity of X and reference velocity
     Scalar C[ix_plan_max][ix_plan_max] = {};          // [velocity sample][target]
+    // The face bound's clip of the product correction (FaceBound::Positive without a mixing ratio, with the
+    // correction): C = C0 + theta Cc with Cc the correction without theta and
+    //   theta = clip_theta(a_0, a_0 + corr / ud_0, 0, kappa max(aup, 0)),  corr = sum_{q,r} ud_q Cc[q][r] a_r,
+    // a_r the bounded values of the targets and aup the upwind total density at target 0 (slot up0 of its
+    // cell). theta reads the side velocities ud and the densities (bound_theta()). bth false: theta = 1.
+    bool bth = false;
+    int up0 = 0;
+    // a_0 at a bound of the face bound's limiter (to round-off): -1 at 0, 1 at kappa aup. The limiter holds it
+    // there in a neighbourhood, so bound_theta() reads the bound itself (round-off in a_0 and its derivatives
+    // would otherwise reach theta's derivatives where the clip starts at that bound).
+    int clamp0 = 0;
+    Scalar th = 1, aup = 0;
+    Scalar a[ix_bound_max] = {};
+    Scalar Cc[ix_bound_max][ix_bound_max] = {};
+    // The weights hold the coefficients of the velocity samples already (derivative modes 1, 4 and 6 with a
+    // face bound): plan_form_coef() is 1, and the plan has no per-sample form.
+    bool direct = false;
 };
 
 // The correction terms c (Lu . u)(La . a) of a plan (see above); Lu over the
@@ -2171,6 +2260,168 @@ struct IxTerms {
     Scalar Lu[ix_plan_terms][ix_plan_max] = {};
     Scalar La[ix_plan_terms][ix_plan_max] = {};
 };
+
+// sum_q C[q][r] u_q: the coefficient of the reconstruction at target r.
+KOKKOS_INLINE_FUNCTION Scalar plan_form_coef(const IxPlan& P, int r)
+{
+    if (P.direct) return Scalar(1);
+    Scalar s = 0;
+    for (int q = 0; q < P.nu; ++q) s += P.C[q][r] * P.u[q];
+    return s;
+}
+
+// theta of the face bound's clip of a plan (IxPlan::bth) by forward mode over forward mode in its inputs
+// x = (a_0 .. a_{n-1}, aup, ud_0 .. ud_{nu-1}) (aup at index n, ud_q at n + 1 + q), the inner part along xdot
+// (zero if null): v = theta, d[i] = dtheta/dx_i, dz[i] = sum_j d2theta/dx_i dx_j xdot_j and
+// vz = sum_j dtheta/dx_j xdot_j. The derivative is that of the branch the values select (the clip, max(aup, 0),
+// ud_0 = 0). Without the clip theta is 1.
+struct IxBoundTheta {
+    Scalar v = 1, vz = 0;
+    Scalar d[ix_theta_inputs] = {}, dz[ix_theta_inputs] = {};
+};
+
+KOKKOS_INLINE_FUNCTION void bound_theta(const IxGrid& g, const IxPlan& P, const Scalar* xdot, IxBoundTheta& B)
+{
+    B = IxBoundTheta{};
+    if (!P.bth) return;
+    using D = Dual2<ix_theta_inputs>;
+    auto in = [&](Scalar v, int i) {
+        Dual<1> x(v);
+        x.d[0] = xdot ? xdot[i] : Scalar(0);
+        return D::input(x, i);
+    };
+    const int n = P.n;
+    D a[ix_bound_max], ud[ix_bound_max];
+    for (int r = 0; r < n; ++r) a[r] = in(P.a[r], r);
+    const D aup = in(P.aup, n);
+    if (P.clamp0 < 0) a[0] = D(0);
+    else if (P.clamp0 > 0) a[0] = D(Scalar(g.kappa)) * ad::max(aup, D(0));
+    for (int q = 0; q < P.nu; ++q) ud[q] = in(P.ud[q], n + 1 + q);
+    D corr(0);
+    for (int q = 0; q < P.nu; ++q)
+        for (int r = 0; r < n; ++r)
+            if (P.Cc[q][r] != Scalar(0)) corr += ud[q] * D(P.Cc[q][r]) * a[r];
+    D th;
+    if (ud[0] == D(0)) th = D(corr == D(0) ? Scalar(1) : Scalar(0));
+    else th = clip_theta(a[0], a[0] + corr / ud[0], D(0), D(Scalar(g.kappa)) * ad::max(aup, D(0)));
+    B.v = th.v.v;
+    B.vz = th.v.d[0];
+    for (int i = 0; i < ix_theta_inputs; ++i) {
+        B.d[i] = th.d[i].v;
+        B.dz[i] = th.d[i].d[0];
+    }
+}
+
+// The weights of the derivative modes (IxGrid::derivative) of a plan with a face bound (see make_plan()), from
+// its frozen coefficients C = C0 + theta Cc, the derivatives TD of the targets' bounded values
+// (target_derivatives() along z: the form `wform` for mode 3, the direction `wdir` for modes 4 to 6, zero
+// otherwise) and the densities W of `wform` and Z of z at the targets. With x_i the inputs of theta and
+// grad x_i their gradients in the densities (g_r of a_r at target r; slot up0 of target 0 for aup):
+//   1  direct: coefw_r g_r + (sum_s cc_s a_s) grad theta
+//   2  per sample: (dlam_r)^T W_r, and at a copy of every target grad theta with coefficients
+//      sum_s Cc[q][s] (lam_s . W_s)
+//   3  per sample: dlam_r[W_r], and at a copy lam_r with coefficients theta'[W] Cc[q][r]
+//   4  direct: coefw_r (d2lam_r[o, .])^T W_r + theta'[o] cc_r (dlam_r)^T W_r + (sum_s cc_s dlam_s[o] . W_s)
+//      grad theta + (sum_s cc_s lam_s . W_s) (Hess theta) o
+//   5  per sample: d2lam_r[o, W_r], and at a copy theta'[o] dlam_r[W_r] + theta'[W] dlam_r[o]
+//      + theta''[o, W] lam_r with coefficients Cc[q][r]
+//   6  direct: coefw_r (Hess a_r) o + theta'[o] cc_r g_r + (sum_s cc_s g_s . o_s) grad theta
+//      + (sum_s cc_s a_s) (Hess theta) o
+// with coefw_r = sum_q u_q C[q][r] and cc_r = sum_q u_q Cc[q][r]. The direct modes hold the coefficients of the
+// velocity samples in the weights (IxPlan::direct).
+KOKKOS_INLINE_FUNCTION void bound_plan_weights(const IxGrid& g, IxPlan& P, const IxTargetDer* TD,
+                                               const Scalar (*W)[ix_slots], const Scalar (*Z)[ix_slots])
+{
+    const int mode = g.derivative, n = P.n, up0 = P.up0;
+    Scalar xdot[ix_theta_inputs] = {};
+    for (int r = 0; r < n; ++r) xdot[r] = TD[r].gz;
+    xdot[n] = Z[0][up0];
+    IxBoundTheta B;
+    bound_theta(g, P, xdot, B);
+    Scalar coefw[ix_bound_max] = {}, cc[ix_bound_max] = {};
+    for (int r = 0; r < n; ++r) {
+        coefw[r] = plan_form_coef(P, r);
+        for (int q = 0; q < P.nu; ++q) cc[r] += P.u[q] * P.Cc[q][r];
+    }
+    // grad theta and (Hess theta) o at target r, slot k.
+    auto gth = [&](int r, int k) { return B.d[r] * TD[r].g[k] + (r == 0 && k == up0 ? B.d[n] : Scalar(0)); };
+    auto hth = [&](int r, int k) {
+        return B.dz[r] * TD[r].g[k] + B.d[r] * TD[r].Hz[k] + (r == 0 && k == up0 ? B.dz[n] : Scalar(0));
+    };
+    // (dlam_r)^T x and dlam_r[x] at slot k.
+    auto dlt = [&](int r, const Scalar* x, int k) {
+        Scalar s = 0;
+        for (int m = 0; m < ix_slots; ++m) s += TD[r].dl[k][m] * x[m];
+        return s;
+    };
+    auto dla = [&](int r, const Scalar* x, int m) {
+        Scalar s = 0;
+        for (int k = 0; k < ix_slots; ++k) s += TD[r].dl[k][m] * x[k];
+        return s;
+    };
+    Scalar Sa = 0, Sg = 0, Sd = 0, Sl = 0;
+    for (int s = 0; s < n; ++s) {
+        Sa += cc[s] * P.a[s];
+        Sg += cc[s] * TD[s].gz;
+        Sd += cc[s] * dot6(TD[s].dlz, W[s]);
+        Sl += cc[s] * dot6(TD[s].lam, W[s]);
+    }
+    if (mode == 1 || mode == 4 || mode == 6) {
+        for (int r = 0; r < n; ++r)
+            for (int k = 0; k < ix_slots; ++k) {
+                Scalar v = 0;
+                if (mode == 1) v = coefw[r] * TD[r].g[k] + Sa * gth(r, k);
+                else if (mode == 6)
+                    v = coefw[r] * TD[r].Hz[k] + B.vz * cc[r] * TD[r].g[k] + Sg * gth(r, k) + Sa * hth(r, k);
+                else {
+                    Scalar dd = 0;
+                    for (int m = 0; m < ix_slots; ++m) dd += TD[r].ddl[k][m] * W[r][m];
+                    v = coefw[r] * dd + B.vz * cc[r] * dlt(r, W[r], k) + Sd * gth(r, k) + Sl * hth(r, k);
+                }
+                P.lam[r][k] = v;
+            }
+        P.direct = true;
+        return;
+    }
+    // Per sample: the targets' own part, then their copies.
+    for (int r = 0; r < n; ++r)
+        for (int k = 0; k < ix_slots; ++k) {
+            if (mode == 2) P.lam[r][k] = dlt(r, W[r], k);
+            else if (mode == 3) P.lam[r][k] = TD[r].dlz[k];
+            else {
+                Scalar s = 0;
+                for (int j = 0; j < ix_slots; ++j) s += TD[r].ddl[j][k] * W[r][j];
+                P.lam[r][k] = s;
+            }
+        }
+    if (!P.bth) return;
+    Scalar thW = B.d[n] * W[0][up0], th2 = B.dz[n] * W[0][up0];
+    for (int r = 0; r < n; ++r) {
+        const Scalar gw = dot6(TD[r].g, W[r]);
+        thW += B.d[r] * gw;
+        th2 += B.dz[r] * gw + B.d[r] * dot6(TD[r].Hz, W[r]);
+    }
+    for (int r = 0; r < n; ++r) {
+        const int j = n + r;
+        for (int a = 0; a < 3; ++a) P.q[j][a] = P.q[r][a];
+        P.cell[j] = P.cell[r];
+        P.k[j] = 0;
+        for (int k = 0; k < ix_slots; ++k) {
+            if (mode == 2) P.lam[j][k] = gth(r, k);
+            else if (mode == 3) P.lam[j][k] = TD[r].lam[k];
+            else P.lam[j][k] = B.vz * dla(r, W[r], k) + thW * TD[r].dlz[k] + th2 * TD[r].lam[k];
+        }
+        for (int q = 0; q < P.nu; ++q) {
+            Scalar cq = 0;
+            if (mode == 2)
+                for (int s = 0; s < n; ++s) cq += P.Cc[q][s] * dot6(TD[s].lam, W[s]);
+            else if (mode == 3) cq = B.vz * P.Cc[q][r];
+            else cq = P.Cc[q][r];
+            P.C[q][j] = cq;
+        }
+    }
+    P.n = 2 * n;
+}
 
 KOKKOS_INLINE_FUNCTION void make_plan(const IxGrid& g, const IxGroup& gr, const IxDir& d, int c, const int* p,
                                       const Scalar* X, const Scalar* XE, const Scalar* XD, const Scalar* XDE,
@@ -2244,6 +2495,7 @@ KOKKOS_INLINE_FUNCTION void make_plan(const IxGrid& g, const IxGroup& gr, const 
     const bool mix = mixing(g);
     IxRatio R[ix_plan_max];
     Scalar aup0 = 0; // the upwind total density at the target (FaceBound::Positive)
+    Scalar aups[ix_plan_max] = {}; // ... at every target
     Scalar rfs[ix_plan_max] = {}; // the reference's face values at the targets
     for (int qv = 0; qv < P.nu; ++qv) {
         const int* t = P.uq[qv];
@@ -2251,12 +2503,43 @@ KOKKOS_INLINE_FUNCTION void make_plan(const IxGrid& g, const IxGroup& gr, const 
         P.ud[qv] = XD ? velocity(g, d, t, XD, XDE, mx, o) : (X ? velocity(g, d, t, X, XE, mx, o) : Scalar(0));
         P.u[qv] = XD ? (X ? velocity(g, d, t, X, nullptr, mx, o) : Scalar(0)) : P.ud[qv];
     }
+    // The derivative modes with a face bound differentiate the bounded values of the targets and the clip of the
+    // product correction (bound_plan_weights()).
+    const bool bder = g.derivative && face_bounded(g);
+    IxTargetDer TD[ix_bound_max];
+    Scalar WB[ix_bound_max][ix_slots], ZB[ix_bound_max][ix_slots];
     for (int r = 0; r < P.n; ++r) {
         const int* t = P.q[r];
         // The upwind side at each target from its velocity sample (of order 4
         // at the neighbours with the sixth-order correction).
         const Scalar ur = r == 0 ? P.ud[0] : P.ud[ucor(r)];
         density(g, d, c, t, A, AE, ma, P.cell[r]);
+        if (bder) {
+            const IxCell& cr = P.cell[r];
+            const int up = ur < Scalar(0) ? ix_right : ix_left;
+            Scalar ru = 0;
+            if (g.refkind == RefOffset) {
+                IxCell rc;
+                density(g, d, c, t, g.rref, g.rrefe, ma, rc);
+                ru = rc.v[up];
+            }
+            const Scalar rf = g.rface ? g.rface[g.tl.index(t[0], t[1], t[2], gr.out_slot[c])] : Scalar(0);
+            rfs[r] = rf;
+            for (int m = 0; m < ix_slots; ++m) {
+                WB[r][m] = ZB[r][m] = 0;
+                if (cr.aidx[m] < 0) continue;
+                if (g.wform) WB[r][m] = cr.ainv[m] * g.wform[cr.aidx[m]];
+                if (g.derivative >= 4 && g.wdir) ZB[r][m] = cr.ainv[m] * g.wdir[cr.aidx[m]];
+            }
+            if (g.derivative == 3)
+                for (int m = 0; m < ix_slots; ++m) ZB[r][m] = WB[r][m];
+            target_derivatives(g, g.eps * g.scale[d.b][c] + eps_floor, cr, ur, ru, rf, ZB[r], TD[r]);
+            for (int m = 0; m < ix_slots; ++m) P.lam[r][m] = TD[r].lam[m];
+            P.k[r] = TD[r].a - dot6(TD[r].lam, cr.v);
+            aups[r] = cr.v[up] + ru;
+            if (r == 0) aup0 = aups[r];
+            continue;
+        }
         if (g.derivative == 6) {
             // The densities of the direction, read as the frozen applications read their input.
             const IxCell& cr = P.cell[r];
@@ -2293,6 +2576,7 @@ KOKKOS_INLINE_FUNCTION void make_plan(const IxGrid& g, const IxGroup& gr, const 
         } else {
             Scalar au;
             limit_face(g, d, c, t, ma, ur, P.cell[r], P.lam[r], rf, P.k[r], au);
+            aups[r] = au;
             if (r == 0) aup0 = au;
         }
     }
@@ -2315,15 +2599,40 @@ KOKKOS_INLINE_FUNCTION void make_plan(const IxGrid& g, const IxGroup& gr, const 
     const Scalar u0 = P.ud[0];
     if (!mix) {
         P.C[0][0] = 1;
-        if (T.nt == 0) return;
         Scalar th = 1;
         if (bounded) {
+            // The bounded values; a value the limiter holds at a bound (0 or kappa aup) to round-off is that
+            // bound, so that a correction between targets held at the same bound is zero, not round-off whose
+            // sign the clip would read (theta jumps between 0 and 1 where the correction crosses zero at a
+            // value at a bound).
             Scalar a[ix_plan_max];
-            for (int r = 0; r < P.n; ++r) a[r] = dot6(P.lam[r], P.cell[r].v) + P.k[r];
-            Scalar corr = 0;
-            for (int t = 0; t < T.nt; ++t) corr += T.c[t] * lu(t) * la(t, a);
-            if (u0 == Scalar(0)) th = corr == Scalar(0) ? Scalar(1) : Scalar(0);
-            else th = clip_theta(a[0], a[0] + corr / u0, 0, g.kappa * Real(Kokkos::max(aup0, Scalar(0))));
+            int clamp[ix_plan_max] = {};
+            for (int r = 0; r < P.n; ++r) {
+                a[r] = dot6(P.lam[r], P.cell[r].v) + P.k[r];
+                if (!(aups[r] > Scalar(0))) continue;
+                const Scalar tol = Scalar(1e-13) * aups[r], top = Scalar(g.kappa) * aups[r];
+                if (Kokkos::abs(a[r]) <= tol) a[r] = 0, clamp[r] = -1;
+                else if (Kokkos::abs(a[r] - top) <= tol * Scalar(g.kappa)) a[r] = top, clamp[r] = 1;
+            }
+            if (T.nt > 0) {
+                Scalar corr = 0;
+                for (int t = 0; t < T.nt; ++t) corr += T.c[t] * lu(t) * la(t, a);
+                if (u0 == Scalar(0)) th = corr == Scalar(0) ? Scalar(1) : Scalar(0);
+                else th = clip_theta(a[0], a[0] + corr / u0, 0, g.kappa * Real(Kokkos::max(aup0, Scalar(0))));
+            }
+            // What the derivatives of theta read (bound_theta()).
+            P.bth = T.nt > 0;
+            P.th = th;
+            P.aup = aup0;
+            P.up0 = u0 < Scalar(0) ? ix_right : ix_left;
+            P.clamp0 = clamp[0];
+            for (int r = 0; r < P.n && r < ix_bound_max; ++r) P.a[r] = a[r];
+            for (int t = 0; t < T.nt; ++t)
+                for (int q = 0; q < P.n; ++q) {
+                    if (T.Lu[t][q] == Scalar(0)) continue;
+                    for (int r = 0; r < P.n; ++r)
+                        if (T.La[t][r] != Scalar(0)) P.Cc[ucor(q)][r] += T.c[t] * T.Lu[t][q] * T.La[t][r];
+                }
         }
         for (int t = 0; t < T.nt; ++t) {
             const Scalar k = th * T.c[t];
@@ -2333,6 +2642,7 @@ KOKKOS_INLINE_FUNCTION void make_plan(const IxGrid& g, const IxGroup& gr, const 
                     if (T.La[t][r] != Scalar(0)) P.C[ucor(q)][r] += k * T.Lu[t][q] * T.La[t][r];
             }
         }
+        if (bder) bound_plan_weights(g, P, TD, WB, ZB);
         return;
     }
     // Mixing ratio: the carrier's flux and the ratio's product correction.
@@ -2379,14 +2689,6 @@ KOKKOS_INLINE_FUNCTION void make_plan(const IxGrid& g, const IxGroup& gr, const 
             if (rref) P.K[ucor(q)] += ks * T.Lu[t][q] * (sf0 * lr - la(t, rr));
         }
     }
-}
-
-// sum_q C[q][r] u_q: the coefficient of the reconstruction at target r.
-KOKKOS_INLINE_FUNCTION Scalar plan_form_coef(const IxPlan& P, int r)
-{
-    Scalar s = 0;
-    for (int q = 0; q < P.nu; ++q) s += P.C[q][r] * P.u[q];
-    return s;
 }
 
 // The velocity sample of target r of a plan: the upwind side of r is read from it.
@@ -2448,6 +2750,136 @@ KOKKOS_INLINE_FUNCTION bool plan_side_weights_second(const IxGrid& g, const IxDi
     return true;
 }
 
+// The term of the face bound's clip theta(ud, a, aup) of a plan (IxPlan::bth) in the derivative in the side s
+// of InteriorKernel::apply_side_derivative() (imode: Forward, TransposeSide, TransposeVelocity, TransposeForm;
+// skind a SideSecond::Kind): with ts = sum_p dtheta/dud_p Du_p[sdot] the derivative of theta along sdot and
+// S(beta) = sum_{q,r} u_q Cc[q][r] (lam_r . beta_r) (u_q from w), the derivative of the face's flux in s is
+// ts S(beta); InSide differentiates ts along sdot2 (theta's Hessian in ud), AlongWeights the product along the
+// densities o of `dir` (theta's mixed derivative and dlam[o]), ContractedWeights is the transpose of the latter
+// into the densities (c = `dir` in place of beta). Returns the forward value (times wt); the transposes add
+// into `to`. The sides are piecewise constant (the sign switch).
+template <class View>
+KOKKOS_INLINE_FUNCTION Scalar bound_side_term(const IxGrid& g, const IxDir& d, int c, const IxPlan& P, int imode,
+                                              int skind, Scalar wt, const Scalar* sdd, const Scalar* sd2, bool sext,
+                                              const Scalar* bd, const Scalar* ord, const Scalar* mx, const View& to)
+{
+    const int n = P.n, nu = P.nu, up0 = P.up0;
+    auto dens = [&](const Scalar* f, int r, Scalar* out) {
+        const IxCell& cell = P.cell[r];
+        for (int m = 0; m < ix_slots; ++m)
+            out[m] = f && cell.aidx[m] >= 0 ? cell.ainv[m] * f[cell.aidx[m]] : Scalar(0);
+    };
+    Scalar du[ix_bound_max] = {}, du2[ix_bound_max] = {};
+    if (imode != 1)
+        for (int q = 0; q < nu; ++q) du[q] = velocity_lin(g, d, P.uq[q], sdd, sext, mx, P.uo[q]);
+    if (skind == 1)
+        for (int q = 0; q < nu; ++q) du2[q] = velocity_lin(g, d, P.uq[q], sd2, sext, mx, P.uo[q]);
+    // The targets' derivatives where the second kinds need them (along o for AlongWeights).
+    IxTargetDer TD[ix_bound_max];
+    Scalar O[ix_bound_max][ix_slots] = {};
+    if (skind >= 2) {
+        const Scalar eps = g.eps * g.scale[d.b][c] + eps_floor;
+        for (int r = 0; r < n; ++r) {
+            if (skind == 2) dens(ord, r, O[r]);
+            const Scalar ur = P.ud[plan_side_sample(P, r)];
+            target_derivatives(g, eps, P.cell[r], ur, Scalar(0), Scalar(0), O[r], TD[r]);
+        }
+    }
+    Scalar xdot[ix_theta_inputs] = {};
+    if (skind == 1)
+        for (int q = 0; q < nu; ++q) xdot[n + 1 + q] = du2[q];
+    else if (skind == 2) {
+        for (int r = 0; r < n; ++r) xdot[r] = TD[r].gz;
+        xdot[n] = O[0][up0];
+    } else if (skind == 3)
+        for (int q = 0; q < nu; ++q) xdot[n + 1 + q] = du[q];
+    IxBoundTheta B;
+    bound_theta(g, P, xdot, B);
+    // th[p]: the coefficient of Du_p[sdot] (theta's derivative, or its derivative along the second direction).
+    Scalar th[ix_bound_max] = {}, th1[ix_bound_max] = {};
+    for (int q = 0; q < nu; ++q) {
+        th1[q] = B.d[n + 1 + q];
+        th[q] = skind == 1 || skind == 2 ? B.dz[n + 1 + q] : th1[q];
+    }
+    Scalar ts = 0, ts1 = 0;
+    for (int q = 0; q < nu; ++q) {
+        ts += th[q] * du[q];
+        ts1 += th1[q] * du[q];
+    }
+    Scalar cc[ix_bound_max] = {};
+    for (int r = 0; r < n; ++r)
+        for (int q = 0; q < nu; ++q) cc[r] += P.u[q] * P.Cc[q][r];
+    if (skind == 3) {
+        // The transpose into the densities of D_omega (ts S(c)) with c = dir: (grad_omega ts) S(c) + ts cc_r
+        // (dlam_r)^T c_r, ts along sdot (theta's mixed derivative from the inner part along du).
+        Scalar C[ix_bound_max][ix_slots], Sc = 0;
+        for (int r = 0; r < n; ++r) {
+            dens(ord, r, C[r]);
+            Sc += cc[r] * dot6(TD[r].lam, C[r]);
+        }
+        for (int r = 0; r < n; ++r) {
+            const IxCell& cell = P.cell[r];
+            for (int k = 0; k < ix_slots; ++k) {
+                if (cell.aidx[k] < 0) continue;
+                Scalar dt = 0;
+                for (int m = 0; m < ix_slots; ++m) dt += TD[r].dl[k][m] * C[r][m];
+                const Scalar gt = B.dz[r] * TD[r].g[k] + (r == 0 && k == up0 ? B.dz[n] : Scalar(0));
+                const Scalar v = wt * (gt * Sc + ts1 * cc[r] * dt);
+                if (v != Scalar(0)) Kokkos::atomic_add(&to(cell.aidx[k]), v * cell.ainv[k]);
+            }
+        }
+        return 0;
+    }
+    // lam_r . beta_r and (AlongWeights) dlam_r[o] . beta_r.
+    Scalar Lb[ix_bound_max] = {}, Lo[ix_bound_max] = {};
+    if (imode != 3)
+        for (int r = 0; r < n; ++r) {
+            Scalar b[ix_slots];
+            dens(bd, r, b);
+            Lb[r] = dot6(P.lam[r], b);
+            if (skind == 2) Lo[r] = dot6(TD[r].dlz, b);
+        }
+    Scalar Sb = 0, So = 0;
+    for (int r = 0; r < n; ++r) {
+        Sb += cc[r] * Lb[r];
+        So += cc[r] * Lo[r];
+    }
+    const bool along = skind == 2;
+    if (imode == 0) return wt * (ts * Sb + (along ? ts1 * So : Scalar(0)));
+    if (imode == 1) {
+        for (int q = 0; q < nu; ++q) {
+            const Scalar coef = wt * (th[q] * Sb + (along ? th1[q] * So : Scalar(0)));
+            if (coef == Scalar(0)) continue;
+            velocity_points(
+                g, d, P.uq[q], mx, sext, [&](int idx, Scalar cx, Scalar) { Kokkos::atomic_add(&to(idx), coef * cx); },
+                P.uo[q]);
+        }
+    } else if (imode == 2) {
+        for (int q = 0; q < nu; ++q) {
+            Scalar cb = 0, co = 0;
+            for (int r = 0; r < n; ++r) {
+                cb += P.Cc[q][r] * Lb[r];
+                co += P.Cc[q][r] * Lo[r];
+            }
+            const Scalar coef = wt * (ts * cb + (along ? ts1 * co : Scalar(0)));
+            if (coef == Scalar(0)) continue;
+            velocity_points(
+                g, d, P.uq[q], mx, false, [&](int idx, Scalar cx, Scalar) { Kokkos::atomic_add(&to(idx), coef * cx); },
+                P.uo[q]);
+        }
+    } else {
+        for (int r = 0; r < n; ++r) {
+            const IxCell& cell = P.cell[r];
+            for (int m = 0; m < ix_slots; ++m) {
+                if (cell.aidx[m] < 0) continue;
+                const Scalar v = wt * cc[r] * (ts * P.lam[r][m] + (along ? ts1 * TD[r].dlz[m] : Scalar(0)));
+                if (v != Scalar(0)) Kokkos::atomic_add(&to(cell.aidx[m]), v * cell.ainv[m]);
+            }
+        }
+    }
+    return 0;
+}
+
 // The coefficients cq of the velocity samples of the derivative in X of the
 // flux through target p along d, sum_q cq[q] u_q(Xdot): with Xdir the
 // upwind side and the weights frozen at (Xdir, A) plus the derivative of a
@@ -2465,6 +2897,15 @@ KOKKOS_INLINE_FUNCTION void plan_vector_coefs(const IxGrid& g, const IxGroup& gr
     for (int q = 0; q < P.nu; ++q) {
         cq[q] = P.K[q];
         for (int r = 0; r < P.n; ++r) cq[q] += P.C[q][r] * a[r];
+    }
+    if (XD && P.bth) {
+        // The face bound's clip reads the side velocities: (dtheta/dud_q) sum_{p,r} ud_p Cc[p][r] a_r.
+        IxBoundTheta B;
+        bound_theta(g, P, nullptr, B);
+        Scalar S = 0;
+        for (int q = 0; q < P.nu; ++q)
+            for (int r = 0; r < P.n; ++r) S += P.ud[q] * P.Cc[q][r] * a[r];
+        for (int q = 0; q < P.nu; ++q) cq[q] += B.d[P.n + 1 + q] * S;
     }
     if (!XD || g.kind == ReconCentered || limited(g)) return;
     const int nr = mixing(g) ? 1 : P.n;
@@ -4275,9 +4716,9 @@ struct WeightsAccess {
         g.wform = nullptr;
         g.wdir = nullptr;
         if (w.mode == 0) return;
-        if (mixing(g) || (g.kind >= ReconWeno3 && g.bound != BoundNone))
-            throw TypeError("interior product: the derivative in the form needs a reconstruction without face bounds "
-                            "or mixing ratios");
+        if (mixing(g) || (g.block && limit_kind(g) && g.bound != BoundNone))
+            throw TypeError("interior product: the derivative in the form needs a reconstruction without mixing "
+                            "ratios, and pencil stencils with a face bound");
         g.derivative = w.mode;
         if (w.mode < 2) return;
         if (reference || (!w.with && w.mode != 6))
@@ -5713,9 +6154,12 @@ void InteriorKernel::apply_side_derivative(Side mode, const Form& s, const Form&
                                            SideSecond second) const
 {
     if (grid_.block) throw TypeError("interior product: the derivative in the upwind side needs pencil stencils");
-    if (reference_.kind != RefNone || carrier_ || grid_.bound != BoundNone)
-        throw TypeError("interior product: the derivative in the upwind side needs no face bound, mixing ratio or "
-                        "reference state");
+    if (reference_.kind != RefNone || carrier_)
+        throw TypeError("interior product: the derivative in the upwind side needs no mixing ratio or reference "
+                        "state");
+    if (grid_.bound != BoundNone && limit_kind(grid_) && grid_.upwind_switch != UpwindSign)
+        throw TypeError("interior product: the derivative in the upwind side with a face bound needs the sign "
+                        "switch");
     const bool fwd = mode == Side::Forward, ts_mode = mode == Side::TransposeSide,
                tv_mode = mode == Side::TransposeVelocity, tf_mode = mode == Side::TransposeForm;
     const int skind = static_cast<int>(second.kind);
@@ -5826,6 +6270,8 @@ void InteriorKernel::apply_side_derivative(Side mode, const Form& s, const Form&
                                         Kokkos::atomic_add(&to(cell.aidx[m]), coef * dl[m] * cell.ainv[m]);
                             }
                         }
+                        if (P.bth)
+                            acc += bound_side_term(g, d, c, P, imode, skind, wt, sdd, sd2, sext, bd, ord, mx, to);
                     }
                     if (imode == 0) fo(t) = acc;
                 }
@@ -5844,6 +6290,9 @@ void InteriorKernel::apply_side_derivative(Side mode, const Form& s, const Form&
 void InteriorKernel::apply_mixed(const Form& Xdir, const Form& alpha_ref, const Form& alpha, const Form& c, Form& z,
                                  bool alpha_exterior, IxWeights weights) const
 {
+    if (grid_.bound != BoundNone && (weights.mode == 1 || weights.mode == 4 || weights.mode == 6))
+        throw Error("interior product: the transpose into the velocity has no per-sample form of weight mode " +
+                    std::to_string(weights.mode) + " with a face bound");
     IxGrid gm = grid_for(&alpha_ref);
     CarrierAccess carrier_access(carrier_, gm, false, jinv_.get(), ind_.get());
     WeightsAccess weights_access(weights, gm, false, reference_.kind != RefNone);
@@ -5944,6 +6393,9 @@ void InteriorKernel::apply_mixed(const Form& Xdir, const Form& alpha_ref, const 
 Mat InteriorKernel::assemble_mixed(const Form& Xdir, const Form& alpha_ref, const Form& c, MatType type,
                                    IxWeights weights) const
 {
+    if (grid_.bound != BoundNone && (weights.mode == 1 || weights.mode == 4 || weights.mode == 6))
+        throw Error("interior product: the transpose into the velocity has no per-sample form of weight mode " +
+                    std::to_string(weights.mode) + " with a face bound");
     IxGrid gm = grid_for(&alpha_ref);
     CarrierAccess carrier_access(carrier_, gm, true, jinv_.get(), ind_.get());
     WeightsAccess weights_access(weights, gm, true, reference_.kind != RefNone);

@@ -131,8 +131,12 @@ operators:
   :cpp:func:`declib::InteriorProduct::derivative_in_form`, exact for the
   differentiable rules, of the active branch for the sharp and adaptive TENO
   cutoffs, the slope limiters (also on blocks), MP5, PPM, the MP clip and
-  THINC-BVD. Not with a face bound, a limiter that reads a reference state, a
-  mixing ratio without a ratio reference, or an epsilon of
+  THINC-BVD, and the face bound ``FaceBound::Positive`` on pencils (also
+  with an offset reference, whose limiter reads it): the derivative of the
+  positivity limiter of every face value and of the clip of the product
+  correction, through the bounded values of the targets. Not with a face
+  bound on blocks, a bounded ratio reference, a mixing ratio without a
+  ratio reference, or an epsilon of
   ``EpsilonScale::DomainMean`` (the presets ``WENO3`` and ``WENO5``, and the
   WENO5 fallback of MP5 and PPM next to walls and irregular cells): the
   derivative holds that epsilon fixed, which is not the derivative of any
@@ -144,7 +148,12 @@ operators:
   reference state or mixing ratio, the upwind side is constant away from
   :math:`u = 0` and the face values do not depend on the velocity there, so
   the frozen derivative ``approximate_jacobian_left()`` is the derivative of
-  the active branch. With a smooth switch
+  the active branch. With a face bound on pencils (also with an offset
+  reference its limiter reads) the clip of the product correction reads the
+  velocities at the targets: ``approximate_jacobian_left()`` adds the
+  derivative of its active branch,
+  :math:`\sum_q \partial\theta/\partial u_q \, \delta u_q` times the
+  unclipped correction. With a smooth switch
   (``UpwindSwitch::Tanh``, ``UpwindSwitch::Algebraic``) on pencils it is the
   exact derivative (:cpp:func:`declib::InteriorProduct::exact_jacobian_left`):
   it adds the derivative of the switch at every target of the product
@@ -395,7 +404,35 @@ method on it with ``Linearization::Piecewise``. ``frozen_apply`` of the
 linearizations of an interior product lowers to these nodes (see
 :doc:`products`); the lowered nodes keep the
 approximate linearization of ``frozen_apply``, the operand only. Reference
-states, mixing ratios and face bounds are refused (``TypeError``).
+states, mixing ratios and face bounds on blocks are refused
+(``TypeError``).
+
+A face bound (``FaceBound::Positive``, pencils) makes the weights of the
+node the bounded ones: the positivity limiter of every target's face value
+and the clip :math:`\theta` of the product correction,
+
+.. math::
+
+   E = \sum_{q,r} u_q(w) \big(C_0 + \theta(s, \omega) C_c\big)_{qr}
+       \, \lambda_r(\omega) \cdot \beta_r ,
+   \qquad
+   \theta = \operatorname{clip}\Big(a_0, a_0 + \frac{\sum_{q,r} u_q(s) (C_c)_{qr} a_r}{u_0(s)},
+             0, \kappa \max(a_{\mathrm{up}}, 0)\Big),
+
+with :math:`a_r(\omega)` the bounded face values and :math:`a_{\mathrm{up}}`
+the upwind density at the face. :math:`\theta` reads the side velocities, so
+under the sign switch the derivative in :math:`s` is not zero: it is the
+derivative of the active branch of the clip (``DerivativeQuality::Piecewise``),
+with second derivatives in every pair (:math:`\theta`'s Hessian in
+:math:`(s, s)`, its mixed derivative in :math:`(s, \omega)`). The weight
+derivatives in :math:`\omega` differentiate the bounded values and
+:math:`\theta` by a second-order dual number over :math:`a_r`,
+:math:`a_{\mathrm{up}}` and :math:`u_q(s)`. A face value that the limiter
+holds at a bound (0 or :math:`\kappa a_{\mathrm{up}}`, to round-off) is
+taken as that bound, so that a correction between targets held at the
+same bound is zero rather than round-off whose sign would switch
+:math:`\theta` between 0 and 1. A smooth switch with a face bound has no
+derivative in :math:`s`.
 
 .. code-block:: cpp
 
@@ -423,8 +460,8 @@ exterior values included (the second derivative of
 derivatives with nonlinear reconstructions (their cut-cell nodes on
 bounded grids included) are twice differentiable where the first
 derivatives in the form and the side are: pencil, block, directional and
-sector stencils (the sign switch on blocks), no epsilon of
-``EpsilonScale::DomainMean``, no face bound, reference state or mixing
+sector stencils (the sign switch on blocks), face bounds on pencils, no
+epsilon of ``EpsilonScale::DomainMean``, reference state or mixing
 ratio. Block stencils resolve ``EpsilonScale::Auto`` to the domain mean, so
 set ``epsilon_scale`` to ``Fixed`` there for derivatives in the form.
 

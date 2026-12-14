@@ -129,14 +129,14 @@ void expect_taylor(const std::function<Form(Real)>& f, const Form& d, const char
 // The first derivative in input k against a central difference, its transpose against its action, and (with
 // `assembly`) its assembled matrix against its action.
 void check_first(const NaryOperator& E, const std::vector<const Form*>& x, int k, const std::string& what,
-                 bool assembly = true)
+                 bool assembly = true, Real h0 = 1e-3)
 {
     SCOPED_TRACE(what + ", input " + std::to_string(k));
     const SpacePtr& D = E.input(k);
     const Form v = test::random_form(D), w = test::random_form(E.range());
     const OpPtr J = E.piecewise_derivative(k, x);
     const Form jv = (*J)(v);
-    expect_taylor([&](Real h) { return moved(E, x, k, v, h); }, jv, "derivative");
+    expect_taylor([&](Real h) { return moved(E, x, k, v, h); }, jv, "derivative", h0);
     Form jt = D->zeros();
     J->apply_transpose(w, jt);
     EXPECT_NEAR(test::dot(jv, w), test::dot(jt, v), 1e-11 * std::max<Real>(1, jv.norm2() * w.norm2()))
@@ -270,10 +270,24 @@ TEST(FrozenExtrusion, Qualities)
     // Not with an epsilon scaled by the domain mean (no first derivative in omega either).
     const auto mean = InteriorProduct::create(S.XS, S.V, scheme("weno5"))->frozen_extrusion();
     EXPECT_FALSE(mean->has_second_derivative(1, 1));
-    // Refused: face bounds, reference states, mixing ratios.
+    // A face bound on pencils: the clip of the product correction reads the side (the derivative of the active
+    // branch in s, with second derivatives in every pair); the bounded weights are piecewise smooth.
     ExtrusionScheme::Options bo;
-    test::apply_recon_spec("weno:5:z:eps=1e-6", bo);
+    test::apply_recon_spec("weno:5:jiang_shu:eps=1e-6", bo);
     bo.bound = FaceBound::Positive;
+    bo.velocity_order = 4;
+    const auto bounded = InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(bo))->frozen_extrusion();
+    EXPECT_EQ(bounded->differentiability(0), Q::Piecewise);
+    EXPECT_EQ(bounded->differentiability(1), Q::Piecewise);
+    for (int s = 0; s < 4; ++s)
+        for (int t = 0; t < 4; ++t) EXPECT_TRUE(bounded->has_second_derivative(s, t)) << s << t;
+    // Refused: face bounds on blocks and with a smooth switch in s, reference states, mixing ratios.
+    bo.upwind_switch = UpwindSwitch::Tanh;
+    bo.switch_width = 0.3;
+    EXPECT_EQ(InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(bo))->frozen_extrusion()->differentiability(0),
+              Q::Approximate);
+    bo.upwind_switch = UpwindSwitch::Sign;
+    bo.stencil = ExtrusionStencil::Block;
     EXPECT_THROW((void)InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(bo))->frozen_extrusion(), TypeError);
 }
 
@@ -364,6 +378,168 @@ TEST(FrozenExtrusion, SideDerivativeUnderSmoothSwitches)
                     const Form jl = (*ip->exact_jacobian_left(X, a))(v);
                     EXPECT_LT(rel(sum, jl), 1e-12) << S.where << " " << spec << " velocity order " << vo;
                 }
+}
+
+namespace {
+
+// A square wave between 0.005 and 1.005 plus noise of 0.004: the reconstructions over- and undershoot at
+// its jumps, so that a face bound acts (the positivity limiter and the clip of the product correction).
+Form step_form(const SpacePtr& V)
+{
+    return test::from_components(V, [](std::span<const Real> x, std::span<Scalar> v) {
+        Real s = 0, h = 0;
+        for (std::size_t q = 0; q < x.size(); ++q) {
+            s += std::sin(2 * test::pi * (x[q] + 0.13 * q));
+            h += x[q] * (12.9898 + 65.7 * q);
+        }
+        for (auto& c : v) c = (s > 0 ? 1.005 : 0.005) + 0.004 * std::sin(4e3 * h);
+    });
+}
+
+// A face bound with kappa 1.2 (both ends of the bound act).
+std::shared_ptr<const InteriorProduct> bounded_product(const Setup& S, const char* spec, int vo,
+                                                       FaceBound bound = FaceBound::Positive,
+                                                       const ReferenceState& ref = {})
+{
+    ExtrusionScheme::Options o;
+    test::apply_recon_spec(spec, o);
+    o.bound = bound;
+    o.bound_kappa = 1.2;
+    o.velocity_order = vo;
+    return InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(o), ref);
+}
+
+} // namespace
+
+TEST(FrozenExtrusion, FaceBounds)
+{
+    // FaceBound::Positive on pencils with the sign switch: the derivatives of the bounded weights in omega
+    // (first and second, the positivity limiter and the clip of the product correction) and of the clip in
+    // the side velocities, at velocity orders 2 and 4, for the value and both transposes; the interior
+    // product's Jacobians and second derivatives through the node; and an offset reference the limiter reads.
+    for (const auto& S : setups())
+        for (int vo : {2, 4})
+            for (const char* spec : {"weno:5:jiang_shu:eps=1e-2", "weno:3:jiang_shu:eps=1e-2"}) {
+                // Smooth weights: the kinks are those of the bound (a limiter's own kinks are dense at the
+                // jumps of the data).
+                const auto ip = bounded_product(S, spec, vo);
+                const std::string what = S.where + " " + spec + " velocity order " + std::to_string(vo);
+                SCOPED_TRACE(what);
+                // Velocities in [0.1, 1.9]: the product correction is large next to the slow faces.
+                Form X = test::random_form(S.XS), w = test::random_form(S.XS);
+                VecScale(X.global_vec(), 0.9);
+                VecShift(X.global_vec(), 1);
+                VecScale(w.global_vec(), 0.9);
+                VecShift(w.global_vec(), 1);
+                const Form a = step_form(S.V), b = step_form(S.V), y = test::random_form(ip->range());
+                // The bound acts: the result differs from the unbounded one.
+                {
+                    const Form fb = (*ip)(X, a), fu = (*bounded_product(S, spec, vo, FaceBound::None))(X, a);
+                    EXPECT_GT(rel(fb, fu), 1e-5) << "the bound does not act";
+                }
+                const Point pts[3] = {{X.copy(), a.copy(), w.copy(), b.copy()},
+                                      {X.copy(), a.copy(), b.copy(), y.copy()},
+                                      {X.copy(), a.copy(), w.copy(), y.copy()}};
+                const Part parts[3] = {Part::Value, Part::TransposeInVelocity, Part::TransposeInForm};
+                const Real h0 = 1e-6;
+                for (int p = 0; p < 3; ++p) {
+                    const auto E = ip->frozen_extrusion(parts[p]);
+                    const std::string wp = what + " part " + std::to_string(p);
+                    const auto x = pts[p].x();
+                    EXPECT_EQ(E->differentiability(0), Q::Piecewise) << wp;
+                    for (int k = 0; k < 4; ++k) check_first(*E, x, k, wp, k != 0, h0);
+                    for (int k = 0; k < 4; ++k)
+                        for (int t = 0; t < 4; ++t)
+                            if (k != t || k < 2) check_second(*E, x, k, t, wp, h0);
+                }
+                // With the clip (velocity order 4 beyond 1D) the derivative in the side is not zero.
+                if (vo == 4 && S.M->dimension() > 1) {
+                    const auto E = ip->frozen_extrusion();
+                    const Form d = (*E->piecewise_derivative(0, pts[0].x()))(test::random_form(S.XS));
+                    EXPECT_GT(d.norm_max(), 0) << "the clip does not read the side";
+                }
+                // The interior product: the Jacobians as derivatives of the active branch, the node's derivatives
+                // in s and w summing to the one in X, and the second derivatives in every pair.
+                EXPECT_EQ(ip->differentiability(0), Q::Piecewise);
+                const Form v = test::random_form(S.XS), u = test::random_form(S.V);
+                const Form jl = (*ip->piecewise_jacobian_left(X, a))(v);
+                expect_taylor(
+                    [&](Real h) {
+                        Form Xp = X.copy();
+                        Xp.axpy(h, v);
+                        return (*ip)(Xp, a);
+                    },
+                    jl, "derivative in X", h0);
+                const Form jr = (*ip->piecewise_jacobian_right(X, a))(u);
+                expect_taylor(
+                    [&](Real h) {
+                        Form ap = a.copy();
+                        ap.axpy(h, u);
+                        return (*ip)(X, ap);
+                    },
+                    jr, "derivative in alpha", h0);
+                {
+                    const auto E = ip->frozen_extrusion();
+                    const std::vector<const Form*> x = {&X, &a, &X, &a};
+                    Form sum = (*E->derivative(0, x))(v);
+                    sum.axpy(1, (*E->derivative(2, x))(v));
+                    EXPECT_LT(rel(sum, jl), 1e-12) << "node and interior product";
+                }
+                const SpacePtr spc[2] = {S.XS, S.V};
+                for (int k = 0; k < 2; ++k)
+                    for (int t = 0; t < 2; ++t) {
+                        SCOPED_TRACE("arguments " + std::to_string(k) + ", " + std::to_string(t));
+                        ASSERT_TRUE(ip->has_second_derivative(k, t));
+                        const Form vk = test::random_form(spc[k]), ut = test::random_form(spc[t]);
+                        const Form wr = test::random_form(ip->range());
+                        Form yy = ip->range()->zeros();
+                        ip->apply_second_derivative(k, t, X, a, vk, ut, yy);
+                        auto first = [&](Real h) {
+                            Form Xp = X.copy(), ap = a.copy();
+                            (k == 0 ? Xp : ap).axpy(h, vk);
+                            const OpPtr J =
+                                t == 0 ? ip->piecewise_jacobian_left(Xp, ap) : ip->piecewise_jacobian_right(Xp, ap);
+                            return (*J)(ut);
+                        };
+                        expect_taylor(first, yy, "second derivative", h0);
+                        Form z = spc[t]->zeros();
+                        ip->apply_second_derivative_transpose(k, t, X, a, vk, wr, z);
+                        EXPECT_NEAR(test::dot(yy, wr), test::dot(z, ut),
+                                    1e-11 * std::max<Real>(1, yy.norm2() * wr.norm2() + z.norm2()))
+                            << "second-order adjoint";
+                    }
+                // An offset reference that the bound reads: first derivatives of the active branch in both
+                // arguments (the reference is constant). No limiter reads a reference on cut cells.
+                if (S.where.find("bounded") != std::string::npos && S.V->cells().complex != Complex::Primal) continue;
+                const Form ref = step_form(S.V);
+                Form dev = test::random_form(S.V);
+                VecScale(dev.global_vec(), 0.01);
+                const auto ipr = bounded_product(S, spec, vo, FaceBound::Positive, ReferenceState{&ref});
+                const Form at = [&] {
+                    Form t = ref.copy();
+                    t.axpy(1, dev);
+                    return t;
+                }();
+                EXPECT_EQ(ipr->differentiability(0), Q::Piecewise);
+                EXPECT_EQ(ipr->differentiability(1), Q::Piecewise);
+                EXPECT_FALSE(ipr->has_second_derivative(0, 1));
+                const Form rl = (*ipr->piecewise_jacobian_left(X, at))(v);
+                expect_taylor(
+                    [&](Real h) {
+                        Form Xp = X.copy();
+                        Xp.axpy(h, v);
+                        return (*ipr)(Xp, at);
+                    },
+                    rl, "derivative in X with a reference", h0);
+                const Form rr = (*ipr->piecewise_jacobian_right(X, at))(u);
+                expect_taylor(
+                    [&](Real h) {
+                        Form ap = at.copy();
+                        ap.axpy(h, u);
+                        return (*ipr)(X, ap);
+                    },
+                    rr, "derivative in alpha with a reference", h0);
+            }
 }
 
 TEST(FrozenExtrusion, InteriorProductSecondDerivatives)

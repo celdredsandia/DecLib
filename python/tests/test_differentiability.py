@@ -158,6 +158,25 @@ def test_smooth_switch_velocity_derivative():
     assert G.derivative_quality() == Q.EXACT
 
 
+def test_face_bound_derivatives():
+    # A face bound on pencils: the derivatives of its active branch in both arguments (the clip of the product
+    # correction reads the velocity), and the frozen extrusion node with the derivative in its side.
+    M = manifold(2, 8, stencil_width=3)
+    XS, V = M.space(1, dl.Orientation.TWISTED), M.space(2, dl.Orientation.TWISTED)
+    recon = dl.ReconstructionOptions(5, dl.WenoWeights.JIANG_SHU, epsilon_scale=dl.EpsilonScale.FIXED,
+                                     fixed_epsilon=1e-2)
+    ip = dl.InteriorProduct(XS, V, dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=recon, velocity_order=4,
+                                                      bound=dl.FaceBound.POSITIVE))
+    assert not ip.has_exact_jacobian_left and ip.has_piecewise_jacobian_left
+    assert ip.differentiability(0) == Q.PIECEWISE and ip.differentiability(1) == Q.PIECEWISE
+    X, a = positive_form(XS, 1), smooth_form(V, 2)
+    check_linear(ip.piecewise_jacobian_left(X, a))
+    check_linear(ip.piecewise_jacobian_right(X, a))
+    s, e = dl.Expr.argument(XS, "s"), dl.Expr.argument(V, "alpha")
+    G = dl.ComposedOperator(ip.frozen_extrusion(s, e, s, e), [s, e])
+    assert G.derivative_quality() == Q.PIECEWISE
+
+
 def test_trisk_nodes():
     # TriskQ.node and MassFluxRatio.node: the values of the operators they wrap, in graphs with their derivatives.
     M = manifold(2, 12, stencil_width=3)
