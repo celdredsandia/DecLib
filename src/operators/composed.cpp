@@ -2406,6 +2406,8 @@ private:
     {
         if (node_->kind == NodeKind::Nonlinear)
             node_->nonlinear->apply_second_derivative(*x_[0], p, q, out);
+        else if (node_->kind == NodeKind::Bilinear)
+            node_->bilinear->apply_second_derivative(a, b, *x_[0], *x_[1], p, q, out);
         else
             node_->nary->apply_second_derivative(a, b, point(), p, q, out);
     }
@@ -2414,6 +2416,8 @@ private:
     {
         if (node_->kind == NodeKind::Nonlinear)
             node_->nonlinear->apply_second_derivative_transpose(*x_[0], p, w, out);
+        else if (node_->kind == NodeKind::Bilinear)
+            node_->bilinear->apply_second_derivative_transpose(a, b, *x_[0], *x_[1], p, w, out);
         else
             node_->nary->apply_second_derivative_transpose(a, b, point(), p, w, out);
     }
@@ -2429,7 +2433,8 @@ private:
 // The node (inputs of n..., v) -> D_s n(inputs) v, or D_s n(inputs)^T v.
 // Its derivatives in the inputs of n are second derivatives of n: those of
 // an exactly bilinear node, none where n is linear in the input, and
-// otherwise NonlinearOperator::apply_second_derivative() or
+// otherwise NonlinearOperator::apply_second_derivative(),
+// BilinearOperator::apply_second_derivative() or
 // NaryOperator::apply_second_derivative() where n has them (not with the
 // approximate rule, whose derivative is not the derivative of D_s n). The
 // local derivative is built once per point (the forms of the inputs) and
@@ -2468,6 +2473,11 @@ public:
                              : DerivativeQuality::Piecewise;
             else if (node_->kind == NodeKind::Nary && node_->nary->has_second_derivative(s_, r))
                 q_[ru] = node_->nary->has_exact_derivative(s_) && node_->nary->has_exact_derivative(r)
+                             ? DerivativeQuality::Exact
+                             : DerivativeQuality::Piecewise;
+            else if (node_->kind == NodeKind::Bilinear && node_->bilinear->has_second_derivative(s_, r))
+                q_[ru] = node_->bilinear->differentiability(s_, 1) == DerivativeQuality::Exact &&
+                                 node_->bilinear->differentiability(r, 1) == DerivativeQuality::Exact
                              ? DerivativeQuality::Exact
                              : DerivativeQuality::Piecewise;
         }

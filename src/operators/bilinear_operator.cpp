@@ -129,7 +129,42 @@ DerivativeQuality BilinearOperator::differentiability(int argument, int order) c
                                           has_approximate_jacobian_left())
                              : quality_of(has_exact_jacobian_right(), has_piecewise_jacobian_right(),
                                           has_approximate_jacobian_right());
-    return is_linear_in_left() && is_linear_in_right() ? DerivativeQuality::Exact : DerivativeQuality::None;
+    if (is_linear_in_left() && is_linear_in_right()) return DerivativeQuality::Exact;
+    if (order > 2 || !has_second_derivative(argument, argument) || !has_second_derivative(0, 1))
+        return DerivativeQuality::None;
+    const DerivativeQuality q = weakest(differentiability(0, 1), differentiability(1, 1));
+    return q == DerivativeQuality::Exact || q == DerivativeQuality::Piecewise ? q : DerivativeQuality::None;
+}
+
+bool BilinearOperator::has_second_derivative(int s, int t) const noexcept
+{
+    return (s == 0 || s == 1) && (t == 0 || t == 1) && is_linear_in_left() && is_linear_in_right();
+}
+
+void BilinearOperator::apply_second_derivative(int s, int t, const Form& a, const Form& b, const Form& v,
+                                               const Form& u, Form& y) const
+{
+    if (!has_second_derivative(s, t))
+        throw TypeError(name() + "::apply_second_derivative: no second derivative in arguments " + std::to_string(s) +
+                        " and " + std::to_string(t));
+    (void)a;
+    (void)b;
+    if (s == t) y.fill(0);
+    else if (s == 0) apply(v, u, y);
+    else apply(u, v, y);
+}
+
+void BilinearOperator::apply_second_derivative_transpose(int s, int t, const Form& a, const Form& b, const Form& v,
+                                                         const Form& w, Form& z) const
+{
+    if (!has_second_derivative(s, t))
+        throw TypeError(name() + "::apply_second_derivative_transpose: no second derivative in arguments " +
+                        std::to_string(s) + " and " + std::to_string(t));
+    (void)a;
+    (void)b;
+    if (s == t) z.fill(0);
+    else if (s == 0) fix_left(v)->apply_transpose(w, z); // u -> B(v, u)
+    else fix_right(v)->apply_transpose(w, z);            // u -> B(u, v)
 }
 
 namespace {

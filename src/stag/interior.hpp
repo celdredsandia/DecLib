@@ -413,9 +413,13 @@ struct IxGrid {
     // densities v of the slots, contracted with the densities w of the form
     // `wform` (2: sum_m dlam_m/dv_k w_m over k, the weights of the derivative
     // of lam(v) . w in v) or applied to them (3: sum_k dlam_m/dv_k w_k over m);
-    // see IxWeights.
+    // see IxWeights. 4 and 5 (the same): the second derivative of the weights
+    // along the direction of the form `wdir`, contracted with `wform` (4) or
+    // applied to it (5). 6: the Hessian of the face density along `wdir`, as
+    // weights (the second derivative of mode 1).
     int derivative = 0;
     const Scalar* wform = nullptr; // ghosted local layout of alpha, bound per call
+    const Scalar* wdir = nullptr;  // ghosted local layout of alpha, bound per call (modes 4 and 5)
     int block = 0;
     int blk_dir = 0; // 1: Dumbser-Kaeser directional candidates (ExtrusionStencil::Directional), 2: sectors (Sector)
     int blk_L = 0;
@@ -434,12 +438,28 @@ struct IxGrid {
 // the application to a direction d of alpha_ref is the derivative of the
 // frozen application to `with` in alpha_ref along d; 3 the derivative of the
 // weights along `with`, (dlam) with, applied to a form x: the same number with
-// the roles of x and `with` exchanged. Modes 2 and 3 need pencil stencils, no
-// face bound, mixing ratio or reference state. `with` is read without exterior
-// values, as the frozen applications read their input.
+// the roles of x and `with` exchanged; 4 and 5 the same with the second
+// derivative of the weights along `dir`: 4 (d2lam[dir, .])^T with, so that
+// the application to a direction d is the second derivative of the frozen
+// application to `with` along dir and d; 5 (d2lam[dir, with]) applied to a
+// form x; 6 the derivative of mode 1 along `dir`, the Hessian of the face
+// densities in alpha_ref applied to dir (with the exterior values of
+// alpha_ref, as mode 1), as weights for x. Modes 2 to 6 need pencil stencils,
+// no face bound, mixing ratio or reference state. `with` and `dir` are read without exterior values, as the
+// frozen applications read their input.
 struct IxWeights {
     int mode = 0;
     const Form* with = nullptr;
+    const Form* dir = nullptr;
+};
+
+// The second derivatives of InteriorKernel::apply_side_derivative() (see
+// there).
+struct IxSideSecond {
+    enum Kind { None = 0, InSide = 1, AlongWeights = 2, ContractedWeights = 3 };
+    Kind kind = None;
+    const Form* sdot = nullptr; // InSide: the second direction in s
+    const Form* dir = nullptr;  // AlongWeights, ContractedWeights: the form in the omega space
 };
 
 class InteriorKernel {
@@ -551,9 +571,20 @@ public:
     //   TransposeVelocity: out (vector space), the transpose in w, from beta, y, sdot;
     //   TransposeForm: out (form space), the transpose in beta, from w, y, sdot.
     // Zero under the sign switch (away from u = 0).
+    // `second` gives the second derivatives in (s, s) and (s, omega) the
+    // same way, with dlam_r replaced by (SideSecond::kind):
+    //   InSide: theta''(u_r) (lam_left - lam_right), the product with
+    //     Du_r[SideSecond::sdot] as a further factor (D_s D_s E[sdot, sdot2]);
+    //   AlongWeights: theta'(u_r) (dlam_left - dlam_right)[o], the
+    //     derivative of the weights in omega along o = SideSecond::dir
+    //     (D_omega D_s E[sdot, o]);
+    //   ContractedWeights: theta'(u_r) (dlam_left - dlam_right)^T c with
+    //     c = SideSecond::dir (in place of beta), whose product with a form is
+    //     the one along that form, for TransposeForm into the omega space.
     enum class Side { Forward, TransposeSide, TransposeVelocity, TransposeForm };
+    using SideSecond = IxSideSecond;
     void apply_side_derivative(Side mode, const Form& s, const Form& omega, const Form* w, const Form* beta,
-                               const Form* y, const Form* sdot, Form& out) const;
+                               const Form* y, const Form* sdot, Form& out, SideSecond second = {}) const;
 
     // The mixed operator alpha -> A(alpha)^T c, with A(alpha) the operator
     // z -> i_z alpha whose reconstruction is frozen: the upwind side chosen

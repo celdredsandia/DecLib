@@ -89,7 +89,27 @@ owned values of the velocity; the TRiSK nodes hold their operators on forms
 of their own and copy the inputs in (the helper `frozen_apply` used, now
 shared), reading the owned values and not the boundary values of the copied
 inputs; and the approximate derivatives of the nodes freeze the velocity
-of `Q` and the flux of the ratio. Steps 3c-3d and 4-6 are left.
+of `Q` and the flux of the ratio.
+
+3c (second derivatives of the weights) is done on pencils: the kernel's
+`Dual` takes a number type, and a `Dual` over `Dual<1>` carries the
+derivative along a first direction in its inner part, so forward mode over
+forward mode through the same templated reconstructions gives the second
+derivative of the weights contracted with a form or applied to a direction
+(new kernel weight modes), and the Hessian of the face densities (the
+second derivative of `derivative_in_form()`). The frozen extrusion node has
+second derivatives in every pair: `(omega, omega)`, and with a smooth
+switch `(s, s)` (`theta''`) and `(s, omega)`. `BilinearOperator` declares
+second derivatives per pair of arguments; `InteriorProduct` gives them
+through the node, so interior-product nodes of graphs and Lie derivatives
+with WENO or TENO (their cut-cell nodes on bounded grids included) are
+twice differentiable. Two choices: the pairs with the vector field read no
+exterior values of the forms, as the node does (a `TypeError` for a
+vector field or form with exterior values, until step 4 makes exterior
+values inputs), while `(alpha, alpha)` is the Hessian with the exterior
+values as data; and the weight derivatives in `omega` on block,
+directional and sector stencils (first and second) are a separate pull
+request after this one. Steps 3c on blocks, 3d and 4-6 are left.
 
 Forms and multi-forms are treated alike by operators and solvers now
 (`MultiOperator` is a `LinearOperator`, a `NonlinearOperator` takes forms
@@ -733,7 +753,8 @@ Steps 2 to 5 are independent of each other.
 3. **Transport kernels.** The frozen extrusion node and the derivative of
    `frozen_apply` coefficients through it (3a, done); the complete, matrix-free
    velocity derivative (interior product, `TriskQ`, `MassFluxRatio`; 3b, done); the
-   second-order dual type and second derivatives of the weights; the
+   second-order dual type and second derivatives of the weights (3c, done on
+   pencils; blocks next); the
    active-branch derivatives of face bounds, mixing ratios and limiters
    with a reference.
 4. **Boundary data and essential data as inputs.** Data parts of tangents

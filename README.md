@@ -272,8 +272,8 @@ Implemented and tested on CPU (OpenMP backend):
   coefficient covectors.
 - Derivative graphs (`tangent`, `adjoint`): derivatives of expressions as
   expressions, differentiable again (second derivatives of every
-  pointwise function, nonlinear operator and `NaryOperator` that declares
-  them, also when defined in Python); operators of any number of inputs
+  pointwise function, nonlinear operator, interior product and
+  `NaryOperator` that declares them, also when defined in Python); operators of any number of inputs
   (`NaryOperator`);
   scalars scaling forms; gradients of composed functionals as expressions
   (`gradient_expression`), whose Jacobian is the Hessian.
@@ -291,7 +291,9 @@ Implemented and tested on CPU (OpenMP backend):
   to which `frozen_apply` of interior-product linearizations lowers, with
   the derivative in the upwind side under smooth switches); the derivative
   of the interior product in the velocity is matrix-free and exact under
-  smooth upwind switches; the TRiSK PV flux and depth ratio are graph
+  smooth upwind switches; interior products and Lie derivatives with
+  nonlinear reconstructions have second derivatives (the second derivative
+  of the weights by nested forward-mode differentiation); the TRiSK PV flux and depth ratio are graph
   nodes of the velocity, mass and flux they read (`TriskQ::node`,
   `MassFluxRatio::node`); `check_adjoint` and
   `check_second_derivative` verify them, and the contract tests run them

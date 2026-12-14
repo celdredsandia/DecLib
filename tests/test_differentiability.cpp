@@ -725,7 +725,8 @@ TEST(Differentiability, NaryOperatorSecondDerivatives)
 TEST(Differentiability, CompositeOperatorSecondDerivatives)
 {
     // The Lie derivative gives its second derivatives through its graph: zero for the schemes linear in
-    // the form, none yet for the nonlinear weights; as a node, the graph around it is differentiable.
+    // the form, the second derivatives of the weights for the nonlinear ones; as a node, the graph around it
+    // is differentiable.
     for (int n = 1; n <= 2; ++n)
         for (bool periodic : {true, false}) {
             const auto M = grid(n, periodic, 4);
@@ -749,9 +750,24 @@ TEST(Differentiability, CompositeOperatorSecondDerivatives)
                 EXPECT_EQ(G->derivative_quality(2), DerivativeQuality::Exact);
                 expect_second_derivative(*G, probe(*G, {&a}), Linearization::Exact, "graph through L");
             }
+            // The nonlinear weights: second derivatives of the weights through the interior products'
+            // frozen extrusion nodes; an epsilon scaled by the domain mean has none.
             const auto W = LieDerivative::create(X, V, spec_scheme("weno:5:jiang_shu:eps=1e-6"));
-            EXPECT_FALSE(W->has_second_derivative());
-            EXPECT_EQ(W->differentiability(2), DerivativeQuality::Approximate);
+            EXPECT_TRUE(W->has_second_derivative());
+            EXPECT_EQ(W->differentiability(2), DerivativeQuality::Exact);
+            EXPECT_EQ(LieDerivative::create(X, V, spec_scheme("weno5"))->differentiability(2),
+                      DerivativeQuality::Approximate);
+            for (const char* spec : {"weno:5:jiang_shu:eps=1e-2", "weno:5:z:eps=1e-2"}) {
+                const auto Z = LieDerivative::create(X, V, spec_scheme(spec));
+                ASSERT_TRUE(Z->has_second_derivative()) << spec;
+                const auto r = check_second_derivative(*Z, a, v, u, w, 1e-4, 6);
+                test::detail::expect_quadratic(r.remainders, 1e-10 * std::max<Real>(1, a.norm_max()),
+                                               (std::string(spec) + " second derivative").c_str());
+                EXPECT_LT(r.symmetry, 1e-10) << spec;
+                const Expr f = Expr::argument(V, "f");
+                const auto G = ComposedOperator::create((*Z)(f) * f, {f}, "f L f");
+                EXPECT_EQ(G->derivative_quality(2), DerivativeQuality::Exact) << spec;
+            }
         }
 }
 

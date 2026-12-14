@@ -573,7 +573,33 @@ public:
         if (!has_piecewise_jacobian()) return NonlinearOperator::piecewise_jacobian(alpha);
         return (needs_boundary_fluxes(alpha) ? d_ + closure_ : d_) * ik_->derivative_in_form(*X_, alpha);
     }
-    DECLIB_ZERO_SECOND_DERIVATIVE(ik_->is_linear_in_right())
+    // (d + closure) times the second derivative of i_X in alpha.
+    bool has_second_derivative() const noexcept override
+    {
+        return ik_->is_linear_in_right() || ik_->has_second_derivative(1, 1);
+    }
+    void apply_second_derivative(const Form& alpha, const Form& v, const Form& u, Form& y) const override
+    {
+        if (!has_second_derivative()) NonlinearOperator::apply_second_derivative(alpha, v, u, y);
+        if (ik_->is_linear_in_right()) {
+            y.fill(0);
+            return;
+        }
+        ik_->apply_second_derivative(1, 1, *X_, alpha, v, u, t_);
+        ((needs_boundary_fluxes(alpha) ? d_ + closure_ : d_))->apply(t_, y);
+    }
+    void apply_second_derivative_transpose(const Form& alpha, const Form& v, const Form& w, Form& z) const override
+    {
+        if (!has_second_derivative()) NonlinearOperator::apply_second_derivative_transpose(alpha, v, w, z);
+        if (ik_->is_linear_in_right()) {
+            z.fill(0);
+            return;
+        }
+        ((needs_boundary_fluxes(alpha) ? d_ + closure_ : d_))->apply_transpose(w, t_);
+        ik_->apply_second_derivative_transpose(1, 1, *X_, alpha, v, t_, z);
+    }
+    using NonlinearOperator::apply_second_derivative;
+    using NonlinearOperator::apply_second_derivative_transpose;
     std::string name() const override { return "d i_X (cut cells)"; }
 
 private:
@@ -713,7 +739,40 @@ public:
         if (!has_piecewise_jacobian()) return NonlinearOperator::piecewise_jacobian(alpha);
         return std::make_shared<const DualInteriorJacobian>(*X_, alpha, dnode_, ik1_, true);
     }
-    DECLIB_ZERO_SECOND_DERIVATIVE(ik1_->is_linear_in_right())
+    // The second derivative of i_X in the form at d alpha, after the Jacobian of DualDerivative (whose second
+    // derivative is zero).
+    bool has_second_derivative() const noexcept override
+    {
+        return ik1_->is_linear_in_right() || ik1_->has_second_derivative(1, 1);
+    }
+    void apply_second_derivative(const Form& alpha, const Form& v, const Form& u, Form& y) const override
+    {
+        if (!has_second_derivative()) NonlinearOperator::apply_second_derivative(alpha, v, u, y);
+        if (ik1_->is_linear_in_right()) {
+            y.fill(0);
+            return;
+        }
+        const OpPtr J = dnode_->jacobian(alpha);
+        dnode_->apply(alpha, da_);
+        const Form jv = (*J)(v), ju = (*J)(u);
+        ik1_->apply_second_derivative(1, 1, *X_, da_, jv, ju, y);
+    }
+    void apply_second_derivative_transpose(const Form& alpha, const Form& v, const Form& w, Form& z) const override
+    {
+        if (!has_second_derivative()) NonlinearOperator::apply_second_derivative_transpose(alpha, v, w, z);
+        if (ik1_->is_linear_in_right()) {
+            z.fill(0);
+            return;
+        }
+        const OpPtr J = dnode_->jacobian(alpha);
+        dnode_->apply(alpha, da_);
+        const Form jv = (*J)(v);
+        Form h = J->range()->zeros();
+        ik1_->apply_second_derivative_transpose(1, 1, *X_, da_, jv, w, h);
+        J->apply_transpose(h, z);
+    }
+    using NonlinearOperator::apply_second_derivative;
+    using NonlinearOperator::apply_second_derivative_transpose;
     std::string name() const override { return "i_X d (cut cells)"; }
 
 private:

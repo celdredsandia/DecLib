@@ -303,6 +303,49 @@ inline void check_bilinear_contract(const BilinearPtr& B, const Form& a, const F
             check_linear_contract(left ? B->approximate_jacobian_left(a, b) : B->approximate_jacobian_right(a, b),
                                   what + name + " approximate Jacobian", o);
     }
+    // Second derivatives of an operator nonlinear in an argument, where it declares them: the symmetry of the
+    // pair, the second-order adjoint and, where both first derivatives are exact, a Taylor test of the first
+    // derivative in t along s (pairs with the vector field of an interior product need forms without
+    // exterior values).
+    if (B->is_linear_in_left() && B->is_linear_in_right()) return;
+    const bool data = a.has_exterior_values() || b.has_exterior_values();
+    const SpacePtr sp[2] = {B->left(), B->right()};
+    for (int s = 0; s < 2; ++s)
+        for (int t = 0; t < 2; ++t) {
+            if (!B->has_second_derivative(s, t) || (data && (s == 0 || t == 0))) continue;
+            SCOPED_TRACE(what + " second derivative " + std::to_string(s) + ", " + std::to_string(t));
+            const Form v = random_form(sp[s]), u = random_form(sp[t]);
+            Form y = B->range()->zeros();
+            B->apply_second_derivative(s, t, a, b, v, u, y);
+            // w^T D2 B[v, u] three ways: from the action, and from the second-order adjoints along v and along
+            // u (relative to the sizes of the adjoints, as check_second_derivative() measures the symmetry:
+            // second derivatives of the weights cancel large terms).
+            Form z = sp[t]->zeros(), z2 = sp[s]->zeros();
+            B->apply_second_derivative_transpose(s, t, a, b, v, w, z);
+            B->apply_second_derivative_transpose(t, s, a, b, u, w, z2);
+            const Real scale = z.norm2() * u.norm2() + z2.norm2() * v.norm2() + y.norm2() * w.norm2();
+            EXPECT_LT(std::abs(dot(z, u) - dot(z2, v)), o.tol * std::max<Real>(1, scale)) << "symmetry";
+            EXPECT_LT(std::abs(dot(y, w) - dot(z, u)), o.tol * std::max<Real>(1, scale)) << "second-order adjoint";
+            // The Taylor test where both first derivatives are exact (active branches can switch along v).
+            if (B->differentiability(s, 1) != DerivativeQuality::Exact ||
+                B->differentiability(t, 1) != DerivativeQuality::Exact)
+                continue;
+            detail::expect_taylor(
+                [&](Real h, Form& out) {
+                    Form ap = a.copy(), bp = b.copy();
+                    (s == 0 ? ap : bp).axpy(h, v);
+                    const OpPtr J = t == 0 ? B->piecewise_jacobian_left(ap, bp) : B->piecewise_jacobian_right(ap, bp);
+                    J->apply(u, out);
+                },
+                y, o.taylor_step, "second-derivative Taylor test");
+        }
+    for (int side = 0; side < 2; ++side) {
+        const DerivativeQuality q2 = B->differentiability(side, 2);
+        if (B->has_second_derivative(side, side) && B->has_second_derivative(0, 1))
+            EXPECT_TRUE(q2 == DerivativeQuality::Exact || q2 == DerivativeQuality::Piecewise) << to_string(q2);
+        else
+            EXPECT_EQ(q2, DerivativeQuality::None) << side;
+    }
 }
 
 // ---------------------------------------------------------------- block operators
