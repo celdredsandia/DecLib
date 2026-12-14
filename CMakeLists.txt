@@ -121,6 +121,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/composed.cpp
     src/operators/composed_functional.cpp
     src/operators/frozen_apply.cpp
+    src/operators/frozen_extrusion.cpp
     src/operators/boundary_nodes.cpp
     src/operators/multi_operator.cpp
     src/operators/velocity_gradient.cpp

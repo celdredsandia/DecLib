@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <optional>
 
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "detail/petsc.hpp"
+#include "operators/frozen_extrusion.hpp"
 #include "stag/interior.hpp"
 #include "detail/spaces.hpp"
 #include "declib/stag/grid_mapped_geometry.hpp"
@@ -357,7 +359,7 @@ private:
 
 // alpha -> i_X alpha with X fixed (bilinear schemes), or with the
 // reconstruction frozen at (X, alpha_ref) (any scheme).
-class InFormOp final : public LinearOperator {
+class InFormOp final : public LinearOperator, public detail::Lowerable {
 public:
     // `layout`, if given, is the form the operator linearizes at: when it has
     // exterior values, cut dual cells are read as whole cells (as with the
@@ -380,21 +382,30 @@ public:
         if (!ref_)
             kernel_->apply(*X_, x, y, true, false, exterior_layout());
         else
-            kernel_->apply_frozen(*X_, ref_, x, y, exterior_layout(), derivative_);
+            kernel_->apply_frozen(*X_, ref_, x, y, exterior_layout(), weights());
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
         sync();
-        kernel_->apply_transpose_in_form(*X_, ref_, y, x, exterior_layout(), nullptr, derivative_);
+        kernel_->apply_transpose_in_form(*X_, ref_, y, x, exterior_layout(), nullptr, weights());
     }
     Mat assemble(MatType type) const override
     {
         sync();
-        return kernel_->assemble_in_form(*X_, ref_, type, exterior_layout(), derivative_);
+        return kernel_->assemble_in_form(*X_, ref_, type, exterior_layout(), weights());
     }
     std::string name() const override
     {
         return derivative_ ? "derivative of i_X in the form" : ref_ ? "linearized i_X" : "i_X";
+    }
+    // The frozen extrusion E(X, alpha_ref; X, w) and its transpose in the form, of the coefficient expressions.
+    std::optional<Expr> lower(const Coefficients& c, const Expr& w) const override
+    {
+        return lowered(c, w, FrozenExtrusionPart::Value);
+    }
+    std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
+    {
+        return lowered(c, y, FrozenExtrusionPart::TransposeInForm);
     }
 
 protected:
@@ -411,6 +422,25 @@ private:
         if (dev_) (void)dev_->get();
     }
     bool exterior_layout() const { return layout_ && layout_->has_exterior_values(); }
+    detail::IxWeights weights() const { return {derivative_ ? 1 : 0, nullptr}; }
+    std::optional<Expr> lowered(const Coefficients& c, const Expr& x, FrozenExtrusionPart part) const
+    {
+        if (dev_ || derivative_ || exterior_layout()) return std::nullopt;
+        const Expr* eX = detail::coefficient_expr(c, X_);
+        const Expr* eref = ref_ ? detail::coefficient_expr(c, ref_) : nullptr;
+        if (!eX || (ref_ && !eref)) return std::nullopt;
+        NaryPtr E;
+        try {
+            E = ip_->frozen_extrusion(part);
+        } catch (const TypeError&) {
+            return std::nullopt; // face bounds, mixing ratios: kept as they are
+        }
+        // A reconstruction linear in the form reads no weights: any form of the form space stands in.
+        const Expr& omega = eref ? *eref : x;
+        if (!eref && !omega.space()->same_type_as(*ip_->right())) return std::nullopt;
+        // Linearization::Approximate keeps only the operand (input 3), as frozen_apply() does.
+        return (*detail::with_approximate_linear(E, 2u))({*eX, omega, *eX, x});
+    }
 
     std::shared_ptr<const InteriorProduct> ip_;
     std::shared_ptr<const detail::InteriorKernel> kernel_;
@@ -469,7 +499,7 @@ private:
 
 // X -> i_X alpha with the upwind side and the WENO weights frozen at
 // (Xdir, alpha), as an assembled matrix that follows Xdir and alpha.
-class FrozenInVectorOp final : public LinearOperator {
+class FrozenInVectorOp final : public LinearOperator, public detail::Lowerable {
 public:
     // With `dev` (a reference state), alpha is its deviation form, refreshed before use.
     FrozenInVectorOp(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const detail::InteriorKernel> kernel,
@@ -498,6 +528,16 @@ public:
         return kernel_->assemble_in_vector(*alpha_, type, Xdir_);
     }
     std::string name() const override { return "i_(.) alpha (frozen)"; }
+    // With the sign switch, E(Xdir, alpha; w, alpha) and its transpose in the velocity (a smooth switch adds the
+    // derivative of the switch, which the node does not hold).
+    std::optional<Expr> lower(const Coefficients& c, const Expr& w) const override
+    {
+        return lowered(c, w, FrozenExtrusionPart::Value);
+    }
+    std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
+    {
+        return lowered(c, y, FrozenExtrusionPart::TransposeInVelocity);
+    }
 
 private:
     Mat matrix() const
@@ -511,6 +551,25 @@ private:
             seen_ = s;
         }
         return A_;
+    }
+
+    std::optional<Expr> lowered(const Coefficients& c, const Expr& x, FrozenExtrusionPart part) const
+    {
+        if (dev_) return std::nullopt;
+        const auto* e = dynamic_cast<const ExtrusionScheme*>(&ip_->scheme());
+        if (!e || e->options().upwind_switch != UpwindSwitch::Sign) return std::nullopt;
+        const Expr* eX = detail::coefficient_expr(c, Xdir_);
+        const Expr* ea = detail::coefficient_expr(c, alpha_);
+        if (!eX || !ea) return std::nullopt;
+        NaryPtr E;
+        try {
+            E = ip_->frozen_extrusion(part);
+        } catch (const TypeError&) {
+            return std::nullopt;
+        }
+        // Linearization::Approximate keeps only the operand, as frozen_apply() does.
+        if (part == FrozenExtrusionPart::Value) return (*detail::with_approximate_linear(E, 1u))({*eX, *ea, x, *ea});
+        return (*detail::with_approximate_linear(E, 2u))({*eX, *ea, *ea, x});
     }
 
     std::shared_ptr<const InteriorProduct> ip_;
@@ -1235,6 +1294,28 @@ OpPtr InteriorProduct::derivative_in_form(const Form& X, const Form& alpha) cons
         return std::make_shared<const InFormOp>(self, kernel_, X, w, w, dev, true);
     }
     return std::make_shared<const InFormOp>(self, kernel_, X, &alpha, &alpha, nullptr, true);
+}
+
+NaryPtr InteriorProduct::frozen_extrusion(FrozenExtrusionPart part) const
+{
+    const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+    if (!e) throw TypeError(name() + "::frozen_extrusion: needs an extrusion scheme");
+    if (reference_.form) throw TypeError(name() + "::frozen_extrusion: reference states are not supported");
+    if (mixing_ratio_.carrier) throw TypeError(name() + "::frozen_extrusion: mixing ratios are not supported");
+    const auto& o = e->options();
+    if (o.bound != FaceBound::None) throw TypeError(name() + "::frozen_extrusion: face bounds are not supported");
+    const bool pencil = o.stencil == ExtrusionStencil::Pencil;
+    detail::FrozenExtrusionTraits t;
+    t.reads_side = !scheme_->is_bilinear();
+    t.reads_weights = !scheme_->is_linear_in_form();
+    t.side_piecewise = o.upwind_switch == UpwindSwitch::Sign && pencil;
+    t.weights_exact = pencil && scheme_->is_differentiable_in_form();
+    // An epsilon scaled by the domain mean of the data is held fixed: not the derivative of any branch.
+    const bool reads_epsilon = o.reconstruction != Reconstruction::Limited;
+    t.weights_piecewise =
+        pencil && !(reads_epsilon && resolved_epsilon_scale(o.reconstruction, o.recon, o.stencil) == EpsilonScale::DomainMean);
+    return detail::make_frozen_extrusion(std::static_pointer_cast<const InteriorProduct>(shared_from_this()), kernel_,
+                                         part, t);
 }
 
 bool InteriorProduct::has_piecewise_jacobian_right() const noexcept

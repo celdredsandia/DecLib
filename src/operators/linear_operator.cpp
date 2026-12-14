@@ -2,6 +2,7 @@
 #include "declib/solvers/linear_solver.hpp"
 
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -11,6 +12,7 @@
 #include "declib/operators/pairing.hpp"
 #include "detail/diagonal.hpp"
 #include "detail/petsc.hpp"
+#include "operators/frozen_extrusion.hpp"
 
 // ---------------------------------------------------------------- shell
 // PETSc's error macros call PetscError unqualified; the callbacks live
@@ -565,8 +567,16 @@ private:
     OpPtr A_;
 };
 
+// The node s .* x in `to`, for x in a space of the same layout.
+Expr signed_node(const Expr& x, const SpacePtr& to, Vec s)
+{
+    Form d = to->zeros();
+    DECLIB_PETSC(VecCopy(s, d.global_vec()));
+    return (*diagonal(std::move(d)))((*layout_identity(x.space(), to))(x));
+}
+
 // A^dagger = S_V A^T S_W, with S the sign pattern of each pairing.
-class PairingAdjoint final : public LinearOperator {
+class PairingAdjoint final : public LinearOperator, public detail::Lowerable {
 public:
     explicit PairingAdjoint(OpPtr A)
         : A_(std::move(A)), domain_(A_->range()->dual_space()), range_(A_->domain()->dual_space())
@@ -609,6 +619,23 @@ public:
     bool is_diagonal() const noexcept override { return A_->is_diagonal(); }
     PetscObjectState cache_key() const override { return A_->cache_key(); }
     std::string name() const override { return A_->name() + "^dagger"; }
+    // S_V A^T S_W x and its transpose S_W A S_V y, of A's lowered nodes.
+    std::optional<Expr> lower(const Coefficients& c, const Expr& x) const override
+    {
+        const auto* L = dynamic_cast<const detail::Lowerable*>(A_.get());
+        if (!L) return std::nullopt;
+        auto r = L->lower_transpose(c, signed_node(x, A_->range(), sw_.v));
+        if (!r) return std::nullopt;
+        return signed_node(*r, range_, sv_.v);
+    }
+    std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
+    {
+        const auto* L = dynamic_cast<const detail::Lowerable*>(A_.get());
+        if (!L) return std::nullopt;
+        auto r = L->lower(c, signed_node(y, A_->domain(), sv_.v));
+        if (!r) return std::nullopt;
+        return signed_node(*r, domain_, sw_.v);
+    }
 
 private:
     OpPtr A_;

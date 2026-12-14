@@ -286,7 +286,10 @@ Implemented and tested on CPU (OpenMP backend):
   `ComposedOperator` builds and keeps its tangent, adjoint and second-order
   adjoint (vector-Hessian-vector) operators and applies second
   derivatives; functionals give Hessian actions (`hessian_action`) and
-  inner products Riesz representatives (`riesz`); `check_adjoint` and
+  inner products Riesz representatives (`riesz`); frozen transports are
+  differentiable in their frozen point (`InteriorProduct::frozen_extrusion`,
+  to which `frozen_apply` of interior-product linearizations lowers);
+  `check_adjoint` and
   `check_second_derivative` verify them, and the contract tests run them
   for every operator.
 - Boundary data in graphs: nodes that put exterior values, natural data

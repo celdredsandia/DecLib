@@ -91,6 +91,45 @@ def test_interior_products_and_lie_derivatives():
     check_linear(L.piecewise_jacobian(a))
 
 
+def test_frozen_extrusion():
+    M = manifold(2, 8, stencil_width=3)
+    XS, V = M.space(1, dl.Orientation.TWISTED), M.space(2, dl.Orientation.TWISTED)
+    X, w = random_form(XS, 1), random_form(XS, 5)
+    a, b, v = smooth_form(V, 2), random_form(V, 6), random_form(V, 3)
+    ip = dl.InteriorProduct(XS, V, dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=fixed(5)))
+    pX, pw_, pa, pb = (dl.Expr.parameter(f) for f in (X, w, a, b))
+    e = dl.Expr.argument(V, "alpha")
+    # E(X, alpha; X, alpha) = i_X alpha, with the derivative in the form through both inputs.
+    G = dl.ComposedOperator(ip.frozen_extrusion(pX, e, pX, e), [e])
+    y = G.range.zeros()
+    G.apply(a, y)
+    d = y.copy()
+    d -= ip(X, a)
+    assert d.norm("max") < 1e-13 * (1 + y.norm("max"))
+    assert G.derivative_quality() == Q.EXACT
+    G.apply_jacobian(a, v, y)
+    d = y.copy()
+    d -= ip.derivative_in_form(X, a)(v)
+    assert d.norm("max") < 1e-12 * (1 + y.norm("max"))
+    assert dl.check_adjoint(G, a, v, random_form(G.range, 4)) < 1e-12
+    # The two transposes pair with the value.
+    c = random_form(ip.range, 7)
+    py = dl.Expr.parameter(c)
+    parts = [dl.ComposedOperator(ip.frozen_extrusion(pX, e, *ab, part=part), [e])
+             for ab, part in (((pw_, pb), "value"), ((pb, py), "transpose_in_velocity"),
+                              ((pw_, py), "transpose_in_form"))]
+    out = []
+    for H in parts:
+        z = H.range.zeros()
+        H.apply(a, z)
+        out.append(z)
+    e0 = out[0].vec.dot(c.vec)
+    assert abs(out[1].vec.dot(w.vec) - e0) < 1e-12 * (1 + abs(e0))
+    assert abs(out[2].vec.dot(b.vec) - e0) < 1e-12 * (1 + abs(e0))
+    with pytest.raises(TypeError):
+        ip.frozen_extrusion(pX, e, pX, e, part="other")
+
+
 def test_derivative_operators_and_checks():
     V0 = manifold(2, 6).space(0, dl.Orientation.STRAIGHT)
     w00 = dl.Wedge(V0, V0, dl.CupProduct())

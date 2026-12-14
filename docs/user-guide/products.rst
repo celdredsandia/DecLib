@@ -4143,7 +4143,13 @@ forms are evaluated at the same coefficients in one graph, and a bracket
 written with them stays skew. The node is linear in :math:`w` with
 derivative :math:`T`; its coefficients have no derivative, so exact
 Jacobians name the node and approximate ones freeze them (a Picard
-linearization). Not in Python yet.
+linearization). The linearizations of an interior product
+(``linearization()``, ``approximate_jacobian_left()`` with the sign switch,
+and their pairing adjoints) are the exception: ``frozen_apply`` lowers them
+to the frozen extrusion node of :ref:`differentiation-frozen-transport`,
+which reads the coefficient expressions directly and is differentiable in
+them, and approximate Jacobians still freeze the coefficients. Not in
+Python yet (``InteriorProduct.frozen_extrusion`` builds the nodes there).
 
 .. _composed-operators:
 

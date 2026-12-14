@@ -15,6 +15,21 @@
 
 namespace declib {
 
+class NaryOperator;
+/// @brief Shared pointer to an immutable NaryOperator.
+using NaryPtr = std::shared_ptr<const NaryOperator>;
+
+/**
+ * @brief Which node InteriorProduct::frozen_extrusion() gives.
+ *
+ * With \f$\Phi(s, \omega, w, \beta, y) = \langle y, E(s, \omega; w, \beta) \rangle\f$:
+ */
+enum class FrozenExtrusionPart {
+    Value,               ///< \f$E(s, \omega; w, \beta)\f$ in the range, inputs \f$(s, \omega, w, \beta)\f$.
+    TransposeInVelocity, ///< \f$\partial_w \Phi\f$ in the vector space, inputs \f$(s, \omega, \beta, y)\f$.
+    TransposeInForm      ///< \f$\partial_\beta \Phi\f$ in the form space, inputs \f$(s, \omega, w, y)\f$.
+};
+
 namespace detail {
 class InteriorKernel;
 class ReferenceFaces;
@@ -1135,6 +1150,42 @@ public:
     [[nodiscard]] static std::shared_ptr<const InteriorProduct>
     create(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
            MixingRatio mixing_ratio, ReferenceState reference);
+
+    /**
+     * @brief The frozen extrusion \f$E(s, \omega; w, \beta)\f$ as a node of
+     *        expression graphs, or one of its partial transposes.
+     *
+     * \f$E(s, \omega; w, \beta)\f$ extrudes \f$\beta\f$ by the velocity
+     * \f$w\f$ with the upwind side read from \f$s\f$ and the
+     * reconstruction weights from \f$\omega\f$, so that
+     * \f$i_X \alpha = E(X, \alpha; X, \alpha)\f$ (without data),
+     * linearization(X, alpha) is \f$\beta \mapsto E(X, \alpha; X, \beta)\f$
+     * and approximate_jacobian_left(X, alpha) with the sign switch is
+     * \f$w \mapsto E(X, \alpha; w, \alpha)\f$. It is bilinear in
+     * \f$(w, \beta)\f$, and reads neither their exterior values nor
+     * natural data (its value is the part linear in them); \f$s\f$ brings
+     * its exterior values (the upwind side at the boundary) and
+     * \f$\omega\f$ its own (the weights next to it).
+     *
+     * Derivatives: exact in \f$w\f$, \f$\beta\f$ (and the weight
+     * \f$y\f$ of the transposes); in \f$\omega\f$ the derivative of the
+     * weights (forward-mode, on pencil stencils), exact for the
+     * differentiable rules and of the active branch for the
+     * piecewise-smooth ones, none with an epsilon of
+     * EpsilonScale::DomainMean or on block stencils; in \f$s\f$ zero, the
+     * derivative of the active branch, with the sign switch on pencils (the
+     * smooth switches have none yet). Linearization::Approximate drops the
+     * derivatives in \f$s\f$ and \f$\omega\f$ (Picard). Second
+     * derivatives: every pair but \f$(\omega, \omega)\f$ and pairs with
+     * \f$s\f$ under a smooth switch.
+     *
+     * frozen_apply() of linearization(), of approximate_jacobian_left() with
+     * the sign switch and of their pairing adjoints lowers to these nodes, so
+     * that their coefficients are differentiable.
+     *
+     * @throws TypeError with a reference state, a mixing ratio or a face bound.
+     */
+    [[nodiscard]] NaryPtr frozen_extrusion(FrozenExtrusionPart part = FrozenExtrusionPart::Value) const;
 
     /// @brief The mixing-ratio reconstruction (a null carrier without one).
     [[nodiscard]] const MixingRatio& mixing_ratio() const noexcept;

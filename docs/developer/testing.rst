@@ -71,7 +71,9 @@ machines with fewer cores.
    pointwise binary operations and diagonal operators, and composed
    operators (as linear, bilinear and nonlinear operators, partial
    derivatives of two arguments, approximate WENO Jacobians, pointwise and
-   wedge nodes with shared subexpressions), and block operators:
+   wedge nodes with shared subexpressions), the derivatives of the frozen
+   extrusion node and of its two transposes in each input (upwind and
+   WENO), and block operators:
    ``check_multi_contract`` checks a ``MultiOperator``'s transpose by
    :math:`\langle A x, w \rangle = \langle x, A^T w \rangle`, its shell,
    ``MATNEST`` and monolithic assembly, ``assemble_transpose`` and
@@ -856,6 +858,24 @@ machines with fewer cores.
    ``check_second_derivative`` and the transposes; and Hessian actions of
    functionals against central differences of the gradient, with their
    Riesz representatives.
+``test_frozen_extrusion.cpp``
+   The frozen extrusion node of ``InteriorProduct::frozen_extrusion()``: its
+   value against the interior product, ``linearization()`` and
+   ``approximate_jacobian_left()``, and its two transposes against the value
+   (centered of orders 2 and 4, upwind, WENO, sharp TENO, MC limiter, the
+   WENO5 preset); the declared qualities and refusals; the first derivative
+   in each input of each node against Taylor remainders, its transpose and
+   its assembled matrix, and the second derivatives of every pair against
+   Taylor remainders of the first derivative and their transposes (the sharp
+   TENO cutoff and the limiter in 1D and 2D only: their branches switch
+   within 1e-7 of most points of 3D grids); the node in composed operators
+   (Taylor test with ``Piecewise``, ``check_adjoint``, ``Exact`` refused,
+   ``Approximate`` dropping the side and the weights,
+   ``check_second_derivative`` for linear reconstructions); and
+   ``frozen_apply`` of ``linearization()``, ``approximate_jacobian_left()``
+   and a pairing adjoint lowered to the node (the same values, derivatives
+   in the coefficients, ``Approximate`` keeping them frozen). In 1D–3D,
+   periodic and bounded, both grid mappings.
 ``test_boundary_nodes.cpp``
    Boundary data as graph nodes: ``with_exterior_values`` feeding an upwind
    Lie derivative (values against the operator applied to a form with the
@@ -1291,7 +1311,8 @@ frozen nodes, and Lie derivatives, Python callables and Python subclasses of
 
 ``python/tests/test_differentiability.py`` checks derivative qualities of
 graphs, pointwise maps, functionals, interior products and Lie
-derivatives, the ``Piecewise`` kind (Taylor test, Jacobians as nodes,
+derivatives, the frozen extrusion node (value, derivative in the form,
+the two transposes), the ``Piecewise`` kind (Taylor test, Jacobians as nodes,
 ``check_adjoint``), the derivative operators with ``check_adjoint`` and
 ``check_second_derivative``, second derivatives of pointwise nodes, of
 Python ``NonlinearOperator`` subclasses and of Python ``NaryOperator``

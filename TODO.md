@@ -818,12 +818,13 @@ Done when: WENO5 measures fifth order for every degree in
 - `fiber_map`, like `layout_identity`, checks the numbers of cells, not
   that the two spaces number them alike.
 - `frozen_apply` has no Python binding (its coefficient forms are held by
-  reference), and its coefficients have no derivative even where one
-  exists: the transport of a frozen-weight interior product is bilinear in
-  the vector field and the transported form, so its derivative in the form
-  at frozen weights would give implicit Lie–Poisson schemes a Newton
-  linearization instead of a Picard one. Its copy records live in a
-  process-wide map keyed by the held form's address and are never removed.
+  reference; `InteriorProduct.frozen_extrusion` covers the interior
+  products). Operators it does not lower to a differentiable node (anything
+  but the linearizations of an interior product and their pairing
+  adjoints, and those with a reference state, a mixing ratio, a face bound
+  or exterior values in their coefficients) keep coefficients without a
+  derivative. Its copy records live in a process-wide map keyed by the held
+  form's address and are never removed.
 
 ## Boundary data in graphs
 
@@ -907,11 +908,13 @@ of the reconstruction weights, the report of exactness
 `ComposedOperator`, the checks `check_adjoint` and
 `check_second_derivative` in the contract tests, second derivatives of
 nonlinear operators, `NaryOperator`s (also from Python) and every
-pointwise function, Hessian actions of functionals and Riesz
-representatives are in the library. Left, in the plan's order of work:
+pointwise function, Hessian actions of functionals, Riesz
+representatives and the frozen extrusion node (with `frozen_apply` of
+interior-product linearizations lowered to it) are in the library. Left, in the plan's order of work:
 
-- the transport kernels: the frozen extrusion as a node with derivatives
-  in its frozen point, a complete matrix-free derivative in the velocity,
+- the transport kernels: a complete matrix-free derivative in the velocity
+  (with the smooth switches, then the derivative in the side of the frozen
+  extrusion node; `TriskQ` and `MassFluxRatio` as nodes),
   second derivatives of the weights, and the schemes that still refuse a
   derivative in the form;
 - natural boundary data, exterior values and essential data as

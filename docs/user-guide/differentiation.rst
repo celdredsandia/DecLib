@@ -282,6 +282,93 @@ of several inputs is a subclass of :py:class:`declib.composed.NaryOperator`:
    G = dl.ComposedOperator(pw.exp(SquareTimes(V)(f, g)), [f, g])
    assert G.derivative_quality(2) == dl.DerivativeQuality.EXACT
 
+.. _differentiation-frozen-transport:
+
+Frozen transport
+----------------
+
+The extrusion interior product reads two things from its inputs besides
+the values it transports: the upwind side from the vector field and, for
+the nonlinear reconstructions (WENO, TENO, limiters), the reconstruction
+weights from the form. :cpp:func:`declib::InteriorProduct::frozen_extrusion`
+makes both roles explicit inputs of one node,
+
+.. math::
+
+   E(s, \omega; w, \beta),
+
+the extrusion of :math:`\beta` by the velocity :math:`w` with the upwind
+side read from :math:`s` and the weights from :math:`\omega`. The
+operators of the interior product are partial evaluations of it:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 50
+
+   * - Operator
+     - As a frozen extrusion
+   * - ``i_X alpha`` (without data)
+     - :math:`E(X, \alpha; X, \alpha)`
+   * - ``linearization(X, alpha)`` applied to :math:`\beta`
+     - :math:`E(X, \alpha; X, \beta)` (Picard)
+   * - ``approximate_jacobian_left(X, alpha)`` applied to :math:`w`
+     - :math:`E(X, \alpha; w, \alpha)` (sign switch)
+   * - ``derivative_in_form(X, alpha)`` applied to :math:`\beta`
+     - :math:`E(X, \alpha; X, \beta) + \partial_\omega E(X, \alpha; X, \alpha)[\beta]`
+
+:math:`E` is bilinear in :math:`(w, \beta)`. With
+:math:`\Phi = \langle y, E(s, \omega; w, \beta) \rangle`,
+:cpp:enum:`declib::FrozenExtrusionPart` selects the node: the value
+(inputs :math:`s, \omega, w, \beta`, in the range), the transpose in the
+velocity :math:`\partial_w \Phi` (inputs :math:`s, \omega, \beta, y`, in
+the vector space) or the transpose in the form :math:`\partial_\beta \Phi`
+(inputs :math:`s, \omega, w, y`, in the form space). The transposes are
+coefficient covectors, as everywhere on this page. The nodes read no
+exterior values of :math:`w`, :math:`\beta` and :math:`y` (their values are
+the parts linear in them); :math:`s` and :math:`\omega` bring theirs (the
+upwind side at the boundary, the weights next to it).
+
+Derivatives, in each node:
+
+- in :math:`w`, :math:`\beta` and :math:`y`: exact, the node with the other
+  inputs fixed, with matrix-free transposes and kernel assembly;
+- in :math:`\omega`: the derivative of the weights by forward-mode
+  differentiation of the reconstruction, contracted with the transported
+  form (exact for the differentiable rules, of the active branch for the
+  piecewise-smooth ones; on pencil stencils, and not with an epsilon scaled
+  by the domain mean of the data, which is held fixed); zero for the
+  centered and upwind reconstructions;
+- in :math:`s`: zero, the derivative of the active branch with the sign
+  switch on pencils; none yet with a smooth switch; zero for the centered
+  reconstruction, which reads no side;
+- second derivatives: every pair but :math:`(\omega, \omega)`, which needs
+  second derivatives of the weights.
+
+``Linearization::Approximate`` drops the derivatives in :math:`s` and
+:math:`\omega`, the Picard linearization of the interior product. A model
+that freezes sides and weights at one state and transports another with
+them (a bracket with a frozen transport, a Picard iteration) is then
+differentiable in the frozen state, and an implicit scheme can use Newton's
+method on it with ``Linearization::Piecewise``. ``frozen_apply`` of the
+linearizations of an interior product lowers to these nodes (see
+:doc:`products`); the lowered nodes keep the
+approximate linearization of ``frozen_apply``, the operand only. Reference
+states, mixing ratios and face bounds are refused (``TypeError``).
+
+.. code-block:: cpp
+
+   const auto E = ip->frozen_extrusion();             // E(s, omega; w, beta)
+   const Expr X = Expr::argument(XS), a = Expr::argument(V), b = Expr::argument(V);
+   // The transport of b with the side and the weights of (X, a): Picard in a, Newton in all three.
+   const auto G = ComposedOperator::create({(*E)({X, a, X, b})}, {X, a, b});
+   G->apply_jacobian(x, v, y, Linearization::Piecewise);
+
+.. code-block:: python
+
+   X, a, b = dl.Expr.argument(XS), dl.Expr.argument(V), dl.Expr.argument(V)
+   G = dl.ComposedOperator(ip.frozen_extrusion(X, a, X, b), [X, a, b])
+   Tf = ip.frozen_extrusion(X, a, X, dl.Expr.argument(ip.range), part="transpose_in_form")
+
 Hessian actions and Riesz representatives
 -----------------------------------------
 

@@ -2159,6 +2159,37 @@ class InteriorProduct(BilinearOperator):
         """
         return _Wrapped(self.right, self.range, self._impl.derivative_in_form(X._impl, alpha._impl))
 
+    def frozen_extrusion(self, s, omega, a, b, part: str = "value"):
+        """The frozen extrusion :math:`E(s, \\omega; w, \\beta)` as a node of expression graphs.
+
+        :math:`E` extrudes :math:`\\beta` by the velocity :math:`w` with the upwind side read from
+        :math:`s` and the reconstruction weights from :math:`\\omega`, so that
+        :math:`i_X \\alpha = E(X, \\alpha; X, \\alpha)` (without data) and :meth:`linearization` is
+        :math:`\\beta \\mapsto E(X, \\alpha; X, \\beta)`. ``part`` selects the node:
+
+        - ``"value"``: :math:`E(s, \\omega; w, \\beta)` in ``range``, with ``(a, b) = (w, beta)``;
+        - ``"transpose_in_velocity"``: the transpose in :math:`w` applied to a covector :math:`y` of the
+          range, in the vector space, with ``(a, b) = (beta, y)``;
+        - ``"transpose_in_form"``: the transpose in :math:`\\beta`, in the form space, with
+          ``(a, b) = (w, y)``.
+
+        ``s``, ``omega``, ``a`` and ``b`` are :class:`~declib.composed.Expr` nodes. The node is differentiable in
+        all four inputs (the side and the weights as
+        :cpp:func:`declib::InteriorProduct::frozen_extrusion` describes). Raises ``TypeError`` with a
+        ``reference``, a ``carrier`` or a face bound.
+        """
+        from declib.composed import Expr
+
+        spaces = {
+            "value": self.range,
+            "transpose_in_velocity": self.left,
+            "transpose_in_form": self.right,
+        }
+        if part not in spaces:
+            raise TypeError(f"frozen_extrusion: unknown part {part!r}")
+        impl = self._impl.frozen_extrusion(part, s._impl, omega._impl, a._impl, b._impl)
+        return Expr._make(impl, spaces[part], (self,) + s._refs + omega._refs + a._refs + b._refs)
+
     @property
     def has_exact_jacobian_right(self) -> bool:
         """Whether the scheme is differentiable in the form (and no ``carrier`` is set).
