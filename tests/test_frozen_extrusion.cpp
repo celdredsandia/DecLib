@@ -903,6 +903,29 @@ Form slow_velocity(const SpacePtr& XS)
     return X;
 }
 
+// The round-off scale of the second-order adjoint test of the interior product in arguments (k, t): its second
+// derivative is a sum over the frozen extrusion node's pairs (X fills s and w, alpha omega and beta), which can
+// cancel far below its terms (a clipped face ratio is piecewise linear in alpha, while the pairs divide by the
+// carrier's face values), so the scale is that of the terms, sum |y_ij| |wr| + |z_ij|.
+Real pair_scale(const InteriorProduct& ip, const Form& X, const Form& a, const Form* carrier, int k, int t,
+                const Form& vk, const Form& ut, const Form& wr)
+{
+    const auto E = ip.frozen_extrusion();
+    std::vector<const Form*> x = {&X, &a, &X, &a};
+    if (carrier) x.push_back(carrier);
+    const int filled[2][2] = {{0, 2}, {1, 3}};
+    Real scale = 0;
+    for (int i : filled[k])
+        for (int j : filled[t]) {
+            if (i == j && i >= 2) continue;
+            Form y = ip.range()->zeros(), z = (t == 0 ? ip.left() : ip.right())->zeros();
+            E->apply_second_derivative(i, j, x, vk, ut, y);
+            E->apply_second_derivative_transpose(i, j, x, vk, wr, z);
+            scale += y.norm2() * wr.norm2() + z.norm2();
+        }
+    return scale;
+}
+
 } // namespace
 
 TEST(FrozenExtrusion, MixingRatios)
@@ -995,8 +1018,9 @@ TEST(FrozenExtrusion, MixingRatios)
                         expect_taylor(first, yy, "second derivative", h0, 1e-9);
                         Form z = spc[t]->zeros();
                         ip->apply_second_derivative_transpose(k, t, X, a, vk, wr, z);
-                        EXPECT_NEAR(test::dot(yy, wr), test::dot(z, ut),
-                                    1e-9 * std::max<Real>(1, yy.norm2() * wr.norm2() + z.norm2()))
+                        const Real scale = yy.norm2() * wr.norm2() + z.norm2() +
+                                           pair_scale(*ip, X, a, &rho, k, t, vk, ut, wr);
+                        EXPECT_NEAR(test::dot(yy, wr), test::dot(z, ut), 1e-9 * std::max<Real>(1, scale))
                             << "second-order adjoint";
                     }
                 // with_carrier(): i_X alpha with the carrier an argument of the graph.
