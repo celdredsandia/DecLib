@@ -106,13 +106,13 @@ Form moved(const NaryOperator& E, const std::vector<const Form*>& x, int k, cons
 // The Taylor remainders r_i = |f(h_i) - f(0) - h_i d| for h_i = 1e-3 4^-i fall by 16 per step where f is
 // smooth along the line. Branches of piecewise-smooth rules can change at the larger steps (some weights
 // switch within 1e-6 of the point): the last three steps must be quadratic or at round-off.
-void expect_taylor(const std::function<Form(Real)>& f, const Form& d, const char* what)
+void expect_taylor(const std::function<Form(Real)>& f, const Form& d, const char* what, Real h0 = 1e-3)
 {
     const Form f0 = f(0);
     const Real floor = 1e-11 * std::max<Real>({1, f0.norm_max(), 1e-3 * d.norm_max()});
     std::vector<Real> r;
     for (int i = 0; i < 8; ++i) {
-        const Real h = 1e-3 * std::ldexp(1.0, -2 * i);
+        const Real h = h0 * std::ldexp(1.0, -2 * i);
         Form e = f(h);
         e.axpy(-1, f0);
         e.axpy(-h, d);
@@ -150,8 +150,10 @@ void check_first(const NaryOperator& E, const std::vector<const Form*>& x, int k
 }
 
 // The second derivative in inputs (k, t) against a central difference of the first derivative in t along
-// input k, and its transpose against it.
-void check_second(const NaryOperator& E, const std::vector<const Form*>& x, int k, int t, const std::string& what)
+// input k, and its transpose against it. h0: the first step (smaller for the active branches of the sharp
+// rules, which can switch within 1e-6 of the point).
+void check_second(const NaryOperator& E, const std::vector<const Form*>& x, int k, int t, const std::string& what,
+                  Real h0 = 1e-3)
 {
     SCOPED_TRACE(what + ", inputs " + std::to_string(k) + ", " + std::to_string(t));
     ASSERT_TRUE(E.has_second_derivative(k, t));
@@ -166,7 +168,7 @@ void check_second(const NaryOperator& E, const std::vector<const Form*>& x, int 
         xs[static_cast<std::size_t>(k)] = &p;
         return (*E.piecewise_derivative(t, xs))(u);
     };
-    expect_taylor(first, y, "second derivative");
+    expect_taylor(first, y, "second derivative", h0);
     Form z = E.input(t)->zeros();
     E.apply_second_derivative_transpose(k, t, x, v, w, z);
     EXPECT_NEAR(test::dot(y, w), test::dot(z, u), 1e-11 * std::max<Real>(1, y.norm2() * w.norm2() + z.norm2()))
@@ -243,8 +245,8 @@ TEST(FrozenExtrusion, Qualities)
     for (const char* spec : {"teno:5:eps=1e-6", "limited:mc"}) EXPECT_EQ(quality(spec, 1), Q::Piecewise) << spec;
     // An epsilon scaled by the domain mean is held fixed: Picard only.
     EXPECT_EQ(quality("weno5", 1), Q::Approximate);
-    // A smooth switch: the exact derivative in the side on pencils, none on blocks; second derivatives with
-    // the linear inputs only.
+    // A smooth switch: the exact derivative in the side on pencils, none on blocks; second derivatives in
+    // every pair.
     ExtrusionScheme::Options so;
     so.reconstruction = Reconstruction::Upwind;
     so.upwind_switch = UpwindSwitch::Tanh;
@@ -253,18 +255,21 @@ TEST(FrozenExtrusion, Qualities)
     EXPECT_EQ(smooth->differentiability(0), Q::Exact);
     EXPECT_TRUE(smooth->has_second_derivative(0, 2));
     EXPECT_TRUE(smooth->has_second_derivative(3, 0));
-    EXPECT_FALSE(smooth->has_second_derivative(0, 0));
+    EXPECT_TRUE(smooth->has_second_derivative(0, 0));
+    EXPECT_TRUE(smooth->has_second_derivative(0, 1));
     so.stencil = ExtrusionStencil::Block;
     EXPECT_EQ(InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(so))->frozen_extrusion()->differentiability(0),
               Q::Approximate);
-    // Second order: everything for linear reconstructions; the weights need the second derivative of the
-    // weights.
+    // Second order: every pair, with the second derivative of the weights in (omega, omega).
     const auto up = InteriorProduct::create(S.XS, S.V, scheme("upwind"))->frozen_extrusion();
     for (int s = 0; s < 4; ++s)
         for (int t = 0; t < 4; ++t) EXPECT_TRUE(up->has_second_derivative(s, t)) << s << t;
     const auto weno = InteriorProduct::create(S.XS, S.V, scheme("weno:5:jiang_shu:eps=1e-6"))->frozen_extrusion();
-    EXPECT_TRUE(weno->has_second_derivative(1, 3));
-    EXPECT_FALSE(weno->has_second_derivative(1, 1));
+    for (int s = 0; s < 4; ++s)
+        for (int t = 0; t < 4; ++t) EXPECT_TRUE(weno->has_second_derivative(s, t)) << s << t;
+    // Not with an epsilon scaled by the domain mean (no first derivative in omega either).
+    const auto mean = InteriorProduct::create(S.XS, S.V, scheme("weno5"))->frozen_extrusion();
+    EXPECT_FALSE(mean->has_second_derivative(1, 1));
     // Refused: face bounds, reference states, mixing ratios.
     ExtrusionScheme::Options bo;
     test::apply_recon_spec("weno:5:z:eps=1e-6", bo);
@@ -293,9 +298,12 @@ TEST(FrozenExtrusion, DerivativesInEveryInput)
                 const std::string what = S.where + " " + spec + " part " + std::to_string(p);
                 const auto x = pts[p].x();
                 for (int k = 0; k < 4; ++k) check_first(*E, x, k, what);
+                // Every pair but the zero ones (s with the sign switch, a linear input with itself), with the
+                // second derivative of the weights in (omega, omega).
+                const bool sharp = sp.rfind("teno", 0) == 0 || sp.rfind("limited", 0) == 0;
                 for (int k = 1; k < 4; ++k)
                     for (int t = 1; t < 4; ++t)
-                        if (k != t) check_second(*E, x, k, t, what);
+                        if (k != t || k == 1) check_second(*E, x, k, t, what, sharp ? 1e-5 : 1e-3);
                 // Pairs with the side: zero.
                 Form z = E->input(2)->zeros();
                 E->apply_second_derivative_transpose(0, 2, x, test::random_form(E->input(0)),
@@ -339,9 +347,11 @@ TEST(FrozenExtrusion, SideDerivativeUnderSmoothSwitches)
                         EXPECT_EQ(E->differentiability(0), Q::Exact) << what;
                         const auto x = pts[p].x();
                         check_first(*E, x, 0, what, false);
-                        for (int t : {2, 3}) {
+                        // Every pair with the side: the second derivative of the switch in (s, s), the
+                        // derivative of the weights in (s, omega).
+                        for (int t : {0, 1, 2, 3}) {
                             check_second(*E, x, 0, t, what);
-                            check_second(*E, x, t, 0, what);
+                            if (t != 0) check_second(*E, x, t, 0, what);
                         }
                     }
                     // The value at (X, alpha; X, alpha) is i_X alpha: the derivatives in s and w sum to the
@@ -356,10 +366,109 @@ TEST(FrozenExtrusion, SideDerivativeUnderSmoothSwitches)
                 }
 }
 
+TEST(FrozenExtrusion, InteriorProductSecondDerivatives)
+{
+    // i_X alpha = E(X, alpha; X, alpha): its second derivatives in every pair of arguments against central
+    // differences of its first derivatives, and their transposes, with the sign switch (fluxes away from zero)
+    // and with smooth switches (velocities that change sign) at velocity orders 2 and 4; (alpha, alpha) is
+    // the Hessian of the face densities (the second derivative of the weights).
+    struct Case {
+        const char* spec;
+        UpwindSwitch sw;
+        int vo;
+    };
+    const Case cases[] = {{"upwind", UpwindSwitch::Sign, 2},
+                          {"weno:5:z:eps=1e-2", UpwindSwitch::Sign, 2},
+                          {"weno:5:jiang_shu:eps=1e-2", UpwindSwitch::Sign, 4},
+                          {"upwind", UpwindSwitch::Tanh, 4},
+                          {"weno:5:z:eps=1e-2", UpwindSwitch::Tanh, 2},
+                          {"weno:5:z:eps=1e-2", UpwindSwitch::Algebraic, 4}};
+    for (const auto& S : setups())
+        for (const Case& c : cases) {
+            ExtrusionScheme::Options o;
+            test::apply_recon_spec(c.spec, o);
+            o.upwind_switch = c.sw;
+            o.switch_width = 0.3;
+            o.velocity_order = c.vo;
+            const auto ip = InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(o));
+            const std::string what = S.where + " " + c.spec + " switch " + std::to_string(static_cast<int>(c.sw)) +
+                                     " velocity order " + std::to_string(c.vo);
+            SCOPED_TRACE(what);
+            Form X = c.sw == UpwindSwitch::Sign ? positive_form(S.XS) : test::random_form(S.XS);
+            if (c.sw != UpwindSwitch::Sign) VecScale(X.global_vec(), 0.3);
+            const Form a = smooth_form(S.V);
+            const SpacePtr sp[2] = {S.XS, S.V};
+            for (int k = 0; k < 2; ++k)
+                for (int t = 0; t < 2; ++t) {
+                    SCOPED_TRACE("arguments " + std::to_string(k) + ", " + std::to_string(t));
+                    ASSERT_TRUE(ip->has_second_derivative(k, t));
+                    const Form v = test::random_form(sp[k]), u = test::random_form(sp[t]);
+                    const Form w = test::random_form(ip->range());
+                    Form y = ip->range()->zeros();
+                    ip->apply_second_derivative(k, t, X, a, v, u, y);
+                    auto first = [&](Real h) {
+                        Form Xp = X.copy(), ap = a.copy();
+                        (k == 0 ? Xp : ap).axpy(h, v);
+                        const OpPtr J = t == 0 ? ip->piecewise_jacobian_left(Xp, ap) : ip->piecewise_jacobian_right(Xp, ap);
+                        return (*J)(u);
+                    };
+                    expect_taylor(first, y, "second derivative");
+                    Form z = sp[t]->zeros();
+                    ip->apply_second_derivative_transpose(k, t, X, a, v, w, z);
+                    EXPECT_NEAR(test::dot(y, w), test::dot(z, u),
+                                1e-11 * std::max<Real>(1, y.norm2() * w.norm2() + z.norm2()))
+                        << "second-order adjoint";
+                }
+            const Q q = c.sw == UpwindSwitch::Sign ? Q::Piecewise : Q::Exact;
+            EXPECT_EQ(ip->differentiability(0, 2), q);
+            EXPECT_EQ(ip->differentiability(1, 2), q);
+            EXPECT_EQ(ip->differentiability(1, 3), Q::None);
+        }
+    // Pairs with X read no exterior values of the forms; (alpha, alpha) reads them as data.
+    const auto S = setups(2).back();
+    const auto ip = InteriorProduct::create(S.XS, S.V, scheme("weno:5:z:eps=1e-2"));
+    Form X = positive_form(S.XS), a = smooth_form(S.V);
+    a.set_exterior_values([](std::span<const Real>, std::span<Scalar> v) {
+        for (auto& c : v) c = 1.5;
+    });
+    const Form v = test::random_form(S.V), u = test::random_form(S.V), vx = test::random_form(S.XS);
+    Form y = ip->range()->zeros();
+    EXPECT_THROW(ip->apply_second_derivative(0, 1, X, a, vx, u, y), TypeError);
+    ip->apply_second_derivative(1, 1, X, a, v, u, y);
+    expect_taylor(
+        [&](Real h) {
+            Form ap = a.copy();
+            ap.axpy(h, v);
+            return (*ip->piecewise_jacobian_right(X, ap))(u);
+        },
+        y, "second derivative with exterior values");
+    // A graph of i_X alpha in both arguments: exact second derivatives with a smooth switch.
+    ExtrusionScheme::Options o;
+    test::apply_recon_spec("weno:5:z:eps=1e-2", o);
+    o.upwind_switch = UpwindSwitch::Tanh;
+    o.switch_width = 0.3;
+    const auto sm = InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(o));
+    const Expr eX = Expr::argument(S.XS, "X"), ea = Expr::argument(S.V, "alpha");
+    const auto G = ComposedOperator::create({(*sm)(eX, ea)}, {eX, ea}, "i_X alpha");
+    EXPECT_EQ(G->derivative_quality(2), Q::Exact);
+    MultiForm x(G->domains()), dv(G->domains()), du(G->domains()), wt(G->ranges());
+    x[0] = test::random_form(S.XS);
+    VecScale(x[0].global_vec(), 0.3);
+    x[1] = smooth_form(S.V);
+    for (int j = 0; j < 2; ++j) {
+        dv[static_cast<std::size_t>(j)] = test::random_form(G->domain(j));
+        du[static_cast<std::size_t>(j)] = test::random_form(G->domain(j));
+    }
+    wt[0] = test::random_form(G->range(0));
+    const auto r = check_second_derivative(*G, x, dv, du, wt, 1e-4, 6, Linearization::Exact);
+    test::detail::expect_quadratic(r.remainders, 1e-10, "graph second derivative");
+    EXPECT_LT(r.symmetry, 1e-10);
+}
+
 TEST(FrozenExtrusion, GraphsAndTheirChecks)
 {
     // E as a node of a composed operator of its four inputs: the Taylor test with the derivative of the active
-    // branch, the adjoint check, and second derivatives with the weights held fixed.
+    // branch, the adjoint check, and second derivatives.
     for (const auto& S : setups(2))
         for (const char* spec : {"upwind", "weno:5:jiang_shu:eps=1e-2", "teno:5:eps=1e-6"}) {
             SCOPED_TRACE(S.where + " " + spec);
@@ -392,8 +501,11 @@ TEST(FrozenExtrusion, GraphsAndTheirChecks)
             MultiForm out(G->ranges());
             G->apply_jacobian(x, dv, out, Linearization::Approximate);
             EXPECT_EQ(out.norm_max(), 0);
-            if (!ip->scheme().is_linear_in_form()) continue;
-            const auto c = check_second_derivative(*G, x, v, u, wt, 1e-2, 6, Linearization::Piecewise);
+            // Second derivatives in every pair (the sharp TENO cutoff switches within the steps).
+            if (std::string(spec).rfind("teno", 0) == 0) continue;
+            // WENO weights with epsilon 1e-2 vary on a scale of 1e-2 of the random directions: smaller steps.
+            const auto c = check_second_derivative(*G, x, v, u, wt, std::string(spec) == "upwind" ? 1e-2 : 1e-4, 6,
+                                                   Linearization::Piecewise);
             test::detail::expect_quadratic(c.remainders, 1e-10, "second derivative");
             EXPECT_LT(c.symmetry, 1e-11);
         }

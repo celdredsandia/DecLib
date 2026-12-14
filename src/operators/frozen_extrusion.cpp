@@ -179,14 +179,12 @@ public:
     {
         if (s > t) std::swap(s, t);
         if (!depends_on(s) || !depends_on(t)) return true;
-        // Zero with the sign switch (the side is piecewise constant); with a smooth switch the derivative is
-        // bilinear in the linear inputs (the second derivatives of the switch and of the weights in (s, omega)
-        // are not implemented).
-        if (s == 0) return t_.side_piecewise || (t_.side_exact && t >= 2);
-        if (s == 1) {
-            if (t == 1) return false; // the second derivative of the weights (not yet)
-            return t_.weights_exact || t_.weights_piecewise;
-        }
+        const bool weights = t_.weights_exact || t_.weights_piecewise;
+        // Zero with the sign switch (the side is piecewise constant); with a smooth switch the second derivative
+        // of the switch in (s, s), the derivative of the weights in (s, omega), and bilinear in the linear inputs.
+        if (s == 0) return t_.side_piecewise || (t_.side_exact && (t != 1 || weights));
+        // (omega, omega): the second derivative of the weights; (omega, linear input): the first.
+        if (s == 1) return weights;
         return true; // (2, 3): bilinear; (2, 2), (3, 3): zero
     }
 
@@ -194,8 +192,35 @@ public:
                                  Form& y) const override
     {
         check_second(s, t, "apply_second_derivative");
-        if (!depends_on(s) || !depends_on(t) || s == t) {
+        if (!depends_on(s) || !depends_on(t) || (s == t && s >= 2) || (s == 0 && t == 0 && !t_.side_exact)) {
             y.fill(0);
+            return;
+        }
+        const Form &a = *x[2], &b = *x[3];
+        if (s == 1 && t == 1) {
+            // The second derivative of the weights along (v, u), M5: d2lam[v, u].
+            const IxWeights m{5, &u, &v};
+            switch (part_) {
+            case FrozenExtrusionPart::Value: F(x, a, b, m, y); break;
+            case FrozenExtrusionPart::TransposeInVelocity: Tw(x, a, b, m, y); break;
+            case FrozenExtrusionPart::TransposeInForm: Tb(x, a, b, m, y); break;
+            }
+            return;
+        }
+        if (s == 0 && t == 0) {
+            // theta'' Du[v] Du[u] (lam_left - lam_right).
+            second_side(x, a, b, v, {SideSecond::InSide, &u, nullptr}, y);
+            return;
+        }
+        if ((s == 0 && t == 1) || (s == 1 && t == 0)) {
+            if (!t_.side_exact) {
+                y.fill(0);
+                return;
+            }
+            // theta' Du[sd] (dlam_left - dlam_right)[o].
+            const Form& sd = s == 0 ? v : u;
+            const Form& o = s == 0 ? u : v;
+            second_side(x, a, b, sd, {SideSecond::AlongWeights, nullptr, &o}, y);
             return;
         }
         if (s == 0 || t == 0) {
@@ -207,7 +232,6 @@ public:
             const Form& sd = s == 0 ? v : u;
             const Form& l = s == 0 ? u : v;
             const int r = s == 0 ? t : s;
-            const Form &a = *x[2], &b = *x[3];
             switch (part_) {
             case FrozenExtrusionPart::Value:
                 if (r == 2) side(x, Side::Forward, &l, &b, nullptr, &sd, y);
@@ -233,7 +257,6 @@ public:
         const Form& o = first ? v : u;
         const Form& l = first ? u : v;
         const int r = first ? t : s;
-        const Form &a = *x[2], &b = *x[3];
         switch (part_) {
         case FrozenExtrusionPart::Value:
             // E = F(w, beta): d_omega d_beta = F(w, o; M2 l); d_omega d_w = F(l, o; M2 beta).
@@ -257,8 +280,53 @@ public:
                                            Form& z) const override
     {
         check_second(s, t, "apply_second_derivative_transpose");
-        if (!depends_on(s) || !depends_on(t) || s == t) {
+        if (!depends_on(s) || !depends_on(t) || (s == t && s >= 2) || (s == 0 && t == 0 && !t_.side_exact)) {
             z.fill(0);
+            return;
+        }
+        if (s == 1 && t == 1) {
+            // z = (D_omega D_omega X[v, .])^T w, M4: (d2lam[v, .])^T contracted with the form the weights act on.
+            const Form &a = *x[2], &b = *x[3];
+            switch (part_) {
+            case FrozenExtrusionPart::Value: Tb(x, a, w, {4, &b, &v}, z); break;       // F(a, d; M4(b, v))
+            case FrozenExtrusionPart::TransposeInVelocity: Tb(x, w, b, {4, &a, &v}, z); break; // <w, Tw(a, b; M5(d, v))>
+            case FrozenExtrusionPart::TransposeInForm: Tb(x, a, b, {4, &w, &v}, z); break;     // <w, Tb(a, b; M5(d, v))>
+            }
+            return;
+        }
+        if (s == 0 && t == 0) {
+            // The transpose into s of theta'' Du[v] Du[.]: the side transpose with Du[v] as a further factor.
+            sides_transpose(x, w, {SideSecond::InSide, &v, nullptr}, z);
+            return;
+        }
+        if (s == 1 && t == 0) {
+            if (!t_.side_exact) {
+                z.fill(0);
+                return;
+            }
+            // v in omega, z in s.
+            sides_transpose(x, w, {SideSecond::AlongWeights, nullptr, &v}, z);
+            return;
+        }
+        if (s == 0 && t == 1) {
+            if (!t_.side_exact) {
+                z.fill(0);
+                return;
+            }
+            // v in s, z in omega: the transpose into the form space with the weight derivative contracted with
+            // the form the weights act on.
+            const Form &a = *x[2], &b = *x[3];
+            switch (part_) {
+            case FrozenExtrusionPart::Value:
+                side(x, Side::TransposeForm, &a, nullptr, &w, &v, z, {SideSecond::ContractedWeights, nullptr, &b});
+                break;
+            case FrozenExtrusionPart::TransposeInVelocity: // <w, Tw(a, b)> = <b, F(w, a)>
+                side(x, Side::TransposeForm, &w, nullptr, &b, &v, z, {SideSecond::ContractedWeights, nullptr, &a});
+                break;
+            case FrozenExtrusionPart::TransposeInForm: // <w, Tb(a, b)> = <b, F(a, w)>
+                side(x, Side::TransposeForm, &a, nullptr, &b, &v, z, {SideSecond::ContractedWeights, nullptr, &w});
+                break;
+            }
             return;
         }
         if (s == 0 || t == 0) {
@@ -320,11 +388,40 @@ public:
 
 private:
     using Side = InteriorKernel::Side;
+    using SideSecond = InteriorKernel::SideSecond;
     // The derivative in s of the kernel operations at the point x (InteriorKernel::apply_side_derivative()).
     void side(const Inputs& x, Side mode, const Form* w, const Form* beta, const Form* y, const Form* sdot,
-              Form& out) const
+              Form& out, SideSecond second = {}) const
     {
-        k_->apply_side_derivative(mode, *x[0], *x[1], w, beta, y, sdot, out);
+        k_->apply_side_derivative(mode, *x[0], *x[1], w, beta, y, sdot, out, second);
+    }
+    // A second derivative with one direction sd in s (the other in `second`), of the part at x with its linear
+    // inputs (a, b).
+    void second_side(const Inputs& x, const Form& a, const Form& b, const Form& sd, SideSecond second,
+                     Form& y) const
+    {
+        switch (part_) {
+        case FrozenExtrusionPart::Value: side(x, Side::Forward, &a, &b, nullptr, &sd, y, second); break;
+        case FrozenExtrusionPart::TransposeInVelocity:
+            side(x, Side::TransposeVelocity, nullptr, &a, &b, &sd, y, second);
+            break;
+        case FrozenExtrusionPart::TransposeInForm: side(x, Side::TransposeForm, &a, nullptr, &b, &sd, y, second); break;
+        }
+    }
+    // The transpose into s of a second derivative whose other direction is in `second`, for the covector w of
+    // the part's output: <w, part(a, b)> = <y, F(w', beta')> rewritten as the value's side transpose.
+    void sides_transpose(const Inputs& x, const Form& w, SideSecond second, Form& z) const
+    {
+        const Form &a = *x[2], &b = *x[3];
+        switch (part_) {
+        case FrozenExtrusionPart::Value: side(x, Side::TransposeSide, &a, &b, &w, nullptr, z, second); break;
+        case FrozenExtrusionPart::TransposeInVelocity: // <w, Tw(a, b)> = <b, F(w, a)>
+            side(x, Side::TransposeSide, &w, &a, &b, nullptr, z, second);
+            break;
+        case FrozenExtrusionPart::TransposeInForm: // <w, Tb(a, b)> = <b, F(a, w)>
+            side(x, Side::TransposeSide, &a, &w, &b, nullptr, z, second);
+            break;
+        }
     }
 
     // The kernel operations at the point x (s = x[0], omega = x[1]).

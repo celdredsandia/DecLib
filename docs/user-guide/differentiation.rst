@@ -53,7 +53,9 @@ Each operator declares the quality of its derivatives of every order:
   ``has_approximate_jacobian()``; order 2 from ``has_second_derivative()``,
   of the quality of order 1; higher orders exact for linear and affine
   operators);
-- :cpp:func:`declib::BilinearOperator::differentiability` per argument;
+- :cpp:func:`declib::BilinearOperator::differentiability` per argument
+  (order 2 from ``has_second_derivative(s, t)`` for the argument with itself
+  and with the other one);
 - :cpp:func:`declib::NaryOperator::differentiability` per input (order 2
   from ``has_second_derivative(s, t)`` for every input the node reads);
 - :cpp:func:`declib::PointwiseMap::differentiability`: the built-in
@@ -75,9 +77,10 @@ Linear and multilinear graphs and the smooth pointwise functions
 (:math:`\operatorname{atan2}` and powers of two forms included) are exact
 to any order; :math:`|x|`, :math:`\min` and :math:`\max` are piecewise to
 any order. A node that only applies a Jacobian at the point and has no
-second derivative (a nonlinear operator that declares none, WENO-type
-interior products in the form) makes the second order approximate, since
-the Jacobian of that node is not available (see `Second derivatives`_).
+second derivative (a nonlinear operator that declares none, an interior
+product with an epsilon scaled by the domain mean of the data or on block
+stencils) makes the second order approximate, since the Jacobian of that
+node is not available (see `Second derivatives`_).
 
 .. code-block:: cpp
 
@@ -230,6 +233,13 @@ the second derivatives of the node, which operators declare and provide:
        (:math:`(D^2 F(x)[v])^T w`), on forms and on multi-forms. Zero for
        linear, affine and constant structures; ``TypeError`` otherwise unless
        the operator overrides them.
+   * - :cpp:class:`declib::BilinearOperator`
+     - ``has_second_derivative(s, t)``,
+       ``apply_second_derivative(s, t, a, b, v, u, y)`` and
+       ``apply_second_derivative_transpose(s, t, a, b, v, w, z)`` per pair
+       of arguments: the partial applications for an operator linear in
+       both; :cpp:class:`declib::InteriorProduct` through its frozen
+       extrusion node (see `Frozen transport`_).
    * - :cpp:class:`declib::NaryOperator`
      - The same per pair of inputs :math:`(s, t)`. By default zero for an
        input the node does not read, for a linear node and for an input it is
@@ -358,9 +368,16 @@ Derivatives, in each node:
   velocity it reads from :math:`s` and :math:`\lambda^{L,R}_r` the weights
   of its two sides (matrix-free, with matrix-free transposes); none on
   block stencils; zero for the centered reconstruction, which reads no side;
-- second derivatives: every pair but :math:`(\omega, \omega)`, which needs
-  second derivatives of the weights, and with a smooth switch but
-  :math:`(s, s)` and :math:`(s, \omega)`.
+- second derivatives: every pair. In :math:`(\omega, \omega)` the second
+  derivative of the weights, by forward-mode differentiation over
+  forward-mode differentiation of the reconstruction (a ``Dual`` whose
+  value and derivatives are ``Dual`` numbers along the first direction),
+  contracted with the transported form or applied to a direction; with a
+  smooth switch, :math:`\theta''(u_r)` in :math:`(s, s)` and the derivative
+  of the weights of both sides in :math:`(s, \omega)`; zero in the pairs
+  with :math:`s` under the sign switch. The quality is that of the first
+  derivatives of the pair (piecewise for the sharp TENO cutoff and the
+  limiters, exact for the smooth rules with a fixed epsilon).
 
 ``Linearization::Approximate`` drops the derivatives in :math:`s` and
 :math:`\omega`, the Picard linearization of the interior product. A model
@@ -386,6 +403,31 @@ states, mixing ratios and face bounds are refused (``TypeError``).
    X, a, b = dl.Expr.argument(XS), dl.Expr.argument(V), dl.Expr.argument(V)
    G = dl.ComposedOperator(ip.frozen_extrusion(X, a, X, b), [X, a, b])
    Tf = ip.frozen_extrusion(X, a, X, dl.Expr.argument(ip.range), part="transpose_in_form")
+
+The interior product itself, :math:`i_X \alpha = E(X, \alpha; X, \alpha)`,
+has its second derivatives through the node
+(:cpp:func:`declib::InteriorProduct::apply_second_derivative`): in
+:math:`(X, X)` and :math:`(X, \alpha)` the sums of those of :math:`E` over
+the inputs each argument fills, which read no exterior values of the forms
+(``TypeError`` for a vector field or form with exterior values); in
+:math:`(\alpha, \alpha)` the Hessian of the face densities in the form,
+exterior values included (the second derivative of
+``derivative_in_form()``). So interior-product nodes of graphs and Lie
+derivatives with nonlinear reconstructions (their cut-cell nodes on
+bounded grids included) are twice differentiable where the first
+derivatives in the form and the side are: pencil stencils, no epsilon of
+``EpsilonScale::DomainMean``, no face bound, reference state or mixing
+ratio.
+
+.. code-block:: cpp
+
+   ip->apply_second_derivative(1, 1, X, alpha, v, u, y);   // D2_alpha i_X alpha [v, u]
+   LieDerivative::create(X, V, weno_z)->differentiability(2); // DerivativeQuality::Exact
+
+.. code-block:: python
+
+   y = ip.apply_second_derivative(1, 1, X, alpha, v, u)
+   z = ip.apply_second_derivative_transpose(1, 1, X, alpha, v, w)
 
 TRiSK nodes
 -----------

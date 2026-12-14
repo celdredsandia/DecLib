@@ -172,6 +172,39 @@ public:
     [[nodiscard]] virtual OpPtr piecewise_jacobian_right(const Form& a, const Form& b) const;
 
     /**
+     * @brief True when apply_second_derivative() and
+     *        apply_second_derivative_transpose() are available for the
+     *        arguments @p s and @p t (0 for \f$a\f$, 1 for \f$b\f$).
+     *
+     * The default: true for an operator linear in both arguments (the pair
+     * \f$(a, b)\f$ gives the partial applications, the pairs of an argument
+     * with itself are zero), false otherwise. InteriorProduct has them for
+     * nonlinear reconstructions through its frozen extrusion node.
+     */
+    [[nodiscard]] virtual bool has_second_derivative(int s, int t) const noexcept;
+
+    /**
+     * @brief The second derivative \f$y = \partial_t \partial_s B(a, b)[v, u]\f$,
+     *        @p v in argument @p s and @p u in argument @p t; symmetric in
+     *        the two (with @p s and @p t exchanged).
+     *
+     * It is exact where differentiability(s, 1) and differentiability(t, 1)
+     * are DerivativeQuality::Exact, and of the active branch otherwise.
+     * @throws TypeError when has_second_derivative(s, t) is false.
+     */
+    virtual void apply_second_derivative(int s, int t, const Form& a, const Form& b, const Form& v, const Form& u,
+                                         Form& y) const;
+
+    /**
+     * @brief The second-order adjoint: \f$z = (\partial_t \partial_s B(a, b)[v,
+     *        \cdot])^T w\f$, @p v in argument @p s, @p w in the range and
+     *        @p z in argument @p t (a coefficient covector).
+     * @throws TypeError when has_second_derivative(s, t) is false.
+     */
+    virtual void apply_second_derivative_transpose(int s, int t, const Form& a, const Form& b, const Form& v,
+                                                   const Form& w, Form& z) const;
+
+    /**
      * @brief The quality of the derivative of order @p order with respect
      *        to argument @p argument (0 for \f$a\f$, 1 for \f$b\f$).
      *
@@ -180,7 +213,11 @@ public:
      * has_approximate_jacobian_left()) for \f$a\f$, and likewise for
      * \f$b\f$. Higher orders: DerivativeQuality::Exact for an operator linear
      * in both arguments (its derivatives are the partial applications and
-     * the partial transposes, to any order), DerivativeQuality::None otherwise.
+     * the partial transposes, to any order); otherwise, at order 2, the
+     * weaker of the two first-order qualities where has_second_derivative()
+     * holds for the argument with itself and with the other one
+     * (DerivativeQuality::Exact or DerivativeQuality::Piecewise), and
+     * DerivativeQuality::None beyond.
      * An argument other than 0 or 1 gives DerivativeQuality::None.
      */
     [[nodiscard]] virtual DerivativeQuality differentiability(int argument, int order = 1) const noexcept;

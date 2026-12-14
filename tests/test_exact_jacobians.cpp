@@ -211,7 +211,11 @@ TEST(ExactJacobians, LieDerivativeContracts)
                     const std::string what = std::string(spec) + " k=" + std::to_string(k) +
                                              (periodic ? " periodic" : " bounded");
                     const Form a = test::random_form(V);
-                    test::check_nonlinear_contract(*L, a, what);
+                    // Steps from 1e-3: random data with an epsilon of 1e-2 reach the quadratic remainders below
+                    // steps of about 1e-2.
+                    test::ContractOptions o;
+                    o.taylor_step = 1e-3;
+                    test::check_nonlinear_contract(*L, a, what, o);
                     // approximate_jacobian() stays the Picard linearization:
                     // applied to alpha it gives L_X alpha, and it differs from
                     // the exact Jacobian.

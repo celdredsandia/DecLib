@@ -24,15 +24,18 @@ machines with fewer cores.
    ``apply_jacobian_transpose``, ``check_adjoint``, the declared
    differentiability against the Jacobians on offer (and the contract of the
    active-branch Jacobian), a Taylor test of exact Jacobians, and the second
-   derivatives: ``check_second_derivative`` (Taylor remainders and symmetry
-   against ``apply_second_derivative``) for an operator that declares them,
+   derivatives: ``check_second_derivative`` (symmetry against
+   ``apply_second_derivative``, and Taylor remainders where they are exact)
+   for an operator that declares them,
    a refusal for one that does not;
    ``check_bilinear_contract`` checks a bilinear or partly nonlinear operator
    at a point: both partial operators where it is linear, their agreement
    with the action and with ``transpose_left`` and ``transpose_right``, and in
    an argument it is nonlinear in the exact (with a Taylor test),
    active-branch and approximate Jacobians and the declared
-   differentiability. It runs
+   differentiability, and where it declares second derivatives their
+   symmetry, their second-order adjoints and (with exact first derivatives)
+   a Taylor test of the first derivative. It runs
    over every operator: d, stars, mass, Laplacians, codifferentials, the
    algebra, covariant d, Krylov inverses, the matrix-free Galerkin star,
    trace, projections, boundary stars and d, proxies, both cup products, the straight × twisted products
@@ -868,19 +871,28 @@ machines with fewer cores.
    (centered of orders 2 and 4, upwind, WENO, sharp TENO, MC limiter, the
    WENO5 preset); the declared qualities and refusals; the first derivative
    in each input of each node against Taylor remainders, its transpose and
-   its assembled matrix, and the second derivatives of every pair against
+   its assembled matrix, and the second derivatives of every pair (the
+   second derivative of the weights in :math:`(\omega, \omega)`) against
    Taylor remainders of the first derivative and their transposes (the sharp
    TENO cutoff and the limiter in 1D and 2D only: their branches switch
    within 1e-7 of most points of 3D grids); the node in composed operators
    (Taylor test with ``Piecewise``, ``check_adjoint``, ``Exact`` refused,
    ``Approximate`` dropping the side and the weights,
-   ``check_second_derivative`` for linear reconstructions); and
+   ``check_second_derivative`` with the upwind and WENO reconstructions); the
+   second derivatives of the interior product in every pair of arguments
+   through the node (sign and smooth switches, velocity orders 2 and 4,
+   against Taylor remainders of its first derivatives, their transposes, the
+   declared qualities, the refusal of pairs with the vector field for forms
+   with exterior values, the Hessian in the form with them, and a graph of
+   both arguments); and
    ``frozen_apply`` of ``linearization()``, ``approximate_jacobian_left()``
    and a pairing adjoint lowered to the node (the same values, derivatives
    in the coefficients, ``Approximate`` keeping them frozen); and with the
    tanh and algebraic switches the derivative in the side of each node at
    velocities that change sign, at velocity orders 2, 4 and 6 (Taylor
-   remainders, transposes, the second derivatives with the linear inputs),
+   remainders, transposes, the second derivatives in every pair: the second
+   derivative of the switch in the side, the weights in the side and the
+   form),
    whose sum with the derivative in the velocity is the interior product's
    exact velocity Jacobian. In 1D–3D, periodic and bounded, both grid
    mappings.

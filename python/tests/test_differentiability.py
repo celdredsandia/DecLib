@@ -470,3 +470,37 @@ def test_hessian_actions_and_riesz():
     E.hessian_covector(x, v, c)
     r1, r2 = ip.riesz(h), dl.riesz(c, ip)
     assert np.allclose(_arr(r1), _arr(r2), rtol=1e-10, atol=1e-12)
+
+
+def test_second_derivatives_of_the_weights():
+    # A WENO interior product: second derivatives in every pair of arguments (the second derivative of the
+    # weights in (alpha, alpha)), their second-order adjoints, and a twice-differentiable graph.
+    M = manifold(2, 8, stencil_width=3)
+    XS, V = M.space(1, dl.Orientation.TWISTED), M.space(2, dl.Orientation.TWISTED)
+    ip = dl.InteriorProduct(XS, V, dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=fixed(5)))
+    assert ip.differentiability(1, 2) == Q.PIECEWISE  # the sign switch
+    X, a = positive_form(XS, 1), smooth_form(V, 2)
+    v, u, w = random_form(V, 3), random_form(V, 4), random_form(ip.range, 5)
+    assert all(ip.has_second_derivative(s, t) for s in (0, 1) for t in (0, 1))
+    y = ip.apply_second_derivative(1, 1, X, a, v, u)
+    rem = []
+    for h in (1e-4, 2.5e-5, 6.25e-6):
+        p = a.copy()
+        p.vec.axpy(h, v.vec)
+        d = ip.piecewise_jacobian_right(X, p)(u)
+        d -= ip.piecewise_jacobian_right(X, a)(u)
+        d.vec.axpy(-h, y.vec)
+        rem.append(d.norm("max"))
+    assert rem[1] < rem[0] / 12 and rem[2] < rem[1] / 12
+    z = ip.apply_second_derivative_transpose(1, 1, X, a, v, w)
+    assert abs(y.vec.dot(w.vec) - z.vec.dot(u.vec)) < 1e-11 * (1 + y.norm("max") * w.norm("max"))
+    vx = random_form(XS, 6)
+    y = ip.apply_second_derivative(0, 1, X, a, vx, u)
+    z = ip.apply_second_derivative_transpose(0, 1, X, a, vx, w)
+    assert abs(y.vec.dot(w.vec) - z.vec.dot(u.vec)) < 1e-11 * (1 + y.norm("max") * w.norm("max"))
+    e = dl.Expr.argument(V, "alpha")
+    G = dl.ComposedOperator(ip(dl.Expr.parameter(X), e), [e])
+    assert G.derivative_quality(2) == Q.EXACT
+    L = dl.LieDerivative(X, V, dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=fixed(5)))
+    assert L.has_second_derivative
+    assert L.differentiability(2) == Q.EXACT

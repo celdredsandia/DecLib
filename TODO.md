@@ -913,16 +913,19 @@ pointwise function, Hessian actions of functionals, Riesz
 representatives, the frozen extrusion node (with `frozen_apply` of
 interior-product linearizations lowered to it, and its derivative in the
 side under smooth switches), the complete matrix-free derivative of the
-interior product in the velocity (exact under smooth switches on pencils)
-and `TriskQ` and `MassFluxRatio` as graph nodes are in the library. Left,
-in the plan's order of work:
+interior product in the velocity (exact under smooth switches on pencils),
+`TriskQ` and `MassFluxRatio` as graph nodes, and second derivatives of the
+weights on pencils (every pair of the frozen extrusion node, of the
+interior product and of Lie derivatives) are in the library. Left, in the
+plan's order of work:
 
-- the transport kernels: second derivatives of the weights (and of the
-  smooth switch, the `(s, s)` and `(s, omega)` pairs of the frozen
-  extrusion node), and the schemes that still refuse a derivative in the
-  form;
+- the transport kernels: the derivatives of the weights in the form on
+  block, directional and sector stencils (first in the frozen extrusion
+  node, and second), and the schemes that still refuse a derivative in
+  the form;
 - natural boundary data, exterior values and essential data as
-  differentiable inputs;
+  differentiable inputs (with them, the second derivatives of the interior
+  product in pairs with the vector field for forms with exterior values);
 - material coefficients of the diagonal Hodge star and scalar parameters
   (`GlobalSpace`) as inputs;
 - a worked inverse problem and a benchmark.

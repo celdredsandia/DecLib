@@ -1325,6 +1325,31 @@ public:
     ///        @throws TypeError if has_piecewise_jacobian_left() is false.
     [[nodiscard]] OpPtr piecewise_jacobian_left(const Form& X, const Form& alpha) const override;
 
+    /**
+     * @brief True for bilinear schemes, and where the frozen extrusion node has the second derivatives the pair
+     *        needs: \f$i_X \alpha = E(X, \alpha; X, \alpha)\f$ (frozen_extrusion()), so the second
+     *        derivatives of the interior product are sums of those of \f$E\f$.
+     *
+     * In \f$(\alpha, \alpha)\f$ they need the second derivative of the weights (pencil stencils, a rule
+     * differentiable in the form or piecewise smooth, no epsilon of EpsilonScale::DomainMean); in pairs with
+     * \f$X\f$, the derivative in the upwind side (the sign switch, piecewise constant, or a smooth switch on
+     * pencils). Never with a face bound, reference state or mixing ratio.
+     */
+    [[nodiscard]] bool has_second_derivative(int s, int t) const noexcept override;
+    /**
+     * @brief The second derivative of \f$(X, \alpha) \mapsto i_X \alpha\f$: with \f$E(s, \omega; w,
+     *        \beta)\f$ the frozen extrusion node, the sum of its second derivatives over the inputs the two
+     *        arguments fill (\f$X\f$ in \f$s\f$ and \f$w\f$, \f$\alpha\f$ in \f$\omega\f$ and
+     *        \f$\beta\f$) at \f$(X, \alpha; X, \alpha)\f$.
+     * @throws TypeError when has_second_derivative(s, t) is false.
+     */
+    void apply_second_derivative(int s, int t, const Form& X, const Form& alpha, const Form& v, const Form& u,
+                                 Form& y) const override;
+    /// @brief The second-order adjoint of apply_second_derivative(), the same sum of transposes.
+    ///        @throws TypeError when has_second_derivative(s, t) is false.
+    void apply_second_derivative_transpose(int s, int t, const Form& X, const Form& alpha, const Form& v,
+                                           const Form& w, Form& z) const override;
+
     /// @brief The discretization in use.
     [[nodiscard]] const InteriorScheme& scheme() const noexcept;
 

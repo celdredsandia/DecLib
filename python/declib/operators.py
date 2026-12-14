@@ -1032,6 +1032,32 @@ class BilinearOperator:
 
         return DerivativeQuality(self._impl.differentiability(argument, order))
 
+    def has_second_derivative(self, s: int, t: int) -> bool:
+        """Whether :meth:`apply_second_derivative` is available for the arguments ``s`` and ``t`` (0 or 1).
+
+        See :cpp:func:`declib::BilinearOperator::has_second_derivative`.
+        """
+        return self._impl.has_second_derivative(s, t)
+
+    def apply_second_derivative(self, s: int, t: int, a: Form, b: Form, v: Form, u: Form) -> Form:
+        """The second derivative at ``(a, b)`` with ``v`` in argument ``s`` and ``u`` in argument ``t``.
+
+        See :cpp:func:`declib::BilinearOperator::apply_second_derivative`.
+        """
+        y = self.range.zeros()
+        self._impl.apply_second_derivative(s, t, a._impl, b._impl, v._impl, u._impl, y._impl)
+        return y
+
+    def apply_second_derivative_transpose(self, s: int, t: int, a: Form, b: Form, v: Form, w: Form) -> Form:
+        """The second-order adjoint: the transpose into argument ``t`` of the second derivative along ``v`` in
+        argument ``s``, applied to ``w`` (a coefficient covector).
+
+        See :cpp:func:`declib::BilinearOperator::apply_second_derivative_transpose`.
+        """
+        z = (self.left if t == 0 else self.right).zeros()
+        self._impl.apply_second_derivative_transpose(s, t, a._impl, b._impl, v._impl, w._impl, z._impl)
+        return z
+
     @property
     def has_piecewise_jacobian_left(self) -> bool:
         """Whether :meth:`piecewise_jacobian_left` is available (exact, or the derivative of the active branch)."""

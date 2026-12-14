@@ -1318,6 +1318,95 @@ NaryPtr InteriorProduct::frozen_extrusion(FrozenExtrusionPart part) const
                                          part, t);
 }
 
+namespace {
+
+// The inputs of the frozen extrusion node E(s, omega; w, beta) that argument a of i_X alpha = E(X, alpha; X,
+// alpha) fills: X in s and w, alpha in omega and beta.
+constexpr int filled_inputs[2][2] = {{0, 2}, {1, 3}};
+
+// The node reads no exterior values of w and beta: the second derivatives in pairs with X are those of the
+// interior product only where X and alpha carry none.
+void require_no_data(const Form& X, const Form& alpha, const char* what)
+{
+    if (X.has_exterior_values() || alpha.has_exterior_values())
+        throw TypeError(std::string("interior product::") + what +
+                        ": second derivatives in the vector field need forms without exterior values");
+}
+
+} // namespace
+
+bool InteriorProduct::has_second_derivative(int s, int t) const noexcept
+{
+    if (s < 0 || s > 1 || t < 0 || t > 1) return false;
+    if (scheme_->is_bilinear() && !reference_.form) return BilinearOperator::has_second_derivative(s, t);
+    try {
+        const NaryPtr E = frozen_extrusion();
+        for (int i : filled_inputs[s])
+            for (int j : filled_inputs[t])
+                if (!E->has_second_derivative(i, j)) return false;
+        return true;
+    } catch (...) {
+        return false; // face bounds, reference states, mixing ratios
+    }
+}
+
+void InteriorProduct::apply_second_derivative(int s, int t, const Form& X, const Form& alpha, const Form& v,
+                                              const Form& u, Form& y) const
+{
+    if (!has_second_derivative(s, t))
+        throw TypeError(name() + "::apply_second_derivative: no second derivative in arguments " + std::to_string(s) +
+                        " and " + std::to_string(t));
+    if (scheme_->is_bilinear() && !reference_.form) {
+        BilinearOperator::apply_second_derivative(s, t, X, alpha, v, u, y);
+        return;
+    }
+    if (s == 1 && t == 1) {
+        // The Hessian of the face densities in alpha (with its exterior values) applied to v, as weights for u.
+        if (is_linear_in_right()) y.fill(0);
+        else kernel_->apply_frozen(X, &alpha, u, y, alpha.has_exterior_values(), {6, nullptr, &v});
+        return;
+    }
+    require_no_data(X, alpha, "apply_second_derivative");
+    const NaryPtr E = frozen_extrusion();
+    const std::vector<const Form*> x = {&X, &alpha, &X, &alpha};
+    y.fill(0);
+    Form term = range()->zeros();
+    for (int i : filled_inputs[s])
+        for (int j : filled_inputs[t]) {
+            if (!E->depends_on(i) || !E->depends_on(j) || (i == j && i >= 2)) continue;
+            E->apply_second_derivative(i, j, x, v, u, term);
+            y.axpy(1, term);
+        }
+}
+
+void InteriorProduct::apply_second_derivative_transpose(int s, int t, const Form& X, const Form& alpha,
+                                                        const Form& v, const Form& w, Form& z) const
+{
+    if (!has_second_derivative(s, t))
+        throw TypeError(name() + "::apply_second_derivative_transpose: no second derivative in arguments " +
+                        std::to_string(s) + " and " + std::to_string(t));
+    if (scheme_->is_bilinear() && !reference_.form) {
+        BilinearOperator::apply_second_derivative_transpose(s, t, X, alpha, v, w, z);
+        return;
+    }
+    if (s == 1 && t == 1) {
+        if (is_linear_in_right()) z.fill(0);
+        else kernel_->apply_transpose_in_form(X, &alpha, w, z, alpha.has_exterior_values(), nullptr, {6, nullptr, &v});
+        return;
+    }
+    require_no_data(X, alpha, "apply_second_derivative_transpose");
+    const NaryPtr E = frozen_extrusion();
+    const std::vector<const Form*> x = {&X, &alpha, &X, &alpha};
+    z.fill(0);
+    Form term = (t == 0 ? left() : right())->zeros();
+    for (int i : filled_inputs[s])
+        for (int j : filled_inputs[t]) {
+            if (!E->depends_on(i) || !E->depends_on(j) || (i == j && i >= 2)) continue;
+            E->apply_second_derivative_transpose(i, j, x, v, w, term);
+            z.axpy(1, term);
+        }
+}
+
 bool InteriorProduct::has_piecewise_jacobian_right() const noexcept
 {
     if (has_exact_jacobian_right()) return true;
