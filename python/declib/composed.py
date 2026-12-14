@@ -72,7 +72,9 @@ __all__ = [
     "boundary_inner",
     "check_adjoint",
     "check_second_derivative",
+    "constrained_residual",
     "derivative_quality",
+    "essential_data",
     "boundary_pair",
     "integral",
     "inner",
@@ -1062,9 +1064,12 @@ class ComposedFunctional(Functional):
 def with_exterior_values(x: Expr, data: Expr) -> Expr:
     """``x`` with the exterior values of ``data``, a form of the same type (usually a parameter).
 
-    Mirror of :cpp:func:`declib::with_exterior_values`: linear in ``x`` with
-    the identity as derivative; the data have no derivative, so a graph
-    whose data depend on an argument has no exact Jacobian.
+    Mirror of :cpp:func:`declib::with_exterior_values`: linear in ``x`` and
+    ``data`` together. Its tangent takes the exterior values of the
+    direction of ``data``, its adjoint returns the exterior part of the
+    covector to ``data``; an operator downstream that reads the values
+    without a derivative in them makes the exact derivative a ``TypeError``
+    (the approximate one freezes them).
     """
     return Expr._make(_core.expr_with_exterior_values(x._impl, data._impl), x.space, x._refs + data._refs)
 
@@ -1072,8 +1077,9 @@ def with_exterior_values(x: Expr, data: Expr) -> Expr:
 def with_boundary_values(x: Expr, g: Expr) -> Expr:
     """``x`` (hosted on the dual complex) with the natural boundary data ``g``, a form of its boundary space.
 
-    Mirror of :cpp:func:`declib::with_boundary_values`: linear in ``x``; no
-    derivative in ``g``.
+    Mirror of :cpp:func:`declib::with_boundary_values`: linear in ``x`` and
+    ``g`` together, so ``g`` is a differentiable input (a boundary control):
+    the adjoint returns a covector in the boundary space.
     """
     return Expr._make(_core.expr_with_boundary_values(x._impl, g._impl), x.space, x._refs + g._refs)
 
@@ -1098,6 +1104,57 @@ def with_essential_values(x: Expr, g: Expr | None = None, regions: Sequence | No
     impl = _core.expr_with_essential_values(x._impl, None if g is None else g._impl,
                                             None if regions is None else [r._impl for r in regions])
     return Expr._make(impl, x.space, x._refs + (() if g is None else g._refs))
+
+
+def essential_data(space: FormSpace) -> Form:
+    """The values that the essential conditions of ``space`` prescribe, as a form to use as a leaf.
+
+    Mirror of :cpp:func:`declib::essential_data`: zero off the constrained
+    cells. Use it as ``Expr.parameter(g)`` (or an argument) in
+    :func:`with_essential_values` or :func:`constrained_residual`, refill it
+    when the data change, and differentiate against it.
+
+    Raises
+    ------
+    TypeError
+        If ``space`` has no essential conditions.
+    """
+    return Form._from_impl(space, _core.essential_data(space._impl))
+
+
+def constrained_residual(G, x: Expr, g: Expr, regions: Sequence | None = None) -> Expr:
+    """The residual that the solvers solve for a space with essential conditions, as one expression.
+
+    ``P (G(with_essential_values(x, g)) - (x - g)) + (x - g)``, with ``P`` =
+    :func:`~declib.operators.boundary_projection` on ``regions`` (default:
+    those of the essential conditions of the space of ``x``): ``G`` at the
+    constrained point on the free cells, ``x - g`` on the constrained ones.
+    Its derivatives in ``g`` are the sensitivities to the essential data.
+    Mirror of :cpp:func:`declib::constrained_residual`.
+
+    Parameters
+    ----------
+    G : NonlinearOperator or ComposedOperator
+        Maps the type of ``x`` to the same type.
+    x, g : Expr
+        The unknown and the essential data, of the same type.
+    regions : sequence of declib.forms.BoundaryRegion, optional
+        The constrained regions.
+    """
+    from declib.operators import boundary_projection
+
+    if regions is None:
+        regions = [c.region for c in x.space.essential_conditions]
+        if not regions:
+            raise TypeError("constrained_residual: the space of x has no essential conditions")
+    if g.space.type != x.space.type:
+        raise TypeError("constrained_residual: g is not of the type of x")
+    if isinstance(G, ComposedOperator):
+        G = G.as_nonlinear()
+    P = boundary_projection(x.space, list(regions))
+    r = G(with_essential_values(x, g, list(regions)))
+    xg = x - g
+    return P(r - xg) + xg
 
 
 def tangent(outputs: Expr | Sequence[Expr], directions: Sequence[tuple[Expr, Expr]],

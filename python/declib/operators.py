@@ -105,6 +105,46 @@ class LinearOperator:
         return self._impl.is_identity()
 
     @property
+    def reads_boundary_data(self) -> bool:
+        """Whether the action reads the natural boundary data of its argument.
+
+        See :cpp:func:`declib::LinearOperator::reads_boundary_data`.
+        """
+        return self._impl.reads_boundary_data()
+
+    @property
+    def reads_exterior_values(self) -> bool:
+        """Whether the action reads the exterior values of its argument.
+
+        See :cpp:func:`declib::LinearOperator::reads_exterior_values`.
+        """
+        return self._impl.reads_exterior_values()
+
+    @property
+    def writes_boundary_data(self) -> bool:
+        """Whether the action writes natural boundary data into its result.
+
+        See :cpp:func:`declib::LinearOperator::writes_boundary_data`.
+        """
+        return self._impl.writes_boundary_data()
+
+    @property
+    def writes_exterior_values(self) -> bool:
+        """Whether the action writes exterior values into its result.
+
+        See :cpp:func:`declib::LinearOperator::writes_exterior_values`.
+        """
+        return self._impl.writes_exterior_values()
+
+    @property
+    def has_data_transpose(self) -> bool:
+        """Whether :meth:`apply_transpose` also returns the data part of the result.
+
+        See :cpp:func:`declib::LinearOperator::has_data_transpose`.
+        """
+        return self._impl.has_data_transpose()
+
+    @property
     def name(self) -> str:
         """Name used in error messages."""
         return self._impl.name()

@@ -19,7 +19,11 @@ machines with fewer cores.
    with :math:`\langle A x, w \rangle = \langle x, A^T w \rangle`, the
    shell and the assembled transposes, ``assemble_transpose`` with the
    transpose of ``assemble``, ``transpose(A)``, ``assemble_into``, and the
-   pairing adjoint and its own transpose; ``check_nonlinear_contract`` adds
+   pairing adjoint and its own transpose, and the data contract (an
+   operator whose result changes with the natural data or exterior values
+   of its argument, or that writes data, says so, and where it has a
+   transpose with the data parts the dot test includes them);
+   ``check_nonlinear_contract`` adds
    the Jacobian and approximate Jacobian, ``apply_jacobian``,
    ``apply_jacobian_transpose``, ``check_adjoint``, the declared
    differentiability against the Jacobians on offer (and the contract of the
@@ -932,15 +936,33 @@ machines with fewer cores.
    Boundary data as graph nodes: ``with_exterior_values`` feeding an upwind
    Lie derivative (values against the operator applied to a form with the
    data, Jacobian the operator's, contract, and no exact Jacobian when the
-   data depend on an argument) in 1D–3D; ``with_boundary_values`` and
+   data depend on an argument, which the Lie derivative has no derivative
+   in) in 1D–3D; ``with_boundary_values`` and
    ``with_natural_values`` feeding the dual exterior derivative for every
-   degree, 1D–3D and both mappings (values, structure, contract, zero second
-   derivative); ``with_essential_values`` against :math:`P x + (I - P) g` and
+   degree, 1D–3D and both mappings (values, affine structure, contract,
+   zero second derivative); ``with_essential_values`` against :math:`P x + (I - P) g` and
    ``set_essential_values`` (block contract of the Jacobian); strong inflow
    as a node against ``impose_inflow`` with its ``diag(1 - m)`` derivative;
    ``boundary_pair`` and ``boundary_inner`` against the boundary pairings in
    2D and 3D with gradient Taylor tests; and a ``NaryOperator`` linear in all
    inputs (structure, second derivatives); type errors throughout.
+``test_data_parts.cpp``
+   Data parts of tangents and covectors: the Form data algebra
+   (``add_data``, ``scale_data``, ``data_dot``, ``clear_data``); the
+   transpose of the dual exterior derivative with the data part (dot test
+   including natural data and corners); ``with_boundary_values`` with the
+   data ``g`` as a leaf (Jacobian sweeps against ``tangent()`` and
+   ``adjoint()`` graphs and the linear part, dot test with the covector of
+   ``g`` in the boundary space, Taylor remainders in ``g``); directions with
+   natural data summed over two paths; ``with_exterior_values`` with the
+   data as a leaf; ``with_natural_values`` as an affine node; the
+   ``TypeError`` (exact) and frozen data (approximate) when an interior
+   product reads data that depend on a leaf; and ``constrained_residual``
+   against the residual of ``NonlinearSolver`` (zero at its solution, equal
+   at constrained iterates, ``x - g`` off the constraint, adjoint in the
+   essential data) with ``essential_data``. Every degree hosted on the dual
+   complex, 1D–3D, walls on all axes and walls with a periodic axis, both
+   mappings; run on 1, 2 and 4 ranks.
 ``test_multi.cpp``
    Multi-form spaces and block operators: components as zero-copy views of
    the monolithic vector (writes in both directions, cached norms and ghost

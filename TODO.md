@@ -830,13 +830,10 @@ Done when: WENO5 measures fifth order for every degree in
 
 ## Boundary data in graphs
 
-- Boundary data are not degrees of freedom: `with_exterior_values` and
-  `with_boundary_values` have no derivative in their data, so a graph whose
-  data depend on an argument has only an approximate Jacobian (data
-  frozen). Derivatives in boundary data (boundary optimization, radiation
-  conditions read from the state) need the data's effect on each operator
-  as a linear map with a matrix-free transpose (the boundary lift), part of
-  the derivatives in parameters of the differentiable-operators plan.
+- Boundary data are differentiable inputs through the operators whose
+  transposes carry the data parts (the exterior derivatives); the other
+  readers and writers of data refuse an exact derivative in data that
+  depend on a leaf (see "Differentiable operators" below).
 - The TRiSK closures (`TriskWallClosure`, `TriskOpenBoundary`) are not
   graph nodes yet: they write natural data that `d`, `TriskW` and `TriskQ`
   read downstream. As nodes they become composites whose outputs are
@@ -904,7 +901,10 @@ derivatives of every operator in tangent and adjoint mode, for the
 adjoints, tangent linear models and Hessian-vector products of
 GEMINA-DEC's time stepping. Derivative graphs (`tangent`, `adjoint`),
 composed functionals, bilinear transposes, the exact first derivatives
-of the reconstruction weights, the report of exactness
+of the reconstruction weights, the data parts of tangents and covectors
+(natural boundary data, exterior values and essential data as inputs
+through the exterior derivatives, `essential_data`,
+`constrained_residual`), the report of exactness
 (`DerivativeQuality`, `differentiability`, `derivative_quality`), the
 `Piecewise` linearization kind, the derivative operators of
 `ComposedOperator`, the checks `check_adjoint` and
@@ -928,8 +928,17 @@ plan's order of work:
   the derivative in the side of a smooth upwind switch on block stencils
   (their correction reads the switch at the face);
 - natural boundary data, exterior values and essential data as
-  differentiable inputs (with them, the second derivatives of the interior
-  product in pairs with the vector field for forms with exterior values);
+  differentiable inputs: the data parts of tangents and covectors, the
+  transposes of the exterior derivatives with data, the data contract,
+  `essential_data` and `constrained_residual` are done; left are the
+  transposes with the data parts of the non-diagonal stars (Galerkin, MGD,
+  cross-paired, collocation with its wall points, boundary stars), the
+  cup products and the TRiSK operators (slot columns of `TriskW` and
+  `TriskQ`), and the exterior values in the transport kernels (the
+  extrusion interior product and Lie derivatives, the derivative of
+  `impose_inflow` in its inflow data, and with them the second
+  derivatives of the interior product in pairs with the vector field for
+  forms with exterior values);
 - material coefficients of the diagonal Hodge star and scalar parameters
   (`GlobalSpace`) as inputs;
 - a worked inverse problem and a benchmark.

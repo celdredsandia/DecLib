@@ -520,6 +520,89 @@ change.
    pv_flux = Q.node(q, F, u)                     # Q a TriskQ: its options, the velocity as an input
    mass_flux = dl.MassFluxRatio.node(h, F, F, reconstruction=dl.DepthReconstruction.UPWIND)
 
+Boundary data and essential data
+--------------------------------
+
+Natural boundary data, exterior values and essential data are
+differentiable inputs. A form carries its *data* beside its owned values:
+natural boundary data on the extended dual boundary cells (including the
+cells beyond two or three walls, which :cpp:func:`declib::Form::set_boundary_values`
+derives from the faces) and exterior values on the cells outside the
+domain. An operator that reads the data of its argument is affine,
+:math:`A x + L_A g`; tangents and covectors carry a data part, so that its
+derivatives hold the lift :math:`L_A` too:
+
+- :cpp:func:`declib::with_boundary_values` and
+  :cpp:func:`declib::with_exterior_values` are linear in the form and the
+  data together. Their tangent takes the data of the direction of the data
+  input; their adjoint returns the data part of the covector to the data
+  input, for natural data as a form of the boundary space.
+- A linear operator applied to a tangent with data computes
+  :math:`A \dot x + L_A \dot g` with its ordinary ``apply``. Its
+  ``apply_transpose`` returns :math:`A^T w` with the data part
+  :math:`L_A^T w` where :cpp:func:`declib::LinearOperator::has_data_transpose`
+  holds; :cpp:func:`declib::Form::data_dot` pairs data parts, counting each
+  cell outside the domain once on any number of ranks (periodic images and
+  copies on other ranks included), so the dot-product test reads
+  :math:`\langle A x, w \rangle = \langle x, A^T w \rangle + \langle g, (A^T w)_{\mathrm{data}} \rangle`.
+- Value semantics do not change: a pointwise combination such as
+  ``a + b`` or ``2 * a`` drops data, as :cpp:func:`declib::Form::axpy` does.
+  Only derivative sums (tangents summed over inputs, covectors accumulated
+  over consumers) add data parts.
+- :cpp:func:`declib::with_natural_values` is affine
+  (:cpp:func:`declib::NaryOperator::is_affine`): the data the space declares
+  are its constant part, and its derivative drops the natural data of the
+  direction. A graph that puts data given as parameters on its argument is
+  therefore ``Structure::Affine``, and ``LinearProblem`` moves the data to
+  the right-hand side.
+
+Every operator states which data it reads and writes
+(:cpp:func:`declib::LinearOperator::reads_boundary_data`,
+``reads_exterior_values``, ``writes_boundary_data``,
+``writes_exterior_values``, and ``reads_data()`` / ``writes_data()`` /
+``has_data_derivative()`` of nonlinear, bilinear and n-ary operators). The
+exterior derivative and the covariant exterior derivative have transposes
+with the data parts; diagonal stars, traces and pointwise maps read no data.
+The other stars, the cup products and the TRiSK operators (which read or
+write natural data), and the extrusion interior product and Lie derivatives
+(which read exterior values in their stencils) have no derivative in data
+yet: when data that depend on a leaf reach one of them, ``tangent``,
+``adjoint`` and the exact and piecewise Jacobians throw ``TypeError``
+naming it, and ``Linearization::Approximate`` freezes the data (no
+derivative through the nodes that put the data on a form). Corners and
+values that an operator derives from the owned values of its argument stay
+part of the linear part.
+
+Essential data are owned values.
+:cpp:func:`declib::essential_data` returns the values the essential
+conditions of a space prescribe as a form to use as a leaf (a parameter
+the caller refills, or an argument), and
+:cpp:func:`declib::constrained_residual` builds, as one graph, the residual
+that ``LinearSolver`` and ``NonlinearSolver`` solve for a space with
+essential conditions: :math:`R(x, g) = P\, G(P x + (I - P) g) + (I - P)(x - g)`,
+:math:`G` at the constrained point on the free cells and :math:`x - g` on
+the constrained ones. At the solver's iterates it equals the residual the
+solver evaluates, and it is zero at the solution, so the adjoint of a model
+differentiates the residual its solver solved, in :math:`x` and in
+:math:`g`.
+
+.. code-block:: cpp
+
+   // A boundary control: the covector of g is a form of the boundary space.
+   const Expr x = Expr::argument(V), g = Expr::argument(V->boundary_space()), w = Expr::argument(d->range());
+   const auto A = ComposedOperator::create(adjoint((*d)(with_boundary_values(x, g)), w, {x, g}), {x, g, w});
+   // Essential data as a leaf and the residual the solver solves.
+   auto gd = essential_data(Vc);
+   const Expr u = Expr::argument(Vc), ge = Expr::parameter(*gd, "g");
+   const Expr R = constrained_residual(F->as_nonlinear(), u, ge);
+
+.. code-block:: python
+
+   A = dl.ComposedOperator(dl.adjoint(d(dl.with_boundary_values(x, g)), w, [x, g])[1], [x, g, w])
+   gd = dl.essential_data(Vc)
+   R = dl.constrained_residual(F, u, dl.Expr.parameter(gd, "g"))
+   y.add_data(1.0, v); v.data_dot(z)       # data parts of tangents and covectors
+
 Hessian actions and Riesz representatives
 -----------------------------------------
 
