@@ -414,7 +414,7 @@ struct LieOptions {
  * \f$\beta \mapsto d\, \partial_\alpha i_X \beta + \partial_{d\alpha} i_X\, d\beta\f$
  * (InteriorProduct::derivative_in_form() in both terms) when the scheme is
  * differentiable in the form (InteriorScheme::is_differentiable_in_form():
- * centered, upwind, and on pencils the WENO, smooth-cutoff TENO and
+ * centered, upwind, and the WENO, smooth-cutoff TENO and (on pencils)
  * adaptive-order families with a fixed epsilon), so that Newton's method
  * converges quadratically. Otherwise it is the Picard linearization: the
  * reconstruction frozen at \f$\alpha\f$ in both terms,

@@ -409,14 +409,15 @@ struct IxGrid {
     // 1: the plans hold the derivatives of the face densities in alpha
     // instead of the frozen weights (recon_derivative() on pencils; on
     // blocks the derivative terms of block_side() and its variants).
-    // 2 and 3 (pencils, no limiter): the derivative of the weights lam(v) in the
+    // 2 and 3 (no limiter): the derivative of the weights lam(v) in the
     // densities v of the slots, contracted with the densities w of the form
     // `wform` (2: sum_m dlam_m/dv_k w_m over k, the weights of the derivative
     // of lam(v) . w in v) or applied to them (3: sum_k dlam_m/dv_k w_k over m);
     // see IxWeights. 4 and 5 (the same): the second derivative of the weights
     // along the direction of the form `wdir`, contracted with `wform` (4) or
     // applied to it (5). 6: the Hessian of the face density along `wdir`, as
-    // weights (the second derivative of mode 1).
+    // weights (the second derivative of mode 1). On blocks the weights are
+    // differentiated in their inputs (block_weight_modes()).
     int derivative = 0;
     const Scalar* wform = nullptr; // ghosted local layout of alpha, bound per call
     const Scalar* wdir = nullptr;  // ghosted local layout of alpha, bound per call (modes 4 and 5)
@@ -444,8 +445,8 @@ struct IxGrid {
 // application to `with` along dir and d; 5 (d2lam[dir, with]) applied to a
 // form x; 6 the derivative of mode 1 along `dir`, the Hessian of the face
 // densities in alpha_ref applied to dir (with the exterior values of
-// alpha_ref, as mode 1), as weights for x. Modes 2 to 6 need pencil stencils,
-// no face bound, mixing ratio or reference state. `with` and `dir` are read without exterior values, as the
+// alpha_ref, as mode 1), as weights for x. Modes 2 to 6 need no face bound,
+// mixing ratio or reference state. `with` and `dir` are read without exterior values, as the
 // frozen applications read their input.
 struct IxWeights {
     int mode = 0;

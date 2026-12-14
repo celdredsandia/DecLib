@@ -1307,13 +1307,15 @@ NaryPtr InteriorProduct::frozen_extrusion(FrozenExtrusionPart part) const
     detail::FrozenExtrusionTraits t;
     t.reads_side = !scheme_->is_bilinear();
     t.reads_weights = !scheme_->is_linear_in_form();
-    t.side_piecewise = o.upwind_switch == UpwindSwitch::Sign && pencil;
+    // The sign switch picks a side (zero is the active-branch derivative) on every stencil; the derivative of
+    // a smooth switch runs on pencils.
+    t.side_piecewise = o.upwind_switch == UpwindSwitch::Sign;
     t.side_exact = o.upwind_switch != UpwindSwitch::Sign && pencil;
-    t.weights_exact = pencil && scheme_->is_differentiable_in_form();
+    t.weights_exact = scheme_->is_differentiable_in_form();
     // An epsilon scaled by the domain mean of the data is held fixed: not the derivative of any branch.
     const bool reads_epsilon = o.reconstruction != Reconstruction::Limited;
     t.weights_piecewise =
-        pencil && !(reads_epsilon && resolved_epsilon_scale(o.reconstruction, o.recon, o.stencil) == EpsilonScale::DomainMean);
+        !(reads_epsilon && resolved_epsilon_scale(o.reconstruction, o.recon, o.stencil) == EpsilonScale::DomainMean);
     return detail::make_frozen_extrusion(std::static_pointer_cast<const InteriorProduct>(shared_from_this()), kernel_,
                                          part, t);
 }
@@ -1460,8 +1462,7 @@ bool InteriorProduct::has_piecewise_jacobian_left() const noexcept
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     if (!e) return false;
     const auto& o = e->options();
-    return o.upwind_switch == UpwindSwitch::Sign && o.bound == FaceBound::None &&
-           o.stencil == ExtrusionStencil::Pencil;
+    return o.upwind_switch == UpwindSwitch::Sign && o.bound == FaceBound::None;
 }
 
 OpPtr InteriorProduct::piecewise_jacobian_left(const Form& X, const Form& alpha) const
@@ -1469,7 +1470,7 @@ OpPtr InteriorProduct::piecewise_jacobian_left(const Form& X, const Form& alpha)
     if (has_exact_jacobian_left()) return exact_jacobian_left(X, alpha);
     if (!has_piecewise_jacobian_left())
         throw TypeError(name() + "::piecewise_jacobian_left: the derivative in the vector field is only "
-                                 "approximate (smooth switch, face bound, block stencil, reference or mixing ratio)");
+                                 "approximate (smooth switch on a block stencil, face bound, reference or mixing ratio)");
     return approximate_jacobian_left(X, alpha);
 }
 

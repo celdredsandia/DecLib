@@ -465,6 +465,114 @@ TEST(FrozenExtrusion, InteriorProductSecondDerivatives)
     EXPECT_LT(r.symmetry, 1e-10);
 }
 
+TEST(FrozenExtrusion, BlockStencils)
+{
+    // Block, directional and sector stencils: the node's derivatives in every input (the weight derivatives
+    // in omega, first and second, of the multi-resolution, directional and sector weights, the smooth and
+    // sharp TENO cutoffs and the Barth-Jespersen block limiter) for its three parts, and the interior
+    // product's second derivatives, against central differences, 1D to 3D, periodic and bounded (forms on
+    // the primal complex), with the sign switch (the side is piecewise constant).
+    struct Rule {
+        const char* spec;
+        bool sharp;
+    };
+    // The Z weights read tau = mean |sigma_s - sigma_0| (|beta_K - beta_1| on the multi-resolution blocks),
+    // whose kinks random data put within the steps of the Taylor tests (candidates that share most of their
+    // cells): Jiang-Shu weights here; the TENO rules on the multi-resolution blocks only.
+    const Rule rules[] = {{"weno:5:jiang_shu:eps=1e-2", false},
+                          {"weno:3:jiang_shu:eps=1e-2", false},
+                          {"teno:5:smooth:eps=1e-2", false},
+                          {"teno:5:eps=1e-2", true},
+                          {"limited:barth_jespersen", true}};
+    const ExtrusionStencil stencils[] = {ExtrusionStencil::Block, ExtrusionStencil::Directional,
+                                         ExtrusionStencil::Sector};
+    auto cells = [](int n, ExtrusionStencil st) -> PetscInt {
+        if (n == 1) return 24;
+        if (n == 2) return st == ExtrusionStencil::Block ? 10 : 12;
+        return st == ExtrusionStencil::Block ? 6 : 10;
+    };
+    for (int n = 1; n <= 3; ++n)
+        for (bool periodic : {true, false})
+            for (ExtrusionStencil st : stencils) {
+                if (n == 1 && st == ExtrusionStencil::Sector) continue; // = Directional in 1D
+                for (const Rule& r : rules) {
+                    const std::string sp = r.spec;
+                    const bool tau = sp.rfind("teno", 0) == 0;
+                    if ((sp.rfind("limited", 0) == 0 || tau) && st != ExtrusionStencil::Block) continue;
+                    // 3D: one smooth rule per stencil (dense kinks of the sharp rules, eight sector candidates).
+                    if (n == 3 && sp != (st == ExtrusionStencil::Block ? "weno:5:jiang_shu:eps=1e-2" : "weno:3:jiang_shu:eps=1e-2"))
+                        continue;
+                    ExtrusionScheme::Options o;
+                    test::apply_recon_spec(sp, o);
+                    o.stencil = st;
+                    const auto sch = ExtrusionScheme::create(o);
+                    const auto M = test::make_manifold(n, cells(n, st), periodic, GridMapping::twisted_on_primal(), 1,
+                                                       PETSC_COMM_WORLD, sch->stencil_width());
+                    const auto XS = M->space(n - 1, Orientation::Twisted);
+                    const auto V = M->space(n, Orientation::Twisted);
+                    const auto ip = InteriorProduct::create(XS, V, sch);
+                    const std::string what = std::to_string(n) + "D " + (periodic ? "periodic " : "bounded ") +
+                                             sp + (st == ExtrusionStencil::Block         ? " block"
+                                                   : st == ExtrusionStencil::Directional ? " directional"
+                                                                                         : " sector");
+                    SCOPED_TRACE(what);
+                    const Real h0 = r.sharp ? 1e-5 : 1e-3;
+                    const Form X = positive_form(XS), w = positive_form(XS);
+                    const Form a = smooth_form(V), b = smooth_form(V), y = test::random_form(ip->range());
+                    const Point pts[3] = {{X.copy(), a.copy(), w.copy(), b.copy()},
+                                          {X.copy(), a.copy(), b.copy(), y.copy()},
+                                          {X.copy(), a.copy(), w.copy(), y.copy()}};
+                    const Part parts[3] = {Part::Value, Part::TransposeInVelocity, Part::TransposeInForm};
+                    for (int p = 0; p < 3; ++p) {
+                        const auto E = ip->frozen_extrusion(parts[p]);
+                        const std::string wp = "part " + std::to_string(p);
+                        EXPECT_EQ(E->differentiability(0), Q::Piecewise) << wp;
+                        EXPECT_EQ(E->differentiability(1), r.sharp ? Q::Piecewise : Q::Exact) << wp;
+                        const auto x = pts[p].x();
+                        for (int k = 0; k < 4; ++k) check_first(*E, x, k, wp, n < 3);
+                        for (int k = 1; k < 4; ++k)
+                            for (int t = 1; t < 4; ++t)
+                                if (k != t || k == 1) check_second(*E, x, k, t, wp, h0);
+                    }
+                    // The interior product: second derivatives in every pair (zero in the side).
+                    const SpacePtr spc[2] = {XS, V};
+                    for (int k = 0; k < 2; ++k)
+                        for (int t = 0; t < 2; ++t) {
+                            SCOPED_TRACE("arguments " + std::to_string(k) + ", " + std::to_string(t));
+                            ASSERT_TRUE(ip->has_second_derivative(k, t));
+                            const Form v = test::random_form(spc[k]), u = test::random_form(spc[t]);
+                            const Form wt = test::random_form(ip->range());
+                            Form yy = ip->range()->zeros();
+                            ip->apply_second_derivative(k, t, X, a, v, u, yy);
+                            auto first = [&](Real h) {
+                                Form Xp = X.copy(), ap = a.copy();
+                                (k == 0 ? Xp : ap).axpy(h, v);
+                                const OpPtr J =
+                                    t == 0 ? ip->piecewise_jacobian_left(Xp, ap) : ip->piecewise_jacobian_right(Xp, ap);
+                                return (*J)(u);
+                            };
+                            expect_taylor(first, yy, "second derivative", h0);
+                            Form z = spc[t]->zeros();
+                            ip->apply_second_derivative_transpose(k, t, X, a, v, wt, z);
+                            EXPECT_NEAR(test::dot(yy, wt), test::dot(z, u),
+                                        1e-11 * std::max<Real>(1, yy.norm2() * wt.norm2() + z.norm2()))
+                                << "second-order adjoint";
+                        }
+                    // The velocity derivative of the active side.
+                    EXPECT_EQ(ip->differentiability(0), Q::Piecewise);
+                    EXPECT_EQ(ip->differentiability(1, 2), Q::Piecewise);
+                    const Form vx = test::random_form(XS);
+                    expect_taylor(
+                        [&](Real h) {
+                            Form Xp = X.copy();
+                            Xp.axpy(h, vx);
+                            return (*ip)(Xp, a);
+                        },
+                        (*ip->piecewise_jacobian_left(X, a))(vx), "velocity derivative");
+                }
+            }
+}
+
 TEST(FrozenExtrusion, GraphsAndTheirChecks)
 {
     // E as a node of a composed operator of its four inputs: the Taylor test with the derivative of the active

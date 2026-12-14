@@ -168,11 +168,11 @@ TEST(Differentiability, InteriorProducts)
     EXPECT_EQ(InteriorProduct::create(XS, V, ExtrusionScheme::create(so))->differentiability(0), Q::Exact);
     so.stencil = ExtrusionStencil::Block;
     EXPECT_EQ(InteriorProduct::create(XS, V, ExtrusionScheme::create(so))->differentiability(0), Q::Approximate);
-    // Block stencils: the velocity derivative is approximate (the weights read the direction).
+    // Block stencils with the sign switch: the side is piecewise constant, as on pencils.
     ExtrusionScheme::Options bo;
     bo.reconstruction = Reconstruction::Upwind;
     bo.stencil = ExtrusionStencil::Block;
-    EXPECT_EQ(InteriorProduct::create(XS, V, ExtrusionScheme::create(bo))->differentiability(0), Q::Approximate);
+    EXPECT_EQ(InteriorProduct::create(XS, V, ExtrusionScheme::create(bo))->differentiability(0), Q::Piecewise);
     // Differentiable and piecewise-smooth rules in the form.
     EXPECT_EQ(InteriorProduct::create(XS, V, spec_scheme("weno:5:jiang_shu:eps=1e-6"))->differentiability(1),
               Q::Exact);
