@@ -62,6 +62,15 @@ void extend_into(const Form& y, Form& x);
 // covector of g.
 void natural_data_transpose(const Form& w, Form* xbar, Form* gbar);
 
+// The covector w (a form of a domain space) as the transpose of an operator
+// that writes natural data of its result with derived corners
+// (FormBoundaryWriter::mark()) reads it, into `out` (a ghosted local vector
+// of w's DM): the owned and ghost values of w plus what its corner cells
+// pass back to them (the transpose of the corner fill), and on the cells
+// outside the domain the face data with that of the corners (zero there,
+// copies agreeing). Without data, the values of w. Collective.
+void written_data_covector(const Form& w, Vec out);
+
 // Whether natural boundary data of V have cells derived from the faces (dual
 // k-forms, k <= n - 2, with two or more non-periodic axes).
 [[nodiscard]] bool has_derived_corners(const FormSpace& V);

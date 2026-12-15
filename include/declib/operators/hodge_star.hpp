@@ -716,10 +716,19 @@ public:
     ///         directions of a cross-paired pair (dense matrices).
     [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
     [[nodiscard]] bool is_diagonal() const noexcept override;
-    /// @brief True for a non-diagonal star on forms hosted on the dual complex of a grid with a wall (wall columns that read natural data).
+    /**
+     * @brief True for a star with wall columns that read the natural data of
+     *        its argument: the sparse Galerkin, MGD, discrete geometric and
+     *        metric-averaged stars from dual forms at walls, and the cross-paired
+     *        stars that apply them. The inverse direction of a sparse star reads
+     *        the natural data of its result instead (data that the solve
+     *        holds fixed), which is not a dependence on the argument.
+     */
     [[nodiscard]] bool reads_boundary_data() const noexcept override;
-    /// @brief True for the collocation star, which writes natural boundary data of its result.
+    /// @brief True for the forward cross-paired collocation star, which writes the natural boundary data of its result.
     [[nodiscard]] bool writes_boundary_data() const noexcept override;
+    /// @brief True: apply_transpose() gives the data parts (the transposed wall columns, or none).
+    [[nodiscard]] bool has_data_transpose() const noexcept override { return true; }
     [[nodiscard]] std::string name() const override;
 
 private:

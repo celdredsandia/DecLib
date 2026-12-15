@@ -128,7 +128,8 @@ private:
 // y = s prod_{b not in A} h_b S~_b^{-1} T G x (CollocationOperators): one
 // sparse product, then a fixed Chebyshev polynomial in S~ along each axis
 // the dual cells span. It writes the values at the wall points as the
-// natural boundary data of y. The transpose acts on the owned values.
+// natural boundary data of y. The transpose reads the natural data of its
+// argument (a covector's data) with its owned values.
 class CollocationForward final : public LinearOperator {
 public:
     CollocationForward(SpacePtr domain, SpacePtr range, std::shared_ptr<const CollocationOperators> ops,
@@ -150,8 +151,11 @@ public:
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
-        ops_->forward_transpose(y.global_vec(), x.global_vec());
+        ops_->forward_transpose(y.global_vec(), y.has_boundary_values() ? y.local_vec() : nullptr, x.global_vec());
+        x.clear_data();
     }
+    bool writes_boundary_data() const noexcept override { return true; }
+    bool has_data_transpose() const noexcept override { return true; }
     Mat assemble(MatType) const override
     {
         throw TypeError(name_ + " is a cross-paired star (a solve along the dual cells) and cannot be assembled");

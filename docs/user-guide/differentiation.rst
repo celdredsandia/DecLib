@@ -632,13 +632,34 @@ Every operator states which data it reads and writes
 (:cpp:func:`declib::LinearOperator::reads_boundary_data`,
 ``reads_exterior_values``, ``writes_boundary_data``,
 ``writes_exterior_values``, and ``reads_data()`` / ``writes_data()`` /
-``has_data_derivative()`` of nonlinear, bilinear and n-ary operators). The
-exterior derivative and the covariant exterior derivative have transposes
-with the data parts; diagonal stars, traces and pointwise maps read no data.
-The other stars, the cup products and the TRiSK operators (which read or
-write natural data), and the extrusion interior product and Lie derivatives
-(which read exterior values in their stencils) have no derivative in data
-yet: when data that depend on a leaf reach one of them, ``tangent``,
+``has_data_derivative()`` of nonlinear, bilinear and n-ary operators). These
+have transposes with the data parts:
+
+- the exterior derivative and the covariant exterior derivative;
+- the Hodge stars: the sparse Galerkin and MGD stars from dual forms read
+  natural data through their wall columns, and so do the cross-paired stars
+  that apply them; the forward cross-paired collocation star writes the
+  natural data of its result and its transpose reads those of the covector.
+  The inverse direction of a sparse star reads the natural data of its
+  *result* (the data the solve holds fixed), which is no dependence on its
+  argument; high-order and diagonal stars read no data;
+- the cup products (:cpp:class:`declib::CupProduct`,
+  :cpp:class:`declib::AdjointCup`, :cpp:class:`declib::WhitneyCup`): each
+  states the arguments whose natural data its stencil reaches, and with
+  ``BoundaryValues::Trace`` on the dual complex writes those of its result.
+  Those data include the cells beyond two walls derived from the faces and
+  the owned values, so the transposes read the covector through the
+  transpose of that derivation;
+- the TRiSK operators: the slot columns of :cpp:class:`declib::TriskW` and
+  :cpp:class:`declib::TriskQ` (open faces), and the edge values and wall
+  rule of :cpp:class:`declib::TriskQ` that reach the boundary data of
+  :math:`\tilde q` (``QWallRule::BoundaryData``); its velocity derivative
+  reads data as its Hodge star does.
+
+Traces and pointwise maps read no data. The extrusion interior product and
+the Lie derivatives (which read exterior values and natural data in their
+stencils) have no derivative in data yet: when data that depend on a leaf
+reach one of them, ``tangent``,
 ``adjoint`` and the exact and piecewise Jacobians throw ``TypeError``
 naming it, and ``Linearization::Approximate`` freezes the data (no
 derivative through the nodes that put the data on a form). Corners and

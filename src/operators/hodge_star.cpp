@@ -33,10 +33,24 @@
 #include "stag/metric_averaged.hpp"
 #include "stag/reference_grid.hpp"
 #include "stag/stencil.hpp"
+#include "stag/boundary.hpp"
+#include "forms/boundary_writer.hpp"
 
 namespace declib {
 
 namespace {
+
+// The natural-data part of the transpose of wall columns B that read the
+// natural data of the domain (the owned values of x are already set): the
+// cells outside the domain of x get B^T y, a covector's data.
+void boundary_columns_transpose(const detail::GalerkinBoundary& b, const Form& y, Form& x)
+{
+    x.clear_exterior_values();
+    Vec xl = x.local_vec();
+    stag::detail::outside_scale(x.space().dm(), xl, 0);
+    detail::apply_galerkin_boundary_transpose(b, y.global_vec(), xl);
+    detail::FormBoundaryWriter::mark_covector(x);
+}
 
 // Validate a high-order star of order 4 or 6 on `domain`.
 void check_high_order(const FormSpace& domain, const HodgeOptions& o, const MaterialPtr& material)
@@ -743,6 +757,12 @@ void HodgeStar::apply_transpose_cross(const Form& y, Form& x) const
     Form z = first->domain()->zeros();
     first->apply_transpose(y, z);
     second->apply_transpose(z, x);
+    // The wall columns of P^T read the natural data of x; forward, the Mass
+    // star gives (or clears) the data part itself.
+    if (cross_mode_ == 2 && cross_boundary_)
+        boundary_columns_transpose(*cross_boundary_, z, x);
+    else if (!forward)
+        x.clear_data();
 }
 
 OpPtr HodgeStar::cross_pairing() const
@@ -850,23 +870,22 @@ void HodgeStar::apply_transpose(const Form& y, Form& x) const
         apply_transpose_cross(y, x);
         return;
     }
-    if (inverse_) {
+    if (inverse_)
         inverse_->apply_transpose(y, x);
-        return;
-    }
-    if (collocation_) {
+    else if (collocation_)
         collocation_->apply_transpose(y, x);
-        return;
-    }
-    if (galerkin_mf_) {
+    else if (galerkin_mf_)
         galerkin_mf_->apply_transpose(y, x);
-        return;
-    }
-    if (galerkin_) {
+    else if (galerkin_)
         DECLIB_PETSC(MatMultTranspose(galerkin_, y.global_vec(), x.global_vec()));
-        return;
-    }
-    LinearOperator::apply_transpose(y, x);
+    else
+        LinearOperator::apply_transpose(y, x);
+    // The data part: the transpose of the wall columns that read the natural
+    // data of x (the inverse direction reads those of its result instead).
+    if (!inverse_ && (galerkin_ || galerkin_mf_) && boundary_)
+        boundary_columns_transpose(*boundary_, y, x);
+    else
+        x.clear_data();
 }
 
 Mat HodgeStar::assemble(MatType type) const
@@ -913,10 +932,20 @@ bool HodgeStar::is_diagonal() const noexcept { return !inverse_ && !cross_mode_ 
 
 bool HodgeStar::reads_boundary_data() const noexcept
 {
-    return !is_diagonal() && detail::reads_natural_data(*domain_);
+    switch (cross_mode_) {
+    case 0: break;
+    case 2: return cross_boundary_ != nullptr; // the wall columns of P^T
+    case 4: return false;                      // from primal forms
+    default:                                   // forward: the Mass star of the domain
+        return options_.scheme != HodgeScheme::Collocation && cross_mass_->reads_boundary_data();
+    }
+    return !inverse_ && (galerkin_ || galerkin_mf_) && boundary_;
 }
 
-bool HodgeStar::writes_boundary_data() const noexcept { return options_.scheme == HodgeScheme::Collocation; }
+bool HodgeStar::writes_boundary_data() const noexcept
+{
+    return cross_mode_ == 1 && options_.scheme == HodgeScheme::Collocation;
+}
 
 std::string HodgeStar::name() const
 {

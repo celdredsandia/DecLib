@@ -306,6 +306,34 @@ Mat diagonal_matrix(const FormSpace& rows, Vec diag, MatType type)
     return A;
 }
 
+void written_data_covector(const Form& w, Vec out)
+{
+    const FormSpace& V = w.space();
+    DM dm = V.dm();
+    Vec t, g;
+    DECLIB_PETSC(DMGetLocalVector(dm, &t));
+    DECLIB_PETSC(VecSet(t, 0));
+    if (w.has_boundary_values()) {
+        // Each cell once: the copies of other ranks and periodic images start at zero.
+        sd::outside_canonical(dm, t, w.local_vec());
+        if (has_derived_corners(V)) {
+            const int k = V.type().degree;
+            sd::fill_corner_ghosts_transpose(
+                dm, t, k, V.manifold().geometry().measure(CellSet{Complex::Dual, k + 1}).local_vec());
+        }
+        sd::fold_outside(dm, t);
+    }
+    DECLIB_PETSC(DMGetGlobalVector(dm, &g));
+    DECLIB_PETSC(VecCopy(w.global_vec(), g));
+    DECLIB_PETSC(DMLocalToGlobal(dm, t, ADD_VALUES, g));
+    DECLIB_PETSC(VecSet(out, 0));
+    DECLIB_PETSC(DMGlobalToLocal(dm, g, INSERT_VALUES, out));
+    sd::outside_scale(dm, out, 0);
+    sd::outside_axpy(dm, out, 1, t);
+    DECLIB_PETSC(DMRestoreGlobalVector(dm, &g));
+    DECLIB_PETSC(DMRestoreLocalVector(dm, &t));
+}
+
 bool has_derived_corners(const FormSpace& V)
 {
     if (V.is_boundary() || V.cells().complex != Complex::Dual) return false;

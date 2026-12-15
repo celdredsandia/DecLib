@@ -831,9 +831,11 @@ Done when: WENO5 measures fifth order for every degree in
 ## Boundary data in graphs
 
 - Boundary data are differentiable inputs through the operators whose
-  transposes carry the data parts (the exterior derivatives); the other
-  readers and writers of data refuse an exact derivative in data that
-  depend on a leaf (see "Differentiable operators" below).
+  transposes carry the data parts (the exterior derivatives, the Hodge
+  stars, the cup products, `TriskW` and `TriskQ`); the transport kernels,
+  which read exterior values and natural data in their stencils, refuse
+  an exact derivative in data that depend on a leaf (see "Differentiable
+  operators" below).
 - The TRiSK closures (`TriskWallClosure`, `TriskOpenBoundary`) are not
   graph nodes yet: they write natural data that `d`, `TriskW` and `TriskQ`
   read downstream. As nodes they become composites whose outputs are
@@ -903,8 +905,8 @@ GEMINA-DEC's time stepping. Derivative graphs (`tangent`, `adjoint`),
 composed functionals, bilinear transposes, the exact first derivatives
 of the reconstruction weights, the data parts of tangents and covectors
 (natural boundary data, exterior values and essential data as inputs
-through the exterior derivatives, `essential_data`,
-`constrained_residual`), the report of exactness
+through the exterior derivatives, the Hodge stars, the cup products and
+the TRiSK operators, `essential_data`, `constrained_residual`), the report of exactness
 (`DerivativeQuality`, `differentiability`, `derivative_quality`), the
 `Piecewise` linearization kind, the derivative operators of
 `ComposedOperator`, the checks `check_adjoint` and
@@ -936,11 +938,9 @@ plan's order of work:
 - natural boundary data, exterior values and essential data as
   differentiable inputs: the data parts of tangents and covectors, the
   transposes of the exterior derivatives with data, the data contract,
-  `essential_data` and `constrained_residual` are done; left are the
-  transposes with the data parts of the non-diagonal stars (Galerkin, MGD,
-  cross-paired, collocation with its wall points, boundary stars), the
-  cup products and the TRiSK operators (slot columns of `TriskW` and
-  `TriskQ`), and the exterior values in the transport kernels (the
+  `essential_data` and `constrained_residual`, and the transposes with
+  the data parts of the stars, the cup products and the TRiSK operators
+  are done; left are the exterior values in the transport kernels (the
   extrusion interior product and Lie derivatives, the derivative of
   `impose_inflow` in its inflow data, and with them the second
   derivatives of the interior product in pairs with the vector field for

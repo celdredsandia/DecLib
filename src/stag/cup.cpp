@@ -12,6 +12,8 @@
 #include "detail/petsc.hpp"
 #include "stag/stencil.hpp"
 #include "forms/boundary_writer.hpp"
+#include "stag/boundary.hpp"
+#include "forms/boundary_space_data.hpp"
 
 namespace declib::detail {
 
@@ -45,6 +47,59 @@ CupKernel::CupKernel(int ncomp_out, std::vector<CupRow> rows, DM adm, DM bdm, DM
             for (std::size_t t = 0; t < r.terms.size(); ++t) h(t) = r.terms[t];
             Kokkos::deep_copy(r.dterms, h);
         }
+
+    // Which arguments the terms read outside the domain: per axis, the cells
+    // a term reads from a row's box (within its bounds) form an interval;
+    // it leaves the domain on a non-periodic axis past the last index of
+    // the stratum of the slot it reads.
+    PetscInt dim = 0;
+    DECLIB_PETSC(DMGetDimension(cdm_, &dim));
+    const int n = static_cast<int>(dim);
+    DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    PetscInt N[3] = {1, 1, 1};
+    DECLIB_PETSC(DMStagGetBoundaryTypes(cdm_, &bt[0], &bt[1], &bt[2]));
+    DECLIB_PETSC(DMStagGetGlobalSizes(cdm_, &N[0], &N[1], &N[2]));
+    auto axes_of_slots = [&](DM dm) {
+        // The storage axes of the stratum of every slot.
+        std::vector<int> axes(64, -1);
+        const auto sl = stag::detail::slots_of(dm, n);
+        for (unsigned m = 0; m < (1u << n); ++m)
+            for (int c = 0; c < stag::detail::max_components; ++c) {
+                const int s = sl.s[stag::detail::stratum_index(m, n)][c];
+                if (s < 0) continue;
+                if (s >= static_cast<int>(axes.size())) axes.resize(static_cast<std::size_t>(s) + 1, -1);
+                axes[static_cast<std::size_t>(s)] = static_cast<int>(m);
+            }
+        return axes;
+    };
+    const auto aax = axes_of_slots(adm_), bax = axes_of_slots(bdm_);
+    auto leaves = [&](const CupRow& r, const CupTerm& T, int slot, const int* off, const std::vector<int>& ax) {
+        const unsigned st = static_cast<unsigned>(ax[static_cast<std::size_t>(slot)]);
+        int lo[3], hi[3];
+        for (int a = 0; a < 3; ++a) {
+            lo[a] = std::max(r.box.lo[a], T.lo[a]);
+            hi[a] = std::min(r.box.hi[a] - 1, T.hi[a]);
+            if (lo[a] > hi[a]) return false; // the term reads nothing from this box
+        }
+        for (int a = 0; a < n; ++a) {
+            if (bt[a] == DM_BOUNDARY_PERIODIC) continue;
+            const int last = static_cast<int>(N[a]) - 1 + (((st >> a) & 1u) ? 0 : 1);
+            if (lo[a] + off[a] < 0 || hi[a] + off[a] > last) return true;
+        }
+        return false;
+    };
+    int out[2] = {0, 0};
+    for (const auto* rs : {&rows_, &brows_})
+        for (const auto& r : *rs) {
+            if (r.box.size() == 0) continue;
+            for (const auto& T : r.terms) {
+                out[0] |= leaves(r, T, T.a_slot, T.a_off, aax) ? 1 : 0;
+                out[1] |= leaves(r, T, T.b_slot, T.b_off, bax) ? 1 : 0;
+            }
+        }
+    DECLIB_PETSC(MPI_Allreduce(MPI_IN_PLACE, out, 2, MPI_INT, MPI_MAX, PetscObjectComm(reinterpret_cast<PetscObject>(cdm_))));
+    outside_a_ = out[0] != 0;
+    outside_b_ = out[1] != 0;
 }
 
 void CupKernel::run(const std::vector<CupRow>& rows, Vec aloc, Vec bloc, Vec cloc) const
@@ -144,16 +199,10 @@ Mat CupKernel::assemble(const Form& fixed, bool fixed_is_a, MatType type) const
     return assemble_coo_local(cdm_, fixed_is_a ? bdm_ : adm_, ri, ci, v, type);
 }
 
-void CupKernel::apply_transpose(const Form& fixed, bool fixed_is_a, const Form& y, Form& x) const
+void CupKernel::run_transpose(const std::vector<CupRow>& rows, Vec floc, bool fixed_is_a, Vec yloc, Vec xloc) const
 {
     using ConstView = Kokkos::View<const PetscScalar*, MemSpace>;
     using View = Kokkos::View<PetscScalar*, MemSpace>;
-    DM xdm = fixed_is_a ? bdm_ : adm_;
-    Vec floc = fixed.local_vec();
-    Vec yloc = y.local_vec();
-    Vec xloc;
-    DECLIB_PETSC(DMGetLocalVector(xdm, &xloc));
-    DECLIB_PETSC(VecSet(xloc, 0));
     ConstView fv, yv;
     View xv;
     DECLIB_PETSC(VecGetKokkosView(floc, &fv));
@@ -161,7 +210,7 @@ void CupKernel::apply_transpose(const Form& fixed, bool fixed_is_a, const Form& 
     DECLIB_PETSC(VecGetKokkosView(xloc, &xv));
     const auto al = al_, bl = bl_, cl = cl_;
     const bool fa = fixed_is_a;
-    for (const auto& r : rows_) {
+    for (const auto& r : rows) {
         const auto& box = r.box;
         if (box.size() == 0) continue;
         // Rows on extended boundary cells start at index -1; some Kokkos
@@ -195,8 +244,45 @@ void CupKernel::apply_transpose(const Form& fixed, bool fixed_is_a, const Form& 
     DECLIB_PETSC(VecRestoreKokkosView(floc, &fv));
     DECLIB_PETSC(VecRestoreKokkosView(yloc, &yv));
     DECLIB_PETSC(VecRestoreKokkosView(xloc, &xv));
+}
+
+void CupKernel::apply_transpose(const Form& fixed, bool fixed_is_a, const Form& y, Form& x) const
+{
+    DM xdm = fixed_is_a ? bdm_ : adm_;
+    Vec floc = fixed.local_vec();
+    Vec xloc;
+    DECLIB_PETSC(DMGetLocalVector(xdm, &xloc));
+    DECLIB_PETSC(VecSet(xloc, 0));
+    // apply() writes natural data of the result when the boundary rows run:
+    // always, or for data of the free argument (the transpose is that of the
+    // map on arguments with data), or of the fixed one. It derives the
+    // corner cells from the faces and owned values (FormBoundaryWriter::mark()),
+    // so the covector reaches the rows through the transpose of that fill.
+    const bool reads_free = fixed_is_a ? breads_b_ : breads_a_;
+    const bool reads_fixed = fixed_is_a ? breads_a_ : breads_b_;
+    const bool writes = !brows_.empty() && (balways_ || reads_free || (reads_fixed && fixed.has_boundary_values()));
+    if (writes && y.has_boundary_values()) {
+        Vec yloc;
+        DECLIB_PETSC(DMGetLocalVector(cdm_, &yloc));
+        written_data_covector(y, yloc);
+        run_transpose(rows_, floc, fixed_is_a, yloc, xloc);
+        run_transpose(brows_, floc, fixed_is_a, yloc, xloc);
+        DECLIB_PETSC(DMRestoreLocalVector(cdm_, &yloc));
+    } else {
+        run_transpose(rows_, floc, fixed_is_a, y.local_vec(), xloc);
+    }
     DECLIB_PETSC(VecSet(x.global_vec(), 0));
     DECLIB_PETSC(DMLocalToGlobal(xdm, xloc, ADD_VALUES, x.global_vec()));
+    if (reads_outside(!fixed_is_a)) {
+        // What the cells outside the domain of x received: the data part.
+        x.clear_exterior_values();
+        Vec xl = x.local_vec();
+        stag::detail::outside_scale(xdm, xl, 0);
+        stag::detail::outside_axpy(xdm, xl, 1, xloc);
+        FormBoundaryWriter::mark_covector(x);
+    } else {
+        x.clear_data();
+    }
     DECLIB_PETSC(DMRestoreLocalVector(xdm, &xloc));
 }
 

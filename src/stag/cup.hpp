@@ -53,6 +53,11 @@ struct FiberTerm {
 // those has boundary data, the output's boundary data are cleared. With
 // `boundary_always` the boundary rows read owned values of the arguments
 // and always run.
+//
+// The transpose (of the matrix in the argument that is not fixed) also has
+// the data parts: it reads the natural data of y on the boundary rows and
+// writes, where the kernel reads cells outside the domain of that argument,
+// the natural-data part of the covector x.
 class CupKernel {
 public:
     CupKernel(int ncomp_out, std::vector<CupRow> rows, DM adm, DM bdm, DM cdm,
@@ -64,6 +69,10 @@ public:
     // True if apply writes the output's boundary data.
     [[nodiscard]] bool writes_boundary() const noexcept { return !brows_.empty(); }
 
+    // True if apply reads cells outside the domain (natural boundary data)
+    // of argument a (or b), on any rank.
+    [[nodiscard]] bool reads_outside(bool a) const noexcept { return a ? outside_a_ : outside_b_; }
+
     // Matrix of the argument that is not fixed.
     Mat assemble(const Form& fixed, bool fixed_is_a, MatType type) const;
 
@@ -72,12 +81,14 @@ public:
 
 private:
     void run(const std::vector<CupRow>& rows, Vec aloc, Vec bloc, Vec cloc) const;
+    void run_transpose(const std::vector<CupRow>& rows, Vec floc, bool fixed_is_a, Vec yloc, Vec xloc) const;
 
     int ncomp_;
     std::vector<CupRow> rows_, brows_;
     DM adm_, bdm_, cdm_;
     stag::detail::LocalLayout al_, bl_, cl_;
     bool breads_a_ = false, breads_b_ = false, balways_ = false;
+    bool outside_a_ = false, outside_b_ = false;
 };
 
 // Cup product of straight k- and l-forms; `symmetrized` averages with the

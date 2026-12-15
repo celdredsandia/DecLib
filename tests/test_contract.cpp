@@ -136,24 +136,26 @@ TEST(Contract, ProxyReconstruction)
 
 TEST(Contract, WedgeProducts)
 {
+    // Straight forms on the primal complex, and on the dual one, where the
+    // product reads and writes natural boundary data at walls.
     for (int n = 1; n <= 3; ++n)
-        for (const auto& [periodic, layout] : test::grid_kinds) {
-            const auto M =
-                test::make_manifold(n, 4, periodic, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 1, layout);
-            for (int k = 0; k <= n; ++k)
-                for (int l = 0; k + l <= n; ++l)
-                    for (auto v : {CupProduct::Variant::Plain, CupProduct::Variant::Symmetrized}) {
-                        const auto Vk = M->space(k, Orientation::Straight);
-                        const auto Vl = M->space(l, Orientation::Straight);
-                        const auto w = Wedge::create(Vk, Vl, CupProduct::create(v));
-                        const Form a = test::random_form(Vk);
-                        const Form b = test::random_form(Vl);
-                        const std::string what = label(n, GridMapping::straight_on_primal(), periodic,
-                                                       "wedge " + std::to_string(k) + "," + std::to_string(l));
-                        test::check_bilinear_contract(w, a, b, what);
-                        test::check_multi_contract(w->jacobian(a, b), what + " Jacobian");
-                    }
-        }
+        for (const auto& m : mappings)
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
+                for (int k = 0; k <= n; ++k)
+                    for (int l = 0; k + l <= n; ++l)
+                        for (auto v : {CupProduct::Variant::Plain, CupProduct::Variant::Symmetrized}) {
+                            const auto Vk = M->space(k, Orientation::Straight);
+                            const auto Vl = M->space(l, Orientation::Straight);
+                            const auto w = Wedge::create(Vk, Vl, CupProduct::create(v));
+                            const Form a = test::random_form(Vk);
+                            const Form b = test::random_form(Vl);
+                            const std::string what =
+                                label(n, m, periodic, "wedge " + std::to_string(k) + "," + std::to_string(l));
+                            test::check_bilinear_contract(w, a, b, what);
+                            test::check_multi_contract(w->jacobian(a, b), what + " Jacobian");
+                        }
+            }
 }
 
 TEST(Contract, AdjointCupProducts)
@@ -286,7 +288,10 @@ TEST(Contract, TriskOperators)
                     if (!periodic && r == QWallRule::BoundaryData) {
                         o.open = {BoundaryRegion::all()};
                         const auto Qo = TriskQ::create(T1q, o);
-                        check_linear_contract(Qo->fix_left(q), label(2, m, periodic, "trisk Q open fix_left" + what));
+                        // The slot coefficients are the boundary data of q.
+                        Form qb = q.copy();
+                        test::detail::give_natural_data(qb, 0.4);
+                        check_linear_contract(Qo->fix_left(qb), label(2, m, periodic, "trisk Q open fix_left" + what));
                         check_linear_contract(Qo->linearization(q, Fq),
                                               label(2, m, periodic, "trisk Q open linearization" + what));
                     }
@@ -979,6 +984,56 @@ TEST(Contract, MatrixFreeGalerkinHodgeStars)
                                     S, label(n, m, periodic, kname((name + (mat ? " material star" : " star")).c_str(), k, o)), c);
                             }
                 }
+}
+
+TEST(Contract, DualSourcedHodgeStars)
+{
+    // The sparse stars from dual forms (HodgeOptions::sparse_from Dual) on
+    // bounded boxes, where wall columns read the natural data of the
+    // argument: Galerkin of orders 2 and 4 (MGD), assembled and matrix-free,
+    // discrete geometric, metric-averaged, and the cross-paired MGD star with
+    // the metric on the dual side (its Mass star reads the data). The
+    // contract checks the transposes with the data parts.
+    int size = 1;
+    MPI_Comm_size(PETSC_COMM_WORLD, &size);
+    const auto coef = [](std::span<const Real> x, std::span<Real> v) { v[0] = 2 + 0.5 * std::sin(2 * test::pi * x[0]); };
+    struct Case {
+        const char* name;
+        HodgeOptions h;
+        int max_dim;
+    };
+    HodgeOptions mf2 = HodgeOptions::galerkin(0, 2), mf4 = HodgeOptions::galerkin(0, 4);
+    mf2.matrix_free = mf4.matrix_free = true;
+    const Case cases[] = {{"galerkin", HodgeOptions(HodgeScheme::Galerkin), 3},
+                          {"mgd4", HodgeOptions::mgd(4), 2},
+                          {"galerkin2 matrix_free", mf2, 2},
+                          {"galerkin4 matrix_free", mf4, 2},
+                          {"dg", HodgeOptions(HodgeScheme::DiscreteGeometric), 2},
+                          {"ma", HodgeOptions(HodgeScheme::MetricAveraged), 2},
+                          {"mgd4 cross", HodgeOptions::mgd(4, GalerkinVariant::CrossPaired), 2}};
+    for (const auto& cs : cases)
+        for (int n = 1; n <= cs.max_dim; ++n)
+            for (const auto& m : mappings) {
+                const int sw = cs.h.effective_order() + 1;
+                const PetscInt N = std::max<PetscInt>(6, (n == 1 ? size : (size > 1 ? 2 : 1)) * sw);
+                const auto M = test::make_box_manifold(n, {N, N, N}, {1, 1, 1}, {false, false, false}, m, sw);
+                HodgeOptions h = cs.h;
+                for (int ks = 0; ks <= n; ++ks) h.sparse_from[static_cast<std::size_t>(ks)] = Complex::Dual;
+                const auto w = Material::from_function(M->geometry_ptr(), coef, 1, {});
+                for (int k = 0; k <= n; ++k)
+                    for (Orientation o : orientations) {
+                        const auto V = M->space(k, o);
+                        if (V->cells().complex != Complex::Dual) continue;
+                        for (const MaterialPtr& mat : {MaterialPtr{}, MaterialPtr{w}}) {
+                            const auto S = HodgeStar::create(V, h, mat);
+                            test::ContractOptions c;
+                            c.assembled = S->is_sparse();
+                            c.tol = S->is_sparse() ? 1e-11 : 1e-8;
+                            check_linear_contract(
+                                S, label(n, m, false, kname((std::string(cs.name) + (mat ? " material star" : " star")).c_str(), k, o)), c);
+                        }
+                    }
+            }
 }
 
 TEST(Contract, CollocationHodgeStars)

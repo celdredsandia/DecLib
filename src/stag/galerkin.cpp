@@ -612,6 +612,31 @@ void apply_galerkin_boundary(const GalerkinBoundary& b, Vec xlocal, Vec y)
     DECLIB_PETSC(VecAssemblyBegin(y));
     DECLIB_PETSC(VecAssemblyEnd(y));
 }
+
+void apply_galerkin_boundary_transpose(const GalerkinBoundary& b, Vec y, Vec xlocal)
+{
+    if (!b.any) return;
+    // Gather the rows this rank's entries need (owned by any rank).
+    const auto m = static_cast<PetscInt>(b.rows.size());
+    IS is;
+    Vec yr;
+    VecScatter sc;
+    DECLIB_PETSC(ISCreateGeneral(PETSC_COMM_SELF, m, b.rows.data(), PETSC_COPY_VALUES, &is));
+    DECLIB_PETSC(VecCreateSeq(PETSC_COMM_SELF, m, &yr));
+    DECLIB_PETSC(VecScatterCreate(y, is, yr, nullptr, &sc));
+    DECLIB_PETSC(VecScatterBegin(sc, y, yr, INSERT_VALUES, SCATTER_FORWARD));
+    DECLIB_PETSC(VecScatterEnd(sc, y, yr, INSERT_VALUES, SCATTER_FORWARD));
+    const PetscScalar* r;
+    PetscScalar* x;
+    DECLIB_PETSC(VecGetArrayRead(yr, &r));
+    DECLIB_PETSC(VecGetArray(xlocal, &x));
+    for (std::size_t e = 0; e < b.vals.size(); ++e) x[b.cols[e]] += b.vals[e] * r[e];
+    DECLIB_PETSC(VecRestoreArray(xlocal, &x));
+    DECLIB_PETSC(VecRestoreArrayRead(yr, &r));
+    VecScatterDestroy(&sc);
+    VecDestroy(&yr);
+    ISDestroy(&is);
+}
 void galerkin_row_signs(DM ydm, Complex source, int k, int ncomp, Vec y)
 {
     PetscInt dim = 0;
