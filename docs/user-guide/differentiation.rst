@@ -750,6 +750,42 @@ Hessian-vector products in the coefficient field.
    S = dl.MaterialHodgeStar(V, C)
    G = dl.ComposedOperator(S(c, x), [c, x])
 
+Scalar parameters
+-----------------
+
+Numbers are inputs through a :cpp:class:`declib::GlobalSpace` (see
+*Multi-form spaces* in :doc:`concepts`): an argument or parameter of that
+space is a leaf of the graph, and :cpp:func:`declib::component` gives its
+number :math:`j` as a :cpp:class:`declib::ScalarExpr`, the pairing
+:math:`\langle c, e_j \rangle` with the unit covector. A scalar expression
+scales forms (``component(c, 0) * u``), combines with other scalars and
+enters functionals, so the tangent, adjoint and second-order adjoint graphs
+differentiate in the numbers as in fields; the covector of a number is a
+form of the same global space. Scaling a form by a scalar expression has
+exact second derivatives in every pair (the scalar's leaves together, a leaf
+with the form) where the scalar has, so Hessian-vector products in the
+numbers are exact too.
+
+.. code-block:: cpp
+
+   auto G = GlobalSpace::create(M, 2);
+   const Expr c = Expr::argument(G, "c"), u = Expr::argument(V, "u");
+   const ScalarExpr nu = component(c, 0), k = component(c, 1);
+   const auto F = ComposedOperator::create({nu * u + scalar::exp(k) * pointwise::exp(u)}, {c, u}, "F");
+   // A misfit with a Tikhonov term on the numbers.
+   const auto J = ComposedFunctional::create(0.5 * inner(u, u) * nu + 0.5 * inner(c, c), {c, u});
+
+.. code-block:: python
+
+   G = dl.GlobalSpace(M, 2)
+   c, u = dl.Expr.argument(G, "c"), dl.Expr.argument(V, "u")
+   F = dl.ComposedOperator(dl.component(c, 0) * u + dl.component(c, 1).exp() * pw.exp(u), [c, u])
+
+Write the values of a global form collectively (``GlobalSpace::form()``, or
+``VecSetValues`` followed by the assembly on every rank): a write on rank 0
+alone changes the vector's state on rank 0 only, and the next refresh of
+its local vector would then run on rank 0 only.
+
 Hessian actions and Riesz representatives
 -----------------------------------------
 

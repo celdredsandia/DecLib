@@ -769,6 +769,16 @@ machines with fewer cores.
    weighted star conjugation, exact 1D two-layer solutions, second-order
    convergence of a smooth weighted Laplacian, and coefficients read from
    0-forms and checkpoint files (on the same and on coarser meshes).
+``test_global_space.cpp``
+   Scalar parameters as forms (``GlobalSpace``): the layout on every rank
+   (values owned by rank 0, the local vector with every value on every
+   rank), multi-forms that mix fields and numbers, the Euclidean pairing and
+   inner product, refusals of geometry and of the operators of the complex;
+   tangents (Taylor), adjoints, second-order adjoints and the Jacobian's
+   block-operator contract of graphs that read numbers through
+   ``component()``, in dimensions 1 to 3 with both mappings, periodic and
+   bounded; gradients and Hessian covectors of functionals of numbers and
+   fields; second derivatives of every pair of scalar-times-form nodes.
 ``test_material_star.cpp``
    The material star with its coefficient as an input
    (``MaterialHodgeStar``): agreement with the star of
@@ -1534,6 +1544,10 @@ degree, value-wise maps and their Jacobians, graphs of value-wise nodes
 ``python/tests/test_material.py`` checks the material star, the weighted
 operators and coefficients read from checkpoints through the Python
 interface.
+
+``python/tests/test_global_space.py`` checks ``GlobalSpace`` forms,
+``component()`` and the derivatives of graphs and functionals in the numbers
+through the Python interface.
 
 ``python/tests/test_material_star.py`` checks ``MaterialHodgeStar`` and
 ``material_mass`` against the material star, their derivatives against the

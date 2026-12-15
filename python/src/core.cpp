@@ -1517,6 +1517,7 @@ PYBIND11_MODULE(_core, m)
         .def("local_size", [](const PySpace& s) { return s.p->local_size(); })
         .def("complex", [](const PySpace& s) { return s.p->cells().complex == Complex::Primal ? "primal" : "dual"; })
         .def("is_boundary", [](const PySpace& s) { return s.p->is_boundary(); })
+        .def("is_global", [](const PySpace& s) { return s.p->is_global(); })
         .def("create_form", [](const PySpace& s) { return PyForm{std::make_shared<Form>(s.p)}; })
         .def("view_of", [](const PySpace& s, const py::object& v) {
             Vec vec = PyPetscVec_Get(v.ptr());
@@ -1725,6 +1726,17 @@ PYBIND11_MODULE(_core, m)
     m.def("material_from_checkpoint", [](const PyGeometry& g, PyCheckpoint& file, const std::string& name,
                                          const std::string& avg, const std::string& reading, int order, const std::string& series) {
         return PyMaterial{Material::from_checkpoint(g.p, *file.p, name, material_options(avg, reading, order, series))};
+    });
+    m.def("global_space", [](const PyManifold& M, int k) { return PySpace{GlobalSpace::create(M.p, k)}; });
+    m.def("global_space_form", [](const PySpace& s, const std::vector<Scalar>& v) {
+        const auto* G = dynamic_cast<const GlobalSpace*>(s.p.get());
+        if (!G) throw TypeError("global_space_form: not a GlobalSpace");
+        return new_form(G->form(v));
+    });
+    m.def("global_space_values", [](const PySpace& s, const PyForm& f) {
+        const auto* G = dynamic_cast<const GlobalSpace*>(s.p.get());
+        if (!G) throw TypeError("global_space_values: not a GlobalSpace");
+        return G->values(*f.p);
     });
     m.def("material_hodge_star", [](const PySpace& V, const PySpace& C, const std::string& avg, const std::string& reading,
                                     int order, const std::string& series, const py::dict& sch, bool reciprocal,
@@ -2693,6 +2705,7 @@ PYBIND11_MODULE(_core, m)
             return PyScalarExpr{boundary_inner(a.e, b.e, hodge_options(sch))};
         })
         .def_static("sum_of", [](const PyExpr& a) { return PyScalarExpr{sum_of(a.e)}; })
+        .def_static("component", [](const PyExpr& c, int j) { return PyScalarExpr{component(c.e, j)}; })
         .def_static("max_of", [](const PyExpr& a) { return PyScalarExpr{max_of(a.e)}; })
         .def_static("min_of", [](const PyExpr& a) { return PyScalarExpr{min_of(a.e)}; })
         .def_static("combination", [](const std::vector<Scalar>& c, const std::vector<PyScalarExpr>& x, Scalar offset) {

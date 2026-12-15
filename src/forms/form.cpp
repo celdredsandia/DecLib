@@ -223,6 +223,7 @@ void Form::set_boundary_values(const BoundaryRegion& region, const FormFunction&
 void Form::set_boundary_values(const BoundaryRegion& region, const FormFunction& omega, FieldKind kind,
                                Quadrature quad)
 {
+    if (space_->is_global()) throw TypeError("Form::set_boundary_values: a form of a global space has no boundary");
     if (space_->cells().complex != Complex::Dual)
         throw TypeError("Form::set_boundary_values: forms hosted on the primal complex take essential "
                         "conditions (FormSpace::with_essential), not natural boundary data");
@@ -320,6 +321,7 @@ void Form::set_exterior_values(const FormFunction& omega, Quadrature quad)
 
 void Form::set_exterior_values(const FormFunction& omega, FieldKind kind, Quadrature quad)
 {
+    if (space_->is_global()) throw TypeError("Form::set_exterior_values: a form of a global space has no boundary");
     const FormFunction components = components_of(omega, kind, space_->type(), space_->manifold().dimension());
     space_->manifold().geometry().de_rham_exterior(components, *this, exterior_vec_mut(), quad);
 }

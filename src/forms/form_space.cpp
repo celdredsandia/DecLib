@@ -69,7 +69,8 @@ CellSet FormSpace::cells() const noexcept { return manifold_->mapping().cells(ty
 
 bool FormSpace::same_type_as(const FormSpace& other) const noexcept
 {
-    return manifold_.get() == other.manifold_.get() && type_ == other.type_ && is_boundary() == other.is_boundary();
+    return manifold_.get() == other.manifold_.get() && type_ == other.type_ && is_boundary() == other.is_boundary() &&
+           is_global() == other.is_global();
 }
 
 Form FormSpace::zeros() const { return Form(shared_from_this()); }
@@ -117,6 +118,7 @@ Form FormSpace::from_vector_field(const FormFunction& u, FieldKind kind, Quadrat
 
 SpacePtr FormSpace::dual_space() const
 {
+    if (is_global()) return shared_from_this();
     const int n = manifold_->dimension();
     if (is_boundary()) return manifold_->boundary_space(dual_type(type_, n - 1));
     return manifold_->space(dual_type(type_, n));
@@ -125,6 +127,7 @@ SpacePtr FormSpace::dual_space() const
 SpacePtr FormSpace::boundary_space() const
 {
     if (is_boundary()) throw TypeError("FormSpace::boundary_space: a boundary space has no boundary");
+    if (is_global()) throw TypeError("FormSpace::boundary_space: a global space holds numbers and has no boundary");
     return manifold_->boundary_space(type_);
 }
 
@@ -149,6 +152,7 @@ void check_kind(const std::optional<FormFunction>& f, FieldKind kind, const Form
 
 SpacePtr FormSpace::with_essential(std::vector<EssentialCondition> conditions) const
 {
+    if (is_global()) throw TypeError("FormSpace::with_essential: a global space holds numbers and has no boundary");
     const int n = manifold_->dimension();
     if (!is_boundary() && cells().complex != Complex::Primal)
         throw TypeError("essential conditions need forms hosted on the primal complex; forms on the dual "
@@ -185,6 +189,7 @@ std::span<const EssentialCondition> FormSpace::essential_conditions() const noex
 SpacePtr FormSpace::with_natural(std::vector<NaturalCondition> conditions) const
 {
     if (is_boundary()) throw TypeError("FormSpace::with_natural: boundary spaces take no boundary conditions");
+    if (is_global()) throw TypeError("FormSpace::with_natural: a global space holds numbers and has no boundary");
     const int n = manifold_->dimension();
     const int k = type_.degree;
     const bool primal = cells().complex == Complex::Primal;

@@ -784,6 +784,26 @@ TEST(Contract, MaterialStarNode)
             }
 }
 
+TEST(Contract, GlobalSpaceLeaves)
+{
+    // The Jacobian of a graph in numbers of a GlobalSpace and a field: a block operator with a column of
+    // numbers (action, transposes, shell and assembly).
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (bool periodic : {true, false}) {
+                const auto M = test::make_manifold(n, 4, periodic, m);
+                const auto V = M->space(1, Orientation::Straight);
+                const auto G = GlobalSpace::create(M, 2);
+                const Expr c = Expr::argument(G, "c"), u = Expr::argument(V, "u");
+                const Expr y = (component(c, 0) * component(c, 1)) * u + scalar::exp(component(c, 1)) * u;
+                const auto Gop = ComposedOperator::create({y}, {c, u}, "c u");
+                MultiForm x(Gop->domains());
+                x[0] = G->form(std::vector<Scalar>{0.4, -0.2});
+                x[1] = test::random_form(V);
+                test::check_multi_contract(Gop->jacobian(x), label(n, m, periodic, "global space leaves"));
+            }
+}
+
 TEST(Contract, HighOrderHodgeStars)
 {
     // Both directions of every high-order pair (the sparse stencil and its

@@ -403,6 +403,7 @@ void natural_data_transpose(const Form& w, Form* xbar, Form* gbar)
 Form Form::boundary_values() const
 {
     if (space_->is_boundary()) throw TypeError("Form::boundary_values: the form is already on the boundary");
+    if (space_->is_global()) throw TypeError("Form::boundary_values: a form of a global space has no boundary");
     const SpacePtr B = space_->boundary_space();
     const auto& d = detail::boundary_data(*B);
     Form g(B);
