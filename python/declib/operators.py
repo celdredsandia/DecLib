@@ -644,8 +644,15 @@ class MaterialHodgeStar:
         The space of :math:`x`.
     coefficient : FormSpace
         The space of :math:`c`: a 0-form on the same mesh, scalar or of rank :math:`n`.
-    average, reading, order, series
-        As for :meth:`Material.from_form <declib.material.Material.from_form>`.
+    average : declib.material.CoefficientAverage, optional
+        Diamond average (``LAYERED`` by default), as for :meth:`Material.from_form <declib.material.Material.from_form>`.
+    reading : FieldKind, optional
+        Tensor reading, ``ONE_FORM`` (default) or ``N_MINUS_ONE_FORM``.
+    order : int, default 4
+        Quadrature order on each sub-box of a diamond (vertex-hosted coefficients).
+    series : declib.material.MaterialSeries, optional
+        Member of each pair the coefficient acts in series along (``LAYERED`` only; ``STRAIGHT`` by
+        default).
     scheme : HodgeScheme or HodgeOptions, default HodgeScheme.DIAGONAL
         The star's options.
     reciprocal : bool, default False
@@ -668,8 +675,8 @@ class MaterialHodgeStar:
                                                series.value, _hodge(scheme), reciprocal, _mass)
 
     @property
-    def inputs(self) -> tuple[FormSpace, FormSpace]:
-        """The spaces of the inputs: ``(coefficient, domain)``."""
+    def inputs(self) -> tuple:
+        """The spaces ``(coefficient, domain)`` of the two inputs."""
         return (self.coefficient, self.domain)
 
     def apply(self, c: Form, x: Form) -> Form:
