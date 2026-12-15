@@ -510,6 +510,10 @@ void TriskW::apply_transpose(const Form& y, Form& x) const
 {
     check_args(x, y);
     DECLIB_PETSC(MatMultTranspose(mat_, y.global_vec(), x.global_vec()));
+    if (slots_)
+        detail::slot_lift_transpose(slot_row_, slot_col_, slot_w_, y, x);
+    else
+        x.clear_data();
 }
 
 Mat TriskW::assemble(MatType type) const

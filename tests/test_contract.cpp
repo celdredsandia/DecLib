@@ -286,7 +286,10 @@ TEST(Contract, TriskOperators)
                     if (!periodic && r == QWallRule::BoundaryData) {
                         o.open = {BoundaryRegion::all()};
                         const auto Qo = TriskQ::create(T1q, o);
-                        check_linear_contract(Qo->fix_left(q), label(2, m, periodic, "trisk Q open fix_left" + what));
+                        // The slot coefficients are the boundary data of q.
+                        Form qb = q.copy();
+                        test::detail::give_natural_data(qb, 0.4);
+                        check_linear_contract(Qo->fix_left(qb), label(2, m, periodic, "trisk Q open fix_left" + what));
                         check_linear_contract(Qo->linearization(q, Fq),
                                               label(2, m, periodic, "trisk Q open linearization" + what));
                     }

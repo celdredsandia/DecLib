@@ -271,12 +271,14 @@ public:
     /// @brief The open faces.
     [[nodiscard]] const std::vector<BoundaryRegion>& open() const noexcept { return open_; }
     void apply(const Form& x, Form& y) const override;
-    /// @brief The transpose, matrix-free like the action.
+    /// @brief The transpose, matrix-free like the action, with the data part of the slot columns.
     void apply_transpose(const Form& y, Form& x) const override;
     [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
+    /// @brief True with slot columns (open faces, GridMapping::straight_on_primal()): they read the natural boundary data.
+    [[nodiscard]] bool reads_boundary_data() const noexcept override { return slots_; }
+    /// @brief True: apply_transpose() gives the data part of the slot columns.
+    [[nodiscard]] bool has_data_transpose() const noexcept override { return true; }
     /// @brief `trisk-w`.
-    /// @brief True with open faces: the slot columns read the natural boundary data.
-    [[nodiscard]] bool reads_boundary_data() const noexcept override { return !open_.empty(); }
     [[nodiscard]] std::string name() const override { return "trisk-w"; }
 
 private:
@@ -516,9 +518,16 @@ public:
      *        the layout of the straight 1-forms (range()).
      */
     void edge_values(const Form& q, Form& qe) const;
+    /**
+     * @brief Whether the product reads natural boundary data of argument
+     *        @p s: of \f$\tilde q\f$ where the edge values or the wall rule
+     *        reach the boundary data at walls (QWallRule::BoundaryData), and
+     *        both with slot columns (open faces).
+     */
+    [[nodiscard]] bool reads_data(int s) const noexcept override;
+    /// @brief True: the partial applications and linearization() transpose with the data parts.
+    [[nodiscard]] bool has_data_derivative(int) const noexcept override { return true; }
     /// @brief `trisk-q`.
-    /// @brief True: the reconstructions read the natural boundary data and exterior values of the arguments.
-    [[nodiscard]] bool reads_data(int) const noexcept override { return true; }
     [[nodiscard]] std::string name() const override { return "trisk-q"; }
 
 private:
