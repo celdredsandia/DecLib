@@ -981,6 +981,56 @@ TEST(Contract, MatrixFreeGalerkinHodgeStars)
                 }
 }
 
+TEST(Contract, DualSourcedHodgeStars)
+{
+    // The sparse stars from dual forms (HodgeOptions::sparse_from Dual) on
+    // bounded boxes, where wall columns read the natural data of the
+    // argument: Galerkin of orders 2 and 4 (MGD), assembled and matrix-free,
+    // discrete geometric, metric-averaged, and the cross-paired MGD star with
+    // the metric on the dual side (its Mass star reads the data). The
+    // contract checks the transposes with the data parts.
+    int size = 1;
+    MPI_Comm_size(PETSC_COMM_WORLD, &size);
+    const auto coef = [](std::span<const Real> x, std::span<Real> v) { v[0] = 2 + 0.5 * std::sin(2 * test::pi * x[0]); };
+    struct Case {
+        const char* name;
+        HodgeOptions h;
+        int max_dim;
+    };
+    HodgeOptions mf2 = HodgeOptions::galerkin(0, 2), mf4 = HodgeOptions::galerkin(0, 4);
+    mf2.matrix_free = mf4.matrix_free = true;
+    const Case cases[] = {{"galerkin", HodgeOptions(HodgeScheme::Galerkin), 3},
+                          {"mgd4", HodgeOptions::mgd(4), 2},
+                          {"galerkin2 matrix_free", mf2, 2},
+                          {"galerkin4 matrix_free", mf4, 2},
+                          {"dg", HodgeOptions(HodgeScheme::DiscreteGeometric), 2},
+                          {"ma", HodgeOptions(HodgeScheme::MetricAveraged), 2},
+                          {"mgd4 cross", HodgeOptions::mgd(4, GalerkinVariant::CrossPaired), 2}};
+    for (const auto& cs : cases)
+        for (int n = 1; n <= cs.max_dim; ++n)
+            for (const auto& m : mappings) {
+                const int sw = cs.h.effective_order() + 1;
+                const PetscInt N = std::max<PetscInt>(6, (n == 1 ? size : (size > 1 ? 2 : 1)) * sw);
+                const auto M = test::make_box_manifold(n, {N, N, N}, {1, 1, 1}, {false, false, false}, m, sw);
+                HodgeOptions h = cs.h;
+                for (int ks = 0; ks <= n; ++ks) h.sparse_from[static_cast<std::size_t>(ks)] = Complex::Dual;
+                const auto w = Material::from_function(M->geometry_ptr(), coef, 1, {});
+                for (int k = 0; k <= n; ++k)
+                    for (Orientation o : orientations) {
+                        const auto V = M->space(k, o);
+                        if (V->cells().complex != Complex::Dual) continue;
+                        for (const MaterialPtr& mat : {MaterialPtr{}, MaterialPtr{w}}) {
+                            const auto S = HodgeStar::create(V, h, mat);
+                            test::ContractOptions c;
+                            c.assembled = S->is_sparse();
+                            c.tol = S->is_sparse() ? 1e-11 : 1e-8;
+                            check_linear_contract(
+                                S, label(n, m, false, kname((std::string(cs.name) + (mat ? " material star" : " star")).c_str(), k, o)), c);
+                        }
+                    }
+            }
+}
+
 TEST(Contract, CollocationHodgeStars)
 {
     // The collocation star on periodic grids and with walls (rectilinear and

@@ -113,8 +113,10 @@ public:
     // the extended dual boundary cells go to the ghosted local vector
     // `ylocal` of y (no ghost exchange) unless it is null.
     void forward(Vec x, Vec y, Vec ylocal) const;
-    // x = (s star)^T y on the owned values (the natural data are outputs).
-    void forward_transpose(Vec y, Vec x) const;
+    // x = (s star)^T y: the owned values of y (global) and, unless `ylocal`
+    // is null, the data of y on the extended dual boundary cells that this
+    // rank writes in forward() (its ghosted local vector).
+    void forward_transpose(Vec y, Vec ylocal, Vec x) const;
 
     // The cross pairing P (Parts::Pairing), rows in the layout of ydm and
     // columns of xdm: (P x)_i pairs with the dual cochain value y_i. The

@@ -1204,7 +1204,7 @@ void CollocationOperators::forward(Vec x, Vec y, Vec ylocal) const
     VecDestroy(&e);
 }
 
-void CollocationOperators::forward_transpose(Vec y, Vec x) const
+void CollocationOperators::forward_transpose(Vec y, Vec ylocal, Vec x) const
 {
     const Impl& I = *impl_;
     if (!I.forward) throw Error("CollocationOperators: the forward star was not built");
@@ -1218,6 +1218,12 @@ void CollocationOperators::forward_transpose(Vec y, Vec x) const
         DECLIB_PETSC(VecGetArrayRead(y, &ya));
         for (std::size_t t = 0; t < I.int_e.size(); ++t) ea[I.int_e[t]] = I.int_s[t] * ya[I.int_y[t]];
         DECLIB_PETSC(VecRestoreArrayRead(y, &ya));
+        if (ylocal) {
+            const PetscScalar* la;
+            DECLIB_PETSC(VecGetArrayRead(ylocal, &la));
+            for (std::size_t t = 0; t < I.face_e.size(); ++t) ea[I.face_e[t]] += I.face_s[t] * la[I.face_y[t]];
+            DECLIB_PETSC(VecRestoreArrayRead(ylocal, &la));
+        }
         DECLIB_PETSC(VecRestoreArray(e, &ea));
     }
     for (const auto& s : I.strata) {
