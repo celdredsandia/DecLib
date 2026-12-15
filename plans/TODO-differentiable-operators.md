@@ -171,6 +171,21 @@ copies the data of an output node into the result (adjoint graphs return
 their data parts). `essential_data(V)` and `constrained_residual(G, x, g)`
 (also in Python) are in `boundary_nodes.hpp`.
 
+4b is done. The flags are exact now: the Hodge stars read natural data
+where wall columns do (the sparse Galerkin and MGD stars from dual forms,
+assembled and matrix-free, and the cross-paired stars that apply them;
+the inverse direction reads its result's data, which the solve holds
+fixed) and the forward cross-paired collocation star writes them; cup
+kernels find the arguments they read outside the domain from their terms;
+`TriskW` and `TriskQ` read the slot columns, and `TriskQ` the boundary data
+of `q` that its edge values and Kelvin wall rule reach. Each has a
+transpose with the data parts. Writers that derive the corners beyond two
+walls from the faces and owned values (the cups with `Trace`) read the
+covector through the transpose of that derivation
+(`written_data_covector`). The bilinear products and the `TriskQ` node
+state `has_data_derivative`. New contracts: the dual-sourced stars and the
+wedge on dual-hosted forms; data-leaf tests through each operator.
+
 Forms and multi-forms are treated alike by operators and solvers now
 (`MultiOperator` is a `LinearOperator`, a `NonlinearOperator` takes forms
 or multi-forms), so everything below holds for both without separate
@@ -817,7 +832,7 @@ Steps 2 to 5 are independent of each other.
    every stencil); face bounds on pencils (3d-1, done); the
    active-branch derivatives of face bounds, mixing ratios and limiters
    with a reference.
-4. **Boundary data and essential data as inputs** (4a done; 4b, 4c left). Data parts of tangents
+4. **Boundary data and essential data as inputs** (4a, 4b done; 4c left). Data parts of tangents
    and covectors; transposes with data parts, operator by operator
    (exterior derivative, the stars, traces, wedges and extrusions, the
    TRiSK operators); the essential-data leaf and `constrained_residual`;

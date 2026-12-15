@@ -1,7 +1,8 @@
 // Data parts of tangents and covectors: natural boundary data and exterior
 // values as differentiable inputs (Form data algebra, transposes with the
 // data parts, derivatives of with_boundary_values / with_exterior_values /
-// with_natural_values, the essential-data leaf and constrained_residual).
+// with_natural_values, the essential-data leaf and constrained_residual;
+// the stars, cups and TRiSK operators that read or write natural data).
 #include <cmath>
 #include <string>
 #include <utility>
@@ -13,7 +14,10 @@
 #include "declib/operators/derived.hpp"
 #include "declib/operators/essential.hpp"
 #include "declib/operators/exterior_derivative.hpp"
+#include "declib/operators/hodge_star.hpp"
 #include "declib/operators/interior_product.hpp"
+#include "declib/operators/trisk.hpp"
+#include "declib/operators/wedge.hpp"
 #include "declib/solvers/nonlinear_solver.hpp"
 
 using namespace declib;
@@ -459,3 +463,188 @@ TEST(DataParts, ConstrainedResidualMatchesTheSolver)
     }
 }
 
+
+namespace {
+
+// y(x, g), with g the natural data of x (with_boundary_values()): the
+// sweeps and the tangent and adjoint graphs in (x, g) agree, the duality of
+// tangents and covectors holds with the data parts (of the output too), and
+// a Taylor test in g (exact where y is linear in g).
+void check_data_leaf(const Expr& y, const Expr& x, const Expr& g, const SpacePtr& R, bool linear)
+{
+    const SpacePtr V = x.space(), B = g.space();
+    const auto G = ComposedOperator::create(y, {x, g}, "G");
+    const Form px = test::random_form(V), pg = test::random_form(B);
+    const Form vx = random_with_data(V, 0.2, true, false), vg = test::random_form(B);
+    Form w = test::random_form(R);
+    give_natural_data(w, 0.7);
+    MultiForm X(G->domains()), Vd(G->domains()), Y(G->ranges()), Z(G->domains());
+    X[0] = px.copy();
+    X[1] = pg.copy();
+    Vd[0] = vx.copy();
+    Vd[1] = vg.copy();
+    G->apply_jacobian(X, Vd, Y);
+    const Expr dx = Expr::argument(V, "dx"), dg = Expr::argument(B, "dg");
+    const auto T = ComposedOperator::create(tangent(y, {{x, dx}, {g, dg}}), {x, g, dx, dg}, "tangent");
+    Form yt = R->zeros();
+    T->apply({&px, &pg, &vx, &vg}, yt);
+    EXPECT_LT(full_norm(full_diff(yt, Y[0])), 1e-11 * std::max<Real>(1, full_norm(Y[0]))) << "tangent graph";
+    G->apply_jacobian_transpose({&px, &pg}, {&w}, Z.pointers());
+    const Expr we = Expr::argument(R, "w");
+    const auto A = ComposedOperator::create(adjoint({y}, {we}, {x, g}), {x, g, we}, "adjoint");
+    Form zx = V->zeros(), zg = B->zeros();
+    A->apply({&px, &pg, &w}, {&zx, &zg});
+    EXPECT_LT(full_norm(full_diff(zx, Z[0])), 1e-11 * std::max<Real>(1, full_norm(Z[0]))) << "adjoint graph (x)";
+    EXPECT_LT(full_norm(full_diff(zg, Z[1])), 1e-11 * std::max<Real>(1, full_norm(Z[1]))) << "adjoint graph (g)";
+    EXPECT_GT(Z[1].norm_max(), 1e-8) << "the output depends on g";
+    const Scalar lhs = full_dot(Y[0], w);
+    const Scalar rhs = full_dot(vx, Z[0]) + test::dot(vg, Z[1]);
+    EXPECT_NEAR(PetscRealPart(lhs), PetscRealPart(rhs),
+                tol_of({full_norm(Y[0]) * full_norm(w), full_norm(vx) * full_norm(Z[0]), vg.norm_max() * Z[1].norm_max()}) *
+                    10)
+        << "tangents and covectors";
+    // Taylor in g.
+    MultiForm Vg(G->domains()), Yg(G->ranges());
+    Vg[1] = vg.copy();
+    G->apply_jacobian(X, Vg, Yg);
+    Form y0 = R->zeros();
+    G->apply({&px, &pg}, y0);
+    std::vector<Real> r;
+    for (Real h : {1e-2, 1e-3}) {
+        Form gh = pg.copy();
+        gh.axpy(h, vg);
+        Form yh = R->zeros();
+        G->apply({&px, &gh}, yh);
+        r.push_back(full_norm(full_diff(full_diff(yh, y0), [&] {
+            Form t = Yg[0].copy();
+            t.scale(h);
+            t.scale_data(h);
+            return t;
+        }())));
+    }
+    if (linear)
+        EXPECT_LT(r[0], 1e-11 * std::max<Real>(1, full_norm(y0))) << "Taylor";
+    else
+        EXPECT_GT(r[0] / std::max<Real>(r[1], 1e-300), 50) << "Taylor " << r[0] << " " << r[1];
+}
+
+} // namespace
+
+TEST(DataParts, StarsWithWallColumnsTakeBoundaryData)
+{
+    // The sparse MGD star from dual forms reads their natural data through
+    // its wall columns; the cross-paired MGD star with the metric on the
+    // dual side reads them through its Mass star.
+    int size = 1;
+    MPI_Comm_size(PETSC_COMM_WORLD, &size);
+    for (const auto& m : mappings) {
+        const PetscInt N = size > 1 ? 10 : 6;
+        const auto M = test::make_box_manifold(2, {N, N, N}, {1, 1, 1}, {false, false, false}, m, 5);
+        for (int k = 0; k < 2; ++k)
+            for (auto variant : {GalerkinVariant::Mass, GalerkinVariant::CrossPaired}) {
+                const auto V = hosted(M, k, false);
+                HodgeOptions h = HodgeOptions::mgd(4, variant);
+                for (int ks = 0; ks <= 2; ++ks) h.sparse_from[static_cast<std::size_t>(ks)] = Complex::Dual;
+                const auto S = HodgeStar::create(V, h);
+                ASSERT_TRUE(S->reads_boundary_data());
+                SCOPED_TRACE(S->name() + " " + test::mapping_name(m));
+                const Expr x = Expr::argument(V, "x"), g = Expr::argument(V->boundary_space(), "g");
+                check_data_leaf((*S)(with_boundary_values(x, g)), x, g, S->range(), true);
+            }
+    }
+}
+
+TEST(DataParts, CollocationStarWritesDataThatDReads)
+{
+    // The forward cross-paired collocation star writes the natural data of
+    // its result, which d reads: the derivative and the adjoint of d S pass
+    // the data between the two.
+    for (const auto& m : mappings) {
+        const auto M = test::make_box_manifold(2, {12, 12, 12}, {1, 1, 1}, {false, false, false}, m, 3);
+        for (int k = 1; k <= 2; ++k) { // d of the dual (2 - k)-forms
+            const auto V = hosted(M, k, true);
+            const auto S = HodgeStar::create(V, HodgeOptions::collocation(4, CollocationVariant::CrossPaired));
+            ASSERT_TRUE(S->writes_boundary_data());
+            const auto d = ExteriorDerivative::create(S->range());
+            SCOPED_TRACE(S->name() + " " + test::mapping_name(m));
+            const Expr x = Expr::argument(V, "x");
+            const Expr y = (*d)((*S)(x));
+            const auto G = ComposedOperator::create(y, {x}, "d S");
+            const Form px = test::random_form(V), v = test::random_form(V), w = test::random_form(d->range());
+            Form jv = d->range()->zeros(), z = V->zeros();
+            G->apply_jacobian(px, v, jv);
+            const Form want = (*d)((*S)(v));
+            EXPECT_LT(test::diff_max(jv, want), 1e-11 * std::max<Real>(1, want.norm_max()));
+            G->apply_jacobian_transpose(px, w, z);
+            EXPECT_NEAR(PetscRealPart(test::dot(jv, w)), PetscRealPart(test::dot(v, z)),
+                        tol_of({jv.norm_max() * w.norm_max(), v.norm_max() * z.norm_max()}) * 100);
+            const Expr we = Expr::argument(d->range(), "w");
+            const auto A = ComposedOperator::create(adjoint(y, we, {x}), {x, we}, "adjoint");
+            Form za = V->zeros();
+            A->apply({&px, &w}, za);
+            EXPECT_LT(test::diff_max(za, z), 1e-11 * std::max<Real>(1, z.norm_max()));
+        }
+    }
+}
+
+TEST(DataParts, CupsTakeAndWriteBoundaryData)
+{
+    // Straight cups of dual-hosted forms and adjoint cups (the twisted form
+    // dual-hosted): the natural data of an argument as a leaf, the result's
+    // natural data (with corner cells derived from the faces) in the output.
+    for (const auto& gr : {grids[1], grids[2], grids[3]}) {
+        {
+            const auto M = manifold(gr, GridMapping::twisted_on_primal());
+            for (int k = 0; k < gr.n; ++k)
+                for (int l = 0; k + l < gr.n; ++l) {
+                    const auto Va = M->space(k, Orientation::Straight), Vb = M->space(l, Orientation::Straight);
+                    const auto W = Wedge::create(Va, Vb, CupProduct::create(CupProduct::Variant::Symmetrized));
+                    SCOPED_TRACE("cup " + std::to_string(k) + "," + std::to_string(l) + " " + gr.label);
+                    const Form bf = random_with_data(Vb, 0.5, true, false);
+                    const Expr a = Expr::argument(Va, "a"), g = Expr::argument(Va->boundary_space(), "g");
+                    check_data_leaf((*W)(with_boundary_values(a, g), Expr::parameter(bf, "b")), a, g, W->range(), true);
+                }
+        }
+        {
+            const auto M = manifold(gr, GridMapping::straight_on_primal());
+            for (int k = 0; k < gr.n; ++k)
+                for (int l = 0; k + l < gr.n; ++l) {
+                    const auto Vb = M->space(k, Orientation::Straight), Vc = M->space(l, Orientation::Twisted);
+                    const auto W = Wedge::create(Vb, Vc, AdjointCup::create());
+                    SCOPED_TRACE("adjoint cup " + std::to_string(k) + "," + std::to_string(l) + " " + gr.label);
+                    const Form bf = test::random_form(Vb);
+                    const Expr c = Expr::argument(Vc, "c"), g = Expr::argument(Vc->boundary_space(), "g");
+                    check_data_leaf((*W)(Expr::parameter(bf, "b"), with_boundary_values(c, g)), c, g, W->range(), true);
+                }
+        }
+    }
+}
+
+TEST(DataParts, TriskOperatorsTakeBoundaryData)
+{
+    // Q reads the boundary data of q at walls (QWallRule::BoundaryData) and,
+    // with open faces, the slot fluxes in the natural data of F with the
+    // boundary data of q as coefficients; W reads the slot fluxes.
+    const auto M = test::make_manifold(2, 12, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
+    const auto T0 = M->space(0, Orientation::Twisted), T1 = M->space(1, Orientation::Twisted);
+    const auto S1 = M->space(1, Orientation::Straight);
+    const Form vel = test::random_form(S1);
+    for (QEdgeReconstruction e : {QEdgeReconstruction::Centered, QEdgeReconstruction::Apvm})
+        for (bool open : {false, true}) {
+            TriskQOptions o;
+            o.edge = e;
+            o.velocity = &vel;
+            if (open) o.open = {BoundaryRegion::all()};
+            const auto Q = TriskQ::create(T1, o);
+            SCOPED_TRACE(std::string(e == QEdgeReconstruction::Apvm ? "apvm" : "centered") + (open ? " open" : ""));
+            const Form Ff = random_with_data(T1, 0.3, true, false), qf = random_with_data(T0, 0.6, true, false);
+            const Expr q = Expr::argument(T0, "q"), gq = Expr::argument(T0->boundary_space(), "gq");
+            check_data_leaf((*Q)(with_boundary_values(q, gq), Expr::parameter(Ff, "F")), q, gq, Q->range(), true);
+            if (open) {
+                const Expr F = Expr::argument(T1, "F"), gF = Expr::argument(T1->boundary_space(), "gF");
+                check_data_leaf((*Q)(Expr::parameter(qf, "q"), with_boundary_values(F, gF)), F, gF, Q->range(), true);
+                const auto W = TriskW::create(T1, TriskWeights::Combinatorial, o.open);
+                check_data_leaf((*W)(with_boundary_values(F, gF)), F, gF, W->range(), true);
+            }
+        }
+}

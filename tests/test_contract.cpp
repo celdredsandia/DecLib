@@ -136,24 +136,26 @@ TEST(Contract, ProxyReconstruction)
 
 TEST(Contract, WedgeProducts)
 {
+    // Straight forms on the primal complex, and on the dual one, where the
+    // product reads and writes natural boundary data at walls.
     for (int n = 1; n <= 3; ++n)
-        for (const auto& [periodic, layout] : test::grid_kinds) {
-            const auto M =
-                test::make_manifold(n, 4, periodic, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 1, layout);
-            for (int k = 0; k <= n; ++k)
-                for (int l = 0; k + l <= n; ++l)
-                    for (auto v : {CupProduct::Variant::Plain, CupProduct::Variant::Symmetrized}) {
-                        const auto Vk = M->space(k, Orientation::Straight);
-                        const auto Vl = M->space(l, Orientation::Straight);
-                        const auto w = Wedge::create(Vk, Vl, CupProduct::create(v));
-                        const Form a = test::random_form(Vk);
-                        const Form b = test::random_form(Vl);
-                        const std::string what = label(n, GridMapping::straight_on_primal(), periodic,
-                                                       "wedge " + std::to_string(k) + "," + std::to_string(l));
-                        test::check_bilinear_contract(w, a, b, what);
-                        test::check_multi_contract(w->jacobian(a, b), what + " Jacobian");
-                    }
-        }
+        for (const auto& m : mappings)
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
+                for (int k = 0; k <= n; ++k)
+                    for (int l = 0; k + l <= n; ++l)
+                        for (auto v : {CupProduct::Variant::Plain, CupProduct::Variant::Symmetrized}) {
+                            const auto Vk = M->space(k, Orientation::Straight);
+                            const auto Vl = M->space(l, Orientation::Straight);
+                            const auto w = Wedge::create(Vk, Vl, CupProduct::create(v));
+                            const Form a = test::random_form(Vk);
+                            const Form b = test::random_form(Vl);
+                            const std::string what =
+                                label(n, m, periodic, "wedge " + std::to_string(k) + "," + std::to_string(l));
+                            test::check_bilinear_contract(w, a, b, what);
+                            test::check_multi_contract(w->jacobian(a, b), what + " Jacobian");
+                        }
+            }
 }
 
 TEST(Contract, AdjointCupProducts)

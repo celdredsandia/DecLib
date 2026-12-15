@@ -42,7 +42,11 @@ machines with fewer cores.
    a Taylor test of the first derivative. It runs
    over every operator: d, stars, mass, Laplacians, codifferentials, the
    algebra, covariant d, Krylov inverses, the matrix-free Galerkin star,
-   trace, projections, boundary stars and d, proxies, both cup products, the straight × twisted products
+   the sparse stars from dual forms (``sparse_from`` Dual: Galerkin and MGD,
+   assembled and matrix-free, discrete geometric, metric-averaged and the
+   cross-paired MGD star, whose wall columns read natural data),
+   trace, projections, boundary stars and d, proxies, both cup products (of
+   straight forms on either complex), the straight × twisted products
    (either order) and the Whitney product of twisted forms frozen on either
    side, the TRiSK R and W (both weights), Phi and the mass flux frozen on
    either side and the kinetic energy (diagonal and Galerkin stars), the
@@ -962,7 +966,15 @@ machines with fewer cores.
    at constrained iterates, ``x - g`` off the constraint, adjoint in the
    essential data) with ``essential_data``. Every degree hosted on the dual
    complex, 1D–3D, walls on all axes and walls with a periodic axis, both
-   mappings; run on 1, 2 and 4 ranks.
+   mappings; run on 1, 2 and 4 ranks. The natural data as a leaf through
+   the operators that read or write them (sweeps against the ``tangent()``
+   and ``adjoint()`` graphs, the dot test with the data parts of the output,
+   Taylor in the data): the MGD stars from dual forms (Mass and
+   cross-paired), the straight and adjoint cups (results with natural data
+   and derived corners), ``TriskQ`` (wall rule, slot coefficients, slot
+   fluxes) and ``TriskW`` with open faces; and the derivative and adjoint
+   of ``d`` after the forward collocation star, which writes the data that
+   ``d`` reads.
 ``test_multi.cpp``
    Multi-form spaces and block operators: components as zero-copy views of
    the monolithic vector (writes in both directions, cached norms and ghost
