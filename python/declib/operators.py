@@ -11,7 +11,7 @@ from collections.abc import Callable
 from declib import _core
 from declib.core import Complex, Orientation
 from declib.forms import BoundaryRegion, Bundle, FieldKind, Form, FormSpace, MultiForm, MultiFormSpace
-from declib.material import Material
+from declib.material import CoefficientAverage, Material, MaterialSeries
 
 
 class LinearOperator:
@@ -618,6 +618,125 @@ class HodgeStar(LinearOperator):
         primal = self.domain.complex is Complex.PRIMAL
         p, d = (self.domain, self.range) if primal else (self.range, self.domain)
         return _Wrapped(p, d, impl)
+
+
+class MaterialHodgeStar:
+    r"""The diagonal Hodge star with its material coefficient as an input: :math:`(c, x) \mapsto \star_{w(c)} x`.
+
+    Mirror of :cpp:class:`declib::MaterialHodgeStar`, so that materials (permittivity, permeability,
+    conductivity, diffusivity) are differentiable inputs of expression graphs. The coefficient :math:`c` is a
+    0-form of ``coefficient`` on the mesh of the star, read as :meth:`Material.from_form
+    <declib.material.Material.from_form>` reads it: hosted on the dual complex it is piecewise constant per
+    primal :math:`n`-cell, hosted on the primal complex its vertex values are interpolated multilinearly. It is
+    scalar, or valued in a trivial bundle of rank :math:`n` for a diagonal tensor. The node is
+    :math:`y_\sigma = \bar w_\sigma(c)\, (\star x)_\sigma` with :math:`\bar w_\sigma(c)` the diamond
+    average of ``average`` (:math:`1 / \bar w_\sigma` with ``reciprocal``), the star of
+    ``Material.from_form(geometry, c, ...)`` applied to :math:`x`.
+
+    Linear in :math:`x`; linear in :math:`c` for the point and arithmetic averages without ``reciprocal``.
+    The derivatives in both inputs and the second derivatives of every pair are exact. Rectilinear and
+    orthogonal mapped geometries, :attr:`HodgeScheme.DIAGONAL` only. Raises ``TypeError`` for another scheme,
+    a coefficient on another mesh or of another type, or a tensor coefficient on cells it does not apply to.
+
+    Parameters
+    ----------
+    domain : FormSpace
+        The space of :math:`x`.
+    coefficient : FormSpace
+        The space of :math:`c`: a 0-form on the same mesh, scalar or of rank :math:`n`.
+    average : declib.material.CoefficientAverage, optional
+        Diamond average (``LAYERED`` by default), as for :meth:`Material.from_form <declib.material.Material.from_form>`.
+    reading : FieldKind, optional
+        Tensor reading, ``ONE_FORM`` (default) or ``N_MINUS_ONE_FORM``.
+    order : int, default 4
+        Quadrature order on each sub-box of a diamond (vertex-hosted coefficients).
+    series : declib.material.MaterialSeries, optional
+        Member of each pair the coefficient acts in series along (``LAYERED`` only; ``STRAIGHT`` by
+        default).
+    scheme : HodgeScheme or HodgeOptions, default HodgeScheme.DIAGONAL
+        The star's options.
+    reciprocal : bool, default False
+        The weights :math:`1 / \bar w` (:meth:`Material.reciprocal <declib.material.Material.reciprocal>`).
+    """
+
+    def __init__(self, domain: FormSpace, coefficient: FormSpace,
+                 average: CoefficientAverage = CoefficientAverage.LAYERED,
+                 reading: FieldKind = FieldKind.ONE_FORM, order: int = 4,
+                 series: MaterialSeries = MaterialSeries.STRAIGHT,
+                 scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL, reciprocal: bool = False,
+                 _mass: bool = False):
+        t = domain.type
+        n = domain.manifold.dimension
+        self.domain = domain
+        self.coefficient = coefficient
+        self.range = domain.dual_space() if _mass else domain.manifold.space(n - t.degree, t.orientation.opposite(),
+                                                                              t.bundle)
+        self._impl = _core.material_hodge_star(domain._impl, coefficient._impl, average.value, reading.value, order,
+                                               series.value, _hodge(scheme), reciprocal, _mass)
+
+    @property
+    def inputs(self) -> tuple:
+        """The spaces ``(coefficient, domain)`` of the two inputs."""
+        return (self.coefficient, self.domain)
+
+    def apply(self, c: Form, x: Form) -> Form:
+        r""":math:`\star_{w(c)} x`, a new form of ``range``."""
+        y = self.range.zeros()
+        self._impl.apply(c._impl, x._impl, y._impl)
+        return y
+
+    def weights(self, c: Form) -> Form:
+        r"""The pair weights :math:`\bar w_\sigma(c)`: a form of ``range`` with the weight of each pair in every
+        component of its cell. Mirror of :cpp:func:`declib::MaterialHodgeStar::weights`."""
+        return Form._from_impl(self.range, self._impl.weights(c._impl))
+
+    def is_linear_in(self, s: int) -> bool:
+        """Whether the node is linear in input ``s`` (0: the coefficient, 1: the form)."""
+        return self._impl.is_linear_in(s)
+
+    def derivative(self, s: int, c: Form, x: Form) -> LinearOperator:
+        """The derivative in input ``s`` (0: the coefficient, 1: the form) at ``(c, x)``, a linear operator
+        with a matrix-free transpose and an assembled matrix; it follows ``c`` and ``x``."""
+        return _Wrapped(self.inputs[s], self.range, self._impl.derivative(s, c._impl, x._impl))
+
+    def apply_second_derivative(self, s: int, t: int, c: Form, x: Form, v: Form, u: Form) -> Form:
+        r""":math:`\partial_s \partial_t G(c, x)[v, u]` with ``v`` in input ``s`` and ``u`` in input ``t``."""
+        y = self.range.zeros()
+        self._impl.apply_second_derivative(s, t, c._impl, x._impl, v._impl, u._impl, y._impl)
+        return y
+
+    def apply_second_derivative_transpose(self, s: int, t: int, c: Form, x: Form, v: Form, w: Form) -> Form:
+        r""":math:`(\partial_t \partial_s G(c, x)[v])^T w` in input ``t``, ``v`` in input ``s`` and ``w`` in
+        ``range``."""
+        z = self.inputs[t].zeros()
+        self._impl.apply_second_derivative_transpose(s, t, c._impl, x._impl, v._impl, w._impl, z._impl)
+        return z
+
+    def __call__(self, c, x):
+        r"""The node :math:`\star_{w(c)} x` of expression graphs, for :class:`~declib.composed.Expr` nodes
+        ``c`` and ``x``."""
+        from declib.composed import Expr
+
+        return Expr._make(self._impl.node(c._impl, x._impl), self.range, (self,) + c._refs + x._refs)
+
+    @property
+    def name(self) -> str:
+        """The node's name."""
+        return self._impl.name()
+
+
+def material_mass(space: FormSpace, coefficient: FormSpace,
+                  average: CoefficientAverage = CoefficientAverage.LAYERED,
+                  reading: FieldKind = FieldKind.ONE_FORM, order: int = 4,
+                  series: MaterialSeries = MaterialSeries.STRAIGHT,
+                  scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL,
+                  reciprocal: bool = False) -> MaterialHodgeStar:
+    r"""The mass :math:`V \to V^*` of ``space`` with its coefficient as an input.
+
+    Mirror of :cpp:func:`declib::material_mass`: for the diagonal scheme the star itself, as
+    :class:`MaterialHodgeStar` (same arguments).
+    """
+    return MaterialHodgeStar(space, coefficient, average, reading, order, series, scheme, reciprocal, _mass=True)
 
 
 def star_reduction(space: FormSpace, omega: Callable, scheme: HodgeScheme | HodgeOptions,

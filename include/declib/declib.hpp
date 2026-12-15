@@ -32,6 +32,7 @@
 #include "declib/operators/hodge_star.hpp"
 #include "declib/operators/interior_product.hpp"
 #include "declib/operators/linear_operator.hpp"
+#include "declib/operators/material_star.hpp"
 #include "declib/operators/nonlinear_operator.hpp"
 #include "declib/operators/pairing.hpp"
 #include "declib/operators/pointwise.hpp"

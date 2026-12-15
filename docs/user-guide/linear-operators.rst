@@ -2073,6 +2073,63 @@ reads one back from a :cpp:class:`declib::CheckpointFile`.
    L = dl.hodge_laplacian(M.space(1, dl.Orientation.STRAIGHT), materials={1: eps})
    kappa = dl.Material.from_cells(M.geometry, lambda x, y: 1.0 if x < 0.5 else 10.0)
 
+**Coefficients as inputs.** :cpp:class:`declib::MaterialHodgeStar` is the
+diagonal star with its coefficient as the first input of an expression graph
+node, :math:`(c, x) \mapsto \star_{w(c)} x`, so that a material can be
+differentiated, as in parameter estimation, sensitivities and
+PDE-constrained optimization. The coefficient :math:`c` is a 0-form on the
+mesh of the star, read as :cpp:func:`declib::Material::from_form` reads it
+(piecewise constant per primal :math:`n`-cell when hosted on the dual
+complex, multilinear when hosted on the primal complex), scalar or valued in
+a trivial bundle of rank :math:`n` for a diagonal tensor. The node computes
+
+.. math::
+
+   y_\sigma = \bar w_\sigma(c)\, (\star x)_\sigma,
+
+with :math:`\star` the star without a material and :math:`\bar w_\sigma(c)`
+the diamond average of the pair (every ``CoefficientAverage``, series and
+reading; :math:`1/\bar w_\sigma` with ``reciprocal``), the same values as the
+star of ``Material::from_form(geometry, c)``. The weights are written as
+explicit functions of the coefficient's values: for each owned pair, the
+quadrature samples of its diamond, their weights (times :math:`|\det J|` on a
+mapped geometry) and the coefficient values each sample interpolates. Forward
+dual numbers then give the directional derivative :math:`d\bar w[\delta c]`,
+the gradient of every pair weight (for the transposes) and second
+derivatives. The node is linear in :math:`x`, linear in :math:`c` for the
+point and arithmetic averages without ``reciprocal`` (then bilinear), and
+rational in the coefficient's values otherwise. Its derivatives in both
+inputs are exact, with matrix-free transposes and assembled matrices, and so
+are the second derivatives of every pair:
+
+.. math::
+
+   \partial_c^2 y[v, u] = d^2 \bar w[v, u] \odot \star x, \qquad
+   \partial_c \partial_x y[v, u] = d \bar w[v] \odot \star u, \qquad
+   \partial_x^2 y = 0.
+
+:cpp:func:`declib::material_mass` gives the mass :math:`V \to V^*` with the
+coefficient as an input (the star itself for the diagonal scheme). The node
+takes rectilinear and orthogonal mapped geometries and
+``HodgeScheme::Diagonal`` only; a full tensor is not an input (build a fixed
+one with ``Material::from_form``). Positivity of the coefficient is checked
+only where an average divides by it (harmonic, layered, reciprocal).
+
+.. code-block:: cpp
+
+   const auto C = M->space(0, Orientation::Twisted);   // straight_on_primal: one value per cell
+   const auto S = MaterialHodgeStar::create(M->space(1, Orientation::Straight), C);
+   const Expr c = Expr::argument(C, "c"), E = Expr::argument(S->input(1), "E");
+   const auto G = ComposedOperator::create({(*S)({c, E})}, {c, E}, "D = eps(c) E");
+   // G->tangent_operator(), G->adjoint_operator() and G->second_order_adjoint_operator() include c.
+
+.. code-block:: python
+
+   C = M.space(0, dl.Orientation.TWISTED)
+   S = dl.MaterialHodgeStar(M.space(1, dl.Orientation.STRAIGHT), C, average=dl.CoefficientAverage.HARMONIC)
+   c, E = dl.Expr.argument(C, "c"), dl.Expr.argument(S.domain, "E")
+   G = dl.ComposedOperator(S(c, E), [c, E])
+
 The boundary star :cpp:class:`declib::BoundaryHodgeStar` has no material
 version yet.
 
