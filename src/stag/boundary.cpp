@@ -520,12 +520,17 @@ struct OutsideCells {
     }
 };
 
-// PetscCtxDestroyFn: `ctx` points to the pointer to the context.
+// From PETSc 3.23 the destroy callback (PetscCtxDestroyFn) receives the
+// address of the context pointer rather than the pointer itself.
 PetscErrorCode destroy_outside(void* ctx)
 {
+#if PETSC_VERSION_GE(3, 23, 0)
     auto** p = static_cast<OutsideCells**>(ctx);
     delete *p;
     *p = nullptr;
+#else
+    delete static_cast<OutsideCells*>(ctx);
+#endif
     return PETSC_SUCCESS;
 }
 
