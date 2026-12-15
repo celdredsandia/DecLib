@@ -134,9 +134,11 @@ operators:
   THINC-BVD, and the face bound ``FaceBound::Positive`` on pencils (also
   with an offset reference, whose limiter reads it): the derivative of the
   positivity limiter of every face value and of the clip of the product
-  correction, through the bounded values of the targets. Not with a face
-  bound on blocks, a bounded ratio reference, a mixing ratio without a
-  ratio reference, or an epsilon of
+  correction, through the bounded values of the targets; and a mixing ratio
+  on pencils (the derivative through the frozen extrusion node with the
+  carrier, below). Not with a face bound or a mixing ratio on blocks, a
+  bounded ratio reference, a mixing ratio with velocity order 6 and no face
+  bound, or an epsilon of
   ``EpsilonScale::DomainMean`` (the presets ``WENO3`` and ``WENO5``, and the
   WENO5 fallback of MP5 and PPM next to walls and irregular cells): the
   derivative holds that epsilon fixed, which is not the derivative of any
@@ -404,7 +406,7 @@ method on it with ``Linearization::Piecewise``. ``frozen_apply`` of the
 linearizations of an interior product lowers to these nodes (see
 :doc:`products`); the lowered nodes keep the
 approximate linearization of ``frozen_apply``, the operand only. Reference
-states, mixing ratios and face bounds on blocks are refused
+states, and face bounds and mixing ratios on blocks, are refused
 (``TypeError``).
 
 A face bound (``FaceBound::Positive``, pencils) makes the weights of the
@@ -434,6 +436,55 @@ same bound is zero rather than round-off whose sign would switch
 :math:`\theta` between 0 and 1. A smooth switch with a face bound has no
 derivative in :math:`s`.
 
+With a mixing ratio (``MixingRatio``, pencils) the node takes the carrier
+:math:`\rho` as a fifth input, :math:`E(s, \omega; w, \beta; \rho)`, and
+:math:`i_X \alpha = E(X, \alpha; X, \alpha; \rho)`. The face ratio of
+each target (its weights :math:`\mu_r(\omega, \rho)`, from the carrier's
+face value with its face bound and the clip of the ratio into its interval,
+whose ends are minima and maxima of neighbouring cell ratios) and the
+coefficients of the product correction (the clips of the carrier's
+correction and of the ratio's, which read the side velocities) are functions
+of the densities of :math:`\omega` and :math:`\rho` at the targets and of
+the velocities of :math:`s`,
+
+.. math::
+
+   E = \sum_{q,r} u_q(w)\, C_{qr}(s, \omega, \rho)\,
+       \mu_r(\omega, \rho) \cdot \beta_r ,
+
+trilinear as :math:`\langle y, E \rangle` in the covector :math:`y`,
+:math:`w` and :math:`\beta`. Every derivative of the node and of its two
+transposes, first and second, is a gradient of a derivative of that scalar
+along at most two directions in :math:`(s, \omega, \rho)`, which the
+kernel computes face by face by forward mode over forward mode through the
+reconstructions and clips of the face
+(``InteriorKernel::apply_mixing_derivative``): the derivatives of the active
+branch (``DerivativeQuality::Piecewise``) in :math:`s` (the sign switch),
+:math:`\omega` and :math:`\rho`, with second derivatives in every pair.
+None with a smooth switch in :math:`s`, with an epsilon of
+``EpsilonScale::DomainMean`` in :math:`\omega` and :math:`\rho`, or with
+velocity order 6 without a face bound (the sixth-order product correction
+reaches more targets than the face's dual numbers hold). The interior
+product itself holds its carrier: its Jacobians and second derivatives are
+those of the node in :math:`X` and :math:`\alpha` with the carrier fixed,
+and ``InteriorProduct::with_carrier(X, alpha, rho)`` puts the node in a
+graph with the carrier as an input. As with a face bound, values the
+limiters hold at a bound count as that bound: the carrier's face value at 0
+or :math:`\kappa \rho_{\mathrm{up}}`, a clipped face ratio at the end of
+its interval, the carrier's clipped flux. The derivatives divide by the
+carrier's face values and flux, so they grow, and their round-off with them,
+where the carrier is small.
+
+.. code-block:: cpp
+
+   // i_X alpha with the carrier rho an argument of the graph (differentiable in all three).
+   const Expr X = Expr::argument(XS), a = Expr::argument(V), rho = Expr::argument(V);
+   const auto G = ComposedOperator::create({ipm->with_carrier(X, a, rho)}, {X, a, rho});
+
+.. code-block:: python
+
+   G = dl.ComposedOperator(ipm.with_carrier(X, a, rho), [X, a, rho])
+
 .. code-block:: cpp
 
    const auto E = ip->frozen_extrusion();             // E(s, omega; w, beta)
@@ -460,9 +511,8 @@ exterior values included (the second derivative of
 derivatives with nonlinear reconstructions (their cut-cell nodes on
 bounded grids included) are twice differentiable where the first
 derivatives in the form and the side are: pencil, block, directional and
-sector stencils (the sign switch on blocks), face bounds on pencils, no
-epsilon of ``EpsilonScale::DomainMean``, reference state or mixing
-ratio. Block stencils resolve ``EpsilonScale::Auto`` to the domain mean, so
+sector stencils (the sign switch on blocks), face bounds and mixing ratios
+on pencils, no epsilon of ``EpsilonScale::DomainMean`` or reference state. Block stencils resolve ``EpsilonScale::Auto`` to the domain mean, so
 set ``epsilon_scale`` to ``Fixed`` there for derivatives in the form.
 
 .. code-block:: cpp
