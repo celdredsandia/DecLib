@@ -832,10 +832,11 @@ Done when: WENO5 measures fifth order for every degree in
 
 - Boundary data are differentiable inputs through the operators whose
   transposes carry the data parts (the exterior derivatives, the Hodge
-  stars, the cup products, `TriskW` and `TriskQ`); the transport kernels,
-  which read exterior values and natural data in their stencils, refuse
-  an exact derivative in data that depend on a leaf (see "Differentiable
-  operators" below).
+  stars, the cup products, `TriskW` and `TriskQ`, the interior product and
+  Lie derivatives on pencil stencils, the skew-symmetric Lie derivative and
+  `impose_inflow`); the transport kernels on block stencils, with mixing
+  ratios, reference states or face bounds refuse an exact derivative in
+  data that depend on a leaf (see "Differentiable operators" below).
 - The TRiSK closures (`TriskWallClosure`, `TriskOpenBoundary`) are not
   graph nodes yet: they write natural data that `d`, `TriskW` and `TriskQ`
   read downstream. As nodes they become composites whose outputs are
@@ -905,8 +906,9 @@ GEMINA-DEC's time stepping. Derivative graphs (`tangent`, `adjoint`),
 composed functionals, bilinear transposes, the exact first derivatives
 of the reconstruction weights, the data parts of tangents and covectors
 (natural boundary data, exterior values and essential data as inputs
-through the exterior derivatives, the Hodge stars, the cup products and
-the TRiSK operators, `essential_data`, `constrained_residual`), the report of exactness
+through the exterior derivatives, the Hodge stars, the cup products, the
+TRiSK operators and the transport kernels on pencil stencils with
+`impose_inflow`, `essential_data`, `constrained_residual`), the report of exactness
 (`DerivativeQuality`, `differentiability`, `derivative_quality`), the
 `Piecewise` linearization kind, the derivative operators of
 `ComposedOperator`, the checks `check_adjoint` and
@@ -935,16 +937,12 @@ plan's order of work:
   and carrier value would be cheaper), and
   the derivative in the side of a smooth upwind switch on block stencils
   (their correction reads the switch at the face);
-- natural boundary data, exterior values and essential data as
-  differentiable inputs: the data parts of tangents and covectors, the
-  transposes of the exterior derivatives with data, the data contract,
-  `essential_data` and `constrained_residual`, and the transposes with
-  the data parts of the stars, the cup products and the TRiSK operators
-  are done; left are the exterior values in the transport kernels (the
-  extrusion interior product and Lie derivatives, the derivative of
-  `impose_inflow` in its inflow data, and with them the second
-  derivatives of the interior product in pairs with the vector field for
-  forms with exterior values);
+- the data parts that the transport kernels still keep out of their
+  derivatives: exterior values on block stencils, with mixing ratios,
+  reference states and face bounds, in the cut-cell interior derivative
+  of `k < n` forms and the adjoint interior product, in the second
+  derivatives of the interior product in pairs with the vector field, and
+  in the lowering of linearizations to the frozen extrusion node;
 - material coefficients of the diagonal Hodge star and scalar parameters
   (`GlobalSpace`) as inputs;
 - a worked inverse problem and a benchmark.

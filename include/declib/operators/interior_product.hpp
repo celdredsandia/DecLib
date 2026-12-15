@@ -1298,12 +1298,16 @@ public:
      * \f$(X, \alpha - \alpha_{\mathrm{ref}})\f$, and applied to \f$\alpha\f$ it gives
      * `apply(X, alpha)` minus linearization_lift(). It follows later changes of
      * \f$\alpha\f$ and of the reference.
+     *
+     * Where \f$\alpha\f$ has exterior values, those of its input are data, read with the same weights (on
+     * pencil stencils, see has_data_derivative()); its matrix holds the part linear in the owned values.
      */
     [[nodiscard]] OpPtr linearization(const Form& X, const Form& alpha) const;
 
     /**
-     * @brief `apply(X, alpha)` minus `linearization(X, alpha)` applied to \f$\alpha\f$: the constant part of
-     *        the frozen affine map \f$\beta \mapsto i_X \beta\f$, for Picard iterations.
+     * @brief `apply(X, alpha)` minus `linearization(X, alpha)` applied to the owned values of \f$\alpha\f$
+     *        (without its data): the constant part of the frozen affine map \f$\beta \mapsto i_X \beta\f$,
+     *        for Picard iterations.
      *
      * With a reference state it is \f$i_X^{\mathrm{centered}} \alpha_{\mathrm{ref}}\f$ minus the frozen
      * reconstruction of \f$\alpha_{\mathrm{ref}}\f$, plus the contribution of the exterior values; without
@@ -1457,8 +1461,19 @@ public:
     [[nodiscard]] const SpacePtr& right() const noexcept override;
     [[nodiscard]] const SpacePtr& range() const noexcept override;
     void apply(const Form& X, const Form& alpha, Form& out) const override;
-    /// @brief True: the extrusion reads the natural boundary data and the exterior values (inflow data) of its arguments.
+    /// @brief True: the extrusion reads the exterior values (inflow data) of its arguments.
     [[nodiscard]] bool reads_data(int) const noexcept override { return true; }
+    /**
+     * @brief True if the derivatives in either argument carry the exterior values: on pencil stencils without a
+     *        mixing ratio, a reference state or a face bound.
+     *
+     * The derivatives read the exterior values of a direction as data where the point has them (those of
+     * \f$\alpha\f$ in the reconstruction, those of \f$X\f$ on the velocity stencils that read them), and
+     * their transposes return the exterior part of the covector, so that inflow data and the vector field
+     * outside the domain are differentiable inputs. Elsewhere a graph that differentiates through exterior values
+     * throws TypeError (Linearization::Approximate freezes them).
+     */
+    [[nodiscard]] bool has_data_derivative(int s) const noexcept override;
     [[nodiscard]] std::string name() const override;
 
 private:
@@ -1467,6 +1482,8 @@ private:
     [[nodiscard]] bool limited_derivative(int s) const noexcept;
     // True for a face bound on block stencils with a nonlinear scheme.
     [[nodiscard]] bool block_bound() const noexcept;
+    // fix_right(alpha), at the vector field X when it has exterior values (the velocity stencils that read them).
+    [[nodiscard]] OpPtr fix_right_at(const Form& alpha, const Form* X) const;
     InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
                     MixingRatio mixing_ratio, ReferenceState reference = {});
 

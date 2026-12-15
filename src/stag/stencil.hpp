@@ -42,6 +42,10 @@ struct StencilOp {
     // ghosted box of `xloc`, and zero the others (unscaled stencils only).
     void apply_ghosted(DM xdm, Vec xloc, DM ydm, Vec yloc) const;
 
+    // The transpose of apply_ghosted(): adds S^T y to the local `xloc` from every ghosted entry of `yloc` whose
+    // stencil stays inside the ghosted box of `xloc` (unscaled stencils only).
+    void apply_ghosted_transpose(DM ydm, Vec yloc, DM xdm, Vec xloc) const;
+
     // y = S x on global forms.
     void apply(const Form& x, Form& y) const;
 

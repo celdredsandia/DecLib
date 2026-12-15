@@ -987,7 +987,7 @@ machines with fewer cores.
    natural data summed over two paths; ``with_exterior_values`` with the
    data as a leaf; ``with_natural_values`` as an affine node; the
    ``TypeError`` (exact) and frozen data (approximate) when an interior
-   product reads data that depend on a leaf; and ``constrained_residual``
+   product on block stencils reads data that depend on a leaf; and ``constrained_residual``
    against the residual of ``NonlinearSolver`` (zero at its solution, equal
    at constrained iterates, ``x - g`` off the constraint, adjoint in the
    essential data) with ``essential_data``. Every degree hosted on the dual
@@ -1000,7 +1000,18 @@ machines with fewer cores.
    and derived corners), ``TriskQ`` (wall rule, slot coefficients, slot
    fluxes) and ``TriskW`` with open faces; and the derivative and adjoint
    of ``d`` after the forward collocation star, which writes the data that
-   ``d`` reads.
+   ``d`` reads. The exterior values in transport, on grids with walls in 1D
+   and 2D, both mappings (tangent and adjoint graphs dual with the data
+   parts, the output depending on the data, Taylor remainders): the
+   interior product with the inflow data of the form as a leaf (upwind,
+   centered, WENO3, WENO5), in the vector field with its natural data and
+   exterior values (both orientations of the form), the Lie derivative of
+   densities (cut-cell inflow pieces), the frozen extrusion node with every
+   input and its data a leaf (value and both transposes, smooth switch),
+   the SAT and strong inflow of the skew-symmetric Lie derivative and
+   ``impose_inflow``, the Hessian of the interior product in the inflow
+   data (second-order Taylor), and the ``TypeError`` with a reference
+   state, a mixing ratio or a face bound.
 ``test_multi.cpp``
    Multi-form spaces and block operators: components as zero-copy views of
    the monolithic vector (writes in both directions, cached norms and ghost

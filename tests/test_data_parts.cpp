@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "operator_contract.hpp"
+#include "recon_spec.hpp"
 
 #include "declib/operators/boundary_nodes.hpp"
 #include "declib/operators/derived.hpp"
@@ -16,6 +17,7 @@
 #include "declib/operators/exterior_derivative.hpp"
 #include "declib/operators/hodge_star.hpp"
 #include "declib/operators/interior_product.hpp"
+#include "declib/operators/skew.hpp"
 #include "declib/operators/trisk.hpp"
 #include "declib/operators/wedge.hpp"
 #include "declib/solvers/nonlinear_solver.hpp"
@@ -349,43 +351,46 @@ TEST(DataParts, NaturalValuesAreAffine)
 
 TEST(DataParts, ReadersWithoutDataDerivativesAreRefused)
 {
-    // The interior product reads the natural data of its form and has no
-    // derivative in them (exterior values in transport: the next step):
-    // the exact derivative in g is refused, naming the node; the approximate
-    // one freezes the data.
-    const auto M = manifold(grids[1], GridMapping::straight_on_primal());
-    const int n = 2;
-    const auto XS = M->space(n - 1, Orientation::Twisted);
-    const auto V = hosted(M, 1, false);
-    const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::upwind());
+    // An interior product on block stencils reads the exterior values of its form and has no derivative in
+    // them: the exact derivative in e is refused, naming the node; the approximate one freezes the data.
+    const auto M = test::make_manifold(2, 8, false, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 4);
+    const auto XS = M->space(1, Orientation::Twisted), V = M->space(2, Orientation::Twisted);
+    ExtrusionScheme::Options o;
+    test::apply_recon_spec("weno:5:jiang_shu:eps=1e-6", o);
+    o.stencil = ExtrusionStencil::Block;
+    const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
+    ASSERT_FALSE(ip->has_data_derivative(1));
     const Form Xf = test::random_form(XS);
     const Expr X = Expr::parameter(Xf, "X");
-    const Expr a = Expr::argument(V, "a"), g = Expr::argument(V->boundary_space(), "g");
-    const Expr y = (*ip)(X, with_boundary_values(a, g));
+    const Expr a = Expr::argument(V, "a"), e = Expr::argument(V, "e");
+    const Expr y = (*ip)(X, with_exterior_values(a, e));
     const Expr w = Expr::argument(ip->range(), "w");
     try {
-        (void)adjoint(y, w, {g});
+        (void)adjoint(y, w, {e});
         ADD_FAILURE() << "no TypeError";
-    } catch (const TypeError& e) {
-        EXPECT_NE(std::string(e.what()).find(ip->name()), std::string::npos) << e.what();
+    } catch (const TypeError& err) {
+        EXPECT_NE(std::string(err.what()).find(ip->name()), std::string::npos) << err.what();
     }
-    EXPECT_THROW((void)tangent(y, {{g, Expr::argument(V->boundary_space(), "dg")}}), TypeError);
-    const auto G = ComposedOperator::create(y, {a, g}, "ip with g");
+    EXPECT_THROW((void)tangent(y, {{e, Expr::argument(V, "de")}}), TypeError);
+    EXPECT_THROW((void)tangent(y, {{e, Expr::argument(V, "de")}}, Linearization::Piecewise), TypeError);
+    const auto G = ComposedOperator::create(y, {a, e}, "ip with e");
     MultiForm P(G->domains());
     P[0] = test::random_form(V);
-    P[1] = test::random_form(V->boundary_space());
+    P[1] = test::random_form(V);
+    give_exterior_values(P[1], 0.4);
     EXPECT_THROW((void)G->jacobian(P, Linearization::Exact), TypeError);
-    // Approximate: no derivative in g.
+    // Approximate: no derivative in e.
     const auto J = G->jacobian(P, Linearization::Approximate);
     MultiForm Vd(G->domains()), Y(G->ranges());
-    Vd[1] = test::random_form(V->boundary_space());
+    Vd[1] = V->zeros();
+    give_exterior_values(Vd[1], 0.9);
     J->apply(Vd, Y);
     EXPECT_EQ(Y[0].norm_max(), 0);
-    const auto Aa = ComposedOperator::create(adjoint(y, w, {a, g}, Linearization::Approximate), {a, g, w});
-    Form za = V->zeros(), zg = V->boundary_space()->zeros();
+    const auto Aa = ComposedOperator::create(adjoint(y, w, {a, e}, Linearization::Approximate), {a, e, w});
+    Form za = V->zeros(), ze = V->zeros();
     const Form wf = test::random_form(ip->range());
-    Aa->apply({&P[0], &P[1], &wf}, {&za, &zg});
-    EXPECT_EQ(zg.norm_max(), 0);
+    Aa->apply({&P[0], &P[1], &wf}, {&za, &ze});
+    EXPECT_EQ(PetscRealPart(ze.data_dot(ze)), 0);
 }
 
 TEST(DataParts, ConstrainedResidualMatchesTheSolver)
@@ -647,4 +652,330 @@ TEST(DataParts, TriskOperatorsTakeBoundaryData)
                 check_data_leaf((*W)(with_boundary_values(F, gF)), F, gF, W->range(), true);
             }
         }
+}
+
+// Exterior values (inflow data) in the transport kernels: the interior product on pencil stencils, the cut cells
+// of the Lie derivative of densities, the frozen extrusion node, the SAT forcing and the strong inflow condition
+// of SkewLieDerivative take them as differentiable inputs.
+namespace {
+
+std::shared_ptr<const ExtrusionScheme> extrusion(const std::string& spec)
+{
+    ExtrusionScheme::Options o;
+    test::apply_recon_spec(spec, o);
+    return ExtrusionScheme::create(o);
+}
+
+std::shared_ptr<const DiscreteManifold> open_grid(int n, const GridMapping& m)
+{
+    return test::make_manifold(n, n == 1 ? 16 : 8, false, m, 1, PETSC_COMM_WORLD, 4);
+}
+
+// A smooth positive field.
+void smooth(std::span<const Real> x, std::span<Scalar> v, Real p)
+{
+    Real s = 1;
+    for (std::size_t q = 0; q < x.size(); ++q) s += 0.3 * std::sin(2 * test::pi * (x[q] + 0.13 * q + p));
+    for (auto& c : v) c = s;
+}
+
+// Smooth positive values plus small noise, with smooth positive exterior values: the upwind sides (fluxes) and
+// the active branches do not change under small steps.
+Form positive(const SpacePtr& V, Real p, bool exterior = true)
+{
+    Form a = test::from_components(V, [p](std::span<const Real> x, std::span<Scalar> v) { smooth(x, v, p); });
+    Form r = test::random_form(V);
+    a.axpy(0.02, r);
+    if (exterior)
+        a.set_exterior_values([p](std::span<const Real> x, std::span<Scalar> v) { smooth(x, v, p + 0.3); },
+                              test::components_kind(*V));
+    return a;
+}
+
+// Random owned values and random-phase exterior values (a direction or a covector with data).
+Form with_exterior(const SpacePtr& V, Real p)
+{
+    Form v = test::random_form(V);
+    give_exterior_values(v, p);
+    return v;
+}
+
+// y of the leaves at the point p along the directions v: the tangent and adjoint graphs (kind) are dual with the
+// data parts, the output depends on the data of the leaves (unless !reads_data), and the Taylor remainders of
+// y along v fall as h^2 (at round-off where y is linear). Returns the squared data part of the covectors.
+Real check_leaves(const Expr& y, const std::vector<Expr>& leaves, const std::vector<const Form*>& p,
+                  const std::vector<const Form*>& v, Linearization kind, bool linear, bool reads_data = true)
+{
+    const SpacePtr R = y.space();
+    std::vector<std::pair<Expr, Expr>> dirs;
+    std::vector<Expr> targs = leaves;
+    for (std::size_t i = 0; i < leaves.size(); ++i) {
+        const Expr d = Expr::argument(leaves[i].space(), "d" + std::to_string(i));
+        dirs.emplace_back(leaves[i], d);
+        targs.push_back(d);
+    }
+    const auto T = ComposedOperator::create(tangent(y, dirs, kind), targs, "tangent");
+    std::vector<const Form*> tin = p;
+    tin.insert(tin.end(), v.begin(), v.end());
+    Form yt = R->zeros();
+    T->apply(tin, yt);
+    const Expr we = Expr::argument(R, "w");
+    std::vector<Expr> aargs = leaves;
+    aargs.push_back(we);
+    const auto A = ComposedOperator::create(adjoint(y, we, leaves, kind), aargs, "adjoint");
+    Form w = test::random_form(R);
+    give_exterior_values(w, 0.61);
+    std::vector<const Form*> ain = p;
+    ain.push_back(&w);
+    std::vector<Form> z;
+    for (const Expr& l : leaves) z.push_back(l.space()->zeros());
+    std::vector<Form*> zp;
+    for (Form& f : z) zp.push_back(&f);
+    A->apply(ain, zp);
+    Scalar rhs = 0;
+    std::vector<Real> sizes = {full_norm(yt) * full_norm(w)};
+    for (std::size_t i = 0; i < leaves.size(); ++i) {
+        rhs += full_dot(*v[i], z[i]);
+        sizes.push_back(full_norm(*v[i]) * full_norm(z[i]));
+    }
+    EXPECT_NEAR(PetscRealPart(full_dot(yt, w)), PetscRealPart(rhs), 10 * tol_of(sizes)) << "tangents and covectors";
+    Real data = 0;
+    for (const Form& f : z) data += PetscRealPart(f.data_dot(f));
+    if (reads_data) EXPECT_GT(data, 1e-16) << "the output depends on the data";
+    // Taylor along v.
+    const auto G = ComposedOperator::create(y, leaves, "G");
+    Form y0 = R->zeros();
+    G->apply(p, y0);
+    const Real scale = std::max<Real>(1, full_norm(y0));
+    std::vector<Real> r;
+    for (Real h : {1e-3, 1e-4}) {
+        std::vector<Form> ph;
+        for (std::size_t i = 0; i < p.size(); ++i) {
+            ph.push_back(p[i]->copy());
+            ph.back().axpy(h, *v[i]);
+            ph.back().add_data(h, *v[i]);
+        }
+        std::vector<const Form*> pp;
+        for (const Form& f : ph) pp.push_back(&f);
+        Form yh = R->zeros();
+        G->apply(pp, yh);
+        Form t = yt.copy();
+        t.scale(h);
+        t.scale_data(h);
+        r.push_back(full_norm(full_diff(full_diff(yh, y0), t)));
+    }
+    if (linear)
+        EXPECT_LT(r[0], 1e-11 * scale) << "Taylor (linear)";
+    else
+        EXPECT_TRUE(r[1] < 1e-11 * scale || r[0] / r[1] > 30) << "Taylor " << r[0] << " " << r[1];
+    return data;
+}
+
+const std::pair<GridMapping, const char*> open_mappings[] = {{GridMapping::straight_on_primal(), "straight_on_primal"},
+                                                             {GridMapping::twisted_on_primal(), "twisted_on_primal"}};
+
+} // namespace
+
+TEST(DataParts, InteriorProductTakesInflowData)
+{
+    // i_X alpha with alpha's exterior values a leaf (with_exterior_values()), on pencil stencils: the
+    // reconstruction reads them in its weights and densities, on cut dual cells too.
+    for (int n = 1; n <= 2; ++n)
+        for (const auto& [mapping, mname] : open_mappings)
+            for (const char* spec : {"upwind", "centered", "weno:5:jiang_shu:eps=1e-6", "weno:3:jiang_shu:eps=1e-6"}) {
+                const auto M = open_grid(n, mapping);
+                const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(n, Orientation::Twisted);
+                SCOPED_TRACE(std::to_string(n) + "D " + mname + " " + spec);
+                const auto ip = InteriorProduct::create(XS, V, extrusion(spec));
+                ASSERT_TRUE(ip->has_data_derivative(1));
+                const Form X = positive(XS, 0.1);
+                const Expr x = Expr::argument(V, "x"), e = Expr::argument(V, "e");
+                const Expr y = (*ip)(Expr::parameter(X, "X"), with_exterior_values(x, e));
+                const Form px = positive(V, 0.4, false), pe = positive(V, 0.7);
+                const Form vx = test::random_form(V), ve = with_exterior(V, 0.2);
+                const bool linear = std::string(spec) == "upwind" || std::string(spec) == "centered";
+                check_leaves(y, {x, e}, {&px, &pe}, {&vx, &ve}, Linearization::Exact, linear);
+            }
+}
+
+TEST(DataParts, InteriorProductTakesTheVelocityOutside)
+{
+    // i_X alpha in X, with the data of X (the velocity at walls, its natural data, and beside the walls, its
+    // exterior values) in the point and the directions: the velocity samples at wall faces and beside the
+    // walls read them, and the derivative in X (the active branch of the upwind sides) carries them.
+    for (int n = 1; n <= 2; ++n) {
+        Real data = 0;
+        for (const auto& [mapping, mname] : open_mappings)
+            for (Orientation o : {Orientation::Straight, Orientation::Twisted})
+                for (const char* spec : {"centered", "upwind", "weno:5:jiang_shu:eps=1e-6"}) {
+                    const auto M = open_grid(n, mapping);
+                    const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(n, o);
+                    SCOPED_TRACE(std::to_string(n) + "D " + mname + " " + name_of(V, grids[n == 1 ? 0 : 1]) + " " + spec);
+                    const auto ip = InteriorProduct::create(XS, V, extrusion(spec));
+                    const Form alpha = positive(V, 0.4);
+                    const Expr x = Expr::argument(XS, "X");
+                    const Expr y = (*ip)(x, Expr::parameter(alpha, "alpha"));
+                    Form px = positive(XS, 0.1), vx = with_exterior(XS, 0.3);
+                    give_natural_data(px, 0.7);
+                    give_natural_data(vx, 0.25);
+                    data += check_leaves(y, {x}, {&px}, {&vx}, Linearization::Piecewise,
+                                         std::string(spec) == "centered", false);
+                }
+        EXPECT_GT(data, 1e-16) << n << "D: the output depends on the data of X";
+    }
+}
+
+TEST(DataParts, LieDerivativeTakesInflowData)
+{
+    // L_X alpha of a density (a twisted n-form): hosted on the dual complex its cut cells take the inflow pieces
+    // of the boundary fluxes from the inflow data, a linear part the Jacobian adds.
+    for (int n = 1; n <= 2; ++n)
+        for (const auto& [mapping, mname] : open_mappings)
+            for (const char* spec : {"upwind", "weno:5:jiang_shu:eps=1e-6"}) {
+                const auto M = open_grid(n, mapping);
+                const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(n, Orientation::Twisted);
+                SCOPED_TRACE(std::to_string(n) + "D " + mname + " " + spec);
+                const Form X = positive(XS, 0.1, false);
+                const auto L = LieDerivative::create(X, V, extrusion(spec));
+                ASSERT_TRUE(L->has_data_derivative());
+                const Expr x = Expr::argument(V, "x"), e = Expr::argument(V, "e");
+                const Expr y = (*L)(with_exterior_values(x, e));
+                const Form px = positive(V, 0.4, false), pe = positive(V, 0.7);
+                const Form vx = test::random_form(V), ve = with_exterior(V, 0.2);
+                check_leaves(y, {x, e}, {&px, &pe}, {&vx, &ve}, Linearization::Exact, std::string(spec) == "upwind");
+            }
+}
+
+TEST(DataParts, FrozenExtrusionNodeTakesData)
+{
+    // E(s, omega; w, beta): the exterior values of s and omega set the sides, stencils and weights, those of w
+    // and beta are data there; every input with its data a leaf, for the value and the two transposes.
+    for (int n = 1; n <= 2; ++n)
+        for (const auto& [mapping, mname] : open_mappings)
+            for (FrozenExtrusionPart part : {FrozenExtrusionPart::Value, FrozenExtrusionPart::TransposeInVelocity,
+                                             FrozenExtrusionPart::TransposeInForm}) {
+                const auto M = open_grid(n, mapping);
+                const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(n, Orientation::Twisted);
+                SCOPED_TRACE(std::to_string(n) + "D " + mname + " part " + std::to_string(static_cast<int>(part)));
+                ExtrusionScheme::Options o;
+                test::apply_recon_spec("weno:5:jiang_shu:eps=1e-6", o);
+                o.upwind_switch = UpwindSwitch::Tanh;
+                o.switch_width = 0.5;
+                const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
+                const NaryPtr E = ip->frozen_extrusion(part);
+                std::vector<Expr> leaves, in;
+                std::vector<Form> pts, dirs;
+                for (int i = 0; i < 4; ++i) {
+                    const SpacePtr S = E->input(i);
+                    const Expr a = Expr::argument(S, "a" + std::to_string(i)), d = Expr::argument(S, "e" + std::to_string(i));
+                    const bool data = S->same_type_as(*XS) || S->same_type_as(*V);
+                    leaves.push_back(a);
+                    pts.push_back(positive(S, 0.1 * i, false));
+                    dirs.push_back(test::random_form(S));
+                    if (!data) {
+                        in.push_back(a);
+                        continue;
+                    }
+                    leaves.push_back(d);
+                    pts.push_back(positive(S, 0.1 * i + 0.05));
+                    dirs.push_back(with_exterior(S, 0.2 * i));
+                    in.push_back(with_exterior_values(a, d));
+                }
+                std::vector<const Form*> p, v;
+                for (std::size_t i = 0; i < pts.size(); ++i) {
+                    p.push_back(&pts[i]);
+                    v.push_back(&dirs[i]);
+                }
+                // The last leaf is the data of beta (value), of beta (velocity transpose) or of w (form transpose).
+                check_leaves((*E)(in), leaves, p, v, Linearization::Exact, false);
+            }
+}
+
+TEST(DataParts, SkewInflowDataAreLinearInputs)
+{
+    // The SAT forcing and the strong inflow condition are linear in the inflow data on the cells in the
+    // boundary planes.
+    for (int n = 1; n <= 2; ++n)
+        for (SkewInflow inflow : {SkewInflow::Sat, SkewInflow::Strong}) {
+            SCOPED_TRACE(std::to_string(n) + "D " + (inflow == SkewInflow::Sat ? "SAT" : "strong"));
+            const auto M = open_grid(n, GridMapping::straight_on_primal());
+            const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(0, Orientation::Straight);
+            const Form X = positive(XS, 0.1, false);
+            const auto L = SkewLieDerivative::create(X, V, ExtrusionScheme::centered(), inflow);
+            const Expr x = Expr::argument(V, "x"), e = Expr::argument(V, "e");
+            const Expr a = with_exterior_values(x, e);
+            const Expr y = inflow == SkewInflow::Sat ? (*L)(a) : (*L)(impose_inflow(L, a));
+            const Form px = positive(V, 0.4, false), pe = positive(V, 0.7);
+            const Form vx = test::random_form(V), ve = with_exterior(V, 0.2);
+            check_leaves(y, {x, e}, {&px, &pe}, {&vx, &ve}, Linearization::Exact, true);
+            if (inflow == SkewInflow::Strong)
+                check_leaves(impose_inflow(L, a), {x, e}, {&px, &pe}, {&vx, &ve}, Linearization::Exact, true);
+        }
+}
+
+TEST(DataParts, SecondDerivativesInInflowData)
+{
+    // The Hessian of i_X alpha in the inflow data (the weights read them): the tangent of the adjoint graph
+    // in e is the derivative of the adjoint (a second-order Taylor test with the data parts).
+    for (int n = 1; n <= 2; ++n)
+        for (const auto& [mapping, mname] : open_mappings) {
+            const auto M = open_grid(n, mapping);
+            const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(n, Orientation::Twisted);
+            SCOPED_TRACE(std::to_string(n) + "D " + mname);
+            const auto ip = InteriorProduct::create(XS, V, extrusion("weno:5:jiang_shu:eps=1e-6"));
+            const Form X = positive(XS, 0.1);
+            const Expr x = Expr::argument(V, "x"), e = Expr::argument(V, "e"), w = Expr::argument(ip->range(), "w");
+            const Expr y = (*ip)(Expr::parameter(X, "X"), with_exterior_values(x, e));
+            const Expr ze = adjoint(y, w, {x, e})[1];
+            const Expr de = Expr::argument(V, "de");
+            const auto Z = ComposedOperator::create(ze, {x, e, w}, "adjoint in e");
+            const auto H = ComposedOperator::create(tangent(ze, {{e, de}}), {x, e, w, de}, "Hessian in e");
+            const Form px = positive(V, 0.4, false), pe = positive(V, 0.7), ve = with_exterior(V, 0.2);
+            const Form pw = test::random_form(ip->range());
+            Form z0 = V->zeros(), hz = V->zeros();
+            Z->apply({&px, &pe, &pw}, z0);
+            H->apply({&px, &pe, &pw, &ve}, hz);
+            EXPECT_GT(PetscRealPart(hz.data_dot(hz)), 1e-16) << "the weights read the data";
+            std::vector<Real> r;
+            for (Real h : {1e-3, 1e-4}) {
+                Form eh = pe.copy();
+                eh.add_data(h, ve);
+                Form zh = V->zeros();
+                Z->apply({&px, &eh, &pw}, zh);
+                Form t = hz.copy();
+                t.scale(h);
+                t.scale_data(h);
+                r.push_back(full_norm(full_diff(full_diff(zh, z0), t)));
+            }
+            EXPECT_TRUE(r[1] < 1e-11 * std::max<Real>(1, full_norm(z0)) || r[0] / r[1] > 30)
+                << "Taylor " << r[0] << " " << r[1];
+        }
+}
+
+TEST(DataParts, TransportWithoutDataDerivativesIsRefused)
+{
+    // A reference state (deviations of owned values), a mixing ratio (its carrier's data) and a face bound (the
+    // clip's term) keep the derivatives in owned values: a graph that differentiates through the inflow data
+    // throws, and Linearization::Approximate freezes them.
+    const auto M = open_grid(1, GridMapping::twisted_on_primal());
+    const auto XS = M->space(0, Orientation::Twisted), V = M->space(1, Orientation::Twisted);
+    const Form X = positive(XS, 0.1), ref = positive(V, 0.2), rho = positive(V, 0.3);
+    ExtrusionScheme::Options o;
+    test::apply_recon_spec("weno:5:jiang_shu:eps=1e-6", o);
+    ExtrusionScheme::Options ob = o;
+    ob.bound = FaceBound::Positive;
+    const std::shared_ptr<const InteriorProduct> ips[] = {
+        InteriorProduct::create(XS, V, ExtrusionScheme::create(o), ReferenceState{&ref}),
+        InteriorProduct::create(XS, V, ExtrusionScheme::create(o), MixingRatio{&rho}),
+        InteriorProduct::create(XS, V, ExtrusionScheme::create(ob))};
+    for (const auto& ip : ips) {
+        SCOPED_TRACE(ip->name());
+        EXPECT_FALSE(ip->has_data_derivative(0));
+        EXPECT_FALSE(ip->has_data_derivative(1));
+        const Expr x = Expr::argument(V, "x"), e = Expr::argument(V, "e");
+        const Expr y = (*ip)(Expr::parameter(X, "X"), with_exterior_values(x, e));
+        const Expr d = Expr::argument(V, "d");
+        EXPECT_THROW((void)tangent(y, {{e, d}}, Linearization::Piecewise), TypeError);
+        EXPECT_NO_THROW((void)tangent(y, {{e, d}}, Linearization::Approximate));
+    }
 }

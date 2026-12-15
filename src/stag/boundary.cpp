@@ -534,10 +534,14 @@ PetscErrorCode destroy_outside(void* ctx)
     return PETSC_SUCCESS;
 }
 
-const OutsideCells& outside_cells(DM dm)
+// With `plane`, also the cells inside the domain that lie in a boundary plane (index 0 or N along a bounded axis
+// on which the stratum is not stored: dual cells cut by the boundary, primal cells in it), which hold exterior
+// values too (Form::set_exterior_values()).
+const OutsideCells& outside_cells(DM dm, bool plane = false)
 {
     void* ctx = nullptr;
-    DECLIB_PETSC(PetscObjectContainerQuery(reinterpret_cast<PetscObject>(dm), "declib_outside_cells", &ctx));
+    const char* key = plane ? "declib_exterior_cells" : "declib_outside_cells";
+    DECLIB_PETSC(PetscObjectContainerQuery(reinterpret_cast<PetscObject>(dm), key, &ctx));
     if (ctx) return *static_cast<const OutsideCells*>(ctx);
     auto* oc = new OutsideCells;
     const GridSides g = grid_sides(dm);
@@ -570,6 +574,9 @@ const OutsideCells& outside_cells(DM dm)
                     PetscInt gidx[3] = {0, 0, 0};
                     for (int a = 0; a < n; ++a) {
                         if (inside(g, st, a, idx[a])) {
+                            if (plane && !g.periodic[a] && !((st >> a) & 1u) &&
+                                (idx[a] == 0 || idx[a] == static_cast<int>(g.N[a])))
+                                out = true;
                             if (idx[a] < own.lo[a] || idx[a] >= own.hi[a]) canon = false;
                         } else {
                             out = true;
@@ -604,16 +611,16 @@ const OutsideCells& outside_cells(DM dm)
         DECLIB_PETSC(ISDestroy(&from));
         DECLIB_PETSC(ISDestroy(&to));
     }
-    DECLIB_PETSC(PetscObjectContainerCompose(reinterpret_cast<PetscObject>(dm), "declib_outside_cells", oc,
-                                             destroy_outside));
+    DECLIB_PETSC(PetscObjectContainerCompose(reinterpret_cast<PetscObject>(dm), key, oc, destroy_outside));
     return *oc;
 }
 
 } // namespace
 
-void fold_outside(DM dm, Vec local)
+namespace {
+
+void fold_cells(const OutsideCells& oc, Vec local)
 {
-    const OutsideCells& oc = outside_cells(dm);
     PetscScalar* l;
     if (oc.copies) {
         PetscScalar* s;
@@ -635,9 +642,15 @@ void fold_outside(DM dm, Vec local)
     }
 }
 
-void outside_canonical(DM dm, Vec dst, Vec src)
+} // namespace
+
+void fold_outside(DM dm, Vec local) { fold_cells(outside_cells(dm), local); }
+
+void fold_exterior(DM dm, Vec local) { fold_cells(outside_cells(dm, true), local); }
+
+void outside_canonical(DM dm, Vec dst, Vec src, bool plane)
 {
-    const OutsideCells& oc = outside_cells(dm);
+    const OutsideCells& oc = outside_cells(dm, plane);
     PetscScalar* d;
     const PetscScalar* v;
     DECLIB_PETSC(VecGetArray(dst, &d));
@@ -647,9 +660,9 @@ void outside_canonical(DM dm, Vec dst, Vec src)
     DECLIB_PETSC(VecRestoreArray(dst, &d));
 }
 
-Scalar outside_dot(DM dm, Vec a, Vec b)
+Scalar outside_dot(DM dm, Vec a, Vec b, bool plane)
 {
-    const OutsideCells& oc = outside_cells(dm);
+    const OutsideCells& oc = outside_cells(dm, plane);
     const PetscScalar *x, *y;
     DECLIB_PETSC(VecGetArrayRead(a, &x));
     DECLIB_PETSC(VecGetArrayRead(b, &y));
@@ -663,9 +676,9 @@ Scalar outside_dot(DM dm, Vec a, Vec b)
     return r;
 }
 
-void outside_axpy(DM dm, Vec y, Scalar alpha, Vec x)
+void outside_axpy(DM dm, Vec y, Scalar alpha, Vec x, bool plane)
 {
-    const OutsideCells& oc = outside_cells(dm);
+    const OutsideCells& oc = outside_cells(dm, plane);
     PetscScalar* l;
     const PetscScalar* v;
     DECLIB_PETSC(VecGetArray(y, &l));
@@ -675,9 +688,9 @@ void outside_axpy(DM dm, Vec y, Scalar alpha, Vec x)
     DECLIB_PETSC(VecRestoreArray(y, &l));
 }
 
-void outside_scale(DM dm, Vec y, Scalar alpha)
+void outside_scale(DM dm, Vec y, Scalar alpha, bool plane)
 {
-    const OutsideCells& oc = outside_cells(dm);
+    const OutsideCells& oc = outside_cells(dm, plane);
     PetscScalar* l;
     DECLIB_PETSC(VecGetArray(y, &l));
     for (PetscInt i : oc.loc) l[i] *= alpha;

@@ -350,8 +350,9 @@ public:
         return A;
     }
     PetscObjectState cache_key() const override { return inner_->cache_key() + faces_->get().state(); }
-    bool reads_boundary_data() const noexcept override { return true; }
-    bool reads_exterior_values() const noexcept override { return true; }
+    bool reads_boundary_data() const noexcept override { return inner_->reads_boundary_data(); }
+    bool reads_exterior_values() const noexcept override { return inner_->reads_exterior_values(); }
+    bool has_data_transpose() const noexcept override { return inner_->has_data_transpose(); }
     std::string name() const override { return "face-scaled " + inner_->name(); }
 
 private:
@@ -397,23 +398,28 @@ public:
     void apply(const Form& x, Form& y) const override
     {
         sync();
+        // In the exterior layout the exterior values of x are data, read as alpha's are.
         if (!ref_)
-            kernel_->apply(*X_, x, y, true, false, exterior_layout());
+            kernel_->apply(*X_, x, y, true, exterior_layout(), exterior_layout());
         else
             kernel_->apply_frozen(*X_, ref_, x, y, exterior_layout(), weights());
+        y.clear_data();
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
         sync();
+        // The covector's exterior part in the exterior layout (pencil stencils); no natural data.
         kernel_->apply_transpose_in_form(*X_, ref_, y, x, exterior_layout(), nullptr, weights());
+        x.clear_boundary_values();
     }
     Mat assemble(MatType type) const override
     {
         sync();
         return kernel_->assemble_in_form(*X_, ref_, type, exterior_layout(), weights());
     }
-    bool reads_boundary_data() const noexcept override { return true; }
     bool reads_exterior_values() const noexcept override { return true; }
+    // Pencil stencils without a mixing ratio, reference state or face bound (InteriorProduct::has_data_derivative()).
+    bool has_data_transpose() const noexcept override { return ip_->has_data_derivative(1); }
     std::string name() const override
     {
         return derivative_ ? "derivative of i_X in the form" : ref_ ? "linearized i_X" : "i_X";
@@ -491,6 +497,7 @@ public:
         sync();
         if (Xdir_) kernel_->apply_in_vector(*alpha_, x, y, Xdir_);
         else kernel_->apply(x, *alpha_, y, false, true);
+        y.clear_data();
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
@@ -502,8 +509,11 @@ public:
         sync();
         return kernel_->assemble_in_vector(*alpha_, type, Xdir_);
     }
+    // The velocity stencils read the natural data of x (the velocity at walls); with Xdir, on the stencils with
+    // exterior values where Xdir has them, those of x are data too. The transpose returns both parts.
     bool reads_boundary_data() const noexcept override { return true; }
     bool reads_exterior_values() const noexcept override { return true; }
+    bool has_data_transpose() const noexcept override { return ip_->has_data_derivative(0); }
     std::string name() const override { return "i_(.) alpha"; }
 
 protected:
@@ -543,6 +553,7 @@ public:
         check_args(x, y);
         if (dev_) (void)dev_->get();
         kernel_->apply_in_vector(*alpha_, x, y, Xdir_);
+        y.clear_data();
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
@@ -557,8 +568,11 @@ public:
         if (dev_) (void)dev_->get();
         return kernel_->assemble_in_vector(*alpha_, type, Xdir_);
     }
+    // The natural data of x (the velocity at walls), and on the stencils with exterior values where Xdir has
+    // them, those of x are data; the transpose returns both parts.
     bool reads_boundary_data() const noexcept override { return true; }
     bool reads_exterior_values() const noexcept override { return true; }
+    bool has_data_transpose() const noexcept override { return ip_->has_data_derivative(0); }
     std::string name() const override { return "i_(.) alpha (frozen)"; }
     // With the sign switch, E(Xdir, alpha; w, alpha) and its transpose in the velocity (a smooth switch adds the
     // derivative of the switch, which the node does not hold).
@@ -1305,7 +1319,8 @@ OpPtr InteriorProduct::exact_jacobian_right(const Form& X, const Form& alpha) co
     if (!has_exact_jacobian_right())
         throw TypeError(name() + "::exact_jacobian_right: the scheme is not differentiable in the form; use "
                                  "derivative_in_form() for the derivative of the active branch, or linearization()");
-    if (is_linear_in_right()) return fix_left(X);
+    // linearization(), not fix_left(): it reads cut dual cells as alpha's exterior values set them.
+    if (is_linear_in_right()) return linearization(X, alpha);
     return derivative_in_form(X, alpha);
 }
 
@@ -1535,7 +1550,7 @@ bool InteriorProduct::has_exact_jacobian_left() const noexcept
 
 OpPtr InteriorProduct::exact_jacobian_left(const Form& X, const Form& alpha) const
 {
-    if (scheme_->is_bilinear()) return fix_right(alpha);
+    if (scheme_->is_bilinear()) return fix_right_at(alpha, &X);
     if (!has_exact_jacobian_left())
         throw TypeError(name() + "::exact_jacobian_left: the derivative in the vector field is exact only for "
                                  "bilinear schemes and smooth upwind switches on pencil stencils (no face bound, "
@@ -1579,7 +1594,7 @@ OpPtr InteriorProduct::piecewise_jacobian_left(const Form& X, const Form& alpha)
 
 OpPtr InteriorProduct::approximate_jacobian_left(const Form& X, const Form& alpha) const
 {
-    if (scheme_->is_bilinear()) return fix_right(alpha);
+    if (scheme_->is_bilinear()) return fix_right_at(alpha, &X);
     require(X, vector_space_, name(), "vector field");
     require(alpha, form_space_, name(), "form");
     auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
@@ -1652,32 +1667,49 @@ OpPtr InteriorProduct::fix_left(const Form& X) const
                                             kernel_, X, nullptr);
 }
 
-OpPtr InteriorProduct::fix_right(const Form& alpha) const
+OpPtr InteriorProduct::fix_right(const Form& alpha) const { return fix_right_at(alpha, nullptr); }
+
+OpPtr InteriorProduct::fix_right_at(const Form& alpha, const Form* X) const
 {
     if (!scheme_->is_bilinear()) throw TypeError(name() + ": the scheme is not linear in the vector field");
     require(alpha, form_space_, name(), "form");
+    // At a vector field with exterior values: the velocity on the stencils that read them (those of the
+    // direction are data), as apply() samples it.
+    const Form* at = X && X->has_exterior_values() ? X : nullptr;
     auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
     if (kernel_reference_) {
         // The kernel adds the reference's face values to those of the deviation.
         auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
-        return std::make_shared<const InVectorOp>(self, kernel_, dev->form(), dev);
+        return std::make_shared<const InVectorOp>(self, kernel_, dev->form(), dev, at);
     }
-    if (!reference_.form) return std::make_shared<const InVectorOp>(self, kernel_, alpha);
+    if (!reference_.form) return std::make_shared<const InVectorOp>(self, kernel_, alpha, nullptr, at);
     if (!faces_) {
         // The deviation's part plus the reference's centered transport (with its own face order).
         auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
-        return std::make_shared<const InVectorOp>(self, kernel_, dev->form(), dev) +
-               std::make_shared<const InVectorOp>(self, reference_kernel_, *reference_.form);
+        return std::make_shared<const InVectorOp>(self, kernel_, dev->form(), dev, at) +
+               std::make_shared<const InVectorOp>(self, reference_kernel_, *reference_.form, nullptr, at);
     }
     // The centered scheme with a ratio reference or supplied faces: the deviation's part plus the face values
     // times the transport of the carrier (ratio) or of the unit density (supplied offset).
     auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
-    const OpPtr w = std::make_shared<const InVectorOp>(self, kernel_, dev->form(), dev);
+    const OpPtr w = std::make_shared<const InVectorOp>(self, kernel_, dev->form(), dev, at);
     const OpPtr ref = std::make_shared<const FaceScaledOp>(
-        reference_.carrier ? std::make_shared<const InVectorOp>(self, kernel_, *mixing_ratio_.carrier)
-                           : std::make_shared<const InVectorOp>(self, reference_kernel_, *faces_->unit()),
+        reference_.carrier ? std::make_shared<const InVectorOp>(self, kernel_, *mixing_ratio_.carrier, nullptr, at)
+                           : std::make_shared<const InVectorOp>(self, reference_kernel_, *faces_->unit(), nullptr, at),
         faces_);
     return w + ref;
+}
+
+bool InteriorProduct::has_data_derivative(int) const noexcept
+{
+    // The kernels carry the exterior values of directions and covectors on pencil stencils, without a mixing
+    // ratio (its carrier's data), a reference state (deviations of owned values) or a face bound (the clip's
+    // term reads owned values).
+    const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+    if (!e) return false;
+    const auto& o = e->options();
+    return o.stencil == ExtrusionStencil::Pencil && !mixing_ratio_.carrier && !reference_.form &&
+           o.bound == FaceBound::None;
 }
 
 OpPtr InteriorProduct::linearization(const Form& X, const Form& alpha) const
@@ -1702,7 +1734,10 @@ Form InteriorProduct::linearization_lift(const Form& X, const Form& alpha) const
     Form out = range_->zeros();
     apply(X, alpha, out);
     Form lin = range_->zeros();
-    linearization(X, alpha)->apply(alpha, lin);
+    // The linear part in the owned values: the operator reads the exterior values of its input as data.
+    Form a = alpha.copy();
+    a.clear_data();
+    linearization(X, alpha)->apply(a, lin);
     out.axpy(-1, lin);
     return out;
 }

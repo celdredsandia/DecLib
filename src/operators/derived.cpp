@@ -17,7 +17,9 @@
 #include "detail/mass_options.hpp"
 #include "detail/petsc.hpp"
 #include "stag/interior.hpp"
+#include "stag/boundary.hpp"
 #include "stag/stencil.hpp"
+#include "operators/node_helpers.hpp"
 
 namespace declib {
 
@@ -405,6 +407,33 @@ void derive_exterior(const Form& alpha, Form& da)
     S.apply_ghosted(s.dm(), alpha.exterior_vec(), da.space().dm(), da.exterior_vec_mut());
 }
 
+// The transpose of derive_exterior() on the exterior cells: alpha's exterior part from those of da.
+void derive_exterior_transpose(const Form& da, Form& alpha)
+{
+    if (!da.has_exterior_values()) {
+        alpha.clear_exterior_values();
+        return;
+    }
+    const FormSpace& s = alpha.space();
+    const FormType& t = s.type();
+    const auto S = detail::exterior_derivative_stencil(s.manifold().dimension(), s.cells().complex, t.degree,
+                                                       t.bundle.rank());
+    DM ydm = da.space().dm(), xdm = s.dm();
+    Vec yc, xt;
+    DECLIB_PETSC(DMGetLocalVector(ydm, &yc));
+    DECLIB_PETSC(VecSet(yc, 0));
+    stag::detail::outside_canonical(ydm, yc, da.exterior_vec(), true);
+    DECLIB_PETSC(DMGetLocalVector(xdm, &xt));
+    DECLIB_PETSC(VecSet(xt, 0));
+    S.apply_ghosted_transpose(ydm, yc, xdm, xt);
+    Vec e = alpha.exterior_vec_mut();
+    DECLIB_PETSC(VecSet(e, 0));
+    stag::detail::outside_axpy(xdm, e, 1, xt, true);
+    stag::detail::fold_exterior(xdm, e);
+    DECLIB_PETSC(DMRestoreLocalVector(xdm, &xt));
+    DECLIB_PETSC(DMRestoreLocalVector(ydm, &yc));
+}
+
 // True if L_X of alpha needs the boundary fluxes of a dual-hosted form: alpha
 // is hosted on the dual complex, has inflow data and the grid has a
 // non-periodic axis.
@@ -478,6 +507,40 @@ private:
     bool trace_;
 };
 
+// The inflow part of the boundary fluxes of a dual-hosted form (see
+// detail::InteriorKernel::inflow_fluxes()) as a linear map of the exterior
+// values of its input: the derivative of the cut cells' inflow pieces in the
+// inflow data. Its matrix (the part linear in the owned values) is zero.
+// Holds X by reference.
+class InflowFluxes final : public LinearOperator {
+public:
+    InflowFluxes(std::shared_ptr<const detail::InteriorKernel> kernel, const Form& X, SpacePtr space, SpacePtr range)
+        : kernel_(std::move(kernel)), X_(&X), space_(std::move(space)), range_(std::move(range))
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return space_; }
+    const SpacePtr& range() const noexcept override { return range_; }
+    void apply(const Form& x, Form& y) const override
+    {
+        check_args(x, y);
+        kernel_->inflow_fluxes(*X_, x, y, false);
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        check_args(x, y);
+        kernel_->inflow_fluxes(*X_, y, x, true);
+    }
+    Mat assemble(MatType type) const override { return detail::ZeroMap(space_, range_).assemble(type); }
+    bool reads_exterior_values() const noexcept override { return true; }
+    bool has_data_transpose() const noexcept override { return true; }
+    std::string name() const override { return "inflow fluxes"; }
+
+private:
+    std::shared_ptr<const detail::InteriorKernel> kernel_;
+    const Form* X_;
+    SpacePtr space_, range_;
+};
+
 // d followed by derive_exterior: d alpha with the exterior values of d alpha
 // derived from those of alpha. Linear, with d's transpose and matrix
 // (exterior values are data, not part of the linear part). @p d may carry
@@ -492,9 +555,20 @@ public:
         d_->apply(x, y);
         derive_exterior(x, y);
     }
-    void apply_transpose(const Form& y, Form& x) const override { d_->apply_transpose(y, x); }
+    // The transpose of d, and the exterior part: the transpose of the stencil that derives the exterior values
+    // of the result from those of x, from the exterior cells of y (each once) to those of x.
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        d_->apply_transpose(y, x);
+        derive_exterior_transpose(y, x);
+    }
     Mat assemble(MatType type) const override { return d_->assemble(type); }
     Mat assemble_transpose(MatType type) const override { return d_->assemble_transpose(type); }
+    bool reads_boundary_data() const noexcept override { return d_->reads_boundary_data(); }
+    bool writes_boundary_data() const noexcept override { return d_->writes_boundary_data(); }
+    bool reads_exterior_values() const noexcept override { return true; }
+    bool writes_exterior_values() const noexcept override { return true; }
+    bool has_data_transpose() const noexcept override { return d_->has_data_transpose(); }
     std::string name() const override { return d_->name(); }
 
 private:
@@ -538,7 +612,8 @@ class DualFluxDivergence final : public NonlinearOperator {
 public:
     DualFluxDivergence(const Form& X, SpacePtr space, std::shared_ptr<const InteriorProduct> ik, OpPtr d)
         : X_(&X), space_(std::move(space)), ik_(std::move(ik)), d_(std::move(d)), t_(ik_->range()->zeros()),
-          closure_(std::make_shared<const BoundaryClosure>(ik_->kernel(), X, ik_->range(), d_->range(), false))
+          closure_(std::make_shared<const BoundaryClosure>(ik_->kernel(), X, ik_->range(), d_->range(), false)),
+          inflow_(std::make_shared<const InflowFluxes>(ik_->kernel(), X, space_, d_->range()))
     {
     }
     const SpacePtr& domain() const noexcept override { return space_; }
@@ -558,7 +633,7 @@ public:
         // are read (for schemes linear in the form it is linearization()).
         const OpPtr lin = ik_->has_exact_jacobian_right() ? ik_->derivative_in_form(*X_, alpha)
                                                           : ik_->linearization(*X_, alpha);
-        return (needs_boundary_fluxes(alpha) ? d_ + closure_ : d_) * lin;
+        return with_inflow(alpha, (needs_boundary_fluxes(alpha) ? d_ + closure_ : d_) * lin);
     }
     // The reconstruction frozen at alpha (Picard).
     OpPtr approximate_jacobian(const Form& alpha) const override
@@ -571,7 +646,8 @@ public:
     OpPtr piecewise_jacobian(const Form& alpha) const override
     {
         if (!has_piecewise_jacobian()) return NonlinearOperator::piecewise_jacobian(alpha);
-        return (needs_boundary_fluxes(alpha) ? d_ + closure_ : d_) * ik_->derivative_in_form(*X_, alpha);
+        return with_inflow(alpha, (needs_boundary_fluxes(alpha) ? d_ + closure_ : d_) *
+                                      ik_->derivative_in_form(*X_, alpha));
     }
     // (d + closure) times the second derivative of i_X in alpha.
     bool has_second_derivative() const noexcept override
@@ -603,15 +679,24 @@ public:
     using NonlinearOperator::apply_second_derivative;
     using NonlinearOperator::apply_second_derivative_transpose;
     bool reads_data() const noexcept override { return true; }
+    // The exterior values of alpha (inflow data) enter i_X and the inflow pieces of the cut cells; both carry
+    // them where the interior product does.
+    bool has_data_derivative() const noexcept override { return ik_->has_data_derivative(1); }
     std::string name() const override { return "d i_X (cut cells)"; }
 
 private:
+    // J plus the inflow pieces' derivative in the inflow data (with inflow data on alpha).
+    OpPtr with_inflow(const Form& alpha, OpPtr J) const
+    {
+        return needs_boundary_fluxes(alpha) ? J + inflow_ : J;
+    }
     const Form* X_;
     SpacePtr space_;
     std::shared_ptr<const InteriorProduct> ik_;
     OpPtr d_;
     mutable Form t_;
     OpPtr closure_;
+    OpPtr inflow_;
 };
 
 // alpha -> d alpha with its exterior values (DerivativeWithExterior), plus
@@ -2289,6 +2374,10 @@ Linearization LieDerivative::kind() const noexcept
 {
     return has_exact_jacobian() ? Linearization::Exact : Linearization::Approximate;
 }
+
+bool LieDerivative::writes_data() const noexcept { return G_->writes_data(); }
+
+bool LieDerivative::has_data_derivative() const noexcept { return G_->has_data_derivative(); }
 
 OpPtr LieDerivative::jacobian(const Form& alpha) const
 {

@@ -663,6 +663,13 @@ public:
 
     /// @brief True: the transport reads natural boundary data and exterior values (inflow data).
     [[nodiscard]] bool reads_data() const noexcept override { return true; }
+    /// @brief Whether the composed operator writes data of its result (composed()).
+    [[nodiscard]] bool writes_data() const noexcept override;
+    /// @brief Whether the Jacobians carry the data of their direction and the transposes return the data part of
+    ///        the covector: where every node of composed() that reads data does (the interior product on pencil
+    ///        stencils without a mixing ratio, reference state or face bound, see
+    ///        InteriorProduct::has_data_derivative()).
+    [[nodiscard]] bool has_data_derivative() const noexcept override;
     [[nodiscard]] std::string name() const override;
 
 private:

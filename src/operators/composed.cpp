@@ -1666,7 +1666,13 @@ public:
     bool reads_exterior_values() const noexcept override { return J_->reads_exterior_values(); }
     bool writes_boundary_data() const noexcept override { return J_->writes_boundary_data(); }
     bool writes_exterior_values() const noexcept override { return J_->writes_exterior_values(); }
-    bool has_data_transpose() const noexcept override { return J_->has_data_transpose(); }
+    // The evaluation reads exterior values in the layout they set (an interior product reads cut dual cells
+    // as whole cells when its form has them), which the transpose at zero cannot know: the data parts of
+    // such graphs come from jacobian() at a point that has them.
+    bool has_data_transpose() const noexcept override
+    {
+        return J_->has_data_transpose() && !J_->reads_exterior_values();
+    }
     Mat assemble(MatType type) const override { return J_->assemble(type); }
     Mat assemble_transpose(MatType type) const override { return J_->assemble_transpose(type); }
     std::string name() const override { return G_->name(); }
@@ -2698,18 +2704,25 @@ public:
             throw TypeError(name() + ": the second derivative of " + node_->name + " is not available");
         return derivative(r, x);
     }
-    // The direction (or covector) carries data where the node reads (or writes) them.
+    // The direction (or covector) carries data where the node reads (or writes) them, and the data of the point
+    // enter where the node reads them and its derivative depends on the input.
     bool reads_data(int r) const noexcept override
     {
-        return r == k_ && (transpose_ ? node_writes_data(*node_) : node_reads_data(*node_, s_));
+        if (r == k_) return transpose_ ? node_writes_data(*node_) : node_reads_data(*node_, s_);
+        return depends_on(r) && node_reads_data(*node_, r);
     }
     bool writes_data() const noexcept override
     {
         return transpose_ ? node_reads_data(*node_, s_) : node_writes_data(*node_);
     }
+    // In the point: the second derivatives carry the data where the node's derivatives in both inputs do (for an
+    // exactly bilinear node the derivative is the node with one input fixed).
     bool has_data_derivative(int r) const noexcept override
     {
-        return r == k_ || NaryOperator::has_data_derivative(r);
+        if (r == k_ || !reads_data(r)) return true;
+        const bool in_r = node_data_derivative(*node_, r, false) && node_data_derivative(*node_, r, true);
+        if (bil_) return in_r;
+        return in_r && node_data_derivative(*node_, s_, false) && node_data_derivative(*node_, s_, true);
     }
     std::string name() const override
     {
@@ -2838,7 +2851,11 @@ Expr local_term(const NodePtr& n, int s, Linearization rule, const Expr& v, bool
             }
         break;
     case NodeKind::Bilinear:
-        if (!transpose && exact && exactly_bilinear(*n)) return s == 0 ? (*n->bilinear)(v, in(1)) : (*n->bilinear)(in(0), v);
+        // Itself with v in slot s, unless it reads the data of that slot: an interior product reads exterior
+        // values in the layout they set (whole cut cells, velocity stencils beside walls), which must follow
+        // the point rather than v.
+        if (!transpose && exact && exactly_bilinear(*n) && !n->bilinear->reads_data(s))
+            return s == 0 ? (*n->bilinear)(v, in(1)) : (*n->bilinear)(in(0), v);
         break;
     case NodeKind::Nary:
         // A node linear in its inputs together: itself, with v in input s and zeros elsewhere.

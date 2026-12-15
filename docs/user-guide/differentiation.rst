@@ -352,10 +352,15 @@ operators of the interior product are partial evaluations of it:
 velocity :math:`\partial_w \Phi` (inputs :math:`s, \omega, \beta, y`, in
 the vector space) or the transpose in the form :math:`\partial_\beta \Phi`
 (inputs :math:`s, \omega, w, y`, in the form space). The transposes are
-coefficient covectors, as everywhere on this page. The nodes read no
-exterior values of :math:`w`, :math:`\beta` and :math:`y` (their values are
-the parts linear in them); :math:`s` and :math:`\omega` bring theirs (the
-upwind side at the boundary, the weights next to it).
+coefficient covectors, as everywhere on this page. The exterior values of
+:math:`s` and :math:`\omega` set the layout (the upwind side at the
+boundary, the stencils and weights next to it, whole cut cells), and in
+that layout the exterior values of :math:`w` and :math:`\beta` are data the
+node reads where those of the point are (on pencil stencils): the velocity
+of :math:`w` is sampled on the stencils of :math:`s`, so
+:math:`E(X, \alpha; X, \alpha) = i_X \alpha` with exterior values too.
+The transposes return the data parts of their covectors (the exterior
+values, and the natural data of the velocity at walls).
 
 Derivatives, in each node:
 
@@ -656,15 +661,39 @@ have transposes with the data parts:
   :math:`\tilde q` (``QWallRule::BoundaryData``); its velocity derivative
   reads data as its Hodge star does.
 
-Traces and pointwise maps read no data. The extrusion interior product and
-the Lie derivatives (which read exterior values and natural data in their
-stencils) have no derivative in data yet: when data that depend on a leaf
-reach one of them, ``tangent``,
-``adjoint`` and the exact and piecewise Jacobians throw ``TypeError``
-naming it, and ``Linearization::Approximate`` freezes the data (no
-derivative through the nodes that put the data on a form). Corners and
-values that an operator derives from the owned values of its argument stay
-part of the linear part.
+Traces and pointwise maps read no data. The transport operators take
+their data as inputs too:
+
+- the extrusion interior product reads the exterior values of the form in
+  its reconstruction (densities and weights next to the walls, whole cut
+  dual cells) and those of the vector field on the velocity stencils beside
+  the walls, and the natural data of the vector field (the velocity at wall
+  faces). On pencil stencils without a mixing ratio, a reference state or a
+  face bound (:cpp:func:`declib::InteriorProduct::has_data_derivative`)
+  its derivatives in both arguments carry them: inflow data and the
+  velocity outside the domain are differentiable inputs, to second order in
+  the form. The layout (which cells a sample reads) follows the point: a
+  derivative at a form with exterior values reads those of the direction as
+  data, one at a form without reads none;
+- the Lie derivatives (:cpp:class:`declib::LieDerivative`, the cut-cell
+  flux divergence of densities on the dual complex, whose inflow pieces of
+  the boundary fluxes are linear in the inflow data) and the skew-symmetric
+  Lie derivative, whose SAT term and strong inflow condition
+  (:cpp:func:`declib::impose_inflow`) are linear in the exterior values on
+  the cells of the boundary planes.
+
+Elsewhere (block stencils, mixing ratios, reference states, face bounds,
+the cut-cell interior derivative of :math:`k < n` forms, the adjoint
+interior product, and the pairs with the vector field of the second
+derivatives) data that depend on a leaf throw ``TypeError`` naming the
+node in ``tangent``, ``adjoint`` and the exact and piecewise Jacobians, and
+``Linearization::Approximate`` freezes them (no derivative through the
+nodes that put the data on a form). Corners and values that an operator
+derives from the owned values of its argument stay part of the linear
+part. ``ComposedOperator::as_linear()`` applies by evaluating the graph,
+whose interior products read exterior values in the layout the input sets,
+so its transpose has data parts only for graphs that read no exterior
+values; ``jacobian()`` at a point gives them.
 
 Essential data are owned values.
 :cpp:func:`declib::essential_data` returns the values the essential

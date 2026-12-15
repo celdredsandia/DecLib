@@ -161,8 +161,11 @@ namespace declib {
  * inflow data that change in time enter as
  * `impose_inflow(L, with_exterior_values(alpha, data))`. Affine in
  * @p alpha, with the derivative \f$\mathrm{diag}(1 - m)\f$, \f$m\f$ the
- * inflow cells (SkewLieDerivative::inflow_cells()). The identity on a
- * periodic grid.
+ * inflow cells (SkewLieDerivative::inflow_cells()), plus the data of the
+ * direction on the inflow cells: linear in the owned values and the inflow
+ * data together, so the data are differentiable inputs (the transpose
+ * returns the exterior part of the covector on the inflow cells). The
+ * identity on a periodic grid.
  *
  * @throws TypeError if @p alpha is not in the domain of @p L.
  */

@@ -226,6 +226,46 @@ private:
     SpacePtr x_;
 };
 
+// The Jacobian of the strong inflow condition: the owned values off the inflow cells, the inflow data of the
+// direction on them, and its data passed on (the condition is affine in the form and its data together).
+class InflowJacobian final : public LinearOperator {
+public:
+    InflowJacobian(std::shared_ptr<const SkewLieDerivative> L, OpPtr keep) : L_(std::move(L)), keep_(std::move(keep))
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return L_->domain(); }
+    const SpacePtr& range() const noexcept override { return L_->domain(); }
+    void apply(const Form& x, Form& y) const override
+    {
+        keep_->apply(x, y);
+        Form t = range()->zeros();
+        L_->inflow_data(x, t, false, false);
+        y.axpy(1, t);
+        y.clear_data();
+        y.add_data(1, x);
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        keep_->apply_transpose(y, x);
+        Form t = domain()->zeros();
+        L_->inflow_data(y, t, true, false);
+        x.clear_data();
+        x.add_data(1, y);
+        x.add_data(1, t);
+    }
+    Mat assemble(MatType type) const override { return keep_->assemble(type); }
+    bool reads_boundary_data() const noexcept override { return true; }
+    bool reads_exterior_values() const noexcept override { return true; }
+    bool writes_boundary_data() const noexcept override { return true; }
+    bool writes_exterior_values() const noexcept override { return true; }
+    bool has_data_transpose() const noexcept override { return true; }
+    std::string name() const override { return "d impose_inflow"; }
+
+private:
+    std::shared_ptr<const SkewLieDerivative> L_;
+    OpPtr keep_;
+};
+
 // The strong inflow condition of a SkewLieDerivative.
 class InflowImposition final : public NonlinearOperator {
 public:
@@ -234,7 +274,7 @@ public:
         Form keep = L_->domain()->zeros();
         keep.fill(1);
         keep.axpy(-1, L_->inflow_cells());
-        J_ = diagonal(std::move(keep));
+        J_ = std::make_shared<const InflowJacobian>(L_, diagonal(std::move(keep)));
     }
     const SpacePtr& domain() const override { return L_->domain(); }
     const SpacePtr& range() const override { return L_->domain(); }
@@ -255,9 +295,10 @@ public:
     }
     using NonlinearOperator::apply_second_derivative;
     using NonlinearOperator::apply_second_derivative_transpose;
-    // Reads the inflow data (exterior values) and passes the data on; no derivative in them yet.
+    // Reads the inflow data (exterior values) and passes the data on; the Jacobian carries them.
     bool reads_data() const noexcept override { return true; }
     bool writes_data() const noexcept override { return true; }
+    bool has_data_derivative() const noexcept override { return true; }
     std::string name() const override { return "impose_inflow(" + L_->name() + ")"; }
 
 private:
