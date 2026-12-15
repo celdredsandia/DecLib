@@ -361,6 +361,10 @@ public:
     /// @brief \f$a \mapsto a \wedge b\f$, assembled from the stencil; holds @p b by reference.
     [[nodiscard]] OpPtr fix_right(const Form& b) const override;
 
+    /// @brief True for an argument hosted on the dual complex of a grid with a wall: the cup reads its natural boundary data.
+    [[nodiscard]] bool reads_data(int s) const noexcept override;
+    /// @brief True for a result hosted on the dual complex of a grid with a wall: the cup writes its natural boundary data.
+    [[nodiscard]] bool writes_data() const noexcept override;
     [[nodiscard]] std::string name() const override;
 
 private:

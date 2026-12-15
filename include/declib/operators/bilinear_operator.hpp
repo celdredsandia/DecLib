@@ -183,6 +183,20 @@ public:
      */
     [[nodiscard]] virtual bool has_second_derivative(int s, int t) const noexcept;
 
+    /// @brief Whether apply() reads the data of argument @p s (0 left, 1 right): natural boundary data, exterior values. Default: false.
+    [[nodiscard]] virtual bool reads_data(int s) const noexcept { return false; }
+
+    /// @brief Whether apply() writes data of its result. Default: false.
+    [[nodiscard]] virtual bool writes_data() const noexcept { return false; }
+
+    /**
+     * @brief Whether the Jacobians in argument @p s and their transposes
+     *        carry the data parts (see NonlinearOperator::has_data_derivative()).
+     *        Default: true when the operator neither reads the data of
+     *        argument @p s nor writes data.
+     */
+    [[nodiscard]] virtual bool has_data_derivative(int s) const noexcept { return !reads_data(s) && !writes_data(); }
+
     /**
      * @brief The second derivative \f$y = \partial_t \partial_s B(a, b)[v, u]\f$,
      *        @p v in argument @p s and @p u in argument @p t; symmetric in

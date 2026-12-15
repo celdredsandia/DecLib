@@ -596,10 +596,13 @@ public:
             return;
         }
         ((needs_boundary_fluxes(alpha) ? d_ + closure_ : d_))->apply_transpose(w, t_);
+        // i_X writes no data: the data part of the covector of t does not take part.
+        t_.clear_data();
         ik_->apply_second_derivative_transpose(1, 1, *X_, alpha, v, t_, z);
     }
     using NonlinearOperator::apply_second_derivative;
     using NonlinearOperator::apply_second_derivative_transpose;
+    bool reads_data() const noexcept override { return true; }
     std::string name() const override { return "d i_X (cut cells)"; }
 
 private:
@@ -773,6 +776,7 @@ public:
     }
     using NonlinearOperator::apply_second_derivative;
     using NonlinearOperator::apply_second_derivative_transpose;
+    bool reads_data() const noexcept override { return true; }
     std::string name() const override { return "i_X d (cut cells)"; }
 
 private:
@@ -827,6 +831,8 @@ struct AdjointFiberData {
         if (s != seen_) {
             DECLIB_PETSC(VecPointwiseMult(su_.global_vec(), sv_.global_vec(), u_->global_vec()));
             d_->apply_transpose(su_, c_);
+            // c on the owned cells; the cells beyond the boundary come from the exterior values of u below.
+            c_.clear_data();
             if (u_->has_exterior_values()) add_exterior(c_);
             seen_ = s;
         }
@@ -2013,6 +2019,11 @@ public:
         refresh();
         return op_->cache_key() + alpha_->state();
     }
+    bool reads_boundary_data() const noexcept override { return op_->reads_boundary_data(); }
+    bool reads_exterior_values() const noexcept override { return op_->reads_exterior_values(); }
+    bool writes_boundary_data() const noexcept override { return op_->writes_boundary_data(); }
+    bool writes_exterior_values() const noexcept override { return op_->writes_exterior_values(); }
+    bool has_data_transpose() const noexcept override { return op_->has_data_transpose(); }
     std::string name() const override { return "LieDerivative::vector_field_jacobian"; }
 
 private:

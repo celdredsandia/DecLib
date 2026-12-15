@@ -271,6 +271,47 @@ public:
     /// @brief True if exterior values were set since the last clear_exterior_values().
     [[nodiscard]] bool has_exterior_values() const noexcept { return exterior_ != nullptr; }
 
+    /// @brief True if the form carries natural boundary data or exterior values (its data).
+    [[nodiscard]] bool has_data() const noexcept { return has_boundary_ || exterior_ != nullptr; }
+
+    /// @brief Clear the natural boundary data and the exterior values.
+    void clear_data();
+
+    /**
+     * @brief Add \f$a\f$ times the data of @p x (natural boundary data and
+     *        exterior values) to the data of this form; the owned values are
+     *        not touched.
+     *
+     * The data of a form are the values of its ghosted local vector on the
+     * cells outside the domain: the natural boundary data one layer beyond
+     * the walls (on the extended dual boundary cells, also beyond two or
+     * more walls) and the exterior values on the ghost layers. The data of
+     * this form become those of a sum, so cells where walls meet keep their
+     * values instead of being derived again from the faces.
+     *
+     * @throws TypeError if @p x is not of this form's type.
+     */
+    Form& add_data(Scalar a, const Form& x);
+
+    /// @brief Multiply the data of this form (natural boundary data and exterior values) by @p a.
+    Form& scale_data(Scalar a);
+
+    /**
+     * @brief The Euclidean pairing of the data of this form with those of
+     *        @p w: \f$\sum_c d_c w_c\f$ over the cells outside the domain
+     *        that carry natural boundary data or exterior values, each cell
+     *        counted once over the ranks that hold a copy of it.
+     *
+     * With dot() of the owned values, it is the pairing of a form that has
+     * data with a covector that has data (the transposes of operators that
+     * read data return covectors with a data part):
+     * \f$\langle A x, w \rangle = \langle x, A^T w \rangle + \langle g, (A^T w)_{\mathrm{data}} \rangle\f$.
+     * Collective. Zero if either form has no data.
+     *
+     * @throws TypeError if @p w is not of this form's type.
+     */
+    [[nodiscard]] Scalar data_dot(const Form& w) const;
+
     /**
      * @brief The exterior values, laid out like the ghosted local vector, or null if none are set.
      *
@@ -325,6 +366,12 @@ private:
     // walls (the collocation star), which are then data of their own and
     // are not derived from the faces.
     void mark_boundary_values_set(bool corners_written = false);
+
+    // Record that the cells outside the domain of the local vector hold the
+    // natural-data part of a covector, written with contributions in copies
+    // too: sum the copies and give each the sum (stag::detail::fold_outside());
+    // no derived corners.
+    void mark_covector_data();
 
     SpacePtr space_;
     Vec global_ = nullptr;

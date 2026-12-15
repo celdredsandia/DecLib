@@ -177,6 +177,36 @@ numbers and chain to the densities through the block weight modes (one
 unlimited reconstruction per mode and face). A face bound with an offset
 reference on blocks still refuses derivatives. Steps 4-6 are left.
 
+Step 4 runs as three pull requests (decided): 4a the data parts of
+tangents and covectors, the exterior derivatives, the diagonal stars and
+traces, the essential-data leaf, `constrained_residual` and the contract;
+4b the other stars, the cups and the TRiSK operators; 4c exterior values
+in the transport kernels and `impose_inflow`. 4a is done. `Form` has
+`add_data`, `scale_data`, `data_dot` and `clear_data`; every cell outside
+the domain is owned by one rank, and transposes sum the copies (periodic
+images, other ranks) into the owner and give each copy the sum, so
+`data_dot` counts each cell once. The corners beyond two walls, which
+`set_boundary_values` derives from the faces and owned values, are
+recorded as linear terms and transposed. Value semantics do not change
+(combinations and `axpy` drop data); derivative sums (Jacobian sweeps,
+the composite linear operators, a `DataSum` node in `tangent` and
+`adjoint` graphs where a term may carry data) add data parts.
+`with_boundary_values` and `with_exterior_values` are linear in both
+inputs, `with_natural_values` affine (new `NaryOperator::is_affine`), so a
+graph whose data are parameters is `Structure::Affine` (it was `Linear`;
+`LinearProblem` now moves the data to the right-hand side). Every
+operator states the data it reads and writes (`LinearOperator`:
+`reads_boundary_data`, `reads_exterior_values`, `writes_boundary_data`,
+`writes_exterior_values`, `has_data_transpose`; `reads_data`,
+`writes_data`, `has_data_derivative` on the other kinds), and the linear
+contract checks it with a probe and runs the dot test with the data parts.
+Data that depend on a leaf and reach an operator without a derivative in
+them make `tangent`, `adjoint` and the exact and piecewise Jacobians throw
+`TypeError` naming it; `Approximate` freezes them. `ComposedOperator::apply`
+copies the data of an output node into the result (adjoint graphs return
+their data parts). `essential_data(V)` and `constrained_residual(G, x, g)`
+(also in Python) are in `boundary_nodes.hpp`.
+
 Forms and multi-forms are treated alike by operators and solvers now
 (`MultiOperator` is a `LinearOperator`, a `NonlinearOperator` takes forms
 or multi-forms), so everything below holds for both without separate
@@ -823,7 +853,7 @@ Steps 2 to 5 are independent of each other.
    every stencil); face bounds on pencils (3d-1, done); mixing ratios on
    pencils with the carrier as an input (3d-2, done); face bounds and
    mixing ratios on block stencils (3d-3, done).
-4. **Boundary data and essential data as inputs.** Data parts of tangents
+4. **Boundary data and essential data as inputs** (4a done; 4b, 4c left). Data parts of tangents
    and covectors; transposes with data parts, operator by operator
    (exterior derivative, the stars, traces, wedges and extrusions, the
    TRiSK operators); the essential-data leaf and `constrained_residual`;

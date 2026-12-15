@@ -234,11 +234,22 @@ public:
      * of its inputs, its tangent is the node itself applied to the tangents
      * of its inputs, and its derivatives do not depend on the point, so
      * derivative graphs of it can be differentiated again. Natural boundary
-     * data and exterior values that the node writes or reads are data and
-     * do not count: as everywhere in the library, its derivatives hold the
-     * linear part.
+     * data and exterior values count with the values: a node that takes
+     * the data of its result from an input is linear in that input when
+     * its derivative carries the data of the direction (see
+     * has_data_derivative()).
      */
     [[nodiscard]] virtual bool is_linear() const noexcept { return false; }
+
+    /**
+     * @brief Whether \f$G\f$ is affine in all its inputs together,
+     *        \f$G(x_0, \dots) = \sum_s A_s x_s + c\f$. Default: is_linear().
+     *
+     * Such a node joins the structure of a graph as a sum of its inputs and
+     * a constant, and its derivatives \f$A_s\f$ do not depend on the point
+     * (with_natural_values(): the natural data of the space are \f$c\f$).
+     */
+    [[nodiscard]] virtual bool is_affine() const noexcept { return is_linear(); }
 
     /// @brief Whether \f$G\f$ reads input @p s (a false input has a zero derivative). Default: true.
     [[nodiscard]] virtual bool depends_on(int s) const noexcept { return true; }
@@ -307,6 +318,32 @@ public:
      * become differentiable.
      */
     [[nodiscard]] virtual bool has_second_derivative(int s, int t) const noexcept;
+
+    /// @brief Whether apply() reads the data of input @p s (natural boundary data, exterior values). Default: false.
+    [[nodiscard]] virtual bool reads_data(int s) const noexcept { return false; }
+
+    /// @brief Whether apply() writes data of its result. Default: false.
+    [[nodiscard]] virtual bool writes_data() const noexcept { return false; }
+
+    /**
+     * @brief Whether the derivatives in input @p s and their transposes
+     *        carry the data parts (see NonlinearOperator::has_data_derivative()).
+     *        Default: true when the node neither reads the data of input
+     *        @p s nor writes data.
+     */
+    [[nodiscard]] virtual bool has_data_derivative(int s) const noexcept { return !reads_data(s) && !writes_data(); }
+
+    /**
+     * @brief Whether the data of the result are made from input @p s
+     *        (with_boundary_values() and with_exterior_values() from their
+     *        second input). Default: false.
+     *
+     * tangent() and adjoint() in such an input check that every node that
+     * reads the data downstream has derivatives in them
+     * (has_data_derivative()), and throw TypeError naming the first that
+     * has not.
+     */
+    [[nodiscard]] virtual bool injects_data(int s) const noexcept { return false; }
 
     /**
      * @brief The second derivative
@@ -692,6 +729,19 @@ public:
 
     /// @brief True when every node that depends on an argument has an exact derivative.
     [[nodiscard]] bool has_exact_jacobian() const noexcept;
+
+    /// @brief Whether a node of the graph reads data (natural boundary data, exterior values) of its inputs.
+    [[nodiscard]] bool reads_data() const noexcept;
+
+    /// @brief Whether a node of the graph writes data of its result.
+    [[nodiscard]] bool writes_data() const noexcept;
+
+    /**
+     * @brief Whether every node that reads or writes data has derivatives
+     *        (transposes) that carry them, so the Jacobians' transposes
+     *        return the data parts (LinearOperator::has_data_transpose()).
+     */
+    [[nodiscard]] bool has_data_derivative() const noexcept;
 
     /**
      * @brief The quality of the derivatives of order @p order with respect

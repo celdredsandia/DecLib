@@ -492,6 +492,41 @@ class Form:
         """True after :meth:`set_exterior_values`, until :meth:`clear_exterior_values`."""
         return self._impl.has_exterior_values()
 
+    @property
+    def has_data(self) -> bool:
+        """Whether the form carries natural boundary data or exterior values.
+
+        Mirror of :cpp:func:`declib::Form::has_data`.
+        """
+        return self._impl.has_data()
+
+    def clear_data(self) -> None:
+        """Drop the natural boundary data and the exterior values (the owned values stay)."""
+        self._impl.clear_data()
+
+    def add_data(self, a: float, x: Form) -> Form:
+        """Add ``a`` times the data (natural boundary data and exterior values) of ``x`` to those of this form.
+
+        The owned values do not change. Tangents and covectors carry data
+        beside their values; this is their sum. Mirror of
+        :cpp:func:`declib::Form::add_data`.
+        """
+        self._impl.add_data(a, x._impl)
+        return self
+
+    def scale_data(self, a: float) -> Form:
+        """Scale the data of this form by ``a``. Mirror of :cpp:func:`declib::Form::scale_data`."""
+        self._impl.scale_data(a)
+        return self
+
+    def data_dot(self, w: Form) -> float:
+        """The Euclidean product of the data parts of this form and ``w``, each cell outside the domain once.
+
+        ``dot(x, y) + x.data_dot(y)`` is the product of the full vectors that
+        adjoint dot tests use. Mirror of :cpp:func:`declib::Form::data_dot`.
+        """
+        return self._impl.data_dot(w._impl)
+
     def boundary_lift(self) -> Form:
         """A form with zero owned values and this form's boundary data."""
         out = Form.__new__(Form)

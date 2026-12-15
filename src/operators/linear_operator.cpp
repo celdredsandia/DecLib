@@ -6,7 +6,10 @@
 #include <utility>
 #include <vector>
 
+#include <petscdmstag.h>
+
 #include "declib/core/error.hpp"
+#include "detail/spaces.hpp"
 #include "declib/forms/form_type.hpp"
 #include "declib/operators/multi_operator.hpp"
 #include "declib/operators/pairing.hpp"
@@ -201,7 +204,17 @@ public:
     {
         Form t = B_->range()->zeros();
         A_->apply_transpose(y, t);
+        if (!B_->writes_boundary_data() && !B_->writes_exterior_values()) t.clear_data();
+        if (!B_->reads_boundary_data() && !B_->reads_exterior_values()) x.clear_data();
         B_->apply_transpose(t, x);
+    }
+    bool reads_boundary_data() const noexcept override { return B_->reads_boundary_data(); }
+    bool reads_exterior_values() const noexcept override { return B_->reads_exterior_values(); }
+    bool writes_boundary_data() const noexcept override { return A_->writes_boundary_data(); }
+    bool writes_exterior_values() const noexcept override { return A_->writes_exterior_values(); }
+    bool has_data_transpose() const noexcept override
+    {
+        return A_->has_data_transpose() && B_->has_data_transpose();
     }
     OpPtr pairing_adjoint() const override { return B_->pairing_adjoint() * A_->pairing_adjoint(); }
     Mat assemble(MatType type) const override
@@ -306,16 +319,48 @@ public:
     void apply(const Form& x, Form& y) const override
     {
         A_->apply(x, y);
-        if (a_ != Scalar(1)) y.scale(a_);
+        // Data of y that A does not write (such as natural data of the result an inverse star reads) stay.
+        if (a_ != Scalar(1)) {
+            y.scale(a_);
+            if (A_->writes_boundary_data() || A_->writes_exterior_values()) y.scale_data(a_);
+        }
+        if (B_->writes_boundary_data() || B_->writes_exterior_values()) {
+            // The data B writes add to those of A.
+            Form t = B_->range()->zeros();
+            B_->apply(x, t);
+            y.axpy(b_, t).add_data(b_, t);
+            return;
+        }
         B_->apply_add(x, y, b_);
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
+        x.clear_data();
         A_->apply_transpose(y, x);
-        if (a_ != Scalar(1)) x.scale(a_);
+        if (a_ != Scalar(1)) x.scale(a_).scale_data(a_);
         Form t = A_->domain()->zeros();
         B_->apply_transpose(y, t);
-        x.axpy(b_, t);
+        x.axpy(b_, t).add_data(b_, t);
+    }
+    bool reads_boundary_data() const noexcept override
+    {
+        return A_->reads_boundary_data() || B_->reads_boundary_data();
+    }
+    bool reads_exterior_values() const noexcept override
+    {
+        return A_->reads_exterior_values() || B_->reads_exterior_values();
+    }
+    bool writes_boundary_data() const noexcept override
+    {
+        return A_->writes_boundary_data() || B_->writes_boundary_data();
+    }
+    bool writes_exterior_values() const noexcept override
+    {
+        return A_->writes_exterior_values() || B_->writes_exterior_values();
+    }
+    bool has_data_transpose() const noexcept override
+    {
+        return A_->has_data_transpose() && B_->has_data_transpose();
     }
     OpPtr pairing_adjoint() const override
     {
@@ -378,12 +423,20 @@ public:
     {
         A_->apply(x, y);
         y.scale(a_);
+        // Only the data A writes (others of y stay, as for every operator that writes none).
+        if (A_->writes_boundary_data() || A_->writes_exterior_values()) y.scale_data(a_);
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
+        x.clear_data();
         A_->apply_transpose(y, x);
-        x.scale(a_);
+        x.scale(a_).scale_data(a_);
     }
+    bool reads_boundary_data() const noexcept override { return A_->reads_boundary_data(); }
+    bool reads_exterior_values() const noexcept override { return A_->reads_exterior_values(); }
+    bool writes_boundary_data() const noexcept override { return A_->writes_boundary_data(); }
+    bool writes_exterior_values() const noexcept override { return A_->writes_exterior_values(); }
+    bool has_data_transpose() const noexcept override { return A_->has_data_transpose(); }
     OpPtr pairing_adjoint() const override { return a_ * A_->pairing_adjoint(); }
     Mat assemble(MatType type) const override
     {
@@ -554,8 +607,17 @@ public:
     explicit Transposed(OpPtr A) : A_(std::move(A)) {}
     const SpacePtr& domain() const noexcept override { return A_->range(); }
     const SpacePtr& range() const noexcept override { return A_->domain(); }
-    void apply(const Form& x, Form& y) const override { A_->apply_transpose(x, y); }
+    void apply(const Form& x, Form& y) const override
+    {
+        y.clear_data();
+        A_->apply_transpose(x, y);
+    }
     void apply_transpose(const Form& y, Form& x) const override { A_->apply(y, x); }
+    bool reads_boundary_data() const noexcept override { return A_->writes_boundary_data(); }
+    bool reads_exterior_values() const noexcept override { return A_->writes_exterior_values(); }
+    bool writes_boundary_data() const noexcept override { return A_->reads_boundary_data(); }
+    bool writes_exterior_values() const noexcept override { return A_->reads_exterior_values(); }
+    bool has_data_transpose() const noexcept override { return A_->has_data_transpose(); }
     Mat assemble(MatType type) const override { return A_->assemble_transpose(type); }
     Mat assemble_transpose(MatType type) const override { return A_->assemble(type); }
     bool is_diagonal() const noexcept override { return A_->is_diagonal(); }
@@ -871,6 +933,7 @@ void LinearOperator::apply_add(const Form& x, Form& y, Scalar a) const
 
 void LinearOperator::apply_transpose(const Form& y, Form& x) const
 {
+    x.clear_data();
     DECLIB_PETSC(MatMultTranspose(cached_matrix(), y.global_vec(), x.global_vec()));
 }
 

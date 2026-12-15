@@ -9,6 +9,8 @@
 // check_nonlinear_contract() in test_contract.cpp.
 #pragma once
 
+#include <cmath>
+#include <span>
 #include <string>
 
 #include "common.hpp"
@@ -81,6 +83,113 @@ inline void expect_quadratic(const std::vector<Real>& r, Real floor, const char*
 
 // Action, shell, assembled matrix, matrix-free and assembled transposes,
 // assemble_transpose(), assemble_into() and the pairing adjoint agree.
+namespace detail {
+
+// Deterministic pseudo-random values (not drawn from random_form(), whose stream the other checks share).
+inline void fill_pattern(Form& f, Real phase)
+{
+    PetscInt lo, hi;
+    VecGetOwnershipRange(f.global_vec(), &lo, &hi);
+    PetscScalar* a;
+    VecGetArray(f.global_vec(), &a);
+    for (PetscInt i = lo; i < hi; ++i) a[i - lo] = std::sin(Real(1.37) * Real(i) + phase);
+    VecRestoreArray(f.global_vec(), &a);
+}
+
+// Whether forms of V can carry data (cells outside the domain): a domain space of a grid with a wall.
+inline bool has_data_cells(const FormSpace& V)
+{
+    if (V.is_boundary()) return false;
+    PetscBool stag = PETSC_FALSE;
+    PetscObjectTypeCompare(reinterpret_cast<PetscObject>(V.dm()), DMSTAG, &stag);
+    if (!stag) return false;
+    DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    DMStagGetBoundaryTypes(V.dm(), &bt[0], &bt[1], &bt[2]);
+    for (int a = 0; a < V.manifold().dimension(); ++a)
+        if (bt[a] != DM_BOUNDARY_PERIODIC) return true;
+    return false;
+}
+
+// Give f natural boundary data (dual-hosted forms); false if it cannot take them.
+inline bool give_natural_data(Form& f, Real phase)
+{
+    if (!has_data_cells(f.space()) || f.space().cells().complex != Complex::Dual) return false;
+    if (f.space().type().degree >= f.space().manifold().dimension()) return false; // no boundary space
+    Form g = f.space().boundary_space()->zeros();
+    fill_pattern(g, phase);
+    f.set_boundary_values(g);
+    return true;
+}
+
+// Give f exterior values; false if it cannot take them.
+inline bool give_exterior_values(Form& f, Real phase)
+{
+    if (!has_data_cells(f.space())) return false;
+    try {
+        f.set_exterior_values(
+            [phase](std::span<const Real> x, std::span<Scalar> o) {
+                Real s = phase;
+                for (std::size_t a = 0; a < x.size(); ++a) s += Real(0.7 + 0.4 * a) * x[a];
+                for (std::size_t c = 0; c < o.size(); ++c) o[c] = std::sin(s + Real(c));
+            },
+            FieldKind::Components);
+    } catch (const TypeError&) {
+        return false;
+    }
+    return true;
+}
+
+// <a, b> with the data parts.
+inline Scalar full_dot(const Form& a, const Form& b) { return dot(a, b) + a.data_dot(b); }
+
+// a - b with the data parts.
+inline Form full_diff(const Form& a, const Form& b)
+{
+    Form d = a.copy();
+    d.axpy(-1, b);
+    d.add_data(-1, b);
+    return d;
+}
+
+inline Real full_norm(const Form& a) { return std::sqrt(std::max<Real>(0, PetscRealPart(full_dot(a, a)))); }
+
+// The data contract of a linear operator: it states what it reads and
+// writes, and when it has_data_transpose(), its transpose is the transpose
+// with the data parts.
+inline void check_data_contract(const OpPtr& A, const Form& x, const Form& w, Real tol)
+{
+    const Form y0 = (*A)(x);
+    const Real ys = std::max<Real>(1, full_norm(y0));
+    EXPECT_TRUE(!y0.has_boundary_values() || A->writes_boundary_data()) << "writes natural data without saying so";
+    EXPECT_TRUE(!y0.has_exterior_values() || A->writes_exterior_values()) << "writes exterior values without saying so";
+    Form xn = x.copy(), xe = x.copy();
+    const bool nat = give_natural_data(xn, 0.3);
+    const bool ext = give_exterior_values(xe, 0.9);
+    if (nat)
+        EXPECT_TRUE(full_norm(full_diff((*A)(xn), y0)) <= tol * ys || A->reads_boundary_data())
+            << "reads natural boundary data without saying so";
+    if (ext)
+        EXPECT_TRUE(full_norm(full_diff((*A)(xe), y0)) <= tol * ys || A->reads_exterior_values())
+            << "reads exterior values without saying so";
+    if (!A->has_data_transpose() || !(nat || ext || A->writes_boundary_data() || A->writes_exterior_values())) return;
+    // <A x, w> = <x, A^T w> with the data parts on both sides.
+    Form xd = x.copy();
+    give_natural_data(xd, 0.3);
+    give_exterior_values(xd, 0.9);
+    Form wd = w.copy();
+    if (A->writes_boundary_data()) give_natural_data(wd, 1.1);
+    if (A->writes_exterior_values()) give_exterior_values(wd, 1.7);
+    const Form yd = (*A)(xd);
+    Form z = A->domain()->zeros();
+    A->apply_transpose(wd, z);
+    const Scalar lhs = full_dot(yd, wd), rhs = full_dot(xd, z);
+    EXPECT_NEAR(PetscRealPart(lhs), PetscRealPart(rhs),
+                tol * std::max<Real>(1, full_norm(yd) * full_norm(wd) + full_norm(xd) * full_norm(z)))
+        << "transpose with the data parts";
+}
+
+} // namespace detail
+
 inline void check_linear_contract(const OpPtr& A, const std::string& what, ContractOptions o = {})
 {
     SCOPED_TRACE(what + " (" + A->name() + ")");
@@ -104,6 +213,8 @@ inline void check_linear_contract(const OpPtr& A, const std::string& what, Contr
     MatMultTranspose(S, w.global_vec(), zsh.global_vec());
     EXPECT_LT(diff_max(z, zsh), o.tol * std::max<Real>(1, z.norm_max())) << "shell transpose";
     MatDestroy(&S);
+
+    detail::check_data_contract(A, x, w, o.tol);
 
     if (o.assembled) {
         Mat M = A->assemble();

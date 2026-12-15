@@ -70,6 +70,7 @@ add_executable(declib_tests
   test_checkpoint.cpp
   test_proxy.cpp
   test_contract.cpp
+  test_data_parts.cpp
   test_well_balanced.cpp
   test_reference_limiters.cpp
   test_mapped_references.cpp

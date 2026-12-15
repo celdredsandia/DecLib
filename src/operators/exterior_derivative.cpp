@@ -5,7 +5,45 @@
 #include "stag/stencil.hpp"
 #include "detail/spaces.hpp"
 
+#include "detail/petsc.hpp"
+#include "forms/boundary_writer.hpp"
+#include "stag/boundary.hpp"
+
 namespace declib {
+
+bool detail::has_data_cells(const FormSpace& V)
+{
+    if (V.is_boundary()) return false;
+    PetscBool stag = PETSC_FALSE;
+    DECLIB_PETSC(PetscObjectTypeCompare(reinterpret_cast<PetscObject>(V.dm()), DMSTAG, &stag));
+    if (!stag) return false;
+    DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    DECLIB_PETSC(DMStagGetBoundaryTypes(V.dm(), &bt[0], &bt[1], &bt[2]));
+    for (int a = 0; a < V.manifold().dimension(); ++a)
+        if (bt[a] != DM_BOUNDARY_PERIODIC) return true;
+    return false;
+}
+
+namespace {
+
+// x = S^T y with the data part of a dual-hosted x on the extended dual cells.
+void stencil_transpose(const detail::StencilOp& S, bool data, const Form& y, Form& x,
+                       Mat cached)
+{
+    DECLIB_PETSC(MatMultTranspose(cached, y.global_vec(), x.global_vec()));
+    if (!data) {
+        x.clear_data();
+        return;
+    }
+
+    x.clear_exterior_values();
+    Vec xl = x.local_vec();
+    stag::detail::outside_scale(x.space().dm(), xl, 0);
+    S.transpose_outside(x.space().dm(), xl, y.space().dm(), y.local_vec());
+    detail::FormBoundaryWriter::mark_covector(x);
+}
+
+} // namespace
 
 ExteriorDerivative::ExteriorDerivative(SpacePtr domain) : domain_(std::move(domain))
 {
@@ -21,6 +59,7 @@ ExteriorDerivative::ExteriorDerivative(SpacePtr domain) : domain_(std::move(doma
     range_ = M.space(t.degree + 1, t.orientation, t.bundle);
     stencil_ = std::make_shared<const detail::StencilOp>(
         detail::exterior_derivative_stencil(n, domain_->cells().complex, t.degree, t.bundle.rank()));
+    reads_data_ = detail::reads_natural_data(*domain_);
 }
 
 std::shared_ptr<const ExteriorDerivative> ExteriorDerivative::create(SpacePtr domain)
@@ -37,6 +76,11 @@ void ExteriorDerivative::apply(const Form& x, Form& y) const
 {
     check_args(x, y);
     stencil_->apply(x, y);
+}
+
+void ExteriorDerivative::apply_transpose(const Form& y, Form& x) const
+{
+    stencil_transpose(*stencil_, reads_data_, y, x, cached_matrix());
 }
 
 OpPtr ExteriorDerivative::pairing_adjoint() const
@@ -73,6 +117,7 @@ CovariantExteriorDerivative::CovariantExteriorDerivative(SpacePtr domain) : doma
     // Identity transport: the exterior derivative of each fiber component.
     stencil_ = std::make_shared<const detail::StencilOp>(
         detail::exterior_derivative_stencil(n, domain_->cells().complex, t.degree, t.bundle.rank()));
+    reads_data_ = detail::reads_natural_data(*domain_);
 }
 
 std::shared_ptr<const CovariantExteriorDerivative> CovariantExteriorDerivative::create(SpacePtr domain)
@@ -91,6 +136,11 @@ void CovariantExteriorDerivative::apply(const Form& x, Form& y) const
 {
     check_args(x, y);
     stencil_->apply(x, y);
+}
+
+void CovariantExteriorDerivative::apply_transpose(const Form& y, Form& x) const
+{
+    stencil_transpose(*stencil_, reads_data_, y, x, cached_matrix());
 }
 
 OpPtr CovariantExteriorDerivative::pairing_adjoint() const

@@ -275,6 +275,8 @@ public:
     void apply_transpose(const Form& y, Form& x) const override;
     [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
     /// @brief `trisk-w`.
+    /// @brief True with open faces: the slot columns read the natural boundary data.
+    [[nodiscard]] bool reads_boundary_data() const noexcept override { return !open_.empty(); }
     [[nodiscard]] std::string name() const override { return "trisk-w"; }
 
 private:
@@ -515,6 +517,8 @@ public:
      */
     void edge_values(const Form& q, Form& qe) const;
     /// @brief `trisk-q`.
+    /// @brief True: the reconstructions read the natural boundary data and exterior values of the arguments.
+    [[nodiscard]] bool reads_data(int) const noexcept override { return true; }
     [[nodiscard]] std::string name() const override { return "trisk-q"; }
 
 private:

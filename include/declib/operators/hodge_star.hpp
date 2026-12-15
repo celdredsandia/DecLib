@@ -716,6 +716,10 @@ public:
     ///         directions of a cross-paired pair (dense matrices).
     [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
     [[nodiscard]] bool is_diagonal() const noexcept override;
+    /// @brief True for a non-diagonal star on forms hosted on the dual complex of a grid with a wall (wall columns that read natural data).
+    [[nodiscard]] bool reads_boundary_data() const noexcept override;
+    /// @brief True for the collocation star, which writes natural boundary data of its result.
+    [[nodiscard]] bool writes_boundary_data() const noexcept override;
     [[nodiscard]] std::string name() const override;
 
 private:

@@ -46,4 +46,33 @@ void exchange_boundary_ghosts(DM dm, Vec local);
 // measures of the dual (k+1)-cells. Collective.
 void fill_corner_ghosts(DM dm, Vec local, int k, Vec measure);
 
+// The transpose of fill_corner_ghosts() without its ghost copy: given a
+// covector on the cells of `local` (the corner cells this rank owns), adds
+// what each corner cell received to the cells it was computed from (owned
+// values, ghost values and face data, in `local`) and zeroes the corner
+// cells. Fold the result with fold_outside() and DMLocalToGlobal(ADD_VALUES).
+void fill_corner_ghosts_transpose(DM dm, Vec local, int k, Vec measure);
+
+// Cells of a ghosted local vector outside the domain (natural boundary data
+// one layer out, exterior values on the ghost layers beyond the walls). Each
+// such cell is owned by one rank (the rank that owns its neighbour inside
+// the domain), and other ranks or periodic images may hold copies.
+//
+// fold_outside(): sums the copies of every outside cell (the transpose of
+// copying an owned cell to its copies) and gives every copy the sum, so the
+// copies agree again. Collective.
+void fold_outside(DM dm, Vec local);
+
+// dst = src on the owned outside cells, 0 on their copies (other cells of dst untouched).
+void outside_canonical(DM dm, Vec dst, Vec src);
+
+// sum over owned outside cells of a_i b_i (copies counted once), over all ranks. Collective.
+Scalar outside_dot(DM dm, Vec a, Vec b);
+
+// y += alpha x on every outside cell of the local vectors (copies too).
+void outside_axpy(DM dm, Vec y, Scalar alpha, Vec x);
+
+// y *= alpha on every outside cell of the local vector.
+void outside_scale(DM dm, Vec y, Scalar alpha);
+
 } // namespace declib::stag::detail

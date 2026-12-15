@@ -410,6 +410,11 @@ public:
     Mat assemble_transpose(MatType type) const override { return op_->assemble_transpose(type); }
     bool is_diagonal() const noexcept override { return op_->is_diagonal(); }
     bool is_identity() const noexcept override { return op_->is_identity(); }
+    bool reads_boundary_data() const noexcept override { return op_->reads_boundary_data(); }
+    bool reads_exterior_values() const noexcept override { return op_->reads_exterior_values(); }
+    bool writes_boundary_data() const noexcept override { return op_->writes_boundary_data(); }
+    bool writes_exterior_values() const noexcept override { return op_->writes_exterior_values(); }
+    bool has_data_transpose() const noexcept override { return op_->has_data_transpose(); }
     PetscObjectState cache_key() const override { return op_->cache_key(); }
     std::string name() const override { return op_->name(); }
 
@@ -534,6 +539,11 @@ public:
     Mat assemble_transpose(MatType type) const override { return op_->assemble_transpose(type); }
     bool is_diagonal() const noexcept override { return op_->is_diagonal(); }
     std::size_t symbolic_products() const noexcept override { return op_->symbolic_products(); }
+    bool reads_boundary_data() const noexcept override { return op_->reads_boundary_data(); }
+    bool reads_exterior_values() const noexcept override { return op_->reads_exterior_values(); }
+    bool writes_boundary_data() const noexcept override { return op_->writes_boundary_data(); }
+    bool writes_exterior_values() const noexcept override { return op_->writes_exterior_values(); }
+    bool has_data_transpose() const noexcept override { return op_->has_data_transpose(); }
     std::string name() const override { return op_->name(); }
     PetscObjectState cache_key() const override { return op_->cache_key(); }
 
@@ -1562,6 +1572,11 @@ PYBIND11_MODULE(_core, m)
         .def("set_exterior_values_from", [](PyForm& f, const PyForm& g) { f.p->set_exterior_values(*g.p); })
         .def("clear_exterior_values", [](PyForm& f) { f.p->clear_exterior_values(); })
         .def("has_exterior_values", [](const PyForm& f) { return f.p->has_exterior_values(); })
+        .def("has_data", [](const PyForm& f) { return f.p->has_data(); })
+        .def("clear_data", [](PyForm& f) { f.p->clear_data(); })
+        .def("add_data", [](PyForm& f, Scalar a, const PyForm& x) { f.p->add_data(a, *x.p); })
+        .def("scale_data", [](PyForm& f, Scalar a) { f.p->scale_data(a); })
+        .def("data_dot", [](const PyForm& f, const PyForm& w) { return f.p->data_dot(*w.p); })
         .def("norm2", [](const PyForm& f) { return f.p->norm2(); })
         .def("norm_max", [](const PyForm& f) { return f.p->norm_max(); });
 
@@ -1579,6 +1594,11 @@ PYBIND11_MODULE(_core, m)
         .def("symbolic_products", [](const PyOp& A) { return A.p->symbolic_products(); })
         .def("is_diagonal", [](const PyOp& A) { return A.p->is_diagonal(); })
         .def("is_identity", [](const PyOp& A) { return A.p->is_identity(); })
+        .def("reads_boundary_data", [](const PyOp& A) { return A.p->reads_boundary_data(); })
+        .def("reads_exterior_values", [](const PyOp& A) { return A.p->reads_exterior_values(); })
+        .def("writes_boundary_data", [](const PyOp& A) { return A.p->writes_boundary_data(); })
+        .def("writes_exterior_values", [](const PyOp& A) { return A.p->writes_exterior_values(); })
+        .def("has_data_transpose", [](const PyOp& A) { return A.p->has_data_transpose(); })
         .def("name", [](const PyOp& A) { return A.p->name(); });
 
     m.def("compose", [](const PyOp& A, const PyOp& B) { return PyOp{A.p * B.p}; });
@@ -2599,6 +2619,7 @@ PYBIND11_MODULE(_core, m)
     m.def("expr_with_exterior_values", [](const PyExpr& x, const PyExpr& d) { return PyExpr{with_exterior_values(x.e, d.e)}; });
     m.def("expr_with_boundary_values", [](const PyExpr& x, const PyExpr& g) { return PyExpr{with_boundary_values(x.e, g.e)}; });
     m.def("expr_with_natural_values", [](const PyExpr& x) { return PyExpr{with_natural_values(x.e)}; });
+    m.def("essential_data", [](const PySpace& s) { return PyForm{essential_data(s.p)}; });
     m.def("expr_with_essential_values", [](const PyExpr& x, const py::object& g, const py::object& regions) {
         if (g.is_none()) return PyExpr{with_essential_values(x.e)};
         const Expr& ge = g.cast<const PyExpr&>().e;

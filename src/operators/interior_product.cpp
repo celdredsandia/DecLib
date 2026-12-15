@@ -350,6 +350,8 @@ public:
         return A;
     }
     PetscObjectState cache_key() const override { return inner_->cache_key() + faces_->get().state(); }
+    bool reads_boundary_data() const noexcept override { return true; }
+    bool reads_exterior_values() const noexcept override { return true; }
     std::string name() const override { return "face-scaled " + inner_->name(); }
 
 private:
@@ -410,6 +412,8 @@ public:
         sync();
         return kernel_->assemble_in_form(*X_, ref_, type, exterior_layout(), weights());
     }
+    bool reads_boundary_data() const noexcept override { return true; }
+    bool reads_exterior_values() const noexcept override { return true; }
     std::string name() const override
     {
         return derivative_ ? "derivative of i_X in the form" : ref_ ? "linearized i_X" : "i_X";
@@ -498,6 +502,8 @@ public:
         sync();
         return kernel_->assemble_in_vector(*alpha_, type, Xdir_);
     }
+    bool reads_boundary_data() const noexcept override { return true; }
+    bool reads_exterior_values() const noexcept override { return true; }
     std::string name() const override { return "i_(.) alpha"; }
 
 protected:
@@ -551,6 +557,8 @@ public:
         if (dev_) (void)dev_->get();
         return kernel_->assemble_in_vector(*alpha_, type, Xdir_);
     }
+    bool reads_boundary_data() const noexcept override { return true; }
+    bool reads_exterior_values() const noexcept override { return true; }
     std::string name() const override { return "i_(.) alpha (frozen)"; }
     // With the sign switch, E(Xdir, alpha; w, alpha) and its transpose in the velocity (a smooth switch adds the
     // derivative of the switch, which the node does not hold).

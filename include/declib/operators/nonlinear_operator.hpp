@@ -227,6 +227,24 @@ public:
      */
     [[nodiscard]] virtual bool has_second_derivative() const noexcept;
 
+    /// @brief Whether apply() reads the data of its argument (natural boundary data, exterior values). Default: false.
+    [[nodiscard]] virtual bool reads_data() const noexcept { return false; }
+
+    /// @brief Whether apply() writes data of its result. Default: false.
+    [[nodiscard]] virtual bool writes_data() const noexcept { return false; }
+
+    /**
+     * @brief Whether the Jacobians and their transposes carry the data parts:
+     *        a direction's data enter the action and the transpose returns
+     *        the data part of the covector (see LinearOperator), so that
+     *        tangent() and adjoint() can differentiate in data that the
+     *        graph puts on the argument (with_boundary_values(),
+     *        with_exterior_values()). Default: true when the operator
+     *        neither reads nor writes data; tangent() and adjoint() throw
+     *        TypeError naming it otherwise.
+     */
+    [[nodiscard]] virtual bool has_data_derivative() const noexcept { return !reads_data() && !writes_data(); }
+
     /**
      * @brief The second derivative \f$y = D^2 F(x)[v_1, v_2]\f$, symmetric in
      *        \f$v_1\f$ and \f$v_2\f$.

@@ -1457,6 +1457,8 @@ public:
     [[nodiscard]] const SpacePtr& right() const noexcept override;
     [[nodiscard]] const SpacePtr& range() const noexcept override;
     void apply(const Form& X, const Form& alpha, Form& out) const override;
+    /// @brief True: the extrusion reads the natural boundary data and the exterior values (inflow data) of its arguments.
+    [[nodiscard]] bool reads_data(int) const noexcept override { return true; }
     [[nodiscard]] std::string name() const override;
 
 private:
@@ -1523,6 +1525,10 @@ public:
     /// @brief \f$\beta \mapsto i_X^\dagger \beta\f$; reuses its assembled matrix until @p X changes.
     [[nodiscard]] OpPtr fix_left(const Form& X) const override;
 
+    /// @brief True: the transposed extrusion reads and writes data (see InteriorProduct::reads_data()).
+    [[nodiscard]] bool reads_data(int) const noexcept override { return true; }
+    /// @brief True (see reads_data()).
+    [[nodiscard]] bool writes_data() const noexcept override { return true; }
     [[nodiscard]] std::string name() const override;
 
 private:

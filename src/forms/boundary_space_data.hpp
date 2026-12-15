@@ -53,6 +53,19 @@ void extend_into(const Form& y, Form& x);
 // primal-hosted boundary space.
 [[nodiscard]] std::vector<PetscInt> trace_columns(const BoundaryFormSpace::Data& d);
 
+// The transpose of writing natural boundary data on a dual-hosted form x
+// (Form::set_boundary_values(g) on the faces, then the cells where walls
+// meet derived from the faces and the owned values of x), applied to the
+// data part of the covector w (a form of the space of x): adds the
+// contribution of the owned values to `xbar` (its owned values, if not
+// null) and sets `gbar` (a form of the boundary space, if not null) to the
+// covector of g.
+void natural_data_transpose(const Form& w, Form* xbar, Form* gbar);
+
+// Whether natural boundary data of V have cells derived from the faces (dual
+// k-forms, k <= n - 2, with two or more non-periodic axes).
+[[nodiscard]] bool has_derived_corners(const FormSpace& V);
+
 // A diagonal matrix with entries `diag` (a vector in the layout of `rows`).
 [[nodiscard]] Mat diagonal_matrix(const FormSpace& rows, Vec diag, MatType type);
 

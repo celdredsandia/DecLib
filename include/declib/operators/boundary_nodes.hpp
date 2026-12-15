@@ -11,13 +11,21 @@
  * change in time are a parameter that the caller refills, and the operators
  * downstream read them as they read the data of an argument.
  *
- * Boundary data are data, not degrees of freedom: as for every operator of
- * the library, derivatives hold the linear part in the owned values. The
- * nodes that take natural or exterior data from a form therefore have no
- * derivative in that form; a graph whose data depend on an argument has no
- * exact Jacobian (TypeError under Linearization::Exact), and the
- * approximate one freezes the data. Essential values are owned values, and
- * with_essential_values() is linear in both its inputs.
+ * Boundary data are differentiable inputs. Tangents and covectors carry
+ * data beside their values (Form::add_data(), Form::data_dot()):
+ * with_boundary_values() and with_exterior_values() are linear in the form
+ * and the data together, so the tangent of the result carries the data of
+ * the direction, and the adjoint returns the data part of the covector to
+ * the data input. Operators downstream that read the data state it
+ * (LinearOperator::reads_boundary_data() and the like) and give their
+ * transposes with the data parts (LinearOperator::has_data_transpose());
+ * a graph whose data depend on a leaf and reach a node without a derivative
+ * in them has no exact derivative (TypeError naming the node under
+ * Linearization::Exact and Piecewise), and the approximate one freezes the
+ * data. Assembled matrices and the solvers keep the linear part in the
+ * owned values. Essential values are owned values: with_essential_values()
+ * is linear in both its inputs, essential_data() makes the data a leaf and
+ * constrained_residual() builds the residual the solvers solve.
  */
 #pragma once
 
@@ -26,6 +34,7 @@
 
 #include "declib/forms/boundary_condition.hpp"
 #include "declib/operators/composed.hpp"
+#include "declib/operators/nonlinear_operator.hpp"
 #include "declib/operators/skew.hpp"
 
 namespace declib {
@@ -37,8 +46,10 @@ namespace declib {
  * the exterior values of @p data (none if @p data has none), a form of the
  * same space, usually a parameter whose exterior values the caller sets
  * with Form::set_exterior_values() (inflow data of LieDerivative and
- * SkewLieDerivative). Linear in @p x with the identity as derivative; no
- * derivative in @p data (see the file comment).
+ * SkewLieDerivative). Linear in @p x and @p data together: the derivative
+ * in @p x keeps the owned values and natural data of the direction, the
+ * derivative in @p data takes its exterior values; the transposes split a
+ * covector the same way (see the file comment).
  *
  * @throws TypeError if @p data is not of the type of @p x.
  */
@@ -50,8 +61,13 @@ namespace declib {
  * @p g is a form of `x.space()->boundary_space()`, one value per boundary
  * dual cell, written as by Form::set_boundary_values(const Form&): the
  * result has the owned values and exterior values of @p x and the
- * boundary data @p g. Linear in @p x with the identity as derivative; no
- * derivative in @p g (see the file comment).
+ * boundary data @p g. Linear in @p x and @p g together: the derivative in
+ * @p x drops the natural data of the direction, the derivative in @p g
+ * writes the direction of @p g as natural data (the corners of a dual
+ * k-form, \f$k \le n - 2\f$, derived from the faces and owned values as
+ * Form::set_boundary_values() derives them); the transpose in @p g returns
+ * the natural-data part of a covector as a form of the boundary space (see
+ * the file comment).
  *
  * @throws TypeError if @p x is hosted on the primal complex, or @p g is not
  *         in its boundary space.
@@ -62,7 +78,9 @@ namespace declib {
  * @brief @p x with the natural boundary data its space declares
  *        (FormSpace::with_natural(), written as set_natural_values() does).
  *
- * Linear in @p x with the identity as derivative.
+ * Affine in @p x (NaryOperator::is_affine(), the declared data being the
+ * constant part); the derivative keeps the owned and exterior values of the
+ * direction and drops its natural data.
  * @throws TypeError if the space of @p x declares no natural data (see has_natural_values()).
  */
 [[nodiscard]] Expr with_natural_values(const Expr& x);
@@ -95,6 +113,45 @@ namespace declib {
  * @throws TypeError if the space of @p x has no essential conditions.
  */
 [[nodiscard]] Expr with_essential_values(const Expr& x);
+
+/**
+ * @brief A form of @p space with the values its essential conditions
+ *        prescribe (set_essential_values()), for a parameter leaf.
+ *
+ * with_essential_values(x) reads the conditions when the graph is built and
+ * makes a constant. To differentiate against the essential data, or to
+ * change them without building the graph again, make them a leaf:
+ * `auto g = essential_data(V); Expr G = Expr::parameter(g, "g");` and use
+ * `with_essential_values(x, G)`. The caller refills `*g` (for instance with
+ * set_essential_values() after the conditions changed in time); adjoint()
+ * with respect to `G` gives the covector of the data on the constrained
+ * cells (zero elsewhere).
+ *
+ * @throws TypeError if @p space has no essential conditions.
+ */
+[[nodiscard]] std::shared_ptr<Form> essential_data(const SpacePtr& space);
+
+/**
+ * @brief The residual that NonlinearSolver and LinearSolver solve for a
+ *        space with essential conditions, as one graph:
+ *        \f$R(x, g) = P\, G(P x + (I - P) g) + (I - P)(x - g)\f$.
+ *
+ * \f$P\f$ is boundary_projection() of the space of @p x on @p regions:
+ * the residual of @p G at with_essential_values(x, g) on the free cells and
+ * \f$x - g\f$ on the constrained ones. At the solver's iterates, whose
+ * constrained values are \f$g\f$, it equals the residual the solver
+ * evaluates, and it is zero at the solution; so the adjoint of a model
+ * differentiates the residual its solver solved, in \f$x\f$ and in the
+ * essential data \f$g\f$ (a leaf, see essential_data()).
+ *
+ * @throws TypeError if @p G does not map the space of @p x to a space of
+ *         the same type, or @p g is not of that type.
+ */
+[[nodiscard]] Expr constrained_residual(const NonlinearPtr& G, const Expr& x, const Expr& g,
+                                        const std::vector<BoundaryRegion>& regions);
+
+/// @brief constrained_residual() on the regions of the essential conditions of the space of @p x.
+[[nodiscard]] Expr constrained_residual(const NonlinearPtr& G, const Expr& x, const Expr& g);
 
 /**
  * @brief The strong inflow condition of @p L on @p alpha: its inflow cells
