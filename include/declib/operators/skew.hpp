@@ -147,8 +147,20 @@ public:
      */
     [[nodiscard]] Real boundary_energy_rate(const Form& alpha) const;
 
-    /// @brief True: the transport reads natural boundary data and exterior values (inflow data).
+    /// @brief True: the transport reads the exterior values (inflow data) on its inflow cells.
     [[nodiscard]] bool reads_data() const noexcept override { return true; }
+    /// @brief True: with SkewInflow::Sat the Jacobian carries the forcing by the inflow data of its direction and
+    ///        its transpose returns the exterior part of the covector (the data are linear inputs).
+    [[nodiscard]] bool has_data_derivative() const noexcept override { return true; }
+
+    /**
+     * @brief The inflow data's part, linear in the exterior values: @p out = \f$c_i g_i\f$ on the inflow cells
+     *        (zero elsewhere) from the exterior values \f$g\f$ of @p in; with @p transpose, the exterior values
+     *        \f$c_i w_i\f$ on the inflow cells from the owned values of @p in (owned values of @p out zero).
+     *
+     * \f$c_i = 2 (A_E)_{ii}\f$ (the SAT forcing) with @p sat, else 1 (impose_inflow()).
+     */
+    void inflow_data(const Form& in, Form& out, bool transpose, bool sat) const;
     [[nodiscard]] std::string name() const override;
 
 private:

@@ -125,6 +125,16 @@ public:
         if (s == 1) return t_.reads_weights;
         return true;
     }
+    // Exterior values: those of s set the side and the velocity stencils, those of omega the weights and the
+    // layout of the cells; those of the linear inputs are data there (w's on the stencils of s, beta's in the
+    // layout of omega), and the transposes write the exterior part of their covector. The derivatives carry them
+    // where the interior product's do (pencils without a mixing ratio, reference state or face bound).
+    bool reads_data(int s) const noexcept override
+    {
+        return !(part_ != FrozenExtrusionPart::Value && s == 3) && (s >= 2 || depends_on(s));
+    }
+    bool writes_data() const noexcept override { return part_ != FrozenExtrusionPart::Value; }
+    bool has_data_derivative(int) const noexcept override { return ip_->has_data_derivative(0); }
     bool has_exact_derivative(int s) const noexcept override
     {
         if (s == 0) return !t_.reads_side || t_.side_exact;
@@ -634,6 +644,10 @@ public:
 
     bool is_linear_in(int s) const noexcept override { return s == 2 || s == 3; }
     bool depends_on(int) const noexcept override { return true; }
+    // It reads the exterior values of s, omega and the carrier (and of the linear inputs in the value), and its
+    // derivatives do not carry them (a mixing ratio or a face bound on block stencils).
+    bool reads_data(int s) const noexcept override { return !(part_ != FrozenExtrusionPart::Value && s == 3); }
+    bool writes_data() const noexcept override { return part_ != FrozenExtrusionPart::Value; }
     bool has_exact_derivative(int s) const noexcept override { return s == 2 || s == 3; }
     bool has_piecewise_derivative(int s) const noexcept override { return available(s); }
     // The approximation freezes the side, the weights and the carrier (a Picard linearization).

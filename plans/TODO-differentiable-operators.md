@@ -104,9 +104,8 @@ second derivatives per pair of arguments; `InteriorProduct` gives them
 through the node, so interior-product nodes of graphs and Lie derivatives
 with WENO or TENO (their cut-cell nodes on bounded grids included) are
 twice differentiable. Two choices: the pairs with the vector field read no
-exterior values of the forms, as the node does (a `TypeError` for a
-vector field or form with exterior values, until step 4 makes exterior
-values inputs), while `(alpha, alpha)` is the Hessian with the exterior
+exterior values of the forms (a `TypeError` for a vector field or form
+with exterior values, which 4c keeps), while `(alpha, alpha)` is the Hessian with the exterior
 values as data; and the weight derivatives in `omega` on block,
 directional and sector stencils (first and second) are a separate pull
 request after this one.
@@ -175,7 +174,8 @@ evaluates the same function (values at a clip snapped to its bound); the
 derivatives differentiate it by forward mode over forward mode in those
 numbers and chain to the densities through the block weight modes (one
 unlimited reconstruction per mode and face). A face bound with an offset
-reference on blocks still refuses derivatives. Steps 4-6 are left.
+reference on blocks still refuses derivatives. Step 4 is done below;
+steps 5-6 are left.
 
 Step 4 runs as three pull requests (decided): 4a the data parts of
 tangents and covectors, the exterior derivatives, the diagonal stars and
@@ -221,6 +221,35 @@ covector through the transpose of that derivation
 (`written_data_covector`). The bilinear products and the `TriskQ` node
 state `has_data_derivative`. New contracts: the dual-sourced stars and the
 wedge on dual-hosted forms; data-leaf tests through each operator.
+
+4c is done. Exterior values also live on cells inside the domain (cut
+dual cells, primal cells in a boundary plane), so the data algebra of
+exterior values (`add_data`, `scale_data`, `data_dot`, the folds) runs
+over those exterior cells, which 4a left out. The extrusion kernels carry
+the exterior values of a direction where the point has them: the frozen
+gathers add the exterior terms of each slot (one emitter that the density
+of a slot is now built on), the transposes write the exterior part of the
+covector, and the velocity samples beside the walls read those of the
+vector field; the transposes into the velocity also return its natural
+data (the velocity at wall faces), which the stencils always read. The
+layout (which cells a sample reads) follows the point. The frozen node
+samples the velocity of `w` on the stencils of `s`, so
+`E(X, alpha; X, alpha) = i_X alpha` with exterior values too. The cut-cell
+inflow pieces of the boundary fluxes (`DualFluxDivergence`) are a linear
+operator in the inflow data added to the Lie derivative's Jacobian, the
+skew-symmetric Lie derivative's SAT term and `impose_inflow` are linear in
+the exterior values on the cells of the boundary planes, and
+`LocalDerivative` now polices the data of the point inputs of second
+derivatives. Pencil stencils only: block stencils, mixing ratios,
+reference states and face bounds keep their derivatives in owned values
+(`TypeError` when data that depend on a leaf reach them; `Approximate`
+freezes them), as do the cut-cell interior derivative of `k < n` forms,
+the adjoint interior product, the pairs with the vector field of the
+second derivatives and the lowering of linearizations with exterior
+values. An exactly bilinear node that reads the data of a slot is
+differentiated through its local derivative (the layout must follow the
+point, not the direction), and `as_linear()` gives data transposes only
+for graphs that read no exterior values. Step 4 is complete.
 
 Forms and multi-forms are treated alike by operators and solvers now
 (`MultiOperator` is a `LinearOperator`, a `NonlinearOperator` takes forms
@@ -868,7 +897,7 @@ Steps 2 to 5 are independent of each other.
    every stencil); face bounds on pencils (3d-1, done); mixing ratios on
    pencils with the carrier as an input (3d-2, done); face bounds and
    mixing ratios on block stencils (3d-3, done).
-4. **Boundary data and essential data as inputs** (4a, 4b done; 4c left). Data parts of tangents
+4. **Boundary data and essential data as inputs** (4a, 4b, 4c done). Data parts of tangents
    and covectors; transposes with data parts, operator by operator
    (exterior derivative, the stars, traces, wedges and extrusions, the
    TRiSK operators); the essential-data leaf and `constrained_residual`;

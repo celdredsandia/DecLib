@@ -421,6 +421,9 @@ struct IxGrid {
     int derivative = 0;
     const Scalar* wform = nullptr; // ghosted local layout of alpha, bound per call
     const Scalar* wdir = nullptr;  // ghosted local layout of alpha, bound per call (modes 4 and 5)
+    // Their exterior values (or null), read where the densities read exterior values (pencils).
+    const Scalar* wforme = nullptr;
+    const Scalar* wdire = nullptr;
     int block = 0;
     int blk_dir = 0; // 1: Dumbser-Kaeser directional candidates (ExtrusionStencil::Directional), 2: sectors (Sector)
     int blk_L = 0;
@@ -450,8 +453,8 @@ struct IxGrid {
 // the clip of the product correction too; modes 1, 4 and 6 then fold the
 // velocity coefficients into the weights (no per-sample form: apply_mixed()
 // and assemble_mixed() refuse them). No mode takes a mixing ratio, modes 2
-// to 6 no reference state. `with` and `dir` are read without exterior values, as the
-// frozen applications read their input.
+// to 6 no reference state. `with` and `dir` are read as the frozen applications read their
+// input: with their exterior values in the exterior layout (pencils).
 struct IxWeights {
     int mode = 0;
     const Form* with = nullptr;
@@ -465,6 +468,13 @@ struct IxSideSecond {
     Kind kind = None;
     const Form* sdot = nullptr; // InSide: the second direction in s
     const Form* dir = nullptr;  // AlongWeights, ContractedWeights: the form in the omega space
+};
+
+// A term of the inflow part of the boundary fluxes (InteriorKernel::inflow_fluxes()): y[row] += v ae[col], both
+// local indices in the layout of the transported form.
+struct IxInflowTerm {
+    PetscInt row, col;
+    PetscScalar v;
 };
 
 class InteriorKernel {
@@ -544,6 +554,10 @@ public:
     // assemble_boundary_closure() gives the matrix of that outflow part,
     // alpha -> d alpha.
     void add_boundary_fluxes(const Form& X, const Form& alpha, const Form& t, Form& y) const;
+    // The inflow part of add_boundary_fluxes() as a linear map of the exterior values of the form: out = the
+    // inflow pieces of the exterior values of `in` (owned values ignored); with transpose, the exterior part of
+    // the covector `in` (a form of alpha's space) into out, whose owned values are zero.
+    void inflow_fluxes(const Form& X, const Form& in, Form& out, bool transpose) const;
     void add_boundary_traces(const Form& X, const Form& alpha, Form& da) const;
     [[nodiscard]] Mat assemble_boundary_closure(const Form& X, bool trace, MatType type) const;
 
@@ -652,9 +666,10 @@ private:
     // for traces the outer-part correction to extloc. `data` holds the
     // exterior values read (alpha's for fluxes, the traced form's for
     // traces), or is null.
+    // With `inflow`, the inflow values are recorded there as terms (yloc[row] += v ae[col]) instead.
     void boundary_walk(const Form& X, bool trace, const Form* data, std::vector<PetscInt>& ri,
                        std::vector<PetscInt>& ci, std::vector<PetscScalar>& v, PetscScalar* yloc,
-                       PetscScalar* extloc) const;
+                       PetscScalar* extloc, std::vector<IxInflowTerm>* inflow = nullptr) const;
 
     IxGrid grid_;
     std::vector<IxGroup> groups_;

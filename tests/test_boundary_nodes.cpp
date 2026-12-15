@@ -97,14 +97,30 @@ TEST(BoundaryNodes, ExteriorValuesFeedTheLieDerivative)
         G->apply_jacobian(x, v, jg);
         EXPECT_LT(rel_diff(jg, jw), 1e-12);
         test::check_nonlinear_contract(*G->as_nonlinear(), x, "L_X(with_exterior_values) " + std::to_string(n) + "D");
-        // Data that depend on an argument have no derivative.
+        // Data that depend on an argument: the derivative carries them (L_X is linear in the inflow data with
+        // the upwind reconstruction).
         const Expr b = Expr::argument(V, "b");
         const auto H = ComposedOperator::create((*L)(with_exterior_values(a, b)), {a, b}, "data from b");
-        MultiForm xb(H->domains());
+        MultiForm xb(H->domains()), x2(H->domains()), vb(H->domains()), hb(H->ranges()), h1(H->ranges()),
+            h2(H->ranges());
         set(xb[0], x);
-        set(xb[1], data);
-        EXPECT_THROW((void)H->jacobian(xb, Linearization::Exact), TypeError);
-        EXPECT_NO_THROW((void)H->jacobian(xb, Linearization::Approximate));
+        xb[1] = data.copy();
+        set(x2[0], x);
+        Form data2 = data.copy();
+        data2.scale_data(2);
+        x2[1] = std::move(data2);
+        vb[1] = data.copy();
+        H->jacobian(xb, Linearization::Exact)->apply(vb, hb);
+        H->apply(xb, h1);
+        H->apply(x2, h2);
+        Form dh = h2[0].copy();
+        dh.axpy(-1, h1[0]);
+        EXPECT_LT(test::diff_max(dh, hb[0]), 1e-11 * std::max<Real>(1, hb[0].norm_max()));
+        EXPECT_GT(hb[0].norm_max(), 1e-6);
+        // The upwind reconstruction is linear: the Picard Jacobian is the same, data included.
+        MultiForm ha(H->ranges());
+        H->jacobian(xb, Linearization::Approximate)->apply(vb, ha);
+        EXPECT_LT(test::diff_max(ha[0], hb[0]), 1e-12 * std::max<Real>(1, hb[0].norm_max()));
     }
 }
 

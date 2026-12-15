@@ -349,7 +349,7 @@ Form& Form::scale_data(Scalar a)
         stag::detail::outside_scale(space_->dm(), local_vec(), a);
         explicit_corners_ = true;
     }
-    if (exterior_) stag::detail::outside_scale(space_->dm(), exterior_vec_mut(), a);
+    if (exterior_) stag::detail::outside_scale(space_->dm(), exterior_vec_mut(), a, true);
     boundary_revision_ = next_revision++;
     return *this;
 }
@@ -367,7 +367,7 @@ Form& Form::add_data(Scalar a, const Form& x)
         explicit_corners_ = true;
         boundary_revision_ = next_revision++;
     }
-    if (x.exterior_) stag::detail::outside_axpy(dm, exterior_vec_mut(), a, x.exterior_);
+    if (x.exterior_) stag::detail::outside_axpy(dm, exterior_vec_mut(), a, x.exterior_, true);
     return *this;
 }
 
@@ -378,7 +378,7 @@ Scalar Form::data_dot(const Form& w) const
     DM dm = space_->dm();
     Scalar s = 0;
     if (has_boundary_ && w.has_boundary_) s += stag::detail::outside_dot(dm, local_vec(), w.local_vec());
-    if (exterior_ && w.exterior_) s += stag::detail::outside_dot(dm, exterior_, w.exterior_);
+    if (exterior_ && w.exterior_) s += stag::detail::outside_dot(dm, exterior_, w.exterior_, true);
     return s;
 }
 
