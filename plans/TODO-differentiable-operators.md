@@ -139,7 +139,43 @@ that bound, so that a correction between targets held at the same bound is
 zero rather than round-off that switches `theta` between 0 and 1; and with
 an offset reference only the first derivatives (the node refuses reference
 states, as before). A smooth switch with a face bound has no derivative in
-`s`. Steps 3d-2, 3d-3 and 4-6 are left.
+`s`.
+
+3d-2 is done: with a mixing ratio the frozen extrusion node takes the
+carrier as a fifth input, `E(s, omega; w, beta; rho)`, and
+`InteriorProduct::with_carrier(X, alpha, rho)` puts `i_X alpha` in a
+graph with the carrier as an input. Every first and second derivative of
+the node and of its transposes is a gradient of a derivative of the
+trilinear scalar `<y, E>` along at most two directions in
+`(s, omega, rho)`, which one kernel operation computes face by face by
+forward mode over forward mode (a dual number over the 30 densities of a
+face's targets, or over a direction for the forward derivatives) through
+the templated reconstructions, the carrier's face bound, the ratio
+interval and its clip, and the clips of the product correction. The
+interior product's Jacobians and second derivatives in `X` and `alpha`
+come from the node with the carrier fixed. Three choices: values the
+limiters hold at a bound count as that bound (the carrier's face value,
+a clipped face ratio, the carrier's clipped flux), now in the value path
+too; the mixing ratio's derivatives need the fourth-order product
+correction at most (none with velocity order 6 without a face bound); and
+the kernel is the simple one (one 30-entry dual number per face), with a
+two-stage chain left as an optimization.
+
+3d-3 is done: a face bound (without a reference state) and a mixing ratio
+on block, directional and sector stencils go through the same node
+(`InteriorKernel::apply_limited_derivative`, the former mixing-ratio
+operation; with a face bound alone the node has four inputs). On blocks
+the limiters read only a few numbers of the unlimited reconstructions (the
+face value, the product derivatives, the upwind density; the carrier's
+same and the pencil cells of the ratio interval), so the limiter is one
+templated function of those numbers and the side velocities
+(`block_limit`), giving the limited plan as coefficients on the unlimited
+weights, the product weights and the upwind cell. The value path now
+evaluates the same function (values at a clip snapped to its bound); the
+derivatives differentiate it by forward mode over forward mode in those
+numbers and chain to the densities through the block weight modes (one
+unlimited reconstruction per mode and face). A face bound with an offset
+reference on blocks still refuses derivatives. Steps 4-6 are left.
 
 Step 4 runs as three pull requests (decided): 4a the data parts of
 tangents and covectors, the exterior derivatives, the diagonal stars and
@@ -814,9 +850,9 @@ Steps 2 to 5 are independent of each other.
    `frozen_apply` coefficients through it (3a, done); the complete, matrix-free
    velocity derivative (interior product, `TriskQ`, `MassFluxRatio`; 3b, done); the
    second-order dual type and second derivatives of the weights (3c, done on
-   every stencil); face bounds on pencils (3d-1, done); the
-   active-branch derivatives of face bounds, mixing ratios and limiters
-   with a reference.
+   every stencil); face bounds on pencils (3d-1, done); mixing ratios on
+   pencils with the carrier as an input (3d-2, done); face bounds and
+   mixing ratios on block stencils (3d-3, done).
 4. **Boundary data and essential data as inputs** (4a done; 4b, 4c left). Data parts of tangents
    and covectors; transposes with data parts, operator by operator
    (exterior derivative, the stars, traces, wedges and extrusions, the

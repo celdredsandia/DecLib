@@ -2218,14 +2218,14 @@ class InteriorProduct(BilinearOperator):
         The weights of :meth:`linearization` plus the derivative of the weights (forward-mode
         differentiation of the reconstruction, on block stencils of the weights in the indicators, the
         epsilon held fixed): the exact Jacobian in the form when :attr:`has_exact_jacobian_right`, the
-        derivative of the active branch for the piecewise-smooth rules (also the block limiters). Raises
-        ``TypeError`` for face bounds, a ``carrier`` without a ratio reference and limiters that read a
-        reference state. With a reference it is the derivative at the deviation. Follows later changes to
+        derivative of the active branch for the piecewise-smooth rules (also the block limiters, face bounds
+        and a ``carrier`` on pencils). Raises ``TypeError`` for face bounds and a ``carrier`` on block stencils
+        and for bounded ratio references. With a reference it is the derivative at the deviation. Follows later changes to
         ``X`` and ``alpha``. See :cpp:func:`declib::InteriorProduct::derivative_in_form`.
         """
         return _Wrapped(self.right, self.range, self._impl.derivative_in_form(X._impl, alpha._impl))
 
-    def frozen_extrusion(self, s, omega, a, b, part: str = "value"):
+    def frozen_extrusion(self, s, omega, a, b, part: str = "value", carrier=None):
         """The frozen extrusion :math:`E(s, \\omega; w, \\beta)` as a node of expression graphs.
 
         :math:`E` extrudes :math:`\\beta` by the velocity :math:`w` with the upwind side read from
@@ -2241,8 +2241,11 @@ class InteriorProduct(BilinearOperator):
 
         ``s``, ``omega``, ``a`` and ``b`` are :class:`~declib.composed.Expr` nodes. The node is differentiable in
         all four inputs (the side and the weights as
-        :cpp:func:`declib::InteriorProduct::frozen_extrusion` describes). Raises ``TypeError`` with a
-        ``reference``, a ``carrier`` or a face bound.
+        :cpp:func:`declib::InteriorProduct::frozen_extrusion` describes). With a mixing ratio (``carrier``
+        given to the constructor) the node takes the carrier as a fifth input, ``carrier`` (an
+        :class:`~declib.composed.Expr`), and is differentiable in it too. Raises ``TypeError`` with a
+        ``reference``, a face bound or a mixing ratio on a block stencil, or when ``carrier`` is given without
+        a mixing ratio or missing with one.
         """
         from declib.composed import Expr
 
@@ -2253,8 +2256,25 @@ class InteriorProduct(BilinearOperator):
         }
         if part not in spaces:
             raise TypeError(f"frozen_extrusion: unknown part {part!r}")
-        impl = self._impl.frozen_extrusion(part, s._impl, omega._impl, a._impl, b._impl)
-        return Expr._make(impl, spaces[part], (self,) + s._refs + omega._refs + a._refs + b._refs)
+        c = carrier._impl if carrier is not None else None
+        impl = self._impl.frozen_extrusion(part, s._impl, omega._impl, a._impl, b._impl, c)
+        refs = (self,) + s._refs + omega._refs + a._refs + b._refs + (carrier._refs if carrier is not None else ())
+        return Expr._make(impl, spaces[part], refs)
+
+    def with_carrier(self, X, alpha, carrier):
+        r""":math:`i_X \alpha` with a mixing ratio whose carrier :math:`\rho` is an input of the graph.
+
+        The node :math:`E(X, \alpha; X, \alpha; \rho)` of :meth:`frozen_extrusion`: the interior product
+        itself holds its ``carrier`` and has no derivative in it; this node is differentiable in
+        :math:`\rho` too (the derivative of the active branch). Its value reads no exterior values of
+        ``alpha`` in the place of :math:`\beta`. ``X``, ``alpha`` and ``carrier`` are
+        :class:`~declib.composed.Expr` nodes. Raises ``TypeError`` without a mixing ratio, with a ``reference``
+        or on a block stencil. See :cpp:func:`declib::InteriorProduct::with_carrier`.
+        """
+        from declib.composed import Expr
+
+        impl = self._impl.with_carrier(X._impl, alpha._impl, carrier._impl)
+        return Expr._make(impl, self.range, (self,) + X._refs + alpha._refs + carrier._refs)
 
     @property
     def has_exact_jacobian_left(self) -> bool:
