@@ -458,3 +458,4 @@ TEST(DataParts, ConstrainedResidualMatchesTheSolver)
         EXPECT_THROW((void)essential_data(hosted(M, 0, true)), TypeError);
     }
 }
+

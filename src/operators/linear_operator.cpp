@@ -319,7 +319,11 @@ public:
     void apply(const Form& x, Form& y) const override
     {
         A_->apply(x, y);
-        if (a_ != Scalar(1)) y.scale(a_).scale_data(a_);
+        // Data of y that A does not write (such as natural data of the result an inverse star reads) stay.
+        if (a_ != Scalar(1)) {
+            y.scale(a_);
+            if (A_->writes_boundary_data() || A_->writes_exterior_values()) y.scale_data(a_);
+        }
         if (B_->writes_boundary_data() || B_->writes_exterior_values()) {
             // The data B writes add to those of A.
             Form t = B_->range()->zeros();
@@ -418,7 +422,9 @@ public:
     void apply(const Form& x, Form& y) const override
     {
         A_->apply(x, y);
-        y.scale(a_).scale_data(a_);
+        y.scale(a_);
+        // Only the data A writes (others of y stay, as for every operator that writes none).
+        if (A_->writes_boundary_data() || A_->writes_exterior_values()) y.scale_data(a_);
     }
     void apply_transpose(const Form& y, Form& x) const override
     {

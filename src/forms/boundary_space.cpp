@@ -363,6 +363,8 @@ void natural_data_transpose(const Form& w, Form* xbar, Form* gbar)
         DECLIB_PETSC(VecRestoreArrayRead(t, &v));
         DECLIB_PETSC(VecRestoreArray(gbar->global_vec(), &a));
     }
+    // Pooled local vectors go back with zero cells outside the domain (homogeneous natural data).
+    DECLIB_PETSC(VecSet(t, 0));
     DECLIB_PETSC(DMRestoreLocalVector(dm, &t));
 }
 
