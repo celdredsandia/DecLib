@@ -725,6 +725,31 @@ differentiates the residual its solver solved, in :math:`x` and in
    R = dl.constrained_residual(F, u, dl.Expr.parameter(gd, "g"))
    y.add_data(1.0, v); v.data_dot(z)       # data parts of tangents and covectors
 
+Material coefficients
+---------------------
+
+A material coefficient is an input like any other through
+:cpp:class:`declib::MaterialHodgeStar`, the diagonal star (or, with
+:cpp:func:`declib::material_mass`, the mass) as a two-input node
+:math:`(c, x) \mapsto \star_{w(c)} x` whose first input is the coefficient
+as a 0-form (see *Material Hodge star* in :doc:`linear-operators`). Its
+derivatives in :math:`c` and :math:`x`, their transposes and the second
+derivatives of every pair are exact, so a graph that reads a permittivity,
+a conductivity or a diffusivity through it gives tangents, adjoints and
+Hessian-vector products in the coefficient field.
+
+.. code-block:: cpp
+
+   const auto S = MaterialHodgeStar::create(V, C);   // C: the 0-forms of the coefficient
+   const Expr c = Expr::argument(C, "kappa"), x = Expr::argument(V, "x");
+   const auto G = ComposedOperator::create({(*S)({c, x})}, {c, x}, "flux");
+   // G->adjoint_operator(...) and G->second_order_adjoint_operator(...) include the coefficient.
+
+.. code-block:: python
+
+   S = dl.MaterialHodgeStar(V, C)
+   G = dl.ComposedOperator(S(c, x), [c, x])
+
 Hessian actions and Riesz representatives
 -----------------------------------------
 

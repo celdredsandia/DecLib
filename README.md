@@ -299,7 +299,9 @@ Implemented and tested on CPU (OpenMP backend):
   of the weights by nested forward-mode differentiation, on pencil, block,
   directional and sector stencils); the TRiSK PV flux and depth ratio are graph
   nodes of the velocity, mass and flux they read (`TriskQ::node`,
-  `MassFluxRatio::node`); `check_adjoint` and
+  `MassFluxRatio::node`); the material coefficient of the diagonal Hodge
+  star is a graph input with exact first and second derivatives
+  (`MaterialHodgeStar`, `material_mass`); `check_adjoint` and
   `check_second_derivative` verify them, and the contract tests run them
   for every operator.
 - Boundary data in graphs: nodes that put exterior values, natural data

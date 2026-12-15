@@ -111,6 +111,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/essential.cpp
     src/operators/exterior_derivative.cpp
     src/operators/hodge_star.cpp
+    src/operators/material_star.cpp
     src/operators/interior_product.cpp
     src/operators/linear_operator.cpp
     src/operators/nonlinear_operator.cpp

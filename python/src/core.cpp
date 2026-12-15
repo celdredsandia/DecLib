@@ -223,6 +223,10 @@ struct PyMaterial {
     MaterialPtr p;
 };
 
+struct PyMaterialStar {
+    std::shared_ptr<const MaterialHodgeStar> p;
+};
+
 struct PyLie {
     std::shared_ptr<const LieDerivative> p;
     std::shared_ptr<Form> X;
@@ -1722,6 +1726,34 @@ PYBIND11_MODULE(_core, m)
                                          const std::string& avg, const std::string& reading, int order, const std::string& series) {
         return PyMaterial{Material::from_checkpoint(g.p, *file.p, name, material_options(avg, reading, order, series))};
     });
+    m.def("material_hodge_star", [](const PySpace& V, const PySpace& C, const std::string& avg, const std::string& reading,
+                                    int order, const std::string& series, const py::dict& sch, bool reciprocal,
+                                    bool as_mass) {
+        const auto o = material_options(avg, reading, order, series);
+        return PyMaterialStar{as_mass ? material_mass(V.p, C.p, o, hodge_options(sch), reciprocal)
+                                      : MaterialHodgeStar::create(V.p, C.p, o, hodge_options(sch), reciprocal)};
+    });
+    py::class_<PyMaterialStar>(m, "MaterialHodgeStar")
+        .def("apply", [](const PyMaterialStar& S, const PyForm& c, const PyForm& x, PyForm& y) {
+            S.p->apply({c.p.get(), x.p.get()}, *y.p);
+        })
+        .def("weights", [](const PyMaterialStar& S, const PyForm& c) { return new_form(S.p->weights(*c.p)); })
+        .def("derivative", [](const PyMaterialStar& S, int s, const PyForm& c, const PyForm& x) {
+            return keep(S.p->derivative(s, {c.p.get(), x.p.get()}), {c.p, x.p});
+        })
+        .def("is_linear_in", [](const PyMaterialStar& S, int s) { return S.p->is_linear_in(s); })
+        .def("apply_second_derivative", [](const PyMaterialStar& S, int s, int t, const PyForm& c, const PyForm& x,
+                                           const PyForm& v, const PyForm& u, PyForm& y) {
+            S.p->apply_second_derivative(s, t, {c.p.get(), x.p.get()}, *v.p, *u.p, *y.p);
+        })
+        .def("apply_second_derivative_transpose", [](const PyMaterialStar& S, int s, int t, const PyForm& c,
+                                                     const PyForm& x, const PyForm& v, const PyForm& w, PyForm& z) {
+            S.p->apply_second_derivative_transpose(s, t, {c.p.get(), x.p.get()}, *v.p, *w.p, *z.p);
+        })
+        .def("node", [](const PyMaterialStar& S, const PyExpr& c, const PyExpr& x) {
+            return PyExpr{(*S.p)({c.e, x.e})};
+        })
+        .def("name", [](const PyMaterialStar& S) { return S.p->name(); });
     m.def("apply_essential", [](const PySpace& s, const py::object& A, PyForm& x, PyForm& b) {
         apply_essential(*s.p, as_mat(A), *x.p, *b.p);
     });

@@ -769,6 +769,20 @@ machines with fewer cores.
    weighted star conjugation, exact 1D two-layer solutions, second-order
    convergence of a smooth weighted Laplacian, and coefficients read from
    0-forms and checkpoint files (on the same and on coarser meshes).
+``test_material_star.cpp``
+   The material star with its coefficient as an input
+   (``MaterialHodgeStar``): agreement with the star of
+   ``Material::from_form`` of the same coefficient for every average, both
+   hostings of the coefficient, scalar and diagonal tensor coefficients in
+   both readings, reciprocals, every degree, orientation and mapping, on
+   rectilinear grids of every layout and orthogonal mapped grids (and the
+   same refusals of tensor stars); the derivatives in both inputs against
+   the operator contract; Taylor, adjoint and second-order adjoint tests of
+   the node in a graph; for every pair of inputs the dot-product test of the
+   second derivative against its transpose, its symmetry and a central
+   difference of the first derivative; ``material_mass`` against the
+   weighted mass; refusals (other schemes, coefficient types and meshes,
+   non-orthogonal maps, non-positive coefficients under a harmonic average).
 ``test_pointwise.cpp``
    Pointwise algebra: cell measures summing to the domain volume (half and
    quarter dual cells included) and constants as de Rham maps; every
@@ -1520,6 +1534,11 @@ degree, value-wise maps and their Jacobians, graphs of value-wise nodes
 ``python/tests/test_material.py`` checks the material star, the weighted
 operators and coefficients read from checkpoints through the Python
 interface.
+
+``python/tests/test_material_star.py`` checks ``MaterialHodgeStar`` and
+``material_mass`` against the material star, their derivatives against the
+contract and in graphs, and tensor coefficients and refusals through the
+Python interface.
 
 ``python/tests/test_post.py`` covers :mod:`declib.post`. It writes files
 with the compiled extension and reads them back with h5py in 1D–3D, on both

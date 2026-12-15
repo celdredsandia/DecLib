@@ -77,6 +77,7 @@ add_executable(declib_tests
   test_reference_jacobians.cpp
   test_block_reference_limiters.cpp
   test_material.cpp
+  test_material_star.cpp
   test_pointwise.cpp
   test_valuewise.cpp
   test_skew.cpp

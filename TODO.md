@@ -919,7 +919,9 @@ representatives, the frozen extrusion node (with `frozen_apply` of
 interior-product linearizations lowered to it, and its derivative in the
 side under smooth switches), the complete matrix-free derivative of the
 interior product in the velocity (exact under smooth switches on pencils),
-`TriskQ` and `MassFluxRatio` as graph nodes, and first and second
+`TriskQ` and `MassFluxRatio` as graph nodes, the material coefficient
+of the diagonal Hodge star as an input (`MaterialHodgeStar`,
+`material_mass`), and first and second
 derivatives of the weights on pencil, block, directional and sector
 stencils (every pair of the frozen extrusion node, of the interior product
 and of Lie derivatives) are in the library. Left, in the
@@ -943,8 +945,10 @@ plan's order of work:
   of `k < n` forms and the adjoint interior product, in the second
   derivatives of the interior product in pairs with the vector field, and
   in the lowering of linearizations to the frozen extrusion node;
-- material coefficients of the diagonal Hodge star and scalar parameters
-  (`GlobalSpace`) as inputs;
+- scalar parameters (`GlobalSpace`) as inputs; material coefficients as
+  inputs of the other Hodge star schemes (Galerkin, discrete geometric,
+  metric averaged, high order), of full tensors on the diagonal star, and
+  on a coarser mesh than the star's;
 - a worked inverse problem and a benchmark.
 
 Solvers are not differentiated and a solve is not a graph node: a model

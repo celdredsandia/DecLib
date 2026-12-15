@@ -251,6 +251,22 @@ differentiated through its local derivative (the layout must follow the
 point, not the direction), and `as_linear()` gives data transposes only
 for graphs that read no exterior values. Step 4 is complete.
 
+Step 5 runs as two pull requests (decided): 5a the material star and
+mass with the coefficient as an input, 5b `GlobalSpace` scalars. 5a is
+done: `MaterialHodgeStar` (and `material_mass`) is a two-input node
+`(c, x) -> star_{w(c)} x` for the diagonal star, every diamond average,
+series and reading, scalar and diagonal-tensor coefficients hosted on
+either complex (as `Material::from_form` reads them), reciprocals,
+rectilinear and orthogonal mapped geometries. Each owned pair keeps its
+quadrature samples (weights, `|det J|`, the coefficient values each
+interpolates), and the pair weight is a template over the number type, so
+forward dual numbers give the directional derivative, the per-dof
+gradient (for the matrix-free transposes and the COO assembly in `c`) and
+second derivatives; no new pointwise node was needed. The node is linear
+in `x`, bilinear for the point and arithmetic averages without reciprocal.
+Full tensors, other star schemes and coefficients on a coarser mesh stay
+in `TODO.md`.
+
 Forms and multi-forms are treated alike by operators and solvers now
 (`MultiOperator` is a `LinearOperator`, a `NonlinearOperator` takes forms
 or multi-forms), so everything below holds for both without separate
@@ -905,7 +921,7 @@ Steps 2 to 5 are independent of each other.
    linear operators and natural data first, then exterior values in the
    transport kernels.
 5. **More inputs.** The two-argument star and mass with a material
-   coefficient; `GlobalSpace` scalars.
+   coefficient (5a, done); `GlobalSpace` scalars.
 6. **Wrap-up.** Direct kernels for the bilinear transposes the benchmark
    singles out; the worked example in `examples/` (C++ and Python); the
    benchmark; the status list in `README.md`; remaining items in

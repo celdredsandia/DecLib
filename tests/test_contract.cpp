@@ -752,6 +752,38 @@ TEST(Contract, MaterialOperators)
             }
 }
 
+TEST(Contract, MaterialStarNode)
+{
+    // The derivatives of the material star node (c, x) -> star_{w(c)} x in the coefficient and in the form,
+    // for a coefficient on either complex and the linear and nonlinear averages.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
+                for (Orientation co : orientations) {
+                    const auto C = M->space(0, co);
+                    Form c = test::random_form(C);
+                    VecScale(c.global_vec(), 0.5);
+                    VecShift(c.global_vec(), 1);
+                    for (auto avg : {CoefficientAverage::Arithmetic, CoefficientAverage::Layered}) {
+                        MaterialOptions opt;
+                        opt.average = avg;
+                        for (int k = 0; k <= n; ++k)
+                            for (Orientation o : orientations) {
+                                const auto V = M->space(k, o);
+                                const auto S = MaterialHodgeStar::create(V, C, opt);
+                                const Form x = test::random_form(V);
+                                const std::string w = label(n, m, periodic, kname("material star node", k, o)) +
+                                                      std::string(C->cells().complex == Complex::Dual ? " coefficient on cells " : " coefficient on vertices ") +
+                                                      to_string(avg);
+                                check_linear_contract(S->derivative(0, {&c, &x}), w + " in c");
+                                check_linear_contract(S->derivative(1, {&c, &x}), w + " in x");
+                            }
+                    }
+                }
+            }
+}
+
 TEST(Contract, HighOrderHodgeStars)
 {
     // Both directions of every high-order pair (the sparse stencil and its
