@@ -4,6 +4,7 @@
 #include "operators/frozen_extrusion.hpp"
 #include "operators/node_helpers.hpp"
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <string>
@@ -587,13 +588,230 @@ private:
     SpacePtr out_;
 };
 
+// The frozen extrusion E(s, omega; w, beta; rho) of an interior product with a limiter whose derivatives the kernel
+// gives through InteriorKernel::apply_limited_derivative(): a mixing ratio, with the carrier rho as input 4, or a
+// face bound on block stencils (four inputs, no carrier). Every derivative is a gradient of a derivative of the scalar Psi(y, w, beta; s, omega, rho) = <y, E>
+// (InteriorKernel::apply_limited_derivative()): the part's output is the gradient in its slot (y for the value, w
+// for the transpose in the velocity, beta for the transpose in the form), its linear inputs fill the other two
+// linear slots. The value and the derivatives in the linear inputs run the kernel's own applications, with the
+// carrier rho (InteriorKernel::with_carrier()) if there is one.
+class MixingExtrusion final : public NaryOperator {
+public:
+    using Spec = InteriorKernel::LimitedSpec;
+    enum Slot : int { Y = 0, W = 1, B = 2, S = 3, O = 4, R = 5 };
+
+    MixingExtrusion(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const InteriorKernel> k,
+                    FrozenExtrusionPart part, FrozenExtrusionTraits traits, bool carrier)
+        : ip_(std::move(ip)), k_(std::move(k)), part_(part), t_(traits), carrier_(carrier)
+    {
+        const SpacePtr &V = ip_->left(), &F = ip_->right(), &Rg = ip_->range();
+        switch (part_) {
+        case FrozenExtrusionPart::Value: in_ = {V, F, V, F, F}, out_ = Rg, slots_ = {S, O, W, B, R}, out_slot_ = Y; break;
+        case FrozenExtrusionPart::TransposeInVelocity:
+            in_ = {V, F, F, Rg, F}, out_ = V, slots_ = {S, O, B, Y, R}, out_slot_ = W;
+            break;
+        case FrozenExtrusionPart::TransposeInForm:
+            in_ = {V, F, V, Rg, F}, out_ = F, slots_ = {S, O, W, Y, R}, out_slot_ = B;
+            break;
+        }
+        if (!carrier_) in_.pop_back();
+    }
+
+    int num_inputs() const noexcept override { return carrier_ ? 5 : 4; }
+    const SpacePtr& input(int s) const override { return in_.at(static_cast<std::size_t>(s)); }
+    const SpacePtr& range() const noexcept override { return out_; }
+    std::string name() const override
+    {
+        switch (part_) {
+        case FrozenExtrusionPart::Value: return std::string("frozen extrusion (") + what() + ")";
+        case FrozenExtrusionPart::TransposeInVelocity: return std::string("frozen extrusion^T (velocity, ") + what() + ")";
+        case FrozenExtrusionPart::TransposeInForm: return std::string("frozen extrusion^T (form, ") + what() + ")";
+        }
+        return std::string("frozen extrusion (") + what() + ")";
+    }
+
+    void apply(const Inputs& x, Form& y) const override { run(x, out_slot_, linear(x), {}, y); }
+
+    bool is_linear_in(int s) const noexcept override { return s == 2 || s == 3; }
+    bool depends_on(int) const noexcept override { return true; }
+    bool has_exact_derivative(int s) const noexcept override { return s == 2 || s == 3; }
+    bool has_piecewise_derivative(int s) const noexcept override { return available(s); }
+    // The approximation freezes the side, the weights and the carrier (a Picard linearization).
+    bool has_approximate_derivative(int s) const noexcept override
+    {
+        if (s == 2 || s == 3) return (t_.approximate_linear >> (s - 2)) & 1u;
+        return false;
+    }
+
+    OpPtr derivative(int s, const Inputs& x) const override
+    {
+        if (s < 0 || s >= num_inputs()) throw TypeError(name() + ": no input " + std::to_string(s));
+        if (!available(s))
+            throw TypeError(name() + ": no derivative in input " + std::to_string(s) +
+                            (s == 0 ? " (the upwind side needs the sign switch)"
+                                    : " (an epsilon scaled by the domain mean of the data)"));
+        auto self = std::static_pointer_cast<const MixingExtrusion>(shared_from_this());
+        const int sl = slots_[static_cast<std::size_t>(s)];
+        AtPoint::Map apply = [self, sl](const Inputs& p, const Form& d, Form& y) {
+            Lin l = self->linear(p);
+            std::vector<Dir> dirs;
+            if (sl <= B) l[sl] = &d;
+            else dirs.push_back({sl, &d});
+            self->run(p, self->out_slot_, l, dirs, y);
+        };
+        AtPoint::Map transpose = [self, sl](const Inputs& p, const Form& c, Form& z) {
+            Lin l = self->linear(p);
+            l[self->out_slot_] = &c;
+            self->run(p, sl, l, {}, z);
+        };
+        return std::make_shared<const AtPoint>(in_[static_cast<std::size_t>(s)], out_, x, std::move(apply),
+                                               std::move(transpose), AtPoint::Assemble{}, AtPoint::Assemble{},
+                                               "d " + name() + " / d input " + std::to_string(s));
+    }
+
+    OpPtr piecewise_derivative(int s, const Inputs& x) const override { return derivative(s, x); }
+
+    OpPtr approximate_derivative(int s, const Inputs& x) const override
+    {
+        if (s != 2 && s != 3) throw TypeError(name() + ": the approximation freezes input " + std::to_string(s));
+        return derivative(s, x);
+    }
+
+    bool has_second_derivative(int s, int t) const noexcept override
+    {
+        if (s < 0 || t < 0 || s >= num_inputs() || t >= num_inputs()) return false;
+        return available(s) && available(t);
+    }
+
+    void apply_second_derivative(int s, int t, const Inputs& x, const Form& v, const Form& u,
+                                 Form& y) const override
+    {
+        check_second(s, t, "apply_second_derivative");
+        const int ss = slots_[static_cast<std::size_t>(s)], st = slots_[static_cast<std::size_t>(t)];
+        if (s == t && ss <= B) {
+            y.fill(0);
+            return;
+        }
+        Lin l = linear(x);
+        std::vector<Dir> dirs;
+        for (const auto& [sl, f] : {std::pair<int, const Form*>{ss, &v}, std::pair<int, const Form*>{st, &u}}) {
+            if (sl <= B) l[sl] = f;
+            else dirs.push_back({sl, f});
+        }
+        run(x, out_slot_, l, dirs, y);
+    }
+
+    void apply_second_derivative_transpose(int s, int t, const Inputs& x, const Form& v, const Form& w,
+                                           Form& z) const override
+    {
+        check_second(s, t, "apply_second_derivative_transpose");
+        const int ss = slots_[static_cast<std::size_t>(s)], st = slots_[static_cast<std::size_t>(t)];
+        if (s == t && ss <= B) {
+            z.fill(0);
+            return;
+        }
+        // z = grad_t D_s Psi[v] with the part's output slot holding w.
+        Lin l = linear(x);
+        l[out_slot_] = &w;
+        std::vector<Dir> dirs;
+        if (ss <= B) l[ss] = &v;
+        else dirs.push_back({ss, &v});
+        run(x, st, l, dirs, z);
+    }
+
+    std::shared_ptr<const MixingExtrusion> with_mask(unsigned mask) const
+    {
+        FrozenExtrusionTraits t = t_;
+        t.approximate_linear = mask;
+        return std::make_shared<const MixingExtrusion>(ip_, k_, part_, t, carrier_);
+    }
+
+private:
+    using Lin = std::array<const Form*, 3>; // the linear slots y, w, beta
+    struct Dir {
+        int slot;
+        const Form* f;
+    };
+
+    const char* what() const noexcept { return carrier_ ? "mixing ratio" : "face bound"; }
+
+    // Input s has a derivative (exact in the linear inputs, of the active branch in the others).
+    bool available(int s) const noexcept
+    {
+        if (s < 0 || s >= num_inputs()) return false;
+        if (s == 2 || s == 3) return true;
+        if (s == 0) return t_.side_piecewise;
+        return t_.weights_piecewise; // omega and the carrier
+    }
+
+    // The linear slots the part's linear inputs fill.
+    Lin linear(const Inputs& x) const
+    {
+        Lin l = {nullptr, nullptr, nullptr};
+        l[slots_[2]] = x[2];
+        l[slots_[3]] = x[3];
+        return l;
+    }
+
+    // The gradient in slot `out` of the derivative of Psi along `dirs`, with the linear slots from l. Without
+    // directions and with a linear output, the kernel's own application with the carrier x[4] (if any).
+    void run(const Inputs& x, int out, const Lin& l, const std::vector<Dir>& dirs, Form& z) const
+    {
+        const Form &s = *x[0], &omega = *x[1];
+        const Form* rho = carrier_ ? x[4] : nullptr;
+        if (dirs.empty() && out <= B) {
+            const InteriorKernel k = carrier_ ? k_->with_carrier(rho) : *k_;
+            switch (out) {
+            case Y: k.apply_frozen(*l[W], &omega, *l[B], z, false, {}, &s); return;
+            case W: k.apply_mixed(s, omega, *l[B], *l[Y], z); return;
+            default: k.apply_transpose_in_form(*l[W], &omega, *l[Y], z, false, &s); return;
+            }
+        }
+        Spec sp;
+        sp.out = out;
+        sp.y = l[Y];
+        sp.w = l[W];
+        sp.beta = l[B];
+        sp.ndir = static_cast<int>(dirs.size());
+        for (std::size_t k = 0; k < dirs.size(); ++k) {
+            sp.dslot[k] = dirs[k].slot;
+            sp.dir[k] = dirs[k].f;
+        }
+        k_->apply_limited_derivative(s, omega, rho, sp, z);
+    }
+
+    void check_second(int s, int t, const char* what) const
+    {
+        if (!has_second_derivative(s, t))
+            throw TypeError(name() + "::" + what + ": no second derivative in inputs " + std::to_string(s) + " and " +
+                            std::to_string(t));
+    }
+
+    std::shared_ptr<const InteriorProduct> ip_;
+    std::shared_ptr<const InteriorKernel> k_;
+    FrozenExtrusionPart part_;
+    FrozenExtrusionTraits t_;
+    std::vector<SpacePtr> in_;
+    SpacePtr out_;
+    std::array<int, 5> slots_{};
+    int out_slot_ = Y;
+    bool carrier_ = true;
+};
+
 } // namespace
 
 NaryPtr with_approximate_linear(const NaryPtr& E, unsigned mask)
 {
+    if (const auto* m = dynamic_cast<const MixingExtrusion*>(E.get())) return m->with_mask(mask);
     const auto* f = dynamic_cast<const FrozenExtrusion*>(E.get());
     if (!f) throw Error("with_approximate_linear: not a frozen extrusion node");
     return f->with_mask(mask);
+}
+
+NaryPtr make_limited_extrusion(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const InteriorKernel> kernel,
+                               FrozenExtrusionPart part, FrozenExtrusionTraits traits, bool carrier)
+{
+    return std::make_shared<const MixingExtrusion>(std::move(ip), std::move(kernel), part, traits, carrier);
 }
 
 NaryPtr make_frozen_extrusion(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const InteriorKernel> kernel,
