@@ -1405,11 +1405,18 @@ TEST(Contract, FrozenExtrusionNode)
                 VecScale(rho.global_vec(), 0.25);
                 VecShift(rho.global_vec(), 1);
                 for (const char* spec : {"upwind", "weno:5:jiang_shu:eps=1e-2", "tanh:weno:5:z:eps=1e-2",
-                                         "positive:weno:5:jiang_shu:eps=1e-2", "mixing:weno:5:jiang_shu:eps=1e-2"}) {
+                                         "positive:weno:5:jiang_shu:eps=1e-2", "mixing:weno:5:jiang_shu:eps=1e-2",
+                                         "block:positive:weno:3:jiang_shu:eps=1e-2"}) {
                     // "tanh:": a smooth switch, with a derivative in the side; "positive:": a face bound at
                     // velocity order 4, whose clip of the product correction reads the side; "mixing:": a
-                    // mixing ratio with the carrier's face bound at velocity order 4, the carrier as input 4.
+                    // mixing ratio with the carrier's face bound at velocity order 4, the carrier as input 4;
+                    // "block:": on block stencils (the limiter's node), 1D and 2D on the primal complex with
+                    // uniform primal cells.
                     std::string sp = spec;
+                    const bool block = sp.rfind("block:", 0) == 0;
+                    if (block && (n == 3 || V->cells().complex != Complex::Primal || layout != stag::AxisLayout::UniformPrimal))
+                        continue;
+                    if (block) sp = sp.substr(6);
                     const bool smooth = sp.rfind("tanh:", 0) == 0, positive = sp.rfind("positive:", 0) == 0;
                     const bool mixing = sp.rfind("mixing:", 0) == 0;
                     // 3D: FrozenExtrusion.FaceBounds and FrozenExtrusion.MixingRatios (the cost of assembly). No
@@ -1426,6 +1433,7 @@ TEST(Contract, FrozenExtrusionNode)
                         o.switch_width = 0.5;
                         o.velocity_order = 4;
                     }
+                    if (block) o.stencil = ExtrusionStencil::Block;
                     if (positive || mixing) {
                         o.bound = FaceBound::Positive;
                         o.bound_kappa = 1.2;

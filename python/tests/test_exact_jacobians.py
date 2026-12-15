@@ -91,9 +91,8 @@ def test_errors():
     blk = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=fixed(5),
                                                             bound=dl.FaceBound.POSITIVE,
                                                             stencil=dl.ExtrusionStencil.BLOCK))
-    assert not blk.has_piecewise_jacobian_right
-    with pytest.raises(TypeError):
-        blk.derivative_in_form(X, a)
+    assert blk.has_piecewise_jacobian_right
+    check_linear(blk.derivative_in_form(X, a))
     lim = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.LIMITED,
                                                             stencil=dl.ExtrusionStencil.BLOCK))
     assert not lim.has_exact_jacobian_right

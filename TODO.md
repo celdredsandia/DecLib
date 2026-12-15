@@ -702,9 +702,9 @@ Other interior product items:
   than i_X α on coarse grids, because it differences the WENO error.
   Investigate whether a different splitting helps.
 - Exact Jacobians (`InteriorProduct::derivative_in_form`) cover the pencil
-  and block rules, and face bounds and mixing ratios on pencils (the active
-  branch). Still Picard: face bounds and mixing ratios on blocks, the
-  adjoint fiber term of
+  and block rules, and face bounds and mixing ratios on every stencil (the
+  active branch). Still Picard: face bounds with a reference state on
+  blocks, the adjoint fiber term of
   `LieDerivative` (`fiber = Adjoint` with a nonlinear scheme), and the
   domain-mean epsilon, also the scale of Venkatakrishnan's block limiter
   (its derivative is a dense rank-one term, which a matrix-free Jacobian
@@ -922,9 +922,10 @@ and of Lie derivatives) are in the library. Left, in the
 plan's order of work:
 
 - the transport kernels: the schemes that still refuse a derivative in
-  the form (bounded ratio references, face bounds and mixing ratios on
-  blocks; face bounds on pencils, also with an offset reference, and
-  mixing ratios on pencils are done), second derivatives with an offset
+  the form (bounded ratio references, face bounds with an offset
+  reference on blocks; face bounds on every stencil, with an offset
+  reference on pencils, and mixing ratios on every stencil are done),
+  second derivatives with an offset
   reference, the mixing ratio's derivatives with velocity order 6 and no
   face bound (more targets than the face's dual numbers hold), a faster
   kernel for those derivatives (one dual number of 30 entries over every
