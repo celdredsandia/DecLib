@@ -256,8 +256,9 @@ codifferential is `M^{-1} d^T M`; scalar and tensor materials. Open:
 - Collocation star with the metric on the dual side (`sparse_from = Dual`,
   which throws today), so that dual-sourced stars such as twisted 2 to
   straight 1 for 3D Maxwell are sparse plus a pairing polynomial instead of
-  a CG solve with `M`: plan `plans/TODO-dual-collocation-star.md`, open
-  questions for Chris in its section J.
+  a CG solve with `M`, and the same for the order-2 `MetricAveraged`
+  star: plan `plans/TODO-dual-collocation-star.md`, decided by Chris
+  2026-12-16 (section J).
 - Collocation star with walls: the edge and corner values of the natural
   data (written by the forward star, read by the pairing) are not seen by
   `Form::boundary_values()` or the boundary form space, and only

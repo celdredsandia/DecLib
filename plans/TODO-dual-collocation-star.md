@@ -2,14 +2,16 @@
 
 This file is a plan, not documentation. It describes what to change, how
 the changes build on the code that exists, how they are tested and
-documented, and the questions Chris decides before the work starts
-(section J).
+documented, and what Chris decided (section J, 2026-12-16: every
+recommendation, except that the order-2 dual side of `MetricAveraged` is
+in scope, B.7 and E.5).
 
 Scope, as requested by Chris on 2026-12-16: let `HodgeScheme::Collocation`
 put the metric on the dual side, so that the dual-sourced star of a pair is
 the cheap one. Today the scheme has the metric on the primal side only:
 `sparse_from = Complex::Dual` throws, and every dual-to-primal star is a CG
-solve with the primal mass matrix `M`.
+solve with the primal mass matrix `M`. The same holds for the order-2
+`MetricAveraged` star, which gets its dual side too (B.7).
 
 Motivation (Chris): a model needs only a few star directions, and they can
 be chosen so that the ones it applies are sparse or cheap; the inverses
@@ -181,6 +183,35 @@ solve runs along the `k` axes of `A`:
 - `1 <= k <= n`: new. `k = n` (twisted 0 to straight `n`) has a diagonal
   `T~` and solves along all `n` axes.
 
+### B.7 The order-2 metric-averaged star on the dual side
+
+At order 2 the deconvolutions are the identity (`D = 1`, and along a
+bounded axis the interior rows of `S` are the identity too), so the
+dual-side star is the point stencil alone: `star~ = s T~`, sparse, with no
+pairing polynomial. In the form of `HodgeScheme::MetricAveraged`, applied
+to the dual complex: for a dual source cell `a~` spanning `A^c`,
+
+    M~_aa = (|star a~| / |a~|) kappa~_AA sqrt(G_{A^c} / G_A)
+    M~_ab = sum over U~ of w_a w_b |U~| kappa~_AB(x_U~) / (|a~| |b~|)
+
+with `kappa~ = det(g)_AA / sqrt(g)`, the diagonal the reciprocal of the
+primal-side diagonal (so on orthogonal geometries it is the Diagonal
+scheme's dual-sourced star), and the cross terms joining dual cells that
+swap one axis and share a dual `(k+1)`-cell `U~`, four neighbours per pair
+of swapped axes, weights 1/2. The primal-to-dual direction is its inverse,
+CG with `M~`.
+
+Walls: the dual cells next to a wall are the half cells, which the
+measures already cut at the walls (`interval()` in
+`src/stag/metric_averaged.cpp`). A shared dual `(k+1)`-cell `U~` that
+reaches a wall either is a half cell (kept, with its cut measure) or
+reaches an extended dual boundary cell, whose value is natural data of the
+argument (read affinely, as in B.2) or dropped. Which of the two keeps
+order 2 and positivity is a study question (step 1). The positivity check
+(scaled diagonal dominance) is the existing one applied to `M~`;
+`kappa~` has the metric where `kappa` has its inverse, so the skewness
+bound of the user guide is measured again.
+
 ## C. What is already known
 
 1. **1D check made while writing this plan** (a throwaway script on the
@@ -218,6 +249,9 @@ matrix that carries the metric):
 | 3D Maxwell | straight 2 to twisted 1, twisted 2 to straight 1 | primal for `k = 2`, dual for `k = 1`: no Krylov solve in a time step |
 | 2D TRiSK | twisted 2 to straight 0, straight 1 to twisted 1 | primal (today) or dual for `k = 0` (same operator), primal for `k = 1` |
 | 3D 0-form diffusion `d~ star d` | straight 1 to twisted 2, twisted 3 to straight 0 | primal for `k = 1`, either for `k = 0` |
+
+At order 2 (`MetricAveraged`, B.7) the same table holds with no pairing
+polynomial: every applied direction is one sparse product.
 
 ## E. The star
 
@@ -276,6 +310,16 @@ more (10, 14, 10, 19).
 - Essential data on the primal result (PEC walls for Maxwell) overwrite
   the wall rows as for any primal form.
 
+### E.5 `MetricAveraged` on the dual side
+
+`HodgeOptions::metric_averaged()` with `sparse_from[k_s] = Complex::Dual`
+builds B.7: every degree in 1 to 3 dimensions, rectilinear and mapped
+geometries (reference-centre dual vertices, as for the primal side; the
+barycentric case throws), scalar and tensor materials with the reciprocal
+rule, the positivity check on `M~`. `mass()`, `InnerProduct`,
+`codifferential()` and `hodge_laplacian()` follow J.6. The boundary star
+is unchanged.
+
 ## F. Implementation
 
 ### F.1 Tables
@@ -315,8 +359,9 @@ builders, not a second copy:
    to the boundary).
 2. **Interior product, Lie derivative, `ProxyReconstruction`,
    checkpointing:** unchanged; both sides hold cell integrals.
-3. **`MetricAveraged` (order 2):** the same dual-side construction exists
-   at order 2 (`D = 1`); out of scope here, noted in `TODO.md` (J.8).
+3. **`MetricAveraged` (order 2):** the dual side is in scope (B.7, E.5;
+   Chris, J.8). It lives in `src/stag/metric_averaged.cpp`, with the side
+   as a parameter of the existing assembly, not a second copy.
 4. **TRiSK:** nothing changes; its docs point to `k = 0` on the dual side
    as the explicit form of the 0-form star.
 
@@ -343,6 +388,11 @@ builders, not a second copy:
    exact; leapfrog conserves a modified energy), eigenvalues at the order,
    no Krylov solve in a step.
 6. **Python:** mirrors, one convergence check.
+7. **`MetricAveraged` dual side:** H.1 (without `P`: the star is
+   symmetric up to the row signs, `M~` positive), order 2 in both
+   directions and for the Hodge Laplacian on both complexes, the Diagonal
+   scheme on orthogonal geometries, the positivity refusal on a strong
+   shear, and the order-2 version of the Maxwell test of H.5.
 
 ## I. Documentation and order of work
 
@@ -373,7 +423,10 @@ Each step is its own pull request on a new branch, started on Chris's go:
    - Maxwell in 3D with PEC walls, primal side for 2-cells and dual side
      for 1-cells: energy, eigenvalue rates, cost per step against the
      primal side only (CG with `M_1`);
-   - polynomial geometries of degree 1 and 3 through `grid_jacobian()`.
+   - polynomial geometries of degree 1 and 3 through `grid_jacobian()`;
+   - the order-2 `MetricAveraged` dual side (B.7): the two wall rules for
+     shared dual cells that reach a wall, order 2 rates in both
+     directions, positivity margins against the primal side.
    The generator prints the `S_int` Chebyshev data. Results go into
    section C of this plan.
 2. **The star.** `sparse_from = Dual` for `Collocation` on periodic and
@@ -381,55 +434,69 @@ Each step is its own pull request on a new branch, started on Chris's go:
    both variants and directions, `mass()`, `cross_pairing()`,
    `CrossPairing`, `InnerProduct`, `codifferential`, `hodge_laplacian`,
    Python, H.1 to H.3, docs.
-3. **Stencils, tensor materials, Maxwell, wrap-up.** `Collocated` and
+3. **`MetricAveraged` on the dual side** (B.7, E.5, H.7), with its docs
+   in `linear-operators.rst` (the skewness bound for `M~`).
+4. **Stencils, tensor materials, Maxwell, wrap-up.** `Collocated` and
    `Split` on `kappa~`, tensor materials, H.4 and H.5 (a CTest and an
-   example `examples/collocation_maxwell.cpp`, J.10), the theory page and
-   cost tables, `TODO.md`; mark this plan finished and keep it.
+   example `examples/collocation_maxwell.cpp`, J.10, with the order-2
+   dual side as a comparison), the theory page and cost tables,
+   `TODO.md`; mark this plan finished and keep it.
 
-Step 3 needs step 2. If step 1 shows the wall closure needs new tables,
-step 2 splits into periodic and walls.
+Step 3 needs only step 1 and can run next to step 2; step 4 needs steps 2
+and 3. If step 1 shows the wall closure needs new tables, step 2 splits
+into periodic and walls.
 
-## J. Open questions
+## J. Decisions
 
-Each has a recommendation; the rest of the plan is written to it.
+Chris decided these on 2026-12-16, after the plan merged: every
+recommendation stands, except 8, where the order-2 dual side of
+`MetricAveraged` joins the plan (B.7, E.5, step 3). The questions are kept
+as they were asked, with the decision first.
 
 1. **How to select the side.** (a) `sparse_from[k_s] = Complex::Dual`,
    per pair, which today throws for `Collocation`; (b) a new
    `MetricSide` option on the collocation star. Recommended: (a). It is
    the meaning the option has for `Pam` and `Full`, it is already per
    pair (Maxwell needs one pair on each side), and it needs no new enum.
+   **Decided: (a).**
 2. **Wall closure of the pairing solve along the primal axes.** (a) the
    interior rows `S_int` (`W1`): exactly symmetric in `P`, positive by
    inheritance, wall rows 2 / 3, no new tables; (b) the norm-weighted
    least squares inverse (`W2`): about half the wall error in 1D, not
    symmetric. Recommended: (a), since the stars must be symmetric.
+   **Decided: (a).**
 3. **Natural data in `star~`.** (a) read the argument's natural data at
    the wall points of the cross terms (affine, as `P^T` today); (b) drop
    them and use one-sided interpolation from interior points (new
    adjoint wall rows, no natural data). Recommended: (a), decided by the
    study if (a) loses the order with face-derived corner data.
+   **Decided: (a).**
 4. **`Mass` variant on the dual side.** Offer it (it falls out of the
    same pieces: `s M~`, the summation-by-parts form on the dual complex)
-   or `CrossPaired` only. Recommended: offer it.
+   or `CrossPaired` only. Recommended: offer it. **Decided: offer it.**
 5. **Primal to dual direction (`M~^{-1} P`).** CG with Jacobi from the
    factors, as the primal side does with `M`. Recommended: yes; the
    tensor-product preconditioner stays the open `TODO.md` item for both
-   sides.
+   sides. **Decided: yes.**
 6. **Codifferential and Hodge Laplacian.** With the dual side on the
    pairs involved: the weak form `M~_{k}^{-1} d~^T M~_{k+1}` on
    dual-hosted forms (the mirror of J.12 of the finished plan) and nested
-   stars on primal-hosted forms. Recommended: yes.
+   stars on primal-hosted forms. Recommended: yes. **Decided: yes.**
 7. **Degrees.** Every degree in 1 to 3 dimensions, or only the 1-form
    pair in 3D that Maxwell needs. Recommended: every degree (the code is
    one path; `k = 0` turns today's one-iteration CG into an explicit
-   apply).
+   apply). **Decided: every degree.**
 8. **Order-2 dual side for `MetricAveraged`.** The same construction with
    `D = 1`. Recommended: not in this plan, an item in `TODO.md`.
+   **Decided: in this plan** (B.7, E.5, step 3), against the
+   recommendation.
 9. **Steps.** Three pull requests (study, star, stencils + materials +
-   Maxwell + wrap-up). Recommended: yes.
+   Maxwell + wrap-up). Recommended: yes. **Decided: yes**, four with the
+   order-2 dual side of 8 as step 3.
 10. **Maxwell example.** A CTest (energy and eigenvalues) plus
     `examples/collocation_maxwell.cpp` (and `.py`) on a mapped cavity.
     Recommended: both; the example is the use case behind this plan.
+    **Decided: both.**
 11. **Mixed sides in one `HodgeOptions`.** Allowed per pair with no
     restriction, documented with the Maxwell and TRiSK choices.
-    Recommended: yes.
+    Recommended: yes. **Decided: yes.**
