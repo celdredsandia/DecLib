@@ -1,4 +1,4 @@
-"""The material Hodge star with its coefficient as an input (serial)."""
+"""The material Hodge star with its coefficient as an input."""
 
 import numpy as np
 import pytest

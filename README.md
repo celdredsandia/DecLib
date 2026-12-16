@@ -402,7 +402,8 @@ Implemented and tested on CPU (OpenMP backend):
   scalars and vectors (quiver or magnitude) in 2D with matplotlib, and in
   3D with pyvista (slices, volume, isosurfaces, glyphs), and animations of
   time series as GIF or MP4.
-- Python bindings (pybind11) with petsc4py interop.
+- Python bindings (pybind11) with petsc4py interop, tested serially (on
+  four pytest-xdist workers) and on four MPI ranks.
 - A CMake package: `find_package(DecLib)` from an install prefix or a build
   tree gives the target `DecLib::declib` with its dependencies.
 
@@ -514,7 +515,7 @@ export Kokkos_DIR=$HOME/petsc/lib/cmake/Kokkos
 cmake -S . -B build -DCMAKE_CXX_COMPILER=mpicxx -DCMAKE_C_COMPILER=mpicc \
       -DDECLIB_BUILD_PYTHON=ON -DPython_EXECUTABLE=$(which python)
 cmake --build build -j
-PYTHONPATH=$HOME/petsc/lib ctest --test-dir build --output-on-failure
+PYTHONPATH=$HOME/petsc/lib ctest --test-dir build -j 4 --output-on-failure
 ```
 
 To use DecLib++ from another CMake project, install it and call

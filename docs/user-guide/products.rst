@@ -3977,6 +3977,18 @@ stay fixed. For forms whose cells extend along an axis the extrapolation
 along it is constant, zeroth order locally, and a linear one makes
 :math:`B` indefinite, so other degrees are refused on non-periodic grids.
 
+The operator is affine in :math:`\alpha`, with exact derivatives in the
+inflow data, so behind :cpp:func:`declib::with_exterior_values` (and
+:cpp:func:`declib::impose_inflow` for the strong condition) the data are a
+differentiable input. In Python:
+
+.. code-block:: python
+
+   L = dl.SkewLieDerivative(X, V, inflow=dl.SkewInflow.STRONG)
+   L.impose_inflow(a)                  # in place, on a form
+   rate = L.boundary_energy_rate(a)
+   y = L(L.impose_inflow(dl.with_exterior_values(x, data)))   # as graph nodes
+
 Pointwise operations
 --------------------
 
@@ -4164,8 +4176,15 @@ linearization). The linearizations of an interior product
 and their pairing adjoints) are the exception: ``frozen_apply`` lowers them
 to the frozen extrusion node of :ref:`differentiation-frozen-transport`,
 which reads the coefficient expressions directly and is differentiable in
-them, and approximate Jacobians still freeze the coefficients. Not in
-Python yet (``InteriorProduct.frozen_extrusion`` builds the nodes there).
+them, and approximate Jacobians still freeze the coefficients. In Python,
+:func:`~declib.composed.frozen_apply` takes the operator, a list of ``(form, expression)``
+pairs and :math:`w`; the expression keeps the held forms alive:
+
+.. code-block:: python
+
+   Xh, ah = XS.zeros(), V.zeros()
+   T = dl.LieDerivative(Xh, V, weno).vector_field_jacobian(ah)
+   y = dl.frozen_apply(T, [(Xh, X), (ah, a)], w, "transport")
 
 .. _composed-operators:
 

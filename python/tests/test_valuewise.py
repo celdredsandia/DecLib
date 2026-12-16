@@ -1,4 +1,4 @@
-"""Value-wise maps, the layout identity and bilinear transposes from Python (serial)."""
+"""Value-wise maps, the layout identity and bilinear transposes from Python."""
 
 import numpy as np
 import pytest
@@ -12,7 +12,7 @@ from test_contract import check_linear, manifold, random_form
 
 
 def test_functions_on_every_degree():
-    M = manifold(3, 4, stencil_width=3)
+    M = manifold(3, 6, stencil_width=3)
     for k in range(4):
         V = M.space(k, dl.Orientation.STRAIGHT)
         x, y = positive_form(V, 1), positive_form(V, 2)
@@ -42,7 +42,7 @@ def test_functions_on_every_degree():
 
 
 def test_graphs_of_value_wise_nodes():
-    M = manifold(3, 4, stencil_width=3)
+    M = manifold(3, 6, stencil_width=3)
     V1 = M.space(1, dl.Orientation.STRAIGHT)
     d1 = dl.ExteriorDerivative(V1)
     u = dl.Expr.argument(V1, "u")
@@ -65,7 +65,7 @@ def test_graphs_of_value_wise_nodes():
 
 
 def test_layout_identity():
-    M = manifold(3, 4, stencil_width=3)
+    M = manifold(3, 6, stencil_width=3)
     S1 = M.space(1, dl.Orientation.STRAIGHT)
     T2 = S1.dual_space()
     I = dl.layout_identity(S1, T2)

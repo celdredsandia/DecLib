@@ -8,3 +8,4 @@ build-*/
 *.egg-info/
 /*.h5
 /*.xmf
+pytest-mpi-tmp/

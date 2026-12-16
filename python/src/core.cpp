@@ -53,9 +53,9 @@ Mat as_mat(const py::object& o)
 MPI_Comm as_comm(const py::object& comm)
 {
     if (comm.is_none()) return PETSC_COMM_WORLD;
-    // mpi4py communicators, and petsc4py ones through tompi4py().
-    py::object c = py::hasattr(comm, "tompi4py") ? comm.attr("tompi4py")() : comm;
-    return MPI_Comm_f2c(c.attr("py2f")().cast<MPI_Fint>());
+    // petsc4py communicators through their Fortran handle (no mpi4py needed), mpi4py ones through py2f().
+    py::object f = py::hasattr(comm, "fortran") ? comm.attr("fortran") : comm.attr("py2f")();
+    return MPI_Comm_f2c(f.cast<MPI_Fint>());
 }
 
 // ---------------------------------------------------------------- enums
@@ -267,6 +267,12 @@ struct PyFunctional {
 
 struct PyNonlinear {
     NonlinearPtr p;
+};
+
+// The skew-symmetric Lie derivative; keeps X alive.
+struct PySkew {
+    std::shared_ptr<const SkewLieDerivative> p;
+    std::shared_ptr<Form> X;
 };
 
 struct PyMultiSpace {
@@ -2204,6 +2210,34 @@ PYBIND11_MODULE(_core, m)
         })
         .def("name", [](const PyLie& L) { return L.p->name(); });
 
+    // The skew-symmetric split form of the centered Lie derivative (SBP-SAT or strong inflow).
+    py::class_<PySkew>(m, "SkewLieDerivative")
+        .def(py::init([](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
+                         const std::string& sw, Real width, const std::string& bound, Real kappa,
+                         const std::string& ratio, Real band, Real relax, const std::string& stencil, bool geometric,
+                         const std::string& inflow) {
+                 SkewInflow in;
+                 if (inflow == "sat") in = SkewInflow::Sat;
+                 else if (inflow == "strong") in = SkewInflow::Strong;
+                 else throw py::value_error("unknown inflow treatment " + inflow);
+                 return PySkew{SkewLieDerivative::create(*X.p, V.p,
+                                                         interior_scheme(recon, eps, vorder, sw, width, bound, kappa,
+                                                                         ratio, band, relax, stencil, geometric),
+                                                         in),
+                               X.p};
+             }),
+             py::arg("X"), py::arg("V"), py::arg("recon"), py::arg("eps"), py::arg("vorder"), py::arg("sw"),
+             py::arg("width"), py::arg("bound"), py::arg("kappa"), py::arg("ratio"), py::arg("band"),
+             py::arg("relax"), py::arg("stencil"), py::arg("geometric"), py::arg("inflow") = "sat")
+        .def("as_nonlinear", [](const PySkew& L) { return PyNonlinear{L.p}; })
+        .def("linear", [](const PySkew& L) { return PyOp{L.p->linear()}; })
+        .def("inflow", [](const PySkew& L) { return std::string(L.p->inflow() == SkewInflow::Sat ? "sat" : "strong"); })
+        .def("bounded", [](const PySkew& L) { return L.p->bounded(); })
+        .def("boundary_form", [](const PySkew& L) { return new_form(L.p->boundary_form().copy()); })
+        .def("inflow_cells", [](const PySkew& L) { return new_form(L.p->inflow_cells().copy()); })
+        .def("impose_inflow", [](const PySkew& L, PyForm& a) { L.p->impose_inflow(*a.p); })
+        .def("boundary_energy_rate", [](const PySkew& L, const PyForm& a) { return L.p->boundary_energy_rate(*a.p); });
+
     py::class_<PyDensityWeight>(m, "DensityWeightedVelocity")
         .def(py::init([](const PySpace& F, const PySpace& rho, int order) {
                  return PyDensityWeight{DensityWeightedVelocity::create(F.p, rho.p, order)};
@@ -2664,6 +2698,14 @@ PYBIND11_MODULE(_core, m)
     // Boundary data as nodes.
     m.def("expr_with_exterior_values", [](const PyExpr& x, const PyExpr& d) { return PyExpr{with_exterior_values(x.e, d.e)}; });
     m.def("expr_with_boundary_values", [](const PyExpr& x, const PyExpr& g) { return PyExpr{with_boundary_values(x.e, g.e)}; });
+    m.def("expr_impose_inflow", [](const PySkew& L, const PyExpr& a) { return PyExpr{impose_inflow(L.p, a.e)}; });
+    // T applied to w, with the coefficient forms T holds by reference set from expressions before every use.
+    m.def("expr_frozen_apply", [](const py::object& T, const std::vector<std::pair<PyForm, PyExpr>>& coefficients,
+                                  const PyExpr& w, const std::string& name) {
+        std::vector<std::pair<Form*, Expr>> c;
+        for (const auto& [f, e] : coefficients) c.emplace_back(f.p.get(), e.e);
+        return PyExpr{frozen_apply(python_linear(T), c, w.e, name)};
+    });
     m.def("expr_with_natural_values", [](const PyExpr& x) { return PyExpr{with_natural_values(x.e)}; });
     m.def("essential_data", [](const PySpace& s) { return PyForm{essential_data(s.p)}; });
     m.def("expr_with_essential_values", [](const PyExpr& x, const py::object& g, const py::object& regions) {
