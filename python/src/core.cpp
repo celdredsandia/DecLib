@@ -422,6 +422,7 @@ public:
     bool writes_exterior_values() const noexcept override { return op_->writes_exterior_values(); }
     bool has_data_transpose() const noexcept override { return op_->has_data_transpose(); }
     PetscObjectState cache_key() const override { return op_->cache_key(); }
+    OpPtr forwarded() const override { return op_; }
     std::string name() const override { return op_->name(); }
 
 private:
@@ -1668,6 +1669,12 @@ PYBIND11_MODULE(_core, m)
             return PyOp{hodge_laplacian(s.p, material_set(w), hodge_options(sch))};
         },
         py::arg("space"), py::arg("scheme"), py::arg("materials") = std::map<int, PyMaterial>{});
+    m.def("frozen_apply", [](const PyOp& T, const std::vector<std::pair<PyForm, PyExpr>>& c, const PyExpr& w,
+                             const std::string& name) {
+        std::vector<std::pair<Form*, Expr>> coefficients;
+        for (const auto& [f, e] : c) coefficients.emplace_back(f.p.get(), e.e);
+        return PyExpr{frozen_apply(T.p, coefficients, w.e, name)};
+    });
     m.def("expr_codifferential", [](const PyExpr& u, const py::dict& sch, const std::map<int, PyMaterial>& w) {
         return PyExpr{codifferential(u.e, material_set(w), hodge_options(sch))};
     });
@@ -2215,6 +2222,9 @@ PYBIND11_MODULE(_core, m)
         })
         .def("jacobian", [](const PyDensityWeight& w, const PyForm& F, const PyForm& rho) {
             return keep(w.p->jacobian(*F.p, *rho.p), {F.p, rho.p});
+        })
+        .def("node", [](const PyDensityWeight& w, const PyExpr& F, const PyExpr& rho) {
+            return PyExpr{(*w.p)(F.e, rho.e)};
         });
 
     // Pointwise algebra.

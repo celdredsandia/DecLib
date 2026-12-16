@@ -194,6 +194,16 @@ public:
     [[nodiscard]] virtual bool is_identity() const noexcept { return false; }
 
     /**
+     * @brief The operator this one forwards every call to unchanged, or null.
+     *
+     * A wrapper that only keeps objects alive (such as the Python bindings'
+     * operators that hold the forms they read) returns the operator it
+     * wraps, so that frozen_apply() sees through it when it lowers an
+     * operator to a differentiable node. Default: null.
+     */
+    [[nodiscard]] virtual OpPtr forwarded() const { return nullptr; }
+
+    /**
      * @name Data: natural boundary data and exterior values
      *
      * A form carries data beside its owned values: natural boundary data

@@ -552,6 +552,84 @@ set ``epsilon_scale`` to ``Fixed`` there for derivatives in the form.
    y = ip.apply_second_derivative(1, 1, X, alpha, v, u)
    z = ip.apply_second_derivative_transpose(1, 1, X, alpha, v, w)
 
+.. _differentiation-lowered-transports:
+
+Frozen Lie-derivative transports
+--------------------------------
+
+A Lie–Poisson bracket transports with operators frozen at the state: the
+velocity Jacobian :math:`w \mapsto L_w m` of
+``LieDerivative::vector_field_jacobian(m)``, the closed transport
+:math:`d P K` with :math:`K` an ``approximate_jacobian_left()`` and
+:math:`P` the boundary projection, sums of them, their transposes and their
+pairing adjoints. :cpp:func:`declib::frozen_apply` lowers all of them to
+nodes of the coefficient expressions, so the bracket is differentiable in
+the frozen state:
+
+- the linearizations of an interior product become its frozen extrusion
+  node (`Frozen transport`_); a bilinear scheme's velocity Jacobian
+  :math:`w \mapsto i_w \alpha` becomes the same node, which then reads
+  neither the side nor the weights (exact derivatives);
+- ``vector_field_jacobian()`` lowers its parts: :math:`d\, i_w \alpha` and
+  :math:`i_w\, d\alpha` with :math:`d\alpha` a node of :math:`\alpha`'s
+  expression (its exterior values derived as the operator derives them),
+  and on tangent and cotangent bundles the fiber term, either the pairing
+  adjoint of the transport (``LieFiber::Adjoint``) or the velocity-gradient
+  contraction :math:`(\nabla w)^T m` (``LieFiber::Gradient``), a bilinear
+  node of :math:`(m, \nabla w)` cell by cell;
+- compositions, sums, scalings, transposes and pairing adjoints lower their
+  operands, and operators that read no forms (:math:`d`, the covariant
+  :math:`d`, boundary projections, identities, the velocity gradient) stay
+  linear nodes of themselves. Sums carry the data their operands write, as
+  the composite operators do.
+
+An operand that cannot be lowered (a reference state, a coefficient whose
+expression is not given) keeps the whole operator a frozen node, with
+approximate derivatives. The lowered nodes keep the approximate
+linearization of ``frozen_apply``, the operand only, so a Picard iteration
+does not change. With the sign switch the derivatives are those of the
+active branch (``DerivativeQuality::Piecewise``), with the centered scheme
+exact; second derivatives in every pair follow from the nodes.
+
+.. code-block:: cpp
+
+   const OpPtr A = LieDerivative::create(u_frozen, M, weno)->vector_field_jacobian(m_frozen);
+   const Expr adv = frozen_apply(A, {{&u_frozen, u}, {&m_frozen, m}}, w);   // differentiable in u, m and w
+
+.. code-block:: python
+
+   A = dl.LieDerivative(u_frozen, M, weno).vector_field_jacobian(m_frozen)
+   adv = dl.frozen_apply(A, [(u_frozen, u), (m_frozen, m)], w)
+
+.. _differentiation-density-velocity:
+
+Density-weighted velocity
+-------------------------
+
+``DensityWeightedVelocity`` applied to expressions,
+:cpp:func:`declib::DensityWeightedVelocity::operator()`, is the node
+:math:`X = F / \bar\rho` of the flux and the density (the velocity of a
+curl-form or flux-form model). It is linear in :math:`F`; the face density
+:math:`\bar\rho` is linear in :math:`\rho`, and :math:`X` is
+:math:`F / \bar\rho` (order 2) or :math:`(F_f - C_f) / \bar\rho_f` with the
+product correction :math:`C_f = \sum_c \Delta_c \bar\rho\, \Delta_c (F /
+\bar\rho) / \mathrm{div}_c` (order 4), a rational function of the face
+densities of a few neighbouring faces. Its first and second derivatives in
+both arguments are exact (``DerivativeQuality::Exact`` at every order),
+computed face by face with a number that carries two directions and their
+product, on rectilinear and structured mapped geometries. The stencils are
+those of the point; natural data and exterior values of :math:`F` and
+:math:`\rho` are data that the derivatives hold fixed.
+
+.. code-block:: cpp
+
+   const auto W = DensityWeightedVelocity::create(FS, RS, 4);
+   const Expr X = (*W)(F, rho);
+
+.. code-block:: python
+
+   X = dl.DensityWeightedVelocity(FS, RS, order=4)(F, rho)   # F, rho expressions
+
 TRiSK nodes
 -----------
 

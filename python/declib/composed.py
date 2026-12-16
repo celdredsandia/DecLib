@@ -75,6 +75,7 @@ __all__ = [
     "constrained_residual",
     "derivative_quality",
     "essential_data",
+    "frozen_apply",
     "boundary_pair",
     "integral",
     "inner",
@@ -1210,6 +1211,23 @@ def derivative_quality(outputs: Expr | Sequence[Expr], leaves: Sequence[Expr], o
     """
     outs = [outputs] if isinstance(outputs, Expr) else list(outputs)
     return DerivativeQuality(_core.expr_derivative_quality([o._impl for o in outs], [l._impl for l in leaves], order))
+
+
+def frozen_apply(op, coefficients: Sequence[tuple[Form, Expr]], w: Expr, name: str = "") -> Expr:
+    r"""The node :math:`T(c)\, w` of a linear operator ``op`` that holds the forms ``c`` by reference.
+
+    Mirror of :cpp:func:`declib::frozen_apply`: ``coefficients`` pairs each form the operator holds with its
+    expression; before each use the node copies the expressions' values into the forms. The node is linear in
+    ``w``. Operators that are partial evaluations of differentiable nodes (the linearizations of an interior
+    product, ``LieDerivative.vector_field_jacobian``, and sums, products, scalings, transposes and pairing
+    adjoints of them with fixed operators such as ``d``) become those nodes of the coefficient expressions,
+    differentiable in them; for any other operator the coefficients have no derivative.
+    """
+    coef = [(f._impl, e._impl) for f, e in coefficients]
+    refs = (op,) + tuple(f for f, _ in coefficients) + w._refs
+    for _, e in coefficients:
+        refs += e._refs
+    return Expr._make(_core.frozen_apply(op._impl, coef, w._impl, name), op.range, refs)
 
 
 def _as_multi(space, x):
