@@ -427,6 +427,92 @@ MPI, bundle-valued forms, tensor materials at walls, the boundary star, piecewis
 materials, the nested Dirichlet problem for dual-hosted forms in more than one dimension, order 6
 in 3D beyond N = 48 (periodic) and N = 40 (walls).
 
+## 7. The metric on the dual side (step 1 of `plans/TODO-dual-collocation-star.md`, 2026-12-16)
+
+`dual.py` (`results-dual.txt`) builds the star from the dual side: for the primal k-cells
+spanning the axes `A`, `star~ = prod_{a in A} S_int,a^-1 E^T T~ G~` with `G~ = prod St` along
+the other axes, `T~` the point stencil of `kappa~ = kappa^-1` (pointwise) and `S_int` the rows
+of `S` at the interior points. The wall points of the argument (natural data) enter only
+through the cross terms of `T~`. It is symmetric in the cross pairing restricted to the
+interior dual dofs, `P_int star~ = M~`, by construction. Order 2 (the metric-averaged dual
+side) is modelled by the same construction with `S = St = 1`.
+
+### 7.1 Tables
+
+`S_int` is square and banded: condition numbers 1.20, 1.56 (`UniformPrimal` 4, 6), 3.71, 7.58
+(`UniformDual`), spectra in [1.00, 1.17], [1.00, 1.33], [0.56, 1.54], [0.59, 2.16] with
+imaginary parts up to 0.21. A fixed Chebyshev polynomial reaches 1e-14 for every N from the
+minimum cells with 14, 20, 28 and 57 terms (`S~`: 26, 27, 25, 34);
+`generate_sbp_star.interior_chebyshev()` builds them and the report prints them. No new wall
+blocks are needed.
+
+### 7.2 Periodic maps
+
+Rates 3.85 to 3.99 (order 4) and 5.62 to 5.99 (order 6) for every degree in 2D (N 16 to
+128) and 3D (N 8 to 32), all three stencils; symmetric in `P` to round-off. The round trip
+`star~ star - 1` with the primal-side star is round-off for `k = 0, n` and of the order of the
+stars for the others: the two sides are different stars of the same order.
+
+### 7.3 Walls
+
+| | wall rows (max norm) | middle half |
+|---|---|---|
+| 1D, all four tables | 2.0 / 3.0 | 4 / 6 |
+| 2D, `k = 1, 2`, three stencils | 1.8 to 2.2 / 3.0 to 3.5 | 4 / 6 |
+| 3D, `k = 1, 2, 3` | 1.7 to 2.3 / 2.7 to 3.4 | 4 / 6 (pre-asymptotic) |
+
+- Symmetric in the interior pairing to round-off in every case.
+- The natural data are needed: with zero wall values the error stays O(1) next to the walls
+  (2e-2 to 2.6e-1, no convergence) as soon as there are cross terms. Zero values on the
+  box edges and corners only (faces exact) change nothing measurable.
+- Positivity (2D N = 20, six maps down to 12 degrees; 3D N = 8): the dual-side `Averaged`
+  stencil is positive on every map tried, with a margin at least that of the primal side
+  (smallest scaled eigenvalue over that of `kappa~`: 1.03 to 1.48 against 1.00 to 1.09).
+- Dual-hosted 0-form problem `(-Lap + 1) u = f` with Dirichlet data at the wall points,
+  built only from dual-side stars (`d~^T P star~ d~ + P star~`, symmetric to round-off):
+  periodic 3.98 / 5.96; walls 2.8 to 3.0 / 3.8 to 3.9 in 2D and 2.6 to 3.0 / 3.7 to 3.8 in
+  3D, the rates of the primal-side 0-form problems (section 6.6).
+- Polynomial geometries: as for the primal side (degree 1 caps at 2; degree 3 through grid
+  differences keeps 4 / 6; element Jacobians lose order 6).
+
+### 7.4 Maxwell: the walls break the energy balance at orders 4 and 6
+
+`dB/dt = -d E`, `dD/dt = -d~ H`, `H = star B` (primal side, the pair of 2-cells),
+`E = star~ D` (dual side, the pair of 1-cells), PEC walls (`E = 0` on the wall edges).
+
+- **Periodic axes:** the energy `(<B, H>_P + <E, D>_P) / 2` is conserved to round-off in 2D
+  and 3D at both orders (relative rate 0 to 2e-14); no Krylov solve. The plan's motivation
+  holds there.
+- **Walls, orders 4 and 6:** the energy is not conserved (relative rate 1e-3 to 4e-2 at a
+  random state, every table, 2D and 3D), the 2D cavity eigenvalues are complex (imaginary
+  parts up to 3e-3 of the largest), and they converge at 2.1 to 2.9 at best, 5 to 270 times
+  less accurate than the primal-side-only scheme (rates 3.9 to 7.5) at N = 32. Removing the dual
+  cells of the wall edges from `D` (the right treatment at order 2) makes the eigenvalues stop
+  converging at orders 4 and 6.
+- **Cause:** the adjointness of `d` and `d~` in the pairing,
+  `P^T d~ + d^T P^T = boundary term`, uses the full pairing, whose wall points carry the
+  weight `Hc` of the wall point (0.05, 0.13, 0.15, 0.41 on the four tables). The dual-side
+  star is symmetric only in the pairing without the wall points: a rank argument shows that a
+  map from `N + 2` point values to `N` cell integrals cannot be symmetric in the full pairing,
+  and the only left inverse of `S` that is (the `Hc`-weighted least squares with the metric
+  inside) is the primal-side star itself, a CG solve. The energy then picks up
+  `<E, P_wall^T dD_wall>`, the normal part of `curl H` at the wall points times the wall
+  weight. Staggered SBP tables with zero wall weight do not exist (`Dc = Hc^-1 Q` needs
+  `Hc > 0` at the wall point; a search over blocks up to 7 x 12 found none with positive
+  weights), so the fix is not a table change within this family.
+- **Order 2:** the wall points have zero weight (`Hc = 0` there, half cells), the dual-side
+  star is symmetric in the full pairing, and with the dual cells of the wall edges removed from
+  `D` the energy is conserved to round-off in 2D and 3D. The norm-adjoint wall rule ('b')
+  is the symmetric one; reading the wall point ('a') is not (asymmetry 0.3).
+- Cost: in 3D (N = 16, order 4) `E` from `D` by the primal side takes 33 CG iterations with
+  `M1` (no preconditioner); the dual side one sparse product and 14 Chebyshev terms.
+
+### 7.5 Order 2
+
+Periodic 1.99 / 2.00 (`k = 1, 2`), symmetric. Walls with rule 'b': `k = 2` order 2, `k = 1`
+first order in the rows next to a wall (the half cells; second order in the middle), dual
+0-form Dirichlet problem 1.97. Positivity as on the primal side.
+
 ## References
 
 Fetched or confirmed by search in this session unless marked (m), which are cited from memory.
@@ -465,6 +551,9 @@ Fetched or confirmed by search in this session unless marked (m), which are cite
 - `periodic.py`, `results-periodic.txt`: periodic maps in 2D and 3D, every degree, orders 4 and 6, materials, positivity, stiffness, the periodic pairing solve.
 - `walls.py`, `results-walls.txt`: the four wall tables; 1D to 3D with cross terms, nested forms, positivity at walls.
 - `polynomial.py`, `results-polynomial.txt`: metric sources on piecewise-polynomial geometries.
+- `dual.py`, `results-dual.txt`: the metric on the dual side (section 7): tables, periodic and wall rates,
+  natural data, positivity, dual-hosted problems, Maxwell energy and eigenvalues, order 2 (about 5 minutes
+  per section, sections run separately: `python3 dual.py C`).
 
 The three new scripts take `--quick` and run single-threaded in 10 to 30 minutes each
 (`OMP_NUM_THREADS=1`; threaded BLAS is much slower on these many small products).

@@ -1,0 +1,287 @@
+A. the interior rows of S (wall units): conditioning and the Chebyshev iteration for S_int
+  UniformPrimal order 4: cond 1.20, bands 3 below / 3 above, eigenvalues real part [1.000, 1.166], imaginary up to 0.012
+      Chebyshev iteration on that interval: 11 iterations to 1e-14 at N = 48; fixed polynomial for every N from 10: interval [0.9983, 1.1683], 14 terms (S~: 26)
+  UniformPrimal order 6: cond 1.56, bands 5 below / 5 above, eigenvalues real part [1.000, 1.328], imaginary up to 0.112
+      Chebyshev iteration on that interval: 16 iterations to 1e-14 at N = 48; fixed polynomial for every N from 14: interval [0.9967, 1.3314], 20 terms (S~: 27)
+  UniformDual order 4: cond 3.71, bands 3 below / 3 above, eigenvalues real part [0.560, 1.540], imaginary up to 0.000
+      Chebyshev iteration on that interval: 24 iterations to 1e-14 at N = 48; fixed polynomial for every N from 10: interval [0.5505, 1.5499], 28 terms (S~: 25)
+  UniformDual order 6: cond 7.58, bands 7 below / 7 above, eigenvalues real part [0.589, 2.160], imaginary up to 0.211
+      Chebyshev iteration on that interval: 51 iterations to 1e-14 at N = 48; fixed polynomial for every N from 18: interval [0.5729, 2.1753], 57 terms (S~: 34)
+
+   [1 s]
+
+B. periodic maps of periodic.py (2D sigma 0.5 a 0.25, 3D sigma 0.4 a 0.2): star~ of the true dual cochains
+   against the true primal cochains, relative max error; round trip star~ star - 1; asymmetry in P
+   2D (N = [16, 32, 64, 128])
+  k = 0, order 4 'ma' (asym 9e-16)              8.02e-04  5.55e-05  3.54e-06  2.22e-07   rates  3.85  3.97  3.99
+     round trip star~ star - 1                  4.49e-16  5.55e-16  6.66e-16  5.55e-16   rates -0.31 -0.26  0.26
+  k = 0, order 6 'ma' (asym 3e-15)              1.03e-04  1.97e-06  3.24e-08  5.11e-10   rates  5.71  5.92  5.99
+     round trip star~ star - 1                  5.61e-16  6.66e-16  8.88e-16  8.87e-16   rates -0.25 -0.41  0.00
+  k = 1, order 4 'ma' (asym 3e-15)              5.48e-03  4.06e-04  2.68e-05  1.69e-06   rates  3.75  3.92  3.98
+     round trip star~ star - 1                  1.65e-02  1.16e-03  7.79e-05  4.96e-06   rates  3.83  3.90  3.97
+  k = 1, order 4 'col' (asym 1e-15)             4.72e-03  3.55e-04  2.30e-05  1.45e-06   rates  3.73  3.95  3.99
+     round trip star~ star - 1                  1.04e-02  8.05e-04  5.21e-05  3.29e-06   rates  3.69  3.95  3.98
+  k = 1, order 4 'split' (asym 1e-13)           2.72e-03  2.03e-04  1.31e-05  8.25e-07   rates  3.75  3.95  3.99
+     round trip star~ star - 1                  5.12e-03  3.97e-04  2.58e-05  1.63e-06   rates  3.69  3.94  3.98
+  k = 1, order 6 'ma' (asym 3e-15)              1.52e-03  3.38e-05  5.97e-07  9.61e-09   rates  5.49  5.82  5.96
+     round trip star~ star - 1                  4.48e-03  9.42e-05  1.70e-06  2.72e-08   rates  5.57  5.79  5.96
+  k = 1, order 6 'col' (asym 3e-15)             1.02e-03  2.31e-05  3.94e-07  6.26e-09   rates  5.46  5.88  5.97
+     round trip star~ star - 1                  2.32e-03  5.27e-05  8.94e-07  1.42e-08   rates  5.46  5.88  5.97
+  k = 2, order 4 'ma' (asym 1e-14)              8.95e-04  6.01e-05  3.85e-06  2.41e-07   rates  3.90  3.96  3.99
+     round trip star~ star - 1                  3.22e-16  4.78e-16  4.76e-16  4.75e-16   rates -0.57  0.01  0.00
+  k = 2, order 6 'ma' (asym 1e-14)              1.15e-04  2.14e-06  3.52e-08  5.60e-10   rates  5.75  5.93  5.98
+     round trip star~ star - 1                  8.05e-16  6.38e-16  6.35e-16  6.34e-16   rates  0.34  0.01  0.00
+   3D (N = [8, 16, 32])
+  k = 0, order 4 'ma' (asym 1e-15)              1.32e-02  9.32e-04  6.18e-05   rates  3.83  3.91
+     round trip star~ star - 1                  5.12e-16  8.12e-16  9.69e-16   rates -0.67 -0.26
+  k = 0, order 6 'ma' (asym 2e-14)              5.25e-03  1.20e-04  2.32e-06   rates  5.45  5.69
+     round trip star~ star - 1                  6.82e-16  1.14e-15  1.29e-15   rates -0.74 -0.19
+  k = 1, order 4 'ma' (asym 9e-15)              4.79e-02  5.26e-03  4.15e-04   rates  3.19  3.66
+     round trip star~ star - 1                  5.78e-02  1.08e-02  9.26e-04   rates  2.42  3.54
+  k = 1, order 4 'col' (asym 8e-16)             5.63e-02  1.05e-02  9.03e-04   rates  2.42  3.54
+     round trip star~ star - 1                  9.88e-02  2.31e-02  2.10e-03   rates  2.10  3.46
+  k = 1, order 4 'split' (asym 9e-15)           3.89e-02  7.14e-03  5.88e-04   rates  2.44  3.60
+     round trip star~ star - 1                  7.12e-02  1.59e-02  1.42e-03   rates  2.17  3.48
+  k = 1, order 6 'ma' (asym 4e-15)              3.43e-02  1.69e-03  3.81e-05   rates  4.35  5.47
+     round trip star~ star - 1                  4.59e-02  3.87e-03  9.82e-05   rates  3.57  5.30
+  k = 2, order 4 'ma' (asym 2e-15)              4.74e-02  5.02e-03  3.82e-04   rates  3.24  3.72
+     round trip star~ star - 1                  6.46e-02  1.13e-02  9.12e-04   rates  2.51  3.63
+  k = 2, order 6 'ma' (asym 1e-15)              3.10e-02  1.77e-03  4.32e-05   rates  4.13  5.36
+     round trip star~ star - 1                  4.41e-02  3.83e-03  9.37e-05   rates  3.53  5.35
+  k = 3, order 4 'ma' (asym 1e-14)              9.77e-03  8.97e-04  6.25e-05   rates  3.45  3.84
+     round trip star~ star - 1                  3.71e-16  6.61e-16  4.34e-16   rates -0.83  0.61
+  k = 3, order 6 'ma' (asym 1e-14)              3.42e-03  1.18e-04  2.39e-06   rates  4.86  5.62
+     round trip star~ star - 1                  4.94e-16  6.61e-16  7.60e-16   rates -0.42 -0.20
+
+   [99 s]
+
+C. walls (maps of walls.py, w = 3): star~ of the true dual cochains with exact natural data, relative max
+   error near walls (8 rows) and in the middle half; asymmetry in the interior pairing
+   1D UniformPrimal order 4 (N = [32, 64, 128, 256])
+  k = 1 'ma' near walls (asym 6e-16)            2.00e-04  4.83e-05  1.20e-05  2.99e-06   rates  2.05  2.01  2.00
+     middle half                                3.85e-07  2.41e-08  1.51e-09  9.42e-11   rates  4.00  4.00  4.00
+   1D UniformPrimal order 6 (N = [32, 64, 128, 256])
+  k = 1 'ma' near walls (asym 4e-16)            1.03e-04  1.17e-05  1.46e-06  1.82e-07   rates  3.14  3.00  3.00
+     middle half                                2.24e-09  3.52e-11  5.47e-13  6.41e-15   rates  5.99  6.01  6.42
+   1D UniformDual order 4 (N = [32, 64, 128, 256])
+  k = 1 'ma' near walls (asym 1e-16)            1.22e-03  3.08e-04  7.79e-05  1.96e-05   rates  1.98  1.98  1.99
+     middle half                                2.27e-07  1.51e-08  9.74e-10  6.18e-11   rates  3.91  3.96  3.98
+   1D UniformDual order 6 (N = [32, 64, 128, 256])
+  k = 1 'ma' near walls (asym 1e-15)            1.37e-03  1.01e-04  1.23e-05  1.55e-06   rates  3.76  3.04  2.99
+     middle half                                4.91e-09  2.14e-11  3.47e-13  4.14e-15   rates  7.84  5.94  6.39
+   2D UniformPrimal order 4 (N = [16, 32, 64])
+  k = 1 'ma' near walls (asym 2e-15)            6.50e-03  1.67e-03  4.19e-04   rates  1.96  1.99
+     middle half                                7.49e-05  8.34e-07  5.24e-08   rates  6.49  3.99
+     natural data zero                          1.90e-02  2.13e-02  2.23e-02   rates -0.16 -0.07
+  k = 1 'col' near walls (asym 3e-15)           9.56e-03  2.58e-03  6.62e-04   rates  1.89  1.96
+     middle half                                1.21e-04  1.17e-06  7.43e-08   rates  6.70  3.98
+  k = 1 'split' near walls (asym 1e-15)         8.26e-03  2.21e-03  5.66e-04   rates  1.90  1.97
+     middle half                                8.75e-05  9.14e-07  5.78e-08   rates  6.58  3.98
+  k = 2 'ma' near walls (asym 9e-15)            1.63e-03  3.59e-04  8.61e-05   rates  2.19  2.06
+     middle half                                7.63e-06  4.71e-07  2.96e-08   rates  4.02  3.99
+   2D UniformPrimal order 6 (N = [24, 48, 96])
+  k = 1 'ma' near walls (asym 7e-15)            3.74e-04  3.76e-05  4.72e-06   rates  3.32  2.99
+     middle half                                2.60e-05  5.77e-10  9.03e-12   rates 15.46  6.00
+     natural data zero                          1.01e-01  1.02e-01  1.02e-01   rates -0.01 -0.00
+  k = 1 'col' near walls (asym 1e-15)           4.86e-04  4.61e-05  4.75e-06   rates  3.40  3.28
+     middle half                                3.39e-05  7.22e-10  1.14e-11   rates 15.52  5.98
+  k = 1 'split' near walls (asym 6e-15)         4.47e-04  4.18e-05  4.55e-06   rates  3.42  3.20
+     middle half                                3.01e-05  5.79e-10  9.16e-12   rates 15.67  5.98
+  k = 2 'ma' near walls (asym 3e-15)            6.21e-04  5.53e-05  5.20e-06   rates  3.49  3.41
+     middle half                                7.10e-08  2.85e-10  4.48e-12   rates  7.96  5.99
+   2D UniformDual order 4 (N = [16, 32, 64])
+  k = 1 'ma' near walls (asym 4e-15)            1.19e-02  3.33e-03  8.74e-04   rates  1.84  1.93
+     middle half                                4.89e-04  4.91e-07  3.28e-08   rates  9.96  3.90
+     natural data zero                          4.88e-02  5.54e-02  5.74e-02   rates -0.18 -0.05
+  k = 1 'col' near walls (asym 9e-15)           1.22e-02  3.51e-03  9.29e-04   rates  1.80  1.92
+     middle half                                6.35e-04  6.86e-07  4.64e-08   rates  9.85  3.89
+  k = 1 'split' near walls (asym 1e-15)         1.19e-02  3.43e-03  9.10e-04   rates  1.79  1.92
+     middle half                                5.55e-04  5.33e-07  3.61e-08   rates 10.02  3.89
+  k = 2 'ma' near walls (asym 6e-16)            8.63e-03  2.17e-03  5.49e-04   rates  1.99  1.98
+     middle half                                3.36e-06  1.86e-07  1.24e-08   rates  4.18  3.91
+   2D UniformDual order 6 (N = [24, 48, 96])
+  k = 1 'ma' near walls (asym 4e-15)            2.88e-03  3.62e-04  4.01e-05   rates  2.99  3.17
+     middle half                                3.62e-04  3.40e-10  5.67e-12   rates 20.02  5.91
+     natural data zero                          1.62e-01  1.65e-01  1.66e-01   rates -0.03 -0.01
+  k = 1 'col' near walls (asym 1e-15)           3.46e-03  3.48e-04  3.73e-05   rates  3.31  3.22
+     middle half                                3.67e-04  3.26e-08  7.13e-12   rates 13.46 12.16
+  k = 1 'split' near walls (asym 3e-15)         3.26e-03  3.35e-04  3.83e-05   rates  3.28  3.13
+     middle half                                3.23e-04  1.75e-08  5.69e-12   rates 14.17 11.59
+  k = 2 'ma' near walls (asym 3e-15)            6.10e-03  5.40e-04  5.04e-05   rates  3.50  3.42
+     middle half                                1.04e-06  1.12e-10  1.87e-12   rates 13.18  5.90
+   3D UniformPrimal order 4 (N = [12, 16, 24])
+  k = 1 'ma' near walls (asym 2e-15)            1.44e-02  8.37e-03  3.82e-03   rates  1.88  1.94
+     middle half                                8.06e-04  1.38e-04  2.41e-06   rates  6.14  9.98
+     natural data zero                          2.82e-02  3.04e-02  3.28e-02   rates -0.26 -0.19
+  k = 2 'ma' near walls (asym 1e-15)            7.86e-03  4.33e-03  1.87e-03   rates  2.07  2.08
+     middle half                                1.10e-03  1.11e-04  3.76e-06   rates  7.97  8.35
+     natural data zero                          2.28e-02  2.15e-02  2.09e-02   rates  0.20  0.07
+     natural data zero on edges and corners     7.86e-03  4.33e-03  1.87e-03   rates  2.07  2.08
+  k = 3 'ma' near walls (asym 8e-15)            4.04e-03  2.07e-03  8.40e-04   rates  2.32  2.23
+     middle half                                3.05e-05  4.68e-06  9.53e-07   rates  6.52  3.92
+   3D UniformPrimal order 6 (N = [20, 28, 40])
+  k = 1 'ma' near walls (asym 7e-16)            7.61e-04  2.53e-04  7.91e-05   rates  3.28  3.26
+     middle half                                6.32e-05  3.41e-07  1.50e-09   rates 15.52 15.21
+     natural data zero                          1.59e-01  1.61e-01  1.61e-01   rates -0.02 -0.01
+  k = 2 'ma' near walls (asym 9e-16)            1.23e-03  4.01e-04  1.22e-04   rates  3.33  3.35
+     middle half                                2.93e-05  2.60e-07  2.91e-09   rates 14.04 12.59
+     natural data zero                          9.31e-02  9.28e-02  9.28e-02   rates  0.01  0.00
+     natural data zero on edges and corners     1.23e-03  4.01e-04  1.22e-04   rates  3.33  3.35
+  k = 3 'ma' near walls (asym 2e-15)            1.68e-03  5.48e-04  1.96e-04   rates  3.32  2.88
+     middle half                                1.51e-07  4.86e-09  4.99e-10   rates 10.21  6.39
+   3D UniformDual order 4 (N = [12, 16, 24])
+  k = 1 'ma' near walls (asym 4e-16)            2.68e-02  1.64e-02  7.88e-03   rates  1.71  1.81
+     middle half                                1.25e-03  7.16e-04  1.36e-06   rates  1.93 15.45
+     natural data zero                          7.21e-02  7.96e-02  8.59e-02   rates -0.34 -0.19
+  k = 2 'ma' near walls (asym 1e-15)            1.63e-02  9.20e-03  4.08e-03   rates  1.99  2.00
+     middle half                                6.42e-04  3.08e-04  1.38e-06   rates  2.55 13.34
+     natural data zero                          6.53e-02  5.98e-02  5.59e-02   rates  0.31  0.17
+     natural data zero on edges and corners     1.63e-02  9.20e-03  4.08e-03   rates  1.99  2.00
+  k = 3 'ma' near walls (asym 6e-15)            1.92e-02  1.09e-02  4.92e-03   rates  1.95  1.97
+     middle half                                2.42e-05  1.39e-06  2.34e-07   rates  9.94  4.38
+   3D UniformDual order 6 (N = [20, 28, 40])
+  k = 1 'ma' near walls (asym 1e-15)            4.63e-03  1.63e-03  6.30e-04   rates  3.10  2.67
+     middle half                                1.02e-03  3.08e-04  1.26e-07   rates  3.57 21.87
+     natural data zero                          2.54e-01  2.59e-01  2.61e-01   rates -0.05 -0.03
+  k = 2 'ma' near walls (asym 1e-15)            8.88e-03  3.14e-03  9.89e-04   rates  3.09  3.24
+     middle half                                4.81e-04  1.09e-04  6.74e-08   rates  4.40 20.73
+     natural data zero                          1.56e-01  1.52e-01  1.51e-01   rates  0.07  0.02
+     natural data zero on edges and corners     8.88e-03  3.14e-03  9.89e-04   rates  3.09  3.24
+  k = 3 'ma' near walls (asym 4e-15)            1.42e-02  4.83e-03  1.50e-03   rates  3.21  3.28
+     middle half                                4.52e-05  9.79e-08  1.20e-10   rates 18.23 18.79
+
+   [278 s]
+
+D. positivity: smallest eigenvalue of H^1/2 T H^-1/2 on the points used, divided by the smallest
+   eigenvalue of kappa (primal side) or kappa~ (dual side) there; negative = indefinite
+  2D 1-forms, N = 20, UniformPrimal order 4:  sigma    a  angle   primal 'ma'   dual 'ma'  dual 'col'  dual 'split'
+                                                0.00  0.00   90.0      1.0000      1.0000      0.5000      0.7500
+                                                0.30  0.20   66.2      1.0061      1.0317      0.7024      0.9796
+                                                1.00  0.00   45.0      1.0000      1.0001      0.8505      0.9948
+                                                1.00  0.30   29.8      1.0640      1.2728      1.1244      1.1765
+                                                2.00  0.20   16.8      1.0787      1.4175      1.2201      1.2531
+                                                3.00  0.15   11.7      1.0883      1.4819      1.2336      1.2588
+  2D 1-forms, N = 20, UniformPrimal order 6:  sigma    a  angle   primal 'ma'   dual 'ma'  dual 'col'  dual 'split'
+                                                0.00  0.00   90.0      1.0000      1.0000      0.5000      0.7500
+                                                0.30  0.20   66.2      1.0032      1.0344      0.7033      0.9918
+                                                1.00  0.00   45.0      1.0000      1.0000      0.8508      0.9949
+                                                1.00  0.30   29.8      1.0395      1.2588      1.1063      1.1587
+                                                2.00  0.20   16.8      1.0417      1.3008      1.1345      1.1672
+                                                3.00  0.15   11.7      1.0414      1.3089      1.1483      1.1704
+  2D 1-forms, N = 20, UniformDual order 4:  sigma    a  angle   primal 'ma'   dual 'ma'  dual 'col'  dual 'split'
+                                                0.00  0.00   90.0      1.0000      1.0000      0.5000      0.7500
+                                                0.30  0.20   66.2      1.0050      1.0517      0.7042      0.9955
+                                                1.00  0.00   45.0      1.0000      1.0000      0.8504      0.9947
+                                                1.00  0.30   29.8      1.0549      1.3633      1.2108      1.2721
+                                                2.00  0.20   16.8      1.0610      1.4037      1.2588      1.2861
+                                                3.00  0.15   11.7      1.0669      1.4205      1.2548      1.2730
+  2D 1-forms, N = 20, periodic order 4:  sigma    a  angle   primal 'ma'   dual 'ma'  dual 'col'  dual 'split'
+                                                0.00  0.00   90.0      1.0000      1.0000      0.5000      0.7500
+                                                0.30  0.20   53.5      1.0464      1.0464      0.8428      1.0077
+                                                1.00  0.00   45.0      1.0000      1.0000      0.8498      0.9945
+                                                1.00  0.30   22.5      1.1533      1.1533      1.0174      1.0479
+                                                2.00  0.20   13.9      1.1897      1.1897      1.0376      1.0546
+                                                3.00  0.15    9.6      1.2375      1.2375      1.0549      1.0669
+  3D, N = 8, UniformPrimal order 4, 'ma' (primal / dual), k = 1 and k = 2:
+   sigma 0.40 a 0.20 (angle  47.9): k = 1:   1.0351 /   1.0922   k = 2:   1.0658 /   1.1227
+   sigma 1.00 a 0.20 (angle  28.7): k = 1:   1.1828 /   1.3700   k = 2:   1.1457 /   1.5670
+   sigma 2.00 a 0.10 (angle  20.1): k = 1:   1.1002 /   2.0247   k = 2:   1.1823 /   1.9482
+   sigma 3.00 a 0.10 (angle  12.6): k = 1:   0.2037 /   0.3890   k = 2:   0.4784 /   0.9311
+
+   [55 s]
+
+E. (-Lap + 1) u = f for dual-hosted 0-forms with the dual-side stars, Dirichlet data at the wall points,
+   relative max error at the points (CG iterations at the finest grid; asymmetry of the operator)
+  2D periodic order 4 'ma' (500 it, asym 1e-15)         9.18e-04  6.15e-05  3.90e-06   rates  3.90  3.98
+  2D periodic order 4 'split' (419 it, asym 7e-16)      2.10e-03  1.40e-04  8.87e-06   rates  3.91  3.98
+  2D periodic order 6 'ma' (817 it, asym 9e-16)         1.03e-05  1.77e-07  2.84e-09   rates  5.87  5.96
+  2D periodic order 6 'split' (704 it, asym 2e-15)      2.52e-05  4.37e-07  6.95e-09   rates  5.85  5.97
+  2D UniformPrimal order 4 'ma' (360 it, asym 6e-15)    3.01e-04  4.05e-05  5.14e-06   rates  2.89  2.98
+  2D UniformPrimal order 4 'split' (307 it, asym 4e-15)  5.71e-04  7.89e-05  1.02e-05   rates  2.86  2.94
+  2D UniformPrimal order 6 'ma' (575 it, asym 8e-14)    1.12e-05  7.71e-07  5.06e-08   rates  3.86  3.93
+  2D UniformPrimal order 6 'split' (494 it, asym 1e-14)  1.69e-05  1.17e-06  8.02e-08   rates  3.85  3.87
+  2D UniformDual order 4 'ma' (391 it, asym 4e-15)      1.47e-03  2.09e-04  2.75e-05   rates  2.81  2.93
+  2D UniformDual order 4 'split' (336 it, asym 3e-15)   2.36e-03  3.41e-04  4.52e-05   rates  2.79  2.92
+  2D UniformDual order 6 'ma' (629 it, asym 6e-15)      1.55e-04  8.13e-06  5.89e-07   rates  4.25  3.79
+  2D UniformDual order 6 'split' (538 it, asym 4e-15)   2.05e-04  1.35e-05  9.08e-07   rates  3.93  3.89
+  3D UniformPrimal order 4 'ma' (194 it, asym 3e-15)    6.06e-04  2.61e-04  7.67e-05   rates  2.93  3.02
+  3D UniformPrimal order 6 'ma' (245 it, asym 1e-15)    2.61e-05  7.19e-06   rates  3.83
+  3D UniformDual order 4 'ma' (256 it, asym 6e-16)      2.88e-03  1.24e-03  4.24e-04   rates  2.93  2.64
+  3D UniformDual order 6 'ma' (339 it, asym 7e-16)      4.34e-04  1.26e-04   rates  3.69
+
+   [46 s]
+
+F. Maxwell with PEC walls: H = star B (primal side, 2-cells), E from D (1-cells) by the dual-side star
+   ('dual': D's natural data evolved and read, the dual cells of the wall edges removed from D; 'dual-kept':
+   those kept; 'dual0': natural data dropped) or today's CG with M1 ('primal').
+   Energy W = <B, H>_P / 2 + <E, D>_P / 2: relative rate dW/dt / (|z| |dz/dt|) at a random state
+   2D periodic      order 4, N = 16: dual 0.0e+00   dual-kept 0.0e+00   dual0 0.0e+00   primal 0.0e+00
+   2D periodic      order 6, N = 20: dual 0.0e+00   dual-kept 0.0e+00   dual0 0.0e+00   primal 1.1e-14
+   2D UniformPrimal order 4, N = 16: dual 1.5e-03   dual-kept 1.2e-03   dual0 2.4e-03   primal 1.2e-14
+   2D UniformPrimal order 6, N = 20: dual 1.5e-03   dual-kept 8.8e-04   dual0 3.4e-03   primal 0.0e+00
+   2D UniformDual   order 4, N = 16: dual 4.4e-03   dual-kept 5.8e-03   dual0 1.1e-02   primal 0.0e+00
+   2D UniformDual   order 6, N = 20: dual 3.0e-03   dual-kept 2.5e-03   dual0 2.6e-03   primal 1.3e-14
+   3D periodic      order 4, N = 12: dual 0.0e+00   dual-kept 0.0e+00   dual0 0.0e+00   primal 2.4e-14
+   3D periodic      order 6, N = 20: dual 2.1e-14   dual-kept 2.1e-14   dual0 2.1e-14   primal 2.3e-14
+   3D UniformPrimal order 4, N = 12: dual 1.0e-03   dual-kept 4.0e-03   dual0 3.6e-03   primal 0.0e+00
+   3D UniformPrimal order 6, N = 20: dual 8.5e-03   dual-kept 9.9e-03   dual0 2.4e-02   primal 0.0e+00
+   3D UniformDual   order 4, N = 12: dual 3.3e-03   dual-kept 2.1e-03   dual0 1.6e-02   primal 0.0e+00
+   3D UniformDual   order 6, N = 20: dual 9.7e-04   dual-kept 6.4e-03   dual0 3.7e-02   primal 0.0e+00
+   2D TE cavity eigenvalues omega^2 (first 8 nonzero), map sigma 0.3 a 0.2 w 3; reference: 'primal' order 6, N = 48
+     reference: 7.674592 12.152053 18.125842 38.252715 39.044805 43.344775 56.122420 67.679953
+  UniformPrimal order 4 'dual' (max imag 2e-05)       1.58e-02  1.46e-02  1.03e-02  7.66e-03   rates  0.28  0.87  1.02
+  UniformPrimal order 4 'dual-kept' (max imag 9e-04)  2.30e-02  1.14e-02  3.93e-03  1.86e-03   rates  2.43  2.63  2.60
+  UniformPrimal order 4 'dual0' (max imag 7e-06)      1.76e-02  1.57e-02  1.08e-02  8.04e-03   rates  0.40  0.91  1.03
+  UniformPrimal order 4 'primal' (max imag 2e-16)     4.72e-03  1.48e-03  2.89e-04  8.89e-05   rates  4.02  4.03  4.10
+  UniformPrimal order 6 'dual' (max imag 2e-04)       9.07e-03  3.13e-03  5.49e-03  4.99e-03   rates  3.70 -1.39  0.33
+  UniformPrimal order 6 'dual-kept' (max imag 3e-03)  2.08e-02  1.54e-02  6.02e-03  2.61e-03   rates  1.05  2.32  2.91
+  UniformPrimal order 6 'dual0' (max imag 2e-04)      7.20e-03  3.81e-03  6.01e-03  5.38e-03   rates  2.21 -1.13  0.39
+  UniformPrimal order 6 'primal' (max imag 2e-16)     3.61e-03  1.06e-03  8.44e-05  9.70e-06   rates  4.27  6.23  7.52
+  UniformDual order 4 'dual' (max imag 5e-04)         2.12e-02  9.53e-03  1.48e-02  1.27e-02   rates  2.79 -1.09  0.52
+  UniformDual order 4 'dual-kept' (max imag 5e-04)    4.32e-02  2.28e-02  7.51e-03  3.31e-03   rates  2.22  2.74  2.85
+  UniformDual order 4 'dual0' (max imag 5e-04)        2.13e-02  1.18e-02  1.59e-02  1.35e-02   rates  2.06 -0.74  0.59
+  UniformDual order 4 'primal' (max imag 3e-16)       1.64e-02  7.52e-03  1.90e-03  6.29e-04   rates  2.70  3.39  3.85
+  UniformDual order 6 'dual' (max imag 3e-03)         1.13e-01  5.69e-02  1.20e-02  3.34e-03   rates  2.39  3.84  4.45
+  UniformDual order 6 'dual-kept' (max imag 3e-03)    5.47e-02  2.30e-02  1.35e-02  7.33e-03   rates  3.00  1.32  2.12
+  UniformDual order 6 'dual0' (max imag 3e-03)        9.75e-02  4.74e-02  7.90e-03  4.80e-03   rates  2.50  4.42  1.74
+  UniformDual order 6 'primal' (max imag 3e-16)       1.76e-02  7.96e-03  1.44e-03  2.43e-04   rates  2.75  4.21  6.19
+   cost of E from D in 3D (N = 16, UniformPrimal order 4, 'ma'): CG iterations with M1 (no preconditioner) for a random D: 33; the dual side: one sparse product and 14 Chebyshev terms along one axis
+
+   [102 s]
+
+G. polynomial geometries (polynomial.py, 2D periodic map sigma 0.5 a 0.25, 'ma'): star~ of 1-forms, N = [16, 32, 64, 128]
+  order 4, analytic map                         5.48e-03  4.06e-04  2.68e-05  1.69e-06   rates  3.75  3.92  3.98
+  order 4, degree 1, grid differences           8.35e-03  1.88e-03  4.76e-04  1.19e-04   rates  2.15  1.98  2.00
+  order 4, degree 3, grid differences           5.48e-03  4.06e-04  2.68e-05  1.70e-06   rates  3.75  3.92  3.98
+  order 4, degree 3, element Jacobian           5.48e-03  4.08e-04  2.69e-05  1.69e-06   rates  3.75  3.92  3.99
+  order 6, analytic map                         1.52e-03  3.38e-05  5.97e-07  9.61e-09   rates  5.49  5.82  5.96
+  order 6, degree 1, grid differences           7.41e-03  1.90e-03  4.77e-04  1.19e-04   rates  1.97  1.99  2.00
+  order 6, degree 3, grid differences           1.52e-03  3.37e-05  5.99e-07  9.79e-09   rates  5.49  5.82  5.93
+  order 6, degree 3, element Jacobian           1.51e-03  3.52e-05  1.14e-06  1.42e-07   rates  5.43  4.95  3.00
+
+   [40 s]
+
+H. order 2 (the metric-averaged dual side, modelled as a point stencil; UniformPrimal walls).
+   Wall rules for the interpolation from points to a wall vertex: 'b' norm-adjoint (natural data not
+   read), 'a' the wall point (natural data read)
+  periodic 2D, k = 1 (asym 3e-15)                     2.88e-02  7.60e-03  1.94e-03  4.87e-04   rates  1.92  1.97  1.99
+  periodic 2D, k = 2 (asym 6e-15)                     1.49e-02  3.76e-03  9.51e-04  2.38e-04   rates  1.98  1.98  2.00
+  walls 2D rule 'b', k = 1, near walls (asym 3e-15)   2.11e-02  1.03e-02  5.11e-03  2.54e-03   rates  1.03  1.02  1.01
+     middle half                                      5.74e-04  1.46e-04  3.64e-05  9.09e-06   rates  1.98  2.00  2.00
+  walls 2D rule 'b', k = 2, near walls (asym 1e-14)   2.01e-03  5.04e-04  1.26e-04  3.15e-05   rates  1.99  2.00  2.00
+     middle half                                      4.12e-04  1.03e-04  2.57e-05  6.43e-06   rates  2.00  2.00  2.00
+  walls 2D rule 'b', dual 0-form Dirichlet (asym 2e-15)  2.72e-03  7.13e-04  1.84e-04  4.69e-05   rates  1.93  1.96  1.97
+  walls 2D rule 'a', k = 1, near walls (asym 3e-01)   1.36e-02  6.62e-03  3.27e-03  1.62e-03   rates  1.04  1.02  1.01
+     middle half                                      5.74e-04  1.46e-04  3.64e-05  9.09e-06   rates  1.98  2.00  2.00
+  walls 2D rule 'a', k = 2, near walls (asym 1e-14)   2.01e-03  5.04e-04  1.26e-04  3.15e-05   rates  1.99  2.00  2.00
+     middle half                                      4.12e-04  1.03e-04  2.57e-05  6.43e-06   rates  2.00  2.00  2.00
+   positivity 2D 1-forms N = 20, sigma 0.30 a 0.20 (angle  66.2): primal   1.0282, dual   1.0282
+   positivity 2D 1-forms N = 20, sigma 1.00 a 0.30 (angle  29.8): primal   1.2457, dual   1.2455
+   positivity 2D 1-forms N = 20, sigma 2.00 a 0.20 (angle  16.8): primal   1.3997, dual   1.3984
+   positivity 2D 1-forms N = 20, sigma 3.00 a 0.15 (angle  11.7): primal   1.5168, dual   1.5148
+   Maxwell energy rate, 2D walls, 'dual': 0.0e+00
+   Maxwell energy rate, 2D walls, 'dual-kept': 5.1e-04
+   Maxwell energy rate, 2D walls, 'dual0': 0.0e+00
+
+   [7 s]
+

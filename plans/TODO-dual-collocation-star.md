@@ -228,10 +228,43 @@ bound of the user guide is measured again.
    `S_int` is well conditioned on all four tables, and `W1` has the
    order of the wall rows (2 / 3), as the primal side. Not checked: cross
    terms, 2D and 3D, the Chebyshev degree, positivity, problems.
-2. Everything the finished plan measured for `T` carries over in kind to
-   `T~` (same points, same interpolations, same stencils), but the
-   positivity margins of `Averaged` depend on the field (`kappa~` has the
-   metric where `kappa` has its inverse) and must be measured again.
+2. **Step 1 (the offline study, `tools/studies/cross-paired-collocation/dual.py`,
+   `results-dual.txt`, section 7 of `FINDINGS.md`), 2026-12-16:**
+   - Tables: fixed Chebyshev polynomials for `S_int` reach 1e-14 for every
+     N with 14, 20, 28 and 57 terms (`UniformPrimal` 4, 6, `UniformDual`
+     4, 6); `generate_sbp_star.interior_chebyshev()`. No new wall blocks.
+   - Periodic: every degree, 2D and 3D, three stencils, 3.85 to 3.99 and
+     5.62 to 5.99, symmetric in `P` to round-off.
+   - Walls: rows next to a wall 1.7 to 2.3 / 2.7 to 3.5, middle 4 / 6, in
+     1D to 3D, symmetric in the interior pairing. The natural data are
+     needed (zero wall values leave O(1) errors next to the walls; J.3 (a)
+     confirmed); missing edge and corner values change nothing.
+   - Positivity: dual-side `Averaged` positive on every map tried (2D down
+     to 12 degrees, 3D down to 13), with a larger margin than the primal
+     side.
+   - Dual-hosted 0-form problems from dual-side stars only: 4 / 6
+     periodic, 2.6 to 3.0 / 3.7 to 3.9 with walls (the primal-side rates).
+   - Polynomial geometries: as the primal side.
+   - **Maxwell:** with periodic axes the mixed-side scheme (`H = star B`
+     primal side, `E = star~ D` dual side) conserves energy to round-off
+     with no Krylov solve. **With walls at orders 4 and 6 it does not:**
+     the energy changes at relative rates 1e-3 to 4e-2, the cavity
+     eigenvalues become complex (up to 3e-3) and converge at 2.1 to 2.9,
+     5 to 270 times less accurate than the primal side only. The
+     adjointness of `d` and `d~` uses the full pairing, whose wall points
+     carry the weight `Hc` of the SBP norm, and the dual-side star is
+     symmetric only without them; no metric-free left inverse of `S` can
+     be symmetric in the full pairing, and SBP tables with zero wall
+     weight do not exist. This is J.12.
+   - **Order 2** (B.7): the wall points have zero weight, the dual-side
+     star is symmetric in the full pairing, and Maxwell with PEC walls
+     conserves energy to round-off once the dual cells of the wall edges
+     are removed from `D`. The norm-adjoint wall rule is the symmetric one
+     (B.7's "dropped"; reading the wall point is not symmetric). Rows next
+     to a wall: `k = 1` first order, `k = 2` second.
+   - Cost (3D, N = 16, order 4): `E` from `D` by the primal side takes 33
+     CG iterations with `M_1`; the dual side one sparse product and 14
+     Chebyshev terms.
 
 ## D. Which directions become cheap
 
@@ -405,7 +438,7 @@ of `collocation.*`.
 
 Each step is its own pull request on a new branch, started on Chris's go:
 
-1. **Offline study (no library code).** In
+1. **Offline study (no library code). Done** (results in C.2). In
    `tools/studies/cross-paired-collocation/` (a new script `dual.py` and
    `FINDINGS.md` section 7), on the generator's tables:
    - `star~` periodic and with walls, 1D to 3D, orders 4 and 6, both
@@ -500,3 +533,14 @@ as they were asked, with the decision first.
 11. **Mixed sides in one `HodgeOptions`.** Allowed per pair with no
     restriction, documented with the Maxwell and TRiSK choices.
     Recommended: yes. **Decided: yes.**
+12. **Walls at orders 4 and 6 for time-dependent problems** (found in
+    step 1, C.2). Open, for Chris: (a) build the dual side on periodic and
+    bounded axes as planned, and document that mixed-side schemes with
+    walls are not energy-conserving at orders 4 and 6 (elliptic and
+    weak-form problems are fine); (b) at orders 4 and 6, accept bounded
+    axes only among the axes the dual cell spans, and throw when an axis
+    of the primal cell is bounded (periodic Maxwell and the `k = 0` stars
+    stay); (c) pause the library steps and study a wall closure first.
+    Recommended: (a), with the restriction in the docs and `TODO.md`, and
+    the order-2 dual side everywhere.
+
