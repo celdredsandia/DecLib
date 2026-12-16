@@ -4,8 +4,8 @@ A discrete Hodge star maps cochains on one grid to cochains on the other.
 This page sets out the ways to build one from a basis on each grid, when
 those ways give the same matrix, and why a star of order higher than two
 cannot be sparse, symmetric and a map between cell integrals all at once on
-a curvilinear or bounded grid. It ends with where each star of DecLib++
-sits. The stars themselves are described in
+a curvilinear or bounded grid. It then places each star of DecLib++ in
+that picture and ends with how the stars are used in practice. The stars themselves are described in
 {doc}`../user-guide/linear-operators`.
 
 ## Setting
@@ -784,6 +784,274 @@ with cell integrals on both grids to order $p + 1$, and equal to the
 deconvolution stencils above in the uniform interior. It is not symmetric
 at walls or on mapped grids, and by the limit of second order no
 correction can make it so, which is why the library does not offer it.
+
+(using-the-stars)=
+## Using the stars
+
+The mass star $M$ (`Mass`) and the cross-paired star $S = P^{-T} M$
+(`CrossPaired`, MGD or collocation) give the same cochains on the side
+they map from. They differ in what their results on the other side mean.
+The cross-paired star returns integrals over dual cells, to the order of
+the bases. The mass star returns covectors: the basis-weighted integrals
+$\int W_i \wedge \star\alpha$, which are load vectors and functional
+derivatives, made to be paired with something and not read as values. The
+two are one pairing solve apart, and $P^{-1}$ is cheap: a fixed Chebyshev
+polynomial for the collocation stars, banded Kronecker solves for MGD.
+This section writes out three models in matrix form with both stars and
+shows where the difference matters. The pairing signs the library stores
+are folded into the matrices, and the terms of the natural data of the
+dual form at walls are left out except where noted.
+
+### Two identities
+
+- $C^k$ holds primal $k$-cochains (cell integrals). $\tilde C^{n-k}$ holds dual $(n-k)$-cochains (dual-cell integrals), indexed by the primal $k$-cells they cross.
+- $d_k : C^k \to C^{k+1}$ is the primal derivative. $\tilde d$ is the dual derivative. Both are topological (incidence matrices), and as matrices $\tilde d = \pm d^T$.
+- $M_k$ is the mass star (sparse, SPD). It maps $C^k$ to covectors on $C^k$, whose numbers are basis-weighted integrals $\int W_i \wedge \star\alpha$.
+- $P_k$ is the cross pairing: metric-free and sparse, with a cheap inverse (a fixed Chebyshev polynomial for collocation, Kronecker banded solves for MGD). The pairing of $a \in C^k$ with $\tilde b \in \tilde C^{n-k}$ is $\langle a, \tilde b\rangle = a^T P_k^T \tilde b$.
+- The cross-paired star is $S_k = P_k^{-T} M_k : C^k \to \tilde C^{n-k}$, and its inverse is $S_k^{-1} = M_k^{-1} P_k^T$.
+
+**Identity 1 (the pairing commutes with $d$).**
+
+$$P_k^T\,\tilde d = \tilde d\,P_{k+1}^T, \qquad\text{equivalently}\qquad P_k^T \tilde d = -\,d_k^T P_{k+1}^T$$
+
+The signs are chosen so that this is discrete integration by parts. At walls there is an extra term from the natural data of the dual form.
+
+**Identity 2 (change of variables).** For any dual cochain $\tilde y \in \tilde C^{n-k}$, set $y_M = P_k^T \tilde y$ (its *weighted* numbers). By Identity 1, $\tilde d$ commutes with this change of variables, and $S_k$ becomes $M_k$:
+
+$$\tilde y = S_k a \iff y_M = M_k a, \qquad \tilde y' = \tilde d \tilde y \iff y'_M = \tilde d\, y_M .$$
+
+So **any model built only from $d$, $\tilde d$, stars and pairings is the same model in both formulations**. The cross-paired version holds dual-cell integrals $\tilde y$, and the mass version holds the weighted numbers $y_M = P^T\tilde y$. Exactly two things break the equivalence:
+
+1. **Data given on dual cells.** A dual de Rham map $\tilde R f$ is right for $\tilde y$. For $y_M$ the right data is $P^T \tilde R f$ (or the load vector $\int W_i\wedge\star f$). Feeding $\tilde R f$ to the mass form is an $O(h^2)$ inconsistency on maps and at walls. On uniform grids at orders 4 and 6 it is also $O(h^2)$, because $P$ is a deconvolution $1 + O(h^2)$.
+2. **Nonlinear pointwise operations on dual quantities**: products, ratios, reconstructions, limiters, upwinding. These must act on the true values $\tilde y = P^{-T} y_M$. Applied to $y_M$, they are inconsistent at $O(h^2)$ everywhere, uniform periodic grids included, because $f(Dy) \ne D f(y)$ for $D = 1 + O(h^2\partial^2)$.
+
+In practice, then: use $M$ wherever only linear operations and pairings touch the result, and apply $P^{-T}$ (that is, use $S$) right before any nonlinear pointwise operation or any comparison with dual-cell data. Getting back to primal cochains instead takes $M^{-1}$, a CG solve, which is the finite element route.
+
+### Hodge Laplacian
+
+#### Primal-hosted problems
+
+This is the mixed form with $\sigma = \delta u \in C^{k-1}$ and $\delta = M_{k-1}^{-1} d_{k-1}^T M_k$, which is exact with both stars:
+
+$$
+\begin{bmatrix} M_{k-1} & -\,d_{k-1}^T M_k \\ M_k\, d_{k-1} & d_k^T M_{k+1} d_k \end{bmatrix}
+\begin{bmatrix} \sigma \\ u \end{bmatrix}
+=
+\begin{bmatrix} 0 \\ b \end{bmatrix},
+\qquad b = M_k R f \ \text{ or } \ b_i = \int W_i \wedge \star f .
+$$
+
+Only mass matrices appear, so the two stars give **identical** solutions: this is the finite element method of the MGD (or quadrature) complex. With the cross-paired star, $b$ may also be given from dual data as $b = P_k^T \tilde R(\star f)$. Essential conditions are constrained rows. Natural conditions come from the boundary data columns.
+
+For $k = 0$ the first row is absent:
+
+$$d_0^T M_1 d_0\, u = b .$$
+
+#### Dual-hosted problems
+
+This case needs the cross-paired star, or equivalently the conversion of the data. The dual Laplacian is conjugate to the primal one, $\tilde\Delta = S_k\, \Delta_k\, S_k^{-1}$. Hence
+
+$$\tilde u = S_k u, \qquad \text{where } u \text{ solves the primal system with } b = P_k^T \tilde f .$$
+
+**Finite-volume example ($n$-form Poisson, potential $\phi \in C^0$, charge $\tilde\rho \in \tilde C^n$).** Conservation per dual cell reads
+
+$$\tilde d\, \big(P_1^{-T} M_1\, d_0 \phi\big) = \tilde\rho .$$
+
+Multiplying by $P_0^T$ and using Identity 1:
+
+$$\boxed{\,d_0^T M_1 d_0\,\phi = -\,P_0^T \tilde\rho\,}$$
+
+This is the same stiffness matrix as finite elements, with the right-hand side $P_0^T\tilde\rho$. The flux $\tilde F = P_1^{-T} M_1 d_0\phi$ is a true dual-face integral, so local conservation $\tilde d \tilde F = \tilde \rho$ holds exactly per dual cell. Using the mass star with $\tilde\rho$ in place of $P_0^T\tilde\rho$ is the first-order variant that the theory page warns about.
+
+### Maxwell
+
+#### Primal layout with the mass star
+
+The fields are $e \in C^1$ and $b \in C^2$; $\varepsilon$ and $1/\mu$ enter as materials in the mass matrices:
+
+$$
+\begin{bmatrix} M_1^{\varepsilon} & 0 \\ 0 & I \end{bmatrix}
+\frac{d}{dt}\begin{bmatrix} e \\ b \end{bmatrix}
+=
+\begin{bmatrix} 0 & d_1^T M_2^{1/\mu} \\ -\,d_1 & 0 \end{bmatrix}
+\begin{bmatrix} e \\ b \end{bmatrix}
+-
+\begin{bmatrix} j_M \\ 0 \end{bmatrix}.
+$$
+
+- The energy $\mathcal E = \tfrac12 e^T M_1^\varepsilon e + \tfrac12 b^T M_2^{1/\mu} b$ obeys $\dot{\mathcal E} = -e^T j_M$ exactly.
+- Gauss's law holds weakly, $d_0^T M_1^\varepsilon e = \rho_M$. It is preserved if $\dot\rho_M + d_0^T j_M = 0$.
+- The sources are weighted: $j_M = \int W_i\wedge\star J$ or $M_1 R J$, and the same for $\rho_M$.
+- Each step costs one CG solve with $M_1^\varepsilon$.
+
+#### Staggered layout with the cross-paired star
+
+Store $b \in C^2$ and $\tilde D \in \tilde C^{n-1}$, the flux through dual faces (in 3D, $\tilde C^2$). The constitutive maps are
+
+$$e = (S_1^{\varepsilon})^{-1}\tilde D = (M_1^{\varepsilon})^{-1} P_1^T \tilde D, \qquad \tilde h = S_2^{1/\mu} b = P_2^{-T} M_2^{1/\mu} b,$$
+
+and the equations are
+
+$$
+\dot b = -\,d_1\,(M_1^{\varepsilon})^{-1} P_1^T\,\tilde D,
+\qquad
+\dot{\tilde D} = \tilde d\; P_2^{-T} M_2^{1/\mu}\, b \;-\; \tilde J .
+$$
+
+- Multiplying the second equation by $P_1^T$ (Identity 2, with $P_1^T\tilde D = M_1^\varepsilon e$) gives exactly the primal layout above with $j_M = P_1^T \tilde J$. So $(e, b)$ follow the same trajectory in both layouts. Only the reading of $\tilde D$ and the form of the data differ.
+- Gauss's law $\tilde d \tilde D = \tilde\rho$ holds exactly, with $\tilde\rho$ the true charge in each dual cell. It is preserved if $\dot{\tilde\rho} + \tilde d \tilde J = 0$ with $\tilde J$ the true dual-face currents.
+- The energy is the same, $\mathcal E = \tfrac12 e^T P_1^T \tilde D + \tfrac12 b^T P_2^T \tilde h$.
+- Each step costs one CG solve with $M_1^\varepsilon$ plus two cheap pairing applications/solves. The primal-to-dual direction ($\tilde h$) needs only $M$ and $P^{-T}$. Neither layout gives an explicit high-order scheme without a solve.
+
+### Thermal shallow water, curl form, Lie-derivative transport (2D)
+
+This uses the layout `straight_on_primal`:
+
+- $u \in C^1$: circulations on primal edges, with vorticity $\zeta = d_1 u \in C^2$.
+- $h, S \in \tilde C^2$: mass and buoyancy mass ($S = h s$) in dual cells.
+- $F \in \tilde C^1$: mass flux through dual edges.
+- $\Phi, \Psi \in C^0$: Bernoulli functions at primal vertices.
+- $q \in C^2$: potential vorticity.
+
+#### Energy
+
+$$
+H(u, h, S) = \tfrac12\, u^T M_1[\hat h]\, u + \tfrac12\, h^T N S,
+\qquad \hat h = S_0^{-1} h = M_0^{-1} P_0^T h,
+\qquad N = P_0 M_0^{-1} P_0^T .
+$$
+
+- $M_1[\hat h]$ is the 1-form star with $\hat h$ as its material (`MaterialHodgeStar`). Its exact derivative with respect to $\hat h$ comes from the differentiability work.
+- $N$ is the symmetric quadrature of $\int h\,S$ for two densities.
+- For the collocation star, $M_0 = H\sqrt g$ is diagonal, so $\hat h$ and $N$ need no solve. For MGD, $M_0$ is a mass solve.
+
+#### Functional derivatives
+
+$$
+\nabla_u H = M_1[\hat h] u = P_1^T F
+\;\Rightarrow\; \boxed{F = P_1^{-T} M_1[\hat h]\, u} \;(= S_1[\hat h] u),
+$$
+
+$$
+\nabla_h H = P_0\,\Phi,\quad \nabla_S H = P_0\,\Psi
+\;\Rightarrow\;
+\Phi = M_0^{-1}\big(k(u,\hat h) + \tfrac12 P_0^T S\big),\quad
+\Psi = \tfrac12\, M_0^{-1} P_0^T h ,
+$$
+
+with $k = \tfrac12 \nabla_{\hat h}\big(u^T M_1[\hat h] u\big)$, the kinetic-energy vector at the vertices.
+
+#### Diagnostics
+
+- $q$: $\;(R\,h) \circ q = d_1 u + f$, with $R : \tilde C^2 \to C^2$ the $n$-form averaging of TRiSK or its high-order version.
+- $s_e$: face values of $s = S/h$ on the dual edges, from the extrusion with WENO or upwinding, driven by $F$.
+
+#### Equations
+
+$$
+\begin{aligned}
+\dot u &= -\,d_0 \Phi \;-\; P_1^{-1}\Big[\,A(q)\, F \;+\; \operatorname{diag}(s_e)\, P_1\, d_0 \Psi\,\Big], \\
+\dot h &= -\,\tilde d\, F, \\
+\dot S &= -\,\tilde d\,\big(s_e \circ F\big).
+\end{aligned}
+$$
+
+Here $A(q)$ is the PV operator (TRiSK $Q$ with its edge reconstructions), required to be antisymmetric in the plain index pairing: $F^T A F = 0$.
+
+#### Exact properties
+
+Write $\dot H = F^T P_1 \dot u + \dot h^T P_0 \Phi + \dot S^T P_0 \Psi$. Then:
+
+- **Bernoulli terms.** $-F^T P_1 d_0\Phi - (\tilde dF)^T P_0\Phi = 0$, by Identity 1.
+- **PV term.** $-F^T P_1 P_1^{-1} A F = -F^T A F = 0$.
+- **Thermal terms.** $-(s_e\circ F)^T P_1 d_0\Psi - (\tilde d(s_e\circ F))^T P_0 \Psi = 0$, by Identity 1, because the *same* $s_e$ appears in $\dot u$ and $\dot S$.
+
+So **energy is conserved exactly**, whatever the reconstruction of $s_e$ or $q$ (the WENO or upwind choice does not enter the cancellation). Total mass $\mathbf 1^T h$ and buoyancy mass $\mathbf 1^T S$ are exact, since $\tilde d$ is topological.
+
+The pairing shows up in only two places:
+
+1. **The edge products are conjugated by it:** $P_1^{-1}\operatorname{diag}(s_e)P_1$ and $P_1^{-1}A$. With the topological pairing ($P = I$, second order) these reduce to the familiar TRiSK forms.
+2. **The flux is a pairing solve away from the mass star:** $F = P_1^{-T}(\cdots)$.
+
+Every product ($s_e\circ F$, $A(q)F$, $(Rh)\circ q$) and the WENO or upwind reconstruction acts on true dual-cell integrals ($F$, $h$, $S$), so the transport keeps order $p+1$.
+
+#### The same model with the mass star
+
+By Identity 2 the linear skeleton maps to $h_M = P_0^T h$, $S_M = P_0^T S$ and $F_M = P_1^T F = M_1[\hat h] u$:
+
+$$\dot h_M = -\tilde d F_M, \qquad \dot u = -d_0\Phi - P_1^{-1}[\cdots] .$$
+
+But $q$ (via $R h$), $s = S/h$, $s_e$, and the products $s_e\circ F$ and $A(q)F$ need $h = P_0^{-T}h_M$ and $F = P_1^{-T}F_M$. So the conversions happen anyway, and the formulation *is* the cross-paired one written in other variables.
+
+The genuinely different option is to use $F_M$, $h_M$ and $S_M$ directly as if they were integrals (pure mass star, $P$ replaced by $I$ everywhere). It keeps exact energy and mass, because $P = I$ satisfies both identities trivially. It is a consistent second-order scheme, but it caps transport and the PV and thermal products at second order, on uniform grids too. The other mass-star alternative is full compatible finite elements: products by Galerkin projection, with a CG solve with $M_1$ for every flux.
+
+#### A one-dimensional check
+
+The cap is easy to see in one dimension. A density is transported by a
+given velocity, $\dot S = -\tilde d\,(s_e \circ F)$, on a periodic grid
+with and without a smooth map ($x = s + 0.15 \sin(2\pi s)/2\pi$), with
+the face values $s_e$ from centred fourth-order or linear fifth-order
+upwind reconstructions. Feeding the reconstruction the true point values
+of the flux (the output of the cross-paired star) gives the order of the
+reconstruction. Feeding it the numbers of the mass star at order 4
+($F_M = D F$, $D = [-1, 26, -1]/24$) gives second order, mapped or not:
+
+```{list-table}
+:header-rows: 1
+
+* - Reconstruction, grid
+  - Flux from the cross-paired star
+  - Flux from the mass star
+* - centred order 4, mapped
+  - 3.97, 3.99
+  - 2.22, 2.01
+* - upwind order 5, mapped
+  - 4.92, 4.95
+  - 1.88, 1.98
+* - centred order 4, uniform
+  - 3.92, 3.99
+  - 2.74, 2.09
+* - upwind order 5, uniform
+  - 4.87, 4.96
+  - 1.63, 1.95
+```
+
+The columns give the rates of the maximum error between $N = 64, 128$ and
+$256$ cells, against a reference solution on 4096 cells
+(`tools/studies/using-stars/transport1d.py`).
+
+#### The primal-dual finite elements of Thuburn and Cotter
+
+The primal-dual mimetic finite element scheme of Thuburn and Cotter (2015)
+for the shallow water equations is this construction at lowest order on
+unstructured polygonal meshes. Each of the two meshes carries its own
+compatible finite element spaces, whose degrees of freedom are integrals
+over its cells, so both grids hold cochains, and a field moves from the
+primal space to the dual one by the Galerkin projection against the primal
+test functions: the projection star $P^{-T} M$ with $P$ the metric-free
+pairing of the two bases. Their weak forms are written with the primal and
+dual test functions, which is the pairing of the equations above. The
+conjugated products $P_1^{-1} A(q)$ and
+$P_1^{-1}\operatorname{diag}(s_e) P_1$, and the Bernoulli functions read
+through $P_0$, are what that weak form gives when it is written on
+cochains. So the cross-paired MGD and collocation stars are the high-order
+counterparts on structured and mapped grids, with the same exact
+identities. The main differences are the order of the bases and the grids:
+their bases are of lowest order, so their cochains are second-order
+accurate at best, and their meshes are unstructured, so $P$ has no tensor
+structure and its inverse is not a Kronecker product of one-dimensional
+solves or a fixed polynomial.
+
+### Summary
+
+| | linear parts (d, stars, pairings) | dual-cell data | nonlinear pointwise ops on dual quantities | extra cost of cross-paired |
+|---|---|---|---|---|
+| Hodge Laplacian, primal-hosted | identical | not used, or $P^T\tilde R f$ | none | none |
+| Hodge Laplacian, dual-hosted | identical after $b = P^T\tilde f$ | needs $P^T$ | none | one $P$ application |
+| Maxwell | identical $(e,b)$ trajectory | charges and currents on dual cells need $P^T$ | none | $P$ solves per step (cheap) |
+| TSWE + Lie-derivative transport | identical skeleton | as above | **flux, PV, $s_e$, products need true values** | $P^{-T}$ on $F$, $P_1^{-1}$ on edge products |
+
+**Rule:** use the mass star for everything linear, and pay one cheap pairing solve at the boundary between the linear skeleton and the nonlinear pointwise operations. Energy, mass and Casimir identities are exact either way. The choice of star only decides whether the nonlinear terms see true integrals (order $p+1$) or weighted numbers (order 2).
 
 ## References
 
