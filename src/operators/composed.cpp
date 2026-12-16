@@ -23,6 +23,7 @@
 
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
+#include "operators/frozen_extrusion.hpp"
 
 namespace declib {
 
@@ -2969,12 +2970,12 @@ private:
     SpacePtr V_;
 };
 
-// The sum of forms with their data: the sums of derivative graphs, where a
-// term may carry the data of a tangent or the data part of a covector.
+// The sum of forms with their data, sum_s a_s x_s: the sums of derivative graphs, where a term may carry the data
+// of a tangent or the data part of a covector, and the lowered composites of frozen_apply().
 class DataSum final : public NaryOperator {
 public:
-    DataSum(SpacePtr V, int k) : V_(std::move(V)), k_(k) {}
-    int num_inputs() const noexcept override { return k_; }
+    DataSum(SpacePtr V, std::vector<Scalar> a) : V_(std::move(V)), a_(std::move(a)) {}
+    int num_inputs() const noexcept override { return static_cast<int>(a_.size()); }
     const SpacePtr& input(int) const override { return V_; }
     const SpacePtr& range() const noexcept override { return V_; }
     void apply(const std::vector<const Form*>& x, Form& y) const override
@@ -2982,11 +2983,17 @@ public:
         DECLIB_PETSC(VecCopy(x[0]->global_vec(), y.global_vec()));
         y.clear_data();
         y.add_data(1, *x[0]);
-        for (std::size_t s = 1; s < x.size(); ++s) y.axpy(1, *x[s]).add_data(1, *x[s]);
+        if (a_[0] != Scalar(1)) y.scale(a_[0]).scale_data(a_[0]);
+        for (std::size_t s = 1; s < x.size(); ++s) y.axpy(a_[s], *x[s]).add_data(a_[s], *x[s]);
     }
     bool is_linear_in(int) const noexcept override { return true; }
     bool is_linear() const noexcept override { return true; }
-    OpPtr derivative(int, const std::vector<const Form*>&) const override { return std::make_shared<const DataCopy>(V_); }
+    OpPtr derivative(int s, const std::vector<const Form*>&) const override
+    {
+        const Scalar a = a_.at(static_cast<std::size_t>(s));
+        const OpPtr copy = std::make_shared<const DataCopy>(V_);
+        return a == Scalar(1) ? copy : a * copy;
+    }
     bool reads_data(int) const noexcept override { return true; }
     bool writes_data() const noexcept override { return true; }
     bool has_data_derivative(int) const noexcept override { return true; }
@@ -2994,7 +3001,7 @@ public:
 
 private:
     SpacePtr V_;
-    int k_;
+    std::vector<Scalar> a_;
 };
 
 // Whether the value of e may carry data (a leaf in a space with cells
@@ -3013,8 +3020,7 @@ Expr sum_of_terms(std::vector<Expr> terms, const char* name)
     for (const Expr& t : terms) data = data || may_carry_data(t);
     if (data) {
         const SpacePtr V = terms.front().space();
-        const int k = static_cast<int>(terms.size());
-        return (*std::make_shared<const DataSum>(V, k))(terms);
+        return (*std::make_shared<const DataSum>(V, std::vector<Scalar>(terms.size(), Scalar(1))))(terms);
     }
     std::vector<Scalar> ones(terms.size(), 1);
     return combination(std::move(ones), std::move(terms), name);
@@ -3108,6 +3114,20 @@ std::optional<Linearization> node_rule(const ExprNode& n, const std::vector<bool
 bool is_leaf(const ExprNode& n) { return n.kind == NodeKind::Argument || n.kind == NodeKind::Parameter; }
 
 } // namespace
+
+namespace detail {
+
+Expr combination_with_data(std::vector<Scalar> a, std::vector<Expr> terms)
+{
+    if (terms.empty() || a.size() != terms.size()) throw Error("combination_with_data: one coefficient per term expected");
+    bool data = false;
+    for (const Expr& t : terms) data = data || may_carry_data(t);
+    if (!data) return combination(std::move(a), std::move(terms), "+");
+    const SpacePtr V = terms.front().space();
+    return (*std::make_shared<const DataSum>(V, std::move(a)))(terms);
+}
+
+} // namespace detail
 
 // Data that depend on the leaves: they enter where a node injects the
 // value of an active input as data (with_boundary_values(),

@@ -480,7 +480,7 @@ private:
 };
 
 // X -> i_X alpha with alpha fixed (bilinear schemes).
-class InVectorOp final : public LinearOperator {
+class InVectorOp final : public LinearOperator, public detail::Lowerable {
 public:
     // With `dev` (a reference state), alpha is its deviation form, refreshed before use. With `Xdir` the
     // velocity is sampled on the stencils of the value at Xdir (those with exterior values where it has them),
@@ -515,6 +515,16 @@ public:
     bool reads_exterior_values() const noexcept override { return true; }
     bool has_data_transpose() const noexcept override { return ip_->has_data_derivative(0); }
     std::string name() const override { return "i_(.) alpha"; }
+    // The bilinear scheme's frozen extrusion E(s, omega; w, alpha) and its transpose in the velocity: E reads
+    // neither the side nor the weights, so s is Xdir (whose exterior values pick the stencils) or zero.
+    std::optional<Expr> lower(const Coefficients& c, const Expr& w) const override
+    {
+        return lowered(c, w, FrozenExtrusionPart::Value);
+    }
+    std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
+    {
+        return lowered(c, y, FrozenExtrusionPart::TransposeInVelocity);
+    }
 
 protected:
     PetscObjectState cache_key() const override
@@ -528,6 +538,32 @@ private:
     {
         if (dev_) (void)dev_->get();
     }
+    std::optional<Expr> lowered(const Coefficients& c, const Expr& x, FrozenExtrusionPart part) const
+    {
+        if (dev_ || !ip_->scheme().is_bilinear()) return std::nullopt;
+        const Expr* ea = detail::coefficient_expr(c, alpha_);
+        if (!ea) return std::nullopt;
+        Expr s;
+        if (Xdir_) {
+            const Expr* eX = detail::coefficient_expr(c, Xdir_);
+            if (eX)
+                s = *eX;
+            else if (Xdir_->has_exterior_values())
+                return std::nullopt;
+        }
+        if (!s) s = Expr::constant(ip_->left()->zeros(), "0");
+        NaryPtr E;
+        try {
+            E = ip_->frozen_extrusion(part);
+        } catch (const TypeError&) {
+            return std::nullopt;
+        }
+        std::vector<Expr> in = part == FrozenExtrusionPart::Value ? std::vector<Expr>{s, *ea, x, *ea}
+                                                                  : std::vector<Expr>{s, *ea, *ea, x};
+        if (!add_carrier_of(*ip_, c, in)) return std::nullopt;
+        return (*detail::with_approximate_linear(E, part == FrozenExtrusionPart::Value ? 1u : 2u))(in);
+    }
+
     std::shared_ptr<const InteriorProduct> ip_;
     std::shared_ptr<const detail::InteriorKernel> kernel_;
     const Form* alpha_;

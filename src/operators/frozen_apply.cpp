@@ -7,6 +7,9 @@
 
 #include "declib/core/error.hpp"
 #include "declib/operators/composed.hpp"
+#include "declib/operators/exterior_derivative.hpp"
+#include "declib/operators/linear_operator.hpp"
+#include "declib/operators/velocity_gradient.hpp"
 #include "operators/frozen_extrusion.hpp"
 #include "operators/node_helpers.hpp"
 
@@ -49,6 +52,32 @@ private:
 };
 
 } // namespace
+
+namespace detail {
+
+bool reads_no_forms(const LinearOperator& A)
+{
+    return dynamic_cast<const FixedLinear*>(&A) || dynamic_cast<const ExteriorDerivative*>(&A) ||
+           dynamic_cast<const CovariantExteriorDerivative*>(&A) || dynamic_cast<const VelocityGradient*>(&A);
+}
+
+std::optional<Expr> lower_operator(const OpPtr& A, const Lowerable::Coefficients& c, const Expr& x)
+{
+    if (!A || !x) return std::nullopt;
+    if (const auto* L = dynamic_cast<const Lowerable*>(A.get())) return L->lower(c, x);
+    if (reads_no_forms(*A)) return (*A)(x);
+    return std::nullopt;
+}
+
+std::optional<Expr> lower_operator_transpose(const OpPtr& A, const Lowerable::Coefficients& c, const Expr& y)
+{
+    if (!A || !y) return std::nullopt;
+    if (const auto* L = dynamic_cast<const Lowerable*>(A.get())) return L->lower_transpose(c, y);
+    if (reads_no_forms(*A)) return (*transpose(A))(y);
+    return std::nullopt;
+}
+
+} // namespace detail
 
 Expr frozen_apply(OpPtr T, const std::vector<std::pair<Form*, Expr>>& coefficients, const Expr& w, std::string name)
 {
