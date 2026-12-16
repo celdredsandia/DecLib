@@ -253,6 +253,11 @@ codifferential is `M^{-1} d^T M`; scalar and tensor materials. Open:
   `M` of the reference grid would be a better preconditioner (the same
   open item as the MGD mass inverse on maps); the assembly loops
   themselves (0.4 to 1.9 s in 3D at 24 cells) are host code.
+- Collocation star with the metric on the dual side (`sparse_from = Dual`,
+  which throws today), so that dual-sourced stars such as twisted 2 to
+  straight 1 for 3D Maxwell are sparse plus a pairing polynomial instead of
+  a CG solve with `M`: plan `plans/TODO-dual-collocation-star.md`, open
+  questions for Chris in its section J.
 - Collocation star with walls: the edge and corner values of the natural
   data (written by the forward star, read by the pairing) are not seen by
   `Form::boundary_values()` or the boundary form space, and only
