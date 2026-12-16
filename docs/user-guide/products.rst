@@ -3135,9 +3135,13 @@ It is the exact Jacobian when the rule is differentiable in the form
   all with the fixed epsilon (the default on directional and sector
   candidates, not on ``Block``).
 
-The other rules get the derivative of their active branch and keep the
-Picard Jacobian: the domain-mean epsilon of the presets (its derivative
-adds a dense rank-one term), the sharp or adaptive TENO cutoffs, the TVD
+The domain-mean epsilon of the presets and of the rules of order 3 is
+differentiable on :math:`n`-forms through its chain rule (a dense term of
+rank one per axis and component, applied matrix-free; see
+:ref:`differentiation`), so ``WENO3`` and ``WENO5`` have the exact
+Jacobian there; on forms of lower degree it is held fixed (Picard). The
+other rules get the derivative of their active branch and keep the
+Picard Jacobian: the sharp or adaptive TENO cutoffs, the TVD
 limiters, MP5, PPM, the MP clip, THINC-BVD and the block limiter (branch
 selections), and the face bound on pencils (the positivity limiter and the
 clip of the product correction, also with an offset reference that the

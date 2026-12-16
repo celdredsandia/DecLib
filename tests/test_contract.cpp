@@ -1566,10 +1566,11 @@ TEST(Contract, FrozenExtrusionNode)
                 Form rho = test::random_form(V);
                 VecScale(rho.global_vec(), 0.25);
                 VecShift(rho.global_vec(), 1);
-                for (const char* spec : {"upwind", "weno:5:jiang_shu:eps=1e-2", "tanh:weno:5:z:eps=1e-2",
+                for (const char* spec : {"upwind", "weno:5:jiang_shu:eps=1e-2", "weno5", "tanh:weno:5:z:eps=1e-2",
                                          "positive:weno:5:jiang_shu:eps=1e-2", "mixing:weno:5:jiang_shu:eps=1e-2",
                                          "block:positive:weno:3:jiang_shu:eps=1e-2"}) {
-                    // "tanh:": a smooth switch, with a derivative in the side; "positive:": a face bound at
+                    // "weno5": the domain-mean epsilon, with its chain rule in omega; "tanh:": a smooth switch,
+                    // with a derivative in the side; "positive:": a face bound at
                     // velocity order 4, whose clip of the product correction reads the side; "mixing:": a
                     // mixing ratio with the carrier's face bound at velocity order 4, the carrier as input 4;
                     // "block:": on block stencils (the limiter's node), 1D and 2D on the primal complex with

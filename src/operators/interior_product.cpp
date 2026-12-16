@@ -376,6 +376,61 @@ bool add_carrier_of(const InteriorProduct& ip, const detail::Lowerable::Coeffici
     return true;
 }
 
+// The chain rule through an epsilon scaled by the domain mean of alpha in the derivative of i_X alpha in the form
+// (detail::EpsilonChain): o -> sum_k A_k eps_k'(alpha)[o], A_k = -M_k E_alpha[alpha] / (2 eps_k), E_alpha the
+// derivative of the weights with the epsilon held fixed; a rank-K operator, K the number of epsilons.
+class EpsilonChainOp final : public LinearOperator {
+public:
+    EpsilonChainOp(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const detail::InteriorKernel> kernel,
+                   const Form& X, const Form& alpha)
+        : ip_(std::move(ip)), kernel_(std::move(kernel)), X_(&X), alpha_(&alpha),
+          chain_(std::make_shared<const detail::EpsilonChain>(kernel_, ip_->range()))
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return ip_->right(); }
+    const SpacePtr& range() const noexcept override { return ip_->range(); }
+    void apply(const Form& o, Form& y) const override
+    {
+        const std::vector<Real> e = chain_->values(*alpha_), d = chain_->pairs(*alpha_, o);
+        std::vector<Real> c(e.size());
+        for (std::size_t k = 0; k < e.size(); ++k) c[k] = -d[k] / (2 * e[k]);
+        Form W = range()->zeros();
+        chain_->combine(c, W);
+        weights_along_alpha(y);
+        DECLIB_PETSC(VecPointwiseMult(y.global_vec(), y.global_vec(), W.global_vec()));
+    }
+    void apply_transpose(const Form& cov, Form& z) const override
+    {
+        const std::vector<Real> e = chain_->values(*alpha_);
+        Form t = range()->zeros(), m = range()->zeros(), g = domain()->zeros();
+        weights_along_alpha(t);
+        z.fill(0);
+        for (std::size_t k = 0; k < e.size(); ++k) {
+            DECLIB_PETSC(VecPointwiseMult(m.global_vec(), t.global_vec(), chain_->mask(k).global_vec()));
+            Scalar a = 0;
+            DECLIB_PETSC(VecDot(m.global_vec(), cov.global_vec(), &a));
+            chain_->gradient(*alpha_, k, g);
+            z.axpy(-a / (2 * e[k]), g);
+        }
+    }
+    std::string name() const override { return "derivative of i_X in the form through epsilon"; }
+
+protected:
+    PetscObjectState cache_key() const override { return X_->state() + alpha_->state(); }
+
+private:
+    // E_alpha[alpha]: the derivative of the weights along alpha (with its exterior values), applied to alpha.
+    void weights_along_alpha(Form& t) const
+    {
+        kernel_->apply_frozen(*X_, alpha_, *alpha_, t, alpha_->has_exterior_values(), {2, alpha_});
+        t.clear_data();
+    }
+    std::shared_ptr<const InteriorProduct> ip_;
+    std::shared_ptr<const detail::InteriorKernel> kernel_;
+    const Form *X_, *alpha_;
+    std::shared_ptr<const detail::EpsilonChain> chain_;
+};
+
 // alpha -> i_X alpha with X fixed (bilinear schemes), or with the
 // reconstruction frozen at (X, alpha_ref) (any scheme).
 class InFormOp final : public LinearOperator, public detail::Lowerable {
@@ -1347,7 +1402,38 @@ bool InteriorProduct::has_exact_jacobian_right() const noexcept
     // A mixing ratio limits the face ratio; with an unbounded ratio reference the deviation is reconstructed
     // on its own (the carrier's part does not depend on the form).
     return scheme_->is_linear_in_form() ||
-           (scheme_->is_differentiable_in_form() && (!mixing_ratio_.carrier || reference_.carrier));
+           (scheme_->is_differentiable_in_form() && (!mixing_ratio_.carrier || reference_.carrier)) ||
+           epsilon_chain();
+}
+
+namespace {
+
+// True if the weights of the scheme are smooth in the form with the epsilon held fixed: the WENO3 and WENO5
+// presets (Jiang and Shu weights) and the family without the MP clip, THINC-BVD or a face bound (TENO with the
+// smooth cutoff and no adaptive one).
+bool smooth_with_fixed_epsilon(const ExtrusionOptions& o)
+{
+    if (o.bound != FaceBound::None) return false;
+    if (o.reconstruction == Reconstruction::WENO3 || o.reconstruction == Reconstruction::WENO5) return true;
+    if (!is_family(o.reconstruction)) return false;
+    const auto& r = o.recon;
+    if (r.monotonicity_preserving || r.bvd) return false;
+    if (o.reconstruction == Reconstruction::TENO)
+        return r.teno_cutoff_kind == TenoCutoff::Smooth && !r.adaptive_cutoff;
+    return true;
+}
+
+} // namespace
+
+bool InteriorProduct::epsilon_chain() const noexcept
+{
+    const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+    if (!e || scheme_->is_linear_in_form() || reference_.form || mixing_ratio_.carrier || limited_reference_)
+        return false;
+    const auto& o = e->options();
+    if (o.stencil != ExtrusionStencil::Pencil || !smooth_with_fixed_epsilon(o)) return false;
+    if (resolved_epsilon_scale(o.reconstruction, o.recon, o.stencil) != EpsilonScale::DomainMean) return false;
+    return kernel_ && kernel_->epsilon_chain();
 }
 
 OpPtr InteriorProduct::exact_jacobian_right(const Form& X, const Form& alpha) const
@@ -1388,7 +1474,9 @@ OpPtr InteriorProduct::derivative_in_form(const Form& X, const Form& alpha) cons
         const Form* w = &dev->form();
         return std::make_shared<const InFormOp>(self, kernel_, X, w, w, dev, true);
     }
-    return std::make_shared<const InFormOp>(self, kernel_, X, &alpha, &alpha, nullptr, true);
+    OpPtr d = std::make_shared<const InFormOp>(self, kernel_, X, &alpha, &alpha, nullptr, true);
+    if (epsilon_chain()) return d + OpPtr(std::make_shared<const EpsilonChainOp>(self, kernel_, X, alpha));
+    return d;
 }
 
 NaryPtr InteriorProduct::frozen_extrusion(FrozenExtrusionPart part) const
@@ -1424,8 +1512,10 @@ NaryPtr InteriorProduct::frozen_extrusion(FrozenExtrusionPart part) const
     t.side_piecewise = o.upwind_switch == UpwindSwitch::Sign;
     t.side_exact = o.upwind_switch != UpwindSwitch::Sign && pencil && !bound;
     t.side_clip = bound && t.side_piecewise;
-    t.weights_exact = scheme_->is_differentiable_in_form();
-    t.weights_piecewise = !domain_mean;
+    // With the chain rule through a domain-mean epsilon, the weights as they are with the epsilon held fixed.
+    t.epsilon_chain = domain_mean && epsilon_chain();
+    t.weights_exact = scheme_->is_differentiable_in_form() || t.epsilon_chain;
+    t.weights_piecewise = !domain_mean || t.epsilon_chain;
     return detail::make_frozen_extrusion(std::static_pointer_cast<const InteriorProduct>(shared_from_this()), kernel_,
                                          part, t);
 }
@@ -1478,7 +1568,7 @@ void InteriorProduct::apply_second_derivative(int s, int t, const Form& X, const
         BilinearOperator::apply_second_derivative(s, t, X, alpha, v, u, y);
         return;
     }
-    if (s == 1 && t == 1 && !mixing_ratio_.carrier && !block_bound()) {
+    if (s == 1 && t == 1 && !mixing_ratio_.carrier && !block_bound() && !epsilon_chain()) {
         // The Hessian of the face densities in alpha (with its exterior values) applied to v, as weights for u.
         if (is_linear_in_right()) y.fill(0);
         else kernel_->apply_frozen(X, &alpha, u, y, alpha.has_exterior_values(), {6, nullptr, &v});
@@ -1507,7 +1597,7 @@ void InteriorProduct::apply_second_derivative_transpose(int s, int t, const Form
         BilinearOperator::apply_second_derivative_transpose(s, t, X, alpha, v, w, z);
         return;
     }
-    if (s == 1 && t == 1 && !mixing_ratio_.carrier && !block_bound()) {
+    if (s == 1 && t == 1 && !mixing_ratio_.carrier && !block_bound() && !epsilon_chain()) {
         if (is_linear_in_right()) z.fill(0);
         else kernel_->apply_transpose_in_form(X, &alpha, w, z, alpha.has_exterior_values(), nullptr, {6, nullptr, &v});
         return;

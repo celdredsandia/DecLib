@@ -587,8 +587,12 @@ TEST(NonlinearSolver, NewtonConvergesQuadratically)
 TEST(NonlinearSolver, ImplicitWenoAdvection)
 {
     // One backward Euler step q + dt L_X(q) = q^n with the WENO5 Lie
-    // derivative of a density: Picard (Approximate) converges linearly,
-    // Jacobian-free Newton-Krylov (Auto) faster, to the same solution.
+    // derivative of a density, whose Jacobian is exact (the chain rule
+    // through the domain-mean epsilon): Auto resolves to Newton with it,
+    // Approximate takes it too (a graph linearizes each node exactly where it
+    // can), and Jacobian-free Newton-Krylov (FiniteDifference) is no faster;
+    // all reach the same solution. (The frozen weights alone converge
+    // linearly: 8 and 13 steps here.)
     for (int n = 1; n <= 2; ++n) {
         SCOPED_TRACE(std::to_string(n) + "D");
         const auto M = test::make_manifold(n, n == 1 ? 24 : 12, true, GridMapping::straight_on_primal(), 1,
@@ -609,11 +613,11 @@ TEST(NonlinearSolver, ImplicitWenoAdvection)
         const Real dt = 1.0 / (n == 1 ? 24 : 12); // CFL about 1
         std::vector<Form> solutions;
         std::vector<PetscInt> iterations;
-        for (JacobianMode mode : {JacobianMode::Approximate, JacobianMode::Auto}) {
+        for (JacobianMode mode : {JacobianMode::Approximate, JacobianMode::FiniteDifference, JacobianMode::Auto}) {
             auto problem = NonlinearProblem::create(L, q0);
             problem->set_coefficients(1, dt);
             problem->set_jacobian(mode);
-            if (mode == JacobianMode::Auto) EXPECT_EQ(problem->resolved_jacobian_mode(), JacobianMode::FiniteDifference);
+            if (mode == JacobianMode::Auto) EXPECT_EQ(problem->resolved_jacobian_mode(), JacobianMode::Exact);
             NonlinearSolver solver(PETSC_COMM_WORLD, {.rtol = 1e-10, .atol = 1e-13, .stol = 0, .linear_rtol = 1e-10});
             solver.set_problem(problem);
             Form q = q0.copy();
@@ -627,10 +631,9 @@ TEST(NonlinearSolver, ImplicitWenoAdvection)
             solutions.push_back(std::move(q));
         }
         EXPECT_LT(test::diff_max(solutions[0], solutions[1]), 1e-8 * q0.norm_max());
-        EXPECT_LT(iterations[1], iterations[0]) << "Picard " << iterations[0] << ", JFNK " << iterations[1];
-        // Exact Newton needs an exact Jacobian.
-        auto problem = NonlinearProblem::create(L, q0);
-        EXPECT_THROW(problem->set_jacobian(JacobianMode::Exact), TypeError);
+        EXPECT_LT(test::diff_max(solutions[0], solutions[2]), 1e-8 * q0.norm_max());
+        EXPECT_EQ(iterations[0], iterations[2]) << "Approximate " << iterations[0] << ", Newton " << iterations[2];
+        EXPECT_LE(iterations[2], iterations[1]) << "JFNK " << iterations[1] << ", Newton " << iterations[2];
     }
 }
 
@@ -642,7 +645,7 @@ TEST(NonlinearSolver, PiecewiseNewtonOnLimitedAdvection)
     // direct solve of the assembled Jacobian (preonly LU), each Newton step is exact although the Jacobian's
     // sparsity changes between steps (upwind sides, limiter branches), so the iterations match those of GMRES
     // to within the last step. A Lie derivative with a
-    // domain-mean epsilon has no active-branch Jacobian and refuses the mode.
+    // domain-mean epsilon and the MP clip has no active-branch Jacobian and refuses the mode.
     for (int n = 1; n <= 2; ++n) {
         SCOPED_TRACE(std::to_string(n) + "D");
         const PetscInt N = n == 1 ? 32 : 12;
@@ -712,7 +715,16 @@ TEST(NonlinearSolver, PiecewiseNewtonOnLimitedAdvection)
             if (scheme->name().find("weno") != std::string::npos)
                 EXPECT_LT(its[1], its[0]) << "Picard " << its[0] << ", Newton " << its[1];
         }
-        const auto Lie = LieDerivative::create(*X, V, ExtrusionScheme::weno(5));
+        // WENO5 with its domain-mean epsilon has an exact Jacobian (the chain rule through the epsilon); with
+        // the MP clip, which picks branches, the epsilon is held fixed: no active-branch Jacobian.
+        EXPECT_TRUE(LieDerivative::create(*X, V, ExtrusionScheme::weno(5))->has_exact_jacobian());
+        ExtrusionScheme::Options mp;
+        mp.reconstruction = Reconstruction::WENO;
+        mp.recon.order = 5;
+        mp.recon.weights = WenoWeights::JiangShu;
+        mp.recon.epsilon_scale = EpsilonScale::DomainMean;
+        mp.recon.monotonicity_preserving = true;
+        const auto Lie = LieDerivative::create(*X, V, ExtrusionScheme::create(mp));
         EXPECT_THROW(NonlinearProblem::create(Lie, h0)->set_jacobian(JacobianMode::Piecewise), TypeError);
     }
 }

@@ -2407,11 +2407,15 @@ class InteriorProduct(BilinearOperator):
 
     @property
     def has_exact_jacobian_right(self) -> bool:
-        """Whether the scheme is differentiable in the form (and no ``carrier`` is set).
+        """Whether the derivative in the form is exact.
+
+        True for a scheme differentiable in the form, and for the smooth rules on :math:`n`-forms with an
+        epsilon scaled by the domain mean (through its chain rule); false with a mixing ratio (other than that
+        of an unbounded ratio reference) or a limiter that reads the reference.
 
         See :cpp:func:`declib::InteriorProduct::has_exact_jacobian_right`.
         """
-        return self.scheme.is_differentiable_in_form and self._carrier is None
+        return self._impl.has_exact_jacobian_right()
 
     def linearization_lift(self, X: Form, alpha: Form) -> Form:
         """``apply(X, alpha)`` minus ``linearization(X, alpha)`` applied to ``alpha``: the constant part.

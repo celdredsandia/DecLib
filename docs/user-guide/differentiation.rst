@@ -78,8 +78,8 @@ Linear and multilinear graphs and the smooth pointwise functions
 to any order; :math:`|x|`, :math:`\min` and :math:`\max` are piecewise to
 any order. A node that only applies a Jacobian at the point and has no
 second derivative (a nonlinear operator that declares none, an interior
-product with an epsilon scaled by the domain mean of the data or with a
-smooth upwind switch on block stencils) makes the second order approximate, since the Jacobian of that
+product of a form of degree below :math:`n` with an epsilon scaled by the
+domain mean of the data, or with a smooth upwind switch on block stencils) makes the second order approximate, since the Jacobian of that
 node is not available (see `Second derivatives`_).
 
 .. code-block:: cpp
@@ -140,11 +140,15 @@ operators:
   (through the node, without a reference state). Not with a face bound
   with a reference on blocks, a bounded ratio reference, a mixing ratio with
   velocity order 6 and no face bound on pencils, or an epsilon of
-  ``EpsilonScale::DomainMean`` (the presets ``WENO3`` and ``WENO5``, and the
+  ``EpsilonScale::DomainMean`` where its chain rule does not run (forms of
+  degree below :math:`n`, block stencils, the MP clip and THINC-BVD, and the
   WENO5 fallback of MP5 and PPM next to walls and irregular cells): the
   derivative holds that epsilon fixed, which is not the derivative of any
   branch. Set ``ReconstructionOptions::epsilon_scale`` to ``Fixed`` to get
-  the active branch.
+  the active branch. With the smooth rules on :math:`n`-forms (the presets
+  ``WENO3`` and ``WENO5`` included) the derivative carries the chain rule
+  through the epsilon and is exact (see `Epsilon scaled by the domain
+  mean`_).
 - **Interior products in the velocity**
   (:cpp:func:`declib::InteriorProduct::piecewise_jacobian_left`): with the
   ``UpwindSwitch::Sign`` switch on any stencil, without a face bound,
@@ -369,8 +373,9 @@ Derivatives, in each node:
 - in :math:`\omega`: the derivative of the weights by forward-mode
   differentiation of the reconstruction, contracted with the transported
   form (exact for the differentiable rules, of the active branch for the
-  piecewise-smooth ones; not with an epsilon scaled by the domain mean of
-  the data, which is held fixed); zero for the centered and upwind
+  piecewise-smooth ones; with an epsilon scaled by the domain mean of
+  the data, its chain rule on :math:`n`-forms (see `Epsilon scaled by the
+  domain mean`_), else none); zero for the centered and upwind
   reconstructions. On block, directional and sector stencils the weights
   are functions of a few inputs (the indicators, quadratic forms of the
   candidates' coefficients; slopes and the density of the cell, linear), so
@@ -401,7 +406,61 @@ Derivatives, in each node:
   of the weights of both sides in :math:`(s, \omega)`; zero in the pairs
   with :math:`s` under the sign switch. The quality is that of the first
   derivatives of the pair (piecewise for the sharp TENO cutoff and the
-  limiters, exact for the smooth rules with a fixed epsilon).
+  limiters, exact for the smooth rules with a fixed epsilon or with the
+  chain rule through a domain-mean one).
+
+Epsilon scaled by the domain mean
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With ``EpsilonScale::DomainMean`` (the presets ``WENO3`` and ``WENO5``,
+every rule of order 3, and the family when chosen) the epsilon of the
+weights is a function of the form the weights read: per axis :math:`b` and
+fiber component :math:`c`,
+
+.. math::
+
+   \epsilon_{bc}(\omega) = \epsilon\, s_{bc}(\omega) + \epsilon_0, \qquad
+   s_{bc}(\omega) = \frac{1}{N_b} \sum_{\text{pairs}} \bigl(\delta_b \omega_c\bigr)^2,
+
+the mean over the :math:`N_b` pairs of neighbouring cells along :math:`b`
+of the squared differences of the densities, and :math:`\epsilon_0 =
+10^{-100}`. Its derivative couples every cell of the domain to every
+output, a term of rank one per :math:`(b, c)`. When every output reads
+one epsilon (the interior products of :math:`n`-forms on pencil stencils:
+each target has one direction), the frozen extrusion node carries it
+without a derivative of the kernel in epsilon: the weights are invariant
+under :math:`(\omega, \epsilon) \to (t\omega, t^2\epsilon)` (the smoothness
+indicators are quadratic in :math:`\omega`), so by Euler's relation the part
+:math:`E_k` of the node that reads :math:`\epsilon_k` has
+
+.. math::
+
+   \partial_{\epsilon_k} E_k = -\frac{\partial_\omega E_k[\omega]}{2\epsilon_k},
+
+and its second derivatives in :math:`\epsilon_k` follow the same way from
+those in :math:`\omega`. The derivative in :math:`\omega` is then
+
+.. math::
+
+   \frac{dE}{d\omega}[o] = \partial_\omega E[o]
+   - \sum_k \frac{\epsilon_k'(\omega)[o]}{2\epsilon_k}\, \partial_\omega E_k[\omega],
+   \qquad \epsilon_k'(\omega)[o] = \frac{2\epsilon}{N_b} \sum_{\text{pairs}}
+   \delta_b \omega_c\, \delta_b o_c,
+
+the kernel's derivative with the epsilon held fixed plus a matrix-free
+term of rank :math:`K` (the number of epsilons; its transpose scatters
+the gradient of :math:`\epsilon_k`), and the second derivatives in every
+pair with :math:`\omega` add the terms of the chain rule in the same way.
+:math:`E_k` is :math:`E` with a mask on its outputs (the value) or on its
+linear input in the range (the transposes), so a weighted sum over
+:math:`k` is one evaluation. The derivatives of the interior product in
+the form (``derivative_in_form``, ``exact_jacobian_right``) add the same
+rank-:math:`K` term, and its second derivatives go through the node; so
+the WENO3 and WENO5 presets are exact on :math:`n`-forms, first and
+second order, also through Lie derivatives and ``frozen_apply``. Forms of
+lower degree (several directions per target, each with its own epsilon),
+block stencils, the MP clip, THINC-BVD, mixing ratios and reference states
+keep the epsilon fixed (approximate in :math:`\omega`).
 
 ``Linearization::Approximate`` drops the derivatives in :math:`s` and
 :math:`\omega`, the Picard linearization of the interior product. A model
@@ -468,7 +527,8 @@ reconstructions and clips of the face
 branch (``DerivativeQuality::Piecewise``) in :math:`s` (the sign switch),
 :math:`\omega` and :math:`\rho`, with second derivatives in every pair.
 None with a smooth switch in :math:`s`, with an epsilon of
-``EpsilonScale::DomainMean`` in :math:`\omega` and :math:`\rho`, or with
+``EpsilonScale::DomainMean`` in :math:`\omega` and :math:`\rho` (no chain
+rule through it here), or with
 velocity order 6 without a face bound on pencils (the sixth-order product
 correction reaches more targets than the face's dual numbers hold). The interior
 product itself holds its carrier: its Jacobians and second derivatives are

@@ -1832,6 +1832,7 @@ PYBIND11_MODULE(_core, m)
             return quality_name(B.p->differentiability(argument, order));
         })
         .def("has_exact_jacobian_left", [](const PyBilinear& B) { return B.p->has_exact_jacobian_left(); })
+        .def("has_exact_jacobian_right", [](const PyBilinear& B) { return B.p->has_exact_jacobian_right(); })
         .def("has_second_derivative", [](const PyBilinear& B, int s, int t) { return B.p->has_second_derivative(s, t); })
         .def("apply_second_derivative",
              [](const PyBilinear& B, int s, int t, const PyForm& a, const PyForm& b, const PyForm& v, const PyForm& u,

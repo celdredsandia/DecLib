@@ -1482,6 +1482,10 @@ private:
     [[nodiscard]] bool limited_derivative(int s) const noexcept;
     // True for a face bound on block stencils with a nonlinear scheme.
     [[nodiscard]] bool block_bound() const noexcept;
+    // True if the derivatives in the form carry the chain rule through an epsilon scaled by the domain mean of the
+    // form (smooth weights on pencils, every output reading one epsilon: n-forms; no mixing ratio, reference state
+    // or face bound).
+    [[nodiscard]] bool epsilon_chain() const noexcept;
     // fix_right(alpha), at the vector field X when it has exterior values (the velocity stencils that read them).
     [[nodiscard]] OpPtr fix_right_at(const Form& alpha, const Form* X) const;
     InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
