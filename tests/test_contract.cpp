@@ -810,7 +810,7 @@ TEST(Contract, DensityVelocityNode)
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
             for (bool periodic : {true, false}) {
-                const auto M = test::make_manifold(n, n == 3 ? 6 : 8, periodic, m, 1, PETSC_COMM_WORLD, 3);
+                const auto M = test::make_manifold(n, n == 1 ? 12 : n == 3 ? 6 : 8, periodic, m, 1, PETSC_COMM_WORLD, 3);
                 const auto FS = M->space(n - 1, Orientation::Twisted);
                 const auto RS = M->space(n, Orientation::Twisted);
                 for (int order : {2, 4}) {
@@ -836,7 +836,7 @@ TEST(Contract, LoweredLieLinearizations)
         for (const auto& m : mappings)
             for (bool periodic : {true, false}) {
                 if (!periodic && m == GridMapping::straight_on_primal()) continue; // densities on cut cells
-                const auto M = test::make_manifold(n, n == 3 ? 6 : 8, periodic, m, 1, PETSC_COMM_WORLD, 3);
+                const auto M = test::make_manifold(n, n == 1 ? 12 : n == 3 ? 6 : 8, periodic, m, 1, PETSC_COMM_WORLD, 3);
                 const auto V = M->space(FormType{n, Orientation::Twisted, Bundle::cotangent(n, Orientation::Straight)});
                 const auto U = V->dual_space();
                 for (const SpacePtr& S : {V, M->space(n, Orientation::Twisted)}) {

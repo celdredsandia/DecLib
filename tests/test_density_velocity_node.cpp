@@ -57,7 +57,7 @@ TEST(DensityVelocityNode, ValuesAndExactDerivatives)
                 for (int order : {2, 4})
                     for (bool ext : {false, true}) {
                         if (periodic && ext) continue;
-                        const auto M = test::make_manifold(n, n == 3 ? 6 : 8, periodic, mapping, 1,
+                        const auto M = test::make_manifold(n, n == 1 ? 12 : n == 3 ? 6 : 8, periodic, mapping, 1,
                                                            PETSC_COMM_WORLD, 3, layout);
                         const auto FS = M->space(n - 1, Orientation::Twisted);
                         const auto RS = M->space(n, Orientation::Twisted);
