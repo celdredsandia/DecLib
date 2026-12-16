@@ -515,7 +515,10 @@ TEST(Contract, NonlinearOperators)
                         const auto L = LieDerivative::create(X, V, scheme);
                         const Form a = test::random_form(V);
                         test::check_nonlinear_contract(*L, a, label(n, m, periodic, "Lie derivative k=" + std::to_string(k) + " " + scheme->name()));
-                        EXPECT_EQ(L->has_exact_jacobian(), scheme->is_linear_in_form());
+                        // WENO5 (the preset): exact through the chain rule of its domain-mean epsilon where every
+                        // interior product acts on an n-form (k = n, and 0-forms in 1D: L_X a = i_X d a).
+                        EXPECT_EQ(L->has_exact_jacobian(), scheme->is_linear_in_form() || k == n || (n == 1 && k == 0))
+                            << "n=" << n << " k=" << k;
                     }
             }
 }

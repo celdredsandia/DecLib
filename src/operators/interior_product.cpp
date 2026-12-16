@@ -1543,6 +1543,116 @@ void require_no_data(const Form& X, const Form& alpha, const char* what)
 
 } // namespace
 
+namespace {
+
+// The terms of the chain rule through a domain-mean epsilon in the second derivative of i_X alpha in (alpha,
+// alpha), added to the kernel's Hessian H0 (epsilon held fixed). i_X alpha = P(alpha, eps) is homogeneous of
+// degree 1 in (alpha, eps_k) with degrees 1 and 2 on the outputs M_k that read eps_k, so by Euler's relation
+//   P_k = -M_k A / (2 e_k),  P_k,alpha[u] = -M_k H0[alpha, u] / (2 e_k),  P_kk = M_k (H0[alpha, alpha] + A) / (4 e_k^2),
+// with A = E_omega[alpha] the derivative of the weights along alpha (with its exterior values), and the second
+// derivative is H0[v, u] + sum_k P_k,alpha[v] d_k(u) + P_k,alpha[u] d_k(v) + P_kk d_k(v) d_k(u) + P_k eps_k''[v, u].
+struct EpsilonHessianParts {
+    std::vector<Real> e;
+    Form A, Haa;
+};
+
+EpsilonHessianParts epsilon_parts(const detail::InteriorKernel& k, const detail::EpsilonChain& chain, const SpacePtr& R,
+                                  const Form& X, const Form& alpha)
+{
+    const bool ext = alpha.has_exterior_values();
+    EpsilonHessianParts p{chain.values(alpha), R->zeros(), R->zeros()};
+    k.apply_frozen(X, &alpha, alpha, p.A, ext, {2, &alpha});
+    p.A.clear_data();
+    k.apply_frozen(X, &alpha, alpha, p.Haa, ext, {6, nullptr, &alpha});
+    p.Haa.clear_data();
+    return p;
+}
+
+void pointwise_mult(Form& y, const Form& W) { DECLIB_PETSC(VecPointwiseMult(y.global_vec(), y.global_vec(), W.global_vec())); }
+
+Scalar owned_dot(const Form& a, const Form& b)
+{
+    Scalar d = 0;
+    DECLIB_PETSC(VecDot(a.global_vec(), b.global_vec(), &d));
+    return d;
+}
+
+// y += the chain terms along (v, u).
+void epsilon_hessian(const std::shared_ptr<const detail::InteriorKernel>& kp, const SpacePtr& R, const Form& X,
+                     const Form& alpha, const Form& v, const Form& u, Form& y)
+{
+    const detail::InteriorKernel& k = *kp;
+    const detail::EpsilonChain chain(kp, R);
+    const bool ext = alpha.has_exterior_values();
+    const EpsilonHessianParts p = epsilon_parts(k, chain, R, X, alpha);
+    const std::vector<Real> dv = chain.pairs(alpha, v), du = chain.pairs(alpha, u), dd = chain.pairs(v, u);
+    const std::size_t K = p.e.size();
+    std::vector<Real> c(K);
+    Form W = R->zeros(), t = R->zeros();
+    auto add = [&](const Form& f) {
+        chain.combine(c, W);
+        t = f.copy();
+        t.clear_data();
+        pointwise_mult(t, W);
+        y.axpy(1, t);
+    };
+    Form H = R->zeros();
+    k.apply_frozen(X, &alpha, v, H, ext, {6, nullptr, &alpha}); // H0[alpha, v]
+    H.clear_data();
+    for (std::size_t i = 0; i < K; ++i) c[i] = -du[i] / (2 * p.e[i]);
+    add(H);
+    k.apply_frozen(X, &alpha, u, H, ext, {6, nullptr, &alpha}); // H0[alpha, u]
+    H.clear_data();
+    for (std::size_t i = 0; i < K; ++i) c[i] = -dv[i] / (2 * p.e[i]);
+    add(H);
+    for (std::size_t i = 0; i < K; ++i) c[i] = dv[i] * du[i] / (4 * p.e[i] * p.e[i]);
+    add(p.Haa);
+    for (std::size_t i = 0; i < K; ++i) c[i] = dv[i] * du[i] / (4 * p.e[i] * p.e[i]) - dd[i] / (2 * p.e[i]);
+    add(p.A);
+}
+
+// z += the transpose of the chain terms along v, for the covector w.
+void epsilon_hessian_transpose(const std::shared_ptr<const detail::InteriorKernel>& kp, const SpacePtr& R,
+                               const Form& X, const Form& alpha, const Form& v, const Form& w, Form& z)
+{
+    const detail::InteriorKernel& k = *kp;
+    const detail::EpsilonChain chain(kp, R);
+    const bool ext = alpha.has_exterior_values();
+    const EpsilonHessianParts p = epsilon_parts(k, chain, R, X, alpha);
+    const std::vector<Real> dv = chain.pairs(alpha, v);
+    const std::size_t K = p.e.size();
+    // sum_k d_k(v) P_k,alpha^T w = -H0[alpha, .]^T (W w), W = sum_k d_k(v) / (2 e_k) M_k.
+    std::vector<Real> c(K);
+    for (std::size_t i = 0; i < K; ++i) c[i] = -dv[i] / (2 * p.e[i]);
+    Form W = R->zeros(), cw = w.copy();
+    chain.combine(c, W);
+    cw.clear_data();
+    pointwise_mult(cw, W);
+    Form zt = z.space_ptr()->zeros();
+    k.apply_transpose_in_form(X, &alpha, cw, zt, ext, nullptr, {6, nullptr, &alpha});
+    zt.clear_data();
+    z.axpy(1, zt);
+    // The rank-K terms: (<P_k,alpha[v], w> + <P_kk, w> d_k(v)) grad eps_k + <P_k, w> grad_u eps_k''[v, u].
+    Form Hv = R->zeros(), m = R->zeros(), g = z.space_ptr()->zeros();
+    k.apply_frozen(X, &alpha, v, Hv, ext, {6, nullptr, &alpha});
+    Hv.clear_data();
+    for (std::size_t i = 0; i < K; ++i) {
+        const Form& M = chain.mask(i);
+        auto masked_dot = [&](const Form& f) {
+            DECLIB_PETSC(VecPointwiseMult(m.global_vec(), f.global_vec(), M.global_vec()));
+            return owned_dot(m, w);
+        };
+        const Scalar hv = masked_dot(Hv), haa = masked_dot(p.Haa), a = masked_dot(p.A);
+        const Real e = p.e[i];
+        chain.gradient(alpha, i, g);
+        z.axpy(-hv / (2 * e) + (haa + a) * dv[i] / (4 * e * e), g);
+        chain.gradient(v, i, g);
+        z.axpy(-a / (2 * e), g);
+    }
+}
+
+} // namespace
+
 bool InteriorProduct::has_second_derivative(int s, int t) const noexcept
 {
     if (s < 0 || s > 1 || t < 0 || t > 1) return false;
@@ -1568,10 +1678,11 @@ void InteriorProduct::apply_second_derivative(int s, int t, const Form& X, const
         BilinearOperator::apply_second_derivative(s, t, X, alpha, v, u, y);
         return;
     }
-    if (s == 1 && t == 1 && !mixing_ratio_.carrier && !block_bound() && !epsilon_chain()) {
+    if (s == 1 && t == 1 && !mixing_ratio_.carrier && !block_bound()) {
         // The Hessian of the face densities in alpha (with its exterior values) applied to v, as weights for u.
         if (is_linear_in_right()) y.fill(0);
         else kernel_->apply_frozen(X, &alpha, u, y, alpha.has_exterior_values(), {6, nullptr, &v});
+        if (epsilon_chain()) epsilon_hessian(kernel_, range(), X, alpha, v, u, y);
         return;
     }
     require_no_data(X, alpha, "apply_second_derivative");
@@ -1597,9 +1708,10 @@ void InteriorProduct::apply_second_derivative_transpose(int s, int t, const Form
         BilinearOperator::apply_second_derivative_transpose(s, t, X, alpha, v, w, z);
         return;
     }
-    if (s == 1 && t == 1 && !mixing_ratio_.carrier && !block_bound() && !epsilon_chain()) {
+    if (s == 1 && t == 1 && !mixing_ratio_.carrier && !block_bound()) {
         if (is_linear_in_right()) z.fill(0);
         else kernel_->apply_transpose_in_form(X, &alpha, w, z, alpha.has_exterior_values(), nullptr, {6, nullptr, &v});
+        if (epsilon_chain()) epsilon_hessian_transpose(kernel_, range(), X, alpha, v, w, z);
         return;
     }
     require_no_data(X, alpha, "apply_second_derivative_transpose");
