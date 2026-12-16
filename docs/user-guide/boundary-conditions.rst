@@ -425,6 +425,17 @@ edge and corner values (:cpp:func:`declib::Geometry::de_rham_boundary_corners`);
 with the plain overload the corners hold the values derived from the faces,
 which costs the order at order 6 (rate 2.2 to 2.5 instead of 3).
 
+With the metric on the dual side of a pair (:ref:`metric on the dual side <collocation-dual-side>`)
+the roles turn: the star from dual-hosted forms **reads the natural data of
+its argument** (the wall points of its point grid, through the cross terms
+of the metric only: nothing is read on rectilinear grids, in 1D or for
+:math:`k = 0, n`), and the star from primal-hosted forms, a solve,
+**reads the natural data of its result**: ``star->apply(x, y)`` keeps the
+data already set on ``y`` and finds the interior values (zero data, as in
+``(*star)(x)``, are a homogeneous natural condition). Neither direction
+writes data. Give them with ``set_boundary_values(region, omega, kind,
+options)`` as above.
+
 Boundary data can also be given as a form on the boundary. The boundary
 form space of a dual-hosted space (:cpp:func:`declib::FormSpace::boundary_space`)
 has one value per boundary dual cell, and

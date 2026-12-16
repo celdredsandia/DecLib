@@ -1567,8 +1567,9 @@ polynomial. The CG solves use ``HodgeOptions::inverse_solver``, as for the
 Galerkin star. ``assemble()`` of the ``CrossPaired`` star throws
 ``TypeError``; its sparse pieces are ``mass()`` (the ``Mass`` star) and
 ``cross_pairing()`` (:math:`P`, from the primal-hosted space to the
-dual-hosted one). The metric is always on the primal side:
-``HodgeOptions::sparse_from`` set to ``Complex::Dual`` throws.
+dual-hosted one). By default the metric is on the primal side;
+``HodgeOptions::sparse_from`` set to ``Complex::Dual`` puts it on the dual
+side of that pair (:ref:`metric on the dual side <collocation-dual-side>`).
 
 **What both sides hold.** With ``CrossPaired`` both complexes hold cell
 integrals: the star of the de Rham map of :math:`\alpha` is the de Rham map
@@ -1876,6 +1877,137 @@ at
      - 5.77
 
 (the three stencils agree in 2D, where a face carries one component).
+
+.. _collocation-dual-side:
+
+**Metric on the dual side.** A scheme seldom needs both directions of a
+star cheaply. Maxwell's equations in 3D apply straight 2-forms to twisted
+1-forms (:math:`H = \star B`) and twisted 2-forms to straight 1-forms
+(:math:`E = \star^{-1} D`); with the metric on the primal side the second is
+a CG solve. ``HodgeOptions::sparse_from[k_s] = Complex::Dual`` puts the
+metric of the pair of primal :math:`k_s`-cells on the dual side, so the
+explicit direction starts from the dual complex. The construction is the
+one above with the complexes swapped. For the dual cochain of component
+:math:`A` (dual cells spanning the axes not in :math:`A`):
+
+.. math::
+
+   \tilde G = \prod_{b \notin A} \tilde S_b / h_b, \qquad
+   \tilde\kappa = \kappa^{-1} \text{ (at each point)}, \qquad
+   \tilde\star = (-1)^{k(n-k)} \prod_{a \in A} h_a S_{\mathrm{int},a}^{-1}\, E^T\, \tilde T\, \tilde G ,
+
+where :math:`\tilde T` is the ``Averaged`` stencil of :math:`\tilde\kappa`,
+:math:`E^T` keeps the points off the walls and :math:`S_{\mathrm{int}}` is
+the square block of interior rows of :math:`S` (:math:`D` on periodic axes).
+Like the pairing solve of the primal side, :math:`S_{\mathrm{int}}^{-1}` is
+a fixed Chebyshev polynomial (14, 20, 28 and 57 terms for ``UniformPrimal``
+4, 6 and ``UniformDual`` 4, 6, from the tables; 12 and 13 on periodic
+axes), so the star from dual forms is explicit and exactly linear. Its mass
+matrix is :math:`\tilde M = \tilde G^T (H \tilde T) \tilde G` on the dual
+cochains, and
+
+.. math::
+
+   P\,\tilde\star = \tilde s\,\tilde M \quad \text{exactly},
+
+with :math:`\tilde s` the signs of the dual source cells: the star is
+symmetric positive definite in the cross pairing,
+:math:`\langle \tilde\alpha, \tilde\star\tilde\beta \rangle_P = \tilde\alpha^T \tilde M \tilde\beta`.
+The table of variants becomes
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 40 40
+
+   * - Variant
+     - From dual :math:`(n-k)`-forms
+     - From primal :math:`k`-forms
+   * - ``CrossPaired``
+     - :math:`\tilde\star`: point values, then the polynomial solves (explicit)
+     - :math:`(-1)^{k(n-k)}\,\tilde M^{-1} \tilde s\, P`: the pairing, then CG with :math:`\tilde M`
+   * - ``Mass``
+     - :math:`\tilde s\,\tilde M`, sparse (assemblable)
+     - :math:`(-1)^{k(n-k)}\,\tilde M^{-1} \tilde s`, CG with :math:`\tilde M`
+
+``mass()``, ``cross_pairing()``, :cpp:class:`declib::CrossPairing` and
+:cpp:class:`declib::InnerProduct` (now on the dual-hosted space, the mass
+matrix of the dual side; on the primal-hosted space it throws) follow, and
+``codifferential()`` and ``hodge_laplacian()`` use :math:`\tilde M` where
+the primal side used :math:`M` (one CG solve on dual-hosted forms, nested
+stars on primal-hosted ones). Without cross terms in the metric (1D,
+:math:`k = 0, n`, rectilinear grids and orthogonal maps) the two sides are
+the same operator, since the stencils are diagonal and
+:math:`\tilde\kappa = 1/\kappa`; with cross terms the two stars of a pair
+agree to the order. Scalar materials follow the rule of the primal side: the
+star from dual forms with :math:`1/w` inverts the star from primal forms
+with :math:`w`. ``MetricStencil::Collocated``, ``MetricStencil::Split`` and
+tensor materials throw ``TypeError`` on the dual side (not implemented yet).
+
+With walls, :math:`\tilde G` also has rows at the wall points along
+:math:`A`, whose inputs are the natural data of the dual argument (the
+boundary dual cells in the wall), and the cross terms of :math:`\tilde T`
+read them at the points next to a wall: the star from dual forms reads the
+natural data of its argument, and the star from primal forms those of its
+result (``y = s(x)`` solves for the interior of ``y`` given its data; zero
+data are a homogeneous natural condition). On rectilinear grids, in 1D and
+for :math:`k = 0, n` nothing is read. Data come from
+``Form::set_boundary_values(region, omega, kind, options)``. The wall rows
+are of order 2 and 3, as on the primal side. One property is lost:
+:math:`P\,\tilde\star = \tilde s\,\tilde M` holds with the interior rows of
+the pairing only, while the wall points of the summation-by-parts norm
+carry weight. A scheme that keeps one pair on each side and needs the
+adjointness of :math:`d` and :math:`\tilde d` through the full pairing, such
+as Maxwell with :math:`H` on the primal side and :math:`E` on the dual
+side, is energy-exact on periodic grids but not with walls at orders 4 and
+6 (its discrete operator has complex eigenvalues; the eigenvalues still
+converge at 2.1 to 2.9). Summation-by-parts tables with zero wall weight
+restore the energy but make the eigenvalues first order, so they are not
+offered (see ``tools/studies/cross-paired-collocation/FINDINGS.md``,
+section 7).
+
+Measured (``tests/test_collocation_dual.cpp``, max norm, relative errors,
+the perturbed maps above):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 52 24 24
+
+   * - Problem
+     - order 4
+     - order 6
+   * - Star of the de Rham map, every degree, both directions, periodic, 1D and 2D (16 to 32 and 24 to 48 cells)
+     - 3.71-3.97
+     - 5.81-5.92
+   * - Same with walls, both layouts (32 to 64 and 48 to 96 cells; from primal forms with the data of the result)
+     - 1.87-2.40
+     - 2.40-3.17
+   * - Difference to the primal-side star, 2D 1-forms, periodic
+     - 3.60-3.87
+     - 5.72-5.80
+   * - Hodge Laplacian of the de Rham map, every degree, both hosts, periodic, 1D and 2D
+     - 3.48-3.93
+     - 5.58-5.92
+   * - :math:`(\Delta + 1) u = f` with walls (natural conditions), primal-hosted 0-forms, 1D and 2D
+     - 3.08-4.00
+     - 3.67-4.03
+   * - Same for the 1-forms :math:`u = d\phi`, 1D and 2D
+     - 1.89-2.93
+     - 2.75-3.03
+
+.. code-block:: cpp
+
+   HodgeOptions hd = HodgeOptions::collocation(4);
+   hd.sparse_from[1] = Complex::Dual;                            // the pair of primal 1-cells
+   auto E = M->space(1, Orientation::Straight);                  // in 3D: E primal, D dual 2-forms
+   auto to_E = HodgeStar::create(E->dual_space(), hd);           // D -> E, explicit
+   auto to_D = HodgeStar::create(E, hd);                         // E -> D, CG with M~
+
+.. code-block:: python
+
+   hd = dl.HodgeOptions.collocation(4)
+   hd.sparse_from = (None, dl.Complex.DUAL, None, None)
+   E = M.space(1, dl.Orientation.STRAIGHT)
+   to_E = dl.HodgeStar(E.dual_space(), hd)
 
 .. code-block:: cpp
 

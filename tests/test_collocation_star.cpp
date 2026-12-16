@@ -165,14 +165,7 @@ TEST(CollocationStar, TypeErrors)
     // Orders.
     for (int order : {2, 3, 8})
         EXPECT_THROW((void)HodgeStar::create(V, HodgeOptions::collocation(order)), TypeError) << order;
-    // The metric lives on the primal complex.
-    {
-        HodgeOptions h = HodgeOptions::collocation();
-        h.sparse_from[1] = Complex::Dual;
-        EXPECT_THROW((void)HodgeStar::create(V, h), TypeError);
-        h.collocation_variant = CollocationVariant::Mass;
-        EXPECT_THROW((void)HodgeStar::create(V, h), TypeError);
-    }
+    // (The metric on the dual side: tests/test_collocation_dual.cpp.)
     // A tensor material applies to the stars of 1-forms only (here 0-forms).
     {
         const auto geo = M->geometry().shared_from_this();

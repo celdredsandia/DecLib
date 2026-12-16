@@ -469,7 +469,10 @@ Each step is its own pull request on a new branch, started on Chris's go:
      directions, positivity margins against the primal side.
    The generator prints the `S_int` Chebyshev data. Results go into
    section C of this plan.
-2. **The star.** `sparse_from = Dual` for `Collocation` on periodic and
+2. **The star. Done** (`tests/test_collocation_dual.cpp`; the wall data of
+   the dual argument enter `G~` without a second stratum sign, since the
+   rows of `Gw` carry it; `docs/user-guide/linear-operators.rst`,
+   "Metric on the dual side", has the rates). `sparse_from = Dual` for `Collocation` on periodic and
    bounded axes (one code path, as today), `Averaged`, scalar materials,
    both variants and directions, `mass()`, `cross_pairing()`,
    `CrossPairing`, `InnerProduct`, `codifferential`, `hodge_laplacian`,

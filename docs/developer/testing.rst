@@ -284,10 +284,29 @@ machines with fewer cores.
    another (``CollocationMetric.DISABLED_CompareWithMgd``) the comparison
    with the MGD cross-paired star on the theory page (error, rate, entries
    per row, build and apply times).
+``test_collocation_dual.cpp``
+   The collocation star with the metric on the dual side
+   (``HodgeOptions::sparse_from`` ``Complex::Dual``): the type errors of
+   this version (the ``Collocated`` and ``Split`` stencils, tensor
+   materials); both variants, periodic and with walls (both uniform
+   layouts), rectilinear and on the perturbed map, 1D–3D, both mappings
+   and orientations: the stars of the two directions inverse to each other
+   in both orders, the transposes, the cross pairing turning the
+   dual-sourced star into ``mass()`` (symmetric, positive), ``mass()``
+   against the ``Mass`` star, the inner product of dual-hosted forms,
+   ``cross_pairing()`` assembled against applied and the codifferential's
+   adjointness; convergence of the star to cell integrals in both
+   directions (orders 4 and 6 periodic, 2 and 3 with walls, from primal
+   forms with the natural data of the result); equality with the
+   primal-side star without cross terms and agreement at the order with
+   them (1D–3D); the Hodge Laplacian on both complexes; scalar materials
+   (constant scaling, the reciprocal pair inverse, symmetry and positivity);
+   which stars read natural data (only with cross terms); and Neumann
+   problems with walls on primal-hosted forms (rates 3/4 and 2/3).
 ``test_collocation_star.cpp``
    The collocation star (``HodgeScheme::Collocation``) of orders 4 and 6 on
    periodic grids and with walls: the option defaults and names; the type
-   errors (orders, ``sparse_from`` dual, a tensor material on 0-forms,
+   errors (orders, a tensor material on 0-forms,
    the shifted layouts, too few cells on periodic and
    bounded axes (10, 14, 19), barycentric dual vertices, ``assemble()`` of the cross-paired star, ``CrossPairing`` with
    other options, the boundary star on a short axis); the ``Mass`` variant equal to

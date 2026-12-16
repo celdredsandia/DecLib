@@ -81,6 +81,8 @@ struct Axis {
     Rows Icx; // per vertex: (point, weight)
     Real lo = 1, hi = 1;
     int terms = 0;
+    Real ilo = 1, ihi = 1; // the Chebyshev iteration for S_int (the rows of S at the cell centres)
+    int iterms = 0;
     [[nodiscard]] int point_cell(int j) const { return periodic ? j : j - 1; }
     [[nodiscard]] bool wall(int j) const { return !periodic && (j == 0 || j == np - 1); }
 };
@@ -136,9 +138,9 @@ Axis make_axis(const AxisGrid& g, int order)
             }
         }
         ax.St = ax.S;
-        ax.lo = st.symbol_min;
-        ax.hi = st.symbol_max;
-        ax.terms = st.chebyshev_terms;
+        ax.lo = ax.ilo = st.symbol_min;
+        ax.hi = ax.ihi = st.symbol_max;
+        ax.terms = ax.iterms = st.chebyshev_terms;
         return ax;
     }
     const SbpTable sb = sbp_table(g.layout, order);
@@ -179,6 +181,9 @@ Axis make_axis(const AxisGrid& g, int order)
     ax.lo = cw.dual_min;
     ax.hi = cw.dual_max;
     ax.terms = cw.dual_terms;
+    ax.ilo = cw.interior_min;
+    ax.ihi = cw.interior_max;
+    ax.iterms = cw.interior_terms;
     return ax;
 }
 
@@ -530,7 +535,9 @@ struct CollocationOperators::Impl {
     bool forward = false; // the forward star: R = T G, applied factored
     struct Solve {
         int axis = 0;
-        Mat S = nullptr; // S~ along the axis on the points of the stratum
+        Mat S = nullptr; // S~ along the axis on the points of the stratum (S_int on the dual side)
+        Real lo = 1, hi = 1;
+        int terms = 0;
     };
     struct Stratum {
         unsigned A = 0;
@@ -543,12 +550,18 @@ struct CollocationOperators::Impl {
     // domain in the local vector.
     std::vector<PetscInt> int_e, int_y, face_e, face_y;
     std::vector<Scalar> int_s, face_s;
+    // Metric on the dual side: G~ on the wall points along A (from the wall
+    // points, whose values are the natural data), and the forward star.
+    bool dual = false;
+    Mat Gw = nullptr;
+    bool dual_forward = false;
 
     ~Impl()
     {
         MatDestroy(&G);
         MatDestroy(&T);
         MatDestroy(&HT);
+        MatDestroy(&Gw);
         VecDestroy(&diag);
         VecDestroy(&signs);
         VecDestroy(&wg);
@@ -562,11 +575,20 @@ struct CollocationOperators::Impl {
 
 CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geometry, int k, int ncomp, int order,
                                            MetricStencil stencil, const Material* material, GalerkinProxy proxy,
-                                           unsigned parts)
-    : impl_(std::make_unique<Impl>()), parts_((parts == MassOnly ? Mass : parts))
+                                           unsigned parts, Complex side)
+    : impl_(std::make_unique<Impl>()), parts_((parts == MassOnly ? Mass : parts)), side_(side)
 {
     check_collocation(xdm, geometry, order);
+    const bool dual = side == Complex::Dual;
+    if (dual && (parts & Pairing)) throw Error("CollocationOperators: the cross pairing is built on the primal side");
+    if (dual && stencil != MetricStencil::Averaged)
+        throw TypeError("HodgeStar: the collocation star with the metric on the dual side has the Averaged metric "
+                        "stencil only (Collocated and Split are not implemented yet)");
+    if (dual && material && material->is_tensor())
+        throw TypeError("HodgeStar: the collocation star with the metric on the dual side takes scalar materials "
+                        "only (tensor materials are not implemented yet)");
     Impl& I = *impl_;
+    I.dual = dual;
     I.xdm = xdm;
     I.ydm = ydm;
     I.k = k;
@@ -743,6 +765,15 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
                     metric_kappa(Jp, n, wp, tensor, proxy, masks[static_cast<std::size_t>(a)],
                                  masks[static_cast<std::size_t>(b)]);
     }
+    // The dual side: kappa~ = kappa^{-1} at each point.
+    if (dual)
+        for (std::size_t p = 0; p < np; ++p) {
+            Real* kp = &kappa[p * um * um];
+            Real inv[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+            if (!stag::detail::inverse_jacobian(kp, m, inv, false))
+                throw Error("HodgeStar: the metric of the collocation star is singular at a point");
+            std::copy(inv, inv + m * m, kp);
+        }
     // Split: the diagonal part s_A / m at each component's own point, and
     // the rest kappa_r = kappa - diag(s)/m collocated.
     std::vector<Real> sdiag;
@@ -796,31 +827,58 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
     const bool check = need_mass && cross && averaged;
     Mat absG = nullptr, absT = nullptr;
     {
-        std::vector<PetscInt> gr, gc, tr, tc;
-        std::vector<PetscScalar> gv, tv;
+        std::vector<PetscInt> gr, gc, tr, tc, wr, wc;
+        std::vector<PetscScalar> gv, tv, wv;
         for (const unsigned A : masks) {
             const int ia = comp_of[A];
+            const Real sA = stag::complement_sign(A, n);
             for_box(E.box(A), [&](const int* q) {
-                // The tensor product of the rows of S along the axes of A.
-                std::vector<std::pair<std::array<int, 3>, Real>> cols{{{q[0], q[1], q[2]}, Real(1)}};
+                // Primal side: the tensor product of the rows of S along the
+                // axes of A (columns: cells). Dual side: of the rows of S~
+                // along the other axes (columns: points), on the points off
+                // the walls along A, with the sign of the stratum.
+                std::vector<std::pair<std::array<int, 3>, Real>> cols{{{q[0], q[1], q[2]}, dual ? sA : Real(1)}};
+                const bool on_wall = walls(A, q) != 0;
                 for (int a = 0; a < n; ++a) {
-                    if (!((A >> a) & 1u)) continue;
+                    if (((A >> a) & 1u) == (dual ? 1u : 0u)) continue;
                     const Axis& g = ax[static_cast<std::size_t>(a)];
+                    const Rows& R = dual ? g.St : g.S;
                     std::vector<std::pair<std::array<int, 3>, Real>> next;
                     for (const auto& [e, w] : cols)
-                        for (const auto& [i, s] : g.S[static_cast<std::size_t>(q[a])]) {
+                        for (const auto& [i, s] : R[static_cast<std::size_t>(q[a])]) {
                             auto f = e;
                             f[static_cast<std::size_t>(a)] = i;
                             next.emplace_back(f, w * s / g.h);
                         }
                     cols = std::move(next);
                 }
-                for (int c = 0; c < ncomp; ++c) {
-                    const PetscInt row = E(A, q, c);
-                    for (const auto& [e, w] : cols) {
-                        gr.push_back(row);
-                        gc.push_back(gx(A, e[0], e[1], e[2], c));
-                        gv.push_back(w);
+                if (dual) {
+                    // Off the walls: columns are the dual cochain values of
+                    // the points; on them: the wall points themselves (Gw).
+                    for (int c = 0; c < ncomp; ++c) {
+                        const PetscInt row = E(A, q, c);
+                        for (const auto& [f, w] : cols) {
+                            if (on_wall) {
+                                wr.push_back(row);
+                                wc.push_back(E(A, f.data(), c));
+                                wv.push_back(w);
+                            } else {
+                                int e[3];
+                                element(A, f.data(), e);
+                                gr.push_back(row);
+                                gc.push_back(gx(A, e[0], e[1], e[2], c));
+                                gv.push_back(w);
+                            }
+                        }
+                    }
+                } else {
+                    for (int c = 0; c < ncomp; ++c) {
+                        const PetscInt row = E(A, q, c);
+                        for (const auto& [e, w] : cols) {
+                            gr.push_back(row);
+                            gc.push_back(gx(A, e[0], e[1], e[2], c));
+                            gv.push_back(w);
+                        }
                     }
                 }
                 if (!need_metric) return;
@@ -903,6 +961,10 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
         }
         I.G = coo_matrix(comm, nE, nx, gr, gc, gv, MATAIJ);
         I.T = coo_matrix(comm, nE, nE, tr, tc, tv, MATAIJ);
+        if (dual) {
+            I.Gw = coo_matrix(comm, nE, nE, wr, wc, wv, MATAIJ);
+            for (int a = 0; a < n; ++a) dual_reads_ = dual_reads_ || (cross && !ax[static_cast<std::size_t>(a)].periodic);
+        }
         PetscInt r0 = 0;
         DECLIB_PETSC(MatGetOwnershipRange(I.G, &r0, nullptr));
         if (r0 != E.rstart()) throw Error("HodgeStar: the collocation points are not numbered in rank order");
@@ -950,7 +1012,12 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
         }
         VecDestroy(&Hv);
         DECLIB_PETSC(MatCreateVecs(I.G, &I.signs, nullptr));
-        galerkin_row_signs(I.ydm, Complex::Primal, I.k, I.ncomp, I.signs);
+        // The Mass star from the primal side is s M; from the dual side
+        // (-1)^{k(n-k)} s M~, the sign of the dual source cells.
+        if (dual)
+            galerkin_row_signs(I.ydm, Complex::Dual, n - I.k, I.ncomp, I.signs);
+        else
+            galerkin_row_signs(I.ydm, Complex::Primal, I.k, I.ncomp, I.signs);
         DECLIB_PETSC(MatCreateVecs(I.G, nullptr, &I.wg));
         DECLIB_PETSC(VecDuplicate(I.wg, &I.wt));
     }
@@ -966,7 +1033,110 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
         DECLIB_PETSC(DMRestoreGlobalVector(ydm, &v));
     }
 
-    if (parts & Forward) {
+    if (dual) {
+        // The wall points along A carry the natural data of the dual form
+        // (layout of xdm); Gw holds the sign of the stratum, as G~.
+        const auto dl = stag::detail::local_layout(xdm);
+        const auto dsl = stag::detail::slots_of(xdm, n);
+        for (const unsigned A : masks) {
+            const Scalar sign = 1;
+            const int si = stag::detail::stratum_index(A, n);
+            for_box(E.box(A), [&](const int* q) {
+                if (walls(A, q) == 0) return;
+                int e[3];
+                element(A, q, e);
+                for (int c = 0; c < ncomp; ++c) {
+                    I.face_e.push_back(E(A, q, c) - E.rstart());
+                    I.face_y.push_back(dl.index(e[0], e[1], e[2], dsl.s[si][c]));
+                    I.face_s.push_back(sign);
+                }
+            });
+        }
+        // The data part of the mass matrix, L = G~^T (H T~) Gw J: its
+        // transpose has the wall points as rows, emitted by their owners
+        // (whose ghosted local vectors hold the natural data).
+        if (need_mass) {
+            Mat HTG, Lt;
+            DECLIB_PETSC(MatMatMult(I.HT, I.G, MAT_INITIAL_MATRIX, PETSC_DEFAULT, &HTG));
+            DECLIB_PETSC(MatTransposeMatMult(I.Gw, HTG, MAT_INITIAL_MATRIX, PETSC_DEFAULT, &Lt));
+            MatDestroy(&HTG);
+            for (std::size_t t = 0; t < I.face_e.size(); ++t) {
+                const PetscInt row = E.rstart() + I.face_e[t];
+                PetscInt nc = 0;
+                const PetscInt* cols = nullptr;
+                const PetscScalar* v = nullptr;
+                DECLIB_PETSC(MatGetRow(Lt, row, &nc, &cols, &v));
+                for (PetscInt j = 0; j < nc; ++j) {
+                    if (v[j] == PetscScalar(0)) continue;
+                    lift_.rows.push_back(cols[j]);
+                    lift_.cols.push_back(I.face_y[t]);
+                    lift_.vals.push_back(v[j] * I.face_s[t]);
+                }
+                DECLIB_PETSC(MatRestoreRow(Lt, row, &nc, &cols, &v));
+            }
+            MatDestroy(&Lt);
+            int any = lift_.vals.empty() ? 0 : 1;
+            DECLIB_PETSC(MPI_Allreduce(MPI_IN_PLACE, &any, 1, MPI_INT, MPI_MAX, comm));
+            lift_.any = any != 0;
+        }
+        if (parts & Forward) {
+            I.dual_forward = true;
+            // S_int along each axis of A, on the points of stratum A off the
+            // walls along A (the cell centres: point j holds edge j - 1 on a
+            // bounded axis).
+            const Scalar sigma = (k * (n - k)) % 2 ? -1 : 1;
+            for (const unsigned A : masks) {
+                Impl::Stratum st;
+                st.A = A;
+                std::vector<PetscInt> idx;
+                for_box(E.box(A), [&](const int* q) {
+                    if (walls(A, q) != 0) return;
+                    for (int c = 0; c < ncomp; ++c) idx.push_back(E(A, q, c));
+                });
+                DECLIB_PETSC(ISCreateGeneral(comm, static_cast<PetscInt>(idx.size()), idx.data(), PETSC_COPY_VALUES,
+                                             &st.is));
+                for (int a = 0; a < n; ++a) {
+                    if (!((A >> a) & 1u)) continue;
+                    const Axis& g = ax[static_cast<std::size_t>(a)];
+                    std::vector<PetscInt> sr, sc;
+                    std::vector<PetscScalar> sv;
+                    for_box(E.box(A), [&](const int* q) {
+                        if (walls(A, q) != 0) return;
+                        for (const auto& [i, w] : g.S[static_cast<std::size_t>(q[a])]) {
+                            int j[3] = {q[0], q[1], q[2]};
+                            j[a] = g.periodic ? i : i + 1;
+                            for (int c = 0; c < ncomp; ++c) {
+                                sr.push_back(E(A, q, c));
+                                sc.push_back(E(A, j, c));
+                                sv.push_back(w);
+                            }
+                        }
+                    });
+                    Mat Sa = coo_matrix(comm, nE, nE, sr, sc, sv, MATAIJ);
+                    Impl::Solve sol;
+                    sol.axis = a;
+                    sol.lo = g.ilo;
+                    sol.hi = g.ihi;
+                    sol.terms = g.iterms;
+                    DECLIB_PETSC(MatCreateSubMatrix(Sa, st.is, st.is, MAT_INITIAL_MATRIX, &sol.S));
+                    MatDestroy(&Sa);
+                    st.solves.push_back(sol);
+                }
+                I.strata.push_back(st);
+                // Where the points off the walls go in x (layout of ydm).
+                for_box(E.box(A), [&](const int* q) {
+                    if (walls(A, q) != 0) return;
+                    int e[3];
+                    element(A, q, e);
+                    for (int c = 0; c < ncomp; ++c) {
+                        I.int_e.push_back(E(A, q, c) - E.rstart());
+                        I.int_y.push_back(gy(A, e[0], e[1], e[2], c) - y0);
+                        I.int_s.push_back(sigma);
+                    }
+                });
+            }
+        }
+    } else if (parts & Forward) {
         I.forward = true; // R = T G, applied factored
         // S~ along each axis, on the points of the strata that do not span it.
         for (int b = 0; b < n; ++b) {
@@ -1001,6 +1171,9 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
                 }
                 Impl::Solve sol;
                 sol.axis = b;
+                sol.lo = g.lo;
+                sol.hi = g.hi;
+                sol.terms = g.terms;
                 DECLIB_PETSC(MatCreateSubMatrix(Sb, it->is, it->is, MAT_INITIAL_MATRIX, &sol.S));
                 it->solves.push_back(sol);
             }
@@ -1108,6 +1281,7 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
     to_kokkos(I.G);
     to_kokkos(I.T);
     to_kokkos(I.HT);
+    to_kokkos(I.Gw);
     for (auto& st : I.strata)
         for (auto& sol : st.solves) to_kokkos(sol.S);
     // Vectors of the points (left) and of the cochains (right) to match.
@@ -1168,6 +1342,13 @@ void CollocationOperators::mass_diagonal(Vec d, bool row_signs) const
         DECLIB_PETSC(VecCopy(I.diag, d));
 }
 
+void CollocationOperators::row_signs(Vec d) const
+{
+    const Impl& I = *impl_;
+    if (!I.signs) throw Error("CollocationOperators: the mass matrix was not built");
+    DECLIB_PETSC(VecCopy(I.signs, d));
+}
+
 void CollocationOperators::forward(Vec x, Vec y, Vec ylocal) const
 {
     const Impl& I = *impl_;
@@ -1183,7 +1364,7 @@ void CollocationOperators::forward(Vec x, Vec y, Vec ylocal) const
         DECLIB_PETSC(VecGetSubVector(e, s.is, &v));
         for (const auto& sol : s.solves) {
             const Axis& g = I.ax[static_cast<std::size_t>(sol.axis)];
-            chebyshev(sol.S, v, g.lo, g.hi, g.terms, false);
+            chebyshev(sol.S, v, sol.lo, sol.hi, sol.terms, false);
             DECLIB_PETSC(VecScale(v, g.h));
         }
         DECLIB_PETSC(VecRestoreSubVector(e, s.is, &v));
@@ -1231,7 +1412,7 @@ void CollocationOperators::forward_transpose(Vec y, Vec ylocal, Vec x) const
         DECLIB_PETSC(VecGetSubVector(e, s.is, &v));
         for (const auto& sol : s.solves) {
             const Axis& g = I.ax[static_cast<std::size_t>(sol.axis)];
-            chebyshev(sol.S, v, g.lo, g.hi, g.terms, true);
+            chebyshev(sol.S, v, sol.lo, sol.hi, sol.terms, true);
             DECLIB_PETSC(VecScale(v, g.h));
         }
         DECLIB_PETSC(VecRestoreSubVector(e, s.is, &v));
@@ -1244,6 +1425,90 @@ void CollocationOperators::forward_transpose(Vec y, Vec ylocal, Vec x) const
         VecDestroy(&g);
     }
     VecDestroy(&e);
+}
+
+void CollocationOperators::dual_forward(Vec y, Vec ylocal, Vec x) const
+{
+    const Impl& I = *impl_;
+    if (!I.dual_forward) throw Error("CollocationOperators: the dual-side star was not built");
+    Vec g, e;
+    DECLIB_PETSC(MatCreateVecs(I.G, nullptr, &g));
+    DECLIB_PETSC(VecDuplicate(g, &e));
+    DECLIB_PETSC(MatMult(I.G, y, g));
+    if (ylocal) {
+        // The natural data at the wall points, then S~ along the other axes.
+        DECLIB_PETSC(VecSet(e, 0));
+        PetscScalar* ea;
+        const PetscScalar* la;
+        DECLIB_PETSC(VecGetArray(e, &ea));
+        DECLIB_PETSC(VecGetArrayRead(ylocal, &la));
+        for (std::size_t t = 0; t < I.face_e.size(); ++t) ea[I.face_e[t]] = I.face_s[t] * la[I.face_y[t]];
+        DECLIB_PETSC(VecRestoreArrayRead(ylocal, &la));
+        DECLIB_PETSC(VecRestoreArray(e, &ea));
+        DECLIB_PETSC(MatMultAdd(I.Gw, e, g, g));
+    }
+    DECLIB_PETSC(MatMult(I.T, g, e));
+    VecDestroy(&g);
+    for (const auto& s : I.strata) {
+        Vec v;
+        DECLIB_PETSC(VecGetSubVector(e, s.is, &v));
+        for (const auto& sol : s.solves) {
+            chebyshev(sol.S, v, sol.lo, sol.hi, sol.terms, false);
+            DECLIB_PETSC(VecScale(v, I.ax[static_cast<std::size_t>(sol.axis)].h));
+        }
+        DECLIB_PETSC(VecRestoreSubVector(e, s.is, &v));
+    }
+    const PetscScalar* ea;
+    PetscScalar* xa;
+    DECLIB_PETSC(VecGetArrayRead(e, &ea));
+    DECLIB_PETSC(VecGetArray(x, &xa));
+    for (std::size_t t = 0; t < I.int_e.size(); ++t) xa[I.int_y[t]] = I.int_s[t] * ea[I.int_e[t]];
+    DECLIB_PETSC(VecRestoreArray(x, &xa));
+    DECLIB_PETSC(VecRestoreArrayRead(e, &ea));
+    VecDestroy(&e);
+}
+
+void CollocationOperators::dual_forward_transpose(Vec x, Vec y, Vec ylocal) const
+{
+    const Impl& I = *impl_;
+    if (!I.dual_forward) throw Error("CollocationOperators: the dual-side star was not built");
+    Vec e, g;
+    DECLIB_PETSC(MatCreateVecs(I.G, nullptr, &e));
+    DECLIB_PETSC(VecDuplicate(e, &g));
+    DECLIB_PETSC(VecSet(e, 0));
+    {
+        PetscScalar* ea;
+        const PetscScalar* xa;
+        DECLIB_PETSC(VecGetArray(e, &ea));
+        DECLIB_PETSC(VecGetArrayRead(x, &xa));
+        for (std::size_t t = 0; t < I.int_e.size(); ++t) ea[I.int_e[t]] = I.int_s[t] * xa[I.int_y[t]];
+        DECLIB_PETSC(VecRestoreArrayRead(x, &xa));
+        DECLIB_PETSC(VecRestoreArray(e, &ea));
+    }
+    for (const auto& s : I.strata) {
+        Vec v;
+        DECLIB_PETSC(VecGetSubVector(e, s.is, &v));
+        // (S_1^{-1} ... S_m^{-1})^T = S_m^{-T} ... S_1^{-T}; the factors act on different axes and commute.
+        for (const auto& sol : s.solves) {
+            chebyshev(sol.S, v, sol.lo, sol.hi, sol.terms, true);
+            DECLIB_PETSC(VecScale(v, I.ax[static_cast<std::size_t>(sol.axis)].h));
+        }
+        DECLIB_PETSC(VecRestoreSubVector(e, s.is, &v));
+    }
+    DECLIB_PETSC(MatMultTranspose(I.T, e, g));
+    DECLIB_PETSC(MatMultTranspose(I.G, g, y));
+    if (ylocal) {
+        DECLIB_PETSC(MatMultTranspose(I.Gw, g, e));
+        const PetscScalar* ea;
+        PetscScalar* la;
+        DECLIB_PETSC(VecGetArrayRead(e, &ea));
+        DECLIB_PETSC(VecGetArray(ylocal, &la));
+        for (std::size_t t = 0; t < I.face_e.size(); ++t) la[I.face_y[t]] += I.face_s[t] * ea[I.face_e[t]];
+        DECLIB_PETSC(VecRestoreArray(ylocal, &la));
+        DECLIB_PETSC(VecRestoreArrayRead(e, &ea));
+    }
+    VecDestroy(&e);
+    VecDestroy(&g);
 }
 
 Mat CollocationOperators::pairing(MatType type) const

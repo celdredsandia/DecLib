@@ -35,11 +35,22 @@ inline HodgeOptions mass_options(const FormSpace& V, HodgeOptions o, const char*
 // P_{k-1}^T d~ = +- d^T P_k^T the nested star^{-1} d star is
 // M_{k-1}^{-1} d^T M_k, which the Mass stars give with one solve (none for
 // 1-forms) and without applying the pairing and its inverse.
+//
+// The same holds on the dual complex when both pairs carry the metric on the
+// dual side (HodgeOptions::sparse_from): the codifferential of dual-hosted
+// forms is then M~^{-1} d~^T M~. With the two pairs on different sides, or
+// the metric on the other complex, the nested cross-paired stars are kept.
 inline HodgeOptions codifferential_options(const FormSpace& V, HodgeOptions o)
 {
-    if (o.scheme == HodgeScheme::Collocation && o.collocation_variant == CollocationVariant::CrossPaired &&
-        V.cells().complex == Complex::Primal)
-        o.collocation_variant = CollocationVariant::Mass;
+    if (o.scheme != HodgeScheme::Collocation || o.collocation_variant != CollocationVariant::CrossPaired) return o;
+    const int n = V.manifold().dimension();
+    const Complex c = V.cells().complex;
+    const int k = V.type().degree;
+    // Primal k_s-cells of the pair of V and of the pair of d star V.
+    const int ks = c == Complex::Primal ? k : n - k;
+    const int ks2 = c == Complex::Primal ? k - 1 : n - k + 1;
+    if (ks2 < 0 || ks2 > n) return o;
+    if (o.sparse_source(ks, n) == c && o.sparse_source(ks2, n) == c) o.collocation_variant = CollocationVariant::Mass;
     return o;
 }
 

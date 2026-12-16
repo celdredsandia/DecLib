@@ -253,12 +253,25 @@ codifferential is `M^{-1} d^T M`; scalar and tensor materials. Open:
   `M` of the reference grid would be a better preconditioner (the same
   open item as the MGD mass inverse on maps); the assembly loops
   themselves (0.4 to 1.9 s in 3D at 24 cells) are host code.
-- Collocation star with the metric on the dual side (`sparse_from = Dual`,
-  which throws today), so that dual-sourced stars such as twisted 2 to
-  straight 1 for 3D Maxwell are sparse plus a pairing polynomial instead of
-  a CG solve with `M`, and the same for the order-2 `MetricAveraged`
-  star: plan `plans/TODO-dual-collocation-star.md`, decided by Chris
-  2026-12-16 (section J).
+- Collocation star with the metric on the dual side: plan
+  `plans/TODO-dual-collocation-star.md`, decided by Chris 2026-12-16
+  (section J). The star itself (`sparse_from = Dual`, `Averaged`, scalar
+  materials, both variants, periodic and walls) is done. Left: the order-2
+  `MetricAveraged` dual side (step 3); `MetricStencil::Collocated` and
+  `Split` on `kappa~` and tensor materials on the dual side, which throw
+  `TypeError` today, the Maxwell test and example, and the cost tables of
+  the theory page (step 4).
+- Dual-side collocation star with walls, a known limit (Chris chose to
+  build it and document it, 2026-12-16): the star is symmetric in the cross
+  pairing only through the interior rows of the pairing, while the
+  summation-by-parts norm gives the wall points weight. So a scheme that
+  mixes the two sides and relies on the adjointness of `d` and `d~` through
+  the full pairing (Maxwell with `H` on the primal side and `E` on the dual
+  side) is not energy-conserving with walls at orders 4 and 6 (complex
+  eigenvalues, eigenvalue rates 2.1 to 2.9); periodic grids and order 2
+  are exact. Tables with zero wall weight fix the energy but make the
+  eigenvalues first order (`tools/studies/cross-paired-collocation/FINDINGS.md`,
+  section 7.6). An energy-conserving high-order closure is open.
 - Collocation star with walls: the edge and corner values of the natural
   data (written by the forward star, read by the pairing) are not seen by
   `Form::boundary_values()` or the boundary form space, and only

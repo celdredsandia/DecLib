@@ -1053,7 +1053,8 @@ def cpp_collocation():
     P("// integrals to vertex values, row = vertex), the interpolations between")
     P("// vertices and points (to_points: row = point, the low wall, the cell centres,")
     P("// the high wall; to_vertices: row = vertex), with Hc to_points = (Hn")
-    P("// to_vertices)^T, and the Chebyshev iteration for S~. Wall rows hold the low")
+    P("// to_vertices)^T, and the Chebyshev iterations for S~ and for S_int (the rows of")
+    P("// S at the cell centres, square; the star with the metric on the dual side). Wall rows hold the low")
     P("// wall (columns from the wall); the high wall mirrors them, M[R - 1 - j][C - 1 - i]")
     P("// = M[j][i] on an R x C matrix. Interior rows hold M[j][j + o] at o = -radius..radius.")
     P("#pragma once")
@@ -1090,6 +1091,9 @@ def cpp_collocation():
     P("    Real dual_max = 1;")
     P("    int dual_terms = 0;          ///< its number of terms")
     P("    int min_cells = 0;           ///< smallest number of cells of a bounded axis")
+    P("    Real interior_min = 1;       ///< interval of the Chebyshev iteration for S_int, the rows of S at")
+    P("    Real interior_max = 1;       ///< the N cell centres (the dual-side star solves with it)")
+    P("    int interior_terms = 0;      ///< its number of terms")
     P("};")
     P()
     P("namespace collocation_tables {")
@@ -1118,7 +1122,7 @@ def cpp_collocation():
                 I = t[key + "_interior"]
                 P(f"inline constexpr Scalar {name}_{key}_interior[{len(I)}] = {{"
                   + ", ".join(cpp_number(to_fraction(v, 10 ** 5)) for v in I) + "};")
-            walls[(layout, order)] = (t, dual_chebyshev(order, layout))
+            walls[(layout, order)] = (t, dual_chebyshev(order, layout), interior_chebyshev(order, layout)[:3])
     P("} // namespace collocation_tables")
     P()
     P("// The stencils of order 4 or 6 on a periodic axis; empty for any other order.")
@@ -1140,7 +1144,7 @@ def cpp_collocation():
     P("    using namespace collocation_tables;")
     for layout in LAYOUTS:
         for order in ORDERS:
-            t, (lo, hi, m) = walls[(layout, order)]
+            t, (lo, hi, m), (ilo, ihi, im) = walls[(layout, order)]
             name = f"{layout}_{order}"
             bands = []
             for key in ("dual", "to_points", "to_vertices"):
@@ -1152,7 +1156,8 @@ def cpp_collocation():
             P(f"                {bands[1]},")
             P(f"                {bands[2]},")
             P(f"                {cpp_number(Fraction(lo).limit_denominator(10 ** 4))}, {cpp_number(Fraction(hi).limit_denominator(10 ** 4))}, {m}, "
-              f"{t['min_cells']}}};")
+              f"{t['min_cells']}, {cpp_number(Fraction(ilo).limit_denominator(10 ** 4))}, "
+              f"{cpp_number(Fraction(ihi).limit_denominator(10 ** 4))}, {im}}};")
     P("    return {};")
     P("}")
     P()
