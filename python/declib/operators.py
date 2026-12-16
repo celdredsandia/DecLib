@@ -3792,6 +3792,129 @@ class LieDerivative(NonlinearOperator):
         return self._impl.name()
 
 
+class SkewInflow(enum.Enum):
+    """How :class:`SkewLieDerivative` takes inflow data on non-periodic grids. Mirror of :cpp:enum:`declib::SkewInflow`."""
+
+    SAT = "sat"
+    """A simultaneous-approximation-term penalty toward the data."""
+    STRONG = "strong"
+    """The inflow unknowns are set to the data (:meth:`SkewLieDerivative.impose_inflow`)."""
+
+
+class SkewLieDerivative(NonlinearOperator):
+    """The skew-symmetric split form of the centered Lie derivative, conserving :math:`\\tfrac12 \\langle \\alpha, \\star \\alpha \\rangle`.
+
+    Mirror of :cpp:class:`declib::SkewLieDerivative`. With :math:`A` the
+    centered :math:`L_X` and :math:`M` the diagonal Hodge star it is
+    :math:`S = \\tfrac12 (A - M^{-1} A^\\dagger M)`, skew in the energy inner
+    product. On a grid with a non-periodic axis (primal-hosted scalar
+    0-forms only) the exterior values of :math:`\\alpha` are extrapolated
+    linearly from inside, and the inflow data :math:`g` (the exterior values
+    of :math:`\\alpha` on the cells in the boundary, see
+    :meth:`~declib.forms.Form.set_exterior_values`) enter by an SBP-SAT
+    penalty (``SkewInflow.SAT``) or are imposed strongly with
+    :meth:`impose_inflow` (``SkewInflow.STRONG``). The operator is affine in
+    :math:`\\alpha`; :meth:`jacobian` is its linear part and its derivatives
+    in the inflow data are exact, so as an :class:`~declib.composed.Expr`
+    node behind :func:`~declib.composed.with_exterior_values` the data are a
+    differentiable input. The boundary closure is assembled at creation, so
+    ``X`` must not change afterwards: build a new operator instead.
+
+    Parameters
+    ----------
+    X : Form
+        The vector field, a twisted scalar :math:`(n-1)`-form (with exterior
+        values on a non-periodic grid, for the velocity at the boundary).
+    space : FormSpace
+        Space of :math:`k`-forms (any degree on a periodic grid).
+    scheme : ExtrusionScheme, optional
+        The interior product scheme of :math:`A`; centered by default.
+    inflow : SkewInflow, default SkewInflow.SAT
+        The inflow treatment.
+    """
+
+    def __init__(self, X: Form, space: FormSpace, scheme: ExtrusionScheme | None = None,
+                 inflow: SkewInflow = SkewInflow.SAT):
+        scheme = ExtrusionScheme(Reconstruction.CENTERED) if scheme is None else scheme
+        self.scheme = scheme
+        self._X = X
+        self._skew = _core.SkewLieDerivative(X._impl, space._impl, *scheme._args(), SkewInflow(inflow).value)
+        self._core = _CoreNonlinear(space, space, self._skew.as_nonlinear())
+        self._impl = self._core._impl
+        self.domain = self.range = space
+
+    @property
+    def name(self) -> str:
+        """Name used in error messages."""
+        return self._core.name
+
+    def apply(self, x: Form, y: Form) -> None:
+        """Compute :math:`y = L x` (reading the exterior values of ``x`` on a non-periodic grid)."""
+        self._core.apply(x, y)
+
+    def jacobian(self, x: Form) -> LinearOperator:
+        """The linear part, the same at every ``x``."""
+        return self._core.jacobian(x)
+
+    def apply_jacobian(self, x: Form, v: Form, y: Form) -> None:
+        """:math:`y = L_0 v` with the linear part :math:`L_0`."""
+        self._core.apply_jacobian(x, v, y)
+
+    def apply_jacobian_transpose(self, x: Form, w: Form, z: Form) -> None:
+        """:math:`z = L_0^T w`."""
+        self._core.apply_jacobian_transpose(x, w, z)
+
+    @property
+    def inflow(self) -> SkewInflow:
+        """The inflow treatment."""
+        return SkewInflow(self._skew.inflow())
+
+    @property
+    def bounded(self) -> bool:
+        """True if the grid has a non-periodic axis (and so a boundary closure)."""
+        return self._skew.bounded()
+
+    @property
+    def linear(self) -> LinearOperator:
+        """The linear part as an operator (also :meth:`jacobian` at every point)."""
+        return _Wrapped(self.domain, self.range, self._skew.linear())
+
+    def boundary_form(self) -> Form:
+        """The diagonal boundary form :math:`B` as a new form: :math:`B_{ii}` on the cells in the boundary
+        (negative on inflow cells), zero elsewhere."""
+        return Form._from_impl(self.domain, self._skew.boundary_form())
+
+    def inflow_cells(self) -> Form:
+        """A new form, 1 on the inflow cells (:math:`B_{ii} < 0`) and 0 elsewhere."""
+        return Form._from_impl(self.domain, self._skew.inflow_cells())
+
+    def impose_inflow(self, alpha):
+        """Set the inflow cells of ``alpha`` to its inflow data (its exterior values there, or zero).
+
+        For ``SkewInflow.STRONG``; does nothing on a periodic grid. On a
+        :class:`~declib.forms.Form` it works in place and returns ``None``;
+        on an :class:`~declib.composed.Expr` it returns the node
+        :func:`~declib.composed.impose_inflow`, affine in ``alpha`` and its
+        exterior values.
+        """
+        from declib.composed import Expr, impose_inflow
+
+        if isinstance(alpha, Expr):
+            return impose_inflow(self, alpha)
+        self._skew.impose_inflow(alpha._impl)
+        return None
+
+    def boundary_energy_rate(self, alpha: Form) -> float:
+        """The boundary terms of :math:`\\frac{d}{dt} \\tfrac12 \\langle \\alpha, M \\alpha \\rangle` under
+        :math:`\\dot\\alpha = -L\\alpha`, with :math:`M` taken positive.
+
+        For ``SkewInflow.SAT`` the whole rate (outflow loss, inflow of the
+        data's energy and the dissipative penalty); for ``SkewInflow.STRONG``
+        the outflow loss and the energy flux of the data. Zero on a periodic grid.
+        """
+        return self._skew.boundary_energy_rate(alpha._impl)
+
+
 class DensityWeightedVelocity:
     """The velocity flux :math:`X = F / \\bar\\rho` of a mass flux :math:`F` and a density :math:`\\rho`.
 

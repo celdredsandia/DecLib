@@ -1,4 +1,4 @@
-"""Bound-preserving limiters of the extrusion interior product from Python (serial)."""
+"""Bound-preserving limiters of the extrusion interior product from Python."""
 
 import numpy as np
 import pytest
@@ -7,6 +7,7 @@ import declib as dl
 
 from test_composed import check_nonlinear
 from test_contract import check_linear, manifold, random_form
+from parallel import gather, owned_range
 
 
 def setup(N=48):
@@ -18,8 +19,9 @@ def setup(N=48):
 
 
 def step_form(V, values):
+    """The form of the cell averages ``values`` (one per cell of the whole 1D grid)."""
     f = V.zeros()
-    f.vec.setArray(np.asarray(values, dtype=float) / V.local_size)
+    f.vec.setArray(np.asarray(values, dtype=float)[owned_range(f)] / V.global_size)
     return f
 
 
@@ -36,7 +38,7 @@ def test_scheme_names_and_options():
 @pytest.mark.parametrize("ratio", list(dl.RatioBounds))
 def test_bounds_and_contract(ratio):
     M, V, X = setup()
-    n = V.local_size
+    n = V.global_size
     x = (np.arange(n) + 0.5) / n
     inside = (x > 0.3) & (x < 0.6)
     rho = step_form(V, np.where(inside, 1.0, 1e-10))
@@ -55,7 +57,7 @@ def test_bounds_and_contract(ratio):
         Ls.apply(s, ks)
         rho.axpy(-dt, kr)
         s.axpy(-dt, ks)
-        r, q = rho.to_numpy(), s.to_numpy()
+        r, q = gather(rho), gather(s)
         assert r.min() >= -1e-14
         assert (q - 0.2 * r).min() >= -1e-13
         assert (5.0 * r - q).min() >= -1e-13

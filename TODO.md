@@ -824,12 +824,13 @@ Done when: WENO5 measures fifth order for every degree in
   their stencils.
 - `fiber_map`, like `layout_identity`, checks the numbers of cells, not
   that the two spaces number them alike.
-- Operators `frozen_apply` does not lower to a differentiable node (other
-  than the linearizations of an interior product, `vector_field_jacobian()`,
-  and compositions, sums, scalings, transposes and pairing adjoints of
-  them with operators that read no forms; and those with a reference
-  state, a face bound or mixing ratio on blocks or exterior values in their
-  coefficients) keep coefficients without a derivative. Its copy records live in a process-wide map keyed by the held
+- `frozen_apply`: operators it does not lower to a differentiable node (anything
+  but the linearizations of an interior product, `vector_field_jacobian()`,
+  and compositions, sums, scalings, transposes and pairing adjoints of them
+  with operators that read no forms; and those with a reference state, a
+  face bound or mixing ratio on blocks or exterior values in their
+  coefficients) keep coefficients without a
+  derivative. Its copy records live in a process-wide map keyed by the held
   form's address and are never removed.
 
 ## Boundary data in graphs
@@ -848,8 +849,6 @@ Done when: WENO5 measures fifth order for every degree in
   circulation tendency, with the open-edge PV flux), with per-wall
   transposes. Wanted when a model uses them (the curl-form shallow water
   plan of GEMINA-DEC).
-- `SkewLieDerivative` has no Python binding, so `impose_inflow` has no
-  Python mirror.
 
 ## Safeguarded Anderson iteration
 

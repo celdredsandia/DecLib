@@ -118,13 +118,14 @@ target_link_libraries(declib_well_balanced_study PRIVATE DecLib::declib GTest::g
 # Extra flags for mpiexec, e.g. --oversubscribe on small machines.
 set(DECLIB_MPIEXEC_PREFLAGS "" CACHE STRING "Flags passed to mpiexec before the test executable")
 separate_arguments(_declib_preflags UNIX_COMMAND "${DECLIB_MPIEXEC_PREFLAGS}")
-foreach(np 1 2 4)
-  add_test(NAME declib_tests_np${np}
-           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} ${_declib_preflags}
-                   $<TARGET_FILE:declib_tests>)
-  set_tests_properties(declib_tests_np${np} PROPERTIES PROCESSORS ${np}
-                       ENVIRONMENT "OMP_NUM_THREADS=1;OMP_PROC_BIND=false")
-endforeach()
+# Each GoogleTest suite on 1, 2 and 4 ranks is its own CTest entry
+# (declib_tests_np<N>/<Suite>), so `ctest -j 4` runs suites side by side.
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/MpiGTestSuites.cmake)
+# Contract and FrozenExtrusion take most of the test time (Contract: 25-40 min
+# on one rank in CI), so they run as GoogleTest shards.
+add_mpi_gtest_suites(declib_tests PREFIX declib_tests RANKS 1 2 4 PREFLAGS ${_declib_preflags}
+                     ENVIRONMENT "OMP_NUM_THREADS=1" "OMP_PROC_BIND=false" LABELS unit
+                     SHARDS Contract=8 FrozenExtrusion=3)
 
 # find_package(DecLib) from a separate project, against an install prefix and
 # against this build tree. Each builds and runs examples/quickstart.cpp.

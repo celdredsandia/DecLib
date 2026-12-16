@@ -85,6 +85,7 @@ __all__ = [
     "sum_of",
     "component",
     "tangent",
+    "impose_inflow",
     "with_boundary_values",
     "with_essential_values",
     "with_exterior_values",
@@ -1086,6 +1087,52 @@ def with_exterior_values(x: Expr, data: Expr) -> Expr:
     return Expr._make(_core.expr_with_exterior_values(x._impl, data._impl), x.space, x._refs + data._refs)
 
 
+def impose_inflow(L, alpha: Expr) -> Expr:
+    """``alpha`` with its inflow cells set to its inflow data, for a ``SkewInflow.STRONG`` :class:`~declib.operators.SkewLieDerivative` ``L``.
+
+    Mirror of :cpp:func:`declib::impose_inflow`: write
+    ``impose_inflow(L, with_exterior_values(alpha, data))`` to make the data
+    a differentiable input. Affine in ``alpha`` and its exterior values.
+    """
+    return Expr._make(_core.expr_impose_inflow(L._skew, alpha._impl), alpha.space, alpha._refs + (L,))
+
+
+def frozen_apply(T: LinearOperator, coefficients: Sequence[tuple[Form, Expr]], w: Expr, name: str = "") -> Expr:
+    """The node :math:`T[p_0, \\dots, p_{k-1}]\\, w` of a linear operator whose coefficients are forms it holds by reference.
+
+    Mirror of :cpp:func:`declib::frozen_apply`. ``T`` reads the forms of
+    ``coefficients`` (a frozen Jacobian such as
+    :meth:`~declib.operators.LieDerivative.vector_field_jacobian` or
+    :meth:`~declib.operators.InteriorProduct.linearization`, built on
+    those forms); each pair is a held form and the expression whose value is
+    copied into it before every use, so the graph computes :math:`T` at its
+    own coefficients. Linear in ``w``. The coefficients are frozen (no exact
+    derivative in them, a Picard one with ``Linearization.APPROXIMATE``),
+    except for operators that are partial evaluations of differentiable
+    nodes: the linearizations of an interior product (which lower to the
+    frozen-extrusion node,
+    :meth:`~declib.operators.InteriorProduct.frozen_extrusion`),
+    :meth:`~declib.operators.LieDerivative.vector_field_jacobian`, and
+    compositions, sums, scalings, transposes and pairing adjoints of them
+    with operators that read no forms (such as ``d``), which become those
+    nodes of the coefficient expressions, differentiable in them. Keep the
+    held forms for the life of the graph.
+
+    Raises
+    ------
+    TypeError
+        If a coefficient expression is not in its form's space or ``w`` is
+        not in the domain of ``T``.
+    """
+    pairs = [(f._impl, e._impl) for f, e in coefficients]
+    impl = _core.expr_frozen_apply(T, pairs, w._impl, name)
+    # The graph holds the forms by reference: keep them, T and the inputs alive with it.
+    refs = w._refs + (T,) + tuple(f for f, _ in coefficients)
+    for _, e in coefficients:
+        refs += e._refs
+    return Expr._make(impl, T.range, refs)
+
+
 def with_boundary_values(x: Expr, g: Expr) -> Expr:
     """``x`` (hosted on the dual complex) with the natural boundary data ``g``, a form of its boundary space.
 
@@ -1211,23 +1258,6 @@ def derivative_quality(outputs: Expr | Sequence[Expr], leaves: Sequence[Expr], o
     """
     outs = [outputs] if isinstance(outputs, Expr) else list(outputs)
     return DerivativeQuality(_core.expr_derivative_quality([o._impl for o in outs], [l._impl for l in leaves], order))
-
-
-def frozen_apply(op, coefficients: Sequence[tuple[Form, Expr]], w: Expr, name: str = "") -> Expr:
-    r"""The node :math:`T(c)\, w` of a linear operator ``op`` that holds the forms ``c`` by reference.
-
-    Mirror of :cpp:func:`declib::frozen_apply`: ``coefficients`` pairs each form the operator holds with its
-    expression; before each use the node copies the expressions' values into the forms. The node is linear in
-    ``w``. Operators that are partial evaluations of differentiable nodes (the linearizations of an interior
-    product, ``LieDerivative.vector_field_jacobian``, and sums, products, scalings, transposes and pairing
-    adjoints of them with fixed operators such as ``d``) become those nodes of the coefficient expressions,
-    differentiable in them; for any other operator the coefficients have no derivative.
-    """
-    coef = [(f._impl, e._impl) for f, e in coefficients]
-    refs = (op,) + tuple(f for f, _ in coefficients) + w._refs
-    for _, e in coefficients:
-        refs += e._refs
-    return Expr._make(_core.frozen_apply(op._impl, coef, w._impl, name), op.range, refs)
 
 
 def _as_multi(space, x):

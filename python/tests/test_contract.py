@@ -1,5 +1,5 @@
 """The operator capability contract from Python: action, adjoint action,
-assembly, adjoint assembly, Jacobian and Jacobian adjoint (serial)."""
+assembly, adjoint assembly, Jacobian and Jacobian adjoint."""
 
 import math
 
