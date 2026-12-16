@@ -1066,6 +1066,110 @@ integrals over edges. It differs from the system above in three ways.
 The cross-paired MGD and collocation stars are the high-order counterpart
 of this construction on structured and mapped grids.
 
+### Which solves a scheme needs
+
+Beyond second order on a mapped or bounded grid, a symmetric star cannot
+be sparse in both directions of a primal-dual pair (the limit of second
+order), so every pair has a direction that is a solve. The two kinds of
+solve differ in cost:
+
+- $P^{-1}$ is metric-free and well conditioned (condition number about 2
+  to 4): a fixed Chebyshev polynomial for the collocation stars (12 or 13
+  terms on periodic axes, 25 to 34 with walls) and banded solves along each
+  axis for MGD. It needs no Krylov iterations and no global reductions, so
+  it behaves like a wide explicit stencil.
+- $M^{-1}$ carries the metric and is a conjugate gradient solve. Mass
+  matrices are well conditioned, but the iteration count depends on the map
+  and the material.
+
+A pair has a cheap direction and an expensive one, and which is which is
+set per pair by the side that carries the metric (`HodgeOptions::sparse_from`):
+
+| star | from the side carrying the metric | to it |
+|---|---|---|
+| `Mass` | sparse $M$ | CG with $M$ |
+| `CrossPaired` | sparse $M$, then $P^{-T}$ (or $P^{-1}$) | CG with $M$ |
+| `Pam`, `Full` (uniform) | sparse stencil | a solve with the stencil |
+| collocation, 0-forms | diagonal $M_0 = H\sqrt g$ | $M_0^{-1} P_0^T$: diagonal times sparse |
+
+The MGD stars accept either side for each pair. The collocation and `Sbp`
+stars carry the metric on the primal side only, but their 0-form stars are
+diagonal, so both directions of the 0-form pair are cheap.
+
+**Choosing the directions.** A model applies only a few stars, each in one
+direction. If the side carrying the metric is chosen per pair so that every
+direction the model applies is the cheap one, a time step needs sparse
+products and pairing solves only, with no metric-dependent solve. The
+inverse directions still exist, and the theory needs them: they give
+$\star\star = (-1)^{k(n-k)}$ and make the codifferential the adjoint of
+$d$. But the model never applies them. This works with the cross-paired
+stars, not with the mass stars alone. When two pairs carry the metric on
+different sides, the weighted numbers of one do not match the weighting
+the other expects, and the change between them is a pairing solve. That
+pairing solve is exactly what the cross-paired star contains. Mass stars
+with the metric on a single side lead instead to the finite element route,
+with $M^{-1}$ in the time step.
+
+**Maxwell in three dimensions** applies straight 2-forms to twisted
+1-forms ($b \mapsto \tilde h$) and twisted 2-forms to straight 1-forms
+($\tilde D \mapsto e$). With the MGD cross-paired stars, the metric is put
+on the primal side for the 2-form pair and on the dual side for the 1-form
+pair:
+
+$$
+\dot b = -\,d_1\,P_1^{-1} \tilde M_1\, \tilde D,
+\qquad
+\dot{\tilde D} = \tilde d\, P_2^{-T} M_2\, b - \tilde J,
+$$
+
+with $\tilde M_1$ the mass matrix of the dual 2-form basis. The energy
+$\tfrac12 \tilde D^T \tilde M_1 \tilde D + \tfrac12 b^T M_2 b$ is
+conserved exactly, by Identity 1. Gauss's law $\tilde d \tilde D =
+\tilde\rho$ holds with true dual-cell charges, and each step applies two
+sparse mass matrices and two pairing solves. The collocation stars cannot
+put the 1-form pair's metric on the dual side, so with them $e$ takes a CG
+solve with $M_1$, as in the staggered layout above.
+
+**TRiSK-type shallow water in two dimensions** applies twisted 2-forms to
+straight 0-forms ($h \mapsto \hat h$, and the Bernoulli functions) and
+straight 1-forms to twisted 1-forms ($u \mapsto F$), plus the kinetic
+energy. With the collocation stars, $\hat h = M_0^{-1} P_0^T h$ is
+diagonal times sparse, $F = P_1^{-T} M_1[\hat h]\, u$ is sparse followed by
+a pairing solve, and the Bernoulli functions and the conjugated edge
+products of the system above need only $M_0^{-1}$ (diagonal) and $P^{-1}$.
+So that system runs with no metric-dependent solve. With the MGD stars,
+the 0-form pair carries its metric on the dual side instead.
+
+**The one explicit corner.** The diagonal 0-form stars allow high order
+with no solve at all, for problems whose only inverted star is the 0-form
+one, for example $\ddot\phi = -M_0^{-1} d_0^T M_1 d_0\, \phi$. This is what
+curvilinear summation-by-parts wave codes do. The price is the mass-star
+reading of the dual side and the lower rates at walls (3 and 4). It does
+not extend to 1-form problems such as Maxwell, whose 1-form mass matrices
+are not diagonal. Sparse reduction stars would be explicit on maps too, but
+they are not symmetric.
+
+**Which star where.** For time-dependent models whose stars are applied in
+one direction each:
+
+- Uniform periodic grids: `Pam` or `Full`. All three properties hold, and
+  the default sparse directions (source cells spanning more axes) are the
+  ones Maxwell (straight 2 to twisted 1, twisted 2 to straight 1) and
+  TRiSK-type models (twisted 2 to straight 0, straight 1 to twisted 1)
+  apply, so a step is sparse stencils only.
+- Uniform grids with walls: every symmetric choice loses order in the wall
+  rows (`Pam` and `Full` 2, or 3 on the shifted layouts with Dirichlet
+  data; `Sbp` and collocation 3 and 4 for 0-forms, 2 and 3 in the maximum
+  norm for 1-forms), so the choice follows the degree the model's accuracy
+  depends on.
+- Stretched and mapped grids: the collocation cross-paired star for
+  two-dimensional TRiSK-type models (no metric-dependent solve, the
+  cheapest high-order star to build and apply, errors 20 to 30 percent
+  above MGD), and the MGD cross-paired star where a pair needs the metric
+  on the dual side, such as the 1-form pair of Maxwell in three dimensions.
+  `Pam` and `Full` fall to second order on stretched grids and throw on
+  maps.
+
 ### Summary
 
 | | linear parts (d, stars, pairings) | dual-cell data | nonlinear pointwise ops on dual quantities | extra cost of cross-paired |
