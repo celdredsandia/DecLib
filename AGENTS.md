@@ -69,7 +69,7 @@ export PKG_CONFIG_PATH=$PETSC_PREFIX/lib/pkgconfig
 export Kokkos_DIR=$PETSC_PREFIX/lib/cmake/Kokkos
 cmake -S . -B build -DCMAKE_CXX_COMPILER=mpicxx -DCMAKE_C_COMPILER=mpicc \
       -DDECLIB_BUILD_PYTHON=ON -DPython_EXECUTABLE=$(which python) \
-      -DDECLIB_MPIEXEC_PREFLAGS=--oversubscribe
+      -DDECLIB_MPIEXEC_PREFLAGS="--oversubscribe --bind-to none"
 cmake --build build -j
 ctest --test-dir build -j 4 --output-on-failure # C++ suites on 1, 2, 4 ranks + pytest + examples
 tools/test-summary.sh build                     # tests run/passed/skipped inside each CTest entry

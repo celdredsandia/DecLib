@@ -82,7 +82,7 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=mpicc -DCMAKE_CXX_COMPILER=mpicxx \
             -DDECLIB_BUILD_PYTHON=ON -DPython_EXECUTABLE="$(which python)" \
-            -DDECLIB_MPIEXEC_PREFLAGS=--oversubscribe -DDECLIB_ENABLE_HDF5=ON -DDECLIB_ENABLE_SLEPC=ON
+            -DDECLIB_MPIEXEC_PREFLAGS="--oversubscribe --bind-to none" -DDECLIB_ENABLE_HDF5=ON -DDECLIB_ENABLE_SLEPC=ON
 
       - name: Build
         run: cmake --build build -j

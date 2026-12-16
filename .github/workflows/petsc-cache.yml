@@ -134,7 +134,7 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=mpicc -DCMAKE_CXX_COMPILER=mpicxx \
             -DDECLIB_BUILD_PYTHON=ON -DPython_EXECUTABLE="$(which python)" \
-            -DDECLIB_MPIEXEC_PREFLAGS=--oversubscribe
+            -DDECLIB_MPIEXEC_PREFLAGS="--oversubscribe --bind-to none"
           cmake --build build -j
           ctest --test-dir build -j 4 --output-on-failure
           tools/test-summary.sh build

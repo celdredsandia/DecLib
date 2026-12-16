@@ -20,7 +20,9 @@ suites after every link of ``declib_tests`` (``--gtest_list_tests``) and
 writes the entries, so a new suite needs no CMake change. ``ctest -L np4``
 runs one rank count, ``ctest -R '/HodgeStar$'`` one suite on every rank
 count. Pass ``-DDECLIB_MPIEXEC_PREFLAGS=--oversubscribe`` on machines with
-fewer cores.
+fewer cores, and with OpenMPI add ``--bind-to none`` when running
+``ctest -j``: by default every ``mpiexec`` binds its ranks to the first
+cores, so entries running side by side would share them.
 
 ``test_contract.cpp`` and ``operator_contract.hpp``
    The capability contract: ``check_linear_contract`` compares the action
