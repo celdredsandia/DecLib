@@ -497,9 +497,9 @@ stars for the others: the two sides are different stars of the same order.
   and the only left inverse of `S` that is (the `Hc`-weighted least squares with the metric
   inside) is the primal-side star itself, a CG solve. The energy then picks up
   `<E, P_wall^T dD_wall>`, the normal part of `curl H` at the wall points times the wall
-  weight. Staggered SBP tables with zero wall weight do not exist (`Dc = Hc^-1 Q` needs
-  `Hc > 0` at the wall point; a search over blocks up to 7 x 12 found none with positive
-  weights), so the fix is not a table change within this family.
+  weight. (An earlier version of this section said that staggered SBP tables with zero wall
+  weight do not exist. That search divided by the zero weight and skipped every candidate;
+  such tables exist, see 7.6.)
 - **Order 2:** the wall points have zero weight (`Hc = 0` there, half cells), the dual-side
   star is symmetric in the full pairing, and with the dual cells of the wall edges removed from
   `D` the energy is conserved to round-off in 2D and 3D. The norm-adjoint wall rule ('b')
@@ -512,6 +512,54 @@ stars for the others: the two sides are different stars of the same order.
 Periodic 1.99 / 2.00 (`k = 1, 2`), symmetric. Walls with rule 'b': `k = 2` order 2, `k = 1`
 first order in the rows next to a wall (the half cells; second order in the middle), dual
 0-form Dirichlet problem 1.97. Positivity as on the primal side.
+
+### 7.6 A wall closure with zero weight at the wall points (`zero_wall.py`)
+
+Chris chose (J.12 (c)) to study a wall closure before building the dual side. The lead: SBP
+pairs whose wall points carry no weight (`Hc_wall = 0`) and no derivative (row 0 of `Q` is
+zero), as at order 2. Then `S` enters every pairing only through its interior rows `S_int`,
+and `Hc Dc + (Hn Dn)^T = B` still holds.
+
+- **Tables.** The conditions of `generate_sbp_star.conditions()` plus `Hc_0 = 0`, `Q[0, :] = 0`,
+  with the generator's floors (weights 0.05, smallest eigenvalue of `A` 0.1) and one more (real
+  parts of the eigenvalues of `S_int` and `S~` at least 0.25, for the Chebyshev solves):
+  UniformPrimal order 4 block 4 x 5 (1 free), UniformDual order 4 block 5 x 6, UniformPrimal
+  order 6 block 6 x 8. Stiffness 5.43 / 5.43 / 6.15, slightly below the generator's tables.
+  UniformDual order 6 has none up to 9 x 12 with the `S` floor; without it 8 x 10 meets the
+  other floors only with stiffness 484 (generator 6.16), so it is left out. The interpolations
+  follow the generator's rule with the wall point left out (row 0 of `Hc Ixc` zero,
+  `Ixc[0] = e_0`): degree `p - 1`, norm 1. `S_int` conditioning 1.3 / 7.9 / 5.1
+  (generator 1.2 / 3.7 / 1.6).
+- **Adjointness:** `P^T d~ + d^T P^T` vanishes with PEC walls in the full pairing to round-off
+  (generator tables: 8e-2 relative), as intended.
+- **Energy:** exact (0 to 2e-14, 2D and 3D, all three tables) once the dual-side star also
+  treats the PEC wall vertices symmetrically: the point values `g = G~ D` of the tangential
+  components at those vertices are replaced before the point stencil, either by zero
+  ('dual-pec') or by the values that make the tangential `E` vanish there, `(T~ g)_w = 0`
+  ('dual-schur', a Schur complement of `T~`, symmetric because `H T~` is). Then
+  `P mask star~ = G~^T mask (H T~)_schur mask G~` is symmetric whatever `S~` does at the wall.
+  Without it ('dual-kept') the energy still drifts (1e-4 to 5e-3). With the generator's tables
+  neither rule conserves energy.
+- **Accuracy: the energy-exact scheme converges at first order.** 2D TE cavity eigenvalues,
+  N = 12 to 32: 'dual-schur' 0.4 to 1.2 on all tables (error 5e-3 to 1e-2 at N = 32), against
+  'dual-kept' with the generator's tables 2.6 to 2.9 (not conservative) and the primal-side CG
+  3.8 to 7.5. 'dual-pec' and 'dual-schur' give the same eigenvalues to all digits: their
+  difference is a discrete gradient, which the curl removes. For a smooth PEC field the
+  'dual-schur' map `D -> E` is second order next to the walls ('dual-pec' O(1)), but the
+  eigenvalues follow the consistency of the whole operator, and the dual side is not
+  variational: the primal side's wall errors enter the eigenvalues squared, the dual side's
+  linearly.
+- **The new tables elsewhere** (`results-zero-wall.txt` B to D): middle rates unchanged, wall
+  rows 2 / 3 as before with errors 1 to 5 times larger; the primal-side TE eigenvalues
+  converge at 3.3 to 5.3 instead of 4.0 to 7.5; positivity margins of the dual side drop to
+  those of the primal side; scalar problems keep their rates (3 / 4) with errors up to 6 times
+  larger (the UniformPrimal order-4 dual-hosted problem is slightly better).
+- **Conclusion:** a zero-wall-weight closure removes the cause found in 7.4 and makes the
+  mixed-side Maxwell scheme energy-exact, but only at first-order eigenvalue accuracy, worse
+  than both today's non-conservative dual side and the primal-side CG. It is not worth
+  building. Open alternatives, not studied: a closure that keeps PEC in the dual cells'
+  integrals (a wall rule of `S~` that is local at the wall vertex is incompatible with degree
+  2 there, `c_1^2 = 0`), or the primal side for the pairs that touch PEC walls.
 
 ## References
 
@@ -554,6 +602,8 @@ Fetched or confirmed by search in this session unless marked (m), which are cite
 - `dual.py`, `results-dual.txt`: the metric on the dual side (section 7): tables, periodic and wall rates,
   natural data, positivity, dual-hosted problems, Maxwell energy and eigenvalues, order 2 (about 5 minutes
   per section, sections run separately: `python3 dual.py C`).
+- `zero_wall.py`, `results-zero-wall.txt`: SBP tables with zero weight at the wall points, the
+  energy-exact PEC rules of the dual side, and their accuracy (section 7.6; `python3 zero_wall.py E`).
 
 The three new scripts take `--quick` and run single-threaded in 10 to 30 minutes each
 (`OMP_NUM_THREADS=1`; threaded BLAS is much slower on these many small products).

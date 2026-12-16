@@ -254,8 +254,15 @@ bound of the user guide is measured again.
      adjointness of `d` and `d~` uses the full pairing, whose wall points
      carry the weight `Hc` of the SBP norm, and the dual-side star is
      symmetric only without them; no metric-free left inverse of `S` can
-     be symmetric in the full pairing, and SBP tables with zero wall
-     weight do not exist. This is J.12.
+     be symmetric in the full pairing. This is J.12.
+   - **Wall closure study** (J.12 (c), FINDINGS 7.6): SBP tables with zero
+     weight at the wall points exist (UniformPrimal 4 and 6, UniformDual
+     4; UniformDual 6 only very stiff). With them, and a symmetric rule
+     for the tangential point values at the PEC wall vertices inside the
+     dual-side star, the mixed-side Maxwell scheme conserves energy to
+     round-off in 2D and 3D, but its cavity eigenvalues converge only at
+     first order (today's non-conservative dual side 2.6 to 2.9, the
+     primal-side CG 3.8 to 7.5). Not worth building.
    - **Order 2** (B.7): the wall points have zero weight, the dual-side
      star is symmetric in the full pairing, and Maxwell with PEC walls
      conserves energy to round-off once the dual cells of the wall edges
@@ -542,5 +549,9 @@ as they were asked, with the decision first.
     of the primal cell is bounded (periodic Maxwell and the `k = 0` stars
     stay); (c) pause the library steps and study a wall closure first.
     Recommended: (a), with the restriction in the docs and `TODO.md`, and
-    the order-2 dual side everywhere.
+    the order-2 dual side everywhere. **Chris chose (c)** (2026-12-16).
+    Result (C.2, FINDINGS 7.6): an energy-exact closure exists (SBP tables
+    with zero wall weight plus a symmetric PEC rule in the dual-side
+    star) but its eigenvalues converge at first order, so it is not
+    built. Open again between (a) and (b); recommended (a).
 
