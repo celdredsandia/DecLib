@@ -514,6 +514,37 @@ $\tfrac{1}{384}[-7,\ 44,\ 310,\ 44,\ -7]$. `Full` uses the shorter
 $C^{(4)} = \tfrac{1}{24}[1,\ 22,\ 1]$, of the same order, and `Pam` uses
 the value at the centre.
 
+**The uniform limit of the collocation stars.** On a uniform periodic
+Cartesian grid every star of this page is a tensor product of
+one-dimensional circulant factors, one along each axis the source cell
+spans and one along each of the others, times the ratio of the measures.
+With the collocation stars of {ref}`using-the-stars`, $M = \prod_{a \in Q}
+D_a^2$ and $P = \prod_a D_a$ up to the measures, so:
+
+| star | along the source axes | along the other axes |
+|---|---|---|
+| collocation `CrossPaired`, $P^{-T} M$ | $D$ | $D^{-1}$ |
+| `Full` | $D$ | $C$ |
+| `Pam` | $D$ | $1$ |
+| collocation `Mass` (`Sbp`) | $D^2$ | $1$ |
+
+So `Full` is the uniform limit of the collocation cross-paired star with
+the exact point-to-integral map $D^{-1}$ replaced by its sparse truncation
+$C$. With $\theta = 2 - 2\cos\xi$ the symbols are
+$1 - \theta/24 + \theta^2/576 - \dots$ and $1 - \theta/24$, so the two
+agree to fourth order (on a smooth periodic function the difference falls
+by 15.3 and 15.8 per halving of $h$). For $n$-forms there are no other
+axes and the two are the same matrix. `Sbp` is the collocation mass star,
+walls included. `Pam` sits between the two collocation stars: the
+cross-paired factor along the source axes, the mass factor along the
+others, so it equals the cross-paired star for $n$-forms and the
+(diagonal) mass star for 0-forms. Neither MGD star has these limits: their
+factor along the other axes integrates the nodal functions, and the
+cross-paired MGD star differs from its reduction star by the projection
+error even on a uniform grid. At walls the families separate: `Pam` and
+`Full` truncate or use the closure blocks of the shifted layouts, the
+collocation stars use the summation-by-parts tables.
+
 ### The summation-by-parts variant
 
 The variant `Sbp` of the high-order star (see the user guide, "Summation-by-parts
