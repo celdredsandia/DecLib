@@ -78,8 +78,8 @@ order of the basis.
 
 The mass star and the projection star describe the same $(n-k)$-form in two
 bases of the dual space. The forms $W^*_j = \sum_l \tilde W_l (P^{-T})_{lj}$
-are biorthogonal to the primal basis, $\int W_i \wedge W^*_j = \delta_{ij}$
-(the algebraic dual basis of Jain et al., 2021), and
+are biorthogonal to the primal basis, $\int W_i \wedge W^*_j = \delta_{ij}$,
+and
 
 ```{math}
 \sum_j (S_M c)_j\, W^*_j = \sum_l (S_P c)_l\, \tilde W_l ,
@@ -88,7 +88,10 @@ are biorthogonal to the primal basis, $\int W_i \wedge W^*_j = \delta_{ij}$
 
 So the choice between them is a choice of what the dual numbers mean:
 coefficients of the biorthogonal basis, with a sparse star, or integrals
-over dual cells, with a solve.
+over dual cells, with a solve. Both describe the same projection of
+$\star I c$ onto the span of the $\tilde W_j$, not $\star I c$ itself
+(see {ref}`exact-commuting-bases` for a biorthogonal basis that holds
+$\star I c$ exactly).
 
 ## Exact commuting
 
@@ -138,6 +141,114 @@ element. $M$ and $P$ are banded. And because $P$ is metric-free, on a
 tensor-product grid each of its blocks (one per set of axes spanned by the
 cells) is a Kronecker product of one-dimensional banded matrices, so the
 solve reduces to banded solves along each axis.
+
+**What weak commuting keeps, and what it loses.** Exact commuting is four
+relations: both reconstructions commute with $d$
+($d I = I d$, $\tilde d \tilde I = \tilde I \tilde d$), and both commute with
+the star ($\star I = \tilde I S$, $\star \tilde I = I \tilde S$). Together
+they give, for free, that the reduction star equals the projection star,
+that $S R \alpha = \tilde R \star \alpha$ exactly for every discrete form
+$\alpha = I c$, that the star built from the dual side is the exact inverse
+of the one built from the primal side, and that testing against the dual
+basis gives the same star as testing against the primal one. The last
+statement is a relation between the two mass matrices: the projection star
+$P^{-T} M$, with the primal grid carrying the metric, equals the projection
+star $\tilde M^{-1} P$, with the dual grid carrying it, which up to the
+pairing signs reads
+
+```{math}
+M = P^T \tilde M^{-1} P ,
+```
+
+that is, the Gram matrix of the primal basis is the Gram matrix of the dual
+basis carried over by the cross pairing. A cross-paired star (the MGD and
+collocation `CrossPaired` variants below) keeps the following exactly:
+
+- weak commuting, $P^T S = M$: the residual $\star I c - \tilde I S c$ is
+  orthogonal to every primal basis form;
+- symmetry and positivity in the cross pairing, $b^T P^T S c = b^T M c$;
+- commuting with $d$ on both grids, so that the pairing satisfies
+  $P_k^T \tilde d = \pm d^T P_{k+1}^T$ (at walls up to the wall values of
+  the dual form, which are natural data) and the codifferential is exactly
+  $M_{k-1}^{-1} d^T M_k$;
+- $\star\star = (-1)^{k(n-k)}$, but by construction: the star in the other
+  direction is defined as the inverse, not built from the dual basis.
+
+It keeps the rest only to the order of the bases: $P^T \tilde M^{-1} P$
+differs from $M$, so the projection stars with the primal and with the
+dual grid carrying the metric are two different matrices;
+$S R (I c) - \tilde R \star (I c)$ is not zero even for a discrete form;
+and the reduction star differs from the projection star by the projection
+error. The causes are those above: the breakpoints of the dual basis sit
+at the dual vertices, so $\star W_j$ leaves the dual space even on a
+uniform periodic grid (already for the Whitney forms); on a map the metric
+$\sqrt g\, g^{-1}$ inside $\star W_j$ is not piecewise polynomial at all;
+at walls the interpolants are one-sided and the dual basis includes the
+functions of the extended boundary cells. The collocation star adds its
+quadrature: it has no explicit reconstruction (the deconvolution to point
+values plays that part), $M$ samples the metric at points, and the cross
+terms of the metric go through midpoint interpolation, each exact only on
+polynomials of the degree of the stencils. On a uniform affine grid $M$
+and $P$ commute and the star is symmetric in both pairings, but
+$\star I = \tilde I S$ still fails.
+
+(exact-commuting-bases)=
+### Bases that commute exactly
+
+Exact commuting in both directions needs the star to carry the primal
+complex onto a complex: $\star V_k$ must be the dual space of degree
+$n - k$, and the dual spaces must be closed under $d$. The second condition
+says that the codifferential $\delta = \pm \star d \star$ maps $V_k$ into
+$V_{k-1}$. Piecewise polynomials and splines do not satisfy it once the
+metric varies, so no choice of local basis fixes all of the above. The
+known constructions each give up one property.
+
+- **Chain collocation** (Rufat et al., 2014). On a flat periodic domain
+  the trigonometric spaces are closed under $d$ and under the star, the
+  dual basis is the staggered copy of the primal one, and every relation
+  holds exactly, with cell integrals on both grids; the bounded version
+  builds a Chebyshev dual basis to the same end. It fixes the breakpoints
+  and the walls, at the price of global bases and dense stars. It does not
+  fix the metric: on a curved map $\star W_j$ is a trigonometric polynomial
+  times $\sqrt g\, g^{-1}$, outside the space, and commuting is weak again
+  (to spectral accuracy).
+- **Algebraic dual polynomials** (Jain et al., 2021). Take as the dual
+  space the star of the primal one, with the biorthogonal basis
+  $\hat W_j = \sum_l \star W_l\, (M^{-1})_{lj}$, so that
+  $\int W_i \wedge \hat W_j = \delta_{ij}$. Then
+  $\star I c = \sum_l c_l \star W_l = \sum_j (M c)_j \hat W_j$ exactly, on
+  every map and up to every wall: the star is the sparse mass matrix and
+  commutes exactly in both directions, the other direction being
+  $\pm M^{-1}$. The dual derivative is $d^T$, exact as a matrix. Two
+  things are given up. The dual numbers are the basis-weighted integrals
+  $\int W_i \wedge \star\alpha$, not integrals over dual cells, so there is
+  no geometric dual grid behind them and they agree with dual cell
+  integrals only to second order (the mass star row of the table below).
+  And the dual space, which depends on the metric, is not closed under
+  $d$, so the dual reconstruction commutes with $d$ only weakly: $d^T$
+  represents the $L^2$ adjoint of $d$, not the derivative of
+  $\sum_j b_j \hat W_j$. This is the `Mass` variant of the MGD and
+  collocation stars read in this basis: it differs from the biorthogonal
+  basis $W^*_j$ of the previous section, which lies in the span of the
+  $\tilde W_j$ and represents only the projection of $\star I c$.
+- **Eigenform bases.** On any compact Riemannian manifold the Hodge
+  Laplacian commutes with $d$, $\delta$ and $\star$, so a space spanned by
+  its eigenforms, taken in families that $d$ and $\delta$ map into each
+  other (a coexact eigenform of degree $k$ together with its derivative in
+  degree $k + 1$), is closed under all three. If such families can be
+  picked with the numbers of cells as dimensions, and the reduction is
+  invertible on them, all four relations hold exactly on a curved map,
+  with cell integrals on both grids. This is chain collocation with the
+  metric included, in principle. It needs the eigenforms of the map
+  itself, a harder problem than the one the star is meant to help solve,
+  and it is the most global of the three.
+
+So exact commuting with local bases forces dual numbers that are not cell
+integrals (the algebraic dual), and keeping cell integrals on both grids
+forces global bases that see the metric (eigenforms) or a flat geometry
+(chain collocation). This is the same choice as in the table of the next
+section, seen from the side of the reconstructions: the cross-paired stars
+keep cell integrals and local bases, and commute weakly.
 
 ## Symmetry and the limit of second order
 
