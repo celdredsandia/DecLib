@@ -19,8 +19,14 @@ env:
 
 jobs:
   build-and-test:
-    name: Build and test (OpenMP)
+    # The tests take about 4 runner-hours of CPU in all, so four jobs each run
+    # every fourth CTest entry (ctest -I part,,4) on their own 4-core runner.
+    name: Build and test (OpenMP, part ${{ matrix.part }} of 4)
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     env:
       OMP_NUM_THREADS: "1"
       OMP_PROC_BIND: "false"
@@ -92,18 +98,18 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: build/Testing/Temporary/CTestCostData.txt
-          key: ctest-costs-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ctest-costs-
+          key: ctest-costs-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ctest-costs-${{ matrix.part }}-
 
       - name: Test
-        run: ctest --test-dir build -j 4 --output-on-failure
+        run: ctest --test-dir build -j 4 --output-on-failure -I ${{ matrix.part }},,4
 
       - name: Save CTest timings
         if: always()
         uses: actions/cache/save@v4
         with:
           path: build/Testing/Temporary/CTestCostData.txt
-          key: ctest-costs-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ctest-costs-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Test summaries
         if: always()
@@ -111,8 +117,10 @@ jobs:
 
       - name: declib.post installed with pip, without DecLib++
         # A clean venv with no petsc4py and no compiled extension reads the
-        # heat.h5 written by example_checkpoint_py.
+        # heat.h5 written by example_checkpoint_py (run here if another part had it).
+        if: matrix.part == 1
         run: |
+          test -f build/python/heat.h5 || ctest --test-dir build --output-on-failure -R '^example_checkpoint_py$'
           python -m venv "$RUNNER_TEMP/post"
           "$RUNNER_TEMP/post/bin/pip" install ./python
           cd "$RUNNER_TEMP"

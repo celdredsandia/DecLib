@@ -1,16 +1,18 @@
 # add_mpi_gtest_suites(<target> PREFIX <name> RANKS <n>... [PREFLAGS <flag>...] [POSTFLAGS <flag>...]
-#                      [ENVIRONMENT <var=value>...] [LABELS <label>...])
+#                      [ENVIRONMENT <var=value>...] [LABELS <label>...] [SHARDS <suite>=<n>...])
 #
 # Register every GoogleTest suite of <target> as its own CTest entry for each
 # rank count (<name>_np<N>/<suite>, PROCESSORS <N>), so that `ctest -j N`
 # runs independent suites side by side. The suites are listed after each link
 # of <target> (like gtest_discover_tests, but per suite and under mpiexec):
 # a new suite needs no CMake change. Each entry runs in its own working
-# directory, so suites that write files do not collide.
+# directory, so suites that write files do not collide. SHARDS splits a long
+# suite into <n> entries (<name>_np<N>/<suite>/<i>of<n>), one GoogleTest
+# shard each, so that its tests also run side by side.
 set(_mpi_gtest_suites_script "${CMAKE_CURRENT_LIST_DIR}/list_gtest_suites.cmake")
 
 function(add_mpi_gtest_suites target)
-  cmake_parse_arguments(PARSE_ARGV 1 arg "" "PREFIX" "RANKS;PREFLAGS;POSTFLAGS;ENVIRONMENT;LABELS")
+  cmake_parse_arguments(PARSE_ARGV 1 arg "" "PREFIX" "RANKS;PREFLAGS;POSTFLAGS;ENVIRONMENT;LABELS;SHARDS")
   set(out "${CMAKE_CURRENT_BINARY_DIR}/${arg_PREFIX}_suites.cmake")
   set(include_file "${CMAKE_CURRENT_BINARY_DIR}/${arg_PREFIX}_include.cmake")
   add_custom_command(TARGET ${target} POST_BUILD
@@ -26,6 +28,7 @@ function(add_mpi_gtest_suites target)
             -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/suites
             "-DENVIRONMENT=${arg_ENVIRONMENT}"
             "-DLABELS=${arg_LABELS}"
+            "-DSHARDS=${arg_SHARDS}"
             -P ${_mpi_gtest_suites_script}
     COMMENT "Listing the GoogleTest suites of ${target}"
     VERBATIM)

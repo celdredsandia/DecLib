@@ -118,8 +118,11 @@ separate_arguments(_declib_preflags UNIX_COMMAND "${DECLIB_MPIEXEC_PREFLAGS}")
 # Each GoogleTest suite on 1, 2 and 4 ranks is its own CTest entry
 # (declib_tests_np<N>/<Suite>), so `ctest -j 4` runs suites side by side.
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/MpiGTestSuites.cmake)
+# Contract and FrozenExtrusion take most of the test time (Contract: 25-40 min
+# on one rank in CI), so they run as GoogleTest shards.
 add_mpi_gtest_suites(declib_tests PREFIX declib_tests RANKS 1 2 4 PREFLAGS ${_declib_preflags}
-                     ENVIRONMENT "OMP_NUM_THREADS=1" "OMP_PROC_BIND=false" LABELS unit)
+                     ENVIRONMENT "OMP_NUM_THREADS=1" "OMP_PROC_BIND=false" LABELS unit
+                     SHARDS Contract=8 FrozenExtrusion=3)
 
 # find_package(DecLib) from a separate project, against an install prefix and
 # against this build tree. Each builds and runs examples/quickstart.cpp.

@@ -17,9 +17,14 @@ entry on 1, 2 and 4 MPI ranks, ``declib_tests_np<N>/<Suite>`` (labels
 ``--gtest_filter=<Suite>.*`` in its own working directory under
 ``build/tests/suites/``. ``tests/cmake/MpiGTestSuites.cmake`` lists the
 suites after every link of ``declib_tests`` (``--gtest_list_tests``) and
-writes the entries, so a new suite needs no CMake change. ``ctest -L np4``
+writes the entries, so a new suite needs no CMake change. The longest
+suites are split into GoogleTest shards (``SHARDS Contract=8
+FrozenExtrusion=3`` in ``tests/CMakeLists.txt``): ``Contract`` becomes
+``declib_tests_np<N>/Contract/1of8`` to ``8of8``, each running every eighth
+test of the suite (``GTEST_TOTAL_SHARDS``, ``GTEST_SHARD_INDEX``). Shard a
+suite there when one of its entries runs for many minutes. ``ctest -L np4``
 runs one rank count, ``ctest -R '/HodgeStar$'`` one suite on every rank
-count. Pass ``-DDECLIB_MPIEXEC_PREFLAGS=--oversubscribe`` on machines with
+count, ``ctest -R '/Contract/'`` all shards of a suite. Pass ``-DDECLIB_MPIEXEC_PREFLAGS=--oversubscribe`` on machines with
 fewer cores, and with OpenMPI add ``--bind-to none`` when running
 ``ctest -j``: by default every ``mpiexec`` binds its ranks to the first
 cores, so entries running side by side would share them.
@@ -1677,9 +1682,13 @@ The ``CI`` workflow builds PETSc with Kokkos (OpenMP backend), HDF5 and
 petsc4py, caches the installation, then builds DecLib++ with the bindings
 (``-DDECLIB_ENABLE_HDF5=ON``) and runs CTest. GPU backends are not tested in CI yet.
 
-CTest runs with ``-j 4`` (the runners have four cores), and the workflow
-caches ``build/Testing/Temporary/CTestCostData.txt`` between runs so that
-CTest starts the slowest entries first. CTest prints a test's output only
+The tests take about four runner-hours of CPU in all, so the workflow runs
+four jobs, each on its own runner: job ``k`` builds DecLib++ and runs every
+fourth CTest entry from entry ``k`` (``ctest -j 4 -I k,,4``; the runners have
+four cores). A test whose fixture another test requires also runs in that
+test's job. Each job caches its
+``build/Testing/Temporary/CTestCostData.txt`` between runs so that CTest
+starts the slowest entries first. Run one part locally the same way. CTest prints a test's output only
 when it fails, and each CTest entry runs many tests (``declib_tests_np*/<Suite>``
 a GoogleTest suite, ``python_tests`` and ``python_tests_np4`` the whole
 pytest suite). After CTest, the ``Test summaries`` step runs
