@@ -325,6 +325,46 @@ def test_weno_advection_modes():
         res -= q0
         assert res.norm("max") < 1e-9 * q0.norm("max")
     assert its[dl.JacobianMode.AUTO] < its[dl.JacobianMode.APPROXIMATE]
+    # WENO-JS with a domain-mean epsilon has no active-branch Jacobian.
+    with pytest.raises(TypeError):
+        problem.jacobian_mode = dl.JacobianMode.PIECEWISE
+
+
+def test_piecewise_newton_for_weno_z_advection():
+    # A backward Euler step of WENO5-Z advection: Newton with the derivative of the active branch reaches the
+    # Picard solution (the flux node linearized with frozen weights) in fewer steps.
+    scheme = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z))
+    M = manifold(2, 12, stencil_width=scheme.stencil_width)
+    XS = M.space(1, dl.Orientation.TWISTED)
+    V = M.space(2, dl.Orientation.TWISTED)
+    X = XS.from_function(lambda x, y: [1 + 0.3 * math.sin(2 * math.pi * y), 0.5],
+                         kind=dl.FieldKind.N_MINUS_ONE_FORM)
+    h0 = V.from_function(lambda x, y: 1 + 0.2 * math.sin(2 * math.pi * x)
+                         + 0.5 * math.exp(-((x - 0.5) ** 2 + (y - 0.5) ** 2) / 0.01))
+    h = dl.Expr.argument(V, "h")
+    ip = dl.InteriorProduct(XS, V, scheme)
+    flux = ip(dl.Expr.parameter(X, "X"), h).linearized(dl.Linearization.APPROXIMATE)
+    L = dl.ComposedOperator(dl.ExteriorDerivative(ip.range)(flux), [h])
+    assert L.derivative_quality(1) in (dl.DerivativeQuality.EXACT, dl.DerivativeQuality.PIECEWISE)
+    dt = 1.0 / 12
+    solutions, its = {}, {}
+    for mode in (dl.JacobianMode.APPROXIMATE, dl.JacobianMode.PIECEWISE):
+        problem = dl.NonlinearProblem(L, h0)
+        problem.set_coefficients(1.0, dt)
+        problem.jacobian_mode = mode
+        solver = dl.NonlinearSolver(rtol=1e-10, atol=1e-12, stol=0.0, linear_rtol=1e-12, max_it=100)
+        solver.problem = problem
+        q = h0.copy()
+        result = solver.solve(q)
+        assert result.converged
+        res = L(q)
+        res *= dt
+        res += q
+        res -= h0
+        assert res.norm("max") < 1e-9 * h0.norm("max")
+        solutions[mode], its[mode] = q, result.iterations
+    assert diff(solutions[dl.JacobianMode.PIECEWISE], solutions[dl.JacobianMode.APPROXIMATE]) < 1e-8
+    assert its[dl.JacobianMode.PIECEWISE] < its[dl.JacobianMode.APPROXIMATE]
 
 
 def test_nonlinear_block_system():

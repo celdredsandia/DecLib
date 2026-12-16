@@ -133,6 +133,86 @@ Num pair_weight(const MaterialPairRules& R, int p, const Val& val, bool check)
     return result;
 }
 
+// The derivatives g[q - s0] = dW_p / dv_q of the weight of pair p in its sample values v_q (each linear in the
+// coefficient: v_q = sum_t phi_t c_(idx_t)), in one pass: the gradient of W_p in the coefficient is then
+// sum_q g_q phi_t at idx_t. With Num a forward number along v, the derivatives of g along v give the gradient
+// of dW_p[v].
+template <class Num, class Val>
+void pair_sample_gradient(const MaterialPairRules& R, int p, const Val& val, bool check, std::vector<Num>& g)
+{
+    const int s0 = R.sample_off[p], s1 = R.sample_off[p + 1];
+    g.assign(static_cast<std::size_t>(s1 - s0), Num(0.0));
+    if (s0 == s1) return;
+    std::vector<Num> v(static_cast<std::size_t>(s1 - s0), Num(0.0));
+    for (int q = s0; q < s1; ++q) {
+        Num x(0.0);
+        for (int t = R.term_off[q]; t < R.term_off[q + 1]; ++t) x += Num(R.term_phi[t]) * val(R.term_idx[t]);
+        if (check) {
+            const Real a = value_of(x);
+            if (!(a > 0) || !std::isfinite(a))
+                throw Error("MaterialHodgeStar: the coefficient must be positive and finite, got " +
+                            std::to_string(a));
+        }
+        v[q - s0] = x;
+    }
+    Num W(0.0);
+    if (R.center) {
+        W = v[0];
+        g[0] = Num(1.0);
+    } else {
+        Num sum_w(0.0), sum_wv(0.0), sum_wiv(0.0);
+        for (int q = s0; q < s1; ++q) {
+            const Num w(R.weight[q]);
+            sum_w += w;
+            sum_wv += w * v[q - s0];
+            if (R.average == CoefficientAverage::Harmonic) sum_wiv += w / v[q - s0];
+        }
+        switch (R.average) {
+        case CoefficientAverage::Point:
+        case CoefficientAverage::Arithmetic:
+            // W = sum w v / sum w.
+            W = sum_wv / sum_w;
+            for (int q = s0; q < s1; ++q) g[q - s0] = Num(R.weight[q]) / sum_w;
+            break;
+        case CoefficientAverage::Harmonic:
+            // W = sum w / sum (w / v): dW/dv_q = W^2 w_q / (v_q^2 sum w).
+            W = sum_w / sum_wiv;
+            for (int q = s0; q < s1; ++q)
+                g[q - s0] = W * W * Num(R.weight[q]) / (v[q - s0] * v[q - s0] * sum_w);
+            break;
+        case CoefficientAverage::Layered: {
+            // W = sum w / sum_o (w_o^2 / (w v)_o) over the outer groups o: dW/dv_q = W^2 w_o^2 w_q / (sum w (w v)_o^2).
+            Num out_wiv(0.0);
+            std::vector<Num> in_w, in_wv;
+            for (int q = s0; q < s1;) {
+                const int o = R.outer[q];
+                Num a(0.0), b(0.0);
+                for (; q < s1 && R.outer[q] == o; ++q) {
+                    a += Num(R.weight[q]);
+                    b += Num(R.weight[q]) * v[q - s0];
+                }
+                in_w.push_back(a);
+                in_wv.push_back(b);
+                out_wiv += a * a / b;
+            }
+            W = sum_w / out_wiv;
+            std::size_t k = 0;
+            for (int q = s0; q < s1; ++k) {
+                const int o = R.outer[q];
+                const Num f = W * W * in_w[k] * in_w[k] / (sum_w * in_wv[k] * in_wv[k]);
+                for (; q < s1 && R.outer[q] == o; ++q) g[q - s0] = f * Num(R.weight[q]);
+            }
+            break;
+        }
+        }
+    }
+    if (R.reciprocal) {
+        // d(1/W) = -dW / W^2.
+        const Num f = Num(0.0) - Num(1.0) / (W * W);
+        for (auto& x : g) x = f * x;
+    }
+}
+
 // --- Building the rules -------------------------------------------------------------------------------
 
 template <int Dim>
@@ -430,28 +510,22 @@ void weight_gradient(const MaterialPairRules& R, const Form& c, const Form* v, c
     if (v) vr = std::make_unique<LocalRead>(*v);
     const bool check = needs_check(R);
     using N1 = Fwd<Real>;
-    using N2 = Fwd<N1>;
+    std::vector<Real> g;
+    std::vector<N1> gd;
     for (int p = 0; p < R.pairs(); ++p) {
         if (s[p] == 0) continue;
-        for (int t = R.dof_off[p]; t < R.dof_off[p + 1]; ++t) {
-            const PetscInt j = R.dofs[t];
-            Real g;
-            if (!v) {
-                g = pair_weight<N1>(
-                        R, p, [&](PetscInt i) { return N1(PetscRealPart(cr.a[i]), i == j ? 1.0 : 0.0); }, check)
-                        .d;
-            } else {
-                g = pair_weight<N2>(
-                        R, p,
-                        [&](PetscInt i) {
-                            return N2(N1(PetscRealPart(cr.a[i]), i == j ? 1.0 : 0.0),
-                                      N1(PetscRealPart(vr->a[i]), 0));
-                        },
-                        check)
-                        .d.d;
-            }
-            out[j] += s[p] * g;
+        if (!v) {
+            pair_sample_gradient<Real>(R, p, [&](PetscInt i) { return Real(PetscRealPart(cr.a[i])); }, check, g);
+        } else {
+            pair_sample_gradient<N1>(
+                R, p, [&](PetscInt i) { return N1(PetscRealPart(cr.a[i]), PetscRealPart(vr->a[i])); }, check, gd);
+            g.resize(gd.size());
+            for (std::size_t q = 0; q < gd.size(); ++q) g[q] = gd[q].d;
         }
+        const int s0 = R.sample_off[p];
+        for (int q = s0; q < R.sample_off[p + 1]; ++q)
+            for (int t = R.term_off[q]; t < R.term_off[q + 1]; ++t)
+                out[R.term_idx[t]] += s[p] * g[q - s0] * R.term_phi[t];
     }
 }
 

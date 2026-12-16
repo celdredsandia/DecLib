@@ -32,6 +32,20 @@ for the collocation star), ``-geom``
 ``-mf 1`` (``HodgeOptions::matrix_free``, with ghost layers ``order + 1``
 wide) and ``-reps``. Time a release build (``-DCMAKE_BUILD_TYPE=Release``).
 
+``benchmarks/derivative_benchmark`` times the derivatives of composed
+operators (tangent, adjoint and second-order adjoint operators, Jacobian
+sweeps, Jacobian assemblies) as multiples of one evaluation, the partial
+transposes of the bilinear operators, a shallow-water tendency, and Newton
+against Picard on an implicit advection step; :ref:`cost-of-derivatives`
+has its results::
+
+    OMP_NUM_THREADS=1 ./benchmarks/derivative_benchmark -dim 2 -N 32 -part ops
+
+Options: ``-dim`` (2 or 3), ``-N``, ``-reps``, ``-part`` (``ops``,
+``transposes``, ``tendency``, ``newton`` or ``all``) and ``-blocks`` (also
+time every block of the Jacobian of the adjoint graph). The Newton part
+solves with GMRES and MUMPS's LU unless ``-pc_type`` is given.
+
 Galerkin (Whitney and MGD) stars on the host
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

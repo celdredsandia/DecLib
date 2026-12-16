@@ -316,7 +316,8 @@ JacobianMode jacobian_mode(const std::string& s)
         {"exact", JacobianMode::Exact},
         {"exact_matrix_free", JacobianMode::ExactMatrixFree},
         {"finite_difference", JacobianMode::FiniteDifference},
-        {"approximate", JacobianMode::Approximate}};
+        {"approximate", JacobianMode::Approximate},
+        {"piecewise", JacobianMode::Piecewise}};
     const auto it = names.find(s);
     if (it == names.end()) throw py::value_error("unknown Jacobian mode " + s);
     return it->second;
@@ -330,6 +331,7 @@ std::string jacobian_mode_name(JacobianMode m)
     case JacobianMode::ExactMatrixFree: return "exact_matrix_free";
     case JacobianMode::FiniteDifference: return "finite_difference";
     case JacobianMode::Approximate: return "approximate";
+    case JacobianMode::Piecewise: return "piecewise";
     }
     return "auto";
 }

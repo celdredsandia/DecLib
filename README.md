@@ -305,7 +305,10 @@ Implemented and tested on CPU (OpenMP backend):
   `GlobalSpace` (numbers on rank 0, in multi-forms with fields) whose
   numbers enter graphs through `component()`; `check_adjoint` and
   `check_second_derivative` verify them, and the contract tests run them
-  for every operator.
+  for every operator; `benchmarks/derivative_benchmark` measures their
+  cost (tangents and adjoints a few evaluations, partial transposes
+  matrix-free at the cost of the forward products), and the Jacobians of
+  adjoint graphs assemble by coloring.
 - Boundary data in graphs: nodes that put exterior values, natural data
   and essential values on a form (`with_exterior_values`,
   `with_boundary_values`, `with_natural_values`, `with_essential_values`),
@@ -330,8 +333,9 @@ Implemented and tested on CPU (OpenMP backend):
   PETSc `SNES` (or a safeguarded Anderson iteration whose step check can
   reject a mixed iterate): residuals σ S x + τ F(x) − b with coefficients, shift
   operator and right-hand side that change between solves (implicit time
-  steps), exact, matrix-free exact, Jacobian-free Newton–Krylov or
-  approximate (Picard) Jacobians chosen automatically, essential conditions
+  steps), exact, matrix-free exact, Jacobian-free Newton–Krylov,
+  active-branch (Newton on piecewise-smooth residuals) or approximate
+  (Picard) Jacobians chosen automatically or by mode, essential conditions
   held fixed, natural boundary data read by every residual, and block
   systems with field splits. `NonlinearOperator` takes forms or
   multi-forms, and `NonlinearOperator::from_functions` gives residuals that
@@ -469,7 +473,7 @@ The design and the reasons behind it are in
 | `python/src/core.cpp` | pybind11 extension `declib._core` |
 | `tests/`, `python/tests/` | GoogleTest and pytest suites |
 | `examples/` | Quickstart programs in C++ and Python |
-| `benchmarks/` | Timing programs (`hodge_star_benchmark`) |
+| `benchmarks/` | Timing programs (`hodge_star_benchmark`, `derivative_benchmark`) |
 | `cmake/` | Template of the CMake package configuration (`DecLibConfig.cmake`) |
 | `docs/` | Sphinx documentation, the design document, Doxygen config |
 | `.github/workflows/` | CI (build and test) and docs (build and deploy) |

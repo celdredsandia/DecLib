@@ -873,8 +873,11 @@ machines with fewer cores.
    Jacobian nodes; the Hessian of a functional (the Jacobian of its covector
    expression) symmetric and passing the Taylor test; gradient expressions of
    every scalar node against ``gradient``; scalars scaling forms (values,
-   contract, Taylor test, structure); and a user ``NaryOperator`` (structure,
-   contract, sweeps, type errors).
+   contract, Taylor test, structure); a user ``NaryOperator`` (structure,
+   contract, sweeps, type errors); and the colored assembly of every block of
+   the Jacobian of an adjoint graph (cups, :math:`e^p q`, interior products
+   centered, WENO5-Z and TENO5, the material star) against the matrix of its
+   action, at two points, in 1D–3D with both mappings, periodic and bounded.
 ``test_differentiability.cpp``
    Differentiability: ``weakest`` and ``quality_of``; the qualities of
    pointwise maps, of linear, multilinear, smooth and kinked graphs to orders
@@ -1132,8 +1135,15 @@ machines with fewer cores.
    linear step to round-off and energy conserving; natural boundary data
    at second order and equal to the linear solve; a coupled two-component
    system with ``PCFIELDSPLIT``; null spaces; a diagonal shift operator
-   with a fixed preconditioner operator in three modes; and divergence and
-   type errors.
+   with a fixed preconditioner operator in three modes; divergence and
+   type errors; Newton with ``JacobianMode::Piecewise`` on backward Euler
+   steps of WENO5-Z and limited advection in 1D and 2D (the Picard solution,
+   fewer steps than Picard for WENO5-Z, a direct solve whose Jacobian
+   changes its sparsity between steps taking the GMRES steps, the refusal of
+   WENO-JS with a domain-mean epsilon); and refills that change a matrix's
+   sparsity (flipped upwind sides): products equal to fresh assemblies, for
+   AIJ and Kokkos matrices, and repeated direct linear solves (redundant LU)
+   that stay exact.
 ``test_operators.cpp``
    Composite operators (codifferential, Hodge Laplacian, sums, transposes,
    the boundary projection) against their assembled matrices and
@@ -1525,7 +1535,8 @@ exact Schur complement, a Python ``LinearOperator`` solved matrix-free, an
 affine composed operator and divergence reporting; and nonlinear problems:
 Newton with a Python ``NonlinearOperator`` and backward Euler steps, a
 composed problem with essential conditions in every Jacobian mode, WENO5
-advection (Jacobian-free Newton–Krylov against Picard), a coupled block
+advection (Jacobian-free Newton–Krylov against Picard, and Newton with the
+``"piecewise"`` mode for WENO5-Z), a coupled block
 system with a field split, and divergence reporting; and
 ``NonlinearOperator.from_functions`` on multi-forms (exact Jacobian, Picard
 preconditioner, no linearization with ``PCNONE``) and on forms, and an

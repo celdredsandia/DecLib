@@ -6,7 +6,9 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <memory>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -15,6 +17,7 @@
 #include "declib/forms/form_type.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/operators/pointwise.hpp"
+#include "detail/coloring.hpp"
 #include "detail/diagonal.hpp"
 #include <petscdmstag.h>
 
@@ -2507,11 +2510,23 @@ public:
             B_->fix_right(z)->apply_transpose(*w_, x);
     }
     std::string name() const override { return "d(" + B_->name() + " partial transpose)"; }
+    // By coloring, as the partial transpose with a fixed weight (transpose_left()->fix_right(w)).
+    Mat assemble(MatType type) const override { return colored().assemble(type); }
+
+protected:
+    PetscObjectState cache_key() const override { return w_->state(); }
 
 private:
+    const LinearOperator& colored() const
+    {
+        if (!colored_) colored_ = (which_ == 0 ? transpose_left(B_) : transpose_right(B_))->fix_right(*w_);
+        return *colored_;
+    }
+
     BilinearPtr B_;
     int which_;
     const Form* w_;
+    mutable OpPtr colored_;
 };
 
 bool exactly_bilinear(const ExprNode& n)
@@ -2569,9 +2584,59 @@ public:
         return "d" + std::to_string(r_) + (transpose_ ? " adjoint[" : " tangent[") + std::to_string(s_) + "](" +
                node_->name + ")";
     }
+    // By coloring in the pattern of the node's dependencies: entries (k, j) where output k of the node reads
+    // input r at j (tangent), or (i, j) where some output reads input s at i and input r at j (adjoint, the
+    // pattern of A_s^T A_r). The patterns of the node's derivatives at the point and at a positive probe are
+    // merged, so a branch or a value that is zero at the point keeps its entries.
+    // A branch that switched since (an upwind side) can need entries outside the pattern: then the pattern takes
+    // those of the current point too, and the operator's own assembly is the last resort.
+    Mat assemble(MatType type) const override
+    {
+        if (!pattern_) pattern_ = make_pattern(false);
+        Mat M = detail::assemble_in_pattern(*this, pattern_.get(), type);
+        if (detail::acts_as(*this, M)) return M;
+        MatDestroy(&M);
+        pattern_ = make_pattern(true);
+        M = detail::assemble_in_pattern(*this, pattern_.get(), type);
+        if (detail::acts_as(*this, M)) return M;
+        MatDestroy(&M);
+        return LinearOperator::assemble(type);
+    }
 
 private:
     std::vector<const Form*> point() const { return {x_.begin(), x_.begin() + static_cast<std::ptrdiff_t>(k_)}; }
+
+    // The pattern at the point and at a positive probe; with `grow`, also the current pattern.
+    std::shared_ptr<std::remove_pointer_t<Mat>> make_pattern(bool grow) const
+    {
+        std::vector<Form> probes;
+        probes.reserve(k_);
+        std::vector<const Form*> at_probe;
+        for (std::size_t i = 0; i < k_; ++i) {
+            probes.push_back(detail::positive_probe(node_->inputs[i]->space, 41 + i));
+            at_probe.push_back(&probes.back());
+        }
+        auto matrix = [&](int q, const std::vector<const Form*>& at) {
+            return local_derivative(*node_, q, at, Linearization::Piecewise)->assemble(MATAIJ);
+        };
+        auto pattern_at = [&](const std::vector<const Form*>& at) {
+            Mat Ar = matrix(r_, at);
+            if (!transpose_) return Ar;
+            Mat As = matrix(s_, at), P = nullptr;
+            const PetscErrorCode ierr = MatTransposeMatMult(As, Ar, MAT_INITIAL_MATRIX, PETSC_DEFAULT, &P);
+            MatDestroy(&As);
+            MatDestroy(&Ar);
+            DECLIB_PETSC(ierr);
+            return P;
+        };
+        Mat P = pattern_at(point()), Q = pattern_at(at_probe);
+        PetscErrorCode ierr = MatAXPY(P, 1, Q, DIFFERENT_NONZERO_PATTERN);
+        MatDestroy(&Q);
+        if (!ierr && grow && pattern_) ierr = MatAXPY(P, 1, pattern_.get(), DIFFERENT_NONZERO_PATTERN);
+        if (ierr) MatDestroy(&P);
+        DECLIB_PETSC(ierr);
+        return {P, [](Mat m) { MatDestroy(&m); }};
+    }
     // D_a D_b n(x)[p in a, q in b] = out (the pair is symmetric).
     void second(int a, int b, const Form& p, const Form& q, Form& out) const
     {
@@ -2599,6 +2664,7 @@ private:
     std::vector<const Form*> x_;
     std::size_t k_ = 0;
     SpacePtr d_, r_space_;
+    mutable std::shared_ptr<std::remove_pointer_t<Mat>> pattern_; // AIJ, values overwritten by each assembly
 };
 
 // The node (inputs of n..., v) -> D_s n(inputs) v, or D_s n(inputs)^T v.

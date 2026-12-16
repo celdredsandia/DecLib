@@ -392,6 +392,9 @@ class JacobianMode(enum.Enum):
     """Finite differences of the residual as ``Amat``; the approximate Jacobian assembled as ``Pmat`` (Jacobian-free Newton–Krylov)."""
     APPROXIMATE = "approximate"
     """The approximate Jacobian, assembled, for both (Picard or quasi-Newton)."""
+    PIECEWISE = "piecewise"
+    """The exact Jacobian where there is one, else the derivative of the active branch, assembled, for both
+    (Newton on piecewise-smooth residuals: WENO-Z, limiters, upwind sides)."""
 
 
 class NonlinearProblem:

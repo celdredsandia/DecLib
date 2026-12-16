@@ -36,7 +36,13 @@ std::string mat_type(const std::string& option, const std::string& prefix, bool 
 Mat assemble_op(const MultiOperator& A, const std::string& type);
 
 /// Refill M, returned by assemble_op(A, type), with the current coefficients (shells are left alone).
-void refill(const MultiOperator& A, Mat M, const std::string& type);
+/// Returns whether the sparsity pattern of M changed (an upwind side that flipped): see forget_pattern().
+bool refill(const MultiOperator& A, Mat M, const std::string& type);
+
+/// Make the preconditioner of ksp, and those of its field splits, redo their symbolic phase (the symbolic
+/// factorization of LU or ILU) at their next setup. A refill that changes the pattern of a matrix in place can
+/// keep its nonzero state, which is what a preconditioner compares to decide whether to redo it.
+void forget_pattern(KSP ksp);
 
 /// Zero the rows and columns of the essential dofs of W in A, with a unit diagonal.
 void eliminate(const MultiSpacePtr& W, Mat A);
