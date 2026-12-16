@@ -675,19 +675,29 @@ SolveResult LinearSolver::solve_transpose(const MultiForm& b, MultiForm& x)
     MultiForm r = b.copy();
     if (has_essential_) DECLIB_PETSC(VecISSet(r.global_vec(), essential_, 0));
     SolveResult result;
-#if PETSC_VERSION_GE(3, 26, 0)
-    // The eliminated matrix is the transpose of the eliminated transpose, and
-    // KSPSolveTranspose() uses the null spaces the other way round.
-    DECLIB_PETSC(KSPSolveTranspose(ksp_, r.global_vec(), x.global_vec()));
-    result = finish(ksp_);
-#else
     // PETSc 3.22 crashes in PCApplyTranspose_BJacobi_Singleblock on Kokkos
-    // vectors (VecPlaceArray on a block vector created without an array), so
-    // solve with the assembled transpose instead.
+    // vectors (VecPlaceArray on a block vector created without an array), and
+    // the transposed triangular solves of a factorization of a Kokkos matrix
+    // (ILU, LU) corrupt memory once the matrix was refactored (3.26: the
+    // transpose of the factor is built into row offsets that are not zeroed
+    // again). Those solve with the assembled transpose instead.
+    const std::string type = mat_type();
+    const bool kokkos = type.find("kokkos") != std::string::npos || type == MATNEST;
+#if PETSC_VERSION_GE(3, 26, 0)
+    if (!kokkos) {
+        // The eliminated matrix is the transpose of the eliminated transpose,
+        // and KSPSolveTranspose() uses the null spaces the other way round.
+        DECLIB_PETSC(KSPSolveTranspose(ksp_, r.global_vec(), x.global_vec()));
+        result = finish(ksp_);
+        finish_x();
+        return result;
+    }
+#else
+    (void)kokkos;
+#endif
     if (!ksp_t_) setup_transpose();
     DECLIB_PETSC(KSPSolve(ksp_t_, r.global_vec(), x.global_vec()));
     result = finish(ksp_t_);
-#endif
     finish_x();
     return result;
 }
