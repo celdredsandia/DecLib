@@ -455,7 +455,10 @@ pair with :math:`\omega` add the terms of the chain rule in the same way.
 linear input in the range (the transposes), so a weighted sum over
 :math:`k` is one evaluation. The derivatives of the interior product in
 the form (``derivative_in_form``, ``exact_jacobian_right``) add the same
-rank-:math:`K` term, and its second derivatives go through the node; so
+rank-:math:`K` term; its Hessian in the form adds the chain terms to the
+kernel's (Euler's relation for :math:`i_X \alpha`, of degree 1 in
+:math:`\alpha`, so forms with exterior values keep it), and its second
+derivatives in pairs with :math:`X` go through the node; so
 the WENO3 and WENO5 presets are exact on :math:`n`-forms, first and
 second order, also through Lie derivatives and ``frozen_apply``. Forms of
 lower degree (several directions per target, each with its own epsilon),
