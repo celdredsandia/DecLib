@@ -312,7 +312,13 @@ Implemented and tested on CPU (OpenMP backend):
   for every operator; `benchmarks/derivative_benchmark` measures their
   cost (tangents and adjoints a few evaluations, partial transposes
   matrix-free at the cost of the forward products), and the Jacobians of
-  adjoint graphs assemble by coloring.
+  adjoint graphs assemble by coloring; gradients of solved problems are the
+  adjoints of their converged residuals (`LinearSolver::solve_transpose`
+  on the residual graph's Jacobian), tested end to end against finite
+  differences for steady problems with coefficient and boundary-data
+  controls and for explicit and implicit time loops, and used by a worked
+  inverse problem that recovers a diffusion coefficient with L-BFGS
+  (`examples/inverse_coefficient`).
 - Boundary data in graphs: nodes that put exterior values, natural data
   and essential values on a form (`with_exterior_values`,
   `with_boundary_values`, `with_natural_values`, `with_essential_values`),

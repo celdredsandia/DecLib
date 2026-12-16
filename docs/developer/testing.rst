@@ -1136,6 +1136,18 @@ machines with fewer cores.
    a block operator passed as an ``OpPtr`` (equal to the ``MultiOpPtr``
    solve) and a one-by-one block operator with a form right-hand side and
    preconditioner (equal to the plain solve), with the shape errors.
+``test_end_to_end_gradients.cpp``
+   Gradients of small end-to-end problems against central differences of
+   the whole solve: the steady problem :math:`-\nabla \cdot (c \nabla u) +
+   u^3 = f` (``MaterialHodgeStar`` for the coefficient) in 1D and 2D,
+   periodic and bounded, solved by Newton's method with its adjoint from
+   ``LinearSolver::solve_transpose`` on the converged Jacobian, with
+   controls in the coefficient and (bounded) in the essential data
+   (``with_essential_values`` with the data as a leaf); and explicit and
+   implicit (backward Euler) time loops of the same equation with adjoint
+   sweeps, in the coefficient and the initial state, checked against each
+   other (their difference falls by two when the step halves). The implicit
+   loop repeats transposed solves after refills of a Kokkos matrix.
 ``test_eigen_solver.cpp``
    Eigenvalue problems (skipped without SLEPc, except the checks of the
    problems): exact discrete spectra of the 0-form Laplacian

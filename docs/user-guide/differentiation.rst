@@ -891,6 +891,101 @@ diagonal for the diagonal star and a Krylov solve otherwise.
    F.hessian_action(x, v, h)
    r = dl.InnerProduct(V).riesz(h)
 
+.. _solved-problems:
+
+Adjoints of solved problems
+---------------------------
+
+Solvers are not differentiated, and a solve is never a node of a graph: the
+graphs build the residuals and Jacobians that the solvers consume. The
+derivative of a quantity that depends on a solution comes from the residual
+at the converged solution. For :math:`R(u, p) = 0` solved for :math:`u`,
+with :math:`R_u` the Jacobian of the residual graph there, and a functional
+:math:`j(p) = J(u(p), p)`:
+
+.. math::
+
+   \text{tangent:}\quad R_u \dot u = -R_p \dot p, \qquad
+   \text{adjoint:}\quad R_u^T \lambda = J_u, \quad
+   j_p = J_p - R_p^T \lambda .
+
+One :cpp:class:`declib::LinearProblem` on
+``R->jacobian(point, 0)`` serves both: :cpp:func:`declib::LinearSolver::solve`
+for the tangent and :cpp:func:`declib::LinearSolver::solve_transpose` for the
+adjoint, with the same preconditioner. ``apply_jacobian_transpose`` of the
+residual graph in all its inputs gives :math:`R_p^T \lambda` in one reverse
+sweep. The adjoint is that of the converged residual, not of the Newton
+iteration, so a gradient is as accurate as the solve.
+
+A model that would nest a solve inside an expression (an elliptic inversion,
+a diagnostic variable, an implicit closure) adds the unknown of that solve as
+one more component of a :cpp:class:`declib::MultiForm` and its equation as
+one more row of the residual. The derivatives of that coupled residual are
+the blocks of the coupled Jacobian and of its transpose, and the solvers
+above do the rest. :cpp:func:`declib::inverse` stays a linear operator in
+its argument only; it is not differentiable in the coefficients of the
+operator it inverts.
+
+Controls in the essential (boundary) data enter through
+:cpp:func:`declib::with_essential_values` with the data as a leaf. On a
+space without essential conditions, the residual the solvers solve for
+:math:`u = g` on the walls,
+:math:`P\, G(P u + (I - P) g, c) + (I - P)(u - g)` with :math:`P` =
+:cpp:func:`declib::boundary_projection`, is then written out with
+:math:`c` and :math:`g` as leaves (:cpp:func:`declib::constrained_residual`
+writes the same for an operator of :math:`u` alone), and the transposed
+solve runs with ``essential_conditions = false``: the constrained rows are
+part of the residual.
+
+The test ``EndToEndGradients`` checks such gradients against central
+differences of the whole solve, to :math:`3 \cdot 10^{-8}` relative: a
+steady problem :math:`-\nabla \cdot (c \nabla u) + u^3 = f` with controls
+in the coefficient and in the boundary data, and explicit and implicit
+(backward Euler) time loops of the same equation with the adjoint sweeps
+
+.. math::
+
+   \text{explicit:}\quad \lambda_k = \lambda_{k+1} - \Delta t\, G_u(u_k)^T \lambda_{k+1},
+   \qquad
+   \text{implicit:}\quad (I + \Delta t\, G_u(u_{k+1}))^T \mu = \lambda_{k+1},\ \lambda_k = \mu,
+
+with :math:`j_c \mathrel{-}= \Delta t\, G_c^T \lambda_{k+1}` (explicit) or
+:math:`\Delta t\, G_c(u_{k+1})^T \mu` (implicit). The two schemes' gradients
+differ by :math:`O(\Delta t)`, which the test checks by halving the step.
+
+A worked inverse problem
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+``examples/inverse_coefficient.cpp`` (and ``inverse_coefficient.py``)
+recovers the coefficient :math:`c` of
+:math:`-\nabla \cdot (c \nabla u) + u^3 = f` on the unit square
+(:math:`32^2` cells, :math:`u = g` on the boundary) from noise-free
+observations :math:`d` of :math:`u`, by minimizing
+
+.. math::
+
+   j(c) = \tfrac12 (u(c) - d, u(c) - d) + \tfrac{\beta}{2} (d(c - 1), d(c - 1)),
+   \qquad \beta = 10^{-7}.
+
+The coefficient enters through :cpp:class:`declib::MaterialHodgeStar`, so
+:math:`R(u, c)` is one graph. The gradient costs one Newton solve and one
+transposed solve, and agrees with a central difference of the whole solve to
+:math:`1.5 \cdot 10^{-9}`. L-BFGS in the :math:`L^2` inner product
+(:cpp:func:`declib::InnerProduct::riesz` turns the covector :math:`j_c` into
+a form) lowers the misfit 500 times and the coefficient error from
+:math:`8.9 \cdot 10^{-2}` to :math:`1.1 \cdot 10^{-2}` in 40 iterations
+(4 s on one core). The residual and the gradient:
+
+.. literalinclude:: ../../examples/inverse_coefficient.cpp
+   :language: cpp
+   :start-at: const OpPtr d0 = ExteriorDerivative::create(V);
+   :end-before: } // namespace
+
+.. literalinclude:: ../../examples/inverse_coefficient.py
+   :language: python
+   :start-at: d0 = dl.ExteriorDerivative(V)
+   :end-before: def norm(a):
+
 .. _cost-of-derivatives:
 
 Cost of derivatives

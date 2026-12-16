@@ -253,6 +253,11 @@ codifferential is `M^{-1} d^T M`; scalar and tensor materials. Open:
   `M` of the reference grid would be a better preconditioner (the same
   open item as the MGD mass inverse on maps); the assembly loops
   themselves (0.4 to 1.9 s in 3D at 24 cells) are host code.
+- Collocation star with the metric on the dual side (`sparse_from = Dual`,
+  which throws today), so that dual-sourced stars such as twisted 2 to
+  straight 1 for 3D Maxwell are sparse plus a pairing polynomial instead of
+  a CG solve with `M`: plan `plans/TODO-dual-collocation-star.md`, open
+  questions for Chris in its section J.
 - Collocation star with walls: the edge and corner values of the natural
   data (written by the forward star, read by the pairing) are not seen by
   `Form::boundary_values()` or the boundary form space, and only
@@ -898,7 +903,7 @@ reads the files in Python with h5py only. Left:
 
 ## Differentiable operators
 
-`plans/TODO-differentiable-operators.md` plans first- and second-order
+`plans/TODO-differentiable-operators.md` (finished) planned first- and second-order
 derivatives of every operator in tangent and adjoint mode, for the
 adjoints, tangent linear models and Hessian-vector products of
 GEMINA-DEC's time stepping. Derivative graphs (`tangent`, `adjoint`),
@@ -924,8 +929,11 @@ of the diagonal Hodge star as an input (`MaterialHodgeStar`,
 `component()`), and first and second
 derivatives of the weights on pencil, block, directional and sector
 stencils (every pair of the frozen extrusion node, of the interior product
-and of Lie derivatives) are in the library. Left, in the
-plan's order of work:
+and of Lie derivatives) are in the library, with gradient tests of
+solved problems and time loops (`test_end_to_end_gradients.cpp`), a
+worked inverse problem (`examples/inverse_coefficient`) and the cost
+benchmark (`benchmarks/derivative_benchmark`, which found no partial
+transpose that needs a direct kernel). Left:
 
 - the transport kernels: the schemes that still refuse a derivative in
   the form (bounded ratio references, face bounds with an offset
@@ -956,8 +964,13 @@ plan's order of work:
   inputs of the other Hodge star schemes (Galerkin, discrete geometric,
   metric averaged, high order), of full tensors on the diagonal star, and
   on a coarser mesh than the star's;
-- a worked inverse problem (the benchmark, `benchmarks/derivative_benchmark`,
-  is done; it found no partial transpose that needs a direct kernel);
+- transposed solves that reuse the forward factorization on Kokkos
+  matrices: PETSc 3.26's transposed triangular solves of a refactored
+  `MATSEQAIJKOKKOS` factorization corrupt memory (the transposed factor's
+  row offsets are not zeroed again), so `LinearSolver::solve_transpose`
+  builds and factors the assembled transpose for Kokkos and nest types
+  (twice the setup of an adjoint step); use `KSPSolveTranspose` again
+  once PETSc fixes it;
 - Newton for transport with TENO's sharp cutoff: its residual jumps where a
   stencil switches, so Picard, Jacobian-free Newton–Krylov and
   `JacobianMode::Piecewise` all stall at the size of the jumps in an

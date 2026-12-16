@@ -1,5 +1,9 @@
 # Plan: differentiable operators
 
+**Finished (2026-12-16).** Every step of section N is done; this file is
+kept as the record of the design. What is left is in `TODO.md`
+("Differentiable operators").
+
 This file is a plan, not documentation. It describes how DecLib++'s
 operators (`LinearOperator`, `BilinearOperator`, `NonlinearOperator`,
 `NaryOperator`, `ComposedOperator` and its `Expr` graphs, `Functional`)
@@ -309,6 +313,29 @@ Kokkos crash) and preconditioners a stale symbolic factorization (wrong
 direct solves, also before this step); products now compare a signature of
 the pattern, and the solvers make the preconditioner and its inner solvers
 redo their symbolic phase when a refill changes it.
+
+6b is done: `tests/test_end_to_end_gradients.cpp` checks gradients of a
+steady problem `-div(c grad u) + u^3 = f` (coefficient control through
+`MaterialHodgeStar`, boundary-data control through `with_essential_values`
+with the data as a leaf; 1D and 2D, periodic and bounded) and of explicit
+and implicit time loops against central differences of the whole solve
+(relative errors up to 3e-8) and the two loops against each other (their
+difference falls by two when the step halves). The adjoint is that of the
+converged residual, as section I says: `solve_transpose` on the residual
+graph's Jacobian, then one reverse sweep in every input. On a bounded grid
+with a coefficient control, the constrained residual is written out by
+hand (`constrained_residual` takes an operator of `u` alone). The worked
+example `examples/inverse_coefficient` (C++ and Python) recovers a
+diffusion coefficient by L-BFGS in the `L2` inner product (`riesz`): the
+gradient matches a central difference to 1.5e-9, the misfit falls 500
+times and the coefficient error 8 times in 40 iterations (4 s).
+`differentiation.rst` has "Adjoints of solved problems" (tangent and
+adjoint of a solved residual, nested solves as coupled systems, essential
+data controls, the worked example). Found on the way: a second
+`KSPSolveTranspose` after refactoring a Kokkos matrix with ILU or LU
+crashes in PETSc 3.26 (the transposed factor's row offsets are not zeroed
+again), so `solve_transpose` uses the assembled transpose for Kokkos and
+nest types, as on PETSc 3.22.
 
 Forms and multi-forms are treated alike by operators and solvers now
 (`MultiOperator` is a `LinearOperator`, a `NonlinearOperator` takes forms
@@ -965,11 +992,12 @@ Steps 2 to 5 are independent of each other.
    transport kernels.
 5. **More inputs.** The two-argument star and mass with a material
    coefficient (5a, done); `GlobalSpace` scalars (5b, done).
-6. **Wrap-up.** Direct kernels for the bilinear transposes the benchmark
+6. **Wrap-up** (done). Direct kernels for the bilinear transposes the benchmark
    singles out (6a, done: none needed; colored assembly of adjoint-graph
    Jacobians instead); the benchmark (6a, done); the worked example in
-   `examples/` (C++ and Python); the status list in `README.md`; remaining
-   items in `TODO.md`; this file marked finished.
+   `examples/` (C++ and Python), the end-to-end gradient tests, the status
+   list in `README.md`, remaining items in `TODO.md` and this file marked
+   finished (6b, done).
 
 GEMINA-DEC can start now, with what `main` has: first-order tangents and
 adjoints of any graph, and second order for models whose operators are
