@@ -17,7 +17,7 @@ apt-get install -y -qq --no-install-recommends libopenmpi-dev openmpi-bin gfortr
 py=$(python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')
 [ "$py" = 3.13 ] || echo "warning: python3 is $py; the cached petsc4py is built for 3.13" >&2
 [ -x /opt/venv/bin/python ] || python3 -m venv /opt/venv
-/opt/venv/bin/pip install -q numpy pybind11 pytest
+/opt/venv/bin/pip install -q numpy pybind11 pytest pytest-xdist
 /opt/venv/bin/pip install -q -r "$(dirname "$0")/../python/requirements-post.txt"
 
 # Replace an older cache that predates SLEPc and the other extra packages.

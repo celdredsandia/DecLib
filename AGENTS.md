@@ -69,14 +69,17 @@ export PKG_CONFIG_PATH=$PETSC_PREFIX/lib/pkgconfig
 export Kokkos_DIR=$PETSC_PREFIX/lib/cmake/Kokkos
 cmake -S . -B build -DCMAKE_CXX_COMPILER=mpicxx -DCMAKE_C_COMPILER=mpicc \
       -DDECLIB_BUILD_PYTHON=ON -DPython_EXECUTABLE=$(which python) \
-      -DDECLIB_MPIEXEC_PREFLAGS=--oversubscribe
+      -DDECLIB_MPIEXEC_PREFLAGS="--oversubscribe --bind-to none"
 cmake --build build -j
-ctest --test-dir build --output-on-failure      # C++ on 1, 2, 4 ranks + pytest + examples
+ctest --test-dir build -j 4 --output-on-failure # C++ suites on 1, 2, 4 ranks + pytest + examples
 tools/test-summary.sh build                     # tests run/passed/skipped inside each CTest entry
 ```
 
 - Run one C++ test: `./build/tests/declib_tests --gtest_filter='HodgeStar.*'`.
 - Run pytest directly: `PYTHONPATH=python:$PETSC_PREFIX/lib python -m pytest python/tests`.
+- Python tests also run on 4 MPI ranks (`python_tests_np4`), so every pytest
+  must pass in parallel: follow the rules in `docs/developer/testing.rst`
+  (Python tests) and use the helpers in `python/tests/parallel.py`.
 - `python/pyproject.toml` lets `pip install ./python` install the package
   without the compiled extension, for `declib.post` alone (CI checks this in
   a clean venv). Keep its `plot` extra the same as `python/requirements-post.txt`.

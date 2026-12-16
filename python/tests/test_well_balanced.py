@@ -1,4 +1,4 @@
-"""Reference states of the extrusion reconstructions from Python (serial)."""
+"""Reference states of the extrusion reconstructions from Python."""
 
 import numpy as np
 import pytest
