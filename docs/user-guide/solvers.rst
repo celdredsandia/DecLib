@@ -212,6 +212,15 @@ side.
    solver.solve(x, b1)              # x = S b1
    solver.solve_transpose(y, b2)    # y = S^T b2: x . b2 == b1 . y
 
+On PETSc 3.26 and later the transposed solve reuses the factorization of
+the forward solve (``KSPSolveTranspose``). For Kokkos matrices (the default
+type) and block systems it solves with the assembled transpose and its own
+preconditioner instead, built when first needed and rebuilt when the
+operator changes: PETSc's transposed triangular solves of a refactored
+Kokkos factorization corrupt memory, and PETSc 3.22 cannot apply a block
+Jacobi transpose on Kokkos vectors. See :ref:`solved-problems` for adjoints
+of solved problems.
+
 .. _block-systems:
 
 Block systems and field splits
