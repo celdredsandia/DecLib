@@ -1,4 +1,4 @@
-"""Pointwise algebra and special functions from Python (serial)."""
+"""Pointwise algebra and special functions from Python."""
 
 import math
 

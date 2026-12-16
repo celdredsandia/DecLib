@@ -1,4 +1,4 @@
-"""Material coefficients and the material Hodge star (serial)."""
+"""Material coefficients and the material Hodge star."""
 
 import math
 
@@ -6,6 +6,8 @@ import numpy as np
 import pytest
 
 import declib as dl
+
+from parallel import gather
 
 MAPPINGS = [dl.GridMapping.straight_on_primal(), dl.GridMapping.twisted_on_primal()]
 
@@ -108,10 +110,10 @@ def test_layered_series_side():
     V = M.space(0, dl.Orientation.STRAIGHT)
     ones = V.zeros()
     ones.vec.set(1.0)
-    plain = dl.HodgeStar(V)(ones).vec.getArray()
+    plain = gather(dl.HodgeStar(V)(ones))
     for series, want in [(dl.MaterialSeries.STRAIGHT, 5.0), (dl.MaterialSeries.TWISTED, 1.8)]:
         w = dl.Material.from_cells(M.geometry, f, series=series)
-        got = dl.HodgeStar(V, material=w)(ones).vec.getArray() / plain
+        got = gather(dl.HodgeStar(V, material=w)(ones)) / plain
         assert np.isclose(got, want, atol=1e-13).sum() == 1
     with pytest.raises((TypeError, AttributeError)):
         dl.Material.from_cells(M.geometry, f, series="twisted")  # an enum, not a string

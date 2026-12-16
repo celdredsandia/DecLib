@@ -1,4 +1,4 @@
-"""Scalar expressions and composed functionals from Python (serial)."""
+"""Scalar expressions and composed functionals from Python."""
 
 import numpy as np
 import pytest

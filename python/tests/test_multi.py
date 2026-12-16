@@ -1,4 +1,4 @@
-"""Multi-form spaces, multi-forms and block operators from Python (serial)."""
+"""Multi-form spaces, multi-forms and block operators from Python."""
 
 import numpy as np
 import pytest

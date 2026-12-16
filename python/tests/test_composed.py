@@ -1,4 +1,4 @@
-"""Operator expressions and composed operators from Python (serial)."""
+"""Operator expressions and composed operators from Python."""
 
 import numpy as np
 import pytest
