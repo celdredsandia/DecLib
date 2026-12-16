@@ -1,4 +1,4 @@
-"""Linear problems and solvers from Python (serial)."""
+"""Linear problems and solvers from Python."""
 
 import math
 
@@ -457,14 +457,18 @@ def test_schur_complement_helper():
         dl.schur_complement(B)
 
 
-@pytest.mark.serial
 def test_nonlinear_schur_preconditioner_follows_the_iterate():
     A, s1 = mixed_poisson(dl.GridMapping.straight_on_primal())
     W = A.domains
     s, u = dl.Expr.argument(W[0], "sigma"), dl.Expr.argument(W[1], "u")
     F = dl.ComposedOperator([A.block(0, 0)(s) + A.block(0, 1)(u), A.block(1, 0)(s) - 0.5 * s1(u * u * u)], [s, u])
     xs = F.domain_space.zeros()
-    xs[0], xs[1] = random_form(W[0], 10), random_form(W[1], 11)
+    # Rough data that depends on position only, so it is the same on any number of ranks.
+    def rough(x, y, seed):
+        return 2.0 * math.modf(abs(math.sin(12.9898 * x + 78.233 * y + seed)) * 43758.5453)[0] - 1.0
+
+    xs[0] = W[0].from_function(lambda x, y: (rough(x, y, 1.0), rough(x, y, 2.0)), kind=dl.FieldKind.ONE_FORM, order=1)
+    xs[1] = W[1].from_function(lambda x, y: rough(x, y, 3.0), order=1)
     b = F.range_space.zeros()
     F.apply(xs, b)
     problem = dl.NonlinearProblem(F, b)
@@ -476,15 +480,16 @@ def test_nonlinear_schur_preconditioner_follows_the_iterate():
 
     problem.set_schur_preconditioner(build)
     opts = PETSc.Options()
+    # The splits of a composed operator's arguments are numbered 0, 1 (not named after the arguments).
     settings = {
         "pynl_ksp_type": "fgmres",
         "pynl_pc_fieldsplit_schur_fact_type": "full",
-        "pynl_fieldsplit_sigma_ksp_type": "preonly",
-        "pynl_fieldsplit_sigma_pc_type": "jacobi",
-        "pynl_fieldsplit_u_ksp_type": "gmres",
-        "pynl_fieldsplit_u_ksp_rtol": "1e-13",
-        "pynl_fieldsplit_u_ksp_gmres_restart": "300",
-        "pynl_fieldsplit_u_pc_type": "jacobi",
+        "pynl_fieldsplit_0_ksp_type": "preonly",
+        "pynl_fieldsplit_0_pc_type": "jacobi",
+        "pynl_fieldsplit_1_ksp_type": "gmres",
+        "pynl_fieldsplit_1_ksp_rtol": "1e-13",
+        "pynl_fieldsplit_1_ksp_gmres_restart": "300",
+        "pynl_fieldsplit_1_pc_type": "jacobi",
     }
     for k, v in settings.items():
         opts[k] = v

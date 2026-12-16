@@ -1,4 +1,4 @@
-"""Scalar parameters as forms (GlobalSpace) and graph leaves (serial)."""
+"""Scalar parameters as forms (GlobalSpace) and graph leaves."""
 
 import numpy as np
 import pytest
@@ -8,17 +8,17 @@ from declib import pointwise as pw
 
 from test_composed import positive_form
 from test_contract import manifold, random_form
+from parallel import RANK, gather
 
 
-@pytest.mark.serial
 def test_layout_and_values():
     M = manifold(2, 4, dl.Boundary.GHOSTED)
     G = dl.GlobalSpace(M, 3)
     assert G.is_global and not G.is_boundary
-    assert G.global_size == 3 and G.local_size == 3
+    assert G.global_size == 3 and G.local_size == (3 if RANK == 0 else 0)  # rank 0 owns the values
     c = G.form([1.5, -2.0, 4.0])
     assert G.values(c) == [1.5, -2.0, 4.0]
-    assert np.allclose(c.vec.getArray(), [1.5, -2.0, 4.0])
+    assert np.allclose(gather(c), [1.5, -2.0, 4.0])
     assert G.dual_space() is G
     assert G.same_type_as(dl.GlobalSpace(M, 3))
     assert not G.same_type_as(M.space(0, dl.Orientation.STRAIGHT, dl.Bundle.trivial(3)))

@@ -77,6 +77,9 @@ tools/test-summary.sh build                     # tests run/passed/skipped insid
 
 - Run one C++ test: `./build/tests/declib_tests --gtest_filter='HodgeStar.*'`.
 - Run pytest directly: `PYTHONPATH=python:$PETSC_PREFIX/lib python -m pytest python/tests`.
+- Python tests also run on 4 MPI ranks (`python_tests_np4`), so every pytest
+  must pass in parallel: follow the rules in `docs/developer/testing.rst`
+  (Python tests) and use the helpers in `python/tests/parallel.py`.
 - `python/pyproject.toml` lets `pip install ./python` install the package
   without the compiled extension, for `declib.post` alone (CI checks this in
   a clean venv). Keep its `plot` extra the same as `python/requirements-post.txt`.

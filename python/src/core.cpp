@@ -53,9 +53,9 @@ Mat as_mat(const py::object& o)
 MPI_Comm as_comm(const py::object& comm)
 {
     if (comm.is_none()) return PETSC_COMM_WORLD;
-    // mpi4py communicators, and petsc4py ones through tompi4py().
-    py::object c = py::hasattr(comm, "tompi4py") ? comm.attr("tompi4py")() : comm;
-    return MPI_Comm_f2c(c.attr("py2f")().cast<MPI_Fint>());
+    // petsc4py communicators through their Fortran handle (no mpi4py needed), mpi4py ones through py2f().
+    py::object f = py::hasattr(comm, "fortran") ? comm.attr("fortran") : comm.attr("py2f")();
+    return MPI_Comm_f2c(f.cast<MPI_Fint>());
 }
 
 // ---------------------------------------------------------------- enums

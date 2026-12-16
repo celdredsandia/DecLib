@@ -1436,13 +1436,34 @@ CTest runs the pytest suite twice. ``python_tests`` runs it on four
 pytest-xdist workers (``-n 4``; serially when ``pytest-xdist`` is not
 installed at configure time). ``python_tests_np4`` runs it under
 ``mpiexec -n 4``: every test runs on every rank, collectively, so the
-bindings are tested on distributed forms. ``python/tests/conftest.py``
-makes rank 0 the only one that reports, gives every rank the same
-``tmp_path`` (for collective HDF5 files), and skips tests marked
-``@pytest.mark.serial`` on more than one rank: those compare raw local
-arrays, use grids with fewer cells per rank than their stencils need, or
-call functions that are not collective. Run it locally with
-``mpiexec -n 4 python -m pytest python/tests``.
+bindings are tested on distributed forms. Every test passes on any number
+of ranks; none is skipped in parallel. ``python/tests/conftest.py`` makes
+rank 0 the reporter (another rank prints only its own failures, prefixed
+with its rank) and gives every rank the same ``tmp_path`` (for collective
+HDF5 files). Run it locally with ``mpiexec -n 4 python -m pytest python/tests``.
+
+A test that runs on several ranks follows a few rules, with helpers in
+``python/tests/parallel.py``:
+
+- compare whole vectors and matrices, not a rank's own part:
+  ``gather(form)`` returns the whole vector and ``dense(mat)`` the whole
+  matrix on every rank (or use collective ``Vec`` operations such as
+  ``dot``, ``norm`` and ``pointwiseMult``); data built from positions uses
+  ``owned_range(form)``, and ``add_at(vec, i, value)`` changes one global
+  entry collectively;
+- every rank must reach the same assertions: an assertion that fails on
+  one rank only leaves the others waiting in the next collective call;
+- grids need at least one stencil width of cells per rank on four ranks
+  (1D: four widths; 2D and 3D: two widths on two of the axes). Checks of
+  tiny grids or of errors use ``serial_topology(...)``, a grid on
+  ``PETSc.COMM_SELF``;
+- one rank edits a shared file (``if RANK == 0:`` then ``COMM.barrier()``);
+- the global ``DMStag`` ordering depends on the partition: compare
+  arrays in natural order through a checkpoint file and
+  :mod:`declib.post`, as ``test_post_mapped_meshes`` does;
+- random data from ``random_form`` differs with the number of ranks; a
+  test whose thresholds depend on the data (iteration counts) builds it
+  from positions with ``from_function`` instead.
 
 ``python/tests/test_declib.py`` covers the same invariants through the
 Python interface, plus petsc4py interop and a Poisson solve with

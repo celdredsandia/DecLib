@@ -1,11 +1,12 @@
 """pytest under MPI: ``mpiexec -n 4 python -m pytest python/tests`` runs every test on every rank.
 
 Every test is collective (each rank builds the same grids and operators, so PETSc
-distributes them). On more than one rank:
+distributes them) and must pass on any number of ranks: look at whole vectors
+through the helpers of ``parallel.py``, not at a rank's own part. On more than
+one rank:
 
-- only rank 0 reports; a failure on any rank fails ``mpiexec``;
-- tests marked ``serial`` are skipped (they compare raw local arrays, need more cells
-  per rank than their grids have, or call functions that are not collective);
+- rank 0 reports; any other rank prints its own failures, and a failure on any
+  rank fails ``mpiexec``;
 - ``tmp_path`` is one directory shared by all ranks (collective HDF5 files), under
   ``$DECLIB_PYTEST_MPI_TMP`` or ``./pytest-mpi-tmp``.
 """
@@ -13,6 +14,7 @@ distributes them). On more than one rank:
 import os
 import re
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -20,11 +22,6 @@ from petsc4py import PETSc
 
 COMM = PETSc.COMM_WORLD
 SIZE, RANK = COMM.getSize(), COMM.getRank()
-
-
-def pytest_configure(config):
-    config.addinivalue_line(
-        "markers", "serial: runs on one MPI rank only (skipped under mpiexec with more than one rank)")
 
 
 @pytest.hookimpl(trylast=True)
@@ -35,13 +32,11 @@ def pytest_sessionstart(session):
             session.config.pluginmanager.unregister(reporter)
 
 
-def pytest_collection_modifyitems(config, items):
-    if SIZE == 1:
-        return
-    skip = pytest.mark.skip(reason=f"serial test, not run on {SIZE} ranks")
-    for item in items:
-        if item.get_closest_marker("serial") is not None:
-            item.add_marker(skip)
+def pytest_runtest_logreport(report):
+    """Rank 0 reports; any other rank prints only its own failures, so they are not lost."""
+    if SIZE > 1 and RANK > 0 and report.failed:
+        sys.stderr.write(f"\n[rank {RANK}] FAILED {report.nodeid} ({report.when})\n{report.longreprtext}\n")
+        sys.stderr.flush()
 
 
 if SIZE > 1:

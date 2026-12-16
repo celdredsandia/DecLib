@@ -1,4 +1,4 @@
-"""Exact Jacobians of the differentiable extrusion reconstructions from Python (serial)."""
+"""Exact Jacobians of the differentiable extrusion reconstructions from Python."""
 
 import pytest
 
@@ -39,14 +39,14 @@ def test_differentiable_schemes():
     assert not S(dl.Reconstruction.LIMITED, stencil=dl.ExtrusionStencil.BLOCK).is_differentiable_in_form
 
 
-@pytest.mark.serial
 @pytest.mark.parametrize("n", [1, 2])
 @pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
 @pytest.mark.parametrize("stencil", ["PENCIL", "BLOCK", "DIRECTIONAL", "SECTOR"])
 def test_derivative_matches_differences(n, boundary, stencil):
     scheme = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=fixed(5, dl.WenoWeights.Z),
                                 stencil=getattr(dl.ExtrusionStencil, stencil))
-    M = manifold(n, 12, boundary=boundary, stencil_width=scheme.stencil_width)
+    # At least one stencil width of cells per rank on four ranks.
+    M = manifold(n, max(12, 4 * scheme.stencil_width), boundary=boundary, stencil_width=scheme.stencil_width)
     X = random_form(M.space(n - 1, dl.Orientation.TWISTED), seed=1)
     V = M.space(n, dl.Orientation.STRAIGHT)
     ip = dl.InteriorProduct(X.space, V, scheme)
