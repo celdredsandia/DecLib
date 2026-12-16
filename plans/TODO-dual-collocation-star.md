@@ -554,4 +554,5 @@ as they were asked, with the decision first.
     with zero wall weight plus a symmetric PEC rule in the dual-side
     star) but its eigenvalues converge at first order, so it is not
     built. Open again between (a) and (b); recommended (a).
+    **Decided: (a)** (Chris, 2026-12-16, after the study).
 
