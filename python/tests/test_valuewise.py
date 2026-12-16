@@ -11,6 +11,7 @@ from test_composed import check_nonlinear, max_diff, positive_form
 from test_contract import check_linear, manifold, random_form
 
 
+@pytest.mark.serial
 def test_functions_on_every_degree():
     M = manifold(3, 4, stencil_width=3)
     for k in range(4):
@@ -41,6 +42,7 @@ def test_functions_on_every_degree():
     check_nonlinear(dl.PointwiseMap.power_on_values(V1, 3.0), positive_form(V1, 5))
 
 
+@pytest.mark.serial
 def test_graphs_of_value_wise_nodes():
     M = manifold(3, 4, stencil_width=3)
     V1 = M.space(1, dl.Orientation.STRAIGHT)
@@ -64,6 +66,7 @@ def test_graphs_of_value_wise_nodes():
     assert max_diff(K(x), vw.divide(1.0, x) + vw.multiply(p, x)) < 1e-13 * 10
 
 
+@pytest.mark.serial
 def test_layout_identity():
     M = manifold(3, 4, stencil_width=3)
     S1 = M.space(1, dl.Orientation.STRAIGHT)

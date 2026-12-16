@@ -457,6 +457,7 @@ def test_schur_complement_helper():
         dl.schur_complement(B)
 
 
+@pytest.mark.serial
 def test_nonlinear_schur_preconditioner_follows_the_iterate():
     A, s1 = mixed_poisson(dl.GridMapping.straight_on_primal())
     W = A.domains

@@ -33,6 +33,7 @@ def test_scheme_names_and_options():
         dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound_kappa=0.5)
 
 
+@pytest.mark.serial
 @pytest.mark.parametrize("ratio", list(dl.RatioBounds))
 def test_bounds_and_contract(ratio):
     M, V, X = setup()

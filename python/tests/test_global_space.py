@@ -10,6 +10,7 @@ from test_composed import positive_form
 from test_contract import manifold, random_form
 
 
+@pytest.mark.serial
 def test_layout_and_values():
     M = manifold(2, 4, dl.Boundary.GHOSTED)
     G = dl.GlobalSpace(M, 3)

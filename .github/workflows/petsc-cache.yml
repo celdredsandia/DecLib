@@ -87,8 +87,8 @@ jobs:
         run: |
           # petsc4py 3.22 needs Cython < 3.1 and a setuptools that still has dry_run.
           case "$PETSC_VERSION" in
-            3.22.*) pip install numpy "cython==3.0.11" "setuptools==75.8.0" wheel pybind11 pytest ;;
-            *)      pip install numpy cython setuptools wheel pybind11 pytest ;;
+            3.22.*) pip install numpy "cython==3.0.11" "setuptools==75.8.0" wheel pybind11 pytest pytest-xdist ;;
+            *)      pip install numpy cython setuptools wheel pybind11 pytest pytest-xdist ;;
           esac
           pip install -r python/requirements-post.txt
 
@@ -136,7 +136,7 @@ jobs:
             -DDECLIB_BUILD_PYTHON=ON -DPython_EXECUTABLE="$(which python)" \
             -DDECLIB_MPIEXEC_PREFLAGS=--oversubscribe
           cmake --build build -j
-          ctest --test-dir build --output-on-failure
+          ctest --test-dir build -j 4 --output-on-failure
           tools/test-summary.sh build
 
       - name: Smoke-test SLEPc, MUMPS, hypre and HDF5

@@ -292,6 +292,7 @@ def test_norms(tmp_path, n, mapping):
             assert np.allclose(post.difference(w, w).array(), 0)
 
 
+@pytest.mark.serial
 @pytest.mark.parametrize("n", [1, 2, 3])
 def test_restrict(tmp_path, n):
     """Restricting a cochain is exact: the restricted fine de Rham map equals the coarse one."""
@@ -447,6 +448,7 @@ def test_mesh_data(tmp_path):
         post.load_form(tmp_path / "m.h5", "missing")
 
 
+@pytest.mark.serial
 def test_format_version_1_loads(tmp_path):
     """Files written before the uniform attribute load with uniform primal cells."""
     M = manifold(2, boundaries(2)[2], MAPPINGS[0])
@@ -473,6 +475,7 @@ def test_format_version_1_loads(tmp_path):
         assert np.allclose(v.vec.getArray(), u.vec.getArray())
 
 
+@pytest.mark.serial
 def test_unknown_format_version_is_refused(tmp_path):
     M = manifold(1, boundaries(1)[0], MAPPINGS[0])
     save(tmp_path / "v.h5", M, u=random_form(M.space(0, dl.Orientation.STRAIGHT), 0))
@@ -500,6 +503,7 @@ def test_post_imports_without_the_extension():
     subprocess.run([sys.executable, "-c", code], check=True, cwd=python_dir)
 
 
+@pytest.mark.serial
 def test_shifted_layouts_in_files(tmp_path):
     """The per-axis layout attribute holds the shifted layouts at format version 2; a layout this version
     does not know is reported by both readers."""

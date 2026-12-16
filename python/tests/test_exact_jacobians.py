@@ -39,6 +39,7 @@ def test_differentiable_schemes():
     assert not S(dl.Reconstruction.LIMITED, stencil=dl.ExtrusionStencil.BLOCK).is_differentiable_in_form
 
 
+@pytest.mark.serial
 @pytest.mark.parametrize("n", [1, 2])
 @pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
 @pytest.mark.parametrize("stencil", ["PENCIL", "BLOCK", "DIRECTIONAL", "SECTOR"])

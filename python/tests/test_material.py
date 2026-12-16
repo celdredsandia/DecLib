@@ -99,6 +99,7 @@ def test_cell_values_and_checkpoint(tmp_path):
     assert np.array_equal(dl.HodgeStar(V, material=w4)(x).vec.getArray(), b)
 
 
+@pytest.mark.serial
 def test_layered_series_side():
     # 1D, interface at the primal vertex x = 0.5: the dual edge of that vertex
     # straddles it. In series along the straight vertex (no axes): the mean;

@@ -47,7 +47,7 @@ jobs:
         # petsc4py 3.22 needs Cython < 3.1 and a setuptools that still has dry_run.
         # The plotting packages (python/requirements-post.txt) are wheels; the pip cache keeps them.
         run: |
-          pip install numpy "cython==3.0.11" "setuptools==75.8.0" wheel pybind11 pytest
+          pip install numpy "cython==3.0.11" "setuptools==75.8.0" wheel pybind11 pytest pytest-xdist
           pip install -r python/requirements-post.txt
 
       - name: Restore PETSc
@@ -87,8 +87,23 @@ jobs:
       - name: Build
         run: cmake --build build -j
 
+      # CTest starts the slowest entries first when it knows their times from an earlier run.
+      - name: Restore CTest timings
+        uses: actions/cache/restore@v4
+        with:
+          path: build/Testing/Temporary/CTestCostData.txt
+          key: ctest-costs-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ctest-costs-
+
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build -j 4 --output-on-failure
+
+      - name: Save CTest timings
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: build/Testing/Temporary/CTestCostData.txt
+          key: ctest-costs-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Test summaries
         if: always()

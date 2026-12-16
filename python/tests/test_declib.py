@@ -227,6 +227,7 @@ def test_hodge_laplacian_essential_one_form(mapping):
     assert math.log2(error(16) / error(32)) > 1.8
 
 
+@pytest.mark.serial
 def test_boundary_projection():
     M = manifold(2, 6, boundary=dl.Boundary.GHOSTED)
     V = M.space(1, dl.Orientation.STRAIGHT)
@@ -466,6 +467,7 @@ def _hollingsworth_growth(mapping, K, MF, Q, c, f0, angle, N=6):
     return np.linalg.eigvals(J).real.max() / N
 
 
+@pytest.mark.serial
 @pytest.mark.parametrize("mapping", MAPPINGS)
 def test_trisk_hollingsworth_stability(mapping):
     # Bell, Peixoto and Thuburn (2017): with the non depth-weighted vorticity
@@ -1750,6 +1752,7 @@ def test_inflow_data_on_an_open_grid():
     assert not b.has_exterior_values
 
 
+@pytest.mark.serial
 @pytest.mark.parametrize("n", [1, 2, 3])
 def test_high_order_hodge_star(n):
     topo = dl.StagTopology((6,) * n, boundary=dl.Boundary.PERIODIC, stencil_width=2)
@@ -1798,6 +1801,7 @@ def test_high_order_hodge_star_bounded():
             assert y.norm("max") < 1e-9
 
 
+@pytest.mark.serial
 def test_sbp_hodge_star():
     # The SBP variant on periodic and bounded grids of both uniform layouts: star star = +-1, the
     # inverse of the primal 0-form star applied directly, and the codifferential adjoint to d.
@@ -2242,6 +2246,7 @@ def test_collocation_boundary_star():
             assert y.norm("max") < 1e-8
 
 
+@pytest.mark.serial
 def test_collocation_maxwell_eigenvalues():
     # d^T M_2 d u = lambda M_1 u on the skewed periodic map of the unit torus:
     # N^2 + 1 zero eigenvalues (gradients and the two harmonic forms), then
@@ -2643,6 +2648,7 @@ def test_piola_proxy():
             assert p == pytest.approx(np.tile(c, (len(p), 1)), abs=1e-10)
 
 
+@pytest.mark.serial
 def test_post_mapped_meshes(tmp_path):
     pytest.importorskip("h5py")
     from declib import post
