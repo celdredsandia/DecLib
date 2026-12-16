@@ -825,9 +825,7 @@ Done when: WENO5 measures fifth order for every degree in
   their stencils.
 - `fiber_map`, like `layout_identity`, checks the numbers of cells, not
   that the two spaces number them alike.
-- `frozen_apply` has no Python binding (its coefficient forms are held by
-  reference; `InteriorProduct.frozen_extrusion` covers the interior
-  products). Operators it does not lower to a differentiable node (anything
+- `frozen_apply`: operators it does not lower to a differentiable node (anything
   but the linearizations of an interior product and their pairing
   adjoints, and those with a reference state, a face bound or mixing ratio
   on blocks or exterior values in their coefficients) keep coefficients without a
@@ -850,8 +848,6 @@ Done when: WENO5 measures fifth order for every degree in
   circulation tendency, with the open-edge PV flux), with per-wall
   transposes. Wanted when a model uses them (the curl-form shallow water
   plan of GEMINA-DEC).
-- `SkewLieDerivative` has no Python binding, so `impose_inflow` has no
-  Python mirror.
 
 ## Safeguarded Anderson iteration
 
