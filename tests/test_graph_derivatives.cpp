@@ -366,3 +366,90 @@ TEST(GraphDerivatives, NaryOperatorsAreNodes)
     EXPECT_THROW((void)(*T3)({f, g}), TypeError);
     EXPECT_THROW((void)(*T3)({f, g, Expr::argument(M->space(1, Orientation::Straight))}), TypeError);
 }
+
+namespace {
+
+// The matrix of op from its action on every unit vector (the reference for the colored assemblies).
+Mat dense_reference(const LinearOperator& op)
+{
+    Mat S = op.shell(), D = nullptr;
+    MatComputeOperator(S, MATAIJ, &D);
+    MatDestroy(&S);
+    return D;
+}
+
+// Every block of the Jacobian of the adjoint graph of G assembles as its action says, at two points (the
+// second reuses the patterns and colorings of the first) and, with `flip`, at a third point of the opposite
+// sign (upwind sides that switched need entries outside the first patterns).
+void check_adjoint_jacobian_assembly(const ComposedPtr& G, const std::string& what, bool flip = false)
+{
+    SCOPED_TRACE(what);
+    const Linearization k1 = G->derivative_quality(1) == DerivativeQuality::Exact ? Linearization::Exact
+                                                                                  : Linearization::Piecewise;
+    const Linearization k2 = G->derivative_quality(2) == DerivativeQuality::Exact ? Linearization::Exact
+                                                                                  : Linearization::Piecewise;
+    const ComposedPtr A = G->adjoint_operator({}, k1);
+    MultiForm xa(A->domains());
+    for (std::size_t i = 0; i < xa.size(); ++i) set(xa[i], positive_form(xa[i].space_ptr()));
+    const MultiOpPtr J = A->jacobian(xa, k2);
+    for (int pass = 0; pass < (flip ? 3 : 2); ++pass) {
+        if (pass == 1)
+            for (std::size_t i = 0; i < xa.size(); ++i) set(xa[i], positive_form(xa[i].space_ptr()));
+        if (pass == 2)
+            for (std::size_t i = 0; i < xa.size(); ++i) xa[i].scale(-1);
+        for (std::size_t i = 0; i < J->ranges()->size(); ++i)
+            for (std::size_t j = 0; j < J->domains()->size(); ++j) {
+                const OpPtr b = J->block(i, j);
+                if (!b) continue;
+                Mat M = b->assemble(MATAIJ), R = dense_reference(*b);
+                const Real scale = std::max<Real>(1, test::detail::mat_norm(R));
+                EXPECT_LT(test::mat_diff_norm(M, R), 1e-11 * scale)
+                    << "pass " << pass << ", block (" << i << ", " << j << ") " << b->name();
+                MatDestroy(&M);
+                MatDestroy(&R);
+            }
+    }
+}
+
+} // namespace
+
+TEST(GraphDerivatives, AdjointGraphJacobiansAssembleByColoring)
+{
+    // The derivatives of adjoint nodes in the point (second derivatives of nonlinear, bilinear and n-ary nodes,
+    // partial transposes of bilinear ones) assemble by coloring in the pattern of the node's dependencies. They
+    // agree with the matrices of their actions, for bilinear, nonlinear (WENO-Z, exact; TENO, piecewise) and
+    // n-ary nodes, on periodic and bounded grids of both mappings; interior products also after every upwind
+    // side switched.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()})
+            for (bool periodic : {true, false}) {
+                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3);
+                const std::string where = std::to_string(n) + "D " + (periodic ? "periodic " : "bounded ") +
+                                          (m == GridMapping::straight_on_primal() ? "straight_on_primal" : "twisted_on_primal");
+                const auto S0 = M->space(0, Orientation::Straight);
+                const auto Sk = M->space(n > 1 ? 1 : 0, Orientation::Straight);
+                const Expr a = Expr::argument(Sk, "a"), b = Expr::argument(Sk, "b");
+                const auto cup = Wedge::create(Sk, Sk, CupProduct::create());
+                check_adjoint_jacobian_assembly(ComposedOperator::create((*cup)(a, b), {a, b}), where + " cup");
+                const Expr p = Expr::argument(S0, "p"), q = Expr::argument(S0, "q");
+                check_adjoint_jacobian_assembly(ComposedOperator::create((*cup)(a, a), {a}), where + " cup (a, a)");
+                check_adjoint_jacobian_assembly(ComposedOperator::create(pointwise::exp(p) * q, {p, q}),
+                                                where + " exp(p) q");
+                const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(n, Orientation::Twisted);
+                const Expr X = Expr::argument(XS, "X"), h = Expr::argument(V, "h");
+                for (const auto& sch : {ExtrusionScheme::centered(), ExtrusionScheme::weno(5, WenoWeights::Z),
+                                        ExtrusionScheme::teno(5)}) {
+                    const auto I = InteriorProduct::create(XS, V, sch);
+                    check_adjoint_jacobian_assembly(ComposedOperator::create((*I)(X, h), {X, h}),
+                                                    where + " " + sch->name(), true);
+                }
+                {
+                    MaterialOptions mo;
+                    mo.average = CoefficientAverage::Harmonic;
+                    const auto star = MaterialHodgeStar::create(Sk, S0, mo);
+                    const Expr c = Expr::argument(S0, "c");
+                    check_adjoint_jacobian_assembly(ComposedOperator::create((*star)({c, a}), {c, a}),
+                                                    where + " material star");
+                }
+            }
+}

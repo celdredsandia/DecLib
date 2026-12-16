@@ -34,7 +34,8 @@ enum class JacobianMode {
     Exact,            ///< `Amat` = `Pmat` = the exact Jacobian, assembled (Newton).
     ExactMatrixFree,  ///< `Amat` = the exact Jacobian, matrix-free; `Pmat` = the approximate Jacobian, assembled.
     FiniteDifference, ///< `Amat` = finite differences of the residual (`MatCreateSNESMF`); `Pmat` = the approximate Jacobian, assembled (Jacobian-free Newton–Krylov).
-    Approximate       ///< `Amat` = `Pmat` = the approximate Jacobian, assembled (Picard or quasi-Newton).
+    Approximate,      ///< `Amat` = `Pmat` = the approximate Jacobian, assembled (Picard or quasi-Newton).
+    Piecewise         ///< `Amat` = `Pmat` = the exact Jacobian where there is one, else the derivative of the active branch (Linearization::Piecewise), assembled: Newton on piecewise-smooth residuals (WENO-Z, limiters, upwind sides).
 };
 
 class NonlinearProblem;
@@ -250,7 +251,9 @@ public:
      * @brief The Jacobian \f$\sigma S + \tau\, DF(x)\f$ at @p x (held by
      *        reference, so it follows later changes of @p x).
      * @throws TypeError with Linearization::Exact if \f$F\f$ has no exact
-     *         Jacobian, and with the other kinds if it has no linearization.
+     *         Jacobian, with Linearization::Piecewise if it has neither an
+     *         exact nor an active-branch Jacobian, and with the other kinds
+     *         if it has no linearization.
      */
     [[nodiscard]] MultiOpPtr jacobian(const MultiForm& x, Linearization kind = Linearization::Exact) const;
 
@@ -436,7 +439,7 @@ private:
     void build();
     void set_problem_at(NonlinearProblemPtr problem, Vec point);
     void configure_pc(bool select);
-    void refill_schur();
+    bool refill_schur(); // whether the pattern of the Schur matrix changed
     void copy_boundary_data(MultiForm& to) const;
     [[nodiscard]] std::string mat_type() const;
 

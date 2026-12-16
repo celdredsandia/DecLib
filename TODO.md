@@ -952,7 +952,14 @@ plan's order of work:
   inputs of the other Hodge star schemes (Galerkin, discrete geometric,
   metric averaged, high order), of full tensors on the diagonal star, and
   on a coarser mesh than the star's;
-- a worked inverse problem and a benchmark.
+- a worked inverse problem (the benchmark, `benchmarks/derivative_benchmark`,
+  is done; it found no partial transpose that needs a direct kernel);
+- Newton for transport with TENO's sharp cutoff: its residual jumps where a
+  stencil switches, so Picard, Jacobian-free Newton–Krylov and
+  `JacobianMode::Piecewise` all stall at the size of the jumps in an
+  implicit step (the smooth cutoff is differentiable); and the colored
+  assembly of adjoint-graph Jacobians, 10–700 evaluations, could use the
+  nodes' local second derivatives directly where a time loop needs them.
 
 Solvers are not differentiated and a solve is not a graph node: a model
 with a nested solve introduces an auxiliary variable and is written as a

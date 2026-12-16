@@ -813,6 +813,122 @@ diagonal for the diagonal star and a Krylov solve otherwise.
    F.hessian_action(x, v, h)
    r = dl.InnerProduct(V).riesz(h)
 
+.. _cost-of-derivatives:
+
+Cost of derivatives
+-------------------
+
+``benchmarks/derivative_benchmark`` (see :doc:`performance-portability`)
+times each derivative of a composed operator as a multiple of one evaluation.
+On one rank of the development container (2D, :math:`32^2` cells, one
+thread):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 11 11 11 11 11 11
+
+   * - Graph
+     - tangent
+     - adjoint
+     - 2nd-order adjoint
+     - JVP / VJP sweep
+     - Jacobian assembly
+     - adjoint-graph Jacobian assembly
+   * - :math:`d`, diagonal star
+     - 0.9–1.0
+     - 0.2–0.3
+     - 0.2–0.3
+     - 1.3–2.2
+     - 11–15
+     - 14–21
+   * - material star :math:`\star_{w(c)}x` (harmonic)
+     - 2.6
+     - 2.4
+     - 7.9
+     - 3.6
+     - 13
+     - 174
+   * - :math:`e^p q`, cups (straight, adjoint, Whitney)
+     - 1.7–2.3
+     - 1.5–6.9
+     - 3.6–14
+     - 2.9–6.8
+     - 14–28
+     - 40–670
+   * - :math:`i_X h`, centered (orders 2, 4) / upwind
+     - 1.4–2.1
+     - 1.7–2.2
+     - 3.1–4.7
+     - 2.2–3.4
+     - 2.2–4.0
+     - 9–152
+   * - :math:`i_X h`, WENO5-Z / TENO5 / limited (MC)
+     - 3.0–4.6
+     - 3.1–4.6
+     - 14–22
+     - 4.1–5.7
+     - 4.3–5.4
+     - 167–359
+   * - shallow-water tendency (centered, WENO5-Z, TENO5 mass flux)
+     - 2.0–2.5
+     - 2.0–2.5
+     - 4.1–9.3
+     - 2.7–3.8
+     - 4.4–6.1
+     - 48–215
+
+Tangents and adjoints cost a few evaluations, and second-order adjoints
+(Hessian actions) up to about twenty for the nonlinear reconstructions,
+whose second derivatives carry their weights' second derivatives. Small
+kernels (:math:`d`, stars, pointwise maps) cost less than the bookkeeping of
+a sweep, so their ratios mostly measure that. Assembling a Jacobian costs a
+few to a few tens of evaluations. The derivatives of the adjoint graph's
+nodes (second derivatives and partial transposes in the point) assemble by
+coloring in the pattern of the node's dependencies; their Jacobian is needed
+only to solve an adjoint-coupled system with Newton's method, never in a
+time loop.
+
+The partial transposes of the bilinear operators (the adjoint of
+:math:`b \mapsto B(a, b)` in :math:`a`) apply matrix-free at one to three
+times the cost of the forward partial application, so no direct transpose
+kernels are needed: the adjoint of a time step costs about what its tangent
+does.
+
+``-part newton`` compares Newton's method with the derivative of the active
+branch (``JacobianMode::Piecewise``) to Picard (frozen weights) and
+Jacobian-free Newton–Krylov, for one backward Euler step of
+:math:`h_t + d\, i_X h = 0` at a CFL number of 2 (:math:`64^2` cells,
+GMRES preconditioned by LU, PETSc's default line search, relative tolerance
+:math:`10^{-10}`):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 26 26 26
+
+   * - Reconstruction
+     - Picard
+     - Jacobian-free Newton–Krylov
+     - Newton (piecewise)
+   * - WENO5-Z
+     - 24 steps, 5.0 s
+     - 16 steps (178 Krylov), 4.8 s
+     - 13 steps, 2.9 s
+   * - limited (MC)
+     - 22 steps, 1.5 s
+     - 22 steps, 1.7 s
+     - 22 steps, 1.7 s (the Picard operator)
+   * - MP5 (approximate)
+     - 3 steps, 0.7 s
+     - 2 steps, 0.5 s
+     - refused
+   * - TENO5
+     - stalls near :math:`5 \cdot 10^{-7}`
+     - stalls
+     - stalls
+
+The sharp cutoff of TENO switches stencils discontinuously, so its residual
+jumps and no method converges below the size of the jumps.
+
 Caches
 ------
 

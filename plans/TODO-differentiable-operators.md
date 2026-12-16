@@ -281,6 +281,35 @@ only, and the refresh of the local vector would then hang). Outputs in a
 global space (packing scalars into a form) are left in `TODO.md`. Step 5
 is complete.
 
+Step 6 runs as two pull requests (decided): 6a the benchmark, Newton
+against Picard and the transpose kernels the benchmark singles out; 6b the
+worked example, the end-to-end gradient tests of section M and this file
+marked finished. 6a is done: `benchmarks/derivative_benchmark` (results in
+`differentiation.rst`, "Cost of derivatives"). Tangents and adjoints cost
+1–5 evaluations, second-order adjoints up to about 22 (limited
+reconstructions), Jacobian assemblies 2–28. The partial transposes of the
+bilinear operators apply matrix-free at 1–3 times the forward partial
+application, so **no direct transpose kernels are needed**: what the
+benchmark singled out instead was the assembly of the Jacobian of an
+adjoint graph, whose second-derivative and partial-transpose nodes
+assembled column by column (3,000–33,000 evaluations); they now assemble by
+coloring in the pattern of their dependencies (10–700). The material
+star's gradient in the coefficient re-evaluated the pair weight once per
+coefficient value; it now takes the derivatives in the sample values in one
+pass (about 30 times faster; second-order adjoints 28 -> 8 evaluations).
+`JacobianMode::Piecewise` gives Newton with the active-branch Jacobian
+(Python `"piecewise"`): for a backward Euler step of WENO5-Z advection at
+CFL 2 it takes 13 steps against Picard's 24 and is faster than Picard and
+Jacobian-free Newton–Krylov; for limiters it is the Picard operator; TENO's
+sharp cutoff makes the residual jump and no method converges below the
+jumps. Found on the way: a refill that grows a matrix's pattern in place
+(MatCopy or MatAXPY with another pattern, an upwind side that flipped) can
+keep PETSc's nonzero state, so products reused a stale symbolic phase (a
+Kokkos crash) and preconditioners a stale symbolic factorization (wrong
+direct solves, also before this step); products now compare a signature of
+the pattern, and the solvers make the preconditioner and its inner solvers
+redo their symbolic phase when a refill changes it.
+
 Forms and multi-forms are treated alike by operators and solvers now
 (`MultiOperator` is a `LinearOperator`, a `NonlinearOperator` takes forms
 or multi-forms), so everything below holds for both without separate
@@ -937,9 +966,10 @@ Steps 2 to 5 are independent of each other.
 5. **More inputs.** The two-argument star and mass with a material
    coefficient (5a, done); `GlobalSpace` scalars (5b, done).
 6. **Wrap-up.** Direct kernels for the bilinear transposes the benchmark
-   singles out; the worked example in `examples/` (C++ and Python); the
-   benchmark; the status list in `README.md`; remaining items in
-   `TODO.md`; this file marked finished.
+   singles out (6a, done: none needed; colored assembly of adjoint-graph
+   Jacobians instead); the benchmark (6a, done); the worked example in
+   `examples/` (C++ and Python); the status list in `README.md`; remaining
+   items in `TODO.md`; this file marked finished.
 
 GEMINA-DEC can start now, with what `main` has: first-order tangents and
 adjoints of any graph, and second order for models whose operators are

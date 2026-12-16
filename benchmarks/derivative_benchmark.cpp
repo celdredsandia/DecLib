@@ -1,0 +1,480 @@
+// Cost of derivatives relative to the evaluation.
+//
+// Three parts, chosen with -part (ops, transposes, tendency, newton or all):
+//
+//   ops        One composed operator per library operator. For each: the time
+//              of an evaluation, and of the tangent, adjoint and second-order
+//              adjoint operators (ComposedOperator::tangent_operator() etc.)
+//              and of the Jacobian-vector and vector-Jacobian sweeps
+//              (apply_jacobian(), apply_jacobian_transpose()) as multiples of
+//              it; the time to build the three derivative operators (with
+//              their first application); and the assembly of the Jacobian
+//              and of the Jacobian of the adjoint graph, as multiples of an
+//              evaluation.
+//   transposes The partial applications of the bilinear operators and of
+//              their partial transposes (transpose_left()): application and
+//              assembly. The transposes assemble by coloring.
+//   tendency   The same as ops for a shallow-water tendency in vector-invariant
+//              form, h_t = -d i_X h, u_t = -i_X d u - d(K + g *h), with
+//              X = *u and K = *(u ^ X) / 2 (2D), with centered, WENO5-Z or TENO5 mass
+//              fluxes.
+//   newton     One implicit Euler step of h_t + d i_X h = 0 (X fixed, CFL 2)
+//              for piecewise-smooth reconstructions: Picard
+//              (JacobianMode::Approximate), Jacobian-free Newton-Krylov with
+//              the Picard preconditioner (FiniteDifference) and Newton with
+//              the active-branch Jacobian (Piecewise); iterations and time,
+//              with PETSc's default line search. The linear solves are GMRES
+//              preconditioned by LU (MUMPS) unless -pc_type is set.
+//
+// Options:
+//
+//   -dim 2          dimension (2 or 3; the tendency is 2D only)
+//   -N 64           cells per axis
+//   -reps 10        applications per timing (the mean is reported)
+//   -part all       ops | transposes | tendency | newton | all
+//   -blocks         also time the assembly of every block of the Jacobian of
+//                   the adjoint graph (ops, tendency)
+//
+// Run with OMP_NUM_THREADS set as wanted; times are wall-clock means, in
+// milliseconds, on the periodic unit box.
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include <petscsnes.h>
+
+#include <declib/declib.hpp>
+
+using namespace declib;
+
+namespace {
+
+int get_int(const char* name, int def)
+{
+    PetscInt v = def;
+    PetscOptionsGetInt(nullptr, nullptr, name, &v, nullptr);
+    return static_cast<int>(v);
+}
+
+std::string get_string(const char* name, const char* def)
+{
+    char buf[64];
+    PetscBool set = PETSC_FALSE;
+    PetscOptionsGetString(nullptr, nullptr, name, buf, sizeof(buf), &set);
+    return set ? std::string(buf) : std::string(def);
+}
+
+template <int Dim>
+std::shared_ptr<const DiscreteManifold> box(PetscInt N)
+{
+    typename stag::Topology<Dim>::Options o;
+    o.cells.fill(N);
+    o.stencil_width = 3;
+    o.boundary.fill(stag::Boundary::Periodic);
+    auto topo = stag::Topology<Dim>::create(PETSC_COMM_WORLD, o);
+    return DiscreteManifold::create(topo, stag::RectilinearGeometry<Dim>::create(topo, {}));
+}
+
+std::shared_ptr<const DiscreteManifold> make_box(int dim, PetscInt N)
+{
+    return dim == 3 ? box<3>(N) : box<2>(N);
+}
+
+// Uniform random values in [lo, hi].
+void randomize(Vec v, Real lo, Real hi, unsigned long seed)
+{
+    PetscRandom r;
+    PetscRandomCreate(PetscObjectComm(reinterpret_cast<PetscObject>(v)), &r);
+    PetscRandomSetInterval(r, lo, hi);
+    PetscRandomSetSeed(r, seed);
+    PetscRandomSeed(r);
+    VecSetRandom(v, r);
+    PetscRandomDestroy(&r);
+}
+
+MultiForm random_multi(const MultiSpacePtr& S, unsigned long seed, Real lo = 0.5, Real hi = 1.5)
+{
+    MultiForm x(S);
+    randomize(x.global_vec(), lo, hi, seed);
+    return x;
+}
+
+// Mean wall-clock time of f in milliseconds over reps calls, after one call to warm up.
+double time_ms(const std::function<void()>& f, int reps)
+{
+    f();
+    MPI_Barrier(PETSC_COMM_WORLD);
+    const double t0 = MPI_Wtime();
+    for (int i = 0; i < reps; ++i) f();
+    MPI_Barrier(PETSC_COMM_WORLD);
+    return 1e3 * (MPI_Wtime() - t0) / reps;
+}
+
+// Wall-clock time of one call of f, in milliseconds.
+double once_ms(const std::function<void()>& f)
+{
+    MPI_Barrier(PETSC_COMM_WORLD);
+    const double t0 = MPI_Wtime();
+    f();
+    MPI_Barrier(PETSC_COMM_WORLD);
+    return 1e3 * (MPI_Wtime() - t0);
+}
+
+Linearization kind_for(DerivativeQuality q)
+{
+    if (q == DerivativeQuality::Exact) return Linearization::Exact;
+    if (q == DerivativeQuality::Piecewise) return Linearization::Piecewise;
+    return Linearization::Approximate;
+}
+
+const char* quality_name(DerivativeQuality q)
+{
+    switch (q) {
+    case DerivativeQuality::Exact: return "exact";
+    case DerivativeQuality::Piecewise: return "piecewise";
+    case DerivativeQuality::Approximate: return "approx";
+    case DerivativeQuality::None: return "none";
+    }
+    return "?";
+}
+
+void print_header()
+{
+    PetscPrintf(PETSC_COMM_WORLD, "%-30s %-9s %-9s %9s %7s %7s %7s %7s %7s %9s %8s %8s\n", "graph", "order 1",
+                "order 2", "apply ms", "tan", "adj", "soa", "jvp", "vjp", "build ms", "asm J", "asm adjJ");
+}
+
+// One row: the evaluation time and the derivative costs as multiples of it.
+void graph_row(const std::string& name, const ComposedPtr& G, int reps)
+{
+    const DerivativeQuality q1 = G->derivative_quality(1), q2 = G->derivative_quality(2);
+    if (q1 == DerivativeQuality::None) {
+        PetscPrintf(PETSC_COMM_WORLD, "%-30s no derivative\n", name.c_str());
+        return;
+    }
+    const Linearization k1 = kind_for(q1), k2 = kind_for(q2);
+    const MultiForm x = random_multi(G->domains(), 11);
+    MultiForm y(G->ranges());
+    const double t = time_ms([&] { G->apply(x, y); }, reps);
+
+    ComposedPtr T, A, S;
+    const double build = once_ms([&] {
+        T = G->tangent_operator({}, k1);
+        A = G->adjoint_operator({}, k1);
+        if (q2 != DerivativeQuality::None) S = G->second_order_adjoint_operator({}, k2);
+    });
+    const MultiForm xt = random_multi(T->domains(), 12), xa = random_multi(A->domains(), 13);
+    MultiForm yt(T->ranges()), ya(A->ranges());
+    double first = once_ms([&] {
+        T->apply(xt, yt);
+        A->apply(xa, ya);
+    });
+    const double tt = time_ms([&] { T->apply(xt, yt); }, reps);
+    const double ta = time_ms([&] { A->apply(xa, ya); }, reps);
+    double ts = -1;
+    if (S) {
+        const MultiForm xs = random_multi(S->domains(), 14);
+        MultiForm ys(S->ranges());
+        first += once_ms([&] { S->apply(xs, ys); });
+        ts = time_ms([&] { S->apply(xs, ys); }, reps);
+    }
+    const MultiForm v = random_multi(G->domains(), 15), w = random_multi(G->ranges(), 16);
+    MultiForm jv(G->ranges()), jw(G->domains());
+    const double tj = time_ms([&] { G->apply_jacobian(x, v, jv, k1); }, reps);
+    const double tv = time_ms([&] { G->apply_jacobian_transpose(x, w, jw, k1); }, reps);
+
+    // Assembled Jacobians (one assembly each, after a first one that builds the patterns).
+    auto assemble_time = [&](const ComposedOperator& H, const MultiForm& at, Linearization k) {
+        const MultiOpPtr J = H.jacobian(at, k);
+        Mat m = J->assemble(MATAIJ);
+        MatDestroy(&m);
+        return once_ms([&] {
+            Mat m2 = J->assemble(MATAIJ);
+            MatDestroy(&m2);
+        });
+    };
+    const double aj = assemble_time(*G, x, k1);
+    double aa = -1;
+    if (S) aa = assemble_time(*A, xa, k2);
+    PetscBool blocks = PETSC_FALSE;
+    PetscOptionsHasName(nullptr, nullptr, "-blocks", &blocks);
+    if (S && blocks) {
+        const MultiOpPtr J = A->jacobian(xa, k2);
+        for (std::size_t i = 0; i < J->ranges()->size(); ++i)
+            for (std::size_t j = 0; j < J->domains()->size(); ++j) {
+                const OpPtr b = J->block(i, j);
+                if (!b) continue;
+                const double tb = once_ms([&] {
+                    Mat m = b->assemble(MATAIJ);
+                    MatDestroy(&m);
+                });
+                PetscPrintf(PETSC_COMM_WORLD, "   block (%zu, %zu) %s: %.1f ms\n", i, j, b->name().c_str(), tb);
+            }
+    }
+    PetscPrintf(PETSC_COMM_WORLD, "%-30s %-9s %-9s %9.3f %7.2f %7.2f ", name.c_str(), quality_name(q1),
+                quality_name(q2), t, tt / t, ta / t);
+    if (ts >= 0)
+        PetscPrintf(PETSC_COMM_WORLD, "%7.2f ", ts / t);
+    else
+        PetscPrintf(PETSC_COMM_WORLD, "%7s ", "-");
+    PetscPrintf(PETSC_COMM_WORLD, "%7.2f %7.2f %9.1f %8.1f ", tj / t, tv / t, build + first, aj / t);
+    if (aa >= 0)
+        PetscPrintf(PETSC_COMM_WORLD, "%8.1f\n", aa / t);
+    else
+        PetscPrintf(PETSC_COMM_WORLD, "%8s\n", "-");
+}
+
+struct Spaces {
+    std::shared_ptr<const DiscreteManifold> M;
+    int n;
+    SpacePtr S0, S1, Sn1, Sn, T1, Tn1, Tn;
+    explicit Spaces(std::shared_ptr<const DiscreteManifold> m) : M(std::move(m)), n(M->dimension())
+    {
+        S0 = M->space(0, Orientation::Straight);
+        S1 = M->space(1, Orientation::Straight);
+        Sn1 = M->space(n - 1, Orientation::Straight);
+        Sn = M->space(n, Orientation::Straight);
+        T1 = M->space(1, Orientation::Twisted);
+        Tn1 = M->space(n - 1, Orientation::Twisted);
+        Tn = M->space(n, Orientation::Twisted);
+    }
+};
+
+void run_ops(const Spaces& s, int reps)
+{
+    PetscPrintf(PETSC_COMM_WORLD, "\nOperators (times of derivatives as multiples of one evaluation)\n");
+    print_header();
+    auto row = [&](const std::string& name, const std::function<ComposedPtr()>& make) {
+        try {
+            graph_row(name, make(), reps);
+        } catch (const TypeError& e) {
+            PetscPrintf(PETSC_COMM_WORLD, "%-30s skipped: %s\n", name.c_str(), e.what());
+        }
+    };
+    const Expr a = Expr::argument(s.S1, "a");
+    row("d (1-forms)", [&] { return ComposedOperator::create((*ExteriorDerivative::create(s.S1))(a), {a}); });
+    row("star (diagonal, 1-forms)", [&] { return ComposedOperator::create((*HodgeStar::create(s.S1))(a), {a}); });
+    row("material star (c, x)", [&] {
+        const Expr c = Expr::argument(s.S0, "c");
+        MaterialOptions mo;
+        mo.average = CoefficientAverage::Harmonic;
+        const auto N = MaterialHodgeStar::create(s.S1, s.S0, mo);
+        return ComposedOperator::create((*N)({c, a}), {c, a});
+    });
+    row("exp(p) * q (pointwise, 0-forms)", [&] {
+        const Expr p = Expr::argument(s.S0, "p"), q = Expr::argument(s.S0, "q");
+        return ComposedOperator::create(pointwise::exp(p) * q, {p, q});
+    });
+    const Expr b1 = Expr::argument(s.S1, "b"), t1 = Expr::argument(s.Tn1, "t");
+    row("cup (1 ^ 1)", [&] {
+        return ComposedOperator::create((*Wedge::create(s.S1, s.S1, CupProduct::create()))(a, b1), {a, b1});
+    });
+    row("cup (a ^ a)", [&] {
+        return ComposedOperator::create((*Wedge::create(s.S1, s.S1, CupProduct::create()))(a, a), {a});
+    });
+    row("adjoint cup (1 ^ n-1~)", [&] {
+        return ComposedOperator::create((*Wedge::create(s.S1, s.Tn1, AdjointCup::create()))(a, t1), {a, t1});
+    });
+    row("Whitney cup (1~ ^ n-1~)", [&] {
+        const Expr u1 = Expr::argument(s.T1, "u");
+        return ComposedOperator::create((*Wedge::create(s.T1, s.Tn1, WhitneyCup::create()))(u1, t1), {u1, t1});
+    });
+    const Expr X = Expr::argument(s.Tn1, "X"), h = Expr::argument(s.Tn, "h");
+    auto ip = [&](const std::shared_ptr<const ExtrusionScheme>& sch) {
+        return ComposedOperator::create((*InteriorProduct::create(s.Tn1, s.Tn, sch))(X, h), {X, h});
+    };
+    row("i_X h centered", [&] { return ip(ExtrusionScheme::centered()); });
+    row("i_X h centered4", [&] { return ip(ExtrusionScheme::centered(4, 4)); });
+    row("i_X h upwind", [&] { return ip(ExtrusionScheme::upwind()); });
+    row("i_X h WENO5-Z", [&] { return ip(ExtrusionScheme::weno(5, WenoWeights::Z)); });
+    row("i_X h TENO5", [&] { return ip(ExtrusionScheme::teno(5)); });
+    row("i_X h limited (MC)", [&] { return ip(ExtrusionScheme::limited()); });
+    row("i_X h MP5", [&] { return ip(ExtrusionScheme::mp5()); });
+    row("d i_X h WENO5-Z (X fixed)", [&] {
+        Form Xf = s.Tn1->zeros();
+        randomize(Xf.global_vec(), -1, 1, 21);
+        auto held = std::make_shared<const Form>(std::move(Xf));
+        const auto I = InteriorProduct::create(s.Tn1, s.Tn, ExtrusionScheme::weno(5, WenoWeights::Z));
+        return ComposedOperator::create((*ExteriorDerivative::create(I->range()))((*I)(Expr::parameter(held), h)), {h});
+    });
+}
+
+void run_transposes(const Spaces& s, int reps)
+{
+    PetscPrintf(PETSC_COMM_WORLD, "\nPartial applications of bilinear operators and their partial transposes\n");
+    PetscPrintf(PETSC_COMM_WORLD, "%-26s %10s %10s %10s %10s %10s %10s\n", "operator", "B ms", "Bfix ms", "BfixT ms",
+                "T ms", "asm Bfix", "asm T");
+    auto row = [&](const std::string& name, const BilinearPtr& B) {
+        Form a = B->left()->zeros(), b = B->right()->zeros(), c = B->range()->zeros();
+        randomize(a.global_vec(), 0.5, 1.5, 31);
+        randomize(b.global_vec(), 0.5, 1.5, 32);
+        randomize(c.global_vec(), 0.5, 1.5, 33);
+        Form out = B->range()->zeros(), za = B->left()->zeros();
+        const double tb = time_ms([&] { B->apply(a, b, out); }, reps);
+        const OpPtr F = B->fix_right(b); // a -> B(a, b)
+        const double tf = time_ms([&] { F->apply(a, out); }, reps);
+        const double tft = time_ms([&] { F->apply_transpose(c, za); }, reps);
+        // The partial transpose b -> B(., b)^T c, as an operator of b with c fixed.
+        const OpPtr T = transpose_left(B)->fix_right(c);
+        const double tt = time_ms([&] { T->apply(b, za); }, reps);
+        auto asm_time = [&](const LinearOperator& op) {
+            Mat m = op.assemble(MATAIJ);
+            MatDestroy(&m);
+            return once_ms([&] {
+                Mat m2 = op.assemble(MATAIJ);
+                MatDestroy(&m2);
+            });
+        };
+        const double af = asm_time(*F), at = asm_time(*T);
+        PetscPrintf(PETSC_COMM_WORLD, "%-26s %10.3f %10.3f %10.3f %10.3f %10.2f %10.2f\n", name.c_str(), tb, tf, tft,
+                    tt, af, at);
+    };
+    auto guarded = [&](const std::string& name, const std::function<BilinearPtr()>& make) {
+        try {
+            row(name, make());
+        } catch (const TypeError& e) {
+            PetscPrintf(PETSC_COMM_WORLD, "%-26s skipped: %s\n", name.c_str(), e.what());
+        }
+    };
+    guarded("cup (1 ^ 1)", [&] { return Wedge::create(s.S1, s.S1, CupProduct::create()); });
+    guarded("cup (0 ^ n)", [&] { return Wedge::create(s.S0, s.Sn, CupProduct::create()); });
+    guarded("adjoint cup (1 ^ n-1~)", [&] { return Wedge::create(s.S1, s.Tn1, AdjointCup::create()); });
+    guarded("Whitney cup (1~ ^ n-1~)", [&] { return Wedge::create(s.T1, s.Tn1, WhitneyCup::create()); });
+    guarded("i_X centered (X, h)", [&] { return InteriorProduct::create(s.Tn1, s.Tn, ExtrusionScheme::centered()); });
+    guarded("i_X centered4 (X, h)",
+            [&] { return InteriorProduct::create(s.Tn1, s.Tn, ExtrusionScheme::centered(4, 4)); });
+    guarded("i_X centered (X, 1-form)",
+            [&] { return InteriorProduct::create(s.Tn1, s.S1, ExtrusionScheme::centered()); });
+}
+
+// h_t = -d i_X h, u_t = -i_X d u - d(K + g *h), X = *u, K = *(u ^ X) / 2.
+ComposedPtr swe_tendency(const Spaces& s, const std::shared_ptr<const ExtrusionScheme>& mass)
+{
+    const Real g = 10;
+    const Expr h = Expr::argument(s.Tn, "h"), u = Expr::argument(s.S1, "u");
+    const OpPtr star_u = HodgeStar::create(s.S1), star_h = HodgeStar::create(s.Tn);
+    const Expr X = (*star_u)(u);
+    const auto im = InteriorProduct::create(s.Tn1, s.Tn, mass);
+    const OpPtr dm = ExteriorDerivative::create(im->range());
+    const OpPtr d1 = ExteriorDerivative::create(s.S1);
+    const auto iv = InteriorProduct::create(s.Tn1, d1->range(), ExtrusionScheme::centered());
+    const auto ke = Wedge::create(s.S1, s.Tn1, AdjointCup::create());
+    const OpPtr star_k = HodgeStar::create(ke->range());
+    const OpPtr d0 = ExteriorDerivative::create(star_k->range());
+    const Expr B = 0.5 * (*star_k)((*ke)(u, X)) + g * (*star_h)(h);
+    const Expr ht = -1.0 * (*dm)((*im)(X, h));
+    const Expr ut = -1.0 * (*iv)(X, (*d1)(u)) - (*d0)(B);
+    return ComposedOperator::create({ht, ut}, {h, u}, "swe");
+}
+
+void run_tendency(const Spaces& s, int reps)
+{
+    if (s.n != 2) {
+        PetscPrintf(PETSC_COMM_WORLD, "\nShallow-water tendency: 2D only\n");
+        return;
+    }
+    PetscPrintf(PETSC_COMM_WORLD, "\nShallow-water tendency (vector-invariant, X = *u)\n");
+    print_header();
+    graph_row("swe, centered mass flux", swe_tendency(s, ExtrusionScheme::centered()), reps);
+    graph_row("swe, WENO5-Z mass flux", swe_tendency(s, ExtrusionScheme::weno(5, WenoWeights::Z)), reps);
+    graph_row("swe, TENO5 mass flux", swe_tendency(s, ExtrusionScheme::teno(5)), reps);
+}
+
+void run_newton(const Spaces& s)
+{
+    PetscPrintf(PETSC_COMM_WORLD, "\nImplicit Euler step of h_t + d i_X h = 0 (CFL 2), solved to rtol 1e-10\n");
+    PetscPrintf(PETSC_COMM_WORLD, "%-18s %-9s %-18s %5s %7s %10s %9s\n", "reconstruction", "order 1", "Jacobian", "its",
+                "lin its", "time ms", "residual");
+    const int N = static_cast<int>(std::lround(std::pow(static_cast<double>(s.Tn->global_size()), 1.0 / s.n)));
+    // A uniform diagonal velocity with a smooth perturbation.
+    const Form Xf = s.Tn1->from_function(
+        [&](auto x, auto v) {
+            v[0] = 1 + 0.2 * std::sin(2 * M_PI * x[1]);
+            for (std::size_t c = 1; c < v.size(); ++c) v[c] = 0.5;
+        },
+        FieldKind::NMinusOneForm);
+    // A smooth background with a steep pulse (fronts about two cells wide at N = 64).
+    const Form h0 = s.Tn->from_function([&](auto x, auto v) {
+        Real pulse = 1, wave = 1;
+        for (int a = 0; a < s.n; ++a) {
+            pulse *= 0.5 * (1 + std::tanh((0.2 - std::abs(x[a] - 0.5)) / 0.03));
+            wave *= std::sin(2 * M_PI * x[a]);
+        }
+        v[0] = 1 + 0.2 * wave + 0.5 * pulse;
+    });
+    const Real dt = 2.0 / N;
+    auto held = std::make_shared<const Form>(Xf.copy());
+    struct Case {
+        const char* name;
+        std::shared_ptr<const ExtrusionScheme> scheme;
+    };
+    const Case cases[] = {{"upwind", ExtrusionScheme::upwind()},
+                          {"WENO5-Z", ExtrusionScheme::weno(5, WenoWeights::Z)},
+                          {"TENO5", ExtrusionScheme::teno(5)},
+                          {"limited (MC)", ExtrusionScheme::limited()},
+                          {"MP5", ExtrusionScheme::mp5()}};
+    for (const Case& c : cases) {
+        const auto I = InteriorProduct::create(s.Tn1, s.Tn, c.scheme);
+        const Expr h = Expr::argument(s.Tn, "h");
+        // The flux node linearizes with its approximate rule (frozen weights: Picard) in approximate Jacobians.
+        const Expr flux = (*I)(Expr::parameter(held), h).linearized(Linearization::Approximate);
+        const auto L = ComposedOperator::create((*ExteriorDerivative::create(I->range()))(flux), {h}, "advection");
+        const DerivativeQuality q = L->derivative_quality(1);
+        const std::pair<const char*, JacobianMode> modes[] = {{"Picard", JacobianMode::Approximate},
+                                                              {"JFNK (Picard PC)", JacobianMode::FiniteDifference},
+                                                              {"Newton (piecewise)", JacobianMode::Piecewise}};
+        for (const auto& [mname, mode] : modes) {
+            if (mode == JacobianMode::Piecewise && q != DerivativeQuality::Exact && q != DerivativeQuality::Piecewise)
+                continue;
+            auto P = NonlinearProblem::create(L, h0);
+            P->set_coefficients(1, dt);
+            P->set_jacobian(mode);
+            NonlinearSolverOptions o;
+            o.rtol = 1e-10;
+            o.stol = 1e-14;
+            o.max_it = 100;
+            o.throw_on_divergence = false;
+            o.mat_type = MATAIJ;
+            NonlinearSolver solver(PETSC_COMM_WORLD, o);
+            solver.set_problem(P, h0);
+            Form x = h0.copy();
+            NonlinearSolveResult r;
+            const double t = once_ms([&] { r = solver.solve(x); });
+            PetscPrintf(PETSC_COMM_WORLD, "%-18s %-9s %-18s %5d %7d %10.1f %9.1e%s\n", c.name, quality_name(q), mname,
+                        static_cast<int>(r.iterations), static_cast<int>(r.linear_iterations), t, r.residual_norm,
+                        r.converged ? "" : (std::string("  ") + SNESConvergedReasons[r.reason]).c_str());
+        }
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (PetscInitialize(&argc, &argv, nullptr, nullptr)) return 1;
+    {
+        const int dim = get_int("-dim", 2), N = get_int("-N", 64), reps = get_int("-reps", 10);
+        const std::string part = get_string("-part", "all");
+        PetscMPIInt size;
+        MPI_Comm_size(PETSC_COMM_WORLD, &size);
+        // Newton steps: GMRES preconditioned by a direct solve of the assembled matrix (AIJ, MUMPS: the limiters'
+        // Jacobians need pivoting, which PETSc's own LU does not do), unless set otherwise.
+        PetscBool set = PETSC_FALSE;
+        PetscOptionsHasName(nullptr, nullptr, "-pc_type", &set);
+        if (!set && (part == "newton" || part == "all")) {
+            PetscOptionsSetValue(nullptr, "-pc_type", "lu");
+            PetscOptionsSetValue(nullptr, "-pc_factor_mat_solver_type", "mumps");
+        }
+        PetscPrintf(PETSC_COMM_WORLD, "derivative benchmark: %dD, N = %d, %d ranks, %d reps\n", dim, N, size, reps);
+        const Spaces s(make_box(dim, N));
+        if (part == "ops" || part == "all") run_ops(s, reps);
+        if (part == "transposes" || part == "all") run_transposes(s, reps);
+        if (part == "tendency" || part == "all") run_tendency(s, reps);
+        if (part == "newton" || part == "all") run_newton(s);
+    }
+    PetscFinalize();
+    return 0;
+}

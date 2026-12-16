@@ -92,6 +92,7 @@ if(DECLIB_BUILD_LIBRARY)
 
   add_library(declib
     src/core.cpp
+    src/detail/coloring.cpp
     src/detail/petsc.cpp
     src/forms/form.cpp
     src/forms/boundary_space.cpp

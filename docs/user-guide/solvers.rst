@@ -525,6 +525,10 @@ The Jacobian is :math:`\sigma S + \tau\, DF(x)`, exact or approximate as
    * - ``FiniteDifference``
      - finite differences of the residual (``MatCreateSNESMF``)
      - approximate Jacobian, assembled
+   * - ``Piecewise``
+     - exact Jacobian where there is one, else the derivative of the active
+       branch (:cpp:enumerator:`declib::Linearization::Piecewise`), assembled
+     - the same matrix
    * - ``Approximate``
      - approximate Jacobian, assembled
      - the same matrix
@@ -536,6 +540,20 @@ convergence for WENO advection without differentiating the WENO weights.
 ``Approximate`` is a Picard iteration there. In a backward Euler step of
 WENO5 advection at a CFL number of about 1, Jacobian-free Newton–Krylov
 needs fewer iterations than Picard to reach the same solution.
+``Piecewise`` is Newton's method for residuals that are smooth between
+kinks (WENO-Z, limiters, upwind sides): the derivative of the branch
+active at the iterate, assembled, so that it can be factored. It refuses
+graphs with a node that has no such derivative (WENO-JS with a domain-mean
+epsilon, MP5) with a ``TypeError``. In a backward Euler step of WENO5-Z
+advection at a CFL number of 2 (``benchmarks/derivative_benchmark -part
+newton``, see :ref:`cost-of-derivatives`), it takes about half the steps of
+Picard and less time than Picard or Jacobian-free Newton–Krylov; for a
+limiter, whose frozen-coefficient Picard operator is already the derivative
+of the active branch, the two coincide. At a kink a line search can stall,
+and full steps (``-snes_linesearch_type basic``) can cycle: which works
+better depends on the problem. A residual that jumps (TENO's sharp cutoff
+switches stencils discontinuously) stalls every method at the size of its
+jumps.
 :cpp:func:`declib::NonlinearProblem::set_preconditioner` replaces the
 assembled ``Pmat`` of every mode by a fixed linear operator.
 
@@ -546,6 +564,11 @@ the assembled matrices in place. The Jacobian reads :math:`\sigma` and
 (a new step size) refills the same matrices; only making :math:`\sigma` zero
 or nonzero, a new shift operator or a new mode rebuilds them at the next
 solve.
+A refill can change the sparsity of a matrix in place (an upwind side or a
+limiter branch that switched); the solvers then make the preconditioner,
+and those of its inner solvers (field splits, redundant, block Jacobi), redo
+their symbolic phase, since PETSc's nonzero state of the matrix may not tell
+the change.
 
 :cpp:func:`declib::NonlinearProblem::set_preconditioner_builder` gives a
 preconditioner operator that follows the Newton iterate: the builder is

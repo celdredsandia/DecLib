@@ -1,6 +1,7 @@
 #include "declib/operators/linear_operator.hpp"
 #include "declib/solvers/linear_solver.hpp"
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -13,6 +14,7 @@
 #include "declib/forms/form_type.hpp"
 #include "declib/operators/multi_operator.hpp"
 #include "declib/operators/pairing.hpp"
+#include "detail/coloring.hpp"
 #include "detail/diagonal.hpp"
 #include "detail/petsc.hpp"
 #include "operators/frozen_extrusion.hpp"
@@ -135,13 +137,6 @@ std::string type_of(Mat A)
     return t;
 }
 
-PetscObjectState nonzero_state(Mat A)
-{
-    PetscObjectState s;
-    DECLIB_PETSC(MatGetNonzeroState(A, &s));
-    return s;
-}
-
 // Copies the values of src into A, whose pattern may differ (an upwind
 // side that flipped): A keeps its handle and grows when needed.
 void copy_values(Mat src, Mat A)
@@ -153,7 +148,7 @@ void copy_values(Mat src, Mat A)
 // A matrix assembled to be refilled: refilled once at once, so that its
 // nonzero state is the one later refills leave (a parallel AIJ matrix
 // recomputes it at assembly, while a product or a conversion may leave
-// another value) and comparing states detects pattern changes. The refill
+// another value) and comparing patterns detects their changes. The refill
 // also sets up the caches of nested products.
 Mat kept(const LinearOperator& A, MatType type)
 {
@@ -172,7 +167,7 @@ Mat kept(const LinearOperator& A, MatType type)
 // product while the factors' sparsity patterns stay the same.
 struct ProductCache {
     Mat a = nullptr, b = nullptr, c = nullptr;
-    PetscObjectState sa = 0, sb = 0; // nonzero states of a and b at the symbolic phase
+    std::uint64_t sa = 0, sb = 0; // pattern signatures of a and b at the symbolic phase
     ProductCache() = default;
     ProductCache(const ProductCache&) = delete;
     ProductCache& operator=(const ProductCache&) = delete;
@@ -268,13 +263,11 @@ public:
         } else {
             A_->assemble_into(p.a);
             B_->assemble_into(p.b);
-            symbolic = symbolic || nonzero_state(p.a) != p.sa || nonzero_state(p.b) != p.sb;
+            symbolic = symbolic || detail::pattern_signature(p.a) != p.sa || detail::pattern_signature(p.b) != p.sb;
         }
         if (symbolic) {
-            // The states as the refills leave them: a parallel product may
-            // bump them, and the next assembly recomputes them.
-            p.sa = nonzero_state(p.a);
-            p.sb = nonzero_state(p.b);
+            p.sa = detail::pattern_signature(p.a);
+            p.sb = detail::pattern_signature(p.b);
             DECLIB_PETSC(MatDestroy(&p.c));
             DECLIB_PETSC(MatMatMult(p.a, p.b, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &p.c));
             ++symbolic_count_;
@@ -389,11 +382,12 @@ public:
         // unknown pattern would build a new matrix and change it).
         PetscInt64 id;
         DECLIB_PETSC(PetscObjectGetId(reinterpret_cast<PetscObject>(M), &id));
-        const bool subset = id == target_id_ && nonzero_state(M) == target_state_ && nonzero_state(b_mat_.m) == b_state_;
+        const bool subset =
+            id == target_id_ && detail::pattern_signature(M) == target_state_ && detail::pattern_signature(b_mat_.m) == b_state_;
         DECLIB_PETSC(MatAXPY(M, b_, b_mat_.m, subset ? SUBSET_NONZERO_PATTERN : UNKNOWN_NONZERO_PATTERN));
         target_id_ = id;
-        target_state_ = nonzero_state(M);
-        b_state_ = nonzero_state(b_mat_.m);
+        target_state_ = detail::pattern_signature(M);
+        b_state_ = detail::pattern_signature(b_mat_.m);
     }
     bool is_diagonal() const noexcept override { return A_->is_diagonal() && B_->is_diagonal(); }
     PetscObjectState cache_key() const override { return A_->cache_key() + B_->cache_key(); }
@@ -411,7 +405,7 @@ private:
     OpPtr A_, B_;
     mutable MatHolder b_mat_;
     mutable PetscInt64 target_id_ = -1;
-    mutable PetscObjectState target_state_ = 0, b_state_ = 0;
+    mutable std::uint64_t target_state_ = 0, b_state_ = 0; // pattern signatures after the last sum
 };
 
 class Scaled final : public LinearOperator {

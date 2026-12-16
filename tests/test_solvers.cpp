@@ -634,6 +634,138 @@ TEST(NonlinearSolver, ImplicitWenoAdvection)
     }
 }
 
+TEST(NonlinearSolver, PiecewiseNewtonOnLimitedAdvection)
+{
+    // A backward Euler step of h_t + d i_X h = 0 with piecewise-smooth reconstructions, solved with
+    // JacobianMode::Piecewise (Newton with the active-branch Jacobian) and with Picard (the flux node linearized
+    // with frozen weights): the same solution; Newton (with full steps) takes fewer steps for WENO-Z. With a
+    // direct solve of the assembled Jacobian (preonly LU), each Newton step is exact although the Jacobian's
+    // sparsity changes between steps (upwind sides, limiter branches), so the iterations match those of GMRES
+    // to within the last step. A Lie derivative with a
+    // domain-mean epsilon has no active-branch Jacobian and refuses the mode.
+    for (int n = 1; n <= 2; ++n) {
+        SCOPED_TRACE(std::to_string(n) + "D");
+        const PetscInt N = n == 1 ? 32 : 12;
+        const auto M = test::make_manifold(n, N, true, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
+        const auto XS = M->space(n - 1, Orientation::Twisted);
+        const auto V = M->space(n, Orientation::Twisted);
+        auto X = std::make_shared<const Form>(test::from_components(XS, [n](std::span<const Real> x, std::span<Scalar> o) {
+            for (std::size_t c = 0; c < o.size(); ++c) o[c] = 0;
+            o[0] = n == 1 ? 1.0 : 1 + 0.3 * std::sin(2 * test::pi * x[1]);
+            if (n == 2) o[1] = 0.5;
+        }));
+        const Form h0 = test::from_components(V, [n](std::span<const Real> x, std::span<Scalar> o) {
+            Real pulse = 1;
+            for (int a = 0; a < n; ++a) pulse *= 0.5 * (1 + std::tanh((0.2 - std::abs(x[a] - 0.5)) / 0.05));
+            o[0] = 1 + 0.2 * std::sin(2 * test::pi * x[0]) + 0.5 * pulse;
+        });
+        const Real dt = 1.0 / N;
+        for (const auto& scheme : {ExtrusionScheme::weno(5, WenoWeights::Z), ExtrusionScheme::limited()}) {
+            SCOPED_TRACE(scheme->name());
+            const auto I = InteriorProduct::create(XS, V, scheme);
+            const Expr h = Expr::argument(V, "h");
+            const Expr flux = (*I)(Expr::parameter(X), h).linearized(Linearization::Approximate);
+            const auto L = ComposedOperator::create((*ExteriorDerivative::create(I->range()))(flux), {h});
+            std::vector<Form> solutions;
+            std::vector<PetscInt> its;
+            int run = 0;
+            for (const auto& [mode, direct] :
+                 {std::pair{JacobianMode::Approximate, false}, std::pair{JacobianMode::Piecewise, false},
+                  std::pair{JacobianMode::Piecewise, true}}) {
+                const std::string prefix = "pwn" + std::to_string(n) + "_" + std::to_string(run++) + "_";
+                // Newton with full steps: a backtracking line search is not reliable at the kinks of the limiter.
+                if (mode == JacobianMode::Piecewise)
+                    PetscOptionsSetValue(nullptr, ("-" + prefix + "snes_linesearch_type").c_str(), "basic");
+                if (direct) {
+                    PetscOptionsSetValue(nullptr, ("-" + prefix + "ksp_type").c_str(), "preonly");
+                    PetscOptionsSetValue(nullptr, ("-" + prefix + "pc_type").c_str(), "redundant");
+                    PetscOptionsSetValue(nullptr, ("-" + prefix + "redundant_pc_type").c_str(), "lu");
+                }
+                auto problem = NonlinearProblem::create(L, h0);
+                problem->set_coefficients(1, dt);
+                problem->set_jacobian(mode);
+                NonlinearSolverOptions o;
+                o.prefix = prefix;
+                o.rtol = 1e-10;
+                o.atol = 1e-12;
+                o.stol = 0;
+                o.max_it = 100;
+                o.linear_rtol = 1e-12;
+                o.mat_type = MATAIJ;
+                o.throw_on_divergence = false;
+                NonlinearSolver solver(PETSC_COMM_WORLD, o);
+                solver.set_problem(problem, h0);
+                Form x = h0.copy();
+                SCOPED_TRACE(std::string(mode == JacobianMode::Approximate ? "Picard" : "Newton") +
+                             (direct ? ", direct solve" : ", GMRES"));
+                const NonlinearSolveResult r = solver.solve(x);
+                EXPECT_TRUE(r.converged);
+                Form res = (*L)(x);
+                res.scale(dt).axpy(1, x).axpy(-1, h0);
+                EXPECT_LT(res.norm_max(), 1e-9 * h0.norm_max());
+                its.push_back(r.iterations);
+                solutions.push_back(std::move(x));
+            }
+            EXPECT_LT(test::diff_max(solutions[0], solutions[1]), 1e-8 * h0.norm_max());
+            EXPECT_LT(test::diff_max(solutions[1], solutions[2]), 1e-8 * h0.norm_max());
+            EXPECT_LE(std::abs(its[1] - its[2]), 1) << "Newton with GMRES " << its[1] << ", with a direct solve " << its[2];
+            if (scheme->name().find("weno") != std::string::npos)
+                EXPECT_LT(its[1], its[0]) << "Picard " << its[0] << ", Newton " << its[1];
+        }
+        const auto Lie = LieDerivative::create(*X, V, ExtrusionScheme::weno(5));
+        EXPECT_THROW(NonlinearProblem::create(Lie, h0)->set_jacobian(JacobianMode::Piecewise), TypeError);
+    }
+}
+
+TEST(NonlinearSolver, RefillsFollowPatternChanges)
+{
+    // Refilling a product whose factor changes its sparsity (the upwind side of an interior product flips)
+    // redoes the product's symbolic phase, also for Kokkos matrices, and gives the fresh matrix. A linear
+    // solver whose matrix is refilled so redoes the symbolic factorization of a direct solve (preonly LU, the
+    // redundant copy of the matrix in parallel), whose nonzero state may not tell the change: both solves are
+    // exact.
+    for (int n = 1; n <= 2; ++n) {
+        const auto M = test::make_manifold(n, n == 1 ? 12 : 8, true, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
+        const auto XS = M->space(n - 1, Orientation::Twisted);
+        const auto V = M->space(n, Orientation::Twisted);
+        Form X = test::random_form(XS);
+        VecAbs(X.global_vec());
+        VecShift(X.global_vec(), 0.1);
+        const Form h = test::random_form(V);
+        const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::upwind());
+        const OpPtr J = ExteriorDerivative::create(I->range()) * I->piecewise_jacobian_right(X, h);
+        for (MatType type : {MATAIJ, MATAIJKOKKOS}) {
+            SCOPED_TRACE(std::to_string(n) + "D " + type);
+            Mat A = J->assemble(type);
+            J->assemble_into(A);
+            X.scale(-1); // every upwind side flips
+            ASSERT_NO_THROW(J->assemble_into(A));
+            Mat fresh = J->assemble(type);
+            EXPECT_LT(test::mat_diff_norm(A, fresh), 1e-12 * std::max<Real>(1, test::detail::mat_norm(fresh)));
+            MatDestroy(&fresh);
+            MatDestroy(&A);
+        }
+        SCOPED_TRACE(std::to_string(n) + "D direct solve");
+        const OpPtr A = identity(V) + 0.2 * J;
+        const Form b = test::random_form(V);
+        const std::string prefix = "refill" + std::to_string(n) + "_";
+        set_option(("-" + prefix + "ksp_type").c_str(), "preonly");
+        set_option(("-" + prefix + "pc_type").c_str(), "redundant");
+        set_option(("-" + prefix + "redundant_pc_type").c_str(), "lu");
+        LinearSolver solver(PETSC_COMM_WORLD, {.prefix = prefix, .mat_type = MATAIJ});
+        solver.set_problem(LinearProblem::create(A, b));
+        for (int flip = 0; flip < 3; ++flip) {
+            SCOPED_TRACE("flip " + std::to_string(flip));
+            Form x = V->zeros();
+            solver.solve(x);
+            Form res = (*A)(x);
+            res.axpy(-1, b);
+            EXPECT_LT(res.norm_max(), 1e-10 * b.norm_max());
+            X.scale(-1);
+        }
+    }
+}
+
 TEST(NonlinearSolver, ImplicitMidpointMatchesTheLinearStep)
 {
     // The energy-conserving advection of examples/advection.cpp through a
