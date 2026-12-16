@@ -18,7 +18,7 @@ namespace declib {
 
 TopologicalPairing::TopologicalPairing(SpacePtr space) : left_(std::move(space))
 {
-    detail::require_domain_space(*left_, "TopologicalPairing", "BoundaryTopologicalPairing");
+    detail::require_domain_space(*left_, "TopologicalPairing", "BoundaryTopologicalPairing", true);
     right_ = left_->dual_space();
     signs_ = signs(*left_);
 }
@@ -54,6 +54,13 @@ Vec TopologicalPairing::signs(const FormSpace& space)
     // alpha ^ beta on a cell pair (sigma, *sigma) is sign * dx^1 ^ ... ^ dx^n,
     // with sign the parity of moving the axes of the left form's cell in front
     // of the complementary axes.
+    if (space.is_global()) {
+        // Numbers pair with their covectors by the Euclidean dot product.
+        Vec out;
+        DECLIB_PETSC(DMCreateGlobalVector(space.dm(), &out));
+        DECLIB_PETSC(VecSet(out, 1.0));
+        return out;
+    }
     const int n = space.manifold().dimension();
     if (const auto* b = dynamic_cast<const BoundaryFormSpace*>(&space)) {
         // Boundary dual cells are oriented to agree with their primal
@@ -197,8 +204,9 @@ Scalar CrossPairing::operator()(const Form& alpha, const Form& beta) const
 
 InnerProduct::InnerProduct(SpacePtr space, const HodgeOptions& scheme) : space_(std::move(space))
 {
-    detail::require_domain_space(*space_, "InnerProduct", "BoundaryInnerProduct");
-    mass_ = detail::mass_star(space_, scheme, nullptr, "InnerProduct");
+    detail::require_domain_space(*space_, "InnerProduct", "BoundaryInnerProduct", true);
+    // The numbers of a global space: the Euclidean inner product.
+    mass_ = space_->is_global() ? identity(space_) : detail::mass_star(space_, scheme, nullptr, "InnerProduct");
     signs_ = TopologicalPairing::signs(*space_);
 }
 

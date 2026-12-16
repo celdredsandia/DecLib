@@ -13,6 +13,7 @@
 #include "declib/core/error.hpp"
 #include "declib/operators/trace.hpp"
 #include "declib/forms/form_type.hpp"
+#include "declib/forms/global_space.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/operators/pairing.hpp"
 #include "detail/petsc.hpp"
@@ -210,6 +211,22 @@ ScalarExpr integral(const Expr& a, const HodgeOptions& scheme)
     ScalarExpr s = pair(a, Expr::constant(std::move(w), t.degree == n ? "1" : "*1"));
     auto node = std::make_shared<ScalarNode>(*s.node());
     node->name = "integral(" + a.name() + ")";
+    return ScalarExpr(std::shared_ptr<const ScalarNode>(std::move(node)));
+}
+
+ScalarExpr component(const Expr& c, int j)
+{
+    require(c, "component");
+    const auto* G = dynamic_cast<const GlobalSpace*>(c.space().get());
+    if (!G) throw TypeError("component: " + c.name() + " is not in a GlobalSpace");
+    if (j < 0 || j >= G->size())
+        throw TypeError("component: index " + std::to_string(j) + " out of range for " + c.name() + " (" +
+                        std::to_string(G->size()) + " numbers)");
+    std::vector<Scalar> e(static_cast<std::size_t>(G->size()), 0);
+    e[static_cast<std::size_t>(j)] = 1;
+    ScalarExpr s = pair(c, Expr::constant(G->form(e), "e" + std::to_string(j)));
+    auto node = std::make_shared<ScalarNode>(*s.node());
+    node->name = c.name() + "[" + std::to_string(j) + "]";
     return ScalarExpr(std::shared_ptr<const ScalarNode>(std::move(node)));
 }
 
@@ -1002,14 +1019,128 @@ public:
         (void)F_->covector(lx, c);
         return std::make_shared<const RankOne>(std::move(cs), x.back());
     }
+    // Second derivatives of s(l) x: d2s[v, u] x in two leaves, ds[v] u with a leaf and x, 0 in x twice.
+    bool has_second_derivative(int s, int t) const noexcept override
+    {
+        const int X = num_inputs() - 1;
+        if (s == X && t == X) return true;
+        return second();
+    }
+    void apply_second_derivative(int s, int t, const std::vector<const Form*>& x, const Form& v, const Form& u,
+                                 Form& y) const override
+    {
+        const int X = num_inputs() - 1;
+        if (s == X && t == X) {
+            y.fill(0);
+            return;
+        }
+        require_second(s, t);
+        const std::vector<const Form*> lx(x.begin(), x.end() - 1);
+        if (s != X && t != X) {
+            const Scalar a = hessian(lx, s, v, t, u);
+            DECLIB_PETSC(VecAXPBY(y.global_vec(), a, 0, x.back()->global_vec()));
+        } else if (t == X) {
+            DECLIB_PETSC(VecAXPBY(y.global_vec(), directional(lx, s, v), 0, u.global_vec()));
+        } else {
+            DECLIB_PETSC(VecAXPBY(y.global_vec(), directional(lx, t, u), 0, v.global_vec()));
+        }
+    }
+    void apply_second_derivative_transpose(int s, int t, const std::vector<const Form*>& x, const Form& v,
+                                           const Form& w, Form& z) const override
+    {
+        const int X = num_inputs() - 1;
+        if (s == X && t == X) {
+            z.fill(0);
+            return;
+        }
+        require_second(s, t);
+        const std::vector<const Form*> lx(x.begin(), x.end() - 1);
+        if (s != X && t != X) {
+            // <w, x> (d/dl_t ds[v])
+            Scalar wx;
+            DECLIB_PETSC(VecDot(x.back()->global_vec(), w.global_vec(), &wx));
+            hessian_covector(lx, s, v, t, z);
+            DECLIB_PETSC(VecScale(z.global_vec(), wx));
+        } else if (t == X) {
+            // ds[v] w
+            DECLIB_PETSC(VecAXPBY(z.global_vec(), directional(lx, s, v), 0, w.global_vec()));
+        } else {
+            // <w, v> grad_t s
+            Scalar wv;
+            DECLIB_PETSC(VecDot(v.global_vec(), w.global_vec(), &wv));
+            std::vector<Form*> c(lx.size(), nullptr);
+            c[static_cast<std::size_t>(t)] = &z;
+            (void)F_->covector(lx, c);
+            DECLIB_PETSC(VecScale(z.global_vec(), wv));
+        }
+    }
     std::string name() const override { return name_; }
 
 private:
+    void require_second(int s, int t) const
+    {
+        if (!second())
+            throw TypeError(name_ + ": the scalar " + F_->name() + " has no second derivative (s=" +
+                            std::to_string(s) + ", t=" + std::to_string(t) + ")");
+    }
+    // Whether the scalar has exact second derivatives (computed on first use: building the derivative
+    // graphs of the scalar creates scaling nodes again).
+    bool second() const noexcept
+    {
+        if (second_ < 0) {
+            try {
+                second_ = F_->derivative_quality(2) == DerivativeQuality::Exact ? 1 : 0;
+            } catch (...) {
+                second_ = 0;
+            }
+        }
+        return second_ == 1;
+    }
+    // ds[v] with v in leaf s.
+    Scalar directional(const std::vector<const Form*>& lx, int s, const Form& v) const
+    {
+        std::vector<Form*> c(lx.size(), nullptr);
+        Form cs = in_[static_cast<std::size_t>(s)]->zeros();
+        c[static_cast<std::size_t>(s)] = &cs;
+        (void)F_->covector(lx, c);
+        Scalar r;
+        DECLIB_PETSC(VecDot(cs.global_vec(), v.global_vec(), &r));
+        return r;
+    }
+    // The covector in leaf t of the Hessian of s along v in leaf s, into z.
+    void hessian_covector(const std::vector<const Form*>& lx, int s, const Form& v, int t, Form& z) const
+    {
+        std::vector<Form> zero;
+        zero.reserve(lx.size());
+        std::vector<const Form*> dirs(lx.size());
+        for (std::size_t j = 0; j < lx.size(); ++j) {
+            if (static_cast<int>(j) == s) {
+                dirs[j] = &v;
+            } else {
+                zero.push_back(in_[j]->zeros());
+                dirs[j] = &zero.back();
+            }
+        }
+        std::vector<Form*> c(lx.size(), nullptr);
+        c[static_cast<std::size_t>(t)] = &z;
+        F_->hessian_covector(lx, dirs, c);
+    }
+    // d2s[v, u] with v in leaf s and u in leaf t.
+    Scalar hessian(const std::vector<const Form*>& lx, int s, const Form& v, int t, const Form& u) const
+    {
+        Form z = in_[static_cast<std::size_t>(t)]->zeros();
+        hessian_covector(lx, s, v, t, z);
+        Scalar r;
+        DECLIB_PETSC(VecDot(z.global_vec(), u.global_vec(), &r));
+        return r;
+    }
+
     SpacePtr X_;
     std::vector<Expr> leaves_;
     std::vector<SpacePtr> in_;
     ComposedFunctionalPtr F_;
     std::string name_;
+    mutable int second_ = -1;
 };
 
 } // namespace

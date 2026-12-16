@@ -267,6 +267,20 @@ in `x`, bilinear for the point and arithmetic averages without reciprocal.
 Full tensors, other star schemes and coefficients on a coarser mesh stay
 in `TODO.md`.
 
+5b is done: `GlobalSpace(M, k)` is a `FormSpace` of `k` numbers on a
+`DMShell` (the global vector on rank 0, the local vector with every value
+on every rank: global to local broadcasts, local to global with
+`ADD_VALUES` sums on rank 0), its own dual space, with the Euclidean
+pairing and inner product; it joins `MultiFormSpace`, and its forms are
+arguments and parameters of graphs. `component(c, j)` is the scalar leaf
+`pair(c, e_j)`, so the existing scalar-scales-form node carries the
+numbers into graphs; that node got second derivatives in every pair. The
+operators of the complex refuse a global space (`TypeError`). Writes must
+be collective (a rank-0-only write changes the vector's state on rank 0
+only, and the refresh of the local vector would then hang). Outputs in a
+global space (packing scalars into a form) are left in `TODO.md`. Step 5
+is complete.
+
 Forms and multi-forms are treated alike by operators and solvers now
 (`MultiOperator` is a `LinearOperator`, a `NonlinearOperator` takes forms
 or multi-forms), so everything below holds for both without separate
@@ -921,7 +935,7 @@ Steps 2 to 5 are independent of each other.
    linear operators and natural data first, then exterior values in the
    transport kernels.
 5. **More inputs.** The two-argument star and mass with a material
-   coefficient (5a, done); `GlobalSpace` scalars.
+   coefficient (5a, done); `GlobalSpace` scalars (5b, done).
 6. **Wrap-up.** Direct kernels for the bilinear transposes the benchmark
    singles out; the worked example in `examples/` (C++ and Python); the
    benchmark; the status list in `README.md`; remaining items in

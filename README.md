@@ -301,7 +301,9 @@ Implemented and tested on CPU (OpenMP backend):
   nodes of the velocity, mass and flux they read (`TriskQ::node`,
   `MassFluxRatio::node`); the material coefficient of the diagonal Hodge
   star is a graph input with exact first and second derivatives
-  (`MaterialHodgeStar`, `material_mass`); `check_adjoint` and
+  (`MaterialHodgeStar`, `material_mass`); scalar parameters are forms of a
+  `GlobalSpace` (numbers on rank 0, in multi-forms with fields) whose
+  numbers enter graphs through `component()`; `check_adjoint` and
   `check_second_derivative` verify them, and the contract tests run them
   for every operator.
 - Boundary data in graphs: nodes that put exterior values, natural data

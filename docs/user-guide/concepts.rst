@@ -135,6 +135,28 @@ of each component, for field splits. The Jacobians of operators with several
 arguments or outputs and of bilinear operators are block operators (see
 :doc:`linear-operators` and :doc:`products`).
 
+**Numbers.** A :cpp:class:`declib::GlobalSpace` holds :math:`k` real numbers
+(physical constants, rates, controls) as a form: a vector of global size
+:math:`k` that rank 0 owns, whose local vector has every value on every
+rank. It joins multi-form spaces with field spaces, so a set of unknowns or
+controls that mixes fields and numbers is one PETSc vector, and its forms
+are arguments and parameters of expression graphs (see :doc:`differentiation`).
+It is its own dual space: numbers pair with their covectors by the dot
+product. It has no cells, so boundary spaces, boundary conditions,
+``from_function()`` and the operators of the complex refuse it.
+
+.. code-block:: cpp
+
+   auto G = GlobalSpace::create(M, 2);                 // two numbers
+   Form c = G->form(std::vector<Scalar>{0.7, 1.2});
+   auto W = MultiFormSpace::create({M->space(1, Orientation::Straight), G}, {"u", "c"});
+
+.. code-block:: python
+
+   G = dl.GlobalSpace(M, 2)
+   c = G.form([0.7, 1.2])
+   print(G.values(c))                                  # on every rank
+
 Operators
 ---------
 

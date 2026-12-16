@@ -245,10 +245,15 @@ class FormSpace:
         """True for spaces of forms on the boundary (see :meth:`boundary_space`)."""
         return self._impl.is_boundary()
 
+    @property
+    def is_global(self) -> bool:
+        """True for spaces of numbers shared by all ranks (:class:`GlobalSpace`)."""
+        return self._impl.is_global()
+
     def same_type_as(self, other: FormSpace) -> bool:
-        """Same manifold and form type, both or neither on the boundary; essential conditions may differ."""
+        """Same manifold and form type, both or neither on the boundary (and global); essential conditions may differ."""
         return (self.manifold is other.manifold and self.type == other.type
-                and self.is_boundary == other.is_boundary)
+                and self.is_boundary == other.is_boundary and self.is_global == other.is_global)
 
     def dual_space(self) -> FormSpace:
         """The space paired with this one: degree :math:`n-k`, opposite orientation, dual bundle.
@@ -357,6 +362,54 @@ class FormSpace:
         :cpp:func:`declib::FormSpace::from_vector_field`.
         """
         return Form._from_impl(self, self._impl.from_vector_field(u, order, kind.value if kind else ""))
+
+
+class GlobalSpace(FormSpace):
+    r"""The space of ``k`` real numbers, stored on rank 0: scalar parameters as forms and graph leaves.
+
+    Mirror of :cpp:class:`declib::GlobalSpace`. Its forms are vectors of global size ``k`` that rank 0
+    owns; they join :class:`MultiFormSpace` with field spaces and are arguments and parameters of
+    expression graphs. Inside a graph, :func:`~declib.composed.component` gives number ``j`` as a
+    :class:`~declib.composed.ScalarExpr`, which scales forms and enters functionals, so tangents,
+    adjoints and second-order adjoints are taken in the numbers as in fields. The space is its own dual
+    space (the pairing is the Euclidean dot product). The forms have no geometry: boundary spaces,
+    boundary conditions, :meth:`FormSpace.from_function` and the operators of the complex raise ``TypeError``.
+    Write values collectively (:meth:`form`, or ``setValues`` followed by the assembly on every rank).
+
+    Parameters
+    ----------
+    manifold : DiscreteManifold
+        The manifold whose communicator holds the numbers.
+    k : int
+        The number of values.
+    """
+
+    def __init__(self, manifold: DiscreteManifold, k: int):
+        self.manifold = manifold
+        self.size = k
+        self.type = FormType(0, Orientation.STRAIGHT, Bundle.scalar() if k == 1 else Bundle.trivial(k))
+        self._impl = _core.global_space(manifold._impl, k)
+
+    @property
+    def complex(self) -> Complex:
+        """Raises ``TypeError``: numbers live on no complex."""
+        raise TypeError("a global space holds numbers and has no cells")
+
+    def dual_space(self) -> FormSpace:
+        """The space itself: numbers pair with their covectors by the dot product."""
+        return self
+
+    def boundary_space(self) -> FormSpace:
+        """Raises ``TypeError``: a global space has no boundary."""
+        raise TypeError("a global space holds numbers and has no boundary")
+
+    def form(self, values) -> Form:
+        """A form holding ``values`` (a sequence of ``k`` numbers; those given on rank 0 are used)."""
+        return Form._from_impl(self, _core.global_space_form(self._impl, [float(v) for v in values]))
+
+    def values(self, form: Form) -> list[float]:
+        """The values of ``form`` on every rank (collective)."""
+        return list(_core.global_space_values(self._impl, form._impl))
 
 
 class Form:

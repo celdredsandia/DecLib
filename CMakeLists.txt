@@ -95,6 +95,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/detail/petsc.cpp
     src/forms/form.cpp
     src/forms/boundary_space.cpp
+    src/forms/global_space.cpp
     src/forms/form_space.cpp
     src/forms/multi_form.cpp
     src/geometry/connection.cpp

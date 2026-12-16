@@ -12,6 +12,7 @@
 #include "declib/core/types.hpp"
 #include "declib/forms/boundary_condition.hpp"
 #include "declib/forms/boundary_space.hpp"
+#include "declib/forms/global_space.hpp"
 #include "declib/forms/bundle.hpp"
 #include "declib/forms/form.hpp"
 #include "declib/forms/multi_form.hpp"

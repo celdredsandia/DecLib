@@ -82,6 +82,7 @@ __all__ = [
     "min_of",
     "pair",
     "sum_of",
+    "component",
     "tangent",
     "with_boundary_values",
     "with_essential_values",
@@ -909,6 +910,16 @@ def boundary_inner(a: Expr, b: Expr, scheme: HodgeScheme | HodgeOptions = HodgeS
 def sum_of(a: Expr) -> ScalarExpr:
     """The sum of the coefficients of ``a`` on the domain's cells."""
     return ScalarExpr._make(_core.ScalarExpr.sum_of(a._impl), a._refs)
+
+
+def component(c: Expr, j: int) -> ScalarExpr:
+    """Number ``j`` of ``c``, an expression of a :class:`~declib.forms.GlobalSpace`, as a scalar expression.
+
+    Mirror of :cpp:func:`declib::component`: the pairing of ``c`` with the unit covector ``e_j``, so graphs
+    and functionals that read it are differentiable in the numbers. Raises ``TypeError`` unless ``c`` is in a
+    global space and ``0 <= j < k``.
+    """
+    return ScalarExpr._make(_core.ScalarExpr.component(c._impl, j), c._refs)
 
 
 def max_of(a: Expr) -> ScalarExpr:
