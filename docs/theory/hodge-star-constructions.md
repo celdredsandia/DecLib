@@ -1023,24 +1023,48 @@ $256$ cells, against a reference solution on 4096 cells
 #### The primal-dual finite elements of Thuburn and Cotter
 
 The primal-dual mimetic finite element scheme of Thuburn and Cotter (2015)
-for the shallow water equations is this construction at lowest order on
-unstructured polygonal meshes. Each of the two meshes carries its own
-compatible finite element spaces, whose degrees of freedom are integrals
-over its cells, so both grids hold cochains, and a field moves from the
-primal space to the dual one by the Galerkin projection against the primal
-test functions: the projection star $P^{-T} M$ with $P$ the metric-free
-pairing of the two bases. Their weak forms are written with the primal and
-dual test functions, which is the pairing of the equations above. The
-conjugated products $P_1^{-1} A(q)$ and
-$P_1^{-1}\operatorname{diag}(s_e) P_1$, and the Bernoulli functions read
-through $P_0$, are what that weak form gives when it is written on
-cochains. So the cross-paired MGD and collocation stars are the high-order
-counterparts on structured and mapped grids, with the same exact
-identities. The main differences are the order of the bases and the grids:
-their bases are of lowest order, so their cochains are second-order
-accurate at best, and their meshes are unstructured, so $P$ has no tensor
-structure and its inverse is not a Kronecker product of one-dimensional
-solves or a fixed polynomial.
+for the shallow water equations on the sphere is the projection star at
+lowest order on polygonal meshes. Both meshes carry compound lowest-order
+spaces, P1–RT0–P0 (discontinuous) on the primal cells and P1–N0–P0 on the
+dual cells, each $n$-gon split into $2n$ triangles. The degrees of freedom
+are cochains on both meshes: cell integrals, normal fluxes across primal
+edges and circulations along dual edges, vertex values. The maps between
+the two spaces are their equations (51)–(53),
+
+$$L\,\Phi = I\,\hat\Phi, \qquad M\,U = H\,\hat U, \qquad N\,\Xi = J\,\hat\Xi,$$
+
+with $L$, $M$, $N$ the primal mass matrices and $I$, $H$, $J$ the overlap
+matrices of a primal and a dual basis: a dual field is defined by agreeing
+with the primal one against every primal test function, which is
+$P^T S = M$ above, with their overlap matrices in the role of $P^T$. The
+paper calls these maps the discrete Hodge stars. It uses the same rule for
+the other quantities that move between the meshes: the dual mass
+$\bar\phi$ agrees with the primal one against the vertex test functions,
+and the dual mass flux solves $H \hat F^\perp = -W F$ with $W$ the
+antisymmetric TRiSK-type operator built from the averaging $R$.
+
+The scheme uses the cochain reading where this section says it is needed.
+Mass is advected on the primal mesh and potential vorticity,
+$\pi = (f + \hat\xi)/\bar\phi$ in the dual cells, on the dual mesh,
+both by a forward-in-time finite-volume scheme that reads the fluxes as
+integrals over edges. It differs from the system above in three ways.
+
+- Energy conservation is proved for the linearized equations only. The
+  nonlinear scheme is not written as a bracket in the cross pairing, and
+  the paper attributes the loss of available energy mainly to the advection
+  scheme.
+- The inverses of the overlap and mass matrices are applied with a few
+  Jacobi iterations (10 once per time step, 2 inside each Newton
+  iteration), so the stars are applied approximately, and the paper traces
+  its small energy errors in part to this.
+- The spaces are of lowest order, and the measured errors of the Laplacian
+  and Coriolis operators converge at first order in the maximum norm on
+  its meshes. On unstructured meshes $P$ has no tensor structure, so its
+  inverse is neither a Kronecker product of one-dimensional solves nor a
+  fixed polynomial.
+
+The cross-paired MGD and collocation stars are the high-order counterpart
+of this construction on structured and mapped grids.
 
 ### Summary
 
