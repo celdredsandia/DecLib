@@ -792,7 +792,9 @@ plus a boundary term, needs the full pairing, while $\tilde\star$ is
 symmetric only through its interior rows. A scheme with one pair on each
 side (Maxwell below with $\tilde h$ from the primal side and $e$ from the
 dual side) is then energy-exact on periodic grids but not with walls at
-orders 4 and 6. At order 2 the wall weight is zero and the energy is exact.
+orders 4 and 6. At order 2 the wall weight is zero and the energy is exact:
+the metric-averaged star with `sparse_from = Dual` gives such a scheme,
+sparse in both applied directions.
 Tables with $H_{c,0} = 0$ exist at orders 4 and 6 (all but `UniformDual`
 6) and restore the energy with a symmetric rule for the tangential field at
 perfectly conducting walls, but the eigenvalues then converge at first
@@ -968,7 +970,7 @@ $$
 - Gauss's law $\tilde d \tilde D = \tilde\rho$ holds exactly, with $\tilde\rho$ the true charge in each dual cell. It is preserved if $\dot{\tilde\rho} + \tilde d \tilde J = 0$ with $\tilde J$ the true dual-face currents.
 - The energy is the same, $\mathcal E = \tfrac12 e^T P_1^T \tilde D + \tfrac12 b^T P_2^T \tilde h$.
 - Each step costs one CG solve with $M_1^\varepsilon$ plus two cheap pairing applications/solves. The primal-to-dual direction ($\tilde h$) needs only $M$ and $P^{-T}$. Neither layout gives an explicit high-order scheme without a solve.
-- With the collocation star and the metric of the pair of 1-cells on the dual side (`sparse_from[1] = Complex::Dual`), $e = \tilde\star_1 \tilde D$ is explicit too, and a step needs no Krylov solve. Periodic, the energy $\tfrac12 \tilde D^T \tilde M_1 \tilde D + \tfrac12 b^T M_2 b$ is exact; with walls at orders 4 and 6 it is not (see "Metric on the dual side" above).
+- With the collocation star and the metric of the pair of 1-cells on the dual side (`sparse_from[1] = Complex::Dual`), $e = \tilde\star_1 \tilde D$ is explicit too, and a step needs no Krylov solve. Periodic, the energy $\tfrac12 \tilde D^T \tilde M_1 \tilde D + \tfrac12 b^T M_2 b$ is exact; with walls at orders 4 and 6 it is not (see "Metric on the dual side" above). At order 2 the metric-averaged star does the same and keeps the energy exact with perfectly conducting walls ($E = 0$ on the wall edges, $\tilde D$ removed on their dual cells).
 
 ### Thermal shallow water, curl form, Lie-derivative transport (2D)
 

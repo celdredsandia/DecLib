@@ -477,8 +477,19 @@ Each step is its own pull request on a new branch, started on Chris's go:
    both variants and directions, `mass()`, `cross_pairing()`,
    `CrossPairing`, `InnerProduct`, `codifferential`, `hodge_laplacian`,
    Python, H.1 to H.3, docs.
-3. **`MetricAveraged` on the dual side** (B.7, E.5, H.7), with its docs
-   in `linear-operators.rst` (the skewness bound for `M~`).
+3. **`MetricAveraged` on the dual side. Done.** B.7 and E.5 turned out to
+   exist already: `metric_averaged_star(..., Complex source, ...)` has
+   built the dual-sourced stencil since the curvilinear plan, and
+   `sparse_from = Dual` selects it (a shared dual cell whose other face is
+   an extended boundary cell gives that face's weight to the kept one, so
+   no natural data are read, the rule the step-1 study found positive).
+   The step added what H.7 asks and was missing: the positivity refusal
+   from the dual side with the skew limits of both sides measured, the
+   Hodge Laplacian on both complexes with every star on the dual side, the
+   contract with `sparse_from = Dual`, the order-2 mixed-side Maxwell
+   energy (exact to round-off with PEC walls, 2D and 3D) and cavity
+   eigenvalues (Python), and the docs (`linear-operators.rst`,
+   "Metric on the dual side" under the metric-averaged star).
 4. **Stencils, tensor materials, Maxwell, wrap-up.** `Collocated` and
    `Split` on `kappa~`, tensor materials, H.4 and H.5 (a CTest and an
    example `examples/collocation_maxwell.cpp`, J.10, with the order-2

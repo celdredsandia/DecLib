@@ -2330,6 +2330,53 @@ def test_collocation_maxwell_eigenvalues():
     assert math.log2(error(10, 6) / error(20, 6)) > 5.3
 
 
+def test_metric_averaged_mixed_side_maxwell():
+    # Maxwell in the unit square with perfectly conducting walls on a map
+    # that keeps them, the pair of primal 1-cells with the metric on the dual
+    # side (E = star~ D, sparse from D) and the pair of 2-cells on the primal
+    # side (H = star B). With D removed on the dual cells of the wall edges
+    # (and E = 0 there) the interior blocks give a generalized symmetric
+    # eigenproblem: K = d~ star d with the row signs of star~, and star~ itself
+    # with those signs is the SPD energy matrix. The nonzero eigenvalues of
+    # -K against it approach the cavity's pi^2 (m^2 + n^2).
+    m, jac = _perturbed()
+    h = dl.HodgeOptions.metric_averaged()
+    h.sparse_from = (None, dl.Complex.DUAL, None, None)
+
+    def dense(A):  # the whole matrix on every rank
+        rows, cols = A.getSize()
+        isr = PETSc.IS().createStride(rows, 0, 1, comm=PETSc.COMM_SELF)
+        isc = PETSc.IS().createStride(cols, 0, 1, comm=PETSc.COMM_SELF)
+        (sub,) = A.createSubMatrices(isr, iscols=isc)
+        return np.array(sub.getValues(range(rows), range(cols)))
+
+    def errors(N):
+        topo = dl.StagTopology((N, N), boundary=dl.Boundary.GHOSTED)
+        M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m, jacobian=jac))
+        V1 = M.space(1, dl.Orientation.STRAIGHT)
+        sE = dl.HodgeStar(V1.dual_space(), h)  # D -> E, sparse
+        sB = dl.HodgeStar(M.space(2, dl.Orientation.STRAIGHT), h)  # B -> H, sparse
+        assert sE.is_sparse and sB.is_sparse
+        d = dense(dl.ExteriorDerivative(V1).assemble())
+        dt = dense(dl.ExteriorDerivative(sB.range).assemble())
+        wall = set(V1.boundary_indices(dl.BoundaryRegion.all()).allGather().getIndices())
+        inner = [i for i in range(d.shape[1]) if i not in wall]
+        SE = dense(sE.assemble())[np.ix_(inner, inner)]
+        sg = np.sign(np.diag(SE))
+        A = sg[:, None] * SE
+        K = dt[inner, :] @ dense(sB.assemble()) @ d[:, inner] * sg[None, :]
+        assert np.abs(A - A.T).max() < 1e-12 * np.abs(A).max()
+        assert np.abs(K - K.T).max() < 1e-12 * np.abs(K).max()
+        L = np.linalg.cholesky(A)
+        lam = np.linalg.eigvalsh(-L.T @ K @ L)  # -K: the curl curl operator, semidefinite
+        assert lam.min() > -1e-8 * lam.max()
+        lam = lam[lam > 1e-6][:5] / math.pi**2
+        return np.abs(lam - np.array([1.0, 1.0, 2.0, 4.0, 4.0]))
+
+    coarse, fine = errors(8), errors(16)  # measured max 0.18 and 0.038 (the 4 pi^2 pair)
+    assert fine.max() < 5e-2 and math.log2(coarse.max() / fine.max()) > 1.5
+
+
 def test_curvilinear_interior_product():
     # A uniform velocity and 1-form on a sheared periodic grid: the extrusion
     # runs on the reference grid (J^{-1} X, flux / det J) and is exact.

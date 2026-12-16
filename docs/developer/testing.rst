@@ -376,7 +376,12 @@ machines with fewer cores.
    as the exact adjoint of :math:`d`; assembled and transposed actions;
    convergence of the star of the de Rham map on curved maps and
    second-order Poisson problems; a constant diagonal tensor reproducing a
-   linear change of variables and piecewise-constant materials.
+   linear change of variables and piecewise-constant materials. With the
+   metric on the dual side (``sparse_from = Dual``): the positivity check
+   on a periodic shear, where the two sides are refused at different
+   skew (2D, and both pairs in 3D); the Hodge Laplacian of every degree on
+   both complexes; Maxwell with one pair on each side and perfectly
+   conducting walls conserving energy to round-off (2D and 3D).
 ``test_tensor_material.cpp``
    Full symmetric tensor materials: component counts (``n(n+1)/2``, others
    throw ``TypeError``), ``Material::matrix`` for scalars, diagonal and full

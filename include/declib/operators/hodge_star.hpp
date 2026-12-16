@@ -113,7 +113,11 @@ enum class HodgeScheme {
      * \f$\operatorname{diag}(M)^{-1/2} M \operatorname{diag}(M)^{-1/2}\f$
      * is strictly diagonally dominant, which HodgeStar::create() checks
      * (TypeError otherwise; see the user guide for the bound on the grid
-     * skewness). Source cells, directions and inverses as for Galerkin.
+     * skewness). Source cells, directions and inverses as for Galerkin:
+     * HodgeOptions::sparse_from Complex::Dual makes the dual-sourced
+     * direction the sparse one, which never reads natural data, so
+     * Maxwell with one pair on each side keeps its energy exactly with
+     * perfectly conducting walls.
      */
     MetricAveraged,
     /**
@@ -436,8 +440,8 @@ struct HodgeOptions {
      * HodgeScheme::Galerkin, HodgeScheme::DiscreteGeometric,
      * HodgeScheme::MetricAveraged, HighOrderVariant::Sbp and
      * HodgeScheme::Collocation (Sbp accepts no other choice;
-     * HodgeScheme::Collocation takes Complex::Dual to put the metric on
-     * the dual side of the pair).
+     * HodgeScheme::Collocation and HodgeScheme::MetricAveraged take
+     * Complex::Dual to put the metric on the dual side of the pair).
      */
     std::array<std::optional<Complex>, 4> sparse_from{};
     /**

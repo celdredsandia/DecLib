@@ -106,6 +106,8 @@ Implemented and tested on CPU (OpenMP backend):
   terms, symmetric, the diagonal star on orthogonal grids and exact for
   uniform fields on affine maps, with a positive-definiteness check at
   creation and materials; second-order Poisson solves on curvilinear grids.
+  Per pair the sparse side can be the dual one (`sparse_from`), which
+  keeps Maxwell with one pair on each side energy-exact with walls.
 - Full symmetric positive definite tensor materials (anisotropic
   coefficients off the grid axes) in the Galerkin, discrete geometric and
   metric-averaged stars, with the matrix inverse as reciprocal and
