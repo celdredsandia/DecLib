@@ -1,17 +1,33 @@
 Testing
 =======
 
-C++ tests run with CTest (``ctest --test-dir build``) and Python tests with
+C++ tests run with CTest (``ctest --test-dir build -j 4``) and Python tests with
 ``pytest python/tests`` (also registered with CTest when the bindings are
-built).
+built). ``-j 4`` runs independent CTest entries side by side on four cores;
+each entry's ``PROCESSORS`` property is the number of cores it takes (its MPI
+ranks, or the pytest-xdist workers), so a 4-rank entry runs alone.
 
 C++ tests
 ---------
 
 The suite in ``tests/`` uses GoogleTest with a driver that initializes PETSc
-and fails the run if any rank fails. CTest runs the same executable on 1, 2
-and 4 MPI ranks; pass ``-DDECLIB_MPIEXEC_PREFLAGS=--oversubscribe`` on
-machines with fewer cores.
+and fails the run if any rank fails. Each GoogleTest suite is its own CTest
+entry on 1, 2 and 4 MPI ranks, ``declib_tests_np<N>/<Suite>`` (labels
+``unit`` and ``np<N>``), which runs the executable with
+``--gtest_filter=<Suite>.*`` in its own working directory under
+``build/tests/suites/``. ``tests/cmake/MpiGTestSuites.cmake`` lists the
+suites after every link of ``declib_tests`` (``--gtest_list_tests``) and
+writes the entries, so a new suite needs no CMake change. The longest
+suites are split into GoogleTest shards (``SHARDS Contract=8
+FrozenExtrusion=3`` in ``tests/CMakeLists.txt``): ``Contract`` becomes
+``declib_tests_np<N>/Contract/1of8`` to ``8of8``, each running every eighth
+test of the suite (``GTEST_TOTAL_SHARDS``, ``GTEST_SHARD_INDEX``). Shard a
+suite there when one of its entries runs for many minutes. ``ctest -L np4``
+runs one rank count, ``ctest -R '/HodgeStar$'`` one suite on every rank
+count, ``ctest -R '/Contract/'`` all shards of a suite. Pass ``-DDECLIB_MPIEXEC_PREFLAGS=--oversubscribe`` on machines with
+fewer cores, and with OpenMPI add ``--bind-to none`` when running
+``ctest -j``: by default every ``mpiexec`` binds its ranks to the first
+cores, so entries running side by side would share them.
 
 ``test_contract.cpp`` and ``operator_contract.hpp``
    The capability contract: ``check_linear_contract`` compares the action
@@ -1467,6 +1483,39 @@ machines with fewer cores.
 Python tests
 ------------
 
+CTest runs the pytest suite twice. ``python_tests`` runs it on four
+pytest-xdist workers (``-n 4``; serially when ``pytest-xdist`` is not
+installed at configure time). ``python_tests_np4`` runs it under
+``mpiexec -n 4``: every test runs on every rank, collectively, so the
+bindings are tested on distributed forms. Every test passes on any number
+of ranks; none is skipped in parallel. ``python/tests/conftest.py`` makes
+rank 0 the reporter (another rank prints only its own failures, prefixed
+with its rank) and gives every rank the same ``tmp_path`` (for collective
+HDF5 files). Run it locally with ``mpiexec -n 4 python -m pytest python/tests``.
+
+A test that runs on several ranks follows a few rules, with helpers in
+``python/tests/parallel.py``:
+
+- compare whole vectors and matrices, not a rank's own part:
+  ``gather(form)`` returns the whole vector and ``dense(mat)`` the whole
+  matrix on every rank (or use collective ``Vec`` operations such as
+  ``dot``, ``norm`` and ``pointwiseMult``); data built from positions uses
+  ``owned_range(form)``, and ``add_at(vec, i, value)`` changes one global
+  entry collectively;
+- every rank must reach the same assertions: an assertion that fails on
+  one rank only leaves the others waiting in the next collective call;
+- grids need at least one stencil width of cells per rank on four ranks
+  (1D: four widths; 2D and 3D: two widths on two of the axes). Checks of
+  tiny grids or of errors use ``serial_topology(...)``, a grid on
+  ``PETSc.COMM_SELF``;
+- one rank edits a shared file (``if RANK == 0:`` then ``COMM.barrier()``);
+- the global ``DMStag`` ordering depends on the partition: compare
+  arrays in natural order through a checkpoint file and
+  :mod:`declib.post`, as ``test_post_mapped_meshes`` does;
+- random data from ``random_form`` differs with the number of ranks; a
+  test whose thresholds depend on the data (iteration counts) builds it
+  from positions with ``from_function`` instead.
+
 ``python/tests/test_declib.py`` covers the same invariants through the
 Python interface, plus petsc4py interop and a Poisson solve with
 ``petsc4py.PETSc.KSP``. Its checkpoint tests (round trips, time series,
@@ -1511,6 +1560,30 @@ the two transposes), the ``Piecewise`` kind (Taylor test, Jacobians as nodes,
 Python ``NonlinearOperator`` subclasses and of Python ``NaryOperator``
 nodes (with their own and with the default second derivatives), and
 Hessian actions with Riesz representatives through the Python interface.
+
+``python/tests/test_skew.py`` checks :class:`~declib.operators.SkewLieDerivative`
+through the Python interface: on periodic grids it is
+:math:`\tfrac12 (A - M^{-1} A^\dagger M)` for every degree in 1D–3D and an
+:class:`~declib.composed.Expr` node equal to its linear part; on open boxes
+the boundary form sums to zero with the extreme values :math:`\pm |X|
+h^{n-1}`, the energy rate of ``SAT`` is ``boundary_energy_rate`` to
+round-off for a constant and a rotating velocity, and the strong condition
+holds the inflow vertices at the data (in place and as the
+:func:`~declib.composed.impose_inflow` node). It also checks
+:func:`~declib.composed.frozen_apply`: the node follows its coefficients
+and forms written outside the graph, has no exact derivative in them, and
+lowers the linearization of an interior product to the same values.
+
+``python/tests/test_data_leaves.py`` mirrors the C++ ``DataParts`` tests:
+natural data as a leaf (``with_boundary_values``) of the sparse MGD stars,
+the cross-paired collocation star followed by d, the straight and adjoint
+cups in 2D and 3D and the TRiSK ``Q`` and ``W`` (walls and open faces), and
+inflow data as a leaf (``with_exterior_values``) of the interior product
+(upwind, centered, WENO5), the Lie derivative of densities and
+``SkewLieDerivative`` with ``SAT`` and strong inflow. Each check compares the
+tangent and adjoint graphs with the data parts, requires the output to read
+the data, and runs a Taylor test; a mixing ratio, whose derivative does not
+reach the inflow data, is refused.
 
 ``python/tests/test_composed_functional.py`` checks scalar expressions and
 composed functionals through the Python interface: the leaves against the
@@ -1656,9 +1729,16 @@ The ``CI`` workflow builds PETSc with Kokkos (OpenMP backend), HDF5 and
 petsc4py, caches the installation, then builds DecLib++ with the bindings
 (``-DDECLIB_ENABLE_HDF5=ON``) and runs CTest. GPU backends are not tested in CI yet.
 
-CTest prints a test's output only when it fails, and each CTest entry runs
-many tests (``declib_tests_np*`` the whole GoogleTest binary, ``python_tests``
-the whole pytest suite). After CTest, the ``Test summaries`` step runs
+The tests take about four runner-hours of CPU in all, so the workflow runs
+four jobs, each on its own runner: job ``k`` builds DecLib++ and runs every
+fourth CTest entry from entry ``k`` (``ctest -j 4 -I k,,4``; the runners have
+four cores). A test whose fixture another test requires also runs in that
+test's job. Each job caches its
+``build/Testing/Temporary/CTestCostData.txt`` between runs so that CTest
+starts the slowest entries first. Run one part locally the same way. CTest prints a test's output only
+when it fails, and each CTest entry runs many tests (``declib_tests_np*/<Suite>``
+a GoogleTest suite, ``python_tests`` and ``python_tests_np4`` the whole
+pytest suite). After CTest, the ``Test summaries`` step runs
 ``tools/test-summary.sh build``, which prints from
 ``build/Testing/Temporary/LastTest.log`` how many tests each entry ran,
 passed, skipped or failed, with the names of skipped tests and pytest's skip

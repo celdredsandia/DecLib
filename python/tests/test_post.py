@@ -5,6 +5,7 @@ with h5py only.
 """
 
 import math
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -16,6 +17,7 @@ import declib as dl
 
 h5py = pytest.importorskip("h5py")
 from declib import post  # noqa: E402
+from parallel import COMM, RANK  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not dl.CheckpointFile.available(), reason="DecLib++ built without HDF5")
 
@@ -50,6 +52,18 @@ def save(path, M, **forms):
         f.save(M, "mesh")
         for name, form in forms.items():
             f.save(form, name)
+
+
+def edited_copy(path, name, edit):
+    """A copy of ``path`` named ``name``, changed by ``edit(h5py.File)`` on rank 0 while the other ranks
+    wait. A new name keeps every rank from reading attributes it cached while the original was open."""
+    out = path.with_name(name)
+    if RANK == 0:
+        shutil.copyfile(path, out)
+        with h5py.File(out, "a") as h:
+            edit(h)
+    COMM.barrier()
+    return out
 
 
 def basis(n, k):
@@ -297,8 +311,8 @@ def test_restrict(tmp_path, n):
     """Restricting a cochain is exact: the restricted fine de Rham map equals the coarse one."""
     bnd = boundaries(n)[2]
     fine, coarse = manifold(n, bnd, MAPPINGS[0]), None
-    topo = dl.StagTopology(tuple(c // 1 for c in (2, 5, 3)[:n]), boundary=bnd)
-    topo_f = dl.StagTopology(tuple(2 * c for c in (2, 5, 3)[:n]), boundary=bnd)
+    topo = dl.StagTopology((4, 5, 3)[:n], boundary=bnd)
+    topo_f = dl.StagTopology(tuple(2 * c for c in (4, 5, 3)[:n]), boundary=bnd)
     coarse = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, lengths=LENGTHS[:n], origin=ORIGIN[:n]))
     fine = dl.DiscreteManifold(topo_f, dl.RectilinearGeometry(topo_f, lengths=LENGTHS[:n], origin=ORIGIN[:n]))
     for k in range(n + 1):
@@ -457,15 +471,18 @@ def test_format_version_1_loads(tmp_path):
         g = h["meshes"]["mesh"]
         assert post.hdf5._str(g.attrs["geometry"]) == "rectilinear"
         assert post.hdf5._str(g.attrs["uniform"]) == "primal,primal"
-    with h5py.File(tmp_path / "v1.h5", "a") as h:
+
+    def to_version_1(h):
         h.attrs["declib_format_version"] = 1
         g = h["meshes"]["mesh"]
         g.attrs["geometry"] = np.bytes_(b"uniform")  # fixed length, as PETSc writes strings
         del g.attrs["uniform"]
-    m = post.load_mesh(tmp_path / "v1.h5")
+
+    v1 = edited_copy(tmp_path / "v1.h5", "v1-edited.h5", to_version_1)
+    m = post.load_mesh(v1)
     assert m.layout is None and m.lengths == LENGTHS[:2]
     assert not any(m.irregular(a) for a in range(2))
-    with dl.CheckpointFile(tmp_path / "v1.h5", "r") as f:
+    with dl.CheckpointFile(v1, "r") as f:
         M2 = f.load_manifold("mesh")
         assert M2.geometry.layout == ("uniform_primal", "uniform_primal")
         assert M2.geometry.lengths == LENGTHS[:2]
@@ -476,10 +493,9 @@ def test_format_version_1_loads(tmp_path):
 def test_unknown_format_version_is_refused(tmp_path):
     M = manifold(1, boundaries(1)[0], MAPPINGS[0])
     save(tmp_path / "v.h5", M, u=random_form(M.space(0, dl.Orientation.STRAIGHT), 0))
-    with h5py.File(tmp_path / "v.h5", "a") as h:
-        h.attrs["declib_format_version"] = 99
+    v99 = edited_copy(tmp_path / "v.h5", "v99.h5", lambda h: h.attrs.__setitem__("declib_format_version", 99))
     with pytest.raises(ValueError, match="version 99"):
-        post.load_form(tmp_path / "v.h5", "u")
+        post.load_form(v99, "u")
 
 
 def test_post_imports_without_the_extension():
@@ -515,9 +531,9 @@ def test_shifted_layouts_in_files(tmp_path):
         M2 = f.load_manifold("mesh")
         assert M2.geometry.layout == ("shifted_dual", "shifted_both")
         assert np.allclose(f.load(M2.space(0, dl.Orientation.STRAIGHT), "u").vec.getArray(), u.vec.getArray())
-    with h5py.File(tmp_path / "s.h5", "a") as h:
-        h["meshes"]["mesh"].attrs["uniform"] = np.bytes_(b"shifted_dual,graded")
+    graded = edited_copy(tmp_path / "s.h5", "graded.h5",
+                         lambda h: h["meshes"]["mesh"].attrs.__setitem__("uniform", np.bytes_(b"shifted_dual,graded")))
     with pytest.raises(ValueError, match="unknown axis layout 'graded'"):
-        post.load_mesh(tmp_path / "s.h5")
-    with dl.CheckpointFile(tmp_path / "s.h5", "r") as f, pytest.raises(Exception, match="unknown axis layout"):
+        post.load_mesh(graded)
+    with dl.CheckpointFile(graded, "r") as f, pytest.raises(Exception, match="unknown axis layout"):
         f.load_manifold("mesh")

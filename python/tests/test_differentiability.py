@@ -1,4 +1,4 @@
-"""Differentiability from Python: derivative qualities, the piecewise kind, derivative operators and the checks (serial)."""
+"""Differentiability from Python: derivative qualities, the piecewise kind, derivative operators and the checks."""
 
 import numpy as np
 import pytest

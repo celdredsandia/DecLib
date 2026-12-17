@@ -62,7 +62,7 @@ PETSc is found with ``pkg-config`` and Kokkos with its CMake package:
    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
          -DCMAKE_CXX_COMPILER=mpicxx -DCMAKE_C_COMPILER=mpicc
    cmake --build build -j
-   ctest --test-dir build --output-on-failure
+   ctest --test-dir build -j 4 --output-on-failure
 
 CMake options:
 

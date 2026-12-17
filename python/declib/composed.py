@@ -84,6 +84,8 @@ __all__ = [
     "sum_of",
     "component",
     "tangent",
+    "frozen_apply",
+    "impose_inflow",
     "with_boundary_values",
     "with_essential_values",
     "with_exterior_values",
@@ -1083,6 +1085,47 @@ def with_exterior_values(x: Expr, data: Expr) -> Expr:
     (the approximate one freezes them).
     """
     return Expr._make(_core.expr_with_exterior_values(x._impl, data._impl), x.space, x._refs + data._refs)
+
+
+def impose_inflow(L, alpha: Expr) -> Expr:
+    """``alpha`` with its inflow cells set to its inflow data, for a ``SkewInflow.STRONG`` :class:`~declib.operators.SkewLieDerivative` ``L``.
+
+    Mirror of :cpp:func:`declib::impose_inflow`: write
+    ``impose_inflow(L, with_exterior_values(alpha, data))`` to make the data
+    a differentiable input. Affine in ``alpha`` and its exterior values.
+    """
+    return Expr._make(_core.expr_impose_inflow(L._skew, alpha._impl), alpha.space, alpha._refs + (L,))
+
+
+def frozen_apply(T: LinearOperator, coefficients: Sequence[tuple[Form, Expr]], w: Expr, name: str = "") -> Expr:
+    """The node :math:`T[p_0, \\dots, p_{k-1}]\\, w` of a linear operator whose coefficients are forms it holds by reference.
+
+    Mirror of :cpp:func:`declib::frozen_apply`. ``T`` reads the forms of
+    ``coefficients`` (a frozen Jacobian such as
+    :meth:`~declib.operators.LieDerivative.vector_field_jacobian` or
+    :meth:`~declib.operators.InteriorProduct.linearization`, built on
+    those forms); each pair is a held form and the expression whose value is
+    copied into it before every use, so the graph computes :math:`T` at its
+    own coefficients. Linear in ``w``. The coefficients are frozen (no exact
+    derivative in them, a Picard one with ``Linearization.APPROXIMATE``),
+    except for the linearizations of an interior product and their pairing
+    adjoints, which lower to the differentiable frozen-extrusion node
+    (:meth:`~declib.operators.InteriorProduct.frozen_extrusion`). Keep the
+    held forms for the life of the graph.
+
+    Raises
+    ------
+    TypeError
+        If a coefficient expression is not in its form's space or ``w`` is
+        not in the domain of ``T``.
+    """
+    pairs = [(f._impl, e._impl) for f, e in coefficients]
+    impl = _core.expr_frozen_apply(T, pairs, w._impl, name)
+    # The graph holds the forms by reference: keep them, T and the inputs alive with it.
+    refs = w._refs + (T,) + tuple(f for f, _ in coefficients)
+    for _, e in coefficients:
+        refs += e._refs
+    return Expr._make(impl, T.range, refs)
 
 
 def with_boundary_values(x: Expr, g: Expr) -> Expr:

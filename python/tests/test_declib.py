@@ -1,4 +1,4 @@
-"""Python interface tests (serial)."""
+"""Python interface tests."""
 
 import math
 
@@ -7,6 +7,8 @@ import pytest
 from petsc4py import PETSc
 
 import declib as dl
+
+from parallel import add_at, dense, gather, serial_topology
 
 MAPPINGS = [dl.GridMapping.straight_on_primal(), dl.GridMapping.twisted_on_primal()]
 
@@ -237,7 +239,11 @@ def test_boundary_projection():
     ppx -= px
     assert ppx.norm("max") == 0
     idx = V.boundary_indices(dl.BoundaryRegion.face(0, dl.Side.LOW)).getIndices()
-    assert len(idx) > 0 and np.all(px.vec.getValues(idx) == 0)
+    on_face = V.zeros()
+    on_face.vec.setValues(idx, np.ones(len(idx)))
+    on_face.vec.assemble()
+    on_face = gather(on_face) == 1.0
+    assert on_face.any() and np.all(gather(px)[on_face] == 0)
     with pytest.raises(TypeError):
         dl.boundary_projection(M.space(0, dl.Orientation.TWISTED), [dl.BoundaryRegion.all()])
 
@@ -450,7 +456,7 @@ def _hollingsworth_growth(mapping, K, MF, Q, c, f0, angle, N=6):
         B = S0.zeros()
         B.vec.pointwiseDivide(kg.vec, meas.vec)
         ut = -(Q(q, MF(meas, u)) + d0(B))
-        return np.concatenate([-dt1(MF(h, u)).vec.getArray(), ut.vec.getArray()])
+        return np.concatenate([-gather(dt1(MF(h, u))), gather(ut)])
 
     nh, nu = meas.vec.getSize(), u0.vec.getSize()
     J = np.zeros((nh + nu, nh + nu))
@@ -459,8 +465,7 @@ def _hollingsworth_growth(mapping, K, MF, Q, c, f0, angle, N=6):
         for s in (1.0, -1.0):
             h, u = meas.copy(), u0.copy()
             v, i = (h.vec, j) if j < nh else (u.vec, j - nh)
-            v.setValue(i, v.getValue(i) + s * 1e-3)
-            v.assemble()
+            add_at(v, i, s * 1e-3)
             col.append(tendency(h, u))
         J[:, j] = (col[0] - col[1]) / 2e-3
     return np.linalg.eigvals(J).real.max() / N
@@ -1752,7 +1757,8 @@ def test_inflow_data_on_an_open_grid():
 
 @pytest.mark.parametrize("n", [1, 2, 3])
 def test_high_order_hodge_star(n):
-    topo = dl.StagTopology((6,) * n, boundary=dl.Boundary.PERIODIC, stencil_width=2)
+    # Eight cells in 1D: four ranks need two cells each for the stencil width.
+    topo = dl.StagTopology((8 if n == 1 else 6,) * n, boundary=dl.Boundary.PERIODIC, stencil_width=2)
     M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
     for order in (4, 6):
         for variant in (dl.HighOrderVariant.PAM, dl.HighOrderVariant.FULL):
@@ -1822,10 +1828,11 @@ def test_sbp_hodge_star():
                 rhs = dl.InnerProduct(V, h)(a, dl.codifferential(W, h)(b))
                 assert lhs == pytest.approx(rhs, rel=1e-8, abs=1e-8)
     # Errors: a shifted layout, too few cells, a narrow stencil, a dual sparse direction.
+    # Each rank checks them on a grid of its own: nine cells are too few to split over four ranks.
     h = dl.HodgeOptions.high_order(4, dl.HighOrderVariant.SBP)
     for layout, cells, width in (("shifted_dual", (12,), 3), ("uniform_primal", (9,), 3),
                                  ("uniform_primal", (12,), 2)):
-        topo = dl.StagTopology(cells, boundary=dl.Boundary.GHOSTED, stencil_width=width)
+        topo = serial_topology(cells, boundary=dl.Boundary.GHOSTED, stencil_width=width)
         M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, layout=(layout,)))
         with pytest.raises(TypeError):
             dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), h)
@@ -2309,16 +2316,11 @@ def test_collocation_maxwell_eigenvalues():
         V1 = M.space(1, dl.Orientation.STRAIGHT)
         d = dl.ExteriorDerivative(V1)
 
-        def dense(op):
-            A = op.assemble()  # kept alive while its entries are copied out
-            rows, cols = A.getSize()
-            return np.array(A.getValues(range(rows), range(cols)))
-
         def spd(op):  # the mass matrix of a star: its rows without the pairing signs
-            A = dense(op)
+            A = dense(op.assemble())
             return np.sign(np.diag(A))[:, None] * A
 
-        D, M1, M2 = dense(d), spd(dl.HodgeStar(V1, h)), spd(dl.HodgeStar(d.range, h))
+        D, M1, M2 = dense(d.assemble()), spd(dl.HodgeStar(V1, h)), spd(dl.HodgeStar(d.range, h))
         assert np.abs(M1 - M1.T).max() < 1e-13 and np.abs(M2 - M2.T).max() < 1e-13
         L = np.linalg.cholesky(M1)
         Li = np.linalg.inv(L)
@@ -2775,11 +2777,14 @@ def test_post_mapped_meshes(tmp_path):
     data = post.load_form(path, "du")
     x, y = data.coordinates("edge_x")
     assert np.hypot(x, y)[0] == pytest.approx(np.full(12, 1.125), abs=1e-12)
+    # The library's proxy goes through a file too, which stores it in natural order on any number of ranks.
     for loc, at in (("cells", dl.ProxyLocation.CELLS), ("vertices", dl.ProxyLocation.VERTICES)):
         (vals,) = post.proxy(data, "one_form", loc).values.values()
-        lib = dl.reconstruct_proxy(du, dl.FieldKind.ONE_FORM, at).vec.getArray()
-        lib = lib.reshape(vals.shape[2], vals.shape[1], 2).transpose(1, 0, 2)
-        assert vals[0] == pytest.approx(lib, abs=1e-10)
+        with dl.CheckpointFile(tmp_path / f"proxy_{loc}.h5", "w") as f:
+            f.save(M, "mesh")
+            f.save(dl.reconstruct_proxy(du, dl.FieldKind.ONE_FORM, at), "proxy")
+        (lib,) = post.load_form(tmp_path / f"proxy_{loc}.h5", "proxy").values.values()
+        assert lib.shape == vals.shape and vals == pytest.approx(lib, abs=1e-10)
     # An analytic mesh is read through its degree-2 interpolant.
     A = dl.DiscreteManifold(M.topology, dl.AnalyticGeometry(M.topology, _annulus, lengths=(1.0, 2 * math.pi),
                                                             origin=(1.0, 0.0)))
