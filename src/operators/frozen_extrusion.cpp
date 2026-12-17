@@ -14,6 +14,7 @@
 #include <petscmat.h>
 
 #include "declib/core/error.hpp"
+#include "detail/coloring.hpp"
 #include "detail/petsc.hpp"
 #include "stag/interior.hpp"
 
@@ -29,11 +30,12 @@ class AtPoint final : public LinearOperator {
 public:
     using Map = std::function<void(const Inputs&, const Form&, Form&)>;
     using Assemble = std::function<Mat(const Inputs&, MatType)>;
+    using Pattern = std::function<std::shared_ptr<_p_Mat>()>;
     AtPoint(SpacePtr d, SpacePtr r, Inputs x, Map apply, Map transpose, Assemble assemble, Assemble assemble_t,
-            std::string name)
+            std::string name, Pattern pattern = {})
         : d_(std::move(d)), r_(std::move(r)), x_(std::move(x)), apply_(std::move(apply)),
           transpose_(std::move(transpose)), assemble_(std::move(assemble)), assemble_t_(std::move(assemble_t)),
-          name_(std::move(name))
+          name_(std::move(name)), pattern_(std::move(pattern))
     {
     }
     const SpacePtr& domain() const noexcept override { return d_; }
@@ -48,6 +50,15 @@ public:
             DECLIB_PETSC(MatTranspose(t, MAT_INITIAL_MATRIX, &A));
             MatDestroy(&t);
             return A;
+        }
+        // By coloring in the node's dependency pattern (one application per color), checked on a probe; else
+        // column by column.
+        if (pattern_) {
+            if (const auto P = pattern_()) {
+                Mat M = assemble_in_pattern(*this, P.get(), type);
+                if (acts_as(*this, M)) return M;
+                MatDestroy(&M);
+            }
         }
         return LinearOperator::assemble(type);
     }
@@ -70,6 +81,91 @@ private:
     Map apply_, transpose_;
     Assemble assemble_, assemble_t_;
     std::string name_;
+    Pattern pattern_;
+};
+
+// The dependency patterns of the frozen extrusion nodes of one interior product i_X alpha, for assembling the
+// derivatives the kernel has no matrix for by coloring: the rows of its range read the vector field (Pv) and
+// the form (Pf) on the stencils of either upwind side, and every derivative of a part reads its inputs and
+// writes its output through those rows (Psi = <y, E> is a sum over them). The pattern of a map from an input
+// of kind `in` to an output of kind `out` is P_out^T P_in, with P_range the identity. Structural only: formed
+// once, at positive probes with both signs of the velocity.
+enum class Kind { Vector, Form, Range };
+
+class Patterns {
+public:
+    using MatPtr = std::shared_ptr<_p_Mat>;
+    Patterns(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const InteriorKernel> k)
+        : ip_(std::move(ip)), k_(std::move(k))
+    {
+    }
+    // The pattern of the map from `in` to `out` (out x in), or null where the kernel cannot form it.
+    MatPtr map(Kind in, Kind out) const
+    {
+        const auto key = static_cast<std::size_t>(3 * static_cast<int>(in) + static_cast<int>(out));
+        if (tried_[key]) return maps_[key];
+        tried_[key] = true;
+        try {
+            if (out == Kind::Range) {
+                maps_[key] = range_on(in);
+            } else {
+                const MatPtr po = range_on(out);
+                if (!po) return nullptr;
+                Mat P = nullptr;
+                if (in == Kind::Range) {
+                    DECLIB_PETSC(MatTranspose(po.get(), MAT_INITIAL_MATRIX, &P));
+                } else {
+                    const MatPtr pi = range_on(in);
+                    if (!pi) return nullptr;
+                    DECLIB_PETSC(MatTransposeMatMult(po.get(), pi.get(), MAT_INITIAL_MATRIX, PETSC_DEFAULT, &P));
+                }
+                maps_[key] = own(P);
+            }
+        } catch (const std::exception&) {
+            maps_[key] = nullptr;
+        }
+        return maps_[key];
+    }
+
+private:
+    static MatPtr own(Mat M)
+    {
+        return MatPtr(M, [](Mat m) { MatDestroy(&m); });
+    }
+    // Pv or Pf (range x input), the union of both upwind sides; the identity is never needed as a factor.
+    MatPtr range_on(Kind k) const
+    {
+        if (k == Kind::Range) return nullptr;
+        const auto i = static_cast<std::size_t>(k);
+        if (tried_on_[i]) return on_[i];
+        tried_on_[i] = true;
+        const Form a = positive_probe(ip_->right(), 41), xp = positive_probe(ip_->left(), 43);
+        Form xm = xp.copy();
+        xm.scale(-1);
+        Mat A = nullptr, B = nullptr;
+        if (k == Kind::Vector) {
+            A = k_->assemble_in_vector(a, MATAIJ, &xp);
+            B = k_->assemble_in_vector(a, MATAIJ, &xm);
+        } else {
+            A = k_->assemble_in_form(xp, &a, MATAIJ, false, {}, &xp);
+            B = k_->assemble_in_form(xp, &a, MATAIJ, false, {}, &xm);
+        }
+        const PetscErrorCode ierr = MatAXPY(A, 2, B, DIFFERENT_NONZERO_PATTERN);
+        MatDestroy(&B);
+        if (ierr) {
+            MatDestroy(&A);
+            DECLIB_PETSC(ierr);
+        }
+        on_[i] = own(A);
+        return on_[i];
+    }
+
+    std::shared_ptr<const InteriorProduct> ip_;
+    std::shared_ptr<const InteriorKernel> k_;
+    mutable std::array<MatPtr, 9> maps_;
+    mutable std::array<bool, 9> tried_{};
+    mutable std::array<MatPtr, 2> on_;
+    mutable std::array<bool, 2> tried_on_{};
 };
 
 // Input indices: 0 the side s, 1 the weights omega, 2 and 3 the two linear inputs a and b of the part:
@@ -85,8 +181,10 @@ private:
 class FrozenExtrusion final : public NaryOperator {
 public:
     FrozenExtrusion(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const InteriorKernel> k,
-                    FrozenExtrusionPart part, FrozenExtrusionTraits traits)
-        : ip_(std::move(ip)), k_(std::move(k)), part_(part), t_(traits)
+                    FrozenExtrusionPart part, FrozenExtrusionTraits traits,
+                    std::shared_ptr<const Patterns> patterns = nullptr)
+        : ip_(std::move(ip)), k_(std::move(k)), part_(part), t_(traits),
+          pat_(patterns ? std::move(patterns) : std::make_shared<const Patterns>(ip_, k_))
     {
         const SpacePtr &V = ip_->left(), &F = ip_->right(), &R = ip_->range();
         switch (part_) {
@@ -465,7 +563,8 @@ private:
     {
         return std::make_shared<const AtPoint>(in_[static_cast<std::size_t>(s)], out_, std::move(x), std::move(apply),
                                                std::move(transpose), std::move(assemble), std::move(assemble_t),
-                                               "d " + name() + " / d input " + std::to_string(s));
+                                               "d " + name() + " / d input " + std::to_string(s),
+                                               pattern(s));
     }
 
     // The derivative in the linear input s = 2 or 3: the node with the other inputs fixed.
@@ -586,14 +685,26 @@ public:
     {
         FrozenExtrusionTraits t = t_;
         t.approximate_linear = mask;
-        return std::make_shared<const FrozenExtrusion>(ip_, k_, part_, t);
+        return std::make_shared<const FrozenExtrusion>(ip_, k_, part_, t, pat_);
     }
 
 private:
+    // The dependency pattern of the derivative in input s (see Patterns).
+    AtPoint::Pattern pattern(int s) const
+    {
+        static constexpr Kind V = Kind::Vector, F = Kind::Form, R = Kind::Range;
+        static constexpr std::array<std::array<Kind, 4>, 3> in = {{{V, F, V, F}, {V, F, F, R}, {V, F, V, R}}};
+        static constexpr std::array<Kind, 3> out = {R, V, F};
+        const auto p = static_cast<std::size_t>(part_);
+        const Kind ki = in[p][static_cast<std::size_t>(s)], ko = out[p];
+        return [pat = pat_, ki, ko] { return pat->map(ki, ko); };
+    }
+
     std::shared_ptr<const InteriorProduct> ip_;
     std::shared_ptr<const InteriorKernel> k_;
     FrozenExtrusionPart part_;
     FrozenExtrusionTraits t_;
+    std::shared_ptr<const Patterns> pat_;
     std::vector<SpacePtr> in_;
     SpacePtr out_;
 };
@@ -611,8 +722,10 @@ public:
     enum Slot : int { Y = 0, W = 1, B = 2, S = 3, O = 4, R = 5 };
 
     MixingExtrusion(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const InteriorKernel> k,
-                    FrozenExtrusionPart part, FrozenExtrusionTraits traits, bool carrier)
-        : ip_(std::move(ip)), k_(std::move(k)), part_(part), t_(traits), carrier_(carrier)
+                    FrozenExtrusionPart part, FrozenExtrusionTraits traits, bool carrier,
+                    std::shared_ptr<const Patterns> patterns = nullptr)
+        : ip_(std::move(ip)), k_(std::move(k)), part_(part), t_(traits), carrier_(carrier),
+          pat_(patterns ? std::move(patterns) : std::make_shared<const Patterns>(ip_, k_))
     {
         const SpacePtr &V = ip_->left(), &F = ip_->right(), &Rg = ip_->range();
         switch (part_) {
@@ -678,9 +791,15 @@ public:
             l[self->out_slot_] = &c;
             self->run(p, sl, l, {}, z);
         };
+        static constexpr Kind V = Kind::Vector, F = Kind::Form, R = Kind::Range;
+        static constexpr std::array<std::array<Kind, 5>, 3> kin = {{{V, F, V, F, F}, {V, F, F, R, F}, {V, F, V, R, F}}};
+        static constexpr std::array<Kind, 3> kout = {R, V, F};
+        const auto p = static_cast<std::size_t>(part_);
+        const Kind ki = kin[p][static_cast<std::size_t>(s)], ko = kout[p];
         return std::make_shared<const AtPoint>(in_[static_cast<std::size_t>(s)], out_, x, std::move(apply),
                                                std::move(transpose), AtPoint::Assemble{}, AtPoint::Assemble{},
-                                               "d " + name() + " / d input " + std::to_string(s));
+                                               "d " + name() + " / d input " + std::to_string(s),
+                                               [pat = pat_, ki, ko] { return pat->map(ki, ko); });
     }
 
     OpPtr piecewise_derivative(int s, const Inputs& x) const override { return derivative(s, x); }
@@ -737,7 +856,7 @@ public:
     {
         FrozenExtrusionTraits t = t_;
         t.approximate_linear = mask;
-        return std::make_shared<const MixingExtrusion>(ip_, k_, part_, t, carrier_);
+        return std::make_shared<const MixingExtrusion>(ip_, k_, part_, t, carrier_, pat_);
     }
 
 private:
@@ -810,6 +929,7 @@ private:
     std::array<int, 5> slots_{};
     int out_slot_ = Y;
     bool carrier_ = true;
+    std::shared_ptr<const Patterns> pat_;
 };
 
 } // namespace
