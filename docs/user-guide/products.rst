@@ -4389,6 +4389,43 @@ and ``assemble_into`` keeps the symbolic phase of the matrix products (see
 :cpp:func:`declib::LinearOperator::symbolic_products`): a Newton step redoes
 only the numeric phase.
 
+**Generated kernels.** With
+``ComposedOptions{Evaluation::Compiled}`` (Python:
+``evaluation="compiled"``) the operator lowers its graph to the stencil
+representation (:doc:`../developer/stencil-representation`), writes one
+Kokkos kernel per lowered node and compiles them at run time on first use,
+with the compiler, flags and Kokkos that built the library. The steps then
+run the generated kernels instead of the operators' own; nodes without a
+lowering (wedges, interior products, the non-diagonal stars, ...) still
+run node by node between them, and the results agree with node-by-node
+evaluation to round-off. The default, :cpp:enumerator:`declib::Evaluation::PerNode`,
+can be changed for a whole run with the PETSc option ``-declib_kernels
+compiled``. Kernels are cached on disk by a hash of their source and the
+build (``$DECLIB_KERNEL_CACHE``, else ``$XDG_CACHE_HOME/declib/kernels``,
+else ``~/.cache/declib/kernels``), so a later run, and every operator with
+the same program, loads them; on several ranks rank 0 compiles and the
+others load its file (each rank compiles its own when they share no file
+system). If a kernel cannot be compiled or loaded, every rank falls back to
+node-by-node evaluation and prints why once.
+:cpp:func:`declib::ComposedOperator::explain` prints the lowered program,
+which steps have kernels, whether they were compiled, found in the cache or
+already loaded, and why a step has none. The kernels of this version run
+each node as its own kernel; fusing nodes into one kernel, and generated
+derivatives and assembly, are listed in ``TODO.md``.
+
+.. code-block:: cpp
+
+   auto L = ComposedOperator::create((*s0)((*d1)((*s1)((*d0)(u)))) + pointwise::pow(u, 3), {u}, "laplacian",
+                                     ComposedOptions{Evaluation::Compiled});
+   Form y = (*L)(x);                 // compiles (or loads) the kernels on first use
+   std::cout << L->explain();        // the program and "kernels: 5 of 5 steps, compiled in ..."
+
+.. code-block:: python
+
+   L = dl.ComposedOperator(s0(d1(s1(d0(u)))) + pw.pow(u, 3), [u], "laplacian", evaluation="compiled")
+   y = L(x)
+   print(L.explain())
+
 In Python every operator class builds nodes when called on an ``Expr``,
 including Python subclasses of ``LinearOperator`` and ``NonlinearOperator``
 (called back from C++ for their action, Jacobian and transposes), and the

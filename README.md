@@ -281,7 +281,12 @@ Implemented and tested on CPU (OpenMP backend):
   the diagonal Hodge star, pointwise and value-wise maps, linear
   combinations and fused chains; other nodes stay opaque calls), with a
   printed form and a host evaluator that the tests check against the
-  node-by-node evaluation. Generated kernels from it are not built yet.
+  node-by-node evaluation. With `ComposedOptions{Evaluation::Compiled}`
+  (or `-declib_kernels compiled`) a composed operator runs generated
+  Kokkos kernels for its lowered nodes, compiled at run time and cached on
+  disk, falling back to node-by-node evaluation with a message when they
+  cannot be built; `explain()` shows the program and where its kernels
+  came from. Each node is still its own kernel.
 - Composed functionals (`ScalarExpr`, `ComposedFunctional`): scalar nodes
   (`pair`, `inner`, `integral`, `sum_of`, `max_of`, `min_of`, scalar
   arithmetic and functions) over composed operators, with gradients by

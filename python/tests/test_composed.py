@@ -77,6 +77,34 @@ def test_apply_and_structure():
         dl.ComposedOperator(f + g, [f])
 
 
+def test_compiled_evaluation():
+    # Generated kernels (compiled once, then from the kernel cache) give the
+    # node-by-node values; the wedge stays node by node.
+    M = manifold(2, 6, stencil_width=3)
+    V0 = M.space(0, dl.Orientation.STRAIGHT)
+    V1 = M.space(1, dl.Orientation.STRAIGHT)
+    d0 = dl.ExteriorDerivative(V0)
+    s1 = dl.HodgeStar(V1)
+    w = dl.Wedge(V0, V1, dl.CupProduct())
+    f = dl.Expr.argument(V0, "f")
+    outs = [s1(d0(f)) + 0.5 * s1(d0(f)), w(f, d0(f)) - 2.0 * d0(f), pw.exp(f) * f - f]
+    C = dl.ComposedOperator(outs, [f], "compiled", evaluation="compiled")
+    R = dl.ComposedOperator(outs, [f], "pernode", evaluation="pernode")
+    assert C.evaluation == "compiled" and R.evaluation == "pernode"
+    assert dl.ComposedOperator(outs[0], [f]).evaluation == "pernode"
+    x = positive_form(V0, 3)
+    yc, yr = C(x), R(x)
+    for a, b in zip(yc, yr):
+        assert max_diff(a, b) < 1e-12 * (1 + b.norm("max"))
+    text = C.explain()
+    assert "node by node (opaque)" in text
+    summary = text[text.index("kernels: "):].splitlines()[0]
+    assert "node by node" not in summary and not summary.startswith("kernels: 0 ")
+    assert "kernels:" not in R.explain()
+    with pytest.raises(ValueError):
+        dl.ComposedOperator(outs[0], [f], evaluation="fast")
+
+
 def test_as_linear_is_the_lie_derivative():
     M = manifold(2, 6, stencil_width=3)
     XS = M.space(1, dl.Orientation.TWISTED)

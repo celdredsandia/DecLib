@@ -434,15 +434,28 @@ class ComposedOperator:
         The arguments, in order.
     name : str
         Name used in error messages.
+    evaluation : {"pernode", "compiled"}, optional
+        How to evaluate the graph (:cpp:struct:`declib::ComposedOptions`):
+        node by node, or by kernels generated from the graph and compiled
+        at run time on first use (``"compiled"``; steps without a kernel
+        still run node by node). The default comes from the PETSc option
+        ``-declib_kernels``, else ``"pernode"``.
     """
 
-    def __init__(self, output: Expr | Sequence[Expr], arguments: Sequence[Expr], name: str = "composed"):
+    def __init__(
+        self,
+        output: Expr | Sequence[Expr],
+        arguments: Sequence[Expr],
+        name: str = "composed",
+        evaluation: str | None = None,
+    ):
         outputs = [output] if isinstance(output, Expr) else list(output)
         args = [a._impl for a in arguments]
+        ev = evaluation or ""
         if isinstance(output, Expr):
-            self._impl = _core.ComposedOperator(output._impl, args, name)
+            self._impl = _core.ComposedOperator(output._impl, args, name, ev)
         else:
-            self._impl = _core.composed_multi([o._impl for o in outputs], args, name)
+            self._impl = _core.composed_multi([o._impl for o in outputs], args, name, ev)
         self.domains = tuple(a.space for a in arguments)
         """Spaces of the arguments."""
         self.ranges = tuple(o.space for o in outputs)
@@ -464,6 +477,20 @@ class ComposedOperator:
         out._domain_space = out._range_space = None
         out._derived = {}
         return out
+
+    @property
+    def evaluation(self) -> str:
+        """The evaluation of the graph, ``"pernode"`` or ``"compiled"`` (see :cpp:func:`declib::ComposedOperator::evaluation`)."""
+        return self._impl.evaluation()
+
+    def explain(self) -> str:
+        """The lowered program, and with compiled evaluation where its kernels come from.
+
+        See :cpp:func:`declib::ComposedOperator::explain`. Collective: with
+        compiled evaluation it compiles or loads the kernels if that has not
+        happened yet.
+        """
+        return self._impl.explain()
 
     @property
     def output_expressions(self) -> list[Expr]:

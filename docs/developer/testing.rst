@@ -922,6 +922,25 @@ cores, so entries running side by side would share them.
    every degree; an opaque wedge between lowered nodes, a parameter, and
    an argument as an output. Two printed programs are golden files in
    ``tests/golden/ir/`` (``DECLIB_UPDATE_GOLDEN=1`` rewrites them).
+``test_kernels.cpp``
+   Generated kernels (``Evaluation::Compiled``) against node-by-node
+   evaluation of the same graph to :math:`10^{-12}`, with every value of
+   the output written (outputs start at a sentinel) and the number of
+   steps with kernels asserted, so that a program cannot silently fall
+   back: one program per grid with d, ⋆ d with a scalar combination and
+   :math:`\star d \star d u + u^3` for every degree on both complexes,
+   fused chains, binaries and value-wise maps on :math:`n`-forms, in 1D–3D
+   with both grid mappings, periodic and bounded (shifted dual in 2D), with
+   natural data, evaluated twice with other values; covariant derivatives
+   of fiber-rank-2 forms, an opaque wedge between kernels, a parameter
+   whose values change between evaluations and an argument as an output;
+   the default and the ``-declib_kernels`` option, kernels compiled into an
+   empty cache and then loaded by a second operator, and a failing
+   compiler (``DECLIB_KERNEL_CXX=false``) that falls back on every rank
+   with the same message and unchanged results. Each distinct program
+   compiles once (a few seconds); CTest points ``DECLIB_KERNEL_CACHE`` at
+   ``tests/kernel-cache`` in the build tree, so later runs and the 2- and
+   4-rank runs load them.
 ``test_graph_derivatives.cpp``
    Derivative graphs: the composed operators of ``tangent`` and ``adjoint``
    against ``apply_jacobian`` and ``apply_jacobian_transpose`` for every node
@@ -1610,7 +1629,10 @@ through the Python interface: application, structure, ``as_linear`` against
 ``lie_derivative``, ``as_bilinear`` and partial derivatives with one reverse
 sweep, exact and approximate Jacobians (Taylor tests, ``check_jacobian``),
 frozen nodes, and Lie derivatives, Python callables and Python subclasses of
-``LinearOperator`` and ``NonlinearOperator`` as nodes.
+``LinearOperator`` and ``NonlinearOperator`` as nodes, and compiled
+evaluation (``evaluation="compiled"``) against node-by-node evaluation with
+``explain()`` (this also checks that generated kernels load into the Python
+process).
 
 ``python/tests/test_differentiability.py`` checks derivative qualities of
 graphs, pointwise maps, functionals, interior products and Lie

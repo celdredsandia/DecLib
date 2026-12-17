@@ -7,9 +7,8 @@ The stencil representation is what the operators of a graph are *lowered*
 to, so that a compiler can fuse, hoist and differentiate them as one
 computation. It is internal to the library (``src/ir/``, namespace
 ``declib::ir``); this page describes it for developers who add lowerings.
-Generated kernels are not built from it yet (``TODO.md``, "Kernel fusion and
-code generation"); the representation, the lowerings below and a host
-evaluator for the tests are in place.
+Composed operators with compiled evaluation generate Kokkos kernels from it
+(see `Generated kernels`_); the host evaluator checks the lowerings.
 
 The two languages
 -----------------
@@ -159,3 +158,53 @@ cannot silently fall back, and keeps the printed programs of two graphs as
 golden files in ``tests/golden/ir/`` (rewrite them with
 ``DECLIB_UPDATE_GOLDEN=1`` after an intended change, and review the
 difference).
+
+Generated kernels
+-----------------
+
+``ir::emit`` (``src/ir/emit.hpp``) writes one C++ translation unit per
+program, with one ``extern "C" void declib_step_<s>(const DeclibArgs*)``
+per lowered step. The interface between the library and the generated code
+is plain data (``src/ir/kernel_abi.hpp``, versioned by
+``declib_kernel_abi()``): per program field a pointer to its ghosted local
+values and the ghosted extents; the output's owned layout (the
+``OwnedLayout`` of ``include/declib/stag/detail/layout.hpp``, written
+directly into the global vector); one box of owned cells per statement;
+the run-time scalars. Strides, slots and the order of entries per element
+are constants of the source, extents and boxes are arguments, so one kernel
+serves every grid size and every rank. A step gets a kernel when it is
+lowered, its output lives on the grid, and its statements write every
+stratum and component of the output; ``Emitted::reasons`` says why
+otherwise.
+
+The loops follow the backend the library was built with: on host backends
+a ``RangePolicy`` over the rows of the owned part with a sequential inner
+loop at constant stride (the extra element at the high wall of the first
+axis written after the row), as the stencil engine does; on devices an
+``MDRangePolicy`` over cells. Every value of a statement is a ``const``
+local computed in the order of the scalar DAG, so the kernel performs the
+operations of the lowered expression, in that order.
+
+``ir::compile`` (``src/ir/compile.hpp``) hashes the source with the
+compiler, flags and libraries (``ir::kernel_build()``, recorded by CMake in
+``generated/ir/build_config.hpp``; ``DECLIB_KERNEL_CXX``,
+``DECLIB_KERNEL_FLAGS`` and ``DECLIB_KERNEL_LIBS`` override them),
+looks the shared object up in the process and then in the cache directory,
+and otherwise compiles it on rank 0 (written under a temporary name and
+renamed, so concurrent processes never load a partial file). Ranks that do
+not see the file compile their own. The generated object links the Kokkos
+core library explicitly, so it loads into processes that opened the library
+with ``RTLD_LOCAL`` (Python). Any failure on any rank turns every step of
+the program back to node-by-node evaluation, with the first failing rank's
+message in ``explain()``. A compiled program keeps ghosted copies of the
+coefficients given as global vectors and refreshes them when a
+coefficient's PETSc state changes.
+
+``ComposedOperator`` compiles on the first evaluation (or ``explain()``),
+after the graph is fixed, and runs ``CompiledProgram::run`` for each step
+that has a kernel in place of the node's operator; everything else about
+the evaluation (pool, opaque nodes, outputs) is unchanged.
+``tests/test_kernels.cpp`` compares the two evaluations on every degree,
+both complexes, both grid mappings, periodic, bounded and shifted grids in
+1 to 3 dimensions, and checks provenance and the fallback (see
+:doc:`testing`).

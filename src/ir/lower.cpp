@@ -205,12 +205,12 @@ bool lower_binary(NodeBuilder& b, PointwiseBinary op, Vec measures)
     return true;
 }
 
-Program lower(const ComposedOperator& op)
+Program lower(const ComposedOperator& op, bool keep_alive)
 {
     const auto& g = op.impl();
     const auto& out_space = g.nodes[static_cast<std::size_t>(g.out)]->space;
     Program p(op.name(), out_space->manifold().dimension());
-    p.hold(op.shared_from_this());
+    if (keep_alive) p.hold(op.shared_from_this());
     std::vector<int> field_of(g.nodes.size(), -1);
     for (std::size_t i = 0; i < g.nodes.size(); ++i) {
         const ExprNode& n = *g.nodes[i];

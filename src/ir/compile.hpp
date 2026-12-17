@@ -1,0 +1,74 @@
+// Internal: compiling, caching and loading the kernels of a program, and
+// running them.
+#pragma once
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <mpi.h>
+
+#include "declib/forms/form.hpp"
+#include "ir/kernel_abi.hpp"
+#include "ir/program.hpp"
+
+namespace declib::ir {
+
+// Where the kernels of a compiled program came from.
+enum class Origin {
+    Loaded,   // already loaded in this process
+    Cache,    // the kernel cache on disk
+    Compiled, // compiled now
+    Fallback  // none: compilation is not available or failed, the steps run node by node
+};
+
+const char* to_string(Origin o);
+
+// A program with the kernels of its steps.
+class CompiledProgram {
+public:
+    explicit CompiledProgram(Program p) : program(std::move(p)) {}
+    ~CompiledProgram();
+    CompiledProgram(const CompiledProgram&) = delete;
+    CompiledProgram& operator=(const CompiledProgram&) = delete;
+
+    Program program;
+    std::vector<DeclibStep> kernel;  // by step (null: runs node by node)
+    std::vector<std::string> reason; // by step: why it has no kernel
+    std::vector<int> step_of_node;   // the step of each graph node, -1 for arguments and parameters
+    Origin origin = Origin::Fallback;
+    std::string key;                             // the cache key (hash of the source and the build)
+    std::string message;                         // why there are no kernels (Fallback), or where they are
+    double seconds = 0;                          // time spent compiling (rank 0)
+    std::vector<Vec> local;                      // ghosted local values of global coefficient fields (by field)
+    mutable std::vector<PetscObjectState> state; // the state of each global coefficient when `local` was filled
+
+    // Runs the kernel of node `node` on the values x of its inputs into y.
+    // False if the node has no kernel.
+    bool run(int node, const std::vector<const Form*>& x, Form& y) const;
+
+    [[nodiscard]] int kernels() const;
+};
+
+// The build used for run-time compilation: the compiler, its flags and the
+// libraries linked after the source (DECLIB_KERNEL_CXX, DECLIB_KERNEL_FLAGS
+// and DECLIB_KERNEL_LIBS override the configured ones).
+struct KernelBuild {
+    std::string compiler;
+    std::string flags;
+    std::string libs;
+    bool available = true; // false when Kokkos is a static library (kernels could not share it)
+};
+KernelBuild kernel_build();
+
+// The kernel cache: $DECLIB_KERNEL_CACHE, else $XDG_CACHE_HOME/declib/kernels,
+// else $HOME/.cache/declib/kernels, else a directory under the temporary directory.
+std::string kernel_cache_dir();
+
+// Emits, compiles (rank 0 of `comm`, or each rank whose file system does
+// not see rank 0's file) or finds in the cache, and loads the kernels of
+// `p`. Collective on `comm`. Every rank gets the same origin; on any
+// failure all fall back to node-by-node evaluation and `message` says why.
+std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm);
+
+} // namespace declib::ir

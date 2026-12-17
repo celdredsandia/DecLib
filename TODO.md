@@ -40,16 +40,30 @@ lowered to, a compiler that fuses, hoists and differentiates it (tangent,
 gather-form adjoint and second-order kernels, Jacobian assembly), and
 generated Kokkos kernels compiled at run time or ahead of time, with the
 node-by-node evaluation as reference and fallback. Chris decided its
-questions in review on 2026-12-17 (its section N); its seven steps run on
-his go.
+questions in review on 2026-12-17 (its section N); its eight steps run on
+his go. The end state (Chris, 2026-12-17): every operator of DecLib++ and
+GEMINA-DEC is written through this machinery, with no hand-written
+operator kernels, and so is fully differentiable; the derivative gaps
+listed below ("Differentiable operators" and the transport and TRiSK
+sections) are closed by lowering those operators (the plan's section
+F.1), and an audit (step 8) checks it and closes the plan.
 
 The first step is in (pull request #173): the stencil representation (`src/ir/`, the
 developer page `docs/developer/stencil-representation.rst`), the lowering
 of d, the diagonal Hodge star, pointwise and value-wise maps, linear
 combinations and fused chains, and a host evaluator checked against the
-node-by-node evaluation. Next: generated Kokkos kernels from it, with
-grouping, inlining, hoisting, the kernel cache, ahead-of-time builds,
-`ComposedOptions` and `explain()` (step 2 of the plan).
+node-by-node evaluation. Step 2 runs as three pull requests. The first
+(2a) is in: generated Kokkos kernels, one per lowered node
+(`src/ir/emit.*`), compiled at run time and cached on disk
+(`src/ir/compile.*`), `ComposedOptions`, `Evaluation`, the
+`-declib_kernels` option and `explain()`, in C++ and Python. Next (2b):
+groups of nodes in one kernel (inlining, halo analysis and splitting,
+hoisted coefficients, blocked row loops) with the benchmark acceptance on
+the Laplacian; then (2c) the ahead-of-time path. Chris asked on
+2026-12-17 that by the end of the plan assembly be generated as well as
+evaluation: linear operators including composed ones, bilinear operators
+with one argument frozen, Jacobians and their transposes (step 3 of the
+plan, section H.7).
 
 The three changes that the baseline found and that need no compiler (row
 loops and a factor computed once in `StencilOp`, owned values written

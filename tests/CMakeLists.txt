@@ -100,6 +100,7 @@ add_executable(declib_tests
   test_natural_conditions.cpp
   test_sbp_star.cpp
   test_ir.cpp
+  test_kernels.cpp
 )
 target_link_libraries(declib_tests PRIVATE DecLib::declib GTest::gtest)
 # test_checkpoint.cpp checks the internal DMStag-to-DMDA copies.
@@ -128,7 +129,8 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/MpiGTestSuites.cmake)
 # Contract and FrozenExtrusion take most of the test time (Contract: 25-40 min
 # on one rank in CI), so they run as GoogleTest shards.
 add_mpi_gtest_suites(declib_tests PREFIX declib_tests RANKS 1 2 4 PREFLAGS ${_declib_preflags}
-                     ENVIRONMENT "OMP_NUM_THREADS=1" "OMP_PROC_BIND=false" LABELS unit
+                     ENVIRONMENT "OMP_NUM_THREADS=1" "OMP_PROC_BIND=false"
+                                 "DECLIB_KERNEL_CACHE=${CMAKE_CURRENT_BINARY_DIR}/kernel-cache" LABELS unit
                      SHARDS Contract=8 FrozenExtrusion=3)
 
 # find_package(DecLib) from a separate project, against an install prefix and
