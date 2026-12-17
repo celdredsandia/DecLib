@@ -84,7 +84,11 @@ tables per layout and order, which this script also builds:
   interpolation has norm 1 from the vertex norm to the point norm
   (interpolation_block());
 - the interval and number of terms of a fixed Chebyshev iteration for
-  `S~ z = b` (dual_chebyshev()), which converges independently of N.
+  `S~ z = b` (dual_chebyshev()), which converges independently of N;
+- the same for `S_int z = b` (interior_chebyshev()), the rows of `S` at the
+  interior points, which the collocation star with the metric on the dual
+  side solves with (`plans/TODO-dual-collocation-star.md`); the report
+  prints it.
 
 `--collocation` prints these with the periodic stencils; it checks that
 the wall rows rebuild the operators on every axis length from the minimum
@@ -811,6 +815,10 @@ def report():
             print(f"    interpolations: wall degree {ct['degree']}, norm {ct['norm']:.6f}, block grown by {ct['grow']}; "
                   f"to points {ct['to_points'].shape[0]} x {ct['to_points'].shape[1]}, "
                   f"to vertices {ct['to_vertices'].shape[0]} x {ct['to_vertices'].shape[1]}; min_cells {ct['min_cells']}")
+            lo, hi, m, imag = interior_chebyshev(order, layout)
+            Si = factors(48, order, t["block"])[2][1:-1]
+            print(f"  dual-side collocation star: interior rows S_int, condition number {np.linalg.cond(Si):.2f}; "
+                  f"Chebyshev interval [{lo}, {hi}] (imaginary parts up to {imag:.3f}), {m} terms")
             print()
 
 
@@ -967,6 +975,34 @@ def dual_chebyshev(order, layout, tol=1e-14, widen=0.01, margin=2):
             _DUAL_CHEBYSHEV[key] = (lo, hi, m + margin)
             return _DUAL_CHEBYSHEV[key]
     raise RuntimeError(f"no Chebyshev iteration for S~ on {layout} order {order}")
+
+
+_INTERIOR_CHEBYSHEV = {}
+
+
+def interior_chebyshev(order, layout, tol=1e-14, widen=0.01, margin=2):
+    """Interval and number of terms of the fixed Chebyshev iteration for S_int z = b, with S_int the
+    rows of S at the N interior points (square, banded): the pairing solve of the collocation star
+    with the metric on the dual side (plans/TODO-dual-collocation-star.md), along the axes the primal
+    cell spans. Built as dual_chebyshev() for S~; returns (lo, hi, terms, largest imaginary part)."""
+    key = (layout, order)
+    if key in _INTERIOR_CHEBYSHEV:
+        return _INTERIOR_CHEBYSHEV[key]
+    blk = find_block(order, layout)
+    mc = collocation_min_cells(order, layout)
+    Ns = list(range(mc, mc + 30)) + [64, 100, 160, 240]
+    mats = [factors(N, order, blk)[2][1:-1] for N in Ns]
+    eig = [np.linalg.eigvals(M) for M in mats]
+    lo = min(e.real.min() for e in eig)
+    hi = max(e.real.max() for e in eig)
+    imag = max(np.abs(e.imag).max() for e in eig)
+    lo, hi = lo - widen * (hi - lo), hi + widen * (hi - lo)
+    lo, hi = (float(Fraction(v).limit_denominator(10 ** 4)) for v in (lo, hi))
+    for m in range(4, 200):
+        if all(np.abs(np.eye(M.shape[0]) - M @ chebyshev_inverse(M, lo, hi, m)).sum(1).max() < tol for M in mats):
+            _INTERIOR_CHEBYSHEV[key] = (lo, hi, m + margin, imag)
+            return _INTERIOR_CHEBYSHEV[key]
+    raise RuntimeError(f"no Chebyshev iteration for S_int on {layout} order {order}")
 
 
 def from_wall_rows(rows, interior, R, nr, nc, shift=0):
