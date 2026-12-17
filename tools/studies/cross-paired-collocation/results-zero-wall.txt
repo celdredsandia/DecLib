@@ -1,0 +1,171 @@
+A. zero-wall-weight tables (wall units, N = 48): SBP identity, adjointness, degrees, conditioning
+  UniformPrimal order 4: block 4x5 (1 free), SBP identity 1e-15, adjoint interpolations 6e-17
+      Hc wall block [0.    1.083 0.875 1.042], Hn [0.375 1.179 0.919 1.04  0.986]
+      degrees: S_int 1, S~ 1, Ixc 1, Icx 1 (interpolation block grown by 0, norm 1.000000)
+      stiffness 5.436 (generator tables 5.490), smallest eigenvalue of A 1.000
+      S_int cond 1.27, eigenvalues real part [1.000, 1.241] imag 0.000; S~ cond 2.74, real part [1.000, 2.664] imag 0.025
+  UniformDual order 4: block 5x6 (6 free), SBP identity 3e-14, adjoint interpolations 1e-16
+      Hc wall block [0.    2.219 0.05  1.158 1.072], Hn [0.794 0.47  2.494 0.082 1.15  1.011]
+      degrees: S_int 1, S~ 1, Ixc 1, Icx 1 (interpolation block grown by 0, norm 1.000000)
+      stiffness 5.434 (generator tables 5.489), smallest eigenvalue of A 0.134
+      S_int cond 7.93, eigenvalues real part [0.646, 1.166] imag 0.413; S~ cond 11.49, real part [0.281, 2.000] imag 0.000
+  UniformPrimal order 6: block 6x8 (6 free), SBP identity 6e-14, adjoint interpolations 3e-17
+      Hc wall block [0.    1.158 0.616 1.372 0.818 1.036], Hn [0.33  1.338 0.683 1.264 0.829 1.067 0.992 0.998]
+      degrees: S_int 2, S~ 2, Ixc 2, Icx 2 (interpolation block grown by 1, norm 1.000000)
+      stiffness 6.153 (generator tables 6.216), smallest eigenvalue of A 0.110
+      S_int cond 5.08, eigenvalues real part [0.338, 1.578] imag 0.011; S~ cond 8.25, real part [0.390, 3.032] imag 0.059
+
+
+B. star rates near walls (8 rows) / middle half, generator tables ('gen') against zero wall weight ('zero');
+   primal side: star of primal k-cochains (asym in P); dual side: star~ with exact natural data
+   (asym in the pairing)
+   1D UniformPrimal order 4 (N = [32, 64, 128, 256])
+  gen  primal k = 0 near walls (asym 2e-13)     4.38e-04  1.10e-04  2.75e-05  6.86e-06   rates  2.00  2.00  2.00
+  gen     middle half                           3.86e-07  2.41e-08  1.51e-09  9.42e-11   rates  4.00  4.00  4.00
+  gen  dual   k = 1 near walls (asym 6e-16)     2.00e-04  4.83e-05  1.20e-05  2.99e-06   rates  2.05  2.01  2.00
+  gen     middle half                           3.85e-07  2.41e-08  1.51e-09  9.42e-11   rates  4.00  4.00  4.00
+  zero primal k = 0 near walls (asym 2e-14)     2.86e-04  7.14e-05  1.79e-05  4.46e-06   rates  2.00  2.00  2.00
+  zero    middle half                           3.86e-07  2.41e-08  1.51e-09  9.42e-11   rates  4.00  4.00  4.00
+  zero dual   k = 1 near walls (asym 7e-16)     8.87e-04  2.29e-04  5.78e-05  1.45e-05   rates  1.95  1.99  2.00
+  zero    middle half                           3.85e-07  2.41e-08  1.51e-09  9.42e-11   rates  4.00  4.00  4.00
+   1D UniformPrimal order 6 (N = [32, 64, 128, 256])
+  gen  primal k = 0 near walls (asym 6e-15)     1.93e-05  2.42e-06  3.02e-07  3.76e-08   rates  3.00  3.01  3.00
+  gen     middle half                           1.35e-08  3.52e-11  5.47e-13  6.32e-15   rates  8.58  6.01  6.44
+  gen  dual   k = 1 near walls (asym 4e-16)     1.03e-04  1.17e-05  1.46e-06  1.82e-07   rates  3.14  3.00  3.00
+  gen     middle half                           2.24e-09  3.52e-11  5.47e-13  6.41e-15   rates  5.99  6.01  6.42
+  zero primal k = 0 near walls (asym 3e-15)     9.58e-05  9.99e-06  1.24e-06  1.55e-07   rates  3.26  3.00  3.00
+  zero    middle half                           1.04e-06  3.52e-11  5.47e-13  6.32e-15   rates 14.84  6.01  6.44
+  zero dual   k = 1 near walls (asym 3e-16)     6.26e-04  4.97e-05  6.22e-06  7.75e-07   rates  3.66  3.00  3.00
+  zero    middle half                           2.24e-09  3.52e-11  5.47e-13  6.41e-15   rates  5.99  6.01  6.42
+   1D UniformDual order 4 (N = [32, 64, 128, 256])
+  gen  primal k = 0 near walls (asym 5e-15)     3.93e-03  1.03e-03  2.62e-04  6.61e-05   rates  1.93  1.97  1.99
+  gen     middle half                           3.40e-07  2.26e-08  1.46e-09  9.28e-11   rates  3.91  3.95  3.98
+  gen  dual   k = 1 near walls (asym 1e-16)     1.22e-03  3.08e-04  7.79e-05  1.96e-05   rates  1.98  1.98  1.99
+  gen     middle half                           2.27e-07  1.51e-08  9.74e-10  6.18e-11   rates  3.91  3.96  3.98
+  zero primal k = 0 near walls (asym 4e-15)     8.27e-03  2.25e-03  5.79e-04  1.47e-04   rates  1.88  1.96  1.98
+  zero    middle half                           3.40e-07  2.26e-08  1.46e-09  9.28e-11   rates  3.91  3.95  3.98
+  zero dual   k = 1 near walls (asym 7e-16)     5.68e-03  1.57e-03  4.04e-04  1.02e-04   rates  1.86  1.95  1.98
+  zero    middle half                           2.27e-07  1.51e-08  9.74e-10  6.18e-11   rates  3.91  3.96  3.98
+   2D UniformPrimal order 4 (N = [16, 32, 64])
+  gen  primal k = 0 near walls (asym 9e-16)     2.96e-03  7.66e-04  1.93e-04   rates  1.95  1.99
+  gen     middle half                           2.35e-04  4.80e-07  2.98e-08   rates  8.94  4.01
+  gen  primal k = 1 near walls (asym 9e-16)     8.47e-03  1.84e-03  4.21e-04   rates  2.20  2.13
+  gen     middle half                           9.72e-05  1.69e-06  1.02e-07   rates  5.84  4.05
+  gen  dual   k = 1 near walls (asym 2e-15)     6.50e-03  1.67e-03  4.19e-04   rates  1.96  1.99
+  gen     middle half                           7.49e-05  8.34e-07  5.24e-08   rates  6.49  3.99
+  gen  dual   k = 2 near walls (asym 9e-15)     1.63e-03  3.59e-04  8.61e-05   rates  2.19  2.06
+  gen     middle half                           7.63e-06  4.71e-07  2.96e-08   rates  4.02  3.99
+  zero primal k = 0 near walls (asym 6e-16)     1.94e-03  5.02e-04  1.26e-04   rates  1.95  1.99
+  zero    middle half                           7.18e-04  4.80e-07  2.98e-08   rates 10.55  4.01
+  zero primal k = 1 near walls (asym 7e-16)     7.65e-03  2.58e-03  6.97e-04   rates  1.57  1.89
+  zero    middle half                           4.26e-04  1.69e-06  1.02e-07   rates  7.98  4.05
+  zero dual   k = 1 near walls (asym 1e-15)     6.82e-03  1.77e-03  4.46e-04   rates  1.95  1.99
+  zero    middle half                           3.08e-04  8.34e-07  5.24e-08   rates  8.53  3.99
+  zero dual   k = 2 near walls (asym 3e-15)     4.86e-03  1.53e-03  4.05e-04   rates  1.66  1.92
+  zero    middle half                           7.38e-06  4.71e-07  2.96e-08   rates  3.97  3.99
+   2D UniformPrimal order 6 (N = [24, 48, 96])
+  gen  primal k = 0 near walls (asym 1e-14)     1.47e-04  1.31e-05  1.22e-06   rates  3.49  3.43
+  gen     middle half                           7.05e-05  2.89e-10  4.51e-12   rates 17.89  6.00
+  gen  primal k = 1 near walls (asym 2e-15)     2.05e-03  2.37e-04  2.94e-05   rates  3.12  3.01
+  gen     middle half                           4.09e-05  6.68e-10  1.04e-11   rates 15.90  6.01
+  gen  dual   k = 1 near walls (asym 7e-15)     3.74e-04  3.76e-05  4.72e-06   rates  3.32  2.99
+  gen     middle half                           2.60e-05  5.77e-10  9.03e-12   rates 15.46  6.00
+  gen  dual   k = 2 near walls (asym 3e-15)     6.21e-04  5.53e-05  5.20e-06   rates  3.49  3.41
+  gen     middle half                           7.10e-08  2.85e-10  4.48e-12   rates  7.96  5.99
+  zero primal k = 0 near walls (asym 2e-14)     6.44e-04  5.37e-05  4.90e-06   rates  3.58  3.45
+  zero    middle half                           1.09e-04  2.93e-10  4.51e-12   rates 18.51  6.02
+  zero primal k = 1 near walls (asym 1e-15)     2.84e-03  2.82e-04  3.46e-05   rates  3.33  3.03
+  zero    middle half                           4.79e-04  6.68e-10  1.04e-11   rates 19.45  6.01
+  zero dual   k = 1 near walls (asym 8e-15)     1.74e-03  1.77e-04  2.11e-05   rates  3.30  3.07
+  zero    middle half                           1.15e-04  5.77e-10  9.03e-12   rates 17.60  6.00
+  zero dual   k = 2 near walls (asym 1e-15)     3.64e-03  2.96e-04  2.66e-05   rates  3.62  3.48
+  zero    middle half                           8.88e-08  2.85e-10  4.48e-12   rates  8.29  5.99
+   2D UniformDual order 4 (N = [16, 32, 64])
+  gen  primal k = 0 near walls (asym 9e-16)     2.32e-02  6.88e-03  1.82e-03   rates  1.75  1.92
+  gen     middle half                           2.39e-03  4.19e-07  2.78e-08   rates 12.48  3.91
+  gen  primal k = 1 near walls (asym 2e-15)     1.79e-02  5.98e-03  1.70e-03   rates  1.58  1.81
+  gen     middle half                           1.32e-03  1.42e-06  9.33e-08   rates  9.86  3.92
+  gen  dual   k = 1 near walls (asym 4e-15)     1.19e-02  3.33e-03  8.74e-04   rates  1.84  1.93
+  gen     middle half                           4.89e-04  4.91e-07  3.28e-08   rates  9.96  3.90
+  gen  dual   k = 2 near walls (asym 6e-16)     8.63e-03  2.17e-03  5.49e-04   rates  1.99  1.98
+  gen     middle half                           3.36e-06  1.86e-07  1.24e-08   rates  4.18  3.91
+  zero primal k = 0 near walls (asym 1e-15)     3.39e-02  1.37e-02  3.94e-03   rates  1.30  1.80
+  zero    middle half                           3.96e-03  4.26e-07  2.78e-08   rates 13.18  3.93
+  zero primal k = 1 near walls (asym 1e-15)     5.14e-02  2.02e-02  5.98e-03   rates  1.35  1.76
+  zero    middle half                           8.22e-03  1.42e-06  9.33e-08   rates 12.49  3.93
+  zero dual   k = 1 near walls (asym 2e-15)     1.47e-02  5.06e-03  1.41e-03   rates  1.53  1.84
+  zero    middle half                           5.92e-04  4.91e-07  3.28e-08   rates 10.24  3.90
+  zero dual   k = 2 near walls (asym 5e-16)     1.54e-02  6.42e-03  1.84e-03   rates  1.26  1.81
+  zero    middle half                           3.13e-05  1.86e-07  1.24e-08   rates  7.39  3.91
+
+
+C. positivity of the 'ma' point stencil (2D 1-forms, N = 20): smallest eigenvalue of the symmetrized
+   H^1/2 T H^-1/2 over that of kappa, primal and dual side, generator tables against zero wall weight
+   UniformPrimal order 4 sigma 0.3 a 0.2: gen primal 1.006 dual 1.032; zero primal 1.005 dual 1.005 (asym 7e-17)
+   UniformPrimal order 4 sigma 1.0 a 0.3: gen primal 1.064 dual 1.273; zero primal 1.055 dual 1.054 (asym 1e-16)
+   UniformPrimal order 4 sigma 3.0 a 0.15: gen primal 1.088 dual 1.482; zero primal 1.078 dual 1.075 (asym 5e-17)
+   UniformPrimal order 6 sigma 0.3 a 0.2: gen primal 1.003 dual 1.034; zero primal 1.004 dual 1.004 (asym 5e-17)
+   UniformPrimal order 6 sigma 1.0 a 0.3: gen primal 1.040 dual 1.259; zero primal 1.044 dual 1.043 (asym 7e-17)
+   UniformPrimal order 6 sigma 3.0 a 0.15: gen primal 1.041 dual 1.309; zero primal 1.035 dual 1.033 (asym 5e-17)
+   UniformDual order 4 sigma 0.3 a 0.2: gen primal 1.005 dual 1.052; zero primal 1.008 dual 1.009 (asym 5e-17)
+   UniformDual order 4 sigma 1.0 a 0.3: gen primal 1.055 dual 1.363; zero primal 1.084 dual 1.080 (asym 7e-17)
+   UniformDual order 4 sigma 3.0 a 0.15: gen primal 1.067 dual 1.421; zero primal 1.095 dual 1.080 (asym 5e-17)
+
+
+D. (-Lap + 1) u = f, relative max error: primal 0-forms (Neumann, Dirichlet) and dual 0-forms (Dirichlet)
+  gen  UniformPrimal 4 primal neumann                 3.44e-04  4.50e-05  5.73e-06   rates  2.93  2.97
+  gen  UniformPrimal 4 primal dirichlet               1.52e-04  1.91e-05  2.33e-06   rates  2.99  3.04
+  gen  UniformPrimal 4 dual dirichlet (asym 6e-15)    3.01e-04  4.05e-05  5.14e-06   rates  2.89  2.98
+  zero UniformPrimal 4 primal neumann                 4.84e-04  6.38e-05  8.00e-06   rates  2.92  3.00
+  zero UniformPrimal 4 primal dirichlet               3.40e-04  4.54e-05  5.94e-06   rates  2.90  2.93
+  zero UniformPrimal 4 dual dirichlet (asym 2e-15)    2.36e-04  3.06e-05  3.80e-06   rates  2.95  3.01
+  gen  UniformPrimal 6 primal neumann                 2.06e-05  1.54e-06  1.02e-07   rates  3.74  3.91
+  gen  UniformPrimal 6 primal dirichlet               1.96e-05  1.47e-06  9.87e-08   rates  3.74  3.90
+  gen  UniformPrimal 6 dual dirichlet (asym 8e-14)    1.12e-05  7.71e-07  5.06e-08   rates  3.86  3.93
+  zero UniformPrimal 6 primal neumann                 1.09e-04  9.13e-06  6.70e-07   rates  3.58  3.77
+  zero UniformPrimal 6 primal dirichlet               1.07e-04  8.76e-06  6.01e-07   rates  3.60  3.87
+  zero UniformPrimal 6 dual dirichlet (asym 4e-15)    5.94e-05  3.21e-06  1.83e-07   rates  4.21  4.13
+  gen  UniformDual 4 primal neumann                   8.64e-04  1.20e-04  1.55e-05   rates  2.85  2.95
+  gen  UniformDual 4 primal dirichlet                 6.24e-04  9.01e-05  1.20e-05   rates  2.79  2.90
+  gen  UniformDual 4 dual dirichlet (asym 4e-15)      1.47e-03  2.09e-04  2.75e-05   rates  2.81  2.93
+  zero UniformDual 4 primal neumann                   3.71e-03  5.84e-04  7.80e-05   rates  2.67  2.91
+  zero UniformDual 4 primal dirichlet                 3.08e-03  4.62e-04  6.27e-05   rates  2.74  2.88
+  zero UniformDual 4 dual dirichlet (asym 2e-15)      5.85e-03  9.50e-04  1.26e-04   rates  2.62  2.91
+
+
+E. Maxwell with PEC walls, generator tables against zero wall weight. Modes: 'dual-kept' (dual.py F),
+   'dual-pec' and 'dual-schur' (class Maxwell here), 'primal' (CG with M1)
+   energy rate dW/dt / (|z| |dz/dt|) at a random state
+   2D UniformPrimal order 4, N = 16, gen : dual-kept 1.2e-03   dual-pec 1.5e-03   dual-schur 1.5e-03   primal 1.2e-14
+   2D UniformPrimal order 4, N = 16, zero: dual-kept 1.9e-04   dual-pec 8.6e-15   dual-schur 0.0e+00   primal 8.6e-15
+   2D UniformPrimal order 6, N = 20, gen : dual-kept 8.8e-04   dual-pec 2.7e-04   dual-schur 2.9e-04   primal 0.0e+00
+   2D UniformPrimal order 6, N = 20, zero: dual-kept 1.8e-03   dual-pec 0.0e+00   dual-schur 0.0e+00   primal 3.1e-15
+   2D UniformDual   order 4, N = 16, gen : dual-kept 5.8e-03   dual-pec 5.6e-03   dual-schur 5.6e-03   primal 0.0e+00
+   2D UniformDual   order 4, N = 16, zero: dual-kept 1.0e-03   dual-pec 1.9e-15   dual-schur 0.0e+00   primal 1.9e-15
+   3D UniformPrimal order 4, N = 12, gen : dual-kept 4.0e-03   dual-pec 1.7e-03   dual-schur 1.7e-03   primal 0.0e+00
+   3D UniformPrimal order 4, N = 12, zero: dual-kept 5.1e-03   dual-pec 0.0e+00   dual-schur 0.0e+00   primal 1.6e-14
+   3D UniformPrimal order 6, N = 20, gen : dual-kept 9.9e-03   dual-pec 7.2e-04   dual-schur 6.7e-04   primal 0.0e+00
+   3D UniformPrimal order 6, N = 20, zero: dual-kept 3.1e-03   dual-pec 0.0e+00   dual-schur 7.3e-15   primal 0.0e+00
+   3D UniformDual   order 4, N = 12, gen : dual-kept 2.1e-03   dual-pec 4.9e-03   dual-schur 4.8e-03   primal 0.0e+00
+   3D UniformDual   order 4, N = 12, zero: dual-kept 1.2e-04   dual-pec 0.0e+00   dual-schur 0.0e+00   primal 2.2e-15
+   2D TE cavity eigenvalues (first 8), max relative error against dual.py's reference (primal order 6, N = 48)
+  gen  UniformPrimal 4 'dual-kept' (max imag 9e-04)   2.30e-02  1.14e-02  3.93e-03  1.86e-03   rates  2.43  2.63  2.60
+  gen  UniformPrimal 4 'dual-schur' (max imag 2e-16)  1.48e-02  1.20e-02  7.96e-03  5.90e-03   rates  0.73  1.01  1.05
+  gen  UniformPrimal 4 'primal' (max imag 2e-16)      4.72e-03  1.48e-03  2.89e-04  8.89e-05   rates  4.02  4.03  4.10
+  zero UniformPrimal 4 'dual-kept' (max imag 3e-03)   6.98e-03  5.58e-03  2.93e-03  1.77e-03   rates  0.78  1.59  1.75
+  zero UniformPrimal 4 'dual-schur' (max imag 2e-16)  1.51e-02  1.17e-02  7.77e-03  5.79e-03   rates  0.90  1.01  1.02
+  zero UniformPrimal 4 'primal' (max imag 3e-16)      3.78e-03  1.45e-03  3.52e-04  1.18e-04   rates  3.33  3.50  3.80
+  gen  UniformPrimal 6 'dual-kept' (max imag 3e-03)   2.08e-02  1.54e-02  6.02e-03  2.61e-03   rates  1.05  2.32  2.91
+  gen  UniformPrimal 6 'dual-schur' (max imag 9e-05)  1.27e-02  8.06e-03  5.26e-03  4.02e-03   rates  1.58  1.05  0.94
+  gen  UniformPrimal 6 'primal' (max imag 2e-16)      3.61e-03  1.06e-03  8.44e-05  9.70e-06   rates  4.27  6.23  7.52
+  zero UniformPrimal 6 'dual-kept' (max imag 7e-02)   2.26e-01  7.05e-02  4.99e-02  2.62e-02   rates  4.05  0.85  2.24
+  zero UniformPrimal 6 'dual-schur' (max imag 3e-16)  2.36e-01  1.30e-02  7.10e-03  5.08e-03   rates 10.08  1.49  1.16
+  zero UniformPrimal 6 'primal' (max imag 2e-16)      2.78e-01  1.17e-03  1.58e-04  3.47e-05   rates 19.02  4.93  5.27
+  gen  UniformDual 4 'dual-kept' (max imag 5e-04)     4.32e-02  2.28e-02  7.51e-03  3.31e-03   rates  2.22  2.74  2.85
+  gen  UniformDual 4 'dual-schur' (max imag 1e-05)    1.18e-02  1.39e-02  1.17e-02  9.29e-03   rates -0.55  0.41  0.82
+  gen  UniformDual 4 'primal' (max imag 3e-16)        1.64e-02  7.52e-03  1.90e-03  6.29e-04   rates  2.70  3.39  3.85
+  zero UniformDual 4 'dual-kept' (max imag 3e-02)     3.29e-01  2.82e-01  1.02e-01  4.57e-02   rates  0.54  2.51  2.79
+  zero UniformDual 4 'dual-schur' (max imag 2e-16)    2.71e-02  7.27e-03  1.25e-02  1.11e-02   rates  4.57 -1.34  0.42
+  zero UniformDual 4 'primal' (max imag 2e-16)        5.55e-02  2.23e-02  5.22e-03  1.61e-03   rates  3.17  3.58  4.08
+
+

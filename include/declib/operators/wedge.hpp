@@ -361,6 +361,12 @@ public:
     /// @brief \f$a \mapsto a \wedge b\f$, assembled from the stencil; holds @p b by reference.
     [[nodiscard]] OpPtr fix_right(const Form& b) const override;
 
+    /// @brief True where the product reads natural boundary data of argument @p s (cells outside the domain, on the dual complex of a grid with a wall).
+    [[nodiscard]] bool reads_data(int s) const noexcept override;
+    /// @brief True where the product writes natural boundary data of its result (BoundaryValues::Trace on the dual complex of a grid with a wall).
+    [[nodiscard]] bool writes_data() const noexcept override;
+    /// @brief True: the partial applications (fix_left(), fix_right()) transpose with the data parts.
+    [[nodiscard]] bool has_data_derivative(int) const noexcept override { return true; }
     [[nodiscard]] std::string name() const override;
 
 private:

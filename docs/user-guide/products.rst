@@ -557,6 +557,8 @@ with matrix-free transposes. The velocity that APVM and WENO read is held
 by reference; its derivative is not part of the bilinear structure, so
 composed operators leave it out of their Jacobians (``velocity_derivative``
 gives it for APVM; for WENO it is zero away from :math:`v_e = 0`).
+``TriskQ::node`` makes the velocity an input of a graph node with those
+derivatives (see :doc:`differentiation`).
 
 The tests check all of these identities on periodic, box and channel grids
 with every wall layout, a stretched box, a perturbed periodic map and an
@@ -625,7 +627,10 @@ stays exact too. Potential vorticity compatibility is lost when
 :math:`r \ne 1` (:math:`d(r \odot dB) \ne 0`). ``ratio()`` returns
 :math:`r`; ``mass_derivative(G)`` is
 :math:`\delta\tilde h \mapsto G \odot \partial r/\partial\tilde h\,\delta\tilde h`
-(exact for Upwind, frozen weights for WENO), with a matrix-free transpose.
+(exact for Upwind, frozen weights for WENO), with a matrix-free transpose;
+with a straight :math:`G` it is the derivative of the gradient factor.
+``MassFluxRatio::node`` makes :math:`\tilde h` and :math:`\tilde F` inputs
+of a graph node (see :doc:`differentiation`).
 Measured on a smooth density and flux (max norm, 64 to 128 cells, both
 mappings): :math:`r - 1` converges at 1.00 for Upwind and 1.98 to 1.99 for
 WENO3 and WENO5, where the centred :math:`h_e` limits it. Measures:
@@ -1787,6 +1792,14 @@ keeps it. The upwind reconstruction stays linear in the form; WENO weights
 are still taken per side. The centered reconstruction ignores the switch,
 and on a non-periodic boundary the inflow or outflow choice still follows
 the sign. The scheme name gets ``-tanh`` or ``-algebraic``.
+
+With a smooth switch :math:`i_X \alpha` is differentiable in :math:`X`:
+``approximate_jacobian_left(X, alpha)`` adds :math:`\theta'(u)` times the
+difference of the two sides at every target of the product correction (the
+fourth- and sixth-order velocity terms), on pencil stencils without a face
+bound, reference state or mixing ratio, and is then the exact derivative
+(``exact_jacobian_left``, see :doc:`differentiation`). It is matrix-free,
+with a matrix-free transpose, and assembled on request.
 
 .. code-block:: cpp
 
@@ -3122,13 +3135,19 @@ It is the exact Jacobian when the rule is differentiable in the form
   all with the fixed epsilon (the default on directional and sector
   candidates, not on ``Block``).
 
-The other rules get the derivative of their active branch and keep the
-Picard Jacobian: the domain-mean epsilon of the presets (its derivative
-adds a dense rank-one term), the sharp or adaptive TENO cutoffs, the TVD
+The domain-mean epsilon of the presets and of the rules of order 3 is
+differentiable on :math:`n`-forms through its chain rule (a dense term of
+rank one per axis and component, applied matrix-free; see
+:ref:`differentiation`), so ``WENO3`` and ``WENO5`` have the exact
+Jacobian there; on forms of lower degree it is held fixed (Picard). The
+other rules get the derivative of their active branch and keep the
+Picard Jacobian: the sharp or adaptive TENO cutoffs, the TVD
 limiters, MP5, PPM, the MP clip, THINC-BVD and the block limiter (branch
-selections); a face bound, a mixing ratio (other than that of an unbounded
-ratio reference) or a limiter that reads a reference throws ``TypeError``
-in ``derivative_in_form``. The epsilon is a constant, and the absolute
+selections), and the face bound on pencils (the positivity limiter and the
+clip of the product correction, also with an offset reference that the
+limiter reads; see :doc:`differentiation`); a face bound on blocks, a
+mixing ratio (other than that of an unbounded ratio reference) or a bounded
+ratio reference throws ``TypeError`` in ``derivative_in_form``. The epsilon is a constant, and the absolute
 values in the Z rules' :math:`\tau` (and in the global indicator of every
 block rule, including :math:`\beta_1`) have kinks where two indicators
 cross, where the derivative is that of one side.
@@ -3762,12 +3781,18 @@ for every scheme and consistent with the mass flux (for the centered scheme
 and order 2 it is :math:`dF` on a periodic grid). The velocity is a node of
 the composed operator, so the Jacobians differentiate through
 :math:`\bar\rho` (``DensityWeightedVelocity::jacobian()``). They are exact
-for the centered scheme. For the upwind-biased schemes the derivative of
+for the centered scheme, and for the upwind scheme with a smooth upwind
+switch. For the upwind-biased schemes the derivative of
 :math:`i_X \rho` in :math:`X` keeps the reconstruction frozen
 (``InteriorProduct::approximate_jacobian_left()``, which includes the
 derivative of a smooth upwind switch): exact away from :math:`X = 0` for
-upwind, Picard in the WENO weights. Not for densities hosted on the dual
+upwind with the sign switch, Picard in the WENO weights. Not for densities hosted on the dual
 complex of a grid with a non-periodic axis.
+
+Applied to expressions, ``DensityWeightedVelocity`` is a node of
+:math:`(F, \rho)` with exact first and second derivatives in both (see
+:ref:`differentiation-density-velocity`), so a model can take the
+velocity of a mass flux and a density as a node of its graph.
 
 .. code-block:: cpp
 
@@ -3961,6 +3986,18 @@ stay fixed. For forms whose cells extend along an axis the extrapolation
 along it is constant, zeroth order locally, and a linear one makes
 :math:`B` indefinite, so other degrees are refused on non-periodic grids.
 
+The operator is affine in :math:`\alpha`, with exact derivatives in the
+inflow data, so behind :cpp:func:`declib::with_exterior_values` (and
+:cpp:func:`declib::impose_inflow` for the strong condition) the data are a
+differentiable input. In Python:
+
+.. code-block:: python
+
+   L = dl.SkewLieDerivative(X, V, inflow=dl.SkewInflow.STRONG)
+   L.impose_inflow(a)                  # in place, on a form
+   rate = L.boundary_energy_rate(a)
+   y = L(L.impose_inflow(dl.with_exterior_values(x, data)))   # as graph nodes
+
 Pointwise operations
 --------------------
 
@@ -4143,7 +4180,23 @@ forms are evaluated at the same coefficients in one graph, and a bracket
 written with them stays skew. The node is linear in :math:`w` with
 derivative :math:`T`; its coefficients have no derivative, so exact
 Jacobians name the node and approximate ones freeze them (a Picard
-linearization). Not in Python yet.
+linearization). The linearizations of an interior product
+(``linearization()``, ``approximate_jacobian_left()`` with the sign switch,
+and their pairing adjoints), ``LieDerivative::vector_field_jacobian()``, and
+compositions, sums, scalings, transposes and pairing adjoints of them with
+operators that read no forms (such as :math:`d P K`) are the exception:
+``frozen_apply`` lowers them to nodes of the coefficient expressions (the
+frozen extrusion node of :ref:`differentiation-frozen-transport` and the
+nodes of :ref:`differentiation-lowered-transports`), differentiable in
+them, and approximate Jacobians still freeze the coefficients. In Python,
+:func:`~declib.composed.frozen_apply` takes the operator, a list of ``(form, expression)``
+pairs and :math:`w`; the expression keeps the held forms alive:
+
+.. code-block:: python
+
+   Xh, ah = XS.zeros(), V.zeros()
+   T = dl.LieDerivative(Xh, V, weno).vector_field_jacobian(ah)
+   y = dl.frozen_apply(T, [(Xh, X), (ah, a)], w, "transport")
 
 .. _composed-operators:
 
@@ -4455,6 +4508,12 @@ second derivative is not available, so the Jacobian of a graph containing
 one is approximate). ``Linearization::Approximate`` uses each node's own
 rule and drops frozen nodes, as ``jacobian()`` does: the Picard adjoint of
 a WENO Lie derivative is ``adjoint(L(a), w, {a}, Linearization::Approximate)``.
+``Linearization::Piecewise`` takes the derivative of the active branch of
+piecewise-smooth nodes (sharp TENO, limiters, the upwind side). The quality
+of the derivatives of a graph, the tangent, adjoint and second-order adjoint
+operators that a :cpp:class:`declib::ComposedOperator` builds from these
+graphs, and the checks of adjoints and second derivatives are described in
+:ref:`differentiation`.
 
 .. code-block:: cpp
 

@@ -1,4 +1,4 @@
-"""Scalar expressions and composed functionals from Python (serial)."""
+"""Scalar expressions and composed functionals from Python."""
 
 import numpy as np
 import pytest
@@ -193,6 +193,55 @@ def test_boundary_data_nodes():
         dl.with_boundary_values(dl.Expr.argument(P, "p"), dl.Expr.argument(P.boundary_space(), "q"))
     with pytest.raises(TypeError):
         dl.with_natural_values(dl.Expr.argument(D, "z"))
+
+
+def test_boundary_data_are_differentiable():
+    M = manifold(2, 8, dl.Boundary.NONE, stencil_width=3)
+    S0 = M.space(0, dl.Orientation.STRAIGHT)
+    T0 = M.space(0, dl.Orientation.TWISTED)
+    D, P = (T0, S0) if T0.complex == dl.Complex.DUAL else (S0, T0)
+    B = D.boundary_space()
+    d = dl.ExteriorDerivative(D)
+    assert d.reads_boundary_data and d.has_data_transpose and not d.writes_boundary_data
+    # Form data algebra: the data parts of tangents and covectors.
+    a = random_form(D, 41)
+    a.set_boundary_values(random_form(B, 42))
+    assert a.has_data and a.data_dot(a) > 0
+    b = random_form(D, 43)
+    b.add_data(2.0, a)
+    assert b.data_dot(a) == pytest.approx(2 * a.data_dot(a), rel=1e-12)
+    b.scale_data(0.5).clear_data()
+    assert not b.has_data
+    # <d x, w> = <x, d^T w> with the natural data of x and the data part of d^T w.
+    w = random_form(d.range, 44)
+    z = D.zeros()
+    d.apply_transpose(w, z)
+    lhs = d(a).vec.dot(w.vec)
+    assert lhs == pytest.approx(a.vec.dot(z.vec) + a.data_dot(z), rel=1e-11)
+    # The boundary data g are a leaf: the adjoint in g is the data part, in the boundary space.
+    x, g = dl.Expr.argument(D, "x"), dl.Expr.argument(B, "g")
+    we = dl.Expr.argument(d.range, "w")
+    A = dl.ComposedOperator(dl.adjoint(d(dl.with_boundary_values(x, g)), we, [x, g])[1], [x, g, we])
+    zg = A(random_form(D, 45), random_form(B, 46), w)
+    vg = random_form(B, 47)
+    xz = D.zeros()
+    xz.set_boundary_values(vg)
+    assert d(xz).vec.dot(w.vec) == pytest.approx(vg.vec.dot(zg.vec), rel=1e-11)
+    # Essential data as a leaf, and the residual the solvers solve.
+    V = P.with_essential([dl.EssentialCondition(dl.BoundaryRegion.all(), lambda *c: 1.0 + 0.5 * c[0])])
+    gv = dl.essential_data(V)
+    u, ge = dl.Expr.argument(V, "u"), dl.Expr.argument(V, "g")
+    assert max_diff(gv, dl.ComposedOperator(dl.with_essential_values(u), [u])(V.zeros())) == 0
+    R = dl.ComposedOperator(dl.constrained_residual(dl.ComposedOperator(u * u * u, [u]), u, ge), [u, ge])
+    uv = random_form(V, 48)
+    r = R(uv, gv)
+    Pj = dl.boundary_projection(V, [dl.BoundaryRegion.all()])
+    con = uv.copy()
+    con -= gv
+    con -= Pj(con)
+    want = Pj(dl.ComposedOperator(dl.with_essential_values(u, ge) ** 3, [u, ge])(uv, gv))
+    want += con
+    assert max_diff(r, want) < 1e-12 * (1 + want.norm("max"))
 
 
 def test_boundary_pairings_as_scalars():

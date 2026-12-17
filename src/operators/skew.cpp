@@ -11,6 +11,8 @@
 #include "declib/stag/detail/layout.hpp"
 #include "detail/petsc.hpp"
 #include "stag/stencil.hpp"
+#include "stag/boundary.hpp"
+#include "operators/node_helpers.hpp"
 
 namespace declib {
 
@@ -449,7 +451,80 @@ void SkewLieDerivative::apply(const Form& alpha, Form& y) const
     y.axpy(1, f);
 }
 
-OpPtr SkewLieDerivative::jacobian(const Form&) const { return linear_; }
+namespace {
+
+// The SAT forcing of the inflow data of the direction (SkewLieDerivative::inflow_data()), with its transpose.
+class SatData final : public LinearOperator {
+public:
+    explicit SatData(const SkewLieDerivative& L) : L_(&L) {}
+    const SpacePtr& domain() const noexcept override { return L_->domain(); }
+    const SpacePtr& range() const noexcept override { return L_->domain(); }
+    void apply(const Form& x, Form& y) const override { L_->inflow_data(x, y, false, true); }
+    void apply_transpose(const Form& y, Form& x) const override { L_->inflow_data(y, x, true, true); }
+    Mat assemble(MatType type) const override { return detail::ZeroMap(domain(), range()).assemble(type); }
+    bool reads_exterior_values() const noexcept override { return true; }
+    bool has_data_transpose() const noexcept override { return true; }
+    std::string name() const override { return "SAT inflow data"; }
+
+private:
+    const SkewLieDerivative* L_;
+};
+
+} // namespace
+
+OpPtr SkewLieDerivative::jacobian(const Form& alpha) const
+{
+    // The forcing by the inflow data is linear in them: it carries those of a direction.
+    if (bounded_ && inflow_ == SkewInflow::Sat && alpha.has_exterior_values())
+        return linear_ + std::make_shared<const SatData>(*this);
+    return linear_;
+}
+
+void SkewLieDerivative::inflow_data(const Form& in, Form& out, bool transpose, bool sat) const
+{
+    DECLIB_PETSC(VecSet(out.global_vec(), 0));
+    out.clear_data();
+    if (!bounded_) return;
+    DM dm = space_->dm();
+    if (!transpose) {
+        Vec e = in.exterior_vec();
+        if (!e) return;
+        Vec loc;
+        DECLIB_PETSC(DMGetLocalVector(dm, &loc));
+        DECLIB_PETSC(VecSet(loc, 0));
+        PetscScalar* a;
+        const PetscScalar* ev;
+        DECLIB_PETSC(VecGetArray(loc, &a));
+        DECLIB_PETSC(VecGetArrayRead(e, &ev));
+        for (const auto& c : cells_)
+            if (c.in) a[c.local] = (sat ? 2 * c.d : Real(1)) * ev[c.local];
+        DECLIB_PETSC(VecRestoreArrayRead(e, &ev));
+        DECLIB_PETSC(VecRestoreArray(loc, &a));
+        DECLIB_PETSC(DMLocalToGlobal(dm, loc, INSERT_VALUES, out.global_vec()));
+        DECLIB_PETSC(DMRestoreLocalVector(dm, &loc));
+        return;
+    }
+    Vec e = out.exterior_vec_mut();
+    DECLIB_PETSC(VecSet(e, 0));
+    PetscScalar* ev;
+    const PetscScalar* w;
+    Vec wl = in.local_vec();
+    DECLIB_PETSC(VecGetArray(e, &ev));
+    DECLIB_PETSC(VecGetArrayRead(wl, &w));
+    for (const auto& c : cells_)
+        if (c.in) ev[c.local] = (sat ? 2 * c.d : Real(1)) * w[c.local];
+    DECLIB_PETSC(VecRestoreArrayRead(wl, &w));
+    DECLIB_PETSC(VecRestoreArray(e, &ev));
+    // The cells are owned here; their copies on other ranks get the value.
+    sd::fold_exterior(dm, e);
+}
+
+void SkewLieDerivative::apply_second_derivative(const Form&, const Form&, const Form&, Form& y) const { y.fill(0); }
+
+void SkewLieDerivative::apply_second_derivative_transpose(const Form&, const Form&, const Form&, Form& z) const
+{
+    z.fill(0);
+}
 
 void SkewLieDerivative::impose_inflow(Form& alpha) const
 {

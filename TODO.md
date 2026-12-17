@@ -136,20 +136,21 @@ Found while adding `MassFluxRatio`, `TriskWallClosure` and the example:
   the wall-crossing velocities are zero (the diagonal star); with a Galerkin
   star on a non-orthogonal map the wall flux would need its own constraint.
 - Shallow water tendencies are user code (example and tests); there is no
-  composed operator or Jacobian for the whole system yet (MassFluxRatio is
-  frozen at the state, its derivative in h is `mass_derivative`, in F zero
-  away from sign changes).
+  composed operator for the whole system yet. `MassFluxRatio::node` and
+  `TriskQ::node` make the ratio and the PV flux graph nodes of the state
+  (exact in h for upwind depths and in q, F for centered and APVM edge
+  values; approximate for the WENO depth in h and the WENO edge values in
+  q), so a user graph of the tendencies has Jacobians.
 
 Found while adding `TriskQ`:
 
 - The potential-enstrophy (Q^PE) and doubly conserving (Q^DBL) coefficients
   are not implemented.
 - `TriskQ` is a `BilinearOperator` of (q, F); the velocity that APVM and
-  WENO read is held by reference, so composed operators leave its
-  derivative out of their Jacobians. `TriskQ::velocity_derivative` gives it
-  for APVM (for WENO it is zero away from `v_e = 0`); a three-argument
-  operator, or an Expr node with a velocity argument, would make Jacobians of
-  shallow water tendencies exact with APVM.
+  WENO read is held by reference, so composed operators built from it leave
+  its derivative out of their Jacobians. `TriskQ::node` (velocity as an
+  input) has it: `velocity_derivative` for APVM, zero for WENO. The nodes
+  read the owned values of the velocity, not its boundary values.
 - The WENO edge values use their own Jiang-Shu WENO3/WENO5 in index space,
   not the reconstruction framework of `src/stag/interior.*` (whose kernels
   are tied to the extrusion geometry), so the WENO variants, epsilon scaling
@@ -286,6 +287,22 @@ codifferential is `M^{-1} d^T M`; scalar and tensor materials. Open:
   `M` of the reference grid would be a better preconditioner (the same
   open item as the MGD mass inverse on maps); the assembly loops
   themselves (0.4 to 1.9 s in 3D at 24 cells) are host code.
+- Collocation Maxwell example with walls at orders 4 and 6: the example
+  `examples/collocation_maxwell.cpp` runs periodic at high order and puts
+  its perfectly conducting cavity at order 2 (metric-averaged star), because
+  of the walls limit below. A high-order cavity with explicit stars waits
+  for an energy-conserving closure.
+- Dual-side collocation star with walls, a known limit (Chris chose to
+  build it and document it, 2026-12-16): the star is symmetric in the cross
+  pairing only through the interior rows of the pairing, while the
+  summation-by-parts norm gives the wall points weight. So a scheme that
+  mixes the two sides and relies on the adjointness of `d` and `d~` through
+  the full pairing (Maxwell with `H` on the primal side and `E` on the dual
+  side) is not energy-conserving with walls at orders 4 and 6 (complex
+  eigenvalues, eigenvalue rates 2.1 to 2.9); periodic grids and order 2
+  are exact. Tables with zero wall weight fix the energy but make the
+  eigenvalues first order (`tools/studies/cross-paired-collocation/FINDINGS.md`,
+  section 7.6). An energy-conserving high-order closure is open.
 - Collocation star with walls: the edge and corner values of the natural
   data (written by the forward star, read by the pairing) are not seen by
   `Form::boundary_values()` or the boundary form space, and only
@@ -735,8 +752,9 @@ Other interior product items:
   than i_X α on coarse grids, because it differences the WENO error.
   Investigate whether a different splitting helps.
 - Exact Jacobians (`InteriorProduct::derivative_in_form`) cover the pencil
-  and block rules. Still Picard: face bounds and the mixing ratio (the
-  active-branch derivative of the limiter), the adjoint fiber term of
+  and block rules, and face bounds and mixing ratios on every stencil (the
+  active branch). Still Picard: face bounds with a reference state on
+  blocks, the adjoint fiber term of
   `LieDerivative` (`fiber = Adjoint` with a nonlinear scheme), and the
   domain-mean epsilon, also the scale of Venkatakrishnan's block limiter
   (its derivative is a dense rank-one term, which a matrix-free Jacobian
@@ -765,10 +783,12 @@ Other interior product items:
   keeps the scheme's order on the half cells (for example one-sided
   stencils on the cut cells) is left. At outflow faces WENO3 falls back to second-order
   extrapolation and WENO5 to its third-order substencil; one-sided stencils
-  of full order would lift the consistency there. AdvectionModelDEC
-  measures the effect on an open box: a translated sine reaches L2 order 3.5
-  and L-infinity order 3 with WENO5 for 1- and 2-forms (an O(h^3) error in
-  the outflow strip), and 2.3 to 2.5 in L-infinity with WENO3.
+  of full order would lift the consistency there. GEMINA-DEC's verification
+  report measures the effect on an open box (`advection-inflow-2d`, the study
+  AdvectionModelDEC ran before it moved there): from 64 to 128 cells a
+  translated sine reaches L2 order 3.4 and L-infinity order 3 with WENO5 for
+  1- and 2-forms (an O(h^3) error in the outflow strip), and about 2.8 in
+  L-infinity with WENO3.
 - `SkewLieDerivative` (the energy-conserving split form with SAT or strong
   inflow) supports only primal-hosted 0-forms on non-periodic grids. For
   k-forms whose cells extend along an axis, extrapolating the exterior
@@ -829,22 +849,8 @@ Done when: WENO5 measures fifth order for every degree in
 ## Scalar nodes and composed functionals
 
 - The TRiSK energy pairings and the cross pairing are not scalar leaves yet.
-- Second derivatives of nonlinear operators (`LieDerivative` with WENO,
-  user `NonlinearOperator`s), of `abs`, `min`, `max`, `atan2` and powers of
-  two forms are not available: the Jacobian of a derivative graph through
-  them is approximate (those terms dropped). `NonlinearOperator` needs
-  second-derivative methods for them (differentiable-operators plan,
-  section E).
-- `NaryOperator` has no Python subclass adapter yet; Python reaches it
-  through the derivative graphs and scalar scaling only.
-- `tangent` and `adjoint` rebuild a Jacobian node's local Jacobian at every
-  application; caching it per point would save work for operators whose
-  Jacobian is costly to form.
 - `integral` takes scalar 0-forms and n-forms only; bundle-valued forms are
   integrated component by component by the caller.
-- Each gradient builds the linearizer of the form graph afresh (as
-  `ComposedOperator::apply_jacobian_transpose` does); keeping one per
-  functional and kind would save its allocations in optimization loops.
 
 ## Value-wise operations
 
@@ -863,23 +869,24 @@ Done when: WENO5 measures fifth order for every degree in
   their stencils.
 - `fiber_map`, like `layout_identity`, checks the numbers of cells, not
   that the two spaces number them alike.
-- `frozen_apply` has no Python binding (its coefficient forms are held by
-  reference), and its coefficients have no derivative even where one
-  exists: the transport of a frozen-weight interior product is bilinear in
-  the vector field and the transported form, so its derivative in the form
-  at frozen weights would give implicit Lie–Poisson schemes a Newton
-  linearization instead of a Picard one. Its copy records live in a
-  process-wide map keyed by the held form's address and are never removed.
+- `frozen_apply`: operators it does not lower to a differentiable node (anything
+  but the linearizations of an interior product, `vector_field_jacobian()`,
+  and compositions, sums, scalings, transposes and pairing adjoints of them
+  with operators that read no forms; and those with a reference state, a
+  face bound or mixing ratio on blocks or exterior values in their
+  coefficients) keep coefficients without a
+  derivative. Its copy records live in a process-wide map keyed by the held
+  form's address and are never removed.
 
 ## Boundary data in graphs
 
-- Boundary data are not degrees of freedom: `with_exterior_values` and
-  `with_boundary_values` have no derivative in their data, so a graph whose
-  data depend on an argument has only an approximate Jacobian (data
-  frozen). Derivatives in boundary data (boundary optimization, radiation
-  conditions read from the state) need the data's effect on each operator
-  as a linear map with a matrix-free transpose (the boundary lift), part of
-  the derivatives in parameters of the differentiable-operators plan.
+- Boundary data are differentiable inputs through the operators whose
+  transposes carry the data parts (the exterior derivatives, the Hodge
+  stars, the cup products, `TriskW` and `TriskQ`, the interior product and
+  Lie derivatives on pencil stencils, the skew-symmetric Lie derivative and
+  `impose_inflow`); the transport kernels on block stencils, with mixing
+  ratios, reference states or face bounds refuse an exact derivative in
+  data that depend on a leaf (see "Differentiable operators" below).
 - The TRiSK closures (`TriskWallClosure`, `TriskOpenBoundary`) are not
   graph nodes yet: they write natural data that `d`, `TriskW` and `TriskQ`
   read downstream. As nodes they become composites whose outputs are
@@ -887,8 +894,6 @@ Done when: WENO5 measures fifth order for every degree in
   circulation tendency, with the open-edge PV flux), with per-wall
   transposes. Wanted when a model uses them (the curl-form shallow water
   plan of GEMINA-DEC).
-- `SkewLieDerivative` has no Python binding, so `impose_inflow` has no
-  Python mirror.
 
 ## Safeguarded Anderson iteration
 
@@ -939,3 +944,85 @@ reads the files in Python with h5py only. Left:
   and keep reading versions 1 and 2 (both repeat the plane), in C++ and in
   `declib.post`. Done when: new files
   have no repeated plane and old files still load.
+
+## Differentiable operators
+
+`plans/TODO-differentiable-operators.md` (finished) planned first- and second-order
+derivatives of every operator in tangent and adjoint mode, for the
+adjoints, tangent linear models and Hessian-vector products of
+GEMINA-DEC's time stepping. Derivative graphs (`tangent`, `adjoint`),
+composed functionals, bilinear transposes, the exact first derivatives
+of the reconstruction weights, the data parts of tangents and covectors
+(natural boundary data, exterior values and essential data as inputs
+through the exterior derivatives, the Hodge stars, the cup products, the
+TRiSK operators and the transport kernels on pencil stencils with
+`impose_inflow`, `essential_data`, `constrained_residual`), the report of exactness
+(`DerivativeQuality`, `differentiability`, `derivative_quality`), the
+`Piecewise` linearization kind, the derivative operators of
+`ComposedOperator`, the checks `check_adjoint` and
+`check_second_derivative` in the contract tests, second derivatives of
+nonlinear operators, `NaryOperator`s (also from Python) and every
+pointwise function, Hessian actions of functionals, Riesz
+representatives, the frozen extrusion node (with `frozen_apply` of
+interior-product linearizations lowered to it, and its derivative in the
+side under smooth switches), the complete matrix-free derivative of the
+interior product in the velocity (exact under smooth switches on pencils),
+`TriskQ` and `MassFluxRatio` as graph nodes, the material coefficient
+of the diagonal Hodge star as an input (`MaterialHodgeStar`,
+`material_mass`), scalar parameters as leaves (`GlobalSpace`,
+`component()`), and first and second
+derivatives of the weights on pencil, block, directional and sector
+stencils (every pair of the frozen extrusion node, of the interior product
+and of Lie derivatives) are in the library, with gradient tests of
+solved problems and time loops (`test_end_to_end_gradients.cpp`), a
+worked inverse problem (`examples/inverse_coefficient`) and the cost
+benchmark (`benchmarks/derivative_benchmark`, which found no partial
+transpose that needs a direct kernel). Left:
+
+- the transport kernels: the schemes that still refuse a derivative in
+  the form (bounded ratio references, face bounds with an offset
+  reference on blocks; face bounds on every stencil, with an offset
+  reference on pencils, and mixing ratios on every stencil are done),
+  second derivatives with an offset
+  reference, the mixing ratio's derivatives with velocity order 6 and no
+  face bound (more targets than the face's dual numbers hold), a faster
+  kernel for those derivatives (one dual number of 30 entries over every
+  target's densities; a two-stage chain through each target's face ratio
+  and carrier value would be cheaper), and
+  the derivative in the side of a smooth upwind switch on block stencils
+  (their correction reads the switch at the face);
+- the data parts that the transport kernels still keep out of their
+  derivatives: exterior values on block stencils, with mixing ratios,
+  reference states and face bounds, in the cut-cell interior derivative
+  of `k < n` forms and the adjoint interior product, in the second
+  derivatives of the interior product in pairs with the vector field, and
+  in the lowering of linearizations to the frozen extrusion node;
+- the derivative of an epsilon of `EpsilonScale::DomainMean` where its
+  chain rule (Euler's relation, one epsilon per output) does not run:
+  forms of degree below `n` (each target sums directions with their own
+  epsilons; the kernel would need the output split per direction), block
+  stencils, the MP clip, THINC-BVD, mixing ratios, reference states and
+  the WENO5 fallback of MP5 and PPM;
+- outputs in a `GlobalSpace` (a node that packs scalar expressions into a
+  form of numbers, for equations of scalar unknowns such as Lagrange
+  multipliers), and checkpoints of global forms; material coefficients as
+  inputs of the other Hodge star schemes (Galerkin, discrete geometric,
+  metric averaged, high order), of full tensors on the diagonal star, and
+  on a coarser mesh than the star's;
+- transposed solves that reuse the forward factorization on Kokkos
+  matrices: PETSc 3.26's transposed triangular solves of a refactored
+  `MATSEQAIJKOKKOS` factorization corrupt memory (the transposed factor's
+  row offsets are not zeroed again), so `LinearSolver::solve_transpose`
+  builds and factors the assembled transpose for Kokkos and nest types
+  (twice the setup of an adjoint step); use `KSPSolveTranspose` again
+  once PETSc fixes it;
+- Newton for transport with TENO's sharp cutoff: its residual jumps where a
+  stencil switches, so Picard, Jacobian-free Newton–Krylov and
+  `JacobianMode::Piecewise` all stall at the size of the jumps in an
+  implicit step (the smooth cutoff is differentiable); and the colored
+  assembly of adjoint-graph Jacobians, 10–700 evaluations, could use the
+  nodes' local second derivatives directly where a time loop needs them.
+
+Solvers are not differentiated and a solve is not a graph node: a model
+with a nested solve introduces an auxiliary variable and is written as a
+larger coupled system (the plan's section I).

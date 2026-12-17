@@ -92,9 +92,11 @@ if(DECLIB_BUILD_LIBRARY)
 
   add_library(declib
     src/core.cpp
+    src/detail/coloring.cpp
     src/detail/petsc.cpp
     src/forms/form.cpp
     src/forms/boundary_space.cpp
+    src/forms/global_space.cpp
     src/forms/form_space.cpp
     src/forms/multi_form.cpp
     src/geometry/connection.cpp
@@ -111,15 +113,19 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/essential.cpp
     src/operators/exterior_derivative.cpp
     src/operators/hodge_star.cpp
+    src/operators/material_star.cpp
     src/operators/interior_product.cpp
     src/operators/linear_operator.cpp
     src/operators/nonlinear_operator.cpp
     src/operators/pairing.cpp
     src/operators/proxy.cpp
     src/operators/pointwise.cpp
+    src/operators/checks.cpp
     src/operators/composed.cpp
     src/operators/composed_functional.cpp
     src/operators/frozen_apply.cpp
+    src/operators/node_helpers.cpp
+    src/operators/frozen_extrusion.cpp
     src/operators/boundary_nodes.cpp
     src/operators/multi_operator.cpp
     src/operators/velocity_gradient.cpp

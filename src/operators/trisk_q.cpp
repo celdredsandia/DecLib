@@ -16,10 +16,13 @@
 #include "declib/stag/orientation.hpp"
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
+#include "operators/node_helpers.hpp"
 #include "stag/measure_reader.hpp"
 #include "stag/stencil.hpp"
 #include "stag/trisk.hpp"
 #include "stag/trisk_weno.hpp"
+#include "stag/boundary.hpp"
+#include "forms/boundary_writer.hpp"
 
 namespace declib {
 
@@ -78,6 +81,20 @@ public:
         a_ = nullptr;
         if (!insert) DECLIB_PETSC(VecSet(global, 0));
         DECLIB_PETSC(DMLocalToGlobal(dm_, loc_, insert ? INSERT_VALUES : ADD_VALUES, global));
+    }
+    // The contributions on the cells outside the domain as the data part of
+    // the covector x (its owned values set apart, by add_to()).
+    void data_to(Form& x)
+    {
+        if (a_) {
+            DECLIB_PETSC(VecRestoreArray(loc_, &a_));
+            a_ = nullptr;
+        }
+        x.clear_exterior_values();
+        Vec xl = x.local_vec();
+        stag::detail::outside_scale(dm_, xl, 0);
+        stag::detail::outside_axpy(dm_, xl, 1, loc_);
+        FormBoundaryWriter::mark_covector(x);
     }
 
 private:
@@ -185,6 +202,7 @@ public:
         sw_ = lift.w;
         for (const TriskSlotEntry& e : slots) sqb_.push_back(q_local(boundary_cell(g, e.row)));
         slots_ = trisk_has_slots(*t1_, opt_.open);
+        reads_q_data_ = find_q_data_reads();
     }
     ~TriskQCore()
     {
@@ -322,13 +340,65 @@ public:
     // x (+)= S^T g: g global (straight 1-form layout), x global q.
     void apply_stencil_transpose(const EdgeStencil& S, Vec g, Vec x) const
     {
-        const LocalCopy gl(s1_->dm(), g);
         LocalSum out(t0_->dm());
+        stencil_transpose_into(S, g, out);
+        out.add_to(x);
+    }
+
+    // out += S^T g on the q local layout (cells outside the domain too).
+    void stencil_transpose_into(const EdgeStencil& S, Vec g, LocalSum& out) const
+    {
+        const LocalCopy gl(s1_->dm(), g);
         for (std::size_t n = 0; n < edges_.size(); ++n) {
             const PetscScalar gn = gl[edges_[n].sloc];
             for (int k = S.start[n]; k < S.start[n + 1]; ++k) out[S.idx[k]] += S.w[k] * gn;
         }
-        out.add_to(x);
+    }
+
+    // Whether Q(q) F reads natural data of q (on any rank): edge stencils or
+    // wall terms that reach the cells outside the domain, slot coefficients.
+    bool reads_q_data() const noexcept { return reads_q_data_; }
+    // Whether Q(q) F reads natural data of F (the slot columns).
+    bool reads_flux_data() const noexcept { return slots_; }
+
+    // out += the transpose of the terms of p -> Q(p) F that read the natural
+    // data of p directly (not through the edge values): the Kelvin wall rule
+    // (QWallRule::BoundaryData) and the slot coefficients; y global.
+    void data_terms_transpose(Vec y, const Form& F, LocalSum& out) const
+    {
+        const LocalCopy yl(s1_->dm(), y);
+        if (rule_ != QWallRule::Plain && rule_ != QWallRule::LoopMean) {
+            const LocalCopy Fl(t1_->dm(), F.global_vec());
+            for (const Entry& en : entries_) {
+                if (en.kind != 3) continue;
+                const PetscScalar t = Real(0.5) * en.w * Fl[en.ct] * yl[edges_[static_cast<std::size_t>(en.row)].sloc];
+                out[en.rqb] += t;
+                out[en.cqb] += t;
+            }
+        }
+        if (!slots_) return;
+        Vec fl = F.local_vec();
+        const PetscScalar* fa;
+        DECLIB_PETSC(VecGetArrayRead(fl, &fa));
+        for (std::size_t k = 0; k < sw_.size(); ++k) out[sqb_[k]] += sw_[k] * fa[scol_[k]] * yl[srow_[k]];
+        DECLIB_PETSC(VecRestoreArrayRead(fl, &fa));
+    }
+
+    // The data part of the transpose of F -> Q(q) F (the slot columns, with
+    // the boundary data of q as coefficients), into the covector x.
+    void slots_transpose(const Form& q, const Form& y, Form& x) const
+    {
+        if (!slots_) {
+            x.clear_data();
+            return;
+        }
+        std::vector<PetscScalar> coef(sw_.size());
+        Vec ql = q.local_vec();
+        const PetscScalar* qa;
+        DECLIB_PETSC(VecGetArrayRead(ql, &qa));
+        for (std::size_t k = 0; k < sw_.size(); ++k) coef[k] = qa[sqb_[k]];
+        DECLIB_PETSC(VecRestoreArrayRead(ql, &qa));
+        slot_lift_transpose(srow_, scol_, sw_, y, x, &coef);
     }
 
     // The values of Q (in the order of its COO entries) for edge values
@@ -672,6 +742,43 @@ private:
     Mat W_ = nullptr;
     // The slot columns (straight_on_primal with open faces).
     std::vector<int> srow_, scol_, sqb_;
+    bool reads_q_data_ = false;
+
+    // Marks the cells outside the domain in a q local vector and looks for
+    // them among the local indices that apply() reads.
+    bool find_q_data_reads() const
+    {
+        DM dm = t0_->dm();
+        Vec m;
+        DECLIB_PETSC(DMGetLocalVector(dm, &m));
+        DECLIB_PETSC(VecSet(m, 0));
+        Vec one;
+        DECLIB_PETSC(DMGetLocalVector(dm, &one));
+        DECLIB_PETSC(VecSet(one, 1));
+        stag::detail::outside_axpy(dm, m, 1, one);
+        DECLIB_PETSC(DMRestoreLocalVector(dm, &one));
+        const PetscScalar* ma;
+        DECLIB_PETSC(VecGetArrayRead(m, &ma));
+        const auto out = [&](int i) { return i >= 0 && PetscRealPart(ma[i]) != 0; };
+        int found = 0;
+        const bool pencils = opt_.edge != QEdgeReconstruction::Centered;
+        for (const Edge& e : edges_) {
+            for (int c = 0; c < e.ncen; ++c) found |= out(e.cen[static_cast<std::size_t>(c)]);
+            if (pencils)
+                for (int i : e.pencil) found |= out(i);
+            if (opt_.edge == QEdgeReconstruction::Apvm)
+                for (const auto& side : e.endavg)
+                    for (int i : side) found |= out(i);
+        }
+        if (rule_ != QWallRule::Plain && rule_ != QWallRule::LoopMean)
+            for (const Entry& en : entries_)
+                if (en.kind == 3) found |= out(en.rqb) | out(en.cqb);
+        for (int i : sqb_) found |= out(i);
+        DECLIB_PETSC(VecRestoreArrayRead(m, &ma));
+        DECLIB_PETSC(DMRestoreLocalVector(dm, &m));
+        DECLIB_PETSC(MPI_Allreduce(MPI_IN_PLACE, &found, 1, MPI_INT, MPI_MAX, comm()));
+        return found != 0;
+    }
     std::vector<Real> sw_;
     bool slots_ = false;
 };
@@ -697,8 +804,11 @@ public:
     {
         check_args(x, y);
         DECLIB_PETSC(MatMultTranspose(matrix(), y.global_vec(), x.global_vec()));
+        core_->slots_transpose(*q_, y, x);
     }
     Mat assemble(MatType type) const override { return core_->new_matrix(core_->values_at(*q_), type); }
+    bool reads_boundary_data() const noexcept override { return core_->reads_flux_data(); }
+    bool has_data_transpose() const noexcept override { return true; }
     std::string name() const override { return "trisk-q(fixed, .)"; }
 
 protected:
@@ -750,8 +860,17 @@ public:
         const EdgeStencil& S = stencil();
         Form g = core_->s1()->zeros();
         core_->coefficient_transpose(y.global_vec(), F_->global_vec(), g.global_vec());
-        core_->apply_stencil_transpose(S, g.global_vec(), x.global_vec());
+        LocalSum out(core_->t0()->dm());
+        core_->stencil_transpose_into(S, g.global_vec(), out);
+        core_->data_terms_transpose(y.global_vec(), *F_, out);
+        out.add_to(x.global_vec());
+        if (core_->reads_q_data())
+            out.data_to(x);
+        else
+            x.clear_data();
     }
+    bool reads_boundary_data() const noexcept override { return core_->reads_q_data(); }
+    bool has_data_transpose() const noexcept override { return true; }
     std::string name() const override { return "trisk-q(., fixed)"; }
 
 protected:
@@ -840,6 +959,10 @@ public:
         core_->options().star->apply_transpose(wt, x);
         DECLIB_PETSC(VecAXPY(x.global_vec(), 1, gw.global_vec()));
     }
+    // Through the Hodge star of the velocity.
+    bool reads_boundary_data() const noexcept override { return core_->options().star->reads_boundary_data(); }
+    bool reads_exterior_values() const noexcept override { return core_->options().star->reads_exterior_values(); }
+    bool has_data_transpose() const noexcept override { return core_->options().star->has_data_transpose(); }
     std::string name() const override { return "trisk-q velocity derivative"; }
 
 protected:
@@ -892,6 +1015,8 @@ const SpacePtr& TriskQ::range() const noexcept { return core_->s1(); }
 const TriskQOptions& TriskQ::options() const noexcept { return core_->options(); }
 bool TriskQ::is_linear_in_left() const noexcept { return core_->linear_in_q(); }
 
+bool TriskQ::reads_data(int s) const noexcept { return s == 0 ? core_->reads_q_data() : core_->reads_flux_data(); }
+
 void TriskQ::apply(const Form& a, const Form& b, Form& c) const
 {
     detail::require_form(a, left(), name(), "first argument");
@@ -930,6 +1055,107 @@ OpPtr TriskQ::velocity_derivative(const Form& q, const Form& F) const
     detail::require_form(F, right(), name(), "flux");
     if (core_->options().edge != QEdgeReconstruction::Apvm) return nullptr;
     return std::make_shared<const detail::QInVelocity>(core_, q, F);
+}
+
+namespace {
+
+// Q(q; u) F with the velocity as an input: a TriskQ on a held velocity form, refreshed from input 2.
+class TriskQNode final : public NaryOperator {
+public:
+    TriskQNode(SpacePtr fluxes, TriskQOptions o) : edge_(o.edge)
+    {
+        if (!fluxes) throw Error("TriskQ::node: null space");
+        held_ = std::make_shared<detail::HeldForms>();
+        if (o.edge != QEdgeReconstruction::Centered) {
+            u_ = std::make_shared<Form>(fluxes->manifold().space(1, Orientation::Straight)->zeros());
+            o.velocity = u_.get();
+            held_->forms = {u_.get()};
+        } else {
+            o.velocity = nullptr;
+        }
+        Q_ = TriskQ::create(std::move(fluxes), o);
+        in_ = {Q_->left(), Q_->right(), Q_->range()};
+    }
+    int num_inputs() const noexcept override { return 3; }
+    const SpacePtr& input(int s) const override { return in_.at(static_cast<std::size_t>(s)); }
+    const SpacePtr& range() const noexcept override { return Q_->range(); }
+    // The velocity through its Hodge star.
+    bool reads_data(int s) const noexcept override
+    {
+        if (s < 2) return Q_->reads_data(s);
+        const auto& star = Q_->options().star;
+        return depends_on(2) && star && (star->reads_boundary_data() || star->reads_exterior_values());
+    }
+    bool has_data_derivative(int s) const noexcept override
+    {
+        return s < 2 || !reads_data(2) || Q_->options().star->has_data_transpose();
+    }
+    std::string name() const override { return "trisk-q node"; }
+    void apply(const std::vector<const Form*>& x, Form& y) const override
+    {
+        refresh(x);
+        Q_->apply(*x[0], *x[1], y);
+    }
+    bool depends_on(int s) const noexcept override { return s != 2 || edge_ != QEdgeReconstruction::Centered; }
+    bool is_linear_in(int s) const noexcept override
+    {
+        if (s == 0) return edge_ != QEdgeReconstruction::Weno;
+        return s == 1 || !depends_on(s);
+    }
+    bool has_exact_derivative(int s) const noexcept override { return is_linear_in(s); }
+    bool has_piecewise_derivative(int s) const noexcept override { return s != 0 || is_linear_in(0); }
+    bool has_approximate_derivative(int s) const noexcept override { return s != 2 || !depends_on(2); }
+    OpPtr derivative(int s, const std::vector<const Form*>& x) const override
+    {
+        switch (s) {
+        case 0:
+            if (!is_linear_in(0))
+                throw TypeError(name() + ": WENO edge values have no exact derivative in the potential vorticity; "
+                                         "use Linearization::Approximate (the weights frozen)");
+            return at(Q_->fix_right(*x[1]), x);
+        case 1: return at(Q_->fix_left(*x[0]), x);
+        case 2:
+            if (edge_ == QEdgeReconstruction::Apvm) return at(Q_->velocity_derivative(*x[0], *x[1]), x);
+            return std::make_shared<const detail::ZeroMap>(in_[2], Q_->range());
+        default: break;
+        }
+        throw Error(name() + ": no input " + std::to_string(s));
+    }
+    OpPtr piecewise_derivative(int s, const std::vector<const Form*>& x) const override
+    {
+        return derivative(s, x);
+    }
+    OpPtr approximate_derivative(int s, const std::vector<const Form*>& x) const override
+    {
+        if (s == 0) return at(Q_->linearization(*x[0], *x[1]), x);
+        if (s == 2 && depends_on(2)) throw TypeError(name() + ": the approximation freezes the velocity");
+        return derivative(s, x);
+    }
+
+private:
+    void refresh(const std::vector<const Form*>& x) const
+    {
+        if (u_) held_->refresh({x[2]});
+    }
+    OpPtr at(OpPtr T, const std::vector<const Form*>& x) const
+    {
+        if (!u_) return T;
+        return std::make_shared<const detail::HeldAtPoint>(std::move(T), held_, std::vector<const Form*>{x[2]},
+                                                           std::vector<const Form*>{x[0], x[1], x[2]});
+    }
+
+    QEdgeReconstruction edge_;
+    std::shared_ptr<Form> u_;
+    std::shared_ptr<detail::HeldForms> held_;
+    std::shared_ptr<const TriskQ> Q_;
+    std::vector<SpacePtr> in_;
+};
+
+} // namespace
+
+NaryPtr TriskQ::node(SpacePtr fluxes, TriskQOptions options)
+{
+    return std::make_shared<const TriskQNode>(std::move(fluxes), std::move(options));
 }
 
 void TriskQ::edge_values(const Form& q, Form& qe) const

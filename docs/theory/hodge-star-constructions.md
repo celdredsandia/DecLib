@@ -4,8 +4,8 @@ A discrete Hodge star maps cochains on one grid to cochains on the other.
 This page sets out the ways to build one from a basis on each grid, when
 those ways give the same matrix, and why a star of order higher than two
 cannot be sparse, symmetric and a map between cell integrals all at once on
-a curvilinear or bounded grid. It ends with where each star of DecLib++
-sits. The stars themselves are described in
+a curvilinear or bounded grid. It then places each star of DecLib++ in
+that picture and ends with how the stars are used in practice. The stars themselves are described in
 {doc}`../user-guide/linear-operators`.
 
 ## Setting
@@ -78,8 +78,8 @@ order of the basis.
 
 The mass star and the projection star describe the same $(n-k)$-form in two
 bases of the dual space. The forms $W^*_j = \sum_l \tilde W_l (P^{-T})_{lj}$
-are biorthogonal to the primal basis, $\int W_i \wedge W^*_j = \delta_{ij}$
-(the algebraic dual basis of Jain et al., 2021), and
+are biorthogonal to the primal basis, $\int W_i \wedge W^*_j = \delta_{ij}$,
+and
 
 ```{math}
 \sum_j (S_M c)_j\, W^*_j = \sum_l (S_P c)_l\, \tilde W_l ,
@@ -88,7 +88,10 @@ are biorthogonal to the primal basis, $\int W_i \wedge W^*_j = \delta_{ij}$
 
 So the choice between them is a choice of what the dual numbers mean:
 coefficients of the biorthogonal basis, with a sparse star, or integrals
-over dual cells, with a solve.
+over dual cells, with a solve. Both describe the same projection of
+$\star I c$ onto the span of the $\tilde W_j$, not $\star I c$ itself
+(see {ref}`exact-commuting-bases` for a biorthogonal basis that holds
+$\star I c$ exactly).
 
 ## Exact commuting
 
@@ -138,6 +141,114 @@ element. $M$ and $P$ are banded. And because $P$ is metric-free, on a
 tensor-product grid each of its blocks (one per set of axes spanned by the
 cells) is a Kronecker product of one-dimensional banded matrices, so the
 solve reduces to banded solves along each axis.
+
+**What weak commuting keeps, and what it loses.** Exact commuting is four
+relations: both reconstructions commute with $d$
+($d I = I d$, $\tilde d \tilde I = \tilde I \tilde d$), and both commute with
+the star ($\star I = \tilde I S$, $\star \tilde I = I \tilde S$). Together
+they give, for free, that the reduction star equals the projection star,
+that $S R \alpha = \tilde R \star \alpha$ exactly for every discrete form
+$\alpha = I c$, that the star built from the dual side is the exact inverse
+of the one built from the primal side, and that testing against the dual
+basis gives the same star as testing against the primal one. The last
+statement is a relation between the two mass matrices: the projection star
+$P^{-T} M$, with the primal grid carrying the metric, equals the projection
+star $\tilde M^{-1} P$, with the dual grid carrying it, which up to the
+pairing signs reads
+
+```{math}
+M = P^T \tilde M^{-1} P ,
+```
+
+that is, the Gram matrix of the primal basis is the Gram matrix of the dual
+basis carried over by the cross pairing. A cross-paired star (the MGD and
+collocation `CrossPaired` variants below) keeps the following exactly:
+
+- weak commuting, $P^T S = M$: the residual $\star I c - \tilde I S c$ is
+  orthogonal to every primal basis form;
+- symmetry and positivity in the cross pairing, $b^T P^T S c = b^T M c$;
+- commuting with $d$ on both grids, so that the pairing satisfies
+  $P_k^T \tilde d = \pm d^T P_{k+1}^T$ (at walls up to the wall values of
+  the dual form, which are natural data) and the codifferential is exactly
+  $M_{k-1}^{-1} d^T M_k$;
+- $\star\star = (-1)^{k(n-k)}$, but by construction: the star in the other
+  direction is defined as the inverse, not built from the dual basis.
+
+It keeps the rest only to the order of the bases: $P^T \tilde M^{-1} P$
+differs from $M$, so the projection stars with the primal and with the
+dual grid carrying the metric are two different matrices;
+$S R (I c) - \tilde R \star (I c)$ is not zero even for a discrete form;
+and the reduction star differs from the projection star by the projection
+error. The causes are those above: the breakpoints of the dual basis sit
+at the dual vertices, so $\star W_j$ leaves the dual space even on a
+uniform periodic grid (already for the Whitney forms); on a map the metric
+$\sqrt g\, g^{-1}$ inside $\star W_j$ is not piecewise polynomial at all;
+at walls the interpolants are one-sided and the dual basis includes the
+functions of the extended boundary cells. The collocation star adds its
+quadrature: it has no explicit reconstruction (the deconvolution to point
+values plays that part), $M$ samples the metric at points, and the cross
+terms of the metric go through midpoint interpolation, each exact only on
+polynomials of the degree of the stencils. On a uniform affine grid $M$
+and $P$ commute and the star is symmetric in both pairings, but
+$\star I = \tilde I S$ still fails.
+
+(exact-commuting-bases)=
+### Bases that commute exactly
+
+Exact commuting in both directions needs the star to carry the primal
+complex onto a complex: $\star V_k$ must be the dual space of degree
+$n - k$, and the dual spaces must be closed under $d$. The second condition
+says that the codifferential $\delta = \pm \star d \star$ maps $V_k$ into
+$V_{k-1}$. Piecewise polynomials and splines do not satisfy it once the
+metric varies, so no choice of local basis fixes all of the above. The
+known constructions each give up one property.
+
+- **Chain collocation** (Rufat et al., 2014). On a flat periodic domain
+  the trigonometric spaces are closed under $d$ and under the star, the
+  dual basis is the staggered copy of the primal one, and every relation
+  holds exactly, with cell integrals on both grids; the bounded version
+  builds a Chebyshev dual basis to the same end. It fixes the breakpoints
+  and the walls, at the price of global bases and dense stars. It does not
+  fix the metric: on a curved map $\star W_j$ is a trigonometric polynomial
+  times $\sqrt g\, g^{-1}$, outside the space, and commuting is weak again
+  (to spectral accuracy).
+- **Algebraic dual polynomials** (Jain et al., 2021). Take as the dual
+  space the star of the primal one, with the biorthogonal basis
+  $\hat W_j = \sum_l \star W_l\, (M^{-1})_{lj}$, so that
+  $\int W_i \wedge \hat W_j = \delta_{ij}$. Then
+  $\star I c = \sum_l c_l \star W_l = \sum_j (M c)_j \hat W_j$ exactly, on
+  every map and up to every wall: the star is the sparse mass matrix and
+  commutes exactly in both directions, the other direction being
+  $\pm M^{-1}$. The dual derivative is $d^T$, exact as a matrix. Two
+  things are given up. The dual numbers are the basis-weighted integrals
+  $\int W_i \wedge \star\alpha$, not integrals over dual cells, so there is
+  no geometric dual grid behind them and they agree with dual cell
+  integrals only to second order (the mass star row of the table below).
+  And the dual space, which depends on the metric, is not closed under
+  $d$, so the dual reconstruction commutes with $d$ only weakly: $d^T$
+  represents the $L^2$ adjoint of $d$, not the derivative of
+  $\sum_j b_j \hat W_j$. This is the `Mass` variant of the MGD and
+  collocation stars read in this basis: it differs from the biorthogonal
+  basis $W^*_j$ of the previous section, which lies in the span of the
+  $\tilde W_j$ and represents only the projection of $\star I c$.
+- **Eigenform bases.** On any compact Riemannian manifold the Hodge
+  Laplacian commutes with $d$, $\delta$ and $\star$, so a space spanned by
+  its eigenforms, taken in families that $d$ and $\delta$ map into each
+  other (a coexact eigenform of degree $k$ together with its derivative in
+  degree $k + 1$), is closed under all three. If such families can be
+  picked with the numbers of cells as dimensions, and the reduction is
+  invertible on them, all four relations hold exactly on a curved map,
+  with cell integrals on both grids. This is chain collocation with the
+  metric included, in principle. It needs the eigenforms of the map
+  itself, a harder problem than the one the star is meant to help solve,
+  and it is the most global of the three.
+
+So exact commuting with local bases forces dual numbers that are not cell
+integrals (the algebraic dual), and keeping cell integrals on both grids
+forces global bases that see the metric (eigenforms) or a flat geometry
+(chain collocation). This is the same choice as in the table of the next
+section, seen from the side of the reconstructions: the cross-paired stars
+keep cell integrals and local bases, and commute weakly.
 
 ## Symmetry and the limit of second order
 
@@ -403,6 +514,37 @@ $\tfrac{1}{384}[-7,\ 44,\ 310,\ 44,\ -7]$. `Full` uses the shorter
 $C^{(4)} = \tfrac{1}{24}[1,\ 22,\ 1]$, of the same order, and `Pam` uses
 the value at the centre.
 
+**The uniform limit of the collocation stars.** On a uniform periodic
+Cartesian grid every star of this page is a tensor product of
+one-dimensional circulant factors, one along each axis the source cell
+spans and one along each of the others, times the ratio of the measures.
+With the collocation stars of {ref}`using-the-stars`, $M = \prod_{a \in Q}
+D_a^2$ and $P = \prod_a D_a$ up to the measures, so:
+
+| star | along the source axes | along the other axes |
+|---|---|---|
+| collocation `CrossPaired`, $P^{-T} M$ | $D$ | $D^{-1}$ |
+| `Full` | $D$ | $C$ |
+| `Pam` | $D$ | $1$ |
+| collocation `Mass` (`Sbp`) | $D^2$ | $1$ |
+
+So `Full` is the uniform limit of the collocation cross-paired star with
+the exact point-to-integral map $D^{-1}$ replaced by its sparse truncation
+$C$. With $\theta = 2 - 2\cos\xi$ the symbols are
+$1 - \theta/24 + \theta^2/576 - \dots$ and $1 - \theta/24$, so the two
+agree to fourth order (on a smooth periodic function the difference falls
+by 15.3 and 15.8 per halving of $h$). For $n$-forms there are no other
+axes and the two are the same matrix. `Sbp` is the collocation mass star,
+walls included. `Pam` sits between the two collocation stars: the
+cross-paired factor along the source axes, the mass factor along the
+others, so it equals the cross-paired star for $n$-forms and the
+(diagonal) mass star for 0-forms. Neither MGD star has these limits: their
+factor along the other axes integrates the nodal functions, and the
+cross-paired MGD star differs from its reduction star by the projection
+error even on a uniform grid. At walls the families separate: `Pam` and
+`Full` truncate or use the closure blocks of the shifted layouts, the
+collocation stars use the summation-by-parts tables.
+
 ### The summation-by-parts variant
 
 The variant `Sbp` of the high-order star (see the user guide, "Summation-by-parts
@@ -622,6 +764,43 @@ from integrating the metric over the cells; the collocation star with the
 averaged stencil is the cheapest to build and to apply, and the split
 stencil buys positivity with no check at the cost of a wider matrix.
 
+**Metric on the dual side.** Nothing in the construction prefers the
+primal complex: the dual cochain of component $A$ becomes point values by
+$\tilde G = \prod_{b \notin A} \tilde S_b / h_b$, the point stencil reads
+$\tilde\kappa = \kappa^{-1}$, and the cell integrals of the primal side
+come back through the interior rows of $S$,
+
+$$
+\tilde\star = (-1)^{k(n-k)} \prod_{a \in A} h_a S_{\mathrm{int},a}^{-1}\,E^T \tilde T \tilde G,
+\qquad \tilde M = \tilde G^T (H \tilde T) \tilde G,
+\qquad P\,\tilde\star = \tilde s\,\tilde M ,
+$$
+
+with $E^T$ keeping the points off the walls and $P$ the cross pairing
+restricted to its interior rows. $S_{\mathrm{int}}$ is square, well
+conditioned and inverted by a fixed Chebyshev polynomial, so the explicit
+direction now starts from the dual complex
+(`HodgeOptions::sparse_from` per pair). The weak-commuting identities of
+the primal side carry over: $\tilde\star$ is symmetric positive definite
+in the cross pairing and the two layouts of a linear model are related by
+the same exact change of variables. Without cross terms the two sides
+coincide; with them they agree to the order. At a wall one thing changes.
+The summation-by-parts norm $H_c$ gives the wall points weight, and the
+adjointness of $d$ and $\tilde d$ in the pairing,
+$\langle d\alpha, \tilde\beta \rangle_P = (-1)^{k+1} \langle \alpha, \tilde d\tilde\beta \rangle_P$
+plus a boundary term, needs the full pairing, while $\tilde\star$ is
+symmetric only through its interior rows. A scheme with one pair on each
+side (Maxwell below with $\tilde h$ from the primal side and $e$ from the
+dual side) is then energy-exact on periodic grids but not with walls at
+orders 4 and 6. At order 2 the wall weight is zero and the energy is exact:
+the metric-averaged star with `sparse_from = Dual` gives such a scheme,
+sparse in both applied directions.
+Tables with $H_{c,0} = 0$ exist at orders 4 and 6 (all but `UniformDual`
+6) and restore the energy with a symmetric rule for the tangential field at
+perfectly conducting walls, but the eigenvalues then converge at first
+order, against 2.6 to 2.9 without them; the study is in
+`tools/studies/cross-paired-collocation/FINDINGS.md`, section 7.
+
 ### The mimetic Galerkin difference stars
 
 The Galerkin star at orders 4 and 6 replaces the
@@ -673,6 +852,426 @@ with cell integrals on both grids to order $p + 1$, and equal to the
 deconvolution stencils above in the uniform interior. It is not symmetric
 at walls or on mapped grids, and by the limit of second order no
 correction can make it so, which is why the library does not offer it.
+
+(using-the-stars)=
+## Using the stars
+
+The mass star $M$ (`Mass`) and the cross-paired star $S = P^{-T} M$
+(`CrossPaired`, MGD or collocation) give the same cochains on the side
+they map from. They differ in what their results on the other side mean.
+The cross-paired star returns integrals over dual cells, to the order of
+the bases. The mass star returns covectors: the basis-weighted integrals
+$\int W_i \wedge \star\alpha$, which are load vectors and functional
+derivatives, made to be paired with something and not read as values. The
+two are one pairing solve apart, and $P^{-1}$ is cheap: a fixed Chebyshev
+polynomial for the collocation stars, banded Kronecker solves for MGD.
+This section writes out three models in matrix form with both stars and
+shows where the difference matters. The pairing signs the library stores
+are folded into the matrices, and the terms of the natural data of the
+dual form at walls are left out except where noted.
+
+### Two identities
+
+- $C^k$ holds primal $k$-cochains (cell integrals). $\tilde C^{n-k}$ holds dual $(n-k)$-cochains (dual-cell integrals), indexed by the primal $k$-cells they cross.
+- $d_k : C^k \to C^{k+1}$ is the primal derivative. $\tilde d$ is the dual derivative. Both are topological (incidence matrices), and as matrices $\tilde d = \pm d^T$.
+- $M_k$ is the mass star (sparse, SPD). It maps $C^k$ to covectors on $C^k$, whose numbers are basis-weighted integrals $\int W_i \wedge \star\alpha$.
+- $P_k$ is the cross pairing: metric-free and sparse, with a cheap inverse (a fixed Chebyshev polynomial for collocation, Kronecker banded solves for MGD). The pairing of $a \in C^k$ with $\tilde b \in \tilde C^{n-k}$ is $\langle a, \tilde b\rangle = a^T P_k^T \tilde b$.
+- The cross-paired star is $S_k = P_k^{-T} M_k : C^k \to \tilde C^{n-k}$, and its inverse is $S_k^{-1} = M_k^{-1} P_k^T$.
+
+**Identity 1 (the pairing commutes with $d$).**
+
+$$P_k^T\,\tilde d = \tilde d\,P_{k+1}^T, \qquad\text{equivalently}\qquad P_k^T \tilde d = -\,d_k^T P_{k+1}^T$$
+
+The signs are chosen so that this is discrete integration by parts. At walls there is an extra term from the natural data of the dual form.
+
+**Identity 2 (change of variables).** For any dual cochain $\tilde y \in \tilde C^{n-k}$, set $y_M = P_k^T \tilde y$ (its *weighted* numbers). By Identity 1, $\tilde d$ commutes with this change of variables, and $S_k$ becomes $M_k$:
+
+$$\tilde y = S_k a \iff y_M = M_k a, \qquad \tilde y' = \tilde d \tilde y \iff y'_M = \tilde d\, y_M .$$
+
+So **any model built only from $d$, $\tilde d$, stars and pairings is the same model in both formulations**. The cross-paired version holds dual-cell integrals $\tilde y$, and the mass version holds the weighted numbers $y_M = P^T\tilde y$. Exactly two things break the equivalence:
+
+1. **Data given on dual cells.** A dual de Rham map $\tilde R f$ is right for $\tilde y$. For $y_M$ the right data is $P^T \tilde R f$ (or the load vector $\int W_i\wedge\star f$). Feeding $\tilde R f$ to the mass form is an $O(h^2)$ inconsistency on maps and at walls. On uniform grids at orders 4 and 6 it is also $O(h^2)$, because $P$ is a deconvolution $1 + O(h^2)$.
+2. **Nonlinear pointwise operations on dual quantities**: products, ratios, reconstructions, limiters, upwinding. These must act on the true values $\tilde y = P^{-T} y_M$. Applied to $y_M$, they are inconsistent at $O(h^2)$ everywhere, uniform periodic grids included, because $f(Dy) \ne D f(y)$ for $D = 1 + O(h^2\partial^2)$.
+
+In practice, then: use $M$ wherever only linear operations and pairings touch the result, and apply $P^{-T}$ (that is, use $S$) right before any nonlinear pointwise operation or any comparison with dual-cell data. Getting back to primal cochains instead takes $M^{-1}$, a CG solve, which is the finite element route.
+
+### Hodge Laplacian
+
+#### Primal-hosted problems
+
+This is the mixed form with $\sigma = \delta u \in C^{k-1}$ and $\delta = M_{k-1}^{-1} d_{k-1}^T M_k$, which is exact with both stars:
+
+$$
+\begin{bmatrix} M_{k-1} & -\,d_{k-1}^T M_k \\ M_k\, d_{k-1} & d_k^T M_{k+1} d_k \end{bmatrix}
+\begin{bmatrix} \sigma \\ u \end{bmatrix}
+=
+\begin{bmatrix} 0 \\ b \end{bmatrix},
+\qquad b = M_k R f \ \text{ or } \ b_i = \int W_i \wedge \star f .
+$$
+
+Only mass matrices appear, so the two stars give **identical** solutions: this is the finite element method of the MGD (or quadrature) complex. With the cross-paired star, $b$ may also be given from dual data as $b = P_k^T \tilde R(\star f)$. Essential conditions are constrained rows. Natural conditions come from the boundary data columns.
+
+For $k = 0$ the first row is absent:
+
+$$d_0^T M_1 d_0\, u = b .$$
+
+#### Dual-hosted problems
+
+This case needs the cross-paired star, or equivalently the conversion of the data. The dual Laplacian is conjugate to the primal one, $\tilde\Delta = S_k\, \Delta_k\, S_k^{-1}$. Hence
+
+$$\tilde u = S_k u, \qquad \text{where } u \text{ solves the primal system with } b = P_k^T \tilde f .$$
+
+**Finite-volume example ($n$-form Poisson, potential $\phi \in C^0$, charge $\tilde\rho \in \tilde C^n$).** Conservation per dual cell reads
+
+$$\tilde d\, \big(P_1^{-T} M_1\, d_0 \phi\big) = \tilde\rho .$$
+
+Multiplying by $P_0^T$ and using Identity 1:
+
+$$\boxed{\,d_0^T M_1 d_0\,\phi = -\,P_0^T \tilde\rho\,}$$
+
+This is the same stiffness matrix as finite elements, with the right-hand side $P_0^T\tilde\rho$. The flux $\tilde F = P_1^{-T} M_1 d_0\phi$ is a true dual-face integral, so local conservation $\tilde d \tilde F = \tilde \rho$ holds exactly per dual cell. Using the mass star with $\tilde\rho$ in place of $P_0^T\tilde\rho$ is the first-order variant that the theory page warns about.
+
+### Maxwell
+
+#### Primal layout with the mass star
+
+The fields are $e \in C^1$ and $b \in C^2$; $\varepsilon$ and $1/\mu$ enter as materials in the mass matrices:
+
+$$
+\begin{bmatrix} M_1^{\varepsilon} & 0 \\ 0 & I \end{bmatrix}
+\frac{d}{dt}\begin{bmatrix} e \\ b \end{bmatrix}
+=
+\begin{bmatrix} 0 & d_1^T M_2^{1/\mu} \\ -\,d_1 & 0 \end{bmatrix}
+\begin{bmatrix} e \\ b \end{bmatrix}
+-
+\begin{bmatrix} j_M \\ 0 \end{bmatrix}.
+$$
+
+- The energy $\mathcal E = \tfrac12 e^T M_1^\varepsilon e + \tfrac12 b^T M_2^{1/\mu} b$ obeys $\dot{\mathcal E} = -e^T j_M$ exactly.
+- Gauss's law holds weakly, $d_0^T M_1^\varepsilon e = \rho_M$. It is preserved if $\dot\rho_M + d_0^T j_M = 0$.
+- The sources are weighted: $j_M = \int W_i\wedge\star J$ or $M_1 R J$, and the same for $\rho_M$.
+- Each step costs one CG solve with $M_1^\varepsilon$.
+
+#### Staggered layout with the cross-paired star
+
+Store $b \in C^2$ and $\tilde D \in \tilde C^{n-1}$, the flux through dual faces (in 3D, $\tilde C^2$). The constitutive maps are
+
+$$e = (S_1^{\varepsilon})^{-1}\tilde D = (M_1^{\varepsilon})^{-1} P_1^T \tilde D, \qquad \tilde h = S_2^{1/\mu} b = P_2^{-T} M_2^{1/\mu} b,$$
+
+and the equations are
+
+$$
+\dot b = -\,d_1\,(M_1^{\varepsilon})^{-1} P_1^T\,\tilde D,
+\qquad
+\dot{\tilde D} = \tilde d\; P_2^{-T} M_2^{1/\mu}\, b \;-\; \tilde J .
+$$
+
+- Multiplying the second equation by $P_1^T$ (Identity 2, with $P_1^T\tilde D = M_1^\varepsilon e$) gives exactly the primal layout above with $j_M = P_1^T \tilde J$. So $(e, b)$ follow the same trajectory in both layouts. Only the reading of $\tilde D$ and the form of the data differ.
+- Gauss's law $\tilde d \tilde D = \tilde\rho$ holds exactly, with $\tilde\rho$ the true charge in each dual cell. It is preserved if $\dot{\tilde\rho} + \tilde d \tilde J = 0$ with $\tilde J$ the true dual-face currents.
+- The energy is the same, $\mathcal E = \tfrac12 e^T P_1^T \tilde D + \tfrac12 b^T P_2^T \tilde h$.
+- Each step costs one CG solve with $M_1^\varepsilon$ plus two cheap pairing applications/solves. The primal-to-dual direction ($\tilde h$) needs only $M$ and $P^{-T}$. Neither layout gives an explicit high-order scheme without a solve.
+- With the collocation star and the metric of the pair of 1-cells on the dual side (`sparse_from[1] = Complex::Dual`), $e = \tilde\star_1 \tilde D$ is explicit too, and a step needs no Krylov solve. Periodic, the energy $\tfrac12 \tilde D^T \tilde M_1 \tilde D + \tfrac12 b^T M_2 b$ is exact; with walls at orders 4 and 6 it is not (see "Metric on the dual side" above). At order 2 the metric-averaged star does the same and keeps the energy exact with perfectly conducting walls ($E = 0$ on the wall edges, $\tilde D$ removed on their dual cells).
+
+### Thermal shallow water, curl form, Lie-derivative transport (2D)
+
+This uses the layout `straight_on_primal`:
+
+- $u \in C^1$: circulations on primal edges, with vorticity $\zeta = d_1 u \in C^2$.
+- $h, S \in \tilde C^2$: mass and buoyancy mass ($S = h s$) in dual cells.
+- $F \in \tilde C^1$: mass flux through dual edges.
+- $\Phi, \Psi \in C^0$: Bernoulli functions at primal vertices.
+- $q \in C^2$: potential vorticity.
+
+#### Energy
+
+$$
+H(u, h, S) = \tfrac12\, u^T M_1[\hat h]\, u + \tfrac12\, h^T N S,
+\qquad \hat h = S_0^{-1} h = M_0^{-1} P_0^T h,
+\qquad N = P_0 M_0^{-1} P_0^T .
+$$
+
+- $M_1[\hat h]$ is the 1-form star with $\hat h$ as its material (`MaterialHodgeStar`). Its exact derivative with respect to $\hat h$ comes from the differentiability work.
+- $N$ is the symmetric quadrature of $\int h\,S$ for two densities.
+- For the collocation star, $M_0 = H\sqrt g$ is diagonal, so $\hat h$ and $N$ need no solve. For MGD, $M_0$ is a mass solve.
+
+#### Functional derivatives
+
+$$
+\nabla_u H = M_1[\hat h] u = P_1^T F
+\;\Rightarrow\; \boxed{F = P_1^{-T} M_1[\hat h]\, u} \;(= S_1[\hat h] u),
+$$
+
+$$
+\nabla_h H = P_0\,\Phi,\quad \nabla_S H = P_0\,\Psi
+\;\Rightarrow\;
+\Phi = M_0^{-1}\big(k(u,\hat h) + \tfrac12 P_0^T S\big),\quad
+\Psi = \tfrac12\, M_0^{-1} P_0^T h ,
+$$
+
+with $k = \tfrac12 \nabla_{\hat h}\big(u^T M_1[\hat h] u\big)$, the kinetic-energy vector at the vertices.
+
+#### Diagnostics
+
+- $q$: $\;(R\,h) \circ q = d_1 u + f$, with $R : \tilde C^2 \to C^2$ the $n$-form averaging of TRiSK or its high-order version.
+- $s_e$: face values of $s = S/h$ on the dual edges, from the extrusion with WENO or upwinding, driven by $F$.
+
+#### Equations
+
+$$
+\begin{aligned}
+\dot u &= -\,d_0 \Phi \;-\; P_1^{-1}\Big[\,A(q)\, F \;+\; \operatorname{diag}(s_e)\, P_1\, d_0 \Psi\,\Big], \\
+\dot h &= -\,\tilde d\, F, \\
+\dot S &= -\,\tilde d\,\big(s_e \circ F\big).
+\end{aligned}
+$$
+
+Here $A(q)$ is the PV operator (TRiSK $Q$ with its edge reconstructions), required to be antisymmetric in the plain index pairing: $F^T A F = 0$.
+
+#### Exact properties
+
+Write $\dot H = F^T P_1 \dot u + \dot h^T P_0 \Phi + \dot S^T P_0 \Psi$. Then:
+
+- **Bernoulli terms.** $-F^T P_1 d_0\Phi - (\tilde dF)^T P_0\Phi = 0$, by Identity 1.
+- **PV term.** $-F^T P_1 P_1^{-1} A F = -F^T A F = 0$.
+- **Thermal terms.** $-(s_e\circ F)^T P_1 d_0\Psi - (\tilde d(s_e\circ F))^T P_0 \Psi = 0$, by Identity 1, because the *same* $s_e$ appears in $\dot u$ and $\dot S$.
+
+So **energy is conserved exactly**, whatever the reconstruction of $s_e$ or $q$ (the WENO or upwind choice does not enter the cancellation). Total mass $\mathbf 1^T h$ and buoyancy mass $\mathbf 1^T S$ are exact, since $\tilde d$ is topological.
+
+The pairing shows up in only two places:
+
+1. **The edge products are conjugated by it:** $P_1^{-1}\operatorname{diag}(s_e)P_1$ and $P_1^{-1}A$. With the topological pairing ($P = I$, second order) these reduce to the familiar TRiSK forms.
+2. **The flux is a pairing solve away from the mass star:** $F = P_1^{-T}(\cdots)$.
+
+Every product ($s_e\circ F$, $A(q)F$, $(Rh)\circ q$) and the WENO or upwind reconstruction acts on true dual-cell integrals ($F$, $h$, $S$), so the transport keeps order $p+1$.
+
+#### The same model with the mass star
+
+By Identity 2 the linear skeleton maps to $h_M = P_0^T h$, $S_M = P_0^T S$ and $F_M = P_1^T F = M_1[\hat h] u$:
+
+$$\dot h_M = -\tilde d F_M, \qquad \dot u = -d_0\Phi - P_1^{-1}[\cdots] .$$
+
+But $q$ (via $R h$), $s = S/h$, $s_e$, and the products $s_e\circ F$ and $A(q)F$ need $h = P_0^{-T}h_M$ and $F = P_1^{-T}F_M$. So the conversions happen anyway, and the formulation *is* the cross-paired one written in other variables.
+
+The genuinely different option is to use $F_M$, $h_M$ and $S_M$ directly as if they were integrals (pure mass star, $P$ replaced by $I$ everywhere). It keeps exact energy and mass, because $P = I$ satisfies both identities trivially. It is a consistent second-order scheme, but it caps transport and the PV and thermal products at second order, on uniform grids too. The other mass-star alternative is full compatible finite elements: products by Galerkin projection, with a CG solve with $M_1$ for every flux.
+
+#### A one-dimensional check
+
+The cap is easy to see in one dimension. A density is transported by a
+given velocity, $\dot S = -\tilde d\,(s_e \circ F)$, on a periodic grid
+with and without a smooth map ($x = s + 0.15 \sin(2\pi s)/2\pi$), with
+the face values $s_e$ from centred fourth-order or linear fifth-order
+upwind reconstructions. Feeding the reconstruction the true point values
+of the flux (the output of the cross-paired star) gives the order of the
+reconstruction. Feeding it the numbers of the mass star at order 4
+($F_M = D F$, $D = [-1, 26, -1]/24$) gives second order, mapped or not:
+
+```{list-table}
+:header-rows: 1
+
+* - Reconstruction, grid
+  - Flux from the cross-paired star
+  - Flux from the mass star
+* - centred order 4, mapped
+  - 3.97, 3.99
+  - 2.22, 2.01
+* - upwind order 5, mapped
+  - 4.92, 4.95
+  - 1.88, 1.98
+* - centred order 4, uniform
+  - 3.92, 3.99
+  - 2.74, 2.09
+* - upwind order 5, uniform
+  - 4.87, 4.96
+  - 1.63, 1.95
+```
+
+The columns give the rates of the maximum error between $N = 64, 128$ and
+$256$ cells, against a reference solution on 4096 cells
+(`tools/studies/using-stars/transport1d.py`).
+
+#### The primal-dual finite elements of Thuburn and Cotter
+
+The primal-dual mimetic finite element scheme of Thuburn and Cotter (2015)
+for the shallow water equations on the sphere is the projection star at
+lowest order on polygonal meshes. Both meshes carry compound lowest-order
+spaces, P1–RT0–P0 (discontinuous) on the primal cells and P1–N0–P0 on the
+dual cells, each $n$-gon split into $2n$ triangles. The degrees of freedom
+are cochains on both meshes: cell integrals, normal fluxes across primal
+edges and circulations along dual edges, vertex values. The maps between
+the two spaces are their equations (51)–(53),
+
+$$L\,\Phi = I\,\hat\Phi, \qquad M\,U = H\,\hat U, \qquad N\,\Xi = J\,\hat\Xi,$$
+
+with $L$, $M$, $N$ the primal mass matrices and $I$, $H$, $J$ the overlap
+matrices of a primal and a dual basis: a dual field is defined by agreeing
+with the primal one against every primal test function, which is
+$P^T S = M$ above, with their overlap matrices in the role of $P^T$. The
+paper calls these maps the discrete Hodge stars. It uses the same rule for
+the other quantities that move between the meshes: the dual mass
+$\bar\phi$ agrees with the primal one against the vertex test functions,
+and the dual mass flux solves $H \hat F^\perp = -W F$ with $W$ the
+antisymmetric TRiSK-type operator built from the averaging $R$.
+
+The scheme uses the cochain reading where this section says it is needed.
+Mass is advected on the primal mesh and potential vorticity,
+$\pi = (f + \hat\xi)/\bar\phi$ in the dual cells, on the dual mesh,
+both by a forward-in-time finite-volume scheme that reads the fluxes as
+integrals over edges. It differs from the system above in three ways.
+
+- Energy conservation is proved for the linearized equations only. The
+  nonlinear scheme is not written as a bracket in the cross pairing, and
+  the paper attributes the loss of available energy mainly to the advection
+  scheme.
+- The inverses of the overlap and mass matrices are applied with a few
+  Jacobi iterations (10 once per time step, 2 inside each Newton
+  iteration), so the stars are applied approximately, and the paper traces
+  its small energy errors in part to this.
+- The spaces are of lowest order, and the measured errors of the Laplacian
+  and Coriolis operators converge at first order in the maximum norm on
+  its meshes. On unstructured meshes $P$ has no tensor structure, so its
+  inverse is neither a Kronecker product of one-dimensional solves nor a
+  fixed polynomial.
+
+The cross-paired MGD and collocation stars are the high-order counterpart
+of this construction on structured and mapped grids.
+
+### Which solves a scheme needs
+
+Beyond second order on a mapped or bounded grid, a symmetric star cannot
+be sparse in both directions of a primal-dual pair (the limit of second
+order), so every pair has a direction that is a solve. The two kinds of
+solve differ in cost:
+
+- $P^{-1}$ is metric-free and well conditioned (condition number about 2
+  to 4): a fixed Chebyshev polynomial for the collocation stars (12 or 13
+  terms on periodic axes, 25 to 34 with walls) and banded solves along each
+  axis for MGD. It needs no Krylov iterations and no global reductions, so
+  it behaves like a wide explicit stencil.
+- $M^{-1}$ carries the metric and is a conjugate gradient solve. Mass
+  matrices are well conditioned, but the iteration count depends on the map
+  and the material.
+
+A pair has a cheap direction and an expensive one, and which is which is
+set per pair by the side that carries the metric (`HodgeOptions::sparse_from`):
+
+| star | from the side carrying the metric | to it |
+|---|---|---|
+| `Mass` | sparse $M$ | CG with $M$ |
+| `CrossPaired` | sparse $M$, then $P^{-T}$ (or $P^{-1}$) | CG with $M$ |
+| `Pam`, `Full` (uniform) | sparse stencil | a solve with the stencil |
+| collocation, metric on the dual side | point values $\tilde G$, the stencil $\tilde T$, then $S_{\mathrm{int}}^{-1}$ (a fixed polynomial) | CG with $\tilde M$ |
+| collocation, 0-forms | diagonal $M_0 = H\sqrt g$ | $M_0^{-1} P_0^T$: diagonal times sparse |
+
+The MGD and collocation stars accept either side for each pair; `Sbp`
+carries the metric on the primal side only. The 0-form stars of the
+collocation and `Sbp` stars are diagonal, so both directions of the 0-form
+pair are cheap.
+
+**Choosing the directions.** A model applies only a few stars, each in one
+direction. If the side carrying the metric is chosen per pair so that every
+direction the model applies is the cheap one, a time step needs sparse
+products and pairing solves only, with no metric-dependent solve. The
+inverse directions still exist, and the theory needs them: they give
+$\star\star = (-1)^{k(n-k)}$ and make the codifferential the adjoint of
+$d$. But the model never applies them. This works with the cross-paired
+stars, not with the mass stars alone. When two pairs carry the metric on
+different sides, the weighted numbers of one do not match the weighting
+the other expects, and the change between them is a pairing solve. That
+pairing solve is exactly what the cross-paired star contains. Mass stars
+with the metric on a single side lead instead to the finite element route,
+with $M^{-1}$ in the time step.
+
+**Maxwell in three dimensions** applies straight 2-forms to twisted
+1-forms ($b \mapsto \tilde h$) and twisted 2-forms to straight 1-forms
+($\tilde D \mapsto e$). With the MGD cross-paired stars, the metric is put
+on the primal side for the 2-form pair and on the dual side for the 1-form
+pair:
+
+$$
+\dot b = -\,d_1\,P_1^{-1} \tilde M_1\, \tilde D,
+\qquad
+\dot{\tilde D} = \tilde d\, P_2^{-T} M_2\, b - \tilde J,
+$$
+
+with $\tilde M_1$ the mass matrix of the dual 2-form basis. The energy
+$\tfrac12 \tilde D^T \tilde M_1 \tilde D + \tfrac12 b^T M_2 b$ is
+conserved exactly, by Identity 1. Gauss's law $\tilde d \tilde D =
+\tilde\rho$ holds with true dual-cell charges, and each step applies two
+sparse mass matrices and two pairing solves. The collocation stars do the
+same with point stencils: $h = \star b$ from the primal side and
+$e = \tilde\star \tilde D$ from the dual side are both explicit (point
+values, the metric stencil and fixed Chebyshev polynomials), and leapfrog
+conserves its discrete energy to round-off on periodic grids. The cost of a
+step against the metric on the primal side for both pairs (where $e$ is a
+CG solve with $M_1$), one core, optimized build,
+`examples/collocation_maxwell.cpp`:
+
+| grid, order | dual side for the 1-form pair | primal side (CG with $M_1$, Jacobi) |
+|---|---|---|
+| $12^3$, order 4 | 0.001 s | 0.004 s |
+| $16^3$, order 4 | 0.003 s | 0.011 s |
+| $24^3$, order 4 | 0.011 s | 0.038 s |
+| $16^3$, order 6 | 0.007 s | 0.026 s |
+
+The errors are the same within 30 percent (the dual side's slightly
+smaller there). With walls the collocation star loses the energy balance at
+orders 4 and 6 (its wall rows are symmetric only through the interior rows
+of the pairing, see "Metric on the dual side"); at order 2 the
+metric-averaged star with the metric on the dual side keeps it.
+
+**TRiSK-type shallow water in two dimensions** applies twisted 2-forms to
+straight 0-forms ($h \mapsto \hat h$, and the Bernoulli functions) and
+straight 1-forms to twisted 1-forms ($u \mapsto F$), plus the kinetic
+energy. With the collocation stars, $\hat h = M_0^{-1} P_0^T h$ is
+diagonal times sparse, $F = P_1^{-T} M_1[\hat h]\, u$ is sparse followed by
+a pairing solve, and the Bernoulli functions and the conjugated edge
+products of the system above need only $M_0^{-1}$ (diagonal) and $P^{-1}$.
+So that system runs with no metric-dependent solve. With the MGD stars,
+the 0-form pair carries its metric on the dual side instead.
+
+**The one explicit corner.** The diagonal 0-form stars allow high order
+with no solve at all, for problems whose only inverted star is the 0-form
+one, for example $\ddot\phi = -M_0^{-1} d_0^T M_1 d_0\, \phi$. This is what
+curvilinear summation-by-parts wave codes do. The price is the mass-star
+reading of the dual side and the lower rates at walls (3 and 4). It does
+not extend to 1-form problems such as Maxwell, whose 1-form mass matrices
+are not diagonal. Sparse reduction stars would be explicit on maps too, but
+they are not symmetric.
+
+**Which star where.** For time-dependent models whose stars are applied in
+one direction each:
+
+- Uniform periodic grids: `Pam` or `Full`. All three properties hold, and
+  the default sparse directions (source cells spanning more axes) are the
+  ones Maxwell (straight 2 to twisted 1, twisted 2 to straight 1) and
+  TRiSK-type models (twisted 2 to straight 0, straight 1 to twisted 1)
+  apply, so a step is sparse stencils only.
+- Uniform grids with walls: every symmetric choice loses order in the wall
+  rows (`Pam` and `Full` 2, or 3 on the shifted layouts with Dirichlet
+  data; `Sbp` and collocation 3 and 4 for 0-forms, 2 and 3 in the maximum
+  norm for 1-forms), so the choice follows the degree the model's accuracy
+  depends on.
+- Stretched and mapped grids: the collocation cross-paired star for
+  two-dimensional TRiSK-type models (no metric-dependent solve, the
+  cheapest high-order star to build and apply, errors 20 to 30 percent
+  above MGD). Where a pair needs the metric on the dual side, such as the
+  1-form pair of Maxwell in three dimensions, the collocation star on
+  periodic axes (explicit both ways a step needs, 3.5 to 4 times faster per
+  step than a CG solve with $M_1$), and the MGD cross-paired star with
+  walls.
+  `Pam` and `Full` fall to second order on stretched grids and throw on
+  maps.
+
+### Summary
+
+| | linear parts (d, stars, pairings) | dual-cell data | nonlinear pointwise ops on dual quantities | extra cost of cross-paired |
+|---|---|---|---|---|
+| Hodge Laplacian, primal-hosted | identical | not used, or $P^T\tilde R f$ | none | none |
+| Hodge Laplacian, dual-hosted | identical after $b = P^T\tilde f$ | needs $P^T$ | none | one $P$ application |
+| Maxwell | identical $(e,b)$ trajectory | charges and currents on dual cells need $P^T$ | none | $P$ solves per step (cheap) |
+| TSWE + Lie-derivative transport | identical skeleton | as above | **flux, PV, $s_e$, products need true values** | $P^{-T}$ on $F$, $P_1^{-1}$ on edge products |
+
+**Rule:** use the mass star for everything linear, and pay one cheap pairing solve at the boundary between the linear skeleton and the nonlinear pointwise operations. Energy, mass and Casimir identities are exact either way. The choice of star only decides whether the nonlinear terms see true integrals (order $p+1$) or weighted numbers (order 2).
 
 ## References
 

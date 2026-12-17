@@ -7,6 +7,7 @@
 #include "declib/core/error.hpp"
 #include "declib/forms/form_type.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
+#include "declib/operators/composed.hpp"
 #include "declib/operators/hodge_star.hpp"
 #include "detail/diagonal.hpp"
 #include "detail/petsc.hpp"
@@ -96,6 +97,8 @@ DECLIB_UNARY(Sinh, Kokkos::sinh(x), Kokkos::cosh(x))
 DECLIB_UNARY(Cosh, Kokkos::cosh(x), Kokkos::sinh(x))
 DECLIB_UNARY(Tanh, Kokkos::tanh(x), Scalar(1) - Kokkos::tanh(x) * Kokkos::tanh(x))
 DECLIB_UNARY(Abs, Kokkos::abs(x), x >= Scalar(0) ? Scalar(1) : Scalar(-1))
+DECLIB_UNARY(Sign, x >= Scalar(0) ? Scalar(1) : Scalar(-1), ((void)x, Scalar(0)))
+DECLIB_UNARY(Step, x >= Scalar(0) ? Scalar(1) : Scalar(0), ((void)x, Scalar(0)))
 
 #undef DECLIB_UNARY
 
@@ -159,6 +162,8 @@ const char* function_name(PointwiseFunction f)
     case PointwiseFunction::Cosh: return "cosh";
     case PointwiseFunction::Tanh: return "tanh";
     case PointwiseFunction::Abs: return "abs";
+    case PointwiseFunction::Sign: return "sign";
+    case PointwiseFunction::Step: return "step";
     }
     return "pointwise";
 }
@@ -317,6 +322,8 @@ KOKKOS_INLINE_FUNCTION void unary_eval(int code, Scalar x, Scalar& f, Scalar& df
         DECLIB_CASE(Cosh)
         DECLIB_CASE(Tanh)
         DECLIB_CASE(Abs)
+        DECLIB_CASE(Sign)
+        DECLIB_CASE(Step)
 #undef DECLIB_CASE
     default: f = df = Scalar(0); break;
     }
@@ -506,6 +513,8 @@ std::shared_ptr<const detail::PointwiseKernel> builtin_kernel(PointwiseFunction 
     case PointwiseFunction::Cosh: k = unary<CoshF, CoshD>(); break;
     case PointwiseFunction::Tanh: k = unary<TanhF, TanhD>(); break;
     case PointwiseFunction::Abs: k = unary<AbsF, AbsD>(); break;
+    case PointwiseFunction::Sign: k = unary<SignF, SignD>(); break;
+    case PointwiseFunction::Step: k = unary<StepF, StepD>(); break;
     }
     if (!k) throw Error("PointwiseMap::create: unknown function");
     return k;
@@ -576,9 +585,41 @@ void PointwiseMap::apply_jacobian(const Form& x, const Form& v, Form& y) const
     DECLIB_PETSC(VecPointwiseMult(y.global_vec(), d.global_vec(), v.global_vec()));
 }
 
+DerivativeQuality PointwiseMap::differentiability(int order) const noexcept
+{
+    if (order <= 0) return DerivativeQuality::Exact;
+    using F = PointwiseFunction;
+    if (builtin_ == static_cast<int>(F::Abs) || builtin_ == static_cast<int>(F::Sign) ||
+        builtin_ == static_cast<int>(F::Step))
+        return DerivativeQuality::Piecewise;
+    if (builtin_ >= 0 || builtin_ == -2 || order == 1) return DerivativeQuality::Exact;
+    return derivative_ ? derivative_->differentiability(order - 1) : DerivativeQuality::None;
+}
+
 void PointwiseMap::apply_jacobian_transpose(const Form& x, const Form& w, Form& z) const
 {
     apply_jacobian(x, w, z);
+}
+
+bool PointwiseMap::has_second_derivative() const noexcept
+{
+    const DerivativeQuality q = differentiability(2);
+    return q == DerivativeQuality::Exact || q == DerivativeQuality::Piecewise;
+}
+
+void PointwiseMap::apply_second_derivative(const Form& x, const Form& v1, const Form& v2, Form& y) const
+{
+    if (!has_second_derivative()) throw TypeError(name_ + ": no second derivative (no derivative_map())");
+    if (!graph_) {
+        const Expr a = Expr::argument(space_, "x");
+        graph_ = ComposedOperator::create((*this)(a), {a}, name_);
+    }
+    graph_->apply_second_derivative(x, v1, v2, y, Linearization::Piecewise);
+}
+
+void PointwiseMap::apply_second_derivative_transpose(const Form& x, const Form& v, const Form& w, Form& z) const
+{
+    apply_second_derivative(x, v, w, z);
 }
 
 // ---------------------------------------------------------------- PointwiseBinaryMap
@@ -717,6 +758,8 @@ Form sinh(const Form& x) { return unary_of(x, PointwiseFunction::Sinh); }
 Form cosh(const Form& x) { return unary_of(x, PointwiseFunction::Cosh); }
 Form tanh(const Form& x) { return unary_of(x, PointwiseFunction::Tanh); }
 Form abs(const Form& x) { return unary_of(x, PointwiseFunction::Abs); }
+Form sign(const Form& x) { return unary_of(x, PointwiseFunction::Sign); }
+Form step(const Form& x) { return unary_of(x, PointwiseFunction::Step); }
 
 Form pow(const Form& x, Real p) { return (*PointwiseMap::power(x.space_ptr(), p))(x); }
 Form pow(const Form& x, const Form& y) { return binary_of(x, y, PointwiseBinary::Power); }
@@ -763,6 +806,8 @@ Form sinh(const Form& x) { return unary_of(x, PointwiseFunction::Sinh); }
 Form cosh(const Form& x) { return unary_of(x, PointwiseFunction::Cosh); }
 Form tanh(const Form& x) { return unary_of(x, PointwiseFunction::Tanh); }
 Form abs(const Form& x) { return unary_of(x, PointwiseFunction::Abs); }
+Form sign(const Form& x) { return unary_of(x, PointwiseFunction::Sign); }
+Form step(const Form& x) { return unary_of(x, PointwiseFunction::Step); }
 
 Form pow(const Form& x, Real p) { return (*PointwiseMap::power_on_values(x.space_ptr(), p))(x); }
 Form pow(const Form& x, const Form& y) { return binary_of(x, y, PointwiseBinary::Power); }

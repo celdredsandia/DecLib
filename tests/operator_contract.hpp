@@ -9,6 +9,8 @@
 // check_nonlinear_contract() in test_contract.cpp.
 #pragma once
 
+#include <cmath>
+#include <span>
 #include <string>
 
 #include "common.hpp"
@@ -43,10 +45,151 @@ inline Real mat_norm(Mat A)
     return r;
 }
 
+// Taylor test: |f(h) - f(0) - h d|_inf = O(h^2), the remainder dropping by about 4 when h halves (or
+// sitting at round-off for maps linear in h). f(h, out) evaluates at step h into out.
+inline void expect_taylor(const std::function<void(Real, Form&)>& f, const Form& d, Real step, const char* what)
+{
+    Form f0 = d.space_ptr()->zeros();
+    f(0, f0);
+    Real prev = -1;
+    int quadratic = 0;
+    for (Real h = step; h > step / 100; h /= 2) {
+        Form fp = d.space_ptr()->zeros();
+        f(h, fp);
+        fp.axpy(-1, f0).axpy(-h, d);
+        const Real r = fp.norm_max();
+        if (r < 1e-12 * std::max<Real>(1, f0.norm_max())) {
+            ++quadratic;
+        } else if (prev > 0 && prev / r > 3.5) {
+            ++quadratic;
+        }
+        prev = r;
+    }
+    EXPECT_GE(quadratic, 4) << what;
+}
+
+// Remainders of a Taylor test that fall by about 4 per halving (or sit below floor) in all but one step.
+inline void expect_quadratic(const std::vector<Real>& r, Real floor, const char* what)
+{
+    int quadratic = 0;
+    for (std::size_t i = 1; i < r.size(); ++i)
+        if (r[i] < floor || r[i - 1] / r[i] > 3.5) ++quadratic;
+    std::string list;
+    for (Real ri : r) list += " " + std::to_string(ri);
+    EXPECT_GE(quadratic, static_cast<int>(r.size()) - 2) << what << ", remainders" << list << ", floor " << floor;
+}
+
 } // namespace detail
 
 // Action, shell, assembled matrix, matrix-free and assembled transposes,
 // assemble_transpose(), assemble_into() and the pairing adjoint agree.
+namespace detail {
+
+// Deterministic pseudo-random values (not drawn from random_form(), whose stream the other checks share).
+inline void fill_pattern(Form& f, Real phase)
+{
+    PetscInt lo, hi;
+    VecGetOwnershipRange(f.global_vec(), &lo, &hi);
+    PetscScalar* a;
+    VecGetArray(f.global_vec(), &a);
+    for (PetscInt i = lo; i < hi; ++i) a[i - lo] = std::sin(Real(1.37) * Real(i) + phase);
+    VecRestoreArray(f.global_vec(), &a);
+}
+
+// Whether forms of V can carry data (cells outside the domain): a domain space of a grid with a wall.
+inline bool has_data_cells(const FormSpace& V)
+{
+    if (V.is_boundary()) return false;
+    PetscBool stag = PETSC_FALSE;
+    PetscObjectTypeCompare(reinterpret_cast<PetscObject>(V.dm()), DMSTAG, &stag);
+    if (!stag) return false;
+    DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    DMStagGetBoundaryTypes(V.dm(), &bt[0], &bt[1], &bt[2]);
+    for (int a = 0; a < V.manifold().dimension(); ++a)
+        if (bt[a] != DM_BOUNDARY_PERIODIC) return true;
+    return false;
+}
+
+// Give f natural boundary data (dual-hosted forms); false if it cannot take them.
+inline bool give_natural_data(Form& f, Real phase)
+{
+    if (!has_data_cells(f.space()) || f.space().cells().complex != Complex::Dual) return false;
+    if (f.space().type().degree >= f.space().manifold().dimension()) return false; // no boundary space
+    Form g = f.space().boundary_space()->zeros();
+    fill_pattern(g, phase);
+    f.set_boundary_values(g);
+    return true;
+}
+
+// Give f exterior values; false if it cannot take them.
+inline bool give_exterior_values(Form& f, Real phase)
+{
+    if (!has_data_cells(f.space())) return false;
+    try {
+        f.set_exterior_values(
+            [phase](std::span<const Real> x, std::span<Scalar> o) {
+                Real s = phase;
+                for (std::size_t a = 0; a < x.size(); ++a) s += Real(0.7 + 0.4 * a) * x[a];
+                for (std::size_t c = 0; c < o.size(); ++c) o[c] = std::sin(s + Real(c));
+            },
+            FieldKind::Components);
+    } catch (const TypeError&) {
+        return false;
+    }
+    return true;
+}
+
+// <a, b> with the data parts.
+inline Scalar full_dot(const Form& a, const Form& b) { return dot(a, b) + a.data_dot(b); }
+
+// a - b with the data parts.
+inline Form full_diff(const Form& a, const Form& b)
+{
+    Form d = a.copy();
+    d.axpy(-1, b);
+    d.add_data(-1, b);
+    return d;
+}
+
+inline Real full_norm(const Form& a) { return std::sqrt(std::max<Real>(0, PetscRealPart(full_dot(a, a)))); }
+
+// The data contract of a linear operator: it states what it reads and
+// writes, and when it has_data_transpose(), its transpose is the transpose
+// with the data parts.
+inline void check_data_contract(const OpPtr& A, const Form& x, const Form& w, Real tol)
+{
+    const Form y0 = (*A)(x);
+    const Real ys = std::max<Real>(1, full_norm(y0));
+    EXPECT_TRUE(!y0.has_boundary_values() || A->writes_boundary_data()) << "writes natural data without saying so";
+    EXPECT_TRUE(!y0.has_exterior_values() || A->writes_exterior_values()) << "writes exterior values without saying so";
+    Form xn = x.copy(), xe = x.copy();
+    const bool nat = give_natural_data(xn, 0.3);
+    const bool ext = give_exterior_values(xe, 0.9);
+    if (nat)
+        EXPECT_TRUE(full_norm(full_diff((*A)(xn), y0)) <= tol * ys || A->reads_boundary_data())
+            << "reads natural boundary data without saying so";
+    if (ext)
+        EXPECT_TRUE(full_norm(full_diff((*A)(xe), y0)) <= tol * ys || A->reads_exterior_values())
+            << "reads exterior values without saying so";
+    if (!A->has_data_transpose() || !(nat || ext || A->writes_boundary_data() || A->writes_exterior_values())) return;
+    // <A x, w> = <x, A^T w> with the data parts on both sides.
+    Form xd = x.copy();
+    give_natural_data(xd, 0.3);
+    give_exterior_values(xd, 0.9);
+    Form wd = w.copy();
+    if (A->writes_boundary_data()) give_natural_data(wd, 1.1);
+    if (A->writes_exterior_values()) give_exterior_values(wd, 1.7);
+    const Form yd = (*A)(xd);
+    Form z = A->domain()->zeros();
+    A->apply_transpose(wd, z);
+    const Scalar lhs = full_dot(yd, wd), rhs = full_dot(xd, z);
+    EXPECT_NEAR(PetscRealPart(lhs), PetscRealPart(rhs),
+                tol * std::max<Real>(1, full_norm(yd) * full_norm(wd) + full_norm(xd) * full_norm(z)))
+        << "transpose with the data parts";
+}
+
+} // namespace detail
+
 inline void check_linear_contract(const OpPtr& A, const std::string& what, ContractOptions o = {})
 {
     SCOPED_TRACE(what + " (" + A->name() + ")");
@@ -70,6 +213,8 @@ inline void check_linear_contract(const OpPtr& A, const std::string& what, Contr
     MatMultTranspose(S, w.global_vec(), zsh.global_vec());
     EXPECT_LT(diff_max(z, zsh), o.tol * std::max<Real>(1, z.norm_max())) << "shell transpose";
     MatDestroy(&S);
+
+    detail::check_data_contract(A, x, w, o.tol);
 
     if (o.assembled) {
         Mat M = A->assemble();
@@ -159,28 +304,165 @@ inline void check_nonlinear_contract(const NonlinearOperator& F, const Form& x, 
     F.apply_jacobian_transpose(x, w, jt2);
     EXPECT_LT(diff_max(jt, jt2), o.tol * std::max<Real>(1, jt.norm_max())) << "apply_jacobian_transpose";
 
-    if (!F.has_exact_jacobian()) return;
-    // |F(x + h v) - F(x) - h J v| = O(h^2): the remainder drops by about 4
-    // when h halves (or sits at round-off for operators linear in x).
-    Form f0 = F.range()->zeros();
-    F.apply(x, f0);
-    Real prev = -1;
-    int quadratic = 0;
-    for (Real h = o.taylor_step; h > o.taylor_step / 100; h /= 2) {
-        Form xp = x.copy();
-        xp.axpy(h, v);
-        Form fp = F.range()->zeros();
-        F.apply(xp, fp);
-        fp.axpy(-1, f0).axpy(-h, jv);
-        const Real r = fp.norm_max();
-        if (r < 1e-12 * std::max<Real>(1, f0.norm_max())) {
-            ++quadratic;
-        } else if (prev > 0 && prev / r > 3.5) {
-            ++quadratic;
-        }
-        prev = r;
+    // check_adjoint() is relative to |J v| |w| + |v| |J^T w|; with the floor of the other checks, for
+    // Jacobians that vanish up to round-off (the centered transport of an advected density).
+    const Real scale = jv.norm2() * w.norm2() + v.norm2() * jt.norm2();
+    EXPECT_LT(check_adjoint(*J, v, w) * scale, o.tol * std::max<Real>(1, scale)) << "check_adjoint";
+
+    // The declared quality agrees with the Jacobians on offer; the active-branch Jacobian keeps the contract.
+    const DerivativeQuality q = F.differentiability(1);
+    if (F.has_exact_jacobian()) {
+        EXPECT_TRUE(q == DerivativeQuality::Exact || q == DerivativeQuality::Piecewise) << to_string(q);
+    } else if (F.has_piecewise_jacobian()) {
+        EXPECT_EQ(q, DerivativeQuality::Piecewise) << to_string(q);
+        check_linear_contract(F.piecewise_jacobian(x), what + " piecewise Jacobian", o);
+    } else {
+        EXPECT_TRUE(q == DerivativeQuality::Approximate || q == DerivativeQuality::None) << to_string(q);
+        EXPECT_THROW((void)F.piecewise_jacobian(x), TypeError);
     }
-    EXPECT_GE(quadratic, 4) << "Taylor test";
+    EXPECT_EQ(F.differentiability(0), DerivativeQuality::Exact);
+
+    // Second derivatives where the operator declares them: the symmetry of the second-order adjoint product
+    // and its agreement with apply_second_derivative(), and where they are exact a Taylor test (active
+    // branches of the piecewise-smooth rules switch along random steps, as for the first order); else they
+    // throw.
+    const DerivativeQuality q2 = F.differentiability(2);
+    if (F.has_second_derivative()) {
+        EXPECT_TRUE(q2 == DerivativeQuality::Exact || q2 == DerivativeQuality::Piecewise) << to_string(q2);
+        const Form u = random_form(F.domain());
+        // Steps a tenth of those of the first order: the remainders of the second order hold third derivatives
+        // (of the reconstruction weights: large for small epsilons and random data).
+        const auto r = check_second_derivative(F, x, v, u, w, o.taylor_step / 10, 6,
+                                               F.has_exact_jacobian() ? Linearization::Exact : Linearization::Piecewise);
+        if (q2 == DerivativeQuality::Exact)
+            detail::expect_quadratic(r.remainders, 1e-11 * std::max<Real>(1, jt.norm_max()),
+                                     "second-derivative Taylor test");
+        EXPECT_LT(r.symmetry, o.tol) << "second-derivative symmetry";
+    } else {
+        EXPECT_TRUE(q2 == DerivativeQuality::Approximate || q2 == DerivativeQuality::None) << to_string(q2);
+        Form y2 = F.range()->zeros();
+        EXPECT_THROW(F.apply_second_derivative(x, v, v, y2), TypeError);
+    }
+
+    if (!F.has_exact_jacobian()) return;
+    // |F(x + h v) - F(x) - h J v| = O(h^2).
+    detail::expect_taylor(
+        [&](Real h, Form& out) {
+            Form xp = x.copy();
+            xp.axpy(h, v);
+            F.apply(xp, out);
+        },
+        jv, o.taylor_step, "Taylor test");
+}
+
+// A bilinear (or partly nonlinear) operator B(a, b) at (a, b): the partial operators fix_left(a) and
+// fix_right(b) where B is linear in the other argument, their agreement with the action and with the
+// partial transposes transpose_right(B) and transpose_left(B); in an argument B is nonlinear in, the
+// exact, active-branch and approximate Jacobians through check_linear_contract(), the declared
+// differentiability, and a Taylor test of the exact Jacobian.
+inline void check_bilinear_contract(const BilinearPtr& B, const Form& a, const Form& b, const std::string& what,
+                                    ContractOptions o = {})
+{
+    SCOPED_TRACE(what + " (" + B->name() + ")");
+    const Form c = (*B)(a, b);
+    const Real cs = std::max<Real>(1, c.norm_max());
+    const Form w = random_form(B->range());
+    if (B->is_linear_in_right()) {
+        const OpPtr L = B->fix_left(a);
+        check_linear_contract(L, what + " fix_left", o);
+        const Form c2 = (*L)(b);
+        EXPECT_LT(diff_max(c, c2), o.tol * cs) << "fix_left action";
+        Form z = B->right()->zeros();
+        L->apply_transpose(w, z);
+        const Form z2 = (*transpose_right(B))(a, w);
+        EXPECT_LT(diff_max(z, z2), o.tol * std::max<Real>(1, z.norm_max())) << "transpose_right";
+        EXPECT_LT(check_adjoint(*L, b, w), o.tol) << "check_adjoint fix_left";
+    }
+    if (B->is_linear_in_left()) {
+        const OpPtr R = B->fix_right(b);
+        check_linear_contract(R, what + " fix_right", o);
+        const Form c2 = (*R)(a);
+        EXPECT_LT(diff_max(c, c2), o.tol * cs) << "fix_right action";
+        Form z = B->left()->zeros();
+        R->apply_transpose(w, z);
+        const Form z2 = (*transpose_left(B))(b, w);
+        EXPECT_LT(diff_max(z, z2), o.tol * std::max<Real>(1, z.norm_max())) << "transpose_left";
+        EXPECT_LT(check_adjoint(*R, a, w), o.tol) << "check_adjoint fix_right";
+    }
+    for (int side = 0; side < 2; ++side) {
+        const bool left = side == 0;
+        const char* name = left ? " left" : " right";
+        const bool exact = left ? B->has_exact_jacobian_left() : B->has_exact_jacobian_right();
+        const bool piecewise = left ? B->has_piecewise_jacobian_left() : B->has_piecewise_jacobian_right();
+        const bool approximate = left ? B->has_approximate_jacobian_left() : B->has_approximate_jacobian_right();
+        EXPECT_EQ(B->differentiability(side, 1), quality_of(exact, piecewise, approximate)) << name;
+        if (left ? B->is_linear_in_left() : B->is_linear_in_right()) continue;
+        if (exact) {
+            const OpPtr J = left ? B->exact_jacobian_left(a, b) : B->exact_jacobian_right(a, b);
+            check_linear_contract(J, what + name + " Jacobian", o);
+            const Form v = random_form(left ? B->left() : B->right());
+            const Form jv = (*J)(v);
+            detail::expect_taylor(
+                [&](Real h, Form& out) {
+                    Form p = (left ? a : b).copy();
+                    p.axpy(h, v);
+                    B->apply(left ? p : a, left ? b : p, out);
+                },
+                jv, o.taylor_step, "Taylor test");
+        } else if (piecewise) {
+            check_linear_contract(left ? B->piecewise_jacobian_left(a, b) : B->piecewise_jacobian_right(a, b),
+                                  what + name + " piecewise Jacobian", o);
+        } else {
+            EXPECT_THROW((void)(left ? B->piecewise_jacobian_left(a, b) : B->piecewise_jacobian_right(a, b)),
+                         TypeError);
+        }
+        if (approximate)
+            check_linear_contract(left ? B->approximate_jacobian_left(a, b) : B->approximate_jacobian_right(a, b),
+                                  what + name + " approximate Jacobian", o);
+    }
+    // Second derivatives of an operator nonlinear in an argument, where it declares them: the symmetry of the
+    // pair, the second-order adjoint and, where both first derivatives are exact, a Taylor test of the first
+    // derivative in t along s (pairs with the vector field of an interior product need forms without
+    // exterior values).
+    if (B->is_linear_in_left() && B->is_linear_in_right()) return;
+    const bool data = a.has_exterior_values() || b.has_exterior_values();
+    const SpacePtr sp[2] = {B->left(), B->right()};
+    for (int s = 0; s < 2; ++s)
+        for (int t = 0; t < 2; ++t) {
+            if (!B->has_second_derivative(s, t) || (data && (s == 0 || t == 0))) continue;
+            SCOPED_TRACE(what + " second derivative " + std::to_string(s) + ", " + std::to_string(t));
+            const Form v = random_form(sp[s]), u = random_form(sp[t]);
+            Form y = B->range()->zeros();
+            B->apply_second_derivative(s, t, a, b, v, u, y);
+            // w^T D2 B[v, u] three ways: from the action, and from the second-order adjoints along v and along
+            // u (relative to the sizes of the adjoints, as check_second_derivative() measures the symmetry:
+            // second derivatives of the weights cancel large terms).
+            Form z = sp[t]->zeros(), z2 = sp[s]->zeros();
+            B->apply_second_derivative_transpose(s, t, a, b, v, w, z);
+            B->apply_second_derivative_transpose(t, s, a, b, u, w, z2);
+            const Real scale = z.norm2() * u.norm2() + z2.norm2() * v.norm2() + y.norm2() * w.norm2();
+            EXPECT_LT(std::abs(dot(z, u) - dot(z2, v)), o.tol * std::max<Real>(1, scale)) << "symmetry";
+            EXPECT_LT(std::abs(dot(y, w) - dot(z, u)), o.tol * std::max<Real>(1, scale)) << "second-order adjoint";
+            // The Taylor test where both first derivatives are exact (active branches can switch along v).
+            if (B->differentiability(s, 1) != DerivativeQuality::Exact ||
+                B->differentiability(t, 1) != DerivativeQuality::Exact)
+                continue;
+            detail::expect_taylor(
+                [&](Real h, Form& out) {
+                    Form ap = a.copy(), bp = b.copy();
+                    (s == 0 ? ap : bp).axpy(h, v);
+                    const OpPtr J = t == 0 ? B->piecewise_jacobian_left(ap, bp) : B->piecewise_jacobian_right(ap, bp);
+                    J->apply(u, out);
+                },
+                y, o.taylor_step / 10, "second-derivative Taylor test");
+        }
+    for (int side = 0; side < 2; ++side) {
+        const DerivativeQuality q2 = B->differentiability(side, 2);
+        if (B->has_second_derivative(side, side) && B->has_second_derivative(0, 1))
+            EXPECT_TRUE(q2 == DerivativeQuality::Exact || q2 == DerivativeQuality::Piecewise) << to_string(q2);
+        else
+            EXPECT_EQ(q2, DerivativeQuality::None) << side;
+    }
 }
 
 // ---------------------------------------------------------------- block operators

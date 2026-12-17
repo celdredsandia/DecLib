@@ -63,11 +63,19 @@ __all__ = [
     "Expr",
     "ComposedOperator",
     "ComposedFunctional",
+    "DerivativeQuality",
     "Linearization",
+    "NaryOperator",
     "ScalarExpr",
     "Structure",
     "adjoint",
     "boundary_inner",
+    "check_adjoint",
+    "check_second_derivative",
+    "constrained_residual",
+    "derivative_quality",
+    "essential_data",
+    "frozen_apply",
     "boundary_pair",
     "integral",
     "inner",
@@ -75,7 +83,9 @@ __all__ = [
     "min_of",
     "pair",
     "sum_of",
+    "component",
     "tangent",
+    "impose_inflow",
     "with_boundary_values",
     "with_essential_values",
     "with_exterior_values",
@@ -92,6 +102,22 @@ class Linearization(enum.Enum):
     """The operator's cheaper linearization (for example the frozen WENO weights)."""
     FROZEN = "frozen"
     """The derivative of the node is dropped in approximate Jacobians."""
+    PIECEWISE = "piecewise"
+    """The true derivative where a node has one, else the derivative of the active branch of a
+    piecewise-smooth node (abs, min, max, limiters, sharp TENO); ``TypeError`` where neither exists."""
+
+
+class DerivativeQuality(enum.Enum):
+    """How good a derivative is; mirror of :cpp:enum:`declib::DerivativeQuality`, ordered from best to worst."""
+
+    EXACT = "exact"
+    """The true derivative."""
+    PIECEWISE = "piecewise"
+    """The derivative of the active branch of a piecewise-smooth map (exact away from its switches)."""
+    APPROXIMATE = "approximate"
+    """An approximation (frozen weights, a dropped term)."""
+    NONE = "none"
+    """No derivative of this order."""
 
 
 class Structure(enum.Enum):
@@ -261,6 +287,130 @@ def _forms(x: Form | Sequence[Form]) -> list[Form]:
     return [x] if isinstance(x, Form) else list(x)
 
 
+class NaryOperator:
+    """A node of any number of inputs, :math:`y = G(x_0, x_1, \\dots)`, implemented in Python.
+
+    Mirror of :cpp:class:`declib::NaryOperator`. Subclass it, set :attr:`inputs` and :attr:`range`,
+    and implement :meth:`apply` and :meth:`derivative`; calling an instance on one
+    :class:`Expr` per input builds a node of a composed operator, called back from C++ with
+    forms that borrow the graph's values (keep no reference to them).
+
+    Its derivative graphs (:func:`tangent`, :func:`adjoint`, Jacobians of a
+    :class:`ComposedOperator`) are exact where :meth:`derivative` is. They can be differentiated
+    again when the node is linear in the inputs involved (the defaults below) or when the subclass
+    implements :meth:`apply_second_derivative` and :meth:`apply_second_derivative_transpose` (and
+    :meth:`has_second_derivative` when only some pairs of inputs have one).
+    """
+
+    inputs: Sequence[FormSpace]
+    """Spaces of the inputs, in order."""
+    range: FormSpace
+    """Space of the output."""
+
+    @property
+    def name(self) -> str:
+        """Name used in error messages (the class name by default)."""
+        return type(self).__name__
+
+    @property
+    def num_inputs(self) -> int:
+        """Number of inputs."""
+        return len(self.inputs)
+
+    def apply(self, x: Sequence[Form], y: Form) -> None:
+        """Compute :math:`y = G(x_0, x_1, \\dots)`."""
+        raise NotImplementedError
+
+    def derivative(self, s: int, x: Sequence[Form]) -> LinearOperator:
+        """:math:`\\partial G / \\partial x_s` at ``x``, from ``inputs[s]`` to :attr:`range`, holding ``x`` by reference."""
+        raise NotImplementedError
+
+    def approximate_derivative(self, s: int, x: Sequence[Form]) -> LinearOperator:
+        """A cheaper derivative for preconditioning; defaults to :meth:`derivative`."""
+        return self.derivative(s, x)
+
+    def is_linear_in(self, s: int) -> bool:
+        """Whether :math:`G` is linear in input ``s`` (default ``False``)."""
+        return False
+
+    @property
+    def is_linear(self) -> bool:
+        """Whether :math:`G` is linear in all its inputs together (default ``False``)."""
+        return False
+
+    def depends_on(self, s: int) -> bool:
+        """Whether :math:`G` reads input ``s`` (default ``True``)."""
+        return True
+
+    def has_exact_derivative(self, s: int) -> bool:
+        """Whether :meth:`derivative` is exact for input ``s`` (default ``True``)."""
+        return True
+
+    def has_approximate_derivative(self, s: int) -> bool:
+        """Whether :meth:`approximate_derivative` is available for input ``s`` (default ``True``)."""
+        return True
+
+    def has_second_derivative(self, s: int, t: int) -> bool:
+        """Whether the second derivatives in inputs ``s`` and ``t`` are available; symmetric in ``s`` and ``t``.
+
+        Default: true when a subclass implements :meth:`apply_second_derivative`; otherwise as
+        :cpp:func:`declib::NaryOperator::has_second_derivative`: an input the node does not read, a
+        linear node, an input it is linear in with ``s == t`` (all zero), or two inputs it is linear
+        in (the node with the two directions).
+        """
+        if self._custom_second():
+            return True
+        return self._default_second(s, t) is not None
+
+    def apply_second_derivative(self, s: int, t: int, x: Sequence[Form], v: Form, u: Form, y: Form) -> None:
+        """:math:`y = \\partial^2 G / \\partial x_s \\partial x_t\\, (x)[v, u]`: ``v`` in ``inputs[s]``, ``u`` in ``inputs[t]``."""
+        kind = self._require_second(s, t)
+        if kind == "zero":
+            y.fill(0.0)
+            return
+        xs = list(x)
+        xs[s], xs[t] = v, u
+        self.apply(xs, y)
+
+    def apply_second_derivative_transpose(self, s: int, t: int, x: Sequence[Form], v: Form, w: Form,
+                                          z: Form) -> None:
+        """:math:`z = (\\partial_t \\partial_s G(x)[v])^T w` in ``inputs[t]``: ``v`` in ``inputs[s]``, ``w`` in :attr:`range`."""
+        kind = self._require_second(s, t)
+        if kind == "zero":
+            z.fill(0.0)
+            return
+        xs = list(x)
+        xs[s] = v
+        self.derivative(t, xs).apply_transpose(w, z)
+
+    def __call__(self, *inputs: Expr) -> Expr:
+        """The node :math:`G(x_0, x_1, \\dots)` of one :class:`Expr` per input."""
+        if len(inputs) != self.num_inputs:
+            raise TypeError(f"{self.name}: expected {self.num_inputs} inputs, got {len(inputs)}")
+        refs = (self,)
+        for e in inputs:
+            refs = refs + e._refs
+        node = _core.Expr.python_nary(self, [V._impl for V in self.inputs], self.range._impl,
+                                      self._custom_second(), [e._impl for e in inputs])
+        return Expr._make(node, self.range, refs)
+
+    def _custom_second(self) -> bool:
+        return type(self).apply_second_derivative is not NaryOperator.apply_second_derivative
+
+    def _default_second(self, s: int, t: int) -> str | None:
+        if not self.depends_on(s) or not self.depends_on(t) or self.is_linear:
+            return "zero"
+        if s == t:
+            return "zero" if self.is_linear_in(s) else None
+        return "bilinear" if self.is_linear_in(s) and self.is_linear_in(t) else None
+
+    def _require_second(self, s: int, t: int) -> str:
+        kind = self._default_second(s, t)
+        if kind is None:
+            raise TypeError(f"{self.name}: no second derivative in inputs {s} and {t}")
+        return kind
+
+
 class ComposedOperator:
     """An operator given by an expression of other operators.
 
@@ -300,8 +450,84 @@ class ComposedOperator:
         self.range = self.ranges[0]
         """Space of the (first) output."""
         self._outputs = outputs
+        self._arguments = list(arguments)
         self._domain_space = None
         self._range_space = None
+        self._derived = {}
+
+    @classmethod
+    def _derived_from(cls, G: ComposedOperator, impl, domains, ranges) -> ComposedOperator:
+        out = cls.__new__(cls)
+        out._impl, out.domains, out.ranges = impl, tuple(domains), tuple(ranges)
+        out.range = out.ranges[0]
+        out._outputs, out._arguments, out._parent = [], [], G
+        out._domain_space = out._range_space = None
+        out._derived = {}
+        return out
+
+    @property
+    def output_expressions(self) -> list[Expr]:
+        """The outputs as expressions; see :cpp:func:`declib::ComposedOperator::output_expressions`."""
+        return list(self._outputs)
+
+    @property
+    def argument_expressions(self) -> list[Expr]:
+        """The arguments as expressions; see :cpp:func:`declib::ComposedOperator::argument_expressions`."""
+        return list(self._arguments)
+
+    def derivative_quality(self, order: int = 1) -> DerivativeQuality:
+        """The quality of the derivatives of order ``order`` with respect to the arguments.
+
+        The weakest node on the paths from the arguments to the outputs; order 2 and above from the
+        derivative graphs. See :cpp:func:`declib::ComposedOperator::derivative_quality`.
+        """
+        return DerivativeQuality(self._impl.derivative_quality(order))
+
+    def _derived_operator(self, which: int, leaves, kind: Linearization) -> ComposedOperator:
+        leaves = list(self._arguments if leaves is None else leaves)
+        key = (which, kind, tuple(id(l) for l in leaves))
+        if key not in self._derived:
+            impl = self._impl.derived_operator(which, [l._impl for l in leaves], kind.value)
+            spaces = [l.space for l in leaves]
+            if which == 0:
+                domains, ranges = list(self.domains) + spaces, self.ranges
+            elif which == 1:
+                domains, ranges = list(self.domains) + list(self.ranges), spaces
+            else:
+                domains = list(self.domains) + spaces + 2 * list(self.ranges)
+                ranges = spaces
+            self._derived[key] = (leaves, ComposedOperator._derived_from(self, impl, domains, ranges))
+        return self._derived[key][1]
+
+    def tangent_operator(self, leaves: Sequence[Expr] | None = None,
+                         kind: Linearization = Linearization.EXACT) -> ComposedOperator:
+        """The tangent operator :math:`(x, \\dot z) \\mapsto \\sum_l \\partial G_i / \\partial z_l\\, \\dot z_l`.
+
+        Its arguments are those of this operator followed by one direction per leaf (default: the
+        arguments); its outputs are the tangents of the outputs. Kept for later calls. See
+        :cpp:func:`declib::ComposedOperator::tangent_operator`.
+        """
+        return self._derived_operator(0, leaves, kind)
+
+    def adjoint_operator(self, leaves: Sequence[Expr] | None = None,
+                         kind: Linearization = Linearization.EXACT) -> ComposedOperator:
+        """The adjoint operator :math:`(x, w) \\mapsto \\sum_i (\\partial G_i / \\partial z_l)^T w_i`.
+
+        Its arguments are those of this operator followed by one weight per output; its outputs are one
+        coefficient covector per leaf (default: the arguments). See
+        :cpp:func:`declib::ComposedOperator::adjoint_operator`.
+        """
+        return self._derived_operator(1, leaves, kind)
+
+    def second_order_adjoint_operator(self, leaves: Sequence[Expr] | None = None,
+                                      kind: Linearization = Linearization.EXACT) -> ComposedOperator:
+        """The second-order adjoint :math:`(x, \\dot z, w, \\dot w) \\mapsto DG^T \\dot w + (D^2 G[\\dot z])^T w`.
+
+        Its arguments are those of this operator, one direction per leaf, one weight per output and one
+        direction of each weight; its outputs are one covector per leaf. With :math:`\\dot w = 0` it is the
+        vector-Hessian-vector product. See :cpp:func:`declib::ComposedOperator::second_order_adjoint_operator`.
+        """
+        return self._derived_operator(2, leaves, kind)
 
     @property
     def num_outputs(self) -> int:
@@ -352,6 +578,15 @@ class ComposedOperator:
     def has_exact_jacobian(self) -> bool:
         """Whether every node that depends on an argument has an exact derivative."""
         return self._impl.has_exact_jacobian()
+
+    @property
+    def has_dense_jacobian(self) -> bool:
+        """Whether a node has an exact derivative that is dense once assembled.
+
+        The approximate linearization keeps the approximate derivative of such nodes, so it stays sparse.
+        See :cpp:func:`declib::ComposedOperator::has_dense_jacobian`.
+        """
+        return self._impl.has_dense_jacobian()
 
     def apply(self, x: Form | Sequence[Form] | MultiForm, y: Form | MultiForm) -> None:
         """Compute :math:`y = G(x_0, x_1, \\dots)`.
@@ -423,6 +658,33 @@ class ComposedOperator:
         zs = _forms(z) if isinstance(z, Form) else list(z)
         self._impl.apply_jacobian_transpose([f._impl for f in _forms(x)], w._impl,
                                             [None if f is None else f._impl for f in zs], kind.value)
+
+    def apply_second_derivative(self, x: Form | MultiForm, v1: Form | MultiForm, v2: Form | MultiForm,
+                                y: Form | MultiForm, kind: Linearization = Linearization.EXACT) -> None:
+        """The second derivative :math:`y = D^2 G(x)[v_1, v_2]`, by a forward sweep of the tangent graph's tangent.
+
+        Forms for a one-argument, one-output operator, or multi-forms. ``kind`` is ``EXACT`` or
+        ``PIECEWISE`` (the active branch at kinks). Raises ``TypeError`` when a node has no second
+        derivative of that kind. See :cpp:func:`declib::ComposedOperator::apply_second_derivative`.
+        """
+        if isinstance(x, MultiForm):
+            self._impl.apply_second_derivative(x._impl, v1._impl, v2._impl, y._impl, kind.value)
+            return
+        self._impl.apply_second_derivative_form(x._impl, v1._impl, v2._impl, y._impl, kind.value)
+
+    def apply_second_derivative_transpose(self, x: Form | MultiForm, v: Form | MultiForm, w: Form | MultiForm,
+                                          z: Form | MultiForm, kind: Linearization = Linearization.EXACT) -> None:
+        """The second-order adjoint product :math:`z = (D^2 G(x)[v])^T w`, the tangent of the reverse sweep.
+
+        ``w`` is in :attr:`range_space` and ``z`` in :attr:`domain_space` (forms for a one-argument,
+        one-output operator), with :math:`\\langle z, u \\rangle = \\langle w, D^2 G(x)[v, u] \\rangle`.
+        This is the Hessian-vector product of :math:`\\langle w, G \\rangle`. See
+        :cpp:func:`declib::ComposedOperator::apply_second_derivative_transpose`.
+        """
+        if isinstance(x, MultiForm):
+            self._impl.apply_second_derivative_transpose(x._impl, v._impl, w._impl, z._impl, kind.value)
+            return
+        self._impl.apply_second_derivative_transpose_form(x._impl, v._impl, w._impl, z._impl, kind.value)
 
     def as_linear(self) -> LinearOperator:
         """The operator as a :class:`~declib.operators.LinearOperator` (structure LINEAR, one argument)."""
@@ -661,6 +923,16 @@ def sum_of(a: Expr) -> ScalarExpr:
     return ScalarExpr._make(_core.ScalarExpr.sum_of(a._impl), a._refs)
 
 
+def component(c: Expr, j: int) -> ScalarExpr:
+    """Number ``j`` of ``c``, an expression of a :class:`~declib.forms.GlobalSpace`, as a scalar expression.
+
+    Mirror of :cpp:func:`declib::component`: the pairing of ``c`` with the unit covector ``e_j``, so graphs
+    and functionals that read it are differentiable in the numbers. Raises ``TypeError`` unless ``c`` is in a
+    global space and ``0 <= j < k``.
+    """
+    return ScalarExpr._make(_core.ScalarExpr.component(c._impl, j), c._refs)
+
+
 def max_of(a: Expr) -> ScalarExpr:
     """The maximum coefficient of ``a`` on the domain's cells (its gradient is a unit covector there)."""
     return ScalarExpr._make(_core.ScalarExpr.max_of(a._impl), a._refs)
@@ -724,6 +996,13 @@ class ComposedFunctional(Functional):
         """Whether every node that depends on an argument has an exact derivative."""
         return self._impl.has_exact_gradient()
 
+    def derivative_quality(self, order: int = 1) -> DerivativeQuality:
+        """The quality of the gradient (order 1) or of the Hessian (order 2).
+
+        See :cpp:func:`declib::ComposedFunctional::derivative_quality`.
+        """
+        return DerivativeQuality(self._impl.derivative_quality(order))
+
     def covector_expression(self, j: int = 0, kind: Linearization = Linearization.EXACT) -> Expr:
         """The coefficient covector :math:`c_j` as an expression of the arguments, in ``domains[j]``.
 
@@ -736,6 +1015,32 @@ class ComposedFunctional(Functional):
     def gradient_expression(self, j: int = 0, kind: Linearization = Linearization.EXACT) -> Expr:
         """The gradient :math:`g_j` as an expression, in ``domains[j].dual_space()``."""
         return Expr._make(self._impl.gradient_expression(j, kind.value), self.domains[j].dual_space(), self._refs)
+
+    def hessian_action(self, x: Form | Sequence[Form] | MultiForm, v: Form | Sequence[Form] | MultiForm,
+                       h: Form | Sequence[Form | None] | MultiForm, kind: Linearization = Linearization.EXACT) -> None:
+        """The Hessian action :math:`h_j = \\sum_k \\partial^2 \\mathcal{F} / \\partial x_j \\partial x_k\\, v_k`, in ``domains[j].dual_space()``.
+
+        The tangent of :meth:`gradient_expression` in the direction ``v``, as a dual form like the
+        gradient (:func:`declib.operators.riesz` turns it into a form of the argument space). ``None``
+        in ``h`` skips an argument. The derivative graph is built on the first call of each kind and
+        kept. See :cpp:func:`declib::ComposedFunctional::hessian_action`.
+        """
+        if isinstance(x, MultiForm):
+            self._impl.hessian_action_multi(x._impl, v._impl, h._impl, kind.value)
+            return
+        hs = [h] if isinstance(h, Form) else list(h)
+        self._impl.hessian_action([f._impl for f in _forms(x)], [f._impl for f in _forms(v)],
+                                  [None if f is None else f._impl for f in hs], kind.value)
+
+    def hessian_covector(self, x: Form | Sequence[Form], v: Form | Sequence[Form], c: Form | Sequence[Form | None],
+                         kind: Linearization = Linearization.EXACT) -> None:
+        """The Hessian action as coefficient covectors (the tangent of :meth:`covector_expression`), in ``domains[j]``.
+
+        See :cpp:func:`declib::ComposedFunctional::hessian_covector`.
+        """
+        cs = [c] if isinstance(c, Form) else list(c)
+        self._impl.hessian_covector([f._impl for f in _forms(x)], [f._impl for f in _forms(v)],
+                                    [None if f is None else f._impl for f in cs], kind.value)
 
     def value(self, x: Form | Sequence[Form] | MultiForm) -> float:
         """:math:`\\mathcal{F}(x_0, x_1, \\dots)`: one form per argument, or a multi-form."""
@@ -781,18 +1086,68 @@ class ComposedFunctional(Functional):
 def with_exterior_values(x: Expr, data: Expr) -> Expr:
     """``x`` with the exterior values of ``data``, a form of the same type (usually a parameter).
 
-    Mirror of :cpp:func:`declib::with_exterior_values`: linear in ``x`` with
-    the identity as derivative; the data have no derivative, so a graph
-    whose data depend on an argument has no exact Jacobian.
+    Mirror of :cpp:func:`declib::with_exterior_values`: linear in ``x`` and
+    ``data`` together. Its tangent takes the exterior values of the
+    direction of ``data``, its adjoint returns the exterior part of the
+    covector to ``data``; an operator downstream that reads the values
+    without a derivative in them makes the exact derivative a ``TypeError``
+    (the approximate one freezes them).
     """
     return Expr._make(_core.expr_with_exterior_values(x._impl, data._impl), x.space, x._refs + data._refs)
+
+
+def impose_inflow(L, alpha: Expr) -> Expr:
+    """``alpha`` with its inflow cells set to its inflow data, for a ``SkewInflow.STRONG`` :class:`~declib.operators.SkewLieDerivative` ``L``.
+
+    Mirror of :cpp:func:`declib::impose_inflow`: write
+    ``impose_inflow(L, with_exterior_values(alpha, data))`` to make the data
+    a differentiable input. Affine in ``alpha`` and its exterior values.
+    """
+    return Expr._make(_core.expr_impose_inflow(L._skew, alpha._impl), alpha.space, alpha._refs + (L,))
+
+
+def frozen_apply(T: LinearOperator, coefficients: Sequence[tuple[Form, Expr]], w: Expr, name: str = "") -> Expr:
+    """The node :math:`T[p_0, \\dots, p_{k-1}]\\, w` of a linear operator whose coefficients are forms it holds by reference.
+
+    Mirror of :cpp:func:`declib::frozen_apply`. ``T`` reads the forms of
+    ``coefficients`` (a frozen Jacobian such as
+    :meth:`~declib.operators.LieDerivative.vector_field_jacobian` or
+    :meth:`~declib.operators.InteriorProduct.linearization`, built on
+    those forms); each pair is a held form and the expression whose value is
+    copied into it before every use, so the graph computes :math:`T` at its
+    own coefficients. Linear in ``w``. The coefficients are frozen (no exact
+    derivative in them, a Picard one with ``Linearization.APPROXIMATE``),
+    except for operators that are partial evaluations of differentiable
+    nodes: the linearizations of an interior product (which lower to the
+    frozen-extrusion node,
+    :meth:`~declib.operators.InteriorProduct.frozen_extrusion`),
+    :meth:`~declib.operators.LieDerivative.vector_field_jacobian`, and
+    compositions, sums, scalings, transposes and pairing adjoints of them
+    with operators that read no forms (such as ``d``), which become those
+    nodes of the coefficient expressions, differentiable in them. Keep the
+    held forms for the life of the graph.
+
+    Raises
+    ------
+    TypeError
+        If a coefficient expression is not in its form's space or ``w`` is
+        not in the domain of ``T``.
+    """
+    pairs = [(f._impl, e._impl) for f, e in coefficients]
+    impl = _core.expr_frozen_apply(T, pairs, w._impl, name)
+    # The graph holds the forms by reference: keep them, T and the inputs alive with it.
+    refs = w._refs + (T,) + tuple(f for f, _ in coefficients)
+    for _, e in coefficients:
+        refs += e._refs
+    return Expr._make(impl, T.range, refs)
 
 
 def with_boundary_values(x: Expr, g: Expr) -> Expr:
     """``x`` (hosted on the dual complex) with the natural boundary data ``g``, a form of its boundary space.
 
-    Mirror of :cpp:func:`declib::with_boundary_values`: linear in ``x``; no
-    derivative in ``g``.
+    Mirror of :cpp:func:`declib::with_boundary_values`: linear in ``x`` and
+    ``g`` together, so ``g`` is a differentiable input (a boundary control):
+    the adjoint returns a covector in the boundary space.
     """
     return Expr._make(_core.expr_with_boundary_values(x._impl, g._impl), x.space, x._refs + g._refs)
 
@@ -817,6 +1172,57 @@ def with_essential_values(x: Expr, g: Expr | None = None, regions: Sequence | No
     impl = _core.expr_with_essential_values(x._impl, None if g is None else g._impl,
                                             None if regions is None else [r._impl for r in regions])
     return Expr._make(impl, x.space, x._refs + (() if g is None else g._refs))
+
+
+def essential_data(space: FormSpace) -> Form:
+    """The values that the essential conditions of ``space`` prescribe, as a form to use as a leaf.
+
+    Mirror of :cpp:func:`declib::essential_data`: zero off the constrained
+    cells. Use it as ``Expr.parameter(g)`` (or an argument) in
+    :func:`with_essential_values` or :func:`constrained_residual`, refill it
+    when the data change, and differentiate against it.
+
+    Raises
+    ------
+    TypeError
+        If ``space`` has no essential conditions.
+    """
+    return Form._from_impl(space, _core.essential_data(space._impl))
+
+
+def constrained_residual(G, x: Expr, g: Expr, regions: Sequence | None = None) -> Expr:
+    """The residual that the solvers solve for a space with essential conditions, as one expression.
+
+    ``P (G(with_essential_values(x, g)) - (x - g)) + (x - g)``, with ``P`` =
+    :func:`~declib.operators.boundary_projection` on ``regions`` (default:
+    those of the essential conditions of the space of ``x``): ``G`` at the
+    constrained point on the free cells, ``x - g`` on the constrained ones.
+    Its derivatives in ``g`` are the sensitivities to the essential data.
+    Mirror of :cpp:func:`declib::constrained_residual`.
+
+    Parameters
+    ----------
+    G : NonlinearOperator or ComposedOperator
+        Maps the type of ``x`` to the same type.
+    x, g : Expr
+        The unknown and the essential data, of the same type.
+    regions : sequence of declib.forms.BoundaryRegion, optional
+        The constrained regions.
+    """
+    from declib.operators import boundary_projection
+
+    if regions is None:
+        regions = [c.region for c in x.space.essential_conditions]
+        if not regions:
+            raise TypeError("constrained_residual: the space of x has no essential conditions")
+    if g.space.type != x.space.type:
+        raise TypeError("constrained_residual: g is not of the type of x")
+    if isinstance(G, ComposedOperator):
+        G = G.as_nonlinear()
+    P = boundary_projection(x.space, list(regions))
+    r = G(with_essential_values(x, g, list(regions)))
+    xg = x - g
+    return P(r - xg) + xg
 
 
 def tangent(outputs: Expr | Sequence[Expr], directions: Sequence[tuple[Expr, Expr]],
@@ -851,3 +1257,64 @@ def adjoint(outputs: Expr | Sequence[Expr], weights: Expr | Sequence[Expr | None
     impl = _core.expr_adjoint([o._impl for o in outs], [None if w is None else w._impl for w in ws],
                               [l._impl for l in leaves], kind.value)
     return [Expr._make(e, l.space, refs) for e, l in zip(impl, leaves)]
+
+
+def derivative_quality(outputs: Expr | Sequence[Expr], leaves: Sequence[Expr], order: int = 1) -> DerivativeQuality:
+    """The quality of the derivatives of order ``order`` of ``outputs`` with respect to ``leaves``.
+
+    Mirror of :cpp:func:`declib::derivative_quality`: the weakest node on the paths from the leaves
+    (arguments or parameters) to the outputs.
+    """
+    outs = [outputs] if isinstance(outputs, Expr) else list(outputs)
+    return DerivativeQuality(_core.expr_derivative_quality([o._impl for o in outs], [l._impl for l in leaves], order))
+
+
+def _as_multi(space, x):
+    from declib.forms import MultiForm
+
+    if isinstance(x, MultiForm):
+        return x
+    xs = [x] if isinstance(x, Form) else list(x)
+    m = MultiForm(space)
+    for i, f in enumerate(xs):
+        m[i] = f
+    return m
+
+
+def check_adjoint(A, *args, kind: Linearization = Linearization.EXACT) -> float:
+    """The dot-product test of a transpose or of the derivative graphs.
+
+    ``check_adjoint(A, v, w)`` for a :class:`~declib.operators.LinearOperator` or
+    :class:`~declib.operators.MultiOperator` gives
+    :math:`|\\langle A v, w\\rangle - \\langle v, A^T w\\rangle| / (\\|A v\\|\\,\\|w\\| + \\|v\\|\\,\\|A^T w\\|)`;
+    ``check_adjoint(G, x, v, w, kind=...)`` for a :class:`ComposedOperator` compares its
+    :meth:`~ComposedOperator.tangent_operator` with its :meth:`~ComposedOperator.adjoint_operator` at
+    ``x``. Forms, lists of forms or multi-forms. Round-off for correct adjoints. See
+    :cpp:func:`declib::check_adjoint`.
+    """
+    from declib.operators import MultiOperator
+
+    if isinstance(A, ComposedOperator):
+        x, v, w = args
+        return A._impl.check_adjoint(_as_multi(A.domain_space, x)._impl, _as_multi(A.domain_space, v)._impl,
+                                     _as_multi(A.range_space, w)._impl, kind.value)
+    v, w = args
+    if isinstance(A, MultiOperator):
+        return _core.check_adjoint_multi(A._impl, v._impl, w._impl)
+    return _core.check_adjoint_linear(A._impl, v._impl, w._impl)
+
+
+def check_second_derivative(G: ComposedOperator, x, v, u, w, h0: float = 1e-2, n: int = 6,
+                            kind: Linearization = Linearization.EXACT) -> tuple[list[float], float]:
+    """Taylor test and symmetry test of the second-order adjoint product of ``G`` at ``x``.
+
+    Returns ``(remainders, symmetry)``: the remainders
+    :math:`|A(x + h v) - A(x) - h\\, S(x; v)|_\\infty` with :math:`A = DG^T w` and
+    :math:`S = (D^2 G[v])^T w`, which fall by about 4 per halving of :math:`h = h_0 2^{-i}`, and the
+    relative difference of :math:`\\langle S(x; v), u\\rangle` and :math:`\\langle S(x; u), v\\rangle`
+    (round-off). See :cpp:func:`declib::check_second_derivative`.
+    """
+    D, R = G.domain_space, G.range_space
+    r, sym = G._impl.check_second_derivative(_as_multi(D, x)._impl, _as_multi(D, v)._impl, _as_multi(D, u)._impl,
+                                             _as_multi(R, w)._impl, h0, n, kind.value)
+    return list(r), sym

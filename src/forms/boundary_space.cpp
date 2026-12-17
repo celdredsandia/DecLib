@@ -16,6 +16,7 @@
 #include "declib/stag/detail/layout.hpp"
 #include "detail/petsc.hpp"
 #include "forms/boundary_space_data.hpp"
+#include "stag/boundary.hpp"
 #include "stag/hodge_high_order.hpp"
 #include "stag/hodge_sbp_tables.hpp"
 #include "stag/pull_back.hpp"
@@ -305,6 +306,96 @@ Mat diagonal_matrix(const FormSpace& rows, Vec diag, MatType type)
     return A;
 }
 
+void written_data_covector(const Form& w, Vec out)
+{
+    const FormSpace& V = w.space();
+    DM dm = V.dm();
+    Vec t, g;
+    DECLIB_PETSC(DMGetLocalVector(dm, &t));
+    DECLIB_PETSC(VecSet(t, 0));
+    if (w.has_boundary_values()) {
+        // Each cell once: the copies of other ranks and periodic images start at zero.
+        sd::outside_canonical(dm, t, w.local_vec());
+        if (has_derived_corners(V)) {
+            const int k = V.type().degree;
+            sd::fill_corner_ghosts_transpose(
+                dm, t, k, V.manifold().geometry().measure(CellSet{Complex::Dual, k + 1}).local_vec());
+        }
+        sd::fold_outside(dm, t);
+    }
+    DECLIB_PETSC(DMGetGlobalVector(dm, &g));
+    DECLIB_PETSC(VecCopy(w.global_vec(), g));
+    DECLIB_PETSC(DMLocalToGlobal(dm, t, ADD_VALUES, g));
+    DECLIB_PETSC(VecSet(out, 0));
+    DECLIB_PETSC(DMGlobalToLocal(dm, g, INSERT_VALUES, out));
+    sd::outside_scale(dm, out, 0);
+    sd::outside_axpy(dm, out, 1, t);
+    DECLIB_PETSC(DMRestoreGlobalVector(dm, &g));
+    DECLIB_PETSC(DMRestoreLocalVector(dm, &t));
+}
+
+bool has_derived_corners(const FormSpace& V)
+{
+    if (V.is_boundary() || V.cells().complex != Complex::Dual) return false;
+    const int n = V.manifold().dimension();
+    if (V.type().degree > n - 2) return false;
+    DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    DECLIB_PETSC(DMStagGetBoundaryTypes(V.dm(), &bt[0], &bt[1], &bt[2]));
+    int walls = 0;
+    for (int a = 0; a < n; ++a) walls += bt[a] != DM_BOUNDARY_PERIODIC;
+    return walls >= 2;
+}
+
+void natural_data_transpose(const Form& w, Form* xbar, Form* gbar)
+{
+    const FormSpace& V = w.space();
+    DM dm = V.dm();
+    Vec t;
+    DECLIB_PETSC(DMGetLocalVector(dm, &t));
+    DECLIB_PETSC(VecSet(t, 0));
+    if (w.has_boundary_values()) {
+        // Each cell once: the copies of other ranks and periodic images start at zero.
+        sd::outside_canonical(dm, t, w.local_vec());
+        if (has_derived_corners(V)) {
+            const int k = V.type().degree;
+            sd::fill_corner_ghosts_transpose(
+                dm, t, k, V.manifold().geometry().measure(CellSet{Complex::Dual, k + 1}).local_vec());
+        }
+        sd::fold_outside(dm, t);
+    }
+    if (xbar) {
+        Vec gl;
+        DECLIB_PETSC(DMGetGlobalVector(dm, &gl));
+        DECLIB_PETSC(VecSet(gl, 0));
+        DECLIB_PETSC(DMLocalToGlobal(dm, t, ADD_VALUES, gl));
+        DECLIB_PETSC(VecAXPY(xbar->global_vec(), 1, gl));
+        DECLIB_PETSC(DMRestoreGlobalVector(dm, &gl));
+    }
+    if (gbar) {
+        const auto& d = boundary_data(gbar->space());
+        const auto lay = sd::local_layout(dm);
+        const auto sl = sd::slots_of(dm, d.n);
+        gbar->fill(0);
+        PetscScalar* a;
+        const PetscScalar* v;
+        DECLIB_PETSC(VecGetArray(gbar->global_vec(), &a));
+        DECLIB_PETSC(VecGetArrayRead(t, &v));
+        for (std::size_t i = 0; i < d.pairs.size(); ++i) {
+            const auto& b = d.pairs[i];
+            const auto c = static_cast<std::size_t>(d.pair_cell[i]);
+            const Real wt = d.dual_measure[c] > 0 ? d.piece_measure[i] / d.dual_measure[c] : 0;
+            for (int j = 0; j < d.r; ++j)
+                a[c * static_cast<std::size_t>(d.r) + static_cast<std::size_t>(j)] +=
+                    b.sign * wt * v[local_index(lay, sl, b.q, dual_axes(b), j, d.n)];
+        }
+        DECLIB_PETSC(VecRestoreArrayRead(t, &v));
+        DECLIB_PETSC(VecRestoreArray(gbar->global_vec(), &a));
+    }
+    // Pooled local vectors go back with zero cells outside the domain (homogeneous natural data).
+    DECLIB_PETSC(VecSet(t, 0));
+    DECLIB_PETSC(DMRestoreLocalVector(dm, &t));
+}
+
 } // namespace detail
 
 // ---------------------------------------------------------- forms on the boundary
@@ -312,6 +403,7 @@ Mat diagonal_matrix(const FormSpace& rows, Vec diag, MatType type)
 Form Form::boundary_values() const
 {
     if (space_->is_boundary()) throw TypeError("Form::boundary_values: the form is already on the boundary");
+    if (space_->is_global()) throw TypeError("Form::boundary_values: a form of a global space has no boundary");
     const SpacePtr B = space_->boundary_space();
     const auto& d = detail::boundary_data(*B);
     Form g(B);

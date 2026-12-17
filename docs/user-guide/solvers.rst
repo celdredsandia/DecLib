@@ -212,6 +212,15 @@ side.
    solver.solve(x, b1)              # x = S b1
    solver.solve_transpose(y, b2)    # y = S^T b2: x . b2 == b1 . y
 
+On PETSc 3.26 and later the transposed solve reuses the factorization of
+the forward solve (``KSPSolveTranspose``). For Kokkos matrices (the default
+type) and block systems it solves with the assembled transpose and its own
+preconditioner instead, built when first needed and rebuilt when the
+operator changes: PETSc's transposed triangular solves of a refactored
+Kokkos factorization corrupt memory, and PETSc 3.22 cannot apply a block
+Jacobi transpose on Kokkos vectors. See :ref:`solved-problems` for adjoints
+of solved problems.
+
 .. _block-systems:
 
 Block systems and field splits
@@ -525,6 +534,10 @@ The Jacobian is :math:`\sigma S + \tau\, DF(x)`, exact or approximate as
    * - ``FiniteDifference``
      - finite differences of the residual (``MatCreateSNESMF``)
      - approximate Jacobian, assembled
+   * - ``Piecewise``
+     - exact Jacobian where there is one, else the derivative of the active
+       branch (:cpp:enumerator:`declib::Linearization::Piecewise`), assembled
+     - the same matrix
    * - ``Approximate``
      - approximate Jacobian, assembled
      - the same matrix
@@ -533,9 +546,32 @@ The default, ``Auto``, is ``Exact`` when every node of :math:`F` has an exact
 derivative and ``FiniteDifference`` otherwise: Jacobian-free Newton–Krylov
 preconditioned with the approximate Jacobian, which keeps Newton's
 convergence for WENO advection without differentiating the WENO weights.
-``Approximate`` is a Picard iteration there. In a backward Euler step of
-WENO5 advection at a CFL number of about 1, Jacobian-free Newton–Krylov
-needs fewer iterations than Picard to reach the same solution.
+``Approximate`` is a Picard iteration there (a graph still linearizes
+exactly every node that has an exact derivative, unless that derivative is
+dense once assembled). The WENO5 preset on densities has the exact
+Jacobian (the chain rule through its domain-mean epsilon), but that
+Jacobian couples every cell (``has_dense_jacobian``): ``Auto`` resolves to
+``ExactMatrixFree`` there, Newton with the exact Jacobian applied
+matrix-free and the sparse Picard Jacobian (frozen weights and epsilon) as
+preconditioner. In a backward Euler step of its advection at a CFL number
+of about 1 it takes Newton's 4 or 5 steps where the frozen weights alone
+take 8 or 13. ``Exact`` and ``Piecewise`` assemble the dense matrix, which
+is only affordable on small grids.
+``Piecewise`` is Newton's method for residuals that are smooth between
+kinks (WENO-Z, limiters, upwind sides): the derivative of the branch
+active at the iterate, assembled, so that it can be factored. It refuses
+graphs with a node that has no such derivative (a domain-mean epsilon
+with the MP clip, or on forms of degree below :math:`n`; MP5) with a
+``TypeError``. In a backward Euler step of WENO5-Z
+advection at a CFL number of 2 (``benchmarks/derivative_benchmark -part
+newton``, see :ref:`cost-of-derivatives`), it takes about half the steps of
+Picard and less time than Picard or Jacobian-free Newton–Krylov; for a
+limiter, whose frozen-coefficient Picard operator is already the derivative
+of the active branch, the two coincide. At a kink a line search can stall,
+and full steps (``-snes_linesearch_type basic``) can cycle: which works
+better depends on the problem. A residual that jumps (TENO's sharp cutoff
+switches stencils discontinuously) stalls every method at the size of its
+jumps.
 :cpp:func:`declib::NonlinearProblem::set_preconditioner` replaces the
 assembled ``Pmat`` of every mode by a fixed linear operator.
 
@@ -546,6 +582,11 @@ the assembled matrices in place. The Jacobian reads :math:`\sigma` and
 (a new step size) refills the same matrices; only making :math:`\sigma` zero
 or nonzero, a new shift operator or a new mode rebuilds them at the next
 solve.
+A refill can change the sparsity of a matrix in place (an upwind side or a
+limiter branch that switched); the solvers then make the preconditioner,
+and those of its inner solvers (field splits, redundant, block Jacobi), redo
+their symbolic phase, since PETSc's nonzero state of the matrix may not tell
+the change.
 
 :cpp:func:`declib::NonlinearProblem::set_preconditioner_builder` gives a
 preconditioner operator that follows the Newton iterate: the builder is

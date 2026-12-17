@@ -1,17 +1,33 @@
 Testing
 =======
 
-C++ tests run with CTest (``ctest --test-dir build``) and Python tests with
+C++ tests run with CTest (``ctest --test-dir build -j 4``) and Python tests with
 ``pytest python/tests`` (also registered with CTest when the bindings are
-built).
+built). ``-j 4`` runs independent CTest entries side by side on four cores;
+each entry's ``PROCESSORS`` property is the number of cores it takes (its MPI
+ranks, or the pytest-xdist workers), so a 4-rank entry runs alone.
 
 C++ tests
 ---------
 
 The suite in ``tests/`` uses GoogleTest with a driver that initializes PETSc
-and fails the run if any rank fails. CTest runs the same executable on 1, 2
-and 4 MPI ranks; pass ``-DDECLIB_MPIEXEC_PREFLAGS=--oversubscribe`` on
-machines with fewer cores.
+and fails the run if any rank fails. Each GoogleTest suite is its own CTest
+entry on 1, 2 and 4 MPI ranks, ``declib_tests_np<N>/<Suite>`` (labels
+``unit`` and ``np<N>``), which runs the executable with
+``--gtest_filter=<Suite>.*`` in its own working directory under
+``build/tests/suites/``. ``tests/cmake/MpiGTestSuites.cmake`` lists the
+suites after every link of ``declib_tests`` (``--gtest_list_tests``) and
+writes the entries, so a new suite needs no CMake change. The longest
+suites are split into GoogleTest shards (``SHARDS Contract=8
+FrozenExtrusion=3`` in ``tests/CMakeLists.txt``): ``Contract`` becomes
+``declib_tests_np<N>/Contract/1of8`` to ``8of8``, each running every eighth
+test of the suite (``GTEST_TOTAL_SHARDS``, ``GTEST_SHARD_INDEX``). Shard a
+suite there when one of its entries runs for many minutes. ``ctest -L np4``
+runs one rank count, ``ctest -R '/HodgeStar$'`` one suite on every rank
+count, ``ctest -R '/Contract/'`` all shards of a suite. Pass ``-DDECLIB_MPIEXEC_PREFLAGS=--oversubscribe`` on machines with
+fewer cores, and with OpenMPI add ``--bind-to none`` when running
+``ctest -j``: by default every ``mpiexec`` binds its ranks to the first
+cores, so entries running side by side would share them.
 
 ``test_contract.cpp`` and ``operator_contract.hpp``
    The capability contract: ``check_linear_contract`` compares the action
@@ -19,20 +35,48 @@ machines with fewer cores.
    with :math:`\langle A x, w \rangle = \langle x, A^T w \rangle`, the
    shell and the assembled transposes, ``assemble_transpose`` with the
    transpose of ``assemble``, ``transpose(A)``, ``assemble_into``, and the
-   pairing adjoint and its own transpose; ``check_nonlinear_contract`` adds
+   pairing adjoint and its own transpose, and the data contract (an
+   operator whose result changes with the natural data or exterior values
+   of its argument, or that writes data, says so, and where it has a
+   transpose with the data parts the dot test includes them);
+   ``check_nonlinear_contract`` adds
    the Jacobian and approximate Jacobian, ``apply_jacobian``,
-   ``apply_jacobian_transpose`` and a Taylor test of exact Jacobians. It runs
+   ``apply_jacobian_transpose``, ``check_adjoint``, the declared
+   differentiability against the Jacobians on offer (and the contract of the
+   active-branch Jacobian), a Taylor test of exact Jacobians, and the second
+   derivatives: ``check_second_derivative`` (symmetry against
+   ``apply_second_derivative``, and Taylor remainders where they are exact)
+   for an operator that declares them,
+   a refusal for one that does not;
+   ``check_bilinear_contract`` checks a bilinear or partly nonlinear operator
+   at a point: both partial operators where it is linear, their agreement
+   with the action and with ``transpose_left`` and ``transpose_right``, and in
+   an argument it is nonlinear in the exact (with a Taylor test),
+   active-branch and approximate Jacobians and the declared
+   differentiability, and where it declares second derivatives their
+   symmetry, their second-order adjoints and (with exact first derivatives)
+   a Taylor test of the first derivative. It runs
    over every operator: d, stars, mass, Laplacians, codifferentials, the
    algebra, covariant d, Krylov inverses, the matrix-free Galerkin star,
-   trace, projections, boundary stars and d, proxies, both cup products, the straight × twisted products
+   the sparse stars from dual forms (``sparse_from`` Dual: Galerkin and MGD,
+   assembled and matrix-free, discrete geometric, metric-averaged and the
+   cross-paired MGD star, whose wall columns read natural data),
+   trace, projections, boundary stars and d, proxies, both cup products (of
+   straight forms on either complex), the straight × twisted products
    (either order) and the Whitney product of twisted forms frozen on either
    side, the TRiSK R and W (both weights), Phi and the mass flux frozen on
    either side and the kinetic energy (diagonal and Galerkin stars), the
    TRiSK Q frozen on the flux, linearized in the potential vorticity, its
    APVM velocity derivative and its (approximate) Jacobian for every edge
-   reconstruction and wall rule, every interior
-   product scheme frozen on either side and linearized, the limited
-   (positive and mixing-ratio) linearizations, the block-stencil schemes
+   reconstruction and wall rule, the derivatives of the graph nodes
+   ``TriskQ::node()`` and ``MassFluxRatio::node()`` (both parts) in every
+   input, the mass derivative with a straight form, every interior
+   product scheme frozen on either side and linearized, the exact velocity
+   Jacobian under a tanh switch (upwind and WENO5-Z at velocity order 4), the limited
+   (positive and mixing-ratio) linearizations, the active-branch derivatives
+   of the face bound in both arguments, the frozen extrusion node with a face
+   bound at velocity order 4 (its clip reads the side) and with a mixing ratio
+   (the carrier as its fifth input; 1D and 2D), the block-stencil schemes
    (periodic, with walls and on a curved map), the interior products and
    Lie derivatives with a reference state, and the Lie
    derivative for every scheme and limiter, in 1D–3D, both mappings, both orientations,
@@ -60,7 +104,9 @@ machines with fewer cores.
    pointwise binary operations and diagonal operators, and composed
    operators (as linear, bilinear and nonlinear operators, partial
    derivatives of two arguments, approximate WENO Jacobians, pointwise and
-   wedge nodes with shared subexpressions), and block operators:
+   wedge nodes with shared subexpressions), the derivatives of the frozen
+   extrusion node and of its two transposes in each input (upwind and
+   WENO), and block operators:
    ``check_multi_contract`` checks a ``MultiOperator``'s transpose by
    :math:`\langle A x, w \rangle = \langle x, A^T w \rangle`, its shell,
    ``MATNEST`` and monolithic assembly, ``assemble_transpose`` and
@@ -248,16 +294,40 @@ machines with fewer cores.
    and readings); smooth full and diagonal tensors at the order; the factored
    mass matrix (``mass_apply``, its transpose, with and without the row signs,
    and its diagonal) equal to the assembled one for every stencil and degree,
-   periodic and with walls. A disabled
+   periodic and with walls. Every check runs with the metric on either side
+   of the pairs (``sparse_from`` ``Primal`` and ``Dual``). A disabled
    test (``CollocationMetric.DISABLED_Rates3D``, run with
    ``--gtest_also_run_disabled_tests``) prints the 3D rates of the docs, and
    another (``CollocationMetric.DISABLED_CompareWithMgd``) the comparison
    with the MGD cross-paired star on the theory page (error, rate, entries
    per row, build and apply times).
+``test_collocation_dual.cpp``
+   The collocation star with the metric on the dual side
+   (``HodgeOptions::sparse_from`` ``Complex::Dual``): both variants, periodic and with walls (both uniform
+   layouts), rectilinear and on the perturbed map, 1D–3D, both mappings
+   and orientations: the stars of the two directions inverse to each other
+   in both orders, the transposes, the cross pairing turning the
+   dual-sourced star into ``mass()`` (symmetric, positive), ``mass()``
+   against the ``Mass`` star, the inner product of dual-hosted forms,
+   ``cross_pairing()`` assembled against applied and the codifferential's
+   adjointness; convergence of the star to cell integrals in both
+   directions (orders 4 and 6 periodic, 2 and 3 with walls, from primal
+   forms with the natural data of the result); equality with the
+   primal-side star without cross terms and agreement at the order with
+   them (1D–3D); the Hodge Laplacian on both complexes; scalar materials
+   (constant scaling, the reciprocal pair inverse, symmetry and positivity);
+   which stars read natural data (only with cross terms); Neumann
+   problems with walls on primal-hosted forms (rates 3/4 and 2/3); and
+   Maxwell with :math:`H = \star B` from the primal side and
+   :math:`E = \tilde\star D` from the dual side on periodic perturbed maps
+   (2D at orders 4 and 6, 3D at order 4): leapfrog's discrete energy in the
+   cross pairing conserved to round-off, no ``KSPSolve`` during the steps
+   (counted with PETSc's log, which also sees the CG solve of the
+   primal-side star), and the standing wave at the order.
 ``test_collocation_star.cpp``
    The collocation star (``HodgeScheme::Collocation``) of orders 4 and 6 on
    periodic grids and with walls: the option defaults and names; the type
-   errors (orders, ``sparse_from`` dual, a tensor material on 0-forms,
+   errors (orders, a tensor material on 0-forms,
    the shifted layouts, too few cells on periodic and
    bounded axes (10, 14, 19), barycentric dual vertices, ``assemble()`` of the cross-paired star, ``CrossPairing`` with
    other options, the boundary star on a short axis); the ``Mass`` variant equal to
@@ -327,7 +397,12 @@ machines with fewer cores.
    as the exact adjoint of :math:`d`; assembled and transposed actions;
    convergence of the star of the de Rham map on curved maps and
    second-order Poisson problems; a constant diagonal tensor reproducing a
-   linear change of variables and piecewise-constant materials.
+   linear change of variables and piecewise-constant materials. With the
+   metric on the dual side (``sparse_from = Dual``): the positivity check
+   on a periodic shear, where the two sides are refused at different
+   skew (2D, and both pairs in 3D); the Hodge Laplacian of every degree on
+   both complexes; Maxwell with one pair on each side and perfectly
+   conducting walls conserving energy to round-off (2D and 3D).
 ``test_tensor_material.cpp``
    Full symmetric tensor materials: component counts (``n(n+1)/2``, others
    throw ``TypeError``), ``Material::matrix`` for scalars, diagonal and full
@@ -739,6 +814,30 @@ machines with fewer cores.
    weighted star conjugation, exact 1D two-layer solutions, second-order
    convergence of a smooth weighted Laplacian, and coefficients read from
    0-forms and checkpoint files (on the same and on coarser meshes).
+``test_global_space.cpp``
+   Scalar parameters as forms (``GlobalSpace``): the layout on every rank
+   (values owned by rank 0, the local vector with every value on every
+   rank), multi-forms that mix fields and numbers, the Euclidean pairing and
+   inner product, refusals of geometry and of the operators of the complex;
+   tangents (Taylor), adjoints, second-order adjoints and the Jacobian's
+   block-operator contract of graphs that read numbers through
+   ``component()``, in dimensions 1 to 3 with both mappings, periodic and
+   bounded; gradients and Hessian covectors of functionals of numbers and
+   fields; second derivatives of every pair of scalar-times-form nodes.
+``test_material_star.cpp``
+   The material star with its coefficient as an input
+   (``MaterialHodgeStar``): agreement with the star of
+   ``Material::from_form`` of the same coefficient for every average, both
+   hostings of the coefficient, scalar and diagonal tensor coefficients in
+   both readings, reciprocals, every degree, orientation and mapping, on
+   rectilinear grids of every layout and orthogonal mapped grids (and the
+   same refusals of tensor stars); the derivatives in both inputs against
+   the operator contract; Taylor, adjoint and second-order adjoint tests of
+   the node in a graph; for every pair of inputs the dot-product test of the
+   second derivative against its transpose, its symmetry and a central
+   difference of the first derivative; ``material_mass`` against the
+   weighted mass; refusals (other schemes, coefficient types and meshes,
+   non-orthogonal maps, non-positive coefficients under a harmonic average).
 ``test_pointwise.cpp``
    Pointwise algebra: cell measures summing to the domain volume (half and
    quarter dual cells included) and constants as de Rham maps; every
@@ -819,21 +918,206 @@ machines with fewer cores.
    Jacobian nodes; the Hessian of a functional (the Jacobian of its covector
    expression) symmetric and passing the Taylor test; gradient expressions of
    every scalar node against ``gradient``; scalars scaling forms (values,
-   contract, Taylor test, structure); and a user ``NaryOperator`` (structure,
-   contract, sweeps, type errors).
+   contract, Taylor test, structure); a user ``NaryOperator`` (structure,
+   contract, sweeps, type errors); and the colored assembly of every block of
+   the Jacobian of an adjoint graph (cups, :math:`e^p q`, interior products
+   centered, WENO5-Z and TENO5, the material star) against the matrix of its
+   action, at two points, in 1D–3D with both mappings, periodic and bounded.
+``test_differentiability.cpp``
+   Differentiability: ``weakest`` and ``quality_of``; the qualities of
+   pointwise maps, of linear, multilinear, smooth and kinked graphs to orders
+   1–3 (only paths from the leaves count) and of functionals; the qualities
+   of interior products in each argument (upwind side, smooth switches, block
+   stencils, face bounds, domain-mean epsilon); the active-branch Jacobians
+   of sharp TENO, the MC limiter, MP5 and PPM in the form and of the upwind
+   side in the velocity (velocity orders 2 and 4) against Taylor tests at
+   smooth data, in 1D–3D, periodic and bounded, and as graph nodes
+   (``Exact`` refuses them, ``Piecewise`` agrees with them, ``check_adjoint``);
+   the Lie derivative's piecewise Jacobian (contract, Taylor test,
+   ``check_adjoint`` per kind, equal to the exact one for smooth schemes);
+   the tangent, adjoint and second-order adjoint operators of a graph
+   with two outputs and a parameter against the sweeps, ``check_adjoint``,
+   ``check_second_derivative`` (Taylor remainders, symmetry), the weight
+   direction and a central difference in the parameter; and second
+   derivatives: of every pointwise node (``abs``, ``min``, ``max`` with the
+   piecewise kind, ``atan2`` and powers of two forms exact, on 0-, 1- and
+   :math:`n`-forms, densities and values), of user ``NonlinearOperator``
+   and ``NaryOperator`` nodes with and without second-derivative methods,
+   of Lie derivatives and composed-graph operators as nodes, against
+   ``check_second_derivative`` and the transposes; and Hessian actions of
+   functionals against central differences of the gradient, with their
+   Riesz representatives.
+``test_frozen_extrusion.cpp``
+   The frozen extrusion node of ``InteriorProduct::frozen_extrusion()``: its
+   value against the interior product, ``linearization()`` and
+   ``approximate_jacobian_left()``, and its two transposes against the value
+   (centered of orders 2 and 4, upwind, WENO, sharp TENO, MC limiter, the
+   WENO5 preset); the declared qualities and refusals; the first derivative
+   in each input of each node against Taylor remainders, its transpose and
+   its assembled matrix, and the second derivatives of every pair (the
+   second derivative of the weights in :math:`(\omega, \omega)`) against
+   Taylor remainders of the first derivative and their transposes (the sharp
+   TENO cutoff and the limiter in 1D and 2D only: their branches switch
+   within 1e-7 of most points of 3D grids); the node in composed operators
+   (Taylor test with ``Piecewise``, ``check_adjoint``, ``Exact`` refused,
+   ``Approximate`` dropping the side and the weights,
+   ``check_second_derivative`` with the upwind and WENO reconstructions); the
+   second derivatives of the interior product in every pair of arguments
+   through the node (sign and smooth switches, velocity orders 2 and 4,
+   against Taylor remainders of its first derivatives, their transposes, the
+   declared qualities, the refusal of pairs with the vector field for forms
+   with exterior values, the Hessian in the form with them, and a graph of
+   both arguments); with an epsilon scaled by the domain mean (the WENO3
+   and WENO5 presets, Jiang-Shu and Z weights of orders 3 and 5, the smooth
+   TENO5 cutoff; 1D-3D, periodic and bounded, both mappings), the chain rule
+   through it: the qualities, the first derivative in :math:`\omega` and the
+   second derivatives of every pair with :math:`\omega` of each part against
+   Taylor remainders and their transposes, and the interior product's exact
+   Jacobian in the form and second derivatives in :math:`(X, \alpha)` and
+   :math:`(\alpha, \alpha)` (these checks fail with the epsilon held fixed),
+   and the forms of lower degree and the MP clip that keep it fixed; the same on block, directional and sector stencils
+   (WENO3 and WENO5 with Jiang-Shu weights on every stencil; on the
+   multi-resolution blocks also the smooth and sharp TENO cutoffs and the
+   Barth-Jespersen block limiter; not the Z weights, whose
+   :math:`\tau` has kinks that random data put within the steps; 1D to 3D,
+   periodic and bounded, forms on
+   the primal complex, the sign switch), with the velocity derivative of the
+   active side; and
+   ``frozen_apply`` of ``linearization()``, ``approximate_jacobian_left()``
+   and a pairing adjoint lowered to the node (the same values, derivatives
+   in the coefficients, ``Approximate`` keeping them frozen); and with the
+   tanh and algebraic switches the derivative in the side of each node at
+   velocities that change sign, at velocity orders 2, 4 and 6 (Taylor
+   remainders, transposes, the second derivatives in every pair: the second
+   derivative of the switch in the side, the weights in the side and the
+   form),
+   whose sum with the derivative in the velocity is the interior product's
+   exact velocity Jacobian. In 1D–3D, periodic and bounded, both grid
+   mappings. With ``FaceBound::Positive`` (pencils, the sign switch, kappa
+   1.2, WENO3 and WENO5 with Jiang-Shu weights, velocity orders 2 and 4, on
+   a square wave near zero where the positivity limiter and the clip of the
+   product correction act): the first and second derivatives of each node in
+   every input and pair, the side included (Taylor remainders from steps of
+   1e-6, transposes, second-order adjoints), the derivative in the side not
+   zero where the clip runs, the interior product's Jacobians and second
+   derivatives through the node, and with an offset reference that the bound
+   reads its first derivatives in both arguments (not on cut cells). With a
+   ``MixingRatio`` (pencils, WENO5 with Jiang-Shu weights, with and without
+   the carrier's face bound, velocity orders 2 and 4; 3D at order 4 on two
+   grids; not on cut cells; a carrier square wave between 0.2 and 1.2 and a
+   ratio square wave between 0.1 and 0.9 with jumps elsewhere, so that the
+   carrier's bound and the clip of the face ratio act): the node with the
+   carrier as its fifth input against the interior product, the first and
+   second derivatives of each node in every input and pair (Taylor
+   remainders from steps of 1e-6, 1e-8 in 3D, with a round-off floor of
+   1e-9 of the values: the derivatives divide by the carrier's face values;
+   transposes, second-order adjoints), the derivative in the carrier not
+   zero, the interior product's Jacobians and second derivatives through the
+   node, and ``with_carrier()`` in a graph of the three arguments (its value,
+   Taylor test in 1D and 2D, against the node's derivatives in 3D,
+   ``check_adjoint``). A carrier much closer to zero turns small steps of the
+   form into large steps of the ratio, which cross the kinks of the ratio
+   interval at every step size. The face bound, the mixing ratio and both
+   together on block stencils (WENO3 and WENO5 with Jiang-Shu weights, 1D
+   to 3D; directional and sector stencils with WENO3 in 2D; periodic and
+   bounded, forms on the primal complex; velocity orders 2 and 4, 3D at
+   order 4 on one periodic grid): the limiter acting, the node (four inputs
+   with the face bound alone, five with the carrier) against the interior
+   product, the first and second derivatives of each node in every input and
+   pair as on pencils, the derivative in the side not zero where the clip
+   runs, and the interior product's Jacobians and second derivatives through
+   the node.
+``test_lie_lowering.cpp``
+   ``frozen_apply`` of ``LieDerivative::vector_field_jacobian()`` for
+   densities with a velocity and a flux, 0- and 1-forms, momentum with each
+   fiber term and vector 0-forms (centered, upwind, WENO5 with a fixed
+   epsilon and sharp TENO5; 1D and 2D, upwind in 3D; periodic with both
+   mappings, bounded with the twisted one, forms on cut cells skipped), with
+   its transpose and pairing adjoint in one graph: the values against the
+   operator at the point, the declared quality (exact for the centered
+   scheme, piecewise otherwise), Taylor remainders, ``check_adjoint`` and
+   ``check_second_derivative`` in every argument (not for the sharp cutoff).
+   The composites of a bounded Lie–Poisson bracket (:math:`d P K`, its skew
+   part, the gradient fiber with the closed transport), a tracer with a
+   mixing ratio whose carrier is a coefficient, and an operator without its
+   form's expression staying frozen (``Approximate``).
+``test_density_velocity_node.cpp``
+   ``DensityWeightedVelocity`` as a node of :math:`(F, \rho)`: its value
+   against ``apply()`` (exterior values included), the derivative in
+   :math:`\rho` against ``jacobian()``, ``DerivativeQuality::Exact`` at
+   orders 1 and 2, Taylor remainders in both arguments, ``check_adjoint`` and
+   ``check_second_derivative``, for face densities of order 2 and 4 in 1D–3D,
+   both mappings, periodic and bounded grids of every axis layout (the
+   irregular ones take the positional weights), with and without exterior
+   values; the types refused. ``CurvilinearFaceDensity.NodeDerivativesAreExact``
+   in ``test_curvilinear_extrusion.cpp`` does the same on curved maps, and
+   ``Contract.DensityVelocityNode`` and ``Contract.LoweredLieLinearizations``
+   check the Jacobians of both nodes against the contract.
+``test_velocity_derivative.cpp``
+   The derivative of the interior product in the vector field under smooth
+   upwind switches (``exact_jacobian_left()``: the switch at every target of
+   the product correction): Taylor remainders, the matrix-free transpose and
+   the assembled matrix against the action, for upwind, WENO5-Z and the MC
+   limiter at velocity orders 2, 4 and 6, with and without exterior values
+   of the velocity, in 1D–3D, periodic and bounded, both grid mappings; and
+   the TRiSK graph nodes ``TriskQ::node()`` (centered, APVM and WENO edge
+   values) and ``MassFluxRatio::node()`` (centered, upwind and WENO depths,
+   flux and gradient parts): their values against the operators they wrap,
+   the qualities, the derivatives in every input against Taylor remainders
+   and their transposes, the approximate derivatives against
+   ``linearization()`` and ``mass_derivative()``, second derivatives, and
+   ``check_adjoint`` of a graph, on 2D periodic and bounded grids, both
+   mappings.
 ``test_boundary_nodes.cpp``
    Boundary data as graph nodes: ``with_exterior_values`` feeding an upwind
    Lie derivative (values against the operator applied to a form with the
    data, Jacobian the operator's, contract, and no exact Jacobian when the
-   data depend on an argument) in 1D–3D; ``with_boundary_values`` and
+   data depend on an argument, which the Lie derivative has no derivative
+   in) in 1D–3D; ``with_boundary_values`` and
    ``with_natural_values`` feeding the dual exterior derivative for every
-   degree, 1D–3D and both mappings (values, structure, contract, zero second
-   derivative); ``with_essential_values`` against :math:`P x + (I - P) g` and
+   degree, 1D–3D and both mappings (values, affine structure, contract,
+   zero second derivative); ``with_essential_values`` against :math:`P x + (I - P) g` and
    ``set_essential_values`` (block contract of the Jacobian); strong inflow
    as a node against ``impose_inflow`` with its ``diag(1 - m)`` derivative;
    ``boundary_pair`` and ``boundary_inner`` against the boundary pairings in
    2D and 3D with gradient Taylor tests; and a ``NaryOperator`` linear in all
    inputs (structure, second derivatives); type errors throughout.
+``test_data_parts.cpp``
+   Data parts of tangents and covectors: the Form data algebra
+   (``add_data``, ``scale_data``, ``data_dot``, ``clear_data``); the
+   transpose of the dual exterior derivative with the data part (dot test
+   including natural data and corners); ``with_boundary_values`` with the
+   data ``g`` as a leaf (Jacobian sweeps against ``tangent()`` and
+   ``adjoint()`` graphs and the linear part, dot test with the covector of
+   ``g`` in the boundary space, Taylor remainders in ``g``); directions with
+   natural data summed over two paths; ``with_exterior_values`` with the
+   data as a leaf; ``with_natural_values`` as an affine node; the
+   ``TypeError`` (exact) and frozen data (approximate) when an interior
+   product on block stencils reads data that depend on a leaf; and ``constrained_residual``
+   against the residual of ``NonlinearSolver`` (zero at its solution, equal
+   at constrained iterates, ``x - g`` off the constraint, adjoint in the
+   essential data) with ``essential_data``. Every degree hosted on the dual
+   complex, 1D–3D, walls on all axes and walls with a periodic axis, both
+   mappings; run on 1, 2 and 4 ranks. The natural data as a leaf through
+   the operators that read or write them (sweeps against the ``tangent()``
+   and ``adjoint()`` graphs, the dot test with the data parts of the output,
+   Taylor in the data): the MGD stars from dual forms (Mass and
+   cross-paired), the straight and adjoint cups (results with natural data
+   and derived corners), ``TriskQ`` (wall rule, slot coefficients, slot
+   fluxes) and ``TriskW`` with open faces; and the derivative and adjoint
+   of ``d`` after the forward collocation star, which writes the data that
+   ``d`` reads. The exterior values in transport, on grids with walls in 1D
+   and 2D, both mappings (tangent and adjoint graphs dual with the data
+   parts, the output depending on the data, Taylor remainders): the
+   interior product with the inflow data of the form as a leaf (upwind,
+   centered, WENO3, WENO5), in the vector field with its natural data and
+   exterior values (both orientations of the form), the Lie derivative of
+   densities (cut-cell inflow pieces), the frozen extrusion node with every
+   input and its data a leaf (value and both transposes, smooth switch),
+   the SAT and strong inflow of the skew-symmetric Lie derivative and
+   ``impose_inflow``, the Hessian of the interior product in the inflow
+   data (second-order Taylor), and the ``TypeError`` with a reference
+   state, a mixing ratio or a face bound.
 ``test_multi.cpp``
    Multi-form spaces and block operators: components as zero-copy views of
    the monolithic vector (writes in both directions, cached norms and ghost
@@ -905,6 +1189,18 @@ machines with fewer cores.
    a block operator passed as an ``OpPtr`` (equal to the ``MultiOpPtr``
    solve) and a one-by-one block operator with a form right-hand side and
    preconditioner (equal to the plain solve), with the shape errors.
+``test_end_to_end_gradients.cpp``
+   Gradients of small end-to-end problems against central differences of
+   the whole solve: the steady problem :math:`-\nabla \cdot (c \nabla u) +
+   u^3 = f` (``MaterialHodgeStar`` for the coefficient) in 1D and 2D,
+   periodic and bounded, solved by Newton's method with its adjoint from
+   ``LinearSolver::solve_transpose`` on the converged Jacobian, with
+   controls in the coefficient and (bounded) in the essential data
+   (``with_essential_values`` with the data as a leaf); and explicit and
+   implicit (backward Euler) time loops of the same equation with adjoint
+   sweeps, in the coefficient and the initial state, checked against each
+   other (their difference falls by two when the step halves). The implicit
+   loop repeats transposed solves after refills of a Kokkos matrix.
 ``test_eigen_solver.cpp``
    Eigenvalue problems (skipped without SLEPc, except the checks of the
    problems): exact discrete spectra of the 0-form Laplacian
@@ -930,8 +1226,15 @@ machines with fewer cores.
    linear step to round-off and energy conserving; natural boundary data
    at second order and equal to the linear solve; a coupled two-component
    system with ``PCFIELDSPLIT``; null spaces; a diagonal shift operator
-   with a fixed preconditioner operator in three modes; and divergence and
-   type errors.
+   with a fixed preconditioner operator in three modes; divergence and
+   type errors; Newton with ``JacobianMode::Piecewise`` on backward Euler
+   steps of WENO5-Z and limited advection in 1D and 2D (the Picard solution,
+   fewer steps than Picard for WENO5-Z, a direct solve whose Jacobian
+   changes its sparsity between steps taking the GMRES steps, the refusal of
+   WENO-JS with a domain-mean epsilon); and refills that change a matrix's
+   sparsity (flipped upwind sides): products equal to fresh assemblies, for
+   AIJ and Kokkos matrices, and repeated direct linear solves (redundant LU)
+   that stay exact.
 ``test_operators.cpp``
    Composite operators (codifferential, Hodge Laplacian, sums, transposes,
    the boundary projection) against their assembled matrices and
@@ -1219,6 +1522,39 @@ machines with fewer cores.
 Python tests
 ------------
 
+CTest runs the pytest suite twice. ``python_tests`` runs it on four
+pytest-xdist workers (``-n 4``; serially when ``pytest-xdist`` is not
+installed at configure time). ``python_tests_np4`` runs it under
+``mpiexec -n 4``: every test runs on every rank, collectively, so the
+bindings are tested on distributed forms. Every test passes on any number
+of ranks; none is skipped in parallel. ``python/tests/conftest.py`` makes
+rank 0 the reporter (another rank prints only its own failures, prefixed
+with its rank) and gives every rank the same ``tmp_path`` (for collective
+HDF5 files). Run it locally with ``mpiexec -n 4 python -m pytest python/tests``.
+
+A test that runs on several ranks follows a few rules, with helpers in
+``python/tests/parallel.py``:
+
+- compare whole vectors and matrices, not a rank's own part:
+  ``gather(form)`` returns the whole vector and ``dense(mat)`` the whole
+  matrix on every rank (or use collective ``Vec`` operations such as
+  ``dot``, ``norm`` and ``pointwiseMult``); data built from positions uses
+  ``owned_range(form)``, and ``add_at(vec, i, value)`` changes one global
+  entry collectively;
+- every rank must reach the same assertions: an assertion that fails on
+  one rank only leaves the others waiting in the next collective call;
+- grids need at least one stencil width of cells per rank on four ranks
+  (1D: four widths; 2D and 3D: two widths on two of the axes). Checks of
+  tiny grids or of errors use ``serial_topology(...)``, a grid on
+  ``PETSc.COMM_SELF``;
+- one rank edits a shared file (``if RANK == 0:`` then ``COMM.barrier()``);
+- the global ``DMStag`` ordering depends on the partition: compare
+  arrays in natural order through a checkpoint file and
+  :mod:`declib.post`, as ``test_post_mapped_meshes`` does;
+- random data from ``random_form`` differs with the number of ranks; a
+  test whose thresholds depend on the data (iteration counts) builds it
+  from positions with ``from_function`` instead.
+
 ``python/tests/test_declib.py`` covers the same invariants through the
 Python interface, plus petsc4py interop and a Poisson solve with
 ``petsc4py.PETSc.KSP``. Its checkpoint tests (round trips, time series,
@@ -1253,6 +1589,47 @@ through the Python interface: application, structure, ``as_linear`` against
 sweep, exact and approximate Jacobians (Taylor tests, ``check_jacobian``),
 frozen nodes, and Lie derivatives, Python callables and Python subclasses of
 ``LinearOperator`` and ``NonlinearOperator`` as nodes.
+
+``python/tests/test_differentiability.py`` checks derivative qualities of
+graphs, pointwise maps, functionals, interior products and Lie
+derivatives, the frozen extrusion node (value, derivative in the form,
+the two transposes), the ``Piecewise`` kind (Taylor test, Jacobians as nodes,
+``check_adjoint``), the derivative operators with ``check_adjoint`` and
+``check_second_derivative``, second derivatives of pointwise nodes, of
+Python ``NonlinearOperator`` subclasses and of Python ``NaryOperator``
+nodes (with their own and with the default second derivatives), and
+Hessian actions with Riesz representatives through the Python interface.
+
+``python/tests/test_skew.py`` checks :class:`~declib.operators.SkewLieDerivative`
+through the Python interface: on periodic grids it is
+:math:`\tfrac12 (A - M^{-1} A^\dagger M)` for every degree in 1D–3D and an
+:class:`~declib.composed.Expr` node equal to its linear part; on open boxes
+the boundary form sums to zero with the extreme values :math:`\pm |X|
+h^{n-1}`, the energy rate of ``SAT`` is ``boundary_energy_rate`` to
+round-off for a constant and a rotating velocity, and the strong condition
+holds the inflow vertices at the data (in place and as the
+:func:`~declib.composed.impose_inflow` node). It also checks
+:func:`~declib.composed.frozen_apply`: the node follows its coefficients
+and forms written outside the graph, has no exact derivative in them, and
+lowers the linearization of an interior product to the same values.
+
+``python/tests/test_data_leaves.py`` mirrors the C++ ``DataParts`` tests:
+natural data as a leaf (``with_boundary_values``) of the sparse MGD stars,
+the cross-paired collocation star followed by d, the straight and adjoint
+cups in 2D and 3D and the TRiSK ``Q`` and ``W`` (walls and open faces), and
+inflow data as a leaf (``with_exterior_values``) of the interior product
+(upwind, centered, WENO5), the Lie derivative of densities and
+``SkewLieDerivative`` with ``SAT`` and strong inflow. Each check compares the
+tangent and adjoint graphs with the data parts, requires the output to read
+the data, and runs a Taylor test; a mixing ratio, whose derivative does not
+reach the inflow data, is refused.
+
+``python/tests/test_lie_lowering.py`` checks ``frozen_apply`` of
+``LieDerivative.vector_field_jacobian`` (both fibers, periodic and bounded:
+values, the piecewise quality, ``check_adjoint`` and
+``check_second_derivative``), an operator that stays frozen, and
+``DensityWeightedVelocity`` applied to expressions (orders 2 and 4: values,
+exact qualities, ``check_adjoint`` and ``check_second_derivative``).
 
 ``python/tests/test_composed_functional.py`` checks scalar expressions and
 composed functionals through the Python interface: the leaves against the
@@ -1313,7 +1690,8 @@ exact Schur complement, a Python ``LinearOperator`` solved matrix-free, an
 affine composed operator and divergence reporting; and nonlinear problems:
 Newton with a Python ``NonlinearOperator`` and backward Euler steps, a
 composed problem with essential conditions in every Jacobian mode, WENO5
-advection (Jacobian-free Newton–Krylov against Picard), a coupled block
+advection (Jacobian-free Newton–Krylov against Picard, and Newton with the
+``"piecewise"`` mode for WENO5-Z), a coupled block
 system with a field split, and divergence reporting; and
 ``NonlinearOperator.from_functions`` on multi-forms (exact Jacobian, Picard
 preconditioner, no linearization with ``PCNONE``) and on forms, and an
@@ -1332,6 +1710,15 @@ degree, value-wise maps and their Jacobians, graphs of value-wise nodes
 ``python/tests/test_material.py`` checks the material star, the weighted
 operators and coefficients read from checkpoints through the Python
 interface.
+
+``python/tests/test_global_space.py`` checks ``GlobalSpace`` forms,
+``component()`` and the derivatives of graphs and functionals in the numbers
+through the Python interface.
+
+``python/tests/test_material_star.py`` checks ``MaterialHodgeStar`` and
+``material_mass`` against the material star, their derivatives against the
+contract and in graphs, and tensor coefficients and refusals through the
+Python interface.
 
 ``python/tests/test_post.py`` covers :mod:`declib.post`. It writes files
 with the compiled extension and reads them back with h5py in 1D–3D, on both
@@ -1388,9 +1775,16 @@ The ``CI`` workflow builds PETSc with Kokkos (OpenMP backend), HDF5 and
 petsc4py, caches the installation, then builds DecLib++ with the bindings
 (``-DDECLIB_ENABLE_HDF5=ON``) and runs CTest. GPU backends are not tested in CI yet.
 
-CTest prints a test's output only when it fails, and each CTest entry runs
-many tests (``declib_tests_np*`` the whole GoogleTest binary, ``python_tests``
-the whole pytest suite). After CTest, the ``Test summaries`` step runs
+The tests take about four runner-hours of CPU in all, so the workflow runs
+four jobs, each on its own runner: job ``k`` builds DecLib++ and runs every
+fourth CTest entry from entry ``k`` (``ctest -j 4 -I k,,4``; the runners have
+four cores). A test whose fixture another test requires also runs in that
+test's job. Each job caches its
+``build/Testing/Temporary/CTestCostData.txt`` between runs so that CTest
+starts the slowest entries first. Run one part locally the same way. CTest prints a test's output only
+when it fails, and each CTest entry runs many tests (``declib_tests_np*/<Suite>``
+a GoogleTest suite, ``python_tests`` and ``python_tests_np4`` the whole
+pytest suite). After CTest, the ``Test summaries`` step runs
 ``tools/test-summary.sh build``, which prints from
 ``build/Testing/Temporary/LastTest.log`` how many tests each entry ran,
 passed, skipped or failed, with the names of skipped tests and pytest's skip

@@ -1,16 +1,23 @@
 #include "declib/operators/linear_operator.hpp"
 #include "declib/solvers/linear_solver.hpp"
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
+#include <petscdmstag.h>
+
 #include "declib/core/error.hpp"
+#include "detail/spaces.hpp"
 #include "declib/forms/form_type.hpp"
 #include "declib/operators/multi_operator.hpp"
 #include "declib/operators/pairing.hpp"
+#include "detail/coloring.hpp"
 #include "detail/diagonal.hpp"
 #include "detail/petsc.hpp"
+#include "operators/frozen_extrusion.hpp"
 
 // ---------------------------------------------------------------- shell
 // PETSc's error macros call PetscError unqualified; the callbacks live
@@ -130,13 +137,6 @@ std::string type_of(Mat A)
     return t;
 }
 
-PetscObjectState nonzero_state(Mat A)
-{
-    PetscObjectState s;
-    DECLIB_PETSC(MatGetNonzeroState(A, &s));
-    return s;
-}
-
 // Copies the values of src into A, whose pattern may differ (an upwind
 // side that flipped): A keeps its handle and grows when needed.
 void copy_values(Mat src, Mat A)
@@ -148,7 +148,7 @@ void copy_values(Mat src, Mat A)
 // A matrix assembled to be refilled: refilled once at once, so that its
 // nonzero state is the one later refills leave (a parallel AIJ matrix
 // recomputes it at assembly, while a product or a conversion may leave
-// another value) and comparing states detects pattern changes. The refill
+// another value) and comparing patterns detects their changes. The refill
 // also sets up the caches of nested products.
 Mat kept(const LinearOperator& A, MatType type)
 {
@@ -167,7 +167,7 @@ Mat kept(const LinearOperator& A, MatType type)
 // product while the factors' sparsity patterns stay the same.
 struct ProductCache {
     Mat a = nullptr, b = nullptr, c = nullptr;
-    PetscObjectState sa = 0, sb = 0; // nonzero states of a and b at the symbolic phase
+    std::uint64_t sa = 0, sb = 0; // pattern signatures of a and b at the symbolic phase
     ProductCache() = default;
     ProductCache(const ProductCache&) = delete;
     ProductCache& operator=(const ProductCache&) = delete;
@@ -181,7 +181,7 @@ struct ProductCache {
 
 // ---------------------------------------------------------------- composites
 
-class Compose final : public LinearOperator {
+class Compose final : public LinearOperator, public detail::Lowerable {
 public:
     Compose(OpPtr A, OpPtr B) : A_(std::move(A)), B_(std::move(B))
     {
@@ -199,7 +199,17 @@ public:
     {
         Form t = B_->range()->zeros();
         A_->apply_transpose(y, t);
+        if (!B_->writes_boundary_data() && !B_->writes_exterior_values()) t.clear_data();
+        if (!B_->reads_boundary_data() && !B_->reads_exterior_values()) x.clear_data();
         B_->apply_transpose(t, x);
+    }
+    bool reads_boundary_data() const noexcept override { return B_->reads_boundary_data(); }
+    bool reads_exterior_values() const noexcept override { return B_->reads_exterior_values(); }
+    bool writes_boundary_data() const noexcept override { return A_->writes_boundary_data(); }
+    bool writes_exterior_values() const noexcept override { return A_->writes_exterior_values(); }
+    bool has_data_transpose() const noexcept override
+    {
+        return A_->has_data_transpose() && B_->has_data_transpose();
     }
     OpPtr pairing_adjoint() const override { return B_->pairing_adjoint() * A_->pairing_adjoint(); }
     Mat assemble(MatType type) const override
@@ -253,13 +263,11 @@ public:
         } else {
             A_->assemble_into(p.a);
             B_->assemble_into(p.b);
-            symbolic = symbolic || nonzero_state(p.a) != p.sa || nonzero_state(p.b) != p.sb;
+            symbolic = symbolic || detail::pattern_signature(p.a) != p.sa || detail::pattern_signature(p.b) != p.sb;
         }
         if (symbolic) {
-            // The states as the refills leave them: a parallel product may
-            // bump them, and the next assembly recomputes them.
-            p.sa = nonzero_state(p.a);
-            p.sb = nonzero_state(p.b);
+            p.sa = detail::pattern_signature(p.a);
+            p.sb = detail::pattern_signature(p.b);
             DECLIB_PETSC(MatDestroy(&p.c));
             DECLIB_PETSC(MatMatMult(p.a, p.b, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &p.c));
             ++symbolic_count_;
@@ -280,6 +288,17 @@ public:
     bool is_identity() const noexcept override { return A_->is_identity() && B_->is_identity(); }
     PetscObjectState cache_key() const override { return A_->cache_key() + B_->cache_key(); }
     std::string name() const override { return "(" + A_->name() + " * " + B_->name() + ")"; }
+    // A (B x) of the lowered parts.
+    std::optional<Expr> lower(const Coefficients& c, const Expr& x) const override
+    {
+        auto t = detail::lower_operator(B_, c, x);
+        return t ? detail::lower_operator(A_, c, *t) : std::nullopt;
+    }
+    std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
+    {
+        auto t = detail::lower_operator_transpose(A_, c, y);
+        return t ? detail::lower_operator_transpose(B_, c, *t) : std::nullopt;
+    }
     std::size_t symbolic_products() const noexcept override
     {
         return symbolic_count_ + A_->symbolic_products() + B_->symbolic_products();
@@ -292,7 +311,7 @@ private:
 };
 
 // a A + b B
-class Combination final : public LinearOperator {
+class Combination final : public LinearOperator, public detail::Lowerable {
 public:
     Combination(Scalar a, OpPtr A, Scalar b, OpPtr B) : a_(a), b_(b), A_(std::move(A)), B_(std::move(B))
     {
@@ -304,16 +323,48 @@ public:
     void apply(const Form& x, Form& y) const override
     {
         A_->apply(x, y);
-        if (a_ != Scalar(1)) y.scale(a_);
+        // Data of y that A does not write (such as natural data of the result an inverse star reads) stay.
+        if (a_ != Scalar(1)) {
+            y.scale(a_);
+            if (A_->writes_boundary_data() || A_->writes_exterior_values()) y.scale_data(a_);
+        }
+        if (B_->writes_boundary_data() || B_->writes_exterior_values()) {
+            // The data B writes add to those of A.
+            Form t = B_->range()->zeros();
+            B_->apply(x, t);
+            y.axpy(b_, t).add_data(b_, t);
+            return;
+        }
         B_->apply_add(x, y, b_);
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
+        x.clear_data();
         A_->apply_transpose(y, x);
-        if (a_ != Scalar(1)) x.scale(a_);
+        if (a_ != Scalar(1)) x.scale(a_).scale_data(a_);
         Form t = A_->domain()->zeros();
         B_->apply_transpose(y, t);
-        x.axpy(b_, t);
+        x.axpy(b_, t).add_data(b_, t);
+    }
+    bool reads_boundary_data() const noexcept override
+    {
+        return A_->reads_boundary_data() || B_->reads_boundary_data();
+    }
+    bool reads_exterior_values() const noexcept override
+    {
+        return A_->reads_exterior_values() || B_->reads_exterior_values();
+    }
+    bool writes_boundary_data() const noexcept override
+    {
+        return A_->writes_boundary_data() || B_->writes_boundary_data();
+    }
+    bool writes_exterior_values() const noexcept override
+    {
+        return A_->writes_exterior_values() || B_->writes_exterior_values();
+    }
+    bool has_data_transpose() const noexcept override
+    {
+        return A_->has_data_transpose() && B_->has_data_transpose();
     }
     OpPtr pairing_adjoint() const override
     {
@@ -342,11 +393,12 @@ public:
         // unknown pattern would build a new matrix and change it).
         PetscInt64 id;
         DECLIB_PETSC(PetscObjectGetId(reinterpret_cast<PetscObject>(M), &id));
-        const bool subset = id == target_id_ && nonzero_state(M) == target_state_ && nonzero_state(b_mat_.m) == b_state_;
+        const bool subset =
+            id == target_id_ && detail::pattern_signature(M) == target_state_ && detail::pattern_signature(b_mat_.m) == b_state_;
         DECLIB_PETSC(MatAXPY(M, b_, b_mat_.m, subset ? SUBSET_NONZERO_PATTERN : UNKNOWN_NONZERO_PATTERN));
         target_id_ = id;
-        target_state_ = nonzero_state(M);
-        b_state_ = nonzero_state(b_mat_.m);
+        target_state_ = detail::pattern_signature(M);
+        b_state_ = detail::pattern_signature(b_mat_.m);
     }
     bool is_diagonal() const noexcept override { return A_->is_diagonal() && B_->is_diagonal(); }
     PetscObjectState cache_key() const override { return A_->cache_key() + B_->cache_key(); }
@@ -359,15 +411,29 @@ public:
         return "(" + std::to_string(a_) + " " + A_->name() + " + " + std::to_string(b_) + " " + B_->name() + ")";
     }
 
+    // a A x + b B x of the lowered parts, with the data the parts write.
+    std::optional<Expr> lower(const Coefficients& c, const Expr& x) const override
+    {
+        auto ax = detail::lower_operator(A_, c, x), bx = detail::lower_operator(B_, c, x);
+        if (!ax || !bx) return std::nullopt;
+        return detail::combination_with_data({a_, b_}, {*ax, *bx});
+    }
+    std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
+    {
+        auto ay = detail::lower_operator_transpose(A_, c, y), by = detail::lower_operator_transpose(B_, c, y);
+        if (!ay || !by) return std::nullopt;
+        return detail::combination_with_data({a_, b_}, {*ay, *by});
+    }
+
 private:
     Scalar a_, b_;
     OpPtr A_, B_;
     mutable MatHolder b_mat_;
     mutable PetscInt64 target_id_ = -1;
-    mutable PetscObjectState target_state_ = 0, b_state_ = 0;
+    mutable std::uint64_t target_state_ = 0, b_state_ = 0; // pattern signatures after the last sum
 };
 
-class Scaled final : public LinearOperator {
+class Scaled final : public LinearOperator, public detail::Lowerable {
 public:
     Scaled(Scalar a, OpPtr A) : a_(a), A_(std::move(A)) {}
     const SpacePtr& domain() const noexcept override { return A_->domain(); }
@@ -376,12 +442,20 @@ public:
     {
         A_->apply(x, y);
         y.scale(a_);
+        // Only the data A writes (others of y stay, as for every operator that writes none).
+        if (A_->writes_boundary_data() || A_->writes_exterior_values()) y.scale_data(a_);
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
+        x.clear_data();
         A_->apply_transpose(y, x);
-        x.scale(a_);
+        x.scale(a_).scale_data(a_);
     }
+    bool reads_boundary_data() const noexcept override { return A_->reads_boundary_data(); }
+    bool reads_exterior_values() const noexcept override { return A_->reads_exterior_values(); }
+    bool writes_boundary_data() const noexcept override { return A_->writes_boundary_data(); }
+    bool writes_exterior_values() const noexcept override { return A_->writes_exterior_values(); }
+    bool has_data_transpose() const noexcept override { return A_->has_data_transpose(); }
     OpPtr pairing_adjoint() const override { return a_ * A_->pairing_adjoint(); }
     Mat assemble(MatType type) const override
     {
@@ -405,13 +479,23 @@ public:
     PetscObjectState cache_key() const override { return A_->cache_key(); }
     std::size_t symbolic_products() const noexcept override { return A_->symbolic_products(); }
     std::string name() const override { return std::to_string(a_) + " " + A_->name(); }
+    std::optional<Expr> lower(const Coefficients& c, const Expr& x) const override
+    {
+        auto r = detail::lower_operator(A_, c, x);
+        return r ? std::optional<Expr>(detail::combination_with_data({a_}, {*r})) : std::nullopt;
+    }
+    std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
+    {
+        auto r = detail::lower_operator_transpose(A_, c, y);
+        return r ? std::optional<Expr>(detail::combination_with_data({a_}, {*r})) : std::nullopt;
+    }
 
 private:
     Scalar a_;
     OpPtr A_;
 };
 
-class Identity final : public LinearOperator {
+class Identity final : public LinearOperator, public detail::FixedLinear {
 public:
     explicit Identity(SpacePtr space) : space_(std::move(space)) {}
     const SpacePtr& domain() const noexcept override { return space_; }
@@ -444,7 +528,7 @@ private:
     SpacePtr space_;
 };
 
-class LayoutIdentity final : public LinearOperator {
+class LayoutIdentity final : public LinearOperator, public detail::FixedLinear {
 public:
     LayoutIdentity(SpacePtr from, SpacePtr to) : from_(std::move(from)), to_(std::move(to)) {}
     const SpacePtr& domain() const noexcept override { return from_; }
@@ -547,26 +631,51 @@ private:
     int rows_, cols_;
 };
 
-class Transposed final : public LinearOperator {
+class Transposed final : public LinearOperator, public detail::Lowerable {
 public:
     explicit Transposed(OpPtr A) : A_(std::move(A)) {}
     const SpacePtr& domain() const noexcept override { return A_->range(); }
     const SpacePtr& range() const noexcept override { return A_->domain(); }
-    void apply(const Form& x, Form& y) const override { A_->apply_transpose(x, y); }
+    void apply(const Form& x, Form& y) const override
+    {
+        y.clear_data();
+        A_->apply_transpose(x, y);
+    }
     void apply_transpose(const Form& y, Form& x) const override { A_->apply(y, x); }
+    bool reads_boundary_data() const noexcept override { return A_->writes_boundary_data(); }
+    bool reads_exterior_values() const noexcept override { return A_->writes_exterior_values(); }
+    bool writes_boundary_data() const noexcept override { return A_->reads_boundary_data(); }
+    bool writes_exterior_values() const noexcept override { return A_->reads_exterior_values(); }
+    bool has_data_transpose() const noexcept override { return A_->has_data_transpose(); }
     Mat assemble(MatType type) const override { return A_->assemble_transpose(type); }
     Mat assemble_transpose(MatType type) const override { return A_->assemble(type); }
     bool is_diagonal() const noexcept override { return A_->is_diagonal(); }
     bool is_identity() const noexcept override { return A_->is_identity(); }
     PetscObjectState cache_key() const override { return A_->cache_key(); }
     std::string name() const override { return A_->name() + "^T"; }
+    std::optional<Expr> lower(const Coefficients& c, const Expr& x) const override
+    {
+        return detail::lower_operator_transpose(A_, c, x);
+    }
+    std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
+    {
+        return detail::lower_operator(A_, c, y);
+    }
 
 private:
     OpPtr A_;
 };
 
+// The node s .* x in `to`, for x in a space of the same layout.
+Expr signed_node(const Expr& x, const SpacePtr& to, Vec s)
+{
+    Form d = to->zeros();
+    DECLIB_PETSC(VecCopy(s, d.global_vec()));
+    return (*diagonal(std::move(d)))((*layout_identity(x.space(), to))(x));
+}
+
 // A^dagger = S_V A^T S_W, with S the sign pattern of each pairing.
-class PairingAdjoint final : public LinearOperator {
+class PairingAdjoint final : public LinearOperator, public detail::Lowerable {
 public:
     explicit PairingAdjoint(OpPtr A)
         : A_(std::move(A)), domain_(A_->range()->dual_space()), range_(A_->domain()->dual_space())
@@ -609,6 +718,19 @@ public:
     bool is_diagonal() const noexcept override { return A_->is_diagonal(); }
     PetscObjectState cache_key() const override { return A_->cache_key(); }
     std::string name() const override { return A_->name() + "^dagger"; }
+    // S_V A^T S_W x and its transpose S_W A S_V y, of A's lowered nodes.
+    std::optional<Expr> lower(const Coefficients& c, const Expr& x) const override
+    {
+        auto r = detail::lower_operator_transpose(A_, c, signed_node(x, A_->range(), sw_.v));
+        if (!r) return std::nullopt;
+        return signed_node(*r, range_, sv_.v);
+    }
+    std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
+    {
+        auto r = detail::lower_operator(A_, c, signed_node(y, A_->domain(), sv_.v));
+        if (!r) return std::nullopt;
+        return signed_node(*r, domain_, sw_.v);
+    }
 
 private:
     OpPtr A_;
@@ -844,6 +966,7 @@ void LinearOperator::apply_add(const Form& x, Form& y, Scalar a) const
 
 void LinearOperator::apply_transpose(const Form& y, Form& x) const
 {
+    x.clear_data();
     DECLIB_PETSC(MatMultTranspose(cached_matrix(), y.global_vec(), x.global_vec()));
 }
 

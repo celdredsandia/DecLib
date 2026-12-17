@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <utility>
 
 #include "declib/core/error.hpp"
@@ -9,6 +10,7 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/operators/essential.hpp"
 #include "declib/operators/pointwise.hpp"
+#include "detail/coloring.hpp"
 #include "detail/petsc.hpp"
 #include "solvers/common.hpp"
 
@@ -465,16 +467,24 @@ void LinearSolver::refresh()
     }
     // Refill in place, then eliminate the essential conditions again: the
     // KSP keeps its matrices and products keep their symbolic phase.
+    // A refill that changes the pattern of a matrix the preconditioner factors (an upwind side that flipped)
+    // makes it redo its symbolic phase.
+    bool grew = false;
     if (!options_.matrix_free) {
-        refill(A, amat_, mat_type());
+        grew = refill(A, amat_, mat_type()) && pmat_ == amat_;
         eliminate(amat_);
     }
     if (P) {
-        refill(*P, pmat_, mat_type());
+        grew = refill(*P, pmat_, mat_type()) || grew;
         eliminate(pmat_);
     }
-    if (schur_mat_ && problem_->schur_preconditioner()->cache_key() != schur_key_) assemble_schur();
+    if (schur_mat_ && problem_->schur_preconditioner()->cache_key() != schur_key_) {
+        const std::uint64_t before = detail::pattern_signature(schur_mat_);
+        assemble_schur();
+        grew = grew || detail::pattern_signature(schur_mat_) != before;
+    }
     DECLIB_PETSC(KSPSetOperators(ksp_, amat_, pmat_));
+    if (grew) forget_pattern(ksp_);
 }
 
 SolveResult LinearSolver::finish(KSP ksp) const
@@ -665,19 +675,29 @@ SolveResult LinearSolver::solve_transpose(const MultiForm& b, MultiForm& x)
     MultiForm r = b.copy();
     if (has_essential_) DECLIB_PETSC(VecISSet(r.global_vec(), essential_, 0));
     SolveResult result;
-#if PETSC_VERSION_GE(3, 26, 0)
-    // The eliminated matrix is the transpose of the eliminated transpose, and
-    // KSPSolveTranspose() uses the null spaces the other way round.
-    DECLIB_PETSC(KSPSolveTranspose(ksp_, r.global_vec(), x.global_vec()));
-    result = finish(ksp_);
-#else
     // PETSc 3.22 crashes in PCApplyTranspose_BJacobi_Singleblock on Kokkos
-    // vectors (VecPlaceArray on a block vector created without an array), so
-    // solve with the assembled transpose instead.
+    // vectors (VecPlaceArray on a block vector created without an array), and
+    // the transposed triangular solves of a factorization of a Kokkos matrix
+    // (ILU, LU) corrupt memory once the matrix was refactored (3.26: the
+    // transpose of the factor is built into row offsets that are not zeroed
+    // again). Those solve with the assembled transpose instead.
+    const std::string type = mat_type();
+    const bool kokkos = type.find("kokkos") != std::string::npos || type == MATNEST;
+#if PETSC_VERSION_GE(3, 26, 0)
+    if (!kokkos) {
+        // The eliminated matrix is the transpose of the eliminated transpose,
+        // and KSPSolveTranspose() uses the null spaces the other way round.
+        DECLIB_PETSC(KSPSolveTranspose(ksp_, r.global_vec(), x.global_vec()));
+        result = finish(ksp_);
+        finish_x();
+        return result;
+    }
+#else
+    (void)kokkos;
+#endif
     if (!ksp_t_) setup_transpose();
     DECLIB_PETSC(KSPSolve(ksp_t_, r.global_vec(), x.global_vec()));
     result = finish(ksp_t_);
-#endif
     finish_x();
     return result;
 }

@@ -11,7 +11,7 @@ from collections.abc import Callable
 from declib import _core
 from declib.core import Complex, Orientation
 from declib.forms import BoundaryRegion, Bundle, FieldKind, Form, FormSpace, MultiForm, MultiFormSpace
-from declib.material import Material
+from declib.material import CoefficientAverage, Material, MaterialSeries
 
 
 class LinearOperator:
@@ -103,6 +103,46 @@ class LinearOperator:
         See :cpp:func:`declib::LinearOperator::is_identity`.
         """
         return self._impl.is_identity()
+
+    @property
+    def reads_boundary_data(self) -> bool:
+        """Whether the action reads the natural boundary data of its argument.
+
+        See :cpp:func:`declib::LinearOperator::reads_boundary_data`.
+        """
+        return self._impl.reads_boundary_data()
+
+    @property
+    def reads_exterior_values(self) -> bool:
+        """Whether the action reads the exterior values of its argument.
+
+        See :cpp:func:`declib::LinearOperator::reads_exterior_values`.
+        """
+        return self._impl.reads_exterior_values()
+
+    @property
+    def writes_boundary_data(self) -> bool:
+        """Whether the action writes natural boundary data into its result.
+
+        See :cpp:func:`declib::LinearOperator::writes_boundary_data`.
+        """
+        return self._impl.writes_boundary_data()
+
+    @property
+    def writes_exterior_values(self) -> bool:
+        """Whether the action writes exterior values into its result.
+
+        See :cpp:func:`declib::LinearOperator::writes_exterior_values`.
+        """
+        return self._impl.writes_exterior_values()
+
+    @property
+    def has_data_transpose(self) -> bool:
+        """Whether :meth:`apply_transpose` also returns the data part of the result.
+
+        See :cpp:func:`declib::LinearOperator::has_data_transpose`.
+        """
+        return self._impl.has_data_transpose()
 
     @property
     def name(self) -> str:
@@ -371,10 +411,12 @@ class CollocationVariant(enum.Enum):
     """The star between cell integrals, :math:`P^{-T} D M` from primal-hosted forms (the point
     values, then one fixed-polynomial pairing solve per axis the dual cells span) and :math:`\\pm M^{-1} D P^T` from
     dual-hosted ones (the pairing, then a Krylov solve). Symmetric in :class:`CrossPairing`; not
-    assemblable (use :meth:`HodgeStar.mass` and :meth:`HodgeStar.cross_pairing`)."""
+    assemblable (use :meth:`HodgeStar.mass` and :meth:`HodgeStar.cross_pairing`). With the metric on
+    the dual side (:attr:`HodgeOptions.sparse_from`) the roles swap: explicit from dual-hosted forms,
+    a Krylov solve with the dual mass matrix from primal-hosted ones."""
     MASS = "mass"
     """The mass star :math:`D M` (sparse, symmetric positive definite up to the pairing signs) and its
-    inverse, a Krylov solve. Its dual-hosted values are pairing-weighted, :math:`P^T` times the dual
+    inverse, a Krylov solve (sparse from the dual complex with the metric on the dual side). Its dual-hosted values are pairing-weighted, :math:`P^T` times the dual
     cell integrals, to the order. On rectilinear grids and orthogonal maps, with
     :attr:`MetricStencil.AVERAGED`, it is the star of :attr:`HighOrderVariant.SBP`."""
 
@@ -428,8 +470,9 @@ class HodgeOptions:
     direction whose source cells span more axes, primal to dual on a tie; for
     :attr:`HodgeScheme.GALERKIN`, :attr:`HodgeScheme.DISCRETE_GEOMETRIC`,
     :attr:`HodgeScheme.METRIC_AVERAGED`, :attr:`HodgeScheme.COLLOCATION` and
-    :attr:`HighOrderVariant.SBP` primal to dual for every pair (the SBP variant and the collocation
-    star accept no other choice)."""
+    :attr:`HighOrderVariant.SBP` primal to dual for every pair (the SBP variant accepts no other
+    choice; :attr:`HodgeScheme.COLLOCATION` with ``Complex.DUAL`` puts the metric on the dual side of
+    the pair, so that the star from dual forms is explicit, with every metric stencil and material)."""
     quadrature_points: int = 0
     """Gauss points per axis on each piece of a source cell for :attr:`HodgeScheme.GALERKIN`, and on
     each curved segment and face for :attr:`HodgeScheme.DISCRETE_GEOMETRIC`; 0 picks
@@ -580,6 +623,125 @@ class HodgeStar(LinearOperator):
         return _Wrapped(p, d, impl)
 
 
+class MaterialHodgeStar:
+    r"""The diagonal Hodge star with its material coefficient as an input: :math:`(c, x) \mapsto \star_{w(c)} x`.
+
+    Mirror of :cpp:class:`declib::MaterialHodgeStar`, so that materials (permittivity, permeability,
+    conductivity, diffusivity) are differentiable inputs of expression graphs. The coefficient :math:`c` is a
+    0-form of ``coefficient`` on the mesh of the star, read as :meth:`Material.from_form
+    <declib.material.Material.from_form>` reads it: hosted on the dual complex it is piecewise constant per
+    primal :math:`n`-cell, hosted on the primal complex its vertex values are interpolated multilinearly. It is
+    scalar, or valued in a trivial bundle of rank :math:`n` for a diagonal tensor. The node is
+    :math:`y_\sigma = \bar w_\sigma(c)\, (\star x)_\sigma` with :math:`\bar w_\sigma(c)` the diamond
+    average of ``average`` (:math:`1 / \bar w_\sigma` with ``reciprocal``), the star of
+    ``Material.from_form(geometry, c, ...)`` applied to :math:`x`.
+
+    Linear in :math:`x`; linear in :math:`c` for the point and arithmetic averages without ``reciprocal``.
+    The derivatives in both inputs and the second derivatives of every pair are exact. Rectilinear and
+    orthogonal mapped geometries, :attr:`HodgeScheme.DIAGONAL` only. Raises ``TypeError`` for another scheme,
+    a coefficient on another mesh or of another type, or a tensor coefficient on cells it does not apply to.
+
+    Parameters
+    ----------
+    domain : FormSpace
+        The space of :math:`x`.
+    coefficient : FormSpace
+        The space of :math:`c`: a 0-form on the same mesh, scalar or of rank :math:`n`.
+    average : declib.material.CoefficientAverage, optional
+        Diamond average (``LAYERED`` by default), as for :meth:`Material.from_form <declib.material.Material.from_form>`.
+    reading : FieldKind, optional
+        Tensor reading, ``ONE_FORM`` (default) or ``N_MINUS_ONE_FORM``.
+    order : int, default 4
+        Quadrature order on each sub-box of a diamond (vertex-hosted coefficients).
+    series : declib.material.MaterialSeries, optional
+        Member of each pair the coefficient acts in series along (``LAYERED`` only; ``STRAIGHT`` by
+        default).
+    scheme : HodgeScheme or HodgeOptions, default HodgeScheme.DIAGONAL
+        The star's options.
+    reciprocal : bool, default False
+        The weights :math:`1 / \bar w` (:meth:`Material.reciprocal <declib.material.Material.reciprocal>`).
+    """
+
+    def __init__(self, domain: FormSpace, coefficient: FormSpace,
+                 average: CoefficientAverage = CoefficientAverage.LAYERED,
+                 reading: FieldKind = FieldKind.ONE_FORM, order: int = 4,
+                 series: MaterialSeries = MaterialSeries.STRAIGHT,
+                 scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL, reciprocal: bool = False,
+                 _mass: bool = False):
+        t = domain.type
+        n = domain.manifold.dimension
+        self.domain = domain
+        self.coefficient = coefficient
+        self.range = domain.dual_space() if _mass else domain.manifold.space(n - t.degree, t.orientation.opposite(),
+                                                                              t.bundle)
+        self._impl = _core.material_hodge_star(domain._impl, coefficient._impl, average.value, reading.value, order,
+                                               series.value, _hodge(scheme), reciprocal, _mass)
+
+    @property
+    def inputs(self) -> tuple:
+        """The spaces ``(coefficient, domain)`` of the two inputs."""
+        return (self.coefficient, self.domain)
+
+    def apply(self, c: Form, x: Form) -> Form:
+        r""":math:`\star_{w(c)} x`, a new form of ``range``."""
+        y = self.range.zeros()
+        self._impl.apply(c._impl, x._impl, y._impl)
+        return y
+
+    def weights(self, c: Form) -> Form:
+        r"""The pair weights :math:`\bar w_\sigma(c)`: a form of ``range`` with the weight of each pair in every
+        component of its cell. Mirror of :cpp:func:`declib::MaterialHodgeStar::weights`."""
+        return Form._from_impl(self.range, self._impl.weights(c._impl))
+
+    def is_linear_in(self, s: int) -> bool:
+        """Whether the node is linear in input ``s`` (0: the coefficient, 1: the form)."""
+        return self._impl.is_linear_in(s)
+
+    def derivative(self, s: int, c: Form, x: Form) -> LinearOperator:
+        """The derivative in input ``s`` (0: the coefficient, 1: the form) at ``(c, x)``, a linear operator
+        with a matrix-free transpose and an assembled matrix; it follows ``c`` and ``x``."""
+        return _Wrapped(self.inputs[s], self.range, self._impl.derivative(s, c._impl, x._impl))
+
+    def apply_second_derivative(self, s: int, t: int, c: Form, x: Form, v: Form, u: Form) -> Form:
+        r""":math:`\partial_s \partial_t G(c, x)[v, u]` with ``v`` in input ``s`` and ``u`` in input ``t``."""
+        y = self.range.zeros()
+        self._impl.apply_second_derivative(s, t, c._impl, x._impl, v._impl, u._impl, y._impl)
+        return y
+
+    def apply_second_derivative_transpose(self, s: int, t: int, c: Form, x: Form, v: Form, w: Form) -> Form:
+        r""":math:`(\partial_t \partial_s G(c, x)[v])^T w` in input ``t``, ``v`` in input ``s`` and ``w`` in
+        ``range``."""
+        z = self.inputs[t].zeros()
+        self._impl.apply_second_derivative_transpose(s, t, c._impl, x._impl, v._impl, w._impl, z._impl)
+        return z
+
+    def __call__(self, c, x):
+        r"""The node :math:`\star_{w(c)} x` of expression graphs, for :class:`~declib.composed.Expr` nodes
+        ``c`` and ``x``."""
+        from declib.composed import Expr
+
+        return Expr._make(self._impl.node(c._impl, x._impl), self.range, (self,) + c._refs + x._refs)
+
+    @property
+    def name(self) -> str:
+        """The node's name."""
+        return self._impl.name()
+
+
+def material_mass(space: FormSpace, coefficient: FormSpace,
+                  average: CoefficientAverage = CoefficientAverage.LAYERED,
+                  reading: FieldKind = FieldKind.ONE_FORM, order: int = 4,
+                  series: MaterialSeries = MaterialSeries.STRAIGHT,
+                  scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL,
+                  reciprocal: bool = False) -> MaterialHodgeStar:
+    r"""The mass :math:`V \to V^*` of ``space`` with its coefficient as an input.
+
+    Mirror of :cpp:func:`declib::material_mass`: for the diagonal scheme the star itself, as
+    :class:`MaterialHodgeStar` (same arguments).
+    """
+    return MaterialHodgeStar(space, coefficient, average, reading, order, series, scheme, reciprocal, _mass=True)
+
+
 def star_reduction(space: FormSpace, omega: Callable, scheme: HodgeScheme | HodgeOptions,
                    kind: FieldKind = FieldKind.COMPONENTS, order: int = 4) -> Form:
     """The values of a field on ``space`` as the Hodge stars of ``scheme`` read them.
@@ -688,6 +850,26 @@ class InnerProduct:
 
     def __call__(self, a: Form, b: Form) -> float:
         return self._impl.inner(a._impl, b._impl)
+
+    def riesz(self, c: Form, r: Form | None = None) -> Form:
+        """The Riesz representative :math:`r` of a covector or dual form :math:`c`: :math:`(r, u) = c(u)` for every :math:`u`.
+
+        ``c`` is a coefficient covector in ``space`` (:math:`c(u) = c \\cdot u`, as
+        :meth:`~declib.composed.ComposedFunctional.covector` gives) or a form of the dual space
+        (:math:`c(u) = \\langle u, c \\rangle`, as :meth:`~declib.composed.ComposedFunctional.gradient`
+        gives); :math:`r = \\star^{-1} c` with the signs of the pairing. Writes into ``r`` when given and
+        returns it. The inverse star is diagonal for the diagonal star and a Krylov solve otherwise. See
+        :cpp:func:`declib::InnerProduct::riesz`.
+        """
+        if r is None:
+            return Form._from_impl(self.space, self._impl.riesz(c._impl))
+        self._impl.riesz_into(c._impl, r._impl)
+        return r
+
+
+def riesz(c: Form, inner_product: InnerProduct) -> Form:
+    """The Riesz representative of ``c`` in ``inner_product`` (:meth:`InnerProduct.riesz`)."""
+    return inner_product.riesz(c)
 
 
 class Trace(LinearOperator):
@@ -1002,6 +1184,65 @@ class BilinearOperator:
     def is_linear_in_right(self) -> bool:
         """True when :math:`B(a, b)` is linear in :math:`b`."""
         return self._impl.is_linear_in_right()
+
+    def differentiability(self, argument: int, order: int = 1):
+        """The :class:`~declib.composed.DerivativeQuality` of the derivatives of order ``order`` in ``argument`` (0 or 1).
+
+        See :cpp:func:`declib::BilinearOperator::differentiability`.
+        """
+        from declib.composed import DerivativeQuality
+
+        return DerivativeQuality(self._impl.differentiability(argument, order))
+
+    def has_second_derivative(self, s: int, t: int) -> bool:
+        """Whether :meth:`apply_second_derivative` is available for the arguments ``s`` and ``t`` (0 or 1).
+
+        See :cpp:func:`declib::BilinearOperator::has_second_derivative`.
+        """
+        return self._impl.has_second_derivative(s, t)
+
+    def apply_second_derivative(self, s: int, t: int, a: Form, b: Form, v: Form, u: Form) -> Form:
+        """The second derivative at ``(a, b)`` with ``v`` in argument ``s`` and ``u`` in argument ``t``.
+
+        See :cpp:func:`declib::BilinearOperator::apply_second_derivative`.
+        """
+        y = self.range.zeros()
+        self._impl.apply_second_derivative(s, t, a._impl, b._impl, v._impl, u._impl, y._impl)
+        return y
+
+    def apply_second_derivative_transpose(self, s: int, t: int, a: Form, b: Form, v: Form, w: Form) -> Form:
+        """The second-order adjoint: the transpose into argument ``t`` of the second derivative along ``v`` in
+        argument ``s``, applied to ``w`` (a coefficient covector).
+
+        See :cpp:func:`declib::BilinearOperator::apply_second_derivative_transpose`.
+        """
+        z = (self.left if t == 0 else self.right).zeros()
+        self._impl.apply_second_derivative_transpose(s, t, a._impl, b._impl, v._impl, w._impl, z._impl)
+        return z
+
+    @property
+    def has_piecewise_jacobian_left(self) -> bool:
+        """Whether :meth:`piecewise_jacobian_left` is available (exact, or the derivative of the active branch)."""
+        return self._impl.has_piecewise_jacobian_left()
+
+    @property
+    def has_piecewise_jacobian_right(self) -> bool:
+        """Whether :meth:`piecewise_jacobian_right` is available (exact, or the derivative of the active branch)."""
+        return self._impl.has_piecewise_jacobian_right()
+
+    def piecewise_jacobian_left(self, a: Form, b: Form) -> LinearOperator:
+        """The derivative in ``a`` at ``(a, b)``: exact where there is one, else that of the active branch.
+
+        See :cpp:func:`declib::BilinearOperator::piecewise_jacobian_left`.
+        """
+        return _Wrapped(self.left, self.range, self._impl.piecewise_jacobian_left(a._impl, b._impl))
+
+    def piecewise_jacobian_right(self, a: Form, b: Form) -> LinearOperator:
+        """The derivative in ``b`` at ``(a, b)``: exact where there is one, else that of the active branch.
+
+        See :cpp:func:`declib::BilinearOperator::piecewise_jacobian_right`.
+        """
+        return _Wrapped(self.right, self.range, self._impl.piecewise_jacobian_right(a._impl, b._impl))
 
     def _block_jacobian(self, a: Form, b: Form, approximate: bool) -> MultiOperator:
         impl = _core.bilinear_jacobian(self._impl, a._impl, b._impl, approximate)
@@ -2099,20 +2340,95 @@ class InteriorProduct(BilinearOperator):
         The weights of :meth:`linearization` plus the derivative of the weights (forward-mode
         differentiation of the reconstruction, on block stencils of the weights in the indicators, the
         epsilon held fixed): the exact Jacobian in the form when :attr:`has_exact_jacobian_right`, the
-        derivative of the active branch for the piecewise-smooth rules (also the block limiters). Raises
-        ``TypeError`` for face bounds, a ``carrier`` without a ratio reference and limiters that read a
-        reference state. With a reference it is the derivative at the deviation. Follows later changes to
+        derivative of the active branch for the piecewise-smooth rules (also the block limiters, face bounds
+        and a ``carrier`` on pencils). Raises ``TypeError`` for face bounds and a ``carrier`` on block stencils
+        and for bounded ratio references. With a reference it is the derivative at the deviation. Follows later changes to
         ``X`` and ``alpha``. See :cpp:func:`declib::InteriorProduct::derivative_in_form`.
         """
         return _Wrapped(self.right, self.range, self._impl.derivative_in_form(X._impl, alpha._impl))
 
+    def frozen_extrusion(self, s, omega, a, b, part: str = "value", carrier=None):
+        """The frozen extrusion :math:`E(s, \\omega; w, \\beta)` as a node of expression graphs.
+
+        :math:`E` extrudes :math:`\\beta` by the velocity :math:`w` with the upwind side read from
+        :math:`s` and the reconstruction weights from :math:`\\omega`, so that
+        :math:`i_X \\alpha = E(X, \\alpha; X, \\alpha)` (without data) and :meth:`linearization` is
+        :math:`\\beta \\mapsto E(X, \\alpha; X, \\beta)`. ``part`` selects the node:
+
+        - ``"value"``: :math:`E(s, \\omega; w, \\beta)` in ``range``, with ``(a, b) = (w, beta)``;
+        - ``"transpose_in_velocity"``: the transpose in :math:`w` applied to a covector :math:`y` of the
+          range, in the vector space, with ``(a, b) = (beta, y)``;
+        - ``"transpose_in_form"``: the transpose in :math:`\\beta`, in the form space, with
+          ``(a, b) = (w, y)``.
+
+        ``s``, ``omega``, ``a`` and ``b`` are :class:`~declib.composed.Expr` nodes. The node is differentiable in
+        all four inputs (the side and the weights as
+        :cpp:func:`declib::InteriorProduct::frozen_extrusion` describes). With a mixing ratio (``carrier``
+        given to the constructor) the node takes the carrier as a fifth input, ``carrier`` (an
+        :class:`~declib.composed.Expr`), and is differentiable in it too. Raises ``TypeError`` with a
+        ``reference``, a face bound or a mixing ratio on a block stencil, or when ``carrier`` is given without
+        a mixing ratio or missing with one.
+        """
+        from declib.composed import Expr
+
+        spaces = {
+            "value": self.range,
+            "transpose_in_velocity": self.left,
+            "transpose_in_form": self.right,
+        }
+        if part not in spaces:
+            raise TypeError(f"frozen_extrusion: unknown part {part!r}")
+        c = carrier._impl if carrier is not None else None
+        impl = self._impl.frozen_extrusion(part, s._impl, omega._impl, a._impl, b._impl, c)
+        refs = (self,) + s._refs + omega._refs + a._refs + b._refs + (carrier._refs if carrier is not None else ())
+        return Expr._make(impl, spaces[part], refs)
+
+    def with_carrier(self, X, alpha, carrier):
+        r""":math:`i_X \alpha` with a mixing ratio whose carrier :math:`\rho` is an input of the graph.
+
+        The node :math:`E(X, \alpha; X, \alpha; \rho)` of :meth:`frozen_extrusion`: the interior product
+        itself holds its ``carrier`` and has no derivative in it; this node is differentiable in
+        :math:`\rho` too (the derivative of the active branch). Its value reads no exterior values of
+        ``alpha`` in the place of :math:`\beta`. ``X``, ``alpha`` and ``carrier`` are
+        :class:`~declib.composed.Expr` nodes. Raises ``TypeError`` without a mixing ratio, with a ``reference``
+        or on a block stencil. See :cpp:func:`declib::InteriorProduct::with_carrier`.
+        """
+        from declib.composed import Expr
+
+        impl = self._impl.with_carrier(X._impl, alpha._impl, carrier._impl)
+        return Expr._make(impl, self.range, (self,) + X._refs + alpha._refs + carrier._refs)
+
+    @property
+    def has_exact_jacobian_left(self) -> bool:
+        """Whether the derivative in the vector field is exact.
+
+        True for bilinear schemes, and for smooth upwind switches on pencil stencils without a face bound,
+        ``reference`` or ``carrier``: ``piecewise_jacobian_left`` then holds the derivative of the switch at
+        every target of the product correction. See :cpp:func:`declib::InteriorProduct::has_exact_jacobian_left`.
+        """
+        return self._impl.has_exact_jacobian_left()
+
     @property
     def has_exact_jacobian_right(self) -> bool:
-        """Whether the scheme is differentiable in the form (and no ``carrier`` is set).
+        """Whether the derivative in the form is exact.
+
+        True for a scheme differentiable in the form, and for the smooth rules on :math:`n`-forms with an
+        epsilon scaled by the domain mean (through its chain rule); false with a mixing ratio (other than that
+        of an unbounded ratio reference) or a limiter that reads the reference.
 
         See :cpp:func:`declib::InteriorProduct::has_exact_jacobian_right`.
         """
-        return self.scheme.is_differentiable_in_form and self._carrier is None
+        return self._impl.has_exact_jacobian_right()
+
+    @property
+    def has_dense_jacobian_right(self) -> bool:
+        """Whether the exact derivative in the form couples every degree of freedom.
+
+        True when it carries the chain rule through an epsilon scaled by the domain mean (a rank-K term):
+        assembled, it is a dense matrix, so the approximate linearization of a graph keeps the frozen
+        weights for this product. See :cpp:func:`declib::InteriorProduct::has_dense_jacobian_right`.
+        """
+        return self._impl.has_dense_jacobian_right()
 
     def linearization_lift(self, X: Form, alpha: Form) -> Form:
         """``apply(X, alpha)`` minus ``linearization(X, alpha)`` applied to ``alpha``: the constant part.
@@ -2169,6 +2485,141 @@ class NonlinearOperator:
         See :cpp:func:`declib::NonlinearOperator::approximate_jacobian`.
         """
         return self.jacobian(x)
+
+    @property
+    def has_piecewise_jacobian(self) -> bool:
+        """Whether :meth:`piecewise_jacobian` is available: the exact Jacobian, or the derivative of the active branch.
+
+        Defaults to :attr:`has_exact_jacobian`. See :cpp:func:`declib::NonlinearOperator::has_piecewise_jacobian`.
+        """
+        impl = getattr(self, "_impl", None)
+        if impl is not None and hasattr(impl, "has_piecewise_jacobian"):
+            return impl.has_piecewise_jacobian()
+        return self.has_exact_jacobian
+
+    @property
+    def has_dense_jacobian(self) -> bool:
+        """Whether :meth:`jacobian` couples every degree of freedom, so that it is dense once assembled.
+
+        True for an exact Jacobian through a domain-wide quantity (the domain-mean epsilon of the WENO
+        weights); ``"auto"`` Jacobians in :class:`~declib.solvers.NonlinearProblem` then apply it matrix-free. Defaults to
+        ``False``. See :cpp:func:`declib::NonlinearOperator::has_dense_jacobian`.
+        """
+        impl = getattr(self, "_impl", None)
+        if impl is not None and hasattr(impl, "has_dense_jacobian"):
+            return impl.has_dense_jacobian()
+        return False
+
+    def piecewise_jacobian(self, x: Form) -> LinearOperator:
+        """The exact Jacobian where there is one, else the derivative of the active branch (``kind="piecewise"``).
+
+        Raises ``TypeError`` when :attr:`has_piecewise_jacobian` is false. See
+        :cpp:func:`declib::NonlinearOperator::piecewise_jacobian`.
+        """
+        impl = getattr(self, "_impl", None)
+        if impl is not None and hasattr(impl, "piecewise_jacobian"):
+            return _Wrapped(self.domain, self.range, impl.piecewise_jacobian(x._impl))
+        if not self.has_exact_jacobian:
+            raise TypeError(f"{type(self).__name__}: no exact Jacobian and no derivative of the active branch")
+        return self.jacobian(x)
+
+    def differentiability(self, order: int = 1):
+        """The :class:`~declib.composed.DerivativeQuality` of the derivatives of order ``order``.
+
+        Order 1 from :attr:`has_exact_jacobian`, :attr:`has_piecewise_jacobian` and
+        :attr:`has_approximate_jacobian`; higher orders exact for linear and affine operators, else none.
+        See :cpp:func:`declib::NonlinearOperator::differentiability`.
+        """
+        from declib.composed import DerivativeQuality, Structure
+
+        impl = getattr(self, "_impl", None)
+        if impl is not None and hasattr(impl, "differentiability"):
+            return DerivativeQuality(impl.differentiability(order))
+        if order <= 0:
+            return DerivativeQuality.EXACT
+        if order == 1:
+            if self.has_exact_jacobian:
+                return DerivativeQuality.EXACT
+            if self.has_piecewise_jacobian:
+                return DerivativeQuality.PIECEWISE
+            return DerivativeQuality.APPROXIMATE if self.has_approximate_jacobian else DerivativeQuality.NONE
+        if self.structure in (Structure.LINEAR, Structure.AFFINE, Structure.CONSTANT):
+            return DerivativeQuality.EXACT
+        if order == 2 and self.has_second_derivative:
+            first = self.differentiability(1)
+            return DerivativeQuality.EXACT if first == DerivativeQuality.EXACT else DerivativeQuality.PIECEWISE
+        return DerivativeQuality.NONE
+
+    @property
+    def has_second_derivative(self) -> bool:
+        """Whether :meth:`apply_second_derivative` and :meth:`apply_second_derivative_transpose` are available.
+
+        Default: true when a subclass implements :meth:`apply_second_derivative`, or for linear,
+        affine and constant structures (whose second derivative is zero). See
+        :cpp:func:`declib::NonlinearOperator::has_second_derivative`.
+        """
+        from declib.composed import Structure
+
+        impl = getattr(self, "_impl", None)
+        if impl is not None and hasattr(impl, "has_second_derivative"):
+            return impl.has_second_derivative()
+        if type(self).apply_second_derivative is not NonlinearOperator.apply_second_derivative:
+            return True
+        return self.structure in (Structure.LINEAR, Structure.AFFINE, Structure.CONSTANT)
+
+    def apply_second_derivative(self, x: Form, v1: Form, v2: Form, y: Form) -> None:
+        """The second derivative :math:`y = D^2 F(x)[v_1, v_2]`, symmetric in :math:`v_1` and :math:`v_2`.
+
+        Exact where the Jacobian is, of the active branch otherwise. A Python subclass implements
+        it together with :meth:`apply_second_derivative_transpose` to be twice differentiable in
+        composed operators. Raises ``TypeError`` when :attr:`has_second_derivative` is false. See
+        :cpp:func:`declib::NonlinearOperator::apply_second_derivative`.
+        """
+        impl = getattr(self, "_impl", None)
+        if impl is not None and hasattr(impl, "apply_second_derivative"):
+            impl.apply_second_derivative(x._impl, v1._impl, v2._impl, y._impl)
+            return
+        self._zero_second_derivative(y, "apply_second_derivative")
+
+    def apply_second_derivative_transpose(self, x: Form, v: Form, w: Form, z: Form) -> None:
+        """The second-order adjoint product :math:`z = (D^2 F(x)[v])^T w`.
+
+        ``w`` is in ``range`` and ``z`` in ``domain``, with
+        :math:`\\langle z, u \\rangle = \\langle w, D^2 F(x)[v, u] \\rangle` for every ``u``. See
+        :cpp:func:`declib::NonlinearOperator::apply_second_derivative_transpose`.
+        """
+        impl = getattr(self, "_impl", None)
+        if impl is not None and hasattr(impl, "apply_second_derivative_transpose"):
+            impl.apply_second_derivative_transpose(x._impl, v._impl, w._impl, z._impl)
+            return
+        self._zero_second_derivative(z, "apply_second_derivative_transpose")
+
+    def _zero_second_derivative(self, y: Form, what: str) -> None:
+        from declib.composed import Structure
+
+        if self.structure not in (Structure.LINEAR, Structure.AFFINE, Structure.CONSTANT):
+            raise TypeError(f"{getattr(self, 'name', type(self).__name__)}: {what}: no second derivative")
+        y.fill(0.0)
+
+    def check_second_derivative(self, x: Form, v: Form, u: Form, w: Form, h0: float = 1e-2, n: int = 6,
+                                kind=None) -> tuple[list[float], float]:
+        """Taylor test and symmetry test of :meth:`apply_second_derivative_transpose` at ``x``.
+
+        Returns ``(remainders, symmetry)`` as :func:`declib.composed.check_second_derivative`: the
+        remainders fall by about 4 per halving of ``h``, the symmetry is round-off. ``kind`` is
+        ``EXACT`` (default) or ``PIECEWISE``. See :cpp:func:`declib::check_second_derivative`.
+        """
+        from declib.composed import Linearization
+
+        kind = Linearization.EXACT if kind is None else Linearization(kind)
+        impl = getattr(self, "_impl", None)
+        if not isinstance(impl, _core.NonlinearOperator):
+            impl = _core.NonlinearOperator.from_python(self, self.domain._impl, self.range._impl)
+        if self._multi_args(x) if hasattr(self, "_multi_args") else False:
+            r, sym = impl.check_second_derivative_multi(x._impl, v._impl, u._impl, w._impl, h0, n, kind.value)
+        else:
+            r, sym = impl.check_second_derivative(x._impl, v._impl, u._impl, w._impl, h0, n, kind.value)
+        return list(r), sym
 
     @property
     def has_approximate_jacobian(self) -> bool:
@@ -2410,6 +2861,20 @@ class _CoreNonlinear(NonlinearOperator):
             self._impl.apply_jacobian_transpose_multi(x._impl, w._impl, z._impl)
         else:
             self._impl.apply_jacobian_transpose(x._impl, w._impl, z._impl)
+
+    def apply_second_derivative(self, x, v1, v2, y) -> None:
+        """:math:`y = D^2 F(x)[v_1, v_2]` on forms or on multi-forms."""
+        if self._multi_args(x):
+            self._impl.apply_second_derivative_multi(x._impl, v1._impl, v2._impl, y._impl)
+        else:
+            self._impl.apply_second_derivative(x._impl, v1._impl, v2._impl, y._impl)
+
+    def apply_second_derivative_transpose(self, x, v, w, z) -> None:
+        """:math:`z = (D^2 F(x)[v])^T w` on forms or on multi-forms."""
+        if self._multi_args(x):
+            self._impl.apply_second_derivative_transpose_multi(x._impl, v._impl, w._impl, z._impl)
+        else:
+            self._impl.apply_second_derivative_transpose(x._impl, v._impl, w._impl, z._impl)
 
     def check_jacobian(self, x, v, h0: float = 1e-2, n: int = 6, kind=None) -> list[float]:
         """Taylor remainders; on multi-forms, ``kind`` (a :class:`~declib.composed.Linearization`) picks the linearization."""
@@ -2771,6 +3236,20 @@ class TriskQ(BilinearOperator):
         impl = _core.trisk_q_velocity_derivative(self._impl, q._impl, F._impl)
         return None if impl is None else _Wrapped(self.range, self.range, impl)
 
+    def node(self, q, F, u):
+        """``Q(q; u) F`` as a node of expression graphs, with the velocity ``u`` as an input.
+
+        Mirror of :cpp:func:`declib::TriskQ::node` with this operator's options (its ``velocity`` is not
+        read). ``q``, ``F`` and ``u`` are :class:`~declib.composed.Expr` nodes of the twisted 0-forms,
+        ``right`` and the straight 1-forms. Derivatives: exact in ``F``, and in ``q`` for the centered and
+        APVM edge values (WENO: only with the approximate linearization, the weights frozen); in ``u`` the
+        APVM derivative :meth:`velocity_derivative` and zero for WENO (derivatives of the active branch).
+        """
+        from declib.composed import Expr
+
+        impl = _core.trisk_q_node(self._impl, q._impl, F._impl, u._impl)
+        return Expr._make(impl, self.range, (self,) + q._refs + F._refs + u._refs)
+
 
 def trisk_potential_vorticity(eta: Form, h: Form, R: TriskR) -> Form:
     """The potential vorticity ``q = eta / (R h)``, a twisted 0-form.
@@ -2863,14 +3342,34 @@ class MassFluxRatio(LinearOperator):
         return r
 
     def mass_derivative(self, G: Form) -> LinearOperator:
-        """``dh -> G * (dr/dh dh)``, twisted 2-forms to twisted 1-forms.
+        """``dh -> G * (dr/dh dh)``, twisted 2-forms to the forms of ``G``.
 
-        Exact for :attr:`DepthReconstruction.UPWIND` (and zero for
+        ``G`` is a twisted 1-form (the flux) or a straight one (the gradient factor
+        :meth:`pairing_adjoint`). Exact for :attr:`DepthReconstruction.UPWIND` (and zero for
         :attr:`DepthReconstruction.CENTERED`); with frozen weights for
         :attr:`DepthReconstruction.WENO`. ``G`` is held by reference.
         """
         T2 = self.domain.manifold.space(2, Orientation.TWISTED)
-        return _Wrapped(T2, self.range, self._handle.mass_derivative(G._impl))
+        return _Wrapped(T2, G.space, self._handle.mass_derivative(G._impl))
+
+    @staticmethod
+    def node(h, F, G, reconstruction: DepthReconstruction = DepthReconstruction.CENTERED,
+             phi: PhiScheme = PhiScheme.COMBINATORIAL, weno_order: int = 5, weno_epsilon: float = 1e-6,
+             blend: float = 0.75, part: str = "flux"):
+        """``r(h, F) * G`` as a node of expression graphs, with the mass and the flux as inputs.
+
+        Mirror of :cpp:func:`declib::MassFluxRatio::node`. ``h``, ``F`` and ``G`` are
+        :class:`~declib.composed.Expr` nodes of the twisted 2-forms, the twisted 1-forms and, for
+        ``part="flux"``, the twisted 1-forms (``part="gradient"``: the straight 1-forms, the factor of the
+        gradient term). Derivatives: exact in ``G``; in ``h`` exact for :attr:`DepthReconstruction.UPWIND`,
+        only approximate (the weights frozen) for :attr:`DepthReconstruction.WENO`; zero in ``F`` (its signs
+        only, the derivative of the active branch). The other parameters are those of the constructor.
+        """
+        from declib.composed import Expr
+
+        impl = _core.mass_flux_ratio_node(h._impl, F._impl, G._impl, reconstruction.value, phi.value, weno_order,
+                                          weno_epsilon, blend, part)
+        return Expr._make(impl, G.space, h._refs + F._refs + G._refs)
 
 
 class TriskWallClosure:
@@ -3032,6 +3531,14 @@ class Functional:
     def gradient(self, x: Form, g: Form) -> None:
         """Write :math:`\\delta\\mathcal{F}/\\delta x` into ``g``."""
         raise NotImplementedError
+
+    def hessian_action(self, x: Form, v: Form, h: Form) -> None:
+        """Write the Hessian action :math:`D^2\\mathcal{F}(x)[v, \\cdot]` into ``h``, in ``domain.dual_space()``.
+
+        The derivative of :meth:`gradient` in the direction ``v``. Raises ``TypeError`` by default.
+        See :cpp:func:`declib::Functional::hessian_action`.
+        """
+        raise TypeError(f"{type(self).__name__}: no Hessian action")
 
 
 def _materials(materials: dict[int, Material] | None) -> dict:
@@ -3315,6 +3822,129 @@ class LieDerivative(NonlinearOperator):
         return self._impl.name()
 
 
+class SkewInflow(enum.Enum):
+    """How :class:`SkewLieDerivative` takes inflow data on non-periodic grids. Mirror of :cpp:enum:`declib::SkewInflow`."""
+
+    SAT = "sat"
+    """A simultaneous-approximation-term penalty toward the data."""
+    STRONG = "strong"
+    """The inflow unknowns are set to the data (:meth:`SkewLieDerivative.impose_inflow`)."""
+
+
+class SkewLieDerivative(NonlinearOperator):
+    """The skew-symmetric split form of the centered Lie derivative, conserving :math:`\\tfrac12 \\langle \\alpha, \\star \\alpha \\rangle`.
+
+    Mirror of :cpp:class:`declib::SkewLieDerivative`. With :math:`A` the
+    centered :math:`L_X` and :math:`M` the diagonal Hodge star it is
+    :math:`S = \\tfrac12 (A - M^{-1} A^\\dagger M)`, skew in the energy inner
+    product. On a grid with a non-periodic axis (primal-hosted scalar
+    0-forms only) the exterior values of :math:`\\alpha` are extrapolated
+    linearly from inside, and the inflow data :math:`g` (the exterior values
+    of :math:`\\alpha` on the cells in the boundary, see
+    :meth:`~declib.forms.Form.set_exterior_values`) enter by an SBP-SAT
+    penalty (``SkewInflow.SAT``) or are imposed strongly with
+    :meth:`impose_inflow` (``SkewInflow.STRONG``). The operator is affine in
+    :math:`\\alpha`; :meth:`jacobian` is its linear part and its derivatives
+    in the inflow data are exact, so as an :class:`~declib.composed.Expr`
+    node behind :func:`~declib.composed.with_exterior_values` the data are a
+    differentiable input. The boundary closure is assembled at creation, so
+    ``X`` must not change afterwards: build a new operator instead.
+
+    Parameters
+    ----------
+    X : Form
+        The vector field, a twisted scalar :math:`(n-1)`-form (with exterior
+        values on a non-periodic grid, for the velocity at the boundary).
+    space : FormSpace
+        Space of :math:`k`-forms (any degree on a periodic grid).
+    scheme : ExtrusionScheme, optional
+        The interior product scheme of :math:`A`; centered by default.
+    inflow : SkewInflow, default SkewInflow.SAT
+        The inflow treatment.
+    """
+
+    def __init__(self, X: Form, space: FormSpace, scheme: ExtrusionScheme | None = None,
+                 inflow: SkewInflow = SkewInflow.SAT):
+        scheme = ExtrusionScheme(Reconstruction.CENTERED) if scheme is None else scheme
+        self.scheme = scheme
+        self._X = X
+        self._skew = _core.SkewLieDerivative(X._impl, space._impl, *scheme._args(), SkewInflow(inflow).value)
+        self._core = _CoreNonlinear(space, space, self._skew.as_nonlinear())
+        self._impl = self._core._impl
+        self.domain = self.range = space
+
+    @property
+    def name(self) -> str:
+        """Name used in error messages."""
+        return self._core.name
+
+    def apply(self, x: Form, y: Form) -> None:
+        """Compute :math:`y = L x` (reading the exterior values of ``x`` on a non-periodic grid)."""
+        self._core.apply(x, y)
+
+    def jacobian(self, x: Form) -> LinearOperator:
+        """The linear part, the same at every ``x``."""
+        return self._core.jacobian(x)
+
+    def apply_jacobian(self, x: Form, v: Form, y: Form) -> None:
+        """:math:`y = L_0 v` with the linear part :math:`L_0`."""
+        self._core.apply_jacobian(x, v, y)
+
+    def apply_jacobian_transpose(self, x: Form, w: Form, z: Form) -> None:
+        """:math:`z = L_0^T w`."""
+        self._core.apply_jacobian_transpose(x, w, z)
+
+    @property
+    def inflow(self) -> SkewInflow:
+        """The inflow treatment."""
+        return SkewInflow(self._skew.inflow())
+
+    @property
+    def bounded(self) -> bool:
+        """True if the grid has a non-periodic axis (and so a boundary closure)."""
+        return self._skew.bounded()
+
+    @property
+    def linear(self) -> LinearOperator:
+        """The linear part as an operator (also :meth:`jacobian` at every point)."""
+        return _Wrapped(self.domain, self.range, self._skew.linear())
+
+    def boundary_form(self) -> Form:
+        """The diagonal boundary form :math:`B` as a new form: :math:`B_{ii}` on the cells in the boundary
+        (negative on inflow cells), zero elsewhere."""
+        return Form._from_impl(self.domain, self._skew.boundary_form())
+
+    def inflow_cells(self) -> Form:
+        """A new form, 1 on the inflow cells (:math:`B_{ii} < 0`) and 0 elsewhere."""
+        return Form._from_impl(self.domain, self._skew.inflow_cells())
+
+    def impose_inflow(self, alpha):
+        """Set the inflow cells of ``alpha`` to its inflow data (its exterior values there, or zero).
+
+        For ``SkewInflow.STRONG``; does nothing on a periodic grid. On a
+        :class:`~declib.forms.Form` it works in place and returns ``None``;
+        on an :class:`~declib.composed.Expr` it returns the node
+        :func:`~declib.composed.impose_inflow`, affine in ``alpha`` and its
+        exterior values.
+        """
+        from declib.composed import Expr, impose_inflow
+
+        if isinstance(alpha, Expr):
+            return impose_inflow(self, alpha)
+        self._skew.impose_inflow(alpha._impl)
+        return None
+
+    def boundary_energy_rate(self, alpha: Form) -> float:
+        """The boundary terms of :math:`\\frac{d}{dt} \\tfrac12 \\langle \\alpha, M \\alpha \\rangle` under
+        :math:`\\dot\\alpha = -L\\alpha`, with :math:`M` taken positive.
+
+        For ``SkewInflow.SAT`` the whole rate (outflow loss, inflow of the
+        data's energy and the dissipative penalty); for ``SkewInflow.STRONG``
+        the outflow loss and the energy flux of the data. Zero on a periodic grid.
+        """
+        return self._skew.boundary_energy_rate(alpha._impl)
+
+
 class DensityWeightedVelocity:
     """The velocity flux :math:`X = F / \\bar\\rho` of a mass flux :math:`F` and a density :math:`\\rho`.
 
@@ -3357,8 +3987,14 @@ class DensityWeightedVelocity:
         """Compute :math:`X = F / \\bar\\rho`."""
         self._impl.apply(F._impl, rho._impl, X._impl)
 
-    def __call__(self, F: Form, rho: Form) -> Form:
-        """:math:`F / \\bar\\rho` as a new form."""
+    def __call__(self, F, rho):
+        """:math:`F / \\bar\\rho` as a new form, or for :class:`~declib.composed.Expr` arguments the node of
+        expression graphs (:cpp:func:`declib::DensityWeightedVelocity::operator()`): linear in :math:`F`, with
+        exact first and second derivatives in both arguments; the data of both are held fixed."""
+        from declib.composed import Expr
+
+        if isinstance(F, Expr) or isinstance(rho, Expr):
+            return Expr._make(self._impl.node(F._impl, rho._impl), self.flux_space, (self,) + F._refs + rho._refs)
         X = self.flux_space.zeros()
         self.apply(F, rho, X)
         return X

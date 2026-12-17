@@ -153,6 +153,92 @@ void StencilOp::apply_ghosted(DM xdm, Vec xloc, DM ydm, Vec yloc) const
     DECLIB_PETSC(VecRestoreKokkosView(yloc, &y));
 }
 
+void StencilOp::apply_ghosted_transpose(DM ydm, Vec yloc, DM xdm, Vec xloc) const
+{
+    using ConstView = Kokkos::View<const PetscScalar*, MemSpace>;
+    using View = Kokkos::View<PetscScalar*, MemSpace>;
+    if (scale_num) throw Error("StencilOp::apply_ghosted_transpose: scaled stencils are not supported");
+    const auto xl = stag::detail::local_layout(xdm);
+    const auto yl = stag::detail::local_layout(ydm);
+    const auto xs = stag::detail::slots_of(xdm, dim);
+    const auto ys = stag::detail::slots_of(ydm, dim);
+    ConstView y;
+    View x;
+    DECLIB_PETSC(VecGetKokkosView(yloc, &y));
+    DECLIB_PETSC(VecGetKokkosView(xloc, &x));
+    const int nc = ncomp;
+    for (const auto& row : rows) {
+        const RowData r = row_data(row, nc, xs, ys, nullptr);
+        Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>, Kokkos::IndexType<int>> policy(
+            {yl.g0[0], yl.g0[1], yl.g0[2]}, {yl.g0[0] + yl.gn[0], yl.g0[1] + yl.gn[1], yl.g0[2] + yl.gn[2]});
+        Kokkos::parallel_for(
+            "declib::stencil_ghosted_transpose", policy, KOKKOS_LAMBDA(int i, int j, int k) {
+                for (int t = 0; t < r.nterms; ++t) {
+                    const int q[3] = {i + r.off[t][0], j + r.off[t][1], k + r.off[t][2]};
+                    for (int a = 0; a < 3; ++a)
+                        if (q[a] < xl.g0[a] || q[a] >= xl.g0[a] + xl.gn[a]) return;
+                }
+                for (int c = 0; c < nc; ++c) {
+                    const Scalar v = y(yl.index(i, j, k, r.yslot[c]));
+                    if (v == Scalar(0)) continue;
+                    for (int t = 0; t < r.nterms; ++t)
+                        Kokkos::atomic_add(
+                            &x(xl.index(i + r.off[t][0], j + r.off[t][1], k + r.off[t][2], r.xslot[t][c])),
+                            r.coef[t] * v);
+                }
+            });
+    }
+    Kokkos::fence();
+    DECLIB_PETSC(VecRestoreKokkosView(yloc, &y));
+    DECLIB_PETSC(VecRestoreKokkosView(xloc, &x));
+}
+
+void StencilOp::transpose_outside(DM xdm, Vec xloc, DM ydm, Vec yloc) const
+{
+    if (scale_num) throw Error("StencilOp::transpose_outside: scaled stencils are not supported");
+    DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    PetscInt N[3] = {1, 1, 1};
+    DECLIB_PETSC(DMStagGetBoundaryTypes(xdm, &bt[0], &bt[1], &bt[2]));
+    DECLIB_PETSC(DMStagGetGlobalSizes(xdm, &N[0], &N[1], &N[2]));
+    bool bounded = false;
+    for (int a = 0; a < dim; ++a) bounded |= bt[a] != DM_BOUNDARY_PERIODIC;
+    if (!bounded) return;
+    const auto xl = stag::detail::local_layout(xdm);
+    const auto yl = stag::detail::local_layout(ydm);
+    const auto xs = stag::detail::slots_of(xdm, dim);
+    const auto ys = stag::detail::slots_of(ydm, dim);
+    // Axis masks of the strata, from their indices.
+    unsigned mask_of[stag::detail::max_strata] = {};
+    for (unsigned m = 0; m < (1u << dim); ++m) mask_of[stag::detail::stratum_index(m, dim)] = m;
+    auto outside = [&](const int* idx, unsigned st) {
+        for (int a = 0; a < dim; ++a) {
+            if (bt[a] == DM_BOUNDARY_PERIODIC) continue;
+            const int last = static_cast<int>(N[a]) - 1 + (((st >> a) & 1u) ? 0 : 1);
+            if (idx[a] < 0 || idx[a] > last) return true;
+        }
+        return false;
+    };
+    PetscScalar* x;
+    const PetscScalar* y;
+    DECLIB_PETSC(VecGetArray(xloc, &x));
+    DECLIB_PETSC(VecGetArrayRead(yloc, &y));
+    for (const auto& row : rows) {
+        const auto b = stag::detail::owned_cells(ydm, row.dst_axes);
+        for (int k = b.lo[2]; k < b.hi[2]; ++k)
+            for (int j = b.lo[1]; j < b.hi[1]; ++j)
+                for (int i = b.lo[0]; i < b.hi[0]; ++i)
+                    for (const auto& t : row.terms) {
+                        const int src[3] = {i + t.off[0], j + t.off[1], k + t.off[2]};
+                        if (!outside(src, mask_of[t.src])) continue;
+                        for (int c = 0; c < ncomp; ++c)
+                            x[xl.index(src[0], src[1], src[2], xs.s[t.src][c])] +=
+                                t.coef * y[yl.index(i, j, k, ys.s[row.dst][c])];
+                    }
+    }
+    DECLIB_PETSC(VecRestoreArrayRead(yloc, &y));
+    DECLIB_PETSC(VecRestoreArray(xloc, &x));
+}
+
 void StencilOp::apply(const Form& x, Form& y) const
 {
     DM xdm = x.space().dm();

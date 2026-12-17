@@ -59,11 +59,15 @@ public:
     /// @brief Cells the values live on, from the manifold's GridMapping.
     [[nodiscard]] CellSet cells() const noexcept;
 
-    /// @brief True if @p other has the same manifold and FormType, and both or neither are boundary spaces.
+    /// @brief True if @p other has the same manifold and FormType, and both or neither are boundary spaces
+    ///        (and global spaces).
     [[nodiscard]] bool same_type_as(const FormSpace& other) const noexcept;
 
     /// @brief True for spaces of forms on the boundary \f$\partial M\f$ (BoundaryFormSpace).
     [[nodiscard]] virtual bool is_boundary() const noexcept { return false; }
+
+    /// @brief True for spaces of numbers shared by all ranks (GlobalSpace), which have no cells.
+    [[nodiscard]] virtual bool is_global() const noexcept { return false; }
 
     /// @brief Layout `DM`: a `DMStag` on structured grids.
     [[nodiscard]] virtual DM dm() const noexcept = 0;

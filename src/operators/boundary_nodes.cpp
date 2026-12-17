@@ -6,13 +6,135 @@
 #include "declib/core/error.hpp"
 #include "declib/operators/essential.hpp"
 #include "detail/petsc.hpp"
+#include "forms/boundary_space_data.hpp"
 
 namespace declib {
 
 namespace {
 
+// The zero matrix from `cols` to `rows`.
+Mat zero_matrix(const FormSpace& rows, const FormSpace& cols, MatType type)
+{
+    const Form x = cols.zeros(), y = rows.zeros();
+    PetscInt m, n;
+    DECLIB_PETSC(VecGetLocalSize(y.global_vec(), &m));
+    DECLIB_PETSC(VecGetLocalSize(x.global_vec(), &n));
+    Mat A;
+    DECLIB_PETSC(MatCreate(PetscObjectComm(reinterpret_cast<PetscObject>(x.global_vec())), &A));
+    DECLIB_PETSC(MatSetSizes(A, m, n, PETSC_DETERMINE, PETSC_DETERMINE));
+    DECLIB_PETSC(MatSetType(A, type));
+    DECLIB_PETSC(MatSetPreallocationCOO(A, 0, nullptr, nullptr));
+    DECLIB_PETSC(MatSetValuesCOO(A, nullptr, INSERT_VALUES));
+    return A;
+}
+
+// x -> x with its exterior values and without natural data, the cells
+// where walls meet derived from its owned values (the natural data of
+// with_boundary_values(x, 0) and with_natural_values(): the derivative of
+// those nodes in x).
+class KeepWithoutNatural final : public LinearOperator {
+public:
+    explicit KeepWithoutNatural(SpacePtr V) : V_(std::move(V)), corners_(detail::has_derived_corners(*V_)) {}
+    const SpacePtr& domain() const noexcept override { return V_; }
+    const SpacePtr& range() const noexcept override { return V_; }
+    void apply(const Form& x, Form& y) const override
+    {
+        DECLIB_PETSC(VecCopy(x.global_vec(), y.global_vec()));
+        y.clear_boundary_values();
+        y.set_exterior_values(x);
+        if (corners_) y.set_boundary_values(V_->boundary_space()->zeros());
+    }
+    void apply_transpose(const Form& w, Form& x) const override
+    {
+        DECLIB_PETSC(VecCopy(w.global_vec(), x.global_vec()));
+        x.clear_boundary_values();
+        x.set_exterior_values(w);
+        if (corners_) detail::natural_data_transpose(w, &x, nullptr);
+    }
+    bool reads_exterior_values() const noexcept override { return true; }
+    bool writes_boundary_data() const noexcept override { return corners_; }
+    bool writes_exterior_values() const noexcept override { return true; }
+    bool has_data_transpose() const noexcept override { return true; }
+    Mat assemble(MatType type) const override { return identity(V_)->assemble(type); }
+    std::string name() const override { return "keep (no natural data)"; }
+
+private:
+    SpacePtr V_;
+    bool corners_;
+};
+
+// g -> the form with zero owned values and the natural data g (Form::set_boundary_values()).
+class NaturalLift final : public LinearOperator {
+public:
+    explicit NaturalLift(SpacePtr V) : V_(std::move(V)), B_(V_->boundary_space()) {}
+    const SpacePtr& domain() const noexcept override { return B_; }
+    const SpacePtr& range() const noexcept override { return V_; }
+    void apply(const Form& g, Form& y) const override
+    {
+        y.fill(0);
+        y.clear_data();
+        y.set_boundary_values(g);
+    }
+    void apply_transpose(const Form& w, Form& g) const override { detail::natural_data_transpose(w, nullptr, &g); }
+    bool writes_boundary_data() const noexcept override { return true; }
+    bool has_data_transpose() const noexcept override { return true; }
+    Mat assemble(MatType type) const override { return zero_matrix(*V_, *B_, type); }
+    std::string name() const override { return "natural data lift"; }
+
+private:
+    SpacePtr V_, B_;
+};
+
+// x -> x with its natural data and without exterior values (with_exterior_values(x, 0) in x).
+class KeepWithoutExterior final : public LinearOperator {
+public:
+    explicit KeepWithoutExterior(SpacePtr V) : V_(std::move(V)) {}
+    const SpacePtr& domain() const noexcept override { return V_; }
+    const SpacePtr& range() const noexcept override { return V_; }
+    void apply(const Form& x, Form& y) const override
+    {
+        DECLIB_PETSC(VecCopy(x.global_vec(), y.global_vec()));
+        y.clear_data();
+        y.add_data(1, x);
+        y.clear_exterior_values();
+    }
+    void apply_transpose(const Form& w, Form& x) const override { apply(w, x); }
+    bool reads_boundary_data() const noexcept override { return true; }
+    bool writes_boundary_data() const noexcept override { return true; }
+    bool has_data_transpose() const noexcept override { return true; }
+    Mat assemble(MatType type) const override { return identity(V_)->assemble(type); }
+    std::string name() const override { return "keep (no exterior values)"; }
+
+private:
+    SpacePtr V_;
+};
+
+// d -> the form with zero owned values and the exterior values of d.
+class ExteriorLift final : public LinearOperator {
+public:
+    explicit ExteriorLift(SpacePtr V) : V_(std::move(V)) {}
+    const SpacePtr& domain() const noexcept override { return V_; }
+    const SpacePtr& range() const noexcept override { return V_; }
+    void apply(const Form& d, Form& y) const override
+    {
+        y.fill(0);
+        y.clear_data();
+        y.set_exterior_values(d);
+    }
+    void apply_transpose(const Form& w, Form& d) const override { apply(w, d); }
+    bool reads_exterior_values() const noexcept override { return true; }
+    bool writes_exterior_values() const noexcept override { return true; }
+    bool has_data_transpose() const noexcept override { return true; }
+    Mat assemble(MatType type) const override { return zero_matrix(*V_, *V_, type); }
+    std::string name() const override { return "exterior values lift"; }
+
+private:
+    SpacePtr V_;
+};
+
 // x with data taken from a second input: the exterior values of a form of
-// the same type, or the natural data of a form of the boundary space.
+// the same type, or the natural data of a form of the boundary space. Linear
+// in both inputs together, the data included.
 class WithData final : public NaryOperator {
 public:
     enum class What { Exterior, Natural };
@@ -37,14 +159,21 @@ public:
             y.set_boundary_values(d);
         }
     }
-    bool is_linear_in(int s) const noexcept override { return s == 0; }
-    bool has_exact_derivative(int s) const noexcept override { return s == 0; }
-    bool has_approximate_derivative(int s) const noexcept override { return s == 0; }
+    bool is_linear_in(int) const noexcept override { return true; }
+    bool is_linear() const noexcept override { return true; }
     OpPtr derivative(int s, const std::vector<const Form*>&) const override
     {
-        if (s == 0) return identity(in_[0]);
-        throw TypeError(name() + ": boundary data have no derivative");
+        if (what_ == What::Exterior)
+            return s == 0 ? OpPtr(std::make_shared<const KeepWithoutExterior>(in_[0]))
+                          : OpPtr(std::make_shared<const ExteriorLift>(in_[0]));
+        return s == 0 ? OpPtr(std::make_shared<const KeepWithoutNatural>(in_[0]))
+                      : OpPtr(std::make_shared<const NaturalLift>(in_[0]));
     }
+    // The data of x pass (natural data, or exterior values); input 1 gives the others.
+    bool reads_data(int s) const noexcept override { return s == 0 || what_ == What::Exterior; }
+    bool writes_data() const noexcept override { return true; }
+    bool has_data_derivative(int) const noexcept override { return true; }
+    bool injects_data(int s) const noexcept override { return s == 1; }
     std::string name() const override
     {
         return what_ == What::Exterior ? "with_exterior_values" : "with_boundary_values";
@@ -55,7 +184,7 @@ private:
     std::vector<SpacePtr> in_;
 };
 
-// x with the natural data its space declares.
+// x with the natural data its space declares: affine in x.
 class WithNatural final : public NaryOperator {
 public:
     explicit WithNatural(SpacePtr x) : x_(std::move(x)) {}
@@ -69,13 +198,72 @@ public:
         y.clear_boundary_values();
         set_natural_values(*x_, y);
     }
-    bool is_linear() const noexcept override { return true; }
-    bool is_linear_in(int) const noexcept override { return true; }
-    OpPtr derivative(int, const std::vector<const Form*>&) const override { return identity(x_); }
+    bool is_affine() const noexcept override { return true; }
+    OpPtr derivative(int, const std::vector<const Form*>&) const override
+    {
+        return std::make_shared<const KeepWithoutNatural>(x_);
+    }
+    // Affine: the second derivative is zero.
+    bool has_second_derivative(int, int) const noexcept override { return true; }
+    void apply_second_derivative(int, int, const std::vector<const Form*>&, const Form&, const Form&,
+                                 Form& y) const override
+    {
+        y.fill(0);
+        y.clear_data();
+    }
+    void apply_second_derivative_transpose(int, int, const std::vector<const Form*>&, const Form&, const Form&,
+                                           Form& z) const override
+    {
+        z.fill(0);
+        z.clear_data();
+    }
+    bool reads_data(int) const noexcept override { return true; }
+    bool writes_data() const noexcept override { return true; }
+    bool has_data_derivative(int) const noexcept override { return true; }
     std::string name() const override { return "with_natural_values"; }
 
 private:
     SpacePtr x_;
+};
+
+// The Jacobian of the strong inflow condition: the owned values off the inflow cells, the inflow data of the
+// direction on them, and its data passed on (the condition is affine in the form and its data together).
+class InflowJacobian final : public LinearOperator {
+public:
+    InflowJacobian(std::shared_ptr<const SkewLieDerivative> L, OpPtr keep) : L_(std::move(L)), keep_(std::move(keep))
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return L_->domain(); }
+    const SpacePtr& range() const noexcept override { return L_->domain(); }
+    void apply(const Form& x, Form& y) const override
+    {
+        keep_->apply(x, y);
+        Form t = range()->zeros();
+        L_->inflow_data(x, t, false, false);
+        y.axpy(1, t);
+        y.clear_data();
+        y.add_data(1, x);
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        keep_->apply_transpose(y, x);
+        Form t = domain()->zeros();
+        L_->inflow_data(y, t, true, false);
+        x.clear_data();
+        x.add_data(1, y);
+        x.add_data(1, t);
+    }
+    Mat assemble(MatType type) const override { return keep_->assemble(type); }
+    bool reads_boundary_data() const noexcept override { return true; }
+    bool reads_exterior_values() const noexcept override { return true; }
+    bool writes_boundary_data() const noexcept override { return true; }
+    bool writes_exterior_values() const noexcept override { return true; }
+    bool has_data_transpose() const noexcept override { return true; }
+    std::string name() const override { return "d impose_inflow"; }
+
+private:
+    std::shared_ptr<const SkewLieDerivative> L_;
+    OpPtr keep_;
 };
 
 // The strong inflow condition of a SkewLieDerivative.
@@ -86,7 +274,7 @@ public:
         Form keep = L_->domain()->zeros();
         keep.fill(1);
         keep.axpy(-1, L_->inflow_cells());
-        J_ = diagonal(std::move(keep));
+        J_ = std::make_shared<const InflowJacobian>(L_, diagonal(std::move(keep)));
     }
     const SpacePtr& domain() const override { return L_->domain(); }
     const SpacePtr& range() const override { return L_->domain(); }
@@ -98,6 +286,19 @@ public:
         L_->impose_inflow(y);
     }
     OpPtr jacobian(const Form&) const override { return J_; }
+    // Affine: the inflow data are the exterior values of the input.
+    bool has_second_derivative() const noexcept override { return true; }
+    void apply_second_derivative(const Form&, const Form&, const Form&, Form& y) const override { y.fill(0); }
+    void apply_second_derivative_transpose(const Form&, const Form&, const Form&, Form& z) const override
+    {
+        z.fill(0);
+    }
+    using NonlinearOperator::apply_second_derivative;
+    using NonlinearOperator::apply_second_derivative_transpose;
+    // Reads the inflow data (exterior values) and passes the data on; the Jacobian carries them.
+    bool reads_data() const noexcept override { return true; }
+    bool writes_data() const noexcept override { return true; }
+    bool has_data_derivative() const noexcept override { return true; }
     std::string name() const override { return "impose_inflow(" + L_->name() + ")"; }
 
 private:
@@ -180,6 +381,40 @@ Expr with_essential_values(const Expr& x)
     Form g = x.space()->zeros();
     set_essential_values(*x.space(), g);
     return with_essential_values(x, Expr::constant(std::move(g), "essential values"), regions);
+}
+
+std::shared_ptr<Form> essential_data(const SpacePtr& space)
+{
+    if (!space) throw TypeError("essential_data: null space");
+    (void)essential_regions(*space, "essential_data");
+    auto g = std::make_shared<Form>(space->zeros());
+    set_essential_values(*space, *g);
+    return g;
+}
+
+Expr constrained_residual(const NonlinearPtr& G, const Expr& x, const Expr& g, const std::vector<BoundaryRegion>& regions)
+{
+    require(x, "constrained_residual");
+    require(g, "constrained_residual");
+    if (!G) throw TypeError("constrained_residual: null operator");
+    const SpacePtr& V = x.space();
+    if (!G->domain()->same_type_as(*V) || !G->range()->same_type_as(*V))
+        throw TypeError("constrained_residual: " + G->name() + " must map a " + to_string(V->type()) +
+                        " to a form of the same type");
+    if (!g.space()->same_type_as(*V))
+        throw TypeError("constrained_residual: " + g.name() + " is a " + to_string(g.space()->type()) + ", not a " +
+                        to_string(V->type()));
+    const OpPtr P = boundary_projection(V, regions);
+    const Expr r = (*G)(with_essential_values(x, g, regions));
+    // P r + (I - P)(x - g) = P (r - x + g) + x - g.
+    const Expr xg = x - g;
+    return (*P)(r - xg) + xg;
+}
+
+Expr constrained_residual(const NonlinearPtr& G, const Expr& x, const Expr& g)
+{
+    require(x, "constrained_residual");
+    return constrained_residual(G, x, g, essential_regions(*x.space(), "constrained_residual"));
 }
 
 Expr impose_inflow(std::shared_ptr<const SkewLieDerivative> L, const Expr& alpha)

@@ -100,6 +100,15 @@ public:
     /// @brief The linear part (the same for every @p alpha, which is not held).
     [[nodiscard]] OpPtr jacobian(const Form& alpha) const override;
 
+    /// @brief True: the operator is affine, its second derivative is zero.
+    [[nodiscard]] bool has_second_derivative() const noexcept override { return true; }
+    /// @brief DerivativeQuality::Exact at every order.
+    [[nodiscard]] DerivativeQuality differentiability(int) const noexcept override { return DerivativeQuality::Exact; }
+    /// @brief Zero.
+    void apply_second_derivative(const Form& alpha, const Form& v1, const Form& v2, Form& y) const override;
+    /// @brief Zero.
+    void apply_second_derivative_transpose(const Form& alpha, const Form& v, const Form& w, Form& z) const override;
+
     /// @brief The linear part as an operator.
     [[nodiscard]] const OpPtr& linear() const noexcept { return linear_; }
 
@@ -138,6 +147,20 @@ public:
      */
     [[nodiscard]] Real boundary_energy_rate(const Form& alpha) const;
 
+    /// @brief True: the transport reads the exterior values (inflow data) on its inflow cells.
+    [[nodiscard]] bool reads_data() const noexcept override { return true; }
+    /// @brief True: with SkewInflow::Sat the Jacobian carries the forcing by the inflow data of its direction and
+    ///        its transpose returns the exterior part of the covector (the data are linear inputs).
+    [[nodiscard]] bool has_data_derivative() const noexcept override { return true; }
+
+    /**
+     * @brief The inflow data's part, linear in the exterior values: @p out = \f$c_i g_i\f$ on the inflow cells
+     *        (zero elsewhere) from the exterior values \f$g\f$ of @p in; with @p transpose, the exterior values
+     *        \f$c_i w_i\f$ on the inflow cells from the owned values of @p in (owned values of @p out zero).
+     *
+     * \f$c_i = 2 (A_E)_{ii}\f$ (the SAT forcing) with @p sat, else 1 (impose_inflow()).
+     */
+    void inflow_data(const Form& in, Form& out, bool transpose, bool sat) const;
     [[nodiscard]] std::string name() const override;
 
 private:

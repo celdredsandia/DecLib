@@ -23,7 +23,9 @@ namespace declib {
  *
  * Domain errors are not checked: the logarithm of a negative value, for
  * example, gives NaN as in `std::log`. Abs is not differentiable at 0 and
- * uses the derivative from the right there (1).
+ * uses the derivative from the right there (1). Sign and Step are the
+ * derivatives of Abs and of \f$\max(x, 0)\f$, with the same choice at 0;
+ * their own derivative is 0 (the derivative of the branch they take).
  */
 enum class PointwiseFunction {
     Exp,  ///< \f$e^x\f$.
@@ -38,7 +40,9 @@ enum class PointwiseFunction {
     Sinh, ///< \f$\sinh x\f$.
     Cosh, ///< \f$\cosh x\f$.
     Tanh, ///< \f$\tanh x\f$.
-    Abs   ///< \f$|x|\f$.
+    Abs,  ///< \f$|x|\f$.
+    Sign, ///< \f$\operatorname{sign} x\f$: 1 for \f$x \ge 0\f$, -1 otherwise.
+    Step  ///< The step \f$H(x)\f$: 1 for \f$x \ge 0\f$, 0 otherwise.
 };
 
 /**
@@ -362,6 +366,32 @@ public:
     void apply_jacobian_transpose(const Form& x, const Form& w, Form& z) const override;
 
     /**
+     * @brief The quality of the derivatives of order @p order.
+     *
+     * Every order of PointwiseFunction::Abs, PointwiseFunction::Sign and
+     * PointwiseFunction::Step is DerivativeQuality::Piecewise (the
+     * derivatives of the branch they take: sign, then 0). The other
+     * built-in functions and power() are DerivativeQuality::Exact at every
+     * order: their derivatives are again built-in maps. A custom map is
+     * exact at order 1 and has the quality of order - 1 of
+     * derivative_map() above, DerivativeQuality::None without one.
+     */
+    [[nodiscard]] DerivativeQuality differentiability(int order = 1) const noexcept override;
+
+    /// @brief True when differentiability() of order 2 is DerivativeQuality::Exact or DerivativeQuality::Piecewise.
+    [[nodiscard]] bool has_second_derivative() const noexcept override;
+
+    /**
+     * @brief \f$y = f''(x)\, v_1 v_2\f$ (densities on \f$n\f$-forms), from the
+     *        derivative expressions of the map (see tangent()).
+     * @throws TypeError when has_second_derivative() is false.
+     */
+    void apply_second_derivative(const Form& x, const Form& v1, const Form& v2, Form& y) const override;
+
+    /// @brief \f$z = f''(x)\, v w\f$, the second derivative being symmetric.
+    void apply_second_derivative_transpose(const Form& x, const Form& v, const Form& w, Form& z) const override;
+
+    /**
      * @brief The diagonal of the Jacobian at @p x: \f$d_i = f'(x_i)\f$ or
      *        \f$f'(x_i / |\sigma_i|)\f$, written into @p d (a form of the same space).
      */
@@ -391,6 +421,7 @@ private:
     std::shared_ptr<const detail::PointwiseKernel> kernel_;
     std::string name_;
     std::shared_ptr<const PointwiseMap> derivative_;
+    mutable std::shared_ptr<const ComposedOperator> graph_; // x -> f(x), for the second derivatives
 };
 
 /**
@@ -499,6 +530,8 @@ namespace pointwise {
 [[nodiscard]] Form cosh(const Form& x); ///< Hyperbolic cosine.
 [[nodiscard]] Form tanh(const Form& x); ///< Hyperbolic tangent.
 [[nodiscard]] Form abs(const Form& x);  ///< Absolute value.
+[[nodiscard]] Form sign(const Form& x); ///< Sign (1 at 0), see PointwiseFunction::Sign.
+[[nodiscard]] Form step(const Form& x); ///< Step (1 at 0), see PointwiseFunction::Step.
 
 [[nodiscard]] Form pow(const Form& x, Real p);        ///< \f$x^p\f$.
 [[nodiscard]] Form pow(const Form& x, const Form& y); ///< \f$x^y\f$.
@@ -539,6 +572,8 @@ namespace valuewise {
 [[nodiscard]] Form cosh(const Form& x); ///< \f$\cosh x_i\f$.
 [[nodiscard]] Form tanh(const Form& x); ///< \f$\tanh x_i\f$.
 [[nodiscard]] Form abs(const Form& x);  ///< \f$|x_i|\f$.
+[[nodiscard]] Form sign(const Form& x); ///< \f$\operatorname{sign} x_i\f$ (1 at 0).
+[[nodiscard]] Form step(const Form& x); ///< \f$H(x_i)\f$ (1 at 0).
 
 [[nodiscard]] Form pow(const Form& x, Real p);              ///< \f$x_i^p\f$.
 [[nodiscard]] Form pow(const Form& x, const Form& y);       ///< \f$x_i^{y_i}\f$.

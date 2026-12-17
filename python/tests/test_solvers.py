@@ -1,4 +1,4 @@
-"""Linear problems and solvers from Python (serial)."""
+"""Linear problems and solvers from Python."""
 
 import math
 
@@ -308,9 +308,10 @@ def test_weno_advection_modes():
     L = dl.LieDerivative(X, V, scheme)
     q0 = V.from_function(lambda x, y: 1 + math.exp(-((x - 0.5) ** 2 + (y - 0.5) ** 2) / 0.02))
     problem = dl.NonlinearProblem(L, q0)
-    assert problem.resolved_jacobian_mode == dl.JacobianMode.FINITE_DIFFERENCE
-    with pytest.raises(TypeError):
-        problem.jacobian_mode = dl.JacobianMode.EXACT
+    # The chain rule through the domain-mean epsilon of the preset gives the exact Jacobian; it couples every cell
+    # (dense once assembled), so "auto" applies it matrix-free, preconditioned by the sparse Picard Jacobian.
+    assert L.has_exact_jacobian and L.has_dense_jacobian
+    assert problem.resolved_jacobian_mode == dl.JacobianMode.EXACT_MATRIX_FREE
     problem.set_coefficients(1.0, 1.0 / 12)
     its = {}
     for mode in (dl.JacobianMode.APPROXIMATE, dl.JacobianMode.AUTO):
@@ -324,7 +325,51 @@ def test_weno_advection_modes():
         res += q
         res -= q0
         assert res.norm("max") < 1e-9 * q0.norm("max")
+    # Approximate keeps the frozen weights (Picard): slower than Newton.
     assert its[dl.JacobianMode.AUTO] < its[dl.JacobianMode.APPROXIMATE]
+    # With the MP clip (branches) the domain-mean epsilon is held fixed: no active-branch Jacobian.
+    mp = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(
+        5, dl.WenoWeights.JIANG_SHU, epsilon_scale=dl.EpsilonScale.DOMAIN_MEAN, monotonicity_preserving=True))
+    clipped = dl.NonlinearProblem(dl.LieDerivative(X, V, mp), q0)
+    with pytest.raises(TypeError):
+        clipped.jacobian_mode = dl.JacobianMode.PIECEWISE
+
+
+def test_piecewise_newton_for_weno_z_advection():
+    # A backward Euler step of WENO5-Z advection: Newton with the derivative of the active branch reaches the
+    # Picard solution (the flux node linearized with frozen weights) in fewer steps.
+    scheme = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z))
+    M = manifold(2, 12, stencil_width=scheme.stencil_width)
+    XS = M.space(1, dl.Orientation.TWISTED)
+    V = M.space(2, dl.Orientation.TWISTED)
+    X = XS.from_function(lambda x, y: [1 + 0.3 * math.sin(2 * math.pi * y), 0.5],
+                         kind=dl.FieldKind.N_MINUS_ONE_FORM)
+    h0 = V.from_function(lambda x, y: 1 + 0.2 * math.sin(2 * math.pi * x)
+                         + 0.5 * math.exp(-((x - 0.5) ** 2 + (y - 0.5) ** 2) / 0.01))
+    h = dl.Expr.argument(V, "h")
+    ip = dl.InteriorProduct(XS, V, scheme)
+    flux = ip(dl.Expr.parameter(X, "X"), h).linearized(dl.Linearization.APPROXIMATE)
+    L = dl.ComposedOperator(dl.ExteriorDerivative(ip.range)(flux), [h])
+    assert L.derivative_quality(1) in (dl.DerivativeQuality.EXACT, dl.DerivativeQuality.PIECEWISE)
+    dt = 1.0 / 12
+    solutions, its = {}, {}
+    for mode in (dl.JacobianMode.APPROXIMATE, dl.JacobianMode.PIECEWISE):
+        problem = dl.NonlinearProblem(L, h0)
+        problem.set_coefficients(1.0, dt)
+        problem.jacobian_mode = mode
+        solver = dl.NonlinearSolver(rtol=1e-10, atol=1e-12, stol=0.0, linear_rtol=1e-12, max_it=100)
+        solver.problem = problem
+        q = h0.copy()
+        result = solver.solve(q)
+        assert result.converged
+        res = L(q)
+        res *= dt
+        res += q
+        res -= h0
+        assert res.norm("max") < 1e-9 * h0.norm("max")
+        solutions[mode], its[mode] = q, result.iterations
+    assert diff(solutions[dl.JacobianMode.PIECEWISE], solutions[dl.JacobianMode.APPROXIMATE]) < 1e-8
+    assert its[dl.JacobianMode.PIECEWISE] < its[dl.JacobianMode.APPROXIMATE]
 
 
 def test_nonlinear_block_system():
@@ -463,7 +508,12 @@ def test_nonlinear_schur_preconditioner_follows_the_iterate():
     s, u = dl.Expr.argument(W[0], "sigma"), dl.Expr.argument(W[1], "u")
     F = dl.ComposedOperator([A.block(0, 0)(s) + A.block(0, 1)(u), A.block(1, 0)(s) - 0.5 * s1(u * u * u)], [s, u])
     xs = F.domain_space.zeros()
-    xs[0], xs[1] = random_form(W[0], 10), random_form(W[1], 11)
+    # Rough data that depends on position only, so it is the same on any number of ranks.
+    def rough(x, y, seed):
+        return 2.0 * math.modf(abs(math.sin(12.9898 * x + 78.233 * y + seed)) * 43758.5453)[0] - 1.0
+
+    xs[0] = W[0].from_function(lambda x, y: (rough(x, y, 1.0), rough(x, y, 2.0)), kind=dl.FieldKind.ONE_FORM, order=1)
+    xs[1] = W[1].from_function(lambda x, y: rough(x, y, 3.0), order=1)
     b = F.range_space.zeros()
     F.apply(xs, b)
     problem = dl.NonlinearProblem(F, b)
@@ -475,15 +525,16 @@ def test_nonlinear_schur_preconditioner_follows_the_iterate():
 
     problem.set_schur_preconditioner(build)
     opts = PETSc.Options()
+    # The splits of a composed operator's arguments are numbered 0, 1 (not named after the arguments).
     settings = {
         "pynl_ksp_type": "fgmres",
         "pynl_pc_fieldsplit_schur_fact_type": "full",
-        "pynl_fieldsplit_sigma_ksp_type": "preonly",
-        "pynl_fieldsplit_sigma_pc_type": "jacobi",
-        "pynl_fieldsplit_u_ksp_type": "gmres",
-        "pynl_fieldsplit_u_ksp_rtol": "1e-13",
-        "pynl_fieldsplit_u_ksp_gmres_restart": "300",
-        "pynl_fieldsplit_u_pc_type": "jacobi",
+        "pynl_fieldsplit_0_ksp_type": "preonly",
+        "pynl_fieldsplit_0_pc_type": "jacobi",
+        "pynl_fieldsplit_1_ksp_type": "gmres",
+        "pynl_fieldsplit_1_ksp_rtol": "1e-13",
+        "pynl_fieldsplit_1_ksp_gmres_restart": "300",
+        "pynl_fieldsplit_1_pc_type": "jacobi",
     }
     for k, v in settings.items():
         opts[k] = v

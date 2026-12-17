@@ -4,7 +4,8 @@
 // bounded grids, are positive definite where the Averaged check refuses,
 // and converge at the order of the scheme; tensor materials are exact under
 // an affine change of variables for every stencil and keep the order when
-// smooth.
+// smooth. Each test runs with the metric on either side of the pairs
+// (HodgeOptions::sparse_from Primal and Dual).
 
 #include <algorithm>
 #include <array>
@@ -40,12 +41,19 @@ const char* stencil_name(MetricStencil s)
     return "?";
 }
 
-HodgeOptions colloc(int order, MetricStencil s, CollocationVariant v = CollocationVariant::CrossPaired)
+// The collocation star with the metric on @p side of every pair.
+HodgeOptions colloc(int order, MetricStencil s, CollocationVariant v = CollocationVariant::CrossPaired,
+                    Complex side = Complex::Primal)
 {
     HodgeOptions h = HodgeOptions::collocation(order, v, s);
+    for (auto& f : h.sparse_from) f = side;
     h.inverse_solver.rtol = 1e-14;
     return h;
 }
+
+const char* side_name(Complex side) { return side == Complex::Primal ? "primal side" : "dual side"; }
+
+constexpr std::array<Complex, 2> sides{Complex::Primal, Complex::Dual};
 
 // The cell count raised to two stencil widths per rank on a split axis.
 PetscInt cells_for(int n, PetscInt N, int width)
@@ -162,11 +170,12 @@ std::vector<Real> pulled_back_tensor(int n, bool one_form_proxy)
     return K;
 }
 
-std::string label(const char* name, MetricStencil s, int n, Orientation o, int k, int order)
+std::string label(const char* name, MetricStencil s, int n, Orientation o, int k, int order,
+                  Complex side = Complex::Primal)
 {
     return std::string(name) + " " + stencil_name(s) + " " + std::to_string(n) + "D" +
            (o == Orientation::Straight ? " straight" : " twisted") + " k=" + std::to_string(k) + " order " +
-           std::to_string(order);
+           std::to_string(order) + " " + side_name(side);
 }
 
 constexpr std::array<MetricStencil, 2> positive_stencils{MetricStencil::Collocated, MetricStencil::Split};
@@ -175,8 +184,9 @@ constexpr std::array<MetricStencil, 2> positive_stencils{MetricStencil::Collocat
 
 // The identities of the scheme with the Collocated and Split stencils, on
 // the perturbed map with periodic axes and with walls: star star =
-// (-1)^{k(n-k)} from the primal side; the transpose; <a, star b>_P =
-// <a, mass() b>, symmetric and positive; mass() is the Mass variant. With
+// (-1)^{k(n-k)}; the transpose; <a, star b>_P = <a, mass() b> for the
+// star from the side of the metric, symmetric and positive; mass() is the
+// Mass variant. With
 // more than one component the stencils differ from Averaged, also on a
 // rectilinear grid, where Averaged is the summation-by-parts star.
 TEST(CollocationMetric, Identities)
@@ -190,13 +200,14 @@ TEST(CollocationMetric, Identities)
                 for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()}) {
                     if (n == 3 && m == GridMapping::twisted_on_primal()) continue;
                     const auto M = perturbed(n, N, walls, order, m);
+                    for (auto side : sides)
                     for (auto st : positive_stencils)
                         for (auto o : {Orientation::Straight, Orientation::Twisted})
                             for (int k = 0; k <= n; ++k) {
-                                const std::string what =
-                                    label(walls ? "walls" : "periodic", st, n, o, k, order) + " " + test::mapping_name(m);
-                                const HodgeOptions h = colloc(order, st);
-                                const HodgeOptions hm = colloc(order, st, CollocationVariant::Mass);
+                                const std::string what = label(walls ? "walls" : "periodic", st, n, o, k, order, side) +
+                                                         " " + test::mapping_name(m);
+                                const HodgeOptions h = colloc(order, st, CollocationVariant::CrossPaired, side);
+                                const HodgeOptions hm = colloc(order, st, CollocationVariant::Mass, side);
                                 const auto V = M->space(k, o);
                                 const bool primal = V->cells().complex == Complex::Primal;
                                 const Real sign = ((k * (n - k)) % 2) ? -1 : 1;
@@ -217,8 +228,10 @@ TEST(CollocationMetric, Identities)
                                     const Real rhs = test::dot(tw, x);
                                     EXPECT_NEAR(lhs, rhs, 1e-9 * (std::abs(lhs) + 1)) << what;
                                 }
-                                const auto sp = primal ? HodgeStar::create(V, h)
-                                                       : HodgeStar::create(HodgeStar::create(V, h)->range(), h);
+                                // The sparse star: from the side that holds the metric.
+                                const bool on_side = V->cells().complex == side;
+                                const auto sp = on_side ? HodgeStar::create(V, h)
+                                                        : HodgeStar::create(HodgeStar::create(V, h)->range(), h);
                                 const SpacePtr Vp = sp->domain();
                                 const auto P = CrossPairing::create(Vp, h);
                                 const auto T = TopologicalPairing::create(Vp);
@@ -236,7 +249,7 @@ TEST(CollocationMetric, Identities)
                                 // Another stencil than Averaged where there are two or more components.
                                 const int kp = Vp->type().degree;
                                 const Form avg = (*HodgeStar::create(Vp, colloc(order, MetricStencil::Averaged,
-                                                                                 CollocationVariant::Mass)))(b);
+                                                                                 CollocationVariant::Mass, side)))(b);
                                 const Real dd = test::diff_max((*ms)(b), avg) / avg.norm_max();
                                 if (kp == 0 || kp == n)
                                     EXPECT_LT(dd, 1e-13) << what;
@@ -249,7 +262,8 @@ TEST(CollocationMetric, Identities)
 
 // The factored mass matrix: G^T (H T) G applied (with and without the row
 // signs, and transposed) and its diagonal equal the assembled matrix, for
-// every stencil and degree, periodic and with walls in 2D, periodic in 3D.
+// every stencil and degree, the metric on either side, periodic and with
+// walls in 2D, periodic in 3D.
 TEST(CollocationMetric, FactoredMassEqualsAssembled)
 {
     for (bool walls : {false, true})
@@ -259,14 +273,20 @@ TEST(CollocationMetric, FactoredMassEqualsAssembled)
                 const PetscInt N = walls ? cells_for(n, min_cells(test::AxisLayout::UniformPrimal, order), 1)
                                          : cells_for(n, order + 2, std::max(order / 2 - 1, 1));
                 const auto M = perturbed(n, N, walls, order);
+                for (auto side : sides)
                 for (auto st : {MetricStencil::Averaged, MetricStencil::Collocated, MetricStencil::Split})
                     for (int k = 0; k <= n; ++k) {
-                        const std::string what = label(walls ? "walls" : "periodic", st, n, Orientation::Straight, k, order);
-                        const auto V = M->space(k, Orientation::Straight);
-                        const auto D = HodgeStar::create(V, colloc(order, st))->range();
+                        const std::string what =
+                            label(walls ? "walls" : "periodic", st, n, Orientation::Straight, k, order, side);
+                        const auto Vk = M->space(k, Orientation::Straight);
+                        const auto Dk = HodgeStar::create(Vk, colloc(order, st))->range();
+                        // The mass matrix maps the cochains of the metric's side (V) to the other (D).
+                        const bool dual = side == Complex::Dual;
+                        const auto V = dual ? Dk : Vk;
+                        const auto D = dual ? Vk : Dk;
                         detail::CollocationOperators ops(V->dm(), D->dm(), M->geometry(), k, 1, order, st, nullptr,
                                                           detail::GalerkinProxy::None,
-                                                          detail::CollocationOperators::MassOnly);
+                                                          detail::CollocationOperators::MassOnly, side);
                         for (bool signs : {false, true}) {
                             Mat A = ops.mass(MATAIJ, signs);
                             const Form x = rnd(V, 5);
@@ -293,65 +313,78 @@ TEST(CollocationMetric, FactoredMassEqualsAssembled)
 }
 
 // Positive definite by construction: on the wavy shear where the Averaged
-// check refuses the stars of the middle degrees (a = 1.5 in 2D, 1 in 3D),
-// Collocated and Split build, their mass matrices (without the row signs of
-// the star) are positive by the Lanczos estimate of the metric-averaged
-// check, and star star = +-1.
+// check refuses the stars of the middle degrees (a = 1.5 in 2D, 1 in 3D,
+// the metric on either side), Collocated and Split build,
+// their mass matrices (without the row signs of the star) are positive by
+// the Lanczos estimate of the metric-averaged check, and star star = +-1.
 TEST(CollocationMetric, PositiveOnStronglySkewedGrids)
 {
-    for (int n = 2; n <= 3; ++n) {
-        const PetscInt N = cells_for(n, 8, 2);
-        const auto wild = analytic_manifold(n, all_periodic, [&](auto& o) { o.map = wavy_shear(n, n == 2 ? 1.5 : 1.0); },
-                                            {N, N, N}, GridMapping::straight_on_primal(), 2);
-        for (int order : {4, 6}) {
-            if (n == 3 && order == 6) continue; // cost
-            for (int k = 1; k < n; ++k) {
-                const auto V = wild->space(k, Orientation::Straight);
-                EXPECT_THROW((void)HodgeStar::create(V, colloc(order, MetricStencil::Averaged)), TypeError);
-                for (auto st : positive_stencils) {
-                    const std::string what = label("wavy shear", st, n, Orientation::Straight, k, order);
-                    const auto s = HodgeStar::create(V, colloc(order, st, CollocationVariant::Mass));
-                    // The mass matrix without the row signs of the star.
-                    const auto D = wild->space(n - k, Orientation::Twisted);
-                    Mat A = detail::collocation_star(V->dm(), D->dm(), wild->geometry(), k, 1, order, st, nullptr,
-                                                     detail::GalerkinProxy::None, MATAIJ, false);
-                    const auto pos = detail::check_positivity(A);
-                    MatDestroy(&A);
-                    std::printf("collocation positivity %s: row sum %.2f, smallest scaled eigenvalue %.3e\n",
-                                what.c_str(), pos.row_sum, pos.estimated ? pos.lambda_min : 1.0);
-                    // Positive (CG meets no direction of non-positive
-                    // curvature), below the floor the Averaged check asks
-                    // for on this grid in 3D (the smallest scaled eigenvalue
-                    // is 8e-4 there, 9e-3 in 2D).
-                    if (pos.estimated) EXPECT_GT(pos.lambda_min, 0) << what;
-                    const auto c = HodgeStar::create(V, colloc(order, st));
-                    const Form z = rnd(V, 1);
-                    Form y = (*HodgeStar::create(c->range(), colloc(order, st)))((*c)(z));
-                    y.axpy(((k * (n - k)) % 2) ? 1 : -1, z);
-                    EXPECT_LT(y.norm_max(), 1e-8 * z.norm_max()) << what;
+    for (auto side : sides)
+        for (int n = 2; n <= 3; ++n) {
+            const PetscInt N = cells_for(n, 8, 2);
+            const Real a = n == 2 ? 1.5 : 1.0;
+            const auto wild = analytic_manifold(n, all_periodic, [&](auto& o) { o.map = wavy_shear(n, a); },
+                                                {N, N, N}, GridMapping::straight_on_primal(), 2);
+            for (int order : {4, 6}) {
+                if (n == 3 && order == 6) continue; // cost
+                for (int k = 1; k < n; ++k) {
+                    const auto Vk = wild->space(k, Orientation::Straight);
+                    const auto Dk = wild->space(n - k, Orientation::Twisted);
+                    const bool dual = side == Complex::Dual;
+                    const auto V = dual ? Dk : Vk; // the side of the metric
+                    const auto D = dual ? Vk : Dk;
+                    EXPECT_THROW((void)HodgeStar::create(V, colloc(order, MetricStencil::Averaged,
+                                                                   CollocationVariant::CrossPaired, side)),
+                                 TypeError)
+                        << side_name(side) << " " << n << "D k=" << k << " order " << order;
+                    for (auto st : positive_stencils) {
+                        const std::string what = label("wavy shear", st, n, Orientation::Straight, k, order, side);
+                        // The mass matrix without the row signs of the star.
+                        detail::CollocationOperators ops(V->dm(), D->dm(), wild->geometry(), k, 1, order, st, nullptr,
+                                                          detail::GalerkinProxy::None,
+                                                          detail::CollocationOperators::MassOnly, side);
+                        Mat A = ops.mass(MATAIJ, false);
+                        const auto pos = detail::check_positivity(A);
+                        MatDestroy(&A);
+                        std::printf("collocation positivity %s: row sum %.2f, smallest scaled eigenvalue %.3e\n",
+                                    what.c_str(), pos.row_sum, pos.estimated ? pos.lambda_min : 1.0);
+                        // Positive (CG meets no direction of non-positive
+                        // curvature), below the floor the Averaged check asks
+                        // for on this grid in 3D (the smallest scaled
+                        // eigenvalue is 8e-4 there, 9e-3 in 2D, primal side).
+                        if (pos.estimated) EXPECT_GT(pos.lambda_min, 0) << what;
+                        const HodgeOptions h = colloc(order, st, CollocationVariant::CrossPaired, side);
+                        const auto c = HodgeStar::create(V, h);
+                        const Form z = rnd(V, 1);
+                        Form y = (*HodgeStar::create(c->range(), h))((*c)(z));
+                        y.axpy(((k * (n - k)) % 2) ? 1 : -1, z);
+                        EXPECT_LT(y.norm_max(), 1e-8 * z.norm_max()) << what;
+                    }
                 }
             }
         }
-    }
 }
 
 // star(R u) against R(star u) on the perturbed map, both directions, for
 // all three stencils (the Averaged errors printed for comparison):
 // periodic axes at the order, walls at the order of the wall rows (2 and
 // 3); and the Helmholtz problem (L + 1) u = f of 1-forms on the periodic
-// map at the order.
+// map at the order (on the forms of the side of the metric). With the
+// metric on the dual side and walls the star from primal forms is given
+// the natural data of its result.
 TEST(CollocationMetric, Converges)
 {
     for (bool walls : {false, true})
         for (int order : {4, 6}) {
             const PetscInt N0 = walls ? (order == 4 ? 16 : 24) : (order == 4 ? 16 : 24);
             const int n = 2;
+            for (auto side : sides)
             for (auto o : {Orientation::Straight, Orientation::Twisted})
                 for (auto st : {MetricStencil::Averaged, MetricStencil::Collocated, MetricStencil::Split}) {
                     const int k = 1;
                     const test::TrigForm w{n, k, {1, 1, 1}};
                     const Quadrature quad{8};
-                    const HodgeOptions h = colloc(order, st);
+                    const HodgeOptions h = colloc(order, st, CollocationVariant::CrossPaired, side);
                     std::array<Real, 2> e{};
                     for (int level = 0; level < 2; ++level) {
                         const auto M = perturbed(n, N0 << level, walls, order);
@@ -361,10 +394,19 @@ TEST(CollocationMetric, Converges)
                         if (!primal && walls)
                             x.set_boundary_values(BoundaryRegion::all(), w.value(), test::components_kind(*V), h, quad);
                         const auto S = HodgeStar::create(V, h);
-                        const Form want = test::from_components(S->range(), star_of(w.value(), n, k), quad);
-                        e[level] = test::diff_max((*S)(x), want) / want.norm_max();
+                        const FormFunction sw = star_of(w.value(), n, k);
+                        Form want = test::from_components(S->range(), sw, quad);
+                        // With the metric on the dual side, the star from
+                        // primal forms solves for its result with that
+                        // result's natural data.
+                        if (primal && walls && side == Complex::Dual)
+                            want.set_boundary_values(BoundaryRegion::all(), sw, test::components_kind(*S->range()), h,
+                                                     quad);
+                        Form y = want.copy();
+                        S->apply(x, y);
+                        e[level] = test::diff_max(y, want) / want.norm_max();
                     }
-                    const std::string what = label(walls ? "walls" : "periodic", st, n, o, k, order);
+                    const std::string what = label(walls ? "walls" : "periodic", st, n, o, k, order, side);
                     const Real rate = std::log2(e[0] / e[1]);
                     std::printf("collocation stencil cell integrals %s: %.3e %.3e rate %.2f\n", what.c_str(), e[0],
                                 e[1], rate);
@@ -372,15 +414,18 @@ TEST(CollocationMetric, Converges)
                 }
         }
     // Helmholtz on the periodic map, 2D 1-forms, primal-hosted.
+    for (auto side : sides)
     for (int order : {4, 6})
         for (auto st : positive_stencils) {
             const int n = 2, k = 1;
             const PetscInt N0 = order == 4 ? 16 : 24;
-            const HodgeOptions h = colloc(order, st);
+            const HodgeOptions h = colloc(order, st, CollocationVariant::CrossPaired, side);
+            // The forms on the side of the metric: one CG solve per application.
+            const Orientation host = side == Complex::Primal ? Orientation::Straight : Orientation::Twisted;
             std::array<Real, 2> e{};
             for (int level = 0; level < 2; ++level) {
                 const auto M = perturbed(n, N0 << level, false, order);
-                const auto V = M->space(k, Orientation::Straight);
+                const auto V = M->space(k, host);
                 const test::TrigForm w{n, k, {1, 1, 1}};
                 const Real c = w.lambda() + 1;
                 const FormFunction f = [w, c](std::span<const Real> x, std::span<Scalar> out) {
@@ -402,7 +447,7 @@ TEST(CollocationMetric, Converges)
                 const Form exact = test::from_components(V, w.value(), Quadrature{8});
                 e[level] = test::diff_max(x, exact) / exact.norm_max();
             }
-            const std::string what = label("periodic Helmholtz", st, n, Orientation::Straight, k, order);
+            const std::string what = label("periodic Helmholtz", st, n, host, k, order, side);
             const Real rate = std::log2(e[0] / e[1]);
             std::printf("collocation stencil %s: %.3e %.3e rate %.2f\n", what.c_str(), e[0], e[1], rate);
             EXPECT_GT(rate, order - 0.6) << what;
@@ -413,7 +458,8 @@ TEST(CollocationMetric, Converges)
 // the (non-orthogonal) image of an affine map exactly, for every stencil
 // and both variants, on periodic grids and with walls, both orientations
 // and both readings. Twisted sources are the inverse direction, which
-// inverts the star of the reciprocal: the matrix inverse of the tensor.
+// inverts the star of the reciprocal: the matrix inverse of the tensor
+// (with the metric on the dual side the roles of the two directions swap).
 TEST(CollocationMetric, TensorAffineChangeOfVariables)
 {
     for (int n = 2; n <= 3; ++n)
@@ -437,11 +483,12 @@ TEST(CollocationMetric, TensorAffineChangeOfVariables)
                 layout(o);
             }, {N, N, N}, GridMapping::straight_on_primal(), 1);
             const auto geo = R->geometry().shared_from_this();
+            for (auto side : sides)
             for (auto st : {MetricStencil::Averaged, MetricStencil::Collocated, MetricStencil::Split})
                 for (auto v : {CollocationVariant::CrossPaired, CollocationVariant::Mass})
                     for (auto o : {Orientation::Straight, Orientation::Twisted})
                         for (int k = 1; k < n; ++k) {
-                            const HodgeOptions h = colloc(order, st, v);
+                            const HodgeOptions h = colloc(order, st, v, side);
                             const bool straight = o == Orientation::Straight;
                             const int ds = straight ? k : n - k;
                             const auto sx = HodgeStar::create(X->space(k, o), h);
@@ -460,7 +507,7 @@ TEST(CollocationMetric, TensorAffineChangeOfVariables)
                                 const auto sr = HodgeStar::create(R->space(k, o), h, mat);
                                 const Form yr = (*sr)(transfer(ax, sr->domain()));
                                 const Form d = transfer(yx, yr.space_ptr());
-                                const std::string what = label(walls ? "walls" : "periodic", st, n, o, k, order) +
+                                const std::string what = label(walls ? "walls" : "periodic", st, n, o, k, order, side) +
                                                          (v == CollocationVariant::Mass ? " mass " : " cross ") +
                                                          mat->name();
                                 EXPECT_LT(test::diff_max(yr, d) / d.norm_max(), 1e-10) << what;
@@ -471,10 +518,13 @@ TEST(CollocationMetric, TensorAffineChangeOfVariables)
 
 // A smooth full tensor keeps the order: star_K(R u) against R(star(K u))
 // for straight 1-forms (1-form reading) on the perturbed periodic map, all
-// three stencils; a diagonal tensor along the grid lines does too.
+// three stencils; a diagonal tensor along the grid lines does too. With
+// the metric on the dual side this is the CG direction, through M~ with
+// the reciprocal tensor.
 TEST(CollocationMetric, SmoothTensorKeepsOrder)
 {
     const int n = 2, k = 1;
+    for (auto side : sides)
     for (int order : {4, 6})
         for (bool full : {true, false})
             for (auto st : {MetricStencil::Averaged, MetricStencil::Collocated, MetricStencil::Split}) {
@@ -511,13 +561,13 @@ TEST(CollocationMetric, SmoothTensorKeepsOrder)
                                                 c[1] = K[2];
                                             }, 2);
                     const auto V = M->space(k, Orientation::Straight);
-                    const auto S = HodgeStar::create(V, colloc(order, st), mat);
+                    const auto S = HodgeStar::create(V, colloc(order, st, CollocationVariant::CrossPaired, side), mat);
                     const Form x = test::from_components(V, w.value(), Quadrature{8});
                     const Form want = test::from_components(S->range(), star_of(Ku, n, k), Quadrature{8});
                     e[level] = test::diff_max((*S)(x), want) / want.norm_max();
                 }
                 const std::string what = label(full ? "full tensor" : "diagonal tensor", st, n, Orientation::Straight,
-                                               k, order);
+                                               k, order, side);
                 const Real rate = std::log2(e[0] / e[1]);
                 std::printf("collocation %s: %.3e %.3e rate %.2f\n", what.c_str(), e[0], e[1], rate);
                 // A diagonal tensor acts along the axes of x, which on this

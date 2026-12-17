@@ -2,113 +2,24 @@
 
 #include <memory>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
-#include <petscvec.h>
-
 #include "declib/core/error.hpp"
 #include "declib/operators/composed.hpp"
-#include "detail/petsc.hpp"
+#include "declib/operators/exterior_derivative.hpp"
+#include "declib/operators/linear_operator.hpp"
+#include "declib/operators/velocity_gradient.hpp"
+#include "operators/frozen_extrusion.hpp"
+#include "operators/node_helpers.hpp"
 
 namespace declib {
 
 namespace {
 
-// What was last copied into a held form: the input Vec's PETSc id and state, and the form's state after the
-// copy (so a form written by anyone else is copied again). Shared by every node on that form, so an operator
-// and its pairing adjoint on the same forms copy once per evaluation, and operators that cache work on the
-// state of their forms (reconstruction weights) keep it. The id and not the Vec's address: a solver hands
-// the graph fresh views of its work vectors, and a new view can sit at a freed one's address with the same
-// state.
-struct Copied {
-    PetscObjectId from = 0;
-    PetscObjectState from_state = 0, to_state = 0;
-};
-
-std::unordered_map<const Form*, Copied>& copies()
-{
-    static std::unordered_map<const Form*, Copied> map;
-    return map;
-}
-
-// The coefficient forms of T, shared by the node and its derivatives.
-struct Coefficients {
-    std::vector<Form*> forms;
-
-    // Copy the inputs into the forms, skipping those that already hold them. The ranks decide together:
-    // states are rank-local, and a form copied on one rank only would exchange its ghosts on that rank
-    // alone at its next read.
-    void refresh(const std::vector<const Form*>& x) const
-    {
-        if (forms.empty()) return;
-        std::vector<int> stale(forms.size(), 0);
-        std::vector<PetscObjectId> ids(forms.size(), 0);
-        for (std::size_t i = 0; i < forms.size(); ++i) {
-            Vec v = x[i]->global_vec();
-            if (v == forms[i]->global_vec()) continue;
-            DECLIB_PETSC(PetscObjectGetId(reinterpret_cast<PetscObject>(v), &ids[i]));
-            const Copied& c = copies()[forms[i]];
-            stale[i] = !(c.from == ids[i] && c.from_state == x[i]->state() && c.to_state == forms[i]->state());
-        }
-        DECLIB_PETSC(MPI_Allreduce(MPI_IN_PLACE, stale.data(), static_cast<int>(stale.size()), MPI_INT, MPI_LOR,
-                                 PetscObjectComm(reinterpret_cast<PetscObject>(forms[0]->global_vec()))));
-        for (std::size_t i = 0; i < forms.size(); ++i) {
-            if (!stale[i]) continue;
-            DECLIB_PETSC(VecCopy(x[i]->global_vec(), forms[i]->global_vec()));
-            copies()[forms[i]] = {ids[i], x[i]->state(), forms[i]->state()};
-        }
-    }
-};
-
-// T at the coefficients of the point x (held by reference): the derivative of the node in w.
-class AtPoint final : public LinearOperator {
-public:
-    AtPoint(OpPtr T, std::shared_ptr<Coefficients> c, const std::vector<const Form*>& x)
-        : T_(std::move(T)), c_(std::move(c)), x_(x)
-    {
-    }
-    const SpacePtr& domain() const noexcept override { return T_->domain(); }
-    const SpacePtr& range() const noexcept override { return T_->range(); }
-    void apply(const Form& w, Form& y) const override
-    {
-        c_->refresh(x_);
-        T_->apply(w, y);
-    }
-    void apply_transpose(const Form& y, Form& w) const override
-    {
-        c_->refresh(x_);
-        T_->apply_transpose(y, w);
-    }
-    Mat assemble(MatType type) const override
-    {
-        c_->refresh(x_);
-        return T_->assemble(type);
-    }
-    Mat assemble_transpose(MatType type) const override
-    {
-        c_->refresh(x_);
-        return T_->assemble_transpose(type);
-    }
-    PetscObjectState cache_key() const override
-    {
-        // Changes with the point's coefficients and with T's own.
-        PetscObjectState k = T_->cache_key();
-        for (std::size_t i = 0; i + 1 < x_.size(); ++i) k += x_[i]->state();
-        return k;
-    }
-    std::string name() const override { return T_->name() + " (frozen coefficients)"; }
-
-private:
-    OpPtr T_;
-    std::shared_ptr<Coefficients> c_;
-    std::vector<const Form*> x_;
-};
-
 class FrozenApply final : public NaryOperator {
 public:
-    FrozenApply(OpPtr T, std::shared_ptr<Coefficients> c, std::vector<SpacePtr> inputs, std::string name)
+    FrozenApply(OpPtr T, std::shared_ptr<detail::HeldForms> c, std::vector<SpacePtr> inputs, std::string name)
         : T_(std::move(T)), c_(std::move(c)), inputs_(std::move(inputs)), name_(std::move(name))
     {
     }
@@ -127,24 +38,65 @@ public:
     {
         if (s != num_inputs() - 1)
             throw TypeError(name_ + ": the coefficients of a frozen_apply node have no derivative");
-        return std::make_shared<const AtPoint>(T_, c_, x);
+        // T at the coefficients of the point x; its cache key follows them.
+        const std::vector<const Form*> coefficients(x.begin(), x.end() - 1);
+        return std::make_shared<const detail::HeldAtPoint>(T_, c_, coefficients, coefficients);
     }
     std::string name() const override { return name_; }
 
 private:
     OpPtr T_;
-    std::shared_ptr<Coefficients> c_;
+    std::shared_ptr<detail::HeldForms> c_;
     std::vector<SpacePtr> inputs_;
     std::string name_;
 };
 
 } // namespace
 
+namespace detail {
+
+bool reads_no_forms(const LinearOperator& A)
+{
+    return dynamic_cast<const FixedLinear*>(&A) || dynamic_cast<const ExteriorDerivative*>(&A) ||
+           dynamic_cast<const CovariantExteriorDerivative*>(&A) || dynamic_cast<const VelocityGradient*>(&A);
+}
+
+std::optional<Expr> lower_operator(const OpPtr& A, const Lowerable::Coefficients& c, const Expr& x)
+{
+    if (!A || !x) return std::nullopt;
+    if (OpPtr f = A->forwarded()) return lower_operator(f, c, x);
+    if (const auto* L = dynamic_cast<const Lowerable*>(A.get())) return L->lower(c, x);
+    if (reads_no_forms(*A)) return (*A)(x);
+    return std::nullopt;
+}
+
+std::optional<Expr> lower_operator_transpose(const OpPtr& A, const Lowerable::Coefficients& c, const Expr& y)
+{
+    if (!A || !y) return std::nullopt;
+    if (OpPtr f = A->forwarded()) return lower_operator_transpose(f, c, y);
+    if (const auto* L = dynamic_cast<const Lowerable*>(A.get())) return L->lower_transpose(c, y);
+    if (reads_no_forms(*A)) return (*transpose(A))(y);
+    return std::nullopt;
+}
+
+} // namespace detail
+
 Expr frozen_apply(OpPtr T, const std::vector<std::pair<Form*, Expr>>& coefficients, const Expr& w, std::string name)
 {
     if (!T) throw Error("frozen_apply: null operator");
+    // Operators that are partial evaluations of a differentiable node become that node of the coefficients
+    // (the checks below then come from the node).
+    {
+        bool fits = w && w.space()->same_type_as(*T->domain());
+        for (const auto& [form, e] : coefficients) fits = fits && form && e && e.space()->same_type_as(form->space());
+        // Operators that read no forms stay frozen nodes of themselves at the top (named, as before).
+        OpPtr inner = T;
+        while (OpPtr f = inner->forwarded()) inner = f;
+        if (fits && dynamic_cast<const detail::Lowerable*>(inner.get()))
+            if (auto lowered = detail::lower_operator(inner, coefficients, w)) return *lowered;
+    }
     if (name.empty()) name = "frozen " + T->name();
-    auto c = std::make_shared<Coefficients>();
+    auto c = std::make_shared<detail::HeldForms>();
     std::vector<SpacePtr> spaces;
     std::vector<Expr> inputs;
     for (const auto& [form, e] : coefficients) {

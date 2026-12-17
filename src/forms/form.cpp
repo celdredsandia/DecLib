@@ -17,6 +17,15 @@
 namespace declib {
 
 namespace {
+
+bool stag_domain_space(const FormSpace& V)
+{
+    if (V.is_boundary()) return false;
+    PetscBool stag = PETSC_FALSE;
+    DECLIB_PETSC(PetscObjectTypeCompare(reinterpret_cast<PetscObject>(V.dm()), DMSTAG, &stag));
+    return stag == PETSC_TRUE;
+}
+
 // Revisions of boundary data only increase, so Form::state() never repeats.
 std::atomic<PetscObjectState> next_revision{1};
 } // namespace
@@ -214,6 +223,7 @@ void Form::set_boundary_values(const BoundaryRegion& region, const FormFunction&
 void Form::set_boundary_values(const BoundaryRegion& region, const FormFunction& omega, FieldKind kind,
                                Quadrature quad)
 {
+    if (space_->is_global()) throw TypeError("Form::set_boundary_values: a form of a global space has no boundary");
     if (space_->cells().complex != Complex::Dual)
         throw TypeError("Form::set_boundary_values: forms hosted on the primal complex take essential "
                         "conditions (FormSpace::with_essential), not natural boundary data");
@@ -241,6 +251,14 @@ void Form::mark_boundary_values_set(bool corners_written)
     }
     boundary_revision_ = next_revision++;
     has_boundary_ = true;
+}
+
+void Form::mark_covector_data()
+{
+    if (stag_domain_space(*space_)) stag::detail::fold_outside(space_->dm(), local_vec());
+    boundary_revision_ = next_revision++;
+    has_boundary_ = true;
+    explicit_corners_ = true;
 }
 
 void Form::clear_boundary_values()
@@ -303,6 +321,7 @@ void Form::set_exterior_values(const FormFunction& omega, Quadrature quad)
 
 void Form::set_exterior_values(const FormFunction& omega, FieldKind kind, Quadrature quad)
 {
+    if (space_->is_global()) throw TypeError("Form::set_exterior_values: a form of a global space has no boundary");
     const FormFunction components = components_of(omega, kind, space_->type(), space_->manifold().dimension());
     space_->manifold().geometry().de_rham_exterior(components, *this, exterior_vec_mut(), quad);
 }
@@ -317,6 +336,52 @@ void Form::set_exterior_values(const Form& other)
         return;
     }
     DECLIB_PETSC(VecCopy(other.exterior_, exterior_vec_mut()));
+}
+
+void Form::clear_data()
+{
+    clear_boundary_values();
+    clear_exterior_values();
+}
+
+Form& Form::scale_data(Scalar a)
+{
+    if (!has_data() || !stag_domain_space(*space_)) return *this;
+    if (has_boundary_) {
+        stag::detail::outside_scale(space_->dm(), local_vec(), a);
+        explicit_corners_ = true;
+    }
+    if (exterior_) stag::detail::outside_scale(space_->dm(), exterior_vec_mut(), a, true);
+    boundary_revision_ = next_revision++;
+    return *this;
+}
+
+Form& Form::add_data(Scalar a, const Form& x)
+{
+    if (!x.space().same_type_as(*space_)) throw TypeError("Form::add_data: forms of different types");
+    if (&x == this) return scale_data(1 + a);
+    if (!x.has_data()) return *this;
+    if (!stag_domain_space(*space_)) throw TypeError("Form::add_data: the form has no cells outside the domain");
+    DM dm = space_->dm();
+    if (x.has_boundary_) {
+        stag::detail::outside_axpy(dm, local_vec(), a, x.local_vec());
+        has_boundary_ = true;
+        explicit_corners_ = true;
+        boundary_revision_ = next_revision++;
+    }
+    if (x.exterior_) stag::detail::outside_axpy(dm, exterior_vec_mut(), a, x.exterior_, true);
+    return *this;
+}
+
+Scalar Form::data_dot(const Form& w) const
+{
+    if (!w.space().same_type_as(*space_)) throw TypeError("Form::data_dot: forms of different types");
+    if (!stag_domain_space(*space_)) return 0;
+    DM dm = space_->dm();
+    Scalar s = 0;
+    if (has_boundary_ && w.has_boundary_) s += stag::detail::outside_dot(dm, local_vec(), w.local_vec());
+    if (exterior_ && w.exterior_) s += stag::detail::outside_dot(dm, exterior_, w.exterior_, true);
+    return s;
 }
 
 void Form::clear_exterior_values()

@@ -14,7 +14,8 @@
 // integrals to vertex values, row = vertex), the interpolations between
 // vertices and points (to_points: row = point, the low wall, the cell centres,
 // the high wall; to_vertices: row = vertex), with Hc to_points = (Hn
-// to_vertices)^T, and the Chebyshev iteration for S~. Wall rows hold the low
+// to_vertices)^T, and the Chebyshev iterations for S~ and for S_int (the rows of
+// S at the cell centres, square; the star with the metric on the dual side). Wall rows hold the low
 // wall (columns from the wall); the high wall mirrors them, M[R - 1 - j][C - 1 - i]
 // = M[j][i] on an R x C matrix. Interior rows hold M[j][j + o] at o = -radius..radius.
 #pragma once
@@ -51,6 +52,9 @@ struct CollocationWalls {
     Real dual_max = 1;
     int dual_terms = 0;          ///< its number of terms
     int min_cells = 0;           ///< smallest number of cells of a bounded axis
+    Real interior_min = 1;       ///< interval of the Chebyshev iteration for S_int, the rows of S at
+    Real interior_max = 1;       ///< the N cell centres (the dual-side star solves with it)
+    int interior_terms = 0;      ///< its number of terms
 };
 
 namespace collocation_tables {
@@ -190,22 +194,22 @@ inline CollocationWalls collocation_walls(stag::AxisLayout layout, int order)
         return {{&uniform_primal_4_dual[0][0], 5, 6, uniform_primal_4_dual_interior, 1},
                 {&uniform_primal_4_to_points[0][0], 4, 5, uniform_primal_4_to_points_interior, 2},
                 {&uniform_primal_4_to_vertices[0][0], 5, 7, uniform_primal_4_to_vertices_interior, 2},
-                7517.0 / 7840.0, 24775.0 / 9862.0, 26, 10};
+                7517.0 / 7840.0, 24775.0 / 9862.0, 26, 10, 599.0 / 600.0, 11501.0 / 9844.0, 14};
     if (layout == stag::AxisLayout::UniformPrimal && order == 6)
         return {{&uniform_primal_6_dual[0][0], 7, 9, uniform_primal_6_dual_interior, 2},
                 {&uniform_primal_6_to_points[0][0], 5, 7, uniform_primal_6_to_points_interior, 3},
                 {&uniform_primal_6_to_vertices[0][0], 7, 10, uniform_primal_6_to_vertices_interior, 3},
-                5145.0 / 5231.0, 21947.0 / 8247.0, 27, 14};
+                5145.0 / 5231.0, 21947.0 / 8247.0, 27, 14, 4556.0 / 4571.0, 12409.0 / 9320.0, 20};
     if (layout == stag::AxisLayout::UniformDual && order == 4)
         return {{&uniform_dual_4_dual[0][0], 5, 6, uniform_dual_4_dual_interior, 1},
                 {&uniform_dual_4_to_points[0][0], 4, 5, uniform_dual_4_to_points_interior, 2},
                 {&uniform_dual_4_to_vertices[0][0], 5, 7, uniform_dual_4_to_vertices_interior, 2},
-                4498.0 / 8353.0, 10502.0 / 7811.0, 25, 10};
+                4498.0 / 8353.0, 10502.0 / 7811.0, 25, 10, 376.0 / 683.0, 2579.0 / 1664.0, 28};
     if (layout == stag::AxisLayout::UniformDual && order == 6)
         return {{&uniform_dual_6_dual[0][0], 9, 11, uniform_dual_6_dual_interior, 2},
                 {&uniform_dual_6_to_points[0][0], 8, 11, uniform_dual_6_to_points_interior, 3},
                 {&uniform_dual_6_to_vertices[0][0], 10, 13, uniform_dual_6_to_vertices_interior, 3},
-                213.0 / 412.0, 6271.0 / 4368.0, 34, 19};
+                213.0 / 412.0, 6271.0 / 4368.0, 34, 19, 5361.0 / 9358.0, 20058.0 / 9221.0, 57};
     return {};
 }
 

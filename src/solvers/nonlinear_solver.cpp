@@ -1,11 +1,13 @@
 #include "declib/solvers/nonlinear_solver.hpp"
 
 #include <cmath>
+#include <cstdint>
 #include <utility>
 
 #include "declib/core/error.hpp"
 #include "declib/forms/form_type.hpp"
 #include "declib/operators/essential.hpp"
+#include "detail/coloring.hpp"
 #include "detail/petsc.hpp"
 #include "solvers/common.hpp"
 
@@ -298,6 +300,9 @@ void NonlinearProblem::set_jacobian(JacobianMode mode)
         throw TypeError("NonlinearProblem::set_jacobian: " + G_->name() + " has no exact Jacobian");
     if (mode == JacobianMode::Approximate && !G_->has_approximate_jacobian())
         throw TypeError("NonlinearProblem::set_jacobian: " + G_->name() + " has no linearization");
+    if (mode == JacobianMode::Piecewise && !G_->has_piecewise_jacobian())
+        throw TypeError("NonlinearProblem::set_jacobian: " + G_->name() +
+                        " has neither an exact nor an active-branch Jacobian");
     mode_ = mode;
     ++version_;
 }
@@ -305,7 +310,10 @@ void NonlinearProblem::set_jacobian(JacobianMode mode)
 JacobianMode NonlinearProblem::resolved_jacobian_mode() const noexcept
 {
     if (mode_ != JacobianMode::Auto) return mode_;
-    return G_->has_exact_jacobian() ? JacobianMode::Exact : JacobianMode::FiniteDifference;
+    if (!G_->has_exact_jacobian()) return JacobianMode::FiniteDifference;
+    // A dense exact Jacobian (a domain-wide dependence) is applied matrix-free, preconditioned by the sparse
+    // approximate one.
+    return G_->has_dense_jacobian() ? JacobianMode::ExactMatrixFree : JacobianMode::Exact;
 }
 
 void NonlinearProblem::set_preconditioner(OpPtr P)
@@ -397,7 +405,13 @@ MultiOpPtr NonlinearProblem::jacobian(const MultiForm& x, Linearization kind) co
     // The coefficients are read when the operator is used.
     MultiOpPtr S;
     if (coeffs_->sigma != Scalar(0)) S = S_ ? S_ : declib::identity(domain());
-    return ShiftedJacobian::make(coeffs_, kind == Linearization::Exact ? G_->jacobian(x) : G_->approximate_jacobian(x), std::move(S));
+    MultiOpPtr J;
+    switch (kind) {
+    case Linearization::Exact: J = G_->jacobian(x); break;
+    case Linearization::Piecewise: J = G_->piecewise_jacobian(x); break;
+    default: J = G_->approximate_jacobian(x); break;
+    }
+    return ShiftedJacobian::make(coeffs_, std::move(J), std::move(S));
 }
 
 // ---------------------------------------------------------------- NonlinearSolver
@@ -673,11 +687,13 @@ void NonlinearSolver::configure_pc(bool select)
     set_schur_matrix(pc, schur_mat_, select);
 }
 
-void NonlinearSolver::refill_schur()
+bool NonlinearSolver::refill_schur()
 {
-    if (!schur_mat_) return;
+    if (!schur_mat_) return false;
+    const std::uint64_t before = detail::pattern_signature(schur_mat_);
     schur_op_->assemble_into(schur_mat_);
     if (has_essential_) eliminate(single(problem_->domain()->component(1)), schur_mat_);
+    return detail::pattern_signature(schur_mat_) != before;
 }
 
 void NonlinearSolver::build()
@@ -699,11 +715,14 @@ void NonlinearSolver::build()
     const JacobianMode mode = problem_->resolved_jacobian_mode();
     const bool exact = mode == JacobianMode::Exact || mode == JacobianMode::ExactMatrixFree;
     if (mode != JacobianMode::FiniteDifference)
-        jac_a_ = problem_->jacobian(*point_, exact ? Linearization::Exact : Linearization::Approximate);
+        jac_a_ = problem_->jacobian(*point_, exact                            ? Linearization::Exact
+                                             : mode == JacobianMode::Piecewise ? Linearization::Piecewise
+                                                                               : Linearization::Approximate);
 
     switch (mode) {
     case JacobianMode::Exact:
     case JacobianMode::Approximate:
+    case JacobianMode::Piecewise:
         amat_ = assembled(jac_a_);
         break;
     case JacobianMode::ExactMatrixFree:
@@ -729,7 +748,7 @@ void NonlinearSolver::build()
             throw TypeError("NonlinearSolver: the preconditioner builder returned an operator that does not map "
                             "between the problem's spaces");
         pmat_ = assembled(jac_p_);
-    } else if (mode == JacobianMode::Exact || mode == JacobianMode::Approximate ||
+    } else if (mode == JacobianMode::Exact || mode == JacobianMode::Approximate || mode == JacobianMode::Piecewise ||
                without_preconditioner_matrix(*problem_)) {
         pmat_ = amat_;
         reference(pmat_);
@@ -791,20 +810,23 @@ void NonlinearSolver::evaluate_jacobian(Vec x, Mat A, Mat P)
     // The Jacobian operators hold point_ by reference.
     DECLIB_PETSC(VecCopy(x, point_->global_vec()));
     const std::string type = mat_type();
+    // Whether the pattern of a matrix that a preconditioner factors changed (an upwind side that flipped).
+    bool grew = false;
     if (jac_a_ && !is_shell(amat_)) {
-        refill(*jac_a_, amat_, type);
+        grew = refill(*jac_a_, amat_, type) && pmat_ == amat_;
         if (has_essential_) eliminate(problem_->domain(), amat_);
     }
     if (pmat_ != amat_) {
         const auto& Pop = problem_->preconditioner();
         const bool fixed = Pop && jac_p_ == Pop;
         if (!fixed || Pop->cache_key() != key_p_) {
-            refill(*jac_p_, pmat_, type);
+            grew = refill(*jac_p_, pmat_, type) || grew;
             if (has_essential_) eliminate(problem_->domain(), pmat_);
             if (fixed) key_p_ = Pop->cache_key();
         }
     }
-    refill_schur();
+    grew = refill_schur() || grew;
+    if (grew && ksp()) forget_pattern(ksp());
     // A finite-difference operator (ours or -snes_mf_operator's) takes the
     // new base point at assembly.
     if (fd_ || (A != amat_ && A != pmat_)) {

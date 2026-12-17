@@ -33,10 +33,24 @@
 #include "stag/metric_averaged.hpp"
 #include "stag/reference_grid.hpp"
 #include "stag/stencil.hpp"
+#include "stag/boundary.hpp"
+#include "forms/boundary_writer.hpp"
 
 namespace declib {
 
 namespace {
+
+// The natural-data part of the transpose of wall columns B that read the
+// natural data of the domain (the owned values of x are already set): the
+// cells outside the domain of x get B^T y, a covector's data.
+void boundary_columns_transpose(const detail::GalerkinBoundary& b, const Form& y, Form& x)
+{
+    x.clear_exterior_values();
+    Vec xl = x.local_vec();
+    stag::detail::outside_scale(x.space().dm(), xl, 0);
+    detail::apply_galerkin_boundary_transpose(b, y.global_vec(), xl);
+    detail::FormBoundaryWriter::mark_covector(x);
+}
 
 // Validate a high-order star of order 4 or 6 on `domain`.
 void check_high_order(const FormSpace& domain, const HodgeOptions& o, const MaterialPtr& material)
@@ -391,15 +405,7 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
                           options_.scheme == HodgeScheme::DiscreteGeometric ||
                           options_.scheme == HodgeScheme::MetricAveraged ||
                           options_.scheme == HodgeScheme::Collocation;
-    if (options_.scheme == HodgeScheme::Collocation) {
-        // The metric lives on the primal side: the mass matrix is a
-        // quadrature at the points of the primal cells.
-        for (int ks = 0; ks < 4; ++ks)
-            if (options_.sparse_from[static_cast<std::size_t>(ks)] == Complex::Dual)
-                throw TypeError("HodgeStar: the collocation scheme carries the metric on the primal complex only "
-                                "(sparse_from must not be Complex::Dual)");
-        detail::check_collocation(domain_->dm(), G, order);
-    }
+    if (options_.scheme == HodgeScheme::Collocation) detail::check_collocation(domain_->dm(), G, order);
     const bool high = !options_.is_diagonal() && !galerkin;
     // A full tensor couples the axes; the diagonal star takes it where it is
     // diagonal along the grid lines (checked by Material::pair_weights()).
@@ -445,11 +451,20 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
                 if (options_.scheme == HodgeScheme::Collocation) {
                     // The mass matrix applied factored, Jacobi from its
                     // diagonal (unless the options name a preconditioner).
+                    // Metric on the dual side: M~ of the dual forms of the
+                    // range, whose primal-side material is that of this star,
+                    // with the data part of the range's natural data.
+                    const bool dual_side = to.complex == Complex::Dual;
+                    auto ops = dual_side ? detail::collocation_operators(domain_, range_, options_, material_.get(),
+                                                                         detail::CollocationOperators::MassOnly,
+                                                                         Complex::Dual)
+                                         : detail::collocation_operators(range_, domain_, options_, back.get(),
+                                                                         detail::CollocationOperators::MassOnly);
+                    if (dual_side && ops->mass_boundary().any) *b = ops->mass_boundary();
                     const auto mass = std::make_shared<const detail::CollocationMass>(
-                        range_, domain_,
-                        detail::collocation_operators(range_, domain_, options_, back.get(),
-                                                      detail::CollocationOperators::MassOnly),
-                        false, "colloc" + galerkin_order_tag(options_) + "_mass" + std::to_string(r), back);
+                        range_, domain_, std::move(ops), false,
+                        "colloc" + galerkin_order_tag(options_) + "_mass" + std::to_string(r),
+                        dual_side ? material_ : back);
                     if (!ko.preconditioner && (options_.inverse_solver.pc_type.empty() ||
                                                options_.inverse_solver.pc_type == PCJACOBI))
                         ko.preconditioner = mass->diagonal_part();
@@ -504,6 +519,17 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
         }
     }
     if (options_.scheme == HodgeScheme::Collocation) {
+        if (from.complex == Complex::Dual) {
+            // Metric on the dual side: (-1)^{k(n-k)} s M~ from the dual
+            // forms, with the primal-side material 1/w.
+            const MaterialPtr back = material_ ? material_->reciprocal() : nullptr;
+            collocation_ = std::make_shared<const detail::CollocationMass>(
+                domain_, range_,
+                detail::collocation_operators(range_, domain_, options_, back.get(),
+                                              detail::CollocationOperators::MassOnly, Complex::Dual),
+                true, name(), back);
+            return;
+        }
         collocation_ = std::make_shared<const detail::CollocationMass>(
             domain_, range_,
             detail::collocation_operators(domain_, range_, options_, material_.get(),
@@ -576,11 +602,35 @@ void HodgeStar::build_cross_paired()
     // The forward collocation star and its Mass star share one set of
     // operators (the metric is read once): build them with both parts first.
     std::shared_ptr<const detail::CollocationOperators> shared_ops;
+    // The material of the primal-side reading: that of this star from
+    // primal forms, its reciprocal from dual ones.
+    const MaterialPtr primal_material =
+        from == Complex::Primal ? material_ : (material_ ? material_->reciprocal() : nullptr);
     if (collocation && forward)
         shared_ops = detail::collocation_operators(
-            primal, dual, options_, material_.get(),
-            detail::CollocationOperators::Forward | detail::CollocationOperators::Mass);
+            primal, dual, options_, primal_material.get(),
+            detail::CollocationOperators::Forward | detail::CollocationOperators::Mass, S);
     cross_mass_ = std::shared_ptr<const HodgeStar>(new HodgeStar(domain_, mass_variant(options_), material_, true));
+    if (collocation && S == Complex::Dual) {
+        // Metric on the dual side. Forward (from dual forms):
+        // x = (-1)^{k(n-k)} prod_a h_a S_int,a^{-1} E^T T~ G~ y, reading the
+        // natural data of y. Inverse: y = (D~ M~)^{-1} P x, reading those of
+        // its result (the Mass star of the primal forms).
+        const std::string tag = std::to_string(options_.effective_order());
+        if (forward) {
+            cross_x_inv_ = std::make_shared<const detail::CollocationDualForward>(
+                domain_, range_, std::move(shared_ops), "colloc" + tag + "_dual_forward", primal_material);
+            cross_mode_ = 3;
+            return;
+        }
+        // P x as a vector on the primal space (the inverse Mass star reads it there).
+        cross_x_ = std::make_shared<const detail::CollocationMatrix>(
+            primal, primal,
+            detail::collocation_operators(primal, dual, options_, nullptr, detail::CollocationOperators::Pairing),
+            false, "colloc" + tag + "_cross");
+        cross_mode_ = 4;
+        return;
+    }
     if (collocation) {
         // Metric on the primal side. Forward: y = s prod_b h_b S~_b^{-1} T G x,
         // which writes the natural data of y at the walls. Inverse:
@@ -726,7 +776,13 @@ void HodgeStar::apply_cross(const Form& x, Form& y) const
         cross_mass_->apply(z, y);
         return;
     }
-    case 3: cross_x_inv_->apply((*cross_mass_)(x), y); return;
+    case 3:
+        if (options_.scheme == HodgeScheme::Collocation) {
+            cross_x_inv_->apply(x, y);
+            return;
+        }
+        cross_x_inv_->apply((*cross_mass_)(x), y);
+        return;
     default: cross_mass_->apply((*cross_x_)(x), y); return;
     }
 }
@@ -734,7 +790,7 @@ void HodgeStar::apply_cross(const Form& x, Form& y) const
 void HodgeStar::apply_transpose_cross(const Form& y, Form& x) const
 {
     const bool forward = cross_mode_ == 1 || cross_mode_ == 3;
-    if (cross_mode_ == 1 && options_.scheme == HodgeScheme::Collocation) {
+    if ((cross_mode_ == 1 || cross_mode_ == 3) && options_.scheme == HodgeScheme::Collocation) {
         cross_x_inv_->apply_transpose(y, x);
         return;
     }
@@ -743,6 +799,12 @@ void HodgeStar::apply_transpose_cross(const Form& y, Form& x) const
     Form z = first->domain()->zeros();
     first->apply_transpose(y, z);
     second->apply_transpose(z, x);
+    // The wall columns of P^T read the natural data of x; forward, the Mass
+    // star gives (or clears) the data part itself.
+    if (cross_mode_ == 2 && cross_boundary_)
+        boundary_columns_transpose(*cross_boundary_, z, x);
+    else if (!forward)
+        x.clear_data();
 }
 
 OpPtr HodgeStar::cross_pairing() const
@@ -850,23 +912,22 @@ void HodgeStar::apply_transpose(const Form& y, Form& x) const
         apply_transpose_cross(y, x);
         return;
     }
-    if (inverse_) {
+    if (inverse_)
         inverse_->apply_transpose(y, x);
-        return;
-    }
-    if (collocation_) {
+    else if (collocation_)
         collocation_->apply_transpose(y, x);
-        return;
-    }
-    if (galerkin_mf_) {
+    else if (galerkin_mf_)
         galerkin_mf_->apply_transpose(y, x);
-        return;
-    }
-    if (galerkin_) {
+    else if (galerkin_)
         DECLIB_PETSC(MatMultTranspose(galerkin_, y.global_vec(), x.global_vec()));
-        return;
-    }
-    LinearOperator::apply_transpose(y, x);
+    else
+        LinearOperator::apply_transpose(y, x);
+    // The data part: the transpose of the wall columns that read the natural
+    // data of x (the inverse direction reads those of its result instead).
+    if (!inverse_ && (galerkin_ || galerkin_mf_) && boundary_)
+        boundary_columns_transpose(*boundary_, y, x);
+    else if (!(collocation_ && collocation_->reads_boundary_data()))
+        x.clear_data(); // the Mass star from dual forms writes its own data part
 }
 
 Mat HodgeStar::assemble(MatType type) const
@@ -910,6 +971,27 @@ OpPtr HodgeStar::mass() const
 }
 
 bool HodgeStar::is_diagonal() const noexcept { return !inverse_ && !cross_mode_ && options_.is_diagonal(); }
+
+bool HodgeStar::reads_boundary_data() const noexcept
+{
+    switch (cross_mode_) {
+    case 0: break;
+    case 2: return cross_boundary_ != nullptr; // the wall columns of P^T
+    case 4: return false;                      // from primal forms
+    case 3:                                    // forward from dual forms
+        if (options_.scheme == HodgeScheme::Collocation) return cross_x_inv_->reads_boundary_data();
+        return cross_mass_->reads_boundary_data();
+    default:                                   // forward: the Mass star of the domain
+        return options_.scheme != HodgeScheme::Collocation && cross_mass_->reads_boundary_data();
+    }
+    if (collocation_) return collocation_->reads_boundary_data();
+    return !inverse_ && (galerkin_ || galerkin_mf_) && boundary_;
+}
+
+bool HodgeStar::writes_boundary_data() const noexcept
+{
+    return cross_mode_ == 1 && options_.scheme == HodgeScheme::Collocation;
+}
 
 std::string HodgeStar::name() const
 {

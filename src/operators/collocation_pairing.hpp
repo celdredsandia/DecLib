@@ -14,19 +14,22 @@
 #include "detail/diagonal.hpp"
 #include "detail/petsc.hpp"
 #include "forms/boundary_writer.hpp"
+#include "stag/boundary.hpp"
 #include "stag/collocation.hpp"
 
 namespace declib::detail {
 
 // The pieces of the collocation star between the primal k-forms of
-// `primal` and the dual forms of `dual`. Operators built for the same
-// layouts, geometry, degree, order, stencil and material are shared while
-// alive (a star and the Mass star it holds, a star and its inverse), when
-// they hold every part asked for. The caller keeps `material` alive as long
-// as the operators.
+// `primal` and the dual forms of `dual`, with the metric on `side` (on the
+// dual side `material` is that of the primal-side reading, whose kappa is
+// inverted). Operators built for the same layouts, geometry, degree, order,
+// stencil, material and side are shared while alive (a star and the Mass
+// star it holds, a star and its inverse), when they hold every part asked
+// for. The caller keeps `material` alive as long as the operators.
 inline std::shared_ptr<const CollocationOperators> collocation_operators(const SpacePtr& primal, const SpacePtr& dual,
                                                                          const HodgeOptions& o,
-                                                                         const Material* material, unsigned parts)
+                                                                         const Material* material, unsigned parts,
+                                                                         Complex side = Complex::Primal)
 {
     struct Key {
         DM x, y;
@@ -34,6 +37,7 @@ inline std::shared_ptr<const CollocationOperators> collocation_operators(const S
         int k, ncomp, order;
         MetricStencil stencil;
         const Material* material;
+        Complex side;
         bool operator==(const Key&) const = default;
     };
     struct Entry {
@@ -44,16 +48,17 @@ inline std::shared_ptr<const CollocationOperators> collocation_operators(const S
     const FormType& t = primal->type();
     const Geometry& geometry = primal->manifold().geometry();
     const Key key{primal->dm(), dual->dm(), &geometry, t.degree, t.bundle.rank(), o.effective_order(),
-                  o.metric_stencil, material};
+                  o.metric_stencil, material, side};
     std::erase_if(cache, [](const Entry& e) { return e.ops.expired(); });
     for (const auto& e : cache)
         if (e.key == key)
             if (auto ops = e.ops.lock(); ops && ops->has(parts)) return ops;
     const GalerkinProxy proxy =
         material_proxy(t.degree, t.orientation == Orientation::Straight, primal->manifold().dimension(), material);
-    auto ops = std::make_shared<const CollocationOperators>(primal->dm(), dual->dm(), geometry, t.degree,
-                                                            t.bundle.rank(), o.effective_order(), o.metric_stencil,
-                                                            material, proxy, parts);
+    const bool d = side == Complex::Dual;
+    auto ops = std::make_shared<const CollocationOperators>(d ? dual->dm() : primal->dm(), d ? primal->dm() : dual->dm(),
+                                                            geometry, t.degree, t.bundle.rank(), o.effective_order(),
+                                                            o.metric_stencil, material, proxy, parts, side);
     cache.push_back({key, ops});
     return ops;
 }
@@ -77,11 +82,36 @@ public:
     {
         check_args(x, y);
         ops_->mass_apply(x.global_vec(), y.global_vec(), row_signs_, false);
+        // Metric on the dual side: the natural data of x through the cross
+        // terms (the Mass star from the dual forms, with its row signs).
+        if (row_signs_ && reads_boundary_data() && x.has_boundary_values()) {
+            Form b = range_->zeros();
+            apply_galerkin_boundary(ops_->mass_boundary(), x.local_vec(), b.global_vec());
+            Form d = range_->zeros();
+            ops_->row_signs(d.global_vec());
+            DECLIB_PETSC(VecPointwiseMult(b.global_vec(), b.global_vec(), d.global_vec()));
+            y.axpy(1, b);
+        }
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
         ops_->mass_apply(y.global_vec(), x.global_vec(), row_signs_, true);
+        if (row_signs_ && reads_boundary_data()) {
+            Form d = range_->zeros();
+            ops_->row_signs(d.global_vec());
+            Form ys = y.copy();
+            DECLIB_PETSC(VecPointwiseMult(ys.global_vec(), ys.global_vec(), d.global_vec()));
+            x.clear_exterior_values();
+            Vec xl = x.local_vec();
+            stag::detail::outside_scale(x.space().dm(), xl, 0);
+            apply_galerkin_boundary_transpose(ops_->mass_boundary(), ys.global_vec(), xl);
+            FormBoundaryWriter::mark_covector(x);
+        } else {
+            x.clear_data();
+        }
     }
+    bool reads_boundary_data() const noexcept override { return ops_->mass_boundary().any; }
+    bool has_data_transpose() const noexcept override { return reads_boundary_data(); }
     Mat assemble(MatType type) const override { return ops_->mass(type, row_signs_); }
     std::string name() const override { return name_; }
     // Its diagonal, as a diagonal operator between the same spaces (the
@@ -128,7 +158,8 @@ private:
 // y = s prod_{b not in A} h_b S~_b^{-1} T G x (CollocationOperators): one
 // sparse product, then a fixed Chebyshev polynomial in S~ along each axis
 // the dual cells span. It writes the values at the wall points as the
-// natural boundary data of y. The transpose acts on the owned values.
+// natural boundary data of y. The transpose reads the natural data of its
+// argument (a covector's data) with its owned values.
 class CollocationForward final : public LinearOperator {
 public:
     CollocationForward(SpacePtr domain, SpacePtr range, std::shared_ptr<const CollocationOperators> ops,
@@ -150,8 +181,11 @@ public:
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
-        ops_->forward_transpose(y.global_vec(), x.global_vec());
+        ops_->forward_transpose(y.global_vec(), y.has_boundary_values() ? y.local_vec() : nullptr, x.global_vec());
+        x.clear_data();
     }
+    bool writes_boundary_data() const noexcept override { return true; }
+    bool has_data_transpose() const noexcept override { return true; }
     Mat assemble(MatType) const override
     {
         throw TypeError(name_ + " is a cross-paired star (a solve along the dual cells) and cannot be assembled");
@@ -162,6 +196,52 @@ private:
     SpacePtr domain_, range_;
     std::shared_ptr<const CollocationOperators> ops_;
     std::string name_;
+};
+
+// The cross-paired collocation star with the metric on the dual side, from
+// dual (n-k)-forms to primal k-forms: x = star~ y = (-1)^{k(n-k)} prod_{a in
+// A} h_a S_int,a^{-1} E^T T~ G~ y (CollocationOperators, side Complex::Dual):
+// one sparse product, then a fixed Chebyshev polynomial in S_int along each
+// axis the primal cells span. It reads the natural data of y at the wall
+// points through the cross terms of T~ (affine); the transpose writes the
+// transpose of that part as covector data.
+class CollocationDualForward final : public LinearOperator {
+public:
+    // `material`: the primal-side material, kept alive with the operators.
+    CollocationDualForward(SpacePtr domain, SpacePtr range, std::shared_ptr<const CollocationOperators> ops,
+                           std::string name, MaterialPtr material = nullptr)
+        : domain_(std::move(domain)), range_(std::move(range)), ops_(std::move(ops)), name_(std::move(name)),
+          material_(std::move(material))
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return domain_; }
+    const SpacePtr& range() const noexcept override { return range_; }
+    void apply(const Form& x, Form& y) const override
+    {
+        check_args(x, y);
+        ops_->dual_forward(x.global_vec(), x.has_boundary_values() ? x.local_vec() : nullptr, y.global_vec());
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        x.clear_exterior_values();
+        Vec xl = x.local_vec();
+        stag::detail::outside_scale(x.space().dm(), xl, 0);
+        ops_->dual_forward_transpose(y.global_vec(), x.global_vec(), xl);
+        FormBoundaryWriter::mark_covector(x);
+    }
+    bool reads_boundary_data() const noexcept override { return ops_->dual_reads_data(); }
+    bool has_data_transpose() const noexcept override { return true; }
+    Mat assemble(MatType) const override
+    {
+        throw TypeError(name_ + " is a cross-paired star (a solve along the primal cells) and cannot be assembled");
+    }
+    std::string name() const override { return name_; }
+
+private:
+    SpacePtr domain_, range_;
+    std::shared_ptr<const CollocationOperators> ops_;
+    std::string name_;
+    MaterialPtr material_;
 };
 
 // The cross pairing P (primal k-forms to the layout of the dual forms) or

@@ -194,6 +194,69 @@ public:
     [[nodiscard]] virtual bool is_identity() const noexcept { return false; }
 
     /**
+     * @brief The operator this one forwards every call to unchanged, or null.
+     *
+     * A wrapper that only keeps objects alive (such as the Python bindings'
+     * operators that hold the forms they read) returns the operator it
+     * wraps, so that frozen_apply() sees through it when it lowers an
+     * operator to a differentiable node. Default: null.
+     */
+    [[nodiscard]] virtual OpPtr forwarded() const { return nullptr; }
+
+    /**
+     * @name Data: natural boundary data and exterior values
+     *
+     * A form carries data beside its owned values: natural boundary data
+     * on the extended dual boundary cells and exterior values on the cells
+     * outside the domain (see Form::add_data()). An operator that reads the
+     * data of its argument is affine in the owned values,
+     * \f$A x + L_A g\f$, and one that writes data of its result gives
+     * them as a linear function of the argument. Assembled matrices and the
+     * solvers keep the linear part in the owned values; the data parts take
+     * part in derivatives: a tangent that carries data computes
+     * \f$A \dot x + L_A \dot g\f$ with apply(), and when
+     * has_data_transpose() holds, apply_transpose() of a covector \f$w\f$
+     * returns \f$A^T w\f$ with the data part \f$L_A^T w\f$ on the
+     * cells outside the domain (Form::data_dot() pairs it with \f$g\f$),
+     * and reads the data part of \f$w\f$ where apply() writes data:
+     * \f$\langle A x, w \rangle + \langle (A x)_{\mathrm{data}}, w_{\mathrm{data}} \rangle =
+     * \langle x, A^T w \rangle + \langle g, (A^T w)_{\mathrm{data}} \rangle\f$.
+     * The contract tests check that every operator states what it reads
+     * and writes.
+     * @{
+     */
+
+    /// @brief Whether apply() reads the natural boundary data of its argument. Default: false.
+    [[nodiscard]] virtual bool reads_boundary_data() const noexcept { return false; }
+
+    /// @brief Whether apply() reads the exterior values of its argument. Default: false.
+    [[nodiscard]] virtual bool reads_exterior_values() const noexcept { return false; }
+
+    /// @brief Whether apply() writes natural boundary data of its result. Default: false.
+    [[nodiscard]] virtual bool writes_boundary_data() const noexcept { return false; }
+
+    /// @brief Whether apply() writes exterior values of its result. Default: false.
+    [[nodiscard]] virtual bool writes_exterior_values() const noexcept { return false; }
+
+    /// @brief Whether the operator reads or writes data at all.
+    [[nodiscard]] bool touches_data() const noexcept
+    {
+        return reads_boundary_data() || reads_exterior_values() || writes_boundary_data() || writes_exterior_values();
+    }
+
+    /**
+     * @brief Whether apply_transpose() is the transpose with the data parts
+     *        (see above). Default: true for an operator that neither reads
+     *        nor writes data (its transpose returns no data part).
+     *
+     * A derivative graph that needs the transpose of an operator that
+     * touches data without it throws TypeError naming the operator.
+     */
+    [[nodiscard]] virtual bool has_data_transpose() const noexcept { return !touches_data(); }
+
+    /** @} */
+
+    /**
      * @brief Summary of the state the coefficients depend on: it changes
      *        whenever the coefficients may have changed.
      *

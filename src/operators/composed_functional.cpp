@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -12,6 +13,7 @@
 #include "declib/core/error.hpp"
 #include "declib/operators/trace.hpp"
 #include "declib/forms/form_type.hpp"
+#include "declib/forms/global_space.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/operators/pairing.hpp"
 #include "detail/petsc.hpp"
@@ -209,6 +211,22 @@ ScalarExpr integral(const Expr& a, const HodgeOptions& scheme)
     ScalarExpr s = pair(a, Expr::constant(std::move(w), t.degree == n ? "1" : "*1"));
     auto node = std::make_shared<ScalarNode>(*s.node());
     node->name = "integral(" + a.name() + ")";
+    return ScalarExpr(std::shared_ptr<const ScalarNode>(std::move(node)));
+}
+
+ScalarExpr component(const Expr& c, int j)
+{
+    require(c, "component");
+    const auto* G = dynamic_cast<const GlobalSpace*>(c.space().get());
+    if (!G) throw TypeError("component: " + c.name() + " is not in a GlobalSpace");
+    if (j < 0 || j >= G->size())
+        throw TypeError("component: index " + std::to_string(j) + " out of range for " + c.name() + " (" +
+                        std::to_string(G->size()) + " numbers)");
+    std::vector<Scalar> e(static_cast<std::size_t>(G->size()), 0);
+    e[static_cast<std::size_t>(j)] = 1;
+    ScalarExpr s = pair(c, Expr::constant(G->form(e), "e" + std::to_string(j)));
+    auto node = std::make_shared<ScalarNode>(*s.node());
+    node->name = c.name() + "[" + std::to_string(j) + "]";
     return ScalarExpr(std::shared_ptr<const ScalarNode>(std::move(node)));
 }
 
@@ -445,6 +463,8 @@ struct ComposedFunctional::Impl {
     mutable std::vector<std::unique_ptr<Form>> work; // scratch in a leaf's first space
     mutable std::vector<std::unique_ptr<Form>> dual; // scratch in its dual space (inner nodes)
     mutable std::vector<Form> cov;           // coefficient covectors (gradient path)
+    // The Hessian actions (tangents of the covector (0) and gradient (1) expressions) by kind.
+    mutable std::map<std::pair<int, Linearization>, ComposedPtr> hessians;
 
     const SpaceData& data(const SpacePtr& V)
     {
@@ -820,6 +840,31 @@ Scalar ComposedFunctional::covector(const std::vector<const Form*>& x, const std
 
 bool ComposedFunctional::has_exact_gradient() const noexcept { return impl_->exact; }
 
+DerivativeQuality ComposedFunctional::derivative_quality(int order) const
+{
+    const Impl& g = *impl_;
+    if (order <= 0) return DerivativeQuality::Exact;
+    DerivativeQuality q = g.op ? g.op->derivative_quality(1) : DerivativeQuality::Exact;
+    for (const NodePtr& n : g.order) {
+        const bool kink = n->kind == ScalarKind::Max || n->kind == ScalarKind::Min ||
+                          n->kind == ScalarKind::Larger || n->kind == ScalarKind::Smaller ||
+                          (n->kind == ScalarKind::Unary &&
+                           (n->fn == ScalarFn::Abs || n->fn == ScalarFn::Sign || n->fn == ScalarFn::Step));
+        if (kink) q = weakest(q, DerivativeQuality::Piecewise);
+    }
+    if (order == 1 || q == DerivativeQuality::None || !g.op) return q;
+    const Linearization kind = q == DerivativeQuality::Exact       ? Linearization::Exact
+                               : q == DerivativeQuality::Piecewise ? Linearization::Piecewise
+                                                                   : Linearization::Approximate;
+    try {
+        std::vector<Expr> c;
+        for (int j = 0; j < num_arguments(); ++j) c.push_back(covector_expression(j, kind));
+        return weakest(q, declib::derivative_quality(c, g.arguments, order - 1));
+    } catch (const TypeError&) {
+        return DerivativeQuality::None;
+    }
+}
+
 const ComposedPtr& ComposedFunctional::forms() const noexcept { return impl_->op; }
 
 namespace {
@@ -974,14 +1019,128 @@ public:
         (void)F_->covector(lx, c);
         return std::make_shared<const RankOne>(std::move(cs), x.back());
     }
+    // Second derivatives of s(l) x: d2s[v, u] x in two leaves, ds[v] u with a leaf and x, 0 in x twice.
+    bool has_second_derivative(int s, int t) const noexcept override
+    {
+        const int X = num_inputs() - 1;
+        if (s == X && t == X) return true;
+        return second();
+    }
+    void apply_second_derivative(int s, int t, const std::vector<const Form*>& x, const Form& v, const Form& u,
+                                 Form& y) const override
+    {
+        const int X = num_inputs() - 1;
+        if (s == X && t == X) {
+            y.fill(0);
+            return;
+        }
+        require_second(s, t);
+        const std::vector<const Form*> lx(x.begin(), x.end() - 1);
+        if (s != X && t != X) {
+            const Scalar a = hessian(lx, s, v, t, u);
+            DECLIB_PETSC(VecAXPBY(y.global_vec(), a, 0, x.back()->global_vec()));
+        } else if (t == X) {
+            DECLIB_PETSC(VecAXPBY(y.global_vec(), directional(lx, s, v), 0, u.global_vec()));
+        } else {
+            DECLIB_PETSC(VecAXPBY(y.global_vec(), directional(lx, t, u), 0, v.global_vec()));
+        }
+    }
+    void apply_second_derivative_transpose(int s, int t, const std::vector<const Form*>& x, const Form& v,
+                                           const Form& w, Form& z) const override
+    {
+        const int X = num_inputs() - 1;
+        if (s == X && t == X) {
+            z.fill(0);
+            return;
+        }
+        require_second(s, t);
+        const std::vector<const Form*> lx(x.begin(), x.end() - 1);
+        if (s != X && t != X) {
+            // <w, x> (d/dl_t ds[v])
+            Scalar wx;
+            DECLIB_PETSC(VecDot(x.back()->global_vec(), w.global_vec(), &wx));
+            hessian_covector(lx, s, v, t, z);
+            DECLIB_PETSC(VecScale(z.global_vec(), wx));
+        } else if (t == X) {
+            // ds[v] w
+            DECLIB_PETSC(VecAXPBY(z.global_vec(), directional(lx, s, v), 0, w.global_vec()));
+        } else {
+            // <w, v> grad_t s
+            Scalar wv;
+            DECLIB_PETSC(VecDot(v.global_vec(), w.global_vec(), &wv));
+            std::vector<Form*> c(lx.size(), nullptr);
+            c[static_cast<std::size_t>(t)] = &z;
+            (void)F_->covector(lx, c);
+            DECLIB_PETSC(VecScale(z.global_vec(), wv));
+        }
+    }
     std::string name() const override { return name_; }
 
 private:
+    void require_second(int s, int t) const
+    {
+        if (!second())
+            throw TypeError(name_ + ": the scalar " + F_->name() + " has no second derivative (s=" +
+                            std::to_string(s) + ", t=" + std::to_string(t) + ")");
+    }
+    // Whether the scalar has exact second derivatives (computed on first use: building the derivative
+    // graphs of the scalar creates scaling nodes again).
+    bool second() const noexcept
+    {
+        if (second_ < 0) {
+            try {
+                second_ = F_->derivative_quality(2) == DerivativeQuality::Exact ? 1 : 0;
+            } catch (...) {
+                second_ = 0;
+            }
+        }
+        return second_ == 1;
+    }
+    // ds[v] with v in leaf s.
+    Scalar directional(const std::vector<const Form*>& lx, int s, const Form& v) const
+    {
+        std::vector<Form*> c(lx.size(), nullptr);
+        Form cs = in_[static_cast<std::size_t>(s)]->zeros();
+        c[static_cast<std::size_t>(s)] = &cs;
+        (void)F_->covector(lx, c);
+        Scalar r;
+        DECLIB_PETSC(VecDot(cs.global_vec(), v.global_vec(), &r));
+        return r;
+    }
+    // The covector in leaf t of the Hessian of s along v in leaf s, into z.
+    void hessian_covector(const std::vector<const Form*>& lx, int s, const Form& v, int t, Form& z) const
+    {
+        std::vector<Form> zero;
+        zero.reserve(lx.size());
+        std::vector<const Form*> dirs(lx.size());
+        for (std::size_t j = 0; j < lx.size(); ++j) {
+            if (static_cast<int>(j) == s) {
+                dirs[j] = &v;
+            } else {
+                zero.push_back(in_[j]->zeros());
+                dirs[j] = &zero.back();
+            }
+        }
+        std::vector<Form*> c(lx.size(), nullptr);
+        c[static_cast<std::size_t>(t)] = &z;
+        F_->hessian_covector(lx, dirs, c);
+    }
+    // d2s[v, u] with v in leaf s and u in leaf t.
+    Scalar hessian(const std::vector<const Form*>& lx, int s, const Form& v, int t, const Form& u) const
+    {
+        Form z = in_[static_cast<std::size_t>(t)]->zeros();
+        hessian_covector(lx, s, v, t, z);
+        Scalar r;
+        DECLIB_PETSC(VecDot(z.global_vec(), u.global_vec(), &r));
+        return r;
+    }
+
     SpacePtr X_;
     std::vector<Expr> leaves_;
     std::vector<SpacePtr> in_;
     ComposedFunctionalPtr F_;
     std::string name_;
+    mutable int second_ = -1;
 };
 
 } // namespace
@@ -1110,6 +1269,80 @@ Expr ComposedFunctional::covector_expression(int j, Linearization kind) const
         w[k] = t;
     }
     return adjoint(g.outs, w, {g.arguments[static_cast<std::size_t>(j)]}, kind).front();
+}
+
+namespace {
+
+void require_entries(const std::string& who, std::size_t got, std::size_t want, const char* what)
+{
+    if (got != want)
+        throw TypeError(who + ": " + std::to_string(want) + " " + what + " expected, got " + std::to_string(got));
+}
+
+} // namespace
+
+void ComposedFunctional::hessian_action(const std::vector<const Form*>& x, const std::vector<const Form*>& v,
+                                        const std::vector<Form*>& h, Linearization kind) const
+{
+    const auto m = static_cast<std::size_t>(num_arguments());
+    require_entries(impl_->name + ": hessian_action", x.size(), m, "points");
+    require_entries(impl_->name + ": hessian_action", v.size(), m, "directions");
+    require_entries(impl_->name + ": hessian_action", h.size(), m, "results");
+    auto& H = impl_->hessians[{1, kind}];
+    if (!H) {
+        std::vector<Expr> g, args = impl_->arguments;
+        std::vector<std::pair<Expr, Expr>> dirs;
+        for (int j = 0; j < num_arguments(); ++j) {
+            g.push_back(gradient_expression(j, kind));
+            Expr d = Expr::argument(domain(j), "d" + std::to_string(j));
+            dirs.emplace_back(impl_->arguments[static_cast<std::size_t>(j)], d);
+            args.push_back(d);
+        }
+        H = ComposedOperator::create(tangent(g, dirs, kind), args, impl_->name + " Hessian");
+    }
+    std::vector<const Form*> in = x;
+    in.insert(in.end(), v.begin(), v.end());
+    H->apply(in, h);
+}
+
+void ComposedFunctional::hessian_action(const MultiForm& x, const MultiForm& v, MultiForm& h,
+                                        Linearization kind) const
+{
+    if (!x.space().same_type_as(*impl_->domains) || !v.space().same_type_as(*impl_->domains) ||
+        !h.space().same_type_as(*impl_->domains->dual_space()))
+        throw TypeError(impl_->name + ": hessian_action: multi-forms do not match the arguments");
+    hessian_action(x.pointers(), v.pointers(), h.pointers(), kind);
+}
+
+void ComposedFunctional::hessian_action(const Form& x, const Form& v, Form& h) const
+{
+    if (num_arguments() != 1)
+        throw TypeError(impl_->name + ": hessian_action(x, v, h) needs a one-argument functional");
+    hessian_action(std::vector<const Form*>{&x}, std::vector<const Form*>{&v}, std::vector<Form*>{&h});
+}
+
+void ComposedFunctional::hessian_covector(const std::vector<const Form*>& x, const std::vector<const Form*>& v,
+                                          const std::vector<Form*>& c, Linearization kind) const
+{
+    const auto m = static_cast<std::size_t>(num_arguments());
+    require_entries(impl_->name + ": hessian_covector", x.size(), m, "points");
+    require_entries(impl_->name + ": hessian_covector", v.size(), m, "directions");
+    require_entries(impl_->name + ": hessian_covector", c.size(), m, "results");
+    auto& H = impl_->hessians[{0, kind}];
+    if (!H) {
+        std::vector<Expr> g, args = impl_->arguments;
+        std::vector<std::pair<Expr, Expr>> dirs;
+        for (int j = 0; j < num_arguments(); ++j) {
+            g.push_back(covector_expression(j, kind));
+            Expr d = Expr::argument(domain(j), "d" + std::to_string(j));
+            dirs.emplace_back(impl_->arguments[static_cast<std::size_t>(j)], d);
+            args.push_back(d);
+        }
+        H = ComposedOperator::create(tangent(g, dirs, kind), args, impl_->name + " Hessian covector");
+    }
+    std::vector<const Form*> in = x;
+    in.insert(in.end(), v.begin(), v.end());
+    H->apply(in, c);
 }
 
 Expr ComposedFunctional::gradient_expression(int j, Linearization kind) const

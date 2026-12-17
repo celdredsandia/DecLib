@@ -77,6 +77,12 @@ bool trisk_has_slots(const FormSpace& t1, const std::vector<BoundaryRegion>& ope
 void add_slot_lift(const FormSpace& s1, const std::vector<int>& row, const std::vector<int>& col,
                    const std::vector<Real>& w, const Form& x, Vec y, const std::vector<PetscScalar>* coef = nullptr);
 
+// The transpose of the slot columns: the natural-data part of the covector
+// x (its owned values already set) from the covector y of the straight
+// 1-forms. Collective, as add_slot_lift().
+void slot_lift_transpose(const std::vector<int>& row, const std::vector<int>& col, const std::vector<Real>& w,
+                         const Form& y, Form& x, const std::vector<PetscScalar>* coef = nullptr);
+
 // W: twisted 1-forms (columns, `t1`) to straight 1-forms (rows, `s1`), from
 // the R of the same weights by the rule of Thuburn et al. (2009) applied cell
 // by cell; walls enter as corners of zero weight.

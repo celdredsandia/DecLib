@@ -39,6 +39,13 @@ struct GalerkinBoundary {
 // `xlocal` of the domain. Collective; does nothing unless b.any.
 void apply_galerkin_boundary(const GalerkinBoundary& b, Vec xlocal, Vec y);
 
+// The transpose: adds the boundary part of `b` transposed, applied to the
+// global vector `y` (rows on any rank), to the cells outside the domain of
+// the ghosted local vector `xlocal` (the copies of a cell each get the
+// entries of their own rank: fold them with stag::detail::fold_outside()).
+// Collective; does nothing unless b.any.
+void apply_galerkin_boundary_transpose(const GalerkinBoundary& b, Vec y, Vec xlocal);
+
 // Device tables of one axis for the sum-factorized cell integrals, per cell
 // c of the axis's cell list and function kind (0 nodal, 1 edge): basis
 // values at the cell's points, unwrapped storage index (the element index

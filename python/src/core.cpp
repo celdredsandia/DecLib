@@ -53,9 +53,9 @@ Mat as_mat(const py::object& o)
 MPI_Comm as_comm(const py::object& comm)
 {
     if (comm.is_none()) return PETSC_COMM_WORLD;
-    // mpi4py communicators, and petsc4py ones through tompi4py().
-    py::object c = py::hasattr(comm, "tompi4py") ? comm.attr("tompi4py")() : comm;
-    return MPI_Comm_f2c(c.attr("py2f")().cast<MPI_Fint>());
+    // petsc4py communicators through their Fortran handle (no mpi4py needed), mpi4py ones through py2f().
+    py::object f = py::hasattr(comm, "fortran") ? comm.attr("fortran") : comm.attr("py2f")();
+    return MPI_Comm_f2c(f.cast<MPI_Fint>());
 }
 
 // ---------------------------------------------------------------- enums
@@ -223,6 +223,10 @@ struct PyMaterial {
     MaterialPtr p;
 };
 
+struct PyMaterialStar {
+    std::shared_ptr<const MaterialHodgeStar> p;
+};
+
 struct PyLie {
     std::shared_ptr<const LieDerivative> p;
     std::shared_ptr<Form> X;
@@ -263,6 +267,12 @@ struct PyFunctional {
 
 struct PyNonlinear {
     NonlinearPtr p;
+};
+
+// The skew-symmetric Lie derivative; keeps X alive.
+struct PySkew {
+    std::shared_ptr<const SkewLieDerivative> p;
+    std::shared_ptr<Form> X;
 };
 
 struct PyMultiSpace {
@@ -312,7 +322,8 @@ JacobianMode jacobian_mode(const std::string& s)
         {"exact", JacobianMode::Exact},
         {"exact_matrix_free", JacobianMode::ExactMatrixFree},
         {"finite_difference", JacobianMode::FiniteDifference},
-        {"approximate", JacobianMode::Approximate}};
+        {"approximate", JacobianMode::Approximate},
+        {"piecewise", JacobianMode::Piecewise}};
     const auto it = names.find(s);
     if (it == names.end()) throw py::value_error("unknown Jacobian mode " + s);
     return it->second;
@@ -326,6 +337,7 @@ std::string jacobian_mode_name(JacobianMode m)
     case JacobianMode::ExactMatrixFree: return "exact_matrix_free";
     case JacobianMode::FiniteDifference: return "finite_difference";
     case JacobianMode::Approximate: return "approximate";
+    case JacobianMode::Piecewise: return "piecewise";
     }
     return "auto";
 }
@@ -374,7 +386,7 @@ PointwiseFunction pointwise_function(const std::string& s)
         {"sin", PointwiseFunction::Sin},   {"cos", PointwiseFunction::Cos},   {"tan", PointwiseFunction::Tan},
         {"asin", PointwiseFunction::Asin}, {"acos", PointwiseFunction::Acos}, {"atan", PointwiseFunction::Atan},
         {"sinh", PointwiseFunction::Sinh}, {"cosh", PointwiseFunction::Cosh}, {"tanh", PointwiseFunction::Tanh},
-        {"abs", PointwiseFunction::Abs}};
+        {"abs", PointwiseFunction::Abs},   {"sign", PointwiseFunction::Sign}, {"step", PointwiseFunction::Step}};
     const auto it = names.find(s);
     if (it == names.end()) throw py::value_error("unknown pointwise function '" + s + "'");
     return it->second;
@@ -410,7 +422,13 @@ public:
     Mat assemble_transpose(MatType type) const override { return op_->assemble_transpose(type); }
     bool is_diagonal() const noexcept override { return op_->is_diagonal(); }
     bool is_identity() const noexcept override { return op_->is_identity(); }
+    bool reads_boundary_data() const noexcept override { return op_->reads_boundary_data(); }
+    bool reads_exterior_values() const noexcept override { return op_->reads_exterior_values(); }
+    bool writes_boundary_data() const noexcept override { return op_->writes_boundary_data(); }
+    bool writes_exterior_values() const noexcept override { return op_->writes_exterior_values(); }
+    bool has_data_transpose() const noexcept override { return op_->has_data_transpose(); }
     PetscObjectState cache_key() const override { return op_->cache_key(); }
+    OpPtr forwarded() const override { return op_; }
     std::string name() const override { return op_->name(); }
 
 private:
@@ -473,8 +491,11 @@ Linearization linearization(const std::string& s)
     if (s == "exact") return Linearization::Exact;
     if (s == "approximate") return Linearization::Approximate;
     if (s == "frozen") return Linearization::Frozen;
+    if (s == "piecewise") return Linearization::Piecewise;
     throw py::value_error("unknown linearization " + s);
 }
+
+std::string quality_name(DerivativeQuality q) { return to_string(q); }
 
 std::string structure_name(Structure s)
 {
@@ -531,8 +552,14 @@ public:
     Mat assemble_transpose(MatType type) const override { return op_->assemble_transpose(type); }
     bool is_diagonal() const noexcept override { return op_->is_diagonal(); }
     std::size_t symbolic_products() const noexcept override { return op_->symbolic_products(); }
+    bool reads_boundary_data() const noexcept override { return op_->reads_boundary_data(); }
+    bool reads_exterior_values() const noexcept override { return op_->reads_exterior_values(); }
+    bool writes_boundary_data() const noexcept override { return op_->writes_boundary_data(); }
+    bool writes_exterior_values() const noexcept override { return op_->writes_exterior_values(); }
+    bool has_data_transpose() const noexcept override { return op_->has_data_transpose(); }
     std::string name() const override { return op_->name(); }
     PetscObjectState cache_key() const override { return op_->cache_key(); }
+    OpPtr forwarded() const override { return op_; }
 
 private:
     OpPtr op_;
@@ -638,6 +665,14 @@ public:
             return true;
         }
     }
+    bool has_dense_jacobian() const noexcept override
+    {
+        try {
+            return py::hasattr(op_, "has_dense_jacobian") && op_.attr("has_dense_jacobian").cast<bool>();
+        } catch (...) {
+            return false;
+        }
+    }
     OpPtr approximate_jacobian(const Form& x) const override
     {
         return linear(op_.attr("approximate_jacobian")(in(x)));
@@ -650,6 +685,28 @@ public:
     {
         op_.attr("apply_jacobian_transpose")(in(x), in(w), out(z));
     }
+    // Second derivatives: the Python properties and methods (declib.NonlinearOperator gives the
+    // defaults: none, or zero for linear and affine structures).
+    bool has_second_derivative() const noexcept override
+    {
+        py::gil_scoped_acquire gil;
+        try {
+            return op_.attr("has_second_derivative").cast<bool>();
+        } catch (...) {
+            return false;
+        }
+    }
+    void apply_second_derivative(const Form& x, const Form& v1, const Form& v2, Form& y) const override
+    {
+        op_.attr("apply_second_derivative")(in(x), in(v1), in(v2), out(y));
+    }
+    void apply_second_derivative_transpose(const Form& x, const Form& v, const Form& w, Form& z) const override
+    {
+        op_.attr("apply_second_derivative_transpose")(in(x), in(v), borrow_form(w, op_.attr("range")),
+                                                      borrow_form(z, op_.attr("domain")));
+    }
+    using NonlinearOperator::apply_second_derivative;
+    using NonlinearOperator::apply_second_derivative_transpose;
     std::string name() const override
     {
         return py::str(py::getattr(op_, "name", py::type::of(op_).attr("__name__"))).cast<std::string>();
@@ -662,6 +719,113 @@ private:
 
     py::object op_;
     SpacePtr domain_, range_;
+};
+
+// An NaryOperator implemented in Python (a declib.composed.NaryOperator subclass), so that it can
+// be a node of a composed operator. Inputs cross as lists of Python Forms that borrow the C++
+// forms. Without Python second-derivative methods (custom_second false), the C++ defaults apply.
+class PythonNary final : public NaryOperator {
+public:
+    PythonNary(py::object op, std::vector<SpacePtr> inputs, SpacePtr range, bool custom_second)
+        : op_(std::move(op)), inputs_(std::move(inputs)), range_(std::move(range)), custom_second_(custom_second)
+    {
+    }
+    ~PythonNary() override
+    {
+        py::gil_scoped_acquire gil;
+        op_ = py::object();
+    }
+    int num_inputs() const noexcept override { return static_cast<int>(inputs_.size()); }
+    const SpacePtr& input(int s) const override { return inputs_.at(static_cast<std::size_t>(s)); }
+    const SpacePtr& range() const noexcept override { return range_; }
+    void apply(const std::vector<const Form*>& x, Form& y) const override
+    {
+        py::gil_scoped_acquire gil;
+        op_.attr("apply")(ins(x), out(y));
+    }
+    bool is_linear_in(int s) const noexcept override { return flag("is_linear_in", s, false); }
+    bool is_linear() const noexcept override
+    {
+        py::gil_scoped_acquire gil;
+        try {
+            return op_.attr("is_linear").cast<bool>();
+        } catch (...) {
+            return false;
+        }
+    }
+    bool depends_on(int s) const noexcept override { return flag("depends_on", s, true); }
+    bool has_exact_derivative(int s) const noexcept override { return flag("has_exact_derivative", s, true); }
+    bool has_approximate_derivative(int s) const noexcept override
+    {
+        return flag("has_approximate_derivative", s, true);
+    }
+    OpPtr derivative(int s, const std::vector<const Form*>& x) const override
+    {
+        py::gil_scoped_acquire gil;
+        return python_linear(op_.attr("derivative")(s, ins(x)));
+    }
+    OpPtr approximate_derivative(int s, const std::vector<const Form*>& x) const override
+    {
+        py::gil_scoped_acquire gil;
+        return python_linear(op_.attr("approximate_derivative")(s, ins(x)));
+    }
+    bool has_second_derivative(int s, int t) const noexcept override
+    {
+        if (!custom_second_) return NaryOperator::has_second_derivative(s, t);
+        py::gil_scoped_acquire gil;
+        try {
+            return op_.attr("has_second_derivative")(s, t).cast<bool>();
+        } catch (...) {
+            return false;
+        }
+    }
+    void apply_second_derivative(int s, int t, const std::vector<const Form*>& x, const Form& v, const Form& u,
+                                 Form& y) const override
+    {
+        if (!custom_second_) return NaryOperator::apply_second_derivative(s, t, x, v, u, y);
+        py::gil_scoped_acquire gil;
+        op_.attr("apply_second_derivative")(s, t, ins(x), in(v, s), in(u, t), out(y));
+    }
+    void apply_second_derivative_transpose(int s, int t, const std::vector<const Form*>& x, const Form& v,
+                                           const Form& w, Form& z) const override
+    {
+        if (!custom_second_) return NaryOperator::apply_second_derivative_transpose(s, t, x, v, w, z);
+        py::gil_scoped_acquire gil;
+        op_.attr("apply_second_derivative_transpose")(s, t, ins(x), in(v, s), out(const_cast<Form&>(w)),
+                                                      in(z, t));
+    }
+    std::string name() const override
+    {
+        py::gil_scoped_acquire gil;
+        return py::str(py::getattr(op_, "name", py::type::of(op_).attr("__name__"))).cast<std::string>();
+    }
+
+private:
+    py::object in(const Form& f, int s) const
+    {
+        return borrow_form(f, op_.attr("inputs")[py::int_(s)]);
+    }
+    py::list ins(const std::vector<const Form*>& x) const
+    {
+        py::list l;
+        for (std::size_t s = 0; s < x.size(); ++s) l.append(in(*x[s], static_cast<int>(s)));
+        return l;
+    }
+    py::object out(Form& f) const { return borrow_form(f, op_.attr("range")); }
+    bool flag(const char* method, int s, bool fallback) const noexcept
+    {
+        py::gil_scoped_acquire gil;
+        try {
+            return op_.attr(method)(s).cast<bool>();
+        } catch (...) {
+            return fallback;
+        }
+    }
+
+    py::object op_;
+    std::vector<SpacePtr> inputs_;
+    SpacePtr range_;
+    bool custom_second_;
 };
 
 std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real eps, int velocity_order,
@@ -1371,6 +1535,7 @@ PYBIND11_MODULE(_core, m)
         .def("local_size", [](const PySpace& s) { return s.p->local_size(); })
         .def("complex", [](const PySpace& s) { return s.p->cells().complex == Complex::Primal ? "primal" : "dual"; })
         .def("is_boundary", [](const PySpace& s) { return s.p->is_boundary(); })
+        .def("is_global", [](const PySpace& s) { return s.p->is_global(); })
         .def("create_form", [](const PySpace& s) { return PyForm{std::make_shared<Form>(s.p)}; })
         .def("view_of", [](const PySpace& s, const py::object& v) {
             Vec vec = PyPetscVec_Get(v.ptr());
@@ -1430,6 +1595,11 @@ PYBIND11_MODULE(_core, m)
         .def("set_exterior_values_from", [](PyForm& f, const PyForm& g) { f.p->set_exterior_values(*g.p); })
         .def("clear_exterior_values", [](PyForm& f) { f.p->clear_exterior_values(); })
         .def("has_exterior_values", [](const PyForm& f) { return f.p->has_exterior_values(); })
+        .def("has_data", [](const PyForm& f) { return f.p->has_data(); })
+        .def("clear_data", [](PyForm& f) { f.p->clear_data(); })
+        .def("add_data", [](PyForm& f, Scalar a, const PyForm& x) { f.p->add_data(a, *x.p); })
+        .def("scale_data", [](PyForm& f, Scalar a) { f.p->scale_data(a); })
+        .def("data_dot", [](const PyForm& f, const PyForm& w) { return f.p->data_dot(*w.p); })
         .def("norm2", [](const PyForm& f) { return f.p->norm2(); })
         .def("norm_max", [](const PyForm& f) { return f.p->norm_max(); });
 
@@ -1447,6 +1617,11 @@ PYBIND11_MODULE(_core, m)
         .def("symbolic_products", [](const PyOp& A) { return A.p->symbolic_products(); })
         .def("is_diagonal", [](const PyOp& A) { return A.p->is_diagonal(); })
         .def("is_identity", [](const PyOp& A) { return A.p->is_identity(); })
+        .def("reads_boundary_data", [](const PyOp& A) { return A.p->reads_boundary_data(); })
+        .def("reads_exterior_values", [](const PyOp& A) { return A.p->reads_exterior_values(); })
+        .def("writes_boundary_data", [](const PyOp& A) { return A.p->writes_boundary_data(); })
+        .def("writes_exterior_values", [](const PyOp& A) { return A.p->writes_exterior_values(); })
+        .def("has_data_transpose", [](const PyOp& A) { return A.p->has_data_transpose(); })
         .def("name", [](const PyOp& A) { return A.p->name(); });
 
     m.def("compose", [](const PyOp& A, const PyOp& B) { return PyOp{A.p * B.p}; });
@@ -1570,6 +1745,45 @@ PYBIND11_MODULE(_core, m)
                                          const std::string& avg, const std::string& reading, int order, const std::string& series) {
         return PyMaterial{Material::from_checkpoint(g.p, *file.p, name, material_options(avg, reading, order, series))};
     });
+    m.def("global_space", [](const PyManifold& M, int k) { return PySpace{GlobalSpace::create(M.p, k)}; });
+    m.def("global_space_form", [](const PySpace& s, const std::vector<Scalar>& v) {
+        const auto* G = dynamic_cast<const GlobalSpace*>(s.p.get());
+        if (!G) throw TypeError("global_space_form: not a GlobalSpace");
+        return new_form(G->form(v));
+    });
+    m.def("global_space_values", [](const PySpace& s, const PyForm& f) {
+        const auto* G = dynamic_cast<const GlobalSpace*>(s.p.get());
+        if (!G) throw TypeError("global_space_values: not a GlobalSpace");
+        return G->values(*f.p);
+    });
+    m.def("material_hodge_star", [](const PySpace& V, const PySpace& C, const std::string& avg, const std::string& reading,
+                                    int order, const std::string& series, const py::dict& sch, bool reciprocal,
+                                    bool as_mass) {
+        const auto o = material_options(avg, reading, order, series);
+        return PyMaterialStar{as_mass ? material_mass(V.p, C.p, o, hodge_options(sch), reciprocal)
+                                      : MaterialHodgeStar::create(V.p, C.p, o, hodge_options(sch), reciprocal)};
+    });
+    py::class_<PyMaterialStar>(m, "MaterialHodgeStar")
+        .def("apply", [](const PyMaterialStar& S, const PyForm& c, const PyForm& x, PyForm& y) {
+            S.p->apply({c.p.get(), x.p.get()}, *y.p);
+        })
+        .def("weights", [](const PyMaterialStar& S, const PyForm& c) { return new_form(S.p->weights(*c.p)); })
+        .def("derivative", [](const PyMaterialStar& S, int s, const PyForm& c, const PyForm& x) {
+            return keep(S.p->derivative(s, {c.p.get(), x.p.get()}), {c.p, x.p});
+        })
+        .def("is_linear_in", [](const PyMaterialStar& S, int s) { return S.p->is_linear_in(s); })
+        .def("apply_second_derivative", [](const PyMaterialStar& S, int s, int t, const PyForm& c, const PyForm& x,
+                                           const PyForm& v, const PyForm& u, PyForm& y) {
+            S.p->apply_second_derivative(s, t, {c.p.get(), x.p.get()}, *v.p, *u.p, *y.p);
+        })
+        .def("apply_second_derivative_transpose", [](const PyMaterialStar& S, int s, int t, const PyForm& c,
+                                                     const PyForm& x, const PyForm& v, const PyForm& w, PyForm& z) {
+            S.p->apply_second_derivative_transpose(s, t, {c.p.get(), x.p.get()}, *v.p, *w.p, *z.p);
+        })
+        .def("node", [](const PyMaterialStar& S, const PyExpr& c, const PyExpr& x) {
+            return PyExpr{(*S.p)({c.e, x.e})};
+        })
+        .def("name", [](const PyMaterialStar& S) { return S.p->name(); });
     m.def("apply_essential", [](const PySpace& s, const py::object& A, PyForm& x, PyForm& b) {
         apply_essential(*s.p, as_mat(A), *x.p, *b.p);
     });
@@ -1592,6 +1806,24 @@ PYBIND11_MODULE(_core, m)
         .def("derivative_in_form", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
             return keep(as_interior(B).derivative_in_form(*X.p, *a.p), {X.p, a.p, B.carrier, B.reference});
         })
+        .def("frozen_extrusion", [](const PyBilinear& B, const std::string& part, const PyExpr& s, const PyExpr& omega,
+                                    const PyExpr& a, const PyExpr& b, const PyExpr* carrier) {
+            static const std::map<std::string, FrozenExtrusionPart> parts = {
+                {"value", FrozenExtrusionPart::Value},
+                {"transpose_in_velocity", FrozenExtrusionPart::TransposeInVelocity},
+                {"transpose_in_form", FrozenExtrusionPart::TransposeInForm}};
+            const auto it = parts.find(part);
+            if (it == parts.end()) throw TypeError("frozen_extrusion: unknown part '" + part + "'");
+            const NaryPtr E = as_interior(B).frozen_extrusion(it->second);
+            if ((E->num_inputs() == 5) != (carrier != nullptr))
+                throw TypeError(E->num_inputs() == 5 ? "frozen_extrusion: a mixing ratio needs the carrier"
+                                                     : "frozen_extrusion: a carrier needs a mixing ratio");
+            if (carrier) return PyExpr{(*E)({s.e, omega.e, a.e, b.e, carrier->e})};
+            return PyExpr{(*E)({s.e, omega.e, a.e, b.e})};
+        })
+        .def("with_carrier", [](const PyBilinear& B, const PyExpr& X, const PyExpr& alpha, const PyExpr& carrier) {
+            return PyExpr{as_interior(B).with_carrier(X.e, alpha.e, carrier.e)};
+        })
         .def("linearization_lift", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
             return new_form(as_interior(B).linearization_lift(*X.p, *a.p));
         })
@@ -1604,6 +1836,30 @@ PYBIND11_MODULE(_core, m)
         })
         .def("is_linear_in_left", [](const PyBilinear& B) { return B.p->is_linear_in_left(); })
         .def("is_linear_in_right", [](const PyBilinear& B) { return B.p->is_linear_in_right(); })
+        .def("differentiability", [](const PyBilinear& B, int argument, int order) {
+            return quality_name(B.p->differentiability(argument, order));
+        })
+        .def("has_exact_jacobian_left", [](const PyBilinear& B) { return B.p->has_exact_jacobian_left(); })
+        .def("has_exact_jacobian_right", [](const PyBilinear& B) { return B.p->has_exact_jacobian_right(); })
+        .def("has_dense_jacobian_left", [](const PyBilinear& B) { return B.p->has_dense_jacobian_left(); })
+        .def("has_dense_jacobian_right", [](const PyBilinear& B) { return B.p->has_dense_jacobian_right(); })
+        .def("has_second_derivative", [](const PyBilinear& B, int s, int t) { return B.p->has_second_derivative(s, t); })
+        .def("apply_second_derivative",
+             [](const PyBilinear& B, int s, int t, const PyForm& a, const PyForm& b, const PyForm& v, const PyForm& u,
+                PyForm& y) { B.p->apply_second_derivative(s, t, *a.p, *b.p, *v.p, *u.p, *y.p); })
+        .def("apply_second_derivative_transpose",
+             [](const PyBilinear& B, int s, int t, const PyForm& a, const PyForm& b, const PyForm& v, const PyForm& w,
+                PyForm& z) { B.p->apply_second_derivative_transpose(s, t, *a.p, *b.p, *v.p, *w.p, *z.p); })
+        .def("has_piecewise_jacobian_left", [](const PyBilinear& B) { return B.p->has_piecewise_jacobian_left(); })
+        .def("has_piecewise_jacobian_right", [](const PyBilinear& B) { return B.p->has_piecewise_jacobian_right(); })
+        .def("piecewise_jacobian_left", [](const PyBilinear& B, const PyForm& a, const PyForm& b) {
+            return keep(B.p->piecewise_jacobian_left(*a.p, *b.p),
+                        {a.p, b.p, B.carrier, B.reference, B.reference_carrier, B.face_values});
+        })
+        .def("piecewise_jacobian_right", [](const PyBilinear& B, const PyForm& a, const PyForm& b) {
+            return keep(B.p->piecewise_jacobian_right(*a.p, *b.p),
+                        {a.p, b.p, B.carrier, B.reference, B.reference_carrier, B.face_values});
+        })
         .def("name", [](const PyBilinear& B) { return B.p->name(); });
 
     m.def(
@@ -1781,6 +2037,10 @@ PYBIND11_MODULE(_core, m)
               if (!d) return std::nullopt;
               return keep(std::move(d), {q.p, F.p, B.carrier});
           });
+    m.def("trisk_q_node", [as_trisk_q](const PyBilinear& B, const PyExpr& q, const PyExpr& F, const PyExpr& u) {
+        const TriskQ& Q = as_trisk_q(B);
+        return PyExpr{(*TriskQ::node(Q.right(), Q.options()))({q.e, F.e, u.e})};
+    });
     m.def("mass_flux_edge_depth", [](const PyBilinear& F, const PyForm& h, PyForm& he) {
         dynamic_cast<const MassFlux&>(*F.p).edge_depth(*h.p, *he.p);
     });
@@ -1814,6 +2074,30 @@ PYBIND11_MODULE(_core, m)
         o.weno_order = weno_order;
         o.weno_epsilon = weno_epsilon;
         return PyRatio{MassFluxRatio::create(*h.p, *F.p, o), h.p, F.p};
+    });
+    m.def("mass_flux_ratio_node", [phi_scheme](const PyExpr& h, const PyExpr& F, const PyExpr& G,
+                                               const std::string& rec, const std::string& phi, int weno_order,
+                                               Real weno_epsilon, Real blend, const std::string& part) {
+        MassFluxRatioOptions o;
+        if (rec == "centered")
+            o.reconstruction = DepthReconstruction::Centered;
+        else if (rec == "upwind")
+            o.reconstruction = DepthReconstruction::Upwind;
+        else if (rec == "weno")
+            o.reconstruction = DepthReconstruction::Weno;
+        else
+            throw TypeError("unknown depth reconstruction '" + rec + "'");
+        o.phi = phi_scheme(phi, blend);
+        o.weno_order = weno_order;
+        o.weno_epsilon = weno_epsilon;
+        MassFluxRatioPart p;
+        if (part == "flux")
+            p = MassFluxRatioPart::Flux;
+        else if (part == "gradient")
+            p = MassFluxRatioPart::Gradient;
+        else
+            throw TypeError("unknown mass flux ratio part '" + part + "'");
+        return PyExpr{(*MassFluxRatio::node(F.e.space(), o, p))({h.e, F.e, G.e})};
     });
     struct PyWallClosure {
         std::shared_ptr<const TriskWallClosure> p;
@@ -1919,13 +2203,54 @@ PYBIND11_MODULE(_core, m)
         .def("vector_field_jacobian",
              [](const PyLie& L, const PyForm& a) { return keep(L.p->vector_field_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values}); })
         .def("has_exact_jacobian", [](const PyLie& L) { return L.p->has_exact_jacobian(); })
+        .def("has_dense_jacobian", [](const PyLie& L) { return L.p->has_dense_jacobian(); })
+        .def("has_piecewise_jacobian", [](const PyLie& L) { return L.p->has_piecewise_jacobian(); })
+        .def("piecewise_jacobian", [](const PyLie& L, const PyForm& a) {
+            return keep(L.p->piecewise_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values});
+        })
+        .def("differentiability", [](const PyLie& L, int order) { return quality_name(L.p->differentiability(order)); })
         .def("apply_jacobian", [](const PyLie& L, const PyForm& a, const PyForm& v, PyForm& y) {
             L.p->apply_jacobian(*a.p, *v.p, *y.p);
         })
         .def("apply_jacobian_transpose", [](const PyLie& L, const PyForm& a, const PyForm& w, PyForm& z) {
             L.p->apply_jacobian_transpose(*a.p, *w.p, *z.p);
         })
+        .def("has_second_derivative", [](const PyLie& L) { return L.p->has_second_derivative(); })
+        .def("apply_second_derivative", [](const PyLie& L, const PyForm& a, const PyForm& v1, const PyForm& v2,
+                                           PyForm& y) { L.p->apply_second_derivative(*a.p, *v1.p, *v2.p, *y.p); })
+        .def("apply_second_derivative_transpose", [](const PyLie& L, const PyForm& a, const PyForm& v, const PyForm& w,
+                                                     PyForm& z) {
+            L.p->apply_second_derivative_transpose(*a.p, *v.p, *w.p, *z.p);
+        })
         .def("name", [](const PyLie& L) { return L.p->name(); });
+
+    // The skew-symmetric split form of the centered Lie derivative (SBP-SAT or strong inflow).
+    py::class_<PySkew>(m, "SkewLieDerivative")
+        .def(py::init([](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
+                         const std::string& sw, Real width, const std::string& bound, Real kappa,
+                         const std::string& ratio, Real band, Real relax, const std::string& stencil, bool geometric,
+                         const std::string& inflow) {
+                 SkewInflow in;
+                 if (inflow == "sat") in = SkewInflow::Sat;
+                 else if (inflow == "strong") in = SkewInflow::Strong;
+                 else throw py::value_error("unknown inflow treatment " + inflow);
+                 return PySkew{SkewLieDerivative::create(*X.p, V.p,
+                                                         interior_scheme(recon, eps, vorder, sw, width, bound, kappa,
+                                                                         ratio, band, relax, stencil, geometric),
+                                                         in),
+                               X.p};
+             }),
+             py::arg("X"), py::arg("V"), py::arg("recon"), py::arg("eps"), py::arg("vorder"), py::arg("sw"),
+             py::arg("width"), py::arg("bound"), py::arg("kappa"), py::arg("ratio"), py::arg("band"),
+             py::arg("relax"), py::arg("stencil"), py::arg("geometric"), py::arg("inflow") = "sat")
+        .def("as_nonlinear", [](const PySkew& L) { return PyNonlinear{L.p}; })
+        .def("linear", [](const PySkew& L) { return PyOp{L.p->linear()}; })
+        .def("inflow", [](const PySkew& L) { return std::string(L.p->inflow() == SkewInflow::Sat ? "sat" : "strong"); })
+        .def("bounded", [](const PySkew& L) { return L.p->bounded(); })
+        .def("boundary_form", [](const PySkew& L) { return new_form(L.p->boundary_form().copy()); })
+        .def("inflow_cells", [](const PySkew& L) { return new_form(L.p->inflow_cells().copy()); })
+        .def("impose_inflow", [](const PySkew& L, PyForm& a) { L.p->impose_inflow(*a.p); })
+        .def("boundary_energy_rate", [](const PySkew& L, const PyForm& a) { return L.p->boundary_energy_rate(*a.p); });
 
     py::class_<PyDensityWeight>(m, "DensityWeightedVelocity")
         .def(py::init([](const PySpace& F, const PySpace& rho, int order) {
@@ -1938,6 +2263,9 @@ PYBIND11_MODULE(_core, m)
         })
         .def("jacobian", [](const PyDensityWeight& w, const PyForm& F, const PyForm& rho) {
             return keep(w.p->jacobian(*F.p, *rho.p), {F.p, rho.p});
+        })
+        .def("node", [](const PyDensityWeight& w, const PyExpr& F, const PyExpr& rho) {
+            return PyExpr{(*w.p)(F.e, rho.e)};
         });
 
     // Pointwise algebra.
@@ -1961,6 +2289,7 @@ PYBIND11_MODULE(_core, m)
             return PyPointwise{PointwiseMap::power_on_values(V.p, p)};
         })
         .def("is_on_values", [](const PyPointwise& F) { return F.p->is_on_values(); })
+        .def("differentiability", [](const PyPointwise& F, int order) { return quality_name(F.p->differentiability(order)); })
         .def("apply", [](const PyPointwise& F, const PyForm& x, PyForm& y) { F.p->apply(*x.p, *y.p); })
         .def("jacobian", [](const PyPointwise& F, const PyForm& x) { return keep(F.p->jacobian(*x.p), {x.p}); })
         .def("apply_jacobian", [](const PyPointwise& F, const PyForm& x, const PyForm& v, PyForm& y) {
@@ -1970,6 +2299,13 @@ PYBIND11_MODULE(_core, m)
             F.p->apply_jacobian_transpose(*x.p, *w.p, *z.p);
         })
         .def("derivative", [](const PyPointwise& F, const PyForm& x, PyForm& d) { F.p->derivative(*x.p, *d.p); })
+        .def("has_second_derivative", [](const PyPointwise& F) { return F.p->has_second_derivative(); })
+        .def("apply_second_derivative", [](const PyPointwise& F, const PyForm& x, const PyForm& v1, const PyForm& v2,
+                                           PyForm& y) { F.p->apply_second_derivative(*x.p, *v1.p, *v2.p, *y.p); })
+        .def("apply_second_derivative_transpose", [](const PyPointwise& F, const PyForm& x, const PyForm& v,
+                                                     const PyForm& w, PyForm& z) {
+            F.p->apply_second_derivative_transpose(*x.p, *v.p, *w.p, *z.p);
+        })
         .def("name", [](const PyPointwise& F) { return F.p->name(); });
     py::class_<PyPointwiseBinary>(m, "PointwiseBinaryMap")
         .def(py::init([](const PySpace& V, const std::string& op) {
@@ -2007,6 +2343,15 @@ PYBIND11_MODULE(_core, m)
         .def_static("python_nonlinear", [](const py::object& op, const PySpace& d, const PySpace& r, const PyExpr& x) {
             const auto F = std::make_shared<const PythonNonlinear>(op, d.p, r.p);
             return PyExpr{(*F)(x.e)};
+        })
+        .def_static("python_nary", [](const py::object& op, const std::vector<PySpace>& inputs, const PySpace& r,
+                                      bool custom_second, const std::vector<PyExpr>& x) {
+            std::vector<SpacePtr> in;
+            for (const auto& V : inputs) in.push_back(V.p);
+            const auto G = std::make_shared<const PythonNary>(op, std::move(in), r.p, custom_second);
+            std::vector<Expr> e;
+            for (const auto& xi : x) e.push_back(xi.e);
+            return PyExpr{(*G)(e)};
         })
         .def_static("combination", [](const std::vector<Scalar>& c, const std::vector<PyExpr>& x) {
             if (c.size() != x.size() || x.empty()) throw py::value_error("one coefficient per expression expected");
@@ -2079,6 +2424,24 @@ PYBIND11_MODULE(_core, m)
         .def("structure", [](const PyComposed& G) { return structure_name(G.p->structure()); })
         .def("num_nodes", [](const PyComposed& G) { return G.p->num_nodes(); })
         .def("has_exact_jacobian", [](const PyComposed& G) { return G.p->has_exact_jacobian(); })
+        .def("has_dense_jacobian", [](const PyComposed& G) { return G.p->has_dense_jacobian(); })
+        .def("derivative_quality", [](const PyComposed& G, int order) { return quality_name(G.p->derivative_quality(order)); })
+        .def("derived_operator", [](const PyComposed& G, int which, const std::vector<PyExpr>& leaves, const std::string& kind) {
+            std::vector<Expr> l;
+            for (const auto& x : leaves) l.push_back(x.e);
+            const Linearization k = linearization(kind);
+            return PyComposed{which == 0   ? G.p->tangent_operator(l, k)
+                              : which == 1 ? G.p->adjoint_operator(l, k)
+                                           : G.p->second_order_adjoint_operator(l, k)};
+        })
+        .def("check_adjoint", [](const PyComposed& G, const PyMultiForm& x, const PyMultiForm& v, const PyMultiForm& w,
+                                 const std::string& kind) { return check_adjoint(*G.p, *x.p, *v.p, *w.p, linearization(kind)); })
+        .def("check_second_derivative", [](const PyComposed& G, const PyMultiForm& x, const PyMultiForm& v,
+                                           const PyMultiForm& u, const PyMultiForm& w, Real h0, int n,
+                                           const std::string& kind) {
+            const auto r = check_second_derivative(*G.p, *x.p, *v.p, *u.p, *w.p, h0, n, linearization(kind));
+            return py::make_tuple(r.remainders, r.symmetry);
+        })
         .def("as_linear", [](const PyComposed& G) { return PyOp{G.p->as_linear()}; })
         .def("as_bilinear", [](const PyComposed& G) { return PyBilinear{G.p->as_bilinear()}; })
         .def("as_nonlinear", [](const PyComposed& G) { return PyNonlinear{G.p->as_nonlinear()}; })
@@ -2098,6 +2461,22 @@ PYBIND11_MODULE(_core, m)
                                                   PyMultiForm& z, const std::string& kind) {
             G.p->apply_jacobian_transpose(*x.p, *w.p, *z.p, linearization(kind));
         })
+        .def("apply_second_derivative", [](const PyComposed& G, const PyMultiForm& x, const PyMultiForm& v1,
+                                           const PyMultiForm& v2, PyMultiForm& y, const std::string& kind) {
+            G.p->apply_second_derivative(*x.p, *v1.p, *v2.p, *y.p, linearization(kind));
+        })
+        .def("apply_second_derivative_transpose", [](const PyComposed& G, const PyMultiForm& x, const PyMultiForm& v,
+                                                     const PyMultiForm& w, PyMultiForm& z, const std::string& kind) {
+            G.p->apply_second_derivative_transpose(*x.p, *v.p, *w.p, *z.p, linearization(kind));
+        })
+        .def("apply_second_derivative_form", [](const PyComposed& G, const PyForm& x, const PyForm& v1, const PyForm& v2,
+                                                PyForm& y, const std::string& kind) {
+            G.p->apply_second_derivative(*x.p, *v1.p, *v2.p, *y.p, linearization(kind));
+        })
+        .def("apply_second_derivative_transpose_form", [](const PyComposed& G, const PyForm& x, const PyForm& v,
+                                                          const PyForm& w, PyForm& z, const std::string& kind) {
+            G.p->apply_second_derivative_transpose(*x.p, *v.p, *w.p, *z.p, linearization(kind));
+        })
         .def("as_multi_linear", [](const PyComposed& G) { return PyMultiOp{G.p->as_multi_linear()}; })
         .def("name", [](const PyComposed& G) { return G.p->name(); });
 
@@ -2108,6 +2487,12 @@ PYBIND11_MODULE(_core, m)
             return keep(F.p->approximate_jacobian(*x.p), {x.p});
         })
         .def("has_exact_jacobian", [](const PyNonlinear& F) { return F.p->has_exact_jacobian(); })
+        .def("has_dense_jacobian", [](const PyNonlinear& F) { return F.p->has_dense_jacobian(); })
+        .def("has_piecewise_jacobian", [](const PyNonlinear& F) { return F.p->has_piecewise_jacobian(); })
+        .def("piecewise_jacobian", [](const PyNonlinear& F, const PyForm& x) {
+            return keep(F.p->piecewise_jacobian(*x.p), {x.p});
+        })
+        .def("differentiability", [](const PyNonlinear& F, int order) { return quality_name(F.p->differentiability(order)); })
         .def("apply_jacobian", [](const PyNonlinear& F, const PyForm& x, const PyForm& v, PyForm& y) {
             F.p->apply_jacobian(*x.p, *v.p, *y.p);
         })
@@ -2188,6 +2573,36 @@ PYBIND11_MODULE(_core, m)
         .def("check_jacobian_multi", [](const PyNonlinear& F, const PyMultiForm& x, const PyMultiForm& v, Real h0, int n,
                                         const std::string& kind) {
             return F.p->check_jacobian(*x.p, *v.p, h0, n, linearization(kind));
+        })
+        .def("has_second_derivative", [](const PyNonlinear& F) { return F.p->has_second_derivative(); })
+        .def("apply_second_derivative", [](const PyNonlinear& F, const PyForm& x, const PyForm& v1, const PyForm& v2,
+                                           PyForm& y) { F.p->apply_second_derivative(*x.p, *v1.p, *v2.p, *y.p); })
+        .def("apply_second_derivative_transpose", [](const PyNonlinear& F, const PyForm& x, const PyForm& v,
+                                                     const PyForm& w, PyForm& z) {
+            F.p->apply_second_derivative_transpose(*x.p, *v.p, *w.p, *z.p);
+        })
+        .def("apply_second_derivative_multi", [](const PyNonlinear& F, const PyMultiForm& x, const PyMultiForm& v1,
+                                                 const PyMultiForm& v2, PyMultiForm& y) {
+            F.p->apply_second_derivative(*x.p, *v1.p, *v2.p, *y.p);
+        })
+        .def("apply_second_derivative_transpose_multi", [](const PyNonlinear& F, const PyMultiForm& x,
+                                                           const PyMultiForm& v, const PyMultiForm& w, PyMultiForm& z) {
+            F.p->apply_second_derivative_transpose(*x.p, *v.p, *w.p, *z.p);
+        })
+        .def("check_second_derivative", [](const PyNonlinear& F, const PyForm& x, const PyForm& v, const PyForm& u,
+                                           const PyForm& w, Real h0, int n, const std::string& kind) {
+            const auto r = check_second_derivative(*F.p, *x.p, *v.p, *u.p, *w.p, h0, n, linearization(kind));
+            return py::make_tuple(r.remainders, r.symmetry);
+        })
+        .def("check_second_derivative_multi", [](const PyNonlinear& F, const PyMultiForm& x, const PyMultiForm& v,
+                                                 const PyMultiForm& u, const PyMultiForm& w, Real h0, int n,
+                                                 const std::string& kind) {
+            const auto r = check_second_derivative(*F.p, *x.p, *v.p, *u.p, *w.p, h0, n, linearization(kind));
+            return py::make_tuple(r.remainders, r.symmetry);
+        })
+        // A declib.NonlinearOperator subclass implemented in Python as a C++ operator (for the checks).
+        .def_static("from_python", [](const py::object& op, const PySpace& d, const PySpace& r) {
+            return PyNonlinear{std::make_shared<const PythonNonlinear>(op, d.p, r.p)};
         });
 
     // Multi-form spaces, multi-forms and block operators.
@@ -2289,10 +2704,29 @@ PYBIND11_MODULE(_core, m)
     });
 
     // Derivative graphs.
+    m.def("expr_derivative_quality", [](const std::vector<PyExpr>& outs, const std::vector<PyExpr>& leaves, int order) {
+        std::vector<Expr> o, l;
+        for (const auto& x : outs) o.push_back(x.e);
+        for (const auto& x : leaves) l.push_back(x.e);
+        return quality_name(derivative_quality(o, l, order));
+    });
+    m.def("check_adjoint_linear", [](const PyOp& A, const PyForm& v, const PyForm& w) { return check_adjoint(*A.p, *v.p, *w.p); });
+    m.def("check_adjoint_multi", [](const PyMultiOp& A, const PyMultiForm& v, const PyMultiForm& w) {
+        return check_adjoint(*A.p, *v.p, *w.p);
+    });
     // Boundary data as nodes.
     m.def("expr_with_exterior_values", [](const PyExpr& x, const PyExpr& d) { return PyExpr{with_exterior_values(x.e, d.e)}; });
     m.def("expr_with_boundary_values", [](const PyExpr& x, const PyExpr& g) { return PyExpr{with_boundary_values(x.e, g.e)}; });
+    m.def("expr_impose_inflow", [](const PySkew& L, const PyExpr& a) { return PyExpr{impose_inflow(L.p, a.e)}; });
+    // T applied to w, with the coefficient forms T holds by reference set from expressions before every use.
+    m.def("expr_frozen_apply", [](const py::object& T, const std::vector<std::pair<PyForm, PyExpr>>& coefficients,
+                                  const PyExpr& w, const std::string& name) {
+        std::vector<std::pair<Form*, Expr>> c;
+        for (const auto& [f, e] : coefficients) c.emplace_back(f.p.get(), e.e);
+        return PyExpr{frozen_apply(python_linear(T), c, w.e, name)};
+    });
     m.def("expr_with_natural_values", [](const PyExpr& x) { return PyExpr{with_natural_values(x.e)}; });
+    m.def("essential_data", [](const PySpace& s) { return PyForm{essential_data(s.p)}; });
     m.def("expr_with_essential_values", [](const PyExpr& x, const py::object& g, const py::object& regions) {
         if (g.is_none()) return PyExpr{with_essential_values(x.e)};
         const Expr& ge = g.cast<const PyExpr&>().e;
@@ -2334,6 +2768,7 @@ PYBIND11_MODULE(_core, m)
             return PyScalarExpr{boundary_inner(a.e, b.e, hodge_options(sch))};
         })
         .def_static("sum_of", [](const PyExpr& a) { return PyScalarExpr{sum_of(a.e)}; })
+        .def_static("component", [](const PyExpr& c, int j) { return PyScalarExpr{component(c.e, j)}; })
         .def_static("max_of", [](const PyExpr& a) { return PyScalarExpr{max_of(a.e)}; })
         .def_static("min_of", [](const PyExpr& a) { return PyScalarExpr{min_of(a.e)}; })
         .def_static("combination", [](const std::vector<Scalar>& c, const std::vector<PyScalarExpr>& x, Scalar offset) {
@@ -2387,7 +2822,24 @@ PYBIND11_MODULE(_core, m)
             for (const auto& f : c) cp.push_back(f ? f->p.get() : nullptr);
             return F.p->covector(form_ptrs(x), cp, linearization(kind));
         })
+        .def("hessian_action", [](const PyFunctional& F, const std::vector<PyForm>& x, const std::vector<PyForm>& v,
+                                  const std::vector<std::optional<PyForm>>& h, const std::string& kind) {
+            std::vector<Form*> hp;
+            for (const auto& f : h) hp.push_back(f ? f->p.get() : nullptr);
+            F.p->hessian_action(form_ptrs(x), form_ptrs(v), hp, linearization(kind));
+        })
+        .def("hessian_action_multi", [](const PyFunctional& F, const PyMultiForm& x, const PyMultiForm& v,
+                                        PyMultiForm& h, const std::string& kind) {
+            F.p->hessian_action(*x.p, *v.p, *h.p, linearization(kind));
+        })
+        .def("hessian_covector", [](const PyFunctional& F, const std::vector<PyForm>& x, const std::vector<PyForm>& v,
+                                    const std::vector<std::optional<PyForm>>& c, const std::string& kind) {
+            std::vector<Form*> cp;
+            for (const auto& f : c) cp.push_back(f ? f->p.get() : nullptr);
+            F.p->hessian_covector(form_ptrs(x), form_ptrs(v), cp, linearization(kind));
+        })
         .def("has_exact_gradient", [](const PyFunctional& F) { return F.p->has_exact_gradient(); })
+        .def("derivative_quality", [](const PyFunctional& F, int order) { return quality_name(F.p->derivative_quality(order)); })
         .def("covector_expression", [](const PyFunctional& F, int j, const std::string& kind) {
             return PyExpr{F.p->covector_expression(j, linearization(kind))};
         })
@@ -2683,7 +3135,9 @@ PYBIND11_MODULE(_core, m)
             return std::const_pointer_cast<InnerProduct>(InnerProduct::create(s.p, hodge_options(sch)));
         }))
         .def("inner", [](const InnerProduct& I, const PyForm& a, const PyForm& b) { return I(*a.p, *b.p); })
-        .def("mass", [](const InnerProduct& I) { return PyOp{I.mass()}; });
+        .def("mass", [](const InnerProduct& I) { return PyOp{I.mass()}; })
+        .def("riesz", [](const InnerProduct& I, const PyForm& c) { return new_form(I.riesz(*c.p)); })
+        .def("riesz_into", [](const InnerProduct& I, const PyForm& c, PyForm& r) { I.riesz(*c.p, *r.p); });
     py::class_<BoundaryTopologicalPairing, std::shared_ptr<BoundaryTopologicalPairing>>(m, "BoundaryTopologicalPairing")
         .def(py::init([](const PySpace& s) {
             return std::const_pointer_cast<BoundaryTopologicalPairing>(BoundaryTopologicalPairing::create(s.p));

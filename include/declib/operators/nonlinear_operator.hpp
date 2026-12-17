@@ -13,6 +13,7 @@
 #include "declib/forms/form.hpp"
 #include "declib/forms/form_space.hpp"
 #include "declib/forms/multi_form.hpp"
+#include "declib/operators/derivative_quality.hpp"
 #include "declib/operators/linear_operator.hpp"
 #include "declib/operators/multi_operator.hpp"
 
@@ -24,13 +25,30 @@ class ComposedOperator;
 /**
  * @brief How a nonlinear map is linearized.
  *
- * See ComposedOperator::jacobian() and NonlinearOperator::approximate_jacobian().
+ * See ComposedOperator::jacobian(), tangent(), adjoint() and
+ * NonlinearOperator::approximate_jacobian(). As a kind of Jacobian,
+ * Exact and Piecewise apply to every node of a graph (a node that has no
+ * such derivative throws TypeError) and Approximate lets each node use
+ * its own rule (Expr::linearized()); as the rule of one node, each value
+ * names the derivative that node uses.
  */
 enum class Linearization {
     Exact,       ///< The true derivative.
     Approximate, ///< The operator's cheaper linearization (NonlinearOperator::approximate_jacobian(), BilinearOperator::approximate_jacobian_left() and approximate_jacobian_right()).
-    Frozen       ///< The derivative of the node is dropped: its inputs are treated as constants.
+    Frozen,      ///< The derivative of the node is dropped: its inputs are treated as constants.
+    /**
+     * The true derivative where the operator has one, else the derivative
+     * of its active branch (NonlinearOperator::piecewise_jacobian(),
+     * BilinearOperator::piecewise_jacobian_left() and
+     * piecewise_jacobian_right(), NaryOperator::piecewise_derivative()):
+     * for upwind switches, TENO cutoffs, limiters and the other rules that
+     * are smooth only between switching points (DerivativeQuality::Piecewise).
+     */
+    Piecewise
 };
+
+/// @brief The name of @p kind: `exact`, `approximate`, `frozen` or `piecewise`.
+[[nodiscard]] const char* to_string(Linearization kind) noexcept;
 
 /// @brief The structure of a map: found by analysing the graph of a composed operator, declared by other operators.
 enum class Structure {
@@ -155,6 +173,126 @@ public:
     [[nodiscard]] virtual MultiOpPtr approximate_jacobian(const MultiForm& x) const;
 
     /**
+     * @brief True when piecewise_jacobian() is available: the exact
+     *        derivative, or the derivative of the active branch for an
+     *        operator that is smooth only between switching points.
+     *
+     * The default is has_exact_jacobian(). Operators whose jacobian() is a
+     * Picard linearization but which can give the derivative of the active
+     * branch (a LieDerivative with a sharp TENO cutoff or a limiter) override it.
+     */
+    [[nodiscard]] virtual bool has_piecewise_jacobian() const noexcept { return has_exact_jacobian(); }
+
+    /**
+     * @brief True when jacobian() (or piecewise_jacobian()) couples every degree of freedom (a
+     *        dependence on a domain-wide quantity, such as the domain-mean
+     *        epsilon of the WENO weights), so that it is dense once
+     *        assembled. The default is false.
+     *
+     * A ComposedOperator then keeps approximate_jacobian() for this operator
+     * in Linearization::Approximate, and NonlinearProblem resolves
+     * JacobianMode::Auto to JacobianMode::ExactMatrixFree instead of
+     * assembling the exact Jacobian.
+     */
+    [[nodiscard]] virtual bool has_dense_jacobian() const noexcept { return false; }
+
+    /**
+     * @brief The exact Jacobian where there is one, else the derivative of
+     *        the active branch at @p x (Linearization::Piecewise).
+     *
+     * Holds @p x by reference, like jacobian(). The default returns
+     * jacobian(@p x) when has_exact_jacobian().
+     * @throws TypeError when has_piecewise_jacobian() is false.
+     */
+    [[nodiscard]] virtual OpPtr piecewise_jacobian(const Form& x) const;
+
+    /// @brief piecewise_jacobian() as a block operator; the default wraps the form version.
+    [[nodiscard]] virtual MultiOpPtr piecewise_jacobian(const MultiForm& x) const;
+
+    /**
+     * @brief The quality of the derivative of order @p order.
+     *
+     * Order 0 is the operator itself (DerivativeQuality::Exact). The
+     * default gives quality_of(has_exact_jacobian(), has_piecewise_jacobian(),
+     * has_approximate_jacobian()) for order 1. Order 2 is
+     * DerivativeQuality::Exact when structure() declares a linear or affine
+     * map; with has_second_derivative() it is DerivativeQuality::Exact when
+     * order 1 is, DerivativeQuality::Piecewise otherwise (the second
+     * derivative of the active branch); DerivativeQuality::None without
+     * one. Higher orders: DerivativeQuality::Exact for a linear or affine
+     * map, DerivativeQuality::None otherwise. PointwiseMap reports the
+     * kinks of \f$|x|\f$ and the derivatives of its built-in functions;
+     * operators made of a graph report the graph's
+     * ComposedOperator::derivative_quality().
+     */
+    [[nodiscard]] virtual DerivativeQuality differentiability(int order = 1) const noexcept;
+
+    /**
+     * @brief True when apply_second_derivative() and
+     *        apply_second_derivative_transpose() are available.
+     *
+     * The default is true for a map whose structure() is linear, affine or
+     * constant (its second derivative is zero) and false otherwise.
+     * Operators override it with the two methods; the second derivative is
+     * that of jacobian() where it is exact and of piecewise_jacobian()
+     * otherwise, so the second-derivative nodes of tangent() and adjoint()
+     * through the operator are differentiable once more.
+     */
+    [[nodiscard]] virtual bool has_second_derivative() const noexcept;
+
+    /// @brief Whether apply() reads the data of its argument (natural boundary data, exterior values). Default: false.
+    [[nodiscard]] virtual bool reads_data() const noexcept { return false; }
+
+    /// @brief Whether apply() writes data of its result. Default: false.
+    [[nodiscard]] virtual bool writes_data() const noexcept { return false; }
+
+    /**
+     * @brief Whether the Jacobians and their transposes carry the data parts:
+     *        a direction's data enter the action and the transpose returns
+     *        the data part of the covector (see LinearOperator), so that
+     *        tangent() and adjoint() can differentiate in data that the
+     *        graph puts on the argument (with_boundary_values(),
+     *        with_exterior_values()). Default: true when the operator
+     *        neither reads nor writes data; tangent() and adjoint() throw
+     *        TypeError naming it otherwise.
+     */
+    [[nodiscard]] virtual bool has_data_derivative() const noexcept { return !reads_data() && !writes_data(); }
+
+    /**
+     * @brief The second derivative \f$y = D^2 F(x)[v_1, v_2]\f$, symmetric in
+     *        \f$v_1\f$ and \f$v_2\f$.
+     *
+     * The derivative of \f$x \mapsto DF(x)\, v_1\f$ along \f$v_2\f$, with
+     * @p x, @p v1 and @p v2 in domain() and @p y in range(). The default
+     * writes zero for a linear or affine map and calls the multi-form
+     * version otherwise; an operator overrides the form or the multi-form
+     * version, as for apply().
+     * @throws TypeError when has_second_derivative() is false.
+     */
+    virtual void apply_second_derivative(const Form& x, const Form& v1, const Form& v2, Form& y) const;
+
+    /// @brief \f$y = D^2 F(x)[v_1, v_2]\f$ on multi-forms; the default wraps the form version.
+    virtual void apply_second_derivative(const MultiForm& x, const MultiForm& v1, const MultiForm& v2,
+                                         MultiForm& y) const;
+
+    /**
+     * @brief The second-order adjoint product \f$z = (D^2 F(x)[v])^T w\f$.
+     *
+     * The derivative of \f$x \mapsto DF(x)^T w\f$ along @p v: the
+     * vector-Hessian-vector product, with
+     * \f$\langle z, u \rangle = \langle w, D^2 F(x)[v, u] \rangle\f$ for
+     * every @p u (Euclidean products of coefficient vectors). @p x, @p v and
+     * @p z are in domain(), @p w in range(). Defaults as
+     * apply_second_derivative().
+     * @throws TypeError when has_second_derivative() is false.
+     */
+    virtual void apply_second_derivative_transpose(const Form& x, const Form& v, const Form& w, Form& z) const;
+
+    /// @brief \f$z = (D^2 F(x)[v])^T w\f$ on multi-forms; the default wraps the form version.
+    virtual void apply_second_derivative_transpose(const MultiForm& x, const MultiForm& v, const MultiForm& w,
+                                                   MultiForm& z) const;
+
+    /**
      * @brief The structure of \f$F\f$ as its author declares it:
      *        Structure::Linear or Structure::Affine lets LinearProblem take
      *        it. The default is Structure::Nonlinear.
@@ -196,7 +334,8 @@ public:
 
     /**
      * @brief Taylor remainders on multi-forms, with jacobian() for
-     *        Linearization::Exact and approximate_jacobian() otherwise.
+     *        Linearization::Exact, piecewise_jacobian() for
+     *        Linearization::Piecewise and approximate_jacobian() otherwise.
      */
     [[nodiscard]] std::vector<Real> check_jacobian(const MultiForm& x, const MultiForm& v, Real h0 = 1e-2, int n = 6,
                                                    Linearization kind = Linearization::Exact) const;
@@ -281,6 +420,14 @@ public:
 
     /// @brief \f$g = \delta\mathcal{F}/\delta x\f$, with @p g in `domain()->dual_space()`.
     virtual void gradient(const Form& x, Form& g) const = 0;
+
+    /**
+     * @brief The Hessian action \f$h = D(\delta\mathcal{F}/\delta x)(x)[v]\f$,
+     *        the derivative of gradient() along @p v, in `domain()->dual_space()`:
+     *        \f$\langle u, h \rangle = D^2\mathcal{F}(x)[v, u]\f$.
+     * @throws TypeError by default (a functional without second derivatives).
+     */
+    virtual void hessian_action(const Form& x, const Form& v, Form& h) const;
 
     /// @brief Name used in error messages.
     [[nodiscard]] virtual std::string name() const;

@@ -88,7 +88,15 @@ Implemented and tested on CPU (OpenMP backend):
   3/4 for 0-forms and 2/3 for 1-forms), with the forward star writing the
   natural data of its result, edges and corners of the box included. A
   boundary star (face mass matrices with the surface metric) and a
-  comparison with the MGD stars on the theory page.
+  comparison with the MGD stars on the theory page. Per pair the metric
+  can sit on the dual side instead (`HodgeOptions::sparse_from` set to
+  `Complex::Dual`, every metric stencil and material), which makes
+  the star from dual forms explicit (twisted 2 to straight 1 for 3D
+  Maxwell, say): orders 4 and 6 periodic, wall rows 2 and 3; Maxwell with
+  both applied stars explicit conserves energy to round-off on periodic
+  maps (`examples/collocation_maxwell`, 3.5 to 4 times faster per step
+  than a CG solve with the 1-form mass matrix); mixing the two sides with
+  walls is not energy-conserving at orders 4 and 6.
 - Discrete geometric Hodge star (`HodgeScheme::DiscreteGeometric`) on
   rectilinear and mapped geometries: Codecasa–Specogna–Trevisan
   piecewise-uniform cell matrices (with a 2D version), symmetric positive
@@ -101,6 +109,8 @@ Implemented and tested on CPU (OpenMP backend):
   terms, symmetric, the diagonal star on orthogonal grids and exact for
   uniform fields on affine maps, with a positive-definiteness check at
   creation and materials; second-order Poisson solves on curvilinear grids.
+  Per pair the sparse side can be the dual one (`sparse_from`), which
+  keeps Maxwell with one pair on each side energy-exact with walls.
 - Full symmetric positive definite tensor materials (anisotropic
   coefficients off the grid axes) in the Galerkin, discrete geometric and
   metric-averaged stars, with the matrix inverse as reciprocal and
@@ -180,8 +190,9 @@ Implemented and tested on CPU (OpenMP backend):
   (`LieDerivative`, nonlinear for WENO, with the exact Jacobian for the
   differentiable rules on pencils and block stencils (fixed epsilon,
   smooth TENO cutoff; forward-mode differentiation of the reconstruction,
-  `InteriorProduct::derivative_in_form`) and the Picard linearization
-  otherwise;
+  `InteriorProduct::derivative_in_form`; on n-forms also the domain-mean
+  epsilon of the WENO3 and WENO5 presets, through its chain rule) and the
+  Picard linearization otherwise;
   `lie_derivative` as a linear operator for centered and upwind). The vector field is a flux (a twisted
   (n−1)-form) or a straight vector-valued 0-form, interpolated at order 2, 4
   or 6 (order 6 with a sixth-order product on pencils without face bounds), so WENO3 and WENO5
@@ -271,10 +282,54 @@ Implemented and tested on CPU (OpenMP backend):
   reverse mode (one evaluation and one reverse sweep), as dual forms or
   coefficient covectors.
 - Derivative graphs (`tangent`, `adjoint`): derivatives of expressions as
-  expressions, differentiable again (exactly for linear, bilinear and
-  pointwise nodes); operators of any number of inputs (`NaryOperator`);
+  expressions, differentiable again (second derivatives of every
+  pointwise function, nonlinear operator, interior product and
+  `NaryOperator` that declares them, also when defined in Python); operators of any number of inputs
+  (`NaryOperator`);
   scalars scaling forms; gradients of composed functionals as expressions
   (`gradient_expression`), whose Jacobian is the Hessian.
+- Differentiability: every operator declares the quality of its
+  derivatives of each order (`DerivativeQuality`: exact, piecewise for the
+  active branch, approximate, none) and graphs report the weakest node
+  (`derivative_quality`); the `Piecewise` linearization kind takes the
+  active-branch derivative of piecewise-smooth schemes (sharp TENO,
+  limiters, MP5, PPM, THINC-BVD, face bounds with the clip of the product
+  correction in the velocity too, mixing ratios with the carrier as a graph
+  input too, both on pencil and block stencils, the upwind side,
+  abs/min/max);
+  `ComposedOperator` builds and keeps its tangent, adjoint and second-order
+  adjoint (vector-Hessian-vector) operators and applies second
+  derivatives; functionals give Hessian actions (`hessian_action`) and
+  inner products Riesz representatives (`riesz`); frozen transports are
+  differentiable in their frozen point (`InteriorProduct::frozen_extrusion`,
+  to which `frozen_apply` of interior-product linearizations lowers, with
+  the derivative in the upwind side under smooth switches), and so are the
+  frozen Lie-derivative transports of Lie–Poisson brackets (`frozen_apply`
+  of `vector_field_jacobian()` with either fiber term, of `d P K` and of
+  sums, transposes and pairing adjoints of them); the density-weighted
+  velocity `F / rho_bar` is a graph node with exact second derivatives; the derivative
+  of the interior product in the velocity is matrix-free and exact under
+  smooth upwind switches; interior products and Lie derivatives with
+  nonlinear reconstructions have second derivatives (the second derivative
+  of the weights by nested forward-mode differentiation, on pencil, block,
+  directional and sector stencils); the TRiSK PV flux and depth ratio are graph
+  nodes of the velocity, mass and flux they read (`TriskQ::node`,
+  `MassFluxRatio::node`); the material coefficient of the diagonal Hodge
+  star is a graph input with exact first and second derivatives
+  (`MaterialHodgeStar`, `material_mass`); scalar parameters are forms of a
+  `GlobalSpace` (numbers on rank 0, in multi-forms with fields) whose
+  numbers enter graphs through `component()`; `check_adjoint` and
+  `check_second_derivative` verify them, and the contract tests run them
+  for every operator; `benchmarks/derivative_benchmark` measures their
+  cost (tangents and adjoints a few evaluations, partial transposes
+  matrix-free at the cost of the forward products), and the Jacobians of
+  adjoint graphs assemble by coloring; gradients of solved problems are the
+  adjoints of their converged residuals (`LinearSolver::solve_transpose`
+  on the residual graph's Jacobian), tested end to end against finite
+  differences for steady problems with coefficient and boundary-data
+  controls and for explicit and implicit time loops, and used by a worked
+  inverse problem that recovers a diffusion coefficient with L-BFGS
+  (`examples/inverse_coefficient`).
 - Boundary data in graphs: nodes that put exterior values, natural data
   and essential values on a form (`with_exterior_values`,
   `with_boundary_values`, `with_natural_values`, `with_essential_values`),
@@ -299,8 +354,9 @@ Implemented and tested on CPU (OpenMP backend):
   PETSc `SNES` (or a safeguarded Anderson iteration whose step check can
   reject a mixed iterate): residuals σ S x + τ F(x) − b with coefficients, shift
   operator and right-hand side that change between solves (implicit time
-  steps), exact, matrix-free exact, Jacobian-free Newton–Krylov or
-  approximate (Picard) Jacobians chosen automatically, essential conditions
+  steps), exact, matrix-free exact, Jacobian-free Newton–Krylov,
+  active-branch (Newton on piecewise-smooth residuals) or approximate
+  (Picard) Jacobians chosen automatically or by mode, essential conditions
   held fixed, natural boundary data read by every residual, and block
   systems with field splits. `NonlinearOperator` takes forms or
   multi-forms, and `NonlinearOperator::from_functions` gives residuals that
@@ -356,7 +412,8 @@ Implemented and tested on CPU (OpenMP backend):
   scalars and vectors (quiver or magnitude) in 2D with matplotlib, and in
   3D with pyvista (slices, volume, isosurfaces, glyphs), and animations of
   time series as GIF or MP4.
-- Python bindings (pybind11) with petsc4py interop.
+- Python bindings (pybind11) with petsc4py interop, tested serially (on
+  four pytest-xdist workers) and on four MPI ranks.
 - A CMake package: `find_package(DecLib)` from an install prefix or a build
   tree gives the target `DecLib::declib` with its dependencies.
 
@@ -438,7 +495,7 @@ The design and the reasons behind it are in
 | `python/src/core.cpp` | pybind11 extension `declib._core` |
 | `tests/`, `python/tests/` | GoogleTest and pytest suites |
 | `examples/` | Quickstart programs in C++ and Python |
-| `benchmarks/` | Timing programs (`hodge_star_benchmark`) |
+| `benchmarks/` | Timing programs (`hodge_star_benchmark`, `derivative_benchmark`) |
 | `cmake/` | Template of the CMake package configuration (`DecLibConfig.cmake`) |
 | `docs/` | Sphinx documentation, the design document, Doxygen config |
 | `.github/workflows/` | CI (build and test) and docs (build and deploy) |
@@ -468,7 +525,7 @@ export Kokkos_DIR=$HOME/petsc/lib/cmake/Kokkos
 cmake -S . -B build -DCMAKE_CXX_COMPILER=mpicxx -DCMAKE_C_COMPILER=mpicc \
       -DDECLIB_BUILD_PYTHON=ON -DPython_EXECUTABLE=$(which python)
 cmake --build build -j
-PYTHONPATH=$HOME/petsc/lib ctest --test-dir build --output-on-failure
+PYTHONPATH=$HOME/petsc/lib ctest --test-dir build -j 4 --output-on-failure
 ```
 
 To use DecLib++ from another CMake project, install it and call

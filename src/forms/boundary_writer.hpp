@@ -10,6 +10,11 @@ struct FormBoundaryWriter {
     static void mark(Form& f) { f.mark_boundary_values_set(); }
     // The writer also wrote the cells beyond two or more walls (data of their own).
     static void mark_with_corners(Form& f) { f.mark_boundary_values_set(true); }
+    // The writer wrote the data part of a covector (the transpose of an
+    // operator that reads data) into the cells outside the domain of the
+    // local vector, copies included: sum the copies, give each the sum, and
+    // keep the result as it is (no derived corners).
+    static void mark_covector(Form& f) { f.mark_covector_data(); }
 };
 
 } // namespace declib::detail

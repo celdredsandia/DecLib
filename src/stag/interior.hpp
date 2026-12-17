@@ -409,7 +409,21 @@ struct IxGrid {
     // 1: the plans hold the derivatives of the face densities in alpha
     // instead of the frozen weights (recon_derivative() on pencils; on
     // blocks the derivative terms of block_side() and its variants).
+    // 2 and 3 (no limiter): the derivative of the weights lam(v) in the
+    // densities v of the slots, contracted with the densities w of the form
+    // `wform` (2: sum_m dlam_m/dv_k w_m over k, the weights of the derivative
+    // of lam(v) . w in v) or applied to them (3: sum_k dlam_m/dv_k w_k over m);
+    // see IxWeights. 4 and 5 (the same): the second derivative of the weights
+    // along the direction of the form `wdir`, contracted with `wform` (4) or
+    // applied to it (5). 6: the Hessian of the face density along `wdir`, as
+    // weights (the second derivative of mode 1). On blocks the weights are
+    // differentiated in their inputs (block_weight_modes()).
     int derivative = 0;
+    const Scalar* wform = nullptr; // ghosted local layout of alpha, bound per call
+    const Scalar* wdir = nullptr;  // ghosted local layout of alpha, bound per call (modes 4 and 5)
+    // Their exterior values (or null), read where the densities read exterior values (pencils).
+    const Scalar* wforme = nullptr;
+    const Scalar* wdire = nullptr;
     int block = 0;
     int blk_dir = 0; // 1: Dumbser-Kaeser directional candidates (ExtrusionStencil::Directional), 2: sectors (Sector)
     int blk_L = 0;
@@ -419,6 +433,48 @@ struct IxGrid {
     int blk_h1 = 0, blk_h2 = 0; // offsets in blk of the indicator matrices of levels 1 and 2
     const Scalar* blk = nullptr;
     const int* blk_off = nullptr;
+};
+
+// The weights a frozen application gives the densities at each face
+// (IxGrid::derivative): 0 the frozen weights lam(alpha_ref); 1 the
+// derivative in the form at alpha_ref, lam + (dlam)^T alpha_ref; 2 the
+// derivative of the weights contracted with `with`, (dlam)^T with, so that
+// the application to a direction d of alpha_ref is the derivative of the
+// frozen application to `with` in alpha_ref along d; 3 the derivative of the
+// weights along `with`, (dlam) with, applied to a form x: the same number with
+// the roles of x and `with` exchanged; 4 and 5 the same with the second
+// derivative of the weights along `dir`: 4 (d2lam[dir, .])^T with, so that
+// the application to a direction d is the second derivative of the frozen
+// application to `with` along dir and d; 5 (d2lam[dir, with]) applied to a
+// form x; 6 the derivative of mode 1 along `dir`, the Hessian of the face
+// densities in alpha_ref applied to dir (with the exterior values of
+// alpha_ref, as mode 1), as weights for x. With a face bound (pencils) the
+// weights are the bounded ones, and the modes differentiate the limiter and
+// the clip of the product correction too; modes 1, 4 and 6 then fold the
+// velocity coefficients into the weights (no per-sample form: apply_mixed()
+// and assemble_mixed() refuse them). No mode takes a mixing ratio, modes 2
+// to 6 no reference state. `with` and `dir` are read as the frozen applications read their
+// input: with their exterior values in the exterior layout (pencils).
+struct IxWeights {
+    int mode = 0;
+    const Form* with = nullptr;
+    const Form* dir = nullptr;
+};
+
+// The second derivatives of InteriorKernel::apply_side_derivative() (see
+// there).
+struct IxSideSecond {
+    enum Kind { None = 0, InSide = 1, AlongWeights = 2, ContractedWeights = 3 };
+    Kind kind = None;
+    const Form* sdot = nullptr; // InSide: the second direction in s
+    const Form* dir = nullptr;  // AlongWeights, ContractedWeights: the form in the omega space
+};
+
+// A term of the inflow part of the boundary fluxes (InteriorKernel::inflow_fluxes()): y[row] += v ae[col], both
+// local indices in the layout of the transported form.
+struct IxInflowTerm {
+    PetscInt row, col;
+    PetscScalar v;
 };
 
 class InteriorKernel {
@@ -441,20 +497,31 @@ public:
     // Matrix of alpha -> i_X alpha with the reconstruction weights frozen at
     // (X, alpha_ref), exterior values included; alpha_ref is ignored by the
     // centered reconstruction. Exterior values enter no entry; exterior_layout
-    // as for apply(). With derivative (no face bound or mixing ratio), the
-    // derivative in alpha at alpha_ref instead: the weights
-    // of each face density replaced by its derivative (IxGrid::derivative).
-    // The same for apply_frozen() and apply_transpose_in_form().
+    // as for apply(). With weights.mode 1 (no mixing ratio), the
+    // derivative in alpha at alpha_ref instead: the weights of each face
+    // density replaced by its derivative (IxGrid::derivative); modes 2 and 3
+    // as IxWeights. The same for apply_frozen() and apply_transpose_in_form().
+    // With Xdir, the upwind side from Xdir (with its exterior values) and the
+    // velocity from X without its exterior values (as make_plan() does), so
+    // that the result is linear in X too; `weights` as IxWeights.
     Mat assemble_in_form(const Form& X, const Form* alpha_ref, MatType type, bool exterior_layout = false,
-                         bool derivative = false) const;
+                         IxWeights weights = {}, const Form* Xdir = nullptr) const;
 
     // Matrix of X -> i_X alpha (centered reconstruction only), with the
     // exterior values of alpha and without those of X. With Xdir, any
-    // reconstruction: the derivative in X at Xdir of i_X alpha with the upwind
-    // side and the WENO weights frozen (from Xdir, with its exterior values,
-    // and alpha), plus for a smooth upwind switch the derivative of the
-    // switch (left out of the fourth-order product term).
+    // reconstruction: the derivative in the owned values of X at Xdir of
+    // i_X alpha with the upwind side and the WENO weights frozen (from Xdir,
+    // with its exterior values, and alpha), plus for a smooth upwind switch on
+    // pencil stencils the derivative of the switch at every target of the
+    // product correction (at the face itself on block stencils and with a
+    // mixing ratio; left out with a face bound or a mixing ratio's limiter).
+    // With a face bound, the derivative of its clip of the product correction
+    // in the side velocities (the active branch; bound_theta()).
+    // The velocity samples use the stencils of the value at Xdir: those with
+    // exterior values where Xdir has them (the exterior values held fixed).
     Mat assemble_in_vector(const Form& alpha, MatType type, const Form* Xdir = nullptr) const;
+    // Its matrix-free action x -> y, and apply_transpose_in_vector() its transpose.
+    void apply_in_vector(const Form& alpha, const Form& x, Form& y, const Form* Xdir = nullptr) const;
 
     // Boundary fluxes for alpha hosted on the dual complex on a grid with
     // non-periodic axes. A dual k-cell cut in half by the boundary has a
@@ -487,13 +554,17 @@ public:
     // assemble_boundary_closure() gives the matrix of that outflow part,
     // alpha -> d alpha.
     void add_boundary_fluxes(const Form& X, const Form& alpha, const Form& t, Form& y) const;
+    // The inflow part of add_boundary_fluxes() as a linear map of the exterior values of the form: out = the
+    // inflow pieces of the exterior values of `in` (owned values ignored); with transpose, the exterior part of
+    // the covector `in` (a form of alpha's space) into out, whose owned values are zero.
+    void inflow_fluxes(const Form& X, const Form& in, Form& out, bool transpose) const;
     void add_boundary_traces(const Form& X, const Form& alpha, Form& da) const;
     [[nodiscard]] Mat assemble_boundary_closure(const Form& X, bool trace, MatType type) const;
 
     // Matrix-free apply of the first matrix: y = A x, with the reconstruction
     // weights frozen at (X, alpha_ref); exterior_layout as for apply().
     void apply_frozen(const Form& X, const Form* alpha_ref, const Form& x, Form& y,
-                      bool exterior_layout = false, bool derivative = false) const;
+                      bool exterior_layout = false, IxWeights weights = {}, const Form* Xdir = nullptr) const;
 
     // Matrix-free transposes of the two matrices above: x = A^T y, computed
     // by scattering the same entries with atomics and summing the ghost
@@ -503,8 +574,69 @@ public:
     // X the input z.
     void apply_transpose_in_form(const Form& X, const Form* alpha_ref, const Form& y, Form& x,
                                  bool exterior_layout = false, const Form* Xdir = nullptr,
-                                 bool derivative = false) const;
-    void apply_transpose_in_vector(const Form& alpha, const Form& y, Form& x) const;
+                                 IxWeights weights = {}) const;
+    void apply_transpose_in_vector(const Form& alpha, const Form& y, Form& x, const Form* Xdir = nullptr) const;
+
+    // The derivative in the upwind side s of the frozen application
+    // E(s, omega; w, beta) = apply_frozen(w, &omega, beta, ., false, {}, &s)
+    // under a smooth upwind switch, on pencil stencils (no mixing ratio or
+    // reference state; with a face bound only the sign switch, and the term
+    // of its clip of the product correction, bound_side_term()):
+    //   D_s E[sdot] = sum_r cf_r(w) (dlam_r . beta_r) Du_r[sdot],
+    // over the targets r of the product correction, with cf_r = sum_q C[q][r]
+    // u_q(w), dlam_r = theta'(u_r) (lam_left - lam_right) the derivative of the
+    // weights in the side velocity u_r of target r (read from s with its
+    // exterior values) and Du_r its derivative in the owned values of s. It
+    // is linear in w, beta and sdot; the modes give it and its transposes:
+    //   Forward: out (range) = D_s E[sdot], from w, beta, sdot;
+    //   TransposeSide: out (vector space) = (D_s E)^T y, from w, beta, y;
+    //   TransposeVelocity: out (vector space), the transpose in w, from beta, y, sdot;
+    //   TransposeForm: out (form space), the transpose in beta, from w, y, sdot.
+    // Zero under the sign switch (away from u = 0).
+    // `second` gives the second derivatives in (s, s) and (s, omega) the
+    // same way, with dlam_r replaced by (SideSecond::kind):
+    //   InSide: theta''(u_r) (lam_left - lam_right), the product with
+    //     Du_r[SideSecond::sdot] as a further factor (D_s D_s E[sdot, sdot2]);
+    //   AlongWeights: theta'(u_r) (dlam_left - dlam_right)[o], the
+    //     derivative of the weights in omega along o = SideSecond::dir
+    //     (D_omega D_s E[sdot, o]);
+    //   ContractedWeights: theta'(u_r) (dlam_left - dlam_right)^T c with
+    //     c = SideSecond::dir (in place of beta), whose product with a form is
+    //     the one along that form, for TransposeForm into the omega space.
+    enum class Side { Forward, TransposeSide, TransposeVelocity, TransposeForm };
+    using SideSecond = IxSideSecond;
+    void apply_side_derivative(Side mode, const Form& s, const Form& omega, const Form* w, const Form* beta,
+                               const Form* y, const Form* sdot, Form& out, SideSecond second = {}) const;
+
+    // The derivatives of the frozen application with a limiter (a mixing ratio whose carrier is the form rho, in
+    // place of the kernel's carrier, on pencil or block stencils; a face bound on block stencils, rho null),
+    // without a reference state; pencils take the fourth-order product correction at most. With
+    // E(s, omega, rho; w, beta) = apply_frozen(w, &omega, beta, ., false, {}, &s), the carrier being rho, the
+    // scalar
+    //   Psi(y, w, beta; s, omega, rho) = <y, E(s, omega, rho; w, beta)>
+    // is linear in each of y, w and beta (the linear slots) and nonlinear in s, omega and rho (the nonlinear
+    // slots; s through the clips of the product correction only, under the sign switch). LimitedSpec::out names
+    // the slot of the output: a linear slot gives the derivative of Psi along the ndir (at most two) directions
+    // dir[k] in the nonlinear slots dslot[k], as its gradient in that slot (y: one number per face, in the range;
+    // w: the vector space; beta: the form space), the other two linear slots holding forms; a nonlinear slot
+    // gives the gradient in it (s: the vector space, through the velocity samples with s's exterior values;
+    // omega and rho: the form space) of the derivative along at most one direction, the three linear slots
+    // holding forms. The derivatives are those of the active branch (upwind sides, clips, the bounds of the ratio
+    // interval) in the owned values; the exterior values of s, omega and rho are data, beta's are not read. Every
+    // first and second derivative of E and of its transposes in w and beta is one of these.
+    struct LimitedSpec {
+        int out = 0;                    // 0 y, 1 w, 2 beta, 3 s, 4 omega, 5 rho
+        const Form* y = nullptr;        // the linear slots (the output's is unused)
+        const Form* w = nullptr;
+        const Form* beta = nullptr;
+        int ndir = 0;                   // the directions in nonlinear slots
+        int dslot[2] = {3, 3};
+        const Form* dir[2] = {nullptr, nullptr};
+    };
+    void apply_limited_derivative(const Form& s, const Form& omega, const Form* rho, const LimitedSpec& spec,
+                                  Form& out) const;
+    // A copy of the kernel whose mixing ratio reads `carrier`.
+    [[nodiscard]] InteriorKernel with_carrier(const Form* carrier) const;
 
     // The mixed operator alpha -> A(alpha)^T c, with A(alpha) the operator
     // z -> i_z alpha whose reconstruction is frozen: the upwind side chosen
@@ -521,10 +653,32 @@ public:
     // data; its transpose is apply_transpose_in_form(z, &alpha_ref, c, x,
     // false, &Xdir).
     void apply_mixed(const Form& Xdir, const Form& alpha_ref, const Form& alpha, const Form& c, Form& z,
-                     bool alpha_exterior = false) const;
-    [[nodiscard]] Mat assemble_mixed(const Form& Xdir, const Form& alpha_ref, const Form& c, MatType type) const;
+                     bool alpha_exterior = false, IxWeights weights = {}) const;
+    [[nodiscard]] Mat assemble_mixed(const Form& Xdir, const Form& alpha_ref, const Form& c, MatType type,
+                                     IxWeights weights = {}) const;
+
+    // The epsilon of EpsilonScale::DomainMean as a function of the form alpha the weights read, for its chain
+    // rule (InteriorProduct::frozen_extrusion()): eps_bc(alpha) = eps s_bc(alpha) + floor per axis b and fiber
+    // component c, s_bc the mean over the pairs of neighbouring cells along b of the squared difference of the
+    // densities of component c (grid_for()).
+    //   epsilon_chain(): true if eps is scaled by the domain mean on pencils, and every output reads one (b, c)
+    //     (one direction per target, as for n-forms);
+    //   epsilon_values(): eps_bc(alpha), as the reconstructions read it;
+    //   epsilon_pairs(): eps (2 / n_b) sum_pairs diff_c(a) diff_c(v) per (b, c), so that the derivative of eps_bc
+    //     at a along v is epsilon_pairs(a, v) and its second derivative along (v, u) epsilon_pairs(v, u);
+    //   epsilon_gradient(): the gradient of v -> epsilon_pairs(a, v)[b][c] in the form space (global vector);
+    //   epsilon_mask(): 1 on the outputs that read eps_bc, 0 elsewhere (the range).
+    using EpsilonTable = Real[3][stag::detail::max_components];
+    [[nodiscard]] bool epsilon_chain() const noexcept;
+    void epsilon_values(const Form& alpha, EpsilonTable& out) const;
+    void epsilon_pairs(const Form& a, const Form& v, EpsilonTable& out) const;
+    void epsilon_gradient(const Form& a, int b, int c, Form& out) const;
+    void epsilon_mask(int b, int c, Form& out) const;
+    [[nodiscard]] int components() const noexcept { return grid_.ncomp; }
 
 private:
+    // The sums over the pairs of epsilon_pairs() (acc[b * mc + c]) and their number per axis (acc[3 * mc + b]).
+    void pair_sums(const Form& a, const Form& v, PetscReal* acc) const;
     // The grid with `range` set from alpha (WENO reconstructions only), and
     // the WENO scales of the carrier and the ratio with a carrier.
     IxGrid grid_for(const Form* alpha) const;
@@ -533,9 +687,10 @@ private:
     // for traces the outer-part correction to extloc. `data` holds the
     // exterior values read (alpha's for fluxes, the traced form's for
     // traces), or is null.
+    // With `inflow`, the inflow values are recorded there as terms (yloc[row] += v ae[col]) instead.
     void boundary_walk(const Form& X, bool trace, const Form* data, std::vector<PetscInt>& ri,
                        std::vector<PetscInt>& ci, std::vector<PetscScalar>& v, PetscScalar* yloc,
-                       PetscScalar* extloc) const;
+                       PetscScalar* extloc, std::vector<IxInflowTerm>* inflow = nullptr) const;
 
     IxGrid grid_;
     std::vector<IxGroup> groups_;

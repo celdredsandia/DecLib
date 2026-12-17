@@ -322,6 +322,21 @@ public:
     [[nodiscard]] Form operator()(const Form& F, const Form& rho) const;
 
     /**
+     * @brief \f$X = F / \bar\rho\f$ as a node of an expression graph in both arguments.
+     *
+     * Its values are those of apply(). It is linear in \f$F\f$ and its
+     * first and second derivatives in \f$(F, \rho)\f$ are exact (both
+     * orders: \f$\bar\rho\f$ is linear in \f$\rho\f$, and \f$X\f$ is
+     * \f$F / \bar\rho\f$ minus the product correction, a rational function
+     * of the face densities). The stencils are those of apply() at the
+     * point. Natural data and exterior values of \f$F\f$ and \f$\rho\f$
+     * are data: the derivatives hold them fixed (the result's exterior
+     * values, made from them, are data too).
+     * @throws TypeError if @p F is not in flux_space() or @p rho not in density_space().
+     */
+    [[nodiscard]] Expr operator()(const Expr& F, const Expr& rho) const;
+
+    /**
      * @brief The derivative \f$\delta\rho \mapsto \partial X / \partial \rho\; \delta\rho\f$ at
      *        \f$(F, \rho)\f$, a linear operator from density_space() to flux_space().
      *
@@ -336,6 +351,7 @@ private:
     void apply4(const Form& F, const Form& rho, Form& X) const;
     void sync_one(const Form& rho) const;
     friend class DensityJacobian;
+    friend class DensityVelocityTerms;
     [[nodiscard]] Mat assemble_jacobian(const Form& F, const Form& rho, MatType type) const;
 
     SpacePtr flux_, density_;
@@ -414,7 +430,7 @@ struct LieOptions {
  * \f$\beta \mapsto d\, \partial_\alpha i_X \beta + \partial_{d\alpha} i_X\, d\beta\f$
  * (InteriorProduct::derivative_in_form() in both terms) when the scheme is
  * differentiable in the form (InteriorScheme::is_differentiable_in_form():
- * centered, upwind, and on pencils the WENO, smooth-cutoff TENO and
+ * centered, upwind, and the WENO, smooth-cutoff TENO and (on pencils)
  * adaptive-order families with a fixed epsilon), so that Newton's method
  * converges quadratically. Otherwise it is the Picard linearization: the
  * reconstruction frozen at \f$\alpha\f$ in both terms,
@@ -588,9 +604,32 @@ public:
     ///        not change it, unless a limiter reads it (FaceBound with an offset reference, bounds of a ratio
     ///        reference): false.
     [[nodiscard]] bool has_exact_jacobian() const noexcept override;
+    /// @brief True when the exact or active-branch Jacobian is dense once assembled (an interior product with
+    ///        the domain-mean epsilon, InteriorProduct::has_dense_jacobian_right()); approximate_jacobian()
+    ///        stays sparse.
+    [[nodiscard]] bool has_dense_jacobian() const noexcept override;
     /// @brief The Picard linearization at @p alpha (reconstruction frozen at @p alpha), also when jacobian() is
     ///        exact: the cheaper operator for Picard iterations and preconditioners. Holds @p alpha by reference.
     [[nodiscard]] OpPtr approximate_jacobian(const Form& alpha) const override;
+    /// @brief True when the graph has exact or active-branch derivatives (ComposedOperator::derivative_quality()
+    ///        Exact or Piecewise) and no limiter reads a reference state: the piecewise-smooth schemes (sharp
+    ///        TENO, limiters, MP5, PPM, THINC-BVD) through InteriorProduct::derivative_in_form().
+    [[nodiscard]] bool has_piecewise_jacobian() const noexcept override;
+    /// @brief jacobian() with Linearization::Piecewise: the derivative of the active branch. Holds @p alpha by
+    ///        reference. @throws TypeError if has_piecewise_jacobian() is false.
+    [[nodiscard]] OpPtr piecewise_jacobian(const Form& alpha) const override;
+    /// @brief The graph's ComposedOperator::derivative_quality(), DerivativeQuality::Approximate at best when a
+    ///        limiter reads a reference state.
+    [[nodiscard]] DerivativeQuality differentiability(int order = 1) const noexcept override;
+
+    /// @brief True when differentiability() of order 2 is DerivativeQuality::Exact or DerivativeQuality::Piecewise:
+    ///        the schemes linear in the form (centered, upwind with the sign switch), whose second derivative in
+    ///        the form is zero.
+    [[nodiscard]] bool has_second_derivative() const noexcept override;
+    /// @brief \f$D^2 L(\alpha)[v_1, v_2]\f$ from composed() (ComposedOperator::apply_second_derivative()).
+    void apply_second_derivative(const Form& alpha, const Form& v1, const Form& v2, Form& y) const override;
+    /// @brief \f$(D^2 L(\alpha)[v])^T w\f$ from composed() (ComposedOperator::apply_second_derivative_transpose()).
+    void apply_second_derivative_transpose(const Form& alpha, const Form& v, const Form& w, Form& z) const override;
 
     /// @brief \f$J(\alpha) v\f$ by a forward sweep of composed().
     void apply_jacobian(const Form& alpha, const Form& v, Form& y) const override;
@@ -642,6 +681,15 @@ public:
      */
     [[nodiscard]] const ComposedOperator& composed() const noexcept;
 
+    /// @brief True: the transport reads natural boundary data and exterior values (inflow data).
+    [[nodiscard]] bool reads_data() const noexcept override { return true; }
+    /// @brief Whether the composed operator writes data of its result (composed()).
+    [[nodiscard]] bool writes_data() const noexcept override;
+    /// @brief Whether the Jacobians carry the data of their direction and the transposes return the data part of
+    ///        the covector: where every node of composed() that reads data does (the interior product on pencil
+    ///        stencils without a mixing ratio, reference state or face bound, see
+    ///        InteriorProduct::has_data_derivative()).
+    [[nodiscard]] bool has_data_derivative() const noexcept override;
     [[nodiscard]] std::string name() const override;
 
 private:
@@ -650,6 +698,8 @@ private:
     void refresh_velocity() const;
     void refresh_reference() const;
     [[nodiscard]] Linearization kind() const noexcept;
+    [[nodiscard]] Linearization second_kind() const noexcept;
+    [[nodiscard]] bool limited_by_reference() const noexcept;
 
     const Form* X_;
     LieOptions options_;

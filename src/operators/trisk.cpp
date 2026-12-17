@@ -510,6 +510,10 @@ void TriskW::apply_transpose(const Form& y, Form& x) const
 {
     check_args(x, y);
     DECLIB_PETSC(MatMultTranspose(mat_, y.global_vec(), x.global_vec()));
+    if (slots_)
+        detail::slot_lift_transpose(slot_row_, slot_col_, slot_w_, y, x);
+    else
+        x.clear_data();
 }
 
 Mat TriskW::assemble(MatType type) const
@@ -678,6 +682,20 @@ void KineticEnergy::apply_jacobian_transpose(const Form& x, const Form& w, Form&
             DECLIB_PETSC(VecCopy(r.global_vec(), t.global_vec()));
         DECLIB_PETSC(VecAXPY(z.global_vec(), term.weight, t.global_vec()));
     }
+}
+
+DerivativeQuality KineticEnergy::differentiability(int) const noexcept { return DerivativeQuality::Exact; }
+
+void KineticEnergy::apply_second_derivative(const Form& x, const Form& v1, const Form& v2, Form& y) const
+{
+    detail::require_form(x, domain(), name(), "point");
+    apply_jacobian(v2, v1, y);
+}
+
+void KineticEnergy::apply_second_derivative_transpose(const Form& x, const Form& v, const Form& w, Form& z) const
+{
+    detail::require_form(x, domain(), name(), "point");
+    apply_jacobian_transpose(v, w, z);
 }
 
 OpPtr KineticEnergy::jacobian(const Form& x) const

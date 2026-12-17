@@ -1406,6 +1406,63 @@ averaged over the primal cells each box overlaps, weighted by volume
 (:cpp:func:`declib::Material::from_cells`). The inverse direction inverts
 the star of the reciprocal material.
 
+.. _metric-averaged-dual-side:
+
+**Metric on the dual side.** ``HodgeOptions::sparse_from[k] = Complex::Dual``
+makes the direction from the dual cells of the pair of primal
+:math:`k`-cells the sparse one (the stencil above with the dual cells as
+sources), and the direction from primal :math:`k`-forms the CG solve. It is
+the second-order counterpart of the
+:ref:`collocation star's dual side <collocation-dual-side>` and uses the
+same option; nothing else changes (inverse, materials, ``mass()``,
+``codifferential()`` and ``hodge_laplacian()`` follow the sparse side). The
+positivity check tests the matrix of the side that is built, and the two
+sides tolerate different skew. On a periodic 8-cell grid sheared by
+:math:`x_0 \mathrel{+}= a \sin 2\pi\xi_1` (2D) the primal side is refused
+from :math:`a = 0.6` (grid lines meeting at 18 degrees still pass) and the
+dual side from :math:`a = 0.9` (11 degrees); with
+:math:`x_0 \mathrel{+}= a(\sin 2\pi\xi_1 + \sin 2\pi\xi_2)`,
+:math:`x_1 \mathrel{+}= a \sin 2\pi\xi_2` (3D) the stars whose sources are
+faces (dual faces for the pair of edges, primal faces for the pair of
+faces) are refused from :math:`a = 0.4`, those whose sources are edges from
+0.3 (primal) and 0.35 (dual). The Hodge Laplacian with every star on the
+dual side converges as with the primal side, with the hosts swapped
+(1.75-1.98 in 1D and 2D, 1.59-1.95 in 3D, 16 to 32 cells on the periodic
+perturbed maps).
+
+Unlike the collocation star, this star keeps Maxwell energy-exact with
+walls when one pair is on each side: with :math:`E = \tilde\star D` (the
+pair of primal 1-cells on the dual side, explicit from :math:`D`) and
+:math:`H = \star B` (the pair of primal 2-cells on the primal side), both
+applied directions are sparse, and with perfectly conducting walls
+(:math:`E = 0` on the wall edges, :math:`D` removed on their dual cells)
+the semi-discrete energy :math:`\tfrac12(\langle D, E\rangle + \langle B, H\rangle)`
+is conserved to round-off in 2D and 3D: the stencil never reads boundary
+data, so the dual side is symmetric on all the cells that are kept. In the
+unit square on the perturbed map (:math:`\epsilon = 0.04`) the largest
+error of the first five cavity eigenvalues falls
+:math:`3.8\cdot 10^{-2}`, :math:`6.3\cdot 10^{-3}`, :math:`1.8\cdot 10^{-3}`
+at 16, 32 and 64 cells (primal side with the CG solve:
+:math:`5.7\cdot 10^{-2}`, :math:`1.4\cdot 10^{-2}`, :math:`3.6\cdot 10^{-3}`),
+though single modes converge less regularly than on the primal side (the
+:math:`2\pi^2` mode: :math:`3.1`, :math:`2.9`, :math:`1.8\cdot 10^{-3}`).
+The stars themselves are first order at the walls on such a map, from
+either side (0.94-0.99 for 2D 1-forms).
+
+.. code-block:: cpp
+
+   HodgeOptions h = HodgeOptions::metric_averaged();
+   h.sparse_from[1] = Complex::Dual;                             // E = star~ D, sparse
+   auto V1 = M->space(1, Orientation::Straight);
+   auto to_E = HodgeStar::create(V1->dual_space(), h);
+   auto to_H = HodgeStar::create(M->space(2, Orientation::Straight), h);   // H = star B, sparse
+
+.. code-block:: python
+
+   h = dl.HodgeOptions.metric_averaged()
+   h.sparse_from = (None, dl.Complex.DUAL, None, None)
+   to_E = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT).dual_space(), h)
+
 **Accuracy** (``test_metric_averaged_star.cpp``, max norm, 8 to 16 cells per
 axis in 2D, 12 to 24 for the periodic 3D map, 6 to 12 on the 3D annulus).
 The star of the de Rham map against the de Rham map of the continuum star
@@ -1567,8 +1624,9 @@ polynomial. The CG solves use ``HodgeOptions::inverse_solver``, as for the
 Galerkin star. ``assemble()`` of the ``CrossPaired`` star throws
 ``TypeError``; its sparse pieces are ``mass()`` (the ``Mass`` star) and
 ``cross_pairing()`` (:math:`P`, from the primal-hosted space to the
-dual-hosted one). The metric is always on the primal side:
-``HodgeOptions::sparse_from`` set to ``Complex::Dual`` throws.
+dual-hosted one). By default the metric is on the primal side;
+``HodgeOptions::sparse_from`` set to ``Complex::Dual`` puts it on the dual
+side of that pair (:ref:`metric on the dual side <collocation-dual-side>`).
 
 **What both sides hold.** With ``CrossPaired`` both complexes hold cell
 integrals: the star of the de Rham map of :math:`\alpha` is the de Rham map
@@ -1877,6 +1935,204 @@ at
 
 (the three stencils agree in 2D, where a face carries one component).
 
+.. _collocation-dual-side:
+
+**Metric on the dual side.** A scheme seldom needs both directions of a
+star cheaply. Maxwell's equations in 3D apply straight 2-forms to twisted
+1-forms (:math:`H = \star B`) and twisted 2-forms to straight 1-forms
+(:math:`E = \star^{-1} D`); with the metric on the primal side the second is
+a CG solve. ``HodgeOptions::sparse_from[k_s] = Complex::Dual`` puts the
+metric of the pair of primal :math:`k_s`-cells on the dual side, so the
+explicit direction starts from the dual complex. The construction is the
+one above with the complexes swapped. For the dual cochain of component
+:math:`A` (dual cells spanning the axes not in :math:`A`):
+
+.. math::
+
+   \tilde G = \prod_{b \notin A} \tilde S_b / h_b, \qquad
+   \tilde\kappa = \kappa^{-1} \text{ (at each point)}, \qquad
+   \tilde\star = (-1)^{k(n-k)} \prod_{a \in A} h_a S_{\mathrm{int},a}^{-1}\, E^T\, \tilde T\, \tilde G ,
+
+where :math:`\tilde T` is the ``Averaged`` stencil of :math:`\tilde\kappa`,
+:math:`E^T` keeps the points off the walls and :math:`S_{\mathrm{int}}` is
+the square block of interior rows of :math:`S` (:math:`D` on periodic axes).
+Like the pairing solve of the primal side, :math:`S_{\mathrm{int}}^{-1}` is
+a fixed Chebyshev polynomial (14, 20, 28 and 57 terms for ``UniformPrimal``
+4, 6 and ``UniformDual`` 4, 6, from the tables; 12 and 13 on periodic
+axes), so the star from dual forms is explicit and exactly linear. Its mass
+matrix is :math:`\tilde M = \tilde G^T (H \tilde T) \tilde G` on the dual
+cochains, and
+
+.. math::
+
+   P\,\tilde\star = \tilde s\,\tilde M \quad \text{exactly},
+
+with :math:`\tilde s` the signs of the dual source cells: the star is
+symmetric positive definite in the cross pairing,
+:math:`\langle \tilde\alpha, \tilde\star\tilde\beta \rangle_P = \tilde\alpha^T \tilde M \tilde\beta`.
+The table of variants becomes
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 40 40
+
+   * - Variant
+     - From dual :math:`(n-k)`-forms
+     - From primal :math:`k`-forms
+   * - ``CrossPaired``
+     - :math:`\tilde\star`: point values, then the polynomial solves (explicit)
+     - :math:`(-1)^{k(n-k)}\,\tilde M^{-1} \tilde s\, P`: the pairing, then CG with :math:`\tilde M`
+   * - ``Mass``
+     - :math:`\tilde s\,\tilde M`, sparse (assemblable)
+     - :math:`(-1)^{k(n-k)}\,\tilde M^{-1} \tilde s`, CG with :math:`\tilde M`
+
+``mass()``, ``cross_pairing()``, :cpp:class:`declib::CrossPairing` and
+:cpp:class:`declib::InnerProduct` (now on the dual-hosted space, the mass
+matrix of the dual side; on the primal-hosted space it throws) follow, and
+``codifferential()`` and ``hodge_laplacian()`` use :math:`\tilde M` where
+the primal side used :math:`M` (one CG solve on dual-hosted forms, nested
+stars on primal-hosted ones). Without cross terms in the metric (1D,
+:math:`k = 0, n`, rectilinear grids and orthogonal maps) the two sides are
+the same operator, since the stencils are diagonal and
+:math:`\tilde\kappa = 1/\kappa`; with cross terms the two stars of a pair
+agree to the order. Scalar materials follow the rule of the primal side: the
+star from dual forms with :math:`1/w` inverts the star from primal forms
+with :math:`w`, and so do tensor materials (with the matrix inverse
+:math:`K^{-1}`, through the proxies of the primal side).
+``MetricStencil::Collocated`` and ``MetricStencil::Split`` build
+:math:`\tilde T` from :math:`\tilde\kappa` exactly as :math:`T` from
+:math:`\kappa`: on the wavy shears where ``Averaged`` is refused (from
+either side) they stay positive (smallest scaled eigenvalue 8e-3 to 1e-2
+in 2D, 9e-4 in 3D), and they converge at the order (2D 1-forms on the
+perturbed map: 3.71-3.90 and 5.81-5.89 periodic, 1.94-2.43 and 2.68-2.85
+with walls, Helmholtz 3.90-3.93 and 5.86-5.88; smooth full and diagonal
+tensors 3.60-3.92 and 5.84-5.92; ``tests/test_collocation_metric.cpp``
+runs every check of the stencils and tensors on both sides).
+
+With walls, :math:`\tilde G` also has rows at the wall points along
+:math:`A`, whose inputs are the natural data of the dual argument (the
+boundary dual cells in the wall), and the cross terms of :math:`\tilde T`
+read them at the points next to a wall: the star from dual forms reads the
+natural data of its argument, and the star from primal forms those of its
+result (``y = s(x)`` solves for the interior of ``y`` given its data; zero
+data are a homogeneous natural condition). On rectilinear grids, in 1D and
+for :math:`k = 0, n` nothing is read. Data come from
+``Form::set_boundary_values(region, omega, kind, options)``. The wall rows
+are of order 2 and 3, as on the primal side. One property is lost:
+:math:`P\,\tilde\star = \tilde s\,\tilde M` holds with the interior rows of
+the pairing only, while the wall points of the summation-by-parts norm
+carry weight. A scheme that keeps one pair on each side and needs the
+adjointness of :math:`d` and :math:`\tilde d` through the full pairing, such
+as Maxwell with :math:`H` on the primal side and :math:`E` on the dual
+side, is energy-exact on periodic grids but not with walls at orders 4 and
+6 (its discrete operator has complex eigenvalues; the eigenvalues still
+converge at 2.1 to 2.9). Summation-by-parts tables with zero wall weight
+restore the energy but make the eigenvalues first order, so they are not
+offered (see ``tools/studies/cross-paired-collocation/FINDINGS.md``,
+section 7). At order 2 the metric-averaged star has no such limit
+(:ref:`its dual side <metric-averaged-dual-side>`).
+
+Measured (``tests/test_collocation_dual.cpp``, max norm, relative errors,
+the perturbed maps above):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 52 24 24
+
+   * - Problem
+     - order 4
+     - order 6
+   * - Star of the de Rham map, every degree, both directions, periodic, 1D and 2D (16 to 32 and 24 to 48 cells)
+     - 3.71-3.97
+     - 5.81-5.92
+   * - Same with walls, both layouts (32 to 64 and 48 to 96 cells; from primal forms with the data of the result)
+     - 1.87-2.40
+     - 2.40-3.17
+   * - Difference to the primal-side star, 2D 1-forms, periodic
+     - 3.60-3.87
+     - 5.72-5.80
+   * - Hodge Laplacian of the de Rham map, every degree, both hosts, periodic, 1D and 2D
+     - 3.48-3.93
+     - 5.58-5.92
+   * - :math:`(\Delta + 1) u = f` with walls (natural conditions), primal-hosted 0-forms, 1D and 2D
+     - 3.08-4.00
+     - 3.67-4.03
+   * - Same for the 1-forms :math:`u = d\phi`, 1D and 2D
+     - 1.89-2.93
+     - 2.75-3.03
+
+.. code-block:: cpp
+
+   HodgeOptions hd = HodgeOptions::collocation(4);
+   hd.sparse_from[1] = Complex::Dual;                            // the pair of primal 1-cells
+   auto E = M->space(1, Orientation::Straight);                  // in 3D: E primal, D dual 2-forms
+   auto to_E = HodgeStar::create(E->dual_space(), hd);           // D -> E, explicit
+   auto to_D = HodgeStar::create(E, hd);                         // E -> D, CG with M~
+
+.. code-block:: python
+
+   hd = dl.HodgeOptions.collocation(4)
+   hd.sparse_from = (None, dl.Complex.DUAL, None, None)
+   E = M.space(1, dl.Orientation.STRAIGHT)
+   to_E = dl.HodgeStar(E.dual_space(), hd)
+
+**Maxwell with explicit stars.** With the metric of the pair of primal
+1-cells on the dual side and that of the pair of 2-cells on the primal
+side, both stars a Maxwell step applies are explicit: :math:`H = \star B`
+and :math:`E = \tilde\star D`. Both are symmetric positive definite in the
+cross pairing, and :math:`\tilde d` is the adjoint of :math:`d` there up
+to :math:`(-1)^{n+1}`, so with :math:`\dot B = -dE` and
+:math:`\dot D = (-1)^{n+1}\tilde d H` the energy
+:math:`\tfrac12\langle D, E\rangle_P + \tfrac12\langle B, H\rangle_P` is
+exact on periodic grids, and leapfrog
+(:math:`B` at half steps) conserves
+:math:`\langle D^m, E^m\rangle_P + \langle B^{m-1/2}, H^{m+1/2}\rangle_P`
+to round-off with no Krylov solve in a step
+(``CollocationDual.MaxwellLeapfrog``: :math:`10^{-14}` over a period on
+the perturbed maps; a standing wave converges at 3.68 and 5.77 in 2D and
+3.59 in 3D at order 4). The cavity eigenvalues of the periodic 2D map
+converge at 4.11 and 5.72 (the eight lowest, 8 to 16 and 12 to 24 cells,
+``python/tests/test_declib.py``). With walls this holds at order 2 only
+(:ref:`metric-averaged star on the dual side <metric-averaged-dual-side>`),
+for the reason given above.
+:download:`examples/collocation_maxwell.cpp <../../examples/collocation_maxwell.cpp>`
+(and :download:`collocation_maxwell.py <../../examples/collocation_maxwell.py>`)
+runs one period of a standing wave on the perturbed periodic cube with
+either side for the 1-cells, and a perfectly conducting cavity at order 2
+with the metric-averaged star. Time per leapfrog step on one core
+(optimized build), against the metric on the primal side, whose step is
+a CG solve with :math:`M_1` (Jacobi) and the same stars otherwise:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 22 22 22
+
+   * - Grid, order
+     - dual side for 1-cells
+     - primal side (CG)
+     - error of :math:`E` (max, dual / primal)
+   * - :math:`12^3`, order 4
+     - 0.001 s
+     - 0.004 s
+     - 2.5e-3 / 2.9e-3
+   * - :math:`16^3`, order 4
+     - 0.003 s
+     - 0.011 s
+     - 8.3e-4 / 1.1e-3
+   * - :math:`24^3`, order 4
+     - 0.011 s
+     - 0.038 s
+     - 1.8e-4 / 2.4e-4
+   * - :math:`16^3`, order 6
+     - 0.007 s
+     - 0.026 s
+     - 1.4e-4 / 1.8e-4
+
+.. literalinclude:: ../../examples/collocation_maxwell.cpp
+   :language: cpp
+   :start-at: for (int m = 0; m < steps; ++m) {
+   :end-before: const auto t1 = std::chrono::steady_clock::now();
+
 .. code-block:: cpp
 
    const HodgeOptions h = HodgeOptions::collocation(4);          // cross paired, averaged stencil
@@ -2072,6 +2328,63 @@ reads one back from a :cpp:class:`declib::CheckpointFile`.
    s1 = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), material=eps)
    L = dl.hodge_laplacian(M.space(1, dl.Orientation.STRAIGHT), materials={1: eps})
    kappa = dl.Material.from_cells(M.geometry, lambda x, y: 1.0 if x < 0.5 else 10.0)
+
+**Coefficients as inputs.** :cpp:class:`declib::MaterialHodgeStar` is the
+diagonal star with its coefficient as the first input of an expression graph
+node, :math:`(c, x) \mapsto \star_{w(c)} x`, so that a material can be
+differentiated, as in parameter estimation, sensitivities and
+PDE-constrained optimization. The coefficient :math:`c` is a 0-form on the
+mesh of the star, read as :cpp:func:`declib::Material::from_form` reads it
+(piecewise constant per primal :math:`n`-cell when hosted on the dual
+complex, multilinear when hosted on the primal complex), scalar or valued in
+a trivial bundle of rank :math:`n` for a diagonal tensor. The node computes
+
+.. math::
+
+   y_\sigma = \bar w_\sigma(c)\, (\star x)_\sigma,
+
+with :math:`\star` the star without a material and :math:`\bar w_\sigma(c)`
+the diamond average of the pair (every ``CoefficientAverage``, series and
+reading; :math:`1/\bar w_\sigma` with ``reciprocal``), the same values as the
+star of ``Material::from_form(geometry, c)``. The weights are written as
+explicit functions of the coefficient's values: for each owned pair, the
+quadrature samples of its diamond, their weights (times :math:`|\det J|` on a
+mapped geometry) and the coefficient values each sample interpolates. Forward
+dual numbers then give the directional derivative :math:`d\bar w[\delta c]`,
+the gradient of every pair weight (for the transposes) and second
+derivatives. The node is linear in :math:`x`, linear in :math:`c` for the
+point and arithmetic averages without ``reciprocal`` (then bilinear), and
+rational in the coefficient's values otherwise. Its derivatives in both
+inputs are exact, with matrix-free transposes and assembled matrices, and so
+are the second derivatives of every pair:
+
+.. math::
+
+   \partial_c^2 y[v, u] = d^2 \bar w[v, u] \odot \star x, \qquad
+   \partial_c \partial_x y[v, u] = d \bar w[v] \odot \star u, \qquad
+   \partial_x^2 y = 0.
+
+:cpp:func:`declib::material_mass` gives the mass :math:`V \to V^*` with the
+coefficient as an input (the star itself for the diagonal scheme). The node
+takes rectilinear and orthogonal mapped geometries and
+``HodgeScheme::Diagonal`` only; a full tensor is not an input (build a fixed
+one with ``Material::from_form``). Positivity of the coefficient is checked
+only where an average divides by it (harmonic, layered, reciprocal).
+
+.. code-block:: cpp
+
+   const auto C = M->space(0, Orientation::Twisted);   // straight_on_primal: one value per cell
+   const auto S = MaterialHodgeStar::create(M->space(1, Orientation::Straight), C);
+   const Expr c = Expr::argument(C, "c"), E = Expr::argument(S->input(1), "E");
+   const auto G = ComposedOperator::create({(*S)({c, E})}, {c, E}, "D = eps(c) E");
+   // G->tangent_operator(), G->adjoint_operator() and G->second_order_adjoint_operator() include c.
+
+.. code-block:: python
+
+   C = M.space(0, dl.Orientation.TWISTED)
+   S = dl.MaterialHodgeStar(M.space(1, dl.Orientation.STRAIGHT), C, average=dl.CoefficientAverage.HARMONIC)
+   c, E = dl.Expr.argument(C, "c"), dl.Expr.argument(S.domain, "E")
+   G = dl.ComposedOperator(S(c, E), [c, E])
 
 The boundary star :cpp:class:`declib::BoundaryHodgeStar` has no material
 version yet.

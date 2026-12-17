@@ -1,11 +1,13 @@
 #include "solvers/common.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <vector>
 
 #include "declib/core/error.hpp"
 #include "declib/operators/essential.hpp"
 #include "declib/operators/linear_operator.hpp"
+#include "detail/coloring.hpp"
 #include "detail/petsc.hpp"
 
 // PETSc's error macros call PetscError unqualified; the callbacks live
@@ -151,13 +153,75 @@ Mat assemble_op(const MultiOperator& A, const std::string& type)
     return M;
 }
 
-void refill(const MultiOperator& A, Mat M, const std::string& type)
+bool refill(const MultiOperator& A, Mat M, const std::string& type)
 {
-    if (is_shell(M)) return;
+    if (is_shell(M)) return false;
+    const std::uint64_t before = detail::pattern_signature(M);
     if (A.rows() == 1 && A.cols() == 1 && type != MATNEST && A.block(0, 0))
         A.block(0, 0)->assemble_into(M);
     else
         A.assemble_into(M);
+    return detail::pattern_signature(M) != before;
+}
+
+void forget_pattern(KSP ksp)
+{
+    PC pc;
+    DECLIB_PETSC(KSPGetPC(ksp, &pc));
+    PetscBool has_a = PETSC_FALSE, has_p = PETSC_FALSE;
+    DECLIB_PETSC(PCGetOperatorsSet(pc, &has_a, &has_p));
+    if (!has_p) return;
+    // Setting another preconditioner matrix clears the states the preconditioner compares; setting the matrix
+    // back then makes its next setup one with a different nonzero pattern.
+    Mat A, P;
+    DECLIB_PETSC(PCGetOperators(pc, &A, &P));
+    DECLIB_PETSC(PetscObjectReference(reinterpret_cast<PetscObject>(A)));
+    DECLIB_PETSC(PetscObjectReference(reinterpret_cast<PetscObject>(P)));
+    PetscInt m, n, M, N;
+    DECLIB_PETSC(MatGetLocalSize(P, &m, &n));
+    DECLIB_PETSC(MatGetSize(P, &M, &N));
+    Mat other;
+    DECLIB_PETSC(MatCreateShell(PetscObjectComm(reinterpret_cast<PetscObject>(P)), m, n, M, N, nullptr, &other));
+    DECLIB_PETSC(KSPSetOperators(ksp, A, other));
+    DECLIB_PETSC(KSPSetOperators(ksp, A, P));
+    DECLIB_PETSC(MatDestroy(&other));
+    DECLIB_PETSC(MatDestroy(&A));
+    DECLIB_PETSC(MatDestroy(&P));
+    // Inner solvers may hold the same matrix, or blocks of it (the matrix itself in a redundant or block Jacobi
+    // preconditioner on one rank, the diagonal block of each rank in block Jacobi, the blocks of a MATNEST in a
+    // field split), and compare their states: forget theirs too. Before the first setup some have no inner
+    // solvers yet, and nothing to forget.
+    PetscBool split = PETSC_FALSE, redundant = PETSC_FALSE, bjacobi = PETSC_FALSE, asm_ = PETSC_FALSE,
+              inner = PETSC_FALSE;
+    const auto pco = reinterpret_cast<PetscObject>(pc);
+    DECLIB_PETSC(PetscObjectTypeCompare(pco, PCFIELDSPLIT, &split));
+    DECLIB_PETSC(PetscObjectTypeCompare(pco, PCREDUNDANT, &redundant));
+    DECLIB_PETSC(PetscObjectTypeCompare(pco, PCBJACOBI, &bjacobi));
+    DECLIB_PETSC(PetscObjectTypeCompare(pco, PCASM, &asm_));
+    DECLIB_PETSC(PetscObjectTypeCompare(pco, PCKSP, &inner));
+    PetscInt count = 0;
+    KSP* subs = nullptr;
+    KSP one = nullptr;
+    bool owned = false;
+    DECLIB_PETSC(PetscPushErrorHandler(PetscReturnErrorHandler, nullptr));
+    PetscErrorCode err = 0;
+    if (split) {
+        err = PCFieldSplitGetSubKSP(pc, &count, &subs);
+        owned = err == 0;
+    } else if (redundant) {
+        err = PCRedundantGetKSP(pc, &one);
+    } else if (bjacobi) {
+        err = PCBJacobiGetSubKSP(pc, &count, nullptr, &subs);
+    } else if (asm_) {
+        err = PCASMGetSubKSP(pc, &count, nullptr, &subs);
+    } else if (inner) {
+        err = PCKSPGetKSP(pc, &one);
+    }
+    DECLIB_PETSC(PetscPopErrorHandler());
+    if (err) return;
+    if (one) forget_pattern(one);
+    for (PetscInt i = 0; i < count; ++i) forget_pattern(subs[i]);
+    if (owned) DECLIB_PETSC(PetscFree(subs));
 }
 
 void eliminate(const MultiSpacePtr& W, Mat A)

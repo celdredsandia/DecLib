@@ -18,7 +18,7 @@ namespace declib {
 
 TopologicalPairing::TopologicalPairing(SpacePtr space) : left_(std::move(space))
 {
-    detail::require_domain_space(*left_, "TopologicalPairing", "BoundaryTopologicalPairing");
+    detail::require_domain_space(*left_, "TopologicalPairing", "BoundaryTopologicalPairing", true);
     right_ = left_->dual_space();
     signs_ = signs(*left_);
 }
@@ -54,6 +54,13 @@ Vec TopologicalPairing::signs(const FormSpace& space)
     // alpha ^ beta on a cell pair (sigma, *sigma) is sign * dx^1 ^ ... ^ dx^n,
     // with sign the parity of moving the axes of the left form's cell in front
     // of the complementary axes.
+    if (space.is_global()) {
+        // Numbers pair with their covectors by the Euclidean dot product.
+        Vec out;
+        DECLIB_PETSC(DMCreateGlobalVector(space.dm(), &out));
+        DECLIB_PETSC(VecSet(out, 1.0));
+        return out;
+    }
     const int n = space.manifold().dimension();
     if (const auto* b = dynamic_cast<const BoundaryFormSpace*>(&space)) {
         // Boundary dual cells are oriented to agree with their primal
@@ -134,7 +141,12 @@ CrossPairing::CrossPairing(SpacePtr space, const HodgeOptions& options) : left_(
     const SpacePtr& primal = primal_left ? left_ : right_;
     const SpacePtr& dual = primal_left ? right_ : left_;
     auto ops = detail::collocation_operators(primal, dual, options, nullptr, detail::CollocationOperators::Pairing);
-    if (ops->pairing_boundary().any) boundary_ = std::make_shared<const detail::GalerkinBoundary>(ops->pairing_boundary());
+    // With the metric on the dual side the star is symmetric in the pairing
+    // without the wall points: the natural data are not paired.
+    const int n = M.dimension();
+    const bool dual_side = options.sparse_source(primal->type().degree, n) == Complex::Dual;
+    if (ops->pairing_boundary().any && !dual_side)
+        boundary_ = std::make_shared<const detail::GalerkinBoundary>(ops->pairing_boundary());
     const std::string tag = std::to_string(options.effective_order());
     matrix_ = std::make_shared<const detail::CollocationMatrix>(primal, dual, ops, false, "colloc" + tag + "_cross");
     transpose_ = std::make_shared<const detail::CollocationMatrix>(dual, primal, ops, true, "colloc" + tag + "_crossT");
@@ -197,8 +209,9 @@ Scalar CrossPairing::operator()(const Form& alpha, const Form& beta) const
 
 InnerProduct::InnerProduct(SpacePtr space, const HodgeOptions& scheme) : space_(std::move(space))
 {
-    detail::require_domain_space(*space_, "InnerProduct", "BoundaryInnerProduct");
-    mass_ = detail::mass_star(space_, scheme, nullptr, "InnerProduct");
+    detail::require_domain_space(*space_, "InnerProduct", "BoundaryInnerProduct", true);
+    // The numbers of a global space: the Euclidean inner product.
+    mass_ = space_->is_global() ? identity(space_) : detail::mass_star(space_, scheme, nullptr, "InnerProduct");
     signs_ = TopologicalPairing::signs(*space_);
 }
 
@@ -231,5 +244,33 @@ Scalar InnerProduct::operator()(const Form& alpha, const Form& beta) const
     if (ierr) detail::throw_petsc(ierr, "VecDot", __FILE__, __LINE__);
     return r;
 }
+
+void InnerProduct::riesz(const Form& c, Form& r) const
+{
+    if (!r.space().same_type_as(*space_)) throw TypeError("InnerProduct::riesz: the result must be in the space");
+    const bool covector = c.space().same_type_as(*space_);
+    if (!covector && !c.space().same_type_as(*space_->dual_space()))
+        throw TypeError("InnerProduct::riesz: " + to_string(c.type()) + " is neither a covector of " +
+                        to_string(space_->type()) + " nor a form of its dual space");
+    // M itself carries the pairing signs (s M is the symmetric one): the default Krylov method.
+    if (!inverse_mass_) inverse_mass_ = inverse(mass_);
+    if (!covector) {
+        inverse_mass_->apply(c, r);
+        return;
+    }
+    // g = s c, a dual form with the coefficients of c indexed like those of space().
+    Form g = space_->dual_space()->zeros();
+    DECLIB_PETSC(VecPointwiseMult(g.global_vec(), signs_, c.global_vec()));
+    inverse_mass_->apply(g, r);
+}
+
+Form InnerProduct::riesz(const Form& c) const
+{
+    Form r = space_->zeros();
+    riesz(c, r);
+    return r;
+}
+
+Form riesz(const Form& c, const InnerProduct& inner_product) { return inner_product.riesz(c); }
 
 } // namespace declib

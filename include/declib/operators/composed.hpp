@@ -151,6 +151,8 @@ namespace pointwise {
 [[nodiscard]] Expr cosh(const Expr& x);                 ///< Node \f$\cosh x\f$.
 [[nodiscard]] Expr tanh(const Expr& x);                 ///< Node \f$\tanh x\f$.
 [[nodiscard]] Expr abs(const Expr& x);                  ///< Node \f$|x|\f$.
+[[nodiscard]] Expr sign(const Expr& x);                 ///< Node \f$\operatorname{sign} x\f$ (1 at 0).
+[[nodiscard]] Expr step(const Expr& x);                 ///< Node \f$H(x)\f$ (1 at 0).
 [[nodiscard]] Expr pow(const Expr& x, Real p);          ///< Node \f$x^p\f$.
 [[nodiscard]] Expr pow(const Expr& x, const Expr& y);   ///< Node \f$x^y\f$.
 [[nodiscard]] Expr atan2(const Expr& y, const Expr& x); ///< Node \f$\operatorname{atan2}(y, x)\f$.
@@ -173,6 +175,8 @@ namespace valuewise {
 [[nodiscard]] Expr cosh(const Expr& x);                    ///< Node \f$\cosh x_i\f$.
 [[nodiscard]] Expr tanh(const Expr& x);                    ///< Node \f$\tanh x_i\f$.
 [[nodiscard]] Expr abs(const Expr& x);                     ///< Node \f$|x_i|\f$.
+[[nodiscard]] Expr sign(const Expr& x);                    ///< Node \f$\operatorname{sign} x_i\f$ (1 at 0).
+[[nodiscard]] Expr step(const Expr& x);                    ///< Node \f$H(x_i)\f$ (1 at 0).
 [[nodiscard]] Expr pow(const Expr& x, Real p);             ///< Node \f$x_i^p\f$.
 [[nodiscard]] Expr pow(const Expr& x, const Expr& y);      ///< Node \f$x_i^{y_i}\f$.
 [[nodiscard]] Expr multiply(const Expr& x, const Expr& y); ///< Node \f$x_i y_i\f$.
@@ -230,11 +234,22 @@ public:
      * of its inputs, its tangent is the node itself applied to the tangents
      * of its inputs, and its derivatives do not depend on the point, so
      * derivative graphs of it can be differentiated again. Natural boundary
-     * data and exterior values that the node writes or reads are data and
-     * do not count: as everywhere in the library, its derivatives hold the
-     * linear part.
+     * data and exterior values count with the values: a node that takes
+     * the data of its result from an input is linear in that input when
+     * its derivative carries the data of the direction (see
+     * has_data_derivative()).
      */
     [[nodiscard]] virtual bool is_linear() const noexcept { return false; }
+
+    /**
+     * @brief Whether \f$G\f$ is affine in all its inputs together,
+     *        \f$G(x_0, \dots) = \sum_s A_s x_s + c\f$. Default: is_linear().
+     *
+     * Such a node joins the structure of a graph as a sum of its inputs and
+     * a constant, and its derivatives \f$A_s\f$ do not depend on the point
+     * (with_natural_values(): the natural data of the space are \f$c\f$).
+     */
+    [[nodiscard]] virtual bool is_affine() const noexcept { return is_linear(); }
 
     /// @brief Whether \f$G\f$ reads input @p s (a false input has a zero derivative). Default: true.
     [[nodiscard]] virtual bool depends_on(int s) const noexcept { return true; }
@@ -258,6 +273,119 @@ public:
     {
         return derivative(s, x);
     }
+
+    /// @brief Whether piecewise_derivative() is available for input @p s (exact, or the derivative of the
+    ///        active branch). Default: has_exact_derivative().
+    [[nodiscard]] virtual bool has_piecewise_derivative(int s) const noexcept { return has_exact_derivative(s); }
+
+    /**
+     * @brief True when the exact derivative for input @p s couples every
+     *        degree of freedom (a dependence on a domain-wide quantity, such
+     *        as the domain-mean epsilon of the WENO weights), so that it is a
+     *        dense matrix once assembled. Default: false.
+     *
+     * Linearization::Approximate keeps approximate_derivative() for such an
+     * input even when an exact derivative exists, so that the assembled
+     * approximate Jacobian stays sparse; the exact derivative is still
+     * available matrix-free.
+     */
+    [[nodiscard]] virtual bool has_dense_derivative(int s) const noexcept
+    {
+        (void)s;
+        return false;
+    }
+
+    /**
+     * @brief The exact derivative for input @p s where there is one, else
+     *        the derivative of the active branch (Linearization::Piecewise).
+     *
+     * Default: derivative() when has_exact_derivative().
+     * @throws TypeError when has_piecewise_derivative() is false.
+     */
+    [[nodiscard]] virtual OpPtr piecewise_derivative(int s, const std::vector<const Form*>& x) const;
+
+    /**
+     * @brief The quality of the derivative of order @p order with respect
+     *        to input @p s.
+     *
+     * Order 0 is DerivativeQuality::Exact, and so is every order for an
+     * input the node does not read. Order 1: quality_of(has_exact_derivative(),
+     * has_piecewise_derivative(), has_approximate_derivative()), except that
+     * an input whose derivative the approximation drops counts as
+     * DerivativeQuality::Approximate. Every order is DerivativeQuality::Exact
+     * for a multilinear node (linear in each input it reads). Order 2
+     * otherwise: when has_second_derivative() holds for @p s and every input
+     * the node reads, DerivativeQuality::Exact if order 1 is,
+     * DerivativeQuality::Piecewise otherwise; DerivativeQuality::None when
+     * a pair is missing. Higher orders: DerivativeQuality::None.
+     */
+    [[nodiscard]] virtual DerivativeQuality differentiability(int s, int order = 1) const noexcept;
+
+    /**
+     * @brief Whether apply_second_derivative() and
+     *        apply_second_derivative_transpose() are available for inputs
+     *        @p s and @p t; symmetric in @p s and @p t.
+     *
+     * Default: true when the node does not read input @p s or @p t (the
+     * second derivative is zero), when it is linear in input @p s and
+     * @p s equals @p t (zero), and when it is linear in both inputs (the
+     * node itself with the directions in inputs @p s and @p t); false
+     * otherwise. A subclass with other second derivatives overrides the
+     * three methods; the derivative nodes of tangent() and adjoint() then
+     * become differentiable.
+     */
+    [[nodiscard]] virtual bool has_second_derivative(int s, int t) const noexcept;
+
+    /// @brief Whether apply() reads the data of input @p s (natural boundary data, exterior values). Default: false.
+    [[nodiscard]] virtual bool reads_data(int s) const noexcept { return false; }
+
+    /// @brief Whether apply() writes data of its result. Default: false.
+    [[nodiscard]] virtual bool writes_data() const noexcept { return false; }
+
+    /**
+     * @brief Whether the derivatives in input @p s and their transposes
+     *        carry the data parts (see NonlinearOperator::has_data_derivative()).
+     *        Default: true when the node neither reads the data of input
+     *        @p s nor writes data.
+     */
+    [[nodiscard]] virtual bool has_data_derivative(int s) const noexcept { return !reads_data(s) && !writes_data(); }
+
+    /**
+     * @brief Whether the data of the result are made from input @p s
+     *        (with_boundary_values() and with_exterior_values() from their
+     *        second input). Default: false.
+     *
+     * tangent() and adjoint() in such an input check that every node that
+     * reads the data downstream has derivatives in them
+     * (has_data_derivative()), and throw TypeError naming the first that
+     * has not.
+     */
+    [[nodiscard]] virtual bool injects_data(int s) const noexcept { return false; }
+
+    /**
+     * @brief The second derivative
+     *        \f$y = \partial^2 G / \partial x_s \partial x_t\, (x)[v, u]\f$:
+     *        @p v in `input(s)`, @p u in `input(t)`, @p y in range().
+     *
+     * Exact where derivative() is, of the active branch otherwise. The
+     * default is the one has_second_derivative() describes.
+     * @throws TypeError when has_second_derivative() is false for @p s and @p t.
+     */
+    virtual void apply_second_derivative(int s, int t, const std::vector<const Form*>& x, const Form& v,
+                                         const Form& u, Form& y) const;
+
+    /**
+     * @brief The second-order adjoint product
+     *        \f$z = (\partial_t \partial_s G(x)[v])^T w\f$ in `input(t)`, with
+     *        \f$\langle z, u \rangle = \langle w, \partial^2 G / \partial x_s \partial x_t\, (x)[v, u] \rangle\f$
+     *        for every @p u: @p v in `input(s)`, @p w in range().
+     *
+     * The default is zero, or the transpose of derivative() in input @p t
+     * at @p x with @p v in input @p s, as has_second_derivative() describes.
+     * @throws TypeError when has_second_derivative() is false for @p s and @p t.
+     */
+    virtual void apply_second_derivative_transpose(int s, int t, const std::vector<const Form*>& x,
+                                                   const Form& v, const Form& w, Form& z) const;
 
     /// @brief Name used in error messages.
     [[nodiscard]] virtual std::string name() const { return "nary"; }
@@ -290,6 +418,17 @@ using NaryPtr = std::shared_ptr<const NaryOperator>;
  * linearization in them). For schemes written as \f$T(u, q)\, w\f$ whose
  * skew-symmetry needs both \f$T\f$ and \f$T^\dagger\f$ at the same
  * coefficients.
+ *
+ * The linearizations of an interior product
+ * (InteriorProduct::linearization(),
+ * InteriorProduct::approximate_jacobian_left() with the sign switch, and
+ * their pairing adjoints), on coefficients without exterior values and
+ * without a reference state, mixing ratio or face bound, are lowered to
+ * the nodes of InteriorProduct::frozen_extrusion() of the coefficient
+ * expressions: the same values, read from the expressions instead of the
+ * held forms (which are then not written), with the derivatives of the
+ * frozen extrusion in the coefficients. Linearization::Approximate keeps
+ * only the derivative in @p w, as above.
  * @throws TypeError if a coefficient expression is not in its form's space
  *         or @p w not in the domain of @p T.
  */
@@ -311,7 +450,9 @@ using NaryPtr = std::shared_ptr<const NaryOperator>;
  * depends on no leaf has a zero tangent (a constant).
  *
  * With Linearization::Exact a node without an exact derivative on the
- * way throws TypeError naming it; Linearization::Approximate uses each
+ * way throws TypeError naming it; Linearization::Piecewise takes the
+ * derivative of the active branch of a node without one and throws only
+ * for a node with neither; Linearization::Approximate uses each
  * node's own rule, as ComposedOperator::jacobian() does. A
  * ComposedOperator of the tangents agrees with
  * ComposedOperator::apply_jacobian() to round-off.
@@ -342,6 +483,28 @@ using NaryPtr = std::shared_ptr<const NaryOperator>;
 /// @brief adjoint() of one output.
 [[nodiscard]] std::vector<Expr> adjoint(const Expr& output, const Expr& weight, const std::vector<Expr>& leaves,
                                         Linearization kind = Linearization::Exact);
+
+/**
+ * @brief The quality of the derivatives of order @p order of @p outputs
+ *        with respect to @p leaves (arguments or parameters): the weakest
+ *        node on the paths from the leaves to the outputs.
+ *
+ * Order 1 asks every node that depends on a leaf for the quality of its
+ * derivative in each input that does (NonlinearOperator::differentiability(),
+ * BilinearOperator::differentiability(), NaryOperator::differentiability(),
+ * PointwiseMap::differentiability(); DerivativeQuality::Piecewise for the
+ * kinks of \f$|x|\f$, \f$\min\f$ and \f$\max\f$, which
+ * Linearization::Exact accepts as the derivative of the branch they take).
+ * Order \f$k > 1\f$ is the weaker of order 1 and order \f$k - 1\f$ of the
+ * adjoint graph (adjoint() with new weights, with the best kind order 1
+ * allows), so it reports what the derivative graphs give: the second
+ * derivatives that are missing (nonlinear operators, abs, min, max, atan2
+ * and powers of two forms) make it DerivativeQuality::Approximate, the
+ * terms the approximate Jacobian of the derivative graph drops.
+ * Order 0 is DerivativeQuality::Exact.
+ */
+[[nodiscard]] DerivativeQuality derivative_quality(const std::vector<Expr>& outputs, const std::vector<Expr>& leaves,
+                                                   int order = 1);
 
 class ComposedOperator;
 
@@ -472,7 +635,8 @@ public:
      * assembles block by block from the operator algebra. Follows later
      * changes of @p x and of the parameters.
      * @throws TypeError with Linearization::Exact if a node on the way has
-     *         no exact derivative.
+     *         no exact derivative, with Linearization::Piecewise if one has
+     *         neither an exact nor an active-branch derivative.
      */
     [[nodiscard]] MultiOpPtr jacobian(const MultiForm& x, Linearization kind = Linearization::Exact) const;
 
@@ -582,6 +746,147 @@ public:
 
     /// @brief True when every node that depends on an argument has an exact derivative.
     [[nodiscard]] bool has_exact_jacobian() const noexcept;
+
+    /**
+     * @brief True when a node that depends on an argument has an exact
+     *        (or active-branch) derivative that is dense once assembled
+     *        (NaryOperator::has_dense_derivative() and its bilinear and
+     *        nonlinear counterparts).
+     *
+     * Linearization::Approximate keeps the approximate derivative of those
+     * nodes, so the assembled approximate Jacobian stays sparse; the exact
+     * Jacobian is best applied matrix-free (JacobianMode::ExactMatrixFree).
+     */
+    [[nodiscard]] bool has_dense_jacobian() const noexcept;
+
+    /// @brief Whether a node of the graph reads data (natural boundary data, exterior values) of its inputs.
+    [[nodiscard]] bool reads_data() const noexcept;
+
+    /// @brief Whether a node of the graph writes data of its result.
+    [[nodiscard]] bool writes_data() const noexcept;
+
+    /**
+     * @brief Whether every node that reads or writes data has derivatives
+     *        (transposes) that carry them, so the Jacobians' transposes
+     *        return the data parts (LinearOperator::has_data_transpose()).
+     */
+    [[nodiscard]] bool has_data_derivative() const noexcept;
+
+    /**
+     * @brief The quality of the derivatives of order @p order with respect
+     *        to the arguments: derivative_quality() of the outputs and the
+     *        arguments, computed once per order.
+     *
+     * Order 1 is DerivativeQuality::Exact when has_exact_jacobian() and the
+     * graph has no kink of \f$|x|\f$, \f$\min\f$ or \f$\max\f$,
+     * DerivativeQuality::Piecewise when jacobian() with
+     * Linearization::Piecewise succeeds.
+     */
+    [[nodiscard]] DerivativeQuality derivative_quality(int order = 1) const;
+
+    /**
+     * @brief The outputs as expressions (the graph as built, before
+     *        pointwise chains are fused), to differentiate it or use it in
+     *        another graph.
+     */
+    [[nodiscard]] const std::vector<Expr>& output_expressions() const noexcept;
+
+    /// @brief The arguments as expressions (Expr::argument() leaves), in order.
+    [[nodiscard]] const std::vector<Expr>& argument_expressions() const noexcept;
+
+    /**
+     * @brief The tangent operator
+     *        \f$(x, \dot z) \mapsto \sum_l \partial G_i / \partial z_l\, \dot z_l\f$
+     *        with respect to @p leaves (arguments or parameters; empty: the
+     *        arguments), built from tangent() and kept for later calls.
+     *
+     * Its arguments are those of this operator followed by one direction per
+     * leaf (in the leaf's space); its outputs are the tangents of the
+     * outputs. It agrees with apply_jacobian() to round-off.
+     * @throws TypeError as tangent().
+     */
+    [[nodiscard]] ComposedPtr tangent_operator(const std::vector<Expr>& leaves = {},
+                                               Linearization kind = Linearization::Exact) const;
+
+    /**
+     * @brief The adjoint operator
+     *        \f$(x, w) \mapsto \sum_i (\partial G_i / \partial z_l)^T w_i\f$
+     *        with respect to @p leaves (empty: the arguments), built from
+     *        adjoint() and kept for later calls.
+     *
+     * Its arguments are those of this operator followed by one weight per
+     * output (in the output's space); its outputs are one coefficient
+     * covector per leaf. It agrees with apply_jacobian_transpose() to round-off.
+     * @throws TypeError as adjoint().
+     */
+    [[nodiscard]] ComposedPtr adjoint_operator(const std::vector<Expr>& leaves = {},
+                                               Linearization kind = Linearization::Exact) const;
+
+    /**
+     * @brief The second-order adjoint operator
+     *        \f$(x, \dot z, w, \dot w) \mapsto DG^T \dot w + (D^2 G[\dot z])^T w\f$
+     *        with respect to @p leaves (empty: the arguments): the tangent of
+     *        adjoint_operator() along the directions of the leaves and of the
+     *        weights, kept for later calls.
+     *
+     * Its arguments are those of this operator, one direction per leaf, one
+     * weight per output, and one direction of each weight; its outputs are
+     * one covector per leaf. With \f$\dot w = 0\f$ it is the
+     * vector-Hessian-vector product \f$(D^2 G[\dot z])^T w\f$, whose blocks
+     * are the products \f$F_{UU}\f$, \f$F_{UP}\f$, \f$F_{PU}\f$,
+     * \f$F_{PP}\f$ of PETSc's TSSetRHSHessianProduct().
+     * @throws TypeError as tangent() and adjoint() (for instance under
+     *         Linearization::Exact when a node has no second derivative).
+     */
+    [[nodiscard]] ComposedPtr second_order_adjoint_operator(const std::vector<Expr>& leaves = {},
+                                                            Linearization kind = Linearization::Exact) const;
+
+    /**
+     * @brief The second derivatives \f$y_i = D^2 G_i(x)[v_1, v_2]\f$ with
+     *        respect to the arguments: @p x, @p v1 and @p v2 hold one form per
+     *        argument, @p y one per output (null entries are skipped).
+     *
+     * Evaluates the tangent operator of tangent_operator() along @p v2, built
+     * once per kind and kept: the second derivatives come from the nodes of
+     * the graph, so this is exact where every node on the way has an exact
+     * second derivative (derivative_quality() of order 2).
+     * @throws TypeError as tangent() for @p kind.
+     */
+    void apply_second_derivative(const std::vector<const Form*>& x, const std::vector<const Form*>& v1,
+                                 const std::vector<const Form*>& v2, const std::vector<Form*>& y,
+                                 Linearization kind = Linearization::Exact) const;
+
+    /// @brief apply_second_derivative() on multi-forms of domains() and ranges().
+    void apply_second_derivative(const MultiForm& x, const MultiForm& v1, const MultiForm& v2, MultiForm& y,
+                                 Linearization kind = Linearization::Exact) const;
+
+    /// @brief apply_second_derivative() of a one-argument, one-output operator.
+    void apply_second_derivative(const Form& x, const Form& v1, const Form& v2, Form& y,
+                                 Linearization kind = Linearization::Exact) const;
+
+    /**
+     * @brief The second-order adjoint products
+     *        \f$z_j = \sum_i (\partial_j\, D G_i(x)[v])^T w_i\f$, the derivative of
+     *        \f$x \mapsto DG(x)^T w\f$ along @p v, with respect to the arguments.
+     *
+     * @p x, @p v and @p z hold one form per argument (null entries of @p z
+     * are skipped), @p w one per output (null entries are zero). Evaluates
+     * the tangent operator of adjoint_operator() along @p v, built once per
+     * kind and kept; second_order_adjoint_operator() with \f$\dot w = 0\f$
+     * gives the same.
+     * @throws TypeError as tangent() and adjoint() for @p kind.
+     */
+    void apply_second_derivative_transpose(const std::vector<const Form*>& x, const std::vector<const Form*>& v,
+                                           const std::vector<const Form*>& w, const std::vector<Form*>& z,
+                                           Linearization kind = Linearization::Exact) const;
+
+    /// @brief apply_second_derivative_transpose() on multi-forms: @p x, @p v and @p z in domains(), @p w in ranges().
+    void apply_second_derivative_transpose(const MultiForm& x, const MultiForm& v, const MultiForm& w,
+                                           MultiForm& z, Linearization kind = Linearization::Exact) const;
+
+    /// @brief apply_second_derivative_transpose() of a one-argument, one-output operator.
+    void apply_second_derivative_transpose(const Form& x, const Form& v, const Form& w, Form& z,
+                                           Linearization kind = Linearization::Exact) const;
 
     /**
      * @brief The operator as a LinearOperator.

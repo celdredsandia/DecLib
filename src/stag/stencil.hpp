@@ -42,8 +42,18 @@ struct StencilOp {
     // ghosted box of `xloc`, and zero the others (unscaled stencils only).
     void apply_ghosted(DM xdm, Vec xloc, DM ydm, Vec yloc) const;
 
+    // The transpose of apply_ghosted(): adds S^T y to the local `xloc` from every ghosted entry of `yloc` whose
+    // stencil stays inside the ghosted box of `xloc` (unscaled stencils only).
+    void apply_ghosted_transpose(DM ydm, Vec yloc, DM xdm, Vec xloc) const;
+
     // y = S x on global forms.
     void apply(const Form& x, Form& y) const;
+
+    // The data part of S^T y: adds coef * y(dst) to every source cell of
+    // the local vector `xloc` that lies outside the domain (natural data
+    // beyond a non-periodic boundary), for the destination cells this rank
+    // owns. Unscaled stencils only; reads y's owned values from `yloc`.
+    void transpose_outside(DM xdm, Vec xloc, DM ydm, Vec yloc) const;
 
     // Assembled matrix with rows in the layout of `ydm` and columns of `xdm`.
     Mat assemble(DM xdm, DM ydm, MatType type) const;

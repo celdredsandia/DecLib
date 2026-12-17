@@ -245,10 +245,15 @@ class FormSpace:
         """True for spaces of forms on the boundary (see :meth:`boundary_space`)."""
         return self._impl.is_boundary()
 
+    @property
+    def is_global(self) -> bool:
+        """True for spaces of numbers shared by all ranks (:class:`GlobalSpace`)."""
+        return self._impl.is_global()
+
     def same_type_as(self, other: FormSpace) -> bool:
-        """Same manifold and form type, both or neither on the boundary; essential conditions may differ."""
+        """Same manifold and form type, both or neither on the boundary (and global); essential conditions may differ."""
         return (self.manifold is other.manifold and self.type == other.type
-                and self.is_boundary == other.is_boundary)
+                and self.is_boundary == other.is_boundary and self.is_global == other.is_global)
 
     def dual_space(self) -> FormSpace:
         """The space paired with this one: degree :math:`n-k`, opposite orientation, dual bundle.
@@ -357,6 +362,54 @@ class FormSpace:
         :cpp:func:`declib::FormSpace::from_vector_field`.
         """
         return Form._from_impl(self, self._impl.from_vector_field(u, order, kind.value if kind else ""))
+
+
+class GlobalSpace(FormSpace):
+    r"""The space of ``k`` real numbers, stored on rank 0: scalar parameters as forms and graph leaves.
+
+    Mirror of :cpp:class:`declib::GlobalSpace`. Its forms are vectors of global size ``k`` that rank 0
+    owns; they join :class:`MultiFormSpace` with field spaces and are arguments and parameters of
+    expression graphs. Inside a graph, :func:`~declib.composed.component` gives number ``j`` as a
+    :class:`~declib.composed.ScalarExpr`, which scales forms and enters functionals, so tangents,
+    adjoints and second-order adjoints are taken in the numbers as in fields. The space is its own dual
+    space (the pairing is the Euclidean dot product). The forms have no geometry: boundary spaces,
+    boundary conditions, :meth:`FormSpace.from_function` and the operators of the complex raise ``TypeError``.
+    Write values collectively (:meth:`form`, or ``setValues`` followed by the assembly on every rank).
+
+    Parameters
+    ----------
+    manifold : DiscreteManifold
+        The manifold whose communicator holds the numbers.
+    k : int
+        The number of values.
+    """
+
+    def __init__(self, manifold: DiscreteManifold, k: int):
+        self.manifold = manifold
+        self.size = k
+        self.type = FormType(0, Orientation.STRAIGHT, Bundle.scalar() if k == 1 else Bundle.trivial(k))
+        self._impl = _core.global_space(manifold._impl, k)
+
+    @property
+    def complex(self) -> Complex:
+        """Raises ``TypeError``: numbers live on no complex."""
+        raise TypeError("a global space holds numbers and has no cells")
+
+    def dual_space(self) -> FormSpace:
+        """The space itself: numbers pair with their covectors by the dot product."""
+        return self
+
+    def boundary_space(self) -> FormSpace:
+        """Raises ``TypeError``: a global space has no boundary."""
+        raise TypeError("a global space holds numbers and has no boundary")
+
+    def form(self, values) -> Form:
+        """A form holding ``values`` (a sequence of ``k`` numbers; those given on rank 0 are used)."""
+        return Form._from_impl(self, _core.global_space_form(self._impl, [float(v) for v in values]))
+
+    def values(self, form: Form) -> list[float]:
+        """The values of ``form`` on every rank (collective)."""
+        return list(_core.global_space_values(self._impl, form._impl))
 
 
 class Form:
@@ -491,6 +544,41 @@ class Form:
     def has_exterior_values(self) -> bool:
         """True after :meth:`set_exterior_values`, until :meth:`clear_exterior_values`."""
         return self._impl.has_exterior_values()
+
+    @property
+    def has_data(self) -> bool:
+        """Whether the form carries natural boundary data or exterior values.
+
+        Mirror of :cpp:func:`declib::Form::has_data`.
+        """
+        return self._impl.has_data()
+
+    def clear_data(self) -> None:
+        """Drop the natural boundary data and the exterior values (the owned values stay)."""
+        self._impl.clear_data()
+
+    def add_data(self, a: float, x: Form) -> Form:
+        """Add ``a`` times the data (natural boundary data and exterior values) of ``x`` to those of this form.
+
+        The owned values do not change. Tangents and covectors carry data
+        beside their values; this is their sum. Mirror of
+        :cpp:func:`declib::Form::add_data`.
+        """
+        self._impl.add_data(a, x._impl)
+        return self
+
+    def scale_data(self, a: float) -> Form:
+        """Scale the data of this form by ``a``. Mirror of :cpp:func:`declib::Form::scale_data`."""
+        self._impl.scale_data(a)
+        return self
+
+    def data_dot(self, w: Form) -> float:
+        """The Euclidean product of the data parts of this form and ``w``, each cell outside the domain once.
+
+        ``dot(x, y) + x.data_dot(y)`` is the product of the full vectors that
+        adjoint dot tests use. Mirror of :cpp:func:`declib::Form::data_dot`.
+        """
+        return self._impl.data_dot(w._impl)
 
     def boundary_lift(self) -> Form:
         """A form with zero owned values and this form's boundary data."""

@@ -7,6 +7,7 @@
 #include "declib/core/error.hpp"
 #include "declib/forms/multi_form.hpp"
 #include "declib/operators/multi_operator.hpp"
+#include "detail/coloring.hpp"
 #include "detail/petsc.hpp"
 
 namespace declib {
@@ -32,6 +33,10 @@ public:
         else
             B_->apply(x, *fixed_, y);
     }
+    bool reads_boundary_data() const noexcept override { return B_->reads_data(left_ ? 1 : 0); }
+    bool reads_exterior_values() const noexcept override { return B_->reads_data(left_ ? 1 : 0); }
+    bool writes_boundary_data() const noexcept override { return B_->writes_data(); }
+    bool writes_exterior_values() const noexcept override { return B_->writes_data(); }
     std::string name() const override
     {
         return left_ ? B_->name() + "(fixed, .)" : B_->name() + "(., fixed)";
@@ -104,6 +109,69 @@ OpPtr BilinearOperator::approximate_jacobian_right(const Form& a, const Form& /*
     return is_linear_in_right() ? fix_left(a) : nullptr;
 }
 
+OpPtr BilinearOperator::piecewise_jacobian_left(const Form& a, const Form& b) const
+{
+    if (!has_exact_jacobian_left())
+        throw TypeError(name() + "::piecewise_jacobian_left: no exact derivative and no derivative of the active "
+                                 "branch in the first argument");
+    return exact_jacobian_left(a, b);
+}
+
+OpPtr BilinearOperator::piecewise_jacobian_right(const Form& a, const Form& b) const
+{
+    if (!has_exact_jacobian_right())
+        throw TypeError(name() + "::piecewise_jacobian_right: no exact derivative and no derivative of the active "
+                                 "branch in the second argument");
+    return exact_jacobian_right(a, b);
+}
+
+DerivativeQuality BilinearOperator::differentiability(int argument, int order) const noexcept
+{
+    if (argument != 0 && argument != 1) return DerivativeQuality::None;
+    if (order <= 0) return DerivativeQuality::Exact;
+    if (order == 1)
+        return argument == 0 ? quality_of(has_exact_jacobian_left(), has_piecewise_jacobian_left(),
+                                          has_approximate_jacobian_left())
+                             : quality_of(has_exact_jacobian_right(), has_piecewise_jacobian_right(),
+                                          has_approximate_jacobian_right());
+    if (is_linear_in_left() && is_linear_in_right()) return DerivativeQuality::Exact;
+    if (order > 2 || !has_second_derivative(argument, argument) || !has_second_derivative(0, 1))
+        return DerivativeQuality::None;
+    const DerivativeQuality q = weakest(differentiability(0, 1), differentiability(1, 1));
+    return q == DerivativeQuality::Exact || q == DerivativeQuality::Piecewise ? q : DerivativeQuality::None;
+}
+
+bool BilinearOperator::has_second_derivative(int s, int t) const noexcept
+{
+    return (s == 0 || s == 1) && (t == 0 || t == 1) && is_linear_in_left() && is_linear_in_right();
+}
+
+void BilinearOperator::apply_second_derivative(int s, int t, const Form& a, const Form& b, const Form& v,
+                                               const Form& u, Form& y) const
+{
+    if (!has_second_derivative(s, t))
+        throw TypeError(name() + "::apply_second_derivative: no second derivative in arguments " + std::to_string(s) +
+                        " and " + std::to_string(t));
+    (void)a;
+    (void)b;
+    if (s == t) y.fill(0);
+    else if (s == 0) apply(v, u, y);
+    else apply(u, v, y);
+}
+
+void BilinearOperator::apply_second_derivative_transpose(int s, int t, const Form& a, const Form& b, const Form& v,
+                                                         const Form& w, Form& z) const
+{
+    if (!has_second_derivative(s, t))
+        throw TypeError(name() + "::apply_second_derivative_transpose: no second derivative in arguments " +
+                        std::to_string(s) + " and " + std::to_string(t));
+    (void)a;
+    (void)b;
+    if (s == t) z.fill(0);
+    else if (s == 0) fix_left(v)->apply_transpose(w, z); // u -> B(v, u)
+    else fix_right(v)->apply_transpose(w, z);            // u -> B(u, v)
+}
+
 namespace {
 
 void check_point(const BilinearOperator& B, const Form& a, const Form& b, const char* what)
@@ -143,6 +211,12 @@ MultiOpPtr BilinearOperator::approximate_jacobian(const Form& a, const Form& b) 
     return jacobian_blocks(*this, approximate_jacobian_left(a, b), approximate_jacobian_right(a, b));
 }
 
+MultiOpPtr BilinearOperator::piecewise_jacobian(const Form& a, const Form& b) const
+{
+    check_point(*this, a, b, "piecewise_jacobian");
+    return jacobian_blocks(*this, piecewise_jacobian_left(a, b), piecewise_jacobian_right(a, b));
+}
+
 std::string BilinearOperator::name() const { return "BilinearOperator"; }
 
 namespace {
@@ -155,6 +229,9 @@ public:
     const SpacePtr& right() const noexcept override { return B_->range(); }
     const SpacePtr& range() const noexcept override { return first_ ? B_->left() : B_->right(); }
     void apply(const Form& p, const Form& w, Form& out) const override { fixed(p)->apply_transpose(w, out); }
+    // The transpose of a product that reads or writes data reads and writes data.
+    bool reads_data(int) const noexcept override { return touches(); }
+    bool writes_data() const noexcept override { return touches(); }
     OpPtr fix_left(const Form& p) const override { return transpose(fixed(p)); }
     OpPtr fix_right(const Form& w) const override;
     bool is_linear_in_left() const noexcept override
@@ -173,125 +250,11 @@ public:
     bool first() const noexcept { return first_; }
 
 private:
+    bool touches() const noexcept { return B_->reads_data(0) || B_->reads_data(1) || B_->writes_data(); }
+
     BilinearPtr B_;
     bool first_;
 };
-
-// A form of `space` with values in [1, 2]: probes whose products do not cancel.
-Form positive_probe(const SpacePtr& space, unsigned long seed)
-{
-    Form f = space->zeros();
-    PetscRandom r;
-    DECLIB_PETSC(PetscRandomCreate(PetscObjectComm(reinterpret_cast<PetscObject>(f.global_vec())), &r));
-    DECLIB_PETSC(PetscRandomSetInterval(r, 1, 2));
-    DECLIB_PETSC(PetscRandomSetSeed(r, seed));
-    DECLIB_PETSC(PetscRandomSeed(r));
-    DECLIB_PETSC(VecSetRandom(f.global_vec(), r));
-    DECLIB_PETSC(PetscRandomDestroy(&r));
-    return f;
-}
-
-// The matrix of the linear operator `op` whose nonzeros lie in the pattern
-// of `pattern` (an AIJ matrix, range x domain): columns that share no row
-// get one color (a coloring of P^T P), and each color costs one
-// application of op to the sum of its unit vectors, whose result holds the
-// entries of those columns exactly.
-Mat assemble_in_pattern(const LinearOperator& op, Mat pattern, MatType type)
-{
-    const MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(pattern));
-    Form in = op.domain()->zeros(), out = op.range()->zeros();
-    PetscInt clo, chi;
-    DECLIB_PETSC(VecGetOwnershipRange(in.global_vec(), &clo, &chi));
-    // Colors of the owned columns.
-    std::vector<int> own_color(static_cast<std::size_t>(chi - clo), 0);
-    {
-        Mat C;
-        DECLIB_PETSC(MatTransposeMatMult(pattern, pattern, MAT_INITIAL_MATRIX, PETSC_DEFAULT, &C));
-        MatColoring mc;
-        ISColoring iscoloring;
-        DECLIB_PETSC(MatColoringCreate(C, &mc));
-        DECLIB_PETSC(MatColoringSetDistance(mc, 1));
-        DECLIB_PETSC(MatColoringSetType(mc, MATCOLORINGGREEDY));
-        DECLIB_PETSC(MatColoringApply(mc, &iscoloring));
-        DECLIB_PETSC(MatColoringDestroy(&mc));
-        PetscInt nlocal = 0, ncolors = 0;
-        const ISColoringValue* colors = nullptr;
-        DECLIB_PETSC(ISColoringGetColors(iscoloring, &nlocal, &ncolors, &colors));
-        for (PetscInt j = 0; j < std::min<PetscInt>(nlocal, chi - clo); ++j)
-            own_color[static_cast<std::size_t>(j)] = static_cast<int>(colors[j]);
-        DECLIB_PETSC(ISColoringDestroy(&iscoloring));
-        DECLIB_PETSC(MatDestroy(&C));
-    }
-    int maxc = 0;
-    for (int c : own_color) maxc = std::max(maxc, c + 1);
-    DECLIB_PETSC(MPI_Allreduce(MPI_IN_PLACE, &maxc, 1, MPI_INT, MPI_MAX, comm));
-
-    // The pattern's owned rows, and the colors of every column they reference.
-    PetscInt lo, hi, m, n;
-    DECLIB_PETSC(MatGetOwnershipRange(pattern, &lo, &hi));
-    DECLIB_PETSC(MatGetLocalSize(pattern, &m, &n));
-    std::vector<PetscInt> rows, cols;
-    for (PetscInt r = lo; r < hi; ++r) {
-        PetscInt nc;
-        const PetscInt* c;
-        DECLIB_PETSC(MatGetRow(pattern, r, &nc, &c, nullptr));
-        for (PetscInt k = 0; k < nc; ++k) {
-            rows.push_back(r);
-            cols.push_back(c[k]);
-        }
-        DECLIB_PETSC(MatRestoreRow(pattern, r, &nc, &c, nullptr));
-    }
-    std::vector<int> col_color(cols.size());
-    {
-        Vec cv, gathered;
-        DECLIB_PETSC(VecCreateMPI(comm, chi - clo, PETSC_DETERMINE, &cv));
-        PetscScalar* a;
-        DECLIB_PETSC(VecGetArray(cv, &a));
-        for (std::size_t j = 0; j < own_color.size(); ++j) a[j] = own_color[j];
-        DECLIB_PETSC(VecRestoreArray(cv, &a));
-        IS is;
-        DECLIB_PETSC(ISCreateGeneral(PETSC_COMM_SELF, static_cast<PetscInt>(cols.size()), cols.data(),
-                                     PETSC_USE_POINTER, &is));
-        DECLIB_PETSC(VecCreateSeq(PETSC_COMM_SELF, static_cast<PetscInt>(cols.size()), &gathered));
-        VecScatter sc;
-        DECLIB_PETSC(VecScatterCreate(cv, is, gathered, nullptr, &sc));
-        DECLIB_PETSC(VecScatterBegin(sc, cv, gathered, INSERT_VALUES, SCATTER_FORWARD));
-        DECLIB_PETSC(VecScatterEnd(sc, cv, gathered, INSERT_VALUES, SCATTER_FORWARD));
-        const PetscScalar* g;
-        DECLIB_PETSC(VecGetArrayRead(gathered, &g));
-        for (std::size_t k = 0; k < cols.size(); ++k) col_color[k] = static_cast<int>(PetscRealPart(g[k]));
-        DECLIB_PETSC(VecRestoreArrayRead(gathered, &g));
-        DECLIB_PETSC(VecScatterDestroy(&sc));
-        DECLIB_PETSC(VecDestroy(&gathered));
-        DECLIB_PETSC(ISDestroy(&is));
-        DECLIB_PETSC(VecDestroy(&cv));
-    }
-
-    // One probe per color.
-    std::vector<PetscScalar> vals(cols.size(), 0);
-    for (int c = 0; c < maxc; ++c) {
-        {
-            PetscScalar* a;
-            DECLIB_PETSC(VecGetArray(in.global_vec(), &a));
-            for (std::size_t j = 0; j < own_color.size(); ++j) a[j] = own_color[j] == c ? 1 : 0;
-            DECLIB_PETSC(VecRestoreArray(in.global_vec(), &a));
-        }
-        op.apply(in, out);
-        const PetscScalar* y;
-        DECLIB_PETSC(VecGetArrayRead(out.global_vec(), &y));
-        for (std::size_t k = 0; k < cols.size(); ++k)
-            if (col_color[k] == c) vals[k] = y[rows[k] - lo];
-        DECLIB_PETSC(VecRestoreArrayRead(out.global_vec(), &y));
-    }
-
-    Mat A;
-    DECLIB_PETSC(MatCreate(comm, &A));
-    DECLIB_PETSC(MatSetSizes(A, m, n, PETSC_DETERMINE, PETSC_DETERMINE));
-    DECLIB_PETSC(MatSetType(A, type));
-    DECLIB_PETSC(MatSetPreallocationCOO(A, static_cast<PetscCount>(rows.size()), rows.data(), cols.data()));
-    DECLIB_PETSC(MatSetValuesCOO(A, vals.data(), INSERT_VALUES));
-    return A;
-}
 
 // p -> T(p, w), w held by reference.
 class TransposedFixedWeight final : public LinearOperator {
@@ -305,6 +268,10 @@ public:
     const SpacePtr& domain() const noexcept override { return T_->left(); }
     const SpacePtr& range() const noexcept override { return T_->range(); }
     void apply(const Form& p, Form& y) const override { T_->apply(p, *w_, y); }
+    bool reads_boundary_data() const noexcept override { return T_->reads_data(0); }
+    bool reads_exterior_values() const noexcept override { return T_->reads_data(0); }
+    bool writes_boundary_data() const noexcept override { return T_->writes_data(); }
+    bool writes_exterior_values() const noexcept override { return T_->writes_data(); }
     void apply_transpose(const Form& z, Form& x) const override
     {
         if (!T_->is_linear_in_left())
@@ -320,7 +287,7 @@ public:
     {
         if (!pattern_) {
             const BilinearPtr& B = T_->base();
-            const Form ru = positive_probe(B->left(), 17), rv = positive_probe(B->right(), 29);
+            const Form ru = detail::positive_probe(B->left(), 17), rv = detail::positive_probe(B->right(), 29);
             const OpPtr Ai = T_->first() ? B->fix_right(rv) : B->fix_left(ru);
             const OpPtr Ap = T_->first() ? B->fix_left(ru) : B->fix_right(rv);
             Mat mi = Ai->assemble(MATAIJ), mp = Ap->assemble(MATAIJ);
@@ -331,7 +298,7 @@ public:
             DECLIB_PETSC(ierr);
             pattern_ = std::shared_ptr<std::remove_pointer_t<Mat>>(P, [](Mat m) { MatDestroy(&m); });
         }
-        return assemble_in_pattern(*this, pattern_.get(), type);
+        return detail::assemble_in_pattern(*this, pattern_.get(), type);
     }
 
 protected:

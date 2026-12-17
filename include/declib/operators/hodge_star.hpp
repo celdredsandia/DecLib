@@ -113,7 +113,11 @@ enum class HodgeScheme {
      * \f$\operatorname{diag}(M)^{-1/2} M \operatorname{diag}(M)^{-1/2}\f$
      * is strictly diagonally dominant, which HodgeStar::create() checks
      * (TypeError otherwise; see the user guide for the bound on the grid
-     * skewness). Source cells, directions and inverses as for Galerkin.
+     * skewness). Source cells, directions and inverses as for Galerkin:
+     * HodgeOptions::sparse_from Complex::Dual makes the dual-sourced
+     * direction the sparse one, which never reads natural data, so
+     * Maxwell with one pair on each side keeps its energy exactly with
+     * perfectly conducting walls.
      */
     MetricAveraged,
     /**
@@ -177,11 +181,48 @@ enum class HodgeScheme {
      * side holds norm-weighted values; on rectilinear geometries and
      * orthogonal maps it is HighOrderVariant::Sbp (with MetricStencil::Averaged).
      *
-     * The metric is on the primal side: the primal-sourced direction is
-     * the one above and the dual-sourced one its inverse times
-     * \f$(-1)^{k(n-k)}\f$, a CG solve with \f$M\f$
-     * (HodgeOptions::sparse_from set to Complex::Dual throws TypeError).
-     * Stars of 0-forms have a diagonal \f$M\f$. Scalar materials
+     * By default the metric is on the primal side: the primal-sourced
+     * direction is the one above and the dual-sourced one its inverse
+     * times \f$(-1)^{k(n-k)}\f$, a CG solve with \f$M\f$.
+     * Stars of 0-forms have a diagonal \f$M\f$.
+     *
+     * Metric on the dual side (HodgeOptions::sparse_from set to
+     * Complex::Dual for the pair, MetricStencil::Averaged and scalar
+     * materials only): the same construction with the roles of the
+     * complexes swapped. The dual cochain of component \f$A\f$ becomes
+     * point values by \f$\tilde G = \prod_{b \notin A} \tilde S_b / h_b\f$
+     * (the dual map of the tables; \f$D\f$ on periodic axes), the point
+     * stencil reads \f$\tilde\kappa = \kappa^{-1}\f$ (inverted at each
+     * point), and the star from dual forms is
+     * \f[ \tilde\star = (-1)^{k(n-k)} \prod_{a \in A} h_a S_{\mathrm{int},a}^{-1}\, E^T\, \tilde T \tilde G , \f]
+     * with \f$E^T\f$ keeping the points off the walls and
+     * \f$S_{\mathrm{int}}\f$ the interior rows of \f$S\f$ (on periodic
+     * axes \f$D\f$), applied by a fixed Chebyshev polynomial (14, 20, 28
+     * and 57 terms for UniformPrimal 4, 6 and UniformDual 4, 6; 12 and 13
+     * on periodic axes): explicit, no Krylov solve. The mass matrix is
+     * \f$\tilde M = \tilde G^T (H \tilde T) \tilde G\f$ on the dual
+     * cochains, with \f$P\,\tilde\star = \tilde s\,\tilde M\f$ exactly
+     * (\f$\tilde s\f$ the signs of the dual source cells), so the star is
+     * symmetric positive definite in the cross pairing; the star from
+     * primal forms is its inverse, a CG solve with \f$\tilde M\f$, and
+     * CollocationVariant::Mass is \f$\tilde s \tilde M\f$. Without cross
+     * terms in the metric (1D, \f$k = 0, n\f$, rectilinear grids) both
+     * sides give the same operator; with them the two stars of a pair
+     * agree to the order. Materials follow the rule of the primal side:
+     * the star from dual forms with \f$1/w\f$ (Material::reciprocal())
+     * inverts the star from primal forms with \f$w\f$. With walls the cross terms
+     * at the points next to a wall read the dual argument's natural data
+     * (the wall points along \f$A\f$; Form::set_boundary_values with the
+     * options); the star from primal forms reads those of its result. The
+     * wall rows are of order 2 and 3 as on the primal side, but the
+     * dual-side star is symmetric only through the interior rows of the
+     * pairing, so a scheme that mixes the two sides with walls (Maxwell
+     * with \f$H\f$ on the primal side and \f$E\f$ on the dual side) does
+     * not conserve energy at orders 4 and 6 (see TODO.md); periodic, it
+     * does. MetricStencil::Collocated and MetricStencil::Split act on
+     * \f$\tilde\kappa\f$ as on \f$\kappa\f$, and tensor materials follow
+     * the rule of scalar ones (the star from dual forms with \f$K\f$
+     * inverts the star from primal forms with \f$K^{-1}\f$). Scalar materials
      * multiply \f$\kappa\f$ at the points; diagonal and full tensors act
      * on the proxy of their reading as in HodgeScheme::MetricAveraged
      * (\f$J^{-1} K J^{-T} \det J\f$ on 1-form proxies,
@@ -307,12 +348,18 @@ enum class CollocationVariant {
      * \f$(n-k)\f$-forms, with the cross pairing \f$P\f$ of the
      * deconvolutions (HodgeStar::cross_pairing()). No direction is a
      * sparse matrix: the first applies the polynomial inverse of
-     * \f$P\f$, the second solves with \f$M\f$.
+     * \f$P\f$, the second solves with \f$M\f$. With the metric on the
+     * dual side (HodgeOptions::sparse_from Complex::Dual) the roles swap:
+     * from dual forms \f$\tilde\star\f$ (polynomial solves with the
+     * interior rows of \f$S\f$, explicit), from primal forms
+     * \f$\tilde M^{-1} \tilde s\, P\f$ (a CG solve).
      */
     CrossPaired,
     /**
      * The mass matrix with the signs of the diagonal star, \f$s M\f$:
-     * sparse from the primal complex, its inverse a CG solve. Its dual
+     * sparse from the primal complex, its inverse a CG solve (with the
+     * metric on the dual side \f$\tilde s \tilde M\f$, sparse from the
+     * dual complex). Its dual
      * cochains are norm-weighted values (\f$P^T\f$ applied to dual cell
      * integrals), not cell integrals. On rectilinear geometries and
      * orthogonal maps it is HighOrderVariant::Sbp (with MetricStencil::Averaged).
@@ -394,7 +441,9 @@ struct HodgeOptions {
      * HodgeScheme::HighOrder; Complex::Primal for every pair for
      * HodgeScheme::Galerkin, HodgeScheme::DiscreteGeometric,
      * HodgeScheme::MetricAveraged, HighOrderVariant::Sbp and
-     * HodgeScheme::Collocation (the last two accept no other choice).
+     * HodgeScheme::Collocation (Sbp accepts no other choice;
+     * HodgeScheme::Collocation and HodgeScheme::MetricAveraged take
+     * Complex::Dual to put the metric on the dual side of the pair).
      */
     std::array<std::optional<Complex>, 4> sparse_from{};
     /**
@@ -716,6 +765,19 @@ public:
     ///         directions of a cross-paired pair (dense matrices).
     [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
     [[nodiscard]] bool is_diagonal() const noexcept override;
+    /**
+     * @brief True for a star with wall columns that read the natural data of
+     *        its argument: the sparse Galerkin, MGD, discrete geometric and
+     *        metric-averaged stars from dual forms at walls, and the cross-paired
+     *        stars that apply them. The inverse direction of a sparse star reads
+     *        the natural data of its result instead (data that the solve
+     *        holds fixed), which is not a dependence on the argument.
+     */
+    [[nodiscard]] bool reads_boundary_data() const noexcept override;
+    /// @brief True for the forward cross-paired collocation star, which writes the natural boundary data of its result.
+    [[nodiscard]] bool writes_boundary_data() const noexcept override;
+    /// @brief True: apply_transpose() gives the data parts (the transposed wall columns, or none).
+    [[nodiscard]] bool has_data_transpose() const noexcept override { return true; }
     [[nodiscard]] std::string name() const override;
 
 private:

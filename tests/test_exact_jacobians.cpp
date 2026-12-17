@@ -211,7 +211,11 @@ TEST(ExactJacobians, LieDerivativeContracts)
                     const std::string what = std::string(spec) + " k=" + std::to_string(k) +
                                              (periodic ? " periodic" : " bounded");
                     const Form a = test::random_form(V);
-                    test::check_nonlinear_contract(*L, a, what);
+                    // Steps from 1e-3: random data with an epsilon of 1e-2 reach the quadratic remainders below
+                    // steps of about 1e-2.
+                    test::ContractOptions o;
+                    o.taylor_step = 1e-3;
+                    test::check_nonlinear_contract(*L, a, what, o);
                     // approximate_jacobian() stays the Picard linearization:
                     // applied to alpha it gives L_X alpha, and it differs from
                     // the exact Jacobian.
@@ -222,11 +226,46 @@ TEST(ExactJacobians, LieDerivativeContracts)
                 }
             }
         }
-    // Piecewise-smooth schemes keep the Picard linearization.
+    // Piecewise-smooth schemes keep the Picard linearization, and so does an epsilon scaled by the domain mean
+    // where an output reads several (forms of degree below n); on n-forms its chain rule is exact.
     const auto M = test::make_manifold(2, 8, true, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
     const auto XS = M->space(1, Orientation::Twisted);
     const Form X = test::random_form(XS);
-    EXPECT_FALSE(LieDerivative::create(X, M->space(2, Orientation::Twisted), spec_scheme("weno5"))->has_exact_jacobian());
+    EXPECT_FALSE(LieDerivative::create(X, M->space(2, Orientation::Twisted), spec_scheme("weno:5:jiang_shu:mp"))
+                     ->has_exact_jacobian());
+    EXPECT_FALSE(LieDerivative::create(X, M->space(1, Orientation::Straight), spec_scheme("weno5"))->has_exact_jacobian());
+    EXPECT_TRUE(LieDerivative::create(X, M->space(2, Orientation::Twisted), spec_scheme("weno5"))->has_exact_jacobian());
+    // Its chain term couples every cell: the exact Jacobian is dense once assembled, so a graph's approximate
+    // linearization keeps the frozen weights (Picard) for that node, and Linearization::Exact (or
+    // jacobian()) gives the exact one.
+    const auto V2 = M->space(2, Orientation::Twisted);
+    const auto L = LieDerivative::create(X, V2, spec_scheme("weno5"));
+    EXPECT_TRUE(L->has_dense_jacobian());
+    EXPECT_FALSE(LieDerivative::create(X, V2, spec_scheme("weno:5:jiang_shu:eps=1e-6"))->has_dense_jacobian());
+    EXPECT_FALSE(LieDerivative::create(X, M->space(1, Orientation::Straight), spec_scheme("weno5"))->has_dense_jacobian());
+    const auto ip = InteriorProduct::create(XS, V2, spec_scheme("weno5"));
+    EXPECT_TRUE(ip->has_dense_jacobian_right());
+    EXPECT_FALSE(ip->has_dense_jacobian_left());
+    EXPECT_FALSE(InteriorProduct::create(XS, V2, spec_scheme("weno:5:jiang_shu:eps=1e-6"))->has_dense_jacobian_right());
+    const Form a = test::random_form(V2), v = test::random_form(V2);
+    const Expr e = Expr::argument(V2, "a");
+    const auto GI = ComposedOperator::create((*ip)(Expr::parameter(X), e), {e});
+    EXPECT_TRUE(GI->has_exact_jacobian());
+    EXPECT_TRUE(GI->has_dense_jacobian());
+    const Form frozen = (*ip->approximate_jacobian_right(X, a))(v), exact = (*ip->exact_jacobian_right(X, a))(v);
+    EXPECT_LT(test::diff_max((*GI->jacobian(a, Linearization::Approximate))(v), frozen), 1e-12 * (1 + frozen.norm_max()));
+    EXPECT_LT(test::diff_max((*GI->jacobian(a, Linearization::Exact))(v), exact), 1e-12 * (1 + exact.norm_max()));
+    EXPECT_GT(test::diff_max(frozen, exact), 1e-8);
+    const auto GL = ComposedOperator::create((*L)(e), {e});
+    EXPECT_TRUE(GL->has_exact_jacobian());
+    EXPECT_TRUE(GL->has_dense_jacobian());
+    const Form lf = (*L->approximate_jacobian(a))(v), le = (*L->jacobian(a))(v);
+    EXPECT_LT(test::diff_max((*GL->jacobian(a, Linearization::Approximate))(v), lf), 1e-12 * (1 + lf.norm_max()));
+    EXPECT_LT(test::diff_max((*GL->jacobian(a, Linearization::Exact))(v), le), 1e-12 * (1 + le.norm_max()));
+    EXPECT_GT(test::diff_max(lf, le), 1e-8);
+    // Auto applies the exact Jacobian matrix-free, preconditioned by the sparse Picard one.
+    EXPECT_EQ(NonlinearProblem::create(L, a)->resolved_jacobian_mode(), JacobianMode::ExactMatrixFree);
+    EXPECT_EQ(NonlinearProblem::create(GL, a)->resolved_jacobian_mode(), JacobianMode::ExactMatrixFree);
 }
 
 TEST(ExactJacobians, Errors)
@@ -236,20 +275,43 @@ TEST(ExactJacobians, Errors)
     const auto V = M->space(2, Orientation::Twisted);
     const Form X = test::random_form(XS);
     const Form a = smooth_form(V);
-    // Face bounds and mixing ratios.
+    // Face bounds on blocks (on pencils the derivative of the active branch) and mixing ratios.
     ExtrusionScheme::Options o;
     test::apply_recon_spec("weno:5:z:eps=1e-6", o);
     o.bound = FaceBound::Positive;
-    EXPECT_THROW((void)InteriorProduct::create(XS, V, ExtrusionScheme::create(o))->derivative_in_form(X, a), TypeError);
+    const auto bounded = InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
+    EXPECT_FALSE(bounded->has_exact_jacobian_right());
+    EXPECT_THROW((void)bounded->exact_jacobian_right(X, a), TypeError);
+    EXPECT_NO_THROW((void)bounded->derivative_in_form(X, a));
+    o.stencil = ExtrusionStencil::Block;
+    EXPECT_NO_THROW((void)InteriorProduct::create(XS, V, ExtrusionScheme::create(o))->derivative_in_form(X, a));
+    {
+        // Not with a reference state on blocks.
+        const Form ref = smooth_form(V);
+        const auto ipr = InteriorProduct::create(XS, V, ExtrusionScheme::create(o), ReferenceState{&ref});
+        EXPECT_FALSE(ipr->has_piecewise_jacobian_right());
+        EXPECT_THROW((void)ipr->derivative_in_form(X, a), TypeError);
+    }
+    o.stencil = ExtrusionStencil::Pencil;
     o.bound = FaceBound::None;
     const auto s = ExtrusionScheme::create(o);
     const Form rho = smooth_form(V);
+    // A mixing ratio: no exact Jacobian, the derivative of the active branch on pencils and blocks.
     const auto ipm = InteriorProduct::create(XS, V, s, MixingRatio{&rho});
     EXPECT_FALSE(ipm->has_exact_jacobian_right());
-    EXPECT_THROW((void)ipm->derivative_in_form(X, a), TypeError);
+    EXPECT_TRUE(ipm->has_piecewise_jacobian_right());
+    EXPECT_NO_THROW((void)ipm->derivative_in_form(X, a));
     EXPECT_THROW((void)ipm->exact_jacobian_right(X, a), TypeError);
-    // Not differentiable: exact_jacobian_right() throws, derivative_in_form() works.
-    const auto ipb = InteriorProduct::create(XS, V, spec_scheme("weno5"));
+    {
+        ExtrusionScheme::Options ob = o;
+        ob.stencil = ExtrusionStencil::Block;
+        const auto ipmb = InteriorProduct::create(XS, V, ExtrusionScheme::create(ob), MixingRatio{&rho});
+        EXPECT_TRUE(ipmb->has_piecewise_jacobian_right());
+        EXPECT_NO_THROW((void)ipmb->derivative_in_form(X, a));
+    }
+    // Not differentiable (the MP clip with an epsilon scaled by the domain mean): exact_jacobian_right() throws,
+    // derivative_in_form() works.
+    const auto ipb = InteriorProduct::create(XS, V, spec_scheme("weno:5:jiang_shu:mp"));
     EXPECT_FALSE(ipb->has_exact_jacobian_right());
     EXPECT_THROW((void)ipb->exact_jacobian_right(X, a), TypeError);
     EXPECT_NO_THROW((void)ipb->derivative_in_form(X, a));

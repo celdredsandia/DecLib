@@ -3,6 +3,7 @@
 // Jacobian and Jacobian adjoint.
 #include "mapped_common.hpp"
 #include "operator_contract.hpp"
+#include "recon_spec.hpp"
 #include "stag/collocation_tables.hpp"
 #include "stag/hodge_sbp_tables.hpp"
 
@@ -135,25 +136,26 @@ TEST(Contract, ProxyReconstruction)
 
 TEST(Contract, WedgeProducts)
 {
+    // Straight forms on the primal complex, and on the dual one, where the
+    // product reads and writes natural boundary data at walls.
     for (int n = 1; n <= 3; ++n)
-        for (const auto& [periodic, layout] : test::grid_kinds) {
-            const auto M =
-                test::make_manifold(n, 4, periodic, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 1, layout);
-            for (int k = 0; k <= n; ++k)
-                for (int l = 0; k + l <= n; ++l)
-                    for (auto v : {CupProduct::Variant::Plain, CupProduct::Variant::Symmetrized}) {
-                        const auto Vk = M->space(k, Orientation::Straight);
-                        const auto Vl = M->space(l, Orientation::Straight);
-                        const auto w = Wedge::create(Vk, Vl, CupProduct::create(v));
-                        const Form a = test::random_form(Vk);
-                        const Form b = test::random_form(Vl);
-                        const std::string what = label(n, GridMapping::straight_on_primal(), periodic,
-                                                       "wedge " + std::to_string(k) + "," + std::to_string(l));
-                        check_linear_contract(w->fix_left(a), what + " fix_left");
-                        check_linear_contract(w->fix_right(b), what + " fix_right");
-                        test::check_multi_contract(w->jacobian(a, b), what + " Jacobian");
-                    }
-        }
+        for (const auto& m : mappings)
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
+                for (int k = 0; k <= n; ++k)
+                    for (int l = 0; k + l <= n; ++l)
+                        for (auto v : {CupProduct::Variant::Plain, CupProduct::Variant::Symmetrized}) {
+                            const auto Vk = M->space(k, Orientation::Straight);
+                            const auto Vl = M->space(l, Orientation::Straight);
+                            const auto w = Wedge::create(Vk, Vl, CupProduct::create(v));
+                            const Form a = test::random_form(Vk);
+                            const Form b = test::random_form(Vl);
+                            const std::string what =
+                                label(n, m, periodic, "wedge " + std::to_string(k) + "," + std::to_string(l));
+                            test::check_bilinear_contract(w, a, b, what);
+                            test::check_multi_contract(w->jacobian(a, b), what + " Jacobian");
+                        }
+            }
 }
 
 TEST(Contract, AdjointCupProducts)
@@ -175,8 +177,7 @@ TEST(Contract, AdjointCupProducts)
                                 label(n, m, periodic,
                                       std::string(twisted_first ? "twisted ^ straight " : "straight ^ twisted ") +
                                           std::to_string(k) + "," + std::to_string(l));
-                            check_linear_contract(w->fix_left(a), what + " fix_left");
-                            check_linear_contract(w->fix_right(b), what + " fix_right");
+                            test::check_bilinear_contract(w, a, b, what);
                             test::check_multi_contract(w->jacobian(a, b), what + " Jacobian");
                         }
             }
@@ -197,8 +198,7 @@ TEST(Contract, WhitneyCupProducts)
                         const Form b = test::random_form(Vl);
                         const std::string what =
                             label(n, m, periodic, "whitney cup " + std::to_string(k) + "," + std::to_string(l));
-                        check_linear_contract(w->fix_left(a), what + " fix_left");
-                        check_linear_contract(w->fix_right(b), what + " fix_right");
+                        test::check_bilinear_contract(w, a, b, what);
                         test::check_multi_contract(w->jacobian(a, b), what + " Jacobian");
                     }
             }
@@ -237,8 +237,7 @@ TEST(Contract, TriskOperators)
                 const bool product = p.scheme != PhiScheme::Hollingsworth && p.scheme != PhiScheme::Custom;
                 if (product) {
                     const auto Phi = TriskPhi::create(S1, p);
-                    check_linear_contract(Phi->fix_left(u), label(2, m, periodic, "trisk Phi fix_left" + ps));
-                    check_linear_contract(Phi->fix_right(y), label(2, m, periodic, "trisk Phi fix_right" + ps));
+                    test::check_bilinear_contract(Phi, u, y, label(2, m, periodic, "trisk Phi" + ps));
                 }
                 for (bool galerkin : {false, true}) {
                     if (galerkin && p.scheme == PhiScheme::Hollingsworth) continue; // needs the diagonal star
@@ -247,8 +246,7 @@ TEST(Contract, TriskOperators)
                     test::check_nonlinear_contract(*KineticEnergy::create(S1, p, star), u,
                                                    label(2, m, periodic, "kinetic energy" + what));
                     const auto F = MassFlux::create(S1, p, star);
-                    check_linear_contract(F->fix_left(h), label(2, m, periodic, "mass flux fix_left" + what));
-                    check_linear_contract(F->fix_right(u), label(2, m, periodic, "mass flux fix_right" + what));
+                    test::check_bilinear_contract(F, h, u, label(2, m, periodic, "mass flux" + what));
                     test::check_multi_contract(F->jacobian(h, u), label(2, m, periodic, "mass flux Jacobian" + what));
                 }
             }
@@ -276,7 +274,7 @@ TEST(Contract, TriskOperators)
                                               : e == QEdgeReconstruction::Apvm   ? " apvm"
                                                                                  : " weno");
                     const auto Q = TriskQ::create(T1q, o);
-                    check_linear_contract(Q->fix_left(q), label(2, m, periodic, "trisk Q fix_left" + what));
+                    test::check_bilinear_contract(Q, q, Fq, label(2, m, periodic, "trisk Q" + what));
                     check_linear_contract(Q->linearization(q, Fq), label(2, m, periodic, "trisk Q linearization" + what));
                     if (e == QEdgeReconstruction::Apvm)
                         check_linear_contract(Q->velocity_derivative(q, Fq),
@@ -290,7 +288,10 @@ TEST(Contract, TriskOperators)
                     if (!periodic && r == QWallRule::BoundaryData) {
                         o.open = {BoundaryRegion::all()};
                         const auto Qo = TriskQ::create(T1q, o);
-                        check_linear_contract(Qo->fix_left(q), label(2, m, periodic, "trisk Q open fix_left" + what));
+                        // The slot coefficients are the boundary data of q.
+                        Form qb = q.copy();
+                        test::detail::give_natural_data(qb, 0.4);
+                        check_linear_contract(Qo->fix_left(qb), label(2, m, periodic, "trisk Q open fix_left" + what));
                         check_linear_contract(Qo->linearization(q, Fq),
                                               label(2, m, periodic, "trisk Q open linearization" + what));
                     }
@@ -315,6 +316,40 @@ TEST(Contract, TriskOperators)
                 check_linear_contract(r, label(2, m, periodic, "mass flux ratio" + what));
                 check_linear_contract(r->pairing_adjoint(), label(2, m, periodic, "mass flux ratio (straight)" + what));
                 check_linear_contract(r->mass_derivative(Gq), label(2, m, periodic, "mass flux ratio mass derivative" + what));
+                const Form Gs = test::random_form(S1q);
+                check_linear_contract(r->mass_derivative(Gs),
+                                      label(2, m, periodic, "mass flux ratio mass derivative (straight)" + what));
+                // The graph node, both parts: its derivatives in every input (the mass derivative with the WENO
+                // weights frozen is the approximate one).
+                for (MassFluxRatioPart part : {MassFluxRatioPart::Flux, MassFluxRatioPart::Gradient}) {
+                    const auto N = MassFluxRatio::node(T1q, o, part);
+                    const std::vector<const Form*> x = {&hq, &Fq, part == MassFluxRatioPart::Flux ? &Gq : &Gs};
+                    for (int k = 0; k < 3; ++k)
+                        check_linear_contract(N->has_piecewise_derivative(k) ? N->piecewise_derivative(k, x)
+                                                                             : N->approximate_derivative(k, x),
+                                              label(2, m, periodic,
+                                                    "mass flux ratio node" + what +
+                                                        (part == MassFluxRatioPart::Flux ? " flux" : " gradient") +
+                                                        " input " + std::to_string(k)));
+                }
+            }
+            // The graph node of Q with the velocity as an input: its derivatives in every input (WENO edge
+            // values: the approximate derivative in q).
+            for (QEdgeReconstruction e :
+                 {QEdgeReconstruction::Centered, QEdgeReconstruction::Apvm, QEdgeReconstruction::Weno}) {
+                TriskQOptions o;
+                o.edge = e;
+                const auto N = TriskQ::node(T1q, o);
+                const std::vector<const Form*> x = {&q, &Fq, &vel};
+                for (int k = 0; k < 3; ++k)
+                    check_linear_contract(N->has_piecewise_derivative(k) ? N->piecewise_derivative(k, x)
+                                                                         : N->approximate_derivative(k, x),
+                                          label(2, m, periodic,
+                                                std::string("trisk Q node") +
+                                                    (e == QEdgeReconstruction::Centered ? " centered"
+                                                     : e == QEdgeReconstruction::Apvm   ? " apvm"
+                                                                                        : " weno") +
+                                                    " input " + std::to_string(k)));
             }
         }
 }
@@ -338,22 +373,36 @@ TEST(Contract, InteriorProducts)
                                 label(n, m, periodic, (flux ? "flux " : "vector ") + kname("i_X on ", k, o));
                             for (int vo : {2, 4}) {
                                 const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::centered(vo));
-                                check_linear_contract(ip->fix_left(X), base + " centered fix_left");
-                                check_linear_contract(ip->fix_right(a), base + " centered fix_right");
+                                test::check_bilinear_contract(ip, X, a, base + " centered");
                                 const auto up = InteriorProduct::create(XS, V, ExtrusionScheme::upwind(vo));
-                                check_linear_contract(up->fix_left(X), base + " upwind fix_left");
+                                test::check_bilinear_contract(up, X, a, base + " upwind");
                             }
                             // Centered reconstructions of order 4 and 6 (velocity order 4: a stencil width of 3).
                             for (int co : {4, 6}) {
                                 const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::centered(4, co));
-                                const std::string c = " centered" + std::to_string(co);
-                                check_linear_contract(ip->fix_left(X), base + c + " fix_left");
-                                check_linear_contract(ip->fix_right(a), base + c + " fix_right");
+                                test::check_bilinear_contract(ip, X, a, base + " centered" + std::to_string(co));
                             }
                             for (int order : {3, 5}) {
                                 const auto weno = InteriorProduct::create(XS, V, ExtrusionScheme::weno(order));
                                 check_linear_contract(weno->linearization(X, a),
                                                       base + " weno" + std::to_string(order) + " linearization");
+                                // The Z-type weights have kinks that larger random steps straddle.
+                                test::ContractOptions tz;
+                                tz.taylor_step = 1e-4;
+                                test::check_bilinear_contract(weno, X, a, base + " weno" + std::to_string(order), tz);
+                            }
+                            // A smooth upwind switch: the exact derivative in X (the switch at every target of
+                            // the product correction of velocity order 4).
+                            for (const char* spec : {"upwind", "weno:5:z:eps=1e-2"}) {
+                                ExtrusionScheme::Options so;
+                                test::apply_recon_spec(spec, so);
+                                so.upwind_switch = UpwindSwitch::Tanh;
+                                so.switch_width = 0.5;
+                                so.velocity_order = 4;
+                                test::ContractOptions tz;
+                                tz.taylor_step = 1e-4;
+                                test::check_bilinear_contract(InteriorProduct::create(XS, V, ExtrusionScheme::create(so)),
+                                                              X, a, base + " tanh " + spec, tz);
                             }
                         }
                 }
@@ -400,11 +449,9 @@ TEST(Contract, BlockInteriorProducts)
                                                      label(n, m, periodic, (flux ? "flux " : "vector ") +
                                                                                kname("i_X on ", k, o));
                             const auto c = InteriorProduct::create(XS, V, with_block(Reconstruction::Centered, 4));
-                            check_linear_contract(c->fix_left(X), base + " centered fix_left");
-                            check_linear_contract(c->fix_right(a), base + " centered fix_right");
-                            check_linear_contract(
-                                InteriorProduct::create(XS, V, with_block(Reconstruction::Upwind, 2))->fix_left(X),
-                                base + " upwind fix_left");
+                            test::check_bilinear_contract(c, X, a, base + " centered");
+                            test::check_bilinear_contract(InteriorProduct::create(XS, V, with_block(Reconstruction::Upwind, 2)),
+                                                          X, a, base + " upwind");
                             for (Reconstruction r : {Reconstruction::WENO3, Reconstruction::WENO5})
                                 check_linear_contract(InteriorProduct::create(XS, V, with_block(r, 4))->linearization(X, a),
                                                       base + " weno linearization");
@@ -468,7 +515,10 @@ TEST(Contract, NonlinearOperators)
                         const auto L = LieDerivative::create(X, V, scheme);
                         const Form a = test::random_form(V);
                         test::check_nonlinear_contract(*L, a, label(n, m, periodic, "Lie derivative k=" + std::to_string(k) + " " + scheme->name()));
-                        EXPECT_EQ(L->has_exact_jacobian(), scheme->is_linear_in_form());
+                        // WENO5 (the preset): exact through the chain rule of its domain-mean epsilon where every
+                        // interior product acts on an n-form (k = n, and 0-forms in 1D: L_X a = i_X d a).
+                        EXPECT_EQ(L->has_exact_jacobian(), scheme->is_linear_in_form() || k == n || (n == 1 && k == 0))
+                            << "n=" << n << " k=" << k;
                     }
             }
 }
@@ -500,6 +550,16 @@ TEST(Contract, LimitedTransport)
                     const MixingRatio mr{&rho, -0.5, 0.5};
                     check_linear_contract(InteriorProduct::create(XS, V, scheme)->linearization(X, rho),
                                           base + " positive linearization");
+                    if (rb == RatioBounds::Local) {
+                        // The derivatives of the active branch of the face bound in both arguments.
+                        ExtrusionScheme::Options ox;
+                        test::apply_recon_spec("weno:5:jiang_shu:eps=1e-2", ox);
+                        ox.bound = FaceBound::Positive;
+                        ox.velocity_order = vo;
+                        const auto ipx = InteriorProduct::create(XS, V, ExtrusionScheme::create(ox));
+                        check_linear_contract(ipx->piecewise_jacobian_right(X, rho), base + " positive derivative in alpha");
+                        check_linear_contract(ipx->piecewise_jacobian_left(X, rho), base + " positive derivative in X");
+                    }
                     check_linear_contract(InteriorProduct::create(XS, V, scheme, mr)->linearization(X, a),
                                           base + " mixing-ratio linearization");
                     test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme), rho, base + " Lie derivative");
@@ -692,6 +752,113 @@ TEST(Contract, MaterialOperators)
                         check_linear_contract(hodge_laplacian(V, ws), L("weighted hodge_laplacian"));
                         if (k > 0) check_linear_contract(codifferential(V, ws), L("weighted codifferential"));
                     }
+            }
+}
+
+TEST(Contract, MaterialStarNode)
+{
+    // The derivatives of the material star node (c, x) -> star_{w(c)} x in the coefficient and in the form,
+    // for a coefficient on either complex and the linear and nonlinear averages.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
+                for (Orientation co : orientations) {
+                    const auto C = M->space(0, co);
+                    Form c = test::random_form(C);
+                    VecScale(c.global_vec(), 0.5);
+                    VecShift(c.global_vec(), 1);
+                    for (auto avg : {CoefficientAverage::Arithmetic, CoefficientAverage::Layered}) {
+                        MaterialOptions opt;
+                        opt.average = avg;
+                        for (int k = 0; k <= n; ++k)
+                            for (Orientation o : orientations) {
+                                const auto V = M->space(k, o);
+                                const auto S = MaterialHodgeStar::create(V, C, opt);
+                                const Form x = test::random_form(V);
+                                const std::string w = label(n, m, periodic, kname("material star node", k, o)) +
+                                                      std::string(C->cells().complex == Complex::Dual ? " coefficient on cells " : " coefficient on vertices ") +
+                                                      to_string(avg);
+                                check_linear_contract(S->derivative(0, {&c, &x}), w + " in c");
+                                check_linear_contract(S->derivative(1, {&c, &x}), w + " in x");
+                            }
+                    }
+                }
+            }
+}
+
+TEST(Contract, GlobalSpaceLeaves)
+{
+    // The Jacobian of a graph in numbers of a GlobalSpace and a field: a block operator with a column of
+    // numbers (action, transposes, shell and assembly).
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (bool periodic : {true, false}) {
+                const auto M = test::make_manifold(n, 4, periodic, m);
+                const auto V = M->space(1, Orientation::Straight);
+                const auto G = GlobalSpace::create(M, 2);
+                const Expr c = Expr::argument(G, "c"), u = Expr::argument(V, "u");
+                const Expr y = (component(c, 0) * component(c, 1)) * u + scalar::exp(component(c, 1)) * u;
+                const auto Gop = ComposedOperator::create({y}, {c, u}, "c u");
+                MultiForm x(Gop->domains());
+                x[0] = G->form(std::vector<Scalar>{0.4, -0.2});
+                x[1] = test::random_form(V);
+                test::check_multi_contract(Gop->jacobian(x), label(n, m, periodic, "global space leaves"));
+            }
+}
+
+TEST(Contract, DensityVelocityNode)
+{
+    // The Jacobian of X = F / rho_bar as a node of (F, rho), for both orders of the face density.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (bool periodic : {true, false}) {
+                const auto M = test::make_manifold(n, n == 1 ? 12 : n == 3 ? 6 : 8, periodic, m, 1, PETSC_COMM_WORLD, 3);
+                const auto FS = M->space(n - 1, Orientation::Twisted);
+                const auto RS = M->space(n, Orientation::Twisted);
+                for (int order : {2, 4}) {
+                    if (order == 4 && !periodic && RS->cells().complex != Complex::Primal) continue;
+                    const auto w = DensityWeightedVelocity::create(FS, RS, order);
+                    const Expr F = Expr::argument(FS, "F"), rho = Expr::argument(RS, "rho");
+                    const auto G = ComposedOperator::create({(*w)(F, rho)}, {F, rho}, "F / rho_bar");
+                    MultiForm x(G->domains());
+                    x[0] = test::random_form(FS);
+                    x[1] = test::random_form(RS);
+                    VecShift(x[1].global_vec(), 4);
+                    test::check_multi_contract(G->jacobian(x),
+                                               label(n, m, periodic, "F / rho_bar order " + std::to_string(order)));
+                }
+            }
+}
+
+TEST(Contract, LoweredLieLinearizations)
+{
+    // The Jacobian of frozen_apply() of LieDerivative::vector_field_jacobian() for momentum with the
+    // velocity-gradient fiber (the contraction node) and a density, in (X, alpha, w).
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (bool periodic : {true, false}) {
+                if (!periodic && m == GridMapping::straight_on_primal()) continue; // densities on cut cells
+                const auto M = test::make_manifold(n, n == 1 ? 12 : n == 3 ? 6 : 8, periodic, m, 1, PETSC_COMM_WORLD, 3);
+                const auto V = M->space(FormType{n, Orientation::Twisted, Bundle::cotangent(n, Orientation::Straight)});
+                const auto U = V->dual_space();
+                for (const SpacePtr& S : {V, M->space(n, Orientation::Twisted)}) {
+                    Form Xc = U->zeros(), ac = S->zeros();
+                    const OpPtr T = LieDerivative::create(Xc, S, ExtrusionScheme::upwind())->vector_field_jacobian(ac);
+                    const Expr X = Expr::argument(U, "X"), a = Expr::argument(S, "alpha"), w = Expr::argument(U, "w");
+                    const auto G = ComposedOperator::create({frozen_apply(T, {{&Xc, X}, {&ac, a}}, w)}, {X, a, w},
+                                                            "lowered");
+                    MultiForm x(G->domains());
+                    x[0] = test::random_form(U);
+                    VecShift(x[0].global_vec(), 2);
+                    x[1] = test::random_form(S);
+                    x[2] = test::random_form(U);
+                    test::check_multi_contract(G->jacobian(x, Linearization::Piecewise),
+                                               label(n, m, periodic,
+                                                     std::string("lowered vector_field_jacobian ") +
+                                                         (S->type().bundle.kind() == BundleKind::Scalar ? "density"
+                                                                                                        : "momentum")));
+                }
             }
 }
 
@@ -929,6 +1096,56 @@ TEST(Contract, MatrixFreeGalerkinHodgeStars)
                 }
 }
 
+TEST(Contract, DualSourcedHodgeStars)
+{
+    // The sparse stars from dual forms (HodgeOptions::sparse_from Dual) on
+    // bounded boxes, where wall columns read the natural data of the
+    // argument: Galerkin of orders 2 and 4 (MGD), assembled and matrix-free,
+    // discrete geometric, metric-averaged, and the cross-paired MGD star with
+    // the metric on the dual side (its Mass star reads the data). The
+    // contract checks the transposes with the data parts.
+    int size = 1;
+    MPI_Comm_size(PETSC_COMM_WORLD, &size);
+    const auto coef = [](std::span<const Real> x, std::span<Real> v) { v[0] = 2 + 0.5 * std::sin(2 * test::pi * x[0]); };
+    struct Case {
+        const char* name;
+        HodgeOptions h;
+        int max_dim;
+    };
+    HodgeOptions mf2 = HodgeOptions::galerkin(0, 2), mf4 = HodgeOptions::galerkin(0, 4);
+    mf2.matrix_free = mf4.matrix_free = true;
+    const Case cases[] = {{"galerkin", HodgeOptions(HodgeScheme::Galerkin), 3},
+                          {"mgd4", HodgeOptions::mgd(4), 2},
+                          {"galerkin2 matrix_free", mf2, 2},
+                          {"galerkin4 matrix_free", mf4, 2},
+                          {"dg", HodgeOptions(HodgeScheme::DiscreteGeometric), 2},
+                          {"ma", HodgeOptions(HodgeScheme::MetricAveraged), 2},
+                          {"mgd4 cross", HodgeOptions::mgd(4, GalerkinVariant::CrossPaired), 2}};
+    for (const auto& cs : cases)
+        for (int n = 1; n <= cs.max_dim; ++n)
+            for (const auto& m : mappings) {
+                const int sw = cs.h.effective_order() + 1;
+                const PetscInt N = std::max<PetscInt>(6, (n == 1 ? size : (size > 1 ? 2 : 1)) * sw);
+                const auto M = test::make_box_manifold(n, {N, N, N}, {1, 1, 1}, {false, false, false}, m, sw);
+                HodgeOptions h = cs.h;
+                for (int ks = 0; ks <= n; ++ks) h.sparse_from[static_cast<std::size_t>(ks)] = Complex::Dual;
+                const auto w = Material::from_function(M->geometry_ptr(), coef, 1, {});
+                for (int k = 0; k <= n; ++k)
+                    for (Orientation o : orientations) {
+                        const auto V = M->space(k, o);
+                        if (V->cells().complex != Complex::Dual) continue;
+                        for (const MaterialPtr& mat : {MaterialPtr{}, MaterialPtr{w}}) {
+                            const auto S = HodgeStar::create(V, h, mat);
+                            test::ContractOptions c;
+                            c.assembled = S->is_sparse();
+                            c.tol = S->is_sparse() ? 1e-11 : 1e-8;
+                            check_linear_contract(
+                                S, label(n, m, false, kname((std::string(cs.name) + (mat ? " material star" : " star")).c_str(), k, o)), c);
+                        }
+                    }
+            }
+}
+
 TEST(Contract, CollocationHodgeStars)
 {
     // The collocation star on periodic grids and with walls (rectilinear and
@@ -1106,6 +1323,69 @@ TEST(Contract, CollocationHodgeStars)
         }
 }
 
+TEST(Contract, DualSideCollocationHodgeStars)
+{
+    // The collocation star with the metric on the dual side of every pair
+    // (sparse_from = Complex::Dual), orders 4 and 6, both variants, on the
+    // perturbed periodic map (1D to 3D, 3D at order 4, the stars only) and
+    // on the perturbed box with walls (1D and 2D, both layouts): the stars
+    // with and without a scalar material, the codifferential and Hodge
+    // Laplacian built from them and the cross pairing.
+    const auto coef = [](std::span<const Real> x, std::span<Real> v) {
+        Real s = 2;
+        for (std::size_t a = 0; a < x.size(); ++a) s += 0.5 * std::sin(2 * test::pi * x[a] + 0.3 * a);
+        v[0] = s;
+    };
+    int size = 1;
+    MPI_Comm_size(PETSC_COMM_WORLD, &size);
+    for (bool walls : {false, true})
+        for (int n = 1; n <= 3; ++n)
+            for (const auto& m : mappings)
+                for (int order : {4, 6}) {
+                    if (n == 3 && (walls || order == 6 || m != GridMapping::straight_on_primal())) continue;
+                    const auto layout = order == 4 ? stag::AxisLayout::UniformPrimal : stag::AxisLayout::UniformDual;
+                    const int sw = walls ? 1 : order / 2 - 1;
+                    const PetscInt split = n == 1 ? size : std::min(size, 2);
+                    const PetscInt N = walls ? std::max<PetscInt>(detail::collocation_walls(layout, order).min_cells, split)
+                                             : std::max<PetscInt>(order, split * sw);
+                    const test::mapped::Perturbed pm{n, walls ? 0.04 : 0.06};
+                    const auto M = test::mapped::analytic_manifold(n, {!walls, !walls, !walls}, [&](auto& o) {
+                        o.map = pm.map();
+                        o.jacobian = pm.jacobian();
+                        for (auto& l : o.layout) l = layout;
+                    }, {N, N, N}, m, sw);
+                    const auto w = Material::from_function(M->geometry_ptr(), coef, 1, {});
+                    for (auto v : {CollocationVariant::Mass, CollocationVariant::CrossPaired}) {
+                        HodgeOptions h = HodgeOptions::collocation(order, v);
+                        for (auto& s : h.sparse_from) s = Complex::Dual;
+                        const std::string name = std::string("dual-side collocation") + std::to_string(order) +
+                                                 (v == CollocationVariant::Mass ? " mass" : " cross");
+                        for (int k = 0; k <= n; ++k)
+                            for (Orientation o : orientations) {
+                                const auto V = M->space(k, o);
+                                const auto L = [&](const char* op) {
+                                    return label(n, m, !walls, kname(op, k, o) + " " + name);
+                                };
+                                for (const MaterialPtr& mat : {MaterialPtr{}, MaterialPtr{w}}) {
+                                    const auto S = HodgeStar::create(V, h, mat);
+                                    test::ContractOptions c;
+                                    c.assembled = S->is_sparse();
+                                    c.tol = S->is_sparse() ? 1e-11 : 1e-8;
+                                    check_linear_contract(S, L(mat ? "material star" : "star"), c);
+                                }
+                                if (n == 3) continue;
+                                test::ContractOptions solve;
+                                solve.assembled = false;
+                                solve.tol = 1e-8;
+                                check_linear_contract(hodge_laplacian(V, h), L("hodge_laplacian"), solve);
+                                if (k > 0) check_linear_contract(codifferential(V, h), L("codifferential"), solve);
+                                if (v == CollocationVariant::CrossPaired && V->cells().complex == Complex::Dual)
+                                    check_linear_contract(HodgeStar::create(V, h)->cross_pairing(), L("cross_pairing"));
+                            }
+                    }
+                }
+}
+
 TEST(Contract, DiscreteGeometricHodgeStars)
 {
     // The same for the discrete geometric star.
@@ -1114,8 +1394,12 @@ TEST(Contract, DiscreteGeometricHodgeStars)
 
 TEST(Contract, MetricAveragedHodgeStars)
 {
-    // The same for the metric-averaged star.
+    // The same for the metric-averaged star, with the metric on the primal
+    // side (the default) and on the dual side of every pair.
     check_cell_scheme_contract(HodgeScheme::MetricAveraged, "ma");
+    HodgeOptions dual(HodgeScheme::MetricAveraged);
+    for (auto& s : dual.sparse_from) s = Complex::Dual;
+    check_cell_scheme_contract(dual, "ma dual-side");
 }
 
 TEST(Contract, CurvedBoundaryHodgeStars)
@@ -1322,13 +1606,90 @@ TEST(Contract, PointwiseOperators)
                         VecShift(x.global_vec(), 1);
                         VecPointwiseMult(x.global_vec(), x.global_vec(), pointwise::cell_measures(V).global_vec());
                         test::check_nonlinear_contract(*PointwiseMap::create(V, PointwiseFunction::Log), x, L("log"));
-                        test::check_nonlinear_contract(*PointwiseMap::power(V, -1.5), x, L("pow"));
+                        // Half and corner cells of bounded dual grids have measures down to 1/8, where a
+                        // unit direction is a large relative step for the curvature of x^-1.5.
+                        test::ContractOptions small;
+                        small.taylor_step = 1e-3;
+                        test::check_nonlinear_contract(*PointwiseMap::power(V, -1.5), x, L("pow"), small);
                         const auto G = PointwiseBinaryMap::create(V, PointwiseBinary::Divide);
                         const Form y = pointwise::exp(x);
                         check_linear_contract(G->jacobian(0, x, y), L("divide partial 0"));
                         check_linear_contract(G->jacobian(1, x, y), L("divide partial 1"));
                         check_linear_contract(diagonal(y.copy()), L("diagonal"));
                     }
+            }
+}
+
+TEST(Contract, FrozenExtrusionNode)
+{
+    // The derivatives of the frozen extrusion node E(s, omega; w, beta) and of its two transposes in every
+    // input, at velocities away from zero: linear operators with matrix-free transposes and assembly.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3, layout);
+                const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(n, Orientation::Twisted);
+                Form X = test::random_form(XS);
+                VecScale(X.global_vec(), 0.25);
+                VecShift(X.global_vec(), 1);
+                const Form w = test::random_form(XS), a = test::random_form(V), b = test::random_form(V);
+                Form rho = test::random_form(V);
+                VecScale(rho.global_vec(), 0.25);
+                VecShift(rho.global_vec(), 1);
+                for (const char* spec : {"upwind", "weno:5:jiang_shu:eps=1e-2", "weno5", "tanh:weno:5:z:eps=1e-2",
+                                         "positive:weno:5:jiang_shu:eps=1e-2", "mixing:weno:5:jiang_shu:eps=1e-2",
+                                         "block:positive:weno:3:jiang_shu:eps=1e-2"}) {
+                    // "weno5": the domain-mean epsilon, with its chain rule in omega; "tanh:": a smooth switch,
+                    // with a derivative in the side; "positive:": a face bound at
+                    // velocity order 4, whose clip of the product correction reads the side; "mixing:": a
+                    // mixing ratio with the carrier's face bound at velocity order 4, the carrier as input 4;
+                    // "block:": on block stencils (the limiter's node), 1D and 2D on the primal complex with
+                    // uniform primal cells.
+                    std::string sp = spec;
+                    const bool block = sp.rfind("block:", 0) == 0;
+                    if (block && (n == 3 || V->cells().complex != Complex::Primal || layout != stag::AxisLayout::UniformPrimal))
+                        continue;
+                    if (block) sp = sp.substr(6);
+                    const bool smooth = sp.rfind("tanh:", 0) == 0, positive = sp.rfind("positive:", 0) == 0;
+                    const bool mixing = sp.rfind("mixing:", 0) == 0;
+                    // 3D: FrozenExtrusion.FaceBounds and FrozenExtrusion.MixingRatios (the cost of assembly). No
+                    // mixing ratio on cut cells.
+                    if ((positive || mixing) && n == 3) continue;
+                    if (mixing && !periodic && V->cells().complex != Complex::Primal) continue;
+                    if (smooth) sp = sp.substr(5);
+                    if (positive) sp = sp.substr(9);
+                    if (mixing) sp = sp.substr(7);
+                    ExtrusionScheme::Options o;
+                    test::apply_recon_spec(sp, o);
+                    if (smooth) {
+                        o.upwind_switch = UpwindSwitch::Tanh;
+                        o.switch_width = 0.5;
+                        o.velocity_order = 4;
+                    }
+                    if (block) o.stencil = ExtrusionStencil::Block;
+                    if (positive || mixing) {
+                        o.bound = FaceBound::Positive;
+                        o.bound_kappa = 1.2;
+                        o.velocity_order = 4;
+                    }
+                    const auto ip = mixing ? InteriorProduct::create(XS, V, ExtrusionScheme::create(o), MixingRatio{&rho})
+                                           : InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
+                    const Form y = test::random_form(ip->range());
+                    std::vector<const Form*> at[3] = {{&X, &a, &w, &b}, {&X, &a, &b, &y}, {&X, &a, &w, &y}};
+                    if (mixing)
+                        for (auto& x : at) x.push_back(&rho);
+                    const FrozenExtrusionPart parts[3] = {FrozenExtrusionPart::Value,
+                                                          FrozenExtrusionPart::TransposeInVelocity,
+                                                          FrozenExtrusionPart::TransposeInForm};
+                    for (int p = 0; p < 3; ++p) {
+                        const auto E = ip->frozen_extrusion(parts[p]);
+                        for (int k = 0; k < E->num_inputs(); ++k)
+                            check_linear_contract(E->piecewise_derivative(k, at[p]),
+                                                  label(n, m, periodic,
+                                                        std::string("frozen extrusion ") + spec + " part " +
+                                                            std::to_string(p) + " input " + std::to_string(k)));
+                    }
+                }
             }
 }
 
@@ -1359,8 +1720,7 @@ TEST(Contract, ComposedOperators)
                         const auto bil = ComposedOperator::create((*d)((*ce)(Xa, a)) - a * 0.5, {Xa, a});
                         EXPECT_EQ(bil->structure(), Structure::Nonlinear);
                         const auto bi = ComposedOperator::create((*d)((*ce)(Xa, a)), {Xa, a})->as_bilinear();
-                        check_linear_contract(bi->fix_left(Xf), L(kname("d i_X fix_left on ", k, o)));
-                        check_linear_contract(bi->fix_right(af), L(kname("d i_X fix_right on ", k, o)));
+                        test::check_bilinear_contract(bi, Xf, af, L(kname("d i_X on ", k, o)));
                         const std::vector<const Form*> x{&Xf, &af};
                         check_linear_contract(bil->jacobian(x, 0), L(kname("d i_X - a/2 partial X on ", k, o)));
                         check_linear_contract(bil->jacobian(x, 1), L(kname("d i_X - a/2 partial a on ", k, o)));
@@ -1390,6 +1750,19 @@ TEST(Contract, ComposedOperators)
                 const Expr ff = (*w00)(f, f);
                 const auto G = ComposedOperator::create(pointwise::log(ff) * f + ff / f, {f});
                 test::check_nonlinear_contract(*G->as_nonlinear(), x, L("pointwise and wedge"));
+                // Derivative graphs: tangent against adjoint, and the second-order adjoint.
+                {
+                    SCOPED_TRACE(L("pointwise and wedge derivative graphs"));
+                    const Form v = test::random_form(V0), u = test::random_form(V0), w = test::random_form(V0);
+                    EXPECT_EQ(G->derivative_quality(2), DerivativeQuality::Exact);
+                    EXPECT_LT(check_adjoint(*G, x, v, w), 1e-12);
+                    const auto r = check_second_derivative(*G, x, v, u, w, 1e-2, 6);
+                    EXPECT_LT(r.symmetry, 1e-12);
+                    int quadratic = 0;
+                    for (std::size_t i = 1; i < r.remainders.size(); ++i)
+                        if (r.remainders[i - 1] / r.remainders[i] > 3.5) ++quadratic;
+                    EXPECT_GE(quadratic, 4);
+                }
             }
 }
 
