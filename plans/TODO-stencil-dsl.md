@@ -99,6 +99,35 @@ Progress (section M):
   Found on the way: the Python handles that keep operators alive did not
   forward the lowering, so graphs built in Python ran d and the stars
   node by node; `LinearOperator::lower` now lowers `forwarded()`.
+- 2c (closes step 2): kernels linked ahead of time and a precompiled
+  header. `emit.*` writes a body that goes into a namespace (kernel
+  interface version 4: kernels take `const void*`), wrapped once for
+  run-time compilation (C entry points `<kernel>_entry`) and once for
+  linking (namespace `declib_linked_<hash>` with a static initializer
+  calling `declib::register_linked_kernels`,
+  `include/declib/core/linked_kernels.hpp`); `compile.*` collects into
+  `$DECLIB_KERNEL_COLLECT` / `-declib_kernels_collect` (rank 0, before
+  compiling, so collection works without a compiler), looks linked kernels
+  up first, and builds `Kokkos_Core.hpp` as a precompiled header once per
+  compiler and flags in the cache (`DECLIB_KERNEL_PCH=0` turns it off);
+  `cmake/DecLibKernels.cmake` has `declib_add_kernels(<target> <dir>...)`,
+  installed with the package; `-DDECLIB_KERNELS=<dir>` links collected
+  kernels into the Python extension. Tests:
+  `Kernels.CollectedKernelsAreFoundLinked`, `declib_package_kernels` (a
+  separate project collects with a failing compiler, links, runs linked),
+  `test_collected_kernels` in Python. Choices made there: the linked key
+  hashes the body only (not the build), so one collection serves every
+  grid size, rank count and build of the same library interface, and a
+  changed operator just compiles at run time; I.1's "a tool runs the
+  application's set-up" became a mode of the application itself (an
+  environment variable or PETSc option), since running the set-up is what
+  produces the operators; the precompiled header saves 1.3 to 5 s per
+  program with GCC (2.3 instead of 3.6 s for a small program, 20 instead
+  of 25 s for a large one) and costs about 7 s and 130 MB once per cache.
+  Measured compile times: 2 to 25 s per program here, growing with the
+  number of steps (each program holds the per-step kernels for
+  linearizations and the group kernels); compiling the per-step kernels
+  only when a linearization needs them is left to step 6.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

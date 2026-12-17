@@ -162,10 +162,15 @@ difference).
 Generated kernels
 -----------------
 
-``ir::emit`` (``src/ir/emit.hpp``) writes one C++ translation unit per
-program, with one ``extern "C" void declib_step_<s>(const DeclibArgs*)``
-per lowered step and one ``declib_group_<g>`` per group of steps (see
-`Groups`_). The interface between the library and the generated code
+``ir::emit`` (``src/ir/emit.hpp``) writes the kernels of a program, one
+``void declib_step_<s>(const void* args)`` per lowered step and one
+``declib_group_<g>`` per group of steps (see `Groups`_), as a *body* that
+includes nothing and goes into a namespace. The body is wrapped twice: for
+compilation at run time in an unnamed namespace, with ``extern "C"`` entry
+points ``<kernel>_entry`` and ``declib_kernel_abi()`` that the loader
+looks up; for linking ahead of time (see `Kernels linked ahead of time`_)
+in a namespace named ``declib_linked_<hash>``, the hash of the body, with a
+static initializer that registers the kernels. The interface between the library and the generated code
 is plain data (``src/ir/kernel_abi.hpp``, versioned by
 ``declib_kernel_abi()``): per program field a pointer to its ghosted local
 values and the ghosted extents; per output the owned layout (the
@@ -204,6 +209,13 @@ message in ``explain()``. A compiled program keeps ghosted copies of the
 coefficients given as global vectors and refreshes them when a
 coefficient's PETSc state changes.
 
+Compiling with GCC uses a precompiled ``Kokkos_Core.hpp``, built once per
+compiler and flags in the cache directory (``pch-<hash>/``, about 130 MB;
+``DECLIB_KERNEL_PCH=0`` turns it off, and a compiler that cannot build it
+is remembered and not asked again). It saves 1.3 to 5 s per program here
+(2.3 instead of 3.6 s for a small program, 20 instead of 25 s for a large
+one).
+
 ``ComposedOperator`` compiles on the first evaluation (or ``explain()``),
 after the graph is fixed, and runs ``CompiledProgram::run_group`` at the
 last node of each group in place of the operators of its nodes; everything
@@ -216,6 +228,29 @@ per-step kernels instead, which write every node.
 both complexes, both grid mappings, periodic, bounded and shifted grids in
 1 to 3 dimensions, and checks provenance and the fallback (see
 :doc:`testing`).
+
+Kernels linked ahead of time
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Before it looks at the cache, ``ir::compile`` looks the program up among
+the kernels linked into the process: collected sources register theirs
+with ``declib::register_linked_kernels`` (``declib/core/linked_kernels.hpp``)
+when the program starts, under the hash of the body and with the interface
+version, which must match. The body depends only on the program (slots,
+offsets, the scalar DAG), not on the grid size, the rank or the build, so a
+kernel collected from one run serves every run whose operators lower to the
+same program; an operator that changed gets a new hash and compiles at run
+time as before. Every rank must find the program, or none uses it.
+
+With ``$DECLIB_KERNEL_COLLECT`` (or ``-declib_kernels_collect``) set to a
+directory, rank 0 writes the linked form of every compiled program there
+as ``declib_linked_<hash>.cpp``, before it tries to compile, so collection
+works where no compiler is available. ``declib_add_kernels(<target>
+<directory>...)`` (``cmake/DecLibKernels.cmake``, installed with the CMake
+package) adds the collected files to an executable or a shared library;
+``-DDECLIB_KERNELS=<directory>`` does it for the Python extension.
+``explain()`` reports ``linked (declib_linked_<hash>)`` as the origin, and
+``collected: <file>`` when it collected.
 
 Groups
 ^^^^^^

@@ -5,12 +5,18 @@
 // Every distinct program is one compiled translation unit (a few seconds),
 // so each test puts many operations in one composed operator. CTest points
 // DECLIB_KERNEL_CACHE at the build tree, so later runs load them.
+#include <dlfcn.h>
+
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 
 #include "operator_contract.hpp"
 
+#include "declib/core/linked_kernels.hpp"
 #include "ir/compile.hpp"
+#include "ir/kernel_abi.hpp"
 
 using namespace declib;
 
@@ -294,6 +300,88 @@ TEST(Kernels, ProvenanceFallbackAndOption)
         MPI_Comm_rank(PETSC_COMM_WORLD, &rank);
         MPI_Barrier(PETSC_COMM_WORLD);
         if (rank == 0) std::filesystem::remove_all(dir);
+    }
+}
+
+TEST(Kernels, CollectedKernelsAreFoundLinked)
+{
+    // An operator writes the source of its kernels for linking ahead of
+    // time; once those kernels are registered (as the static initializers
+    // of a linked source do), a new operator with the same program uses
+    // them without compiling, and a registration with another interface
+    // version is ignored. tests/package/kernels links real collected
+    // sources into a separate program.
+    const auto M = test::make_manifold(2, 6, false);
+    const auto V0 = M->space(0, Orientation::Straight);
+    const auto d0 = ExteriorDerivative::create(V0);
+    const auto s1 = HodgeStar::create(d0->range());
+    const Expr u = Expr::argument(V0, "u");
+    const Form x = argument_form(V0, 0.3);
+    const std::vector<Expr> outs{(*s1)((*d0)(u)) - 0.25 * (*s1)((*d0)(u)), pointwise::exp(u) * u};
+    const auto P = per_node(outs, {u}, "reference");
+    int rank = 0;
+    MPI_Comm_rank(PETSC_COMM_WORLD, &rank);
+
+    const std::string cdir = fresh_cache("collect");
+    std::string source, object;
+    {
+        ScopedEnv collect("DECLIB_KERNEL_COLLECT", cdir);
+        const auto A = compiled(outs, {u}, "collecting");
+        expect_same(A, P, {&x}, kernel_count(*A), "collecting");
+        const std::string e = A->explain();
+        const auto c = e.find("collected: ");
+        ASSERT_NE(c, std::string::npos) << e;
+        source = e.substr(c + 11, e.find('\n', c) - c - 11);
+        const auto k = e.find("kernels: ");
+        const std::string summary = e.substr(k, e.find('\n', k) - k);
+        object = summary.substr(summary.find('(') + 1, summary.rfind(')') - summary.find('(') - 1);
+    }
+    MPI_Barrier(PETSC_COMM_WORLD);
+    ASSERT_EQ(source.rfind(cdir, 0), 0u) << source;
+    ASSERT_TRUE(std::filesystem::exists(source)) << source;
+    std::ifstream in(source);
+    std::stringstream text;
+    text << in.rdbuf();
+    const std::string key = std::filesystem::path(source).stem().string();
+    EXPECT_EQ(key.rfind("declib_linked_", 0), 0u) << key;
+    EXPECT_NE(text.str().find("declib::register_linked_kernels(\"" + key + "\""), std::string::npos) << text.str();
+
+    // The kernels the collected source registers, taken from the shared
+    // object the first operator loaded (the same code, compiled at run time).
+    void* h = ::dlopen(object.c_str(), RTLD_NOW | RTLD_LOCAL);
+    ASSERT_NE(h, nullptr) << object;
+    std::vector<std::string> names;
+    for (std::string line; std::getline(text, line);)
+        if (const auto q = line.find("{\""); q != std::string::npos && line.find(", &declib_") != std::string::npos)
+            names.push_back(line.substr(q + 2, line.find('"', q + 2) - q - 2));
+    ASSERT_FALSE(names.empty()) << text.str();
+    std::vector<LinkedKernel> table;
+    for (const auto& n : names) {
+        auto f = reinterpret_cast<ir::DeclibStep>(::dlsym(h, (n + "_entry").c_str()));
+        ASSERT_NE(f, nullptr) << n;
+        table.push_back({n.c_str(), f});
+    }
+
+    // No compiler and an empty cache from here on.
+    const std::string dir = fresh_cache("linked");
+    ScopedEnv cache("DECLIB_KERNEL_CACHE", dir);
+    ScopedEnv cxx("DECLIB_KERNEL_CXX", "false");
+    EXPECT_TRUE(
+        register_linked_kernels(key.c_str(), ir::kernel_abi_version + 1, table.data(), static_cast<int>(table.size())));
+    const auto S = compiled(outs, {u}, "stale");
+    EXPECT_EQ(kernel_count(*S), 0) << S->explain();
+    EXPECT_NE(S->explain().find("compilation failed"), std::string::npos) << S->explain();
+
+    EXPECT_TRUE(
+        register_linked_kernels(key.c_str(), ir::kernel_abi_version, table.data(), static_cast<int>(table.size())));
+    const auto L = compiled(outs, {u}, "linked");
+    expect_same(L, P, {&x}, kernel_count(*L), "linked kernels");
+    const std::string e = L->explain();
+    EXPECT_NE(e.find(", linked (" + key + ")"), std::string::npos) << e;
+    MPI_Barrier(PETSC_COMM_WORLD);
+    if (rank == 0) {
+        std::filesystem::remove_all(dir);
+        std::filesystem::remove_all(cdir);
     }
 }
 

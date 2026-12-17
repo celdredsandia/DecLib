@@ -439,7 +439,12 @@ class ComposedOperator:
         node by node, or by kernels generated from the graph and compiled
         at run time on first use (``"compiled"``; steps without a kernel
         still run node by node). The default comes from the PETSc option
-        ``-declib_kernels``, else ``"pernode"``.
+        ``-declib_kernels``, else ``"pernode"``. Kernels linked into the
+        extension ahead of time come first: run once with the environment
+        variable ``DECLIB_KERNEL_COLLECT`` set to a directory, which
+        collects the source of every compiled operator's kernels there, then
+        configure DecLib++ with ``-DDECLIB_KERNELS=<directory>`` and rebuild
+        the extension (see :doc:`/user-guide/products`).
     row_tile : tuple of int, optional
         Compiled evaluation on host backends: rows per tile along the
         second axis and planes along the third of the generated row loops

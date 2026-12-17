@@ -22,6 +22,7 @@
 #include <petscdmstag.h>
 
 #include "declib/core/error.hpp"
+#include "declib/core/linked_kernels.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "detail/petsc.hpp"
 #include "ir/build_config.hpp"
@@ -59,6 +60,78 @@ std::map<std::string, void*>& loaded()
     return m;
 }
 
+// Kernels linked into the application ahead of time (registered by the
+// static initializers of collected sources, see declib/core/linked_kernels.hpp).
+struct LinkedProgram {
+    int abi = 0;
+    std::map<std::string, DeclibStep> kernels;
+};
+std::mutex linked_mutex;
+std::map<std::string, LinkedProgram>& linked()
+{
+    static std::map<std::string, LinkedProgram> m;
+    return m;
+}
+
+// The directory collected kernels are written to ("" if none):
+// $DECLIB_KERNEL_COLLECT, else the PETSc option -declib_kernels_collect.
+std::string collect_dir()
+{
+    if (const char* d = std::getenv("DECLIB_KERNEL_COLLECT"); d && *d) return d;
+    char buf[PETSC_MAX_PATH_LEN] = "";
+    PetscBool set = PETSC_FALSE;
+    DECLIB_PETSC(PetscOptionsGetString(nullptr, nullptr, "-declib_kernels_collect", buf, sizeof buf, &set));
+    return set ? std::string(buf) : std::string();
+}
+
+// Writes `text` to `path` unless it exists (under a temporary name, then
+// renamed). Returns an empty string on success, else what failed.
+std::string write_once(const fs::path& path, const std::string& text)
+{
+    std::error_code ec;
+    if (fs::exists(path, ec)) return {};
+    fs::create_directories(path.parent_path(), ec);
+    if (ec) return "cannot create " + path.parent_path().string() + ": " + ec.message();
+    const fs::path tmp = path.string() + "." + std::to_string(::getpid()) + ".tmp";
+    {
+        std::ofstream out(tmp);
+        out << text;
+        if (!out) return "cannot write " + tmp.string();
+    }
+    fs::rename(tmp, path, ec);
+    if (ec) return "cannot write " + path.string() + ": " + ec.message();
+    return {};
+}
+
+// The flags that make the compiler use a precompiled Kokkos header ("" when
+// it cannot: DECLIB_KERNEL_PCH=0, or the compiler failed to build one, which
+// is remembered). The header is built once per compiler and flags, in the
+// cache directory.
+std::string pch_flags(const KernelBuild& kb, const std::string& dir)
+{
+    if (const char* e = std::getenv("DECLIB_KERNEL_PCH"); e && std::string(e) == "0") return {};
+    const fs::path pdir = fs::path(dir) / ("pch-" + hex(fnv1a(kb.compiler + " " + kb.flags)));
+    const fs::path header = pdir / "declib_kokkos.hpp";
+    const fs::path gch = pdir / "declib_kokkos.hpp.gch";
+    const fs::path failed = pdir / "failed";
+    std::error_code ec;
+    if (fs::exists(failed, ec)) return {};
+    if (!fs::exists(gch, ec)) {
+        if (!write_once(header, "#include <Kokkos_Core.hpp>\n").empty()) return {};
+        const fs::path tmp = pdir / ("declib_kokkos." + std::to_string(::getpid()) + ".gch");
+        const std::string cmd = kb.compiler + " " + kb.flags + " -x c++-header -c '" + header.string() + "' -o '" +
+                                tmp.string() + "' > '" + (pdir / "pch.log").string() + "' 2>&1";
+        if (std::system(cmd.c_str()) != 0) {
+            fs::remove(tmp, ec);
+            write_once(failed, cmd + "\n");
+            return {};
+        }
+        fs::rename(tmp, gch, ec);
+        if (ec) return {};
+    }
+    return "-include '" + header.string() + "'";
+}
+
 // Compiles `source` into the shared object `target` (written under a
 // temporary name and renamed, so that concurrent processes never load a
 // partial file). Returns an empty string on success, else what failed.
@@ -79,9 +152,10 @@ std::string build(const std::string& source, const std::string& dir, const std::
         if (!out) return "cannot write " + tmp_src.string();
     }
     const KernelBuild kb = kernel_build();
-    const std::string cmd = kb.compiler + " " + kb.flags + " -o '" + tmp_so.string() + "' '" + tmp_src.string() + "' " +
-                            kb.libs + " > '" + log.string() + "' 2>&1";
     const auto t0 = std::chrono::steady_clock::now();
+    const std::string pch = pch_flags(kb, dir);
+    const std::string cmd = kb.compiler + " " + kb.flags + (pch.empty() ? "" : " " + pch) + " -o '" + tmp_so.string() +
+                            "' '" + tmp_src.string() + "' " + kb.libs + " > '" + log.string() + "' 2>&1";
     const int rc = std::system(cmd.c_str());
     seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     if (rc != 0) {
@@ -119,13 +193,13 @@ std::string load(const std::string& key, const fs::path& path, CompiledProgram& 
     }
     for (std::size_t s = 0; s < compiled.size(); ++s) {
         if (!compiled[s]) continue;
-        const std::string sym = "declib_step_" + std::to_string(s);
+        const std::string sym = "declib_step_" + std::to_string(s) + "_entry";
         auto f = reinterpret_cast<DeclibStep>(::dlsym(h, sym.c_str()));
         if (!f) return "the kernel " + path.string() + " has no " + sym;
         cp.kernel[s] = f;
     }
     for (std::size_t g = 0; g < cp.plan.groups.size(); ++g) {
-        const std::string sym = "declib_group_" + std::to_string(g);
+        const std::string sym = "declib_group_" + std::to_string(g) + "_entry";
         auto f = reinterpret_cast<DeclibStep>(::dlsym(h, sym.c_str()));
         if (!f) return "the kernel " + path.string() + " has no " + sym;
         cp.group_kernel[g] = f;
@@ -156,6 +230,7 @@ std::string first_error(const std::string& err, MPI_Comm comm)
 const char* to_string(Origin o)
 {
     switch (o) {
+    case Origin::Linked: return "linked";
     case Origin::Loaded: return "loaded";
     case Origin::Cache: return "cache";
     case Origin::Compiled: return "compiled";
@@ -358,11 +433,6 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
         cp->message = "no step has a kernel";
         return cp;
     }
-    const KernelBuild kb = kernel_build();
-    if (!kb.available) {
-        cp->message = "run-time compilation needs Kokkos as a shared library";
-        return cp;
-    }
     // Ghosted copies of the coefficients given as global vectors.
     cp->local.assign(prog.fields().size(), nullptr);
     cp->state.assign(prog.fields().size(), -1);
@@ -372,13 +442,53 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
         DECLIB_PETSC(DMCreateLocalVector(fd.dm, &cp->local[f]));
         DECLIB_PETSC(VecSet(cp->local[f], 0));
     }
+    int rank = 0;
+    MPI_Comm_rank(comm, &rank);
+    // Collection for linking ahead of time: rank 0 writes the source, also
+    // when it cannot compile it.
+    if (const std::string cdir = collect_dir(); !cdir.empty()) {
+        std::string err;
+        const fs::path cpath = fs::path(cdir) / (e.linked_key + ".cpp");
+        if (rank == 0) err = write_once(cpath, e.linked_source);
+        err = first_error(err, comm);
+        cp->collected = err.empty() ? cpath.string() : "not collected: " + err;
+    }
+    // Kernels linked into the application come first.
+    {
+        int found = 1;
+        std::vector<DeclibStep> fn;
+        {
+            std::lock_guard<std::mutex> lock(linked_mutex);
+            auto it = linked().find(e.linked_key);
+            found = it != linked().end() && it->second.abi == kernel_abi_version;
+            for (std::size_t k = 0; found && k < e.kernels.size(); ++k) {
+                auto f = it->second.kernels.find(e.kernels[k]);
+                found = f != it->second.kernels.end() && f->second;
+                if (found) fn.push_back(f->second);
+            }
+        }
+        MPI_Allreduce(MPI_IN_PLACE, &found, 1, MPI_INT, MPI_MIN, comm);
+        if (found) {
+            std::size_t k = 0;
+            for (std::size_t s = 0; s < nsteps; ++s)
+                if (e.compiled[s]) cp->kernel[s] = fn[k++];
+            for (std::size_t g = 0; g < cp->plan.groups.size(); ++g) cp->group_kernel[g] = fn[k++];
+            cp->origin = Origin::Linked;
+            cp->key = e.linked_key;
+            cp->message = e.linked_key;
+            return cp;
+        }
+    }
+    const KernelBuild kb = kernel_build();
+    if (!kb.available) {
+        cp->message = "run-time compilation needs Kokkos as a shared library";
+        return cp;
+    }
     cp->key = hex(fnv1a(e.source + "\n// " + kb.compiler + " " + kb.flags + " " + kb.libs + " abi " +
                         std::to_string(kernel_abi_version)));
     const std::string name = "declib_" + cp->key;
     const std::string dir = kernel_cache_dir();
     const fs::path path = fs::path(dir) / (name + ".so");
-    int rank = 0;
-    MPI_Comm_rank(comm, &rank);
     bool here;
     {
         std::lock_guard<std::mutex> lock(loaded_mutex);
@@ -417,3 +527,16 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
 }
 
 } // namespace declib::ir
+
+bool declib::register_linked_kernels(const char* key, int abi, const LinkedKernel* kernels, int count) noexcept
+{
+    try {
+        std::lock_guard<std::mutex> lock(ir::linked_mutex);
+        auto& p = ir::linked()[key];
+        p.abi = abi;
+        for (int k = 0; k < count; ++k) p.kernels[kernels[k].name] = kernels[k].function;
+    } catch (...) {
+        // Registration runs before main(): an exception there would end the program.
+    }
+    return true;
+}

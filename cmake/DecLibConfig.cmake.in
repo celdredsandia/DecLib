@@ -2,6 +2,7 @@
 #
 #   find_package(DecLib 0.1 REQUIRED)
 #   target_link_libraries(my_target PRIVATE DecLib::declib)
+#   declib_add_kernels(my_target kernels/)   # optional: kernels linked ahead of time
 #
 # DecLib::declib carries its dependencies: PETSc (through pkg-config), Kokkos
 # and MPI. By default they are looked up where DecLib++ found them when it was
@@ -42,4 +43,5 @@ if(NOT TARGET MPI::MPI_CXX)
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/DecLibTargets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/DecLibKernels.cmake")
 check_required_components(DecLib)
