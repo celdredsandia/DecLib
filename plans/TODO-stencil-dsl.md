@@ -35,8 +35,8 @@ Progress (section M):
 
 - Before the steps: the baseline measurement (`tools/studies/stencil-dsl/`)
   and the three changes that need no compiler (pull request #172).
-- Step 1, the representation and the first lowerings: done in
-  `src/ir/` (`program.*`, `builder.hpp`, `lower.*`, `evaluate.*`), with
+- Step 1, the representation and the first lowerings (pull request
+  #173): `src/ir/` (`program.*`, `builder.hpp`, `lower.*`, `evaluate.*`), with
   `tests/test_ir.cpp` and `docs/developer/stencil-representation.rst`.
   Choices made there: operators lower through an internal virtual
   `lower(ir::NodeBuilder&)` on `LinearOperator` and `NonlinearOperator`;
