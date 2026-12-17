@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <memory>
+#include <array>
 #include <optional>
 #include <string>
 #include <utility>
@@ -531,6 +532,14 @@ struct ComposedOptions {
      *        Evaluation::PerNode without it.
      */
     std::optional<Evaluation> evaluation;
+    /**
+     * @brief Compiled evaluation on host backends: the generated kernels loop
+     *        over rows of the grid in tiles of `row_tile[0]` rows along the
+     *        second axis times `row_tile[1]` planes along the third, one tile
+     *        per parallel iteration (blocked row loops in 3D). The default,
+     *        one row per tile, suits grids whose planes fit in cache.
+     */
+    std::array<int, 2> row_tile{1, 1};
 };
 
 /**

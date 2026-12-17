@@ -8,7 +8,7 @@
 
 namespace declib::ir {
 
-inline constexpr int kernel_abi_version = 1;
+inline constexpr int kernel_abi_version = 3;
 
 extern "C" {
 
@@ -38,9 +38,11 @@ struct DeclibBox {
 
 struct DeclibArgs {
     const DeclibIn* in;    // by field of the program (unread fields: null pointers)
-    DeclibOut out;         // the step's output
-    const DeclibBox* box;  // by statement of the step: its owned cells
+    const DeclibOut* out;  // by output slot of the kernel (the fields it writes, in order)
+    const DeclibBox* box;  // by statement of the kernel: its owned cells
     const Scalar* scalars; // the run-time scalars of the program
+    int N[3];              // elements of the grid per axis (the walls of non-periodic axes)
+    int tile[2];           // host row loops: rows per tile along the second axis, planes along the third
 };
 
 using DeclibStep = void (*)(const DeclibArgs*);

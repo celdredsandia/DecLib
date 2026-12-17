@@ -4,6 +4,7 @@
 
 #include <petsc4py/petsc4py.h>
 #include <pybind11/functional.h>
+#include <array>
 #include <limits>
 #include <optional>
 
@@ -496,9 +497,10 @@ Linearization linearization(const std::string& s)
 }
 
 // "" leaves the choice to the -declib_kernels option.
-ComposedOptions composed_options(const std::string& evaluation)
+ComposedOptions composed_options(const std::string& evaluation, std::array<int, 2> row_tile = {1, 1})
 {
     ComposedOptions o;
+    o.row_tile = row_tile;
     if (evaluation == "pernode")
         o.evaluation = Evaluation::PerNode;
     else if (evaluation == "compiled")
@@ -2416,10 +2418,10 @@ PYBIND11_MODULE(_core, m)
 
     py::class_<PyComposed>(m, "ComposedOperator")
         .def(py::init([](const PyExpr& out, const std::vector<PyExpr>& args, const std::string& name,
-                         const std::string& evaluation) {
+                         const std::string& evaluation, std::array<int, 2> row_tile) {
             std::vector<Expr> a;
             for (const auto& x : args) a.push_back(x.e);
-            return PyComposed{ComposedOperator::create(out.e, a, name, composed_options(evaluation))};
+            return PyComposed{ComposedOperator::create(out.e, a, name, composed_options(evaluation, row_tile))};
         }))
         .def("evaluation", [](const PyComposed& G) {
             return std::string(G.p->evaluation() == Evaluation::Compiled ? "compiled" : "pernode");
@@ -2715,11 +2717,11 @@ PYBIND11_MODULE(_core, m)
         return keep(approximate ? B.p->approximate_jacobian(*a.p, *b.p) : B.p->jacobian(*a.p, *b.p), {a.p, b.p, B.carrier});
     });
     m.def("composed_multi", [](const std::vector<PyExpr>& outs, const std::vector<PyExpr>& args, const std::string& name,
-                               const std::string& evaluation) {
+                               const std::string& evaluation, std::array<int, 2> row_tile) {
         std::vector<Expr> o, a;
         for (const auto& x : outs) o.push_back(x.e);
         for (const auto& x : args) a.push_back(x.e);
-        return PyComposed{ComposedOperator::create(o, a, name, composed_options(evaluation))};
+        return PyComposed{ComposedOperator::create(o, a, name, composed_options(evaluation, row_tile))};
     });
 
     // Derivative graphs.

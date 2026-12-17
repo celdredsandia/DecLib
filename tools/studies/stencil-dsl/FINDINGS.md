@@ -108,3 +108,29 @@ cores, `d u` takes 17 / 7.4 ms and the composed `A(u)` 159 / 63 ms):
 - `Compose::apply` and the transposes of `Compose` and `Combination`
   (`src/operators/linear_operator.cpp`) create a new form, and so a new
   PETSc vector, on every application.
+
+## Generated kernels with groups (step 2b)
+
+`RESULTS=step2b run_baseline.sh <build>` adds the rows "compiled
+(generated kernels)": the same graphs as `ComposedOperator`s with
+`Evaluation::Compiled`, so that consecutive lowered nodes run as one
+generated kernel (`results-step2b.txt`, Release build, host OpenMP):
+
+| `A(u)` | composed | generated-style | compiled | compiled / generated-style |
+|---|---|---|---|---|
+| 3D 128³, 1 thread | 113 ms | 14.8 ms | 16.5 ms | 1.12 |
+| 2D 1024², 1 thread | 48.3 ms | 2.35 ms | 2.75 ms | 1.17 |
+| 3D 128³, 4 threads | 70.0 ms | 8.6 ms | 6.9 ms | 0.80 |
+| 2D 1024², 4 threads | 18.8 ms | 2.19 ms | 2.27 ms | 1.04 |
+
+The acceptance of step 2 (within 1.5× of the generated-style kernel) is
+met for `A`. The compiled kernel reads the ratios of measures from
+coefficient fields instead of hoisting constants, and still comes within
+12 to 17 percent on one thread. Compiling the program takes 2.7 to 3.6 s,
+once per cache. `B` keeps its wedge node by node (8 kernels, 239 ms in 3D
+on one thread) until the cup products are lowered (step 4).
+
+Row tiles (`-row_tile J,K`: J rows times K planes per parallel iteration)
+change little at 128³: 1x1, 8x8, 32x4, 128x2 and 16x16 are within the
+run-to-run noise of about 15 percent on one and four threads, so the
+default stays one row per iteration.

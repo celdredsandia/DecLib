@@ -51,6 +51,10 @@ private:
 // described by `scale_what`.
 bool lower_stencil(NodeBuilder& b, const detail::StencilOp& op, const std::string& scale_what = {});
 
+// output = diagonal * input0 on every value, with `diagonal` a global
+// vector on the output's DMStag (a coefficient field described by `what`).
+bool lower_diagonal(NodeBuilder& b, Vec diagonal, const std::string& what);
+
 // output = m f(input0 / m) on every value, with f the built-in function
 // `builtin` (a PointwiseFunction, or -2 for the power with `exponent`) and
 // m the cell measures `measures` (a global vector on the output's DMStag;

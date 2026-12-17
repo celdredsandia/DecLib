@@ -1,5 +1,7 @@
 #include "ir/emit.hpp"
 
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <functional>
 #include <map>
@@ -9,6 +11,7 @@
 
 #include "declib/core/error.hpp"
 #include "declib/stag/detail/layout.hpp"
+#include "ir/group.hpp"
 #include "ir/kernel_abi.hpp"
 
 namespace declib::ir {
@@ -97,9 +100,11 @@ struct DeclibBox {
 
 struct DeclibArgs {
     const DeclibIn* in;
-    DeclibOut out;
+    const DeclibOut* out;
     const DeclibBox* box;
     const Scalar* scalars;
+    int N[3];
+    int tile[2];
 };
 
 int declib_kernel_abi() { return ABI_VERSION; }
@@ -129,62 +134,233 @@ void replace_all(std::string& s, const std::string& what, const std::string& wit
         s.replace(p, what.size(), with);
 }
 
-// The lines that compute the value of statement `st` at (i, j, k), and the
-// name of the value.
-std::pair<std::string, std::string> body(const Program& p, Ref root, const std::vector<int>& epe,
-                                         const std::vector<stag::detail::Slots>& slots, const std::string& indent)
+// What the code of one statement needs to know about the program.
+struct Layouts {
+    std::vector<int> epe;                      // entries per element, by field
+    std::vector<stag::detail::Slots> slots;    // slots, by field
+    std::vector<std::array<bool, 3>> periodic; // by field
+};
+
+// The code that computes the value of a statement at the point (i, j, k)
+// of its box, with the values of `inlined` fields recomputed from their
+// statements at the offsets they are read at (zero beyond a wall, as the
+// node-by-node evaluation reads them). Every value is a const local,
+// computed once per (expression, offset).
+class Body {
+public:
+    Body(const Program& p, const Layouts& l, const std::map<int, std::map<std::pair<unsigned, int>, Ref>>& inlined,
+         unsigned reader, std::string indent)
+        : p_(p), l_(l), inlined_(inlined), reader_(reader), indent_(std::move(indent))
+    {
+    }
+
+    std::string value(Ref r, const Offset& shift)
+    {
+        const auto key = std::make_tuple(r, shift[0], shift[1], shift[2]);
+        if (auto it = memo_.find(key); it != memo_.end()) return it->second;
+        const Node& n = p_.node(r);
+        std::string e;
+        switch (n.op) {
+        case Op::Constant: return literal(n.value);
+        case Op::Scalar: return "s" + std::to_string(n.index);
+        case Op::Read: {
+            const Access& a = p_.accesses()[static_cast<std::size_t>(n.index)];
+            Offset t;
+            for (std::size_t ax = 0; ax < 3; ++ax) t[ax] = shift[ax] + a.offset[ax];
+            if (auto m = inlined_.find(a.field); m != inlined_.end()) {
+                // Beyond a wall the value is zero; it is computed anyway (no
+                // branch), from loads clamped to the ghosted box.
+                const std::string guard = inside(a.field, a.stratum, t);
+                if (!guard.empty()) ++guarded_;
+                const std::string inner = value(m->second.at({a.stratum, a.component}), t);
+                if (!guard.empty()) --guarded_;
+                if (guard.empty()) return memo_.emplace(key, inner).first->second;
+                e = "(" + guard + ") ? " + inner + " : Scalar(0)";
+            } else {
+                e = load(a, t);
+            }
+            break;
+        }
+        case Op::Negate: e = "-" + value(n.a, shift); break;
+        case Op::Add: e = value(n.a, shift) + " + " + value(n.b, shift); break;
+        case Op::Subtract: e = value(n.a, shift) + " - " + value(n.b, shift); break;
+        case Op::Multiply: e = value(n.a, shift) + " * " + value(n.b, shift); break;
+        case Op::Divide: e = value(n.a, shift) + " / " + value(n.b, shift); break;
+        case Op::Function: e = function_code(n.index, value(n.a, shift)); break;
+        case Op::Power: e = "Kokkos::pow(" + value(n.a, shift) + ", " + literal(n.value) + ")"; break;
+        case Op::Binary: e = binary_code(n.index, value(n.a, shift), value(n.b, shift)); break;
+        }
+        const std::string name = "v" + std::to_string(count_++);
+        code_ << indent_ << "const Scalar " << name << " = " << e << ";\n";
+        return memo_.emplace(key, name).first->second;
+    }
+
+    [[nodiscard]] std::string code() const { return code_.str(); }
+
+private:
+    std::string load(const Access& a, const Offset& t) const
+    {
+        static const char* idx[3] = {"i", "j", "k"};
+        const std::string f = "f" + std::to_string(a.field);
+        std::string c[3];
+        for (int ax = 0; ax < 3; ++ax) {
+            const int off = t[static_cast<std::size_t>(ax)];
+            c[ax] = std::string("(") + idx[ax] +
+                    (off > 0   ? " + " + std::to_string(off)
+                     : off < 0 ? " - " + std::to_string(-off)
+                               : "") +
+                    " - " + f + ".g0[" + std::to_string(ax) + "])";
+            if (guarded_ > 0 && ax < p_.dimension() &&
+                !l_.periodic[static_cast<std::size_t>(a.field)][static_cast<std::size_t>(ax)])
+                c[ax] = "Kokkos::min(Kokkos::max(" + c[ax] + ", 0), " + f + ".gn[" + std::to_string(ax) + "] - 1)";
+        }
+        const int dim = p_.dimension();
+        const int slot =
+            l_.slots[static_cast<std::size_t>(a.field)].s[stag::detail::stratum_index(a.stratum, dim)][a.component];
+        return f + ".x[((" + c[2] + " * " + f + ".gn[1] + " + c[1] + ") * " + f + ".gn[0] + " + c[0] + ") * " +
+               std::to_string(l_.epe[static_cast<std::size_t>(a.field)]) + " + " + std::to_string(slot) + "]";
+    }
+
+    // The condition that the point p + t of `stratum` of field f is in the
+    // domain, on the non-periodic axes where it can be outside ("" if it
+    // cannot be).
+    std::string inside(int f, unsigned stratum, const Offset& t) const
+    {
+        static const char* idx[3] = {"i", "j", "k"};
+        const auto& per = l_.periodic[static_cast<std::size_t>(f)];
+        std::string g;
+        auto add = [&](const std::string& c) { g += (g.empty() ? "" : " && ") + c; };
+        for (int ax = 0; ax < p_.dimension(); ++ax) {
+            const std::size_t ua = static_cast<std::size_t>(ax);
+            if (per[ua]) continue;
+            const int off = t[ua];
+            const int hi = (stratum >> ax) & 1u ? 1 : 0;     // valid up to N - hi
+            const int reader = (reader_ >> ax) & 1u ? 1 : 0; // the box goes up to N - reader
+            const std::string pos = std::string(idx[ax]) + (off > 0   ? " + " + std::to_string(off)
+                                                            : off < 0 ? " - " + std::to_string(-off)
+                                                                      : "");
+            if (off < 0) add(pos + " >= 0");
+            if (off - reader > -hi) add(pos + " <= a.N[" + std::to_string(ax) + "]" + (hi ? " - 1" : ""));
+        }
+        return g;
+    }
+
+    const Program& p_;
+    const Layouts& l_;
+    const std::map<int, std::map<std::pair<unsigned, int>, Ref>>& inlined_;
+    unsigned reader_;
+    std::string indent_;
+    std::map<std::tuple<Ref, int, int, int>, std::string> memo_;
+    int count_ = 0;
+    int guarded_ = 0; // inside an inlined value that is zero beyond a wall
+    std::ostringstream code_;
+};
+
+// One kernel: the given statements, each written to output slot
+// `slot_of[field]`, in loops over the boxes a.box[0], a.box[1], ...
+void write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, const std::string& fn,
+                  const std::string& comment, const std::vector<const Statement*>& statements,
+                  const std::map<int, int>& slot_of,
+                  const std::map<int, std::map<std::pair<unsigned, int>, Ref>>& inlined)
 {
+    constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
     const int dim = p.dimension();
-    std::set<Ref> reach;
+    // Fields and scalars read.
+    std::set<int> fields, scalars;
+    std::set<std::pair<Ref, int>> seen;
     std::function<void(Ref)> walk = [&](Ref r) {
-        if (!reach.insert(r).second) return;
+        if (!seen.insert({r, 0}).second) return;
         const Node& n = p.node(r);
+        if (n.op == Op::Read) {
+            const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
+            if (auto m = inlined.find(a.field); m != inlined.end())
+                walk(m->second.at({a.stratum, a.component}));
+            else
+                fields.insert(a.field);
+        }
+        if (n.op == Op::Scalar) scalars.insert(n.index);
         if (n.a >= 0) walk(n.a);
         if (n.b >= 0) walk(n.b);
     };
-    walk(root);
-    std::ostringstream o;
-    auto v = [](Ref r) { return "v" + std::to_string(r); };
-    static const char* idx[3] = {"i", "j", "k"};
-    for (Ref r : reach) {
-        const Node& n = p.node(r);
-        std::string e;
-        switch (n.op) {
-        case Op::Constant: e = literal(n.value); break;
-        case Op::Scalar: e = "s" + std::to_string(n.index); break;
-        case Op::Read: {
-            const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
-            const std::string f = "f" + std::to_string(a.field);
-            std::string c[3];
-            for (int ax = 0; ax < 3; ++ax) {
-                const int off = a.offset[static_cast<std::size_t>(ax)];
-                c[ax] = std::string("(") + idx[ax] +
-                        (off > 0   ? " + " + std::to_string(off)
-                         : off < 0 ? " - " + std::to_string(-off)
-                                   : "") +
-                        " - " + f + ".g0[" + std::to_string(ax) + "])";
-            }
-            const int slot =
-                slots[static_cast<std::size_t>(a.field)].s[stag::detail::stratum_index(a.stratum, dim)][a.component];
-            e = f + ".x[((" + c[2] + " * " + f + ".gn[1] + " + c[1] + ") * " + f + ".gn[0] + " + c[0] + ") * " +
-                std::to_string(epe[static_cast<std::size_t>(a.field)]) + " + " + std::to_string(slot) + "]";
-            break;
+    for (const Statement* st : statements) walk(st->value);
+    src << "\n// " << comment << "\n";
+    src << "extern \"C\" void " << fn << "(const DeclibArgs* args)\n{\n";
+    src << "    const DeclibArgs a = *args;\n";
+    for (int f : fields) src << "    const DeclibIn f" << f << " = a.in[" << f << "];\n";
+    for (int k : scalars) src << "    const Scalar s" << k << " = a.scalars[" << k << "];\n";
+    for (std::size_t t = 0; t < statements.size(); ++t) {
+        const Statement& st = *statements[t];
+        const Field& out = p.field(st.field);
+        const auto os = stag::detail::owned_slots(out.dm, dim, stag::detail::stratum_index(st.stratum, dim));
+        src << "    { // " << out.name << "[" << stratum_name(st.stratum);
+        if (out.ncomp > 1) src << ":" << st.component;
+        src << "](p) = " << p.print(st.value) << "\n";
+        src << "        constexpr int OS[8] = {";
+        for (int m = 0; m < 8; ++m) src << (m ? ", " : "") << os.s[m][st.component];
+        src << "};\n";
+        src << "        const DeclibOut o = a.out[" << slot_of.at(st.field) << "];\n";
+        src << "        const DeclibBox b = a.box[" << t << "];\n";
+        src << "        const int lo0 = b.lo[0], lo1 = b.lo[1], lo2 = b.lo[2];\n";
+        src << "        const int ni = b.hi[0] - lo0, nj = b.hi[1] - lo1, nk = b.hi[2] - lo2;\n";
+        src << "        if (ni > 0 && nj > 0 && nk > 0) {\n";
+        if (host) {
+            // A row of the owned part of the global vector: constant stride,
+            // except the element on the extra layer of the first axis.
+            Body row(p, l, inlined, st.stratum, "                    ");
+            const std::string v = row.value(st.value, Offset{0, 0, 0});
+            // Strides of the owned layout: a constant of the code when every
+            // kind of element has as many values (one for most forms).
+            const auto ol = stag::detail::owned_layout(out.dm);
+            bool uniform = true;
+            for (int m = 1; m < 8; ++m) uniform = uniform && ol.dofs[m] == ol.dofs[0];
+            src << "            const int nreg = lo0 + ni > o.lo[0] + o.n[0] ? ni - 1 : ni;\n";
+            // Tiles of rows (a.tile[0] rows along the second axis times
+            // a.tile[1] planes along the third), one per parallel iteration.
+            src << "            const int tj = a.tile[0] > 0 ? a.tile[0] : 1, tk = a.tile[1] > 0 ? a.tile[1] : 1;\n";
+            src << "            const int ntj = (nj + tj - 1) / tj, ntk = (nk + tk - 1) / tk;\n";
+            src << "            Kokkos::parallel_for(\"declib::generated\", Kokkos::RangePolicy<Exec, "
+                   "Kokkos::IndexType<int>>(0, ntj * ntk), KOKKOS_LAMBDA(int t) {\n";
+            src << "                const int j0 = lo1 + (t % ntj) * tj, k0 = lo2 + (t / ntj) * tk;\n";
+            src << "                const int j1 = j0 + tj < lo1 + nj ? j0 + tj : lo1 + nj;\n";
+            src << "                const int k1 = k0 + tk < lo2 + nk ? k0 + tk : lo2 + nk;\n";
+            src << "                for (int k = k0; k < k1; ++k)\n";
+            src << "                for (int j = j0; j < j1; ++j) {\n";
+            src << "                const unsigned m = declib_extra(o, lo0, j, k);\n";
+            if (uniform)
+                src << "                constexpr int ys = " << ol.dofs[0] << ";\n";
+            else
+                src << "                const int ys = o.dofs[m];\n";
+            src << "                Scalar* const yr = o.y + declib_element(o, lo0, j, k) + OS[m];\n";
+            src << "                for (int i = lo0; i < lo0 + nreg; ++i) {\n";
+            src << row.code();
+            src << "                    yr[(i - lo0) * ys] = " << v << ";\n";
+            src << "                }\n";
+            src << "                if (nreg < ni) {\n";
+            src << "                    const int i = lo0 + nreg;\n";
+            src << row.code();
+            src << "                    o.y[declib_element(o, i, j, k) + OS[m | 1u]] = " << v << ";\n";
+            src << "                }\n";
+            src << "                }\n";
+            src << "            });\n";
+        } else {
+            Body cell(p, l, inlined, st.stratum, "                ");
+            const std::string v = cell.value(st.value, Offset{0, 0, 0});
+            src << "            Kokkos::parallel_for(\"declib::generated\", Kokkos::MDRangePolicy<Exec, "
+                   "Kokkos::Rank<3>>({lo0, lo1, lo2}, {b.hi[0], b.hi[1], b.hi[2]}), KOKKOS_LAMBDA(int i, int j, "
+                   "int k) {\n";
+            src << cell.code();
+            src << "                o.y[declib_element(o, i, j, k) + OS[declib_extra(o, i, j, k)]] = " << v << ";\n";
+            src << "            });\n";
         }
-        case Op::Negate: e = "-" + v(n.a); break;
-        case Op::Add: e = v(n.a) + " + " + v(n.b); break;
-        case Op::Subtract: e = v(n.a) + " - " + v(n.b); break;
-        case Op::Multiply: e = v(n.a) + " * " + v(n.b); break;
-        case Op::Divide: e = v(n.a) + " / " + v(n.b); break;
-        case Op::Function: e = function_code(n.index, v(n.a)); break;
-        case Op::Power: e = "Kokkos::pow(" + v(n.a) + ", " + literal(n.value) + ")"; break;
-        case Op::Binary: e = binary_code(n.index, v(n.a), v(n.b)); break;
-        }
-        o << indent << "const Scalar " << v(r) << " = " << e << ";\n";
+        src << "        }\n";
+        src << "    }\n";
     }
-    return {o.str(), v(root)};
+    src << "    Kokkos::fence();\n";
+    src << "}\n";
 }
 
-// Why step s gets no kernel (empty if it gets one).
+} // namespace
+
 std::string no_kernel(const Program& p, const Step& s)
 {
     if (!s.lowered) return "opaque";
@@ -199,106 +375,64 @@ std::string no_kernel(const Program& p, const Step& s)
     return {};
 }
 
-} // namespace
-
 Emitted emit(const Program& p)
 {
-    const int dim = p.dimension();
-    // Row loops on host backends, a loop over cells on devices (G.7 of the plan).
-    constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
     Emitted e;
+    for (const auto& s : p.steps()) {
+        const std::string why = no_kernel(p, s);
+        e.compiled.push_back(why.empty());
+        e.reasons.push_back(why);
+    }
+    e.plan = plan_groups(p, e.compiled);
+    const int dim = p.dimension();
     std::string pro = prologue;
     replace_all(pro, "SCALAR_TYPE", sizeof(Scalar) == sizeof(double) ? "double" : "float");
     replace_all(pro, "ABI_VERSION", std::to_string(kernel_abi_version));
     std::ostringstream src;
     src << pro;
-    // Entries per element and slots of every field on the grid.
-    std::vector<int> epe(p.fields().size(), 0);
-    std::vector<stag::detail::Slots> slots(p.fields().size());
+    Layouts l;
+    l.epe.assign(p.fields().size(), 0);
+    l.slots.resize(p.fields().size());
+    l.periodic.assign(p.fields().size(), {true, true, true});
     for (std::size_t f = 0; f < p.fields().size(); ++f) {
         const Field& fd = p.field(static_cast<int>(f));
         if (!is_stag(fd.dm) || fd.strata == 0) continue;
-        epe[f] = stag::detail::local_layout(fd.dm).epe;
-        slots[f] = stag::detail::slots_of(fd.dm, dim);
+        l.epe[f] = stag::detail::local_layout(fd.dm).epe;
+        l.slots[f] = stag::detail::slots_of(fd.dm, dim);
+        l.periodic[f] = periodic_axes(fd.dm);
     }
+    const std::map<int, std::map<std::pair<unsigned, int>, Ref>> none;
+    // One kernel per step: for evaluations that keep every node's value
+    // (the linearizations read them).
     for (std::size_t si = 0; si < p.steps().size(); ++si) {
+        if (!e.compiled[si]) continue;
         const Step& s = p.steps()[si];
-        const std::string why = no_kernel(p, s);
-        e.compiled.push_back(why.empty());
-        e.reasons.push_back(why);
-        if (!why.empty()) continue;
-        const Field& out = p.field(s.output);
-        // The fields and scalars the step reads.
-        std::set<int> fields;
-        std::set<int> scalars;
-        for (const auto& st : s.statements) {
-            std::set<Ref> seen;
-            std::function<void(Ref)> walk = [&](Ref r) {
-                if (!seen.insert(r).second) return;
-                const Node& n = p.node(r);
-                if (n.op == Op::Read) fields.insert(p.accesses()[static_cast<std::size_t>(n.index)].field);
-                if (n.op == Op::Scalar) scalars.insert(n.index);
-                if (n.a >= 0) walk(n.a);
-                if (n.b >= 0) walk(n.b);
-            };
-            walk(st.value);
+        std::vector<const Statement*> sts;
+        for (const auto& st : s.statements) sts.push_back(&st);
+        write_kernel(src, p, l, "declib_step_" + std::to_string(si),
+                     "node " + std::to_string(s.node) + " (" + s.name + "): " + p.field(s.output).name, sts,
+                     {{s.output, 0}}, none);
+    }
+    // One kernel per group: the inlined values recomputed, the written ones stored.
+    for (std::size_t g = 0; g < e.plan.groups.size(); ++g) {
+        const Group& G = e.plan.groups[g];
+        std::map<int, std::map<std::pair<unsigned, int>, Ref>> inlined;
+        std::map<int, int> slot_of;
+        for (std::size_t w = 0; w < G.writes.size(); ++w) slot_of[G.writes[w]] = static_cast<int>(w);
+        for (int s : G.steps) {
+            const Step& st = p.steps()[static_cast<std::size_t>(s)];
+            if (std::find(G.inlined.begin(), G.inlined.end(), st.output) != G.inlined.end())
+                for (const auto& t : st.statements) inlined[st.output][{t.stratum, t.component}] = t.value;
         }
-        src << "\n// node " << s.node << " (" << s.name << "): " << out.name << "\n";
-        src << "extern \"C\" void declib_step_" << si << "(const DeclibArgs* args)\n{\n";
-        src << "    const DeclibArgs a = *args;\n";
-        src << "    const DeclibOut o = a.out;\n";
-        for (int f : fields) src << "    const DeclibIn f" << f << " = a.in[" << f << "];\n";
-        for (int k : scalars) src << "    const Scalar s" << k << " = a.scalars[" << k << "];\n";
-        for (std::size_t t = 0; t < s.statements.size(); ++t) {
-            const Statement& st = s.statements[t];
-            const auto os = stag::detail::owned_slots(out.dm, dim, stag::detail::stratum_index(st.stratum, dim));
-            src << "    { // " << out.name << "[" << stratum_name(st.stratum);
-            if (out.ncomp > 1) src << ":" << st.component;
-            src << "](p) = " << p.print(st.value) << "\n";
-            src << "        constexpr int OS[8] = {";
-            for (int m = 0; m < 8; ++m) src << (m ? ", " : "") << os.s[m][st.component];
-            src << "};\n";
-            src << "        const DeclibBox b = a.box[" << t << "];\n";
-            src << "        const int lo0 = b.lo[0], lo1 = b.lo[1], lo2 = b.lo[2];\n";
-            src << "        const int ni = b.hi[0] - lo0, nj = b.hi[1] - lo1, nk = b.hi[2] - lo2;\n";
-            src << "        if (ni > 0 && nj > 0 && nk > 0) {\n";
-            if (host) {
-                // A row of the owned part of the global vector: constant stride,
-                // except the element on the extra layer of the first axis.
-                src << "                const int nreg = lo0 + ni > o.lo[0] + o.n[0] ? ni - 1 : ni;\n";
-                src << "                Kokkos::parallel_for(\"declib::generated\", Kokkos::RangePolicy<Exec, "
-                       "Kokkos::IndexType<int>>(0, nj * nk), KOKKOS_LAMBDA(int jk) {\n";
-                src << "                    const int j = lo1 + jk % nj, k = lo2 + jk / nj;\n";
-                src << "                    const unsigned m = declib_extra(o, lo0, j, k);\n";
-                src << "                    const int ys = o.dofs[m];\n";
-                src << "                    Scalar* const yr = o.y + declib_element(o, lo0, j, k) + OS[m];\n";
-                src << "                    for (int i = lo0; i < lo0 + nreg; ++i) {\n";
-                const auto inner = body(p, st.value, epe, slots, "                        ");
-                src << inner.first;
-                src << "                        yr[(i - lo0) * ys] = " << inner.second << ";\n";
-                src << "                    }\n";
-                src << "                    if (nreg < ni) {\n";
-                src << "                        const int i = lo0 + nreg;\n";
-                src << inner.first;
-                src << "                        o.y[declib_element(o, i, j, k) + OS[m | 1u]] = " << inner.second
-                    << ";\n";
-                src << "                    }\n";
-                src << "                });\n";
-            } else {
-                src << "                Kokkos::parallel_for(\"declib::generated\", Kokkos::MDRangePolicy<Exec, "
-                       "Kokkos::Rank<3>>({lo0, lo1, lo2}, {b.hi[0], b.hi[1], b.hi[2]}), KOKKOS_LAMBDA(int i, int j, "
-                       "int k) {\n";
-                const auto cell = body(p, st.value, epe, slots, "                    ");
-                src << cell.first;
-                src << "                    o.y[declib_element(o, i, j, k) + OS[declib_extra(o, i, j, k)]] = "
-                    << cell.second << ";\n";
-                src << "                });\n";
-            }
-            src << "        }\n";
-            src << "    }\n";
+        std::vector<const Statement*> sts;
+        std::string comment = "group " + std::to_string(g) + ": nodes";
+        for (int s : G.steps) {
+            const Step& st = p.steps()[static_cast<std::size_t>(s)];
+            comment += " " + std::to_string(st.node);
+            if (slot_of.count(st.output))
+                for (const auto& t : st.statements) sts.push_back(&t);
         }
-        src << "    Kokkos::fence();\n";
-        src << "}\n";
+        write_kernel(src, p, l, "declib_group_" + std::to_string(g), comment, sts, slot_of, inlined);
     }
     e.source = src.str();
     return e;

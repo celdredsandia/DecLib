@@ -296,3 +296,66 @@ TEST(Kernels, ProvenanceFallbackAndOption)
         if (rank == 0) std::filesystem::remove_all(dir);
     }
 }
+
+namespace {
+
+// The number of group kernels, from explain() ("groups: K"); 0 without groups.
+int group_count(const ComposedOperator& G)
+{
+    const std::string e = G.explain();
+    const auto p = e.find("groups: ");
+    return p == std::string::npos ? 0 : std::atoi(e.c_str() + p + 8);
+}
+
+} // namespace
+
+TEST(Kernels, GroupsInlineAcrossWallsAndSplitWhenTheHaloRunsOut)
+{
+    // L u = star d star d u reads u within one cell; L(L u) within two. With
+    // two ghost layers the whole graph is one kernel; with one the second L
+    // starts a new group and the first one's value is written and exchanged.
+    for (int n = 1; n <= 3; ++n)
+        for (const bool periodic : {true, false})
+            for (const int width : {1, 2})
+                for (const Orientation o : {Orientation::Straight, Orientation::Twisted}) {
+                    const PetscInt N = n == 1 ? 12 : n == 2 ? 6 : 4;
+                    const auto M =
+                        test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {periodic, periodic, periodic},
+                                                GridMapping::straight_on_primal(), width);
+                    const std::string what = std::to_string(n) + "D, " + (periodic ? "periodic" : "bounded") +
+                                             ", width " + std::to_string(width) +
+                                             (o == Orientation::Straight ? ", straight" : ", twisted");
+                    const auto V = M->space(0, o);
+                    const auto d0 = ExteriorDerivative::create(V);
+                    const auto s1 = HodgeStar::create(d0->range());
+                    const auto d1 = ExteriorDerivative::create(s1->range());
+                    const auto s0 = inverse(HodgeStar::create(V));
+                    const Expr u = Expr::argument(V, "u");
+                    auto L = [&](const Expr& x) { return (*s0)((*d1)((*s1)((*d0)(x)))); };
+                    const Expr Lu = L(u);
+                    // L u is an output too: written, and inlined into L(L u).
+                    const std::vector<Expr> outs{L(Lu) + pointwise::pow(u, 3), Lu};
+                    const auto C = compiled(outs, {u}, "twice");
+                    const auto R = per_node(outs, {u}, "twice");
+                    const Form x = argument_form(V, 0.5);
+                    expect_same(C, R, {&x}, kernel_count(*C), what);
+                    const std::string e = C->explain();
+                    EXPECT_EQ(group_count(*C), width == 1 ? 2 : 1) << what << "\n" << e;
+                    if (width == 1)
+                        EXPECT_NE(e.find("starts a new group: reading a0 needs 2 ghost layers"), std::string::npos)
+                            << what << "\n"
+                            << e;
+                    // The evaluations behind the Jacobian keep every value (node kernels).
+                    if (n == 2) {
+                        const Form v = test::random_form(V);
+                        const auto Cs = compiled({outs[0]}, {u}, "jacobian");
+                        const auto Rs = per_node({outs[0]}, {u}, "jacobian");
+                        Form jc = V->zeros(), jr = V->zeros();
+                        Cs->apply_jacobian(x, v, jc);
+                        Rs->apply_jacobian(x, v, jr);
+                        EXPECT_LE(test::detail::full_norm(test::detail::full_diff(jc, jr)),
+                                  tol * std::max<Real>(1, test::detail::full_norm(jr)))
+                            << what << ", Jacobian";
+                    }
+                }
+}

@@ -100,9 +100,19 @@ def test_compiled_evaluation():
     assert "node by node (opaque)" in text
     summary = text[text.index("kernels: "):].splitlines()[0]
     assert "node by node" not in summary and not summary.startswith("kernels: 0 ")
+    # d and the star are lowered through the handles that keep the Python
+    # operators alive; only the wedge is opaque.
+    assert text.count("node by node (opaque)") == 1
+    assert "(d0): kernel" in text or "d0): kernel" in text
     assert "kernels:" not in R.explain()
     with pytest.raises(ValueError):
         dl.ComposedOperator(outs[0], [f], evaluation="fast")
+    # One fused kernel for the star of d (the wedge's inputs are written),
+    # with tiles of rows.
+    T = dl.ComposedOperator(outs, [f], "tiled", evaluation="compiled", row_tile=(2, 3))
+    for a, b in zip(T(x), yr):
+        assert max_diff(a, b) < 1e-12 * (1 + b.norm("max"))
+    assert "groups: " in T.explain()
 
 
 def test_as_linear_is_the_lie_derivative():

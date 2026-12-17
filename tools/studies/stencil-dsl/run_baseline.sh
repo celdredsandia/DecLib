@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Baseline of the stencil DSL plan: a ComposedOperator against the single
-# fused kernel of the same expression. Writes results-baseline.txt.
-# Usage: run_baseline.sh <DecLib++ build dir> [N3d] [N2d]
+# fused kernel of the same expression, and the same graph with generated
+# kernels. Writes results-<name>.txt (name: $RESULTS, default baseline).
+# Usage: [RESULTS=name] run_baseline.sh <DecLib++ build dir> [N3d] [N2d]
 # Use an optimized build (-DCMAKE_BUILD_TYPE=Release).
 set -euo pipefail
 build=$(cd "$1" && pwd)
@@ -19,4 +20,4 @@ export OMP_PROC_BIND=false
     OMP_NUM_THREADS=$threads "$work/fusion_baseline" -dim 2 -N "$n2"
     echo
   done
-} | tee "$here/results-baseline.txt"
+} | tee "$here/results-${RESULTS:-baseline}.txt"
