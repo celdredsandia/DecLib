@@ -219,8 +219,10 @@ enum class HodgeScheme {
      * pairing, so a scheme that mixes the two sides with walls (Maxwell
      * with \f$H\f$ on the primal side and \f$E\f$ on the dual side) does
      * not conserve energy at orders 4 and 6 (see TODO.md); periodic, it
-     * does. MetricStencil::Collocated, MetricStencil::Split and tensor
-     * materials throw TypeError on the dual side (not implemented yet). Scalar materials
+     * does. MetricStencil::Collocated and MetricStencil::Split act on
+     * \f$\tilde\kappa\f$ as on \f$\kappa\f$, and tensor materials follow
+     * the rule of scalar ones (the star from dual forms with \f$K\f$
+     * inverts the star from primal forms with \f$K^{-1}\f$). Scalar materials
      * multiply \f$\kappa\f$ at the points; diagonal and full tensors act
      * on the proxy of their reading as in HodgeScheme::MetricAveraged
      * (\f$J^{-1} K J^{-T} \det J\f$ on 1-form proxies,

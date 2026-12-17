@@ -1,4 +1,4 @@
-foreach(example quickstart advection mixed_poisson curvilinear_mixed_poisson mgd_cross_paired_poisson
+foreach(example quickstart advection mixed_poisson curvilinear_mixed_poisson mgd_cross_paired_poisson collocation_maxwell
         trisk_shallow_water hydrostatic_balance inverse_coefficient)
   add_executable(${example} ${example}.cpp)
   target_link_libraries(${example} PRIVATE DecLib::declib)

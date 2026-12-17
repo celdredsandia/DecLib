@@ -294,7 +294,8 @@ cores, so entries running side by side would share them.
    and readings); smooth full and diagonal tensors at the order; the factored
    mass matrix (``mass_apply``, its transpose, with and without the row signs,
    and its diagonal) equal to the assembled one for every stencil and degree,
-   periodic and with walls. A disabled
+   periodic and with walls. Every check runs with the metric on either side
+   of the pairs (``sparse_from`` ``Primal`` and ``Dual``). A disabled
    test (``CollocationMetric.DISABLED_Rates3D``, run with
    ``--gtest_also_run_disabled_tests``) prints the 3D rates of the docs, and
    another (``CollocationMetric.DISABLED_CompareWithMgd``) the comparison
@@ -302,9 +303,7 @@ cores, so entries running side by side would share them.
    per row, build and apply times).
 ``test_collocation_dual.cpp``
    The collocation star with the metric on the dual side
-   (``HodgeOptions::sparse_from`` ``Complex::Dual``): the type errors of
-   this version (the ``Collocated`` and ``Split`` stencils, tensor
-   materials); both variants, periodic and with walls (both uniform
+   (``HodgeOptions::sparse_from`` ``Complex::Dual``): both variants, periodic and with walls (both uniform
    layouts), rectilinear and on the perturbed map, 1D–3D, both mappings
    and orientations: the stars of the two directions inverse to each other
    in both orders, the transposes, the cross pairing turning the
@@ -317,8 +316,14 @@ cores, so entries running side by side would share them.
    primal-side star without cross terms and agreement at the order with
    them (1D–3D); the Hodge Laplacian on both complexes; scalar materials
    (constant scaling, the reciprocal pair inverse, symmetry and positivity);
-   which stars read natural data (only with cross terms); and Neumann
-   problems with walls on primal-hosted forms (rates 3/4 and 2/3).
+   which stars read natural data (only with cross terms); Neumann
+   problems with walls on primal-hosted forms (rates 3/4 and 2/3); and
+   Maxwell with :math:`H = \star B` from the primal side and
+   :math:`E = \tilde\star D` from the dual side on periodic perturbed maps
+   (2D at orders 4 and 6, 3D at order 4): leapfrog's discrete energy in the
+   cross pairing conserved to round-off, no ``KSPSolve`` during the steps
+   (counted with PETSc's log, which also sees the CG solve of the
+   primal-side star), and the standing wave at the order.
 ``test_collocation_star.cpp``
    The collocation star (``HodgeScheme::Collocation``) of orders 4 and 6 on
    periodic grids and with walls: the option defaults and names; the type

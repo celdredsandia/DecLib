@@ -90,10 +90,13 @@ Implemented and tested on CPU (OpenMP backend):
   boundary star (face mass matrices with the surface metric) and a
   comparison with the MGD stars on the theory page. Per pair the metric
   can sit on the dual side instead (`HodgeOptions::sparse_from` set to
-  `Complex::Dual`, `Averaged` stencil and scalar materials), which makes
+  `Complex::Dual`, every metric stencil and material), which makes
   the star from dual forms explicit (twisted 2 to straight 1 for 3D
-  Maxwell, say): orders 4 and 6 periodic, wall rows 2 and 3; mixing the two
-  sides with walls is not energy-conserving at orders 4 and 6.
+  Maxwell, say): orders 4 and 6 periodic, wall rows 2 and 3; Maxwell with
+  both applied stars explicit conserves energy to round-off on periodic
+  maps (`examples/collocation_maxwell`, 3.5 to 4 times faster per step
+  than a CG solve with the 1-form mass matrix); mixing the two sides with
+  walls is not energy-conserving at orders 4 and 6.
 - Discrete geometric Hodge star (`HodgeScheme::DiscreteGeometric`) on
   rectilinear and mapped geometries: Codecasa–Specogna–Trevisan
   piecewise-uniform cell matrices (with a 2D version), symmetric positive

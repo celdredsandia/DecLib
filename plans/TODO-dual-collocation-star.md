@@ -1,5 +1,8 @@
 # Plan: the collocation Hodge star with the metric on the dual side
 
+**Finished** (2026-12-17: steps 1 to 4 done; the walls limit of mixing the
+two sides at orders 4 and 6 is in `TODO.md`).
+
 This file is a plan, not documentation. It describes what to change, how
 the changes build on the code that exists, how they are tested and
 documented, and what Chris decided (section J, 2026-12-16: every
@@ -490,11 +493,25 @@ Each step is its own pull request on a new branch, started on Chris's go:
    energy (exact to round-off with PEC walls, 2D and 3D) and cavity
    eigenvalues (Python), and the docs (`linear-operators.rst`,
    "Metric on the dual side" under the metric-averaged star).
-4. **Stencils, tensor materials, Maxwell, wrap-up.** `Collocated` and
-   `Split` on `kappa~`, tensor materials, H.4 and H.5 (a CTest and an
-   example `examples/collocation_maxwell.cpp`, J.10, with the order-2
-   dual side as a comparison), the theory page and cost tables,
-   `TODO.md`; mark this plan finished and keep it.
+4. **Stencils, tensor materials, Maxwell, wrap-up. Done.** `Collocated`
+   and `Split` on `kappa~` and tensor materials needed no new code: the
+   stencils act on whatever `kappa` holds (here `kappa^{-1}` at each point)
+   and the reciprocal material and the proxies of the primal side were
+   already passed; the step removed the two `TypeError`s and runs every
+   test of `tests/test_collocation_metric.cpp` on both sides (H.4: on the
+   wavy shear `Averaged` is refused from the dual side at the same
+   amplitudes as from the primal side, and the other stencils stay
+   positive). H.5 deviates where the walls limit (J.12) bites: the CTest
+   `CollocationDual.MaxwellLeapfrog` and the example
+   `examples/collocation_maxwell.cpp` / `.py` run the high-order part on
+   periodic perturbed maps (energy to round-off, no `KSPSolve` in a step,
+   standing wave at the order; 2D cavity eigenvalues in pytest), and the
+   perfectly conducting cavity at order 2 with the metric-averaged dual
+   side. Signs found on the way: the energy pairs are the cross pairings,
+   and `d~` is the adjoint of `d` in them up to `(-1)^{n+1}` (so
+   `dD/dt = -d~ H` in 2D). Cost per step (one core, optimized): 3.5 to 4
+   times less than the primal side's CG solve with `M_1`, the theory page
+   has the table.
 
 Step 3 needs only step 1 and can run next to step 2; step 4 needs steps 2
 and 3. If step 1 shows the wall closure needs new tables, step 2 splits

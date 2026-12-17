@@ -581,12 +581,6 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
     check_collocation(xdm, geometry, order);
     const bool dual = side == Complex::Dual;
     if (dual && (parts & Pairing)) throw Error("CollocationOperators: the cross pairing is built on the primal side");
-    if (dual && stencil != MetricStencil::Averaged)
-        throw TypeError("HodgeStar: the collocation star with the metric on the dual side has the Averaged metric "
-                        "stencil only (Collocated and Split are not implemented yet)");
-    if (dual && material && material->is_tensor())
-        throw TypeError("HodgeStar: the collocation star with the metric on the dual side takes scalar materials "
-                        "only (tensor materials are not implemented yet)");
     Impl& I = *impl_;
     I.dual = dual;
     I.xdm = xdm;
