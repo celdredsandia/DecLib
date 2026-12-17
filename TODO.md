@@ -28,6 +28,41 @@ only been tested on the OpenMP backend.
 Done when: the full suite passes on a GPU backend, and the docs list the
 tested backends with timings.
 
+## Kernel fusion and code generation
+
+A `ComposedOperator` runs one kernel and keeps one intermediate form per
+node; only chains of pointwise operations are fused. The baseline in
+`tools/studies/stencil-dsl/` (`FINDINGS.md`) measures 30 to 60 times
+between a composed operator and the single generated-style kernel of the
+same expression, of which fusion alone is 3 to 6 times.
+`plans/TODO-stencil-dsl.md` plans a stencil representation that operators are
+lowered to, a compiler that fuses, hoists and differentiates it (tangent,
+gather-form adjoint and second-order kernels, Jacobian assembly), and
+generated Kokkos kernels compiled at run time or ahead of time, with the
+node-by-node evaluation as reference and fallback. Chris decided its
+questions in review on 2026-12-17 (its section N); its seven steps run on
+his go.
+
+The three changes that the baseline found and that need no compiler (row
+loops and a factor computed once in `StencilOp`, owned values written
+directly, kept temporaries in `Compose` and `Combination`) are in pull
+request #172: `d u` on 128³ cells went from 106 to 17 ms on one core and
+the composed Laplacian from 499 to 159 ms, against 13 ms for its
+generated-style kernel.
+
+Left out of the plan by Chris's decisions, to explore at a later time:
+
+- MLIR (the xDSL `stencil` dialect as an exchange format or a backend,
+  LAPIS as an emitter of Kokkos source) and XLA (a JAX export as an
+  independent oracle for derivatives). The plan's sections C and I.3 keep
+  the assessment that was made of them.
+- Time steppers as parts of expression graphs (a stage or a whole step as
+  one composed operator), which would let stages fuse and be tiled in
+  time. Time integration lives in user libraries today.
+
+Done when: the plan's steps are merged and `plans/TODO-stencil-dsl.md` is
+marked finished (it is kept).
+
 ## Wedge products involving twisted forms
 
 The straight ∧ straight cup product (with trace values on the dual complex),

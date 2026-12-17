@@ -1,0 +1,892 @@
+# Plan: a stencil language and kernel compiler for composed operators
+
+This file is a plan, not documentation. It designs a domain-specific
+language for structured-grid stencil computations in DecLib++ and the
+compiler under it: expression graphs of forms and operators are lowered to
+an intermediate representation of stencils, transformed (fusion, removal of
+temporaries, hoisting, tiling, differentiation), and turned into kernels for
+the device the library runs on. It says what exists, what a measurement of
+today's cost shows, what related systems do and what to take from each, the
+design, the order of work, and the decisions (section N: Chris answered
+every question in his review of pull request #99 on 2026-12-17). Nothing is
+implemented yet except the baseline measurement in
+`tools/studies/stencil-dsl/`. The text describes `main` as of 2026-12-17.
+This file is kept when the work is done (Chris, 2026-12-13): it stays in
+`plans/`, marked finished at the top, as the record of the design and its
+decisions; the docs describe what was built, and work still left moves to
+`TODO.md`.
+
+Scope, as requested: a language in the spirit of UFL and TSFC, compiled
+into an intermediate representation of loop nests and from there into
+kernels for a specific device, which automates loop fusion, tiling and the
+elimination of temporaries for `ComposedOperator`s, and which gives the
+derivatives and adjoints of what it compiles (tangent, adjoint and
+second-order kernels, the pieces of PDE-constrained optimization). Devito
+and Bricks are related efforts. MLIR, LAPIS and XLA were assessed
+(section C) and are not part of this plan: Chris dropped them in review, to
+be explored later (`TODO.md`). Differentiation of expression graphs is in
+the library already (`plans/TODO-differentiable-operators.md`, finished):
+`tangent()` and `adjoint()` turn a graph into its derivative graphs.
+Section H states how the two meet: this plan lowers and fuses the
+derivative graphs it is given.
+
+Steps run one at a time on Chris's go.
+
+Contents
+
+- A. The problem, measured
+- B. What exists now
+- C. Related systems and what to take from each
+- D. The design in one picture
+- E. The stencil representation
+- F. Lowering the operators
+- G. Transformations
+- H. Derivatives and adjoints
+- I. Backend: generated Kokkos code
+- J. Interfaces
+- K. Tests
+- L. Documentation
+- M. Order of work
+- N. Decisions
+
+---
+
+## A. The problem, measured
+
+A `ComposedOperator` evaluates its graph node by node: one kernel, one
+intermediate form, one local-to-global copy and one ghost exchange per
+node. Only chains of built-in pointwise operations are fused (section B).
+
+`tools/studies/stencil-dsl/` measures this on two small operators and a
+Jacobian action (`FINDINGS.md` there has the tables; one core / four cores
+of a 2.1 GHz Xeon, OpenMP backend, 128³ cells; measured on 2026-12-10 and
+again on `main` of 2026-12-17, with the same ratios):
+
+| | kernels | `⋆⁻¹d⋆d u + u³` | `⋆⁻¹d⋆((1+u²) ∧ du)` | tangent of the first |
+|---|---|---|---|---|
+| composed operator today | 9 to 14 | 499 / 181 ms | 735 / 280 ms | 467 / 200 ms |
+| one hand-written kernel in the library's style | 1 | 138 / 45 ms | 144 / 49 ms | 155 / 52 ms |
+| the kernel a code generator would emit | 1 | 13 / 4.7 ms | 13 / 5.8 ms | 14 / 6.0 ms |
+| ratio of the first row to the last | | 38× / 38× | 57× / 48× | 32× / 33× |
+
+Three conclusions shape the design:
+
+1. **Fusion alone is worth 3 to 6×, specialization another 8 to 11×.**
+   The library's kernels interpret small tables on the device (the
+   `StencilTerm` rows of d and ⋆, the `CupTerm` rows, the
+   `FusedInstruction` tape, the run-time options of the extrusion kernel)
+   under `Kokkos::MDRangePolicy`. A kernel whose expression is fixed at
+   compile time, with one vectorized loop per grid row and the
+   state-independent ratios of measures hoisted out of the loop, is an
+   order of magnitude faster than a fused kernel that still interprets.
+   So the answer is a compiler that **generates code**, not a richer
+   interpreter: extending the `FusedKernel` tape to stencils would stay
+   near the second row of the table.
+2. **Derivatives fuse like values.** The Jacobian action as one generated
+   kernel is 32 to 33× faster than the forward sweep over the graph. (The
+   reverse sweep is already 2 to 5× faster than the forward one, because
+   d and ⋆ transpose through their cached assembled matrices: today the
+   matrix-free kernels are slower than a sparse matrix product.) Tangent,
+   adjoint and second-order kernels belong in the same compiler.
+3. **The generated kernel looks memory bound** on four cores. After the
+   compiler exists, the next gains are in what is stored and in what order
+   it is traversed (coefficient fields, blocking), which the representation
+   must leave room for.
+
+The measurement also found three changes that need no compiler
+(`TODO.md`, "Kernel fusion and code generation"): row loops and hoisted
+ratios in `StencilOp`, writing owned values directly, and the vector that
+`Compose::apply` allocates on every application. They are in a small
+pull request of their own, ahead of the steps (#172, N.14): `d u` went
+from 106 to 17 ms on one core and the composed first operator from 499 to
+159 ms, so the composed operator is now 12 to 13 times away from the
+generated-style kernel instead of 38.
+
+Downstream, GEMINA-DEC's models are expression graphs now
+(`MetriplecticSystem::tendency_graph`): its brackets, functionals and
+forcings give expressions, and its implicit integrators take their
+linearizations from the graph. It is a C++ program configured from YAML
+at run time, so the operators to compile are known only then (N.2, N.4).
+What it still computes outside lowerable nodes are host loops wrapped as
+graph nodes (its `cmake/host-loop-allowlist.txt`): the Gibbs–Duhem face
+quadrature of the Lie–Poisson bracket, the face limiters, entropy sensors
+and low-order substeps of the metric brackets, and the per-cell
+equation-of-state kernels. They were kept by hand to wait for this
+language; section F and step 7 say how they become statements (N.20).
+Its time integrators are vector programs outside any graph (N.22).
+
+## B. What exists now
+
+- **The form language.** `Expr` (`include/declib/operators/composed.hpp`)
+  is a typed, immutable DAG: arguments, parameters (forms by reference)
+  and constants as leaves, among them scalars (forms of a `GlobalSpace`);
+  `LinearOperator`, `BilinearOperator`, `NonlinearOperator` and
+  `NaryOperator` applications, linear combinations, pointwise operations
+  on densities and value-wise ones on any degree, layout identities and
+  fiber maps as inner nodes. Boundary data are nodes too
+  (`with_exterior_values`, `with_natural_values`,
+  `with_essential_values`, `constrained_residual`, `impose_inflow`), and
+  `frozen_apply` makes a node of a linear operator whose coefficients are
+  expressions. Spaces are checked when a node is built.
+  `ComposedOperator::create(outputs, arguments)` takes one or several
+  outputs that may share nodes, finds the structure (linear, affine,
+  bilinear, nonlinear), and provides the capability contract: action,
+  Jacobian by a forward sweep, Jacobian transpose by a reverse sweep,
+  assembly from the operator algebra. `ScalarExpr` and
+  `ComposedFunctional` add scalar nodes (pairings, inner products,
+  integrals, sums, maxima and minima of forms, and arithmetic on them)
+  with gradients and Hessian actions.
+- **Derivative graphs.** `tangent()` and `adjoint()` transform a graph
+  into the graph of its tangent or adjoint with respect to any leaves, and
+  a `ComposedOperator` keeps the operators built from them
+  (`tangent_operator()`, `adjoint_operator()`,
+  `second_order_adjoint_operator()`, the last one the tangent of the
+  adjoint graph). The new nodes of a derivative graph are the derivative
+  operators of the original nodes, evaluated at the point: the local
+  Jacobian of a node applied to a direction, its transpose applied to a
+  covector, the partial transposes of bilinear nodes (`transpose_left`,
+  `transpose_right`), second derivatives, and for transport the frozen
+  extrusion node `E(s, ω; w, β)`. `Linearization` selects the derivative
+  (`Exact`, `Piecewise` for the active branch of a piecewise-smooth
+  scheme, `Approximate` for each node's own rule, which is the Picard
+  linearization of the solvers; `Frozen` as a rule of one node), and
+  `DerivativeQuality` reports what a graph can give, per order. Tangents
+  and covectors carry data parts, so natural boundary data, exterior
+  values and essential data are differentiable inputs. The measured cost
+  (`benchmarks/derivative_benchmark`, the *Cost of derivatives* section of
+  the differentiation page): a tangent or an adjoint is 1 to 5
+  evaluations, a second-order adjoint up to about 20, a Jacobian assembly
+  a few to a few tens, and the Jacobian of an adjoint graph, assembled by
+  coloring, 10 to 700.
+- **Fused pointwise chains.** The `Fuser` in `src/operators/composed.cpp`
+  replaces chains of built-in pointwise operations, value-wise operations
+  and linear combinations by one `Fused` node: a `FusedKernel` runs a tape
+  of at most 48 instructions over 16 registers and 8 leaves, interpreted
+  per point, with forward-mode derivatives in the same functor. It has no
+  offsets: a stencil ends a chain.
+- **Pooled temporaries.** `Workspace` gives nodes whose values do not
+  overlap in time the same form (liveness from the last use); the
+  linearization pins the inputs that local derivatives read.
+- **Kernels.** The device kernels are few: `StencilOp` (d and the diagonal
+  star, `src/stag/stencil.cpp`), the banded high-order star
+  (`hodge_high_order.cpp`), `CupKernel` (`cup.cpp`: the cup product, its
+  pairing adjoint and the Whitney product, with transposed kernels),
+  `InteriorKernel` (`interior.cpp`, about 8700 lines: the extrusion on
+  pencil, block, directional and sector stencils with its reconstruction
+  families, limiters, face bounds, mixing ratios and reference states, and
+  its derivative kernels in the form, the velocity and the frozen point,
+  to second order, carried by dual numbers), the coloured
+  `GalerkinMassKernel` (opt in) and the pointwise kernels. Each is a
+  generic functor configured by data. Everything else (Galerkin, MGD,
+  discrete geometric, metric-averaged and collocation stars on either
+  complex, cross pairings, boundary stars, the TRiSK operators) is
+  assembled on the host and applied as a sparse matrix; `TriskQ`,
+  `MassFluxRatio`, the TRiSK closures and `MaterialHodgeStar` also loop
+  over vector entries on the host; inverse stars are Krylov, Chebyshev or
+  tensor-product solves.
+- **Layout.** A space is a `DMStag` compatible with the base one; the
+  values of every stratum (axis mask) and fiber component of an element
+  `(i, j, k)` are contiguous slots (`stag::detail::LocalLayout`, `Slots`).
+  Kernels read ghosted local vectors (`Form::local_vec()`, refreshed when
+  the global vector changed) and write a local vector that is copied to
+  the global one.
+- **Walls and data.** Non-periodic axes are `DM_BOUNDARY_GHOSTED`: reads
+  outside the domain see zero or the natural boundary data a form
+  carries on the extended dual boundary cells; products with trace values
+  write such data; irregular wall layouts (`stag::AxisLayout`) and
+  high-order closures use tables indexed by the distance to the wall.
+  Essential conditions are constrained dofs handled by the solvers,
+  `boundary_projection` and the essential-data nodes.
+- **Transposes and the contract.** The contract asks for matrix-free
+  transposes written as scatters with atomics and
+  `DMLocalToGlobal(ADD_VALUES)`, for a declared quality of every
+  derivative (`differentiability()`), for the active-branch derivative
+  where there is one and for second derivatives in both modes
+  (`AGENTS.md`). Each is written by hand per operator today.
+- **Python operators** enter graphs through callback adapters: host code,
+  opaque to any fusion.
+
+## C. Related systems and what to take from each
+
+| System | What it is | What to take | Why not adopt it whole |
+|---|---|---|---|
+| UFL, TSFC, GEM, loopy, PyOP2 (Firedrake) | A symbolic form language; a form compiler that lowers it through a tensor-algebra DAG (GEM) to loop nests (loopy) and C; a runtime that executes kernels over mesh entities, with halo exchanges inferred from access descriptors; kernels cached by form signature; `derivative()` and `adjoint()` as symbolic transformations, and pyadjoint on top | The layering (language, compiler, loop representation, target), symbolic differentiation before code generation, a scalar DAG between the language and the loops, signature-keyed kernel caches, exchanges inferred from what a kernel reads and writes | Finite element assembly over unstructured entities; no notion of strata with fixed offsets, so no stencil fusion; Python throughout |
+| Devito | Finite differences written in SymPy, compiled through clusters and an iteration/expression tree to C with OpenMP, OpenACC and MPI; common-subexpression and cross-iteration redundancy elimination (CIRE), loop blocking, fission and fusion heuristics, halo-exchange placement; staggered functions; compiled and cached at run time | The pass list, CIRE as the model for "inline or keep in a small buffer", dropping redundant halo exchanges, giving all equations of a step to one operator | Its own data, decomposition and time loop instead of PETSc; no Kokkos target (CUDA is in the commercial edition); grid functions and derivative weights rather than cochains; adjoints are written by hand |
+| PerforAD (Hückelheim et al., ICPP 2019) | Reverse-mode differentiation of stencil loops that keeps the stencil shape: the adjoint of a gather is rewritten from a scatter into a gather, with the loop split near the boundaries | The gather-form adjoint (section H.3) | A small research tool for single loops |
+| Bricks (LBNL) | A data layout of small fixed-size blocks linked by an adjacency list, a code generator with vector folding, and ghost exchange without packing through memory mapping; up to 5× over tiled code for high-order and multi-stencil kernels | Keep the representation independent of the memory layout, so a blocked layout can be a later backend | The layout replaces PETSc's: values in DecLib++ live in `Vec`s laid out by `DMStag` |
+| OPS (Reguly, Mudalige, Giles) | Structured multi-block loops with delayed execution: a chain of loops is tiled across loops at run time (2× on CloverLeaf, 3.5× on TeaLeaf, 1.7× on OpenSBLI) | Run-time tiling of a sequence of kernels that are not fused (section G.8) | An execution model for hand-written loop bodies |
+| Halide | Image pipelines with the algorithm separated from the schedule (inline, compute at, store at, tile, vectorize), bounds inferred | The separation: what is computed is fixed by the graph; inlining, buffering and tiling are a schedule that can be printed and overridden | Dense image arrays, no staggering, no MPI |
+| GT4Py, GridTools, DaCe | Weather and climate stencils in Python with C++ and data-flow backends; horizontal regions and sequential vertical sweeps | Regions as part of a stencil; sweeps along one axis as a later loop form (tensor-product solves, deconvolution sweeps) | Python front end with its own storage |
+| xDSL and the MLIR `stencil` dialect (Open Earth Compiler; Bisbas et al., ASPLOS 2024) | A stencil dialect (`stencil.apply` over values with relative `stencil.access`, fields and temporaries with bounds), a decomposition dialect and an MPI dialect, shared by Devito, PSyclone and Flang front ends, lowered through MLIR to CPUs, CUDA GPUs and FPGAs | The shape of the representation: statements with relative accesses and bounds carried by the values. Not pursued in this plan (N.16) | Lives in xDSL (Python), not upstream MLIR; bounds fixed at compile time; no boundary conditions; its own memory and MPI; GPU through the MLIR `gpu` dialect, not Kokkos |
+| LAPIS (Sandia) | An MLIR compiler from linalg-on-tensors (PyTorch front ends) through a Kokkos dialect to Kokkos C++ source, ahead of time or compiled and loaded at run time | Confirms the target: emit Kokkos C++ source and compile it with the application's toolchain. Not adopted (N.16) | Tensor and sparse linear algebra programs; nothing published on stencils, MPI or differentiation; brings LLVM as a dependency |
+| XLA, JAX, StableHLO | A tensor compiler with fused element-wise kernels and automatic differentiation | Nothing in this plan (N.17); it could serve as an independent oracle for derivatives | Owns its buffers, specializes on array shapes (every rank has its own), CUDA first, a CPU backend not aimed at threaded stencil loops, no Kokkos or PETSc interoperation without workarounds (the JAX–PETSc hybrid JetSCI reports set-up and transfers dominating) |
+| Enzyme, Clad | Differentiation of LLVM IR or C++ source; Clad differentiates Kokkos `parallel_for` in reverse mode with atomics | Not needed: the stencil representation is differentiated symbolically, which also gives gather-form adjoints | Reverse mode of generated loops would return scatters |
+
+The domain here is narrower than any of these: fixed-offset stencils on
+the strata of a `DMStag`, with the staggering, orientations, walls and
+boundary data that DecLib++ already defines. A purpose-made compiler for
+it is small (a scalar DAG with differentiation, a lowering per operator, a
+few passes, one emitter) and keeps signs, layouts and boundary semantics
+in one place. MLIR, LAPIS and XLA are left for a later exploration
+(section I.3); nothing in the design depends on them.
+
+## D. The design in one picture
+
+```
+Expr graph: forms, d, ⋆, ∧, i_X, pointwise;           the form language (exists)
+its derivative graphs from tangent() and adjoint()      (exist)
+   │  lower: every operator writes its rows; a          section F
+   │  derivative node gets the tangent or adjoint       section H
+   │  of its operator's rows
+   ▼
+stencil program: fields on strata, accesses with        section E
+offsets, regions, a scalar expression DAG
+   │  group, inline, hoist, share subexpressions,       section G
+   │  halo analysis
+   ▼
+loop program: kernels (loop nests over boxes), ghost    section G
+exchanges, opaque calls, temporaries; a schedule
+   │  emit                                              section I
+   ▼
+Kokkos C++ source → shared object (compiled at run time or ahead of time)
+reference and fallback: the node-by-node evaluation that exists
+```
+
+Two languages, not one:
+
+- **The form language is `Expr`.** It is already the UFL of this library:
+  users write exterior calculus, types are checked, graphs are shared and
+  differentiated. It stays the interface for composed operators, with
+  small additions (options, `explain()`).
+- **The stencil language is new.** It is what operators are lowered to,
+  and what a user writes to define an operator of their own (step 7).
+  One definition in it yields the whole capability contract: action,
+  tangent, adjoint, assembly and their transposes.
+
+## E. The stencil representation
+
+### E.1 Fields
+
+A field is a set of values on strata: a form of a space (argument,
+parameter, constant, intermediate, output), a `CellField` of the geometry
+(measures, metric data, materials), or a table. It records its strata
+(axis masks), fiber components, the role it plays (read, written,
+tangent or adjoint of another field), whether it depends on the state,
+and its **exterior rule**: what a read across a wall returns (zero,
+natural boundary data, or values written by rows on the extended cells).
+
+Coefficient fields carry a **structure**: constant, separable (a product
+of one-dimensional factors, as the measures of a rectilinear grid), or a
+full field (mapped geometries). The emitter stores and reads the smallest
+form.
+
+### E.2 Points and accesses
+
+All strata of a `DMStag` share the element index `p = (i, j, k)`. A
+*value* is (field, stratum, component); an *access* is a value at
+`p + o` for a constant integer offset `o`. This is what `StencilTerm`
+and `CupTerm` already encode. The mapping to memory (slots, strides) is a
+separate *layout* object, so the representation does not depend on how a
+`Vec` is ordered.
+
+### E.3 Scalar expressions
+
+A hash-consed DAG (structurally equal subexpressions are one node):
+constants, run-time scalars (coefficients of linear combinations, scheme
+parameters, the components of a `GlobalSpace` form), accesses, arithmetic, the functions of `PointwiseFunction`
+and `PointwiseBinary`, integer powers, comparisons and `select`, table
+lookups (`table[axis](i_a + o)`, and small tables indexed by a computed
+wall class), and `stop_gradient` (section H.4). Sums over axes,
+candidates and stencil points are unrolled when the operator is lowered;
+bounded loops over large tables (the 729-point boxes of the block
+reconstructions) are a loop node added when those are lowered.
+
+### E.4 Statements
+
+`value(p) = expression`, for `p` in a region. The statements of one
+operator are simultaneous and each value is written once per region
+(single assignment), so order never matters and dependence is read from
+the accesses. An accumulating form (`+=` at `p + o`) exists only for the
+scatter fallback of adjoints.
+
+### E.5 Regions
+
+A region is a box of element indices relative to the rank's owned box and
+to the walls: the owned cells of a stratum (with the extra plane at the
+high wall of the strata that do not extend along a non-periodic axis),
+layers at a given distance from a wall, the extended dual boundary cells
+of a side, and intersections. Today the same information is spread over
+zero ghosts, the `active` masks of `CupTerm`, the `classify` branches of
+the extrusion kernel and the closure tables. Making regions explicit lets
+the compiler choose between a branch-free interior loop plus wall slabs
+(hosts) and one predicated loop (devices).
+
+### E.6 Programs
+
+A program is the lowered graph: statements grouped by node, opaque calls
+(section F), reductions (a global sum, minimum or maximum that feeds later
+statements, as the scale of the WENO epsilon), and the list of inputs and
+outputs. Every level prints to a stable text form: the key of the kernel
+cache, the golden files of the tests, and what `explain()` shows.
+
+The first operator of section A, lowered and fully inlined, with
+`r1 = |dual face| / |edge|` and `r0 = |vertex| / |dual cell|` hoisted:
+
+```
+y[v](p) = r0[v](p) * sum_a ( r1[e_a](p)       * (u[v](p + e_a) - u[v](p))
+                           - r1[e_a](p - e_a) * (u[v](p) - u[v](p - e_a)) )
+          + u[v](p)^3                               for p in owned(v)
+reads: u with halo 1 (one ghost exchange); no temporaries
+```
+
+## F. Lowering the operators
+
+Every operator gets an internal `lower()` that writes its statements with
+the builder, next to the code that defines its signs and tables today
+(orientation signs stay in `orientation.hpp`). An operator that does not
+implement it is **opaque**: its inputs are materialized as forms, it is
+called through `apply()` as now, and it ends a fusion group.
+
+| Operator | Lowering |
+|---|---|
+| `ExteriorDerivative`, `CovariantExteriorDerivative` with identity transport | Linear rows with coefficients ±1 per stratum and component (the rows of `exterior_derivative_stencil`) |
+| Diagonal `HodgeStar` and its inverse, with scalar and diagonal materials | `sign * ratio * x`, the ratio a hoisted coefficient |
+| `MaterialHodgeStar`, `material_mass` | The same row with the averaged weight `w(c)` as a subexpression of the coefficient input, so the derivative in the coefficient comes with it |
+| `HodgeScheme::HighOrder` (`Pam`, `Full`, `Sbp`) applied forwards | Linear rows with per-axis coefficient tables and wall closures by distance class; the Krylov inverse stays opaque |
+| Pointwise maps and binaries, value-wise maps, layout identities, fiber maps, linear combinations, `Fused` | The scalar DAG directly; replaces the `FusedKernel` tape inside compiled groups |
+| `Wedge` with `CupProduct`, `AdjointCup` and `WhitneyCup`, `FiberProduct` | Bilinear rows; the `active` masks become regions; trace values become rows on extended cells |
+| Boundary data nodes (`with_exterior_values`, `with_natural_values`, `with_essential_values`, `constrained_residual`, `impose_inflow`), `boundary_projection`, essential masks | Copies on a region: the identity on one set of cells, the data on another, zero elsewhere. They set the exterior rule (E.1) of the value they produce |
+| `InteriorProduct` with `ExtrusionScheme` on pencils (centered, upwind, the WENO weights `JiangShu`, `Z`, `ZPlus` and CU6, TENO, adaptive order, the slope limiters, MP5, PPM, THINC-BVD; velocity orders 2 to 6 and the product corrections; face bounds, mixing ratios, reference states), `InteriorProductAdjoint`, the frozen extrusion node, `LieDerivative`, `SkewLieDerivative` and the Lie-derivative composites of `derived.hpp` | Nonlinear rows: the upwind switch is a `select` (or its smooth form), the reconstruction weights are shared subexpressions and the first candidates for buffering (section G.2), irregular wall layouts are tables, the domain-mean epsilon is a reduction. The frozen extrusion node is the same rows with the frozen point as separate inputs. The largest piece of work (step 5) |
+| `TriskR`, `TriskW`, `TriskPhi`, `KineticEnergy`, `MassFlux`, `DensityWeightedVelocity` (2D) | Linear and bilinear rows with the kite and Thuburn weights as hoisted coefficient fields |
+| `TriskQ`, `MassFluxRatio` | Rows on the entries of W with the upwind and WENO weights of `trisk_weno.hpp` as subexpressions (step 5, with the extrusion). The wall and open-boundary closures stay opaque (they are not graph nodes yet) |
+| Block, directional and sector reconstructions | Opaque until the loop node of E.3 exists |
+| Derivative nodes of derivative graphs: the local Jacobian of a node and its transpose, the partial transposes of bilinear nodes, second derivatives, `frozen_apply` of a lowered linearization | Not lowered by hand: the tangent, the gather-form adjoint or the tangent of the adjoint of the statements of the operator they differentiate (section H). Opaque when that operator is |
+| Scalar nodes (`pair`, `inner`, `integral`, `sum_of`, `max_of`, `min_of` and their boundary versions with lowered operators) | Reductions (E.6) in the loop nest that computes their arguments; scalar leaves (`GlobalSpace`) are run-time scalars |
+| Galerkin, MGD, discrete geometric, metric-averaged, collocation stars on either complex, cross pairings and boundary stars | Opaque (assembled matrices). The matrix-free `GalerkinMassKernel` and the factored collocation solves could be rewritten in the stencil language later, so they fuse (N.23) |
+| `inverse()`, `LinearSolver`, `Trace` and boundary-space operators, `ProxyReconstruction`, `NaryOperator`s and Python callback operators written by users | Opaque. A user's operator fuses when it is written as a `StencilOperator` (step 7) |
+
+Lowered operators keep their existing kernels: the node-by-node path stays
+the reference (section K) and the fallback.
+
+GEMINA-DEC's models are graphs of these nodes. What it still wraps as
+opaque nodes around host loops (section A) has two shapes, and step 7 is
+checked against both: face loops (a quadrature or a limiter that reads
+the cells on both sides of a face and writes face values) are statements
+with offsets; point kernels (an equation of state at every cell) are
+scalar functions that the user gives once and the language evaluates on
+values, tangents and second-order tangents. Rewriting them is
+GEMINA-DEC's work, after step 7 (N.20).
+
+## G. Transformations
+
+### G.1 Groups
+
+The lowerable nodes between opaque nodes form groups; each group becomes
+one or a few kernels. A multi-output composed operator is compiled as a
+whole, so outputs share subexpressions.
+
+### G.2 Inline or keep: the schedule
+
+When node B reads node A at several offsets there are three choices, as
+in Halide's schedules and Devito's CIRE:
+
+1. **Inline** A's expression at each offset. No temporary, more
+   arithmetic. Right for linear stencils and cheap pointwise work: the
+   chain `⋆⁻¹ d ⋆ d` becomes one seven-point row.
+2. **Materialize** A as a form on the region B reads (today's behaviour,
+   minus the local-to-global copies). Right for expensive values read at
+   many offsets, and forced at opaque nodes, at outputs, and when the
+   halo runs out (G.3).
+3. **Buffer** A in a rolling buffer of a few rows or a tile, computed just
+   ahead of its use. Right for expensive values read at few offsets, as a
+   reconstructed face flux read by the two cells it separates.
+
+The default comes from a cost model (operations of A times the number of
+distinct offsets it is read at, against the memory traffic of a
+temporary); the first implementation has choices 1 and 2, the buffer
+comes with step 6. The schedule is printed by `explain()` and can be
+overridden per node.
+
+### G.3 Halo analysis
+
+The radius of a group is the sum of the radii along its inlined and
+recomputed chains. The compiler derives, per group, which inputs need
+ghosts and how wide; intermediates inside a group are computed on the
+owned box extended by what their readers need, from inputs with wider
+halos, instead of being exchanged. One ghost exchange per argument
+replaces one per intermediate. When the radius exceeds the topology's
+`stencil_width`, the group is split and the value at the cut is
+materialized and exchanged; `explain()` reports the width that would
+avoid the split.
+
+Recomputing in the ghost layer is only valid for ghosts that are copies of
+cells owned elsewhere (periodic images, other ranks). Across a wall an
+intermediate has its exterior rule (E.1): zero, data, or its own rows on
+extended cells. The inliner applies that rule, by region, wherever an
+access crosses a wall. This is the point where a fused kernel can silently
+differ from the node-by-node result, so it is the centre of the tests
+(section K).
+
+### G.4 Hoisting and coefficient structure
+
+Subexpressions that do not depend on the state (ratios of measures,
+products of metric terms and materials, wall weights) are hoisted into
+coefficient fields computed once per operator, with the structure of E.1:
+a constant on a uniform grid away from walls, one-dimensional factors on a
+rectilinear grid, a full field on a mapped grid. Hoisting trades memory
+for arithmetic; a budget option bounds it.
+
+### G.5 Sharing
+
+Hash-consing shares subexpressions across statements, across the strata
+and outputs computed in one loop nest, and between a value and its tangent
+or adjoint when they are compiled together. No reassociation or
+value-changing rewriting is done by default (N.7).
+
+### G.6 Region splitting
+
+Statements whose wall handling is a table lookup or a `select` are split
+into an interior box, where every access is known to be inside, and wall
+slabs. On device backends the predicated form is kept unless the split is
+measured to pay.
+
+### G.7 Loop structure
+
+On host backends a kernel is a parallel loop over grid rows with a
+vectorized inner loop along the first axis, strides and slots constant in
+the generated code, extents read at run time (one compiled kernel serves
+every rank and resolution). The statements of all strata and outputs of a
+group that share a box run in one nest. In three dimensions the row loop
+is blocked. On device backends a kernel is a flat range over the box.
+
+### G.8 Tiling across kernels
+
+Materialized chains (choice 2 of G.2, or groups cut by opaque nodes) can
+still be run tile by tile with the skewing that their offsets require, as
+OPS does at run time, so intermediates stay in cache. This needs kernels
+that accept sub-boxes, which the generated ones do.
+
+### G.9 Left out
+
+Tiling in time (time integration lives in user libraries; a multi-step
+update written as one multi-output graph is fused like any other, and
+time steppers as parts of graphs are a later exploration, N.22), data
+layouts other than `DMStag`'s (the representation allows them; N.15),
+overlapping communication with computation, and sequential sweep loops
+(noted in C for later).
+
+## H. Derivatives and adjoints
+
+### H.1 What exists and what this plan adds
+
+Differentiation of graphs is in the library (section B): `tangent()` and
+`adjoint()` return graphs, with respect to arguments or parameters, and
+second order is the tangent of the adjoint graph. Which derivative is
+taken (`Linearization::Exact`, `Piecewise`, `Approximate`), what quality
+it has and how data parts travel are settled there; nothing of it is
+decided again here (N.9). Solvers are not differentiated and a solve is
+not a node: a model with a nested solve is written as a larger coupled
+system. Time stepping lives in user libraries.
+
+A derivative graph is an ordinary graph. Its new nodes are derivative
+operators of the original nodes at the point, each with hand-written
+kernels today: the dual-number kernels of the extrusion, the transposed
+kernels of the cup products, the local Jacobians of pointwise maps, the
+second-derivative methods of the contract. This plan adds the lowering of
+those nodes, and derives it: the representation provides
+`tangent(statements, wrt)` and `adjoint(statements, wrt)`, and the
+lowering of a derivative node is the tangent, the adjoint or the tangent
+of the adjoint of the statements of the operator it differentiates. So
+
+- every lowered operator has its derivative rows without a second
+  lowering written by hand;
+- a derivative graph is fused and compiled like any other graph: a
+  Jacobian action, its transpose or a second-order adjoint is one kernel
+  group that shares the subexpressions at the point with the value;
+- the derivative kernels that exist stay as the node-by-node path and are
+  the reference the generated ones are tested against (N.10).
+
+Covectors are Euclidean coefficient vectors, as in
+`apply_jacobian_transpose`.
+
+### H.2 Tangents
+
+For `y(p) = f(x_1(p + o_1), ..., x_m(p + o_m))` the tangent statement is
+
+```
+ydot(p) = sum_t  d_t f(...) * xdot_t(p + o_t)
+```
+
+with the partial derivatives formed symbolically in the scalar DAG and
+shared with the value. A Jacobian action is then one kernel that reads the
+linearization point and the direction (the tangent column of the table in
+A). `abs`, `min`, `max`, `select` and comparisons give the derivative of
+the branch taken, which is what `Linearization::Piecewise` asks for and
+`DerivativeQuality::Piecewise` reports; a compiled derivative has the
+quality of the node-by-node one, and a statement whose `select` hides a
+discontinuous value (a sharp TENO cutoff) is as piecewise as its kernel
+is now.
+
+### H.3 Adjoints in gather form
+
+The adjoint of the statement above is the scatter
+`xbar_t(p + o_t) += d_t f(p) * ybar(p)`. Substituting `q = p + o_t` gives
+a gather with the same shape as the forward stencil:
+
+```
+xbar_t(q) = sum over terms t of  d_t f(q - o_t) * ybar(q - o_t)
+```
+
+where a term contributes only if `q - o_t` lies in the region of the
+forward statement. This is the PerforAD transformation. It has no atomic
+updates, vectorizes, gives results that do not depend on the number of
+threads, and uses the forward ghost exchange (of `ybar`) instead of
+`DMLocalToGlobal(ADD_VALUES)`. Its price is a halo wider by the stencil
+radius for the fields the partial derivatives read, since they are
+evaluated at shifted points; when the width does not allow it the group
+is split (G.3) or the scatter form with atomics is emitted. Natural data
+and exterior values are fields with their own regions, so a read across a
+wall has its adjoint row like any other read, written on the extended
+cells: the data parts of covectors that the library's transposes carry
+now. Matrices hold the part in owned values, as now. With gather-form
+adjoints the transposed kernels that `AGENTS.md` asks every operator to
+write by hand come from the forward definition (N.8).
+
+### H.4 Linearization rules
+
+`Linearization::Approximate` (each node's own rule) and the `Frozen` rule
+become `stop_gradient` inside the scalar DAG. The Picard linearization of
+a WENO interior product is its statement with the nonlinear weights and
+the upwind switch behind `stop_gradient`; the exact or active-branch
+derivative is the same statement without it. Picard stays available and
+compiled like the others: it is what forward solvers and preconditioners
+use (`JacobianMode::Approximate`, the `Pmat` of the matrix-free modes;
+N.10). The frozen extrusion node and `frozen_apply` of a lowered
+linearization are the same statements with the frozen parts as separate
+inputs.
+
+The exact derivatives of the reconstruction weights exist as dual-number
+kernels, to second order, on pencil and block stencils. The symbolic
+derivatives of the lowered statements must agree with them to round-off,
+including the chain rule through the domain-mean epsilon where the
+library has it (the epsilon is a reduction whose tangent and adjoint are
+reductions too). What the library refuses to differentiate exactly
+(`TODO.md`, "Differentiable operators") the lowering refuses too, until
+the statements show that the restriction was one of the hand-written
+kernel and not of the scheme; each such case is reported in step 5, not
+changed silently.
+
+### H.5 Second order
+
+Tangent and adjoint compose: the tangent of an adjoint statement is a
+statement. The nodes of a second-order adjoint graph are lowered that
+way, and the Hessian-vector product of a group is compiled as one kernel
+group that shares the first-order subexpressions. Derivatives of the
+scalar DAG exist to any order, from the first and second derivatives the
+pointwise functions have. These kernels come with the first-order ones in
+step 3 (N.24).
+
+### H.6 Linearization points
+
+A derivative kernel reads the arguments at the linearization point and
+recomputes the intermediates it needs inside the group (or reads the
+buffered ones, G.2). Nothing is taped per point. Values at opaque
+boundaries are materialized, as the pinned intermediates are now.
+
+### H.7 Assembly
+
+The tangent statements of a group give its Jacobian directly: the
+sparsity pattern is the set of (row value, column access) pairs, fixed
+when the kernel is built, and a generated kernel fills the values on the
+device for `MatSetValuesCOO`. This replaces the chain of `MatMatMult`
+products with refilled slots for the nodes inside a group (N.11);
+products remain only across opaque nodes. The Jacobians of adjoint
+graphs, assembled by coloring today at 10 to 700 evaluations, get their
+pattern and values the same way from the second-order statements.
+
+## I. Backend: generated Kokkos code
+
+### I.1 Generated Kokkos C++
+
+The emitter writes one translation unit per compiled operator (its value,
+tangent, adjoint and assembly kernels) as Kokkos functors over raw
+pointers and extents, with the loop structure of G.7 for the backend the
+library was built with. It is compiled with the compiler, flags and
+Kokkos that built DecLib++ (recorded by CMake), linked as a shared object
+and loaded.
+
+A kernel is looked up by the hash of its printed program and the build
+configuration, in this order:
+
+1. kernels linked into the executable (**ahead of time**: a tool runs the
+   application's set-up, collects the sources of every operator it
+   builds, and a CMake function adds them to the application);
+2. the kernel cache on disk;
+3. **compilation at run time** (rank 0 compiles, the others wait and
+   load);
+4. the node-by-node evaluation, with one warning, when no compiler is
+   available or compilation fails.
+
+Compilation time is the cost: expected to be seconds per operator on
+hosts with a precompiled Kokkos header and much longer with `nvcc` (to be
+measured in step 2); hence the cache and the ahead-of-time path. The compiler itself (representation, lowering,
+differentiation, passes, emitter) is C++ inside the library, so C++
+applications such as GEMINA-DEC need no Python (N.2).
+
+### I.2 Reference and fallback
+
+The node-by-node evaluation stays, with the kernels that exist. It is the
+reference the compiled path is tested against, and what runs when
+compilation is off. No device interpreter of the stencil representation
+is planned: the measurement in A shows it would not be worth its
+maintenance. A small host evaluator of the representation is written for
+the tests (K).
+
+### I.3 MLIR, LAPIS and XLA
+
+Not part of this plan (N.16, N.17): no exporter, no comparison and no
+derivative oracle are built in its steps. They will be explored at a
+later time (`TODO.md`, "Kernel fusion and code generation"). The
+assessment that the original version of this plan gave, kept as a record:
+
+- MLIR could sit in three places. As the stencil representation (the
+  xDSL `stencil` dialect), its concepts match section E, but it is a
+  Python framework with compile-time bounds, no boundary conditions and
+  its own memory and MPI. As the loop optimizer (`affine`, `scf`), it adds
+  little: fusing and tiling rectangular nests with constant offsets needs
+  no polyhedral machinery, and the decisions that matter here are the
+  schedule of G.2 and the wall semantics of G.3, which it does not know.
+  As the code generator, direct LLVM loses Kokkos, and with it HIP, SYCL
+  and the `VECKOKKOS` interoperation; LAPIS emits Kokkos source, which the
+  emitter of I.1 does without an LLVM dependency.
+- XLA owns its buffers and has functional semantics while the data here
+  are PETSc vectors on Kokkos memory; it specializes on shapes while every
+  rank has its own; its CPU backend is not built for threaded stencil
+  loops; and it has no route to the HIP and SYCL devices Kokkos covers.
+
+One property of the design keeps a later exploration cheap: the printed
+program of E.6 has the shape of the `stencil` dialect (statements with
+relative accesses, fields and temporaries with bounds, stores over
+ranges).
+
+## J. Interfaces
+
+- `ComposedOperator::create(..., ComposedOptions)` with
+  `evaluation = PerNode | Compiled` and schedule overrides; a process-wide
+  default from a PETSc option (`-declib_kernels pernode|compiled`) and the
+  cache directory from an environment variable. `PerNode` stays the
+  default until the equivalence suite of K passes for the operators a
+  graph uses (N.6).
+- `ComposedOperator::explain()`: the groups, the schedule of each node
+  (inlined, materialized, buffered), ghost exchanges with their widths,
+  temporaries, hoisted coefficients and their memory, and where kernels
+  came from (linked, cache, compiled, fallback).
+- The operator algebra (`A * B`, sums, scaled operators) lowers through
+  the same path, so `hodge_laplacian(V)` and matrix-free Krylov shells
+  apply as one kernel.
+- `apply_jacobian`, `apply_jacobian_transpose`, Jacobian assembly and the
+  derivative operators (`tangent_operator()`, `adjoint_operator()`,
+  `second_order_adjoint_operator()`) of a compiled operator, and the
+  gradients and Hessian actions of a `ComposedFunctional`, use the
+  kernels of H under every `Linearization` kind; the public interface
+  does not change, and the solvers get compiled residuals and Jacobians
+  through it.
+- `StencilOperator` (step 7): an operator defined by statements written in
+  C++ or Python, with the whole contract derived. A sketch of the Python
+  form, to be settled in that step:
+
+  ```python
+  @dl.stencil(domain=V0, range=V0)
+  def diffuse(u, geom):
+      # one flux per axis, on the edges along that axis
+      flux = {a: geom.star1[a] * (u.shift(a, +1) - u) for a in geom.axes}
+      return geom.inverse_star0 * sum(flux[a] - flux[a].shift(a, -1) for a in geom.axes)
+  ```
+
+- Python mirrors `ComposedOptions`, `explain()` and `StencilOperator`.
+  Python callback operators stay opaque.
+
+## K. Tests
+
+- **Equivalence with the node-by-node path**, to round-off, for every
+  lowered operator and for composed graphs of them, looped as the suite
+  does now: dimensions 1 to 3, both mappings, both orientations, periodic
+  and bounded grids with every `AxisLayout`, natural boundary data on the
+  arguments, vector-valued forms, 1, 2 and 4 ranks, stencil widths that
+  do and do not force a split (G.3).
+- **The contract** (`tests/test_contract.cpp`) on compiled operators:
+  action, transposes, assembly and Jacobians agree with each other and
+  with the node-by-node results.
+- **Derivatives**: the compiled tangent, adjoint and second-order adjoint
+  operators agree with the node-by-node ones to round-off, for every
+  `Linearization` kind, data parts included; `check_adjoint` and
+  `check_second_derivative` on compiled operators; assembled against
+  matrix-free; `DerivativeQuality` unchanged by compilation.
+- **The representation by itself**: a host evaluator of statements, used
+  to test each operator's lowering without the emitter, and the printed
+  programs of a few graphs as golden files.
+- **Discrete identities through compiled kernels**: `d d = 0`,
+  conservation of n-forms under the Lie derivative, the Leibniz rule of
+  the cup product.
+- **Kernel provenance**: every test of compiled operators asserts that it
+  did not fall back silently.
+- `benchmarks/`: the baseline program becomes a benchmark of composed
+  operators (node-by-node against compiled, with kernel counts), and
+  `derivative_benchmark` gains compiled columns; both in the performance
+  and differentiation pages of the docs.
+
+## L. Documentation
+
+A user-guide page on composed operators and compilation (options,
+`explain()`, the cache, ahead-of-time builds, what is and is not lowered,
+measured speedups), a developer page on the representation and on writing
+`lower()` for a new operator (which then replaces the hand-written
+transposed kernel and the hand-written derivative kernels in the contract
+section of `AGENTS.md`), the stencil language page with `StencilOperator`, Doxygen and docstrings as the
+conventions require, `README.md` status and `TODO.md` as steps land.
+
+## M. Order of work
+
+Each step is its own pull request, on Chris's go. Before them, and
+independent of them, a small pull request makes the three changes of
+section A that need no compiler (N.14).
+
+1. **The representation and the first lowerings.** Fields, accesses, the
+   scalar DAG, statements, regions, programs and their printed form;
+   `lower()` for d, the diagonal star, pointwise and value-wise operations
+   and linear combinations; the host evaluator; equivalence tests of the
+   lowered programs against the operators, walls and natural data
+   included. No code generation.
+2. **Generated kernels.** The Kokkos emitter, compilation at run time, the
+   cache, the ahead-of-time path, `ComposedOptions` and `explain()`;
+   grouping, full inlining within the halo, splitting when it runs out,
+   hoisting with coefficient structure, row loops (blocked in 3D). The
+   benchmark of A as the acceptance test: the two operators there within a
+   factor of 1.5 of the hand-written generated-style kernels. Compile
+   times measured.
+3. **Derivatives.** Tangent and gather-form adjoint statements; the
+   lowering of the derivative nodes of derivative graphs from them (local
+   Jacobians and their transposes, partial transposes, second
+   derivatives), so that `tangent_operator()`, `adjoint_operator()`,
+   `second_order_adjoint_operator()`, Jacobian actions and transposes and
+   the gradients and Hessian actions of functionals compile behind the
+   existing interface; device assembly from the pattern; `stop_gradient`
+   for the `Approximate` and `Frozen` rules. `derivative_benchmark` gains
+   the compiled columns.
+4. **Products, walls, data and high-order stars.** The cup products with
+   their masks and trace rows, fiber products, the boundary data nodes
+   with their data parts, `boundary_projection`, `MaterialHodgeStar`, the
+   high-order star with its closures, the linear and bilinear TRiSK
+   operators, the scalar nodes as reductions; region splitting.
+5. **The extrusion.** The interior product on pencils with every
+   reconstruction family, limiters, face bounds, mixing ratios and
+   reference states, its adjoint, the frozen extrusion node, the Lie
+   derivatives, `TriskQ` and `MassFluxRatio`, the epsilon reduction; the
+   derivatives from the statements checked against the dual-number
+   kernels (H.4); Picard and exact linearizations both compiled. The
+   switch of the global default to compiled evaluation is decided at the
+   end of this step (N.6).
+6. **Scheduling.** The cost model, rolling buffers, tiling across
+   kernels, user overrides.
+7. **The stencil language for users.** `StencilOperator` in C++ and
+   Python, checked against the two shapes of host loops GEMINA-DEC still
+   has (face loops and point kernels, section F). Closes the plan: records
+   the conclusions, moves what is left to `TODO.md`, marks this file
+   finished at the top and keeps it in `plans/`.
+
+Steps 1 to 3 give compiled values and derivatives for graphs of d, ⋆ and
+pointwise operations (Hodge Laplacians, wave and diffusion operators,
+their Newton and adjoint solves). Step 5 is what the transport-dominated
+models need; the order of steps 4 and 5 stays as written (N.19).
+
+GPU measurements of the generated kernels wait for a device build
+(`TODO.md`, "GPU verification") and are not a step of this plan.
+
+## N. Decisions
+
+Chris answered every question in his review of pull request #99 on
+2026-12-17. Each item gives the question in short and the decision; his
+words are quoted where they add to the option that was suggested.
+
+1. **One language or two.** Two levels: `Expr` stays the form language,
+   the stencil language is added below it, used by operators and later by
+   users.
+2. **Where the compiler lives.** C++ in the library: lowering next to the
+   operators, no Python needed by C++ applications such as GEMINA-DEC.
+3. **What is generated.** Kokkos C++ source for every backend, with a
+   precompiled header to keep compilation short; compile times measured
+   in step 2.
+4. **Run time or ahead of time.** Both, in the lookup order of I.1, with
+   compilation at run time on by default; the ahead-of-time tool in
+   step 2.
+5. **Fallback.** The node-by-node evaluation stays as the reference and
+   the fallback; no device interpreter of the new representation.
+6. **When compiled evaluation becomes the default.** Opt in first
+   (`ComposedOptions`, the PETSc option), default per operator kind once
+   its equivalence tests pass; the switch of the global default is decided
+   at the end of step 5.
+7. **Equivalence standard.** Compiled results agree with node-by-node
+   results to round-off, not bit for bit; no reassociation, fast-math or
+   contraction beyond the compiler's defaults; a relative tolerance of
+   1e-12 in the tests.
+8. **Adjoint form.** Gather-form adjoints by default, scatter with atomics
+   as the fallback; `AGENTS.md` changes to say that operators with
+   `lower()` do not write transposed kernels by hand.
+9. **Interface with graph differentiation.** "The graph transformations
+   should be all done at this point": they are (`tangent()`, `adjoint()`
+   and the derivative operators of `ComposedOperator`, section B). This
+   plan adds no graph transformation; it differentiates statements to
+   lower the nodes of derivative graphs (H.1).
+10. **Exact derivatives of reconstructions.** "A lot of these exact
+    Jacobians should already exist, but we still want to lower them into
+    this language. Keep Picard linearization available for forward
+    solvers/preconditioners." The exact and active-branch derivatives of
+    the extrusion exist as dual-number kernels; lowering derives them from
+    the statements and tests them against those kernels, and the Picard
+    linearization (`Linearization::Approximate`) is lowered and compiled
+    too (H.4).
+11. **Assembly from statements.** The device COO fill of H.7 replaces the
+    `MatMatMult` chains inside a group, in step 3.
+12. **When the halo runs out.** Split the group and exchange the
+    intermediate automatically, and report the width that avoids it.
+13. **Hoisted coefficients.** Trade memory for arithmetic by default, with
+    constant and separable structure where the geometry has it and a
+    budget option.
+14. **The three changes that need no compiler** (end of A). Done now, in a
+    small separate pull request.
+15. **Data layout.** `DMStag` vectors stay as they are (interleaved
+    strata), with a layout-independent representation; blocked
+    (Bricks-like) or per-stratum layouts are studied only if step 2's
+    profiles show the interleaving or the number of streams limiting.
+16. **MLIR.** "Let's drop MLIR and LAPIS": no exporter to the `stencil`
+    dialect and no comparison in this plan (I.3).
+17. **XLA.** "Let's drop XLA also, we will explore this and MLIR/LAPIS at
+    a later time": no JAX oracle in this plan; the later exploration is an
+    item of `TODO.md`.
+18. **User-defined stencils.** `StencilOperator` in both C++ and Python in
+    step 7; Python callbacks stay, opaque.
+19. **Order.** Steps 4 and 5 as written: products and stars, then the
+    extrusion.
+20. **Imperative code.** "There shouldn't be any imperative operators left
+    in GEMINA, but if there are they should be converted to graphs that
+    can be lowered." Its models are graphs now; what is left are host
+    loops wrapped as opaque nodes (the Gibbs–Duhem face quadrature, the
+    limiters, sensors and low-order substeps of the metric brackets, the
+    per-cell equation-of-state kernels). They become `StencilOperator`s
+    after step 7, in GEMINA-DEC. No delayed execution of imperative
+    calls.
+21. **Cache and parallel compilation.** Cache in `$DECLIB_KERNEL_CACHE`
+    (default `~/.cache/declib/kernels`), keyed by the printed program and
+    the build configuration; rank 0 compiles.
+22. **Blocking and tiling.** Blocked row loops in 3D in step 2 (tile sizes
+    as options), tiling across kernels in step 6, nothing in time. "We
+    will explore making the time steppers part of the graphs later": an
+    item of `TODO.md`, not of this plan.
+23. **Assembled operators inside graphs.** Galerkin, MGD and collocation
+    stars stay opaque; their matrix-free kernels are written in the
+    stencil language when they are built or rewritten.
+24. **Second order.** Hessian-vector kernels in step 3, with the
+    first-order ones.
+25. **Names.** `ComposedOptions`, `Evaluation::{PerNode, Compiled}`,
+    `explain()`, `StencilOperator`, internal namespace `declib::ir`,
+    sources in `src/ir/`.
