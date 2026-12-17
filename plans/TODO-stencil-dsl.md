@@ -29,6 +29,14 @@ the library already (`plans/TODO-differentiable-operators.md`, finished):
 Section H states how the two meet: this plan lowers and fuses the
 derivative graphs it is given.
 
+The end state (Chris, 2026-12-17, after the review): when this plan is
+finished, every operator of DecLib++ and GEMINA-DEC is written through
+this machinery. No hand-written kernels are left for the action,
+derivatives, adjoints or assembly of an operator, and so every operator
+is fully differentiable. The derivative gaps that `TODO.md` lists are
+closed on the way, and an audit (step 8) checks all of it. Section F.1
+lists what that adds to the steps.
+
 Steps run one at a time on Chris's go.
 
 Progress (section M):
@@ -46,6 +54,33 @@ Progress (section M):
   cells of a stratum (regions at walls come with the operators that need
   them, step 4); values of opaque nodes read what their operator stored
   outside the domain.
+- Step 2 split into three pull requests (Chris, 2026-12-17): 2a the
+  emitter, run-time compilation, the cache, `ComposedOptions` and
+  `explain()`; 2b groups (inlining, halo analysis and splitting, hoisting,
+  blocked row loops) and the benchmark acceptance of operator A (operator
+  B needs the cup products, so its acceptance moves to step 4); 2c the
+  ahead-of-time path. 2a: `src/ir/kernel_abi.hpp`, `emit.*`, `compile.*`,
+  `tests/test_kernels.cpp`, the Python mirror (`evaluation=`,
+  `explain()`). Choices made there: one kernel per lowered node until 2b
+  groups them; the kernel interface is plain data (pointers, ghosted
+  extents, the output's owned layout, boxes, scalars), so strides and
+  slots are constants of the source and one kernel serves every grid
+  size and rank; the cache key hashes the source with the compiler, flags
+  and libraries; rank 0 compiles, ranks that do not see its file compile
+  their own, and a failure on any rank turns the whole program back to
+  node-by-node evaluation with the first failing rank's message; the
+  default comes from the PETSc option `-declib_kernels` (N.6 keeps it
+  `pernode`).
+- Chris, 2026-12-17: by the end of the plan, assembly as well as
+  evaluation is generated, for linear operators including composed ones,
+  bilinear operators with one argument frozen, Jacobians and adjoints.
+  Added to H.7, step 3 of section M and section K.
+- Chris, 2026-12-17: by the end of the plan every operator of DecLib++
+  and GEMINA-DEC goes through this machinery (no hand-written kernels),
+  and so is fully differentiable, closing the derivative gaps of
+  `TODO.md`; an audit at the end checks it. Added as section F.1, a
+  revised step 7, a new step 8 (the audit, which now closes the plan),
+  and revised decisions N.20 and N.23.
 
 Contents
 
@@ -54,7 +89,7 @@ Contents
 - C. Related systems and what to take from each
 - D. The design in one picture
 - E. The stencil representation
-- F. Lowering the operators
+- F. Lowering the operators (F.1: nothing opaque at the end)
 - G. Transformations
 - H. Derivatives and adjoints
 - I. Backend: generated Kokkos code
@@ -377,6 +412,72 @@ called through `apply()` as now, and it ends a fusion group.
 | Block, directional and sector reconstructions | Opaque until the loop node of E.3 exists |
 | Derivative nodes of derivative graphs: the local Jacobian of a node and its transpose, the partial transposes of bilinear nodes, second derivatives, `frozen_apply` of a lowered linearization | Not lowered by hand: the tangent, the gather-form adjoint or the tangent of the adjoint of the statements of the operator they differentiate (section H). Opaque when that operator is |
 | Scalar nodes (`pair`, `inner`, `integral`, `sum_of`, `max_of`, `min_of` and their boundary versions with lowered operators) | Reductions (E.6) in the loop nest that computes their arguments; scalar leaves (`GlobalSpace`) are run-time scalars |
+
+### F.1 Nothing opaque at the end
+
+Chris, 2026-12-17: when the plan is finished, no operator of DecLib++ or
+GEMINA-DEC has a hand-written kernel for its action, derivatives,
+adjoints or assembly; every one lowers, and so every one is
+differentiable through the statements (section H). The rows above that
+say "opaque" are therefore stages, not end points:
+
+| Opaque in the table above | Lowered in | How |
+|---|---|---|
+| Block, directional and sector reconstructions | Step 5 | The loop node of E.3 (a bounded loop over the stencil's cells with its least-squares and smoothness tables as coefficients), so the block kernels of `src/stag/interior.*` and `block_tables.*` become statements |
+| `TriskQ` and `MassFluxRatio` wall and open-boundary closures, `TriskWallClosure`, `TriskOpenBoundary` | Step 5 | Graph nodes first (the composites that `TODO.md`, "Boundary data in graphs", describes), then rows on wall regions (E.5) |
+| The Krylov inverse of the high-order star | Step 7 | A solve is not a kernel and not a graph node (the decision of the differentiability plan): the forward star lowers, and the inverse is a `LinearSolver` solve of the generated assembly, or an auxiliary variable of a coupled system where a graph needs it |
+| Galerkin, MGD, discrete geometric, metric-averaged, collocation and cross-paired stars, cross pairings, boundary stars (N.23, revised) | Step 7 | Their matrices are stencils with per-cell coefficients on a structured grid: the cell mass matrices, metric stencils, `G`, `T`, `S~` and the cross matrices become rows whose coefficients are hoisted fields (computed once from the geometry), so action, transpose and assembly are generated (H.7). Factorizations and the Chebyshev solves of the collocation star stay solves: the fixed-degree Chebyshev iteration is a fixed number of statement sweeps, which lowers and differentiates like any other step |
+| GEMINA-DEC's host-loop nodes (`cmake/host-loop-allowlist.txt` there: Gibbs–Duhem face quadrature, metric-bracket limiters, sensors and substeps, per-cell equation-of-state kernels) (N.20, revised) | Step 7 | `StencilOperator`s or lowered graphs, in GEMINA-DEC pull requests that are part of this plan, so the allowlist ends empty |
+
+Kernels that do not compute an operator stay as they are: setting up a
+grid or a geometry (measures, metric quadrature, the coefficient fields
+that the rows read), PETSc and layout glue (copies, scatters, packing),
+I/O and plotting. Step 8 keeps a list of them with the reason for each.
+
+The derivative gaps of `TODO.md` ("Differentiable operators", "Interior
+product refinements", "Boundary data in graphs", the TRiSK sections) are
+closed by lowering the operators that have them, since the tangent and
+adjoint come from the statements:
+
+- the transport schemes that still refuse a derivative in the form
+  (bounded ratio references, face bounds with an offset reference on
+  blocks), second derivatives with an offset reference, the mixing ratio
+  with velocity order 6 and no face bound, and the derivative in the side
+  of a smooth switch on blocks (step 5);
+- the data parts the transport kernels keep out of their derivatives
+  (exterior values on blocks, with mixing ratios, reference states and
+  face bounds, the cut-cell interior derivative of `k < n` forms, the
+  adjoint interior product, second derivatives in pairs with the vector
+  field, the lowering of linearizations to the frozen extrusion node)
+  (step 5);
+- the domain-mean epsilon where its chain rule does not run today (forms
+  of degree below `n`, blocks, the MP clip, THINC-BVD, mixing ratios,
+  reference states, the WENO5 fallback of MP5 and PPM): the epsilon is a
+  reduction (E.6) and differentiates as one (step 5);
+- `MassFluxRatio` and the WENO edge values of `TriskQ` on the
+  reconstruction framework, with exact derivatives in the WENO weights
+  and the held velocity of `TriskQ` as an input (step 5);
+- `frozen_apply` of every linearization, not only those of the interior
+  product (step 3 for what is lowered then, step 5 for the rest);
+- outputs in a `GlobalSpace` and material coefficients as inputs of every
+  Hodge star scheme, full tensors on the diagonal star included (steps 4
+  and 7);
+- the Lie-derivative items of "Interior product refinements" that leave
+  terms out of Jacobians (`vector_field_jacobian()` freezing, the adjoint
+  fiber term, smooth switches with limiters) (step 5).
+
+"Fully differentiable" means exact or, for piecewise-smooth maps (limiters,
+`min`, `max`, the sharp TENO cutoff), the active-branch derivative
+(`DerivativeQuality::Piecewise`); `Approximate` remains only where a user
+asks for a Picard rule (`Linearization::Approximate`, `Frozen`), which
+N.10 keeps. Items of `TODO.md` that are new features rather than missing
+derivatives (DMPlex, non-identity connections, new TRiSK coefficients)
+are not part of this plan; whatever is built later is built on this
+machinery.
+
+Chris confirmed these three readings on 2026-12-17: inverses stay solves,
+"fully differentiable" means exact or the active-branch derivative with
+Picard rules on request, and new features are out of scope.
 | Galerkin, MGD, discrete geometric, metric-averaged, collocation stars on either complex, cross pairings and boundary stars | Opaque (assembled matrices). The matrix-free `GalerkinMassKernel` and the factored collocation solves could be rewritten in the stencil language later, so they fuse (N.23) |
 | `inverse()`, `LinearSolver`, `Trace` and boundary-space operators, `ProxyReconstruction`, `NaryOperator`s and Python callback operators written by users | Opaque. A user's operator fuses when it is written as a `StencilOperator` (step 7) |
 
@@ -619,6 +720,33 @@ products remain only across opaque nodes. The Jacobians of adjoint
 graphs, assembled by coloring today at 10 to 700 evaluations, get their
 pattern and values the same way from the second-order statements.
 
+Every assembly the library offers goes through this path, not only
+Jacobians of nonlinear operators (Chris, 2026-12-17):
+
+- **Linear operators, composed ones included**: `assemble()` and
+  `assemble_into()` of a linear `ComposedOperator` (and of `as_linear()`,
+  `as_multi_linear()` blocks) take the pattern and values from the
+  statements, which for a linear group are their own tangent.
+- **Bilinear operators with one argument frozen** (`fix_left`,
+  `fix_right`, the partial Jacobians of `as_bilinear()`): the tangent in
+  the free argument with the frozen one read as a field; the pattern is
+  fixed, and a new frozen form refills the values (the `cache_key()` of
+  the frozen form decides when).
+- **Jacobians and adjoints**: `jacobian(x)` assembled, and
+  `assemble_transpose()` of all of the above, from the same fill with
+  rows and columns swapped (one kernel, two index maps), so an adjoint
+  matrix never needs `MatTranspose`.
+- **Jacobians of adjoint graphs**: from the second-order statements, as
+  above.
+
+The fill writes the linear part only; data parts stay the affine lift
+they are now (`Form::boundary_lift`). Opaque nodes keep their own
+assembly, joined to the generated blocks by the products that remain.
+Each operator family gets this in the step that lowers it: d, the
+diagonal star and pointwise maps in step 3, products, the high-order
+star and TRiSK in step 4, the extrusion and the frozen extrusion node in
+step 5.
+
 ## I. Backend: generated Kokkos code
 
 ### I.1 Generated Kokkos C++
@@ -737,6 +865,12 @@ ranges).
   `Linearization` kind, data parts included; `check_adjoint` and
   `check_second_derivative` on compiled operators; assembled against
   matrix-free; `DerivativeQuality` unchanged by compilation.
+- **Assembly**: generated assembly of linear composed operators,
+  bilinear operators with one argument frozen (new frozen values
+  refilled), Jacobians and every transpose against today's assembled
+  matrices (same pattern after dropping explicit zeros, values to
+  round-off) and against the matrix-free actions; `assemble_into` keeps
+  its pattern across refills.
 - **The representation by itself**: a host evaluator of statements, used
   to test each operator's lowering without the emitter, and the printed
   programs of a few graphs as golden files.
@@ -786,8 +920,12 @@ section A that need no compiler (N.14).
    `second_order_adjoint_operator()`, Jacobian actions and transposes and
    the gradients and Hessian actions of functionals compile behind the
    existing interface; device assembly from the pattern; `stop_gradient`
-   for the `Approximate` and `Frozen` rules. `derivative_benchmark` gains
-   the compiled columns.
+   for the `Approximate` and `Frozen` rules. Generated assembly (H.7) for
+   linear operators (composed ones included), bilinear operators with one
+   argument frozen, Jacobians and the transposes of all of them, for the
+   operators lowered by then; steps 4 and 5 extend it to the operators
+   they lower. `derivative_benchmark` gains the compiled columns, with
+   assembly times.
 4. **Products, walls, data and high-order stars.** The cup products with
    their masks and trace rows, fiber products, the boundary data nodes
    with their data parts, `boundary_projection`, `MaterialHodgeStar`, the
@@ -803,11 +941,41 @@ section A that need no compiler (N.14).
    end of this step (N.6).
 6. **Scheduling.** The cost model, rolling buffers, tiling across
    kernels, user overrides.
-7. **The stencil language for users.** `StencilOperator` in C++ and
-   Python, checked against the two shapes of host loops GEMINA-DEC still
-   has (face loops and point kernels, section F). Closes the plan: records
-   the conclusions, moves what is left to `TODO.md`, marks this file
-   finished at the top and keeps it in `plans/`.
+7. **The remaining operators and the stencil language for users.**
+   `StencilOperator` in C++ and Python; the assembled stars, cross
+   pairings and boundary stars as rows with hoisted coefficients, their
+   solves through `LinearSolver` (F.1); the conversion of GEMINA-DEC's
+   host-loop nodes to `StencilOperator`s or lowered graphs, in GEMINA-DEC
+   pull requests, until its allowlist is empty.
+8. **The audit.** Checks the end state of F.1 and closes the plan:
+   - *No hand-written operator kernels.* A lint in both repositories (as
+     GEMINA-DEC's host-loop lint) that fails on a Kokkos kernel, or a host
+     loop over grid values, outside `src/ir/`, the generated code and an
+     allowlist of non-operator kernels (setup, glue, I/O), each with its
+     reason. The hand-written operator kernels that the lowerings
+     replaced are deleted, with the node-by-node evaluation kept as the
+     reference only where a test needs one (the dual-number kernels of
+     N.10 included, until the audit retires them).
+   - *Every operator lowers.* The contract tests (`check_linear_contract`
+     and the others) assert that each operator they cover lowers with no
+     opaque step, in every configuration they loop over; a test lists
+     every public operator class and fails on one that the contract does
+     not cover.
+   - *Every operator is differentiable.* The GEMINA-DEC differentiability
+     audit of 2026-12-16 rerun on every model and configuration (the curl
+     form included) and on DecLib++'s contract: every node `Exact` or
+     `Piecewise` under the exact rule, Taylor tests of first and second
+     derivatives and `check_adjoint` on the compiled operators, and no
+     derivative gap of F.1 left in `TODO.md`.
+   - *Every assembly is generated.* `assemble`, `assemble_into`,
+     `assemble_transpose` and the Jacobians of every operator go through
+     H.7.
+   - *Compiled is the default.* `explain()` of every GEMINA-DEC model
+     shows no node-by-node step.
+   The audit writes a report (what was checked, what passed, what is
+   left with the reason) and closes the plan: records the conclusions,
+   moves anything left to `TODO.md`, marks this file finished at the top
+   and keeps it in `plans/`.
 
 Steps 1 to 3 give compiled values and derivatives for graphs of d, ⋆ and
 pointwise operations (Hodge Laplacians, wave and diffusion operators,
@@ -888,8 +1056,10 @@ words are quoted where they add to the option that was suggested.
     loops wrapped as opaque nodes (the Gibbs–Duhem face quadrature, the
     limiters, sensors and low-order substeps of the metric brackets, the
     per-cell equation-of-state kernels). They become `StencilOperator`s
-    after step 7, in GEMINA-DEC. No delayed execution of imperative
-    calls.
+    or lowered graphs in step 7, in GEMINA-DEC pull requests that are part
+    of this plan (revised 2026-12-17 with the end state of F.1: Chris
+    wants every operator of GEMINA-DEC through this machinery, checked by
+    the audit of step 8). No delayed execution of imperative calls.
 21. **Cache and parallel compilation.** Cache in `$DECLIB_KERNEL_CACHE`
     (default `~/.cache/declib/kernels`), keyed by the printed program and
     the build configuration; rank 0 compiles.
@@ -898,8 +1068,12 @@ words are quoted where they add to the option that was suggested.
     will explore making the time steppers part of the graphs later": an
     item of `TODO.md`, not of this plan.
 23. **Assembled operators inside graphs.** Galerkin, MGD and collocation
-    stars stay opaque; their matrix-free kernels are written in the
-    stencil language when they are built or rewritten.
+    stars stayed opaque in the review. Revised 2026-12-17 by the end state
+    of F.1 (no hand-written operator kernels): they lower in step 7 as rows
+    with hoisted per-cell coefficients, with generated action, transpose
+    and assembly; their inverses stay solves (`LinearSolver`), and the
+    fixed-degree Chebyshev solves of the collocation star lower as
+    statement sweeps.
 24. **Second order.** Hessian-vector kernels in step 3, with the
     first-order ones.
 25. **Names.** `ComposedOptions`, `Evaluation::{PerNode, Compiled}`,

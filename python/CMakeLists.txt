@@ -36,7 +36,7 @@ if(DECLIB_BUILD_TESTS)
                    ${Python_EXECUTABLE} -m pytest -q -rs -p no:cacheprovider ${CMAKE_CURRENT_SOURCE_DIR}/tests)
   set_tests_properties(python_tests_np4 PROPERTIES PROCESSORS 4 TIMEOUT 3600
                        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-                       ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}:$ENV{PYTHONPATH};OMP_NUM_THREADS=1;OMP_PROC_BIND=false;DECLIB_PYTEST_MPI_TMP=${CMAKE_CURRENT_BINARY_DIR}/pytest-mpi-tmp")
+                       ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}:$ENV{PYTHONPATH};OMP_NUM_THREADS=1;OMP_PROC_BIND=false;DECLIB_PYTEST_MPI_TMP=${CMAKE_CURRENT_BINARY_DIR}/pytest-mpi-tmp;DECLIB_KERNEL_CACHE=${CMAKE_CURRENT_BINARY_DIR}/kernel-cache")
   add_test(NAME example_quickstart_py
            COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/quickstart.py)
   add_test(NAME example_mixed_poisson_py
@@ -72,5 +72,5 @@ if(DECLIB_BUILD_TESTS)
                        example_explicit_advection_py example_hydrostatic_balance_py
                        example_trisk_shallow_water_py
                        example_checkpoint_py example_plot_checkpoint_py PROPERTIES
-                       ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}:$ENV{PYTHONPATH};OMP_NUM_THREADS=1")
+                       ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}:$ENV{PYTHONPATH};OMP_NUM_THREADS=1;DECLIB_KERNEL_CACHE=${CMAKE_CURRENT_BINARY_DIR}/kernel-cache")
 endif()

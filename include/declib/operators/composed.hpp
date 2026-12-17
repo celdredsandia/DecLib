@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -511,6 +512,27 @@ class ComposedOperator;
 /// @brief Shared pointer to an immutable ComposedOperator.
 using ComposedPtr = std::shared_ptr<const ComposedOperator>;
 
+/// @brief How a ComposedOperator evaluates its graph (ComposedOptions::evaluation).
+enum class Evaluation {
+    /// Node by node: one kernel and one intermediate form per node.
+    PerNode,
+    /// The nodes that lower to the stencil representation run as generated
+    /// Kokkos kernels, compiled at the first application (or found in the
+    /// kernel cache); the other nodes, and every node when no kernel can be
+    /// built, run node by node.
+    Compiled
+};
+
+/// @brief Options of ComposedOperator::create().
+struct ComposedOptions {
+    /**
+     * @brief How to evaluate the graph. Unset: the PETSc option
+     *        `-declib_kernels pernode|compiled` of the process, and
+     *        Evaluation::PerNode without it.
+     */
+    std::optional<Evaluation> evaluation;
+};
+
 /**
  * @brief An operator built from an expression graph (Expr) of linear,
  *        bilinear, nonlinear and pointwise operators.
@@ -578,11 +600,12 @@ public:
      *                  output depends on must be listed; listed arguments
      *                  it does not depend on are allowed.
      * @param name      Name used in error messages.
+     * @param options   How to evaluate the graph (ComposedOptions).
      * @throws TypeError for an unlisted argument, a non-argument in the
      *         list, or a repeated one.
      */
     [[nodiscard]] static ComposedPtr create(Expr output, std::vector<Expr> arguments,
-                                            std::string name = "composed");
+                                            std::string name = "composed", ComposedOptions options = {});
 
     /**
      * @brief Build the operator \f$(x_0, x_1, \dots) \mapsto (G_0, G_1, \dots)\f$
@@ -592,10 +615,28 @@ public:
      * may repeat. @throws TypeError also for an empty list of outputs.
      */
     [[nodiscard]] static ComposedPtr create(std::vector<Expr> outputs, std::vector<Expr> arguments,
-                                            std::string name = "composed");
+                                            std::string name = "composed", ComposedOptions options = {});
 
     ~ComposedOperator();
     ComposedOperator(const ComposedOperator&) = delete;
+
+    /// @brief How the operator evaluates its graph (from ComposedOptions::evaluation or the PETSc option).
+    [[nodiscard]] Evaluation evaluation() const noexcept;
+
+    /**
+     * @brief A description of how the graph is evaluated: the lowered
+     *        program of the stencil representation (fields, the statements
+     *        of each lowered node, the opaque nodes), and with
+     *        Evaluation::Compiled which nodes run as generated kernels,
+     *        where the kernels came from (loaded, the kernel cache,
+     *        compiled, or node by node with the reason) and the compile
+     *        time.
+     *
+     * With Evaluation::Compiled it compiles the kernels if the operator
+     * has not been applied yet, so it is collective on the operator's
+     * communicator.
+     */
+    [[nodiscard]] std::string explain() const;
     ComposedOperator& operator=(const ComposedOperator&) = delete;
 
     /// @brief Number of arguments.

@@ -16,6 +16,10 @@
 
 namespace declib {
 
+namespace ir {
+class CompiledProgram;
+} // namespace ir
+
 namespace detail {
 
 enum class NodeKind { Argument, Parameter, Linear, Bilinear, Nonlinear, Combination, Pointwise, Fused, Nary };
@@ -87,6 +91,11 @@ struct ComposedOperator::Impl {
     // The linearizer of the sweeps (apply_jacobian(), apply_jacobian_transpose(),
     // apply_and_pullback()) by kind, kept with its workspace between calls.
     mutable std::map<Linearization, std::shared_ptr<void>> sweeps;
+    // Evaluation::Compiled: the kernels, built at the first evaluation.
+    Evaluation evaluation = Evaluation::PerNode;
+    std::weak_ptr<const ComposedOperator> self;
+    mutable bool compile_tried = false;
+    mutable std::shared_ptr<ir::CompiledProgram> compiled;
 };
 
 } // namespace declib

@@ -1,0 +1,298 @@
+// Generated kernels of composed operators (src/ir/emit.cpp, src/ir/compile.cpp):
+// compiled evaluation against node-by-node evaluation, where the kernels
+// come from, and the fallback when they cannot be compiled.
+//
+// Every distinct program is one compiled translation unit (a few seconds),
+// so each test puts many operations in one composed operator. CTest points
+// DECLIB_KERNEL_CACHE at the build tree, so later runs load them.
+#include <cstdlib>
+#include <filesystem>
+
+#include "operator_contract.hpp"
+
+#include "ir/compile.hpp"
+
+using namespace declib;
+
+namespace {
+
+constexpr Real tol = 1e-12;
+
+const GridMapping mappings[] = {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()};
+
+std::shared_ptr<const DiscreteManifold> grid(int n, const test::GridKind& g, const GridMapping& m)
+{
+    PetscInt N = n == 1 ? 12 : n == 2 ? 6 : 4;
+    if (!g.periodic && test::is_shifted(g.layout)) N = std::max<PetscInt>(N, stag::shifted_layout_min_cells);
+    return test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {g.periodic, g.periodic, g.periodic}, m, 1,
+                                   {g.layout, g.layout, g.layout});
+}
+
+std::string label(int n, const test::GridKind& g, const GridMapping& m)
+{
+    return std::to_string(n) + "D, " + test::grid_label(g.periodic, g.layout) + ", " + test::mapping_name(m);
+}
+
+Form argument_form(const SpacePtr& V, Real phase)
+{
+    Form x = test::random_form(V);
+    (void)test::detail::give_natural_data(x, phase);
+    return x;
+}
+
+// A form with values in [0.5, 1.5] (densities on n-forms), for logs and powers.
+Form positive_form(const SpacePtr& V)
+{
+    Form x = test::random_form(V);
+    VecScale(x.global_vec(), 0.5);
+    VecShift(x.global_vec(), 1);
+    if (V->type().degree == V->manifold().dimension() && V->type().degree > 0)
+        VecPointwiseMult(x.global_vec(), x.global_vec(), pointwise::cell_measures(V).global_vec());
+    return x;
+}
+
+ComposedPtr compiled(const std::vector<Expr>& outputs, const std::vector<Expr>& args, const std::string& name)
+{
+    return ComposedOperator::create(outputs, args, name, ComposedOptions{Evaluation::Compiled});
+}
+
+ComposedPtr per_node(const std::vector<Expr>& outputs, const std::vector<Expr>& args, const std::string& name)
+{
+    return ComposedOperator::create(outputs, args, name, ComposedOptions{Evaluation::PerNode});
+}
+
+// The number of steps with kernels, from explain() ("kernels: K of S steps, ...").
+int kernel_count(const ComposedOperator& G)
+{
+    const std::string e = G.explain();
+    const auto p = e.find("kernels: ");
+    return p == std::string::npos ? -1 : std::atoi(e.c_str() + p + 9);
+}
+
+// The compiled and node-by-node evaluations of the same graph agree to
+// round-off on every output, natural data included, and the compiled one
+// ran `kernels` steps as generated kernels.
+void expect_same(const ComposedPtr& C, const ComposedPtr& R, const std::vector<const Form*>& x, int kernels,
+                 const std::string& what)
+{
+    ASSERT_EQ(C->evaluation(), Evaluation::Compiled);
+    ASSERT_EQ(R->evaluation(), Evaluation::PerNode);
+    std::vector<Form> ref, got;
+    for (int i = 0; i < C->num_outputs(); ++i) {
+        ref.push_back(C->range(i)->zeros());
+        got.push_back(C->range(i)->zeros());
+        VecSet(got.back().global_vec(), 7); // every value is written
+    }
+    std::vector<Form*> rp, gp;
+    for (std::size_t i = 0; i < ref.size(); ++i) {
+        rp.push_back(&ref[i]);
+        gp.push_back(&got[i]);
+    }
+    R->apply(x, rp);
+    C->apply(x, gp);
+    for (std::size_t i = 0; i < ref.size(); ++i) {
+        const Real scale = std::max<Real>(1, test::detail::full_norm(ref[i]));
+        EXPECT_LE(test::detail::full_norm(test::detail::full_diff(got[i], ref[i])), tol * scale)
+            << what << ", output " << i << "\n"
+            << C->explain();
+    }
+    const std::string e = C->explain();
+    EXPECT_EQ(kernel_count(*C), kernels) << what << "\n" << e;
+    const std::string summary = e.substr(e.find("kernels: "), e.find('\n', e.find("kernels: ")) - e.find("kernels: "));
+    EXPECT_EQ(summary.find("node by node"), std::string::npos) << what << ": fell back\n" << e;
+}
+
+// The cache directory of this test run: a new directory under the
+// temporary directory, the same on every rank.
+std::string fresh_cache(const std::string& tag)
+{
+    int rank = 0;
+    MPI_Comm_rank(PETSC_COMM_WORLD, &rank);
+    long stamp = rank == 0 ? static_cast<long>(::getpid()) : 0;
+    MPI_Bcast(&stamp, 1, MPI_LONG, 0, PETSC_COMM_WORLD);
+    const auto dir = std::filesystem::temp_directory_path() / ("declib-kernels-" + tag + "-" + std::to_string(stamp));
+    MPI_Barrier(PETSC_COMM_WORLD);
+    if (rank == 0) std::filesystem::remove_all(dir);
+    MPI_Barrier(PETSC_COMM_WORLD);
+    return dir.string();
+}
+
+// Sets an environment variable for the life of the object.
+class ScopedEnv {
+public:
+    ScopedEnv(const char* name, const std::string& value) : name_(name)
+    {
+        if (const char* v = std::getenv(name)) old_ = v, had_ = true;
+        ::setenv(name, value.c_str(), 1);
+    }
+    ~ScopedEnv()
+    {
+        if (had_)
+            ::setenv(name_, old_.c_str(), 1);
+        else
+            ::unsetenv(name_);
+    }
+
+private:
+    const char* name_;
+    std::string old_;
+    bool had_ = false;
+};
+
+} // namespace
+
+TEST(Kernels, CompiledEvaluationMatchesNodeByNode)
+{
+    // One program per grid: d and stars of every degree on both complexes
+    // (natural data on bounded grids), the Hodge Laplacian with a power,
+    // fused chains and value-wise maps.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& g : {test::grid_kinds[0], test::grid_kinds[1], test::grid_kinds[3]})
+            for (const auto& m : mappings) {
+                if (test::is_shifted(g.layout) && n != 2) continue;
+                const auto M = grid(n, g, m);
+                const std::string what = label(n, g, m);
+                std::vector<Expr> outs, args;
+                std::vector<Form> forms;
+                forms.reserve(2 * static_cast<std::size_t>(n) + 4);
+                int steps = 0;
+                for (const Orientation o : {Orientation::Straight, Orientation::Twisted})
+                    for (int k = 0; k < n; ++k) {
+                        const auto V = M->space(k, o);
+                        const Expr u = Expr::argument(V, "u");
+                        args.push_back(u);
+                        forms.push_back(argument_form(V, 0.3 + 0.1 * k));
+                        const auto d = ExteriorDerivative::create(V);
+                        const auto s = HodgeStar::create(d->range());
+                        const Expr du = (*d)(u);
+                        outs.push_back(du);
+                        outs.push_back(0.5 * (*s)(du) - (*s)(du)); // a combination with a scalar coefficient
+                        steps += 3;
+                        if (k == 0) {
+                            const auto s1 = HodgeStar::create(d->range());
+                            const auto d1 = ExteriorDerivative::create(s1->range());
+                            const auto s0 = HodgeStar::create(d1->range());
+                            outs.push_back((*s0)((*d1)((*s1)(du))) + pointwise::pow(u, 3));
+                        }
+                    }
+                // Pointwise and value-wise operations on the top degree.
+                const auto Vn = M->space(n, Orientation::Straight);
+                const Expr a = Expr::argument(Vn, "a"), b = Expr::argument(Vn, "b");
+                args.push_back(a);
+                args.push_back(b);
+                forms.push_back(positive_form(Vn));
+                forms.push_back(positive_form(Vn));
+                outs.push_back(pointwise::exp(a) * b + 3.0 * a - 1.0);
+                outs.push_back(pointwise::atan2(a, b) + pointwise::min(a, b) * pointwise::log(b));
+                outs.push_back(valuewise::multiply(valuewise::tanh(a), b) + 0.25 * valuewise::pow(b, -1.5));
+                std::vector<const Form*> x;
+                for (const auto& f : forms) x.push_back(&f);
+                const auto C = compiled(outs, args, "kernels");
+                const auto R = per_node(outs, args, "kernels");
+                // Every step gets a kernel: no opaque nodes in this graph.
+                const std::string e = C->explain();
+                const int k = kernel_count(*C);
+                EXPECT_GT(k, steps / 2) << what << "\n" << e;
+                expect_same(C, R, x, k, what);
+                // A second evaluation with other values (no stale state).
+                for (auto& f : forms) VecScale(f.global_vec(), 0.75);
+                expect_same(C, R, x, k, what + ", second evaluation");
+            }
+}
+
+TEST(Kernels, VectorValuedFormsOpaqueNodesAndParameters)
+{
+    for (int n = 1; n <= 3; ++n) {
+        const auto& g = test::grid_kinds[1];
+        const auto M = grid(n, g, GridMapping::straight_on_primal());
+        const std::string what = label(n, g, GridMapping::straight_on_primal());
+        // Covariant derivatives of a vector-valued form.
+        const auto W = M->space(0, Orientation::Straight, Bundle::trivial(2));
+        const auto dW = CovariantExteriorDerivative::create(W);
+        const auto sW = HodgeStar::create(dW->range());
+        const Expr w = Expr::argument(W, "w");
+        // An opaque wedge between lowered nodes, a parameter, and an argument as an output.
+        const auto V0 = M->space(0, Orientation::Straight);
+        const auto V1 = M->space(1, Orientation::Straight);
+        const auto d0 = ExteriorDerivative::create(V0);
+        const auto wedge = Wedge::create(V0, V1, CupProduct::create());
+        Form c = test::random_form(V1);
+        const Expr f = Expr::argument(V0, "f"), q = Expr::parameter(c, "c");
+        const std::vector<Expr> outs{(*sW)((*dW)(w)), (*wedge)(f, (*d0)(f)) + 2.0 * (*d0)(f)-q, f};
+        const auto C = compiled(outs, {w, f}, "mixed");
+        const auto R = per_node(outs, {w, f}, "mixed");
+        const Form xw = argument_form(W, 0.4), xf = argument_form(V0, 0.6);
+        const std::string e = C->explain();
+        EXPECT_NE(e.find("node by node (opaque)"), std::string::npos) << what << "\n" << e;
+        const int k = kernel_count(*C);
+        EXPECT_GE(k, 3) << what << "\n" << e;
+        expect_same(C, R, {&xw, &xf}, k, what);
+        // The parameter's new values reach the kernels.
+        VecScale(c.global_vec(), -3);
+        expect_same(C, R, {&xw, &xf}, k, what + ", changed parameter");
+    }
+}
+
+TEST(Kernels, ProvenanceFallbackAndOption)
+{
+    const auto M = test::make_manifold(2, 6, false);
+    const auto V0 = M->space(0, Orientation::Straight);
+    const auto d0 = ExteriorDerivative::create(V0);
+    const auto s1 = HodgeStar::create(d0->range());
+    const Expr u = Expr::argument(V0, "u");
+    const Form x = argument_form(V0, 0.2);
+    const std::vector<Expr> outs{(*s1)((*d0)(u)) + 0.125 * (*s1)((*d0)(u))};
+
+    // Node by node is the default, and explain() then prints the program only.
+    const auto P = ComposedOperator::create(outs, {u}, "default");
+    EXPECT_EQ(P->evaluation(), Evaluation::PerNode);
+    EXPECT_NE(P->explain().find("evaluation: node by node"), std::string::npos);
+    EXPECT_EQ(P->explain().find("kernels:"), std::string::npos);
+
+    // -declib_kernels compiled changes the default.
+    PetscOptionsSetValue(nullptr, "-declib_kernels", "compiled");
+    const auto O = ComposedOperator::create(outs, {u}, "option");
+    PetscOptionsClearValue(nullptr, "-declib_kernels");
+    EXPECT_EQ(O->evaluation(), Evaluation::Compiled);
+    EXPECT_EQ(ComposedOperator::create(outs, {u}, "after")->evaluation(), Evaluation::PerNode);
+
+    {
+        // In an empty cache the kernels are compiled; the next operator with
+        // the same program loads them from the process.
+        const std::string dir = fresh_cache("provenance");
+        ScopedEnv cache("DECLIB_KERNEL_CACHE", dir);
+        // A flag of its own gives the program a key that no earlier run loaded.
+        ScopedEnv flags("DECLIB_KERNEL_FLAGS",
+                        ir::kernel_build().flags + " -DDECLIB_TEST_STAMP=" + dir.substr(dir.rfind('-') + 1));
+        const auto A = compiled(outs, {u}, "first");
+        (void)(*A)(x);
+        const std::string ea = A->explain();
+        EXPECT_NE(ea.find(", compiled in "), std::string::npos) << ea;
+        EXPECT_NE(ea.find(dir), std::string::npos) << ea;
+        const auto B = compiled(outs, {u}, "second");
+        const std::string eb = B->explain();
+        EXPECT_NE(eb.find(", loaded ("), std::string::npos) << eb;
+        expect_same(B, P, {&x}, kernel_count(*B), "loaded kernels");
+        int rank = 0;
+        MPI_Comm_rank(PETSC_COMM_WORLD, &rank);
+        MPI_Barrier(PETSC_COMM_WORLD);
+        if (rank == 0) std::filesystem::remove_all(dir);
+    }
+    {
+        // A compiler that fails: every rank falls back to node-by-node
+        // evaluation, says why, and the results do not change.
+        const std::string dir = fresh_cache("fallback");
+        ScopedEnv cache("DECLIB_KERNEL_CACHE", dir);
+        ScopedEnv cxx("DECLIB_KERNEL_CXX", "false");
+        const auto F = compiled(outs, {u}, "fallback");
+        const Form yf = (*F)(x), yp = (*P)(x);
+        EXPECT_LE(test::diff_max(yf, yp), 0);
+        const std::string e = F->explain();
+        EXPECT_EQ(kernel_count(*F), 0) << e;
+        EXPECT_NE(e.find("node by node (compilation failed"), std::string::npos) << e;
+        int rank = 0;
+        MPI_Comm_rank(PETSC_COMM_WORLD, &rank);
+        MPI_Barrier(PETSC_COMM_WORLD);
+        if (rank == 0) std::filesystem::remove_all(dir);
+    }
+}

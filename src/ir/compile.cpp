@@ -1,0 +1,351 @@
+// petscvec_kokkos.hpp must precede every other PETSc header.
+#include <petscvec_kokkos.hpp>
+
+#include "ir/compile.hpp"
+
+#include <dlfcn.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <set>
+#include <sstream>
+
+#include <petsc/private/petscimpl.h> // PetscObjectStateGet
+#include <petscdmstag.h>
+
+#include "declib/core/error.hpp"
+#include "declib/stag/detail/layout.hpp"
+#include "detail/petsc.hpp"
+#include "ir/build_config.hpp"
+#include "ir/emit.hpp"
+
+namespace declib::ir {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+std::uint64_t fnv1a(const std::string& s)
+{
+    std::uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : s) {
+        h ^= c;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+std::string hex(std::uint64_t v)
+{
+    char buf[17];
+    std::snprintf(buf, sizeof buf, "%016llx", static_cast<unsigned long long>(v));
+    return buf;
+}
+
+// Shared objects loaded in this process, by key; never unloaded (kernels
+// may run until the process ends).
+std::mutex loaded_mutex;
+std::map<std::string, void*>& loaded()
+{
+    static std::map<std::string, void*> m;
+    return m;
+}
+
+// Compiles `source` into the shared object `target` (written under a
+// temporary name and renamed, so that concurrent processes never load a
+// partial file). Returns an empty string on success, else what failed.
+std::string build(const std::string& source, const std::string& dir, const std::string& name, const fs::path& target,
+                  double& seconds)
+{
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (ec) return "cannot create the kernel cache " + dir + ": " + ec.message();
+    const std::string tag = name + "." + std::to_string(::getpid());
+    const fs::path src = fs::path(dir) / (name + ".cpp");
+    const fs::path tmp_src = fs::path(dir) / (tag + ".cpp");
+    const fs::path tmp_so = fs::path(dir) / (tag + ".so");
+    const fs::path log = fs::path(dir) / (name + ".log");
+    {
+        std::ofstream out(tmp_src);
+        out << source;
+        if (!out) return "cannot write " + tmp_src.string();
+    }
+    const KernelBuild kb = kernel_build();
+    const std::string cmd = kb.compiler + " " + kb.flags + " -o '" + tmp_so.string() + "' '" + tmp_src.string() + "' " +
+                            kb.libs + " > '" + log.string() + "' 2>&1";
+    const auto t0 = std::chrono::steady_clock::now();
+    const int rc = std::system(cmd.c_str());
+    seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (rc != 0) {
+        fs::remove(tmp_so, ec);
+        fs::rename(tmp_src, src, ec);
+        return "compilation failed (" + cmd + "); see " + log.string();
+    }
+    fs::rename(tmp_src, src, ec);
+    fs::rename(tmp_so, target, ec);
+    if (ec) return "cannot move the kernel to " + target.string() + ": " + ec.message();
+    return {};
+}
+
+// Loads `path` (or finds it loaded) and the kernels of the compiled steps.
+std::string load(const std::string& key, const fs::path& path, CompiledProgram& cp, const std::vector<bool>& compiled)
+{
+    void* h = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(loaded_mutex);
+        if (auto it = loaded().find(key); it != loaded().end()) h = it->second;
+    }
+    if (!h) {
+        // The generated code shares the Kokkos libraries the process has loaded.
+        h = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (!h) {
+            const char* err = ::dlerror();
+            return std::string("cannot load ") + path.string() + ": " + (err ? err : "unknown error");
+        }
+        using Abi = int (*)();
+        auto abi = reinterpret_cast<Abi>(::dlsym(h, "declib_kernel_abi"));
+        if (!abi || abi() != kernel_abi_version)
+            return "the kernel " + path.string() + " has another interface version";
+        std::lock_guard<std::mutex> lock(loaded_mutex);
+        loaded().emplace(key, h);
+    }
+    for (std::size_t s = 0; s < compiled.size(); ++s) {
+        if (!compiled[s]) continue;
+        const std::string sym = "declib_step_" + std::to_string(s);
+        auto f = reinterpret_cast<DeclibStep>(::dlsym(h, sym.c_str()));
+        if (!f) return "the kernel " + path.string() + " has no " + sym;
+        cp.kernel[s] = f;
+    }
+    return {};
+}
+
+// The error of the lowest rank that has one (empty if none has), on every rank.
+std::string first_error(const std::string& err, MPI_Comm comm)
+{
+    int rank = 0, size = 1;
+    MPI_Comm_rank(comm, &rank);
+    MPI_Comm_size(comm, &size);
+    int root = err.empty() ? size : rank;
+    MPI_Allreduce(MPI_IN_PLACE, &root, 1, MPI_INT, MPI_MIN, comm);
+    if (root == size) return {};
+    std::string msg = rank == root ? err : std::string();
+    int n = static_cast<int>(msg.size());
+    MPI_Bcast(&n, 1, MPI_INT, root, comm);
+    msg.resize(static_cast<std::size_t>(n));
+    MPI_Bcast(msg.data(), n, MPI_CHAR, root, comm);
+    if (root != 0) msg = "rank " + std::to_string(root) + ": " + msg;
+    return msg;
+}
+
+} // namespace
+
+const char* to_string(Origin o)
+{
+    switch (o) {
+    case Origin::Loaded: return "loaded";
+    case Origin::Cache: return "cache";
+    case Origin::Compiled: return "compiled";
+    case Origin::Fallback: return "node by node";
+    }
+    return "?";
+}
+
+KernelBuild kernel_build()
+{
+    KernelBuild b;
+    b.compiler = DECLIB_KERNEL_CXX;
+    b.flags = DECLIB_KERNEL_FLAGS;
+    b.libs = DECLIB_KERNEL_LIBS;
+    b.available = DECLIB_KERNEL_AVAILABLE != 0;
+    if (const char* c = std::getenv("DECLIB_KERNEL_CXX"); c && *c) b.compiler = c;
+    if (const char* f = std::getenv("DECLIB_KERNEL_FLAGS"); f && *f) b.flags = f;
+    if (const char* l = std::getenv("DECLIB_KERNEL_LIBS")) b.libs = l;
+    return b;
+}
+
+std::string kernel_cache_dir()
+{
+    if (const char* d = std::getenv("DECLIB_KERNEL_CACHE"); d && *d) return d;
+    if (const char* x = std::getenv("XDG_CACHE_HOME"); x && *x) return (fs::path(x) / "declib" / "kernels").string();
+    if (const char* h = std::getenv("HOME"); h && *h) return (fs::path(h) / ".cache" / "declib" / "kernels").string();
+    std::error_code ec;
+    return (fs::temp_directory_path(ec) / ("declib-kernels-" + std::to_string(::getuid()))).string();
+}
+
+CompiledProgram::~CompiledProgram()
+{
+    for (Vec& v : local)
+        if (v) VecDestroy(&v);
+}
+
+int CompiledProgram::kernels() const
+{
+    int n = 0;
+    for (auto k : kernel) n += k ? 1 : 0;
+    return n;
+}
+
+bool CompiledProgram::run(int node, const std::vector<const Form*>& x, Form& y) const
+{
+    if (node < 0 || static_cast<std::size_t>(node) >= step_of_node.size()) return false;
+    const int s = step_of_node[static_cast<std::size_t>(node)];
+    if (s < 0 || !kernel[static_cast<std::size_t>(s)]) return false;
+    using ConstView = Kokkos::View<const PetscScalar*, MemSpace>;
+    using View = Kokkos::View<PetscScalar*, MemSpace>;
+    const Step& st = program.steps()[static_cast<std::size_t>(s)];
+    const auto& fields = program.fields();
+    std::vector<DeclibIn> in(fields.size(), DeclibIn{nullptr, {0, 0, 0}, {1, 1, 1}});
+    std::vector<std::pair<Vec, ConstView>> views;
+    auto open = [&](int f, Vec v) {
+        for (const auto& pv : views)
+            if (pv.first == v) {
+                in[static_cast<std::size_t>(f)].x = pv.second.data();
+                break;
+            }
+        if (!in[static_cast<std::size_t>(f)].x) {
+            ConstView view;
+            DECLIB_PETSC(VecGetKokkosView(v, &view));
+            views.emplace_back(v, view);
+            in[static_cast<std::size_t>(f)].x = view.data();
+        }
+        const auto l = stag::detail::local_layout(fields[static_cast<std::size_t>(f)].dm);
+        for (int a = 0; a < 3; ++a) {
+            in[static_cast<std::size_t>(f)].g0[a] = l.g0[a];
+            in[static_cast<std::size_t>(f)].gn[a] = l.gn[a];
+        }
+    };
+    std::set<int> done;
+    for (std::size_t c = 0; c < st.inputs.size(); ++c)
+        if (done.insert(st.inputs[c]).second) open(st.inputs[c], x[c]->local_vec());
+    for (std::size_t f = 0; f < fields.size(); ++f) {
+        if (fields[f].role != Role::Coefficient) continue;
+        if (!fields[f].local) {
+            // Refresh the ghosted copy when the coefficient changed since.
+            PetscObjectState now = 0;
+            DECLIB_PETSC(PetscObjectStateGet(reinterpret_cast<PetscObject>(fields[f].vec), &now));
+            if (now != state[f]) {
+                DECLIB_PETSC(DMGlobalToLocal(fields[f].dm, fields[f].vec, INSERT_VALUES, local[f]));
+                state[f] = now;
+            }
+        }
+        open(static_cast<int>(f), fields[f].local ? fields[f].vec : local[f]);
+    }
+    const Field& out = fields[static_cast<std::size_t>(st.output)];
+    DeclibArgs a{};
+    a.in = in.data();
+    const auto ol = stag::detail::owned_layout(out.dm);
+    for (int i = 0; i < 3; ++i) {
+        a.out.lo[i] = ol.lo[i];
+        a.out.n[i] = ol.n[i];
+    }
+    for (int m = 0; m < 8; ++m) a.out.dofs[m] = ol.dofs[m];
+    a.out.row[0] = ol.row[0];
+    a.out.row[1] = ol.row[1];
+    a.out.plane = ol.plane;
+    std::vector<DeclibBox> boxes;
+    for (const auto& stm : st.statements) {
+        const auto b = stag::detail::owned_cells(out.dm, stm.stratum);
+        DeclibBox db{};
+        for (int i = 0; i < 3; ++i) {
+            db.lo[i] = b.lo[i];
+            db.hi[i] = b.hi[i];
+        }
+        boxes.push_back(db);
+    }
+    a.box = boxes.data();
+    a.scalars = program.scalars().data();
+    View yv;
+    Vec yg = y.global_vec();
+    DECLIB_PETSC(VecGetKokkosViewWrite(yg, &yv));
+    a.out.y = yv.data();
+    kernel[static_cast<std::size_t>(s)](&a);
+    DECLIB_PETSC(VecRestoreKokkosViewWrite(yg, &yv));
+    for (auto& pv : views) DECLIB_PETSC(VecRestoreKokkosView(pv.first, &pv.second));
+    return true;
+}
+
+std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
+{
+    auto cp = std::make_shared<CompiledProgram>(std::move(p));
+    const Program& prog = cp->program;
+    const std::size_t nsteps = prog.steps().size();
+    cp->kernel.assign(nsteps, nullptr);
+    int maxnode = -1;
+    for (const auto& s : prog.steps()) maxnode = std::max(maxnode, s.node);
+    for (const auto& f : prog.fields()) maxnode = std::max(maxnode, f.node);
+    cp->step_of_node.assign(static_cast<std::size_t>(maxnode + 1), -1);
+    for (std::size_t s = 0; s < nsteps; ++s)
+        cp->step_of_node[static_cast<std::size_t>(prog.steps()[s].node)] = static_cast<int>(s);
+    const Emitted e = emit(prog);
+    cp->reason = e.reasons;
+    bool any = false;
+    for (bool c : e.compiled) any = any || c;
+    if (!any) {
+        cp->message = "no step has a kernel";
+        return cp;
+    }
+    const KernelBuild kb = kernel_build();
+    if (!kb.available) {
+        cp->message = "run-time compilation needs Kokkos as a shared library";
+        return cp;
+    }
+    // Ghosted copies of the coefficients given as global vectors.
+    cp->local.assign(prog.fields().size(), nullptr);
+    cp->state.assign(prog.fields().size(), -1);
+    for (std::size_t f = 0; f < prog.fields().size(); ++f) {
+        const Field& fd = prog.fields()[f];
+        if (fd.role != Role::Coefficient || fd.local) continue;
+        DECLIB_PETSC(DMCreateLocalVector(fd.dm, &cp->local[f]));
+        DECLIB_PETSC(VecSet(cp->local[f], 0));
+    }
+    cp->key = hex(fnv1a(e.source + "\n// " + kb.compiler + " " + kb.flags + " " + kb.libs + " abi " +
+                        std::to_string(kernel_abi_version)));
+    const std::string name = "declib_" + cp->key;
+    const std::string dir = kernel_cache_dir();
+    const fs::path path = fs::path(dir) / (name + ".so");
+    int rank = 0;
+    MPI_Comm_rank(comm, &rank);
+    bool here;
+    {
+        std::lock_guard<std::mutex> lock(loaded_mutex);
+        here = loaded().count(cp->key) > 0;
+    }
+    // Rank 0 compiles what the cache does not have; the others wait.
+    int origin = static_cast<int>(here ? Origin::Loaded : Origin::Cache);
+    std::string err;
+    if (rank == 0 && !here && !fs::exists(path)) {
+        err = build(e.source, dir, name, path, cp->seconds);
+        origin = static_cast<int>(Origin::Compiled);
+    }
+    MPI_Bcast(&origin, 1, MPI_INT, 0, comm);
+    MPI_Bcast(&cp->seconds, 1, MPI_DOUBLE, 0, comm);
+    err = first_error(err, comm);
+    if (err.empty()) {
+        // A rank that does not see rank 0's file (no shared file system) builds its own.
+        std::string mine;
+        if (!here && !fs::exists(path)) {
+            double s = 0;
+            mine = build(e.source, dir, name, path, s);
+        }
+        if (mine.empty()) mine = load(cp->key, path, *cp, e.compiled);
+        err = first_error(mine, comm);
+    }
+    if (!err.empty()) {
+        cp->kernel.assign(nsteps, nullptr);
+        cp->origin = Origin::Fallback;
+        cp->message = err;
+        return cp;
+    }
+    cp->origin = static_cast<Origin>(origin);
+    cp->message = path.string();
+    return cp;
+}
+
+} // namespace declib::ir

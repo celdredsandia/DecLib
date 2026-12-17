@@ -495,6 +495,19 @@ Linearization linearization(const std::string& s)
     throw py::value_error("unknown linearization " + s);
 }
 
+// "" leaves the choice to the -declib_kernels option.
+ComposedOptions composed_options(const std::string& evaluation)
+{
+    ComposedOptions o;
+    if (evaluation == "pernode")
+        o.evaluation = Evaluation::PerNode;
+    else if (evaluation == "compiled")
+        o.evaluation = Evaluation::Compiled;
+    else if (!evaluation.empty())
+        throw py::value_error("unknown evaluation " + evaluation + " (pernode or compiled)");
+    return o;
+}
+
 std::string quality_name(DerivativeQuality q) { return to_string(q); }
 
 std::string structure_name(Structure s)
@@ -2402,11 +2415,16 @@ PYBIND11_MODULE(_core, m)
         .def("is_argument", [](const PyExpr& x) { return x.e.is_argument(); });
 
     py::class_<PyComposed>(m, "ComposedOperator")
-        .def(py::init([](const PyExpr& out, const std::vector<PyExpr>& args, const std::string& name) {
+        .def(py::init([](const PyExpr& out, const std::vector<PyExpr>& args, const std::string& name,
+                         const std::string& evaluation) {
             std::vector<Expr> a;
             for (const auto& x : args) a.push_back(x.e);
-            return PyComposed{ComposedOperator::create(out.e, a, name)};
+            return PyComposed{ComposedOperator::create(out.e, a, name, composed_options(evaluation))};
         }))
+        .def("evaluation", [](const PyComposed& G) {
+            return std::string(G.p->evaluation() == Evaluation::Compiled ? "compiled" : "pernode");
+        })
+        .def("explain", [](const PyComposed& G) { return G.p->explain(); })
         .def("num_arguments", [](const PyComposed& G) { return G.p->num_arguments(); })
         .def("apply", [](const PyComposed& G, const std::vector<PyForm>& x, PyForm& y) { G.p->apply(form_ptrs(x), *y.p); })
         .def("jacobian", [](const PyComposed& G, const std::vector<PyForm>& x, int j, const std::string& kind) {
@@ -2696,11 +2714,12 @@ PYBIND11_MODULE(_core, m)
     m.def("bilinear_jacobian", [](const PyBilinear& B, const PyForm& a, const PyForm& b, bool approximate) {
         return keep(approximate ? B.p->approximate_jacobian(*a.p, *b.p) : B.p->jacobian(*a.p, *b.p), {a.p, b.p, B.carrier});
     });
-    m.def("composed_multi", [](const std::vector<PyExpr>& outs, const std::vector<PyExpr>& args, const std::string& name) {
+    m.def("composed_multi", [](const std::vector<PyExpr>& outs, const std::vector<PyExpr>& args, const std::string& name,
+                               const std::string& evaluation) {
         std::vector<Expr> o, a;
         for (const auto& x : outs) o.push_back(x.e);
         for (const auto& x : args) a.push_back(x.e);
-        return PyComposed{ComposedOperator::create(o, a, name)};
+        return PyComposed{ComposedOperator::create(o, a, name, composed_options(evaluation))};
     });
 
     // Derivative graphs.

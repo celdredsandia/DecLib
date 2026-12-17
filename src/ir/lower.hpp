@@ -12,6 +12,10 @@ namespace declib::ir {
 // built-in functions, linear combinations, fused chains), opaque
 // otherwise. Nodes on spaces other than the domain forms of a DMStag stay
 // opaque.
-Program lower(const ComposedOperator& op);
+//
+// With keep_alive the program holds the operator (and so the operators of
+// its nodes); the operator's own compiled program does not, which would be
+// a cycle.
+Program lower(const ComposedOperator& op, bool keep_alive = true);
 
 } // namespace declib::ir

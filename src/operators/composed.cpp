@@ -6,6 +6,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <memory>
 #include <tuple>
 #include <type_traits>
@@ -23,6 +24,8 @@
 
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
+#include "ir/compile.hpp"
+#include "ir/lower.hpp"
 #include "operators/composed_impl.hpp"
 #include "operators/frozen_extrusion.hpp"
 
@@ -690,6 +693,37 @@ namespace {
 
 using Impl = ComposedOperator::Impl;
 
+// The evaluation of operators built without ComposedOptions::evaluation:
+// the PETSc option -declib_kernels pernode|compiled, PerNode without it.
+Evaluation default_evaluation()
+{
+    char buf[32] = {0};
+    PetscBool set = PETSC_FALSE;
+    DECLIB_PETSC(PetscOptionsGetString(nullptr, nullptr, "-declib_kernels", buf, sizeof buf, &set));
+    if (!set) return Evaluation::PerNode;
+    const std::string v(buf);
+    if (v == "compiled") return Evaluation::Compiled;
+    if (v == "pernode") return Evaluation::PerNode;
+    throw Error("-declib_kernels: expected pernode or compiled, got " + v);
+}
+
+// Evaluation::Compiled: lowers the graph and builds its kernels, once.
+// Collective on the communicator of the output space.
+void ensure_compiled(const Impl& g)
+{
+    if (g.evaluation != Evaluation::Compiled || g.compile_tried) return;
+    g.compile_tried = true;
+    const auto self = g.self.lock();
+    if (!self) return;
+    DM dm = g.nodes[static_cast<std::size_t>(g.out)]->space->dm();
+    const MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(dm));
+    g.compiled = ir::compile(ir::lower(*self, false), comm);
+    if (g.compiled->origin == ir::Origin::Fallback && g.compiled->kernel.size() > 0 &&
+        g.compiled->message != "no step has a kernel")
+        DECLIB_PETSC(PetscPrintf(comm, "DecLib++: %s: no generated kernels (%s); evaluating node by node\n",
+                                 g.name.c_str(), g.compiled->message.c_str()));
+}
+
 // Forms handed out by space and returned when dead, so that nodes whose
 // values do not overlap in time share storage.
 class Pool {
@@ -772,6 +806,7 @@ struct Workspace {
 
     void evaluate(const Impl& g, const std::vector<const Form*>& args)
     {
+        ensure_compiled(g);
         for (std::size_t i = 0; i < g.nodes.size(); ++i) {
             const ExprNode& n = *g.nodes[i];
             const auto& in = g.inputs[i];
@@ -784,6 +819,7 @@ struct Workspace {
             if (n.kind == NodeKind::Parameter) continue;
             std::vector<const Form*> x;
             for (int c : in) x.push_back(val[static_cast<std::size_t>(c)]);
+            if (g.compiled && g.compiled->run(static_cast<int>(i), x, *own[i])) continue;
             detail::apply_node(n, x, *own[i]);
         }
     }
@@ -1740,12 +1776,14 @@ ComposedOperator::ComposedOperator(std::unique_ptr<Impl> impl) : impl_(std::move
 
 ComposedOperator::~ComposedOperator() = default;
 
-ComposedPtr ComposedOperator::create(Expr output, std::vector<Expr> arguments, std::string name)
+ComposedPtr ComposedOperator::create(Expr output, std::vector<Expr> arguments, std::string name,
+                                     ComposedOptions options)
 {
-    return create(std::vector<Expr>{std::move(output)}, std::move(arguments), std::move(name));
+    return create(std::vector<Expr>{std::move(output)}, std::move(arguments), std::move(name), options);
 }
 
-ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr> arguments, std::string name)
+ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr> arguments, std::string name,
+                                     ComposedOptions options)
 {
     if (outputs.empty()) throw TypeError("ComposedOperator::create: no output expression");
     for (const auto& o : outputs)
@@ -1976,7 +2014,11 @@ ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr
         g->ran_multi.reset();
     }
     g->ws = std::make_shared<Workspace>(*g, std::vector<bool>(g->nodes.size(), false));
-    return ComposedPtr(new ComposedOperator(std::move(g)));
+    g->evaluation = options.evaluation ? *options.evaluation : default_evaluation();
+    Impl* raw = g.get();
+    ComposedPtr op(new ComposedOperator(std::move(g)));
+    raw->self = op;
+    return op;
 }
 
 int ComposedOperator::num_arguments() const noexcept { return static_cast<int>(impl_->domains.size()); }
@@ -2017,6 +2059,36 @@ void ComposedOperator::require_single_output(const char* what) const
 }
 
 const std::string& ComposedOperator::name() const noexcept { return impl_->name; }
+
+Evaluation ComposedOperator::evaluation() const noexcept { return impl_->evaluation; }
+
+std::string ComposedOperator::explain() const
+{
+    std::ostringstream o;
+    o << "composed operator " << impl_->name << ", evaluation: "
+      << (impl_->evaluation == Evaluation::Compiled ? "compiled" : "node by node") << "\n";
+    if (impl_->evaluation != Evaluation::Compiled) {
+        o << ir::lower(*this, false).print();
+        return o.str();
+    }
+    ensure_compiled(*impl_);
+    const ir::CompiledProgram& c = *impl_->compiled;
+    o << c.program.print();
+    o << "kernels: " << c.kernels() << " of " << c.program.steps().size() << " steps, " << ir::to_string(c.origin);
+    if (c.origin == ir::Origin::Compiled) o << " in " << c.seconds << " s";
+    if (!c.message.empty()) o << " (" << c.message << ")";
+    o << "\n";
+    for (std::size_t s = 0; s < c.program.steps().size(); ++s) {
+        const auto& st = c.program.steps()[s];
+        o << "  node " << st.node << " (" << st.name << "): ";
+        if (c.kernel[s])
+            o << "kernel declib_step_" << s;
+        else
+            o << "node by node" << (c.reason[s].empty() ? "" : " (" + c.reason[s] + ")");
+        o << "\n";
+    }
+    return o.str();
+}
 
 Structure ComposedOperator::structure() const noexcept { return impl_->structure; }
 
