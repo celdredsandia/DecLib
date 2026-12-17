@@ -1,4 +1,7 @@
 #include "common.hpp"
+#include "operator_contract.hpp"
+
+#include "declib/stag/detail/layout.hpp"
 
 using namespace declib;
 
@@ -158,3 +161,106 @@ TEST(Operators, IndependentOfDecomposition)
 }
 
 
+
+TEST(Operators, OwnedLayoutMatchesTheGlobalVector)
+{
+    // The stencil kernels write the owned part of a global vector directly:
+    // the position that OwnedLayout and owned_slots() give every owned cell
+    // is the one of DMStag's local-to-global mapping, and every owned entry
+    // is the position of one cell.
+    for (int n = 1; n <= 3; ++n)
+        for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()})
+            for (bool periodic : {true, false}) {
+                const auto M = test::make_manifold(n, 4, periodic, m);
+                for (int k = 0; k <= n; ++k)
+                    for (auto o : {Orientation::Straight, Orientation::Twisted})
+                        for (const Bundle& bundle : {Bundle::scalar(), Bundle::trivial(2)}) {
+                            const auto V = M->space(k, o, bundle);
+                            DM dm = V->dm();
+                            const Form f = V->zeros();
+                            PetscInt start, end;
+                            VecGetOwnershipRange(f.global_vec(), &start, &end);
+                            ISLocalToGlobalMapping map;
+                            DMGetLocalToGlobalMapping(dm, &map);
+                            const auto ll = stag::detail::local_layout(dm);
+                            const auto ol = stag::detail::owned_layout(dm);
+                            const auto slots = stag::detail::slots_of(dm, n);
+                            std::vector<int> hits(static_cast<std::size_t>(end - start), 0);
+                            PetscInt wrong = 0;
+                            for (unsigned axes = 0; axes < (1u << n); ++axes) {
+                                const int si = stag::detail::stratum_index(axes, n);
+                                if (slots.s[si][0] < 0) continue;
+                                const auto os = stag::detail::owned_slots(dm, n, si);
+                                const auto box = stag::detail::owned_cells(dm, axes);
+                                for (int c = 0; c < bundle.rank(); ++c)
+                                    for (int kk = box.lo[2]; kk < box.hi[2]; ++kk)
+                                        for (int j = box.lo[1]; j < box.hi[1]; ++j)
+                                            for (int i = box.lo[0]; i < box.hi[0]; ++i) {
+                                                PetscInt l = ll.index(i, j, kk, slots.s[si][c]), g = -1;
+                                                ISLocalToGlobalMappingApply(map, 1, &l, &g);
+                                                const int slot = os.s[ol.extra(i, j, kk)][c];
+                                                const PetscInt mine = start + ol.element(i, j, kk) + slot;
+                                                if (slot < 0 || mine != g || mine < start || mine >= end) {
+                                                    ++wrong;
+                                                    continue;
+                                                }
+                                                ++hits[static_cast<std::size_t>(mine - start)];
+                                            }
+                            }
+                            EXPECT_EQ(wrong, 0) << "n " << n << ", k " << k << ", " << (periodic ? "periodic" : "bounded");
+                            EXPECT_TRUE(std::all_of(hits.begin(), hits.end(), [](int h) { return h == 1; }))
+                                << "n " << n << ", k " << k << ", " << (periodic ? "periodic" : "bounded");
+                        }
+            }
+}
+
+TEST(Operators, CompositesStartEveryApplicationFromNewTemporaries)
+{
+    // Compositions and sums keep their temporaries between applications. An
+    // application must not depend on the ones before it: no values, natural
+    // data or exterior values of an earlier argument or covector stay in a
+    // temporary. An operator that was used gives what a new one gives.
+    for (int n = 1; n <= 3; ++n)
+        for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()})
+            for (bool periodic : {true, false}) {
+                const auto M = test::make_manifold(n, 4, periodic, m);
+                for (int k = 0; k <= n; ++k)
+                    for (auto o : {Orientation::Straight, Orientation::Twisted}) {
+                        const auto V = M->space(k, o);
+                        std::vector<std::function<OpPtr()>> makers{[&] { return hodge_laplacian(V); }};
+                        if (k > 0) makers.push_back([&] { return codifferential(V); });
+                        if (k < n)
+                            makers.push_back([&] {
+                                const OpPtr d = ExteriorDerivative::create(V);
+                                return Scalar(2) * (codifferential(d->range()) * d) + Scalar(0.5) * identity(V);
+                            });
+                        for (const auto& make : makers) {
+                            const OpPtr used = make(), fresh = make();
+                            Form x1 = test::random_form(used->domain()), w1 = test::random_form(used->range());
+                            test::detail::give_natural_data(x1, Real(0.3));
+                            test::detail::give_natural_data(w1, Real(1.1));
+                            if (used->reads_exterior_values()) test::detail::give_exterior_values(x1, Real(0.7));
+                            Form y = used->range()->zeros(), z = used->domain()->zeros();
+                            used->apply(x1, y);
+                            used->apply_transpose(w1, z);
+                            for (bool data : {false, true}) {
+                                Form x2 = test::random_form(used->domain()), w2 = test::random_form(used->range());
+                                if (data) {
+                                    test::detail::give_natural_data(x2, Real(2.3));
+                                    test::detail::give_natural_data(w2, Real(0.4));
+                                }
+                                Form ya = used->range()->zeros(), yb = used->range()->zeros();
+                                used->apply(x2, ya);
+                                fresh->apply(x2, yb);
+                                EXPECT_LT(test::detail::full_norm(test::detail::full_diff(ya, yb)), 1e-13 * (1 + test::detail::full_norm(yb)))
+                                    << used->name() << ", n " << n << ", k " << k;
+                                Form za = used->domain()->zeros(), zb = used->domain()->zeros();
+                                used->apply_transpose(w2, za);
+                                fresh->apply_transpose(w2, zb);
+                                EXPECT_LT(test::detail::full_norm(test::detail::full_diff(za, zb)), 1e-13 * (1 + test::detail::full_norm(zb)))
+                                    << used->name() << " (transpose), n " << n << ", k " << k;
+                            }
+                        }
+                    }
+            }
+}

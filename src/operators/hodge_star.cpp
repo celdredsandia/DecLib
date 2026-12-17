@@ -557,19 +557,37 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
         return;
     }
     auto op = detail::hodge_stencil(n, from.complex, t.degree, t.bundle.rank());
-    op.scale_num = G.measure(to).local_vec();
-    op.scale_den = G.measure(from).local_vec();
+    // The factor of every cell, computed once: the measure of the range
+    // cell, times the pair weight of a material, over that of the domain cell.
+    Vec num = G.measure(to).local_vec();
+    Vec den = G.measure(from).local_vec();
+    Vec weights = nullptr;
     if (material_) {
         const int ks = from.complex == Complex::Primal ? t.degree : n - t.degree;
         const Complex straight_host = t.orientation == Orientation::Straight ? from.complex : opposite(from.complex);
-        const CellField& w = material_->pair_weights(ks, straight_host);
-        DM dm;
-        DECLIB_PETSC(VecGetDM(op.scale_num, &dm));
-        DECLIB_PETSC(VecDuplicate(op.scale_num, &weighted_num_));
-        DECLIB_PETSC(VecSetDM(weighted_num_, dm));
-        DECLIB_PETSC(VecPointwiseMult(weighted_num_, op.scale_num, w.local_vec()));
-        op.scale_num = weighted_num_;
+        weights = material_->pair_weights(ks, straight_host).local_vec();
     }
+    DM dm;
+    DECLIB_PETSC(VecGetDM(num, &dm));
+    DECLIB_PETSC(VecDuplicate(num, &scale_));
+    DECLIB_PETSC(VecSetDM(scale_, dm));
+    {
+        PetscInt size;
+        const PetscScalar *a, *b, *w = nullptr;
+        PetscScalar* s;
+        DECLIB_PETSC(VecGetLocalSize(num, &size));
+        DECLIB_PETSC(VecGetArrayRead(num, &a));
+        DECLIB_PETSC(VecGetArrayRead(den, &b));
+        if (weights) DECLIB_PETSC(VecGetArrayRead(weights, &w));
+        DECLIB_PETSC(VecGetArrayWrite(scale_, &s));
+        // Entries without a cell (outside the domain) have no measure and are not read.
+        for (PetscInt i = 0; i < size; ++i) s[i] = b[i] != PetscScalar(0) ? (w ? a[i] * w[i] : a[i]) / b[i] : 0;
+        DECLIB_PETSC(VecRestoreArrayWrite(scale_, &s));
+        if (weights) DECLIB_PETSC(VecRestoreArrayRead(weights, &w));
+        DECLIB_PETSC(VecRestoreArrayRead(den, &b));
+        DECLIB_PETSC(VecRestoreArrayRead(num, &a));
+    }
+    op.scale = scale_;
     stencil_ = std::make_shared<const detail::StencilOp>(std::move(op));
 }
 
@@ -851,7 +869,7 @@ std::shared_ptr<const HodgeStar> HodgeStar::create(SpacePtr domain, HodgeOptions
 
 HodgeStar::~HodgeStar()
 {
-    VecDestroy(&weighted_num_);
+    VecDestroy(&scale_);
     MatDestroy(&galerkin_);
 }
 

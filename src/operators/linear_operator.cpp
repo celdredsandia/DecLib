@@ -179,6 +179,20 @@ struct ProductCache {
     }
 };
 
+// The temporary `t` of a composite, kept between applications instead of
+// creating a form (and its vectors) every time: a form of `V` in the state
+// of a new one, with zero values and no boundary data or exterior values.
+Form& fresh(std::unique_ptr<Form>& t, const SpacePtr& V)
+{
+    if (!t) {
+        t = std::make_unique<Form>(V->zeros());
+    } else {
+        t->clear_data();
+        t->fill(0);
+    }
+    return *t;
+}
+
 // ---------------------------------------------------------------- composites
 
 class Compose final : public LinearOperator, public detail::Lowerable {
@@ -191,13 +205,13 @@ public:
     const SpacePtr& range() const noexcept override { return A_->range(); }
     void apply(const Form& x, Form& y) const override
     {
-        Form t = B_->range()->zeros();
+        Form& t = fresh(tmp_, B_->range());
         B_->apply(x, t);
         A_->apply(t, y);
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
-        Form t = B_->range()->zeros();
+        Form& t = fresh(tmp_, B_->range());
         A_->apply_transpose(y, t);
         if (!B_->writes_boundary_data() && !B_->writes_exterior_values()) t.clear_data();
         if (!B_->reads_boundary_data() && !B_->reads_exterior_values()) x.clear_data();
@@ -308,6 +322,7 @@ private:
     OpPtr A_, B_;
     mutable std::unique_ptr<ProductCache> cache_;
     mutable std::size_t symbolic_count_ = 0;
+    mutable std::unique_ptr<Form> tmp_; // B x, or A^T y
 };
 
 // a A + b B
@@ -330,7 +345,7 @@ public:
         }
         if (B_->writes_boundary_data() || B_->writes_exterior_values()) {
             // The data B writes add to those of A.
-            Form t = B_->range()->zeros();
+            Form& t = fresh(tmp_range_, B_->range());
             B_->apply(x, t);
             y.axpy(b_, t).add_data(b_, t);
             return;
@@ -342,7 +357,7 @@ public:
         x.clear_data();
         A_->apply_transpose(y, x);
         if (a_ != Scalar(1)) x.scale(a_).scale_data(a_);
-        Form t = A_->domain()->zeros();
+        Form& t = fresh(tmp_domain_, A_->domain());
         B_->apply_transpose(y, t);
         x.axpy(b_, t).add_data(b_, t);
     }
@@ -431,6 +446,7 @@ private:
     mutable MatHolder b_mat_;
     mutable PetscInt64 target_id_ = -1;
     mutable std::uint64_t target_state_ = 0, b_state_ = 0; // pattern signatures after the last sum
+    mutable std::unique_ptr<Form> tmp_range_, tmp_domain_;  // B x with its data, and B^T y
 };
 
 class Scaled final : public LinearOperator, public detail::Lowerable {
@@ -959,7 +975,7 @@ MultiForm LinearOperator::operator()(const MultiForm& x) const
 
 void LinearOperator::apply_add(const Form& x, Form& y, Scalar a) const
 {
-    Form t = range()->zeros();
+    Form& t = fresh(add_tmp_, range());
     apply(x, t);
     y.axpy(a, t);
 }
