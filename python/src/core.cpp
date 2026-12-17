@@ -428,6 +428,7 @@ public:
     bool writes_exterior_values() const noexcept override { return op_->writes_exterior_values(); }
     bool has_data_transpose() const noexcept override { return op_->has_data_transpose(); }
     PetscObjectState cache_key() const override { return op_->cache_key(); }
+    OpPtr forwarded() const override { return op_; }
     std::string name() const override { return op_->name(); }
 
 private:
@@ -558,6 +559,7 @@ public:
     bool has_data_transpose() const noexcept override { return op_->has_data_transpose(); }
     std::string name() const override { return op_->name(); }
     PetscObjectState cache_key() const override { return op_->cache_key(); }
+    OpPtr forwarded() const override { return op_; }
 
 private:
     OpPtr op_;
@@ -661,6 +663,14 @@ public:
             return op_.attr("has_exact_jacobian").cast<bool>();
         } catch (...) {
             return true;
+        }
+    }
+    bool has_dense_jacobian() const noexcept override
+    {
+        try {
+            return py::hasattr(op_, "has_dense_jacobian") && op_.attr("has_dense_jacobian").cast<bool>();
+        } catch (...) {
+            return false;
         }
     }
     OpPtr approximate_jacobian(const Form& x) const override
@@ -1830,6 +1840,9 @@ PYBIND11_MODULE(_core, m)
             return quality_name(B.p->differentiability(argument, order));
         })
         .def("has_exact_jacobian_left", [](const PyBilinear& B) { return B.p->has_exact_jacobian_left(); })
+        .def("has_exact_jacobian_right", [](const PyBilinear& B) { return B.p->has_exact_jacobian_right(); })
+        .def("has_dense_jacobian_left", [](const PyBilinear& B) { return B.p->has_dense_jacobian_left(); })
+        .def("has_dense_jacobian_right", [](const PyBilinear& B) { return B.p->has_dense_jacobian_right(); })
         .def("has_second_derivative", [](const PyBilinear& B, int s, int t) { return B.p->has_second_derivative(s, t); })
         .def("apply_second_derivative",
              [](const PyBilinear& B, int s, int t, const PyForm& a, const PyForm& b, const PyForm& v, const PyForm& u,
@@ -2190,6 +2203,7 @@ PYBIND11_MODULE(_core, m)
         .def("vector_field_jacobian",
              [](const PyLie& L, const PyForm& a) { return keep(L.p->vector_field_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values}); })
         .def("has_exact_jacobian", [](const PyLie& L) { return L.p->has_exact_jacobian(); })
+        .def("has_dense_jacobian", [](const PyLie& L) { return L.p->has_dense_jacobian(); })
         .def("has_piecewise_jacobian", [](const PyLie& L) { return L.p->has_piecewise_jacobian(); })
         .def("piecewise_jacobian", [](const PyLie& L, const PyForm& a) {
             return keep(L.p->piecewise_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values});
@@ -2249,6 +2263,9 @@ PYBIND11_MODULE(_core, m)
         })
         .def("jacobian", [](const PyDensityWeight& w, const PyForm& F, const PyForm& rho) {
             return keep(w.p->jacobian(*F.p, *rho.p), {F.p, rho.p});
+        })
+        .def("node", [](const PyDensityWeight& w, const PyExpr& F, const PyExpr& rho) {
+            return PyExpr{(*w.p)(F.e, rho.e)};
         });
 
     // Pointwise algebra.
@@ -2407,6 +2424,7 @@ PYBIND11_MODULE(_core, m)
         .def("structure", [](const PyComposed& G) { return structure_name(G.p->structure()); })
         .def("num_nodes", [](const PyComposed& G) { return G.p->num_nodes(); })
         .def("has_exact_jacobian", [](const PyComposed& G) { return G.p->has_exact_jacobian(); })
+        .def("has_dense_jacobian", [](const PyComposed& G) { return G.p->has_dense_jacobian(); })
         .def("derivative_quality", [](const PyComposed& G, int order) { return quality_name(G.p->derivative_quality(order)); })
         .def("derived_operator", [](const PyComposed& G, int which, const std::vector<PyExpr>& leaves, const std::string& kind) {
             std::vector<Expr> l;
@@ -2469,6 +2487,7 @@ PYBIND11_MODULE(_core, m)
             return keep(F.p->approximate_jacobian(*x.p), {x.p});
         })
         .def("has_exact_jacobian", [](const PyNonlinear& F) { return F.p->has_exact_jacobian(); })
+        .def("has_dense_jacobian", [](const PyNonlinear& F) { return F.p->has_dense_jacobian(); })
         .def("has_piecewise_jacobian", [](const PyNonlinear& F) { return F.p->has_piecewise_jacobian(); })
         .def("piecewise_jacobian", [](const PyNonlinear& F, const PyForm& x) {
             return keep(F.p->piecewise_jacobian(*x.p), {x.p});

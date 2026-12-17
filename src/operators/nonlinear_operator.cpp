@@ -201,6 +201,7 @@ public:
         return G_->jacobian(x, Linearization::Piecewise);
     }
     bool has_exact_jacobian() const noexcept override { return G_->has_exact_jacobian(); }
+    bool has_dense_jacobian() const noexcept override { return G_->has_dense_jacobian(); }
     bool has_piecewise_jacobian() const noexcept override
     {
         const DerivativeQuality q = G_->derivative_quality(1);

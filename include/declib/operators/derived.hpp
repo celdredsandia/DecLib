@@ -322,6 +322,21 @@ public:
     [[nodiscard]] Form operator()(const Form& F, const Form& rho) const;
 
     /**
+     * @brief \f$X = F / \bar\rho\f$ as a node of an expression graph in both arguments.
+     *
+     * Its values are those of apply(). It is linear in \f$F\f$ and its
+     * first and second derivatives in \f$(F, \rho)\f$ are exact (both
+     * orders: \f$\bar\rho\f$ is linear in \f$\rho\f$, and \f$X\f$ is
+     * \f$F / \bar\rho\f$ minus the product correction, a rational function
+     * of the face densities). The stencils are those of apply() at the
+     * point. Natural data and exterior values of \f$F\f$ and \f$\rho\f$
+     * are data: the derivatives hold them fixed (the result's exterior
+     * values, made from them, are data too).
+     * @throws TypeError if @p F is not in flux_space() or @p rho not in density_space().
+     */
+    [[nodiscard]] Expr operator()(const Expr& F, const Expr& rho) const;
+
+    /**
      * @brief The derivative \f$\delta\rho \mapsto \partial X / \partial \rho\; \delta\rho\f$ at
      *        \f$(F, \rho)\f$, a linear operator from density_space() to flux_space().
      *
@@ -336,6 +351,7 @@ private:
     void apply4(const Form& F, const Form& rho, Form& X) const;
     void sync_one(const Form& rho) const;
     friend class DensityJacobian;
+    friend class DensityVelocityTerms;
     [[nodiscard]] Mat assemble_jacobian(const Form& F, const Form& rho, MatType type) const;
 
     SpacePtr flux_, density_;
@@ -588,6 +604,10 @@ public:
     ///        not change it, unless a limiter reads it (FaceBound with an offset reference, bounds of a ratio
     ///        reference): false.
     [[nodiscard]] bool has_exact_jacobian() const noexcept override;
+    /// @brief True when the exact or active-branch Jacobian is dense once assembled (an interior product with
+    ///        the domain-mean epsilon, InteriorProduct::has_dense_jacobian_right()); approximate_jacobian()
+    ///        stays sparse.
+    [[nodiscard]] bool has_dense_jacobian() const noexcept override;
     /// @brief The Picard linearization at @p alpha (reconstruction frozen at @p alpha), also when jacobian() is
     ///        exact: the cheaper operator for Picard iterations and preconditioners. Holds @p alpha by reference.
     [[nodiscard]] OpPtr approximate_jacobian(const Form& alpha) const override;

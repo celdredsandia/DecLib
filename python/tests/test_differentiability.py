@@ -26,6 +26,37 @@ def smooth_form(space, seed):
     return f
 
 
+
+def test_domain_mean_epsilon_chain_rule():
+    # The WENO5 preset scales its epsilon by the domain mean of the density; on n-forms the derivatives carry
+    # its chain rule: the Jacobian in the form passes a Taylor test (with the epsilon held fixed the remainders
+    # would only fall linearly), the second derivatives through the graph pass check_second_derivative.
+    M = manifold(2, 8, stencil_width=3)
+    XS, V = M.space(1, dl.Orientation.TWISTED), M.space(2, dl.Orientation.TWISTED)
+    X, a, v = positive_form(XS, 1), smooth_form(V, 2), random_form(V, 3)
+    ip = dl.InteriorProduct(XS, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5))
+    assert ip.differentiability(1) == Q.EXACT and ip.has_exact_jacobian_right
+    J = ip.derivative_in_form(X, a)
+    check_linear(J)
+    f0, jv = ip(X, a), J(v)
+    r = []
+    for h in (1e-3, 5e-4, 2.5e-4, 1.25e-4):
+        p = a.copy()
+        p.axpy(h, v)
+        d = ip(X, p)
+        d.axpy(-1, f0)
+        d.axpy(-h, jv)
+        r.append(d.norm("max"))
+    assert all(r[i] / r[i + 1] > 3.5 for i in range(len(r) - 1)), r
+    e = dl.Expr.argument(V, "a")
+    G = dl.ComposedOperator(ip(dl.Expr.parameter(X), e), [e])
+    assert G.derivative_quality(2) == Q.EXACT
+    w = random_form(G.range, 4)
+    assert dl.check_adjoint(G, a, v, w) < 1e-12
+    rem, sym = dl.check_second_derivative(G, a, v, random_form(V, 5), w, h0=1e-3)
+    assert all(rem[i] / rem[i + 1] > 3.5 or rem[i + 1] < 1e-12 for i in range(len(rem) - 1)), rem
+    assert sym < 1e-10
+
 def test_qualities_of_graphs():
     V0 = manifold(2, 6).space(0, dl.Orientation.STRAIGHT)
     f, g = dl.Expr.argument(V0, "f"), dl.Expr.argument(V0, "g")
@@ -53,8 +84,11 @@ def test_interior_products_and_lie_derivatives():
     assert up.differentiability(1) == Q.EXACT
     assert up.has_piecewise_jacobian_left
     check_linear(up.piecewise_jacobian_left(X, a))
-    # The domain-mean epsilon of the presets is held fixed: approximate.
-    assert dl.InteriorProduct(XS, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5)).differentiability(1) == Q.APPROXIMATE
+    # The domain-mean epsilon of the presets: exact through its chain rule on n-forms, held fixed (approximate)
+    # on forms of lower degree, whose outputs read several.
+    assert dl.InteriorProduct(XS, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5)).differentiability(1) == Q.EXACT
+    V1 = M.space(1, dl.Orientation.STRAIGHT)
+    assert dl.InteriorProduct(XS, V1, dl.ExtrusionScheme(dl.Reconstruction.WENO5)).differentiability(1) == Q.APPROXIMATE
     teno = dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=fixed(5))
     ip = dl.InteriorProduct(XS, V, teno)
     assert ip.differentiability(1) == Q.PIECEWISE

@@ -3135,9 +3135,13 @@ It is the exact Jacobian when the rule is differentiable in the form
   all with the fixed epsilon (the default on directional and sector
   candidates, not on ``Block``).
 
-The other rules get the derivative of their active branch and keep the
-Picard Jacobian: the domain-mean epsilon of the presets (its derivative
-adds a dense rank-one term), the sharp or adaptive TENO cutoffs, the TVD
+The domain-mean epsilon of the presets and of the rules of order 3 is
+differentiable on :math:`n`-forms through its chain rule (a dense term of
+rank one per axis and component, applied matrix-free; see
+:ref:`differentiation`), so ``WENO3`` and ``WENO5`` have the exact
+Jacobian there; on forms of lower degree it is held fixed (Picard). The
+other rules get the derivative of their active branch and keep the
+Picard Jacobian: the sharp or adaptive TENO cutoffs, the TVD
 limiters, MP5, PPM, the MP clip, THINC-BVD and the block limiter (branch
 selections), and the face bound on pencils (the positivity limiter and the
 clip of the product correction, also with an offset reference that the
@@ -3785,6 +3789,11 @@ derivative of a smooth upwind switch): exact away from :math:`X = 0` for
 upwind with the sign switch, Picard in the WENO weights. Not for densities hosted on the dual
 complex of a grid with a non-periodic axis.
 
+Applied to expressions, ``DensityWeightedVelocity`` is a node of
+:math:`(F, \rho)` with exact first and second derivatives in both (see
+:ref:`differentiation-density-velocity`), so a model can take the
+velocity of a mass flux and a density as a node of its graph.
+
 .. code-block:: cpp
 
    LieOptions o;
@@ -4173,9 +4182,12 @@ derivative :math:`T`; its coefficients have no derivative, so exact
 Jacobians name the node and approximate ones freeze them (a Picard
 linearization). The linearizations of an interior product
 (``linearization()``, ``approximate_jacobian_left()`` with the sign switch,
-and their pairing adjoints) are the exception: ``frozen_apply`` lowers them
-to the frozen extrusion node of :ref:`differentiation-frozen-transport`,
-which reads the coefficient expressions directly and is differentiable in
+and their pairing adjoints), ``LieDerivative::vector_field_jacobian()``, and
+compositions, sums, scalings, transposes and pairing adjoints of them with
+operators that read no forms (such as :math:`d P K`) are the exception:
+``frozen_apply`` lowers them to nodes of the coefficient expressions (the
+frozen extrusion node of :ref:`differentiation-frozen-transport` and the
+nodes of :ref:`differentiation-lowered-transports`), differentiable in
 them, and approximate Jacobians still freeze the coefficients. In Python,
 :func:`~declib.composed.frozen_apply` takes the operator, a list of ``(form, expression)``
 pairs and :math:`w`; the expression keeps the held forms alive:

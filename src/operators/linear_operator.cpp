@@ -181,7 +181,7 @@ struct ProductCache {
 
 // ---------------------------------------------------------------- composites
 
-class Compose final : public LinearOperator {
+class Compose final : public LinearOperator, public detail::Lowerable {
 public:
     Compose(OpPtr A, OpPtr B) : A_(std::move(A)), B_(std::move(B))
     {
@@ -288,6 +288,17 @@ public:
     bool is_identity() const noexcept override { return A_->is_identity() && B_->is_identity(); }
     PetscObjectState cache_key() const override { return A_->cache_key() + B_->cache_key(); }
     std::string name() const override { return "(" + A_->name() + " * " + B_->name() + ")"; }
+    // A (B x) of the lowered parts.
+    std::optional<Expr> lower(const Coefficients& c, const Expr& x) const override
+    {
+        auto t = detail::lower_operator(B_, c, x);
+        return t ? detail::lower_operator(A_, c, *t) : std::nullopt;
+    }
+    std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
+    {
+        auto t = detail::lower_operator_transpose(A_, c, y);
+        return t ? detail::lower_operator_transpose(B_, c, *t) : std::nullopt;
+    }
     std::size_t symbolic_products() const noexcept override
     {
         return symbolic_count_ + A_->symbolic_products() + B_->symbolic_products();
@@ -300,7 +311,7 @@ private:
 };
 
 // a A + b B
-class Combination final : public LinearOperator {
+class Combination final : public LinearOperator, public detail::Lowerable {
 public:
     Combination(Scalar a, OpPtr A, Scalar b, OpPtr B) : a_(a), b_(b), A_(std::move(A)), B_(std::move(B))
     {
@@ -400,6 +411,20 @@ public:
         return "(" + std::to_string(a_) + " " + A_->name() + " + " + std::to_string(b_) + " " + B_->name() + ")";
     }
 
+    // a A x + b B x of the lowered parts, with the data the parts write.
+    std::optional<Expr> lower(const Coefficients& c, const Expr& x) const override
+    {
+        auto ax = detail::lower_operator(A_, c, x), bx = detail::lower_operator(B_, c, x);
+        if (!ax || !bx) return std::nullopt;
+        return detail::combination_with_data({a_, b_}, {*ax, *bx});
+    }
+    std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
+    {
+        auto ay = detail::lower_operator_transpose(A_, c, y), by = detail::lower_operator_transpose(B_, c, y);
+        if (!ay || !by) return std::nullopt;
+        return detail::combination_with_data({a_, b_}, {*ay, *by});
+    }
+
 private:
     Scalar a_, b_;
     OpPtr A_, B_;
@@ -408,7 +433,7 @@ private:
     mutable std::uint64_t target_state_ = 0, b_state_ = 0; // pattern signatures after the last sum
 };
 
-class Scaled final : public LinearOperator {
+class Scaled final : public LinearOperator, public detail::Lowerable {
 public:
     Scaled(Scalar a, OpPtr A) : a_(a), A_(std::move(A)) {}
     const SpacePtr& domain() const noexcept override { return A_->domain(); }
@@ -454,13 +479,23 @@ public:
     PetscObjectState cache_key() const override { return A_->cache_key(); }
     std::size_t symbolic_products() const noexcept override { return A_->symbolic_products(); }
     std::string name() const override { return std::to_string(a_) + " " + A_->name(); }
+    std::optional<Expr> lower(const Coefficients& c, const Expr& x) const override
+    {
+        auto r = detail::lower_operator(A_, c, x);
+        return r ? std::optional<Expr>(detail::combination_with_data({a_}, {*r})) : std::nullopt;
+    }
+    std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
+    {
+        auto r = detail::lower_operator_transpose(A_, c, y);
+        return r ? std::optional<Expr>(detail::combination_with_data({a_}, {*r})) : std::nullopt;
+    }
 
 private:
     Scalar a_;
     OpPtr A_;
 };
 
-class Identity final : public LinearOperator {
+class Identity final : public LinearOperator, public detail::FixedLinear {
 public:
     explicit Identity(SpacePtr space) : space_(std::move(space)) {}
     const SpacePtr& domain() const noexcept override { return space_; }
@@ -493,7 +528,7 @@ private:
     SpacePtr space_;
 };
 
-class LayoutIdentity final : public LinearOperator {
+class LayoutIdentity final : public LinearOperator, public detail::FixedLinear {
 public:
     LayoutIdentity(SpacePtr from, SpacePtr to) : from_(std::move(from)), to_(std::move(to)) {}
     const SpacePtr& domain() const noexcept override { return from_; }
@@ -596,7 +631,7 @@ private:
     int rows_, cols_;
 };
 
-class Transposed final : public LinearOperator {
+class Transposed final : public LinearOperator, public detail::Lowerable {
 public:
     explicit Transposed(OpPtr A) : A_(std::move(A)) {}
     const SpacePtr& domain() const noexcept override { return A_->range(); }
@@ -618,6 +653,14 @@ public:
     bool is_identity() const noexcept override { return A_->is_identity(); }
     PetscObjectState cache_key() const override { return A_->cache_key(); }
     std::string name() const override { return A_->name() + "^T"; }
+    std::optional<Expr> lower(const Coefficients& c, const Expr& x) const override
+    {
+        return detail::lower_operator_transpose(A_, c, x);
+    }
+    std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
+    {
+        return detail::lower_operator(A_, c, y);
+    }
 
 private:
     OpPtr A_;
@@ -678,17 +721,13 @@ public:
     // S_V A^T S_W x and its transpose S_W A S_V y, of A's lowered nodes.
     std::optional<Expr> lower(const Coefficients& c, const Expr& x) const override
     {
-        const auto* L = dynamic_cast<const detail::Lowerable*>(A_.get());
-        if (!L) return std::nullopt;
-        auto r = L->lower_transpose(c, signed_node(x, A_->range(), sw_.v));
+        auto r = detail::lower_operator_transpose(A_, c, signed_node(x, A_->range(), sw_.v));
         if (!r) return std::nullopt;
         return signed_node(*r, range_, sv_.v);
     }
     std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
     {
-        const auto* L = dynamic_cast<const detail::Lowerable*>(A_.get());
-        if (!L) return std::nullopt;
-        auto r = L->lower(c, signed_node(y, A_->domain(), sv_.v));
+        auto r = detail::lower_operator(A_, c, signed_node(y, A_->domain(), sv_.v));
         if (!r) return std::nullopt;
         return signed_node(*r, domain_, sw_.v);
     }

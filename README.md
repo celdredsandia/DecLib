@@ -190,8 +190,9 @@ Implemented and tested on CPU (OpenMP backend):
   (`LieDerivative`, nonlinear for WENO, with the exact Jacobian for the
   differentiable rules on pencils and block stencils (fixed epsilon,
   smooth TENO cutoff; forward-mode differentiation of the reconstruction,
-  `InteriorProduct::derivative_in_form`) and the Picard linearization
-  otherwise;
+  `InteriorProduct::derivative_in_form`; on n-forms also the domain-mean
+  epsilon of the WENO3 and WENO5 presets, through its chain rule) and the
+  Picard linearization otherwise;
   `lie_derivative` as a linear operator for centered and upwind). The vector field is a flux (a twisted
   (n−1)-form) or a straight vector-valued 0-form, interpolated at order 2, 4
   or 6 (order 6 with a sixth-order product on pencils without face bounds), so WENO3 and WENO5
@@ -302,7 +303,11 @@ Implemented and tested on CPU (OpenMP backend):
   inner products Riesz representatives (`riesz`); frozen transports are
   differentiable in their frozen point (`InteriorProduct::frozen_extrusion`,
   to which `frozen_apply` of interior-product linearizations lowers, with
-  the derivative in the upwind side under smooth switches); the derivative
+  the derivative in the upwind side under smooth switches), and so are the
+  frozen Lie-derivative transports of Lie–Poisson brackets (`frozen_apply`
+  of `vector_field_jacobian()` with either fiber term, of `d P K` and of
+  sums, transposes and pairing adjoints of them); the density-weighted
+  velocity `F / rho_bar` is a graph node with exact second derivatives; the derivative
   of the interior product in the velocity is matrix-free and exact under
   smooth upwind switches; interior products and Lie derivatives with
   nonlinear reconstructions have second derivatives (the second derivative

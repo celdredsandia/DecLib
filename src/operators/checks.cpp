@@ -134,11 +134,11 @@ SecondDerivativeCheck check_second_derivative(const ComposedOperator& G, const M
     second_at(v, Sv);
     second_at(u, Su);
     SecondDerivativeCheck r;
-    MultiForm xh = G.domains()->zeros();
     MultiForm Ah = G.domains()->zeros();
     Real h = h0;
     for (int i = 0; i < n; ++i, h /= 2) {
-        DECLIB_PETSC(VecCopy(x.global_vec(), xh.global_vec()));
+        // The point keeps its data (natural data, exterior values): steps move the values only.
+        MultiForm xh = x.copy();
         xh.axpy(h, v);
         adjoint_at(xh, Ah);
         Ah.axpy(-1, Ax).axpy(-h, Sv);
@@ -181,11 +181,11 @@ SecondDerivativeCheck check_second_derivative(const NonlinearOperator& F, const 
     F.apply_second_derivative_transpose(x, u, w, Su);
     F.apply_second_derivative(x, v, u, Hvu);
     SecondDerivativeCheck r;
-    MultiForm xh = F.domains()->zeros();
     MultiForm Ah = F.domains()->zeros();
     Real h = h0;
     for (int i = 0; i < n; ++i, h /= 2) {
-        DECLIB_PETSC(VecCopy(x.global_vec(), xh.global_vec()));
+        // The point keeps its data (natural data, exterior values): steps move the values only.
+        MultiForm xh = x.copy();
         xh.axpy(h, v);
         adjoint_at(xh, Ah);
         Ah.axpy(-1, Ax).axpy(-h, Sv);

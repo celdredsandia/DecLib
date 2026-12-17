@@ -308,9 +308,10 @@ def test_weno_advection_modes():
     L = dl.LieDerivative(X, V, scheme)
     q0 = V.from_function(lambda x, y: 1 + math.exp(-((x - 0.5) ** 2 + (y - 0.5) ** 2) / 0.02))
     problem = dl.NonlinearProblem(L, q0)
-    assert problem.resolved_jacobian_mode == dl.JacobianMode.FINITE_DIFFERENCE
-    with pytest.raises(TypeError):
-        problem.jacobian_mode = dl.JacobianMode.EXACT
+    # The chain rule through the domain-mean epsilon of the preset gives the exact Jacobian; it couples every cell
+    # (dense once assembled), so "auto" applies it matrix-free, preconditioned by the sparse Picard Jacobian.
+    assert L.has_exact_jacobian and L.has_dense_jacobian
+    assert problem.resolved_jacobian_mode == dl.JacobianMode.EXACT_MATRIX_FREE
     problem.set_coefficients(1.0, 1.0 / 12)
     its = {}
     for mode in (dl.JacobianMode.APPROXIMATE, dl.JacobianMode.AUTO):
@@ -324,10 +325,14 @@ def test_weno_advection_modes():
         res += q
         res -= q0
         assert res.norm("max") < 1e-9 * q0.norm("max")
+    # Approximate keeps the frozen weights (Picard): slower than Newton.
     assert its[dl.JacobianMode.AUTO] < its[dl.JacobianMode.APPROXIMATE]
-    # WENO-JS with a domain-mean epsilon has no active-branch Jacobian.
+    # With the MP clip (branches) the domain-mean epsilon is held fixed: no active-branch Jacobian.
+    mp = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(
+        5, dl.WenoWeights.JIANG_SHU, epsilon_scale=dl.EpsilonScale.DOMAIN_MEAN, monotonicity_preserving=True))
+    clipped = dl.NonlinearProblem(dl.LieDerivative(X, V, mp), q0)
     with pytest.raises(TypeError):
-        problem.jacobian_mode = dl.JacobianMode.PIECEWISE
+        clipped.jacobian_mode = dl.JacobianMode.PIECEWISE
 
 
 def test_piecewise_newton_for_weno_z_advection():

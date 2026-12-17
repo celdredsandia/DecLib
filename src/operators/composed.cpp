@@ -23,6 +23,7 @@
 
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
+#include "operators/frozen_extrusion.hpp"
 
 namespace declib {
 
@@ -697,12 +698,15 @@ struct ComposedOperator::Impl {
     std::vector<std::uint64_t> depends;
     std::vector<bool> exact;
     std::vector<bool> piecewise; // exact or active-branch derivatives on the active inputs
+    std::vector<bool> dense;     // exact derivative on an active input dense once assembled
     std::vector<int> params; // parameter nodes
     std::vector<int> outs; // output nodes
     int out = 0;           // outs[0]
     MultiSpacePtr dom_multi, ran_multi;
     Structure structure = Structure::Nonlinear;
     bool all_exact = true;
+    bool all_piecewise = true; // every active node has an exact or active-branch derivative
+    bool any_dense = false;
     std::shared_ptr<void> ws; // workspace of apply()
     std::vector<Expr> out_exprs, arg_exprs; // as given, before fusion
     mutable std::map<int, DerivativeQuality> quality; // derivative_quality() by order
@@ -1435,7 +1439,9 @@ private:
         if (kind_ == Linearization::Piecewise) return g_.exact[i] ? Linearization::Exact : Linearization::Piecewise;
         const ExprNode& n = *g_.nodes[i];
         if (n.rule) return *n.rule;
-        return g_.exact[i] ? Linearization::Exact : Linearization::Approximate;
+        // A dense exact derivative (a domain-wide dependence) would make the
+        // assembled matrix dense: keep the node's approximate derivative.
+        return g_.exact[i] && !g_.dense[i] ? Linearization::Exact : Linearization::Approximate;
     }
 
     const Impl& g_;
@@ -1730,6 +1736,7 @@ public:
     void apply(const Form& x, Form& y) const override { G_->apply(x, y); }
     OpPtr jacobian(const Form& x) const override { return G_->jacobian(x, kind()); }
     bool has_exact_jacobian() const noexcept override { return G_->has_exact_jacobian(); }
+    bool has_dense_jacobian() const noexcept override { return G_->has_dense_jacobian(); }
     OpPtr approximate_jacobian(const Form& x) const override { return G_->jacobian(x, Linearization::Approximate); }
     bool has_piecewise_jacobian() const noexcept override
     {
@@ -1865,6 +1872,7 @@ ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr
     g->depends.assign(M, 0);
     g->exact.assign(M, true);
     g->piecewise.assign(M, true);
+    g->dense.assign(M, false);
     std::vector<Poly> poly(M);
     for (std::size_t i = 0; i < M; ++i) {
         const ExprNode& n = *g->nodes[i];
@@ -1894,6 +1902,8 @@ ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr
                           (!dep(1) || n.bilinear->has_exact_jacobian_right());
             g->piecewise[i] = (!dep(0) || n.bilinear->has_piecewise_jacobian_left()) &&
                               (!dep(1) || n.bilinear->has_piecewise_jacobian_right());
+            g->dense[i] = (dep(0) && n.bilinear->has_dense_jacobian_left()) ||
+                          (dep(1) && n.bilinear->has_dense_jacobian_right());
             if ((dep(0) && !la) || (dep(1) && !lb))
                 poly[i].nonlinear = true;
             else
@@ -1903,6 +1913,7 @@ ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr
         case NodeKind::Nonlinear:
             g->exact[i] = !dep(0) || n.nonlinear->has_exact_jacobian();
             g->piecewise[i] = !dep(0) || n.nonlinear->has_piecewise_jacobian();
+            g->dense[i] = dep(0) && n.nonlinear->has_dense_jacobian();
             if (dep(0))
                 poly[i].nonlinear = true;
             else
@@ -1968,6 +1979,7 @@ ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr
                 if (!dep(s) || !n.nary->depends_on(static_cast<int>(s))) continue;
                 if (!n.nary->has_exact_derivative(static_cast<int>(s))) g->exact[i] = false;
                 if (!n.nary->has_piecewise_derivative(static_cast<int>(s))) g->piecewise[i] = false;
+                if (n.nary->has_dense_derivative(static_cast<int>(s))) g->dense[i] = true;
             }
             if (p.nonlinear) p.monos.clear();
             poly[i] = p;
@@ -1985,6 +1997,8 @@ ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr
             break;
         }
         if (g->depends[i] && !g->exact[i]) g->all_exact = false;
+        if (g->depends[i] && !g->piecewise[i] && !g->exact[i]) g->all_piecewise = false;
+        if (g->depends[i] && g->dense[i]) g->any_dense = true;
     }
     Poly p = poly[static_cast<std::size_t>(g->outs.front())];
     for (int o : g->outs) p = sum(p, poly[static_cast<std::size_t>(o)]);
@@ -2066,6 +2080,12 @@ Structure ComposedOperator::structure() const noexcept { return impl_->structure
 std::size_t ComposedOperator::num_nodes() const noexcept { return impl_->nodes.size(); }
 
 bool ComposedOperator::has_exact_jacobian() const noexcept { return impl_->all_exact; }
+
+bool ComposedOperator::has_dense_jacobian() const noexcept
+{
+    // Only where the exact or the active-branch Jacobian exists: the approximate one is never dense.
+    return impl_->any_dense && (impl_->all_exact || impl_->all_piecewise);
+}
 
 DerivativeQuality ComposedOperator::derivative_quality(int order) const
 {
@@ -2969,12 +2989,12 @@ private:
     SpacePtr V_;
 };
 
-// The sum of forms with their data: the sums of derivative graphs, where a
-// term may carry the data of a tangent or the data part of a covector.
+// The sum of forms with their data, sum_s a_s x_s: the sums of derivative graphs, where a term may carry the data
+// of a tangent or the data part of a covector, and the lowered composites of frozen_apply().
 class DataSum final : public NaryOperator {
 public:
-    DataSum(SpacePtr V, int k) : V_(std::move(V)), k_(k) {}
-    int num_inputs() const noexcept override { return k_; }
+    DataSum(SpacePtr V, std::vector<Scalar> a) : V_(std::move(V)), a_(std::move(a)) {}
+    int num_inputs() const noexcept override { return static_cast<int>(a_.size()); }
     const SpacePtr& input(int) const override { return V_; }
     const SpacePtr& range() const noexcept override { return V_; }
     void apply(const std::vector<const Form*>& x, Form& y) const override
@@ -2982,11 +3002,17 @@ public:
         DECLIB_PETSC(VecCopy(x[0]->global_vec(), y.global_vec()));
         y.clear_data();
         y.add_data(1, *x[0]);
-        for (std::size_t s = 1; s < x.size(); ++s) y.axpy(1, *x[s]).add_data(1, *x[s]);
+        if (a_[0] != Scalar(1)) y.scale(a_[0]).scale_data(a_[0]);
+        for (std::size_t s = 1; s < x.size(); ++s) y.axpy(a_[s], *x[s]).add_data(a_[s], *x[s]);
     }
     bool is_linear_in(int) const noexcept override { return true; }
     bool is_linear() const noexcept override { return true; }
-    OpPtr derivative(int, const std::vector<const Form*>&) const override { return std::make_shared<const DataCopy>(V_); }
+    OpPtr derivative(int s, const std::vector<const Form*>&) const override
+    {
+        const Scalar a = a_.at(static_cast<std::size_t>(s));
+        const OpPtr copy = std::make_shared<const DataCopy>(V_);
+        return a == Scalar(1) ? copy : a * copy;
+    }
     bool reads_data(int) const noexcept override { return true; }
     bool writes_data() const noexcept override { return true; }
     bool has_data_derivative(int) const noexcept override { return true; }
@@ -2994,7 +3020,7 @@ public:
 
 private:
     SpacePtr V_;
-    int k_;
+    std::vector<Scalar> a_;
 };
 
 // Whether the value of e may carry data (a leaf in a space with cells
@@ -3013,8 +3039,7 @@ Expr sum_of_terms(std::vector<Expr> terms, const char* name)
     for (const Expr& t : terms) data = data || may_carry_data(t);
     if (data) {
         const SpacePtr V = terms.front().space();
-        const int k = static_cast<int>(terms.size());
-        return (*std::make_shared<const DataSum>(V, k))(terms);
+        return (*std::make_shared<const DataSum>(V, std::vector<Scalar>(terms.size(), Scalar(1))))(terms);
     }
     std::vector<Scalar> ones(terms.size(), 1);
     return combination(std::move(ones), std::move(terms), name);
@@ -3108,6 +3133,20 @@ std::optional<Linearization> node_rule(const ExprNode& n, const std::vector<bool
 bool is_leaf(const ExprNode& n) { return n.kind == NodeKind::Argument || n.kind == NodeKind::Parameter; }
 
 } // namespace
+
+namespace detail {
+
+Expr combination_with_data(std::vector<Scalar> a, std::vector<Expr> terms)
+{
+    if (terms.empty() || a.size() != terms.size()) throw Error("combination_with_data: one coefficient per term expected");
+    bool data = false;
+    for (const Expr& t : terms) data = data || may_carry_data(t);
+    if (!data) return combination(std::move(a), std::move(terms), "+");
+    const SpacePtr V = terms.front().space();
+    return (*std::make_shared<const DataSum>(V, std::move(a)))(terms);
+}
+
+} // namespace detail
 
 // Data that depend on the leaves: they enter where a node injects the
 // value of an active input as data (with_boundary_values(),

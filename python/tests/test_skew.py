@@ -179,7 +179,8 @@ def test_frozen_apply(n):
     out2 = G(X1, a0, w0)
     out2 -= out1
     assert out2.norm("max") == 0
-    # Linear in w; the coefficients are frozen: no exact derivative in them.
+    # Linear in w. The node lowers to the transport node of the coefficients, whose derivative in X is that of
+    # the active branch (the upwind side is a sign switch).
     assert dl.derivative_quality(y, [w]) == dl.DerivativeQuality.EXACT
     assert dl.derivative_quality(y, [X]) != dl.DerivativeQuality.EXACT
     with pytest.raises(TypeError):

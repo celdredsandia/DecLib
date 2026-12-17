@@ -201,8 +201,12 @@ TEST(Teno, Contract)
             for (const Variant& v : variants) {
                 test::check_linear_contract(InteriorProduct::create(XS, V, scheme_of(v, false, 6))->linearization(X, a),
                                             what + " linearization " + scheme_of(v)->name());
+                // With the domain-mean epsilon the Jacobian on n-forms is exact (its chain rule), and random
+                // data reach the quadratic remainders below steps of about 1e-3.
+                test::ContractOptions o;
+                if (scheme_of(v)->name().find("-dm") != std::string::npos) o.taylor_step = 1e-3;
                 test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme_of(v, v.order == 8)), a,
-                                               what + " Lie derivative " + scheme_of(v)->name());
+                                               what + " Lie derivative " + scheme_of(v)->name(), o);
             }
             const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::centered(6));
             test::check_linear_contract(ip->fix_left(X), what + " centered u6 in form");

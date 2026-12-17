@@ -836,9 +836,11 @@ Done when: WENO5 measures fifth order for every degree in
 - `fiber_map`, like `layout_identity`, checks the numbers of cells, not
   that the two spaces number them alike.
 - `frozen_apply`: operators it does not lower to a differentiable node (anything
-  but the linearizations of an interior product and their pairing
-  adjoints, and those with a reference state, a face bound or mixing ratio
-  on blocks or exterior values in their coefficients) keep coefficients without a
+  but the linearizations of an interior product, `vector_field_jacobian()`,
+  and compositions, sums, scalings, transposes and pairing adjoints of them
+  with operators that read no forms; and those with a reference state, a
+  face bound or mixing ratio on blocks or exterior values in their
+  coefficients) keep coefficients without a
   derivative. Its copy records live in a process-wide map keyed by the held
   form's address and are never removed.
 
@@ -961,6 +963,12 @@ transpose that needs a direct kernel). Left:
   of `k < n` forms and the adjoint interior product, in the second
   derivatives of the interior product in pairs with the vector field, and
   in the lowering of linearizations to the frozen extrusion node;
+- the derivative of an epsilon of `EpsilonScale::DomainMean` where its
+  chain rule (Euler's relation, one epsilon per output) does not run:
+  forms of degree below `n` (each target sums directions with their own
+  epsilons; the kernel would need the output split per direction), block
+  stencils, the MP clip, THINC-BVD, mixing ratios, reference states and
+  the WENO5 fallback of MP5 and PPM;
 - outputs in a `GlobalSpace` (a node that packs scalar expressions into a
   form of numbers, for equations of scalar unknowns such as Lagrange
   multipliers), and checkpoints of global forms; material coefficients as

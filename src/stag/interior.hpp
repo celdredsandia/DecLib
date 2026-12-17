@@ -657,7 +657,28 @@ public:
     [[nodiscard]] Mat assemble_mixed(const Form& Xdir, const Form& alpha_ref, const Form& c, MatType type,
                                      IxWeights weights = {}) const;
 
+    // The epsilon of EpsilonScale::DomainMean as a function of the form alpha the weights read, for its chain
+    // rule (InteriorProduct::frozen_extrusion()): eps_bc(alpha) = eps s_bc(alpha) + floor per axis b and fiber
+    // component c, s_bc the mean over the pairs of neighbouring cells along b of the squared difference of the
+    // densities of component c (grid_for()).
+    //   epsilon_chain(): true if eps is scaled by the domain mean on pencils, and every output reads one (b, c)
+    //     (one direction per target, as for n-forms);
+    //   epsilon_values(): eps_bc(alpha), as the reconstructions read it;
+    //   epsilon_pairs(): eps (2 / n_b) sum_pairs diff_c(a) diff_c(v) per (b, c), so that the derivative of eps_bc
+    //     at a along v is epsilon_pairs(a, v) and its second derivative along (v, u) epsilon_pairs(v, u);
+    //   epsilon_gradient(): the gradient of v -> epsilon_pairs(a, v)[b][c] in the form space (global vector);
+    //   epsilon_mask(): 1 on the outputs that read eps_bc, 0 elsewhere (the range).
+    using EpsilonTable = Real[3][stag::detail::max_components];
+    [[nodiscard]] bool epsilon_chain() const noexcept;
+    void epsilon_values(const Form& alpha, EpsilonTable& out) const;
+    void epsilon_pairs(const Form& a, const Form& v, EpsilonTable& out) const;
+    void epsilon_gradient(const Form& a, int b, int c, Form& out) const;
+    void epsilon_mask(int b, int c, Form& out) const;
+    [[nodiscard]] int components() const noexcept { return grid_.ncomp; }
+
 private:
+    // The sums over the pairs of epsilon_pairs() (acc[b * mc + c]) and their number per axis (acc[3 * mc + b]).
+    void pair_sums(const Form& a, const Form& v, PetscReal* acc) const;
     // The grid with `range` set from alpha (WENO reconstructions only), and
     // the WENO scales of the carrier and the ratio with a carrier.
     IxGrid grid_for(const Form* alpha) const;

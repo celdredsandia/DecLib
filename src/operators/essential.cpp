@@ -7,13 +7,14 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "detail/petsc.hpp"
 #include "forms/boundary_space_data.hpp"
+#include "operators/frozen_extrusion.hpp"
 
 namespace declib {
 
 namespace {
 
 // diag(mask), with mask 0 on the constrained dofs and 1 elsewhere.
-class BoundaryProjection final : public LinearOperator {
+class BoundaryProjection final : public LinearOperator, public detail::FixedLinear {
 public:
     BoundaryProjection(SpacePtr space, const std::vector<BoundaryRegion>& regions) : space_(std::move(space))
     {

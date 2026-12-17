@@ -655,6 +655,44 @@ TEST(CurvilinearFaceDensity, JacobianIsTheDerivative)
         }
 }
 
+TEST(CurvilinearFaceDensity, NodeDerivativesAreExact)
+{
+    // F / rho_bar as a graph node of (F, rho) on curved maps: exact first and second derivatives, also through
+    // the det J correction of the cell densities.
+    for (bool annular : {false, true})
+        for (bool ext : {false, true}) {
+            if (ext && !annular) continue;
+            const auto M = annular ? annulus_manifold(2, 8, GridMapping::twisted_on_primal(), 3)
+                                   : perturbed_manifold(2, 8, GridMapping::twisted_on_primal(), 3);
+            const std::string what = std::string(annular ? "annulus" : "perturbed") + (ext ? " with exterior values" : "");
+            SCOPED_TRACE(what);
+            const auto [rho, F] = density_and_mass_flux(M, ext);
+            const auto FS = M->space(1, Orientation::Twisted);
+            const auto RS = M->space(2, Orientation::Twisted);
+            const auto w = DensityWeightedVelocity::create(FS, RS, 4);
+            const Expr Fe = Expr::argument(FS, "F"), re = Expr::argument(RS, "rho");
+            const auto G = ComposedOperator::create({(*w)(Fe, re)}, {Fe, re}, "F / rho_bar");
+            EXPECT_EQ(G->derivative_quality(2), DerivativeQuality::Exact);
+            MultiForm x(G->domains()), v(G->domains()), u(G->domains()), wt(G->ranges()), y(G->ranges());
+            x[0] = F.copy();
+            x[1] = rho.copy();
+            G->apply(x, y);
+            const Form want = (*w)(F, rho);
+            EXPECT_LT(test::diff_max(y[0], want), 1e-13 * want.norm_max());
+            for (std::size_t j = 0; j < 2; ++j) {
+                v[j] = test::random_form(G->domain(static_cast<int>(j)));
+                u[j] = test::random_form(G->domain(static_cast<int>(j)));
+                VecPointwiseMult(v[j].global_vec(), v[j].global_vec(), x[j].global_vec());
+                VecPointwiseMult(u[j].global_vec(), u[j].global_vec(), x[j].global_vec());
+            }
+            wt[0] = test::random_form(G->range(0));
+            EXPECT_LT(check_adjoint(*G, x, v, wt), 1e-12);
+            const auto c = check_second_derivative(*G, x, v, u, wt, 1e-3, 6);
+            test::detail::expect_quadratic(c.remainders, 1e-10, "second derivative");
+            EXPECT_LT(c.symmetry, 1e-11);
+        }
+}
+
 TEST(CurvilinearFaceDensity, NeedsAStencilWidthOf3)
 {
     const auto M = perturbed_manifold(2, 8, GridMapping::twisted_on_primal(), 2);

@@ -967,7 +967,15 @@ cores, so entries running side by side would share them.
    against Taylor remainders of its first derivatives, their transposes, the
    declared qualities, the refusal of pairs with the vector field for forms
    with exterior values, the Hessian in the form with them, and a graph of
-   both arguments); the same on block, directional and sector stencils
+   both arguments); with an epsilon scaled by the domain mean (the WENO3
+   and WENO5 presets, Jiang-Shu and Z weights of orders 3 and 5, the smooth
+   TENO5 cutoff; 1D-3D, periodic and bounded, both mappings), the chain rule
+   through it: the qualities, the first derivative in :math:`\omega` and the
+   second derivatives of every pair with :math:`\omega` of each part against
+   Taylor remainders and their transposes, and the interior product's exact
+   Jacobian in the form and second derivatives in :math:`(X, \alpha)` and
+   :math:`(\alpha, \alpha)` (these checks fail with the epsilon held fixed),
+   and the forms of lower degree and the MP clip that keep it fixed; the same on block, directional and sector stencils
    (WENO3 and WENO5 with Jiang-Shu weights on every stencil; on the
    multi-resolution blocks also the smooth and sharp TENO cutoffs and the
    Barth-Jespersen block limiter; not the Z weights, whose
@@ -1019,6 +1027,32 @@ cores, so entries running side by side would share them.
    pair as on pencils, the derivative in the side not zero where the clip
    runs, and the interior product's Jacobians and second derivatives through
    the node.
+``test_lie_lowering.cpp``
+   ``frozen_apply`` of ``LieDerivative::vector_field_jacobian()`` for
+   densities with a velocity and a flux, 0- and 1-forms, momentum with each
+   fiber term and vector 0-forms (centered, upwind, WENO5 with a fixed
+   epsilon and sharp TENO5; 1D and 2D, upwind in 3D; periodic with both
+   mappings, bounded with the twisted one, forms on cut cells skipped), with
+   its transpose and pairing adjoint in one graph: the values against the
+   operator at the point, the declared quality (exact for the centered
+   scheme, piecewise otherwise), Taylor remainders, ``check_adjoint`` and
+   ``check_second_derivative`` in every argument (not for the sharp cutoff).
+   The composites of a bounded Lie–Poisson bracket (:math:`d P K`, its skew
+   part, the gradient fiber with the closed transport), a tracer with a
+   mixing ratio whose carrier is a coefficient, and an operator without its
+   form's expression staying frozen (``Approximate``).
+``test_density_velocity_node.cpp``
+   ``DensityWeightedVelocity`` as a node of :math:`(F, \rho)`: its value
+   against ``apply()`` (exterior values included), the derivative in
+   :math:`\rho` against ``jacobian()``, ``DerivativeQuality::Exact`` at
+   orders 1 and 2, Taylor remainders in both arguments, ``check_adjoint`` and
+   ``check_second_derivative``, for face densities of order 2 and 4 in 1D–3D,
+   both mappings, periodic and bounded grids of every axis layout (the
+   irregular ones take the positional weights), with and without exterior
+   values; the types refused. ``CurvilinearFaceDensity.NodeDerivativesAreExact``
+   in ``test_curvilinear_extrusion.cpp`` does the same on curved maps, and
+   ``Contract.DensityVelocityNode`` and ``Contract.LoweredLieLinearizations``
+   check the Jacobians of both nodes against the contract.
 ``test_velocity_derivative.cpp``
    The derivative of the interior product in the vector field under smooth
    upwind switches (``exact_jacobian_left()``: the switch at every target of
@@ -1589,6 +1623,13 @@ inflow data as a leaf (``with_exterior_values``) of the interior product
 tangent and adjoint graphs with the data parts, requires the output to read
 the data, and runs a Taylor test; a mixing ratio, whose derivative does not
 reach the inflow data, is refused.
+
+``python/tests/test_lie_lowering.py`` checks ``frozen_apply`` of
+``LieDerivative.vector_field_jacobian`` (both fibers, periodic and bounded:
+values, the piecewise quality, ``check_adjoint`` and
+``check_second_derivative``), an operator that stays frozen, and
+``DensityWeightedVelocity`` applied to expressions (orders 2 and 4: values,
+exact qualities, ``check_adjoint`` and ``check_second_derivative``).
 
 ``python/tests/test_composed_functional.py`` checks scalar expressions and
 composed functionals through the Python interface: the leaves against the

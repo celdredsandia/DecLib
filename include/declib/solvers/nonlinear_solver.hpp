@@ -30,7 +30,7 @@ namespace declib {
  * every mode.
  */
 enum class JacobianMode {
-    Auto,             ///< Exact when every node of \f$F\f$ has an exact derivative, FiniteDifference otherwise.
+    Auto,             ///< Exact when every node of \f$F\f$ has an exact derivative (ExactMatrixFree when that Jacobian is dense once assembled, NonlinearOperator::has_dense_jacobian()), FiniteDifference otherwise.
     Exact,            ///< `Amat` = `Pmat` = the exact Jacobian, assembled (Newton).
     ExactMatrixFree,  ///< `Amat` = the exact Jacobian, matrix-free; `Pmat` = the approximate Jacobian, assembled.
     FiniteDifference, ///< `Amat` = finite differences of the residual (`MatCreateSNESMF`); `Pmat` = the approximate Jacobian, assembled (Jacobian-free Newton–Krylov).
