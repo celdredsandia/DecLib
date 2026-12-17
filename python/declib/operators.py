@@ -2499,7 +2499,7 @@ class NonlinearOperator:
         """Whether :meth:`jacobian` couples every degree of freedom, so that it is dense once assembled.
 
         True for an exact Jacobian through a domain-wide quantity (the domain-mean epsilon of the WENO
-        weights); ``"auto"`` Jacobians in :class:`NonlinearProblem` then apply it matrix-free. Defaults to
+        weights); ``"auto"`` Jacobians in :class:`~declib.solvers.NonlinearProblem` then apply it matrix-free. Defaults to
         ``False``. See :cpp:func:`declib::NonlinearOperator::has_dense_jacobian`.
         """
         impl = getattr(self, "_impl", None)
