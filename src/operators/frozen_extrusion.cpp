@@ -14,6 +14,7 @@
 #include <petscmat.h>
 
 #include "declib/core/error.hpp"
+#include "detail/coloring.hpp"
 #include "detail/petsc.hpp"
 #include "stag/interior.hpp"
 
@@ -29,11 +30,12 @@ class AtPoint final : public LinearOperator {
 public:
     using Map = std::function<void(const Inputs&, const Form&, Form&)>;
     using Assemble = std::function<Mat(const Inputs&, MatType)>;
+    using Pattern = std::function<std::shared_ptr<_p_Mat>()>;
     AtPoint(SpacePtr d, SpacePtr r, Inputs x, Map apply, Map transpose, Assemble assemble, Assemble assemble_t,
-            std::string name)
+            std::string name, Pattern pattern = {})
         : d_(std::move(d)), r_(std::move(r)), x_(std::move(x)), apply_(std::move(apply)),
           transpose_(std::move(transpose)), assemble_(std::move(assemble)), assemble_t_(std::move(assemble_t)),
-          name_(std::move(name))
+          name_(std::move(name)), pattern_(std::move(pattern))
     {
     }
     const SpacePtr& domain() const noexcept override { return d_; }
@@ -48,6 +50,15 @@ public:
             DECLIB_PETSC(MatTranspose(t, MAT_INITIAL_MATRIX, &A));
             MatDestroy(&t);
             return A;
+        }
+        // By coloring in the node's dependency pattern (one application per color), checked on a probe; else
+        // column by column.
+        if (pattern_) {
+            if (const auto P = pattern_()) {
+                Mat M = assemble_in_pattern(*this, P.get(), type);
+                if (acts_as(*this, M)) return M;
+                MatDestroy(&M);
+            }
         }
         return LinearOperator::assemble(type);
     }
@@ -70,6 +81,91 @@ private:
     Map apply_, transpose_;
     Assemble assemble_, assemble_t_;
     std::string name_;
+    Pattern pattern_;
+};
+
+// The dependency patterns of the frozen extrusion nodes of one interior product i_X alpha, for assembling the
+// derivatives the kernel has no matrix for by coloring: the rows of its range read the vector field (Pv) and
+// the form (Pf) on the stencils of either upwind side, and every derivative of a part reads its inputs and
+// writes its output through those rows (Psi = <y, E> is a sum over them). The pattern of a map from an input
+// of kind `in` to an output of kind `out` is P_out^T P_in, with P_range the identity. Structural only: formed
+// once, at positive probes with both signs of the velocity.
+enum class Kind { Vector, Form, Range };
+
+class Patterns {
+public:
+    using MatPtr = std::shared_ptr<_p_Mat>;
+    Patterns(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const InteriorKernel> k)
+        : ip_(std::move(ip)), k_(std::move(k))
+    {
+    }
+    // The pattern of the map from `in` to `out` (out x in), or null where the kernel cannot form it.
+    MatPtr map(Kind in, Kind out) const
+    {
+        const auto key = static_cast<std::size_t>(3 * static_cast<int>(in) + static_cast<int>(out));
+        if (tried_[key]) return maps_[key];
+        tried_[key] = true;
+        try {
+            if (out == Kind::Range) {
+                maps_[key] = range_on(in);
+            } else {
+                const MatPtr po = range_on(out);
+                if (!po) return nullptr;
+                Mat P = nullptr;
+                if (in == Kind::Range) {
+                    DECLIB_PETSC(MatTranspose(po.get(), MAT_INITIAL_MATRIX, &P));
+                } else {
+                    const MatPtr pi = range_on(in);
+                    if (!pi) return nullptr;
+                    DECLIB_PETSC(MatTransposeMatMult(po.get(), pi.get(), MAT_INITIAL_MATRIX, PETSC_DEFAULT, &P));
+                }
+                maps_[key] = own(P);
+            }
+        } catch (const std::exception&) {
+            maps_[key] = nullptr;
+        }
+        return maps_[key];
+    }
+
+private:
+    static MatPtr own(Mat M)
+    {
+        return MatPtr(M, [](Mat m) { MatDestroy(&m); });
+    }
+    // Pv or Pf (range x input), the union of both upwind sides; the identity is never needed as a factor.
+    MatPtr range_on(Kind k) const
+    {
+        if (k == Kind::Range) return nullptr;
+        const auto i = static_cast<std::size_t>(k);
+        if (tried_on_[i]) return on_[i];
+        tried_on_[i] = true;
+        const Form a = positive_probe(ip_->right(), 41), xp = positive_probe(ip_->left(), 43);
+        Form xm = xp.copy();
+        xm.scale(-1);
+        Mat A = nullptr, B = nullptr;
+        if (k == Kind::Vector) {
+            A = k_->assemble_in_vector(a, MATAIJ, &xp);
+            B = k_->assemble_in_vector(a, MATAIJ, &xm);
+        } else {
+            A = k_->assemble_in_form(xp, &a, MATAIJ, false, {}, &xp);
+            B = k_->assemble_in_form(xp, &a, MATAIJ, false, {}, &xm);
+        }
+        const PetscErrorCode ierr = MatAXPY(A, 2, B, DIFFERENT_NONZERO_PATTERN);
+        MatDestroy(&B);
+        if (ierr) {
+            MatDestroy(&A);
+            DECLIB_PETSC(ierr);
+        }
+        on_[i] = own(A);
+        return on_[i];
+    }
+
+    std::shared_ptr<const InteriorProduct> ip_;
+    std::shared_ptr<const InteriorKernel> k_;
+    mutable std::array<MatPtr, 9> maps_;
+    mutable std::array<bool, 9> tried_{};
+    mutable std::array<MatPtr, 2> on_;
+    mutable std::array<bool, 2> tried_on_{};
 };
 
 // Input indices: 0 the side s, 1 the weights omega, 2 and 3 the two linear inputs a and b of the part:
@@ -85,8 +181,10 @@ private:
 class FrozenExtrusion final : public NaryOperator {
 public:
     FrozenExtrusion(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const InteriorKernel> k,
-                    FrozenExtrusionPart part, FrozenExtrusionTraits traits)
-        : ip_(std::move(ip)), k_(std::move(k)), part_(part), t_(traits)
+                    FrozenExtrusionPart part, FrozenExtrusionTraits traits,
+                    std::shared_ptr<const Patterns> patterns = nullptr)
+        : ip_(std::move(ip)), k_(std::move(k)), part_(part), t_(traits),
+          pat_(patterns ? std::move(patterns) : std::make_shared<const Patterns>(ip_, k_))
     {
         const SpacePtr &V = ip_->left(), &F = ip_->right(), &R = ip_->range();
         switch (part_) {
@@ -465,7 +563,8 @@ private:
     {
         return std::make_shared<const AtPoint>(in_[static_cast<std::size_t>(s)], out_, std::move(x), std::move(apply),
                                                std::move(transpose), std::move(assemble), std::move(assemble_t),
-                                               "d " + name() + " / d input " + std::to_string(s));
+                                               "d " + name() + " / d input " + std::to_string(s),
+                                               pattern(s));
     }
 
     // The derivative in the linear input s = 2 or 3: the node with the other inputs fixed.
@@ -586,14 +685,26 @@ public:
     {
         FrozenExtrusionTraits t = t_;
         t.approximate_linear = mask;
-        return std::make_shared<const FrozenExtrusion>(ip_, k_, part_, t);
+        return std::make_shared<const FrozenExtrusion>(ip_, k_, part_, t, pat_);
     }
 
 private:
+    // The dependency pattern of the derivative in input s (see Patterns).
+    AtPoint::Pattern pattern(int s) const
+    {
+        static constexpr Kind V = Kind::Vector, F = Kind::Form, R = Kind::Range;
+        static constexpr std::array<std::array<Kind, 4>, 3> in = {{{V, F, V, F}, {V, F, F, R}, {V, F, V, R}}};
+        static constexpr std::array<Kind, 3> out = {R, V, F};
+        const auto p = static_cast<std::size_t>(part_);
+        const Kind ki = in[p][static_cast<std::size_t>(s)], ko = out[p];
+        return [pat = pat_, ki, ko] { return pat->map(ki, ko); };
+    }
+
     std::shared_ptr<const InteriorProduct> ip_;
     std::shared_ptr<const InteriorKernel> k_;
     FrozenExtrusionPart part_;
     FrozenExtrusionTraits t_;
+    std::shared_ptr<const Patterns> pat_;
     std::vector<SpacePtr> in_;
     SpacePtr out_;
 };
@@ -611,8 +722,10 @@ public:
     enum Slot : int { Y = 0, W = 1, B = 2, S = 3, O = 4, R = 5 };
 
     MixingExtrusion(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const InteriorKernel> k,
-                    FrozenExtrusionPart part, FrozenExtrusionTraits traits, bool carrier)
-        : ip_(std::move(ip)), k_(std::move(k)), part_(part), t_(traits), carrier_(carrier)
+                    FrozenExtrusionPart part, FrozenExtrusionTraits traits, bool carrier,
+                    std::shared_ptr<const Patterns> patterns = nullptr)
+        : ip_(std::move(ip)), k_(std::move(k)), part_(part), t_(traits), carrier_(carrier),
+          pat_(patterns ? std::move(patterns) : std::make_shared<const Patterns>(ip_, k_))
     {
         const SpacePtr &V = ip_->left(), &F = ip_->right(), &Rg = ip_->range();
         switch (part_) {
@@ -678,9 +791,15 @@ public:
             l[self->out_slot_] = &c;
             self->run(p, sl, l, {}, z);
         };
+        static constexpr Kind V = Kind::Vector, F = Kind::Form, R = Kind::Range;
+        static constexpr std::array<std::array<Kind, 5>, 3> kin = {{{V, F, V, F, F}, {V, F, F, R, F}, {V, F, V, R, F}}};
+        static constexpr std::array<Kind, 3> kout = {R, V, F};
+        const auto p = static_cast<std::size_t>(part_);
+        const Kind ki = kin[p][static_cast<std::size_t>(s)], ko = kout[p];
         return std::make_shared<const AtPoint>(in_[static_cast<std::size_t>(s)], out_, x, std::move(apply),
                                                std::move(transpose), AtPoint::Assemble{}, AtPoint::Assemble{},
-                                               "d " + name() + " / d input " + std::to_string(s));
+                                               "d " + name() + " / d input " + std::to_string(s),
+                                               [pat = pat_, ki, ko] { return pat->map(ki, ko); });
     }
 
     OpPtr piecewise_derivative(int s, const Inputs& x) const override { return derivative(s, x); }
@@ -737,7 +856,7 @@ public:
     {
         FrozenExtrusionTraits t = t_;
         t.approximate_linear = mask;
-        return std::make_shared<const MixingExtrusion>(ip_, k_, part_, t, carrier_);
+        return std::make_shared<const MixingExtrusion>(ip_, k_, part_, t, carrier_, pat_);
     }
 
 private:
@@ -810,13 +929,339 @@ private:
     std::array<int, 5> slots_{};
     int out_slot_ = Y;
     bool carrier_ = true;
+    std::shared_ptr<const Patterns> pat_;
+};
+
+// The Euclidean pairing of the owned values.
+Scalar owned_dot(const Form& a, const Form& b)
+{
+    Scalar d = 0;
+    DECLIB_PETSC(VecDot(a.global_vec(), b.global_vec(), &d));
+    return d;
+}
+
+// y <- W y (entrywise, owned values).
+void mask_in_place(const Form& W, Form& y) { DECLIB_PETSC(VecPointwiseMult(y.global_vec(), y.global_vec(), W.global_vec())); }
+
+// The frozen extrusion E with the chain rule through an epsilon scaled by the domain mean of omega (input 1),
+// around the node `inner` whose derivatives hold the epsilon fixed (EpsilonChain). Each E_k, the part of E that
+// reads eps_k, is E with the mask M_k on the output (the value) or on what fills input 3 (the transposes, linear
+// in it); sums over k with coefficients c_k are one evaluation with the mask sum_k c_k M_k.
+class EpsilonChainExtrusion final : public NaryOperator {
+public:
+    EpsilonChainExtrusion(NaryPtr inner, std::shared_ptr<const EpsilonChain> chain, FrozenExtrusionPart part)
+        : inner_(std::move(inner)), chain_(std::move(chain)), part_(part)
+    {
+    }
+    const NaryPtr& inner() const noexcept { return inner_; }
+    const std::shared_ptr<const EpsilonChain>& chain() const noexcept { return chain_; }
+    FrozenExtrusionPart part() const noexcept { return part_; }
+
+    int num_inputs() const noexcept override { return inner_->num_inputs(); }
+    const SpacePtr& input(int s) const override { return inner_->input(s); }
+    const SpacePtr& range() const noexcept override { return inner_->range(); }
+    std::string name() const override { return inner_->name(); }
+    void apply(const Inputs& x, Form& y) const override { inner_->apply(x, y); }
+    bool is_linear_in(int s) const noexcept override { return inner_->is_linear_in(s); }
+    bool depends_on(int s) const noexcept override { return inner_->depends_on(s); }
+    bool reads_data(int s) const noexcept override { return inner_->reads_data(s); }
+    bool writes_data() const noexcept override { return inner_->writes_data(); }
+    bool has_data_derivative(int s) const noexcept override { return inner_->has_data_derivative(s); }
+    bool has_exact_derivative(int s) const noexcept override { return inner_->has_exact_derivative(s); }
+    bool has_piecewise_derivative(int s) const noexcept override { return inner_->has_piecewise_derivative(s); }
+    bool has_approximate_derivative(int s) const noexcept override { return inner_->has_approximate_derivative(s); }
+    // The chain term sum_k A_k eps_k' couples every degree of freedom.
+    bool has_dense_derivative(int s) const noexcept override { return s == 1 && depends_on(1); }
+    bool has_second_derivative(int s, int t) const noexcept override { return inner_->has_second_derivative(s, t); }
+
+    OpPtr derivative(int s, const Inputs& x) const override
+    {
+        const OpPtr base = inner_->derivative(s, x);
+        if (s != 1) return base;
+        auto self = std::static_pointer_cast<const EpsilonChainExtrusion>(shared_from_this());
+        // sum_k A_k eps_k'[o], A_k = -E_k,omega[omega] / (2 eps_k), and its transpose sum_k <A_k, c> grad eps_k.
+        auto chain_op = std::make_shared<const AtPoint>(
+            input(1), range(), x,
+            [self](const Inputs& p, const Form& o, Form& y) {
+                const std::vector<Real> e = self->chain_->values(*p[1]), d = self->chain_->pairs(*p[1], o);
+                std::vector<Real> c(e.size());
+                for (std::size_t k = 0; k < e.size(); ++k) c[k] = -d[k] / (2 * e[k]);
+                self->first(c, p, *p[1], y);
+            },
+            [self](const Inputs& p, const Form& cov, Form& z) {
+                const std::vector<Real> e = self->chain_->values(*p[1]);
+                z.fill(0);
+                Form t = self->range()->zeros(), g = self->input(1)->zeros();
+                for (std::size_t k = 0; k < e.size(); ++k) {
+                    self->first(unit(e.size(), k), p, *p[1], t);
+                    self->chain_->gradient(*p[1], k, g);
+                    z.axpy(-owned_dot(t, cov) / (2 * e[k]), g);
+                }
+            },
+            AtPoint::Assemble{}, AtPoint::Assemble{}, "d " + name() + " / d epsilon(omega)");
+        return base + OpPtr(chain_op);
+    }
+    OpPtr piecewise_derivative(int s, const Inputs& x) const override
+    {
+        if (s == 1 && !has_exact_derivative(1) && !has_piecewise_derivative(1))
+            throw TypeError(name() + ": no derivative of the active branch in input 1");
+        return s == 1 ? derivative(1, x) : inner_->piecewise_derivative(s, x);
+    }
+    OpPtr approximate_derivative(int s, const Inputs& x) const override { return inner_->approximate_derivative(s, x); }
+
+    void apply_second_derivative(int s, int t, const Inputs& x, const Form& v, const Form& u, Form& y) const override
+    {
+        inner_->apply_second_derivative(s, t, x, v, u, y);
+        if ((s != 1 && t != 1) || !depends_on(1)) return;
+        const Form& w = *x[1];
+        const std::vector<Real> e = chain_->values(w);
+        const std::size_t K = e.size();
+        Form t1 = range()->zeros();
+        std::vector<Real> c(K);
+        if (s == 1 && t == 1) {
+            const std::vector<Real> dv = chain_->pairs(w, v), du = chain_->pairs(w, u), dd = chain_->pairs(v, u);
+            // sum_k d_k(u) C_k[v] + d_k(v) C_k[u], C_k[o] = -(E_k,w[o] + E_k,ww[w, o]) / (2 e_k).
+            for (std::size_t k = 0; k < K; ++k) c[k] = -du[k] / (2 * e[k]);
+            first(c, x, v, t1), y.axpy(1, t1);
+            second(c, 1, 1, x, w, v, t1), y.axpy(1, t1);
+            for (std::size_t k = 0; k < K; ++k) c[k] = -dv[k] / (2 * e[k]);
+            first(c, x, u, t1), y.axpy(1, t1);
+            second(c, 1, 1, x, w, u, t1), y.axpy(1, t1);
+            // sum_k d_k(v) d_k(u) D_k + A_k eps_k''[v, u], D_k = (3 E_k,w[w] + E_k,ww[w, w]) / (4 e_k^2),
+            // A_k = -E_k,w[w] / (2 e_k).
+            for (std::size_t k = 0; k < K; ++k) c[k] = 3 * dv[k] * du[k] / (4 * e[k] * e[k]) - dd[k] / (2 * e[k]);
+            first(c, x, w, t1), y.axpy(1, t1);
+            for (std::size_t k = 0; k < K; ++k) c[k] = dv[k] * du[k] / (4 * e[k] * e[k]);
+            second(c, 1, 1, x, w, w, t1), y.axpy(1, t1);
+            return;
+        }
+        // One direction o in omega, l in input r: sum_k B_k[l] d_k(o), B_k[l] = -E_k,wr[w, l] / (2 e_k).
+        const Form& o = s == 1 ? v : u;
+        const Form& l = s == 1 ? u : v;
+        const int r = s == 1 ? t : s;
+        if (!depends_on(r)) return;
+        const std::vector<Real> d = chain_->pairs(w, o);
+        for (std::size_t k = 0; k < K; ++k) c[k] = -d[k] / (2 * e[k]);
+        second(c, 1, r, x, w, l, t1);
+        y.axpy(1, t1);
+    }
+
+    void apply_second_derivative_transpose(int s, int t, const Inputs& x, const Form& v, const Form& w,
+                                           Form& z) const override
+    {
+        inner_->apply_second_derivative_transpose(s, t, x, v, w, z);
+        if ((s != 1 && t != 1) || !depends_on(1)) return;
+        const Form& om = *x[1];
+        const std::vector<Real> e = chain_->values(om);
+        const std::size_t K = e.size();
+        Form t1 = range()->zeros(), g = input(1)->zeros();
+        std::vector<Real> c(K);
+        if (s == 1 && t == 1) {
+            const std::vector<Real> dv = chain_->pairs(om, v);
+            // sum_k d_k(v) C_k^T w.
+            for (std::size_t k = 0; k < K; ++k) c[k] = -dv[k] / (2 * e[k]);
+            Form zt = input(1)->zeros();
+            first_transpose(c, x, w, zt), z.axpy(1, zt);
+            second_transpose(c, 1, 1, x, om, w, zt), z.axpy(1, zt);
+            // sum_k (<C_k[v], w> + <D_k, w> d_k(v)) grad eps_k + <A_k, w> grad_u eps_k''[v, u].
+            for (std::size_t k = 0; k < K; ++k) {
+                const std::vector<Real> uk = unit(K, k);
+                first(uk, x, om, t1);
+                const Scalar p = owned_dot(t1, w);
+                second(uk, 1, 1, x, om, om, t1);
+                const Scalar q = owned_dot(t1, w);
+                first(uk, x, v, t1);
+                const Scalar rr = owned_dot(t1, w);
+                second(uk, 1, 1, x, om, v, t1);
+                const Scalar ss = owned_dot(t1, w);
+                chain_->gradient(om, k, g);
+                z.axpy(-(rr + ss) / (2 * e[k]) + (3 * p + q) * dv[k] / (4 * e[k] * e[k]), g);
+                chain_->gradient(v, k, g);
+                z.axpy(-p / (2 * e[k]), g);
+            }
+            return;
+        }
+        if (s == 1) {
+            // v in omega, z in input t: sum_k d_k(v) B_k^T w.
+            if (!depends_on(t)) return;
+            const std::vector<Real> dv = chain_->pairs(om, v);
+            for (std::size_t k = 0; k < K; ++k) c[k] = -dv[k] / (2 * e[k]);
+            Form zt = input(t)->zeros();
+            second_transpose(c, 1, t, x, om, w, zt);
+            z.axpy(1, zt);
+            return;
+        }
+        // v in input s, z in omega: sum_k <B_k[v], w> grad eps_k.
+        if (!depends_on(s)) return;
+        for (std::size_t k = 0; k < K; ++k) {
+            second(unit(K, k), 1, s, x, om, v, t1);
+            chain_->gradient(om, k, g);
+            z.axpy(-owned_dot(t1, w) / (2 * e[k]), g);
+        }
+    }
+
+    std::shared_ptr<const EpsilonChainExtrusion> with_inner(NaryPtr inner) const
+    {
+        return std::make_shared<const EpsilonChainExtrusion>(std::move(inner), chain_, part_);
+    }
+
+private:
+    static std::vector<Real> unit(std::size_t n, std::size_t k)
+    {
+        std::vector<Real> u(n, Real(0));
+        u[k] = 1;
+        return u;
+    }
+    bool value() const noexcept { return part_ == FrozenExtrusionPart::Value; }
+    // x with input 3 masked by W (the transposes).
+    static Inputs masked_point(const Form& W, const Inputs& x, Form& tmp)
+    {
+        tmp = x[3]->copy();
+        tmp.clear_data();
+        mask_in_place(W, tmp);
+        Inputs m = x;
+        m[3] = &tmp;
+        return m;
+    }
+    // sum_k c_k E_k,omega[o].
+    void first(const std::vector<Real>& c, const Inputs& x, const Form& o, Form& y) const
+    {
+        Form W = chain_->space()->zeros();
+        chain_->combine(c, W);
+        if (value()) {
+            inner_->derivative(1, x)->apply(o, y);
+            y.clear_data();
+            mask_in_place(W, y);
+            return;
+        }
+        Form tmp = chain_->space()->zeros();
+        inner_->derivative(1, masked_point(W, x, tmp))->apply(o, y);
+    }
+    // Its transpose: the covector cov of the output, into omega.
+    void first_transpose(const std::vector<Real>& c, const Inputs& x, const Form& cov, Form& z) const
+    {
+        Form W = chain_->space()->zeros();
+        chain_->combine(c, W);
+        if (value()) {
+            Form cm = cov.copy();
+            cm.clear_data();
+            mask_in_place(W, cm);
+            inner_->derivative(1, x)->apply_transpose(cm, z);
+            return;
+        }
+        Form tmp = chain_->space()->zeros();
+        inner_->derivative(1, masked_point(W, x, tmp))->apply_transpose(cov, z);
+    }
+    // sum_k c_k (E_k)_st[a, b].
+    void second(const std::vector<Real>& c, int s, int t, const Inputs& x, const Form& a, const Form& b,
+                Form& y) const
+    {
+        Form W = chain_->space()->zeros();
+        chain_->combine(c, W);
+        if (value()) {
+            inner_->apply_second_derivative(s, t, x, a, b, y);
+            y.clear_data();
+            mask_in_place(W, y);
+            return;
+        }
+        Form tmp = chain_->space()->zeros();
+        if (s == 3 || t == 3) {
+            tmp = (s == 3 ? a : b).copy();
+            tmp.clear_data();
+            mask_in_place(W, tmp);
+            inner_->apply_second_derivative(s, t, x, s == 3 ? tmp : a, t == 3 ? tmp : b, y);
+            return;
+        }
+        inner_->apply_second_derivative(s, t, masked_point(W, x, tmp), a, b, y);
+    }
+    // sum_k c_k of the transposed second derivative: a in input s, the covector cov, z in input t.
+    void second_transpose(const std::vector<Real>& c, int s, int t, const Inputs& x, const Form& a,
+                          const Form& cov, Form& z) const
+    {
+        Form W = chain_->space()->zeros();
+        chain_->combine(c, W);
+        if (value()) {
+            Form cm = cov.copy();
+            cm.clear_data();
+            mask_in_place(W, cm);
+            inner_->apply_second_derivative_transpose(s, t, x, a, cm, z);
+            return;
+        }
+        Form tmp = chain_->space()->zeros();
+        if (s == 3) {
+            tmp = a.copy();
+            tmp.clear_data();
+            mask_in_place(W, tmp);
+            inner_->apply_second_derivative_transpose(s, t, x, tmp, cov, z);
+            return;
+        }
+        if (t == 3) {
+            inner_->apply_second_derivative_transpose(s, t, x, a, cov, z);
+            z.clear_data();
+            mask_in_place(W, z);
+            return;
+        }
+        inner_->apply_second_derivative_transpose(s, t, masked_point(W, x, tmp), a, cov, z);
+    }
+
+    NaryPtr inner_;
+    std::shared_ptr<const EpsilonChain> chain_;
+    FrozenExtrusionPart part_;
 };
 
 } // namespace
 
+EpsilonChain::EpsilonChain(std::shared_ptr<const InteriorKernel> kernel, const SpacePtr& range)
+    : kernel_(std::move(kernel)), space_(range)
+{
+    const int nc = kernel_->components();
+    for (int b = 0; b < 3; ++b)
+        for (int c = 0; c < nc; ++c) {
+            Form m = range->zeros();
+            kernel_->epsilon_mask(b, c, m);
+            PetscReal mx = 0;
+            DECLIB_PETSC(VecNorm(m.global_vec(), NORM_INFINITY, &mx));
+            if (mx == 0) continue;
+            keys_.emplace_back(b, c);
+            masks_.push_back(std::move(m));
+        }
+}
+
+std::vector<Real> EpsilonChain::values(const Form& omega) const
+{
+    InteriorKernel::EpsilonTable t{};
+    kernel_->epsilon_values(omega, t);
+    std::vector<Real> e;
+    for (const auto& [b, c] : keys_) e.push_back(t[b][c]);
+    return e;
+}
+
+std::vector<Real> EpsilonChain::pairs(const Form& a, const Form& v) const
+{
+    InteriorKernel::EpsilonTable t{};
+    kernel_->epsilon_pairs(a, v, t);
+    std::vector<Real> d;
+    for (const auto& [b, c] : keys_) d.push_back(t[b][c]);
+    return d;
+}
+
+void EpsilonChain::gradient(const Form& a, std::size_t k, Form& out) const
+{
+    kernel_->epsilon_gradient(a, keys_.at(k).first, keys_.at(k).second, out);
+}
+
+void EpsilonChain::combine(const std::vector<Real>& c, Form& out) const
+{
+    out.fill(0);
+    for (std::size_t k = 0; k < keys_.size(); ++k)
+        if (c[k] != 0) out.axpy(c[k], masks_[k]);
+}
+
 NaryPtr with_approximate_linear(const NaryPtr& E, unsigned mask)
 {
     if (const auto* m = dynamic_cast<const MixingExtrusion*>(E.get())) return m->with_mask(mask);
+    if (const auto* c = dynamic_cast<const EpsilonChainExtrusion*>(E.get()))
+        return c->with_inner(with_approximate_linear(c->inner(), mask));
     const auto* f = dynamic_cast<const FrozenExtrusion*>(E.get());
     if (!f) throw Error("with_approximate_linear: not a frozen extrusion node");
     return f->with_mask(mask);
@@ -831,7 +1276,11 @@ NaryPtr make_limited_extrusion(std::shared_ptr<const InteriorProduct> ip, std::s
 NaryPtr make_frozen_extrusion(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const InteriorKernel> kernel,
                               FrozenExtrusionPart part, FrozenExtrusionTraits traits)
 {
-    return std::make_shared<const FrozenExtrusion>(std::move(ip), std::move(kernel), part, traits);
+    if (!traits.epsilon_chain)
+        return std::make_shared<const FrozenExtrusion>(std::move(ip), std::move(kernel), part, traits);
+    auto chain = std::make_shared<const EpsilonChain>(kernel, ip->range());
+    NaryPtr inner = std::make_shared<const FrozenExtrusion>(std::move(ip), std::move(kernel), part, traits);
+    return std::make_shared<const EpsilonChainExtrusion>(std::move(inner), std::move(chain), part);
 }
 
 } // namespace declib::detail

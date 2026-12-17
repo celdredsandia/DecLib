@@ -579,6 +579,15 @@ class ComposedOperator:
         """Whether every node that depends on an argument has an exact derivative."""
         return self._impl.has_exact_jacobian()
 
+    @property
+    def has_dense_jacobian(self) -> bool:
+        """Whether a node has an exact derivative that is dense once assembled.
+
+        The approximate linearization keeps the approximate derivative of such nodes, so it stays sparse.
+        See :cpp:func:`declib::ComposedOperator::has_dense_jacobian`.
+        """
+        return self._impl.has_dense_jacobian()
+
     def apply(self, x: Form | Sequence[Form] | MultiForm, y: Form | MultiForm) -> None:
         """Compute :math:`y = G(x_0, x_1, \\dots)`.
 

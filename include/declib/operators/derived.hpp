@@ -604,6 +604,10 @@ public:
     ///        not change it, unless a limiter reads it (FaceBound with an offset reference, bounds of a ratio
     ///        reference): false.
     [[nodiscard]] bool has_exact_jacobian() const noexcept override;
+    /// @brief True when the exact or active-branch Jacobian is dense once assembled (an interior product with
+    ///        the domain-mean epsilon, InteriorProduct::has_dense_jacobian_right()); approximate_jacobian()
+    ///        stays sparse.
+    [[nodiscard]] bool has_dense_jacobian() const noexcept override;
     /// @brief The Picard linearization at @p alpha (reconstruction frozen at @p alpha), also when jacobian() is
     ///        exact: the cheaper operator for Picard iterations and preconditioners. Holds @p alpha by reference.
     [[nodiscard]] OpPtr approximate_jacobian(const Form& alpha) const override;

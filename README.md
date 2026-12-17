@@ -180,8 +180,9 @@ Implemented and tested on CPU (OpenMP backend):
   (`LieDerivative`, nonlinear for WENO, with the exact Jacobian for the
   differentiable rules on pencils and block stencils (fixed epsilon,
   smooth TENO cutoff; forward-mode differentiation of the reconstruction,
-  `InteriorProduct::derivative_in_form`) and the Picard linearization
-  otherwise;
+  `InteriorProduct::derivative_in_form`; on n-forms also the domain-mean
+  epsilon of the WENO3 and WENO5 presets, through its chain rule) and the
+  Picard linearization otherwise;
   `lie_derivative` as a linear operator for centered and upwind). The vector field is a flux (a twisted
   (n−1)-form) or a straight vector-valued 0-form, interpolated at order 2, 4
   or 6 (order 6 with a sixth-order product on pencils without face bounds), so WENO3 and WENO5

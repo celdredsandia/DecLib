@@ -310,7 +310,10 @@ void NonlinearProblem::set_jacobian(JacobianMode mode)
 JacobianMode NonlinearProblem::resolved_jacobian_mode() const noexcept
 {
     if (mode_ != JacobianMode::Auto) return mode_;
-    return G_->has_exact_jacobian() ? JacobianMode::Exact : JacobianMode::FiniteDifference;
+    if (!G_->has_exact_jacobian()) return JacobianMode::FiniteDifference;
+    // A dense exact Jacobian (a domain-wide dependence) is applied matrix-free, preconditioned by the sparse
+    // approximate one.
+    return G_->has_dense_jacobian() ? JacobianMode::ExactMatrixFree : JacobianMode::Exact;
 }
 
 void NonlinearProblem::set_preconditioner(OpPtr P)

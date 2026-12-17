@@ -938,7 +938,15 @@ cores, so entries running side by side would share them.
    against Taylor remainders of its first derivatives, their transposes, the
    declared qualities, the refusal of pairs with the vector field for forms
    with exterior values, the Hessian in the form with them, and a graph of
-   both arguments); the same on block, directional and sector stencils
+   both arguments); with an epsilon scaled by the domain mean (the WENO3
+   and WENO5 presets, Jiang-Shu and Z weights of orders 3 and 5, the smooth
+   TENO5 cutoff; 1D-3D, periodic and bounded, both mappings), the chain rule
+   through it: the qualities, the first derivative in :math:`\omega` and the
+   second derivatives of every pair with :math:`\omega` of each part against
+   Taylor remainders and their transposes, and the interior product's exact
+   Jacobian in the form and second derivatives in :math:`(X, \alpha)` and
+   :math:`(\alpha, \alpha)` (these checks fail with the epsilon held fixed),
+   and the forms of lower degree and the MP clip that keep it fixed; the same on block, directional and sector stencils
    (WENO3 and WENO5 with Jiang-Shu weights on every stencil; on the
    multi-resolution blocks also the smooth and sharp TENO cutoffs and the
    Barth-Jespersen block limiter; not the Z weights, whose

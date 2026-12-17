@@ -5942,6 +5942,180 @@ IxGrid InteriorKernel::grid_for(const Form* alpha) const
     return g;
 }
 
+bool InteriorKernel::epsilon_chain() const noexcept
+{
+    if (grid_.kind < ReconWeno3 || grid_.eps_fixed || grid_.block) return false;
+    for (const auto& grp : groups_)
+        if (grp.ndir != 1) return false;
+    return true;
+}
+
+void InteriorKernel::epsilon_values(const Form& alpha, EpsilonTable& out) const
+{
+    const IxGrid g = grid_for(&alpha);
+    for (int b = 0; b < 3; ++b)
+        for (int c = 0; c < stag::detail::max_components; ++c)
+            out[b][c] = c < g.ncomp ? PetscRealPart(g.eps * g.scale[b][c] + eps_floor) : Real(0);
+}
+
+void InteriorKernel::pair_sums(const Form& af, const Form& vf, PetscReal* acc) const
+{
+    const IxGrid g = grid_;
+    using ConstView = Kokkos::View<const PetscScalar*, MemSpace>;
+    ConstView a, v, ma, ind;
+    Vec aloc = af.local_vec(), vloc = vf.local_vec();
+    DECLIB_PETSC(VecGetKokkosView(aloc, &a));
+    DECLIB_PETSC(VecGetKokkosView(vloc, &v));
+    DECLIB_PETSC(VecGetKokkosView(ma_, &ma));
+    Vec iloc = ind_ ? ind_.get() : nullptr;
+    if (iloc) DECLIB_PETSC(VecGetKokkosView(iloc, &ind));
+    const bool phys = iloc != nullptr;
+    constexpr int mc = stag::detail::max_components;
+    for (int i = 0; i < 3 * mc + 3; ++i) acc[i] = 0;
+    for (const auto& grp : groups_)
+        for (int dd = 0; dd < grp.ndir; ++dd) {
+            const IxDir d = grp.dirs[dd];
+            const stag::detail::Box box = owned_box(adm_, d.a_mask);
+            if (box.size() == 0) continue;
+            Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
+                                                                     {box.hi[0], box.hi[1], box.hi[2]});
+            const bool along = (d.a_mask >> d.b) & 1u;
+            for (int c = 0; c < g.ncomp; ++c) {
+                PetscReal sum = 0, cnt = 0;
+                const int slot = d.a_slot[c];
+                Kokkos::parallel_reduce(
+                    "declib::interior_scale_pairs", policy,
+                    KOKKOS_LAMBDA(int i, int j, int k, PetscReal& s, PetscReal& n) {
+                        int p[3] = {i, j, k};
+                        int q[3] = {i, j, k};
+                        ++q[d.b];
+                        if (!in_box(g.al, q) || !full_index(g, d.b, p[d.b], along, d.alpha_dual != 0) ||
+                            !full_index(g, d.b, q[d.b], along, d.alpha_dual != 0))
+                            return;
+                        const PetscInt aq = g.al.index(q[0], q[1], q[2], slot), ap = g.al.index(p[0], p[1], p[2], slot);
+                        Scalar ip = Scalar(1) / ma(g.mal.index(p[0], p[1], p[2], d.ma_slot));
+                        Scalar iq = Scalar(1) / ma(g.mal.index(q[0], q[1], q[2], d.ma_slot));
+                        if (phys) {
+                            ip *= ind(ap);
+                            iq *= ind(aq);
+                        }
+                        s += PetscRealPart((a(aq) * iq - a(ap) * ip) * (v(aq) * iq - v(ap) * ip));
+                        n += 1;
+                    },
+                    sum, cnt);
+                acc[d.b * mc + c] += sum;
+                if (c == 0) acc[3 * mc + d.b] += cnt;
+            }
+        }
+    DECLIB_PETSC(VecRestoreKokkosView(aloc, &a));
+    DECLIB_PETSC(VecRestoreKokkosView(vloc, &v));
+    DECLIB_PETSC(VecRestoreKokkosView(ma_, &ma));
+    if (iloc) DECLIB_PETSC(VecRestoreKokkosView(iloc, &ind));
+    MPI_Comm comm;
+    DECLIB_PETSC(PetscObjectGetComm(reinterpret_cast<PetscObject>(adm_), &comm));
+    if (MPI_Allreduce(MPI_IN_PLACE, acc, 3 * mc + 3, MPIU_REAL, MPI_SUM, comm) != MPI_SUCCESS)
+        throw Error("interior product: MPI_Allreduce failed");
+}
+
+void InteriorKernel::epsilon_pairs(const Form& a, const Form& v, EpsilonTable& out) const
+{
+    constexpr int mc = stag::detail::max_components;
+    PetscReal acc[3 * mc + 3];
+    pair_sums(a, v, acc);
+    for (int b = 0; b < 3; ++b) {
+        const PetscReal cnt = acc[3 * mc + b];
+        for (int c = 0; c < mc; ++c)
+            out[b][c] = cnt > 0 && c < grid_.ncomp ? Real(grid_.eps * 2 * acc[b * mc + c] / cnt) : Real(0);
+    }
+}
+
+void InteriorKernel::epsilon_gradient(const Form& af, int bb, int cc, Form& out) const
+{
+    // The number of pairs along bb, then the scatter of eps (2 / n) diff(a) (e_q iq - e_p ip).
+    constexpr int mc = stag::detail::max_components;
+    PetscReal acc[3 * mc + 3];
+    pair_sums(af, af, acc);
+    const PetscReal cnt = acc[3 * mc + bb];
+    out.fill(0);
+    if (!(cnt > 0)) return;
+    const Scalar f = Scalar(grid_.eps * 2 / cnt);
+    const IxGrid g = grid_;
+    using ConstView = Kokkos::View<const PetscScalar*, MemSpace>;
+    ConstView a, ma, ind;
+    Kokkos::View<PetscScalar*, MemSpace> to;
+    Vec aloc = af.local_vec(), yl;
+    DECLIB_PETSC(DMGetLocalVector(adm_, &yl));
+    DECLIB_PETSC(VecSet(yl, 0));
+    DECLIB_PETSC(VecGetKokkosView(aloc, &a));
+    DECLIB_PETSC(VecGetKokkosView(ma_, &ma));
+    DECLIB_PETSC(VecGetKokkosView(yl, &to));
+    Vec iloc = ind_ ? ind_.get() : nullptr;
+    if (iloc) DECLIB_PETSC(VecGetKokkosView(iloc, &ind));
+    const bool phys = iloc != nullptr;
+    for (const auto& grp : groups_)
+        for (int dd = 0; dd < grp.ndir; ++dd) {
+            const IxDir d = grp.dirs[dd];
+            if (d.b != bb || cc >= g.ncomp) continue;
+            const stag::detail::Box box = owned_box(adm_, d.a_mask);
+            if (box.size() == 0) continue;
+            Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
+                                                                     {box.hi[0], box.hi[1], box.hi[2]});
+            const bool along = (d.a_mask >> d.b) & 1u;
+            const int slot = d.a_slot[cc];
+            Kokkos::parallel_for(
+                "declib::interior_scale_gradient", policy, KOKKOS_LAMBDA(int i, int j, int k) {
+                    int p[3] = {i, j, k};
+                    int q[3] = {i, j, k};
+                    ++q[d.b];
+                    if (!in_box(g.al, q) || !full_index(g, d.b, p[d.b], along, d.alpha_dual != 0) ||
+                        !full_index(g, d.b, q[d.b], along, d.alpha_dual != 0))
+                        return;
+                    const PetscInt aq = g.al.index(q[0], q[1], q[2], slot), ap = g.al.index(p[0], p[1], p[2], slot);
+                    Scalar ip = Scalar(1) / ma(g.mal.index(p[0], p[1], p[2], d.ma_slot));
+                    Scalar iq = Scalar(1) / ma(g.mal.index(q[0], q[1], q[2], d.ma_slot));
+                    if (phys) {
+                        ip *= ind(ap);
+                        iq *= ind(aq);
+                    }
+                    const Scalar diff = f * (a(aq) * iq - a(ap) * ip);
+                    Kokkos::atomic_add(&to(aq), diff * iq);
+                    Kokkos::atomic_add(&to(ap), -diff * ip);
+                });
+        }
+    Kokkos::fence();
+    DECLIB_PETSC(VecRestoreKokkosView(aloc, &a));
+    DECLIB_PETSC(VecRestoreKokkosView(ma_, &ma));
+    DECLIB_PETSC(VecRestoreKokkosView(yl, &to));
+    if (iloc) DECLIB_PETSC(VecRestoreKokkosView(iloc, &ind));
+    DECLIB_PETSC(DMLocalToGlobal(adm_, yl, ADD_VALUES, out.global_vec()));
+    DECLIB_PETSC(DMRestoreLocalVector(adm_, &yl));
+}
+
+void InteriorKernel::epsilon_mask(int bb, int cc, Form& out) const
+{
+    const IxGrid g = grid_;
+    Vec yloc;
+    DECLIB_PETSC(DMGetLocalVector(tdm_, &yloc));
+    DECLIB_PETSC(VecSet(yloc, 0));
+    Kokkos::View<PetscScalar*, MemSpace> y;
+    DECLIB_PETSC(VecGetKokkosView(yloc, &y));
+    for (const auto& grp : groups_) {
+        if (grp.ndir != 1 || grp.dirs[0].b != bb || cc >= g.ncomp) continue;
+        const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
+        if (box.size() == 0) continue;
+        Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
+                                                                 {box.hi[0], box.hi[1], box.hi[2]});
+        const int slot = grp.out_slot[cc];
+        Kokkos::parallel_for(
+            "declib::interior_epsilon_mask", policy,
+            KOKKOS_LAMBDA(int i, int j, int k) { y(g.tl.index(i, j, k, slot)) = 1; });
+    }
+    Kokkos::fence();
+    DECLIB_PETSC(VecRestoreKokkosView(yloc, &y));
+    DECLIB_PETSC(DMLocalToGlobal(tdm_, yloc, INSERT_VALUES, out.global_vec()));
+    DECLIB_PETSC(DMRestoreLocalVector(tdm_, &yloc));
+}
+
 void InteriorKernel::apply(const Form& X, const Form& alpha, Form& out, bool x_exterior, bool alpha_exterior,
                            bool exterior_layout) const
 {

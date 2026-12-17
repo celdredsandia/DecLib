@@ -952,11 +952,12 @@ transpose that needs a direct kernel). Left:
   of `k < n` forms and the adjoint interior product, in the second
   derivatives of the interior product in pairs with the vector field, and
   in the lowering of linearizations to the frozen extrusion node;
-- the derivative of an epsilon of `EpsilonScale::DomainMean` (the WENO3
-  and WENO5 presets, every rule of order 3, block stencils): a rank-one
-  term per axis and component, the gradient of the domain mean of squared
-  differences times the derivative of the face values in epsilon (which
-  the kernel does not compute yet);
+- the derivative of an epsilon of `EpsilonScale::DomainMean` where its
+  chain rule (Euler's relation, one epsilon per output) does not run:
+  forms of degree below `n` (each target sums directions with their own
+  epsilons; the kernel would need the output split per direction), block
+  stencils, the MP clip, THINC-BVD, mixing ratios, reference states and
+  the WENO5 fallback of MP5 and PPM;
 - outputs in a `GlobalSpace` (a node that packs scalar expressions into a
   form of numbers, for equations of scalar unknowns such as Lagrange
   multipliers), and checkpoints of global forms; material coefficients as

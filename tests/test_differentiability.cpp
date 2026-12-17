@@ -178,8 +178,12 @@ TEST(Differentiability, InteriorProducts)
               Q::Exact);
     for (const char* s : {"teno:5:eps=1e-6", "limited:mc", "weno:5:z:bvd:eps=1e-6"})
         EXPECT_EQ(InteriorProduct::create(XS, V, spec_scheme(s))->differentiability(1), Q::Piecewise) << s;
-    // An epsilon scaled by the domain mean is held fixed: not the derivative of a branch.
-    for (const char* s : {"mp5", "ppm", "weno5"}) {
+    // An epsilon scaled by the domain mean: its chain rule for the smooth rules (n-forms), held fixed (not the
+    // derivative of a branch) for the limited ones, which read it in their WENO5 fallback.
+    EXPECT_EQ(InteriorProduct::create(XS, V, spec_scheme("weno5"))->differentiability(1), Q::Exact);
+    EXPECT_EQ(InteriorProduct::create(XS, M->space(1, Orientation::Straight), spec_scheme("weno5"))->differentiability(1),
+              Q::Approximate);
+    for (const char* s : {"mp5", "ppm"}) {
         EXPECT_EQ(InteriorProduct::create(XS, V, spec_scheme(s))->differentiability(1), Q::Approximate) << s;
         EXPECT_EQ(InteriorProduct::create(XS, V, spec_scheme(s, true))->differentiability(1), Q::Piecewise) << s;
     }
@@ -760,12 +764,12 @@ TEST(Differentiability, CompositeOperatorSecondDerivatives)
                 expect_second_derivative(*G, probe(*G, {&a}), Linearization::Exact, "graph through L");
             }
             // The nonlinear weights: second derivatives of the weights through the interior products'
-            // frozen extrusion nodes; an epsilon scaled by the domain mean has none.
+            // frozen extrusion nodes, also through an epsilon scaled by the domain mean.
             const auto W = LieDerivative::create(X, V, spec_scheme("weno:5:jiang_shu:eps=1e-6"));
             EXPECT_TRUE(W->has_second_derivative());
             EXPECT_EQ(W->differentiability(2), DerivativeQuality::Exact);
             EXPECT_EQ(LieDerivative::create(X, V, spec_scheme("weno5"))->differentiability(2),
-                      DerivativeQuality::Approximate);
+                      DerivativeQuality::Exact);
             for (const char* spec : {"weno:5:jiang_shu:eps=1e-2", "weno:5:z:eps=1e-2"}) {
                 const auto Z = LieDerivative::create(X, V, spec_scheme(spec));
                 ASSERT_TRUE(Z->has_second_derivative()) << spec;

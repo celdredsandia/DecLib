@@ -1350,6 +1350,9 @@ public:
     ///        no mixing ratio is set (a ratio reference with an unbounded MixingRatio is fine) and no limiter
     ///        reads a reference state: exact_jacobian_right() is then derivative_in_form().
     [[nodiscard]] bool has_exact_jacobian_right() const noexcept override;
+    /// @brief True when exact_jacobian_right() carries the chain rule through the domain-mean epsilon of the
+    ///        weights (EpsilonScale::DomainMean): a rank-K term that couples every degree of freedom.
+    [[nodiscard]] bool has_dense_jacobian_right() const noexcept override;
     /// @brief derivative_in_form(X, alpha) (fix_left(X) for schemes linear in the form without a reference).
     ///        @throws TypeError if has_exact_jacobian_right() is false.
     [[nodiscard]] OpPtr exact_jacobian_right(const Form& X, const Form& alpha) const override;
@@ -1482,6 +1485,10 @@ private:
     [[nodiscard]] bool limited_derivative(int s) const noexcept;
     // True for a face bound on block stencils with a nonlinear scheme.
     [[nodiscard]] bool block_bound() const noexcept;
+    // True if the derivatives in the form carry the chain rule through an epsilon scaled by the domain mean of the
+    // form (smooth weights on pencils, every output reading one epsilon: n-forms; no mixing ratio, reference state
+    // or face bound).
+    [[nodiscard]] bool epsilon_chain() const noexcept;
     // fix_right(alpha), at the vector field X when it has exterior values (the velocity stencils that read them).
     [[nodiscard]] OpPtr fix_right_at(const Form& alpha, const Form* X) const;
     InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,

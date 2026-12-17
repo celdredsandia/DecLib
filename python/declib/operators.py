@@ -2407,11 +2407,25 @@ class InteriorProduct(BilinearOperator):
 
     @property
     def has_exact_jacobian_right(self) -> bool:
-        """Whether the scheme is differentiable in the form (and no ``carrier`` is set).
+        """Whether the derivative in the form is exact.
+
+        True for a scheme differentiable in the form, and for the smooth rules on :math:`n`-forms with an
+        epsilon scaled by the domain mean (through its chain rule); false with a mixing ratio (other than that
+        of an unbounded ratio reference) or a limiter that reads the reference.
 
         See :cpp:func:`declib::InteriorProduct::has_exact_jacobian_right`.
         """
-        return self.scheme.is_differentiable_in_form and self._carrier is None
+        return self._impl.has_exact_jacobian_right()
+
+    @property
+    def has_dense_jacobian_right(self) -> bool:
+        """Whether the exact derivative in the form couples every degree of freedom.
+
+        True when it carries the chain rule through an epsilon scaled by the domain mean (a rank-K term):
+        assembled, it is a dense matrix, so the approximate linearization of a graph keeps the frozen
+        weights for this product. See :cpp:func:`declib::InteriorProduct::has_dense_jacobian_right`.
+        """
+        return self._impl.has_dense_jacobian_right()
 
     def linearization_lift(self, X: Form, alpha: Form) -> Form:
         """``apply(X, alpha)`` minus ``linearization(X, alpha)`` applied to ``alpha``: the constant part.
@@ -2479,6 +2493,19 @@ class NonlinearOperator:
         if impl is not None and hasattr(impl, "has_piecewise_jacobian"):
             return impl.has_piecewise_jacobian()
         return self.has_exact_jacobian
+
+    @property
+    def has_dense_jacobian(self) -> bool:
+        """Whether :meth:`jacobian` couples every degree of freedom, so that it is dense once assembled.
+
+        True for an exact Jacobian through a domain-wide quantity (the domain-mean epsilon of the WENO
+        weights); ``"auto"`` Jacobians in :class:`~declib.solvers.NonlinearProblem` then apply it matrix-free. Defaults to
+        ``False``. See :cpp:func:`declib::NonlinearOperator::has_dense_jacobian`.
+        """
+        impl = getattr(self, "_impl", None)
+        if impl is not None and hasattr(impl, "has_dense_jacobian"):
+            return impl.has_dense_jacobian()
+        return False
 
     def piecewise_jacobian(self, x: Form) -> LinearOperator:
         """The exact Jacobian where there is one, else the derivative of the active branch (``kind="piecewise"``).

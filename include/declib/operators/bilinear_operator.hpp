@@ -152,6 +152,17 @@ public:
     [[nodiscard]] virtual bool has_piecewise_jacobian_right() const noexcept { return has_exact_jacobian_right(); }
 
     /**
+     * @brief True when exact_jacobian_left() couples every degree of freedom
+     *        (a dependence on a domain-wide quantity), so that it is dense
+     *        once assembled. Linearization::Approximate then keeps
+     *        approximate_jacobian_left(). The default is false.
+     */
+    [[nodiscard]] virtual bool has_dense_jacobian_left() const noexcept { return false; }
+
+    /// @brief As has_dense_jacobian_left(), for \f$b\f$; the default is false.
+    [[nodiscard]] virtual bool has_dense_jacobian_right() const noexcept { return false; }
+
+    /**
      * @brief The exact derivative with respect to \f$a\f$ where there is one,
      *        else the derivative of the active branch at \f$(a, b)\f$
      *        (Linearization::Piecewise).
