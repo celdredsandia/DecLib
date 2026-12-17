@@ -259,9 +259,11 @@ TEST(AdaptiveOrder, Contract)
                 // The order-7 rules have a fixed epsilon, so their Jacobians and second derivatives are
                 // exact; the tau of Z and Z+ has kinks that steps of 1e-2 on random data straddle, and the
                 // second derivatives with the tiny default epsilon reach their quadratic remainders below
-                // steps of 1e-3.
+                // steps of 1e-3. With the domain-mean epsilon the Jacobian on n-forms is exact (its chain
+                // rule), and random data reach the quadratic remainders below steps of about 1e-3.
                 test::ContractOptions o;
                 if (v.order == 7) o.taylor_step = 1e-4;
+                else if (scheme_of(v)->name().find("-dm") != std::string::npos) o.taylor_step = 1e-3;
                 test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme_of(v, v.order == 7)), a,
                                                what + " Lie derivative " + scheme_of(v)->name(), o);
             }
