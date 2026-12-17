@@ -1,0 +1,224 @@
+// Internal: the stencil representation of composed operators (plan
+// plans/TODO-stencil-dsl.md, section E).
+//
+// A Program is a lowered ComposedOperator graph: fields (the values that
+// are read and written), a hash-consed DAG of scalar expressions whose
+// leaves are accesses `field[stratum, component](p + offset)`, run-time
+// scalars and constants, and one step per graph node. A lowered step is a
+// set of simultaneous statements `field[stratum, component](p) = expression`
+// over a region of element indices p; an opaque step calls the node's
+// operator as the node-by-node evaluation does. Every program prints to a
+// stable text form (print()).
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <tuple>
+#include <vector>
+
+#include <petscdm.h>
+#include <petscvec.h>
+
+#include "declib/core/types.hpp"
+#include "declib/forms/form.hpp"
+#include "declib/forms/form_space.hpp"
+#include "declib/operators/pointwise.hpp"
+
+namespace declib {
+
+class ComposedOperator;
+
+namespace detail {
+struct ExprNode;
+} // namespace detail
+
+namespace ir {
+
+/// A node of the scalar DAG, by its index in Program::nodes().
+using Ref = int;
+
+// An element offset along the three (padded) axes.
+using Offset = std::array<int, 3>;
+
+// What a field holds.
+enum class Role {
+    Argument,    // an argument of the operator
+    Parameter,   // a parameter or constant of the graph
+    Coefficient, // values the operators carry (cell measures, measure ratios, ...)
+    Value        // the value of a node of the graph
+};
+
+// What a read outside the domain returns (on the cells beyond a
+// non-periodic boundary): zero, or the data the form stores there (natural
+// boundary data, in the ghosted local vector).
+enum class Exterior { Zero, Data };
+
+struct Field {
+    std::string name; // short name in printed programs: a0, q1, c2, t5
+    Role role = Role::Value;
+    Exterior exterior = Exterior::Zero;
+    std::string what;           // description: the type of the form, or what a coefficient is
+    SpacePtr space;             // the form's space (null for coefficients)
+    DM dm = nullptr;            // the DMStag of the values
+    int ncomp = 1;              // fiber components
+    unsigned strata = 0;        // bit `axes` set for every stratum (axis mask) that carries values
+    int argument = -1;          // Argument: its number
+    int node = -1;              // Parameter and Value: the graph node
+    const Form* form = nullptr; // Parameter: the form (held by the graph)
+    Vec vec = nullptr;          // Coefficient: the values (a reference is held)
+    bool local = false;         // Coefficient: vec is a ghosted local vector (else a global one)
+};
+
+// A value at an offset from the element p: field[stratum, component](p + offset).
+struct Access {
+    int field = 0;
+    unsigned stratum = 0; // axis mask of the stratum
+    int component = 0;
+    Offset offset{0, 0, 0};
+    bool operator<(const Access& o) const
+    {
+        return std::tie(field, stratum, component, offset) < std::tie(o.field, o.stratum, o.component, o.offset);
+    }
+};
+
+enum class Op : std::uint8_t {
+    Constant, // value
+    Scalar,   // run-time scalar `index`
+    Read,     // access `index`
+    Negate,   // -a
+    Add,      // a + b
+    Subtract, // a - b
+    Multiply, // a * b
+    Divide,   // a / b
+    Function, // PointwiseFunction `index` of a
+    Power,    // a^value, a constant exponent
+    Binary    // PointwiseBinary `index` (Power, Atan2, Min, Max) of a and b
+};
+
+struct Node {
+    Op op = Op::Constant;
+    Ref a = -1, b = -1;
+    int index = 0;
+    Scalar value = 0;
+};
+
+// A box of element indices relative to the rank's part of the grid.
+struct Region {
+    enum class Kind {
+        Owned // the cells of the stratum this rank owns (with the extra plane at the high wall of a
+              // non-periodic axis for the strata that do not extend along it)
+    };
+    Kind kind = Kind::Owned;
+};
+
+// field[stratum, component](p) = value for p in region.
+struct Statement {
+    int field = 0;
+    unsigned stratum = 0;
+    int component = 0;
+    Region region;
+    Ref value = -1;
+};
+
+// The evaluation of one node of the graph.
+struct Step {
+    int node = 0;            // the graph node
+    std::string name;        // the node's name
+    bool lowered = false;    // statements, or an opaque call of the node's operator
+    int output = 0;          // the field written
+    std::vector<int> inputs; // the fields of the node's inputs
+    std::vector<Statement> statements;
+    std::shared_ptr<const detail::ExprNode> source; // the node (opaque steps evaluate it)
+};
+
+class Program {
+public:
+    Program(std::string name, int dim) : name_(std::move(name)), dim_(dim) {}
+    ~Program();
+    Program(Program&&) noexcept;
+    Program& operator=(Program&&) noexcept;
+    Program(const Program&) = delete;
+    Program& operator=(const Program&) = delete;
+
+    [[nodiscard]] const std::string& name() const noexcept { return name_; }
+    [[nodiscard]] int dimension() const noexcept { return dim_; }
+
+    // ---- fields
+    // A field of a form space (argument, parameter or node value).
+    int add_form_field(Role role, const SpacePtr& space, int argument, int node, std::string what);
+    // A coefficient field: `v` (a global or ghosted local vector on `dm`),
+    // one per vector: the same vector gives the same field.
+    int add_coefficient(Vec v, DM dm, bool local, std::string what);
+    [[nodiscard]] const std::vector<Field>& fields() const noexcept { return fields_; }
+    [[nodiscard]] const Field& field(int f) const { return fields_.at(static_cast<std::size_t>(f)); }
+    void set_exterior(int f, Exterior e) { fields_.at(static_cast<std::size_t>(f)).exterior = e; }
+    void set_parameter_form(int f, const Form* form) { fields_.at(static_cast<std::size_t>(f)).form = form; }
+
+    // ---- scalar DAG (hash-consed, with the simplifications that are exact
+    // in floating point: 1 x = x, (-1) x = -x, a + (-b) = a - b, ...)
+    Ref constant(Scalar c);
+    Ref scalar(Scalar value); // a new run-time scalar with this value
+    Ref read(int field, unsigned stratum, int component, Offset offset = {0, 0, 0});
+    Ref negate(Ref a);
+    Ref add(Ref a, Ref b);
+    Ref subtract(Ref a, Ref b);
+    Ref multiply(Ref a, Ref b);
+    Ref divide(Ref a, Ref b);
+    Ref function(PointwiseFunction f, Ref a);
+    Ref power(Ref a, Scalar exponent);
+    Ref binary(PointwiseBinary op, Ref a, Ref b);
+
+    [[nodiscard]] const std::vector<Node>& nodes() const noexcept { return nodes_; }
+    [[nodiscard]] const Node& node(Ref r) const { return nodes_.at(static_cast<std::size_t>(r)); }
+    [[nodiscard]] const std::vector<Access>& accesses() const noexcept { return accesses_; }
+    [[nodiscard]] const std::vector<Scalar>& scalars() const noexcept { return scalars_; }
+
+    // ---- steps and outputs
+    void add_step(Step s);
+    [[nodiscard]] const std::vector<Step>& steps() const noexcept { return steps_; }
+    void add_output(int field) { outputs_.push_back(field); }
+    [[nodiscard]] const std::vector<int>& outputs() const noexcept { return outputs_; }
+
+    // Keeps `p` alive as long as the program (the operators the steps refer to).
+    void hold(std::shared_ptr<const void> p) { held_.push_back(std::move(p)); }
+
+    // Number of lowered and opaque steps.
+    [[nodiscard]] int lowered_steps() const;
+    [[nodiscard]] int opaque_steps() const;
+
+    // The stable text form.
+    [[nodiscard]] std::string print() const;
+
+    // The text of expression r, with the names in `lets` for the nodes bound to them.
+    [[nodiscard]] std::string print(Ref r, const std::map<Ref, std::string>& lets = {}) const;
+
+private:
+    Ref intern(Node n);
+
+    std::string name_;
+    int dim_;
+    std::vector<Field> fields_;
+    std::vector<Node> nodes_;
+    std::map<std::tuple<int, Ref, Ref, int, std::uint64_t>, Ref> index_;
+    std::vector<Access> accesses_;
+    std::map<Access, int> access_index_;
+    std::vector<Scalar> scalars_;
+    std::vector<Step> steps_;
+    std::vector<int> outputs_;
+    std::vector<std::shared_ptr<const void>> held_;
+};
+
+// True for a DMStag.
+bool is_stag(DM dm);
+
+// The stratum masks (axes) of a DMStag of dimension `dim` that carry values.
+unsigned strata_of(DM dm, int dim);
+
+// The name of a stratum: v for vertices, otherwise its axes (x, xy, xyz, ...).
+std::string stratum_name(unsigned axes);
+
+} // namespace ir
+} // namespace declib

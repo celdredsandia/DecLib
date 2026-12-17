@@ -122,6 +122,9 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/pointwise.cpp
     src/operators/checks.cpp
     src/operators/composed.cpp
+    src/ir/program.cpp
+    src/ir/lower.cpp
+    src/ir/evaluate.cpp
     src/operators/composed_functional.cpp
     src/operators/frozen_apply.cpp
     src/operators/node_helpers.cpp

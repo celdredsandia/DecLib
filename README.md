@@ -276,6 +276,12 @@ Implemented and tested on CPU (OpenMP backend):
   nodes) by forward sweeps, reverse sweeps (adjoints) and assembled from
   the algebra. `LieDerivative` is one. Operators may have several
   outputs, with block Jacobians.
+- A stencil representation of composed operators (internal, `src/ir/`):
+  graphs lower to programs of statements over the strata of the grid (d,
+  the diagonal Hodge star, pointwise and value-wise maps, linear
+  combinations and fused chains; other nodes stay opaque calls), with a
+  printed form and a host evaluator that the tests check against the
+  node-by-node evaluation. Generated kernels from it are not built yet.
 - Composed functionals (`ScalarExpr`, `ComposedFunctional`): scalar nodes
   (`pair`, `inner`, `integral`, `sum_of`, `max_of`, `min_of`, scalar
   arithmetic and functions) over composed operators, with gradients by

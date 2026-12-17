@@ -1,0 +1,445 @@
+#include "ir/program.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cstdlib>
+#include <charconv>
+#include <cstring>
+#include <functional>
+#include <set>
+#include <sstream>
+
+#include "declib/core/error.hpp"
+#include "declib/forms/form_type.hpp"
+#include "declib/manifold/discrete_manifold.hpp"
+#include "declib/stag/detail/layout.hpp"
+#include "detail/petsc.hpp"
+#include <petscdmstag.h>
+
+namespace declib::ir {
+
+namespace {
+
+std::uint64_t bits(Scalar v)
+{
+    double d = static_cast<double>(PetscRealPart(v));
+    std::uint64_t u;
+    std::memcpy(&u, &d, sizeof u);
+    return u;
+}
+
+// The shortest text that reads back as v.
+std::string number(Scalar v)
+{
+    char buf[64];
+    const auto r = std::to_chars(buf, buf + sizeof buf, static_cast<double>(PetscRealPart(v)));
+    return std::string(buf, r.ptr);
+}
+
+const char* function_text(int f)
+{
+    switch (static_cast<PointwiseFunction>(f)) {
+    case PointwiseFunction::Exp: return "exp";
+    case PointwiseFunction::Log: return "log";
+    case PointwiseFunction::Sqrt: return "sqrt";
+    case PointwiseFunction::Sin: return "sin";
+    case PointwiseFunction::Cos: return "cos";
+    case PointwiseFunction::Tan: return "tan";
+    case PointwiseFunction::Asin: return "asin";
+    case PointwiseFunction::Acos: return "acos";
+    case PointwiseFunction::Atan: return "atan";
+    case PointwiseFunction::Sinh: return "sinh";
+    case PointwiseFunction::Cosh: return "cosh";
+    case PointwiseFunction::Tanh: return "tanh";
+    case PointwiseFunction::Abs: return "abs";
+    case PointwiseFunction::Sign: return "sign";
+    case PointwiseFunction::Step: return "step";
+    }
+    return "?";
+}
+
+const char* binary_text(int op)
+{
+    switch (static_cast<PointwiseBinary>(op)) {
+    case PointwiseBinary::Add: return "add";
+    case PointwiseBinary::Subtract: return "subtract";
+    case PointwiseBinary::Multiply: return "multiply";
+    case PointwiseBinary::Divide: return "divide";
+    case PointwiseBinary::Power: return "pow";
+    case PointwiseBinary::Atan2: return "atan2";
+    case PointwiseBinary::Min: return "min";
+    case PointwiseBinary::Max: return "max";
+    }
+    return "?";
+}
+
+const char* role_text(Role r)
+{
+    switch (r) {
+    case Role::Argument: return "argument";
+    case Role::Parameter: return "parameter";
+    case Role::Coefficient: return "coefficient";
+    case Role::Value: return "value";
+    }
+    return "?";
+}
+
+std::string offset_text(const Offset& o)
+{
+    std::string s = "p";
+    static const char axis[3] = {'x', 'y', 'z'};
+    for (int a = 0; a < 3; ++a) {
+        if (o[static_cast<std::size_t>(a)] == 0) continue;
+        const int v = o[static_cast<std::size_t>(a)];
+        s += v > 0 ? '+' : '-';
+        if (std::abs(v) != 1) s += std::to_string(std::abs(v));
+        s += axis[a];
+    }
+    return s;
+}
+
+bool is_atom(Op op) { return op == Op::Constant || op == Op::Scalar || op == Op::Read; }
+
+// Binding strength of the printed form of a node.
+int precedence(const Node& n)
+{
+    switch (n.op) {
+    case Op::Add:
+    case Op::Subtract: return 1;
+    case Op::Multiply:
+    case Op::Divide: return 2;
+    case Op::Negate: return 3;
+    case Op::Constant: return PetscRealPart(n.value) < 0 ? 3 : 4;
+    default: return 4;
+    }
+}
+
+} // namespace
+
+bool is_stag(DM dm)
+{
+    if (!dm) return false;
+    PetscBool stag = PETSC_FALSE;
+    DECLIB_PETSC(PetscObjectTypeCompare(reinterpret_cast<PetscObject>(dm), DMSTAG, &stag));
+    return stag == PETSC_TRUE;
+}
+
+unsigned strata_of(DM dm, int dim)
+{
+    const auto slots = stag::detail::slots_of(dm, dim);
+    unsigned m = 0;
+    for (unsigned axes = 0; axes < (1u << dim); ++axes)
+        if (slots.s[stag::detail::stratum_index(axes, dim)][0] >= 0) m |= 1u << axes;
+    return m;
+}
+
+std::string stratum_name(unsigned axes)
+{
+    if (axes == 0) return "v";
+    std::string s;
+    static const char axis[3] = {'x', 'y', 'z'};
+    for (int a = 0; a < 3; ++a)
+        if ((axes >> a) & 1u) s += axis[a];
+    return s;
+}
+
+Program::~Program()
+{
+    for (auto& f : fields_)
+        if (f.vec) VecDestroy(&f.vec);
+}
+
+Program::Program(Program&&) noexcept = default;
+
+Program& Program::operator=(Program&& o) noexcept
+{
+    if (this != &o) {
+        for (auto& f : fields_)
+            if (f.vec) VecDestroy(&f.vec);
+        name_ = std::move(o.name_);
+        dim_ = o.dim_;
+        fields_ = std::move(o.fields_);
+        nodes_ = std::move(o.nodes_);
+        index_ = std::move(o.index_);
+        accesses_ = std::move(o.accesses_);
+        access_index_ = std::move(o.access_index_);
+        scalars_ = std::move(o.scalars_);
+        steps_ = std::move(o.steps_);
+        outputs_ = std::move(o.outputs_);
+        held_ = std::move(o.held_);
+        o.fields_.clear();
+    }
+    return *this;
+}
+
+int Program::add_form_field(Role role, const SpacePtr& space, int argument, int node, std::string what)
+{
+    Field f;
+    f.role = role;
+    f.space = space;
+    f.dm = space->dm();
+    f.ncomp = space->type().bundle.rank();
+    // Forms of other spaces (on the boundary, global scalars) are only read and written by opaque steps.
+    PetscInt dmdim = -1;
+    if (is_stag(f.dm)) DECLIB_PETSC(DMGetDimension(f.dm, &dmdim));
+    if (!space->is_boundary() && dmdim == dim_) f.strata = strata_of(f.dm, dim_);
+    f.argument = argument;
+    f.node = node;
+    f.exterior = role == Role::Value ? Exterior::Zero : Exterior::Data;
+    f.what = std::move(what);
+    int count = 0;
+    for (const auto& g : fields_)
+        if (g.role == role) ++count;
+    switch (role) {
+    case Role::Argument: f.name = "a" + std::to_string(argument); break;
+    case Role::Parameter: f.name = "q" + std::to_string(count); break;
+    case Role::Value: f.name = "t" + std::to_string(node); break;
+    case Role::Coefficient: throw Error("ir::Program: coefficients are added with add_coefficient()");
+    }
+    fields_.push_back(std::move(f));
+    return static_cast<int>(fields_.size()) - 1;
+}
+
+int Program::add_coefficient(Vec v, DM dm, bool local, std::string what)
+{
+    for (std::size_t i = 0; i < fields_.size(); ++i)
+        if (fields_[i].role == Role::Coefficient && fields_[i].vec == v) return static_cast<int>(i);
+    Field f;
+    f.role = Role::Coefficient;
+    f.exterior = Exterior::Zero;
+    f.dm = dm;
+    PetscInt dof[4] = {0, 0, 0, 0};
+    DECLIB_PETSC(DMStagGetDOF(dm, &dof[0], &dof[1], &dof[2], &dof[3]));
+    f.ncomp = 1;
+    for (PetscInt d : dof) f.ncomp = std::max(f.ncomp, static_cast<int>(d));
+    f.strata = strata_of(dm, dim_);
+    f.local = local;
+    f.what = std::move(what);
+    DECLIB_PETSC(PetscObjectReference(reinterpret_cast<PetscObject>(v)));
+    f.vec = v;
+    int count = 0;
+    for (const auto& g : fields_)
+        if (g.role == Role::Coefficient) ++count;
+    f.name = "c" + std::to_string(count);
+    fields_.push_back(std::move(f));
+    return static_cast<int>(fields_.size()) - 1;
+}
+
+Ref Program::intern(Node n)
+{
+    const auto key = std::make_tuple(static_cast<int>(n.op), n.a, n.b, n.index, bits(n.value));
+    if (auto it = index_.find(key); it != index_.end()) return it->second;
+    nodes_.push_back(n);
+    const Ref r = static_cast<Ref>(nodes_.size()) - 1;
+    index_.emplace(key, r);
+    return r;
+}
+
+Ref Program::constant(Scalar c) { return intern(Node{Op::Constant, -1, -1, 0, c}); }
+
+Ref Program::scalar(Scalar value)
+{
+    scalars_.push_back(value);
+    return intern(Node{Op::Scalar, -1, -1, static_cast<int>(scalars_.size()) - 1, 0});
+}
+
+Ref Program::read(int field, unsigned stratum, int component, Offset offset)
+{
+    const Field& f = this->field(field);
+    if (!((f.strata >> stratum) & 1u))
+        throw Error("ir::Program: field " + f.name + " has no values on stratum " + stratum_name(stratum));
+    if (component < 0 || component >= f.ncomp)
+        throw Error("ir::Program: field " + f.name + " has no component " + std::to_string(component));
+    for (int a = dim_; a < 3; ++a)
+        if (offset[static_cast<std::size_t>(a)] != 0) throw Error("ir::Program: offset along a missing axis");
+    const Access acc{field, stratum, component, offset};
+    auto it = access_index_.find(acc);
+    int k;
+    if (it == access_index_.end()) {
+        accesses_.push_back(acc);
+        k = static_cast<int>(accesses_.size()) - 1;
+        access_index_.emplace(acc, k);
+    } else {
+        k = it->second;
+    }
+    return intern(Node{Op::Read, -1, -1, k, 0});
+}
+
+Ref Program::negate(Ref a)
+{
+    const Node& n = node(a);
+    if (n.op == Op::Constant) return constant(-n.value);
+    if (n.op == Op::Negate) return n.a;
+    return intern(Node{Op::Negate, a, -1, 0, 0});
+}
+
+Ref Program::add(Ref a, Ref b)
+{
+    if (node(b).op == Op::Negate) return subtract(a, node(b).a);
+    if (node(a).op == Op::Negate) return subtract(b, node(a).a);
+    if (a > b) std::swap(a, b);
+    return intern(Node{Op::Add, a, b, 0, 0});
+}
+
+Ref Program::subtract(Ref a, Ref b)
+{
+    if (node(b).op == Op::Negate) return add(a, node(b).a);
+    return intern(Node{Op::Subtract, a, b, 0, 0});
+}
+
+Ref Program::multiply(Ref a, Ref b)
+{
+    auto is = [&](Ref r, Scalar c) { return node(r).op == Op::Constant && node(r).value == c; };
+    if (is(a, 1)) return b;
+    if (is(b, 1)) return a;
+    if (is(a, -1)) return negate(b);
+    if (is(b, -1)) return negate(a);
+    if (a > b) std::swap(a, b);
+    return intern(Node{Op::Multiply, a, b, 0, 0});
+}
+
+Ref Program::divide(Ref a, Ref b)
+{
+    if (node(b).op == Op::Constant && node(b).value == Scalar(1)) return a;
+    return intern(Node{Op::Divide, a, b, 0, 0});
+}
+
+Ref Program::function(PointwiseFunction f, Ref a) { return intern(Node{Op::Function, a, -1, static_cast<int>(f), 0}); }
+
+Ref Program::power(Ref a, Scalar exponent) { return intern(Node{Op::Power, a, -1, 0, exponent}); }
+
+Ref Program::binary(PointwiseBinary op, Ref a, Ref b)
+{
+    switch (op) {
+    case PointwiseBinary::Add: return add(a, b);
+    case PointwiseBinary::Subtract: return subtract(a, b);
+    case PointwiseBinary::Multiply: return multiply(a, b);
+    case PointwiseBinary::Divide: return divide(a, b);
+    default: return intern(Node{Op::Binary, a, b, static_cast<int>(op), 0});
+    }
+}
+
+void Program::add_step(Step s)
+{
+    // Single assignment: each value of the output once per step, and never read by the step itself.
+    std::set<std::pair<unsigned, int>> written;
+    for (const auto& st : s.statements) {
+        if (st.field != s.output) throw Error("ir::Program: a statement of step " + s.name + " writes another field");
+        const Field& f = field(st.field);
+        if (!((f.strata >> st.stratum) & 1u) || st.component < 0 || st.component >= f.ncomp)
+            throw Error("ir::Program: step " + s.name + " writes a value its field does not have");
+        if (!written.emplace(st.stratum, st.component).second)
+            throw Error("ir::Program: step " + s.name + " writes " + f.name + "[" + stratum_name(st.stratum) +
+                        "] twice");
+    }
+    steps_.push_back(std::move(s));
+}
+
+int Program::lowered_steps() const
+{
+    int n = 0;
+    for (const auto& s : steps_) n += s.lowered ? 1 : 0;
+    return n;
+}
+
+int Program::opaque_steps() const { return static_cast<int>(steps_.size()) - lowered_steps(); }
+
+std::string Program::print(Ref r, const std::map<Ref, std::string>& lets) const
+{
+    std::function<std::string(Ref, int)> text = [&](Ref k, int outer) -> std::string {
+        if (auto it = lets.find(k); it != lets.end()) return it->second;
+        const Node& n = node(k);
+        std::string s;
+        switch (n.op) {
+        case Op::Constant: s = number(n.value); break;
+        case Op::Scalar: s = "s" + std::to_string(n.index); break;
+        case Op::Read: {
+            const Access& a = accesses_[static_cast<std::size_t>(n.index)];
+            const Field& f = field(a.field);
+            s = f.name + "[" + stratum_name(a.stratum);
+            if (f.ncomp > 1) s += ":" + std::to_string(a.component);
+            s += "](" + offset_text(a.offset) + ")";
+            break;
+        }
+        case Op::Negate: s = "-" + text(n.a, 3); break;
+        case Op::Add: s = text(n.a, 1) + " + " + text(n.b, 1); break;
+        case Op::Subtract: s = text(n.a, 1) + " - " + text(n.b, 2); break;
+        case Op::Multiply: s = text(n.a, 2) + " * " + text(n.b, 2); break;
+        case Op::Divide: s = text(n.a, 2) + " / " + text(n.b, 3); break;
+        case Op::Function: s = std::string(function_text(n.index)) + "(" + text(n.a, 0) + ")"; break;
+        case Op::Power: s = "pow(" + text(n.a, 0) + ", " + number(n.value) + ")"; break;
+        case Op::Binary: s = std::string(binary_text(n.index)) + "(" + text(n.a, 0) + ", " + text(n.b, 0) + ")"; break;
+        }
+        return precedence(n) < outer ? "(" + s + ")" : s;
+    };
+    return text(r, 0);
+}
+
+std::string Program::print() const
+{
+    std::ostringstream o;
+    o << "program " << name_ << ", dimension " << dim_ << "\n";
+    o << "fields\n";
+    for (const auto& f : fields_) {
+        o << "  " << f.name << ": " << role_text(f.role);
+        if (f.role == Role::Argument) o << " " << f.argument;
+        if (f.role == Role::Value || f.role == Role::Parameter) o << " of node " << f.node;
+        if (!f.what.empty()) o << ", " << f.what;
+        o << ", strata";
+        for (unsigned axes = 0; axes < 8; ++axes)
+            if ((f.strata >> axes) & 1u) o << " " << stratum_name(axes);
+        if (f.ncomp > 1) o << ", " << f.ncomp << " components";
+        if (f.role != Role::Coefficient)
+            o << ", outside the domain: " << (f.exterior == Exterior::Data ? "data" : "zero");
+        o << "\n";
+    }
+    if (!scalars_.empty()) {
+        o << "scalars\n";
+        for (std::size_t s = 0; s < scalars_.size(); ++s) o << "  s" << s << " = " << number(scalars_[s]) << "\n";
+    }
+    o << "steps\n";
+    for (const auto& s : steps_) {
+        o << "  node " << s.node << " (" << s.name << "): " << field(s.output).name << " = ";
+        o << (s.lowered ? "statements" : "opaque") << " of";
+        for (int f : s.inputs) o << " " << field(f).name;
+        o << "\n";
+        if (!s.lowered) continue;
+        // Nodes used more than once in the step (not leaves) are bound to names.
+        std::map<Ref, int> uses;
+        std::vector<Ref> order;
+        std::set<Ref> seen;
+        std::function<void(Ref)> walk = [&](Ref k) {
+            if (!seen.insert(k).second) return;
+            const Node& n = node(k);
+            if (n.a >= 0) {
+                ++uses[n.a];
+                walk(n.a);
+            }
+            if (n.b >= 0) {
+                ++uses[n.b];
+                walk(n.b);
+            }
+            order.push_back(k);
+        };
+        for (const auto& st : s.statements) walk(st.value);
+        std::map<Ref, std::string> lets;
+        for (Ref k : order) {
+            if (is_atom(node(k).op) || uses[k] < 2) continue;
+            const std::string name = "e" + std::to_string(lets.size());
+            o << "    let " << name << " = " << print(k, lets) << "\n";
+            lets.emplace(k, name);
+        }
+        for (const auto& st : s.statements) {
+            const Field& f = field(st.field);
+            o << "    " << f.name << "[" << stratum_name(st.stratum);
+            if (f.ncomp > 1) o << ":" << st.component;
+            o << "](p) = " << print(st.value, lets) << "   for p in owned\n";
+        }
+    }
+    o << "outputs";
+    for (int f : outputs_) o << " " << field(f).name;
+    o << "\n";
+    return o.str();
+}
+
+} // namespace declib::ir

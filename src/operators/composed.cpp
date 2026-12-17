@@ -23,39 +23,36 @@
 
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
+#include "operators/composed_impl.hpp"
 #include "operators/frozen_extrusion.hpp"
 
 namespace declib {
 
-// ---------------------------------------------------------------- nodes
 
 namespace detail {
 
-enum class NodeKind { Argument, Parameter, Linear, Bilinear, Nonlinear, Combination, Pointwise, Fused, Nary };
-
-struct ExprNode {
-    NodeKind kind = NodeKind::Parameter;
-    SpacePtr space;
-    std::string name;
-    std::vector<std::shared_ptr<const ExprNode>> inputs;
-    std::optional<Linearization> rule;
-    // Parameter
-    const Form* form = nullptr;
-    std::shared_ptr<const Form> owned;
-    // Operators
-    OpPtr linear;
-    BilinearPtr bilinear;
-    NonlinearPtr nonlinear;
-    std::shared_ptr<const PointwiseBinaryMap> binary;
-    PointwiseBinary binop = PointwiseBinary::Add;
-    bool on_values = false; // Pointwise: a value-wise operation (valuewise::)
-    // Combination: sum of coeffs[i] * inputs[i]
-    std::vector<Scalar> coeffs;
-    // Fused: a chain of pointwise operations of the inputs, in one kernel
-    std::shared_ptr<const FusedKernel> fused;
-    // Nary: an operator of any number of inputs
-    NaryPtr nary;
-};
+void apply_node(const ExprNode& n, const std::vector<const Form*>& x, Form& y)
+{
+    switch (n.kind) {
+    case NodeKind::Argument:
+    case NodeKind::Parameter: throw Error("apply_node: arguments and parameters have no evaluation");
+    case NodeKind::Linear: n.linear->apply(*x[0], y); break;
+    case NodeKind::Bilinear: n.bilinear->apply(*x[0], *x[1], y); break;
+    case NodeKind::Nonlinear: n.nonlinear->apply(*x[0], y); break;
+    case NodeKind::Pointwise: n.binary->apply(*x[0], *x[1], y); break;
+    case NodeKind::Fused: {
+        std::vector<Vec> v;
+        for (const Form* f : x) v.push_back(f->global_vec());
+        n.fused->run(v, y.global_vec(), -1);
+        break;
+    }
+    case NodeKind::Nary: n.nary->apply(x, y); break;
+    case NodeKind::Combination:
+        y.fill(0);
+        for (std::size_t s = 0; s < x.size(); ++s) y.axpy(n.coeffs[s], *x[s]);
+        break;
+    }
+}
 
 } // namespace detail
 
@@ -688,44 +685,6 @@ private:
 
 } // namespace
 
-struct ComposedOperator::Impl {
-    std::string name;
-    std::vector<NodePtr> nodes; // topological order: inputs first
-    std::vector<std::vector<int>> inputs;
-    std::vector<int> arg_of;  // argument number of a node, or -1
-    std::vector<int> arg_node; // node of an argument
-    std::vector<SpacePtr> domains;
-    std::vector<std::uint64_t> depends;
-    std::vector<bool> exact;
-    std::vector<bool> piecewise; // exact or active-branch derivatives on the active inputs
-    std::vector<bool> dense;     // exact derivative on an active input dense once assembled
-    std::vector<int> params; // parameter nodes
-    std::vector<int> outs; // output nodes
-    int out = 0;           // outs[0]
-    MultiSpacePtr dom_multi, ran_multi;
-    Structure structure = Structure::Nonlinear;
-    bool all_exact = true;
-    bool all_piecewise = true; // every active node has an exact or active-branch derivative
-    bool any_dense = false;
-    std::shared_ptr<void> ws; // workspace of apply()
-    std::vector<Expr> out_exprs, arg_exprs; // as given, before fusion
-    mutable std::map<int, DerivativeQuality> quality; // derivative_quality() by order
-    // Derivative operators (tangent_operator() and the others) by kind of
-    // operator, linearization and leaves; the leaves are kept alive.
-    struct DerivedKey {
-        int which;
-        Linearization kind;
-        std::vector<const void*> leaves;
-        bool operator<(const DerivedKey& o) const
-        {
-            return std::tie(which, kind, leaves) < std::tie(o.which, o.kind, o.leaves);
-        }
-    };
-    mutable std::map<DerivedKey, std::pair<std::vector<Expr>, ComposedPtr>> derived;
-    // The linearizer of the sweeps (apply_jacobian(), apply_jacobian_transpose(),
-    // apply_and_pullback()) by kind, kept with its workspace between calls.
-    mutable std::map<Linearization, std::shared_ptr<void>> sweeps;
-};
 
 namespace {
 
@@ -818,30 +777,14 @@ struct Workspace {
             const auto& in = g.inputs[i];
             // Shared storage: no data of an earlier node (a node that writes data writes them).
             if (own[i] && own[i]->has_data()) own[i]->clear_data();
-            switch (n.kind) {
-            case NodeKind::Argument: val[i] = args[static_cast<std::size_t>(g.arg_of[i])]; break;
-            case NodeKind::Parameter: break;
-            case NodeKind::Linear: n.linear->apply(*val[in[0]], *own[i]); break;
-            case NodeKind::Bilinear: n.bilinear->apply(*val[in[0]], *val[in[1]], *own[i]); break;
-            case NodeKind::Nonlinear: n.nonlinear->apply(*val[in[0]], *own[i]); break;
-            case NodeKind::Pointwise: n.binary->apply(*val[in[0]], *val[in[1]], *own[i]); break;
-            case NodeKind::Fused: {
-                std::vector<Vec> x;
-                for (int c : in) x.push_back(val[static_cast<std::size_t>(c)]->global_vec());
-                n.fused->run(x, own[i]->global_vec(), -1);
-                break;
+            if (n.kind == NodeKind::Argument) {
+                val[i] = args[static_cast<std::size_t>(g.arg_of[i])];
+                continue;
             }
-            case NodeKind::Nary: {
-                std::vector<const Form*> x;
-                for (int c : in) x.push_back(val[static_cast<std::size_t>(c)]);
-                n.nary->apply(x, *own[i]);
-                break;
-            }
-            case NodeKind::Combination:
-                own[i]->fill(0);
-                for (std::size_t s = 0; s < in.size(); ++s) own[i]->axpy(n.coeffs[s], *val[in[s]]);
-                break;
-            }
+            if (n.kind == NodeKind::Parameter) continue;
+            std::vector<const Form*> x;
+            for (int c : in) x.push_back(val[static_cast<std::size_t>(c)]);
+            detail::apply_node(n, x, *own[i]);
         }
     }
 };

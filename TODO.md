@@ -43,6 +43,14 @@ node-by-node evaluation as reference and fallback. Chris decided its
 questions in review on 2026-12-17 (its section N); its seven steps run on
 his go.
 
+The first step is in (pull request #173): the stencil representation (`src/ir/`, the
+developer page `docs/developer/stencil-representation.rst`), the lowering
+of d, the diagonal Hodge star, pointwise and value-wise maps, linear
+combinations and fused chains, and a host evaluator checked against the
+node-by-node evaluation. Next: generated Kokkos kernels from it, with
+grouping, inlining, hoisting, the kernel cache, ahead-of-time builds,
+`ComposedOptions` and `explain()` (step 2 of the plan).
+
 The three changes that the baseline found and that need no compiler (row
 loops and a factor computed once in `StencilOp`, owned values written
 directly, kept temporaries in `Compose` and `Combination`) are in pull

@@ -1,0 +1,24 @@
+program laplacian, dimension 2
+fields
+  a0: argument 0, straight 0-form on the primal complex "u", strata v, outside the domain: data
+  t1: value of node 1, straight 1-form on the primal complex, strata x y, outside the domain: zero
+  t2: value of node 2, twisted 1-form on the dual complex, strata x y, outside the domain: zero
+  c0: coefficient, measure ratio of star1, strata x y
+  t3: value of node 3, twisted 2-form on the dual complex, strata v, outside the domain: zero
+  t4: value of node 4, straight 0-form on the primal complex, strata v, outside the domain: zero
+  c1: coefficient, measure ratio of star2, strata v
+  t5: value of node 5, straight 0-form on the primal complex, strata v, outside the domain: zero
+steps
+  node 1 (d0): t1 = statements of a0
+    t1[x](p) = a0[v](p+x) - a0[v](p)   for p in owned
+    t1[y](p) = a0[v](p+y) - a0[v](p)   for p in owned
+  node 2 (star1): t2 = statements of t1
+    t2[x](p) = t1[x](p) * c0[x](p)   for p in owned
+    t2[y](p) = -t1[y](p) * c0[y](p)   for p in owned
+  node 3 (d1): t3 = statements of t2
+    t3[v](p) = t2[x](p) - t2[x](p-x) - t2[y](p) + t2[y](p-y)   for p in owned
+  node 4 (star2): t4 = statements of t3
+    t4[v](p) = t3[v](p) * c1[v](p)   for p in owned
+  node 5 (fused +): t5 = statements of t4 a0
+    t5[v](p) = t4[v](p) + pow(a0[v](p), 3)   for p in owned
+outputs t5

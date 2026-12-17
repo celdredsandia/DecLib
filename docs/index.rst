@@ -68,6 +68,7 @@ forms, on top of:
    developer/contributing
    developer/writing-docs
    developer/testing
+   developer/stencil-representation
 
 Indices
 -------

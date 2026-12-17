@@ -779,6 +779,9 @@ public:
     /// @brief True: apply_transpose() gives the data parts (the transposed wall columns, or none).
     [[nodiscard]] bool has_data_transpose() const noexcept override { return true; }
     [[nodiscard]] std::string name() const override;
+    /// @cond INTERNAL
+    [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
+    /// @endcond
 
 private:
     // natural_walls: the Galerkin basis of order 2 reads natural data at

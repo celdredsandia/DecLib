@@ -19,6 +19,7 @@
 #include "detail/mass_options.hpp"
 #include "detail/diagonal.hpp"
 #include "detail/petsc.hpp"
+#include "ir/builder.hpp"
 #include "stag/pull_back.hpp"
 #include "detail/spaces.hpp"
 #include "operators/collocation_pairing.hpp"
@@ -1009,6 +1010,14 @@ bool HodgeStar::reads_boundary_data() const noexcept
 bool HodgeStar::writes_boundary_data() const noexcept
 {
     return cross_mode_ == 1 && options_.scheme == HodgeScheme::Collocation;
+}
+
+bool HodgeStar::lower(ir::NodeBuilder& b) const
+{
+    // The diagonal star: the sign times the measure ratio (with the pair
+    // weight of a material) of each cell. The other schemes stay opaque.
+    if (!stencil_ || cross_mode_ || inverse_ || high_ || galerkin_ || galerkin_mf_ || collocation_) return false;
+    return ir::lower_stencil(b, *stencil_, "measure ratio of " + name());
 }
 
 std::string HodgeStar::name() const
