@@ -253,16 +253,11 @@ codifferential is `M^{-1} d^T M`; scalar and tensor materials. Open:
   `M` of the reference grid would be a better preconditioner (the same
   open item as the MGD mass inverse on maps); the assembly loops
   themselves (0.4 to 1.9 s in 3D at 24 cells) are host code.
-- Collocation star with the metric on the dual side: plan
-  `plans/TODO-dual-collocation-star.md`, decided by Chris 2026-12-16
-  (section J). The star itself (`sparse_from = Dual`, `Averaged`, scalar
-  materials, both variants, periodic and walls) and the order-2
-  `MetricAveraged` dual side (step 3: it existed already; tests, skew
-  limits and the energy-exact mixed-side Maxwell with walls added) are
-  done. Left: `MetricStencil::Collocated` and
-  `Split` on `kappa~` and tensor materials on the dual side, which throw
-  `TypeError` today, the Maxwell test and example, and the cost tables of
-  the theory page (step 4).
+- Collocation Maxwell example with walls at orders 4 and 6: the example
+  `examples/collocation_maxwell.cpp` runs periodic at high order and puts
+  its perfectly conducting cavity at order 2 (metric-averaged star), because
+  of the walls limit below. A high-order cavity with explicit stars waits
+  for an energy-conserving closure.
 - Dual-side collocation star with walls, a known limit (Chris chose to
   build it and document it, 2026-12-16): the star is symmetric in the cross
   pairing only through the interior rows of the pairing, while the

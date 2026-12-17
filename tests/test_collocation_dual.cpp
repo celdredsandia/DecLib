@@ -112,23 +112,6 @@ Form with_data(const SpacePtr& V, const FormFunction& omega, bool walls)
 
 } // namespace
 
-// What the dual side refuses in this version: the Collocated and Split
-// stencils and tensor materials.
-TEST(CollocationDual, TypeErrors)
-{
-    const auto M = grid(2, cells_for(2, 8, 1), false, true);
-    const auto V = M->space(1, Orientation::Twisted);
-    for (auto s : {MetricStencil::Collocated, MetricStencil::Split}) {
-        HodgeOptions h = dual(4);
-        h.metric_stencil = s;
-        EXPECT_THROW((void)HodgeStar::create(V, h), TypeError);
-    }
-    const auto tensor = Material::from_function(
-        M->geometry_ptr(), [](std::span<const Real>, std::span<Real> v) { v[0] = 2; v[1] = 0.1; v[2] = 1; },
-        3, {});
-    EXPECT_THROW((void)HodgeStar::create(V, dual(4), tensor), TypeError);
-}
-
 // Both variants, periodic and walled, rectilinear and perturbed: the
 // dual-sourced star and the star from the primal complex are inverses of
 // each other in both orders, up to (-1)^{k(n-k)} (from the dual side
@@ -485,4 +468,137 @@ TEST(CollocationDual, BoundedHelmholtzConverges)
                     const Real expected = k == 0 ? order / 2 + 1 : order / 2;
                     EXPECT_GT(rate, expected - 0.4) << what;
                 }
+}
+
+namespace {
+
+// The number of KSPSolve calls so far (PETSc's default log, started here if needed).
+PetscInt ksp_solves()
+{
+    PetscBool active = PETSC_FALSE;
+    PetscLogIsActive(&active);
+    if (!active) PetscLogDefaultBegin();
+    PetscLogEvent ev;
+    PetscLogEventGetId("KSPSolve", &ev);
+    PetscEventPerfInfo info;
+    PetscLogEventGetPerfInfo(PETSC_DETERMINE, ev, &info);
+    return info.count;
+}
+
+// Maxwell's equations dB/dt = -d E, dD/dt = +-d~ H on a periodic map with the
+// metric of each pair on the side whose star a time step applies:
+// H = star B (the pair of primal 2-cells, primal side) and E = star~ D (the
+// pair of primal 1-cells, dual side), both explicit. Leapfrog
+//   B^{m+1/2} = B^{m-1/2} - dt d E^m,  D^{m+1} = D^m +- dt d~ H^{m+1/2}
+// from E^0 = R(z sin 2 pi x), B^0 = 0 (a standing wave of frequency 2 pi,
+// E(t) = E^0 cos 2 pi t), the first half step by dt / 2.
+struct MaxwellRun {
+    Real energy_drift = 0; // max |W^m - W^0| / W^0, W^m = <D^m, E^m>_P + <B^{m-1/2}, H^{m+1/2}>_P
+    Real error = 0;        // max error of E at the end, relative to the amplitude
+    PetscInt solves = -1;  // KSPSolve calls during the steps
+};
+
+MaxwellRun maxwell_leapfrog(int n, int order, PetscInt N, Real T, Real cfl)
+{
+    const auto M = grid(n, cells_for(n, N, order / 2 - 1), false, true, test::AxisLayout::UniformPrimal,
+                        GridMapping::straight_on_primal(), order / 2 - 1);
+    HodgeOptions h = HodgeOptions::collocation(order);
+    h.sparse_from[1] = Complex::Dual;                    // E = star~ D
+    const auto V1 = M->space(1, Orientation::Straight);  // E
+    const auto VD = V1->dual_space();                    // D
+    const auto V2 = M->space(2, Orientation::Straight);  // B
+    const auto starE = HodgeStar::create(VD, h);
+    const auto starB = HodgeStar::create(V2, h);
+    const auto d1 = ExteriorDerivative::create(V1);
+    const auto dt = ExteriorDerivative::create(starB->range());
+    // Both stars are symmetric positive definite in the cross pairing.
+    const auto P1 = CrossPairing::create(VD, h);
+    const auto P2 = CrossPairing::create(V2, h);
+    // d~ is the adjoint of d in the cross pairing up to (-1)^{n+1}:
+    // <d E, H>_P = (-1)^{n+1} <d~ H, E>_P, so dD/dt = (-1)^{n+1} d~ H keeps the energy.
+    const Real sigma = n % 2 ? 1 : -1;
+    const int z = n - 1; // E along the last axis, varying along the first
+    const FormFunction e0 = [n, z](std::span<const Real> x, std::span<Scalar> out) {
+        for (int a = 0; a < n; ++a) out[static_cast<std::size_t>(a)] = 0;
+        out[static_cast<std::size_t>(z)] = std::sin(2 * test::pi * x[0]);
+    };
+    const Quadrature quad{8};
+    // D^0 = (-1)^{n-1} R~(star E^0), so that star~ D^0 = R(E^0) up to the order.
+    Form D = test::from_components(VD, star_of(e0, n, 1), quad);
+    if (n % 2 == 0) D.scale(-1);
+    Form E = (*starE)(D);
+    Form B = V2->zeros();
+    const Real hmin = 1.0 / static_cast<Real>(N);
+    const auto steps = static_cast<int>(std::ceil(T / (cfl * hmin)));
+    const Real tau = T / steps;
+    // The first half step.
+    Form dB = (*d1)(E);
+    B.axpy(-tau / 2, dB);
+    Form H = (*starB)(B);
+    auto energy = [&](const Form& Bold) { return (*P1)(D, E) + (*P2)(Bold, H); };
+    Form Bold = V2->zeros(); // B^{-1/2}: B^0 - (tau / 2) d E^0 mirrored
+    Bold.axpy(tau / 2, dB);
+    const Real W0 = energy(Bold);
+    MaxwellRun r;
+    const PetscInt before = ksp_solves();
+    for (int m = 0; m < steps; ++m) {
+        D.axpy(sigma * tau, (*dt)(H)); // D^{m+1}
+        E = (*starE)(D);
+        Bold = B.copy();
+        B.axpy(-tau, (*d1)(E)); // B^{m+3/2}
+        H = (*starB)(B);
+        r.energy_drift = std::max(r.energy_drift, std::abs(energy(Bold) - W0) / std::abs(W0));
+    }
+    r.solves = ksp_solves() - before;
+    // E at time T (B is half a step ahead).
+    const Real c = std::cos(2 * test::pi * T);
+    const FormFunction eT = [e0, c](std::span<const Real> x, std::span<Scalar> out) {
+        e0(x, out);
+        for (auto& v : out) v *= c;
+    };
+    const Form want = test::from_components(V1, eT, quad);
+    const Form amp = test::from_components(V1, e0, quad);
+    r.error = test::diff_max(E, want) / amp.norm_max();
+    return r;
+}
+
+} // namespace
+
+// The use case of the dual side (H.5 of the plan): Maxwell on a periodic
+// map with H = star B from the primal side and E = star~ D from the dual
+// side. A leapfrog step needs no Krylov solve; the discrete energy of
+// leapfrog, <D^m, E^m>_P + <B^{m-1/2}, H^{m+1/2}>_P, is conserved to round-off
+// (the semi-discrete energy is exact on periodic grids: both stars are
+// symmetric in the pairing and d~ is the adjoint of d); the standing wave
+// converges at the order in space (the time step is small enough that
+// leapfrog's second-order error stays below the spatial one).
+TEST(CollocationDual, MaxwellLeapfrog)
+{
+    {
+        // The solve counter sees the CG solve of the primal-side star from dual forms.
+        const auto M = grid(3, cells_for(3, 8, 1), false, true);
+        const auto VD = M->space(1, Orientation::Straight)->dual_space();
+        const auto s = HodgeStar::create(VD, primal(4));
+        const PetscInt before = ksp_solves();
+        (void)(*s)(rnd(VD, 1));
+        EXPECT_GT(ksp_solves(), before);
+    }
+    for (int n = 2; n <= 3; ++n)
+        for (int order : {4, 6}) {
+            if (n == 3 && order == 6) continue; // cost
+            const PetscInt N0 = n == 3 ? 12 : (order == 4 ? 16 : 24);
+            std::array<Real, 2> e{};
+            for (int level = 0; level < 2; ++level) {
+                const MaxwellRun r = maxwell_leapfrog(n, order, N0 << level, 0.2, order == 4 ? 0.05 : 0.005);
+                std::printf("collocation Maxwell %dD order %d N %d: energy drift %.2e, error %.3e, KSP solves %d\n",
+                            n, order, static_cast<int>(N0 << level), r.energy_drift, r.error,
+                            static_cast<int>(r.solves));
+                EXPECT_LT(r.energy_drift, 1e-11) << n << "D order " << order;
+                EXPECT_EQ(r.solves, 0) << n << "D order " << order;
+                e[static_cast<std::size_t>(level)] = r.error;
+            }
+            const Real rate = std::log2(e[0] / e[1]);
+            std::printf("collocation Maxwell %dD order %d: rate %.2f\n", n, order, rate);
+            EXPECT_GT(rate, order - 0.7) << n << "D order " << order;
+        }
 }

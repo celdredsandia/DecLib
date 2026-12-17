@@ -1997,8 +1997,17 @@ the same operator, since the stencils are diagonal and
 :math:`\tilde\kappa = 1/\kappa`; with cross terms the two stars of a pair
 agree to the order. Scalar materials follow the rule of the primal side: the
 star from dual forms with :math:`1/w` inverts the star from primal forms
-with :math:`w`. ``MetricStencil::Collocated``, ``MetricStencil::Split`` and
-tensor materials throw ``TypeError`` on the dual side (not implemented yet).
+with :math:`w`, and so do tensor materials (with the matrix inverse
+:math:`K^{-1}`, through the proxies of the primal side).
+``MetricStencil::Collocated`` and ``MetricStencil::Split`` build
+:math:`\tilde T` from :math:`\tilde\kappa` exactly as :math:`T` from
+:math:`\kappa`: on the wavy shears where ``Averaged`` is refused (from
+either side) they stay positive (smallest scaled eigenvalue 8e-3 to 1e-2
+in 2D, 9e-4 in 3D), and they converge at the order (2D 1-forms on the
+perturbed map: 3.71-3.90 and 5.81-5.89 periodic, 1.94-2.43 and 2.68-2.85
+with walls, Helmholtz 3.90-3.93 and 5.86-5.88; smooth full and diagonal
+tensors 3.60-3.92 and 5.84-5.92; ``tests/test_collocation_metric.cpp``
+runs every check of the stencils and tensors on both sides).
 
 With walls, :math:`\tilde G` also has rows at the wall points along
 :math:`A`, whose inputs are the natural data of the dual argument (the
@@ -2066,6 +2075,63 @@ the perturbed maps above):
    hd.sparse_from = (None, dl.Complex.DUAL, None, None)
    E = M.space(1, dl.Orientation.STRAIGHT)
    to_E = dl.HodgeStar(E.dual_space(), hd)
+
+**Maxwell with explicit stars.** With the metric of the pair of primal
+1-cells on the dual side and that of the pair of 2-cells on the primal
+side, both stars a Maxwell step applies are explicit: :math:`H = \star B`
+and :math:`E = \tilde\star D`. Both are symmetric positive definite in the
+cross pairing, and :math:`\tilde d` is the adjoint of :math:`d` there up
+to :math:`(-1)^{n+1}`, so with :math:`\dot B = -dE` and
+:math:`\dot D = (-1)^{n+1}\tilde d H` the energy
+:math:`\tfrac12\langle D, E\rangle_P + \tfrac12\langle B, H\rangle_P` is
+exact on periodic grids, and leapfrog
+(:math:`B` at half steps) conserves
+:math:`\langle D^m, E^m\rangle_P + \langle B^{m-1/2}, H^{m+1/2}\rangle_P`
+to round-off with no Krylov solve in a step
+(``CollocationDual.MaxwellLeapfrog``: :math:`10^{-14}` over a period on
+the perturbed maps; a standing wave converges at 3.68 and 5.77 in 2D and
+3.59 in 3D at order 4). The cavity eigenvalues of the periodic 2D map
+converge at 4.11 and 5.72 (the eight lowest, 8 to 16 and 12 to 24 cells,
+``python/tests/test_declib.py``). With walls this holds at order 2 only
+(:ref:`metric-averaged star on the dual side <metric-averaged-dual-side>`),
+for the reason given above.
+:download:`examples/collocation_maxwell.cpp <../../examples/collocation_maxwell.cpp>`
+(and :download:`collocation_maxwell.py <../../examples/collocation_maxwell.py>`)
+runs one period of a standing wave on the perturbed periodic cube with
+either side for the 1-cells, and a perfectly conducting cavity at order 2
+with the metric-averaged star. Time per leapfrog step on one core
+(optimized build), against the metric on the primal side, whose step is
+a CG solve with :math:`M_1` (Jacobi) and the same stars otherwise:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 22 22 22
+
+   * - Grid, order
+     - dual side for 1-cells
+     - primal side (CG)
+     - error of :math:`E` (max, dual / primal)
+   * - :math:`12^3`, order 4
+     - 0.001 s
+     - 0.004 s
+     - 2.5e-3 / 2.9e-3
+   * - :math:`16^3`, order 4
+     - 0.003 s
+     - 0.011 s
+     - 8.3e-4 / 1.1e-3
+   * - :math:`24^3`, order 4
+     - 0.011 s
+     - 0.038 s
+     - 1.8e-4 / 2.4e-4
+   * - :math:`16^3`, order 6
+     - 0.007 s
+     - 0.026 s
+     - 1.4e-4 / 1.8e-4
+
+.. literalinclude:: ../../examples/collocation_maxwell.cpp
+   :language: cpp
+   :start-at: for (int m = 0; m < steps; ++m) {
+   :end-before: const auto t1 = std::chrono::steady_clock::now();
 
 .. code-block:: cpp
 

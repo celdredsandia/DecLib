@@ -1159,11 +1159,13 @@ set per pair by the side that carries the metric (`HodgeOptions::sparse_from`):
 | `Mass` | sparse $M$ | CG with $M$ |
 | `CrossPaired` | sparse $M$, then $P^{-T}$ (or $P^{-1}$) | CG with $M$ |
 | `Pam`, `Full` (uniform) | sparse stencil | a solve with the stencil |
+| collocation, metric on the dual side | point values $\tilde G$, the stencil $\tilde T$, then $S_{\mathrm{int}}^{-1}$ (a fixed polynomial) | CG with $\tilde M$ |
 | collocation, 0-forms | diagonal $M_0 = H\sqrt g$ | $M_0^{-1} P_0^T$: diagonal times sparse |
 
-The MGD stars accept either side for each pair. The collocation and `Sbp`
-stars carry the metric on the primal side only, but their 0-form stars are
-diagonal, so both directions of the 0-form pair are cheap.
+The MGD and collocation stars accept either side for each pair; `Sbp`
+carries the metric on the primal side only. The 0-form stars of the
+collocation and `Sbp` stars are diagonal, so both directions of the 0-form
+pair are cheap.
 
 **Choosing the directions.** A model applies only a few stars, each in one
 direction. If the side carrying the metric is chosen per pair so that every
@@ -1195,9 +1197,27 @@ with $\tilde M_1$ the mass matrix of the dual 2-form basis. The energy
 $\tfrac12 \tilde D^T \tilde M_1 \tilde D + \tfrac12 b^T M_2 b$ is
 conserved exactly, by Identity 1. Gauss's law $\tilde d \tilde D =
 \tilde\rho$ holds with true dual-cell charges, and each step applies two
-sparse mass matrices and two pairing solves. The collocation stars cannot
-put the 1-form pair's metric on the dual side, so with them $e$ takes a CG
-solve with $M_1$, as in the staggered layout above.
+sparse mass matrices and two pairing solves. The collocation stars do the
+same with point stencils: $h = \star b$ from the primal side and
+$e = \tilde\star \tilde D$ from the dual side are both explicit (point
+values, the metric stencil and fixed Chebyshev polynomials), and leapfrog
+conserves its discrete energy to round-off on periodic grids. The cost of a
+step against the metric on the primal side for both pairs (where $e$ is a
+CG solve with $M_1$), one core, optimized build,
+`examples/collocation_maxwell.cpp`:
+
+| grid, order | dual side for the 1-form pair | primal side (CG with $M_1$, Jacobi) |
+|---|---|---|
+| $12^3$, order 4 | 0.001 s | 0.004 s |
+| $16^3$, order 4 | 0.003 s | 0.011 s |
+| $24^3$, order 4 | 0.011 s | 0.038 s |
+| $16^3$, order 6 | 0.007 s | 0.026 s |
+
+The errors are the same within 30 percent (the dual side's slightly
+smaller there). With walls the collocation star loses the energy balance at
+orders 4 and 6 (its wall rows are symmetric only through the interior rows
+of the pairing, see "Metric on the dual side"); at order 2 the
+metric-averaged star with the metric on the dual side keeps it.
 
 **TRiSK-type shallow water in two dimensions** applies twisted 2-forms to
 straight 0-forms ($h \mapsto \hat h$, and the Bernoulli functions) and
@@ -1234,8 +1254,11 @@ one direction each:
 - Stretched and mapped grids: the collocation cross-paired star for
   two-dimensional TRiSK-type models (no metric-dependent solve, the
   cheapest high-order star to build and apply, errors 20 to 30 percent
-  above MGD), and the MGD cross-paired star where a pair needs the metric
-  on the dual side, such as the 1-form pair of Maxwell in three dimensions.
+  above MGD). Where a pair needs the metric on the dual side, such as the
+  1-form pair of Maxwell in three dimensions, the collocation star on
+  periodic axes (explicit both ways a step needs, 3.5 to 4 times faster per
+  step than a CG solve with $M_1$), and the MGD cross-paired star with
+  walls.
   `Pam` and `Full` fall to second order on stretched grids and throw on
   maps.
 

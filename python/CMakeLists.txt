@@ -43,6 +43,8 @@ if(DECLIB_BUILD_TESTS)
            COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/mixed_poisson.py)
   add_test(NAME example_curvilinear_mixed_poisson_py
            COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/curvilinear_mixed_poisson.py)
+  add_test(NAME example_collocation_maxwell_py
+           COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/collocation_maxwell.py)
   add_test(NAME example_mgd_cross_paired_poisson_py
            COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/mgd_cross_paired_poisson.py)
   add_test(NAME example_nonlinear_poisson_py

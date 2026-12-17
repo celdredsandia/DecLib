@@ -472,8 +472,7 @@ class HodgeOptions:
     :attr:`HodgeScheme.METRIC_AVERAGED`, :attr:`HodgeScheme.COLLOCATION` and
     :attr:`HighOrderVariant.SBP` primal to dual for every pair (the SBP variant accepts no other
     choice; :attr:`HodgeScheme.COLLOCATION` with ``Complex.DUAL`` puts the metric on the dual side of
-    the pair, so that the star from dual forms is explicit, with :attr:`MetricStencil.AVERAGED` and
-    scalar materials only)."""
+    the pair, so that the star from dual forms is explicit, with every metric stencil and material)."""
     quadrature_points: int = 0
     """Gauss points per axis on each piece of a source cell for :attr:`HodgeScheme.GALERKIN`, and on
     each curved segment and face for :attr:`HodgeScheme.DISCRETE_GEOMETRIC`; 0 picks

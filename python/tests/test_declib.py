@@ -2249,11 +2249,25 @@ def test_collocation_dual_side():
             assert ab == pytest.approx(T(x, s.mass()(b)), rel=1e-9, abs=1e-12)
             assert P(x, s(x)) > 0
             assert dl.InnerProduct(Vd, h)(x, b) == pytest.approx(ab, rel=1e-9, abs=1e-12)
-    # Not implemented yet on the dual side: the other metric stencils.
-    with pytest.raises(TypeError):
-        h = dual()
-        h.metric_stencil = dl.MetricStencil.SPLIT
-        dl.HodgeStar(M.space(1, dl.Orientation.TWISTED), h)
+    # The other metric stencils and a full tensor material on the dual side:
+    # star star = -1 on 2D 1-forms, symmetric and positive in the cross pairing.
+    Vd = M.space(1, dl.Orientation.TWISTED)
+    tensor = dl.Material.from_function(M.geometry, lambda x, y: (2.0, 0.3, 1.0 + 0.2 * math.sin(2 * math.pi * x)),
+                                       components=3)
+    x, b = random_form(Vd, 4), random_form(Vd, 5)
+    for st in dl.MetricStencil:
+        for w in (None, tensor):
+            h = dual()
+            h.metric_stencil = st
+            s = dl.HodgeStar(Vd, h, w) if w is not None else dl.HodgeStar(Vd, h)
+            # The other direction inverts the star of the reciprocal material.
+            back = dl.HodgeStar(s.range, h, w.reciprocal()) if w is not None else dl.HodgeStar(s.range, h)
+            y = back(s(x))
+            y += x
+            assert y.norm("max") < 1e-9 * x.norm("max")
+            P = dl.CrossPairing(Vd, h)
+            assert P(x, s(b)) == pytest.approx(P(b, s(x)), rel=1e-9, abs=1e-12)
+            assert P(x, s(x)) > 0
 
     # The two sides approximate the same star: on 2D 1-forms (cross terms)
     # their difference on a smooth form converges at the order.
@@ -2270,6 +2284,45 @@ def test_collocation_dual_side():
         return a.norm("max") / b.norm("max")
 
     assert math.log2(gap(16) / gap(32)) > 3.4
+
+
+def test_collocation_dual_side_maxwell_eigenvalues():
+    # Maxwell on the periodic 2D map with H = star B (primal side) and
+    # E = star~ D (dual side), both explicit: E'' = -A E with
+    # A = -star~ d~ star d (dD/dt = -d~ H in 2D keeps the energy in the cross
+    # pairing). The nonzero eigenvalues of A approach those of the flat torus,
+    # 4 pi^2 (1, 1, 1, 1, 2, 2, 2, 2), at the order. The grid lives on one
+    # rank (dense matrices).
+    m, jac = _perturbed()
+
+    def errors(order, N):
+        topo = serial_topology((N, N), boundary=dl.Boundary.PERIODIC, stencil_width=order // 2 - 1)
+        M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m, jacobian=jac))
+        h = dl.HodgeOptions.collocation(order)
+        h.sparse_from = (None, dl.Complex.DUAL, None)
+        V1 = M.space(1, dl.Orientation.STRAIGHT)
+        starE = dl.HodgeStar(V1.dual_space(), h)
+        starB = dl.HodgeStar(M.space(2, dl.Orientation.STRAIGHT), h)
+        assert not starE.is_sparse and not starB.is_sparse  # explicit, no solve
+        d, dt = dl.ExteriorDerivative(V1), dl.ExteriorDerivative(starB.range)
+        n = V1.zeros().vec.getSize()
+        A = np.empty((n, n))
+        e = V1.zeros()
+        for j in range(n):
+            e.vec.set(0.0)
+            e.vec.setValue(j, 1.0)
+            e.vec.assemble()
+            A[:, j] = -starE(dt(starB(d(e)))).vec.getArray()
+        lam = np.linalg.eigvals(A)
+        assert np.abs(lam.imag).max() < 1e-8 * np.abs(lam).max()
+        lam = np.sort(lam.real)
+        assert lam.min() > -1e-8 * lam.max()
+        lam = lam[lam > 1e-6 * lam.max()][:8] / (4 * math.pi**2)
+        return np.abs(lam - np.array([1, 1, 1, 1, 2, 2, 2, 2])).max()
+
+    for order, N in ((4, 8), (6, 12)):
+        coarse, fine = errors(order, N), errors(order, 2 * N)
+        assert math.log2(coarse / fine) > order - 0.7
 
 
 def test_collocation_boundary_star():
