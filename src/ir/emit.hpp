@@ -10,7 +10,10 @@
 namespace declib::ir {
 
 struct Emitted {
-    std::string source;               // one translation unit
+    std::string source;               // the translation unit compiled at run time (C entry points <kernel>_entry)
+    std::string linked_source;        // the translation unit linked into an application ahead of time
+    std::string linked_key;           // the name under which linked_source registers its kernels
+    std::vector<std::string> kernels; // the kernels' names: declib_step_<step>, then declib_group_<group>
     std::vector<bool> compiled;       // by step: the step has a kernel, declib_step_<step>
     std::vector<std::string> reasons; // by step: why it has none (empty when it has one)
     GroupPlan plan;                   // the groups of the steps with kernels, declib_group_<group>
@@ -28,7 +31,8 @@ std::string no_kernel(const Program& p, const Step& s);
 // are constants of the code; extents, ghost boxes, the owned layout and
 // the run-time scalars come in DeclibArgs (src/ir/kernel_abi.hpp), so one
 // kernel serves every rank and resolution. The text depends only on the
-// program, never on the rank.
+// program, never on the rank or the build, and so does linked_key (a hash
+// of the kernels' code).
 Emitted emit(const Program& p);
 
 } // namespace declib::ir

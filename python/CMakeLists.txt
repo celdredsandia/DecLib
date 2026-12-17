@@ -11,6 +11,10 @@ pybind11_add_module(_core MODULE src/core.cpp)
 target_include_directories(_core PRIVATE ${_petsc4py_include})
 target_link_libraries(_core PRIVATE DecLib::declib)
 set_target_properties(_core PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/declib)
+# Generated kernels collected from Python programs, linked ahead of time.
+if(DECLIB_KERNELS)
+  declib_add_kernels(_core ${DECLIB_KERNELS})
+endif()
 install(TARGETS _core LIBRARY DESTINATION declib)
 
 if(DECLIB_BUILD_TESTS)

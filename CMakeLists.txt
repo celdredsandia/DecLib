@@ -7,6 +7,8 @@ option(DECLIB_BUILD_EXAMPLES "Build the examples" ON)
 option(DECLIB_BUILD_BENCHMARKS "Build the benchmark programs" ON)
 option(DECLIB_BUILD_PYTHON "Build the pybind11 extension declib._core" OFF)
 option(DECLIB_BUILD_DOCS "Build the Sphinx/Doxygen documentation" OFF)
+set(DECLIB_KERNELS "" CACHE STRING
+    "Directories of collected generated kernels to link into declib._core (see cmake/DecLibKernels.cmake)")
 set(DECLIB_ENABLE_HDF5 AUTO CACHE STRING
     "HDF5 checkpointing (CheckpointFile): AUTO uses it when PETSc has HDF5, ON requires it, OFF disables it")
 set_property(CACHE DECLIB_ENABLE_HDF5 PROPERTY STRINGS AUTO ON OFF)
@@ -242,7 +244,11 @@ if(DECLIB_BUILD_LIBRARY)
   install(EXPORT DecLibTargets NAMESPACE DecLib:: DESTINATION ${DECLIB_CMAKE_INSTALL_DIR})
   install(FILES ${CMAKE_CURRENT_BINARY_DIR}/DecLibConfig.cmake
                 ${CMAKE_CURRENT_BINARY_DIR}/DecLibConfigVersion.cmake
+                cmake/DecLibKernels.cmake
           DESTINATION ${DECLIB_CMAKE_INSTALL_DIR})
+  # declib_add_kernels(), for this build tree's package and its own targets.
+  configure_file(cmake/DecLibKernels.cmake ${CMAKE_CURRENT_BINARY_DIR}/DecLibKernels.cmake COPYONLY)
+  include(cmake/DecLibKernels.cmake)
   export(EXPORT DecLibTargets NAMESPACE DecLib::
          FILE ${CMAKE_CURRENT_BINARY_DIR}/DecLibTargets.cmake)
 

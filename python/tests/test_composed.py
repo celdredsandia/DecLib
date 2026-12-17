@@ -115,6 +115,27 @@ def test_compiled_evaluation():
     assert "groups: " in T.explain()
 
 
+def test_collected_kernels(tmp_path, monkeypatch):
+    # With DECLIB_KERNEL_COLLECT set, a compiled operator writes the source of
+    # its kernels there, for linking into the extension ahead of time.
+    M = manifold(2, 6)
+    V0 = M.space(0, dl.Orientation.STRAIGHT)
+    s1 = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT))
+    f = dl.Expr.argument(V0, "f")
+    out = s1(dl.ExteriorDerivative(V0)(f)) * 0.5
+    monkeypatch.setenv("DECLIB_KERNEL_COLLECT", str(tmp_path / "kernels"))
+    C = dl.ComposedOperator(out, [f], "collected", evaluation="compiled")
+    text = C.explain()
+    assert "collected: " in text
+    path = text[text.index("collected: ") + 11:].splitlines()[0]
+    assert path.startswith(str(tmp_path / "kernels" / "declib_linked_")) and path.endswith(".cpp")
+    with open(path) as src:
+        assert "declib::register_linked_kernels(" in src.read()
+    x = positive_form(V0, 4)
+    R = dl.ComposedOperator(out, [f], "reference", evaluation="pernode")
+    assert max_diff(C(x), R(x)) < 1e-12 * (1 + R(x).norm("max"))
+
+
 def test_as_linear_is_the_lie_derivative():
     M = manifold(2, 6, stencil_width=3)
     XS = M.space(1, dl.Orientation.TWISTED)

@@ -2124,6 +2124,7 @@ std::string ComposedOperator::explain() const
     if (c.origin == ir::Origin::Compiled) o << " in " << c.seconds << " s";
     if (!c.message.empty()) o << " (" << c.message << ")";
     o << "\n";
+    if (!c.collected.empty()) o << "collected: " << c.collected << "\n";
     for (std::size_t s = 0; s < c.program.steps().size(); ++s) {
         const auto& st = c.program.steps()[s];
         o << "  node " << st.node << " (" << st.name << "): ";

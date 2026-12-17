@@ -4416,9 +4416,29 @@ the same program, loads them; on several ranks rank 0 compiles and the
 others load its file (each rank compiles its own when they share no file
 system). If a kernel cannot be compiled or loaded, every rank falls back to
 node-by-node evaluation and prints why once.
+
+Kernels can also be linked into an application ahead of time, for machines
+without a compiler at run time or to avoid compiling at start-up: run the
+application once with ``DECLIB_KERNEL_COLLECT=<directory>`` (or the PETSc
+option ``-declib_kernels_collect <directory>``), which writes the source of
+every compiled operator's kernels there (also when compilation fails), and
+add them to the application's CMake target:
+
+.. code-block:: cmake
+
+   find_package(DecLib 0.1 REQUIRED)
+   add_executable(app main.cpp)
+   target_link_libraries(app PRIVATE DecLib::declib)
+   declib_add_kernels(app ${CMAKE_SOURCE_DIR}/kernels)
+
+Linked kernels come first, then the cache, then compilation. A kernel is
+found by a hash of its code, so it serves any grid size and number of
+ranks, and an operator that has changed since the collection compiles at
+run time as before. For Python programs, configure DecLib++ with
+``-DDECLIB_KERNELS=<directory>`` and rebuild the extension.
 :cpp:func:`declib::ComposedOperator::explain` prints the lowered program,
-which steps have kernels, whether they were compiled, found in the cache or
-already loaded, why a step has none, the kernels' groups of nodes and why
+which steps have kernels, whether they were linked, compiled, found in the
+cache or already loaded, why a step has none, the kernels' groups of nodes and why
 a group ends. Generated derivatives and assembly are listed in
 ``TODO.md``.
 

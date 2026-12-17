@@ -60,8 +60,11 @@ Python. The second (2b): groups of consecutive nodes in one kernel
 (`src/ir/group.*`: inlined values guarded at walls, halo analysis and
 splitting), tiles of rows, the diagonal inverse lowered; the Laplacian
 with a cubic term runs within 1.2 times the hand-written fused kernel on
-one thread (operator B waits for the cup products, step 4). Next (2c):
-the ahead-of-time path. Chris asked on
+one thread (operator B waits for the cup products, step 4). The third
+(2c): kernels linked ahead of time (collected with `DECLIB_KERNEL_COLLECT`,
+added with the CMake function `declib_add_kernels()`, looked up before the
+cache) and a precompiled Kokkos header for run-time compilation; step 2
+is complete. Next: step 3, derivatives. Chris asked on
 2026-12-17 that by the end of the plan assembly be generated as well as
 evaluation: linear operators including composed ones, bilinear operators
 with one argument frozen, Jacobians and their transposes (step 3 of the

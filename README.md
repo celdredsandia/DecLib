@@ -289,7 +289,9 @@ Implemented and tested on CPU (OpenMP backend):
   came from. Consecutive lowered nodes run as one kernel, recomputing the
   intermediate values they read instead of storing them, as far as the
   ghost layers allow; on 128³ cells `⋆d⋆d u + u³` runs within 1.2 times a
-  hand-written fused kernel on one thread.
+  hand-written fused kernel on one thread. Kernels can be collected and
+  linked into an application ahead of time (`DECLIB_KERNEL_COLLECT`,
+  `declib_add_kernels()` in CMake), so it needs no compiler at run time.
 - Composed functionals (`ScalarExpr`, `ComposedFunctional`): scalar nodes
   (`pair`, `inner`, `integral`, `sum_of`, `max_of`, `min_of`, scalar
   arithmetic and functions) over composed operators, with gradients by

@@ -1,14 +1,15 @@
 // Internal: the interface between the library and generated kernels
 // (src/ir/emit.cpp writes the same declarations into every generated
-// translation unit; declib_kernel_abi() returns kernel_abi_version, which
-// the loader checks).
+// translation unit; declib_kernel_abi() of a shared object, and the version
+// a linked program registers with, return kernel_abi_version, which the
+// loader checks).
 #pragma once
 
 #include "declib/core/types.hpp"
 
 namespace declib::ir {
 
-inline constexpr int kernel_abi_version = 3;
+inline constexpr int kernel_abi_version = 4;
 
 extern "C" {
 
@@ -45,7 +46,8 @@ struct DeclibArgs {
     int tile[2];           // host row loops: rows per tile along the second axis, planes along the third
 };
 
-using DeclibStep = void (*)(const DeclibArgs*);
+// A kernel; its argument is a const DeclibArgs*.
+using DeclibStep = void (*)(const void*);
 
 } // extern "C"
 

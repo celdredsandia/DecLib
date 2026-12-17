@@ -18,6 +18,7 @@ namespace declib::ir {
 
 // Where the kernels of a compiled program came from.
 enum class Origin {
+    Linked,   // linked into the application ahead of time (declib/core/linked_kernels.hpp)
     Loaded,   // already loaded in this process
     Cache,    // the kernel cache on disk
     Compiled, // compiled now
@@ -41,6 +42,7 @@ public:
     Origin origin = Origin::Fallback;
     std::string key;                             // the cache key (hash of the source and the build)
     std::string message;                         // why there are no kernels (Fallback), or where they are
+    std::string collected;                       // where the source was collected for linking ("" if not)
     double seconds = 0;                          // time spent compiling (rank 0)
     std::vector<Vec> local;                      // ghosted local values of global coefficient fields (by field)
     mutable std::vector<PetscObjectState> state; // the state of each global coefficient when `local` was filled
@@ -85,9 +87,11 @@ KernelBuild kernel_build();
 // else $HOME/.cache/declib/kernels, else a directory under the temporary directory.
 std::string kernel_cache_dir();
 
-// Emits, compiles (rank 0 of `comm`, or each rank whose file system does
-// not see rank 0's file) or finds in the cache, and loads the kernels of
-// `p`. Collective on `comm`. Every rank gets the same origin; on any
+// Emits the kernels of `p` (and writes their source for linking ahead of
+// time into $DECLIB_KERNEL_COLLECT or -declib_kernels_collect), then finds
+// them linked into the application, or compiles (rank 0 of `comm`, or each
+// rank whose file system does not see rank 0's file) or finds in the cache,
+// and loads them. Collective on `comm`. Every rank gets the same origin; on any
 // failure all fall back to node-by-node evaluation and `message` says why.
 std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm);
 

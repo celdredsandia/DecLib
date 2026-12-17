@@ -33,7 +33,7 @@ library does and `docs/developer/architecture.rst` for how it is put together.
 | `include/declib/stag/detail/` | Internal layout helpers shared by sources and `FormView` |
 | `src/` | Implementations; `src/detail/petsc.hpp` has `DECLIB_PETSC` |
 | `src/stag/stencil.*` | Stencil engine for d and the diagonal star (Kokkos apply, COO assembly) |
-| `src/ir/` | The stencil representation (`declib::ir`): programs of fields, accesses, a hash-consed scalar DAG and statements, the lowering of composed operator graphs (operators override the internal `lower(ir::NodeBuilder&)`), a host evaluator for the tests, and the generated Kokkos kernels (`group.*` groups consecutive steps into one kernel, `emit.*` writes them, `compile.*` compiles, caches and loads them, `kernel_abi.hpp` is their interface; `ComposedOptions{Evaluation::Compiled}` turns them on); see `docs/developer/stencil-representation.rst`. `src/operators/composed_impl.hpp` holds the graph nodes it reads, `src/operators/pointwise_functions.hpp` the built-in functions every evaluator shares |
+| `src/ir/` | The stencil representation (`declib::ir`): programs of fields, accesses, a hash-consed scalar DAG and statements, the lowering of composed operator graphs (operators override the internal `lower(ir::NodeBuilder&)`), a host evaluator for the tests, and the generated Kokkos kernels (`group.*` groups consecutive steps into one kernel, `emit.*` writes them, `compile.*` compiles, caches and loads them or finds them linked ahead of time (`include/declib/core/linked_kernels.hpp`, `cmake/DecLibKernels.cmake`), `kernel_abi.hpp` is their interface; `ComposedOptions{Evaluation::Compiled}` turns them on); see `docs/developer/stencil-representation.rst`. `src/operators/composed_impl.hpp` holds the graph nodes it reads, `src/operators/pointwise_functions.hpp` the built-in functions every evaluator shares |
 | `src/stag/interior.*` | Extrusion interior product kernel (reconstructions, linearization, assembly) |
 | `src/stag/block_tables.*` | Least-squares maps and smoothness matrices of the block-stencil reconstructions |
 | `src/stag/cup.*` | Cubical cup product, its pairing adjoint (straight × twisted) and the Whitney product of twisted forms: one row kernel with domain masks and rows on extended boundary cells, and fiber products |
@@ -54,7 +54,7 @@ library does and `docs/developer/architecture.rst` for how it is put together.
 | `python/declib/` | Pure-Python API mirroring the C++ classes |
 | `tests/`, `python/tests/` | GoogleTest and pytest suites |
 | `examples/` | Quickstarts, run as tests and included in the docs |
-| `cmake/` | `DecLibConfig.cmake.in`; `tests/package/` builds a separate project against it |
+| `cmake/` | `DecLibConfig.cmake.in` and `DecLibKernels.cmake` (`declib_add_kernels()`); `tests/package/` builds separate projects against them |
 | `plans/` | Implementation plans (`TODO-<topic>.md`), finished ones included; not part of the docs build |
 | `docs/` | Sphinx sources; `docs/theory/` holds background theory pages (Markdown), `docs/design/` the original design document |
 

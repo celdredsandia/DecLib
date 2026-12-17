@@ -944,7 +944,11 @@ cores, so entries running side by side would share them.
    groups is asserted (two with one layer, with the halo message in
    ``explain()``; one with two), the inlined values beyond the walls are
    zero as in the node-by-node evaluation, and in 2D the Jacobian action
-   (whose forward sweep runs the per-node kernels) agrees too. Each
+   (whose forward sweep runs the per-node kernels) agrees too. Linked
+   kernels: an operator collects its source (``DECLIB_KERNEL_COLLECT``);
+   its kernels, registered under the collected name, are then used by a new
+   operator with no compiler and an empty cache, and a registration with
+   another interface version is ignored. Each
    distinct program compiles once (a few seconds); CTest points ``DECLIB_KERNEL_CACHE`` at
    ``tests/kernel-cache`` in the build tree, so later runs and the 2- and
    4-rank runs load them.
@@ -1564,7 +1568,14 @@ cores, so entries running side by side would share them.
    CMake project that calls ``find_package(DecLib)``, once against a copy
    installed with ``cmake --install`` and once against the build tree. It
    clears ``PKG_CONFIG_PATH`` and ``Kokkos_DIR`` first, so the package
-   configuration must find PETSc and Kokkos on its own. Run them alone with
+   configuration must find PETSc and Kokkos on its own.
+   ``declib_package_kernels`` runs ``package/kernels/run_kernels.cmake``:
+   it builds ``package/kernels`` against the build tree, runs it with a
+   compiler that always fails and ``DECLIB_KERNEL_COLLECT`` (the operator
+   evaluates node by node and collects its kernels), adds the collected
+   source with ``declib_add_kernels()``, builds again and runs with the
+   failing compiler and an empty cache: the kernels must come linked and
+   agree with node-by-node evaluation. Run them alone with
    ``ctest -L package``.
 
 Python tests
@@ -1639,8 +1650,8 @@ frozen nodes, and Lie derivatives, Python callables and Python subclasses of
 ``LinearOperator`` and ``NonlinearOperator`` as nodes, and compiled
 evaluation (``evaluation="compiled"``) against node-by-node evaluation with
 ``explain()`` (this also checks that generated kernels load into the Python
-process, that d and the star built in Python are lowered, and the
-``row_tile`` option).
+process, that d and the star built in Python are lowered, the
+``row_tile`` option, and the collection of kernels for linking).
 
 ``python/tests/test_differentiability.py`` checks derivative qualities of
 graphs, pointwise maps, functionals, interior products and Lie

@@ -149,3 +149,16 @@ foreach(mode install build)
   set_tests_properties(declib_package_${mode} PROPERTIES
                        ENVIRONMENT "OMP_NUM_THREADS=1" RUN_SERIAL TRUE LABELS package)
 endforeach()
+
+# Generated kernels collected by a separate program and linked into it with
+# declib_add_kernels(), then used with no compiler (tests/package/kernels).
+add_test(NAME declib_package_kernels
+         COMMAND ${CMAKE_COMMAND}
+                 -DDECLIB_BINARY=${PROJECT_BINARY_DIR}
+                 -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/package/kernels
+                 -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package_kernels
+                 -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
+                 -DGENERATOR=${CMAKE_GENERATOR}
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/package/kernels/run_kernels.cmake)
+set_tests_properties(declib_package_kernels PROPERTIES
+                     ENVIRONMENT "OMP_NUM_THREADS=1" RUN_SERIAL TRUE LABELS package)
