@@ -440,6 +440,11 @@ class ComposedOperator:
         at run time on first use (``"compiled"``; steps without a kernel
         still run node by node). The default comes from the PETSc option
         ``-declib_kernels``, else ``"pernode"``.
+    row_tile : tuple of int, optional
+        Compiled evaluation on host backends: rows per tile along the
+        second axis and planes along the third of the generated row loops
+        (:cpp:member:`declib::ComposedOptions::row_tile`); ``(1, 1)``, one
+        row per parallel iteration, by default.
     """
 
     def __init__(
@@ -448,14 +453,15 @@ class ComposedOperator:
         arguments: Sequence[Expr],
         name: str = "composed",
         evaluation: str | None = None,
+        row_tile: tuple[int, int] = (1, 1),
     ):
         outputs = [output] if isinstance(output, Expr) else list(output)
         args = [a._impl for a in arguments]
         ev = evaluation or ""
         if isinstance(output, Expr):
-            self._impl = _core.ComposedOperator(output._impl, args, name, ev)
+            self._impl = _core.ComposedOperator(output._impl, args, name, ev, list(row_tile))
         else:
-            self._impl = _core.composed_multi([o._impl for o in outputs], args, name, ev)
+            self._impl = _core.composed_multi([o._impl for o in outputs], args, name, ev, list(row_tile))
         self.domains = tuple(a.space for a in arguments)
         """Spaces of the arguments."""
         self.ranges = tuple(o.space for o in outputs)

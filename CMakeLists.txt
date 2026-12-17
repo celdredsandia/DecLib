@@ -126,6 +126,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/ir/lower.cpp
     src/ir/evaluate.cpp
     src/ir/emit.cpp
+    src/ir/group.cpp
     src/ir/compile.cpp
     src/operators/composed_functional.cpp
     src/operators/frozen_apply.cpp

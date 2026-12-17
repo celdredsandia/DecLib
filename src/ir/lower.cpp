@@ -168,6 +168,20 @@ bool lower_stencil(NodeBuilder& b, const detail::StencilOp& op, const std::strin
     return true;
 }
 
+bool lower_diagonal(NodeBuilder& b, Vec diagonal, const std::string& what)
+{
+    if (b.inputs() != 1 || !diagonal) return false;
+    Program& p = b.program();
+    const Field& out = b.field(b.output());
+    if (!is_stag(out.dm) || out.strata == 0) return false;
+    const int d = p.add_coefficient(diagonal, out.dm, false, what);
+    // VecPointwiseMult(y, d, x): y = d x.
+    for_each_value(b, [&](unsigned axes, int comp) {
+        b.assign(axes, comp, p.multiply(p.read(d, axes, comp), p.read(b.input(0), axes, comp)));
+    });
+    return true;
+}
+
 bool lower_unary(NodeBuilder& b, int builtin, Scalar exponent, Vec measures)
 {
     if (b.inputs() != 1 || (builtin < 0 && builtin != -2)) return false;

@@ -164,13 +164,15 @@ Generated kernels
 
 ``ir::emit`` (``src/ir/emit.hpp``) writes one C++ translation unit per
 program, with one ``extern "C" void declib_step_<s>(const DeclibArgs*)``
-per lowered step. The interface between the library and the generated code
+per lowered step and one ``declib_group_<g>`` per group of steps (see
+`Groups`_). The interface between the library and the generated code
 is plain data (``src/ir/kernel_abi.hpp``, versioned by
 ``declib_kernel_abi()``): per program field a pointer to its ghosted local
-values and the ghosted extents; the output's owned layout (the
+values and the ghosted extents; per output the owned layout (the
 ``OwnedLayout`` of ``include/declib/stag/detail/layout.hpp``, written
 directly into the global vector); one box of owned cells per statement;
-the run-time scalars. Strides, slots and the order of entries per element
+the run-time scalars; the global number of elements per axis (for the
+guards at walls) and the tile of rows. Strides, slots and the order of entries per element
 are constants of the source, extents and boxes are arguments, so one kernel
 serves every grid size and every rank. A step gets a kernel when it is
 lowered, its output lives on the grid, and its statements write every
@@ -178,10 +180,12 @@ stratum and component of the output; ``Emitted::reasons`` says why
 otherwise.
 
 The loops follow the backend the library was built with: on host backends
-a ``RangePolicy`` over the rows of the owned part with a sequential inner
-loop at constant stride (the extra element at the high wall of the first
-axis written after the row), as the stencil engine does; on devices an
-``MDRangePolicy`` over cells. Every value of a statement is a ``const``
+a ``RangePolicy`` over tiles of rows of the owned part (``row_tile`` rows
+along the second axis times planes along the third, one row by default)
+with a sequential inner loop at constant stride (a compile-time constant
+when every element of the grid holds the same number of values; the extra
+element at the high wall of the first axis written after the row), as the
+stencil engine does; on devices an ``MDRangePolicy`` over cells. Every value of a statement is a ``const``
 local computed in the order of the scalar DAG, so the kernel performs the
 operations of the lowered expression, in that order.
 
@@ -201,10 +205,64 @@ coefficients given as global vectors and refreshes them when a
 coefficient's PETSc state changes.
 
 ``ComposedOperator`` compiles on the first evaluation (or ``explain()``),
-after the graph is fixed, and runs ``CompiledProgram::run`` for each step
-that has a kernel in place of the node's operator; everything else about
-the evaluation (pool, opaque nodes, outputs) is unchanged.
+after the graph is fixed, and runs ``CompiledProgram::run_group`` at the
+last node of each group in place of the operators of its nodes; everything
+else about the evaluation (pool, opaque nodes, outputs) is unchanged. The
+storage of the pool is laid out so that every value a group writes or
+reads lives until its kernel runs. Workspaces that keep the values of
+every node for a linearization (the forward sweep of a Jacobian) run the
+per-step kernels instead, which write every node.
 ``tests/test_kernels.cpp`` compares the two evaluations on every degree,
 both complexes, both grid mappings, periodic, bounded and shifted grids in
 1 to 3 dimensions, and checks provenance and the fallback (see
 :doc:`testing`).
+
+Groups
+^^^^^^
+
+``ir::plan_groups`` (``src/ir/group.hpp``) puts consecutive steps with
+kernels into one group, which runs as one kernel. Inside a group, a value
+that only later members read is *inlined*: the reader recomputes it at
+every offset it reads it at (``Body::value(ref, shift)`` in
+``src/ir/emit.cpp`` memoizes per shifted value, so a value read twice at
+the same offset is computed once), and nothing is written. A value that
+an output or a step outside the group reads is written by the group's
+kernel. The node-by-node evaluation reads an intermediate form beyond a
+wall as zero (its exterior values), so an inlined value at a shifted point
+is guarded: ``(i + off >= 0)`` and ``(i + off <= N - 1)`` (``N`` on a
+stratum that extends along the axis), emitted only on non-periodic axes
+and only where the shift can leave the domain. The guarded expression is
+computed without branches and selected; its loads clamp their indices to
+the ghosted box, so the computation never reads outside the arrays.
+
+The halo analysis follows each field a group reads through its inlined
+values: relative to the written point the offsets must stay within the
+field's ghost layers (its DMStag's stencil width), across ranks and
+periodic axes; at walls the guards cut inlined values off, so there only
+the wall-relative reach counts. When a step's inlined reads need more
+layers, or it reads a member whose exterior values are data (which a
+guard would zero), the step starts a new group, and the values it reads
+from the previous group are written and exchanged. ``explain()`` lists
+the groups, what each writes, inlines and reads (with the halo it needs),
+and why a group was split, for instance::
+
+   groups: 2
+     group 0, kernel declib_group_0: nodes 1 2 3 4
+       writes t4
+       inlines t1 t2 t3
+       reads a0 (halo 1) c0 (halo 1) c1
+       node 5 (d0) starts a new group: reading a0 needs 2 ghost layers along axis 0, its stencil width is 1
+     group 1, kernel declib_group_1: nodes 5 6 7 8 9
+       writes t9
+       inlines t5 t6 t7 t8
+       reads a0 c0 (halo 1) t4 (halo 1) c1
+
+for :math:`\Delta\Delta u + u^3` with :math:`\Delta = \star d \star d` on 0-forms
+with one ghost layer (with two, it is one group). Groups are consecutive
+in the order of the graph; an opaque node between two lowered ones ends a
+group. Coefficients are read from their ghosted copies, never recomputed,
+so a constant ratio of measures stays a load (their structure, constants
+on uniform grids and one-dimensional factors on rectilinear ones, is left
+to the cost model: the measured gap to a kernel that hoists them is small).
+The inverse of a diagonal operator lowers to a product with the reciprocal
+of its diagonal (``ir::lower_diagonal``).

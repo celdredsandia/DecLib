@@ -2,6 +2,7 @@
 // running them.
 #pragma once
 
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
@@ -9,6 +10,7 @@
 #include <mpi.h>
 
 #include "declib/forms/form.hpp"
+#include "ir/group.hpp"
 #include "ir/kernel_abi.hpp"
 #include "ir/program.hpp"
 
@@ -43,11 +45,29 @@ public:
     std::vector<Vec> local;                      // ghosted local values of global coefficient fields (by field)
     mutable std::vector<PetscObjectState> state; // the state of each global coefficient when `local` was filled
 
+    GroupPlan plan;                       // the groups of the steps with kernels
+    std::vector<DeclibStep> group_kernel; // by group (all null on fallback)
+    std::vector<int> group_of_node;       // by graph node: its group, -1 if none
+    std::vector<int> last_node;           // by group: the graph node of its last step
+    std::array<int, 2> tile{1, 1};        // host row loops: rows and planes per tile (ComposedOptions::row_tile)
+
     // Runs the kernel of node `node` on the values x of its inputs into y.
     // False if the node has no kernel.
     bool run(int node, const std::vector<const Form*>& x, Form& y) const;
 
+    // Runs the kernel of group g: reads the values `val` (by graph node) of
+    // the fields it reads, and writes the fields it writes into `own` (by
+    // graph node).
+    void run_group(int g, const std::vector<const Form*>& val, const std::vector<Form*>& own) const;
+
+    // Whether evaluation runs group kernels.
+    [[nodiscard]] bool grouped() const { return !group_kernel.empty() && group_kernel.front() != nullptr; }
+
     [[nodiscard]] int kernels() const;
+
+private:
+    void launch(DeclibStep fn, const std::vector<std::pair<int, const Form*>>& inputs,
+                const std::vector<std::pair<int, Form*>>& outs, const std::vector<const Statement*>& statements) const;
 };
 
 // The build used for run-time compilation: the compiler, its flags and the

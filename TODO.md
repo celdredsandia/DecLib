@@ -53,13 +53,15 @@ developer page `docs/developer/stencil-representation.rst`), the lowering
 of d, the diagonal Hodge star, pointwise and value-wise maps, linear
 combinations and fused chains, and a host evaluator checked against the
 node-by-node evaluation. Step 2 runs as three pull requests. The first
-(2a) is in: generated Kokkos kernels, one per lowered node
-(`src/ir/emit.*`), compiled at run time and cached on disk
-(`src/ir/compile.*`), `ComposedOptions`, `Evaluation`, the
-`-declib_kernels` option and `explain()`, in C++ and Python. Next (2b):
-groups of nodes in one kernel (inlining, halo analysis and splitting,
-hoisted coefficients, blocked row loops) with the benchmark acceptance on
-the Laplacian; then (2c) the ahead-of-time path. Chris asked on
+(2a) is in: generated Kokkos kernels (`src/ir/emit.*`), compiled at run
+time and cached on disk (`src/ir/compile.*`), `ComposedOptions`,
+`Evaluation`, the `-declib_kernels` option and `explain()`, in C++ and
+Python. The second (2b): groups of consecutive nodes in one kernel
+(`src/ir/group.*`: inlined values guarded at walls, halo analysis and
+splitting), tiles of rows, the diagonal inverse lowered; the Laplacian
+with a cubic term runs within 1.2 times the hand-written fused kernel on
+one thread (operator B waits for the cup products, step 4). Next (2c):
+the ahead-of-time path. Chris asked on
 2026-12-17 that by the end of the plan assembly be generated as well as
 evaluation: linear operators including composed ones, bilinear operators
 with one argument frozen, Jacobians and their transposes (step 3 of the

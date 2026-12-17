@@ -2,6 +2,7 @@
 // shared by the composed operators and the stencil representation (src/ir/).
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -93,6 +94,7 @@ struct ComposedOperator::Impl {
     mutable std::map<Linearization, std::shared_ptr<void>> sweeps;
     // Evaluation::Compiled: the kernels, built at the first evaluation.
     Evaluation evaluation = Evaluation::PerNode;
+    std::array<int, 2> row_tile{1, 1};
     std::weak_ptr<const ComposedOperator> self;
     mutable bool compile_tried = false;
     mutable std::shared_ptr<ir::CompiledProgram> compiled;

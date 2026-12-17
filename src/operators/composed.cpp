@@ -718,6 +718,7 @@ void ensure_compiled(const Impl& g)
     DM dm = g.nodes[static_cast<std::size_t>(g.out)]->space->dm();
     const MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(dm));
     g.compiled = ir::compile(ir::lower(*self, false), comm);
+    g.compiled->tile = g.row_tile;
     if (g.compiled->origin == ir::Origin::Fallback && g.compiled->kernel.size() > 0 &&
         g.compiled->message != "no step has a kernel")
         DECLIB_PETSC(PetscPrintf(comm, "DecLib++: %s: no generated kernels (%s); evaluating node by node\n",
@@ -783,13 +784,22 @@ struct Workspace {
     Pool pool;
     std::vector<Form*> own;
     std::vector<const Form*> val;
+    std::vector<bool> pins;
+    bool any_pinned = false;
+    bool group_layout = false; // storage laid out for the group kernels of g.compiled
 
-    Workspace(const Impl& g, const std::vector<bool>& pinned)
+    // `at_least` (by node, optional): keep the node's storage until that node
+    // has been evaluated (a group kernel reads and writes all the values of
+    // its group at its last node).
+    Workspace(const Impl& g, const std::vector<bool>& pinned, const std::vector<int>* at_least = nullptr) : pins(pinned)
     {
         const std::size_t N = g.nodes.size();
         own.assign(N, nullptr);
         val.assign(N, nullptr);
-        const std::vector<int> last = last_use(g);
+        for (bool p : pinned) any_pinned = any_pinned || p;
+        std::vector<int> last = last_use(g);
+        if (at_least)
+            for (std::size_t i = 0; i < N; ++i) last[i] = std::max(last[i], (*at_least)[i]);
         std::vector<std::vector<int>> dies(N);
         for (std::size_t i = 0; i < N; ++i)
             if (!pinned[i] && last[i] < static_cast<int>(N) && g.nodes[i]->kind != NodeKind::Nary) dies[static_cast<std::size_t>(std::max(last[i], static_cast<int>(i)))].push_back(static_cast<int>(i));
@@ -804,9 +814,36 @@ struct Workspace {
         }
     }
 
+    // Lays out the storage for the group kernels: every value a group reads
+    // or writes lives until the group's last node, where its kernel runs.
+    void lay_out_groups(const Impl& g)
+    {
+        const ir::CompiledProgram& c = *g.compiled;
+        std::vector<int> at_least(g.nodes.size(), -1);
+        const auto& fields = c.program.fields();
+        for (std::size_t k = 0; k < c.plan.groups.size(); ++k) {
+            const int T = c.last_node[k];
+            const ir::Group& G = c.plan.groups[k];
+            for (int s : G.steps) {
+                const int node = c.program.steps()[static_cast<std::size_t>(s)].node;
+                at_least[static_cast<std::size_t>(node)] = std::max(at_least[static_cast<std::size_t>(node)], T);
+            }
+            for (const auto& [f, r] : G.reads) {
+                const int node = fields[static_cast<std::size_t>(f)].node;
+                if (node >= 0)
+                    at_least[static_cast<std::size_t>(node)] = std::max(at_least[static_cast<std::size_t>(node)], T);
+            }
+        }
+        *this = Workspace(g, pins, &at_least);
+        group_layout = true;
+    }
+
     void evaluate(const Impl& g, const std::vector<const Form*>& args)
     {
         ensure_compiled(g);
+        // Evaluations that keep every node's value (pins) run node kernels.
+        const bool groups = !any_pinned && g.compiled && g.compiled->grouped();
+        if (groups && !group_layout) lay_out_groups(g);
         for (std::size_t i = 0; i < g.nodes.size(); ++i) {
             const ExprNode& n = *g.nodes[i];
             const auto& in = g.inputs[i];
@@ -817,6 +854,12 @@ struct Workspace {
                 continue;
             }
             if (n.kind == NodeKind::Parameter) continue;
+            if (groups && i < g.compiled->group_of_node.size() && g.compiled->group_of_node[i] >= 0) {
+                const int k = g.compiled->group_of_node[i];
+                if (static_cast<int>(i) == g.compiled->last_node[static_cast<std::size_t>(k)])
+                    g.compiled->run_group(k, val, own);
+                continue;
+            }
             std::vector<const Form*> x;
             for (int c : in) x.push_back(val[static_cast<std::size_t>(c)]);
             if (g.compiled && g.compiled->run(static_cast<int>(i), x, *own[i])) continue;
@@ -2015,6 +2058,9 @@ ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr
     }
     g->ws = std::make_shared<Workspace>(*g, std::vector<bool>(g->nodes.size(), false));
     g->evaluation = options.evaluation ? *options.evaluation : default_evaluation();
+    if (options.row_tile[0] < 1 || options.row_tile[1] < 1)
+        throw Error(g->name + ": ComposedOptions::row_tile needs positive tile sizes");
+    g->row_tile = options.row_tile;
     Impl* raw = g.get();
     ComposedPtr op(new ComposedOperator(std::move(g)));
     raw->self = op;
@@ -2086,6 +2132,32 @@ std::string ComposedOperator::explain() const
         else
             o << "node by node" << (c.reason[s].empty() ? "" : " (" + c.reason[s] + ")");
         o << "\n";
+    }
+    if (c.grouped()) {
+        // The fused kernels that evaluation runs (the node kernels above serve
+        // the evaluations of the linearizations, which keep every value).
+        const auto& fields = c.program.fields();
+        auto names = [&](const std::vector<int>& fs) {
+            std::string r;
+            for (int f : fs) r += " " + fields[static_cast<std::size_t>(f)].name;
+            return r.empty() ? std::string(" none") : r;
+        };
+        o << "groups: " << c.plan.groups.size() << "\n";
+        for (std::size_t k = 0; k < c.plan.groups.size(); ++k) {
+            const auto& G = c.plan.groups[k];
+            o << "  group " << k << ", kernel declib_group_" << k << ": nodes";
+            for (int s : G.steps) o << " " << c.program.steps()[static_cast<std::size_t>(s)].node;
+            o << "\n    writes" << names(G.writes) << "\n    inlines" << names(G.inlined) << "\n    reads";
+            for (const auto& [f, r] : G.reads) {
+                o << " " << fields[static_cast<std::size_t>(f)].name;
+                int w = 0;
+                for (int a = 0; a < c.program.dimension(); ++a)
+                    w = std::max({w, -r.lo[static_cast<std::size_t>(a)], r.hi[static_cast<std::size_t>(a)]});
+                if (w > 0) o << " (halo " << w << ")";
+            }
+            o << "\n";
+            if (!G.split.empty()) o << "    " << G.split << "\n";
+        }
     }
     return o.str();
 }

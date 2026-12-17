@@ -937,8 +937,15 @@ cores, so entries running side by side would share them.
    the default and the ``-declib_kernels`` option, kernels compiled into an
    empty cache and then loaded by a second operator, and a failing
    compiler (``DECLIB_KERNEL_CXX=false``) that falls back on every rank
-   with the same message and unchanged results. Each distinct program
-   compiles once (a few seconds); CTest points ``DECLIB_KERNEL_CACHE`` at
+   with the same message and unchanged results. Groups of nodes in one
+   kernel: :math:`L(Lu) + u^3` and :math:`Lu` as outputs, with
+   :math:`L = \star^{-1} d \star d` on 0-forms of either complex, in 1D–3D,
+   periodic and bounded, with one and two ghost layers: the number of
+   groups is asserted (two with one layer, with the halo message in
+   ``explain()``; one with two), the inlined values beyond the walls are
+   zero as in the node-by-node evaluation, and in 2D the Jacobian action
+   (whose forward sweep runs the per-node kernels) agrees too. Each
+   distinct program compiles once (a few seconds); CTest points ``DECLIB_KERNEL_CACHE`` at
    ``tests/kernel-cache`` in the build tree, so later runs and the 2- and
    4-rank runs load them.
 ``test_graph_derivatives.cpp``
@@ -1632,7 +1639,8 @@ frozen nodes, and Lie derivatives, Python callables and Python subclasses of
 ``LinearOperator`` and ``NonlinearOperator`` as nodes, and compiled
 evaluation (``evaluation="compiled"``) against node-by-node evaluation with
 ``explain()`` (this also checks that generated kernels load into the Python
-process).
+process, that d and the star built in Python are lowered, and the
+``row_tile`` option).
 
 ``python/tests/test_differentiability.py`` checks derivative qualities of
 graphs, pointwise maps, functionals, interior products and Lie

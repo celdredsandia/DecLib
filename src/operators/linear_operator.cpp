@@ -17,6 +17,7 @@
 #include "detail/coloring.hpp"
 #include "detail/diagonal.hpp"
 #include "detail/petsc.hpp"
+#include "ir/builder.hpp"
 #include "operators/frozen_extrusion.hpp"
 
 // ---------------------------------------------------------------- shell
@@ -812,6 +813,13 @@ public:
     bool is_diagonal() const noexcept override { return A_->is_diagonal(); }
     PetscObjectState cache_key() const override { return A_->cache_key(); }
     std::string name() const override { return "inverse(" + A_->name() + ")"; }
+    // The inverse of a diagonal operator with fixed coefficients (cache_key()
+    // zero, as the diagonal Hodge star): the reciprocal diagonal times x.
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (!diagonal_ || A_->cache_key() != 0) return false;
+        return ir::lower_diagonal(b, reciprocal(), "reciprocal diagonal of " + A_->name());
+    }
 
 private:
     // The reciprocal diagonal, recomputed when the operator's coefficients

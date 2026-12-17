@@ -386,6 +386,17 @@ template <int Dim> int run(PetscInt N, int reps)
     const Expr du = (*d0)(u);
     const auto A = ComposedOperator::create((*s0i)((*d1)((*s1)(du))) + u * u * u, {u}, "poisson");
     const auto B = ComposedOperator::create((*s0i)((*d1)((*s1)((*w01)(u * u + 1.0, du)))), {u}, "diffusion");
+    // The same graphs with generated kernels (plans/TODO-stencil-dsl.md, step 2).
+    const ComposedOptions compiled{Evaluation::Compiled};
+    const auto Ac = ComposedOperator::create((*s0i)((*d1)((*s1)(du))) + u * u * u, {u}, "poisson", compiled);
+    // Blocked row loops (-row_tile J,K: J rows times K planes per tile).
+    ComposedOptions tiled = compiled;
+    PetscInt tile[2] = {1, 1}, ntile = 2;
+    PetscBool has_tile = PETSC_FALSE;
+    PetscCall(PetscOptionsGetIntArray(nullptr, nullptr, "-row_tile", tile, &ntile, &has_tile));
+    tiled.row_tile = {static_cast<int>(tile[0]), static_cast<int>(tile[1])};
+    const auto At = ComposedOperator::create((*s0i)((*d1)((*s1)(du))) + u * u * u, {u}, "poisson", tiled);
+    const auto Bc = ComposedOperator::create((*s0i)((*d1)((*s1)((*w01)(u * u + 1.0, du)))), {u}, "diffusion", compiled);
 
     const Form x = V0->from_function([&](std::span<const Real> c, std::span<Scalar> val) {
         Real p = 1;
@@ -433,6 +444,26 @@ template <int Dim> int run(PetscInt N, int reps)
     tuned<Kind::PoissonTangent, Dim>(f, h, x, &v, z);
     PetscCall(PetscPrintf(PETSC_COMM_WORLD, "DA v: generated-style vs composed %.2e\n", static_cast<double>(rel_diff(y, z))));
 
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        Ac->apply(x, z);
+        const double first = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        A->apply(x, y);
+        PetscCall(PetscPrintf(PETSC_COMM_WORLD, "A: compiled vs composed %.2e (first application %.2f s)\n",
+                              static_cast<double>(rel_diff(y, z)), first));
+        Bc->apply(x, z);
+        B->apply(x, y);
+        PetscCall(PetscPrintf(PETSC_COMM_WORLD, "B: compiled vs composed %.2e\n", static_cast<double>(rel_diff(y, z))));
+        for (const auto& G : {Ac, Bc}) {
+            const std::string e = G->explain();
+            const auto k = e.find("kernels: ");
+            const auto g = e.find("groups: ");
+            PetscCall(PetscPrintf(PETSC_COMM_WORLD, "%s: %s; %s\n", G->name().c_str(),
+                                  e.substr(k, e.find('\n', k) - k).c_str(),
+                                  g == std::string::npos ? "no groups" : e.substr(g, e.find('\n', g) - g).c_str()));
+        }
+    }
+
     // Each application sees a changed argument, as in a time step or a
     // Krylov iteration: the ghost exchange of u is part of the cost.
     Form xx = x.copy(), vv = v.copy();
@@ -444,10 +475,37 @@ template <int Dim> int run(PetscInt N, int reps)
     report("A(u)", "specialized, MDRangePolicy", time_it([&] { touch(xx); tuned_mdrange<Dim>(f, h, xx, z); }, reps), dofs);
     report("A(u)", "generated-style, no hoist", time_it([&] { touch(xx); tuned<Kind::Poisson, Dim, false>(f, h, xx, nullptr, z); }, reps), dofs);
     report("A(u)", "generated-style", time_it([&] { touch(xx); tuned<Kind::Poisson, Dim>(f, h, xx, nullptr, z); }, reps), dofs);
+    report("A(u)", "compiled (generated kernels)",
+           time_it(
+               [&] {
+                   touch(xx);
+                   Ac->apply(xx, z);
+               },
+               reps),
+           dofs);
+    if (has_tile) {
+        const std::string how = "compiled, row tile " + std::to_string(tile[0]) + "x" + std::to_string(tile[1]);
+        report("A(u)", how.c_str(),
+               time_it(
+                   [&] {
+                       touch(xx);
+                       At->apply(xx, z);
+                   },
+                   reps),
+               dofs);
+    }
     report("B(u)", "composed", time_it([&] { touch(xx); B->apply(xx, y); }, reps), dofs);
     report("B(u)", "fused, local + scatter", time_it([&] { touch(xx); fused(Kind::Diffusion, f, Dim, xx, nullptr, z, false); }, reps), dofs);
     report("B(u)", "fused, direct", time_it([&] { touch(xx); fused(Kind::Diffusion, f, Dim, xx, nullptr, z, true); }, reps), dofs);
     report("B(u)", "generated-style", time_it([&] { touch(xx); tuned<Kind::Diffusion, Dim>(f, h, xx, nullptr, z); }, reps), dofs);
+    report("B(u)", "compiled (generated kernels)",
+           time_it(
+               [&] {
+                   touch(xx);
+                   Bc->apply(xx, z);
+               },
+               reps),
+           dofs);
 
     // Tangent at a fixed point (a Krylov iteration inside a Newton step).
     const OpPtr J = A->jacobian(xx);

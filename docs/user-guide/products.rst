@@ -4392,13 +4392,22 @@ only the numeric phase.
 **Generated kernels.** With
 ``ComposedOptions{Evaluation::Compiled}`` (Python:
 ``evaluation="compiled"``) the operator lowers its graph to the stencil
-representation (:doc:`../developer/stencil-representation`), writes one
-Kokkos kernel per lowered node and compiles them at run time on first use,
-with the compiler, flags and Kokkos that built the library. The steps then
-run the generated kernels instead of the operators' own; nodes without a
-lowering (wedges, interior products, the non-diagonal stars, ...) still
-run node by node between them, and the results agree with node-by-node
-evaluation to round-off. The default, :cpp:enumerator:`declib::Evaluation::PerNode`,
+representation (:doc:`../developer/stencil-representation`), writes
+Kokkos kernels for it and compiles them at run time on first use, with the
+compiler, flags and Kokkos that built the library. Consecutive lowered
+nodes run as one kernel: an intermediate value that only later nodes of
+the same kernel read is recomputed where it is read instead of being
+stored, and a kernel ends where reading such values would need more ghost
+layers than the grid has (give the topology a larger ``stencil_width`` to
+fuse more) or at a node without a lowering (wedges, interior products, the
+non-diagonal stars, ...), which still runs node by node between kernels.
+The results agree with node-by-node evaluation to round-off. For
+:math:`\star d \star d u + u^3` on 0-forms the generated kernel runs within
+1.2 times the time of a hand-written fused kernel on one thread (3D,
+:math:`128^3` cells) and about 7 times faster than node-by-node
+evaluation (``tools/studies/stencil-dsl/``). On host backends the loops
+run over grid rows; ``ComposedOptions::row_tile`` (Python: ``row_tile``)
+groups rows and planes into larger tiles of work. The default, :cpp:enumerator:`declib::Evaluation::PerNode`,
 can be changed for a whole run with the PETSc option ``-declib_kernels
 compiled``. Kernels are cached on disk by a hash of their source and the
 build (``$DECLIB_KERNEL_CACHE``, else ``$XDG_CACHE_HOME/declib/kernels``,
@@ -4409,9 +4418,9 @@ system). If a kernel cannot be compiled or loaded, every rank falls back to
 node-by-node evaluation and prints why once.
 :cpp:func:`declib::ComposedOperator::explain` prints the lowered program,
 which steps have kernels, whether they were compiled, found in the cache or
-already loaded, and why a step has none. The kernels of this version run
-each node as its own kernel; fusing nodes into one kernel, and generated
-derivatives and assembly, are listed in ``TODO.md``.
+already loaded, why a step has none, the kernels' groups of nodes and why
+a group ends. Generated derivatives and assembly are listed in
+``TODO.md``.
 
 .. code-block:: cpp
 

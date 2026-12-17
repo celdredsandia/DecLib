@@ -578,8 +578,9 @@ def test_plot_3d(dl, tmp_path):
         gc.collect()
         assert all(npts(ds) > 0 for ds in datasets(pl))
         pl.close()
-    pl = post.plot_vector_3d(d["u"], style="magnitude", off_screen=True, screenshot=str(tmp_path / "m.png"))
-    assert (tmp_path / "m.png").stat().st_size > 0
+    png = own_dir(tmp_path) / "m.png"
+    pl = post.plot_vector_3d(d["u"], style="magnitude", off_screen=True, screenshot=str(png))
+    assert png.stat().st_size > 0
     pl.close()
     with pytest.raises(TypeError, match="plot_vector_3d"):
         post.plot_scalar_3d(d["F"])
@@ -609,6 +610,17 @@ def write_series(dl, path, n, steps=4, cells=6):
     return path
 
 
+def own_dir(tmp_path):
+    """A directory of this rank's own under ``tmp_path`` (shared by the ranks of
+    an MPI run): every rank writes its own images, so that no rank reads a file
+    that another one is still writing."""
+    from petsc4py import PETSc
+
+    path = tmp_path / f"rank{PETSc.COMM_WORLD.getRank()}"
+    path.mkdir(exist_ok=True)
+    return path
+
+
 def gif_frames(path):
     from PIL import Image
 
@@ -622,9 +634,10 @@ def test_animate_1d_2d(dl, tmp_path):
     from matplotlib.animation import FuncAnimation
 
     p1 = write_series(dl, tmp_path / "a1.h5", 1)
+    out_dir = own_dir(tmp_path)
     assert post.default_plot(post.load_form(p1, "u", step=0)) is post.plot_1d
-    out = post.animate(p1, "u", tmp_path / "u1.gif", fps=4)
-    assert out == str(tmp_path / "u1.gif") and gif_frames(out) == 4
+    out = post.animate(p1, "u", out_dir / "u1.gif", fps=4)
+    assert out == str(out_dir / "u1.gif") and gif_frames(out) == 4
     # Global limits: the y range covers every step (amplitude 1 + s, s = 0..3).
     anim = post.animate(p1, "u", steps=[0, -1])
     assert isinstance(anim, FuncAnimation)
@@ -637,9 +650,9 @@ def test_animate_1d_2d(dl, tmp_path):
     p2 = write_series(dl, tmp_path / "a2.h5", 2)
     assert post.default_plot(post.load_form(p2, "u", step=0)) is post.plot_scalar_2d
     assert post.default_plot(post.load_form(p2, "w", step=0)) is post.plot_vector_2d
-    assert gif_frames(post.animate(p2, "u", tmp_path / "u2.gif", steps=slice(1, 3))) == 2
-    assert gif_frames(post.animate(p2, "w", tmp_path / "w2.gif", kind="one_form")) == 4
-    assert gif_frames(post.animate(p2, "w", tmp_path / "m2.gif", kind="one_form", style="magnitude",
+    assert gif_frames(post.animate(p2, "u", out_dir / "u2.gif", steps=slice(1, 3))) == 2
+    assert gif_frames(post.animate(p2, "w", out_dir / "w2.gif", kind="one_form")) == 4
+    assert gif_frames(post.animate(p2, "w", out_dir / "m2.gif", kind="one_form", style="magnitude",
                                    clim=(0.0, 2.0))) == 4
     anim = post.animate(p2, "u", clim=(-1.0, 1.0), title=lambda t: f"{t:.1f}")
     qm = quadmesh(anim._fig.axes[0])
@@ -650,7 +663,7 @@ def test_animate_1d_2d(dl, tmp_path):
     with pytest.raises(ValueError, match="clim"):
         post.animate(p1, "u", clim="bad")
     with pytest.raises(ValueError, match="format"):
-        post.animate(p1, "u", tmp_path / "u.avi")
+        post.animate(p1, "u", out_dir / "u.avi")
     with pytest.raises(ValueError, match="no steps"):
         post.animate(p1, "u", steps=[])
     with pytest.raises(TypeError, match="plot must be"):
@@ -663,8 +676,9 @@ def test_animate_3d(dl, tmp_path):
     pytest.importorskip("pyvista")
     pytest.importorskip("PIL")
     p3 = write_series(dl, tmp_path / "a3.h5", 3, steps=3, cells=4)
+    out_dir = own_dir(tmp_path)
     assert post.default_plot(post.load_form(p3, "w", step=0)) is post.plot_vector_3d
-    assert gif_frames(post.animate(p3, "u", tmp_path / "u3.gif")) == 3
-    assert gif_frames(post.animate(p3, "w", tmp_path / "w3.gif", kind="one_form", stride=1)) == 3
+    assert gif_frames(post.animate(p3, "u", out_dir / "u3.gif")) == 3
+    assert gif_frames(post.animate(p3, "w", out_dir / "w3.gif", kind="one_form", stride=1)) == 3
     with pytest.raises(ValueError, match="output file"):
         post.animate(p3, "u")

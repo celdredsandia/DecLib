@@ -71,6 +71,34 @@ Progress (section M):
   node-by-node evaluation with the first failing rank's message; the
   default comes from the PETSc option `-declib_kernels` (N.6 keeps it
   `pernode`).
+- 2b: `src/ir/group.*` (groups, halo analysis), the group kernels in
+  `emit.*` and `compile.*` (kernel interface version 3: several outputs,
+  the global element counts, the row tile), the storage of the composed
+  operator's pool laid out per group, `ComposedOptions::row_tile`
+  (C++ and Python), the diagonal `Inverse` lowered (`ir::lower_diagonal`),
+  and `Kernels.GroupsInlineAcrossWallsAndSplitWhenTheHaloRunsOut`.
+  Choices made there: groups are runs of consecutive lowered steps (an
+  opaque node ends one; reordering is step 6); an inlined value beyond a
+  wall is computed without branches from clamped loads and then selected
+  to zero, so the kernel never leaves the ghosted arrays and matches the
+  node-by-node evaluation; the halo check is wall-relative at walls (the
+  guards cut the reads there), so bounded Laplacians fuse with one ghost
+  layer as periodic ones do; a step that reads a member whose exterior
+  values are data starts a new group; workspaces that keep every node's
+  value for a linearization run the per-step kernels, which stay in the
+  same translation unit. Left for later, with the measurement as the
+  reason: coefficient structure (G.4: constants on uniform grids,
+  one-dimensional factors) is not hoisted, because operator A is already
+  within 1.12 times the generated-style kernel that hoists them (3D,
+  128³, one thread; 1.17 in 2D; faster than it on four threads in 3D);
+  each statement of a group is its own loop nest (G.7's shared nests),
+  and row tiles change little on host (1x1, 8x8, 32x4, 128x2, 16x16 at
+  128³ within noise), so the default stays one row; both go to the cost
+  model of step 6. Operator B still has its wedge opaque (step 4).
+  Numbers: `tools/studies/stencil-dsl/results-step2b.txt` and `FINDINGS.md`.
+  Found on the way: the Python handles that keep operators alive did not
+  forward the lowering, so graphs built in Python ran d and the stars
+  node by node; `LinearOperator::lower` now lowers `forwarded()`.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

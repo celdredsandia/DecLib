@@ -6,6 +6,7 @@
 #include <dlfcn.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -123,6 +124,12 @@ std::string load(const std::string& key, const fs::path& path, CompiledProgram& 
         if (!f) return "the kernel " + path.string() + " has no " + sym;
         cp.kernel[s] = f;
     }
+    for (std::size_t g = 0; g < cp.plan.groups.size(); ++g) {
+        const std::string sym = "declib_group_" + std::to_string(g);
+        auto f = reinterpret_cast<DeclibStep>(::dlsym(h, sym.c_str()));
+        if (!f) return "the kernel " + path.string() + " has no " + sym;
+        cp.group_kernel[g] = f;
+    }
     return {};
 }
 
@@ -192,38 +199,41 @@ int CompiledProgram::kernels() const
     return n;
 }
 
-bool CompiledProgram::run(int node, const std::vector<const Form*>& x, Form& y) const
+namespace {
+
+using ConstView = Kokkos::View<const PetscScalar*, MemSpace>;
+using View = Kokkos::View<PetscScalar*, MemSpace>;
+
+} // namespace
+
+void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, const Form*>>& inputs,
+                             const std::vector<std::pair<int, Form*>>& outs,
+                             const std::vector<const Statement*>& statements) const
 {
-    if (node < 0 || static_cast<std::size_t>(node) >= step_of_node.size()) return false;
-    const int s = step_of_node[static_cast<std::size_t>(node)];
-    if (s < 0 || !kernel[static_cast<std::size_t>(s)]) return false;
-    using ConstView = Kokkos::View<const PetscScalar*, MemSpace>;
-    using View = Kokkos::View<PetscScalar*, MemSpace>;
-    const Step& st = program.steps()[static_cast<std::size_t>(s)];
     const auto& fields = program.fields();
     std::vector<DeclibIn> in(fields.size(), DeclibIn{nullptr, {0, 0, 0}, {1, 1, 1}});
     std::vector<std::pair<Vec, ConstView>> views;
     auto open = [&](int f, Vec v) {
+        DeclibIn& d = in[static_cast<std::size_t>(f)];
+        if (d.x) return;
         for (const auto& pv : views)
             if (pv.first == v) {
-                in[static_cast<std::size_t>(f)].x = pv.second.data();
+                d.x = pv.second.data();
                 break;
             }
-        if (!in[static_cast<std::size_t>(f)].x) {
+        if (!d.x) {
             ConstView view;
             DECLIB_PETSC(VecGetKokkosView(v, &view));
             views.emplace_back(v, view);
-            in[static_cast<std::size_t>(f)].x = view.data();
+            d.x = view.data();
         }
         const auto l = stag::detail::local_layout(fields[static_cast<std::size_t>(f)].dm);
         for (int a = 0; a < 3; ++a) {
-            in[static_cast<std::size_t>(f)].g0[a] = l.g0[a];
-            in[static_cast<std::size_t>(f)].gn[a] = l.gn[a];
+            d.g0[a] = l.g0[a];
+            d.gn[a] = l.gn[a];
         }
     };
-    std::set<int> done;
-    for (std::size_t c = 0; c < st.inputs.size(); ++c)
-        if (done.insert(st.inputs[c]).second) open(st.inputs[c], x[c]->local_vec());
+    for (const auto& [f, x] : inputs) open(f, x->local_vec());
     for (std::size_t f = 0; f < fields.size(); ++f) {
         if (fields[f].role != Role::Coefficient) continue;
         if (!fields[f].local) {
@@ -237,21 +247,28 @@ bool CompiledProgram::run(int node, const std::vector<const Form*>& x, Form& y) 
         }
         open(static_cast<int>(f), fields[f].local ? fields[f].vec : local[f]);
     }
-    const Field& out = fields[static_cast<std::size_t>(st.output)];
     DeclibArgs a{};
     a.in = in.data();
-    const auto ol = stag::detail::owned_layout(out.dm);
-    for (int i = 0; i < 3; ++i) {
-        a.out.lo[i] = ol.lo[i];
-        a.out.n[i] = ol.n[i];
+    std::vector<DeclibOut> out(outs.size());
+    std::vector<View> yv(outs.size());
+    for (std::size_t o = 0; o < outs.size(); ++o) {
+        DM dm = fields[static_cast<std::size_t>(outs[o].first)].dm;
+        const auto ol = stag::detail::owned_layout(dm);
+        for (int i = 0; i < 3; ++i) {
+            out[o].lo[i] = ol.lo[i];
+            out[o].n[i] = ol.n[i];
+        }
+        for (int m = 0; m < 8; ++m) out[o].dofs[m] = ol.dofs[m];
+        out[o].row[0] = ol.row[0];
+        out[o].row[1] = ol.row[1];
+        out[o].plane = ol.plane;
+        DECLIB_PETSC(VecGetKokkosViewWrite(outs[o].second->global_vec(), &yv[o]));
+        out[o].y = yv[o].data();
     }
-    for (int m = 0; m < 8; ++m) a.out.dofs[m] = ol.dofs[m];
-    a.out.row[0] = ol.row[0];
-    a.out.row[1] = ol.row[1];
-    a.out.plane = ol.plane;
+    a.out = out.data();
     std::vector<DeclibBox> boxes;
-    for (const auto& stm : st.statements) {
-        const auto b = stag::detail::owned_cells(out.dm, stm.stratum);
+    for (const Statement* st : statements) {
+        const auto b = stag::detail::owned_cells(fields[static_cast<std::size_t>(st->field)].dm, st->stratum);
         DeclibBox db{};
         for (int i = 0; i < 3; ++i) {
             db.lo[i] = b.lo[i];
@@ -261,14 +278,54 @@ bool CompiledProgram::run(int node, const std::vector<const Form*>& x, Form& y) 
     }
     a.box = boxes.data();
     a.scalars = program.scalars().data();
-    View yv;
-    Vec yg = y.global_vec();
-    DECLIB_PETSC(VecGetKokkosViewWrite(yg, &yv));
-    a.out.y = yv.data();
-    kernel[static_cast<std::size_t>(s)](&a);
-    DECLIB_PETSC(VecRestoreKokkosViewWrite(yg, &yv));
+    a.tile[0] = tile[0];
+    a.tile[1] = tile[1];
+    {
+        PetscInt N[3] = {1, 1, 1};
+        DM dm = fields[static_cast<std::size_t>(outs.front().first)].dm;
+        DECLIB_PETSC(DMStagGetGlobalSizes(dm, &N[0], &N[1], &N[2]));
+        for (int i = 0; i < 3; ++i) a.N[i] = static_cast<int>(N[i]);
+    }
+    fn(&a);
+    for (std::size_t o = 0; o < outs.size(); ++o)
+        DECLIB_PETSC(VecRestoreKokkosViewWrite(outs[o].second->global_vec(), &yv[o]));
     for (auto& pv : views) DECLIB_PETSC(VecRestoreKokkosView(pv.first, &pv.second));
+}
+
+bool CompiledProgram::run(int node, const std::vector<const Form*>& x, Form& y) const
+{
+    if (node < 0 || static_cast<std::size_t>(node) >= step_of_node.size()) return false;
+    const int s = step_of_node[static_cast<std::size_t>(node)];
+    if (s < 0 || !kernel[static_cast<std::size_t>(s)]) return false;
+    const Step& st = program.steps()[static_cast<std::size_t>(s)];
+    std::vector<std::pair<int, const Form*>> inputs;
+    for (std::size_t c = 0; c < st.inputs.size(); ++c) inputs.emplace_back(st.inputs[c], x[c]);
+    std::vector<const Statement*> sts;
+    for (const auto& t : st.statements) sts.push_back(&t);
+    launch(kernel[static_cast<std::size_t>(s)], inputs, {{st.output, &y}}, sts);
     return true;
+}
+
+void CompiledProgram::run_group(int g, const std::vector<const Form*>& val, const std::vector<Form*>& own) const
+{
+    const Group& G = plan.groups[static_cast<std::size_t>(g)];
+    const auto& fields = program.fields();
+    std::vector<std::pair<int, const Form*>> inputs;
+    for (const auto& [f, r] : G.reads) {
+        const Field& fd = fields[static_cast<std::size_t>(f)];
+        if (fd.role == Role::Coefficient) continue;
+        inputs.emplace_back(f, val[static_cast<std::size_t>(fd.node)]);
+    }
+    std::vector<std::pair<int, Form*>> outs;
+    for (int f : G.writes)
+        outs.emplace_back(f, own[static_cast<std::size_t>(fields[static_cast<std::size_t>(f)].node)]);
+    std::vector<const Statement*> sts;
+    for (int s : G.steps) {
+        const Step& st = program.steps()[static_cast<std::size_t>(s)];
+        if (std::find(G.writes.begin(), G.writes.end(), st.output) != G.writes.end())
+            for (const auto& t : st.statements) sts.push_back(&t);
+    }
+    launch(group_kernel[static_cast<std::size_t>(g)], inputs, outs, sts);
 }
 
 std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
@@ -285,6 +342,16 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
         cp->step_of_node[static_cast<std::size_t>(prog.steps()[s].node)] = static_cast<int>(s);
     const Emitted e = emit(prog);
     cp->reason = e.reasons;
+    cp->plan = e.plan;
+    cp->group_kernel.assign(cp->plan.groups.size(), nullptr);
+    cp->group_of_node.assign(cp->step_of_node.size(), -1);
+    cp->last_node.assign(cp->plan.groups.size(), -1);
+    for (std::size_t g = 0; g < cp->plan.groups.size(); ++g)
+        for (int s : cp->plan.groups[g].steps) {
+            const int node = prog.steps()[static_cast<std::size_t>(s)].node;
+            cp->group_of_node[static_cast<std::size_t>(node)] = static_cast<int>(g);
+            cp->last_node[g] = node;
+        }
     bool any = false;
     for (bool c : e.compiled) any = any || c;
     if (!any) {
@@ -339,6 +406,7 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
     }
     if (!err.empty()) {
         cp->kernel.assign(nsteps, nullptr);
+        cp->group_kernel.assign(cp->plan.groups.size(), nullptr);
         cp->origin = Origin::Fallback;
         cp->message = err;
         return cp;
