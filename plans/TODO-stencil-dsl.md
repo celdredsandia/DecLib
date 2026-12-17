@@ -128,6 +128,46 @@ Progress (section M):
   number of steps (each program holds the per-step kernels for
   linearizations and the group kernels); compiling the per-step kernels
   only when a linearization needs them is left to step 6.
+- Step 3 split into three pull requests (Chris, 2026-12-17): 3a compiled
+  derivatives (statement-level tangents and gather-form adjoints, the
+  derivative nodes lowered, the derivative operators compiled); 3b
+  generated COO assembly (linear operators including composed ones,
+  bilinear operators with one argument frozen, Jacobians, transposes and
+  the Jacobians of adjoint graphs, H.7); 3c the derivative benchmark with
+  compiled columns and the documentation of step 3.
+- 3a: `src/ir/derivative.*` (`tangent`, `shifted`, `tangent_statements`,
+  `adjoint_statements`, `reads_fit`), two ops in the scalar DAG (`Guard`,
+  printed `inside(w[sigma](p+o), e)`, and `StopGradient`), handled by the
+  host evaluator (a guarded expression is not evaluated where its guard
+  fails) and the emitter (condition only where the shift can leave the
+  domain, branch-free select with clamped loads, as for inlined values);
+  `Transposed::lower` (the adjoint statements of the operator's rows),
+  an internal `NaryOperator::lower` with `LocalDerivative::lower` (the
+  tangent or adjoint of the node's statements, rules Exact and
+  Piecewise), `ir::lower_node` exposed with the n-ary case; the derivative
+  operators (`tangent_operator`, `adjoint_operator`,
+  `second_order_adjoint_operator`) built with the operator's options; and
+  `apply_jacobian` / `apply_jacobian_transpose` (form and multi-form) of
+  a compiled operator with an exact or active-branch rule applying the
+  compiled tangent and adjoint operators (the sweeps stay for the
+  approximate rule and for derivative operators that cannot be built).
+  Tests: `IR.TangentAndAdjointStatementsMatchTheGraphDerivatives`,
+  `IR.GuardsAndStopGradientsPrintAndEvaluate`,
+  `Kernels.DerivativeOperatorsRunGeneratedKernels`,
+  `test_compiled_derivatives` in Python. Choices made there: the adjoint is
+  gathered per statement and read (one term per read of the input, the
+  partial derivative evaluated at the reading point by shifting the
+  tangent expression), so it needs no atomics and no second pass; a
+  transpose of an operator that reads or writes natural data or exterior
+  values stays opaque until the regions at walls (step 4), as do the
+  sums with data that derivative graphs build on spaces with data cells;
+  an adjoint whose reads (up to twice the forward reach) exceed the ghost
+  layers stays opaque rather than splitting into stored partial
+  derivatives (step 6 may revisit); the statement-level tangents of the
+  pointwise maps follow the rules of the node-by-node derivatives
+  (`pointwise_derivative`), so the two agree to round-off. On periodic
+  grids every step of the tangent, adjoint and second-order adjoint of
+  `⋆⁻¹d⋆d u + u³ + eᵘu` runs as a kernel.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

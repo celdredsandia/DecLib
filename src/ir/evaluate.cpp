@@ -1,6 +1,7 @@
 #include "ir/evaluate.hpp"
 
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <memory>
 #include <set>
@@ -118,25 +119,34 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
         DECLIB_PETSC(VecGetArray(yl, &ya));
         const auto yl_layout = stag::detail::local_layout(out.dm);
         const auto yslots = stag::detail::slots_of(out.dm, dim);
+        // Global sizes and periodic axes of the fields the guards name.
+        std::vector<std::array<PetscInt, 3>> gsize(fields.size(), {0, 0, 0});
+        std::vector<std::array<bool, 3>> gper(fields.size(), {true, true, true});
+        for (const auto& g : p.guards()) {
+            const auto f = static_cast<std::size_t>(g.field);
+            DMBoundaryType bt[3] = {DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE};
+            DECLIB_PETSC(DMStagGetGlobalSizes(fields[f].dm, &gsize[f][0], &gsize[f][1], &gsize[f][2]));
+            DECLIB_PETSC(DMStagGetBoundaryTypes(fields[f].dm, &bt[0], &bt[1], &bt[2]));
+            for (std::size_t a = 0; a < 3; ++a) gper[f][a] = bt[a] == DM_BOUNDARY_PERIODIC;
+        }
+        // The value of each node at the current point, computed on demand: a
+        // guarded expression is not evaluated where its guard fails (it may
+        // read beyond the ghost layers there).
+        std::vector<long> stamp(nodes.size(), -1);
+        long point = 0;
         for (const auto& st : s.statements) {
-            // The nodes of the expression in index order (operands come first).
-            std::set<Ref> reach;
-            std::function<void(Ref)> walk = [&](Ref r) {
-                if (!reach.insert(r).second) return;
-                if (nodes[static_cast<std::size_t>(r)].a >= 0) walk(nodes[static_cast<std::size_t>(r)].a);
-                if (nodes[static_cast<std::size_t>(r)].b >= 0) walk(nodes[static_cast<std::size_t>(r)].b);
-            };
-            walk(st.value);
-            const std::vector<Ref> order(reach.begin(), reach.end());
             const int yslot = yslots.s[stag::detail::stratum_index(st.stratum, dim)][st.component];
             const auto box = stag::detail::owned_cells(out.dm, st.stratum);
             for (int k = box.lo[2]; k < box.hi[2]; ++k)
                 for (int j = box.lo[1]; j < box.hi[1]; ++j)
                     for (int i = box.lo[0]; i < box.hi[0]; ++i) {
-                        for (Ref r : order) {
-                            const Node& n = nodes[static_cast<std::size_t>(r)];
-                            const auto a = [&] { return val[static_cast<std::size_t>(n.a)]; };
-                            const auto b = [&] { return val[static_cast<std::size_t>(n.b)]; };
+                        ++point;
+                        std::function<Scalar(Ref)> eval = [&](Ref r) -> Scalar {
+                            const auto ur = static_cast<std::size_t>(r);
+                            if (stamp[ur] == point) return val[ur];
+                            const Node& n = nodes[ur];
+                            const auto a = [&] { return eval(n.a); };
+                            const auto b = [&] { return eval(n.b); };
                             Scalar v = 0;
                             switch (n.op) {
                             case Op::Constant: v = n.value; break;
@@ -175,9 +185,27 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                                 v = g;
                                 break;
                             }
+                            case Op::Guard: {
+                                const GuardSpec& g = p.guards()[static_cast<std::size_t>(n.index)];
+                                const auto f = static_cast<std::size_t>(g.field);
+                                const int q[3] = {i + g.offset[0], j + g.offset[1], k + g.offset[2]};
+                                bool in = true;
+                                for (int ax = 0; ax < dim; ++ax) {
+                                    const auto ua = static_cast<std::size_t>(ax);
+                                    if (gper[f][ua]) continue;
+                                    const int top = static_cast<int>(gsize[f][ua]) - (((g.stratum >> ax) & 1u) ? 1 : 0);
+                                    in = in && q[ax] >= 0 && q[ax] <= top;
+                                }
+                                v = in ? a() : Scalar(0);
+                                break;
                             }
-                            val[static_cast<std::size_t>(r)] = v;
-                        }
+                            case Op::StopGradient: v = a(); break;
+                            }
+                            stamp[ur] = point;
+                            val[ur] = v;
+                            return v;
+                        };
+                        val[static_cast<std::size_t>(st.value)] = eval(st.value);
                         ya[yl_layout.index(i, j, k, yslot)] = val[static_cast<std::size_t>(st.value)];
                     }
         }

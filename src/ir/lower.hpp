@@ -18,4 +18,11 @@ namespace declib::ir {
 // a cycle.
 Program lower(const ComposedOperator& op, bool keep_alive = true);
 
+class NodeBuilder;
+
+// The statements of graph node n into b (its operator's lower(), or the
+// lowering of a combination, pointwise product or fused chain); false when
+// the node has none.
+bool lower_node(NodeBuilder& b, const detail::ExprNode& n);
+
 } // namespace declib::ir

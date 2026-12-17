@@ -11,11 +11,14 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <tuple>
 
 #include "operator_contract.hpp"
 
 #include "declib/core/linked_kernels.hpp"
 #include "ir/compile.hpp"
+#include "ir/lower.hpp"
+#include "operators/composed_impl.hpp"
 #include "ir/kernel_abi.hpp"
 
 using namespace declib;
@@ -446,4 +449,74 @@ TEST(Kernels, GroupsInlineAcrossWallsAndSplitWhenTheHaloRunsOut)
                             << what << ", Jacobian";
                     }
                 }
+}
+
+TEST(Kernels, DerivativeOperatorsRunGeneratedKernels)
+{
+    // The tangent, adjoint and second-order adjoint operators of a compiled
+    // operator are compiled too: their transposed nodes (gather-form rows of
+    // d and the stars) and their local derivatives run as kernels, and agree
+    // with the node-by-node derivative operators. On periodic grids every
+    // step lowers; at walls the transposes of operators that read natural
+    // data stay opaque. apply_jacobian() and apply_jacobian_transpose() run
+    // the compiled derivative operators.
+    for (int n = 1; n <= 3; ++n)
+        for (const bool periodic : {true, false})
+            for (const auto& m : mappings) {
+                if (n != 2 && !(m == GridMapping::straight_on_primal())) continue;
+                const PetscInt N = n == 1 ? 12 : n == 2 ? 6 : 4;
+                const auto M =
+                    test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {periodic, periodic, periodic}, m, 1);
+                const std::string what =
+                    std::to_string(n) + "D, " + (periodic ? "periodic" : "bounded") + ", " + test::mapping_name(m);
+                const auto V = M->space(0, Orientation::Straight);
+                const auto d0 = ExteriorDerivative::create(V);
+                const auto s1 = HodgeStar::create(d0->range());
+                const auto d1 = ExteriorDerivative::create(s1->range());
+                const auto s0 = inverse(HodgeStar::create(V));
+                const Expr u = Expr::argument(V, "u");
+                const Expr du = (*d0)(u);
+                const std::vector<Expr> outs{(*s0)((*d1)((*s1)(du))) + pointwise::pow(u, 3) + pointwise::exp(u) * u,
+                                             valuewise::multiply(valuewise::tanh(du), du)};
+                const auto C = compiled(outs, {u}, "derivatives");
+                const auto R = per_node(outs, {u}, "derivatives");
+                const auto W = d0->range();
+                const Form x = positive_form(V), v = test::random_form(V), w0 = test::random_form(V),
+                           w1 = test::random_form(W), dv = test::random_form(V), dw0 = test::random_form(V),
+                           dw1 = test::random_form(W);
+                const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
+                    {C->tangent_operator(), R->tangent_operator()},
+                    {C->adjoint_operator(), R->adjoint_operator()},
+                    {C->second_order_adjoint_operator(), R->second_order_adjoint_operator()}};
+                const std::vector<std::vector<const Form*>> args{
+                    {&x, &v}, {&x, &w0, &w1}, {&x, &dv, &w0, &w1, &dw0, &dw1}};
+                const char* names[] = {"tangent", "adjoint", "second-order adjoint"};
+                for (std::size_t i = 0; i < pairs.size(); ++i) {
+                    const auto& [Cd, Rd] = pairs[i];
+                    ASSERT_EQ(Cd->evaluation(), Evaluation::Compiled) << what << ", " << names[i];
+                    const std::string e = Cd->explain();
+                    const int k = kernel_count(*Cd);
+                    const auto steps = static_cast<int>(ir::lower(*Cd, false).steps().size());
+                    if (periodic) EXPECT_EQ(k, steps) << what << ", " << names[i] << "\n" << e;
+                    EXPECT_GT(k, steps / 2) << what << ", " << names[i] << "\n" << e;
+                    expect_same(Cd, Rd, args[i], k, what + ", " + names[i]);
+                }
+                // The Jacobian products of the one-output operator.
+                const auto Cf = compiled({outs[0]}, {u}, "jacobian");
+                const auto Rf = per_node({outs[0]}, {u}, "jacobian");
+                Form jc = V->zeros(), jr = V->zeros(), tc = V->zeros(), tr = V->zeros();
+                Cf->apply_jacobian(x, v, jc);
+                Rf->apply_jacobian(x, v, jr);
+                Cf->apply_jacobian_transpose(x, w0, tc);
+                Rf->apply_jacobian_transpose(x, w0, tr);
+                for (const auto& [got, ref, which] :
+                     {std::tuple<const Form&, const Form&, const char*>{jc, jr, "J v"},
+                      std::tuple<const Form&, const Form&, const char*>{tc, tr, "J^T w"}})
+                    EXPECT_LE(test::detail::full_norm(test::detail::full_diff(got, ref)),
+                              tol * std::max<Real>(1, test::detail::full_norm(ref)))
+                        << what << ", " << which;
+                EXPECT_TRUE(Cf->impl().routed.at({0, Linearization::Exact})) << what;
+                EXPECT_TRUE(Cf->impl().routed.at({1, Linearization::Exact})) << what;
+                EXPECT_TRUE(Rf->impl().routed.empty()) << what;
+            }
 }

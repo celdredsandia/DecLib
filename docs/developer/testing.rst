@@ -920,8 +920,15 @@ cores, so entries running side by side would share them.
    derivatives of fiber-rank-2 forms; fused chains, shared pointwise nodes
    and every built-in binary on 0- and :math:`n`-forms; value-wise maps on
    every degree; an opaque wedge between lowered nodes, a parameter, and
-   an argument as an output. Two printed programs are golden files in
-   ``tests/golden/ir/`` (``DECLIB_UPDATE_GOLDEN=1`` rewrites them).
+   an argument as an output. The tangent and gather-form adjoint
+   statements (``src/ir/derivative.hpp``) of one expression of two
+   arguments with every built-in function and binary operation, on 0- and
+   :math:`n`-forms in 1D–3D, periodic and bounded, against the
+   node-by-node tangent and adjoint operators; guards (zero beyond the
+   wall on the vertices of a bounded grid, compared value by value) and
+   stop-gradients (printed form, zero tangent). Two printed programs are
+   golden files in ``tests/golden/ir/`` (``DECLIB_UPDATE_GOLDEN=1``
+   rewrites them).
 ``test_kernels.cpp``
    Generated kernels (``Evaluation::Compiled``) against node-by-node
    evaluation of the same graph to :math:`10^{-12}`, with every value of
@@ -948,7 +955,13 @@ cores, so entries running side by side would share them.
    kernels: an operator collects its source (``DECLIB_KERNEL_COLLECT``);
    its kernels, registered under the collected name, are then used by a new
    operator with no compiler and an empty cache, and a registration with
-   another interface version is ignored. Each
+   another interface version is ignored. Derivative operators: the
+   tangent, adjoint and second-order adjoint operators of a compiled
+   :math:`\star^{-1} d \star d u + u^3 + e^u u` and a value-wise product of
+   :math:`d u`, in 1D–3D, periodic and bounded (both grid mappings in 2D),
+   against the node-by-node ones, with every step compiled on periodic grids;
+   ``apply_jacobian`` and ``apply_jacobian_transpose`` of the compiled
+   operator run the compiled tangent and adjoint operators and agree. Each
    distinct program compiles once (a few seconds); CTest points ``DECLIB_KERNEL_CACHE`` at
    ``tests/kernel-cache`` in the build tree, so later runs and the 2- and
    4-rank runs load them.

@@ -24,7 +24,9 @@
 
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
+#include "ir/builder.hpp"
 #include "ir/compile.hpp"
+#include "ir/derivative.hpp"
 #include "ir/lower.hpp"
 #include "operators/composed_impl.hpp"
 #include "operators/frozen_extrusion.hpp"
@@ -2202,6 +2204,15 @@ std::vector<const void*> leaf_keys(const std::vector<Expr>& leaves)
     return k;
 }
 
+// The derived operators (tangents, adjoints) evaluate as the operator does.
+ComposedOptions derived_options(const ComposedOperator::Impl& g)
+{
+    ComposedOptions o;
+    o.evaluation = g.evaluation;
+    o.row_tile = g.row_tile;
+    return o;
+}
+
 std::string leaf_name(const Expr& l, const char* prefix)
 {
     return std::string(prefix) + (l.name().empty() ? std::string("z") : l.name());
@@ -2222,7 +2233,7 @@ ComposedPtr ComposedOperator::tangent_operator(const std::vector<Expr>& leaves, 
         dirs.emplace_back(l, d);
         args.push_back(d);
     }
-    auto op = create(tangent(impl_->out_exprs, dirs, kind), args, impl_->name + " tangent");
+    auto op = create(tangent(impl_->out_exprs, dirs, kind), args, impl_->name + " tangent", derived_options(*impl_));
     impl_->derived.emplace(key, std::make_pair(L, op));
     return op;
 }
@@ -2237,7 +2248,8 @@ ComposedPtr ComposedOperator::adjoint_operator(const std::vector<Expr>& leaves, 
         weights.push_back(Expr::argument(impl_->out_exprs[i].space(), "w" + std::to_string(i)));
         args.push_back(weights.back());
     }
-    auto op = create(adjoint(impl_->out_exprs, weights, L, kind), args, impl_->name + " adjoint");
+    auto op =
+        create(adjoint(impl_->out_exprs, weights, L, kind), args, impl_->name + " adjoint", derived_options(*impl_));
     impl_->derived.emplace(key, std::make_pair(L, op));
     return op;
 }
@@ -2266,7 +2278,7 @@ ComposedPtr ComposedOperator::second_order_adjoint_operator(const std::vector<Ex
         args.push_back(dw);
     }
     const std::vector<Expr> A = adjoint(impl_->out_exprs, weights, L, kind);
-    auto op = create(tangent(A, dirs, kind), args, impl_->name + " second-order adjoint");
+    auto op = create(tangent(A, dirs, kind), args, impl_->name + " second-order adjoint", derived_options(*impl_));
     impl_->derived.emplace(key, std::make_pair(L, op));
     return op;
 }
@@ -2286,6 +2298,49 @@ std::vector<const Form*> joined(std::vector<const Form*> a, const std::vector<co
     a.insert(a.end(), b.begin(), b.end());
     a.insert(a.end(), c.begin(), c.end());
     return a;
+}
+
+// Evaluation::Compiled with an exact or active-branch rule: the tangent
+// operator (which = 0) or adjoint operator (which = 1) of G, whose lowered
+// nodes run as generated kernels, for apply_jacobian() and
+// apply_jacobian_transpose(); null when it cannot be built (the sweeps of
+// the linearizer run, and report the errors).
+ComposedPtr routed_derivative(const ComposedOperator& G, int which, Linearization kind)
+{
+    const auto& g = G.impl();
+    if (g.evaluation != Evaluation::Compiled || (kind != Linearization::Exact && kind != Linearization::Piecewise))
+        return nullptr;
+    const auto key = std::make_pair(which, kind);
+    if (auto it = g.routed.find(key); it != g.routed.end()) return it->second;
+    ComposedPtr op;
+    try {
+        op = which == 0 ? G.tangent_operator({}, kind) : G.adjoint_operator({}, kind);
+    } catch (const TypeError&) {
+        op = nullptr;
+    }
+    g.routed.emplace(key, op);
+    return op;
+}
+
+// z = J(x)^T w through the compiled adjoint operator (null weights are
+// zero); false when the sweeps run instead.
+bool routed_adjoint(const ComposedOperator& G, const std::vector<const Form*>& x, const std::vector<const Form*>& w,
+                    const std::vector<Form*>& z, Linearization kind)
+{
+    const ComposedPtr A = routed_derivative(G, 1, kind);
+    if (!A) return false;
+    std::vector<std::unique_ptr<Form>> zeros;
+    std::vector<const Form*> args = x;
+    for (std::size_t i = 0; i < w.size(); ++i) {
+        if (!w[i]) {
+            zeros.push_back(std::make_unique<Form>(G.range(static_cast<int>(i))->zeros()));
+            args.push_back(zeros.back().get());
+        } else {
+            args.push_back(w[i]);
+        }
+    }
+    A->apply(args, z);
+    return true;
 }
 
 } // namespace
@@ -2400,6 +2455,10 @@ void ComposedOperator::apply_jacobian(const Form& x, const Form& v, Form& y, Lin
     require_single_output("apply_jacobian(x, v, y)");
     const std::vector<const Form*> args{&x};
     check_arguments(*impl_, args);
+    if (const ComposedPtr T = routed_derivative(*this, 0, kind)) {
+        T->apply(std::vector<const Form*>{&x, &v}, y);
+        return;
+    }
     Linearizer& lin = sweep(*impl_, kind);
     lin.build(args);
     lin.jvp(0, v, y);
@@ -2411,6 +2470,7 @@ void ComposedOperator::apply_jacobian_transpose(const std::vector<const Form*>& 
     require_single_output("apply_jacobian_transpose(x, w, z)");
     check_arguments(*impl_, x);
     if (z.size() != x.size()) throw TypeError(name() + ": one output form per argument expected");
+    if (routed_adjoint(*this, x, {&w}, z, kind)) return;
     Linearizer& lin = sweep(*impl_, kind);
     lin.build(x);
     lin.vjp(w, z);
@@ -2450,6 +2510,7 @@ void ComposedOperator::apply_jacobian_transpose(const std::vector<const Form*>& 
     check_arguments(*impl_, x);
     if (w.size() != impl_->outs.size()) throw TypeError(name() + ": one weight per output expected");
     check_transpose_forms(*this, w, z);
+    if (routed_adjoint(*this, x, w, z, kind)) return;
     Linearizer& lin = sweep(*impl_, kind);
     lin.build(x);
     lin.vjp(w, z);
@@ -2558,6 +2619,12 @@ void ComposedOperator::apply_jacobian(const MultiForm& x, const MultiForm& v, Mu
         throw TypeError(name() + ": multi-forms do not match the arguments and outputs");
     const auto args = x.pointers();
     check_arguments(*impl_, args);
+    if (const ComposedPtr T = routed_derivative(*this, 0, kind)) {
+        std::vector<const Form*> xv = args;
+        for (const Form* f : v.pointers()) xv.push_back(f);
+        T->apply(xv, y.pointers());
+        return;
+    }
     Linearizer& lin = sweep(*impl_, kind);
     lin.build(args);
     lin.jvp(v.pointers(), y.pointers());
@@ -2571,6 +2638,9 @@ void ComposedOperator::apply_jacobian_transpose(const MultiForm& x, const MultiF
         throw TypeError(name() + ": multi-forms do not match the arguments and outputs");
     const auto args = x.pointers();
     check_arguments(*impl_, args);
+    std::vector<const Form*> wc;
+    for (const Form* f : w.pointers()) wc.push_back(f);
+    if (routed_adjoint(*this, args, wc, z.pointers(), kind)) return;
     Linearizer& lin = sweep(*impl_, kind);
     lin.build(args);
     lin.vjp(w.pointers(), z.pointers());
@@ -2901,6 +2971,37 @@ public:
     std::string name() const override
     {
         return std::string(transpose_ ? "adjoint" : "tangent") + "[" + std::to_string(s_) + "](" + node_->name + ")";
+    }
+    // The tangent or adjoint statements of the node's own statements (exact
+    // and active-branch rules only): forward mode on its expressions, or
+    // their transposes in gather form. Not for nodes that read or write
+    // data, nor when input s shares its field with another input.
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (rule_ == Linearization::Approximate || b.inputs() != k_ + 1) return false;
+        if (node_reads_data(*node_, s_) || node_writes_data(*node_)) return false;
+        const int xs = b.input(s_), v = b.input(k_);
+        for (int r = 0; r < k_; ++r)
+            if (r != s_ && b.input(r) == xs) return false;
+        ir::Program& p = b.program();
+        std::vector<int> inputs;
+        for (int r = 0; r < k_; ++r) inputs.push_back(b.input(r));
+        // The node's statements, written as if into the field of its value
+        // (the tangent's output, or the covector, which have its space).
+        ir::NodeBuilder fb(p, inputs, transpose_ ? v : b.output());
+        if (!ir::lower_node(fb, *node_)) return false;
+        std::vector<ir::Statement> st;
+        if (transpose_) {
+            st = ir::adjoint_statements(p, fb.statements(), xs, v, b.output());
+        } else {
+            st = ir::tangent_statements(p, fb.statements(), b.output(), [&](const ir::Access& a) {
+                return a.field == xs ? p.read(v, a.stratum, a.component, a.offset) : ir::Ref(-1);
+            });
+        }
+        std::string why;
+        if (!ir::reads_fit(p, st, why)) return false;
+        for (const auto& t : st) b.assign(t.stratum, t.component, t.value);
+        return true;
     }
 
 private:

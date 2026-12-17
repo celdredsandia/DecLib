@@ -121,6 +121,10 @@ What is lowered
   measures :math:`m` on :math:`n`-forms, and :math:`f(x)` on 0-forms and
   on values, in the order of operations of the kernels.
 
+- The transposes of the operators above (their rows in gather form) and
+  the local derivative nodes of derivative graphs (the tangent or adjoint
+  of the node's statements), see `Derivatives`_.
+
 Everything else is opaque, and so is every node on a boundary space or a
 global space.
 
@@ -128,8 +132,9 @@ Writing a lowering
 ------------------
 
 An operator lowers by overriding the internal virtual
-``lower(ir::NodeBuilder& b) const`` of :cpp:class:`declib::LinearOperator`
-or :cpp:class:`declib::NonlinearOperator` (``src/ir/builder.hpp``) and
+``lower(ir::NodeBuilder& b) const`` of :cpp:class:`declib::LinearOperator`,
+:cpp:class:`declib::NonlinearOperator` or :cpp:class:`declib::NaryOperator`
+(``src/ir/builder.hpp``) and
 returning true. The builder gives the fields of the node's inputs
 (``b.input(s)``) and output (``b.output()``) and the program, whose methods
 build expressions (``read``, ``constant``, ``scalar``, ``add``,
@@ -301,3 +306,87 @@ on uniform grids and one-dimensional factors on rectilinear ones, is left
 to the cost model: the measured gap to a kernel that hoists them is small).
 The inverse of a diagonal operator lowers to a product with the reciprocal
 of its diagonal (``ir::lower_diagonal``).
+
+Derivatives
+-----------
+
+The derivative graphs of a composed operator (its tangent, adjoint and
+second-order adjoint operators) are composed operators of their own, built
+with the options of the operator, and lower like any other graph. Two kinds
+of node appear in them that the forward graphs do not have, and both lower
+by differentiating statements (``src/ir/derivative.hpp``):
+
+Tangents
+   ``ir::tangent(p, r, dot)`` is forward mode on the scalar DAG: the sum over
+   the reads :math:`a` of :math:`r` of :math:`\partial r / \partial a` times
+   ``dot(a)``, the tangent of the read (none for a read that does not
+   depend on the direction). The rules are those of the node-by-node
+   derivatives (``pointwise_derivative`` and ``local_term`` in
+   ``src/operators/composed.cpp``): :math:`e^a` for the exponential,
+   :math:`1 + e^2` for the tangent function, the branch a minimum or maximum
+   takes (the first argument on a tie), zero for the sign and the step.
+   ``ir::tangent_statements`` writes the tangent of every statement of a
+   step. The local derivative node of a lowered nonlinear node (exact or
+   active-branch rule) lowers to the tangent statements of the node's own
+   statements, with the direction read where the node reads input
+   :math:`s`.
+Adjoints in gather form
+   A step :math:`y_{\sigma,c}(q) = e_{\sigma,c}(x(q + o_1), x(q + o_2),
+   \dots)` has the transpose
+
+   .. math::
+
+      \bar x_{\tau,d}(p) = \sum_{\sigma,c} \sum_{a = x_{\tau,d}(q + o)}
+      [p - o \in \Omega_\sigma] \, \frac{\partial e_{\sigma,c}}{\partial a}(p - o)\,
+      w_{\sigma,c}(p - o),
+
+   written by ``ir::adjoint_statements``: each output value gathers the
+   contributions of the points that read it, so no two threads write the
+   same value and no atomics are needed. The partial derivative at
+   :math:`p - o` is the tangent expression with every read moved by
+   :math:`-o` (``ir::shifted``). :math:`[p - o \in \Omega_\sigma]` is a
+   *guard*: the point :math:`p - o` must be one that the forward statement
+   writes (``0`` to ``N - 1`` along the axes the stratum extends along, ``0``
+   to ``N`` along the others, on non-periodic axes). The scalar DAG has an
+   op for it, printed ``inside(w[sigma](p-o), expression)``; the generated
+   kernels emit the condition only where the shift can leave the domain and
+   select the value without a branch (its loads clamp to the ghosted box, as
+   for inlined values), and the host evaluator does not evaluate a guarded
+   expression where its guard fails. The transpose of a lowered linear
+   operator (``Transposed`` in ``src/operators/linear_operator.cpp``) lowers
+   to the adjoint statements of its rows; the adjoint node of a lowered
+   nonlinear node to the adjoint statements of its statements with respect
+   to input :math:`s`. The adjoint reads the partial derivatives at points
+   up to twice the forward stencil away (``ir::reads_fit`` checks them
+   against the ghost layers; a node that needs more stays opaque).
+
+For :math:`\Delta u + u^3 + e^u u` with :math:`\Delta = \star^{-1} d \star d`
+on 0-forms of a periodic 2D grid, the adjoint operator lowers to::
+
+   node 6 (inverse(star0)^T): t6 = statements of t5
+     t6[v](p) = c0[v](p) * t5[v](p)   for p in owned
+   node 7 (d1^T): t7 = statements of t6
+     t7[x](p) = t6[v](p) - t6[v](p+x)   for p in owned
+     t7[y](p) = t6[v](p+y) - t6[v](p)   for p in owned
+   node 8 (star1^T): t8 = statements of t7
+     t8[x](p) = t7[x](p) * c1[x](p)   for p in owned
+     t8[y](p) = t7[y](p) * -c1[y](p)   for p in owned
+   node 9 (d0^T): t9 = statements of t8
+     t9[v](p) = inside(t8[x](p), -t8[x](p)) + inside(t8[x](p-x), t8[x](p-x)) + ...
+
+and every step runs as a kernel (``explain()`` lists them; the guards of
+``d0^T`` cost nothing on periodic axes, where the kernels leave them out). Not lowered:
+the transposes of operators that read or write natural boundary data or
+exterior values (d on dual forms at walls; the data parts of their
+transposes come with the regions at walls), the sums with data of
+derivative graphs, local derivatives with the approximate rule (a Picard
+linearization is not the derivative of the statements), and every node
+whose forward operator does not lower. ``ir::stop_gradient`` marks a value
+whose derivative is zero (identity in value).
+
+``tests/test_ir.cpp`` checks the tangent and adjoint statements of a
+statement with every built-in function and binary operation against the
+node-by-node tangent and adjoint operators, and the guards and
+stop-gradients; ``tests/test_kernels.cpp`` checks the compiled derivative
+operators and Jacobian products against the node-by-node ones (see
+:doc:`testing`).

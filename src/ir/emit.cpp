@@ -196,6 +196,24 @@ public:
         case Op::Function: e = function_code(n.index, value(n.a, shift)); break;
         case Op::Power: e = "Kokkos::pow(" + value(n.a, shift) + ", " + literal(n.value) + ")"; break;
         case Op::Binary: e = binary_code(n.index, value(n.a, shift), value(n.b, shift)); break;
+        case Op::Guard: {
+            // Zero where p + offset is beyond a wall; computed anyway (no
+            // branch), from loads clamped to the ghosted box.
+            const GuardSpec& g = p_.guards()[static_cast<std::size_t>(n.index)];
+            Offset t;
+            for (std::size_t ax = 0; ax < 3; ++ax) t[ax] = shift[ax] + g.offset[ax];
+            const std::string cond = inside(g.field, g.stratum, t);
+            if (!cond.empty()) ++guarded_;
+            const std::string inner = value(n.a, shift);
+            if (!cond.empty()) --guarded_;
+            if (cond.empty()) return memo_.emplace(key, inner).first->second;
+            e = "(" + cond + ") ? " + inner + " : Scalar(0)";
+            break;
+        }
+        case Op::StopGradient: {
+            const std::string inner = value(n.a, shift);
+            return memo_.emplace(key, inner).first->second;
+        }
         }
         const std::string name = "v" + std::to_string(count_++);
         code_ << indent_ << "const Scalar " << name << " = " << e << ";\n";
