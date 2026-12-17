@@ -40,6 +40,32 @@ Box owned_cells(DM dm, unsigned axes)
     return b;
 }
 
+OwnedLayout owned_layout(DM dm)
+{
+    OwnedLayout l;
+    PetscInt dim;
+    PetscInt x[3] = {0, 0, 0}, m[3] = {1, 1, 1}, extra[3] = {0, 0, 0}, dof[4] = {0, 0, 0, 0};
+    DECLIB_PETSC(DMGetDimension(dm, &dim));
+    DECLIB_PETSC(DMStagGetCorners(dm, &x[0], &x[1], &x[2], &m[0], &m[1], &m[2], &extra[0], &extra[1], &extra[2]));
+    DECLIB_PETSC(DMStagGetDOF(dm, &dof[0], &dof[1], &dof[2], &dof[3]));
+    for (int a = 0; a < 3; ++a) {
+        l.lo[a] = a < dim ? static_cast<int>(x[a]) : 0;
+        l.n[a] = a < dim ? static_cast<int>(m[a]) : 1;
+        if (a >= dim) extra[a] = 0;
+    }
+    for (unsigned mask = 0; mask < 8; ++mask) {
+        PetscInt sum = 0;
+        for (unsigned axes = 0; axes < (1u << dim); ++axes)
+            if ((axes & mask) == 0) sum += dof[std::popcount(axes)];
+        l.dofs[mask] = static_cast<int>(sum);
+    }
+    auto row = [&](unsigned mask) { return l.n[0] * l.dofs[mask] + (extra[0] ? l.dofs[mask | 1u] : 0); };
+    l.row[0] = row(0);
+    l.row[1] = row(4u);
+    l.plane = l.n[1] * row(0) + (extra[1] ? row(2u) : 0);
+    return l;
+}
+
 DMStagStencilLocation location_of(unsigned axes, int dim)
 {
     // Low axes: the cell sits on the low plane of the element along them.
@@ -97,6 +123,34 @@ Slots slots_of(DM dm, int dim)
         }
     }
     return s;
+}
+
+OwnedSlots owned_slots(DM dm, int dim, int stratum)
+{
+    OwnedSlots o;
+    for (auto& row : o.s)
+        for (int& v : row) v = -1;
+    const Slots local = slots_of(dm, dim);
+    PetscInt dof[4] = {0, 0, 0, 0};
+    DECLIB_PETSC(DMStagGetDOF(dm, &dof[0], &dof[1], &dof[2], &dof[3]));
+    unsigned axes_of[max_strata] = {};
+    for (unsigned axes = 0; axes < (1u << dim); ++axes) axes_of[stratum_index(axes, dim)] = axes;
+    const unsigned mine = axes_of[stratum];
+    for (unsigned mask = 0; mask < 8; ++mask) {
+        if (mine & mask) continue;
+        for (PetscInt c = 0; c < dof[std::popcount(mine)]; ++c) {
+            // The entries of the element before this one: the slots of the
+            // strata present at the element that precede it.
+            int before = 0;
+            for (unsigned axes = 0; axes < (1u << dim); ++axes) {
+                if (axes & mask) continue;
+                for (PetscInt cc = 0; cc < dof[std::popcount(axes)]; ++cc)
+                    if (local.s[stratum_index(axes, dim)][cc] < local.s[stratum][c]) ++before;
+            }
+            o.s[mask][c] = before;
+        }
+    }
+    return o;
 }
 
 GlobalIndex::GlobalIndex(DM dm)

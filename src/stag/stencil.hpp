@@ -30,13 +30,15 @@ struct StencilOp {
     int dim = 0;
     int ncomp = 1;
     std::vector<StencilRow> rows;
-    // Optional pointwise factor num/den on destination cells. Both are ghosted
-    // local vectors (not owned) on DMs with one dof on the destination strata.
-    Vec scale_num = nullptr;
-    Vec scale_den = nullptr;
+    // Optional pointwise factor on destination cells: a ghosted local vector
+    // (not owned) on a DM with one dof on the destination strata.
+    Vec scale = nullptr;
 
     // Compute owned entries of the local vector `yloc` from the ghosted local `xloc`.
     void apply_local(DM xdm, Vec xloc, DM ydm, Vec yloc) const;
+
+    // The same values written to the owned part of the global vector `yglob`.
+    void apply_owned(DM xdm, Vec xloc, DM ydm, Vec yglob) const;
 
     // Compute every ghosted entry of `yloc` whose stencil stays inside the
     // ghosted box of `xloc`, and zero the others (unscaled stencils only).
@@ -57,6 +59,9 @@ struct StencilOp {
 
     // Assembled matrix with rows in the layout of `ydm` and columns of `xdm`.
     Mat assemble(DM xdm, DM ydm, MatType type) const;
+
+    // apply_local() (`owned` false) or apply_owned().
+    void apply_cells(DM xdm, Vec xloc, DM ydm, Vec y, bool owned) const;
 };
 
 // Assemble COO entries given in the local numbering of `ydm` (rows) and

@@ -288,6 +288,7 @@ private:
     mutable MultiSpacePtr domains_, ranges_; // the products of domain() and range(), built on first use
     mutable Mat cached_ = nullptr;
     mutable PetscObjectState cached_key_ = 0;
+    mutable std::unique_ptr<Form> add_tmp_; // the temporary of the default apply_add(), kept between calls
 };
 
 /// @brief Options for operators inverted with a Krylov solver.

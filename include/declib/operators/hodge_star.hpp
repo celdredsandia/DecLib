@@ -800,7 +800,7 @@ private:
     MaterialPtr material_;
     bool natural_walls_ = false; // order 2: natural data at walls (cross-paired Mass stars)
     OpPtr inverse_;              // the inverse direction: (-1)^{k(n-k)} (star of the range)^{-1}
-    Vec weighted_num_ = nullptr; // measure(range) * pair weights, when weighted
+    Vec scale_ = nullptr; // diagonal star: measure(range) (* pair weights) / measure(domain) per cell
     std::shared_ptr<const detail::StencilOp> stencil_;
     std::shared_ptr<const detail::HighOrderStar> high_; // the sparse high-order star
     Mat galerkin_ = nullptr;                            // the sparse Galerkin star (MATAIJKOKKOS)

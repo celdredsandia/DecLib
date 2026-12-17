@@ -1239,7 +1239,13 @@ cores, so entries running side by side would share them.
    Composite operators (codifferential, Hodge Laplacian, sums, transposes,
    the boundary projection) against their assembled matrices and
    transposes, Krylov inverses, and
-   results that do not depend on the MPI decomposition.
+   results that do not depend on the MPI decomposition. The positions that
+   the stencil kernels write in the owned part of a global vector
+   (``OwnedLayout``) against DMStag's local-to-global mapping, for every
+   degree, orientation and fiber rank on periodic and bounded grids; and
+   composites that were applied before (with natural data and exterior
+   values on their arguments) against new ones: the temporaries they keep
+   carry nothing from one application to the next.
 ``test_convergence.cpp``
    Acceptance tests for the linear operators: second-order consistency of the Hodge
    Laplacian for every degree in 1D–3D on both mappings, and second-order

@@ -11,6 +11,26 @@ matrix-free (:cpp:func:`declib::LinearOperator::shell`) or assembled
 (:cpp:func:`declib::LinearOperator::assemble`, ``MATAIJKOKKOS`` by default,
 built on device with ``MatSetValuesCOO``).
 
+Stencil kernels
+---------------
+
+The exterior derivative and the diagonal Hodge star apply one kernel per
+stratum of their range. On the host backends (Serial, OpenMP, Threads) a
+parallel iteration is a grid row along the first axis, and the terms of the
+stencil are applied in passes over the row: loops with constant strides,
+which the compiler vectorizes. On device backends an iteration is a cell.
+The star multiplies by one factor per cell, the ratio of the cell measures
+(times the pair weight of a material), computed when the operator is built.
+Both write the owned values of the result's global vector directly, without
+a local vector and a copy. On :math:`128^3` cells, :math:`d` of a 0-form
+takes 17 ms on one core of a 2.1 GHz Xeon and 7 ms on four.
+
+Compositions and sums of linear operators (``A * B``, ``A + B``, and the
+default :cpp:func:`declib::LinearOperator::apply_add`) keep the forms of
+their intermediate results between applications instead of creating vectors
+every time: an operator that has been applied holds one form per
+intermediate result until it is destroyed.
+
 Benchmarks
 ----------
 
