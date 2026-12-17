@@ -141,7 +141,12 @@ CrossPairing::CrossPairing(SpacePtr space, const HodgeOptions& options) : left_(
     const SpacePtr& primal = primal_left ? left_ : right_;
     const SpacePtr& dual = primal_left ? right_ : left_;
     auto ops = detail::collocation_operators(primal, dual, options, nullptr, detail::CollocationOperators::Pairing);
-    if (ops->pairing_boundary().any) boundary_ = std::make_shared<const detail::GalerkinBoundary>(ops->pairing_boundary());
+    // With the metric on the dual side the star is symmetric in the pairing
+    // without the wall points: the natural data are not paired.
+    const int n = M.dimension();
+    const bool dual_side = options.sparse_source(primal->type().degree, n) == Complex::Dual;
+    if (ops->pairing_boundary().any && !dual_side)
+        boundary_ = std::make_shared<const detail::GalerkinBoundary>(ops->pairing_boundary());
     const std::string tag = std::to_string(options.effective_order());
     matrix_ = std::make_shared<const detail::CollocationMatrix>(primal, dual, ops, false, "colloc" + tag + "_cross");
     transpose_ = std::make_shared<const detail::CollocationMatrix>(dual, primal, ops, true, "colloc" + tag + "_crossT");

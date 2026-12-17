@@ -2128,7 +2128,7 @@ def test_collocation_star():
         with pytest.raises(TypeError):
             dl.HodgeStar(V, hm).cross_pairing()
     V = M.space(1, dl.Orientation.STRAIGHT)
-    # Orders 4 and 6 only, the metric on the primal complex.
+    # Orders 4 and 6 only.
     with pytest.raises(TypeError):
         dl.HodgeStar(V, dl.HodgeOptions.collocation(2))
     dl.HodgeStar(V, dl.HodgeOptions.collocation(6))  # stencil width 1 is enough
@@ -2136,8 +2136,6 @@ def test_collocation_star():
         t5 = dl.StagTopology((5, 8), boundary=dl.Boundary.PERIODIC)
         dl.HodgeStar(dl.DiscreteManifold(t5, dl.RectilinearGeometry(t5)).space(1, dl.Orientation.STRAIGHT),
                      dl.HodgeOptions.collocation(6))
-    with pytest.raises(TypeError):
-        dl.HodgeStar(V, dl.HodgeOptions(dl.HodgeScheme.COLLOCATION, sparse_from=(None, dl.Complex.DUAL, None, None)))
     # The other metric stencils: star star = -1 on 1-forms, symmetric and
     # positive in the cross pairing, and another matrix than Averaged.
     x, b = random_form(V), random_form(V, 3)
@@ -2216,6 +2214,62 @@ def test_collocation_star():
 
     for o in dl.Orientation:
         assert math.log2(walled_error(32, o) / walled_error(64, o)) > 1.7
+
+
+def test_collocation_dual_side():
+    # The metric on the dual side of every pair: sparse_from = DUAL.
+    def dual(order=4, variant=dl.CollocationVariant.CROSS_PAIRED):
+        h = dl.HodgeOptions.collocation(order, variant)
+        h.sparse_from = (dl.Complex.DUAL,) * 4
+        h.inverse_rtol = 1e-14
+        return h
+
+    m, jac = _perturbed()
+    for boundary, N in ((dl.Boundary.PERIODIC, 8), (dl.Boundary.GHOSTED, 10)):
+        topo = dl.StagTopology((N, N), boundary=boundary)
+        M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m, jacobian=jac))
+        for k in range(3):
+            Vd = M.space(k, dl.Orientation.TWISTED)  # dual-hosted: the side with the metric
+            assert Vd.complex == dl.Complex.DUAL
+            x = random_form(Vd)
+            for v in dl.CollocationVariant:
+                s = dl.HodgeStar(Vd, dual(4, v))
+                assert s.is_sparse == (v == dl.CollocationVariant.MASS)
+                y = dl.HodgeStar(s.range, dual(4, v))(s(x))
+                y.axpy(-(-1) ** (k * (2 - k)), x)
+                assert y.norm("max") < 1e-9
+            # The cross pairing turns the star into the dual mass matrix: symmetric, positive.
+            h = dual()
+            s = dl.HodgeStar(Vd, h)
+            P = dl.CrossPairing(Vd, h)
+            T = dl.TopologicalPairing(Vd)
+            b = random_form(Vd, 3)
+            ab, ba = P(x, s(b)), P(b, s(x))
+            assert ab == pytest.approx(ba, rel=1e-9, abs=1e-12)
+            assert ab == pytest.approx(T(x, s.mass()(b)), rel=1e-9, abs=1e-12)
+            assert P(x, s(x)) > 0
+            assert dl.InnerProduct(Vd, h)(x, b) == pytest.approx(ab, rel=1e-9, abs=1e-12)
+    # Not implemented yet on the dual side: the other metric stencils.
+    with pytest.raises(TypeError):
+        h = dual()
+        h.metric_stencil = dl.MetricStencil.SPLIT
+        dl.HodgeStar(M.space(1, dl.Orientation.TWISTED), h)
+
+    # The two sides approximate the same star: on 2D 1-forms (cross terms)
+    # their difference on a smooth form converges at the order.
+    def gap(N):
+        t = dl.StagTopology((N, N), boundary=dl.Boundary.PERIODIC)
+        V = dl.DiscreteManifold(t, dl.AnalyticGeometry(t, m, jacobian=jac)).space(1, dl.Orientation.STRAIGHT)
+        x = V.from_function(lambda u, v: (math.sin(2 * math.pi * u) * math.cos(2 * math.pi * v),
+                                          math.cos(2 * math.pi * (u + v))), order=8,
+                            kind=dl.FieldKind.ONE_FORM)
+        p = dl.HodgeOptions.collocation(4)
+        p.inverse_rtol = 1e-14
+        a, b = dl.HodgeStar(V, dual())(x), dl.HodgeStar(V, p)(x)
+        a -= b
+        return a.norm("max") / b.norm("max")
+
+    assert math.log2(gap(16) / gap(32)) > 3.4
 
 
 def test_collocation_boundary_star():

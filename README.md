@@ -88,7 +88,12 @@ Implemented and tested on CPU (OpenMP backend):
   3/4 for 0-forms and 2/3 for 1-forms), with the forward star writing the
   natural data of its result, edges and corners of the box included. A
   boundary star (face mass matrices with the surface metric) and a
-  comparison with the MGD stars on the theory page.
+  comparison with the MGD stars on the theory page. Per pair the metric
+  can sit on the dual side instead (`HodgeOptions::sparse_from` set to
+  `Complex::Dual`, `Averaged` stencil and scalar materials), which makes
+  the star from dual forms explicit (twisted 2 to straight 1 for 3D
+  Maxwell, say): orders 4 and 6 periodic, wall rows 2 and 3; mixing the two
+  sides with walls is not energy-conserving at orders 4 and 6.
 - Discrete geometric Hodge star (`HodgeScheme::DiscreteGeometric`) on
   rectilinear and mapped geometries: Codecasa–Specogna–Trevisan
   piecewise-uniform cell matrices (with a 2D version), symmetric positive

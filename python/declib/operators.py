@@ -411,10 +411,12 @@ class CollocationVariant(enum.Enum):
     """The star between cell integrals, :math:`P^{-T} D M` from primal-hosted forms (the point
     values, then one fixed-polynomial pairing solve per axis the dual cells span) and :math:`\\pm M^{-1} D P^T` from
     dual-hosted ones (the pairing, then a Krylov solve). Symmetric in :class:`CrossPairing`; not
-    assemblable (use :meth:`HodgeStar.mass` and :meth:`HodgeStar.cross_pairing`)."""
+    assemblable (use :meth:`HodgeStar.mass` and :meth:`HodgeStar.cross_pairing`). With the metric on
+    the dual side (:attr:`HodgeOptions.sparse_from`) the roles swap: explicit from dual-hosted forms,
+    a Krylov solve with the dual mass matrix from primal-hosted ones."""
     MASS = "mass"
     """The mass star :math:`D M` (sparse, symmetric positive definite up to the pairing signs) and its
-    inverse, a Krylov solve. Its dual-hosted values are pairing-weighted, :math:`P^T` times the dual
+    inverse, a Krylov solve (sparse from the dual complex with the metric on the dual side). Its dual-hosted values are pairing-weighted, :math:`P^T` times the dual
     cell integrals, to the order. On rectilinear grids and orthogonal maps, with
     :attr:`MetricStencil.AVERAGED`, it is the star of :attr:`HighOrderVariant.SBP`."""
 
@@ -468,8 +470,10 @@ class HodgeOptions:
     direction whose source cells span more axes, primal to dual on a tie; for
     :attr:`HodgeScheme.GALERKIN`, :attr:`HodgeScheme.DISCRETE_GEOMETRIC`,
     :attr:`HodgeScheme.METRIC_AVERAGED`, :attr:`HodgeScheme.COLLOCATION` and
-    :attr:`HighOrderVariant.SBP` primal to dual for every pair (the SBP variant and the collocation
-    star accept no other choice)."""
+    :attr:`HighOrderVariant.SBP` primal to dual for every pair (the SBP variant accepts no other
+    choice; :attr:`HodgeScheme.COLLOCATION` with ``Complex.DUAL`` puts the metric on the dual side of
+    the pair, so that the star from dual forms is explicit, with :attr:`MetricStencil.AVERAGED` and
+    scalar materials only)."""
     quadrature_points: int = 0
     """Gauss points per axis on each piece of a source cell for :attr:`HodgeScheme.GALERKIN`, and on
     each curved segment and face for :attr:`HodgeScheme.DISCRETE_GEOMETRIC`; 0 picks

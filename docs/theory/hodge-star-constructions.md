@@ -764,6 +764,41 @@ from integrating the metric over the cells; the collocation star with the
 averaged stencil is the cheapest to build and to apply, and the split
 stencil buys positivity with no check at the cost of a wider matrix.
 
+**Metric on the dual side.** Nothing in the construction prefers the
+primal complex: the dual cochain of component $A$ becomes point values by
+$\tilde G = \prod_{b \notin A} \tilde S_b / h_b$, the point stencil reads
+$\tilde\kappa = \kappa^{-1}$, and the cell integrals of the primal side
+come back through the interior rows of $S$,
+
+$$
+\tilde\star = (-1)^{k(n-k)} \prod_{a \in A} h_a S_{\mathrm{int},a}^{-1}\,E^T \tilde T \tilde G,
+\qquad \tilde M = \tilde G^T (H \tilde T) \tilde G,
+\qquad P\,\tilde\star = \tilde s\,\tilde M ,
+$$
+
+with $E^T$ keeping the points off the walls and $P$ the cross pairing
+restricted to its interior rows. $S_{\mathrm{int}}$ is square, well
+conditioned and inverted by a fixed Chebyshev polynomial, so the explicit
+direction now starts from the dual complex
+(`HodgeOptions::sparse_from` per pair). The weak-commuting identities of
+the primal side carry over: $\tilde\star$ is symmetric positive definite
+in the cross pairing and the two layouts of a linear model are related by
+the same exact change of variables. Without cross terms the two sides
+coincide; with them they agree to the order. At a wall one thing changes.
+The summation-by-parts norm $H_c$ gives the wall points weight, and the
+adjointness of $d$ and $\tilde d$ in the pairing,
+$\langle d\alpha, \tilde\beta \rangle_P = (-1)^{k+1} \langle \alpha, \tilde d\tilde\beta \rangle_P$
+plus a boundary term, needs the full pairing, while $\tilde\star$ is
+symmetric only through its interior rows. A scheme with one pair on each
+side (Maxwell below with $\tilde h$ from the primal side and $e$ from the
+dual side) is then energy-exact on periodic grids but not with walls at
+orders 4 and 6. At order 2 the wall weight is zero and the energy is exact.
+Tables with $H_{c,0} = 0$ exist at orders 4 and 6 (all but `UniformDual`
+6) and restore the energy with a symmetric rule for the tangential field at
+perfectly conducting walls, but the eigenvalues then converge at first
+order, against 2.6 to 2.9 without them; the study is in
+`tools/studies/cross-paired-collocation/FINDINGS.md`, section 7.
+
 ### The mimetic Galerkin difference stars
 
 The Galerkin star at orders 4 and 6 replaces the
@@ -933,6 +968,7 @@ $$
 - Gauss's law $\tilde d \tilde D = \tilde\rho$ holds exactly, with $\tilde\rho$ the true charge in each dual cell. It is preserved if $\dot{\tilde\rho} + \tilde d \tilde J = 0$ with $\tilde J$ the true dual-face currents.
 - The energy is the same, $\mathcal E = \tfrac12 e^T P_1^T \tilde D + \tfrac12 b^T P_2^T \tilde h$.
 - Each step costs one CG solve with $M_1^\varepsilon$ plus two cheap pairing applications/solves. The primal-to-dual direction ($\tilde h$) needs only $M$ and $P^{-T}$. Neither layout gives an explicit high-order scheme without a solve.
+- With the collocation star and the metric of the pair of 1-cells on the dual side (`sparse_from[1] = Complex::Dual`), $e = \tilde\star_1 \tilde D$ is explicit too, and a step needs no Krylov solve. Periodic, the energy $\tfrac12 \tilde D^T \tilde M_1 \tilde D + \tfrac12 b^T M_2 b$ is exact; with walls at orders 4 and 6 it is not (see "Metric on the dual side" above).
 
 ### Thermal shallow water, curl form, Lie-derivative transport (2D)
 

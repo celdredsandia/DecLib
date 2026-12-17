@@ -71,6 +71,23 @@ void check_collocation(DM dm, const Geometry& geometry, int order);
 // the box into the cells beyond those walls of the local vector; P^T reads
 // the same values.
 //
+// With the metric on the dual side (`side` Complex::Dual) the same points
+// carry the dual construction: kappa~ = kappa^{-1} pointwise (the compound of
+// g is the inverse of the compound of g^{-1}) in the stencil T~ (Averaged only
+// for now), and with E^T keeping the points off the walls along A and S_int =
+// E^T S its square block on them,
+//
+//   G~ = prod_{b not in A} S~_b / h_b  J    dual cochain to point values (J:
+//                                            the sign s of the stratum)
+//   M~ = G~^T E^T (H T~) E G~               dual mass matrix (here G is G~)
+//   star~ = (-1)^{k(n-k)} prod_{a in A} h_a S_int,a^{-1} E^T T~ G~
+//
+// so that P star~ = (-1)^{k(n-k)} s M~ in the cross pairing P of the primal
+// side with its wall rows left out. The wall points of G~ along A carry the
+// natural data of the dual form, which T~ reads through its cross terms
+// (mass_boundary() for M~). The solves with S_int are fixed Chebyshev
+// polynomials (interior_* of collocation_tables.hpp).
+//
 // G, T and the S~ pieces are assembled with global COO indices, rows owned
 // by this rank, and held as Kokkos matrices; M = G^T (H T) G and R = T G
 // are applied factored (one product each), never assembled except by
@@ -91,8 +108,14 @@ public:
         return (parts_ & want) == want;
     }
 
+    // `side` Complex::Dual builds the star with the metric on the dual side
+    // (below): then `xdm` is the layout of the dual forms (the source of the
+    // sparse star), `ydm` that of the primal k-forms, `material` the
+    // material of the primal-side reading (its kappa is inverted), and
+    // `parts` holds Mass and Forward only.
     CollocationOperators(DM xdm, DM ydm, const Geometry& geometry, int k, int ncomp, int order, MetricStencil stencil,
-                         const Material* material, GalerkinProxy proxy, unsigned parts);
+                         const Material* material, GalerkinProxy proxy, unsigned parts,
+                         Complex side = Complex::Primal);
     ~CollocationOperators();
     CollocationOperators(const CollocationOperators&) = delete;
     CollocationOperators& operator=(const CollocationOperators&) = delete;
@@ -128,13 +151,37 @@ public:
     // ghosted local vector of y (rows: global indices of the layout of xdm).
     [[nodiscard]] const GalerkinBoundary& pairing_boundary() const noexcept { return boundary_; }
 
+    // Metric on the dual side: x = star~ y (Parts::Forward), from the dual
+    // forms y (global vector; `ylocal` its ghosted local vector with the
+    // natural data, or null for zero data) to the primal k-forms x.
+    void dual_forward(Vec y, Vec ylocal, Vec x) const;
+    // The transpose of its linear part, y = (star~)^T x, and, unless
+    // `ylocal` is null, the transpose of its data part added to the cells
+    // outside the domain of `ylocal` (each rank its own wall points).
+    void dual_forward_transpose(Vec x, Vec y, Vec ylocal) const;
+    // Metric on the dual side: the data part of the mass matrix, L, with
+    // M~ y + L g the pairing P star~ y up to the row signs (g the natural
+    // data of y; rows: global indices of the layout of xdm, columns: the
+    // ghosted local vector of the dual forms).
+    [[nodiscard]] const GalerkinBoundary& mass_boundary() const noexcept { return lift_; }
+    // Whether the dual-side star reads natural data (cross terms of T~ next
+    // to a bounded axis).
+    [[nodiscard]] bool dual_reads_data() const noexcept { return dual_reads_; }
+    // The row signs of the Mass star (s on the primal side, (-1)^{k(n-k)} s
+    // on the dual side) into d (a global vector).
+    void row_signs(Vec d) const;
+    [[nodiscard]] Complex side() const noexcept { return side_; }
+
     struct Impl;
 
 private:
     std::unique_ptr<Impl> impl_;
     unsigned parts_ = 0;
+    Complex side_ = Complex::Primal;
+    bool dual_reads_ = false;
     Mat pairing_ = nullptr;
     GalerkinBoundary boundary_;
+    GalerkinBoundary lift_;
 };
 
 // The assembled mass-form collocation star s M of CollocationOperators

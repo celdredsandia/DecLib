@@ -1323,6 +1323,69 @@ TEST(Contract, CollocationHodgeStars)
         }
 }
 
+TEST(Contract, DualSideCollocationHodgeStars)
+{
+    // The collocation star with the metric on the dual side of every pair
+    // (sparse_from = Complex::Dual), orders 4 and 6, both variants, on the
+    // perturbed periodic map (1D to 3D, 3D at order 4, the stars only) and
+    // on the perturbed box with walls (1D and 2D, both layouts): the stars
+    // with and without a scalar material, the codifferential and Hodge
+    // Laplacian built from them and the cross pairing.
+    const auto coef = [](std::span<const Real> x, std::span<Real> v) {
+        Real s = 2;
+        for (std::size_t a = 0; a < x.size(); ++a) s += 0.5 * std::sin(2 * test::pi * x[a] + 0.3 * a);
+        v[0] = s;
+    };
+    int size = 1;
+    MPI_Comm_size(PETSC_COMM_WORLD, &size);
+    for (bool walls : {false, true})
+        for (int n = 1; n <= 3; ++n)
+            for (const auto& m : mappings)
+                for (int order : {4, 6}) {
+                    if (n == 3 && (walls || order == 6 || m != GridMapping::straight_on_primal())) continue;
+                    const auto layout = order == 4 ? stag::AxisLayout::UniformPrimal : stag::AxisLayout::UniformDual;
+                    const int sw = walls ? 1 : order / 2 - 1;
+                    const PetscInt split = n == 1 ? size : std::min(size, 2);
+                    const PetscInt N = walls ? std::max<PetscInt>(detail::collocation_walls(layout, order).min_cells, split)
+                                             : std::max<PetscInt>(order, split * sw);
+                    const test::mapped::Perturbed pm{n, walls ? 0.04 : 0.06};
+                    const auto M = test::mapped::analytic_manifold(n, {!walls, !walls, !walls}, [&](auto& o) {
+                        o.map = pm.map();
+                        o.jacobian = pm.jacobian();
+                        for (auto& l : o.layout) l = layout;
+                    }, {N, N, N}, m, sw);
+                    const auto w = Material::from_function(M->geometry_ptr(), coef, 1, {});
+                    for (auto v : {CollocationVariant::Mass, CollocationVariant::CrossPaired}) {
+                        HodgeOptions h = HodgeOptions::collocation(order, v);
+                        for (auto& s : h.sparse_from) s = Complex::Dual;
+                        const std::string name = std::string("dual-side collocation") + std::to_string(order) +
+                                                 (v == CollocationVariant::Mass ? " mass" : " cross");
+                        for (int k = 0; k <= n; ++k)
+                            for (Orientation o : orientations) {
+                                const auto V = M->space(k, o);
+                                const auto L = [&](const char* op) {
+                                    return label(n, m, !walls, kname(op, k, o) + " " + name);
+                                };
+                                for (const MaterialPtr& mat : {MaterialPtr{}, MaterialPtr{w}}) {
+                                    const auto S = HodgeStar::create(V, h, mat);
+                                    test::ContractOptions c;
+                                    c.assembled = S->is_sparse();
+                                    c.tol = S->is_sparse() ? 1e-11 : 1e-8;
+                                    check_linear_contract(S, L(mat ? "material star" : "star"), c);
+                                }
+                                if (n == 3) continue;
+                                test::ContractOptions solve;
+                                solve.assembled = false;
+                                solve.tol = 1e-8;
+                                check_linear_contract(hodge_laplacian(V, h), L("hodge_laplacian"), solve);
+                                if (k > 0) check_linear_contract(codifferential(V, h), L("codifferential"), solve);
+                                if (v == CollocationVariant::CrossPaired && V->cells().complex == Complex::Dual)
+                                    check_linear_contract(HodgeStar::create(V, h)->cross_pairing(), L("cross_pairing"));
+                            }
+                    }
+                }
+}
+
 TEST(Contract, DiscreteGeometricHodgeStars)
 {
     // The same for the discrete geometric star.

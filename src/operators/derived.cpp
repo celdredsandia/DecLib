@@ -150,12 +150,9 @@ private:
     OpPtr op_;
 };
 
-OpPtr linear_part(const OpPtr& star, const HodgeOptions& options)
+OpPtr linear_part(const OpPtr& star, const HodgeOptions&)
 {
-    const bool writes = options.scheme == HodgeScheme::Collocation &&
-                        options.collocation_variant == CollocationVariant::CrossPaired &&
-                        star->domain()->cells().complex == Complex::Primal;
-    return writes ? std::make_shared<const WithoutNaturalData>(star) : star;
+    return star->writes_boundary_data() ? std::make_shared<const WithoutNaturalData>(star) : star;
 }
 
 } // namespace

@@ -148,7 +148,12 @@ and the wall points of the dual cochain are its natural boundary data
 ``Form::set_boundary_values(region, omega, kind, options)``): the pairing
 reads them, so it stays exact with the stars, and it commutes with
 :math:`d` for dual forms without natural data (the boundary term holds the
-wall values). Other options throw ``TypeError``.
+wall values). With the metric on the dual side of the pair
+(``HodgeOptions::sparse_from`` ``Complex::Dual``,
+:ref:`metric on the dual side <collocation-dual-side>`) the pairing keeps only its interior rows: the
+dual-side star reads the natural data itself, and
+:math:`\langle \tilde\alpha, \tilde\star\tilde\beta \rangle_P = \tilde\alpha^T \tilde M \tilde\beta`
+for dual forms without data. Other options throw ``TypeError``.
 
 .. code-block:: cpp
 
@@ -206,7 +211,10 @@ uses that mass matrix of the side that carries the metric
 :math:`\langle \alpha, \star\beta \rangle` is not symmetric. The
 collocation star (:ref:`collocation-hodge-star`) follows the same rule:
 its inner product is the mass matrix :math:`M = G^T H T G` of the
-primal-hosted forms, for both of its variants.
+primal-hosted forms, for both of its variants, or with the metric on the
+dual side (:ref:`metric on the dual side <collocation-dual-side>`) the mass matrix
+:math:`\tilde M = \tilde G^T H \tilde T \tilde G` of the dual-hosted
+forms.
 
 .. code-block:: cpp
 
