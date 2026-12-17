@@ -22,6 +22,12 @@ namespace declib {
 class Expr;
 class ComposedOperator;
 
+/// @cond INTERNAL
+namespace ir {
+class NodeBuilder;
+} // namespace ir
+/// @endcond
+
 /**
  * @brief How a nonlinear map is linearized.
  *
@@ -342,6 +348,17 @@ public:
 
     /// @brief Name used in error messages.
     [[nodiscard]] virtual std::string name() const;
+
+    /// @cond INTERNAL
+    // Writes the statements of this operator for the stencil representation
+    // (src/ir/builder.hpp) into b; false when the operator has none and stays
+    // an opaque call.
+    [[nodiscard]] virtual bool lower(ir::NodeBuilder& b) const
+    {
+        (void)b;
+        return false;
+    }
+    /// @endcond
 
     /// @brief The action on forms, as from_functions() takes it.
     using FormFunction = std::function<void(const Form& x, Form& y)>;

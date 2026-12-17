@@ -1,0 +1,63 @@
+// Internal: what an operator's lower() writes its statements with.
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "ir/program.hpp"
+
+namespace declib::detail {
+struct StencilOp;
+} // namespace declib::detail
+
+namespace declib::ir {
+
+// The lowering of one graph node: the fields of its inputs and of its
+// output, the scalar DAG of the program, and the statements collected so
+// far. The statements join the program only when the operator's lower()
+// returns true.
+class NodeBuilder {
+public:
+    NodeBuilder(Program& p, std::vector<int> inputs, int output)
+        : program_(p), inputs_(std::move(inputs)), output_(output)
+    {
+    }
+
+    [[nodiscard]] Program& program() noexcept { return program_; }
+    [[nodiscard]] int dimension() const noexcept { return program_.dimension(); }
+    [[nodiscard]] int inputs() const noexcept { return static_cast<int>(inputs_.size()); }
+    [[nodiscard]] int input(int s) const { return inputs_.at(static_cast<std::size_t>(s)); }
+    [[nodiscard]] int output() const noexcept { return output_; }
+    [[nodiscard]] const Field& field(int f) const { return program_.field(f); }
+
+    // output[stratum, component](p) = value over the owned cells.
+    void assign(unsigned stratum, int component, Ref value)
+    {
+        statements_.push_back(Statement{output_, stratum, component, Region{}, value});
+    }
+
+    [[nodiscard]] const std::vector<Statement>& statements() const noexcept { return statements_; }
+
+private:
+    Program& program_;
+    std::vector<int> inputs_;
+    int output_;
+    std::vector<Statement> statements_;
+};
+
+// The rows of a stencil engine operator (d, the diagonal Hodge star):
+// output[dst, c](p) = scale[dst](p) * sum_t coef_t input0[src_t, c](p + off_t),
+// with the scale vector (when there is one) as a coefficient field
+// described by `scale_what`.
+bool lower_stencil(NodeBuilder& b, const detail::StencilOp& op, const std::string& scale_what = {});
+
+// output = m f(input0 / m) on every value, with f the built-in function
+// `builtin` (a PointwiseFunction, or -2 for the power with `exponent`) and
+// m the cell measures `measures` (a global vector on the output's DMStag;
+// null for m = 1).
+bool lower_unary(NodeBuilder& b, int builtin, Scalar exponent, Vec measures);
+
+// output = m g(input0 / m, input1 / m) on every value, as lower_unary().
+bool lower_binary(NodeBuilder& b, PointwiseBinary op, Vec measures);
+
+} // namespace declib::ir

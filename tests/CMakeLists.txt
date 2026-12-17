@@ -99,10 +99,13 @@ add_executable(declib_tests
   test_eigen_solver.cpp
   test_natural_conditions.cpp
   test_sbp_star.cpp
+  test_ir.cpp
 )
 target_link_libraries(declib_tests PRIVATE DecLib::declib GTest::gtest)
 # test_checkpoint.cpp checks the internal DMStag-to-DMDA copies.
 target_include_directories(declib_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+# test_ir.cpp reads its golden files from the source tree.
+target_compile_definitions(declib_tests PRIVATE DECLIB_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
 # Convergence study of the interior product and Lie derivative (not a test).
 add_executable(declib_interior_convergence interior_convergence.cpp)

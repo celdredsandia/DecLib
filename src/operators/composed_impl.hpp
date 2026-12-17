@@ -1,0 +1,92 @@
+// Internal: the nodes of Expr graphs and the graph of a ComposedOperator,
+// shared by the composed operators and the stencil representation (src/ir/).
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include "declib/operators/composed.hpp"
+#include "declib/operators/pointwise.hpp"
+
+namespace declib {
+
+namespace detail {
+
+enum class NodeKind { Argument, Parameter, Linear, Bilinear, Nonlinear, Combination, Pointwise, Fused, Nary };
+
+struct ExprNode {
+    NodeKind kind = NodeKind::Parameter;
+    SpacePtr space;
+    std::string name;
+    std::vector<std::shared_ptr<const ExprNode>> inputs;
+    std::optional<Linearization> rule;
+    // Parameter
+    const Form* form = nullptr;
+    std::shared_ptr<const Form> owned;
+    // Operators
+    OpPtr linear;
+    BilinearPtr bilinear;
+    NonlinearPtr nonlinear;
+    std::shared_ptr<const PointwiseBinaryMap> binary;
+    PointwiseBinary binop = PointwiseBinary::Add;
+    bool on_values = false; // Pointwise: a value-wise operation (valuewise::)
+    // Combination: sum of coeffs[i] * inputs[i]
+    std::vector<Scalar> coeffs;
+    // Fused: a chain of pointwise operations of the inputs, in one kernel
+    std::shared_ptr<const FusedKernel> fused;
+    // Nary: an operator of any number of inputs
+    NaryPtr nary;
+};
+
+// Evaluates node n (not an argument or parameter) on the values x of its
+// inputs into y, as the node-by-node evaluation of a ComposedOperator does.
+void apply_node(const ExprNode& n, const std::vector<const Form*>& x, Form& y);
+
+} // namespace detail
+
+struct ComposedOperator::Impl {
+    std::string name;
+    std::vector<std::shared_ptr<const detail::ExprNode>> nodes; // topological order: inputs first
+    std::vector<std::vector<int>> inputs;
+    std::vector<int> arg_of;  // argument number of a node, or -1
+    std::vector<int> arg_node; // node of an argument
+    std::vector<SpacePtr> domains;
+    std::vector<std::uint64_t> depends;
+    std::vector<bool> exact;
+    std::vector<bool> piecewise; // exact or active-branch derivatives on the active inputs
+    std::vector<bool> dense;     // exact derivative on an active input dense once assembled
+    std::vector<int> params; // parameter nodes
+    std::vector<int> outs; // output nodes
+    int out = 0;           // outs[0]
+    MultiSpacePtr dom_multi, ran_multi;
+    Structure structure = Structure::Nonlinear;
+    bool all_exact = true;
+    bool all_piecewise = true; // every active node has an exact or active-branch derivative
+    bool any_dense = false;
+    std::shared_ptr<void> ws; // workspace of apply()
+    std::vector<Expr> out_exprs, arg_exprs; // as given, before fusion
+    mutable std::map<int, DerivativeQuality> quality; // derivative_quality() by order
+    // Derivative operators (tangent_operator() and the others) by kind of
+    // operator, linearization and leaves; the leaves are kept alive.
+    struct DerivedKey {
+        int which;
+        Linearization kind;
+        std::vector<const void*> leaves;
+        bool operator<(const DerivedKey& o) const
+        {
+            return std::tie(which, kind, leaves) < std::tie(o.which, o.kind, o.leaves);
+        }
+    };
+    mutable std::map<DerivedKey, std::pair<std::vector<Expr>, ComposedPtr>> derived;
+    // The linearizer of the sweeps (apply_jacobian(), apply_jacobian_transpose(),
+    // apply_and_pullback()) by kind, kept with its workspace between calls.
+    mutable std::map<Linearization, std::shared_ptr<void>> sweeps;
+};
+
+} // namespace declib

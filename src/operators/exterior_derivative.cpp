@@ -2,6 +2,7 @@
 
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
+#include "ir/builder.hpp"
 #include "stag/stencil.hpp"
 #include "detail/spaces.hpp"
 
@@ -97,6 +98,8 @@ Mat ExteriorDerivative::assemble(MatType type) const
     return stencil_->assemble(domain_->dm(), range_->dm(), type);
 }
 
+bool ExteriorDerivative::lower(ir::NodeBuilder& b) const { return ir::lower_stencil(b, *stencil_); }
+
 std::string ExteriorDerivative::name() const { return "d" + std::to_string(domain_->type().degree); }
 
 CovariantExteriorDerivative::CovariantExteriorDerivative(SpacePtr domain) : domain_(std::move(domain))
@@ -151,6 +154,8 @@ OpPtr CovariantExteriorDerivative::pairing_adjoint() const
     const Scalar sign = (k % 2 == 0) ? Scalar(-1) : Scalar(1);
     return sign * OpPtr(create(range_->dual_space()));
 }
+
+bool CovariantExteriorDerivative::lower(ir::NodeBuilder& b) const { return ir::lower_stencil(b, *stencil_); }
 
 Mat CovariantExteriorDerivative::assemble(MatType type) const
 {

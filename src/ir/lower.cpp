@@ -1,0 +1,256 @@
+#include "ir/lower.hpp"
+
+#include <optional>
+
+#include "declib/core/error.hpp"
+#include "declib/forms/form_type.hpp"
+#include "declib/manifold/discrete_manifold.hpp"
+#include "declib/operators/linear_operator.hpp"
+#include "declib/operators/nonlinear_operator.hpp"
+#include "declib/stag/detail/layout.hpp"
+#include "detail/petsc.hpp"
+#include "ir/builder.hpp"
+#include "operators/composed_impl.hpp"
+#include "stag/stencil.hpp"
+
+namespace declib::ir {
+
+namespace {
+
+using detail::ExprNode;
+using detail::NodeKind;
+
+// Each value of the output field, in stratum and component order.
+template <class F>
+void for_each_value(const NodeBuilder& b, F&& f)
+{
+    const Field& out = b.field(b.output());
+    for (unsigned axes = 0; axes < 8; ++axes)
+        if ((out.strata >> axes) & 1u)
+            for (int c = 0; c < out.ncomp; ++c) f(axes, c);
+}
+
+// A coefficient of a linear combination: a constant for +1 and -1 (the
+// sums and differences), otherwise a run-time scalar.
+Ref coefficient(Program& p, Scalar c)
+{
+    if (c == Scalar(1) || c == Scalar(-1)) return p.constant(c);
+    return p.scalar(c);
+}
+
+// y = 0 + c_0 x_0 + c_1 x_1 + ..., as the node-by-node evaluation sums them.
+bool lower_combination(NodeBuilder& b, const std::vector<Scalar>& coeffs)
+{
+    Program& p = b.program();
+    std::vector<Ref> c;
+    for (Scalar a : coeffs) c.push_back(coefficient(p, a));
+    for_each_value(b, [&](unsigned axes, int comp) {
+        Ref acc = -1;
+        for (int s = 0; s < b.inputs(); ++s) {
+            const Ref t = p.multiply(c[static_cast<std::size_t>(s)], p.read(b.input(s), axes, comp));
+            acc = acc < 0 ? t : p.add(acc, t);
+        }
+        b.assign(axes, comp, acc);
+    });
+    return true;
+}
+
+// The measures of a pointwise operation on `space` (null on values and 0-forms).
+Vec measures_of(const SpacePtr& space, bool on_values)
+{
+    if (on_values || space->type().degree == 0) return nullptr;
+    return detail::cached_cell_measures(*space);
+}
+
+// The tape of a fused chain: out = m t(x_0 / m, ..., x_{L-1} / m).
+bool lower_fused(NodeBuilder& b, const detail::FusedKernel& k)
+{
+    using I = detail::FusedInstruction;
+    Program& p = b.program();
+    bool linear = true;
+    for (const auto& t : k.tape()) linear = linear && (t.op == I::Leaf || t.op == I::Scale || t.op == I::AddScaled);
+    const Vec m = linear ? nullptr : measures_of(k.space(), k.on_values());
+    const Field& out = b.field(b.output());
+    const int mf = m ? p.add_coefficient(m, out.dm, false, "cell measures of the " + out.what) : -1;
+    // The coefficients of Scale and AddScaled, one scalar per instruction.
+    std::vector<Ref> coef(k.tape().size(), -1);
+    for (std::size_t i = 0; i < k.tape().size(); ++i)
+        if (k.tape()[i].op == I::Scale || k.tape()[i].op == I::AddScaled) coef[i] = coefficient(p, k.tape()[i].c);
+    int regs = 0;
+    for (const auto& t : k.tape()) regs = std::max({regs, t.dst + 1, t.a + 1, t.b + 1});
+    for_each_value(b, [&](unsigned axes, int comp) {
+        std::vector<Ref> v(static_cast<std::size_t>(std::max(regs, k.result() + 1)), -1);
+        const Ref mr = mf >= 0 ? p.read(mf, axes, comp) : -1;
+        for (std::size_t i = 0; i < k.tape().size(); ++i) {
+            const I& t = k.tape()[i];
+            Ref& d = v[static_cast<std::size_t>(t.dst)];
+            const Ref a = t.a >= 0 && t.a < static_cast<int>(v.size()) ? v[static_cast<std::size_t>(t.a)] : -1;
+            switch (t.op) {
+            case I::Leaf: {
+                const Ref x = p.read(b.input(t.code), axes, comp);
+                d = mr >= 0 ? p.divide(x, mr) : x;
+                break;
+            }
+            case I::Unary: d = p.function(static_cast<PointwiseFunction>(t.code), a); break;
+            case I::Power: d = p.power(a, t.c); break;
+            case I::Binary:
+                d = p.binary(static_cast<PointwiseBinary>(t.code), a, v[static_cast<std::size_t>(t.b)]);
+                break;
+            case I::Scale: d = p.multiply(coef[i], a); break;
+            case I::AddScaled: d = p.add(d, p.multiply(coef[i], a)); break;
+            default: throw Error("ir::lower: unknown instruction in the fused chain " + k.name());
+            }
+        }
+        const Ref r = v[static_cast<std::size_t>(k.result())];
+        b.assign(axes, comp, mr >= 0 ? p.multiply(mr, r) : r);
+    });
+    return true;
+}
+
+// Whether the statements of the representation can read and write forms of `space`.
+bool on_grid(const Program& p, const SpacePtr& space)
+{
+    if (!space || space->is_boundary() || !is_stag(space->dm())) return false;
+    PetscInt dim;
+    DECLIB_PETSC(DMGetDimension(space->dm(), &dim));
+    return dim == p.dimension();
+}
+
+bool lower_node(NodeBuilder& b, const ExprNode& n)
+{
+    switch (n.kind) {
+    case NodeKind::Linear: return n.linear->lower(b);
+    case NodeKind::Nonlinear: return n.nonlinear->lower(b);
+    case NodeKind::Combination: return lower_combination(b, n.coeffs);
+    case NodeKind::Pointwise: return lower_binary(b, n.binop, measures_of(n.space, n.on_values));
+    case NodeKind::Fused: return lower_fused(b, *n.fused);
+    default: return false;
+    }
+}
+
+std::string describe(const SpacePtr& space)
+{
+    std::string s = to_string(space->type());
+    if (space->is_boundary()) return s + " on the boundary";
+    return s + (space->cells().complex == Complex::Primal ? " on the primal complex" : " on the dual complex");
+}
+
+} // namespace
+
+bool lower_stencil(NodeBuilder& b, const detail::StencilOp& op, const std::string& scale_what)
+{
+    const int dim = b.dimension();
+    if (op.dim != dim || b.inputs() != 1) return false;
+    Program& p = b.program();
+    unsigned axes_of[stag::detail::max_strata] = {};
+    for (unsigned axes = 0; axes < (1u << dim); ++axes) axes_of[stag::detail::stratum_index(axes, dim)] = axes;
+    int scale = -1;
+    if (op.scale) {
+        DM sdm;
+        DECLIB_PETSC(VecGetDM(op.scale, &sdm));
+        if (!sdm) return false;
+        scale = p.add_coefficient(op.scale, sdm, true, scale_what.empty() ? "stencil scale" : scale_what);
+    }
+    const int x = b.input(0);
+    for (const auto& row : op.rows)
+        for (int c = 0; c < op.ncomp; ++c) {
+            // The row kernels sum the terms in order into zero, then scale.
+            Ref acc = -1;
+            for (const auto& t : row.terms) {
+                const Ref r =
+                    p.multiply(p.constant(t.coef), p.read(x, axes_of[t.src], c, Offset{t.off[0], t.off[1], t.off[2]}));
+                acc = acc < 0 ? r : p.add(acc, r);
+            }
+            if (acc < 0) acc = p.constant(0);
+            if (scale >= 0) acc = p.multiply(acc, p.read(scale, row.dst_axes, 0));
+            b.assign(row.dst_axes, c, acc);
+        }
+    return true;
+}
+
+bool lower_unary(NodeBuilder& b, int builtin, Scalar exponent, Vec measures)
+{
+    if (b.inputs() != 1 || (builtin < 0 && builtin != -2)) return false;
+    Program& p = b.program();
+    const Field& out = b.field(b.output());
+    const int mf = measures ? p.add_coefficient(measures, out.dm, false, "cell measures of the " + out.what) : -1;
+    for_each_value(b, [&](unsigned axes, int comp) {
+        const Ref m = mf >= 0 ? p.read(mf, axes, comp) : -1;
+        Ref x = p.read(b.input(0), axes, comp);
+        if (m >= 0) x = p.divide(x, m);
+        Ref y = builtin == -2 ? p.power(x, exponent) : p.function(static_cast<PointwiseFunction>(builtin), x);
+        if (m >= 0) y = p.multiply(m, y);
+        b.assign(axes, comp, y);
+    });
+    return true;
+}
+
+bool lower_binary(NodeBuilder& b, PointwiseBinary op, Vec measures)
+{
+    if (b.inputs() != 2) return false;
+    Program& p = b.program();
+    const Field& out = b.field(b.output());
+    const int mf = measures ? p.add_coefficient(measures, out.dm, false, "cell measures of the " + out.what) : -1;
+    for_each_value(b, [&](unsigned axes, int comp) {
+        const Ref m = mf >= 0 ? p.read(mf, axes, comp) : -1;
+        Ref x = p.read(b.input(0), axes, comp), y = p.read(b.input(1), axes, comp);
+        if (m >= 0) {
+            x = p.divide(x, m);
+            y = p.divide(y, m);
+        }
+        Ref z = p.binary(op, x, y);
+        if (m >= 0) z = p.multiply(m, z);
+        b.assign(axes, comp, z);
+    });
+    return true;
+}
+
+Program lower(const ComposedOperator& op)
+{
+    const auto& g = op.impl();
+    const auto& out_space = g.nodes[static_cast<std::size_t>(g.out)]->space;
+    Program p(op.name(), out_space->manifold().dimension());
+    p.hold(op.shared_from_this());
+    std::vector<int> field_of(g.nodes.size(), -1);
+    for (std::size_t i = 0; i < g.nodes.size(); ++i) {
+        const ExprNode& n = *g.nodes[i];
+        const int node = static_cast<int>(i);
+        if (n.kind == NodeKind::Argument) {
+            field_of[i] = p.add_form_field(Role::Argument, n.space, g.arg_of[i], node,
+                                           describe(n.space) + (n.name.empty() ? "" : " \"" + n.name + "\""));
+            continue;
+        }
+        if (n.kind == NodeKind::Parameter) {
+            field_of[i] = p.add_form_field(Role::Parameter, n.space, -1, node,
+                                           describe(n.space) + (n.name.empty() ? "" : " \"" + n.name + "\""));
+            p.set_parameter_form(field_of[i], n.form);
+            continue;
+        }
+        const int f = p.add_form_field(Role::Value, n.space, -1, node, describe(n.space));
+        field_of[i] = f;
+        Step s;
+        s.node = node;
+        s.name = n.name;
+        s.output = f;
+        s.source = g.nodes[i];
+        bool grid = on_grid(p, n.space);
+        for (int c : g.inputs[i]) {
+            s.inputs.push_back(field_of[static_cast<std::size_t>(c)]);
+            grid = grid && on_grid(p, g.nodes[static_cast<std::size_t>(c)]->space);
+        }
+        if (grid) {
+            NodeBuilder b(p, s.inputs, f);
+            if (lower_node(b, n)) {
+                s.lowered = true;
+                s.statements = b.statements();
+            }
+        }
+        // An opaque node's value is whatever its operator stores, data included.
+        if (!s.lowered) p.set_exterior(f, Exterior::Data);
+        p.add_step(std::move(s));
+    }
+    for (int o : g.outs) p.add_output(field_of[static_cast<std::size_t>(o)]);
+    return p;
+}
+
+} // namespace declib::ir

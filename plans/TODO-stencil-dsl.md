@@ -8,9 +8,8 @@ temporaries, hoisting, tiling, differentiation), and turned into kernels for
 the device the library runs on. It says what exists, what a measurement of
 today's cost shows, what related systems do and what to take from each, the
 design, the order of work, and the decisions (section N: Chris answered
-every question in his review of pull request #99 on 2026-12-17). Nothing is
-implemented yet except the baseline measurement in
-`tools/studies/stencil-dsl/`. The text describes `main` as of 2026-12-17.
+every question in his review of pull request #99 on 2026-12-17). The text
+describes `main` as of 2026-12-17, before any step.
 This file is kept when the work is done (Chris, 2026-12-13): it stays in
 `plans/`, marked finished at the top, as the record of the design and its
 decisions; the docs describe what was built, and work still left moves to
@@ -31,6 +30,22 @@ Section H states how the two meet: this plan lowers and fuses the
 derivative graphs it is given.
 
 Steps run one at a time on Chris's go.
+
+Progress (section M):
+
+- Before the steps: the baseline measurement (`tools/studies/stencil-dsl/`)
+  and the three changes that need no compiler (pull request #172).
+- Step 1, the representation and the first lowerings: done in
+  `src/ir/` (`program.*`, `builder.hpp`, `lower.*`, `evaluate.*`), with
+  `tests/test_ir.cpp` and `docs/developer/stencil-representation.rst`.
+  Choices made there: operators lower through an internal virtual
+  `lower(ir::NodeBuilder&)` on `LinearOperator` and `NonlinearOperator`;
+  the program is built from the graph after fusion (fused chains lower
+  from their tapes); coefficients of linear combinations other than
+  plus or minus one are run-time scalars; the only region is the owned
+  cells of a stratum (regions at walls come with the operators that need
+  them, step 4); values of opaque nodes read what their operator stored
+  outside the domain.
 
 Contents
 

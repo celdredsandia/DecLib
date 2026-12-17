@@ -906,6 +906,22 @@ cores, so entries running side by side would share them.
    with ``Linearization::Approximate``; constant functionals and type errors;
    and the pointer interfaces of composed operators with several outputs
    (``apply``, ``apply_jacobian_transpose``, ``apply_and_pullback``).
+``test_ir.cpp``
+   The stencil representation (:doc:`stencil-representation`): the
+   builder (shared expressions, the exact simplifications, reads checked
+   against the field's strata and axes, the printed form of expressions);
+   the lowered programs of composed operators, run by the host evaluator,
+   against the node-by-node evaluation to :math:`10^{-12}` (data parts
+   included) with the number of opaque steps asserted: d, ⋆ d, d on the
+   other complex with natural boundary data (and a check that the data
+   change the result) and :math:`\star d \star d u + u^3` for every degree
+   and orientation in 1D–3D with both grid mappings, periodic and bounded
+   with every axis layout, on grids with unequal axes; covariant
+   derivatives of fiber-rank-2 forms; fused chains, shared pointwise nodes
+   and every built-in binary on 0- and :math:`n`-forms; value-wise maps on
+   every degree; an opaque wedge between lowered nodes, a parameter, and
+   an argument as an output. Two printed programs are golden files in
+   ``tests/golden/ir/`` (``DECLIB_UPDATE_GOLDEN=1`` rewrites them).
 ``test_graph_derivatives.cpp``
    Derivative graphs: the composed operators of ``tangent`` and ``adjoint``
    against ``apply_jacobian`` and ``apply_jacobian_transpose`` for every node

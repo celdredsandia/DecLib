@@ -407,6 +407,7 @@ public:
     // custom functor; composed operators fuse built-in maps into one kernel.
     [[nodiscard]] int builtin() const noexcept { return builtin_; }
     [[nodiscard]] Real exponent() const noexcept { return exponent_; }
+    [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
     /// @endcond
 
 private:

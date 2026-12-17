@@ -22,6 +22,12 @@ namespace declib {
 class LinearOperator;
 class Expr;
 
+/// @cond INTERNAL
+namespace ir {
+class NodeBuilder;
+} // namespace ir
+/// @endcond
+
 /// @brief Shared pointer to an immutable LinearOperator.
 using OpPtr = std::shared_ptr<const LinearOperator>;
 
@@ -272,6 +278,17 @@ public:
 
     /// @brief Name used in error messages and `-mat_view` output.
     [[nodiscard]] virtual std::string name() const;
+
+    /// @cond INTERNAL
+    // Writes the statements of this operator for the stencil representation
+    // (src/ir/builder.hpp) into b; false when the operator has none and stays
+    // an opaque call.
+    [[nodiscard]] virtual bool lower(ir::NodeBuilder& b) const
+    {
+        (void)b;
+        return false;
+    }
+    /// @endcond
 
 protected:
     /**
