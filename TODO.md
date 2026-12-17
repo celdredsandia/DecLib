@@ -39,8 +39,9 @@ same expression, of which fusion alone is 3 to 6 times.
 lowered to, a compiler that fuses, hoists and differentiates it (tangent,
 gather-form adjoint and second-order kernels, Jacobian assembly), and
 generated Kokkos kernels compiled at run time or ahead of time, with the
-node-by-node evaluation as reference and fallback. Its open questions are
-in its section N.
+node-by-node evaluation as reference and fallback. Chris decided its
+questions in review on 2026-12-17 (its section N); its seven steps run on
+his go.
 
 Independent of that plan (the node-by-node path stays), found by the
 baseline:
@@ -50,13 +51,23 @@ baseline:
   `Kokkos::MDRangePolicy` on host backends, resolve the layout strides
   outside the loop, and multiply by a ratio computed once instead of
   dividing `scale_num / scale_den` at every point. `d u` on 128³ cells
-  takes 129 ms on one core; a generated-style kernel of the whole
-  Laplacian takes 15 ms.
+  takes 106 ms on one core; a generated-style kernel of the whole
+  Laplacian takes 13 ms.
 - `StencilOp::apply` writes a local vector and copies it to the global
   one; write the owned values of the global vector directly.
 - `Compose::apply` and the transposes of `Compose` and `Combination`
   (`src/operators/linear_operator.cpp`) create a new form, and so a new
   PETSc vector, on every application; keep the temporaries.
+
+Left out of the plan by Chris's decisions, to explore at a later time:
+
+- MLIR (the xDSL `stencil` dialect as an exchange format or a backend,
+  LAPIS as an emitter of Kokkos source) and XLA (a JAX export as an
+  independent oracle for derivatives). The plan's sections C and I.3 keep
+  the assessment that was made of them.
+- Time steppers as parts of expression graphs (a stage or a whole step as
+  one composed operator), which would let stages fuse and be tiled in
+  time. Time integration lives in user libraries today.
 
 Done when: the plan's steps are merged and `plans/TODO-stencil-dsl.md` is
 marked finished (it is kept); the three items above when `d` and the diagonal star reach
