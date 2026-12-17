@@ -1406,6 +1406,63 @@ averaged over the primal cells each box overlaps, weighted by volume
 (:cpp:func:`declib::Material::from_cells`). The inverse direction inverts
 the star of the reciprocal material.
 
+.. _metric-averaged-dual-side:
+
+**Metric on the dual side.** ``HodgeOptions::sparse_from[k] = Complex::Dual``
+makes the direction from the dual cells of the pair of primal
+:math:`k`-cells the sparse one (the stencil above with the dual cells as
+sources), and the direction from primal :math:`k`-forms the CG solve. It is
+the second-order counterpart of the
+:ref:`collocation star's dual side <collocation-dual-side>` and uses the
+same option; nothing else changes (inverse, materials, ``mass()``,
+``codifferential()`` and ``hodge_laplacian()`` follow the sparse side). The
+positivity check tests the matrix of the side that is built, and the two
+sides tolerate different skew. On a periodic 8-cell grid sheared by
+:math:`x_0 \mathrel{+}= a \sin 2\pi\xi_1` (2D) the primal side is refused
+from :math:`a = 0.6` (grid lines meeting at 18 degrees still pass) and the
+dual side from :math:`a = 0.9` (11 degrees); with
+:math:`x_0 \mathrel{+}= a(\sin 2\pi\xi_1 + \sin 2\pi\xi_2)`,
+:math:`x_1 \mathrel{+}= a \sin 2\pi\xi_2` (3D) the stars whose sources are
+faces (dual faces for the pair of edges, primal faces for the pair of
+faces) are refused from :math:`a = 0.4`, those whose sources are edges from
+0.3 (primal) and 0.35 (dual). The Hodge Laplacian with every star on the
+dual side converges as with the primal side, with the hosts swapped
+(1.75-1.98 in 1D and 2D, 1.59-1.95 in 3D, 16 to 32 cells on the periodic
+perturbed maps).
+
+Unlike the collocation star, this star keeps Maxwell energy-exact with
+walls when one pair is on each side: with :math:`E = \tilde\star D` (the
+pair of primal 1-cells on the dual side, explicit from :math:`D`) and
+:math:`H = \star B` (the pair of primal 2-cells on the primal side), both
+applied directions are sparse, and with perfectly conducting walls
+(:math:`E = 0` on the wall edges, :math:`D` removed on their dual cells)
+the semi-discrete energy :math:`\tfrac12(\langle D, E\rangle + \langle B, H\rangle)`
+is conserved to round-off in 2D and 3D: the stencil never reads boundary
+data, so the dual side is symmetric on all the cells that are kept. In the
+unit square on the perturbed map (:math:`\epsilon = 0.04`) the largest
+error of the first five cavity eigenvalues falls
+:math:`3.8\cdot 10^{-2}`, :math:`6.3\cdot 10^{-3}`, :math:`1.8\cdot 10^{-3}`
+at 16, 32 and 64 cells (primal side with the CG solve:
+:math:`5.7\cdot 10^{-2}`, :math:`1.4\cdot 10^{-2}`, :math:`3.6\cdot 10^{-3}`),
+though single modes converge less regularly than on the primal side (the
+:math:`2\pi^2` mode: :math:`3.1`, :math:`2.9`, :math:`1.8\cdot 10^{-3}`).
+The stars themselves are first order at the walls on such a map, from
+either side (0.94-0.99 for 2D 1-forms).
+
+.. code-block:: cpp
+
+   HodgeOptions h = HodgeOptions::metric_averaged();
+   h.sparse_from[1] = Complex::Dual;                             // E = star~ D, sparse
+   auto V1 = M->space(1, Orientation::Straight);
+   auto to_E = HodgeStar::create(V1->dual_space(), h);
+   auto to_H = HodgeStar::create(M->space(2, Orientation::Straight), h);   // H = star B, sparse
+
+.. code-block:: python
+
+   h = dl.HodgeOptions.metric_averaged()
+   h.sparse_from = (None, dl.Complex.DUAL, None, None)
+   to_E = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT).dual_space(), h)
+
 **Accuracy** (``test_metric_averaged_star.cpp``, max norm, 8 to 16 cells per
 axis in 2D, 12 to 24 for the periodic 3D map, 6 to 12 on the 3D annulus).
 The star of the de Rham map against the de Rham map of the continuum star
@@ -1963,7 +2020,8 @@ side, is energy-exact on periodic grids but not with walls at orders 4 and
 converge at 2.1 to 2.9). Summation-by-parts tables with zero wall weight
 restore the energy but make the eigenvalues first order, so they are not
 offered (see ``tools/studies/cross-paired-collocation/FINDINGS.md``,
-section 7).
+section 7). At order 2 the metric-averaged star has no such limit
+(:ref:`its dual side <metric-averaged-dual-side>`).
 
 Measured (``tests/test_collocation_dual.cpp``, max norm, relative errors,
 the perturbed maps above):

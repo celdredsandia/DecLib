@@ -716,3 +716,165 @@ TEST(MetricAveragedHodgeStar, PiecewiseConstantMaterial)
             }
     }
 }
+
+namespace {
+// The metric of every pair on the dual side: the stars from dual forms are
+// the sparse ones.
+HodgeOptions dual_side()
+{
+    HodgeOptions h(HodgeScheme::MetricAveraged);
+    for (auto& s : h.sparse_from) s = Complex::Dual;
+    return h;
+}
+
+// x_0 = xi_0 + a sin(2 pi xi_1) [+ a sin(2 pi xi_2)], x_1 = xi_1 [+ a sin(2 pi xi_2)]:
+// a periodic shear whose slope swings between -2 pi a and 2 pi a.
+std::shared_ptr<const DiscreteManifold> wavy(int n, Real a)
+{
+    return analytic_manifold(n, all_periodic, [n, a](auto& o) {
+        o.map = per_point(n, [n, a](const Real* xi, Real* x) {
+            for (int b = 0; b < n; ++b) x[b] = xi[b];
+            x[0] += a * std::sin(2 * test::pi * xi[1]);
+            if (n == 3) {
+                x[0] += a * std::sin(2 * test::pi * xi[2]);
+                x[1] += a * std::sin(2 * test::pi * xi[2]);
+            }
+        }, n);
+    }, {8, 8, 8}, GridMapping::straight_on_primal());
+}
+} // namespace
+
+// The dual-side mass matrix M~ (the star from dual forms with
+// sparse_from = Complex::Dual) is checked like M. On the wavy shear of 8
+// cells per axis its skew limit differs from the primal side's: in 2D the
+// dual side builds up to a = 0.85 (slope up to 5.3, grid lines 11 degrees
+// apart) where the primal side stops at 0.5 (18 degrees), so a = 0.75 builds
+// from the dual side only; in 3D the pair of primal 1-cells (Maxwell's E)
+// builds from the dual side at a = 0.33, where its primal side is refused,
+// and the pair of primal 2-cells the other way round. Both sides refuse
+// a = 1.5 (2D) and 0.6 (3D).
+TEST(MetricAveragedHodgeStar, DualSidePositivity)
+{
+    for (int n = 2; n <= 3; ++n) {
+        const Real a = n == 2 ? 0.75 : 0.33, a_both = n == 2 ? 1.5 : 0.6;
+        const auto M = wavy(n, a), W = wavy(n, a_both);
+        for (int k = 1; k < n; ++k) {
+            const std::string what = "n=" + std::to_string(n) + " k=" + std::to_string(k);
+            const auto V = M->space(k, Orientation::Straight);
+            const bool dual_builds = n == 2 || k == 1;
+            if (dual_builds) {
+                EXPECT_THROW((void)HodgeStar::create(V, ma), TypeError) << what;
+                EXPECT_NO_THROW((void)HodgeStar::create(V->dual_space(), dual_side())) << what;
+            } else {
+                EXPECT_NO_THROW((void)HodgeStar::create(V, ma)) << what;
+                EXPECT_THROW((void)HodgeStar::create(V->dual_space(), dual_side()), TypeError) << what;
+            }
+            const auto U = W->space(k, Orientation::Straight);
+            EXPECT_THROW((void)HodgeStar::create(U, ma), TypeError) << what;
+            EXPECT_THROW((void)HodgeStar::create(U->dual_space(), dual_side()), TypeError) << what;
+        }
+    }
+}
+
+// The Hodge Laplacian built from the dual-side stars, applied to the de
+// Rham map of a smooth form on the periodic perturbed map, converges to the
+// de Rham map of its Laplacian at second order, primal- and dual-hosted
+// forms, every degree, 16 to 32 cells per axis (1.75-1.98 in 1D and 2D,
+// 1.59-1.95 in 3D, the primal-side stars giving the same numbers with the
+// orientations swapped).
+TEST(MetricAveragedHodgeStar, DualSideLaplacianConverges)
+{
+    for (int n = 1; n <= 3; ++n)
+        for (auto o : {Orientation::Straight, Orientation::Twisted})
+            for (int k = 0; k <= n; ++k) {
+                const test::TrigForm w{n, k, {1, 1, 1}};
+                std::array<Real, 2> e{};
+                for (int level = 0; level < 2; ++level) {
+                    const PetscInt N = 16 << level;
+                    const Perturbed pm{n, 0.04};
+                    const auto M = analytic_manifold(n, all_periodic, [&](auto& op) {
+                        op.map = pm.map();
+                        op.jacobian = pm.jacobian();
+                    }, {N, N, N}, GridMapping::straight_on_primal());
+                    const auto V = M->space(k, o);
+                    const Form u = test::from_components(V, w.value(), Quadrature{6});
+                    const Form want = test::from_components(V, w.laplacian(), Quadrature{6});
+                    e[static_cast<std::size_t>(level)] =
+                        test::diff_max((*hodge_laplacian(V, dual_side()))(u), want) / want.norm_max();
+                }
+                const std::string what = "n=" + std::to_string(n) + (o == Orientation::Straight ? " straight" : " twisted") +
+                                         " k=" + std::to_string(k);
+                const Real rate = std::log2(e[0] / e[1]);
+                std::printf("ma dual-side laplacian %s: %.3e %.3e rate %.2f\n", what.c_str(), e[0], e[1], rate);
+                EXPECT_GT(rate, n == 3 ? 1.5 : 1.7) << what;
+            }
+}
+
+namespace {
+// Maxwell with perfectly conducting walls on the perturbed unit square or
+// cube (walls kept by the map), the two pairs on different sides: E = star~ D
+// with the metric of the pair of primal 1-cells on the dual side (explicit,
+// sparse from D) and H = star B on the primal side (sparse from B). The dual
+// cells of the wall edges are removed from D (D = 0 there, and E = 0 on the
+// wall edges). Returns the largest |dE/dt| over random states, relative to
+// the size of its two terms: the semi-discrete energy
+// (1/2) <D, star~ D> + (1/2) <B, star B> is conserved when it is round-off.
+Real mixed_side_energy_rate(int n, PetscInt N)
+{
+    const Perturbed pm{n, 0.04};
+    const auto M = analytic_manifold(n, all_bounded, [&](auto& o) {
+        o.map = pm.map();
+        o.jacobian = pm.jacobian();
+    }, {N, N, N}, GridMapping::straight_on_primal());
+    HodgeOptions h(HodgeScheme::MetricAveraged);
+    h.sparse_from[1] = Complex::Dual;
+    const auto V1 = M->space(1, Orientation::Straight); // E
+    const auto V2 = M->space(2, Orientation::Straight); // B
+    const auto VD = V1->dual_space();                    // D
+    const auto starE = HodgeStar::create(VD, h);
+    const auto starB = HodgeStar::create(V2, h);
+    EXPECT_TRUE(starE->is_sparse());
+    EXPECT_TRUE(starB->is_sparse());
+    const auto d1 = ExteriorDerivative::create(V1);
+    const auto dt = ExteriorDerivative::create(starB->range());
+    EXPECT_TRUE(dt->range()->type() == VD->type());
+    const auto P1 = TopologicalPairing::create(V1);
+    const auto P2 = TopologicalPairing::create(V2);
+    IS wall = V1->boundary_indices(BoundaryRegion::all());
+    auto mask = [&](Form& f) { VecISSet(f.global_vec(), wall, 0); };
+    Real worst = 0;
+    for (unsigned long seed = 1; seed <= 3; ++seed) {
+        Form D = test::random_form(VD);
+        mask(D);
+        const Form B = test::random_form(V2);
+        Form E = (*starE)(D);
+        mask(E);
+        const Form H = (*starB)(B);
+        Form Dt = (*dt)(H); // D' = d~ H
+        mask(Dt);
+        Form Bt = (*d1)(E); // B' = -d E
+        Bt.scale(-1);
+        // dE/dt = <star~ D', D> (D' and D vanish on the wall cells) + <B', star B>.
+        const Scalar t1 = (*P1)((*starE)(Dt), D);
+        const Scalar t2 = (*P2)(Bt, H);
+        worst = std::max(worst, std::abs(t1 + t2) / (std::abs(t1) + std::abs(t2)));
+        EXPECT_GT(std::abs(t1), 1e-3) << seed;
+    }
+    ISDestroy(&wall);
+    return worst;
+}
+} // namespace
+
+// Mixing the sides is energy-exact at order 2 (B.7 of the dual-collocation
+// plan): the wall points of the metric-averaged stars carry no weight, so
+// both stars are symmetric in the topological pairing up to the walls, and
+// with D removed on the dual cells of the wall edges d and d~ are adjoint.
+// No Krylov solve is needed in a time step.
+TEST(MetricAveragedHodgeStar, MixedSideMaxwellConservesEnergy)
+{
+    for (int n = 2; n <= 3; ++n) {
+        const Real r = mixed_side_energy_rate(n, n == 2 ? 10 : 6);
+        std::printf("ma mixed-side Maxwell n=%d: relative dE/dt %.2e\n", n, r);
+        EXPECT_LT(r, 1e-11) << "n=" << n;
+    }
+}

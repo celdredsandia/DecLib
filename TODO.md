@@ -256,8 +256,10 @@ codifferential is `M^{-1} d^T M`; scalar and tensor materials. Open:
 - Collocation star with the metric on the dual side: plan
   `plans/TODO-dual-collocation-star.md`, decided by Chris 2026-12-16
   (section J). The star itself (`sparse_from = Dual`, `Averaged`, scalar
-  materials, both variants, periodic and walls) is done. Left: the order-2
-  `MetricAveraged` dual side (step 3); `MetricStencil::Collocated` and
+  materials, both variants, periodic and walls) and the order-2
+  `MetricAveraged` dual side (step 3: it existed already; tests, skew
+  limits and the energy-exact mixed-side Maxwell with walls added) are
+  done. Left: `MetricStencil::Collocated` and
   `Split` on `kappa~` and tensor materials on the dual side, which throw
   `TypeError` today, the Maxwell test and example, and the cost tables of
   the theory page (step 4).

@@ -1394,8 +1394,12 @@ TEST(Contract, DiscreteGeometricHodgeStars)
 
 TEST(Contract, MetricAveragedHodgeStars)
 {
-    // The same for the metric-averaged star.
+    // The same for the metric-averaged star, with the metric on the primal
+    // side (the default) and on the dual side of every pair.
     check_cell_scheme_contract(HodgeScheme::MetricAveraged, "ma");
+    HodgeOptions dual(HodgeScheme::MetricAveraged);
+    for (auto& s : dual.sparse_from) s = Complex::Dual;
+    check_cell_scheme_contract(dual, "ma dual-side");
 }
 
 TEST(Contract, CurvedBoundaryHodgeStars)
