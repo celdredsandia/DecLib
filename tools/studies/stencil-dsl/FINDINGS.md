@@ -94,8 +94,9 @@ Other numbers at 128³: one ghost exchange of `u` takes 2 ms; `d u` alone
 
 ## Changes that do not need a compiler
 
-Found on the way, each independent of the plan (listed in `TODO.md`; done
-in a pull request of their own, by Chris's decision of 2026-12-17):
+Found on the way, each independent of the plan, and done in pull request
+#172 by Chris's decision of 2026-12-17 (there, at 128³ on one / four
+cores, `d u` takes 17 / 7.4 ms and the composed `A(u)` 159 / 63 ms):
 
 - `StencilOp::apply_local` and `apply_ghosted` (`src/stag/stencil.cpp`):
   loop over grid rows with a vectorized inner loop instead of

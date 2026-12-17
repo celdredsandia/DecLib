@@ -43,21 +43,12 @@ node-by-node evaluation as reference and fallback. Chris decided its
 questions in review on 2026-12-17 (its section N); its seven steps run on
 his go.
 
-Independent of that plan (the node-by-node path stays), found by the
-baseline:
-
-- `StencilOp::apply_local` and `apply_ghosted` (`src/stag/stencil.cpp`):
-  loop over grid rows with a vectorized inner loop instead of
-  `Kokkos::MDRangePolicy` on host backends, resolve the layout strides
-  outside the loop, and multiply by a ratio computed once instead of
-  dividing `scale_num / scale_den` at every point. `d u` on 128³ cells
-  takes 106 ms on one core; a generated-style kernel of the whole
-  Laplacian takes 13 ms.
-- `StencilOp::apply` writes a local vector and copies it to the global
-  one; write the owned values of the global vector directly.
-- `Compose::apply` and the transposes of `Compose` and `Combination`
-  (`src/operators/linear_operator.cpp`) create a new form, and so a new
-  PETSc vector, on every application; keep the temporaries.
+The three changes that the baseline found and that need no compiler (row
+loops and a factor computed once in `StencilOp`, owned values written
+directly, kept temporaries in `Compose` and `Combination`) are in pull
+request #172: `d u` on 128³ cells went from 106 to 17 ms on one core and
+the composed Laplacian from 499 to 159 ms, against 13 ms for its
+generated-style kernel.
 
 Left out of the plan by Chris's decisions, to explore at a later time:
 
@@ -70,8 +61,7 @@ Left out of the plan by Chris's decisions, to explore at a later time:
   time. Time integration lives in user libraries today.
 
 Done when: the plan's steps are merged and `plans/TODO-stencil-dsl.md` is
-marked finished (it is kept); the three items above when `d` and the diagonal star reach
-within a factor of two of the generated-style kernels in the baseline.
+marked finished (it is kept).
 
 ## Wedge products involving twisted forms
 

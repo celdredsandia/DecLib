@@ -96,8 +96,11 @@ Three conclusions shape the design:
 The measurement also found three changes that need no compiler
 (`TODO.md`, "Kernel fusion and code generation"): row loops and hoisted
 ratios in `StencilOp`, writing owned values directly, and the vector that
-`Compose::apply` allocates on every application. They go into a small
-pull request of their own, ahead of the steps (N.14).
+`Compose::apply` allocates on every application. They are in a small
+pull request of their own, ahead of the steps (#172, N.14): `d u` went
+from 106 to 17 ms on one core and the composed first operator from 499 to
+159 ms, so the composed operator is now 12 to 13 times away from the
+generated-style kernel instead of 38.
 
 Downstream, GEMINA-DEC's models are expression graphs now
 (`MetriplecticSystem::tendency_graph`): its brackets, functionals and
