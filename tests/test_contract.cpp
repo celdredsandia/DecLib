@@ -804,6 +804,61 @@ TEST(Contract, GlobalSpaceLeaves)
             }
 }
 
+TEST(Contract, DensityVelocityNode)
+{
+    // The Jacobian of X = F / rho_bar as a node of (F, rho), for both orders of the face density.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (bool periodic : {true, false}) {
+                const auto M = test::make_manifold(n, n == 1 ? 12 : n == 3 ? 6 : 8, periodic, m, 1, PETSC_COMM_WORLD, 3);
+                const auto FS = M->space(n - 1, Orientation::Twisted);
+                const auto RS = M->space(n, Orientation::Twisted);
+                for (int order : {2, 4}) {
+                    if (order == 4 && !periodic && RS->cells().complex != Complex::Primal) continue;
+                    const auto w = DensityWeightedVelocity::create(FS, RS, order);
+                    const Expr F = Expr::argument(FS, "F"), rho = Expr::argument(RS, "rho");
+                    const auto G = ComposedOperator::create({(*w)(F, rho)}, {F, rho}, "F / rho_bar");
+                    MultiForm x(G->domains());
+                    x[0] = test::random_form(FS);
+                    x[1] = test::random_form(RS);
+                    VecShift(x[1].global_vec(), 4);
+                    test::check_multi_contract(G->jacobian(x),
+                                               label(n, m, periodic, "F / rho_bar order " + std::to_string(order)));
+                }
+            }
+}
+
+TEST(Contract, LoweredLieLinearizations)
+{
+    // The Jacobian of frozen_apply() of LieDerivative::vector_field_jacobian() for momentum with the
+    // velocity-gradient fiber (the contraction node) and a density, in (X, alpha, w).
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (bool periodic : {true, false}) {
+                if (!periodic && m == GridMapping::straight_on_primal()) continue; // densities on cut cells
+                const auto M = test::make_manifold(n, n == 1 ? 12 : n == 3 ? 6 : 8, periodic, m, 1, PETSC_COMM_WORLD, 3);
+                const auto V = M->space(FormType{n, Orientation::Twisted, Bundle::cotangent(n, Orientation::Straight)});
+                const auto U = V->dual_space();
+                for (const SpacePtr& S : {V, M->space(n, Orientation::Twisted)}) {
+                    Form Xc = U->zeros(), ac = S->zeros();
+                    const OpPtr T = LieDerivative::create(Xc, S, ExtrusionScheme::upwind())->vector_field_jacobian(ac);
+                    const Expr X = Expr::argument(U, "X"), a = Expr::argument(S, "alpha"), w = Expr::argument(U, "w");
+                    const auto G = ComposedOperator::create({frozen_apply(T, {{&Xc, X}, {&ac, a}}, w)}, {X, a, w},
+                                                            "lowered");
+                    MultiForm x(G->domains());
+                    x[0] = test::random_form(U);
+                    VecShift(x[0].global_vec(), 2);
+                    x[1] = test::random_form(S);
+                    x[2] = test::random_form(U);
+                    test::check_multi_contract(G->jacobian(x, Linearization::Piecewise),
+                                               label(n, m, periodic,
+                                                     std::string("lowered vector_field_jacobian ") +
+                                                         (S->type().bundle.kind() == BundleKind::Scalar ? "density"
+                                                                                                        : "momentum")));
+                }
+            }
+}
+
 TEST(Contract, HighOrderHodgeStars)
 {
     // Both directions of every high-order pair (the sparse stencil and its

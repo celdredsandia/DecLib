@@ -428,6 +428,7 @@ public:
     bool writes_exterior_values() const noexcept override { return op_->writes_exterior_values(); }
     bool has_data_transpose() const noexcept override { return op_->has_data_transpose(); }
     PetscObjectState cache_key() const override { return op_->cache_key(); }
+    OpPtr forwarded() const override { return op_; }
     std::string name() const override { return op_->name(); }
 
 private:
@@ -558,6 +559,7 @@ public:
     bool has_data_transpose() const noexcept override { return op_->has_data_transpose(); }
     std::string name() const override { return op_->name(); }
     PetscObjectState cache_key() const override { return op_->cache_key(); }
+    OpPtr forwarded() const override { return op_; }
 
 private:
     OpPtr op_;
@@ -2249,6 +2251,9 @@ PYBIND11_MODULE(_core, m)
         })
         .def("jacobian", [](const PyDensityWeight& w, const PyForm& F, const PyForm& rho) {
             return keep(w.p->jacobian(*F.p, *rho.p), {F.p, rho.p});
+        })
+        .def("node", [](const PyDensityWeight& w, const PyExpr& F, const PyExpr& rho) {
+            return PyExpr{(*w.p)(F.e, rho.e)};
         });
 
     // Pointwise algebra.

@@ -3957,8 +3957,14 @@ class DensityWeightedVelocity:
         """Compute :math:`X = F / \\bar\\rho`."""
         self._impl.apply(F._impl, rho._impl, X._impl)
 
-    def __call__(self, F: Form, rho: Form) -> Form:
-        """:math:`F / \\bar\\rho` as a new form."""
+    def __call__(self, F, rho):
+        """:math:`F / \\bar\\rho` as a new form, or for :class:`~declib.composed.Expr` arguments the node of
+        expression graphs (:cpp:func:`declib::DensityWeightedVelocity::operator()`): linear in :math:`F`, with
+        exact first and second derivatives in both arguments; the data of both are held fixed."""
+        from declib.composed import Expr
+
+        if isinstance(F, Expr) or isinstance(rho, Expr):
+            return Expr._make(self._impl.node(F._impl, rho._impl), self.flux_space, (self,) + F._refs + rho._refs)
         X = self.flux_space.zeros()
         self.apply(F, rho, X)
         return X

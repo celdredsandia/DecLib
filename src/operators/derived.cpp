@@ -1,6 +1,8 @@
 #include "declib/operators/derived.hpp"
 
 #include <algorithm>
+#include <bit>
+#include <memory>
 #include <cmath>
 
 #include "declib/core/error.hpp"
@@ -19,6 +21,7 @@
 #include "stag/interior.hpp"
 #include "stag/boundary.hpp"
 #include "stag/stencil.hpp"
+#include "operators/frozen_extrusion.hpp"
 #include "operators/node_helpers.hpp"
 
 namespace declib {
@@ -1244,27 +1247,24 @@ public:
                     }
     }
 
-    // X at the face fi (position p of stratum s), and with dx the derivative
-    // dX / d rho_bar(g) for each face g it reads, as (g, value) pairs.
-    Scalar velocity(const FaceStratum& s, const int* p, std::vector<std::pair<int, Scalar>>* dx) const
+    // The differences of C along each axis tangent to the face fi (position p of stratum s): Delta_c v =
+    // sum_t delta_t v_(g_t) of the face densities and sum_t eps_t q_(g_t) of the fluxes over the densities,
+    // with C = sum_c Delta_c rho Delta_c q / div_c.
+    struct Diff {
+        int cnt = 0;
+        int g[3] = {};
+        Scalar delta[3] = {};
+        Scalar eps[3] = {};
+        Scalar div = 48;
+        bool inside[3] = {}; // the face g_t is inside the domain (else its flux is exterior data)
+    };
+    // The differences of the face at p (up to one per axis tangent to it); false where X is not defined.
+    bool differences(const FaceStratum& s, const int* p, std::vector<Diff>& out) const
     {
+        out.clear();
         const auto& l = g_.fl;
         const int fi = l.index(p[0], p[1], p[2], s.fslot);
-        if (!d_.ok[static_cast<std::size_t>(fi)]) return 0;
-        const Scalar rf = d_.rho[static_cast<std::size_t>(fi)];
-        const Scalar F = rf * d_.q[static_cast<std::size_t>(fi)];
-        Scalar C = 0;
-        // Differences along each axis tangent to the face: up to three faces
-        // g with coefficients delta, Delta_c v = sum delta v_g.
-        struct Diff {
-            int cnt = 0;
-            int g[3] = {};
-            Scalar delta[3] = {};
-        };
-        // eps: the coefficients of the differences of q (delta, unless the
-        // faces' widths differ).
-        Scalar eps[3] = {};
-        Diff diffs[3];
+        if (!d_.ok[static_cast<std::size_t>(fi)]) return false;
         for (int c = 0; c < g_.n; ++c) {
             if (c == s.b) continue;
             auto at = [&](int step) {
@@ -1275,18 +1275,24 @@ public:
                 return d_.ok[static_cast<std::size_t>(gi)] ? gi : -1;
             };
             const int m1 = at(-1), p1 = at(1);
-            Diff& D = diffs[c];
+            Diff D;
             int steps[3] = {0, 0, 0};
             if (m1 >= 0 && p1 >= 0) {
-                D = Diff{2, {p1, m1, 0}, {1, -1, 0}};
+                D.cnt = 2;
+                D.g[0] = p1, D.g[1] = m1;
+                D.delta[0] = 1, D.delta[1] = -1;
                 steps[0] = 1;
                 steps[1] = -1;
             } else if (p1 >= 0 && at(2) >= 0) {
-                D = Diff{3, {fi, p1, at(2)}, {-3, 4, -1}};
+                D.cnt = 3;
+                D.g[0] = fi, D.g[1] = p1, D.g[2] = at(2);
+                D.delta[0] = -3, D.delta[1] = 4, D.delta[2] = -1;
                 steps[1] = 1;
                 steps[2] = 2;
             } else if (m1 >= 0 && at(-2) >= 0) {
-                D = Diff{3, {fi, m1, at(-2)}, {3, -4, 1}};
+                D.cnt = 3;
+                D.g[0] = fi, D.g[1] = m1, D.g[2] = at(-2);
+                D.delta[0] = 3, D.delta[1] = -4, D.delta[2] = 1;
                 steps[1] = -1;
                 steps[2] = -2;
             } else {
@@ -1298,8 +1304,12 @@ public:
             // dual cells, delta = w_c times the weights of the derivative at
             // the face's centre from the faces' averages, and eps = delta
             // scaled by the ratio of the face's width to theirs.
-            Scalar div = 48;
-            for (int t = 0; t < D.cnt; ++t) eps[t] = D.delta[t];
+            for (int t = 0; t < D.cnt; ++t) {
+                D.eps[t] = D.delta[t];
+                int q[3] = {p[0], p[1], p[2]};
+                q[c] += steps[t];
+                D.inside[t] = g_.face_inside(q, s.b);
+            }
             const stag::AxisGrid& G = g_.ax[c];
             if (G.irregular()) {
                 Real lo[3], hi[3], w[3];
@@ -1311,21 +1321,38 @@ public:
                 stag::detail::moment_weights(D.cnt, lo, hi, xm, xm, 1, w);
                 for (int t = 0; t < D.cnt; ++t) {
                     D.delta[t] = w[t] * (x1 - x0);
-                    eps[t] = D.delta[t] * (x1 - x0) / (hi[t] - lo[t]);
+                    D.eps[t] = D.delta[t] * (x1 - x0) / (hi[t] - lo[t]);
                 }
-                div = 12;
+                D.div = 12;
             }
+            out.push_back(D);
+        }
+        return true;
+    }
+
+    // X at the face fi (position p of stratum s), and with dx the derivative
+    // dX / d rho_bar(g) for each face g it reads, as (g, value) pairs.
+    Scalar velocity(const FaceStratum& s, const int* p, std::vector<std::pair<int, Scalar>>* dx) const
+    {
+        const auto& l = g_.fl;
+        const int fi = l.index(p[0], p[1], p[2], s.fslot);
+        std::vector<Diff> diffs;
+        if (!differences(s, p, diffs)) return 0;
+        const Scalar rf = d_.rho[static_cast<std::size_t>(fi)];
+        const Scalar F = rf * d_.q[static_cast<std::size_t>(fi)];
+        Scalar C = 0;
+        for (const Diff& D : diffs) {
             Scalar dr = 0, dq = 0;
             for (int t = 0; t < D.cnt; ++t) {
                 dr += D.delta[t] * d_.rho[static_cast<std::size_t>(D.g[t])];
-                dq += eps[t] * d_.q[static_cast<std::size_t>(D.g[t])];
+                dq += D.eps[t] * d_.q[static_cast<std::size_t>(D.g[t])];
             }
-            C += dr * dq / div;
+            C += dr * dq / D.div;
             if (dx) {
                 // dC / d rho_g = (delta_g Delta q - eps_g Delta rho q_g / rho_g) / div.
                 for (int t = 0; t < D.cnt; ++t) {
                     const std::size_t gg = static_cast<std::size_t>(D.g[t]);
-                    const Scalar dC = (D.delta[t] * dq - eps[t] * dr * d_.q[gg] / d_.rho[gg]) / div;
+                    const Scalar dC = (D.delta[t] * dq - D.eps[t] * dr * d_.q[gg] / d_.rho[gg]) / D.div;
                     dx->emplace_back(D.g[t], -dC / rf);
                 }
             }
@@ -1333,6 +1360,36 @@ public:
         const Scalar X = (F - C) / rf;
         if (dx) dx->emplace_back(fi, -X / rf);
         return X;
+    }
+
+    // The face density of a direction u of rho (host array over the ghosted local layout of the densities) at
+    // the face fi, without the exterior data: the window of fi read with u.
+    Scalar direction(int fi, const PetscScalar* u) const
+    {
+        const FaceWindow& w = d_.win[static_cast<std::size_t>(fi)];
+        Scalar a = 0;
+        for (int m = 0; m < w.cnt; ++m) {
+            if (g_.mapped) {
+                const CellTerms& T = cell_terms(w.idx[m], w.inner[m]);
+                for (int t = 0; t < T.cnt; ++t) a += w.w[m] * T.c[t] * u[T.idx[t]];
+            } else if (w.inner[m]) {
+                a += w.w[m] * u[w.idx[m]] / o_[w.idx[m]];
+            }
+        }
+        return a;
+    }
+    // The transpose of direction(): z (ghosted local layout of the densities) += g * d direction(fi) / d u.
+    void direction_transpose(int fi, Scalar g, PetscScalar* z) const
+    {
+        const FaceWindow& w = d_.win[static_cast<std::size_t>(fi)];
+        for (int m = 0; m < w.cnt; ++m) {
+            if (g_.mapped) {
+                const CellTerms& T = cell_terms(w.idx[m], w.inner[m]);
+                for (int t = 0; t < T.cnt; ++t) z[T.idx[t]] += g * w.w[m] * T.c[t];
+            } else if (w.inner[m]) {
+                z[w.idx[m]] += g * w.w[m] / o_[w.idx[m]];
+            }
+        }
     }
 
     const FaceDensities& densities() const { return d_; }
@@ -1554,6 +1611,447 @@ struct FaceArrays {
 
     Vec fl, rl, ol, fe, re, oe;
     const PetscScalar *f = nullptr, *r = nullptr, *o = nullptr, *fx = nullptr, *rx = nullptr, *ox = nullptr;
+};
+
+} // namespace
+
+namespace {
+
+// A number with two infinitesimal parts and their product: the first and second derivatives of a face's X in
+// two directions at once.
+struct Hyper {
+    Scalar v = 0, a = 0, b = 0, ab = 0;
+};
+Hyper operator+(const Hyper& x, const Hyper& y) { return {x.v + y.v, x.a + y.a, x.b + y.b, x.ab + y.ab}; }
+Hyper operator-(const Hyper& x, const Hyper& y) { return {x.v - y.v, x.a - y.a, x.b - y.b, x.ab - y.ab}; }
+Hyper operator*(Scalar c, const Hyper& x) { return {c * x.v, c * x.a, c * x.b, c * x.ab}; }
+Hyper operator*(const Hyper& x, const Hyper& y)
+{
+    return {x.v * y.v, x.a * y.v + x.v * y.a, x.b * y.v + x.v * y.b, x.ab * y.v + x.a * y.b + x.b * y.a + x.v * y.ab};
+}
+Hyper operator/(const Hyper& x, const Hyper& y)
+{
+    // x * (1 / y), with 1 / y = (1/v, -a/v^2, -b/v^2, 2ab/v^3 - ab_y/v^2).
+    const Scalar iv = Scalar(1) / y.v;
+    const Hyper r{iv, -y.a * iv * iv, -y.b * iv * iv, (2 * y.a * y.b * iv - y.ab) * iv * iv};
+    return x * r;
+}
+
+} // namespace
+
+// The face velocities X = F / rho_bar at a point (F, rho), face by face as functions of the face densities rho_bar
+// and the fluxes of their stencils, for the derivatives of the graph node: X_f = (F_f - C_f) / rho_bar_f with
+// C_f = sum_c (sum_t delta_t rho_bar_t) (sum_t eps_t F_t / rho_bar_t) / div_c (order 4; C = 0 for order 2). The
+// stencils and the data are those of the point; the directions carry no data. Holds host views of the forms
+// while it lives.
+class DensityVelocityTerms {
+public:
+    DensityVelocityTerms(const DensityWeightedVelocity& w, const Form& F, const Form& rho)
+        : w_(w), fdm_(w.flux_->dm()), rdm_(w.density_->dm()), fl_(stag::detail::local_layout(fdm_))
+    {
+        w_.sync_one(rho);
+        if (w_.order_ == 4) {
+            g_ = std::make_unique<FaceGrid>(face_grid(*w_.flux_, *w_.density_));
+            h_ = std::make_unique<FaceArrays>(F, rho, w_.one_);
+            faces_ = std::make_unique<FourthOrderFaces>(*g_, h_->r, h_->o, h_->rx, h_->ox, h_->f, h_->fx);
+            build4();
+        } else {
+            build2(F, rho);
+        }
+    }
+
+    // y += the first derivative in F along dF (a form of the flux space), at the owned faces.
+    void flux_derivative(const Form& dF, Form& y) const
+    {
+        Vec dl = dF.local_vec();
+        const PetscScalar* d = nullptr;
+        DECLIB_PETSC(VecGetArrayRead(dl, &d));
+        each(y, [&](const Face& f, std::vector<Hyper>& rb, std::vector<Hyper>& Fs) {
+            for (int t = 0; t < f.cnt; ++t) Fs[t].a = inside(f, t) ? d[at(f, t)] : 0;
+            return value(f, rb, Fs).a;
+        });
+        DECLIB_PETSC(VecRestoreArrayRead(dl, &d));
+    }
+    // z = the transpose of flux_derivative(): z_h = sum_f wt_f dX_f / dF_h.
+    void flux_derivative_transpose(const Form& wt, Form& z) const
+    {
+        scatter_flux(wt, z, [&](const Face& f, int h, std::vector<Hyper>& rb, std::vector<Hyper>& Fs) {
+            (void)rb;
+            Fs[h].a = 1;
+            return value(f, rb, Fs).a;
+        });
+    }
+    // y = d^2 X [v, u] with v, u each in F (in_rho false) or in rho (true).
+    void second(bool v_rho, const Form& v, bool u_rho, const Form& u, Form& y) const
+    {
+        Direction dv(*this, v, v_rho), du(*this, u, u_rho);
+        each(y, [&](const Face& f, std::vector<Hyper>& rb, std::vector<Hyper>& Fs) {
+            for (int t = 0; t < f.cnt; ++t) {
+                (v_rho ? rb : Fs)[t].a = dv(f, t);
+                (u_rho ? rb : Fs)[t].b += du(f, t);
+            }
+            return value(f, rb, Fs).ab;
+        });
+    }
+    // z (in rho if z_rho, else in F) with <z, u> = <wt, d^2 X [v, u]>.
+    void second_transpose(bool v_rho, const Form& v, const Form& wt, bool z_rho, Form& z) const
+    {
+        Direction dv(*this, v, v_rho);
+        auto fn = [&](const Face& f, int h, std::vector<Hyper>& rb, std::vector<Hyper>& Fs) {
+            for (int t = 0; t < f.cnt; ++t) (v_rho ? rb : Fs)[t].a = dv(f, t);
+            (z_rho ? rb : Fs)[h].b += 1;
+            return value(f, rb, Fs).ab;
+        };
+        if (z_rho)
+            scatter_density(wt, z, fn);
+        else
+            scatter_flux(wt, z, fn);
+    }
+
+private:
+    struct Face {
+        int fi = 0;     // local index of the owned face
+        int first = 0;  // its stencil: pos_[first .. first + cnt)
+        int cnt = 0;
+        int dfirst = 0; // its differences: diffs_[dfirst .. dfirst + dcnt)
+        int dcnt = 0;
+    };
+    struct Diff {
+        int cnt = 0;
+        int pos[3] = {};
+        Scalar delta[3] = {}, eps[3] = {};
+        Scalar div = 48;
+    };
+    // One stencil face: its local index, whether it is inside the domain (else its flux is exterior data), and
+    // the face density and flux of the point.
+    struct Slot {
+        int fi = 0;
+        bool inside = true;
+        Scalar rb = 0, F = 0;
+    };
+
+    // The face densities of a direction of rho (without data), or the fluxes of a direction of F (inside faces
+    // only), at the stencil faces.
+    class Direction {
+    public:
+        Direction(const DensityVelocityTerms& t, const Form& x, bool rho) : t_(t), rho_(rho)
+        {
+            if (rho && t.w_.order_ == 2) {
+                // (i_E x) / (i_E 1) with the data of x cleared.
+                Form xc = x.copy();
+                xc.clear_data();
+                Form a = t.w_.ip_->range()->zeros();
+                t.w_.ip_->apply(t.w_.E_, xc, a);
+                DECLIB_PETSC(VecPointwiseDivide(a.global_vec(), a.global_vec(), t.w_.den_.global_vec()));
+                held_ = std::make_unique<Form>(std::move(a));
+                vec_ = held_->local_vec();
+            } else {
+                vec_ = x.local_vec();
+            }
+            DECLIB_PETSC(VecGetArrayRead(vec_, &x_));
+        }
+        ~Direction() { VecRestoreArrayRead(vec_, &x_); }
+        Direction(const Direction&) = delete;
+        Direction& operator=(const Direction&) = delete;
+        Scalar operator()(const Face& f, int t) const
+        {
+            const Slot& s = t_.slots_[static_cast<std::size_t>(f.first + t)];
+            if (!rho_) return s.inside ? x_[s.fi] : Scalar(0);
+            if (t_.w_.order_ == 2) return x_[s.fi];
+            return t_.faces_->direction(s.fi, x_);
+        }
+
+    private:
+        const DensityVelocityTerms& t_;
+        bool rho_;
+        std::unique_ptr<Form> held_;
+        Vec vec_ = nullptr;
+        const PetscScalar* x_ = nullptr;
+    };
+
+    bool inside(const Face& f, int t) const { return slots_[static_cast<std::size_t>(f.first + t)].inside; }
+    int at(const Face& f, int t) const { return slots_[static_cast<std::size_t>(f.first + t)].fi; }
+
+    template <class T>
+    T value(const Face& f, const std::vector<T>& rb, const std::vector<T>& Fs) const
+    {
+        T C{};
+        for (int k = 0; k < f.dcnt; ++k) {
+            const Diff& D = diffs_[static_cast<std::size_t>(f.dfirst + k)];
+            T dr{}, dq{};
+            for (int t = 0; t < D.cnt; ++t) {
+                const std::size_t q = static_cast<std::size_t>(D.pos[t]);
+                dr = dr + D.delta[t] * rb[q];
+                dq = dq + D.eps[t] * (Fs[q] / rb[q]);
+            }
+            C = C + (Scalar(1) / D.div) * (dr * dq);
+        }
+        return (Fs[0] - C) / rb[0];
+    }
+
+    // y_f = fn(face, rb, F) at the owned faces, with rb and F the point's values (no infinitesimal parts).
+    template <class Fn>
+    void each(Form& y, Fn&& fn) const
+    {
+        Vec yl = nullptr;
+        DECLIB_PETSC(DMGetLocalVector(fdm_, &yl));
+        DECLIB_PETSC(VecSet(yl, 0));
+        PetscScalar* yy = nullptr;
+        DECLIB_PETSC(VecGetArray(yl, &yy));
+        std::vector<Hyper> rb, Fs;
+        for (const Face& f : faces_list_) {
+            load(f, rb, Fs);
+            yy[f.fi] = fn(f, rb, Fs);
+        }
+        DECLIB_PETSC(VecRestoreArray(yl, &yy));
+        DECLIB_PETSC(DMLocalToGlobal(fdm_, yl, INSERT_VALUES, y.global_vec()));
+        DECLIB_PETSC(DMRestoreLocalVector(fdm_, &yl));
+        y.clear_data();
+    }
+    void load(const Face& f, std::vector<Hyper>& rb, std::vector<Hyper>& Fs) const
+    {
+        rb.assign(static_cast<std::size_t>(f.cnt), Hyper{});
+        Fs.assign(static_cast<std::size_t>(f.cnt), Hyper{});
+        for (int t = 0; t < f.cnt; ++t) {
+            const Slot& s = slots_[static_cast<std::size_t>(f.first + t)];
+            rb[static_cast<std::size_t>(t)].v = s.rb;
+            Fs[static_cast<std::size_t>(t)].v = s.F;
+        }
+    }
+    // z_h = sum_f wt_f fn(f, h) over the inside stencil faces h of the owned faces f, summed over the ranks.
+    template <class Fn>
+    void scatter_flux(const Form& wt, Form& z, Fn&& fn) const
+    {
+        const PetscScalar* w = nullptr;
+        Vec wl = wt.local_vec();
+        DECLIB_PETSC(VecGetArrayRead(wl, &w));
+        Vec zl = nullptr;
+        DECLIB_PETSC(DMGetLocalVector(fdm_, &zl));
+        DECLIB_PETSC(VecSet(zl, 0));
+        PetscScalar* zz = nullptr;
+        DECLIB_PETSC(VecGetArray(zl, &zz));
+        std::vector<Hyper> rb, Fs;
+        for (const Face& f : faces_list_)
+            for (int h = 0; h < f.cnt; ++h) {
+                if (!inside(f, h)) continue;
+                load(f, rb, Fs);
+                zz[at(f, h)] += w[f.fi] * fn(f, h, rb, Fs);
+            }
+        DECLIB_PETSC(VecRestoreArray(zl, &zz));
+        DECLIB_PETSC(VecRestoreArrayRead(wl, &w));
+        DECLIB_PETSC(VecSet(z.global_vec(), 0));
+        DECLIB_PETSC(DMLocalToGlobal(fdm_, zl, ADD_VALUES, z.global_vec()));
+        DECLIB_PETSC(DMRestoreLocalVector(fdm_, &zl));
+        z.clear_data();
+    }
+    // z = the transpose of the face densities of a direction: g_h = sum_f wt_f fn(f, h) at the stencil faces h,
+    // then back to the densities.
+    template <class Fn>
+    void scatter_density(const Form& wt, Form& z, Fn&& fn) const
+    {
+        const PetscScalar* w = nullptr;
+        Vec wl = wt.local_vec();
+        DECLIB_PETSC(VecGetArrayRead(wl, &w));
+        std::vector<std::pair<int, Scalar>> g; // (local face, sum)
+        std::vector<Hyper> rb, Fs;
+        for (const Face& f : faces_list_)
+            for (int h = 0; h < f.cnt; ++h) {
+                load(f, rb, Fs);
+                g.emplace_back(at(f, h), w[f.fi] * fn(f, h, rb, Fs));
+            }
+        DECLIB_PETSC(VecRestoreArrayRead(wl, &w));
+        if (w_.order_ == 2) {
+            // Owned faces only: K^T (g / (i_E 1)).
+            Form G = w_.ip_->range()->zeros();
+            Vec gl = nullptr;
+            DECLIB_PETSC(DMGetLocalVector(fdm_, &gl));
+            DECLIB_PETSC(VecSet(gl, 0));
+            PetscScalar* gg = nullptr;
+            DECLIB_PETSC(VecGetArray(gl, &gg));
+            for (const auto& [fi, v] : g) gg[fi] += v;
+            DECLIB_PETSC(VecRestoreArray(gl, &gg));
+            DECLIB_PETSC(DMLocalToGlobal(fdm_, gl, ADD_VALUES, G.global_vec()));
+            DECLIB_PETSC(DMRestoreLocalVector(fdm_, &gl));
+            DECLIB_PETSC(VecPointwiseDivide(G.global_vec(), G.global_vec(), w_.den_.global_vec()));
+            w_.ip_->fix_left(w_.E_)->apply_transpose(G, z);
+            z.clear_data();
+            return;
+        }
+        Vec zl = nullptr;
+        DECLIB_PETSC(DMGetLocalVector(rdm_, &zl));
+        DECLIB_PETSC(VecSet(zl, 0));
+        PetscScalar* zz = nullptr;
+        DECLIB_PETSC(VecGetArray(zl, &zz));
+        for (const auto& [fi, v] : g) faces_->direction_transpose(fi, v, zz);
+        DECLIB_PETSC(VecRestoreArray(zl, &zz));
+        DECLIB_PETSC(VecSet(z.global_vec(), 0));
+        DECLIB_PETSC(DMLocalToGlobal(rdm_, zl, ADD_VALUES, z.global_vec()));
+        DECLIB_PETSC(DMRestoreLocalVector(rdm_, &zl));
+        z.clear_data();
+    }
+
+    // Order 2: X_f = F_f / (num_f / den_f) at each owned face with num_f nonzero.
+    void build2(const Form& F, const Form& rho)
+    {
+        w_.ip_->apply(w_.E_, rho, w_.num_);
+        const PetscScalar *f = nullptr, *nm = nullptr, *dn = nullptr;
+        Vec Fl = F.local_vec(), nl = w_.num_.local_vec(), dl = w_.den_.local_vec();
+        DECLIB_PETSC(VecGetArrayRead(Fl, &f));
+        DECLIB_PETSC(VecGetArrayRead(nl, &nm));
+        DECLIB_PETSC(VecGetArrayRead(dl, &dn));
+        const int n = w_.flux_->manifold().dimension();
+        const auto fs = stag::detail::slots_of(fdm_, n);
+        for (unsigned T = 0; T < (1u << n); ++T) {
+            if (std::popcount(T) != n - 1 && w_.flux_->cells().complex == Complex::Primal) continue;
+            if (std::popcount(T) != 1 && w_.flux_->cells().complex == Complex::Dual) continue;
+            const int st = stag::detail::stratum_index(T, n);
+            const int slot = fs.s[st][0];
+            if (slot < 0) continue;
+            const auto box = stag::detail::owned_cells(fdm_, T);
+            for (int k = box.lo[2]; k < box.hi[2]; ++k)
+                for (int j = box.lo[1]; j < box.hi[1]; ++j)
+                    for (int i = box.lo[0]; i < box.hi[0]; ++i) {
+                        const int fi = fl_.index(i, j, k, slot);
+                        if (nm[fi] == Scalar(0)) continue;
+                        Face face;
+                        face.fi = fi;
+                        face.first = static_cast<int>(slots_.size());
+                        face.cnt = 1;
+                        slots_.push_back(Slot{fi, true, nm[fi] / dn[fi], f[fi]});
+                        faces_list_.push_back(face);
+                    }
+        }
+        DECLIB_PETSC(VecRestoreArrayRead(dl, &dn));
+        DECLIB_PETSC(VecRestoreArrayRead(nl, &nm));
+        DECLIB_PETSC(VecRestoreArrayRead(Fl, &f));
+    }
+
+    // Order 4: the stencils of FourthOrderFaces::velocity() at the owned faces inside the domain.
+    void build4()
+    {
+        const auto& d = faces_->densities();
+        const auto& l = g_->fl;
+        std::vector<FourthOrderFaces::Diff> diffs;
+        for (const auto& s : g_->strata) {
+            const auto box = stag::detail::owned_cells(fdm_, s.mask);
+            for (int k = box.lo[2]; k < box.hi[2]; ++k)
+                for (int j = box.lo[1]; j < box.hi[1]; ++j)
+                    for (int i = box.lo[0]; i < box.hi[0]; ++i) {
+                        const int p[3] = {i, j, k};
+                        if (!g_->face_inside(p, s.b)) continue;
+                        if (!faces_->differences(s, p, diffs)) continue;
+                        Face face;
+                        face.fi = l.index(i, j, k, s.fslot);
+                        face.first = static_cast<int>(slots_.size());
+                        face.dfirst = static_cast<int>(diffs_.size());
+                        auto slot_of = [&](int gi, bool in) {
+                            for (int t = 0; t < face.cnt; ++t)
+                                if (slots_[static_cast<std::size_t>(face.first + t)].fi == gi) return t;
+                            const std::size_t u = static_cast<std::size_t>(gi);
+                            slots_.push_back(Slot{gi, in, d.rho[u], d.rho[u] * d.q[u]});
+                            return face.cnt++;
+                        };
+                        (void)slot_of(face.fi, true);
+                        for (const auto& D : diffs) {
+                            Diff e;
+                            e.cnt = D.cnt;
+                            e.div = D.div;
+                            for (int t = 0; t < D.cnt; ++t) {
+                                e.pos[t] = slot_of(D.g[t], D.inside[t]);
+                                e.delta[t] = D.delta[t];
+                                e.eps[t] = D.eps[t];
+                            }
+                            diffs_.push_back(e);
+                            ++face.dcnt;
+                        }
+                        faces_list_.push_back(face);
+                    }
+        }
+    }
+
+    const DensityWeightedVelocity& w_;
+    DM fdm_, rdm_;
+    stag::detail::LocalLayout fl_;
+    std::unique_ptr<FaceGrid> g_;
+    std::unique_ptr<FaceArrays> h_;
+    std::unique_ptr<FourthOrderFaces> faces_;
+    std::vector<Face> faces_list_;
+    std::vector<Slot> slots_;
+    std::vector<Diff> diffs_;
+};
+
+namespace {
+
+// The first derivative of the node in F at (F, rho): linear in F, so also its value map.
+class DensityVelocityFluxPartial final : public LinearOperator {
+public:
+    DensityVelocityFluxPartial(std::shared_ptr<const DensityWeightedVelocity> w, const Form& F, const Form& rho)
+        : w_(std::move(w)), F_(&F), rho_(&rho)
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return w_->flux_space(); }
+    const SpacePtr& range() const noexcept override { return w_->flux_space(); }
+    void apply(const Form& x, Form& y) const override
+    {
+        check_args(x, y);
+        DensityVelocityTerms(*w_, *F_, *rho_).flux_derivative(x, y);
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        check_args(x, y);
+        DensityVelocityTerms(*w_, *F_, *rho_).flux_derivative_transpose(y, x);
+    }
+    PetscObjectState cache_key() const override { return F_->state() + rho_->state(); }
+    std::string name() const override { return "d(F / rho_bar) / dF"; }
+
+private:
+    std::shared_ptr<const DensityWeightedVelocity> w_;
+    const Form *F_, *rho_;
+};
+
+// X = F / rho_bar as a node of (F, rho).
+class DensityVelocityNode final : public NaryOperator {
+public:
+    explicit DensityVelocityNode(std::shared_ptr<const DensityWeightedVelocity> w) : w_(std::move(w)) {}
+    int num_inputs() const noexcept override { return 2; }
+    const SpacePtr& input(int s) const override { return s == 0 ? w_->flux_space() : w_->density_space(); }
+    const SpacePtr& range() const noexcept override { return w_->flux_space(); }
+    void apply(const std::vector<const Form*>& x, Form& y) const override { w_->apply(*x[0], *x[1], y); }
+    bool is_linear_in(int s) const noexcept override { return s == 0; }
+    OpPtr derivative(int s, const std::vector<const Form*>& x) const override
+    {
+        if (s == 0) return std::make_shared<const DensityVelocityFluxPartial>(w_, *x[0], *x[1]);
+        return w_->jacobian(*x[0], *x[1]);
+    }
+    bool has_second_derivative(int, int) const noexcept override { return true; }
+    void apply_second_derivative(int s, int t, const std::vector<const Form*>& x, const Form& v, const Form& u,
+                                 Form& y) const override
+    {
+        if (s == 0 && t == 0) {
+            DECLIB_PETSC(VecSet(y.global_vec(), 0));
+            y.clear_data();
+            return;
+        }
+        DensityVelocityTerms(*w_, *x[0], *x[1]).second(s == 1, v, t == 1, u, y);
+    }
+    void apply_second_derivative_transpose(int s, int t, const std::vector<const Form*>& x, const Form& v,
+                                           const Form& w, Form& z) const override
+    {
+        if (s == 0 && t == 0) {
+            DECLIB_PETSC(VecSet(z.global_vec(), 0));
+            z.clear_data();
+            return;
+        }
+        DensityVelocityTerms(*w_, *x[0], *x[1]).second_transpose(s == 1, v, w, t == 1, z);
+    }
+    // The data of F and rho are read as data (constants of the derivatives), and the result's exterior values
+    // are made from them.
+    bool reads_data(int) const noexcept override { return true; }
+    bool writes_data() const noexcept override { return true; }
+    std::string name() const override { return "F / rho_bar"; }
+
+private:
+    std::shared_ptr<const DensityWeightedVelocity> w_;
 };
 
 } // namespace
@@ -1905,6 +2403,19 @@ Form DensityWeightedVelocity::operator()(const Form& F, const Form& rho) const
     return X;
 }
 
+Expr DensityWeightedVelocity::operator()(const Expr& F, const Expr& rho) const
+{
+    if (!F || !rho) throw Error("DensityWeightedVelocity: null expression");
+    if (!F.space()->same_type_as(*flux_))
+        throw TypeError("DensityWeightedVelocity: the flux is a " + to_string(F.space()->type()) + ", expected a " +
+                        to_string(flux_->type()));
+    if (!rho.space()->same_type_as(*density_))
+        throw TypeError("DensityWeightedVelocity: the density is a " + to_string(rho.space()->type()) +
+                        ", expected a " + to_string(density_->type()));
+    const auto node = std::make_shared<const DensityVelocityNode>(shared_from_this());
+    return (*node)({F, rho});
+}
+
 namespace {
 
 // rho -> F / rho_bar(rho), the velocity of L_X with an advected density.
@@ -1942,36 +2453,188 @@ private:
 
 namespace {
 
-// w -> (grad w)^T omega for covectors and -(grad w) T for vectors: the
-// derivative in the vector field of the fiber term, cell by cell, with the
-// velocity gradient at the cell centers (VelocityGradient). Holds the form
-// by reference and reassembles when it changes.
-class FiberVectorFieldJacobian final : public LinearOperator {
+// The fiber term's derivative in the vector field contracts the velocity gradient g = grad w (VelocityGradient's
+// range) with the form alpha cell by cell: y_c = sum_b sign g_(comp(b, c)) alpha_b, with comp = b n + c and sign +1
+// for covectors ((grad w)^T omega), comp = c n + b and sign -1 for vectors (-(grad w) T). FiberTerms lists the
+// local dofs of each product (y_c, g_comp, alpha_b) on the owned cells; the contraction is bilinear in (alpha, g).
+struct FiberTerms {
+    SpacePtr V, G; // the form's space and the gradient's range
+    Scalar sign = 1;
+    std::vector<PetscInt> y, g, a;
+
+    FiberTerms(SpacePtr form_space, SpacePtr gradient_space) : V(std::move(form_space)), G(std::move(gradient_space))
+    {
+        namespace sd = stag::detail;
+        const int n = V->manifold().dimension();
+        const bool cotangent = V->type().bundle.kind() == BundleKind::Cotangent;
+        sign = cotangent ? Scalar(1) : Scalar(-1);
+        DM vdm = V->dm(), gdm = G->dm();
+        const auto vl = sd::local_layout(vdm), gl = sd::local_layout(gdm);
+        const auto vs = sd::slots_of(vdm, n), gs = sd::slots_of(gdm, n);
+        const int k = V->type().degree;
+        const int storage = V->cells().complex == Complex::Primal ? k : n - k;
+        for (unsigned T = 0; T < (1u << n); ++T) {
+            if (std::popcount(T) != storage) continue;
+            const int st = sd::stratum_index(T, n);
+            const auto box = sd::owned_cells(vdm, T);
+            for (int kk = box.lo[2]; kk < box.hi[2]; ++kk)
+                for (int jj = box.lo[1]; jj < box.hi[1]; ++jj)
+                    for (int ii = box.lo[0]; ii < box.hi[0]; ++ii)
+                        for (int c = 0; c < n; ++c)
+                            for (int b = 0; b < n; ++b) {
+                                const int comp = cotangent ? b * n + c : c * n + b;
+                                y.push_back(vl.index(ii, jj, kk, vs.s[st][c]));
+                                g.push_back(gl.index(ii, jj, kk, gs.s[st][comp]));
+                                a.push_back(vl.index(ii, jj, kk, vs.s[st][b]));
+                            }
+        }
+    }
+};
+
+// The partial maps of the contraction, each linear in its argument with the third form held by reference:
+// C(alpha): g -> y; D(g): alpha -> y; E(y): alpha -> C(alpha)^T y (the transpose in g as a function of alpha).
+enum class FiberMap { C, D, E };
+
+class FiberMatrix final : public LinearOperator {
+public:
+    FiberMatrix(std::shared_ptr<const FiberTerms> t, FiberMap map, const Form& held)
+        : t_(std::move(t)), map_(map), held_(&held)
+    {
+    }
+    ~FiberMatrix() override
+    {
+        if (M_) MatDestroy(&M_);
+    }
+    FiberMatrix(const FiberMatrix&) = delete;
+    FiberMatrix& operator=(const FiberMatrix&) = delete;
+    const SpacePtr& domain() const noexcept override { return map_ == FiberMap::C ? t_->G : t_->V; }
+    const SpacePtr& range() const noexcept override { return map_ == FiberMap::E ? t_->G : t_->V; }
+    void apply(const Form& x, Form& y) const override
+    {
+        check_args(x, y);
+        DECLIB_PETSC(MatMult(matrix(), x.global_vec(), y.global_vec()));
+        y.clear_data();
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        check_args(x, y);
+        DECLIB_PETSC(MatMultTranspose(matrix(), y.global_vec(), x.global_vec()));
+        x.clear_data();
+    }
+    Mat assemble(MatType type) const override { return build(type); }
+    PetscObjectState cache_key() const override { return held_->state(); }
+    std::string name() const override
+    {
+        return map_ == FiberMap::C ? "fiber contraction" : map_ == FiberMap::D ? "fiber contraction (in alpha)"
+                                                                               : "fiber contraction^T (in alpha)";
+    }
+
+private:
+    Mat build(MatType type) const
+    {
+        const FiberTerms& t = *t_;
+        const PetscScalar* h = nullptr;
+        Vec hl = held_->local_vec();
+        DECLIB_PETSC(VecGetArrayRead(hl, &h));
+        std::vector<PetscInt> ri, ci;
+        std::vector<PetscScalar> v;
+        const std::size_t m = t.y.size();
+        ri.reserve(m);
+        ci.reserve(m);
+        v.reserve(m);
+        for (std::size_t i = 0; i < m; ++i) switch (map_) {
+            case FiberMap::C: // held alpha
+                ri.push_back(t.y[i]), ci.push_back(t.g[i]), v.push_back(t.sign * h[t.a[i]]);
+                break;
+            case FiberMap::D: // held g
+                ri.push_back(t.y[i]), ci.push_back(t.a[i]), v.push_back(t.sign * h[t.g[i]]);
+                break;
+            case FiberMap::E: // held y
+                ri.push_back(t.g[i]), ci.push_back(t.a[i]), v.push_back(t.sign * h[t.y[i]]);
+                break;
+            }
+        DECLIB_PETSC(VecRestoreArrayRead(hl, &h));
+        return detail::assemble_coo_local(range()->dm(), domain()->dm(), ri, ci, v, type);
+    }
+    Mat matrix() const
+    {
+        const PetscObjectState key = held_->state();
+        if (!M_ || key != key_) {
+            if (M_) DECLIB_PETSC(MatDestroy(&M_));
+            M_ = build(MATAIJ);
+            key_ = key;
+        }
+        return M_;
+    }
+
+    std::shared_ptr<const FiberTerms> t_;
+    FiberMap map_;
+    const Form* held_;
+    mutable Mat M_ = nullptr;
+    mutable PetscObjectState key_ = -1;
+};
+
+// The contraction as a bilinear node: (alpha, g) -> C(alpha) g, or with `transpose` (alpha, y) -> C(alpha)^T y.
+class FiberContraction final : public NaryOperator {
+public:
+    FiberContraction(std::shared_ptr<const FiberTerms> t, bool transpose) : t_(std::move(t)), transpose_(transpose) {}
+    int num_inputs() const noexcept override { return 2; }
+    const SpacePtr& input(int s) const override { return s == 0 || transpose_ ? t_->V : t_->G; }
+    const SpacePtr& range() const noexcept override { return transpose_ ? t_->G : t_->V; }
+    void apply(const std::vector<const Form*>& x, Form& y) const override
+    {
+        const FiberMatrix C(t_, FiberMap::C, *x[0]);
+        if (transpose_)
+            C.apply_transpose(*x[1], y);
+        else
+            C.apply(*x[1], y);
+    }
+    bool is_linear_in(int) const noexcept override { return true; }
+    OpPtr derivative(int s, const std::vector<const Form*>& x) const override
+    {
+        if (s == 1) {
+            const auto C = std::make_shared<const FiberMatrix>(t_, FiberMap::C, *x[0]);
+            return transpose_ ? transpose(C) : OpPtr(C);
+        }
+        return std::make_shared<const FiberMatrix>(t_, transpose_ ? FiberMap::E : FiberMap::D, *x[1]);
+    }
+    std::string name() const override { return transpose_ ? "fiber contraction^T" : "fiber contraction"; }
+
+private:
+    std::shared_ptr<const FiberTerms> t_;
+    bool transpose_;
+};
+
+// w -> (grad w)^T omega for covectors and -(grad w) T for vectors: the derivative in the vector field of the fiber
+// term, C(alpha) G w with the velocity gradient G at the cell centers. Holds the form by reference; frozen_apply()
+// lowers it to the bilinear contraction node of (alpha, G w).
+class FiberVectorFieldJacobian final : public LinearOperator, public detail::Lowerable {
 public:
     FiberVectorFieldJacobian(const Form& alpha, SpacePtr vector_space)
-        : alpha_(&alpha), space_(alpha.space_ptr()), grad_(VelocityGradient::create(std::move(vector_space), space_))
+        : alpha_(&alpha), grad_(VelocityGradient::create(std::move(vector_space), alpha.space_ptr())),
+          terms_(std::make_shared<const FiberTerms>(alpha.space_ptr(), grad_->range())),
+          C_(std::make_shared<const FiberMatrix>(terms_, FiberMap::C, alpha))
     {
-        cotangent_ = space_->type().bundle.kind() == BundleKind::Cotangent;
     }
     const SpacePtr& domain() const noexcept override { return grad_->domain(); }
-    const SpacePtr& range() const noexcept override { return space_; }
+    const SpacePtr& range() const noexcept override { return terms_->V; }
     void apply(const Form& w, Form& y) const override
     {
         check_args(w, y);
         Form g = grad_->range()->zeros();
         grad_->apply(w, g);
-        DECLIB_PETSC(MatMult(contraction_matrix(), g.global_vec(), y.global_vec()));
+        C_->apply(g, y);
     }
     void apply_transpose(const Form& y, Form& w) const override
     {
         check_args(w, y);
         Form g = grad_->range()->zeros();
-        DECLIB_PETSC(MatMultTranspose(contraction_matrix(), y.global_vec(), g.global_vec()));
+        C_->apply_transpose(y, g);
         grad_->apply_transpose(g, w);
     }
     Mat assemble(MatType type) const override
     {
-        Mat C = contraction(type);
+        Mat C = C_->assemble(type);
         Mat G = grad_->assemble(type);
         Mat A = nullptr;
         DECLIB_PETSC(MatMatMult(C, G, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &A));
@@ -1980,76 +2643,35 @@ public:
         return A;
     }
     PetscObjectState cache_key() const override { return alpha_->state(); }
-    std::string name() const override { return cotangent_ ? "(grad w)^T m" : "-(grad w) T"; }
-
-private:
-    // The contraction with the form, from the gradient's range to the form's
-    // space; apply() composes it with the gradient.
-    Mat contraction(MatType type) const
+    std::string name() const override
     {
-        namespace sd = stag::detail;
-        const int n = space_->manifold().dimension();
-        const SpacePtr& gspace = grad_->range();
-        DM vdm = space_->dm(), gdm = gspace->dm();
-        const auto vl = sd::local_layout(vdm), gl = sd::local_layout(gdm);
-        const auto vs = sd::slots_of(vdm, n), gs = sd::slots_of(gdm, n);
-        const int k = space_->type().degree;
-        const int storage = space_->cells().complex == Complex::Primal ? k : n - k;
-        const PetscScalar* a = nullptr;
-        Vec aloc = alpha_->local_vec();
-        DECLIB_PETSC(VecGetArrayRead(aloc, &a));
-        std::vector<PetscInt> ri, ci;
-        std::vector<PetscScalar> v;
-        for (unsigned T = 0; T < (1u << n); ++T) {
-            if (std::popcount(T) != storage) continue;
-            const int s = sd::stratum_index(T, n);
-            const auto box = sd::owned_cells(vdm, T);
-            for (int kk = box.lo[2]; kk < box.hi[2]; ++kk)
-                for (int jj = box.lo[1]; jj < box.hi[1]; ++jj)
-                    for (int ii = box.lo[0]; ii < box.hi[0]; ++ii)
-                        for (int c = 0; c < n; ++c)
-                            for (int b = 0; b < n; ++b) {
-                                // Covectors: y_c += d_c w^b omega_b; vectors: y_c -= d_b w^c T^b.
-                                const int comp = cotangent_ ? b * n + c : c * n + b;
-                                const Scalar ab = a[vl.index(ii, jj, kk, vs.s[s][b])];
-                                ri.push_back(vl.index(ii, jj, kk, vs.s[s][c]));
-                                ci.push_back(gl.index(ii, jj, kk, gs.s[s][comp]));
-                                v.push_back(cotangent_ ? ab : -ab);
-                            }
-        }
-        DECLIB_PETSC(VecRestoreArrayRead(aloc, &a));
-        return detail::assemble_coo_local(vdm, gdm, ri, ci, v, type);
+        return terms_->V->type().bundle.kind() == BundleKind::Cotangent ? "(grad w)^T m" : "-(grad w) T";
     }
-
-    Mat contraction_matrix() const
+    std::optional<Expr> lower(const Coefficients& c, const Expr& w) const override
     {
-        const PetscObjectState key = alpha_->state();
-        if (!C_ || key != key_) {
-            if (C_) DECLIB_PETSC(MatDestroy(&C_));
-            C_ = contraction(MATAIJ);
-            key_ = key;
-        }
-        return C_;
+        const Expr* ea = detail::coefficient_expr(c, alpha_);
+        if (!ea) return std::nullopt;
+        const auto node = std::make_shared<const FiberContraction>(terms_, false);
+        return (*node)({*ea, (*grad_)(w)});
     }
-
-public:
-    ~FiberVectorFieldJacobian() override
+    std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
     {
-        if (C_) MatDestroy(&C_);
+        const Expr* ea = detail::coefficient_expr(c, alpha_);
+        if (!ea) return std::nullopt;
+        const auto node = std::make_shared<const FiberContraction>(terms_, true);
+        return (*transpose(grad_))((*node)({*ea, y}));
     }
 
 private:
     const Form* alpha_;
-    SpacePtr space_;
     std::shared_ptr<const VelocityGradient> grad_;
-    bool cotangent_ = false;
-    mutable Mat C_ = nullptr;
-    mutable PetscObjectState key_ = -1;
+    std::shared_ptr<const FiberTerms> terms_;
+    std::shared_ptr<const FiberMatrix> C_;
 };
 
 // w -> d i_w alpha + i_w d alpha (+ the fiber term's derivative) with the
 // reconstruction frozen at (X, alpha); refreshes d alpha when alpha changes.
-class LieVectorFieldJacobian final : public LinearOperator {
+class LieVectorFieldJacobian final : public LinearOperator, public detail::Lowerable {
 public:
     // With a reference state @p ref, @p dref is d of it (kept up to date by the caller).
     LieVectorFieldJacobian(const Form& X, const Form& alpha, const std::shared_ptr<const InteriorScheme>& scheme,
@@ -2110,8 +2732,29 @@ public:
     bool writes_exterior_values() const noexcept override { return op_->writes_exterior_values(); }
     bool has_data_transpose() const noexcept override { return op_->has_data_transpose(); }
     std::string name() const override { return "LieDerivative::vector_field_jacobian"; }
+    // The lowered parts, with d alpha (and its exterior values) a node of alpha's expression.
+    std::optional<Expr> lower(const Coefficients& c, const Expr& w) const override
+    {
+        const auto cc = with_derivative(c);
+        return cc ? detail::lower_operator(op_, *cc, w) : std::nullopt;
+    }
+    std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
+    {
+        const auto cc = with_derivative(c);
+        return cc ? detail::lower_operator_transpose(op_, *cc, y) : std::nullopt;
+    }
 
 private:
+    std::optional<Coefficients> with_derivative(const Coefficients& c) const
+    {
+        Coefficients cc = c;
+        if (d_) {
+            const Expr* ea = detail::coefficient_expr(c, alpha_);
+            if (!ea) return std::nullopt;
+            cc.emplace_back(da_.get(), (*std::make_shared<const DerivativeWithExterior>(d_))(*ea));
+        }
+        return cc;
+    }
     void refresh() const
     {
         if (!d_) return;

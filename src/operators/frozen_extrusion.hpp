@@ -58,6 +58,28 @@ public:
     [[nodiscard]] virtual std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const = 0;
 };
 
+// A linear operator that reads no form by reference (the exterior derivatives, boundary projections,
+// identities): inside a composite that frozen_apply() lowers, it stays a linear node of itself.
+class FixedLinear {
+public:
+    virtual ~FixedLinear() = default;
+};
+
+// Whether frozen_apply() may keep A as a linear node of itself inside a lowered composite: A reads no form
+// by reference (FixedLinear, ExteriorDerivative, CovariantExteriorDerivative, VelocityGradient).
+[[nodiscard]] bool reads_no_forms(const LinearOperator& A);
+
+// A x as a node of the coefficient expressions: Lowerable::lower() of A, (*A)(x) for an operator that reads no
+// forms, or nothing.
+[[nodiscard]] std::optional<Expr> lower_operator(const OpPtr& A, const Lowerable::Coefficients& c, const Expr& x);
+// A^T y likewise.
+[[nodiscard]] std::optional<Expr> lower_operator_transpose(const OpPtr& A, const Lowerable::Coefficients& c,
+                                                           const Expr& y);
+
+// sum_s a_s terms_s, with the data of the terms (natural boundary data, exterior values) where a term may carry
+// them: a lowered composite gives the data its operator writes.
+[[nodiscard]] Expr combination_with_data(std::vector<Scalar> a, std::vector<Expr> terms);
+
 // The expression of the coefficient form f, or null.
 inline const Expr* coefficient_expr(const Lowerable::Coefficients& c, const Form* f)
 {

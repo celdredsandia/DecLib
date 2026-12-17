@@ -3785,6 +3785,11 @@ derivative of a smooth upwind switch): exact away from :math:`X = 0` for
 upwind with the sign switch, Picard in the WENO weights. Not for densities hosted on the dual
 complex of a grid with a non-periodic axis.
 
+Applied to expressions, ``DensityWeightedVelocity`` is a node of
+:math:`(F, \rho)` with exact first and second derivatives in both (see
+:ref:`differentiation-density-velocity`), so a model can take the
+velocity of a mass flux and a density as a node of its graph.
+
 .. code-block:: cpp
 
    LieOptions o;
@@ -4173,9 +4178,12 @@ derivative :math:`T`; its coefficients have no derivative, so exact
 Jacobians name the node and approximate ones freeze them (a Picard
 linearization). The linearizations of an interior product
 (``linearization()``, ``approximate_jacobian_left()`` with the sign switch,
-and their pairing adjoints) are the exception: ``frozen_apply`` lowers them
-to the frozen extrusion node of :ref:`differentiation-frozen-transport`,
-which reads the coefficient expressions directly and is differentiable in
+and their pairing adjoints), ``LieDerivative::vector_field_jacobian()``, and
+compositions, sums, scalings, transposes and pairing adjoints of them with
+operators that read no forms (such as :math:`d P K`) are the exception:
+``frozen_apply`` lowers them to nodes of the coefficient expressions (the
+frozen extrusion node of :ref:`differentiation-frozen-transport` and the
+nodes of :ref:`differentiation-lowered-transports`), differentiable in
 them, and approximate Jacobians still freeze the coefficients. In Python,
 :func:`~declib.composed.frozen_apply` takes the operator, a list of ``(form, expression)``
 pairs and :math:`w`; the expression keeps the held forms alive:

@@ -75,6 +75,7 @@ __all__ = [
     "constrained_residual",
     "derivative_quality",
     "essential_data",
+    "frozen_apply",
     "boundary_pair",
     "integral",
     "inner",
@@ -84,7 +85,6 @@ __all__ = [
     "sum_of",
     "component",
     "tangent",
-    "frozen_apply",
     "impose_inflow",
     "with_boundary_values",
     "with_essential_values",
@@ -1108,9 +1108,14 @@ def frozen_apply(T: LinearOperator, coefficients: Sequence[tuple[Form, Expr]], w
     copied into it before every use, so the graph computes :math:`T` at its
     own coefficients. Linear in ``w``. The coefficients are frozen (no exact
     derivative in them, a Picard one with ``Linearization.APPROXIMATE``),
-    except for the linearizations of an interior product and their pairing
-    adjoints, which lower to the differentiable frozen-extrusion node
-    (:meth:`~declib.operators.InteriorProduct.frozen_extrusion`). Keep the
+    except for operators that are partial evaluations of differentiable
+    nodes: the linearizations of an interior product (which lower to the
+    frozen-extrusion node,
+    :meth:`~declib.operators.InteriorProduct.frozen_extrusion`),
+    :meth:`~declib.operators.LieDerivative.vector_field_jacobian`, and
+    compositions, sums, scalings, transposes and pairing adjoints of them
+    with operators that read no forms (such as ``d``), which become those
+    nodes of the coefficient expressions, differentiable in them. Keep the
     held forms for the life of the graph.
 
     Raises

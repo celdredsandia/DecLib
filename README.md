@@ -292,7 +292,11 @@ Implemented and tested on CPU (OpenMP backend):
   inner products Riesz representatives (`riesz`); frozen transports are
   differentiable in their frozen point (`InteriorProduct::frozen_extrusion`,
   to which `frozen_apply` of interior-product linearizations lowers, with
-  the derivative in the upwind side under smooth switches); the derivative
+  the derivative in the upwind side under smooth switches), and so are the
+  frozen Lie-derivative transports of Lie–Poisson brackets (`frozen_apply`
+  of `vector_field_jacobian()` with either fiber term, of `d P K` and of
+  sums, transposes and pairing adjoints of them); the density-weighted
+  velocity `F / rho_bar` is a graph node with exact second derivatives; the derivative
   of the interior product in the velocity is matrix-free and exact under
   smooth upwind switches; interior products and Lie derivatives with
   nonlinear reconstructions have second derivatives (the second derivative
