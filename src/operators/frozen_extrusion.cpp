@@ -850,6 +850,8 @@ public:
     bool has_exact_derivative(int s) const noexcept override { return inner_->has_exact_derivative(s); }
     bool has_piecewise_derivative(int s) const noexcept override { return inner_->has_piecewise_derivative(s); }
     bool has_approximate_derivative(int s) const noexcept override { return inner_->has_approximate_derivative(s); }
+    // The chain term sum_k A_k eps_k' couples every degree of freedom.
+    bool has_dense_derivative(int s) const noexcept override { return s == 1 && depends_on(1); }
     bool has_second_derivative(int s, int t) const noexcept override { return inner_->has_second_derivative(s, t); }
 
     OpPtr derivative(int s, const Inputs& x) const override

@@ -1406,6 +1406,8 @@ bool InteriorProduct::has_exact_jacobian_right() const noexcept
            epsilon_chain();
 }
 
+bool InteriorProduct::has_dense_jacobian_right() const noexcept { return epsilon_chain(); }
+
 namespace {
 
 // True if the weights of the scheme are smooth in the form with the epsilon held fixed: the WENO3 and WENO5

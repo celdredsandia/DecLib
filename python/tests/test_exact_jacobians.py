@@ -84,6 +84,25 @@ def test_errors():
     assert dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5)).has_exact_jacobian_right
     V1 = M.space(1, dl.Orientation.STRAIGHT)
     assert not dl.InteriorProduct(X.space, V1, dl.ExtrusionScheme(dl.Reconstruction.WENO5)).has_exact_jacobian_right
+    # Its chain term couples every cell (dense once assembled): a graph's approximate linearization keeps the
+    # frozen weights there, and the exact one is still available.
+    ipw = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5))
+    assert ipw.has_dense_jacobian_right
+    assert not dl.InteriorProduct(X.space, V1, dl.ExtrusionScheme(dl.Reconstruction.WENO5)).has_dense_jacobian_right
+    e = dl.Expr.argument(V, "a")
+    G = dl.ComposedOperator(ipw(dl.Expr.parameter(X), e), [e])
+    assert G.has_exact_jacobian and G.has_dense_jacobian
+    v = random_form(V, seed=3)
+    frozen = ipw.linearization(X, a)(v)
+    exact = ipw.derivative_in_form(X, a)(v)
+    def diff(x, y):
+        d = x.copy()
+        d -= y
+        return d.norm("max")
+
+    assert diff(G.jacobian(a, kind=dl.Linearization.APPROXIMATE)(v), frozen) < 1e-12 * (1 + frozen.norm("max"))
+    assert diff(G.jacobian(a, kind=dl.Linearization.EXACT)(v), exact) < 1e-12 * (1 + exact.norm("max"))
+    assert diff(frozen, exact) > 1e-8
     # Face bounds give the derivative of the active branch on pencils and throw on blocks; the block limiters
     # give the derivative of the active branch.
     bnd = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=fixed(5),

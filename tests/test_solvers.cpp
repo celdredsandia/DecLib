@@ -588,11 +588,12 @@ TEST(NonlinearSolver, ImplicitWenoAdvection)
 {
     // One backward Euler step q + dt L_X(q) = q^n with the WENO5 Lie
     // derivative of a density, whose Jacobian is exact (the chain rule
-    // through the domain-mean epsilon): Auto resolves to Newton with it,
-    // Approximate takes it too (a graph linearizes each node exactly where it
-    // can), and Jacobian-free Newton-Krylov (FiniteDifference) is no faster;
-    // all reach the same solution. (The frozen weights alone converge
-    // linearly: 8 and 13 steps here.)
+    // through the domain-mean epsilon) but dense once assembled (the epsilon
+    // couples every cell): Auto resolves to Newton with that Jacobian applied
+    // matrix-free (ExactMatrixFree), preconditioned by the sparse Picard
+    // Jacobian; Approximate keeps the frozen weights (Picard, linear
+    // convergence) and Jacobian-free Newton-Krylov (FiniteDifference) is no
+    // faster than Newton; all reach the same solution.
     for (int n = 1; n <= 2; ++n) {
         SCOPED_TRACE(std::to_string(n) + "D");
         const auto M = test::make_manifold(n, n == 1 ? 24 : 12, true, GridMapping::straight_on_primal(), 1,
@@ -610,6 +611,18 @@ TEST(NonlinearSolver, ImplicitWenoAdvection)
             for (int a = 0; a < n; ++a) r2 += (x[a] - 0.5) * (x[a] - 0.5);
             o[0] = 1 + std::exp(-r2 / 0.02);
         });
+        EXPECT_TRUE(L->has_exact_jacobian());
+        EXPECT_TRUE(L->has_dense_jacobian());
+        {
+            // The Picard Jacobian stays sparse: a few entries per row (WENO5 stencils), not one per cell.
+            Mat A = L->approximate_jacobian(q0)->assemble(MATAIJ);
+            MatInfo info;
+            PetscInt rows = 0;
+            ASSERT_PETSC(MatGetInfo(A, MAT_GLOBAL_SUM, &info));
+            ASSERT_PETSC(MatGetSize(A, &rows, nullptr));
+            EXPECT_LE(info.nz_used / double(rows), n == 1 ? 6.0 : 20.0);
+            ASSERT_PETSC(MatDestroy(&A));
+        }
         const Real dt = 1.0 / (n == 1 ? 24 : 12); // CFL about 1
         std::vector<Form> solutions;
         std::vector<PetscInt> iterations;
@@ -617,7 +630,8 @@ TEST(NonlinearSolver, ImplicitWenoAdvection)
             auto problem = NonlinearProblem::create(L, q0);
             problem->set_coefficients(1, dt);
             problem->set_jacobian(mode);
-            if (mode == JacobianMode::Auto) EXPECT_EQ(problem->resolved_jacobian_mode(), JacobianMode::Exact);
+            if (mode == JacobianMode::Auto)
+                EXPECT_EQ(problem->resolved_jacobian_mode(), JacobianMode::ExactMatrixFree);
             NonlinearSolver solver(PETSC_COMM_WORLD, {.rtol = 1e-10, .atol = 1e-13, .stol = 0, .linear_rtol = 1e-10});
             solver.set_problem(problem);
             Form q = q0.copy();
@@ -632,7 +646,7 @@ TEST(NonlinearSolver, ImplicitWenoAdvection)
         }
         EXPECT_LT(test::diff_max(solutions[0], solutions[1]), 1e-8 * q0.norm_max());
         EXPECT_LT(test::diff_max(solutions[0], solutions[2]), 1e-8 * q0.norm_max());
-        EXPECT_EQ(iterations[0], iterations[2]) << "Approximate " << iterations[0] << ", Newton " << iterations[2];
+        EXPECT_LT(iterations[2], iterations[0]) << "Picard " << iterations[0] << ", Newton " << iterations[2];
         EXPECT_LE(iterations[2], iterations[1]) << "JFNK " << iterations[1] << ", Newton " << iterations[2];
     }
 }

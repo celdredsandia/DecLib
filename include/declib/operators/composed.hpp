@@ -279,6 +279,23 @@ public:
     [[nodiscard]] virtual bool has_piecewise_derivative(int s) const noexcept { return has_exact_derivative(s); }
 
     /**
+     * @brief True when the exact derivative for input @p s couples every
+     *        degree of freedom (a dependence on a domain-wide quantity, such
+     *        as the domain-mean epsilon of the WENO weights), so that it is a
+     *        dense matrix once assembled. Default: false.
+     *
+     * Linearization::Approximate keeps approximate_derivative() for such an
+     * input even when an exact derivative exists, so that the assembled
+     * approximate Jacobian stays sparse; the exact derivative is still
+     * available matrix-free.
+     */
+    [[nodiscard]] virtual bool has_dense_derivative(int s) const noexcept
+    {
+        (void)s;
+        return false;
+    }
+
+    /**
      * @brief The exact derivative for input @p s where there is one, else
      *        the derivative of the active branch (Linearization::Piecewise).
      *
@@ -729,6 +746,18 @@ public:
 
     /// @brief True when every node that depends on an argument has an exact derivative.
     [[nodiscard]] bool has_exact_jacobian() const noexcept;
+
+    /**
+     * @brief True when a node that depends on an argument has an exact
+     *        (or active-branch) derivative that is dense once assembled
+     *        (NaryOperator::has_dense_derivative() and its bilinear and
+     *        nonlinear counterparts).
+     *
+     * Linearization::Approximate keeps the approximate derivative of those
+     * nodes, so the assembled approximate Jacobian stays sparse; the exact
+     * Jacobian is best applied matrix-free (JacobianMode::ExactMatrixFree).
+     */
+    [[nodiscard]] bool has_dense_jacobian() const noexcept;
 
     /// @brief Whether a node of the graph reads data (natural boundary data, exterior values) of its inputs.
     [[nodiscard]] bool reads_data() const noexcept;

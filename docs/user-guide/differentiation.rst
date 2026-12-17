@@ -465,6 +465,16 @@ lower degree (several directions per target, each with its own epsilon),
 block stencils, the MP clip, THINC-BVD, mixing ratios and reference states
 keep the epsilon fixed (approximate in :math:`\omega`).
 
+The rank-:math:`K` term couples every cell to every output, so the exact
+Jacobian is a dense matrix once assembled. The interior product says so
+(``has_dense_jacobian_right``, and ``has_dense_jacobian`` for Lie
+derivatives, nodes and graphs), and graphs keep the frozen-epsilon Picard
+derivative of such a node in ``Linearization::Approximate`` although it
+has an exact one, so the approximate Jacobian stays sparse;
+``Linearization::Exact`` and ``Piecewise`` give the exact derivative,
+best applied matrix-free. ``JacobianMode::Auto`` of a nonlinear problem
+resolves to ``ExactMatrixFree`` for such operators (see :doc:`solvers`).
+
 ``Linearization::Approximate`` drops the derivatives in :math:`s` and
 :math:`\omega`, the Picard linearization of the interior product. A model
 that freezes sides and weights at one state and transports another with

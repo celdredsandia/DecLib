@@ -184,6 +184,19 @@ public:
     [[nodiscard]] virtual bool has_piecewise_jacobian() const noexcept { return has_exact_jacobian(); }
 
     /**
+     * @brief True when jacobian() (or piecewise_jacobian()) couples every degree of freedom (a
+     *        dependence on a domain-wide quantity, such as the domain-mean
+     *        epsilon of the WENO weights), so that it is dense once
+     *        assembled. The default is false.
+     *
+     * A ComposedOperator then keeps approximate_jacobian() for this operator
+     * in Linearization::Approximate, and NonlinearProblem resolves
+     * JacobianMode::Auto to JacobianMode::ExactMatrixFree instead of
+     * assembling the exact Jacobian.
+     */
+    [[nodiscard]] virtual bool has_dense_jacobian() const noexcept { return false; }
+
+    /**
      * @brief The exact Jacobian where there is one, else the derivative of
      *        the active branch at @p x (Linearization::Piecewise).
      *

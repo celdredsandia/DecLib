@@ -547,11 +547,16 @@ derivative and ``FiniteDifference`` otherwise: Jacobian-free Newton–Krylov
 preconditioned with the approximate Jacobian, which keeps Newton's
 convergence for WENO advection without differentiating the WENO weights.
 ``Approximate`` is a Picard iteration there (a graph still linearizes
-exactly every node that has an exact derivative). The WENO5 preset on
-densities has the exact Jacobian (the chain rule through its domain-mean
-epsilon): in a backward Euler step of its advection at a CFL number of
-about 1, ``Auto`` takes Newton's 4 or 5 steps where the frozen weights
-alone take 8 or 13.
+exactly every node that has an exact derivative, unless that derivative is
+dense once assembled). The WENO5 preset on densities has the exact
+Jacobian (the chain rule through its domain-mean epsilon), but that
+Jacobian couples every cell (``has_dense_jacobian``): ``Auto`` resolves to
+``ExactMatrixFree`` there, Newton with the exact Jacobian applied
+matrix-free and the sparse Picard Jacobian (frozen weights and epsilon) as
+preconditioner. In a backward Euler step of its advection at a CFL number
+of about 1 it takes Newton's 4 or 5 steps where the frozen weights alone
+take 8 or 13. ``Exact`` and ``Piecewise`` assemble the dense matrix, which
+is only affordable on small grids.
 ``Piecewise`` is Newton's method for residuals that are smooth between
 kinks (WENO-Z, limiters, upwind sides): the derivative of the branch
 active at the iterate, assembled, so that it can be factored. It refuses

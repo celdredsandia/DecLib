@@ -644,6 +644,7 @@ public:
         return (needs_boundary_fluxes(alpha) ? d_ + closure_ : d_) * ik_->linearization(*X_, alpha);
     }
     bool has_exact_jacobian() const noexcept override { return ik_->has_exact_jacobian_right(); }
+    bool has_dense_jacobian() const noexcept override { return ik_->has_dense_jacobian_right(); }
     bool has_piecewise_jacobian() const noexcept override { return ik_->has_piecewise_jacobian_right(); }
     // The derivative of the active branch of i_X in alpha.
     OpPtr piecewise_jacobian(const Form& alpha) const override
@@ -824,6 +825,7 @@ public:
         return std::make_shared<const DualInteriorJacobian>(*X_, alpha, dnode_, ik1_, false);
     }
     bool has_exact_jacobian() const noexcept override { return ik1_->has_exact_jacobian_right(); }
+    bool has_dense_jacobian() const noexcept override { return ik1_->has_dense_jacobian_right(); }
     bool has_piecewise_jacobian() const noexcept override { return ik1_->has_piecewise_jacobian_right(); }
     OpPtr piecewise_jacobian(const Form& alpha) const override
     {
@@ -3012,6 +3014,8 @@ bool LieDerivative::has_exact_jacobian() const noexcept
     // (InteriorProduct::has_exact_jacobian_right()).
     return G_->has_exact_jacobian();
 }
+
+bool LieDerivative::has_dense_jacobian() const noexcept { return G_->has_dense_jacobian(); }
 
 Linearization LieDerivative::kind() const noexcept
 {

@@ -1350,6 +1350,9 @@ public:
     ///        no mixing ratio is set (a ratio reference with an unbounded MixingRatio is fine) and no limiter
     ///        reads a reference state: exact_jacobian_right() is then derivative_in_form().
     [[nodiscard]] bool has_exact_jacobian_right() const noexcept override;
+    /// @brief True when exact_jacobian_right() carries the chain rule through the domain-mean epsilon of the
+    ///        weights (EpsilonScale::DomainMean): a rank-K term that couples every degree of freedom.
+    [[nodiscard]] bool has_dense_jacobian_right() const noexcept override;
     /// @brief derivative_in_form(X, alpha) (fix_left(X) for schemes linear in the form without a reference).
     ///        @throws TypeError if has_exact_jacobian_right() is false.
     [[nodiscard]] OpPtr exact_jacobian_right(const Form& X, const Form& alpha) const override;
