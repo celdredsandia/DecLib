@@ -62,9 +62,15 @@ Statements and regions
    the domain, the node's data part (`Regions at walls`_). The statements of
    one node are simultaneous: each value is written once per region and the
    node never reads its own output.
+Reductions
+   A run-time scalar that a step computes before its statements: the sum,
+   maximum or minimum over the ranks of the values of its terms (each term an
+   expression over the owned cells of a stratum of a field), or an entry of
+   the numbers of a :cpp:class:`declib::GlobalSpace` (`Scalings by
+   reductions`_).
 Steps
    One per node that is not an argument or a parameter, in the order of the
-   graph. A *lowered* step holds the node's statements. An *opaque* step
+   graph. A *lowered* step holds the node's reductions and statements. An *opaque* step
    calls the node's operator as the node-by-node evaluation does (through
    ``detail::apply_node`` in ``src/operators/composed_impl.hpp``, which
    that evaluation uses too), so a graph with operators that have no
@@ -173,8 +179,13 @@ What is lowered
   that ``with_essential_values()`` and ``constrained_residual()`` build on),
   see `Regions at walls`_.
 
-Everything else is opaque, and so is every node on a boundary space or a
-global space.
+- A form scaled by a scalar of forms (``ScalarExpr * Expr``): pairs, inner
+  products (the mass lowered inline), integrals, sums, maxima and minima of
+  the coefficients and the numbers of a :cpp:class:`declib::GlobalSpace`,
+  with the scalar arithmetic on them, see `Scalings by reductions`_.
+
+Everything else is opaque, and so is every node whose value is on a boundary
+space or a global space.
 
 Tables
 ------
@@ -208,6 +219,54 @@ on a DMStag with one component per such term, at most eight per field),
 whose ghost values the gather-form adjoints read. Terms with a nonzero
 offset are guarded, as their column may lie beyond a wall. A matrix whose
 column lies beyond the ghost layers of its row is not lowered.
+
+Scalings by reductions
+----------------------
+
+A scalar of forms (:cpp:class:`declib::ScalarExpr`) times a form is a node
+whose inputs are the forms the scalar reads and the scaled form. Its
+lowering turns each leaf of the scalar into a reduction and the arithmetic
+of the scalar into operations on run-time scalars: a pair
+:math:`\langle a, b\rangle` is the sum over the owned values of
+:math:`s\,a\,b` with the pairing's sign :math:`s` of each stratum a
+constant, an inner product the same with :math:`b` replaced by the mass's
+statements, an integral a pair with a constant form, ``sum_of``,
+``max_of`` and ``min_of`` the sum, maximum and minimum of the owned values,
+and the numbers of a global space one scalar per entry. The step computes
+them before its statements, which read them like any other run-time
+scalar::
+
+   program normalized, dimension 1
+   ...
+   steps
+     node 2 (((<a, b> / sqrt((1.000000 (a, a) + 1.000000)))) *): t2 = statements of a0 a1 a0
+       s0 = sum over the ranks of
+         a1[v](p) * a0[v](p)   for p in owned(a0[v])
+       s1 = sum over the ranks of
+         a0[v](p) * a0[v](p) * c0[v](p)   for p in owned(a0[v])
+       t2[v](p) = a0[v](p) * s0 / sqrt(1 + s1)   for p in owned
+     node 5 (((g[1] * max(a))) *): t5 = statements of a2 q0 a0 a0
+       s2 = component 0 of a2
+       ...
+       s6 = max over the ranks of
+         a0[v](p)   for p in owned(a0[v])
+       t5[v](p) = a0[v](p) * (s2 * s4 + s3 * s5) * s6   for p in owned
+
+A generated program gets a reduce kernel per such step
+(``declib_reduce_<step>``, a Kokkos parallel reduction per term), run before
+the step's kernel or its group's, and an ``MPI_Allreduce``; a step with
+reductions starts a group, and a program with reductions has no generated
+assembly (a scaled value is not a fixed stencil of the argument).
+
+The derivatives follow the reductions. The tangent of a sum is the sum of
+the tangents of its terms, a new reduction that the tangent statements read
+through the derivative of each scalar. The adjoint of a scalar :math:`r` is
+:math:`\bar r = \sum_p w(p)\, \partial e/\partial r(p)` over the node's
+statements :math:`e` and the covector :math:`w`, a reduction, and the
+adjoint statements add :math:`\bar r` times the gather form of the terms'
+derivatives. The derivative of a maximum or a minimum in the form it reads
+is a point covector, not a stencil, and stays the node's own, as do the
+derivatives of a node whose scaled form is also read by its scalar.
 
 Regions at walls
 ----------------

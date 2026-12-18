@@ -13,10 +13,12 @@ struct Emitted {
     std::string source;               // the translation unit compiled at run time (C entry points <kernel>_entry)
     std::string linked_source;        // the translation unit linked into an application ahead of time
     std::string linked_key;           // the name under which linked_source registers its kernels
-    std::vector<std::string> kernels; // the kernels' names: declib_step_<step>, then declib_group_<group>
+    std::vector<std::string> kernels; // the kernels' names: declib_step_<step>, declib_group_<group>, declib_reduce_<step>
     std::vector<bool> compiled;       // by step: the step has a kernel, declib_step_<step>
     std::vector<std::string> reasons; // by step: why it has none (empty when it has one)
     GroupPlan plan;                   // the groups of the steps with kernels, declib_group_<group>
+    std::vector<bool> reduces;        // by step: it has a reduce kernel, declib_reduce_<step> (after the groups)
+    bool reduce_abi = false;          // the source declares DeclibReduce
     bool fill = false;                // the program has a fill: kernel declib_fill, last
 };
 

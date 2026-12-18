@@ -315,6 +315,15 @@ TEST(IR, PrintedPrograms)
                                                 {a}, "mixed");
         expect_golden(ir::lower(*G), "mixed_1d");
     }
+    {
+        // A form scaled by a normalized pairing and by a number: the reductions before the statements.
+        const auto M = test::make_manifold(1, 12, true);
+        const auto V0 = M->space(0, Orientation::Straight);
+        const auto G = GlobalSpace::create(M, 2);
+        const Expr a = Expr::argument(V0, "a"), b = Expr::argument(V0->dual_space(), "b"), g = Expr::argument(G, "g");
+        const Expr y = pair(a, b) / scalar::sqrt(inner(a, a) + 1.0) * a + component(g, 1) * max_of(a) * a;
+        expect_golden(ir::lower(*ComposedOperator::create(y, {a, b, g}, "normalized")), "reductions_1d");
+    }
 }
 
 namespace {
@@ -670,6 +679,46 @@ TEST(IR, TriskOperatorsMatchTheNodeByNodeEvaluation)
             expect_equivalent(G, {&uf, &Ff, &hf}, periodic ? 0 : 1, at);
         }
     }
+}
+
+TEST(IR, ScalingsByReductionsMatchTheNodeByNodeEvaluation)
+{
+    // s x with s a scalar of the forms: pairs, inner products (the mass
+    // inlined), integrals, sums, maxima and minima of the coefficients and
+    // the numbers of a GlobalSpace, with the scalar arithmetic on them. The
+    // leaves are reductions over the owned values that the step computes
+    // before its statements; no opaque step.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& g : test::grid_kinds) {
+            const auto M = grid(n, g, GridMapping::straight_on_primal());
+            const auto G = GlobalSpace::create(M, 3);
+            const Expr ge = Expr::argument(G, "g"), he = Expr::argument(G, "h");
+            const std::vector<Scalar> gv{0.5, -1.25, 2}, hv{1.5, 0.25, -0.75};
+            const Form gf = G->form(gv), hf = G->form(hv);
+            for (int k = 0; k <= n; ++k)
+                for (const Orientation o : orientations) {
+                    const auto V = M->space(k, o);
+                    const auto D = V->dual_space();
+                    const Expr a = Expr::argument(V, "a"), x = Expr::argument(V, "x"), b = Expr::argument(D, "b");
+                    const Form af = argument_form(V, 0.1), xf = argument_form(V, 0.2), bf = argument_form(D, 0.3);
+                    std::vector<Expr> outs{pair(a, b) * x,
+                                           inner(a, x) * x,
+                                           sum_of(a) * x,
+                                           max_of(a) * x,
+                                           min_of(a) * x,
+                                           (2.0 * pair(a, b) + 1.0) / scalar::sqrt(inner(a, a) + 1.0) * x,
+                                           scalar::max(sum_of(a), min_of(a)) * scalar::exp(scalar::tanh(pair(a, b))) * x,
+                                           scalar::abs(pair(a, b)) * scalar::log(inner(x, x) + 1.0) * x,
+                                           scalar::pow(inner(a, a) + 2.0, 1.5) * x,
+                                           component(ge, 1) * x,
+                                           pair(ge, he) * x,
+                                           (max_of(ge) - min_of(he) + sum_of(ge)) * x};
+                    if (k == 0 || k == n) outs.push_back(integral(a) * x);
+                    const auto Gop = ComposedOperator::create(outs, {a, x, b, ge, he}, "scalings");
+                    expect_equivalent(Gop, {&af, &xf, &bf, &gf, &hf}, 0,
+                                      label(n, g, GridMapping::straight_on_primal(), o) + ", k = " + std::to_string(k));
+                }
+        }
 }
 
 TEST(IR, TransposesWriteTheirDataPartsOutsideTheDomain)

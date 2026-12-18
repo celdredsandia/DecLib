@@ -16,7 +16,10 @@
 #include "declib/forms/global_space.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/operators/pairing.hpp"
+#include "declib/stag/orientation.hpp"
 #include "detail/petsc.hpp"
+#include "ir/builder.hpp"
+#include "ir/derivative.hpp"
 
 namespace declib {
 
@@ -984,7 +987,7 @@ NodePtr substitute(const NodePtr& n, const std::unordered_map<const void*, Expr>
 // s x as a node of the form graph: inputs are the forms s reads, then x.
 class ScalarScale final : public NaryOperator {
 public:
-    ScalarScale(const ScalarExpr& s, SpacePtr X) : X_(std::move(X))
+    ScalarScale(const ScalarExpr& s, SpacePtr X) : X_(std::move(X)), node_(s.node())
     {
         std::unordered_set<const ScalarNode*> seen;
         std::unordered_set<const void*> have;
@@ -1078,7 +1081,193 @@ public:
     }
     std::string name() const override { return name_; }
 
+    // s x with the leaves of s as reductions over the owned values (sums
+    // with the pairing's signs for pairs and inner products, the inner
+    // product's mass lowered inline; plain sums, maxima and minima) or, for
+    // numbers of a GlobalSpace, as its entries; the arithmetic of s as
+    // operations on those run-time scalars.
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (b.inputs() != num_inputs()) return false;
+        ir::Program& p = b.program();
+        const int dim = p.dimension();
+        std::unordered_map<const void*, int> leaf;
+        for (std::size_t i = 0; i < leaves_.size(); ++i)
+            leaf.emplace(leaves_[i].node().get(), static_cast<int>(i));
+        auto global = [&](const Expr& e) -> const GlobalSpace* {
+            return dynamic_cast<const GlobalSpace*>(e.space().get());
+        };
+        constexpr int max_entries = 64; // the numbers of a GlobalSpace read one run-time scalar each
+        // A run-time scalar computed by a reduction.
+        auto reduce = [&](ir::Reduce op, std::vector<ir::Statement> terms, int field = -1, int index = 0) {
+            const ir::Ref r = p.reduced_scalar();
+            std::string why;
+            if (!ir::reads_fit(p, terms, why)) return ir::Ref(-1);
+            b.reduce(ir::Reduction{op, p.node(r).index, std::move(terms), field, index});
+            return r;
+        };
+        // The entries of a number leaf.
+        auto entries = [&](int f, const GlobalSpace& G, std::vector<ir::Ref>& e) {
+            if (G.size() > max_entries) return false;
+            for (int j = 0; j < G.size(); ++j) e.push_back(reduce(ir::Reduce::Component, {}, f, j));
+            return true;
+        };
+        // The sign of the topological pairing on the cells of a stratum.
+        auto sign = [&](const SpacePtr& V, unsigned axes) {
+            const bool primal = V->cells().complex == Complex::Primal;
+            return Scalar(stag::complement_sign(primal ? axes : stag::complement(axes, dim), dim));
+        };
+        // Every value of field f on its owned cells: term(axes, c).
+        auto over_values = [&](int f, const std::function<ir::Ref(unsigned, int)>& term) {
+            std::vector<ir::Statement> t;
+            const ir::Field& fd = p.field(f);
+            for (unsigned axes = 0; axes < 8; ++axes)
+                if ((fd.strata >> axes) & 1u)
+                    for (int c = 0; c < fd.ncomp; ++c) {
+                        const ir::Ref v = term(axes, c);
+                        if (v < 0) return std::vector<ir::Statement>{};
+                        t.push_back(ir::Statement{f, axes, c, ir::Region{}, v});
+                    }
+            return t;
+        };
+        std::unordered_map<const ScalarNode*, ir::Ref> memo;
+        std::function<ir::Ref(const NodePtr&)> walk = [&](const NodePtr& n) -> ir::Ref {
+            if (auto it = memo.find(n.get()); it != memo.end()) return it->second;
+            std::vector<ir::Ref> in;
+            for (const auto& c : n->in) {
+                in.push_back(walk(c));
+                if (in.back() < 0) return -1;
+            }
+            std::vector<int> f;
+            for (const auto& e : n->forms) f.push_back(b.input(leaf.at(e.node().get())));
+            ir::Ref r = -1;
+            switch (n->kind) {
+            case ScalarKind::Constant: r = p.constant(n->c); break;
+            case ScalarKind::Pair:
+            case ScalarKind::Inner: {
+                const Expr& a = n->forms[0];
+                if (global(a) || global(n->forms[1])) {
+                    // Numbers pair by the dot product.
+                    if (n->kind != ScalarKind::Pair || !global(a) || !global(n->forms[1])) return -1;
+                    std::vector<ir::Ref> x, y;
+                    if (!entries(f[0], *global(a), x) || !entries(f[1], *global(n->forms[1]), y)) return -1;
+                    for (std::size_t j = 0; j < x.size(); ++j) {
+                        if (x[j] < 0 || y[j] < 0) return -1;
+                        const ir::Ref t = p.multiply(x[j], y[j]);
+                        r = r < 0 ? t : p.add(r, t);
+                    }
+                    if (r < 0) r = p.constant(0);
+                    break;
+                }
+                if (p.field(f[0]).strata != p.field(f[1]).strata || p.field(f[0]).ncomp != p.field(f[1]).ncomp)
+                    return -1;
+                // The right factor: b, or M b (the mass lowered, read where it is written).
+                std::map<std::pair<unsigned, int>, ir::Ref> right;
+                if (n->kind == ScalarKind::Inner) {
+                    const auto* M = dynamic_cast<const LinearOperator*>(n->mass.get());
+                    if (!M) return -1;
+                    ir::NodeBuilder sb(p, {f[1]}, f[0]);
+                    if (!M->lower(sb) || !sb.reductions().empty()) return -1;
+                    for (const auto& st : sb.statements()) {
+                        if (st.region.kind != ir::Region::Kind::Owned) return -1;
+                        right[{st.stratum, st.component}] = st.value;
+                    }
+                }
+                auto t = over_values(f[0], [&](unsigned axes, int c) -> ir::Ref {
+                    ir::Ref y = p.read(f[1], axes, c);
+                    if (n->kind == ScalarKind::Inner) {
+                        const auto it = right.find({axes, c});
+                        if (it == right.end()) return -1;
+                        y = it->second;
+                    }
+                    return p.multiply(p.constant(sign(a.space(), axes)), p.multiply(p.read(f[0], axes, c), y));
+                });
+                if (t.empty()) return -1;
+                r = reduce(ir::Reduce::Sum, std::move(t));
+                break;
+            }
+            case ScalarKind::Sum:
+            case ScalarKind::Max:
+            case ScalarKind::Min: {
+                const ir::Reduce op = n->kind == ScalarKind::Sum   ? ir::Reduce::Sum
+                                      : n->kind == ScalarKind::Max ? ir::Reduce::Max
+                                                                   : ir::Reduce::Min;
+                if (const auto* G = global(n->forms[0])) {
+                    std::vector<ir::Ref> x;
+                    if (!entries(f[0], *G, x)) return -1;
+                    for (ir::Ref e : x) {
+                        if (e < 0) return -1;
+                        r = r < 0                     ? e
+                            : op == ir::Reduce::Sum   ? p.add(r, e)
+                            : op == ir::Reduce::Max   ? p.binary(PointwiseBinary::Max, r, e)
+                                                      : p.binary(PointwiseBinary::Min, r, e);
+                    }
+                    if (r < 0) return -1;
+                    break;
+                }
+                // The node-by-node evaluation masks the values off the
+                // domain's cells (|signs| = 0); the owned values of a form on
+                // the grid are all on them.
+                if (op != ir::Reduce::Sum && !all_on_cells(n->forms[0].space())) return -1;
+                auto t = over_values(f[0], [&](unsigned axes, int c) { return p.read(f[0], axes, c); });
+                if (t.empty()) return -1;
+                r = reduce(op, std::move(t));
+                break;
+            }
+            case ScalarKind::Combination:
+                for (std::size_t k = 0; k < in.size(); ++k) {
+                    const ir::Ref t = p.multiply(p.constant(n->coeffs[k]), in[k]);
+                    r = r < 0 ? t : p.add(r, t);
+                }
+                if (r < 0 || n->c != Scalar(0)) r = r < 0 ? p.constant(n->c) : p.add(r, p.constant(n->c));
+                break;
+            case ScalarKind::Multiply: r = p.multiply(in[0], in[1]); break;
+            case ScalarKind::Divide: r = p.divide(in[0], in[1]); break;
+            case ScalarKind::Larger: r = p.binary(PointwiseBinary::Max, in[0], in[1]); break;
+            case ScalarKind::Smaller: r = p.binary(PointwiseBinary::Min, in[0], in[1]); break;
+            case ScalarKind::Unary:
+                switch (n->fn) {
+                case ScalarFn::Exp: r = p.function(PointwiseFunction::Exp, in[0]); break;
+                case ScalarFn::Log: r = p.function(PointwiseFunction::Log, in[0]); break;
+                case ScalarFn::Sqrt: r = p.function(PointwiseFunction::Sqrt, in[0]); break;
+                case ScalarFn::Abs: r = p.function(PointwiseFunction::Abs, in[0]); break;
+                case ScalarFn::Tanh: r = p.function(PointwiseFunction::Tanh, in[0]); break;
+                case ScalarFn::Pow: r = p.power(in[0], n->c); break;
+                case ScalarFn::Step: r = p.function(PointwiseFunction::Step, in[0]); break;
+                case ScalarFn::Sign:
+                    // 0 at 0: step(a) - step(-a).
+                    r = p.subtract(p.function(PointwiseFunction::Step, in[0]),
+                                   p.function(PointwiseFunction::Step, p.negate(in[0])));
+                    break;
+                }
+                break;
+            }
+            memo.emplace(n.get(), r);
+            return r;
+        };
+        const ir::Ref sv = walk(node_);
+        if (sv < 0) return false;
+        const int x = b.input(num_inputs() - 1);
+        const ir::Field& out = b.field(b.output());
+        for (unsigned axes = 0; axes < 8; ++axes)
+            if ((out.strata >> axes) & 1u)
+                for (int c = 0; c < out.ncomp; ++c) b.assign(axes, c, p.multiply(sv, p.read(x, axes, c)));
+        return true;
+    }
+
 private:
+    // Whether every owned value of the space is on one of the domain's
+    // cells (|pairing signs| = 1 everywhere). Collective.
+    static bool all_on_cells(const SpacePtr& V)
+    {
+        Vec s = TopologicalPairing::signs(*V);
+        DECLIB_PETSC(VecAbs(s));
+        PetscReal m = 0;
+        DECLIB_PETSC(VecMin(s, nullptr, &m));
+        DECLIB_PETSC(VecDestroy(&s));
+        return m >= Real(1);
+    }
+
     void require_second(int s, int t) const
     {
         if (!second())
@@ -1138,6 +1327,7 @@ private:
     }
 
     SpacePtr X_;
+    NodePtr node_; // the scalar, its leaves reading leaves_
     std::vector<Expr> leaves_;
     std::vector<SpacePtr> in_;
     ComposedFunctionalPtr F_;

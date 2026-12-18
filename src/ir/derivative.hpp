@@ -15,8 +15,11 @@ namespace declib::ir {
 // dot(a), with dot() the tangent of a read (-1 for a read whose tangent is
 // zero). Returns -1 when the tangent is zero. The rules are those of the
 // node-by-node derivatives (pointwise_derivative() and local_term() in
-// src/operators/composed.cpp); stop_gradient() has tangent zero.
-Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot);
+// src/operators/composed.cpp); stop_gradient() has tangent zero. Run-time
+// scalars have tangent scalar_dot(index) (-1 for zero; all zero if unset):
+// those that reductions compute.
+Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot,
+            const std::function<Ref(int)>& scalar_dot = {});
 
 // Expression r with every read and guard moved by offset o: its value at p
 // is the value of r at p + o.
@@ -30,7 +33,8 @@ bool always_inside(int dim, unsigned stratum, unsigned reader, const Offset& o);
 // statement for (stratum, component) of the output writes
 // tangent(value) into field `out`, with dot() the tangents of the reads.
 std::vector<Statement> tangent_statements(Program& p, const std::vector<Statement>& forward, int out,
-                                          const std::function<Ref(const Access&)>& dot);
+                                          const std::function<Ref(const Access&)>& dot,
+                                          const std::function<Ref(int)>& scalar_dot = {});
 
 // The adjoint statements of `forward` with respect to field `wrt`, in
 // gather form: for every value (tau, d) of `wrt`,
@@ -51,6 +55,13 @@ std::vector<Statement> tangent_statements(Program& p, const std::vector<Statemen
 // (gather form), so the data part needs no fold over the ranks.
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out,
                                           bool outside = false);
+
+// The same with the cotangent of statement st at the offset m given by
+// cot(st, m) (an expression at the point p, the value at p + m), and the
+// points p + m that st writes checked on the grid of its own field: for
+// reduction terms, whose cotangent is a run-time scalar.
+std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int out,
+                                          const std::function<Ref(const Statement&, const Offset&)>& cot);
 
 // Whether the reads of `statements` stay within the ghost layers of the
 // fields they read: |offset| <= the stencil width between ranks and across

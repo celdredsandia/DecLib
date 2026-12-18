@@ -55,6 +55,8 @@ public:
     std::vector<int> last_node;           // by group: the graph node of its last step
     std::array<int, 2> tile{1, 1};        // host row loops: rows and planes per tile (ComposedOptions::row_tile)
     DeclibStep fill_kernel = nullptr;     // the program's fill (null if it has none, or on fallback)
+    std::vector<DeclibStep> reduce_kernel; // by step: its reduce kernel (null if none)
+    mutable std::vector<Scalar> scalars;   // the run-time scalars, those of reductions as last computed
 
     // Runs the kernel of node `node` on the values x of its inputs into y.
     // False if the node has no kernel.
@@ -78,9 +80,15 @@ public:
     [[nodiscard]] int kernels() const;
 
 private:
+    // Computes the reductions of step s (its inputs: the forms `inputs`, by
+    // field) into `scalars`: the reduce kernel on each rank, then a
+    // reduction over the ranks. Collective.
+    void reduce(int s, const std::vector<std::pair<int, const Form*>>& inputs) const;
+
     void launch(DeclibStep fn, const std::vector<std::pair<int, const Form*>>& inputs,
                 const std::vector<std::pair<int, Form*>>& outs, const std::vector<const Statement*>& statements,
-                Scalar* fill_values = nullptr, const long* fill_base = nullptr) const;
+                Scalar* fill_values = nullptr, const long* fill_base = nullptr, Scalar* reduce_result = nullptr,
+                int reduce_which = 0) const;
 };
 
 // The build used for run-time compilation: the compiler, its flags and the

@@ -134,11 +134,17 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build(const Composed
     // The statements of the output, inlined: one expression per value.
     std::map<std::pair<unsigned, int>, Ref> value;
     if (Y.role == Role::Value) {
-        for (const auto& s : p.steps())
+        for (const auto& s : p.steps()) {
             if (s.output == yf && !s.lowered) {
                 why = "node " + std::to_string(s.node) + " (" + s.name + ") is opaque";
                 return nullptr;
             }
+            // A value scaled by a reduction is not a fixed stencil of the argument.
+            if (!s.reductions.empty()) {
+                why = "node " + std::to_string(s.node) + " (" + s.name + ") computes reductions";
+                return nullptr;
+            }
+        }
         for (const auto& s : p.steps())
             if (s.output == yf)
                 for (const auto& st : s.statements) {

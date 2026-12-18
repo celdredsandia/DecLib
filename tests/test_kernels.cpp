@@ -962,6 +962,68 @@ TEST(Kernels, TriskOperatorsRunGeneratedKernels)
         }
 }
 
+TEST(Kernels, ScalingsByReductionsRunGeneratedKernels)
+{
+    // Forms scaled by pairs, inner products, integrals, sums, maxima, minima
+    // and the numbers of a GlobalSpace as generated kernels (a reduce kernel
+    // per step with reductions, summed over the ranks), on 1D to 3D grids,
+    // periodic and bounded. Then their tangent and adjoint operators, every
+    // step compiled: the tangents of the sums are sums, the adjoints of the
+    // scalars are sums of the cotangent against the statements.
+    for (int n = 1; n <= 3; ++n)
+        for (const bool periodic : {true, false}) {
+            const PetscInt N = n == 1 ? 12 : n == 2 ? 6 : 4;
+            const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {periodic, periodic, periodic},
+                                                   GridMapping::straight_on_primal(), 1);
+            const std::string what = std::to_string(n) + "D, " + (periodic ? "periodic" : "bounded");
+            const auto V = M->space(1, Orientation::Straight), D = V->dual_space();
+            const auto Vn = M->space(n, Orientation::Twisted);
+            const auto G = GlobalSpace::create(M, 3);
+            const Expr a = Expr::argument(V, "a"), x = Expr::argument(V, "x"), b = Expr::argument(D, "b");
+            const Expr c = Expr::argument(Vn, "c"), g = Expr::argument(G, "g");
+            const Form fa = argument_form(V, 0.1), fx = argument_form(V, 0.2), fb = argument_form(D, 0.3);
+            const Form fc = positive_form(Vn);
+            const std::vector<Scalar> gv{0.5, -1.25, 2};
+            const Form fg = G->form(gv);
+            const std::vector<Expr> outs{
+                pair(a, b) / scalar::sqrt(inner(a, a) + 1.0) * x,
+                (scalar::max(max_of(a), 0.5 * sum_of(x)) - min_of(b)) * x,
+                integral(c) * scalar::exp(scalar::tanh(inner(a, x))) * x + component(g, 1) * a,
+                (pair(g, g) - max_of(g)) * c};
+            const auto C = compiled(outs, {a, x, b, c, g}, "scalings");
+            const auto R = per_node(outs, {a, x, b, c, g}, "scalings");
+            const ir::Program pc = ir::lower(*C, false);
+            EXPECT_EQ(pc.opaque_steps(), 0) << what << "\n" << pc.print();
+            expect_same(C, R, {&fa, &fx, &fb, &fc, &fg}, static_cast<int>(pc.steps().size()), what);
+
+            // Derivatives in a, x, b and c (the numbers and the maximum's form
+            // fixed; no input both scaled and read by its scalar, whose
+            // derivatives stay the node's own).
+            const Expr m = Expr::constant(fb.copy(), "m"), gc = Expr::constant(fg.copy(), "g0");
+            const std::vector<Expr> ys{pair(a, b) / scalar::sqrt(inner(a, a) + 1.0) * x +
+                                           (sum_of(x) * max_of(m) + component(gc, 2)) * a,
+                                       integral(c) * pair(x, b) * a};
+            const auto CS = compiled(ys, {a, x, b, c}, "scalings");
+            const auto RS = per_node(ys, {a, x, b, c}, "scalings");
+            const Form da = test::random_form(V), dx = test::random_form(V), db = test::random_form(D);
+            const Form dc = test::random_form(Vn), w0 = test::random_form(V), w1 = test::random_form(V);
+            const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
+                {CS->tangent_operator(), RS->tangent_operator()}, {CS->adjoint_operator(), RS->adjoint_operator()}};
+            const std::vector<std::vector<const Form*>> dargs{{&fa, &fx, &fb, &fc, &da, &dx, &db, &dc},
+                                                              {&fa, &fx, &fb, &fc, &w0, &w1}};
+            for (std::size_t i = 0; i < pairs.size(); ++i) {
+                const auto& [Cd, Rd] = pairs[i];
+                const ir::Program pd = ir::lower(*Cd, false);
+                EXPECT_EQ(pd.opaque_steps(), 0) << what << "\n" << pd.print();
+                expect_same(Cd, Rd, dargs[i], static_cast<int>(pd.steps().size()),
+                            what + (i ? ", adjoint" : ", tangent"));
+            }
+            // A maximum of a differentiated form: its derivative stays the node's own.
+            const auto CM = compiled({max_of(a) * x}, {a, x}, "maximum");
+            EXPECT_EQ(ir::lower(*CM->tangent_operator(), false).opaque_steps(), 1) << what;
+        }
+}
+
 TEST(Kernels, GeneratedAssemblyMatchesTheProducts)
 {
     // The matrices of compiled composed operators come from a generated fill

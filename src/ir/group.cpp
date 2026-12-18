@@ -147,6 +147,11 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel)
         // inlined and the reads stay within the ghost layers.
         std::string why;
         bool joins = !cur.steps.empty();
+        // Its reductions run before the group's kernel and read stored values.
+        if (joins && !st.reductions.empty()) {
+            joins = false;
+            why = "it computes reductions";
+        }
         if (joins)
             for (int f : st.inputs)
                 if (reaches.count(f) && p.field(f).exterior != Exterior::Zero) {

@@ -50,7 +50,7 @@ Ref function_derivative(Program& p, PointwiseFunction f, Ref a, Ref e)
 
 } // namespace
 
-Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot)
+Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot, const std::function<Ref(int)>& scalar_dot)
 {
     const Terms t{p};
     std::map<Ref, Ref> memo;
@@ -60,9 +60,11 @@ Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot)
         Ref d = -1;
         switch (n.op) {
         case Op::Constant:
-        case Op::Scalar:
         case Op::Table:
         case Op::StopGradient: break;
+        case Op::Scalar:
+            if (scalar_dot) d = scalar_dot(n.index);
+            break;
         case Op::Read: d = dot(p.accesses()[static_cast<std::size_t>(n.index)]); break;
         case Op::Negate: {
             const Ref ta = walk(n.a);
@@ -202,21 +204,28 @@ bool always_inside(int dim, unsigned stratum, unsigned reader, const Offset& o)
 }
 
 std::vector<Statement> tangent_statements(Program& p, const std::vector<Statement>& forward, int out,
-                                          const std::function<Ref(const Access&)>& dot)
+                                          const std::function<Ref(const Access&)>& dot,
+                                          const std::function<Ref(int)>& scalar_dot)
 {
     std::vector<Statement> s;
     for (const auto& st : forward) {
-        const Ref t = tangent(p, st.value, dot);
+        const Ref t = tangent(p, st.value, dot, scalar_dot);
         s.push_back(Statement{out, st.stratum, st.component, st.region, t < 0 ? p.constant(0) : t});
     }
     return s;
 }
 
-std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out,
-                                          bool outside)
+namespace {
+
+// The gather form of the statements' derivatives with respect to `wrt`:
+// cot(st, m) the cotangent of st at p + m, guard_field the field whose grid
+// tells which points st writes (-1: st's own field).
+std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward, int wrt, int out, bool outside,
+                              const std::function<Ref(const Statement&, const Offset&)>& cot, int guard_field)
 {
     std::map<std::pair<unsigned, int>, Ref> sum, sum_out;
     for (const auto& st : forward) {
+        const int gf = guard_field >= 0 ? guard_field : st.field;
         // The reads of wrt in the statement, in a fixed order.
         std::set<Access> reads;
         std::set<Ref> seen;
@@ -235,14 +244,14 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
             const Ref d = tangent(p, st.value, [&](const Access& b) { return same(a, b) ? p.constant(1) : -1; });
             if (d < 0) continue;
             const Offset m{-a.offset[0], -a.offset[1], -a.offset[2]};
-            const Ref raw = p.multiply(shifted(p, d, m), p.read(cot, st.stratum, st.component, m));
+            const Ref raw = p.multiply(shifted(p, d, m), cot(st, m));
             Ref term = raw;
-            if (!always_inside(p.dimension(), st.stratum, a.stratum, m)) term = p.guard(raw, cot, st.stratum, m);
+            if (!always_inside(p.dimension(), st.stratum, a.stratum, m)) term = p.guard(raw, gf, st.stratum, m);
             Ref& acc = sum.try_emplace({a.stratum, a.component}, -1).first->second;
             acc = acc < 0 ? term : p.add(acc, term);
             if (outside) {
                 // Outside the domain no point q = p - o is known to be written.
-                const Ref g = p.guard(raw, cot, st.stratum, m);
+                const Ref g = p.guard(raw, gf, st.stratum, m);
                 Ref& ao = sum_out.try_emplace({a.stratum, a.component}, -1).first->second;
                 ao = ao < 0 ? g : p.add(ao, g);
             }
@@ -265,6 +274,22 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
                                           it == sum_out.end() ? p.constant(0) : it->second});
                 }
     return s;
+}
+
+} // namespace
+
+std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out,
+                                          bool outside)
+{
+    return gather(
+        p, forward, wrt, out, outside,
+        [&](const Statement& st, const Offset& m) { return p.read(cot, st.stratum, st.component, m); }, cot);
+}
+
+std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int out,
+                                          const std::function<Ref(const Statement&, const Offset&)>& cot)
+{
+    return gather(p, forward, wrt, out, false, cot, -1);
 }
 
 bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::string& why)

@@ -51,6 +51,10 @@ public:
 
     [[nodiscard]] const std::vector<Statement>& statements() const noexcept { return statements_; }
 
+    // A reduction computed before the statements (Reduction).
+    void reduce(Reduction r) { reductions_.push_back(std::move(r)); }
+    [[nodiscard]] const std::vector<Reduction>& reductions() const noexcept { return reductions_; }
+
     // How the outside statements write the data part (DataWrite; gather
     // form unless set).
     void set_data_write(DataWrite w) { data_write_ = std::move(w); }
@@ -61,6 +65,7 @@ private:
     std::vector<int> inputs_;
     int output_;
     std::vector<Statement> statements_;
+    std::vector<Reduction> reductions_;
     DataWrite data_write_;
 };
 

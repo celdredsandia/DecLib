@@ -73,7 +73,18 @@ struct DeclibFill {
     const long* base;
 };
 
-// A kernel; its argument is a const DeclibArgs* (a const DeclibFill* for the fill kernel).
+// The argument of a reduce kernel (a step with reductions, Reduction): the
+// local part of reduction `which` of the step, over its terms' boxes
+// (a.box, by term), into result[0] (host memory). Declared in the
+// generated source only when it has reduce kernels.
+struct DeclibReduce {
+    DeclibArgs a;
+    Scalar* result;
+    int which;
+};
+
+// A kernel; its argument is a const DeclibArgs* (a const DeclibFill* for the
+// fill kernel, a const DeclibReduce* for a reduce kernel).
 using DeclibStep = void (*)(const void*);
 
 } // extern "C"

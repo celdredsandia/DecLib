@@ -4,6 +4,7 @@
 #include <optional>
 
 #include "declib/core/error.hpp"
+#include "declib/forms/global_space.hpp"
 #include "declib/forms/form.hpp"
 #include "declib/forms/form_type.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
@@ -120,6 +121,8 @@ bool on_grid(const Program& p, const SpacePtr& space)
 
 std::string describe(const SpacePtr& space)
 {
+    if (const auto* G = dynamic_cast<const GlobalSpace*>(space.get()))
+        return std::to_string(G->size()) + " numbers (a GlobalSpace)";
     std::string s = to_string(space->type());
     if (space->is_boundary()) return s + " on the boundary";
     return s + (space->cells().complex == Complex::Primal ? " on the primal complex" : " on the dual complex");
@@ -293,13 +296,16 @@ Program lower(const ComposedOperator& op, bool keep_alive)
         bool grid = on_grid(p, n.space);
         for (int c : g.inputs[i]) {
             s.inputs.push_back(field_of[static_cast<std::size_t>(c)]);
-            grid = grid && on_grid(p, g.nodes[static_cast<std::size_t>(c)]->space);
+            // Numbers of a GlobalSpace enter as run-time scalars (Reduce::Component).
+            const SpacePtr& in = g.nodes[static_cast<std::size_t>(c)]->space;
+            grid = grid && (on_grid(p, in) || (in && in->is_global()));
         }
         if (grid) {
             NodeBuilder b(p, s.inputs, f);
             if (lower_node(b, n)) {
                 s.lowered = true;
                 s.statements = b.statements();
+                s.reductions = b.reductions();
                 for (const auto& st : s.statements)
                     if (st.region.kind == Region::Kind::Outside) p.set_written_outside(f, b.data_write());
             }

@@ -876,7 +876,7 @@ bool lowered_values(const LinearOperator& op, ir::Program& p, int x, int out,
                     std::map<std::pair<unsigned, int>, ir::Ref>& values)
 {
     ir::NodeBuilder sb(p, {x}, out);
-    if (!op.lower(sb)) return false;
+    if (!op.lower(sb) || !sb.reductions().empty()) return false;
     for (const auto& st : sb.statements()) {
         if (st.region.kind != ir::Region::Kind::Owned) return false;
         values[{st.stratum, st.component}] = st.value;

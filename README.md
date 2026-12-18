@@ -284,8 +284,10 @@ Implemented and tested on CPU (OpenMP backend):
   forward and the material star with its coefficient as an input, whose
   per-axis factors are one-dimensional tables, the TRiSK operators R, W,
   Phi, the kinetic energy and the mass flux as the rows of their
-  host-assembled matrices, and the density-weighted velocity on periodic
-  grids; other nodes stay opaque calls),
+  host-assembled matrices, the density-weighted velocity on periodic
+  grids, and forms scaled by pairs, inner products, integrals, sums,
+  maxima, minima and the numbers of a GlobalSpace as reductions; other
+  nodes stay opaque calls),
   with a
   printed form and a host evaluator that the tests check against the
   node-by-node evaluation. With `ComposedOptions{Evaluation::Compiled}`

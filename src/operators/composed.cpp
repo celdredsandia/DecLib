@@ -3049,16 +3049,96 @@ public:
         if (!ir::lower_node(fb, *node_)) return false;
         for (const auto& t : fb.statements())
             if (t.region.kind != ir::Region::Kind::Owned) return false;
+        const auto dot = [&](const ir::Access& a) {
+            return a.field == xs ? p.read(v, a.stratum, a.component, a.offset) : ir::Ref(-1);
+        };
+        // The node's reductions (scaling by a scalar of the forms): computed
+        // again here, with their tangents or the adjoints of their scalars.
+        const auto& red = fb.reductions();
+        std::set<int> reduced;
+        for (const auto& r : red) reduced.insert(r.scalar);
+        // Whether r reads field f, or (f < 0) a scalar of the reductions.
+        const auto reads = [&](ir::Ref root, int f) {
+            std::set<ir::Ref> seen;
+            bool found = false;
+            std::function<void(ir::Ref)> walk = [&](ir::Ref r) {
+                if (found || !seen.insert(r).second) return;
+                const ir::Node& n = p.node(r);
+                if (n.op == ir::Op::Read && f >= 0 && p.accesses()[static_cast<std::size_t>(n.index)].field == f)
+                    found = true;
+                if (n.op == ir::Op::Scalar && f < 0 && reduced.count(n.index)) found = true;
+                if (n.a >= 0) walk(n.a);
+                if (n.b >= 0) walk(n.b);
+            };
+            walk(root);
+            return found;
+        };
+        for (const auto& r : red) {
+            for (const auto& t : r.terms)
+                if (reads(t.value, -1)) return false; // reductions of reductions
+            b.reduce(r);
+        }
         std::vector<ir::Statement> st;
         if (transpose_) {
             st = ir::adjoint_statements(p, fb.statements(), xs, v, b.output());
+            for (const auto& r : red) {
+                if (r.op == ir::Reduce::Component) {
+                    if (r.field == xs) return false; // the covector of a number is not on the grid
+                    continue;
+                }
+                bool depends = false;
+                for (const auto& t : r.terms) depends = depends || reads(t.value, xs);
+                if (!depends) continue;
+                if (r.op != ir::Reduce::Sum) return false; // the derivative of a maximum is a point covector
+                // rbar = sum over the values of the cotangent times de/dr ...
+                std::vector<ir::Statement> terms;
+                for (const auto& f : fb.statements()) {
+                    const ir::Ref d = ir::tangent(
+                        p, f.value, [](const ir::Access&) { return ir::Ref(-1); },
+                        [&](int k) { return k == r.scalar ? p.constant(1) : ir::Ref(-1); });
+                    if (d >= 0)
+                        terms.push_back(ir::Statement{f.field, f.stratum, f.component, ir::Region{},
+                                                      p.multiply(p.read(v, f.stratum, f.component), d)});
+                }
+                if (terms.empty()) continue;
+                const ir::Ref rbar = p.reduced_scalar();
+                b.reduce(ir::Reduction{ir::Reduce::Sum, p.node(rbar).index, std::move(terms)});
+                // ... times the gather form of the terms' derivatives.
+                const auto g = ir::adjoint_statements(p, r.terms, xs, b.output(),
+                                                      [&](const ir::Statement&, const ir::Offset&) { return rbar; });
+                if (g.size() != st.size()) return false;
+                for (std::size_t k = 0; k < st.size(); ++k) st[k].value = p.add(st[k].value, g[k].value);
+            }
         } else {
-            st = ir::tangent_statements(p, fb.statements(), b.output(), [&](const ir::Access& a) {
-                return a.field == xs ? p.read(v, a.stratum, a.component, a.offset) : ir::Ref(-1);
+            std::map<int, ir::Ref> dr;
+            for (const auto& r : red) {
+                if (r.op == ir::Reduce::Component) {
+                    if (r.field != xs) continue;
+                    const ir::Ref d = p.reduced_scalar();
+                    b.reduce(ir::Reduction{ir::Reduce::Component, p.node(d).index, {}, v, r.index});
+                    dr[r.scalar] = d;
+                    continue;
+                }
+                std::vector<ir::Statement> terms;
+                for (const auto& t : r.terms) {
+                    const ir::Ref d = ir::tangent(p, t.value, dot);
+                    if (d >= 0) terms.push_back(ir::Statement{t.field, t.stratum, t.component, ir::Region{}, d});
+                }
+                if (terms.empty()) continue;
+                if (r.op != ir::Reduce::Sum) return false;
+                const ir::Ref d = p.reduced_scalar();
+                b.reduce(ir::Reduction{ir::Reduce::Sum, p.node(d).index, std::move(terms)});
+                dr[r.scalar] = d;
+            }
+            st = ir::tangent_statements(p, fb.statements(), b.output(), dot, [&](int k) {
+                const auto it = dr.find(k);
+                return it == dr.end() ? ir::Ref(-1) : it->second;
             });
         }
         std::string why;
         if (!ir::reads_fit(p, st, why)) return false;
+        for (const auto& r : b.reductions())
+            if (!ir::reads_fit(p, r.terms, why)) return false;
         for (const auto& t : st) b.assign(t.stratum, t.component, t.value);
         return true;
     }
