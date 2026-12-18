@@ -1890,9 +1890,45 @@ void InteriorProduct::apply(const Form& X, const Form& alpha, Form& out) const
 
 bool InteriorProduct::lower(ir::NodeBuilder& b) const
 {
-    if (!kernel_ || reference_.form) return false;
+    if (!kernel_) return false;
     std::string why;
-    return kernel_->lower(b, why);
+    if (!reference_.form) return kernel_->lower(b, why);
+    // With a reference state, the passes of apply(): the kernel on the deviation (which reads the reference
+    // and its face values in one pass), plus the reference's part where the kernel does not add it.
+    detail::IxLowering L;
+    detail::IxLowerDensity dev;
+    if (reference_.carrier) {
+        dev.ratio_num = reference_.form;
+        dev.ratio_den = reference_.carrier;
+        dev.ratio_mul = mixing_ratio_.carrier;
+    } else {
+        dev.minus = reference_.form;
+    }
+    // The face values of ReferenceFaces: supplied, or the centered ones of the reference over those of its
+    // carrier (a ratio reference) or of the unit density (an offset one), computed in the statements.
+    if (reference_.face == ReferenceFace::Supplied) {
+        L.faces.supplied = reference_.face_values;
+    } else {
+        L.faces.num = reference_.form;
+        L.faces.den = reference_.carrier ? reference_.carrier : (faces_ ? faces_->unit() : nullptr);
+        L.faces.order = reference_.face_order;
+    }
+    L.passes.push_back(detail::IxLowerPass{kernel_.get(), dev, false});
+    if (!kernel_reference_) {
+        if (reference_.carrier) {
+            // The face ratios times the transport of the carrier.
+            L.passes.push_back(detail::IxLowerPass{kernel_.get(), detail::IxLowerDensity{mixing_ratio_.carrier}, true});
+        } else if (faces_) {
+            // Supplied faces times the transport of the unit density.
+            L.passes.push_back(
+                detail::IxLowerPass{reference_kernel_.get(), detail::IxLowerDensity{faces_->unit()}, true});
+        } else {
+            // The reference's centered transport.
+            L.passes.push_back(
+                detail::IxLowerPass{reference_kernel_.get(), detail::IxLowerDensity{reference_.form}, false});
+        }
+    }
+    return detail::InteriorKernel::lower_passes(b, L, why);
 }
 
 std::string InteriorProduct::name() const

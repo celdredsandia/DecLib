@@ -361,6 +361,45 @@ def test_compiled_bounded_extrusions():
         assert "node by node" not in Ct.explain(), Ct.explain()
 
 
+def test_compiled_reference_extrusions():
+    # Offset and ratio references (twisted 2-forms): the deviation and the
+    # reference's face values are expressions of the held forms, in one pass
+    # or two; values and tangents in the form match the node's.
+    M = manifold(2, 10, stencil_width=5)
+    XS = M.space(1, dl.Orientation.TWISTED)
+    V = M.space(2, dl.Orientation.TWISTED)
+    R = dl.Reconstruction
+    fixed = dl.ReconstructionOptions(order=5, weights=dl.WenoWeights.Z, epsilon_scale=dl.EpsilonScale.FIXED)
+    weno = dl.ExtrusionScheme(R.WENO, recon=fixed, velocity_order=4)
+    bounded = dl.ExtrusionScheme(R.WENO, recon=fixed, velocity_order=4, bound=dl.FaceBound.POSITIVE)
+    ref, rho, rref = positive_form(V, 7), positive_form(V, 8), positive_form(V, 9)
+    for ip in (dl.InteriorProduct(XS, V, weno, reference=ref),
+               dl.InteriorProduct(XS, V, weno, reference=ref, reference_face_order=4, reference_single_pass=False),
+               dl.InteriorProduct(XS, V, bounded, reference=ref),
+               dl.InteriorProduct(XS, V, bounded, carrier=rho, lower=0.2, upper=3.0, reference=rref,
+                                  reference_carrier=rho)):
+        X, h = dl.Expr.argument(XS, "X"), dl.Expr.argument(V, "h")
+        C = dl.ComposedOperator(ip(X, h), [X, h], "compiled", evaluation="compiled")
+        Rn = dl.ComposedOperator(ip(X, h), [X, h], "pernode", evaluation="pernode")
+        fX, fh = random_form(XS, 3), random_form(V, 4)
+        ref_value = Rn(fX, fh)
+        assert max_diff(C(fX, fh), ref_value) < 1e-12 * (1 + ref_value.norm("max"))
+        assert "node by node" not in C.explain(), C.explain()
+        # The derivative in the form (the nodes' derivatives in X with a
+        # reference are approximate; bounded ratio references' in h too).
+        Xp = dl.Expr.parameter(fX, "X")
+        C = dl.ComposedOperator(ip(Xp, h), [h], "compiled", evaluation="compiled")
+        Rn = dl.ComposedOperator(ip(Xp, h), [h], "pernode", evaluation="pernode")
+        if Rn.derivative_quality(1) == dl.DerivativeQuality.APPROXIMATE:
+            continue
+        kind = dl.Linearization.PIECEWISE
+        dh = random_form(V, 6)
+        Ct, Rt = C.tangent_operator(kind=kind), Rn.tangent_operator(kind=kind)
+        t = Rt(fh, dh)
+        assert max_diff(Ct(fh, dh), t) < 1e-11 * (1 + t.norm("max"))
+        assert "node by node" not in Ct.explain(), Ct.explain()
+
+
 def test_compiled_assembly():
     # A compiled operator assembles its Jacobians with a generated kernel
     # that writes the matrix values in place; the matrices match the

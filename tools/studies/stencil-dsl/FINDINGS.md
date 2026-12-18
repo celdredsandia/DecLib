@@ -352,3 +352,12 @@ domain-mean epsilon, runs only next to walls and irregular cells).
 - Kernel build times grow with the expression: 9 s for the bounded
   WENO-Z5 adjoint, 23 s for the mixing ratio's (cached afterwards).
 
+## Reference states (step 5b, third part)
+
+An offset reference in one pass (`results-step5b.txt`, third table):
+evaluation 14.7 -> 0.97 ms, 15 times faster; the deviation and the
+reference's centered face values are a few more reads per face. Its node
+derivative in X is approximate, so the derivative graphs stay node by node
+(32 to 35 compiled evaluations, as fast as before); the derivatives in the
+form compile (tests).
+

@@ -947,7 +947,11 @@ cores, so entries running side by side would share them.
    degree and orientation, with no opaque step. Mixing ratios: WENO5, MC,
    WENO-Z5 with a tanh switch and upwind, every ``RatioBounds``, with and
    without the positivity bound, at velocity orders 2 and 4, a carrier with
-   a few empty cells, in 1D–3D with no opaque step. The tangent and gather-form adjoint
+   a few empty cells, in 1D–3D with no opaque step. Reference states:
+   offset references in one pass (centered faces of orders 2 and 4,
+   supplied faces), in two passes, with the positivity bound (WENO5, MC),
+   on 1-forms, and ratio references (centered and supplied faces, bounded
+   with local and relaxed bounds), in 1D–3D with no opaque step. The tangent and gather-form adjoint
    statements (``src/ir/derivative.hpp``) of one expression of two
    arguments with every built-in function and binary operation, on 0- and
    :math:`n`-forms in 1D–3D, periodic and bounded, against the
@@ -1036,7 +1040,9 @@ cores, so entries running side by side would share them.
    Mixing ratios in 1D and 2D (WENO-Z5 with the bound and local ratio
    bounds, MC with relaxed bounds, WENO5 with global bounds and the
    carrier's domain-mean epsilon): every step a kernel, the tangent and
-   adjoint operators, and the generated Jacobian in the form.
+   adjoint operators, and the generated Jacobian in the form. Reference
+   states in 1D and 2D (offset in one and two passes, supplied faces, with
+   the bound; ratio, unbounded and bounded): the same checks.
    Generated assembly: the matrices and transposes of :math:`Lu + 2u`
    (``as_linear()``), of :math:`(La)\,b` with either argument frozen, of the
    Jacobian of :math:`Lu + u^3 + e^u u` and of the Jacobian of its adjoint
@@ -1757,7 +1763,7 @@ twisted and a straight form at walls, whose natural data follow those of
 its twisted argument, the generated assembly of a
 Jacobian and its transpose against the node-by-node matrices, the
 gradient and Hessian action of a compiled functional, and the limited,
-bounded and mixing-ratio extrusions with their tangents).
+bounded, mixing-ratio and reference-state extrusions with their tangents).
 
 ``python/tests/test_differentiability.py`` checks derivative qualities of
 graphs, pointwise maps, functionals, interior products and Lie

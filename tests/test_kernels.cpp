@@ -1279,6 +1279,98 @@ TEST(Kernels, MixingRatioExtrusionsRunGeneratedKernels)
     }
 }
 
+TEST(Kernels, ReferenceExtrusionsRunGeneratedKernels)
+{
+    // i_X alpha with offset and ratio references as generated kernels: the
+    // deviation and the reference's face values from held forms (coefficient
+    // fields), one or two passes, the offset bound and the ratio reference's
+    // clip as branches. Then, X a constant, the tangent and adjoint operators
+    // and the generated Jacobian in alpha against the node's (the references
+    // held) where the node's derivative in alpha is exact or piecewise.
+    for (int n = 1; n <= 2; ++n) {
+        const PetscInt N = n == 1 ? 24 : 10;
+        const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {true, true, true},
+                                               GridMapping::straight_on_primal(), 5);
+        const auto XS = M->space(n - 1, Orientation::Twisted);
+        const auto V = M->space(n, Orientation::Twisted);
+        const Form X = argument_form(XS, 0.4), a = argument_form(V, 0.2);
+        const Form da = test::random_form(V);
+        const Form ref = positive_form(V), rho = positive_form(V), rref = positive_form(V);
+        const Form faces = argument_form(XS, 0.8);
+        ExtrusionOptions w;
+        w.reconstruction = Reconstruction::WENO;
+        w.recon.order = 5;
+        w.recon.weights = WenoWeights::Z;
+        w.recon.epsilon_scale = EpsilonScale::Fixed;
+        w.velocity_order = 4;
+        ExtrusionOptions wb = w;
+        wb.bound = FaceBound::Positive;
+        struct Case {
+            std::string name;
+            ExtrusionOptions o;
+            ReferenceState r;
+            MixingRatio m;
+        };
+        std::vector<Case> cases;
+        cases.push_back({"offset single pass", w, ReferenceState{&ref}, {}});
+        {
+            ReferenceState r{&ref};
+            r.face_order = 4;
+            r.single_pass = false;
+            cases.push_back({"offset two passes", w, r, {}});
+            ReferenceState s{&ref, ReferenceFace::Supplied};
+            s.face_values = &faces;
+            s.single_pass = false;
+            cases.push_back({"offset supplied", w, s, {}});
+        }
+        cases.push_back({"offset positive", wb, ReferenceState{&ref}, {}});
+        cases.push_back({"ratio", w, ReferenceState{&rref, ReferenceFace::Centered, &rho}, MixingRatio{&rho}});
+        cases.push_back(
+            {"ratio bounded", wb, ReferenceState{&rref, ReferenceFace::Centered, &rho}, MixingRatio{&rho, 0.2, 3.0}});
+        for (const auto& c : cases) {
+            const std::string what = std::to_string(n) + "D, " + c.name;
+            const auto scheme = ExtrusionScheme::create(c.o);
+            const auto I = c.m.carrier ? InteriorProduct::create(XS, V, scheme, c.m, c.r)
+                                       : InteriorProduct::create(XS, V, scheme, c.r);
+            const Expr x = Expr::argument(XS, "X"), e = Expr::argument(V, "a");
+            const std::vector<Expr> ys{(*I)(x, e)};
+            const auto C = compiled(ys, {x, e}, "reference");
+            const auto R = per_node(ys, {x, e}, "reference");
+            const ir::Program pc = ir::lower(*C, false);
+            EXPECT_EQ(pc.opaque_steps(), 0) << what << "\n" << pc.print();
+            expect_same(C, R, {&X, &a}, static_cast<int>(pc.steps().size()), what);
+            // Derivatives in the form, X a constant: the nodes' derivatives in X with a reference state are
+            // approximate (and bounded ratio references' in the form too), so only where they are exact or of
+            // the active branch.
+            const Expr xc = Expr::constant(X.copy(), "X0");
+            const auto CJ = compiled({(*I)(xc, e)}, {e}, "reference in the form");
+            const auto RJ = per_node({(*I)(xc, e)}, {e}, "reference in the form");
+            if (RJ->derivative_quality(1) != DerivativeQuality::Exact &&
+                RJ->derivative_quality(1) != DerivativeQuality::Piecewise)
+                continue;
+            const Form wv = test::random_form(I->range());
+            const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
+                {CJ->tangent_operator({}, Linearization::Piecewise), RJ->tangent_operator({}, Linearization::Piecewise)},
+                {CJ->adjoint_operator({}, Linearization::Piecewise), RJ->adjoint_operator({}, Linearization::Piecewise)}};
+            const std::vector<std::vector<const Form*>> dargs{{&a, &da}, {&a, &wv}};
+            for (std::size_t i = 0; i < pairs.size(); ++i) {
+                const auto& [Cd, Rd] = pairs[i];
+                const ir::Program pd = ir::lower(*Cd, false);
+                EXPECT_EQ(pd.opaque_steps(), 0) << what << "\n" << pd.print();
+                expect_same(Cd, Rd, dargs[i], static_cast<int>(pd.steps().size()),
+                            what + (i ? ", adjoint" : ", tangent"));
+            }
+            const long before = ir::generated_assemblies();
+            Mat A = CJ->jacobian(a, Linearization::Piecewise)->assemble(MATAIJ);
+            EXPECT_EQ(ir::generated_assemblies() - before, 1) << what << ", Jacobian";
+            Mat B = RJ->jacobian(a, Linearization::Piecewise)->assemble(MATAIJ);
+            expect_same_matrix(A, B, what + ", Jacobian");
+            MatDestroy(&A);
+            MatDestroy(&B);
+        }
+    }
+}
+
 TEST(Kernels, GeneratedAssemblyMatchesTheProducts)
 {
     // The matrices of compiled composed operators come from a generated fill

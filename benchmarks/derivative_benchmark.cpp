@@ -385,6 +385,14 @@ void run_ops(const Spaces& s, int reps)
         const auto I = InteriorProduct::create(s.Tn1, s.Tn, ExtrusionScheme::create(bo), MixingRatio{&carrier, 0.0, 2.0});
         return ComposedOperator::create((*I)(X, h), {X, h}, "composed", o);
     });
+    // An offset reference (density 1.2) in one pass: the deviation and the centered face values of the
+    // reference as expressions of the held form.
+    row("i_X h offset reference (WENO5-Z)", [&](const ComposedOptions& o) {
+        ExtrusionOptions wo = bo;
+        wo.bound = FaceBound::None;
+        const auto I = InteriorProduct::create(s.Tn1, s.Tn, ExtrusionScheme::create(wo), ReferenceState{&carrier});
+        return ComposedOperator::create((*I)(X, h), {X, h}, "composed", o);
+    });
     row("d i_X h WENO5-Z (X fixed)", [&](const ComposedOptions& o) {
         Form Xf = s.Tn1->zeros();
         randomize(Xf.global_vec(), -1, 1, 21);
