@@ -179,26 +179,85 @@ struct Layouts {
 // The code that computes the value of a statement at the point (i, j, k)
 // of its box, with the values of `inlined` fields recomputed from their
 // statements at the offsets they are read at (zero beyond a wall, as the
-// node-by-node evaluation reads them). Every value is a const local,
-// computed once per (expression, offset).
+// node-by-node evaluation reads them). Every value is a local computed once
+// per (expression, offset). A select runs only the branch taken: each value
+// is computed in the innermost branch that holds every use of it (before the
+// select if both branches or anything outside use it), so shared values are
+// never computed twice.
 class Body {
 public:
     Body(const Program& p, const Layouts& l, const std::map<int, std::map<std::pair<unsigned, int>, Ref>>& inlined,
          unsigned reader, std::string indent, bool anywhere = false)
-        : p_(p), l_(l), inlined_(inlined), reader_(reader), indent_(std::move(indent)), anywhere_(anywhere),
-          guarded_(anywhere ? 1 : 0)
+        : p_(p), l_(l), inlined_(inlined), reader_(reader), indent_(std::move(indent)), anywhere_(anywhere)
     {
     }
 
+    // The names of the values of the roots, their code in code().
+    std::vector<std::string> values(const std::vector<Ref>& roots)
+    {
+        std::vector<int> ids;
+        for (Ref r : roots) ids.push_back(discover(Key{r, 0, 0, 0}));
+        analyse(ids);
+        for (int id = first_new_; id < static_cast<int>(nodes_.size()); ++id) {
+            const Item& it = nodes_[static_cast<std::size_t>(id)];
+            if (it.have_path && it.name.empty()) by_path_[it.path].push_back(id);
+        }
+        emit_block(Path{}, indent_);
+        first_new_ = static_cast<int>(nodes_.size());
+        by_path_.clear();
+        std::vector<std::string> v;
+        for (int id : ids) v.push_back(nodes_[static_cast<std::size_t>(id)].name);
+        return v;
+    }
     std::string value(Ref r, const Offset& shift)
     {
-        const auto key = std::make_tuple(r, shift[0], shift[1], shift[2]);
-        if (auto it = memo_.find(key); it != memo_.end()) return it->second;
-        const Node& n = p_.node(r);
-        std::string e;
+        (void)shift;
+        return values({r}).front();
+    }
+
+    [[nodiscard]] std::string code() const { return code_.str(); }
+
+private:
+    using Key = std::tuple<Ref, int, int, int>;
+    using Path = std::vector<std::pair<int, int>>; // (select, branch) from the outside in
+    enum class Kind { Literal, Alias, Load, Value, Select };
+    struct Item {
+        Key key;
+        Kind kind = Kind::Value;
+        std::vector<int> children;  // Select: condition, then, else
+        std::vector<bool> edge_guard; // the edge to each child enters a value that is zero beyond a wall
+        std::string guard;          // Read of an inlined value or Guard: the condition (empty: none)
+        bool guarded = false;       // some path to it passes such a guard (its loads are clamped)
+        bool have_path = false;
+        Path path;                  // where it is computed
+        std::string name;
+    };
+
+    static Offset shift_of(const Key& k) { return Offset{std::get<1>(k), std::get<2>(k), std::get<3>(k)}; }
+
+    // Builds the item of k and of everything it reads (post-order: children first).
+    int discover(const Key& k)
+    {
+        if (auto it = index_.find(k); it != index_.end()) return it->second;
+        const auto [r, s0, s1, s2] = k;
+        const Offset shift{s0, s1, s2};
+        const Node n = p_.node(r);
+        Item it;
+        it.key = k;
+        auto child = [&](Ref c, const Offset& o, bool guard_edge) {
+            const int id = discover(Key{c, o[0], o[1], o[2]});
+            it.children.push_back(id);
+            it.edge_guard.push_back(guard_edge);
+        };
         switch (n.op) {
-        case Op::Constant: return literal(n.value);
-        case Op::Scalar: return "s" + std::to_string(n.index);
+        case Op::Constant:
+            it.kind = Kind::Literal;
+            it.name = literal(n.value);
+            break;
+        case Op::Scalar:
+            it.kind = Kind::Literal;
+            it.name = "s" + std::to_string(n.index);
+            break;
         case Op::Read: {
             const Access& a = p_.accesses()[static_cast<std::size_t>(n.index)];
             Offset t;
@@ -206,63 +265,149 @@ public:
             if (auto m = inlined_.find(a.field); m != inlined_.end()) {
                 // Beyond a wall the value is zero; it is computed anyway (no
                 // branch), from loads clamped to the ghosted box.
-                const std::string guard = inside(a.field, a.stratum, t);
-                if (!guard.empty()) ++guarded_;
-                const std::string inner = value(m->second.at({a.stratum, a.component}), t);
-                if (!guard.empty()) --guarded_;
-                if (guard.empty()) return memo_.emplace(key, inner).first->second;
-                e = "(" + guard + ") ? " + inner + " : Scalar(0)";
+                it.guard = inside(a.field, a.stratum, t);
+                it.kind = it.guard.empty() ? Kind::Alias : Kind::Value;
+                child(m->second.at({a.stratum, a.component}), t, !it.guard.empty());
             } else {
-                e = load(a, t);
+                it.kind = Kind::Load;
             }
             break;
         }
-        case Op::Negate: e = "-" + value(n.a, shift); break;
-        case Op::Add: e = value(n.a, shift) + " + " + value(n.b, shift); break;
-        case Op::Subtract: e = value(n.a, shift) + " - " + value(n.b, shift); break;
-        case Op::Multiply: e = value(n.a, shift) + " * " + value(n.b, shift); break;
-        case Op::Divide: e = value(n.a, shift) + " / " + value(n.b, shift); break;
-        case Op::Function: e = function_code(n.index, value(n.a, shift)); break;
-        case Op::Power: e = "Kokkos::pow(" + value(n.a, shift) + ", " + literal(n.value) + ")"; break;
-        case Op::Binary: e = binary_code(n.index, value(n.a, shift), value(n.b, shift)); break;
         case Op::Guard: {
             // Zero where p + offset is beyond a wall; computed anyway (no
             // branch), from loads clamped to the ghosted box.
             const GuardSpec& g = p_.guards()[static_cast<std::size_t>(n.index)];
             Offset t;
             for (std::size_t ax = 0; ax < 3; ++ax) t[ax] = shift[ax] + g.offset[ax];
-            const std::string cond = inside(g.field, g.stratum, t, g.axes);
-            if (!cond.empty()) ++guarded_;
-            const std::string inner = value(n.a, shift);
-            if (!cond.empty()) --guarded_;
-            if (cond.empty()) return memo_.emplace(key, inner).first->second;
-            e = "(" + cond + ") ? " + inner + " : Scalar(0)";
+            it.guard = inside(g.field, g.stratum, t, g.axes);
+            it.kind = it.guard.empty() ? Kind::Alias : Kind::Value;
+            child(n.a, shift, !it.guard.empty());
             break;
         }
-        case Op::StopGradient: {
-            const std::string inner = value(n.a, shift);
-            return memo_.emplace(key, inner).first->second;
-        }
-        case Op::Table: {
-            static const char* idx[3] = {"i", "j", "k"};
-            const TableAccess& a = p_.table_accesses()[static_cast<std::size_t>(n.index)];
-            const auto ax = static_cast<std::size_t>(p_.tables()[static_cast<std::size_t>(a.table)].axis);
-            const int off = a.shift + shift[ax];
-            e = "declib_table(T" + std::to_string(a.table) + ", " + idx[ax] +
-                (off > 0 ? " + " + std::to_string(off) : off < 0 ? " - " + std::to_string(-off) : "") + ", " +
-                std::to_string(a.slot) + ")";
+        case Op::StopGradient:
+            it.kind = Kind::Alias;
+            child(n.a, shift, false);
+            break;
+        case Op::Select:
+            it.kind = Kind::Select;
+            child(static_cast<Ref>(n.index), shift, false);
+            child(n.a, shift, false);
+            child(n.b, shift, false);
+            break;
+        case Op::Table: break;
+        default:
+            if (n.a >= 0) child(n.a, shift, false);
+            if (n.b >= 0) child(n.b, shift, false);
             break;
         }
-        }
-        const std::string name = "v" + std::to_string(count_++);
-        code_ << indent_ << "const Scalar " << name << " = " << e << ";\n";
-        return memo_.emplace(key, name).first->second;
+        nodes_.push_back(std::move(it));
+        const int id = static_cast<int>(nodes_.size()) - 1;
+        index_.emplace(k, id);
+        return id;
     }
 
-    [[nodiscard]] std::string code() const { return code_.str(); }
+    // Where each item is computed (the longest common prefix of the paths of
+    // its uses) and whether its loads are clamped, parents before children.
+    void analyse(const std::vector<int>& roots)
+    {
+        for (int r : roots) {
+            Item& it = nodes_[static_cast<std::size_t>(r)];
+            if (!it.name.empty() && it.kind != Kind::Literal) continue; // already emitted
+            it.path.clear();
+            it.have_path = true;
+        }
+        // Items are numbered children first, so a reverse sweep visits parents first.
+        for (int id = static_cast<int>(nodes_.size()) - 1; id >= first_new_; --id) {
+            const Item& it = nodes_[static_cast<std::size_t>(id)];
+            if (!it.have_path) continue;
+            for (std::size_t c = 0; c < it.children.size(); ++c) {
+                Path cand = it.path;
+                if (it.kind == Kind::Select && c > 0) cand.emplace_back(id, static_cast<int>(c) - 1);
+                Item& ch = nodes_[static_cast<std::size_t>(it.children[c])];
+                ch.guarded = ch.guarded || it.guarded || it.edge_guard[c];
+                if (!ch.name.empty()) continue; // emitted by an earlier call: visible everywhere
+                if (!ch.have_path) {
+                    ch.path = std::move(cand);
+                    ch.have_path = true;
+                } else {
+                    std::size_t m = 0;
+                    while (m < ch.path.size() && m < cand.size() && ch.path[m] == cand[m]) ++m;
+                    ch.path.resize(m);
+                }
+            }
+        }
+    }
 
-private:
-    std::string load(const Access& a, const Offset& t) const
+    // Emits the items computed in the block `path` (children first), then
+    // recurses into the branches of its selects.
+    void emit_block(const Path& path, const std::string& indent)
+    {
+        const auto found = by_path_.find(path);
+        if (found == by_path_.end()) return;
+        const std::vector<int> ids = found->second;
+        for (int id : ids) {
+            Item& it = nodes_[static_cast<std::size_t>(id)];
+            if (!it.name.empty()) continue;
+            const Node& n = p_.node(std::get<0>(it.key));
+            auto name_of = [&](int c) { return nodes_[static_cast<std::size_t>(it.children[static_cast<std::size_t>(c)])].name; };
+            if (it.kind == Kind::Alias) {
+                it.name = name_of(0);
+                continue;
+            }
+            const std::string v = "v" + std::to_string(count_++);
+            if (it.kind == Kind::Select) {
+                code_ << indent << "Scalar " << v << ";\n";
+                code_ << indent << "if (" << name_of(0) << " >= Scalar(0)) {\n";
+                for (int side = 0; side < 2; ++side) {
+                    Path inner = path;
+                    inner.emplace_back(id, side);
+                    emit_block(inner, indent + "    ");
+                    code_ << indent << "    " << v << " = " << name_of(side + 1) << ";\n";
+                    code_ << indent << (side == 0 ? "} else {\n" : "}\n");
+                }
+                it.name = v;
+                continue;
+            }
+            std::string e;
+            switch (n.op) {
+            case Op::Read:
+                if (it.kind == Kind::Load) {
+                    const Access& a = p_.accesses()[static_cast<std::size_t>(n.index)];
+                    Offset t;
+                    const Offset shift = shift_of(it.key);
+                    for (std::size_t ax = 0; ax < 3; ++ax) t[ax] = shift[ax] + a.offset[ax];
+                    e = load(a, t, it.guarded || anywhere_);
+                } else {
+                    e = "(" + it.guard + ") ? " + name_of(0) + " : Scalar(0)";
+                }
+                break;
+            case Op::Guard: e = "(" + it.guard + ") ? " + name_of(0) + " : Scalar(0)"; break;
+            case Op::Negate: e = "-" + name_of(0); break;
+            case Op::Add: e = name_of(0) + " + " + name_of(1); break;
+            case Op::Subtract: e = name_of(0) + " - " + name_of(1); break;
+            case Op::Multiply: e = name_of(0) + " * " + name_of(1); break;
+            case Op::Divide: e = name_of(0) + " / " + name_of(1); break;
+            case Op::Function: e = function_code(n.index, name_of(0)); break;
+            case Op::Power: e = "Kokkos::pow(" + name_of(0) + ", " + literal(n.value) + ")"; break;
+            case Op::Binary: e = binary_code(n.index, name_of(0), name_of(1)); break;
+            case Op::Table: {
+                static const char* idx[3] = {"i", "j", "k"};
+                const TableAccess& a = p_.table_accesses()[static_cast<std::size_t>(n.index)];
+                const auto ax = static_cast<std::size_t>(p_.tables()[static_cast<std::size_t>(a.table)].axis);
+                const int off = a.shift + shift_of(it.key)[ax];
+                e = "declib_table(T" + std::to_string(a.table) + ", " + idx[ax] +
+                    (off > 0 ? " + " + std::to_string(off) : off < 0 ? " - " + std::to_string(-off) : "") + ", " +
+                    std::to_string(a.slot) + ")";
+                break;
+            }
+            default: throw Error("ir::emit: unexpected operation");
+            }
+            code_ << indent << "const Scalar " << v << " = " << e << ";\n";
+            it.name = v;
+        }
+    }
+
+    std::string load(const Access& a, const Offset& t, bool clamp) const
     {
         static const char* idx[3] = {"i", "j", "k"};
         const std::string f = "f" + std::to_string(a.field);
@@ -274,7 +419,7 @@ private:
                      : off < 0 ? " - " + std::to_string(-off)
                                : "") +
                     " - " + f + ".g0[" + std::to_string(ax) + "])";
-            if (guarded_ > 0 && ax < p_.dimension() &&
+            if (clamp && ax < p_.dimension() &&
                 !l_.periodic[static_cast<std::size_t>(a.field)][static_cast<std::size_t>(ax)])
                 c[ax] = "Kokkos::min(Kokkos::max(" + c[ax] + ", 0), " + f + ".gn[" + std::to_string(ax) + "] - 1)";
         }
@@ -316,9 +461,11 @@ private:
     unsigned reader_;
     std::string indent_;
     bool anywhere_; // the point (i, j, k) itself may be outside the domain: every load clamped, both bounds checked
-    std::map<std::tuple<Ref, int, int, int>, std::string> memo_;
+    std::vector<Item> nodes_;
+    std::map<Key, int> index_;
+    std::map<Path, std::vector<int>> by_path_;
+    int first_new_ = 0;
     int count_ = 0;
-    int guarded_; // inside an inlined value that is zero beyond a wall
     std::ostringstream code_;
 };
 
@@ -345,8 +492,8 @@ void write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
                 fields.insert(a.field);
         }
         if (n.op == Op::Scalar) scalars.insert(n.index);
-        if (n.a >= 0) walk(n.a);
-        if (n.b >= 0) walk(n.b);
+        for (Ref c : operands(n))
+            if (c >= 0) walk(c);
     };
     for (const Statement* st : statements) walk(st->value);
     src << "\n// " << comment << "\n";
@@ -374,7 +521,7 @@ void write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
             }
             src << "    { // " << out.name << "[" << stratum_name(st.stratum);
             if (out.ncomp > 1) src << ":" << st.component;
-            src << "](p outside the domain) = " << p.print(st.value) << "\n";
+            src << "](p outside the domain) = " << p.print(st.value, {}, 48) << "\n";
             src << "        const DeclibOut o = a.out[" << slot_of.at(st.field) << "];\n";
             src << "        const DeclibBox b = a.box[" << t << "];\n";
             src << "        const int lo0 = b.lo[0], lo1 = b.lo[1], lo2 = b.lo[2];\n";
@@ -402,7 +549,7 @@ void write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
         const auto os = stag::detail::owned_slots(out.dm, dim, stag::detail::stratum_index(st.stratum, dim));
         src << "    { // " << out.name << "[" << stratum_name(st.stratum);
         if (out.ncomp > 1) src << ":" << st.component;
-        src << "](p) = " << p.print(st.value) << "\n";
+        src << "](p) = " << p.print(st.value, {}, 48) << "\n";
         src << "        constexpr int OS[8] = {";
         for (int m = 0; m < 8; ++m) src << (m ? ", " : "") << os.s[m][st.component];
         src << "};\n";
@@ -479,8 +626,8 @@ void write_fill_kernel(std::ostringstream& src, const Program& p, const Layouts&
         const Node& n = p.node(r);
         if (n.op == Op::Read) fields.insert(p.accesses()[static_cast<std::size_t>(n.index)].field);
         if (n.op == Op::Scalar) scalars.insert(n.index);
-        if (n.a >= 0) walk(n.a);
-        if (n.b >= 0) walk(n.b);
+        for (Ref c : operands(n))
+            if (c >= 0) walk(c);
     };
     for (const auto& r : p.fill())
         for (const auto& t : r.terms) walk(t.coef);
@@ -517,8 +664,9 @@ void write_fill_kernel(std::ostringstream& src, const Program& p, const Layouts&
         src << "                const int k = lo2 + static_cast<int>(q / (static_cast<long>(ni) * nj));\n";
         src << "                (void)i; (void)j; (void)k;\n";
         Body body(p, l, none, r.stratum, "                ");
-        std::vector<std::string> v;
-        for (const auto& term : r.terms) v.push_back(body.value(term.coef, Offset{0, 0, 0}));
+        std::vector<Ref> roots;
+        for (const auto& term : r.terms) roots.push_back(term.coef);
+        const std::vector<std::string> v = body.values(roots);
         src << body.code();
         src << "                Scalar* const e = values + base + q * " << K << ";\n";
         for (std::size_t k = 0; k < K; ++k) src << "                e[" << k << "] = " << v[k] << ";\n";
@@ -544,8 +692,8 @@ void write_reduce_kernel(std::ostringstream& src, const Program& p, const Layout
         const Node& n = p.node(r);
         if (n.op == Op::Read) fields.insert(p.accesses()[static_cast<std::size_t>(n.index)].field);
         if (n.op == Op::Scalar) scalars.insert(n.index);
-        if (n.a >= 0) walk(n.a);
-        if (n.b >= 0) walk(n.b);
+        for (Ref c : operands(n))
+            if (c >= 0) walk(c);
     };
     for (const auto& r : s.reductions)
         for (const auto& t : r.terms) walk(t.value);
@@ -569,7 +717,7 @@ void write_reduce_kernel(std::ostringstream& src, const Program& p, const Layout
         src << "        Scalar total = " << identity << ";\n";
         for (std::size_t t = 0; t < r.terms.size(); ++t) {
             const Statement& st = r.terms[t];
-            src << "        { // " << p.print(st.value) << " for p in owned(" << p.field(st.field).name << "["
+            src << "        { // " << p.print(st.value, {}, 48) << " for p in owned(" << p.field(st.field).name << "["
                 << stratum_name(st.stratum) << "])\n";
             src << "            const DeclibBox b = a.box[" << t << "];\n";
             src << "            const int lo0 = b.lo[0], lo1 = b.lo[1], lo2 = b.lo[2];\n";

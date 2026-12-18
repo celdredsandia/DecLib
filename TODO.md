@@ -121,7 +121,14 @@ statements, so forms scaled by pairs, inner products, integrals, sums,
 maxima, minima and numbers lower, with their tangents and adjoints. Still
 node by node: the derivatives of a maximum or minimum in the form it reads
 (a point covector), of a node whose scaled form its scalar also reads, and
-the composed functionals' own values (scalars, not forms). Not
+the composed functionals' own values (scalars, not forms). 5a: the
+extrusion interior product lowers on periodic rectilinear pencils
+(centered, upwind, the WENO family, TENO, adaptive order; sign, tanh and
+algebraic switches; fixed or domain-mean epsilon, the latter a reduction),
+with compiled tangents, adjoints and generated Jacobian assembly. Still
+node by node: block, directional and sector stencils, the limiters, MP5,
+PPM, THINC-BVD, face bounds, mixing ratios, reference states, mapped and
+irregular grids, walls, adaptive TENO cutoffs (5b to 5d). Not
 lowered yet: the boundary-space nodes
 (`with_boundary_values`, `with_natural_values`, `impose_inflow`) and
 exterior values, which their consumers (the interior products, step 5)

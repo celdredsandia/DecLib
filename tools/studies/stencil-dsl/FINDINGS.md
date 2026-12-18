@@ -270,3 +270,38 @@ absolute times are noisy):
   steps and one launch for the independent reductions of a step are
   scheduling questions for step 6.
 
+## Extrusions on pencils (step 5a)
+
+The extrusion interior product i_X h in the derivative benchmark
+(`results-step5a.txt`, Release build, one thread, 2D N = 128, periodic;
+times in ms, the derivative columns of the results file converted from
+multiples of each row's evaluation):
+
+| scheme | evaluation, node / compiled | tangent | adjoint | Jacobian assembly |
+|---|---|---|---|---|
+| centered | 11.0 / 0.09 | 22.7 / 0.13 | 23.1 / 0.18 | 34.9 / 14.5 |
+| centered, order 4 | 21.5 / 0.56 | 44.2 / 0.74 | 45.4 / 1.13 | 105 / 44.3 |
+| upwind | 12.2 / 0.16 | 27.5 / 0.16 | 26.3 / 0.21 | 34.8 / 12.6 |
+| WENO5-Z | 16.0 / 0.86 | 47.3 / 2.6 | 46.7 / 30.8 | 60.9 / 26.6 |
+| TENO5 | 15.1 / 2.0 | 50.7 / 2.7 | 57.4 / 32.0 | 96.7 / 28.7 |
+| d i_X h, WENO5-Z, X fixed | 16.4 / 1.7 | 34.4 / 4.0 | 30.3 / 29.9 | 44.4 / 17.3 |
+
+- Evaluation is 7 to 120 times faster: the node-by-node kernel is general
+  (stencil plans, per-face loops over candidates, run-time scheme
+  switches), the generated one is the scheme's arithmetic at constant
+  offsets. The reconstructions are the kernel's own templates evaluated on
+  an IR number type, so the generated code performs the same operations.
+- The compiled tangents cost 1 to 3 evaluations. The gather-form adjoints
+  of the WENO and TENO schemes cost 15 to 36 evaluations (still as fast as
+  node by node or faster): each output value recomputes the
+  reconstructions of every face whose stencil reads it.
+  Buffering the face weights and values between two kernels (G.2) is what
+  removes that; it is the largest gain left for step 6. The same
+  recomputation makes the 3D adjoint in X of WENO-Z5 with sixth-order
+  velocities 570 000 DAG nodes (a ten-minute compile), so derivative steps
+  over 150 000 nodes stay the node's own for now.
+- Generated Jacobian assembly is 2 to 3.5 times faster; the assembly of
+  the adjoint graph's Jacobian (the last column of the results) takes
+  about as long as node by node for the nonlinear schemes (4.7 against
+  5.3 s for WENO5-Z), for the same recomputation.
+

@@ -1116,6 +1116,7 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
     if (&vector_space_->manifold() != &M) throw TypeError("InteriorProduct: spaces on different manifolds");
     detail::require_domain_space(*vector_space_, "InteriorProduct");
     detail::require_domain_space(*form_space_, "InteriorProduct");
+    walls_ = detail::has_data_cells(*form_space_);
     const int n = M.dimension();
     representation_ = representation_of(vector_space_->type(), n);
     const VectorRepresentation rep = representation_;
@@ -1884,6 +1885,13 @@ void InteriorProduct::apply(const Form& X, const Form& alpha, Form& out) const
         reference_kernel_->apply(X, faces_ ? *faces_->unit() : *reference_.form, *shift_);
     if (faces_) DECLIB_PETSC(VecPointwiseMult(shift_->global_vec(), shift_->global_vec(), faces_->get().global_vec()));
     out.axpy(1, *shift_);
+}
+
+bool InteriorProduct::lower(ir::NodeBuilder& b) const
+{
+    if (!kernel_ || reference_.form || mixing_ratio_.carrier) return false;
+    std::string why;
+    return kernel_->lower(b, why);
 }
 
 std::string InteriorProduct::name() const

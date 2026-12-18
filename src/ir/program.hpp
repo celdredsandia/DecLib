@@ -107,7 +107,9 @@ enum class Op : std::uint8_t {
     Binary,      // PointwiseBinary `index` (Power, Atan2, Min, Max) of a and b
     Guard,       // a where the point p + offset of guard `index` lies in the domain of its stratum, else 0
     StopGradient, // a, with derivative zero (the Approximate and Frozen rules)
-    Table        // entry `index` of Program::table_accesses(): a coefficient of a one-dimensional table
+    Table,       // entry `index` of Program::table_accesses(): a coefficient of a one-dimensional table
+    Select       // a where the condition (the node `index`) is >= 0, else b; only the branch taken is
+                 // evaluated, and the derivative is that of the branch (the condition is piecewise constant)
 };
 
 // The condition of a Guard: the point p + offset is one of the elements of
@@ -161,6 +163,12 @@ struct Node {
     int index = 0;
     Scalar value = 0;
 };
+
+// The operands of a node (-1 where it has fewer): a, b and the condition of a Select.
+inline std::array<Ref, 3> operands(const Node& n)
+{
+    return {n.a, n.b, n.op == Op::Select ? static_cast<Ref>(n.index) : Ref(-1)};
+}
 
 // A box of element indices relative to the rank's part of the grid.
 struct Region {
@@ -310,6 +318,8 @@ public:
     Ref guard(Ref a, int field, unsigned stratum, Offset offset, unsigned axes = 7);
     // a, whose derivative is zero.
     Ref stop_gradient(Ref a);
+    // cond >= 0 ? a : b (Op::Select).
+    Ref select(Ref cond, Ref a, Ref b);
     // A table along `axis` (Table); the same values give the same table.
     int add_table(int axis, int width, bool periodic, std::vector<Scalar> values, std::string what);
     // Entry `slot` of table `t` at the point's index along its axis plus `shift`.
@@ -352,7 +362,11 @@ public:
     [[nodiscard]] std::string print() const;
 
     // The text of expression r, with the names in `lets` for the nodes bound to them.
-    [[nodiscard]] std::string print(Ref r, const std::map<Ref, std::string>& lets = {}) const;
+    // With a limit, at most that many nodes are spelled out and the rest
+    // prints as "..." (comments in generated code: an unnamed DAG prints as a
+    // tree, exponentially long for the deep expressions of the extrusion).
+    [[nodiscard]] std::string print(Ref r, const std::map<Ref, std::string>& lets = {},
+                                    std::size_t limit = 0) const;
 
 private:
     Ref intern(Node n);

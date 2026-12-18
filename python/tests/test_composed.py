@@ -271,6 +271,35 @@ def test_compiled_scalings():
     assert "node by node" not in Ct.explain(), Ct.explain()
 
 
+def test_compiled_extrusions():
+    # The extrusion interior product on periodic pencils (WENO5 with the
+    # domain-mean epsilon as a reduction, the upwind side as a branch) runs
+    # generated kernels, and so do its tangent and adjoint operators, which
+    # match the node's own (piecewise: the derivative of the active branch).
+    M = manifold(2, 10, stencil_width=5)  # five cells per rank on 4 ranks
+    XS = M.space(1, dl.Orientation.TWISTED)
+    V = M.space(2, dl.Orientation.TWISTED)
+    ip = dl.InteriorProduct(XS, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5, velocity_order=4))
+    X, h = dl.Expr.argument(XS, "X"), dl.Expr.argument(V, "h")
+    y = ip(X, h)
+    C = dl.ComposedOperator(y, [X, h], "compiled", evaluation="compiled")
+    R = dl.ComposedOperator(y, [X, h], "pernode", evaluation="pernode")
+    fX, fh = random_form(XS, 3), positive_form(V, 4)
+    assert max_diff(C(fX, fh), R(fX, fh)) < 1e-12 * (1 + R(fX, fh).norm("max"))
+    assert "node by node" not in C.explain(), C.explain()
+    piecewise = dl.Linearization.PIECEWISE
+    dX, dh, w = random_form(XS, 5), random_form(V, 6), random_form(ip.range, 7)
+    Ct, Rt = C.tangent_operator(kind=piecewise), R.tangent_operator(kind=piecewise)
+    t = Rt(fX, fh, dX, dh)
+    assert max_diff(Ct(fX, fh, dX, dh), t) < 1e-11 * (1 + t.norm("max"))
+    assert "node by node" not in Ct.explain(), Ct.explain()
+    Ca, Ra = C.adjoint_operator(kind=piecewise), R.adjoint_operator(kind=piecewise)
+    p, q = Ca(fX, fh, w), Ra(fX, fh, w)
+    for i in range(2):
+        assert max_diff(p[i], q[i]) < 1e-11 * (1 + q[i].norm("max")), i
+    assert "node by node" not in Ca.explain(), Ca.explain()
+
+
 def test_compiled_assembly():
     # A compiled operator assembles its Jacobians with a generated kernel
     # that writes the matrix values in place; the matrices match the

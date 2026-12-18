@@ -47,7 +47,10 @@ The scalar DAG
    than :math:`\pm 1`, so that changing one does not change the program),
    accesses, arithmetic, the functions of
    :cpp:enum:`declib::PointwiseFunction`, constant powers and the binary
-   functions of :cpp:enum:`declib::PointwiseBinary`. The DAG is
+   functions of :cpp:enum:`declib::PointwiseBinary`, and selects
+   (``select(c >= 0, a, b)``: :math:`a` where :math:`c \ge 0`, else
+   :math:`b`, for the branches of the reconstructions, see `Extrusions`_).
+   The DAG is
    hash-consed: building an expression that exists returns the existing
    node. The builder applies only simplifications that are exact in
    floating point (:math:`1 x = x`, :math:`(-1) x = -x`,
@@ -179,6 +182,13 @@ What is lowered
   that ``with_essential_values()`` and ``constrained_residual()`` build on),
   see `Regions at walls`_.
 
+- :cpp:class:`declib::InteriorProduct` with an
+  :cpp:class:`declib::ExtrusionScheme` on periodic rectilinear axes, with
+  the pencil reconstructions: centered, upwind, the WENO family (JS, Z and
+  Z+ weights at orders 3, 5 and 7, WENO-CU6), TENO of orders 5, 6 and 8,
+  the adaptive-order schemes, with the sign, tanh and algebraic upwind
+  switches and a fixed or domain-mean epsilon, see `Extrusions`_.
+
 - A form scaled by a scalar of forms (``ScalarExpr * Expr``): pairs, inner
   products (the mass lowered inline), integrals, sums, maxima and minima of
   the coefficients and the numbers of a :cpp:class:`declib::GlobalSpace`,
@@ -268,6 +278,56 @@ derivatives. The derivative of a maximum or a minimum in the form it reads
 is a point covector, not a stencil, and stays the node's own, as do the
 derivatives of a node whose scaled form is also read by its scalar.
 
+Extrusions
+----------
+
+The extrusion interior product reconstructs the form at each face from the
+cells upwind of it, with weights that depend on the values. Its lowering
+does not restate the schemes: the reconstructions of the kernel
+(``src/stag/interior.cpp``) are templates in their number type, the same
+code that the dual-number Jacobians instantiate, and the lowering
+instantiates them once more with a number whose operations build the
+scalar DAG (``LNum``), at a symbolic cell. Constants fold as they are
+built, so the program performs the kernel's operations on the values and
+none on the constants. Each face value is the kernel's
+:math:`t \sum_r c_r a_r`, the coefficients :math:`c_r` from the
+velocities interpolated to the face (``plan_layout``, the products of the
+velocity and form stencils) and the reconstructions :math:`a_r` of the
+form's densities :math:`v = A / |c|` on either side.
+
+The comparisons of the schemes (the upwind side, TENO's cutoff, a zero
+smoothness indicator) are selects. A select's derivative is the select of
+the derivatives of its branches, the derivative of the branch that is
+taken: these derivatives are piecewise (``Linearization::Piecewise``), as
+the kernel's own. The tanh and algebraic switches blend the two sides
+smoothly and need no select.
+
+The domain-mean epsilon of the WENO weights, :math:`\varepsilon\, \overline{(v_q
+- v_p)^2}` over neighbouring pairs of cells, is a reduction (see `Scalings by
+reductions`_): a sum over the owned cells of each direction, divided by the
+global number of pairs, that the step computes before its statements and
+that its tangent and adjoint follow, so the chain rule through the epsilon
+is part of the derivative statements. A fixed epsilon is a constant.
+
+Generated kernels emit a select as a branch, ``if (c >= 0) { ... } else {
+... }``, each value computed in the innermost branch that all its uses share,
+so a value that both sides read is computed once before the branch and a
+value of one side only when that side is taken. The gather-form adjoint of
+an extrusion reads up to twice the forward reach: with WENO-Z5 and
+sixth-order velocities, or TENO6, five cells, so on grids with four ghost
+layers the adjoint step stays node by node (``reads_fit``). The gather form
+also recomputes the forward expression at every point that reads a value:
+in 3D with sixth-order velocities (whose product corrections widen the
+stencil across the face) the adjoint in the velocity is over half a million
+nodes, a kernel that takes over ten minutes to compile. A derivative step
+of more than ``ir::max_derivative_nodes`` (150,000) stays the node's own,
+until values are buffered between kernels.
+
+Still opaque: block, directional and sector reconstructions, the limiters,
+MP5, PPM, THINC-BVD, face bounds, mixing ratios and reference states,
+mapped and irregular grids, walls and their exterior values, and TENO with
+an adaptive cutoff.
+
 Regions at walls
 ----------------
 
@@ -340,7 +400,11 @@ component, value)`` writes one statement; write one for every stratum and
 component of the output. An operator that cannot lower in a configuration
 returns false before it writes anything and stays opaque.
 ``ir::lower_stencil``, ``ir::lower_unary`` and ``ir::lower_binary`` lower
-the stencil engine and the pointwise maps; use them where they fit.
+the stencil engine and the pointwise maps; use them where they fit. A
+kernel whose formulas are templates in their number type (as the
+dual-number Jacobians need) lowers by instantiating them with a number type
+that builds the DAG, as the extrusion does (see `Extrusions`_); comparisons
+then go through select helpers rather than ``?:``.
 
 Write the expression in the order of operations of the operator's kernel:
 the tests compare to round-off, and an order that differs only by

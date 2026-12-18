@@ -1014,7 +1014,7 @@ TEST(Kernels, ScalingsByReductionsRunGeneratedKernels)
             for (std::size_t i = 0; i < pairs.size(); ++i) {
                 const auto& [Cd, Rd] = pairs[i];
                 const ir::Program pd = ir::lower(*Cd, false);
-                EXPECT_EQ(pd.opaque_steps(), 0) << what << "\n" << pd.print();
+                EXPECT_EQ(pd.opaque_steps(), 0) << what << "\n" << Cd->explain();
                 expect_same(Cd, Rd, dargs[i], static_cast<int>(pd.steps().size()),
                             what + (i ? ", adjoint" : ", tangent"));
             }
@@ -1022,6 +1022,127 @@ TEST(Kernels, ScalingsByReductionsRunGeneratedKernels)
             const auto CM = compiled({max_of(a) * x}, {a, x}, "maximum");
             EXPECT_EQ(ir::lower(*CM->tangent_operator(), false).opaque_steps(), 1) << what;
         }
+}
+
+TEST(Kernels, ExtrusionsRunGeneratedKernels)
+{
+    // The extrusion interior product on periodic pencils as generated
+    // kernels: the upwind side and the TENO cutoff as branches, the
+    // domain-mean epsilon as a reduce kernel. Then the tangent and adjoint
+    // operators of i_X alpha in both arguments, every step compiled, against
+    // the node's exact (dual-number) derivatives: on n-forms with the chain
+    // rule through the domain-mean epsilon, on 1-forms with a fixed epsilon;
+    // and the generated assembly of the Jacobian in the form (fixed epsilon:
+    // with a reduction the assembly stays the products').
+    struct Case {
+        std::string name;
+        ExtrusionOptions o;
+    };
+    std::vector<Case> cases;
+    {
+        ExtrusionOptions o;
+        o.reconstruction = Reconstruction::WENO5;
+        o.velocity_order = 4;
+        cases.push_back({"weno5", o});
+        o.upwind_switch = UpwindSwitch::Tanh;
+        o.switch_width = 0.3;
+        cases.push_back({"weno5 tanh", o});
+    }
+    {
+        ExtrusionOptions o;
+        o.reconstruction = Reconstruction::WENO;
+        o.recon.order = 5;
+        o.recon.weights = WenoWeights::Z;
+        o.recon.epsilon_scale = EpsilonScale::Fixed;
+        o.velocity_order = 6;
+        cases.push_back({"weno-z5 fixed", o});
+        o.reconstruction = Reconstruction::TENO;
+        o.recon.order = 6;
+        o.velocity_order = 2;
+        cases.push_back({"teno6 fixed", o});
+    }
+    {
+        ExtrusionOptions o;
+        o.reconstruction = Reconstruction::AdaptiveOrder;
+        o.recon.adaptive = AdaptiveOrderScheme::CentralWenoZ;
+        cases.push_back({"cweno-z", o});
+        ExtrusionOptions c;
+        c.centered_order = 4;
+        c.velocity_order = 4;
+        cases.push_back({"centered 4", c});
+    }
+    // Five ghost layers: the gather-form adjoint reads up to twice the
+    // forward reach, five cells for WENO-Z5 with sixth-order velocities and
+    // for TENO6 (with four the adjoint step stays node by node).
+    for (int n = 1; n <= 3; ++n) {
+        const PetscInt N = n == 1 ? 24 : 10; // at least five cells per rank on 4 ranks
+        const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {true, true, true},
+                                               GridMapping::straight_on_primal(), 5);
+        const auto XS = M->space(n - 1, Orientation::Twisted);
+        const auto Vn = M->space(n, Orientation::Twisted), V1 = M->space(1, Orientation::Straight);
+        const Form X = argument_form(XS, 0.4), an = positive_form(Vn), a1 = argument_form(V1, 0.2);
+        const Form dX = test::random_form(XS), dn = test::random_form(Vn), d1 = test::random_form(V1);
+        for (const auto& c : cases) {
+            const std::string what = std::to_string(n) + "D, " + c.name;
+            const auto scheme = ExtrusionScheme::create(c.o);
+            const auto In = InteriorProduct::create(XS, Vn, scheme), I1 = InteriorProduct::create(XS, V1, scheme);
+            const Expr x = Expr::argument(XS, "X"), en = Expr::argument(Vn, "a"), e1 = Expr::argument(V1, "b");
+            if (n == 3 && c.name == "weno-z5 fixed") {
+                // Over ir::max_derivative_nodes: the gather form of the
+                // sixth-order velocities' products in 3D stays the node's
+                // (checked on the program, nothing compiled).
+                const auto Cd = compiled({(*I1)(x, e1)}, {x, e1}, "extrusion")
+                                    ->adjoint_operator({}, Linearization::Piecewise);
+                EXPECT_GE(ir::lower(*Cd, false).opaque_steps(), 1) << what;
+                continue;
+            }
+            // In 3D only WENO5 compiles: every scheme's kernels compile in
+            // 1D and 2D, and a 3D kernel of a wide scheme takes up to a minute.
+            if (n == 3 && c.name != "weno5") continue;
+            const std::vector<Expr> outs{(*In)(x, en), (*I1)(x, e1)};
+            const auto C = compiled(outs, {x, en, e1}, "extrusions");
+            const auto R = per_node(outs, {x, en, e1}, "extrusions");
+            const ir::Program pc = ir::lower(*C, false);
+            EXPECT_EQ(pc.opaque_steps(), 0) << what << "\n" << pc.print();
+            expect_same(C, R, {&X, &an, &a1}, static_cast<int>(pc.steps().size()), what);
+
+            // Derivatives where the node's are exact or of the active branch.
+            const bool fixed = c.o.recon.epsilon_scale == EpsilonScale::Fixed ||
+                               c.o.reconstruction == Reconstruction::Centered;
+            const auto& I = fixed ? I1 : In;
+            const auto& e = fixed ? e1 : en;
+            const Form& a = fixed ? a1 : an;
+            const Form& da = fixed ? d1 : dn;
+            const std::vector<Expr> ys{(*I)(x, e)};
+            const auto CD = compiled(ys, {x, e}, "extrusion");
+            const auto RD = per_node(ys, {x, e}, "extrusion");
+            const Form w = test::random_form(I->range());
+            const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
+                {CD->tangent_operator({}, Linearization::Piecewise), RD->tangent_operator({}, Linearization::Piecewise)},
+                {CD->adjoint_operator({}, Linearization::Piecewise), RD->adjoint_operator({}, Linearization::Piecewise)}};
+            const std::vector<std::vector<const Form*>> dargs{{&X, &a, &dX, &da}, {&X, &a, &w}};
+            for (std::size_t i = 0; i < pairs.size(); ++i) {
+                const auto& [Cd, Rd] = pairs[i];
+                const ir::Program pd = ir::lower(*Cd, false);
+                EXPECT_EQ(pd.opaque_steps(), 0) << what << "\n" << pd.print();
+                expect_same(Cd, Rd, dargs[i], static_cast<int>(pd.steps().size()),
+                            what + (i ? ", adjoint" : ", tangent"));
+            }
+            if (fixed) {
+                // The Jacobian in the form, X a constant of the graph.
+                const Expr xc = Expr::constant(X.copy(), "X0");
+                const auto CJ = compiled({(*I)(xc, e)}, {e}, "extrusion in the form");
+                const auto RJ = per_node({(*I)(xc, e)}, {e}, "extrusion in the form");
+                const long before = ir::generated_assemblies();
+                Mat A = CJ->jacobian(a, Linearization::Piecewise)->assemble(MATAIJ);
+                EXPECT_EQ(ir::generated_assemblies() - before, 1) << what << ", Jacobian";
+                Mat B = RJ->jacobian(a, Linearization::Piecewise)->assemble(MATAIJ);
+                expect_same_matrix(A, B, what + ", Jacobian");
+                MatDestroy(&A);
+                MatDestroy(&B);
+            }
+        }
+    }
 }
 
 TEST(Kernels, GeneratedAssemblyMatchesTheProducts)

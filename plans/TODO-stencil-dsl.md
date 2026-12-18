@@ -364,6 +364,51 @@ Progress (section M):
   `IR.ScalingsByReductionsMatchTheNodeByNodeEvaluation`, the golden
   program `reductions_1d`, `Kernels.ScalingsByReductionsRunGeneratedKernels`,
   `test_compiled_scalings`.
+- Step 5 split into five pull requests by family (Chris, 2026-12-18):
+  5a the pencil reconstructions (centered, upwind, the WENO family, TENO,
+  adaptive order) and the domain-mean epsilon as a reduction; 5b the
+  limiters, MP5, PPM, THINC-BVD, face bounds, mixing ratios and reference
+  states; 5c block, directional and sector reconstructions through the loop
+  node of E.3; 5d the frozen extrusion node, the Lie derivatives and their
+  composites, the boundary data nodes (`with_boundary_values`,
+  `with_natural_values`, `impose_inflow`, exterior values) and the
+  extrusion at walls; 5e `TriskQ`, `MassFluxRatio` (closures as graph
+  nodes first) and the measurements for N.6 (the default evaluation,
+  decided at the end of step 5).
+- 5a: a select in the scalar DAG (`Op::Select`, `select(c >= 0, a, b)`;
+  its tangent is the select of the branches' tangents, piecewise). The
+  extrusion lowers on periodic rectilinear pencils by instantiating the
+  kernel's own templated reconstructions (`recon_side_*`,
+  `recon_centered_high`) with a number type that builds the DAG (`LNum` in
+  `src/stag/interior.cpp`, constants folded), so no scheme is restated;
+  comparisons go through select helpers (`ad::below`, `ad::positive`,
+  `ad::is_zero`). Face values: the plan's coefficients (velocities at the
+  face times the product corrections) times the reconstructions of the
+  densities; the sign switch is a select, tanh and algebraic switches a
+  blend. The domain-mean epsilon is a sum reduction over each direction's
+  neighbour pairs, so its chain rule is in the derivative statements.
+  Generated kernels emit selects as branches, each value in the innermost
+  branch its uses share (a first version recomputed shared values in each
+  branch: adjoint kernels of 0.5 to 1 GB of source); comments in the
+  generated source print at most 48 nodes of an expression (unnamed, the
+  DAG printed as a tree: 0.3 to 0.7 GB). The gather adjoint reads twice the
+  forward reach: five ghost layers for WENO-Z5 with sixth-order velocities
+  and for TENO6 (else the adjoint step stays node by node). A derivative
+  step over `ir::max_derivative_nodes` (150,000) stays the node's own: the
+  3D adjoint in X of WENO-Z5 with sixth-order velocities is 570,000 nodes
+  (over ten minutes to compile; 2D: 44,000 nodes, 36 s). Buffering the
+  face values (G.2, step 6) is what makes it small. Still opaque
+  (5b to 5d): blocks, limiters, MP5, PPM, THINC-BVD, bounds, ratios,
+  references, mapped and irregular grids, walls, adaptive TENO cutoffs.
+  Tests: `IR.ExtrusionsMatchTheNodeByNodeEvaluation` (25 schemes, 1D to
+  3D, both orientations), `Kernels.ExtrusionsRunGeneratedKernels`
+  (evaluation, tangents, adjoints, generated Jacobian assembly),
+  `test_compiled_extrusions`. Measured (`results-step5a.txt`, FINDINGS):
+  evaluation 7 to 120 times faster than node by node (WENO5-Z 16 -> 0.86
+  ms, 2D N = 128), tangents 1 to 3 evaluations, Jacobian assembly 2 to 3.5
+  times faster; the gather adjoints of WENO/TENO cost 15 to 36 evaluations
+  (about as fast as node by node), the recomputation that buffering (G.2,
+  step 6) removes.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

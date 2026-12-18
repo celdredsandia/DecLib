@@ -383,6 +383,14 @@ Ref Program::stop_gradient(Ref a)
     return intern(Node{Op::StopGradient, a, -1, 0, 0});
 }
 
+Ref Program::select(Ref cond, Ref a, Ref b)
+{
+    if (a == b) return a;
+    const Node& c = node(cond);
+    if (c.op == Op::Constant) return PetscRealPart(c.value) >= 0 ? a : b;
+    return intern(Node{Op::Select, a, b, cond, 0});
+}
+
 Ref Program::binary(PointwiseBinary op, Ref a, Ref b)
 {
     switch (op) {
@@ -432,10 +440,12 @@ int Program::lowered_steps() const
 
 int Program::opaque_steps() const { return static_cast<int>(steps_.size()) - lowered_steps(); }
 
-std::string Program::print(Ref r, const std::map<Ref, std::string>& lets) const
+std::string Program::print(Ref r, const std::map<Ref, std::string>& lets, std::size_t limit) const
 {
+    std::size_t spelled = 0;
     std::function<std::string(Ref, int)> text = [&](Ref k, int outer) -> std::string {
         if (auto it = lets.find(k); it != lets.end()) return it->second;
+        if (limit && spelled++ >= limit) return "...";
         const Node& n = node(k);
         std::string s;
         switch (n.op) {
@@ -468,6 +478,9 @@ std::string Program::print(Ref r, const std::map<Ref, std::string>& lets) const
             break;
         }
         case Op::StopGradient: s = "stop_gradient(" + text(n.a, 0) + ")"; break;
+        case Op::Select:
+            s = "select(" + text(n.index, 0) + " >= 0, " + text(n.a, 0) + ", " + text(n.b, 0) + ")";
+            break;
         case Op::Table: {
             const TableAccess& a = table_accesses_[static_cast<std::size_t>(n.index)];
             const Table& t = tables_[static_cast<std::size_t>(a.table)];
@@ -531,14 +544,10 @@ std::string Program::print() const
         std::set<Ref> seen;
         std::function<void(Ref)> walk = [&](Ref k) {
             if (!seen.insert(k).second) return;
-            const Node& n = node(k);
-            if (n.a >= 0) {
-                ++uses[n.a];
-                walk(n.a);
-            }
-            if (n.b >= 0) {
-                ++uses[n.b];
-                walk(n.b);
+            for (Ref c : operands(node(k))) {
+                if (c < 0) continue;
+                ++uses[c];
+                walk(c);
             }
             order.push_back(k);
         };

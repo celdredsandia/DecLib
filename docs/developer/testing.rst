@@ -936,7 +936,12 @@ cores, so entries running side by side would share them.
    (lowered on the periodic grids, opaque with walls). Forms scaled by
    pairs, inner products, integrals, sums, maxima, minima, the numbers of a
    GlobalSpace and their arithmetic, for every degree and orientation in
-   1D–3D on grids of every kind, with no opaque step. The tangent and gather-form adjoint
+   1D–3D on grids of every kind, with no opaque step. Extrusion interior
+   products with 25 pencil schemes (centered of orders 2–6, upwind, WENO3,
+   WENO5, the JS, Z and Z+ weights at orders 3–7, WENO-CU6, TENO 5, 6 and 8
+   with sharp and smooth cutoffs, WENO-AO, CWENO-Z, the tanh and algebraic
+   switches, a two-component fiber) on periodic grids in 1D–3D, every
+   degree and orientation, with no opaque step. The tangent and gather-form adjoint
    statements (``src/ir/derivative.hpp``) of one expression of two
    arguments with every built-in function and binary operation, on 0- and
    :math:`n`-forms in 1D–3D, periodic and bounded, against the
@@ -1010,7 +1015,15 @@ cores, so entries running side by side would share them.
    generated kernels. Scalings by reductions in 1D–3D, periodic and
    bounded (reduce kernels summed over the ranks), and their tangent and
    adjoint operators with every step compiled; the tangent of a maximum of
-   the differentiated form stays the node's own.
+   the differentiated form stays the node's own. Extrusions on periodic
+   pencils in 1D and 2D (WENO5 with the domain-mean epsilon and with a
+   tanh switch, WENO-Z5 and TENO6 with a fixed epsilon, CWENO-Z, centered
+   of order 4) and in 3D (WENO5): every step a kernel, the tangent and adjoint operators
+   compiled and matching the node's piecewise derivatives (five ghost
+   layers, which the widest gather adjoints read; in 3D the adjoint of
+   WENO-Z5 with sixth-order velocities is over the size limit and stays the
+   node's own, checked on its program), and the Jacobian in the
+   form assembled by a generated kernel where the epsilon is fixed.
    Generated assembly: the matrices and transposes of :math:`Lu + 2u`
    (``as_linear()``), of :math:`(La)\,b` with either argument frozen, of the
    Jacobian of :math:`Lu + u^3 + e^u u` and of the Jacobian of its adjoint
