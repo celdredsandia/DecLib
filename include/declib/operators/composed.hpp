@@ -404,6 +404,14 @@ public:
         (void)b;
         return false;
     }
+    // Whether the transpose of the derivative in input s is lowered (the
+    // gather form of the statements' adjoint); false keeps it an opaque
+    // call where the node's own transpose is cheaper.
+    [[nodiscard]] virtual bool lowers_adjoint(int s) const
+    {
+        (void)s;
+        return true;
+    }
     /// @endcond
 };
 

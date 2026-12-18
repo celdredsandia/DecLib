@@ -104,11 +104,19 @@ struct DeclibBox {
     int hi[3];
 };
 
+struct DeclibTable {
+    const Scalar* v;
+    int count;
+    int width;
+    int periodic;
+};
+
 struct DeclibArgs {
     const DeclibIn* in;
     const DeclibOut* out;
     const DeclibBox* box;
     const Scalar* scalars;
+    const DeclibTable* tables;
     int N[3];
     int tile[2];
 };
@@ -118,6 +126,17 @@ struct DeclibFill {
     Scalar* v;
     const long* base;
 };
+
+KOKKOS_INLINE_FUNCTION Scalar declib_table(const DeclibTable& t, int i, int slot)
+{
+    if (t.periodic) {
+        i %= t.count;
+        if (i < 0) i += t.count;
+    } else if (i < 0 || i >= t.count) {
+        return Scalar(0);
+    }
+    return t.v[i * t.width + slot];
+}
 
 KOKKOS_INLINE_FUNCTION unsigned declib_extra(const DeclibOut& o, int i, int j, int k)
 {
@@ -224,6 +243,16 @@ public:
             const std::string inner = value(n.a, shift);
             return memo_.emplace(key, inner).first->second;
         }
+        case Op::Table: {
+            static const char* idx[3] = {"i", "j", "k"};
+            const TableAccess& a = p_.table_accesses()[static_cast<std::size_t>(n.index)];
+            const auto ax = static_cast<std::size_t>(p_.tables()[static_cast<std::size_t>(a.table)].axis);
+            const int off = a.shift + shift[ax];
+            e = "declib_table(T" + std::to_string(a.table) + ", " + idx[ax] +
+                (off > 0 ? " + " + std::to_string(off) : off < 0 ? " - " + std::to_string(-off) : "") + ", " +
+                std::to_string(a.slot) + ")";
+            break;
+        }
         }
         const std::string name = "v" + std::to_string(count_++);
         code_ << indent_ << "const Scalar " << name << " = " << e << ";\n";
@@ -325,6 +354,8 @@ void write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
     src << "    const DeclibArgs a = *static_cast<const DeclibArgs*>(args);\n";
     for (int f : fields) src << "    const DeclibIn f" << f << " = a.in[" << f << "];\n";
     for (int k : scalars) src << "    const Scalar s" << k << " = a.scalars[" << k << "];\n";
+    for (std::size_t t = 0; t < p.tables().size(); ++t)
+        src << "    const DeclibTable T" << t << " = a.tables[" << t << "];\n    (void)T" << t << ";\n";
     for (std::size_t t = 0; t < statements.size(); ++t) {
         const Statement& st = *statements[t];
         const Field& out = p.field(st.field);
@@ -460,6 +491,8 @@ void write_fill_kernel(std::ostringstream& src, const Program& p, const Layouts&
     src << "    const DeclibArgs a = fa.a;\n";
     for (int f : fields) src << "    const DeclibIn f" << f << " = a.in[" << f << "];\n";
     for (int k : scalars) src << "    const Scalar s" << k << " = a.scalars[" << k << "];\n";
+    for (std::size_t t = 0; t < p.tables().size(); ++t)
+        src << "    const DeclibTable T" << t << " = a.tables[" << t << "];\n    (void)T" << t << ";\n";
     src << "    Scalar* const values = fa.v;\n";
     for (std::size_t t = 0; t < p.fill().size(); ++t) {
         const FillRow& r = p.fill()[t];

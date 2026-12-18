@@ -281,6 +281,38 @@ Progress (section M):
   node (`LocalDerivative::lower` refuses data), and the frozen-argument
   wedges as linear nodes (`FixedArgument`, from a wedge's `fix_left()`
   or `fix_right()`) are not lowered.
+- 4c: tables (`ir::Table`, the "table" fields of E.1): `width` values per
+  global element index along one axis (wrapped on periodic axes, zero
+  beyond the ends elsewhere), read as `T0[slot](p+x)`; constants for the
+  derivatives, shifted with their expressions; kernel interface version 7
+  (`DeclibArgs::tables`, copied to the device once per compiled program).
+  The high-order star applied forward (`Pam`, `Full`, `Sbp` with the
+  closures of bounded and shifted axes) lowers through
+  `HighOrderStar::lower`: the tensor-product sum with the per-axis factors
+  as tables, each term guarded where it reaches beyond a wall (weight zero
+  there, and the measures may be zero). `MaterialHodgeStar` and
+  `material_mass` lower on rectilinear geometries: the base star's rows
+  times the averaged weight written from the coefficient's samples (per
+  axis the points of the pair's cell or of its two half cells, their
+  quadrature weights and interpolation coordinates as tables, the half
+  cells beyond a wall guarded; tensor products for the point, arithmetic,
+  harmonic and layered averages, reciprocals), so the derivatives in the
+  coefficient come from the statements. Left opaque: the Sbp star of a
+  mapped geometry (assembled), the material star on mapped geometries
+  (each sample carries the map's volume factor, not separable; a
+  per-sample coefficient field would do it), the Krylov inverses (step 7).
+  The compiled material star does not check that the coefficient is
+  positive (the node-by-node one throws). Its adjoint in the coefficient
+  stays the node's own (`NaryOperator::lowers_adjoint`): the gather form
+  recomputed each pair's weight gradient per sample and measured 2.5x
+  slower. Measured (`results-step4c.txt`, FINDINGS): the high-order star
+  evaluates 3x faster compiled, the cups 12-17x, the material star 1.4x.
+  Tests: `IR.HighOrderStarsMatchTheNodeByNodeEvaluation`,
+  `IR.MaterialStarsMatchTheNodeByNodeEvaluation`,
+  `Kernels.HighOrderStarsRunGeneratedKernels`,
+  `Kernels.MaterialStarsRunGeneratedKernels`,
+  `test_compiled_high_order_and_material_stars`; the derivative benchmark
+  has a high-order star row.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

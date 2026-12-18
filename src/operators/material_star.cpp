@@ -6,7 +6,10 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <functional>
+#include <map>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "declib/core/error.hpp"
@@ -19,6 +22,7 @@
 #include "declib/stag/orientation.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "detail/petsc.hpp"
+#include "ir/builder.hpp"
 #include "stag/reference_grid.hpp"
 #include "stag/stencil.hpp"
 
@@ -657,6 +661,223 @@ private:
 
 } // namespace
 
+// --- Lowering (the stencil representation, src/ir/) --------------------------------------------------------
+
+// The weight of the pairs of each stratum of `range` as an expression of the coefficient (field c of the
+// program), from the same samples as build_rules(): per axis, the sample points of the pair's cell (a cell
+// axis of the stratum) or of the two half cells next to its vertex (a vertex axis), with their quadrature
+// weights and interpolation coordinates as tables indexed by the element index; the samples are their
+// tensor products. A half cell beyond a wall is guarded (its samples count nothing, as the rules leave them
+// out). Rectilinear geometries only (no volume factor of a map). Per range stratum: the weight.
+template <int Dim>
+bool lower_weights(ir::Program& p, int c, int guard_field, const FormSpace& range, const FormSpace& coefficient,
+                   const MaterialOptions& options, Complex straight_host, bool reciprocal,
+                   std::map<unsigned, ir::Ref>& weight)
+{
+    const auto* geo = dynamic_cast<const stag::RectilinearGeometry<Dim>*>(&range.manifold().geometry());
+    const auto* rs = dynamic_cast<const stag::FormSpace<Dim>*>(&range);
+    if (!geo || !rs) return false;
+    std::array<stag::AxisGrid, Dim> axes;
+    for (int a = 0; a < Dim; ++a) axes[a] = geo->axis(a);
+    const bool pwc = coefficient.cells().complex == Complex::Dual;
+    const int ncomp = coefficient.type().bundle.rank();
+    const bool center = options.average == CoefficientAverage::Point && !pwc;
+    const int npts = pwc ? 1 : std::max(1, (options.quadrature.order + 2) / 2);
+    std::vector<double> qx, qw;
+    stag::detail::gauss_legendre(npts, qx, qw);
+    const unsigned all = (1u << Dim) - 1u;
+    static const char* axis_name = "xyz";
+
+    // One sample point along an axis: its cell offset, weight and interpolation coordinate (tables), and
+    // the guard offset of its half cell (0 or -1; none on a cell axis).
+    struct AxisSlot {
+        int cell = 0;
+        ir::Ref w = -1, sx = -1;
+        bool guarded = false;
+    };
+    for (const auto& s : rs->strata()) {
+        const unsigned straight_axes = straight_host == Complex::Primal ? s.axes : stag::complement(s.axes, Dim);
+        const unsigned along =
+            options.series == MaterialSeries::Straight ? straight_axes : stag::complement(straight_axes, Dim);
+        int comp = 0;
+        if (ncomp > 1) {
+            const unsigned m =
+                options.reading == FieldKind::OneForm ? straight_axes : stag::complement(straight_axes, Dim);
+            if (std::popcount(m) != 1) return false;
+            comp = std::countr_zero(m);
+        }
+        std::array<std::vector<AxisSlot>, Dim> slots;
+        for (int ax = 0; ax < Dim; ++ax) {
+            const stag::AxisGrid& ag = axes[ax];
+            const int N = ag.N;
+            const bool cell_axis = (s.axes >> ax) & 1u;
+            const int count = cell_axis || ag.periodic ? N : N + 1;
+            if (center) {
+                // The centre of the pair's cell: its vertex on a vertex axis (the coefficient there, exactly),
+                // the middle of the cell on a cell axis.
+                AxisSlot sl;
+                if (cell_axis) {
+                    std::vector<Scalar> sx(static_cast<std::size_t>(count));
+                    for (int i = 0; i < count; ++i) {
+                        const double lo = ag.vertex(i), hi = ag.vertex(i + 1);
+                        sx[static_cast<std::size_t>(i)] = std::clamp((0.5 * (lo + hi) - lo) / (hi - lo), 0.0, 1.0);
+                    }
+                    sl.sx = p.table(p.add_table(ax, 1, ag.periodic, std::move(sx),
+                                                std::string("material centre along ") + axis_name[ax]),
+                                    0);
+                }
+                slots[static_cast<std::size_t>(ax)].push_back(sl);
+                continue;
+            }
+            // Slots: the npts points of the cell, or of the left then the right half cell.
+            const int halves = cell_axis ? 1 : 2;
+            const int width = halves * npts;
+            std::vector<Scalar> w(static_cast<std::size_t>(count * width), 0), sx(w.size(), 0);
+            for (int i = 0; i < count; ++i)
+                for (int h = 0; h < halves; ++h) {
+                    double lo, hi;
+                    int cell;
+                    if (cell_axis) {
+                        lo = ag.vertex(i);
+                        hi = ag.vertex(i + 1);
+                        cell = i;
+                    } else if (h == 0) {
+                        if (!(ag.periodic || (i >= 1 && i <= N))) continue;
+                        lo = ag.centre(i - 1);
+                        hi = ag.vertex(i);
+                        cell = i - 1;
+                    } else {
+                        if (!(ag.periodic || (i >= 0 && i <= N - 1))) continue;
+                        lo = ag.vertex(i);
+                        hi = ag.centre(i);
+                        cell = i;
+                    }
+                    for (int q = 0; q < npts; ++q) {
+                        const double x = lo + qx[static_cast<std::size_t>(q)] * (hi - lo);
+                        const auto at = static_cast<std::size_t>(i * width + h * npts + q);
+                        w[at] = qw[static_cast<std::size_t>(q)] * (hi - lo);
+                        const double vlo = ag.vertex(cell), vhi = ag.vertex(cell + 1);
+                        sx[at] = std::clamp((x - vlo) / (vhi - vlo), 0.0, 1.0);
+                    }
+                }
+            const int tw = p.add_table(ax, width, ag.periodic, std::move(w),
+                                       std::string("material sample weights along ") + axis_name[ax]);
+            const int ts = pwc ? -1
+                               : p.add_table(ax, width, ag.periodic, std::move(sx),
+                                             std::string("material sample coordinates along ") + axis_name[ax]);
+            for (int h = 0; h < halves; ++h)
+                for (int q = 0; q < npts; ++q) {
+                    AxisSlot sl;
+                    sl.cell = cell_axis ? 0 : h - 1;
+                    sl.guarded = !cell_axis;
+                    sl.w = p.table(tw, h * npts + q);
+                    if (ts >= 0) sl.sx = p.table(ts, h * npts + q);
+                    slots[static_cast<std::size_t>(ax)].push_back(sl);
+                }
+        }
+        // e where every guarded half cell of the axes in `mask` at the slots `at` lies in the domain.
+        auto guarded = [&](ir::Ref e, const std::array<int, Dim>& at, unsigned mask) {
+            for (int ax = 0; ax < Dim; ++ax) {
+                const AxisSlot& sl = slots[static_cast<std::size_t>(ax)][static_cast<std::size_t>(at[ax])];
+                if (!((mask >> ax) & 1u) || !sl.guarded) continue;
+                ir::Offset o{0, 0, 0};
+                o[static_cast<std::size_t>(ax)] = sl.cell;
+                e = p.guard(e, guard_field, 1u << ax, o, 1u << ax);
+            }
+            return e;
+        };
+        // The coefficient's value at the sample `at`.
+        auto value = [&](const std::array<int, Dim>& at) {
+            ir::Offset cell{0, 0, 0};
+            for (int ax = 0; ax < Dim; ++ax)
+                cell[static_cast<std::size_t>(ax)] = slots[static_cast<std::size_t>(ax)][static_cast<std::size_t>(at[ax])].cell;
+            if (pwc) return p.read(c, all, comp, cell);
+            ir::Ref v = -1;
+            for (unsigned b = 0; b < (1u << Dim); ++b) {
+                ir::Ref phi = -1;
+                ir::Offset o = cell;
+                bool zero = false;
+                for (int ax = 0; ax < Dim; ++ax) {
+                    const AxisSlot& sl = slots[static_cast<std::size_t>(ax)][static_cast<std::size_t>(at[ax])];
+                    const bool hi = (b >> ax) & 1u;
+                    ir::Ref f;
+                    if (sl.sx < 0) { // a vertex axis of the centre: the vertex itself
+                        if (hi) zero = true;
+                        f = p.constant(1);
+                    } else {
+                        f = hi ? sl.sx : p.subtract(p.constant(1), sl.sx);
+                    }
+                    if (hi) ++o[static_cast<std::size_t>(ax)];
+                    phi = phi < 0 ? f : p.multiply(phi, f);
+                }
+                if (zero) continue;
+                const ir::Ref t = p.multiply(phi, p.read(c, 0, comp, o));
+                v = v < 0 ? t : p.add(v, t);
+            }
+            return v;
+        };
+        ir::Ref result;
+        if (center) {
+            result = value(std::array<int, Dim>{});
+        } else {
+            // The samples, outer (along) slots first, each with its weight.
+            std::array<int, Dim> size{};
+            for (int ax = 0; ax < Dim; ++ax) size[ax] = static_cast<int>(slots[static_cast<std::size_t>(ax)].size());
+            const unsigned inner = all & ~along;
+            ir::Ref sum_w = -1, sum_wv = -1, sum_wiv = -1, out_w = -1, out_wiv = -1;
+            auto acc = [&](ir::Ref& a, ir::Ref t) { a = a < 0 ? t : p.add(a, t); };
+            std::function<void(int, bool, std::array<int, Dim>&, const std::function<void(std::array<int, Dim>&)>&)>
+                each = [&](int ax, bool outer, std::array<int, Dim>& at,
+                           const std::function<void(std::array<int, Dim>&)>& f) {
+                    if (ax < 0) {
+                        f(at);
+                        return;
+                    }
+                    if (((along >> ax) & 1u) != (outer ? 1u : 0u)) {
+                        each(ax - 1, outer, at, f);
+                        return;
+                    }
+                    for (int q = 0; q < size[ax]; ++q) {
+                        at[ax] = q;
+                        each(ax - 1, outer, at, f);
+                    }
+                };
+            std::array<int, Dim> at{};
+            each(Dim - 1, true, at, [&](std::array<int, Dim>& ao) {
+                ir::Ref in_w = -1, in_wv = -1;
+                each(Dim - 1, false, ao, [&](std::array<int, Dim>& ai) {
+                    ir::Ref w = -1;
+                    for (int ax = 0; ax < Dim; ++ax) {
+                        const ir::Ref f = slots[static_cast<std::size_t>(ax)][static_cast<std::size_t>(ai[ax])].w;
+                        w = w < 0 ? f : p.multiply(w, f);
+                    }
+                    const ir::Ref v = value(ai);
+                    const ir::Ref wv = p.multiply(w, v);
+                    acc(sum_w, guarded(w, ai, all));
+                    acc(sum_wv, guarded(wv, ai, all));
+                    if (options.average == CoefficientAverage::Harmonic) acc(sum_wiv, guarded(p.divide(w, v), ai, all));
+                    acc(in_w, guarded(w, ai, inner));
+                    acc(in_wv, guarded(wv, ai, inner));
+                });
+                if (options.average == CoefficientAverage::Layered) {
+                    acc(out_w, guarded(in_w, ao, along));
+                    acc(out_wiv, guarded(p.divide(p.multiply(in_w, in_w), in_wv), ao, along));
+                }
+            });
+            switch (options.average) {
+            case CoefficientAverage::Point:
+            case CoefficientAverage::Arithmetic: result = p.divide(sum_wv, sum_w); break;
+            case CoefficientAverage::Harmonic: result = p.divide(sum_w, sum_wiv); break;
+            case CoefficientAverage::Layered: result = p.divide(out_w, out_wiv); break;
+            default: return false;
+            }
+        }
+        if (reciprocal) result = p.divide(p.constant(1), result);
+        weight[s.axes] = result;
+    }
+    return true;
+}
+
 // --- MaterialHodgeStar ----------------------------------------------------------------------------------
 
 MaterialHodgeStar::MaterialHodgeStar(SpacePtr domain, SpacePtr coefficient, MaterialOptions options,
@@ -739,6 +960,34 @@ void MaterialHodgeStar::apply(const std::vector<const Form*>& x, Form& y) const
     Form z = range()->zeros();
     base_->apply(*x[1], z);
     scale_rows(*rules_, weights_at(*rules_, *x[0]), z, y);
+}
+
+bool MaterialHodgeStar::lower(ir::NodeBuilder& b) const
+{
+    if (b.inputs() != 2) return false;
+    // The rows of the star without a material, written for the form (input 1).
+    ir::NodeBuilder base(b.program(), {b.input(1)}, b.output());
+    if (!base_->lower(base)) return false;
+    for (const auto& st : base.statements())
+        if (st.region.kind != ir::Region::Kind::Owned) return false;
+    const FormType& t = domain_->type();
+    const Complex from = domain_->cells().complex;
+    const Complex straight_host = t.orientation == Orientation::Straight ? from : opposite(from);
+    std::map<unsigned, ir::Ref> weight;
+    bool ok = false;
+    switch (b.dimension()) {
+    case 1: ok = lower_weights<1>(b.program(), b.input(0), b.output(), *base_->range(), *coefficient_, options_, straight_host, reciprocal_, weight); break;
+    case 2: ok = lower_weights<2>(b.program(), b.input(0), b.output(), *base_->range(), *coefficient_, options_, straight_host, reciprocal_, weight); break;
+    case 3: ok = lower_weights<3>(b.program(), b.input(0), b.output(), *base_->range(), *coefficient_, options_, straight_host, reciprocal_, weight); break;
+    default: break;
+    }
+    if (!ok) return false;
+    for (const auto& st : base.statements()) {
+        const auto it = weight.find(st.stratum);
+        if (it == weight.end()) return false;
+        b.assign(st.stratum, st.component, b.program().multiply(it->second, st.value));
+    }
+    return true;
 }
 
 bool MaterialHodgeStar::is_linear_in(int s) const noexcept

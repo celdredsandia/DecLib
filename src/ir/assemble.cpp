@@ -55,7 +55,8 @@ bool inline_values(Program& p, Ref r, Ref& out, std::string& why)
         Ref y = x;
         switch (n.op) {
         case Op::Constant:
-        case Op::Scalar: break;
+        case Op::Scalar:
+        case Op::Table: break;
         case Op::Read: {
             const Access a = p.accesses()[static_cast<std::size_t>(n.index)];
             if (p.field(a.field).role != Role::Value) break;

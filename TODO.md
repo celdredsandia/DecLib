@@ -101,7 +101,14 @@ natural data of the result as faces, completed across ranks as
 compiles to one kernel within 1.07 to 1.40 times the generated-style
 kernel. Still node by node: the derivatives of cups that read or write
 natural data (dual forms at walls), and frozen-argument wedges as linear
-nodes (`fix_left`/`fix_right`). Not lowered yet: the boundary-space nodes
+nodes (`fix_left`/`fix_right`). 4c: one-dimensional tables in the
+stencil language (kernel interface version 7); the high-order stars
+applied forward (Pam, Full, Sbp with their wall closures) and
+`MaterialHodgeStar`/`material_mass` on rectilinear geometries lower, so
+their derivatives in the coefficient are compiled and assembled. Still
+node by node: the Sbp star on mapped geometries (assembled), the material
+star on mapped geometries (each sample carries the map's volume factor),
+the Krylov inverses (step 7). Not lowered yet: the boundary-space nodes
 (`with_boundary_values`, `with_natural_values`, `impose_inflow`) and
 exterior values, which their consumers (the interior products, step 5)
 read.

@@ -502,6 +502,121 @@ TEST(IR, CupProductsMatchTheNodeByNodeEvaluation)
             }
 }
 
+TEST(IR, HighOrderStarsMatchTheNodeByNodeEvaluation)
+{
+    // The high-order stars applied forward (Pam, Full, Sbp; orders 4 and 6;
+    // either sparse direction) on every degree and orientation lower with no
+    // opaque step: tensor-product rows with per-axis tables, the closure
+    // rows of bounded and shifted axes included, each term guarded where it
+    // reaches beyond a wall.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& g : test::grid_kinds)
+            for (const int order : {4, 6})
+                for (const HighOrderVariant v : {HighOrderVariant::Pam, HighOrderVariant::Full, HighOrderVariant::Sbp}) {
+                    const bool sbp = v == HighOrderVariant::Sbp;
+                    if (n == 3 && order == 6) continue;
+                    if (sbp && !g.periodic && (test::is_shifted(g.layout) || order == 6)) continue;
+                    // Room for the wall blocks and the stencil width on 4 ranks.
+                    const int w = sbp ? (g.periodic ? order - 2 : 3) : order / 2;
+                    const PetscInt N0 = std::max<PetscInt>(12, 4 * w), N1 = std::max<PetscInt>(order == 4 ? 10 : 12, 2 * w);
+                    const auto M = test::make_box_manifold(n, {N0, N1, N1}, {1.0, 0.7, 1.3},
+                                                           {g.periodic, g.periodic, g.periodic},
+                                                           GridMapping::straight_on_primal(), w,
+                                                           {g.layout, g.layout, g.layout});
+                    for (const bool flip : {false, true}) {
+                        if (flip && (sbp || n == 3)) continue;
+                        HodgeOptions h = HodgeOptions::high_order(order, v);
+                        if (flip)
+                            for (int ks = 0; ks <= n; ++ks)
+                                h.sparse_from[static_cast<std::size_t>(ks)] = opposite(h.sparse_source(ks, n));
+                        const std::string what = std::to_string(n) + "D, " + test::grid_label(g.periodic, g.layout) +
+                                                 ", order " + std::to_string(order) +
+                                                 (v == HighOrderVariant::Pam ? " pam" : v == HighOrderVariant::Full ? " full" : " sbp") +
+                                                 (flip ? ", flipped" : "");
+                        std::vector<Expr> args, outs;
+                        std::vector<Form> forms;
+                        for (int k = 0; k <= n; ++k)
+                            for (const Orientation o : orientations) {
+                                // The stars from the sparse side (the others are Krylov inverses).
+                                const auto V = M->space(k, o);
+                                const auto S = HodgeStar::create(V, h);
+                                if (S->name().find("_inv") != std::string::npos) continue;
+                                args.push_back(Expr::argument(V, "a" + std::to_string(args.size())));
+                                forms.push_back(argument_form(V, 0.1 * static_cast<Real>(args.size())));
+                                outs.push_back((*S)(args.back()));
+                            }
+                        ASSERT_FALSE(outs.empty()) << what;
+                        const auto G = ComposedOperator::create(outs, args, "high-order stars");
+                        std::vector<const Form*> x;
+                        for (const auto& f : forms) x.push_back(&f);
+                        expect_equivalent(G, x, 0, what);
+                    }
+                }
+}
+
+TEST(IR, MaterialStarsMatchTheNodeByNodeEvaluation)
+{
+    // The diagonal star with a material coefficient as an input
+    // (MaterialHodgeStar) on every degree and orientation, with the
+    // coefficient on cells or vertices, scalar or a diagonal tensor, every
+    // average (both series for the layered one) and its reciprocal: the
+    // weight is written from the coefficient's values with the quadrature
+    // weights and coordinates as tables, no opaque step.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& g : test::grid_kinds)
+            for (const auto& m : mappings) {
+                if (n != 2 && !(m == GridMapping::straight_on_primal())) continue;
+                const auto M = grid(n, g, m);
+                for (const Complex host : {Complex::Dual, Complex::Primal})
+                    for (const int comps : {1, n})
+                        for (const auto avg : {CoefficientAverage::Point, CoefficientAverage::Arithmetic,
+                                               CoefficientAverage::Harmonic, CoefficientAverage::Layered})
+                            for (const auto series : {MaterialSeries::Straight, MaterialSeries::Twisted})
+                                for (const bool recip : {false, true}) {
+                                    if (comps > 1 && n == 1) continue;
+                                    if (series == MaterialSeries::Twisted && avg != CoefficientAverage::Layered) continue;
+                                    // The coefficient: a 0-form on `host`, values in [0.5, 1.5].
+                                    SpacePtr C;
+                                    for (const Orientation o : orientations) {
+                                        const auto V = M->space(FormType{0, o, comps == 1 ? Bundle::scalar() : Bundle::trivial(comps)});
+                                        if (V->cells().complex == host) C = V;
+                                    }
+                                    Form c = test::random_form(C);
+                                    VecScale(c.global_vec(), 0.5);
+                                    VecShift(c.global_vec(), 1);
+                                    MaterialOptions opt;
+                                    opt.average = avg;
+                                    opt.series = series;
+                                    const Expr ce = Expr::argument(C, "c");
+                                    std::vector<Expr> args{ce}, outs;
+                                    std::vector<Form> forms;
+                                    for (int k = 0; k <= n; ++k)
+                                        for (const Orientation o : orientations) {
+                                            if (comps > 1 && k != 1) continue;
+                                            const auto V = M->space(k, o);
+                                            std::shared_ptr<const MaterialHodgeStar> S;
+                                            try {
+                                                S = MaterialHodgeStar::create(V, C, opt, {}, recip);
+                                            } catch (const TypeError&) {
+                                                continue;
+                                            }
+                                            args.push_back(Expr::argument(V, "a" + std::to_string(args.size())));
+                                            forms.push_back(argument_form(V, 0.1 * static_cast<Real>(args.size())));
+                                            outs.push_back((*S)({ce, args.back()}));
+                                        }
+                                    if (outs.empty()) continue;
+                                    const auto G = ComposedOperator::create(outs, args, "material stars");
+                                    std::vector<const Form*> x{&c};
+                                    for (const auto& f : forms) x.push_back(&f);
+                                    expect_equivalent(G, x, 0,
+                                                      label(n, g, m, Orientation::Straight) + ", " + to_string(avg) +
+                                                          (host == Complex::Dual ? ", cells" : ", vertices") +
+                                                          ", comps " + std::to_string(comps) + ", " +
+                                                          to_string(series) + (recip ? ", reciprocal" : ""));
+                                }
+            }
+}
+
 TEST(IR, TransposesWriteTheirDataPartsOutsideTheDomain)
 {
     // d on a space of the dual complex reads the natural data of its

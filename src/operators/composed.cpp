@@ -3036,6 +3036,7 @@ public:
     {
         if (rule_ == Linearization::Approximate || b.inputs() != k_ + 1) return false;
         if (node_reads_data(*node_, s_) || node_writes_data(*node_)) return false;
+        if (transpose_ && node_->kind == NodeKind::Nary && !node_->nary->lowers_adjoint(s_)) return false;
         const int xs = b.input(s_), v = b.input(k_);
         for (int r = 0; r < k_; ++r)
             if (r != s_ && b.input(r) == xs) return false;

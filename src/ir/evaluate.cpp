@@ -214,6 +214,13 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                                 break;
                             }
                             case Op::StopGradient: v = a(); break;
+                            case Op::Table: {
+                                const TableAccess& ta = p.table_accesses()[static_cast<std::size_t>(n.index)];
+                                const Table& t = p.tables()[static_cast<std::size_t>(ta.table)];
+                                const int at[3] = {i, j, k};
+                                v = table_value(t, ta.slot, at[t.axis] + ta.shift);
+                                break;
+                            }
                             }
                             stamp[ur] = point;
                             val[ur] = v;

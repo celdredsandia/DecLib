@@ -923,7 +923,13 @@ cores, so entries running side by side would share them.
    lowered nodes, a parameter, and an argument as an output. Cup products
    of every kind (straight with straight, the adjoint cup in either order,
    the Whitney cup) on every pair of degrees and both fiber products, in
-   1D–3D on every grid kind with both mappings, with no opaque step. The tangent and gather-form adjoint
+   1D–3D on every grid kind with both mappings, with no opaque step.
+   High-order stars applied forward (Pam, Full, Sbp; orders 4 and 6; either
+   sparse direction) on every degree and orientation, periodic and bounded
+   with every axis layout, and material stars (coefficient on cells or
+   vertices, scalar or a diagonal tensor, every average, both series of the
+   layered one, reciprocals) on rectilinear grids of every kind, with no
+   opaque step. The tangent and gather-form adjoint
    statements (``src/ir/derivative.hpp``) of one expression of two
    arguments with every built-in function and binary operation, on 0- and
    :math:`n`-forms in 1D–3D, periodic and bounded, against the
@@ -981,7 +987,14 @@ cores, so entries running side by side would share them.
    operator B of the benchmark, :math:`\star^{-1} d \star ((u u + 1)
    \smile d u)`, with its tangent and adjoint operators compiled where
    its cups touch no data and its Jacobian assembled by a generated
-   kernel.
+   kernel. High-order stars: every variant on every degree and orientation
+   in 1D–3D, periodic and bounded (shifted dual in 2D), and
+   :math:`\star^{-1} d \star_h d u + u^3` with a high-order
+   :math:`\star_h` (Full variant), its tangent and adjoint operators, the matrix of its
+   linear part and its Jacobian. Material stars: every average and its
+   reciprocal on cells and vertices in 2D and 3D, the tangent and adjoint
+   operators in both inputs, the Jacobian in the coefficient and the matrix
+   in the form.
    Generated assembly: the matrices and transposes of :math:`Lu + 2u`
    (``as_linear()``), of :math:`(La)\,b` with either argument frozen, of the
    Jacobian of :math:`Lu + u^3 + e^u u` and of the Jacobian of its adjoint

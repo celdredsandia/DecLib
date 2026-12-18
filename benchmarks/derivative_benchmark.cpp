@@ -286,6 +286,10 @@ void run_ops(const Spaces& s, int reps)
     row("star (diagonal, 1-forms)", [&](const ComposedOptions& o) {
         return ComposedOperator::create((*HodgeStar::create(s.S1))(a), {a}, "composed", o);
     });
+    row("star (high-order Full 4, 1-forms)", [&](const ComposedOptions& o) {
+        const auto S = HodgeStar::create(s.S1, HodgeOptions::high_order(4, HighOrderVariant::Full));
+        return ComposedOperator::create((*S)(a), {a}, "composed", o);
+    });
     row("material star (c, x)", [&](const ComposedOptions& o) {
         const Expr c = Expr::argument(s.S0, "c");
         MaterialOptions mo;

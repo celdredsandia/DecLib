@@ -106,7 +106,8 @@ enum class Op : std::uint8_t {
     Power,       // a^value, a constant exponent
     Binary,      // PointwiseBinary `index` (Power, Atan2, Min, Max) of a and b
     Guard,       // a where the point p + offset of guard `index` lies in the domain of its stratum, else 0
-    StopGradient // a, with derivative zero (the Approximate and Frozen rules)
+    StopGradient, // a, with derivative zero (the Approximate and Frozen rules)
+    Table        // entry `index` of Program::table_accesses(): a coefficient of a one-dimensional table
 };
 
 // The condition of a Guard: the point p + offset is one of the elements of
@@ -124,6 +125,33 @@ struct GuardSpec {
     bool operator<(const GuardSpec& o) const
     {
         return std::tie(field, stratum, offset, axes) < std::tie(o.field, o.stratum, o.offset, o.axes);
+    }
+};
+
+// A one-dimensional table of coefficients along a grid axis (per-axis
+// factors of tensor-product stencils, closures by distance to a wall,
+// quadrature weights of nonuniform axes): `width` values for each global
+// element index 0 to count - 1 along `axis`. On a periodic axis indices
+// wrap modulo `count`; elsewhere an index outside the table reads 0.
+struct Table {
+    std::string name; // short name in printed programs: T0, T1
+    std::string what; // description
+    int axis = 0;
+    int width = 1;
+    int count = 0;
+    bool periodic = false;
+    std::vector<Scalar> values; // values[index * width + slot]
+};
+
+// The entry `slot` of `table` at the element index of the point along the
+// table's axis plus `shift`.
+struct TableAccess {
+    int table = 0;
+    int slot = 0;
+    int shift = 0;
+    bool operator<(const TableAccess& o) const
+    {
+        return std::tie(table, slot, shift) < std::tie(o.table, o.slot, o.shift);
     }
 };
 
@@ -169,6 +197,16 @@ struct Statement {
     Region region;
     Ref value = -1;
 };
+
+// The value of entry `slot` of table `t` at element index `i` along its
+// axis (wrapped on a periodic axis, 0 outside the table elsewhere).
+inline Scalar table_value(const Table& t, int slot, long i)
+{
+    if (t.count <= 0) return 0;
+    if (t.periodic) i = ((i % t.count) + t.count) % t.count;
+    else if (i < 0 || i >= t.count) return 0;
+    return t.values[static_cast<std::size_t>(i * t.width + slot)];
+}
 
 // One entry of a row of an assembled matrix: the column is the value
 // `column` (an access of the column field, relative to the row's point),
@@ -253,12 +291,18 @@ public:
     Ref guard(Ref a, int field, unsigned stratum, Offset offset, unsigned axes = 7);
     // a, whose derivative is zero.
     Ref stop_gradient(Ref a);
+    // A table along `axis` (Table); the same values give the same table.
+    int add_table(int axis, int width, bool periodic, std::vector<Scalar> values, std::string what);
+    // Entry `slot` of table `t` at the point's index along its axis plus `shift`.
+    Ref table(int t, int slot, int shift = 0);
 
     [[nodiscard]] const std::vector<Node>& nodes() const noexcept { return nodes_; }
     [[nodiscard]] const Node& node(Ref r) const { return nodes_.at(static_cast<std::size_t>(r)); }
     [[nodiscard]] const std::vector<Access>& accesses() const noexcept { return accesses_; }
     [[nodiscard]] const std::vector<Scalar>& scalars() const noexcept { return scalars_; }
     [[nodiscard]] const std::vector<GuardSpec>& guards() const noexcept { return guards_; }
+    [[nodiscard]] const std::vector<Table>& tables() const noexcept { return tables_; }
+    [[nodiscard]] const std::vector<TableAccess>& table_accesses() const noexcept { return table_accesses_; }
 
     // ---- steps and outputs
     void add_step(Step s);
@@ -304,6 +348,9 @@ private:
     std::vector<GuardSpec> guards_;
     std::map<GuardSpec, int> guard_index_;
     std::vector<Scalar> scalars_;
+    std::vector<Table> tables_;
+    std::vector<TableAccess> table_accesses_;
+    std::map<TableAccess, int> table_access_index_;
     std::vector<Step> steps_;
     std::vector<int> outputs_;
     int fill_field_ = -1;

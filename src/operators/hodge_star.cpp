@@ -1014,9 +1014,14 @@ bool HodgeStar::writes_boundary_data() const noexcept
 
 bool HodgeStar::lower(ir::NodeBuilder& b) const
 {
-    // The diagonal star: the sign times the measure ratio (with the pair
-    // weight of a material) of each cell. The other schemes stay opaque.
-    if (!stencil_ || cross_mode_ || inverse_ || high_ || galerkin_ || galerkin_mf_ || collocation_) return false;
+    // The high-order star applied forward: its tensor-product rows with
+    // the per-axis factors as tables (not the assembled star of a mapped
+    // geometry). The diagonal star: the sign times the measure ratio (with
+    // the pair weight of a material) of each cell. The other schemes
+    // (Krylov inverses, Galerkin, collocation, cross-paired) stay opaque.
+    if (cross_mode_ || inverse_) return false;
+    if (high_) return high_->lower(b, name());
+    if (!stencil_ || galerkin_ || galerkin_mf_ || collocation_) return false;
     return ir::lower_stencil(b, *stencil_, "measure ratio of " + name());
 }
 

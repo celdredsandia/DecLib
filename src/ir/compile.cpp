@@ -397,6 +397,7 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
             add_box(fields[static_cast<std::size_t>(program.fill_field())].dm, r.stratum);
     a.box = boxes.data();
     a.scalars = program.scalars().data();
+    a.tables = tables.data();
     a.tile[0] = tile[0];
     a.tile[1] = tile[1];
     {
@@ -504,6 +505,19 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
     if (!any) {
         cp->message = "no step has a kernel";
         return cp;
+    }
+    // The tables, copied to the memory of the default execution space.
+    {
+        auto memory = std::make_shared<std::vector<View>>();
+        for (const auto& t : prog.tables()) {
+            View v("declib::ir::table", t.values.size());
+            auto h = Kokkos::create_mirror_view(v);
+            for (std::size_t i = 0; i < t.values.size(); ++i) h(i) = t.values[i];
+            Kokkos::deep_copy(v, h);
+            memory->push_back(v);
+            cp->tables.push_back(DeclibTable{v.data(), t.count, t.width, t.periodic ? 1 : 0});
+        }
+        cp->table_memory = memory;
     }
     // Ghosted copies of the coefficients given as global vectors.
     cp->local.assign(prog.fields().size(), nullptr);

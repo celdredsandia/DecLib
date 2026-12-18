@@ -9,7 +9,7 @@
 
 namespace declib::ir {
 
-inline constexpr int kernel_abi_version = 6;
+inline constexpr int kernel_abi_version = 7;
 
 extern "C" {
 
@@ -43,11 +43,22 @@ struct DeclibBox {
     int hi[3];
 };
 
+// A one-dimensional table of the program (ir::Table): `width` values per
+// element index along its axis, in the memory space of the default
+// execution space.
+struct DeclibTable {
+    const Scalar* v;
+    int count;
+    int width;
+    int periodic;
+};
+
 struct DeclibArgs {
     const DeclibIn* in;    // by field of the program (unread fields: null pointers)
     const DeclibOut* out;  // by output slot of the kernel (the fields it writes, in order)
     const DeclibBox* box;  // by statement of the kernel: its owned cells (outside statements: the ghosted box)
     const Scalar* scalars; // the run-time scalars of the program
+    const DeclibTable* tables; // the tables of the program
     int N[3];              // elements of the grid per axis (the walls of non-periodic axes)
     int tile[2];           // host row loops: rows per tile along the second axis, planes along the third
 };

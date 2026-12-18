@@ -17,6 +17,10 @@
 #include "declib/operators/hodge_star.hpp"
 #include "declib/stag/axis_grid.hpp"
 
+namespace declib::ir {
+class NodeBuilder;
+} // namespace declib::ir
+
 namespace declib::detail {
 
 // y(c) = sign * |target c| * sum_{c'} (prod_a W_a(c_a, c'_a - c_a)) x(c') / |source c'|
@@ -130,6 +134,13 @@ struct HighOrderStar {
 
     // y = S x on global forms.
     void apply(const Form& x, Form& y) const;
+
+    // The statements of apply() (the stencil representation, src/ir/): per
+    // stratum and component, the tensor-product sum with the per-axis
+    // factors as tables (ir::Table) indexed by the global element index,
+    // each term guarded where it reaches beyond a wall (its weight is zero
+    // there). False for the assembled star of a mapped geometry (`matrix`).
+    bool lower(ir::NodeBuilder& b, const std::string& what) const;
 
     // Assembled matrix with rows in the layout of `ydm` and columns of `xdm`.
     Mat assemble(DM xdm, DM ydm, MatType type) const;
