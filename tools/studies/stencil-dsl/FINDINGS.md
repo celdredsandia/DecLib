@@ -238,3 +238,35 @@ build's tests ran on the other cores, so the absolute times are noisy):
   ms, still below the node-by-node 0.42 ms): the gather form recomputes
   the inlined star at every edge of each row it reads. Hoisting the star
   into its own value is a scheduling question for step 6.
+
+## Scalings by reductions (step 4e)
+
+A form scaled by pairs, inner products, sums and their arithmetic, in the
+derivative benchmark and timed alone (`results-step4e.txt`, Release build,
+one thread, 2D N = 128; measured while another build's tests ran, so the
+absolute times are noisy):
+
+| graph | evaluation, node / compiled | JVP, node / compiled | VJP, node / compiled |
+|---|---|---|---|
+| ⟨a, b⟩ / √((a, a) + 1) x | 0.31 / 0.41 ms (alone: 0.33 / 0.27) | 1.9 / 1.0 ms | 1.9 / 0.55 ms |
+| ⟨a, b⟩ x | 0.13 / 0.09 ms | | |
+| (a, a) x | 0.27 / 0.11 ms | | |
+
+- A reduction is a reduce kernel and an `MPI_Allreduce` before the step's
+  kernel. The first reduce kernels used one flat index per cell (three
+  integer divisions each) and summed into the reducer's reference: 0.5 ms
+  for 33 000 values. Row loops with a local accumulator, as the statement
+  kernels use, brought that to the cost of `VecDot`.
+- The scaling evaluates about as fast as the node-by-node `VecDot`s; the
+  inner product gains most (2.5x), since node by node it applies the mass
+  into a temporary first.
+- The compiled tangent and adjoint operators cost 3 and 1.75 evaluations,
+  where node by node they are cheaper than an evaluation: the node-by-node
+  derivative is a rank-one operator whose covector is computed once per
+  point and reused, while each compiled derivative node computes the
+  forward reductions again (one launch per reduction and per node). The
+  Jacobian-vector products, which rebuild the derivative each time, are 2x
+  (JVP) and 3.5x (VJP) faster compiled. Sharing equal reductions between
+  steps and one launch for the independent reductions of a step are
+  scheduling questions for step 6.
+

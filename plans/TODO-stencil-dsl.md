@@ -335,6 +335,35 @@ Progress (section M):
   by a generated kernel). Tests: `IR.TriskOperatorsMatchTheNodeByNodeEvaluation`,
   `Kernels.TriskOperatorsRunGeneratedKernels`, `test_compiled_trisk_operators`;
   the derivative benchmark has TRiSK rows.
+- 4e: reductions (`ir::Reduction`, `Step::reductions`): a run-time scalar
+  that a step computes before its statements, the sum, maximum or minimum
+  over the ranks of the values of its terms (expressions over the owned
+  cells of a stratum), or an entry of a GlobalSpace form; printed
+  `sK = sum over the ranks of ... for p in owned(f[s])`. Generated: one
+  reduce kernel per step (`declib_reduce_<step>`, a Kokkos parallel
+  reduction per term, argument `DeclibReduce`, declared only in programs
+  that have one, so the interface version stays 7), then `MPI_Allreduce`;
+  a step with reductions starts a group, and programs with reductions
+  have no generated assembly. `ScalarScale` (`ScalarExpr * Expr`) lowers:
+  pairs (the pairing's sign a constant per stratum), inner products (the
+  mass's statements inlined), integrals, `sum_of`, `max_of`, `min_of`
+  (all owned values are on the domain's cells; checked), GlobalSpace
+  entries (up to 64 numbers), and the scalar arithmetic. Derivatives: the
+  tangent of a sum is a sum of the terms' tangents (`ir::tangent` takes the
+  tangents of run-time scalars); the adjoint of a scalar is a sum of the
+  covector against the statements' derivatives in it, times the gather
+  form of the terms (`ir::adjoint_statements` with a cotangent callback).
+  Left node by node: derivatives of a maximum or minimum in its form (a
+  point covector), of a node whose scaled form its scalar also reads
+  (shared input field), adjoints in a GlobalSpace (not on the grid), and
+  composed functionals' values (scalars). Measured (`results-step4e.txt`,
+  FINDINGS): the scalings evaluate as fast as the node-by-node dot products
+  (inner products 2.5x faster), the Jacobian-vector products 2-3.5x faster;
+  the compiled tangent and adjoint operators compute the forward reductions
+  again in every derivative node (sharing them is for step 6). Tests:
+  `IR.ScalingsByReductionsMatchTheNodeByNodeEvaluation`, the golden
+  program `reductions_1d`, `Kernels.ScalingsByReductionsRunGeneratedKernels`,
+  `test_compiled_scalings`.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

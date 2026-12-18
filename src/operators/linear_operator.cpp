@@ -698,7 +698,7 @@ public:
         ir::Program& p = b.program();
         const int x = b.output(), w = b.input(0);
         ir::NodeBuilder fb(p, {x}, w);
-        if (!A_->lower(fb)) return false;
+        if (!A_->lower(fb) || !fb.reductions().empty()) return false;
         for (const auto& t : fb.statements())
             if (t.region.kind != ir::Region::Kind::Owned) return false;
         const auto st = ir::adjoint_statements(p, fb.statements(), x, w, x, A_->reads_boundary_data());

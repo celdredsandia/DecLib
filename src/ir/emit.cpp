@@ -529,6 +529,103 @@ void write_fill_kernel(std::ostringstream& src, const Program& p, const Layouts&
     src << "}\n";
 }
 
+// The reduce kernel of step si: the local part of reduction `which` of the
+// step (the sum, maximum or minimum of the values of its terms over their
+// boxes a.box[0], a.box[1], ...) into result[0] (kernel_abi.hpp, DeclibReduce).
+void write_reduce_kernel(std::ostringstream& src, const Program& p, const Layouts& l, const Step& s,
+                         const std::string& fn)
+{
+    constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
+    const std::map<int, std::map<std::pair<unsigned, int>, Ref>> none;
+    std::set<int> fields, scalars;
+    std::set<Ref> seen;
+    std::function<void(Ref)> walk = [&](Ref r) {
+        if (!seen.insert(r).second) return;
+        const Node& n = p.node(r);
+        if (n.op == Op::Read) fields.insert(p.accesses()[static_cast<std::size_t>(n.index)].field);
+        if (n.op == Op::Scalar) scalars.insert(n.index);
+        if (n.a >= 0) walk(n.a);
+        if (n.b >= 0) walk(n.b);
+    };
+    for (const auto& r : s.reductions)
+        for (const auto& t : r.terms) walk(t.value);
+    src << "\n// reductions of node " << s.node << " (" << s.name << ")\n";
+    src << "void " << fn << "(const void* args)\n{\n";
+    src << "    const DeclibReduce ra = *static_cast<const DeclibReduce*>(args);\n";
+    src << "    const DeclibArgs a = ra.a;\n";
+    for (int f : fields) src << "    const DeclibIn f" << f << " = a.in[" << f << "];\n";
+    for (int k : scalars) src << "    const Scalar s" << k << " = a.scalars[" << k << "];\n";
+    for (std::size_t t = 0; t < p.tables().size(); ++t)
+        src << "    const DeclibTable T" << t << " = a.tables[" << t << "];\n    (void)T" << t << ";\n";
+    src << "    switch (ra.which) {\n";
+    for (std::size_t ri = 0; ri < s.reductions.size(); ++ri) {
+        const Reduction& r = s.reductions[ri];
+        if (r.op == Reduce::Component) continue;
+        const char* reducer = r.op == Reduce::Sum ? "Sum" : r.op == Reduce::Max ? "Max" : "Min";
+        const std::string identity = r.op == Reduce::Sum   ? "Scalar(0)"
+                                     : r.op == Reduce::Max ? "Kokkos::reduction_identity<Scalar>::max()"
+                                                           : "Kokkos::reduction_identity<Scalar>::min()";
+        src << "    case " << ri << ": { // s" << r.scalar << "\n";
+        src << "        Scalar total = " << identity << ";\n";
+        for (std::size_t t = 0; t < r.terms.size(); ++t) {
+            const Statement& st = r.terms[t];
+            src << "        { // " << p.print(st.value) << " for p in owned(" << p.field(st.field).name << "["
+                << stratum_name(st.stratum) << "])\n";
+            src << "            const DeclibBox b = a.box[" << t << "];\n";
+            src << "            const int lo0 = b.lo[0], lo1 = b.lo[1], lo2 = b.lo[2];\n";
+            src << "            const int ni = b.hi[0] - lo0, nj = b.hi[1] - lo1, nk = b.hi[2] - lo2;\n";
+            src << "            Scalar part = " << identity << ";\n";
+            src << "            if (ni > 0 && nj > 0 && nk > 0)\n";
+            // Host backends: one parallel iteration per grid row, the
+            // elements of the row in an inner loop (no division per element).
+            // Device backends: one per cell.
+            const std::string ind = host ? "                        " : "                    ";
+            if (host) {
+                src << "                Kokkos::parallel_reduce(\"declib::reduce\", Kokkos::RangePolicy<Exec, "
+                       "Kokkos::IndexType<int>>(0, nj * nk), KOKKOS_LAMBDA(int t, Scalar& acc) {\n";
+                src << "                    const int j = lo1 + t % nj, k = lo2 + t / nj;\n";
+                // The row's own accumulator (a local, not the reducer's reference).
+                src << "                    Scalar racc = " << identity << ";\n";
+                src << "                    for (int i = lo0; i < lo0 + ni; ++i) {\n";
+            } else {
+                src << "                Kokkos::parallel_reduce(\"declib::reduce\", Kokkos::MDRangePolicy<Exec, "
+                       "Kokkos::Rank<3>>({lo0, lo1, lo2}, {b.hi[0], b.hi[1], b.hi[2]}), KOKKOS_LAMBDA(int i, int j, "
+                       "int k, Scalar& acc) {\n";
+            }
+            src << ind << "(void)i; (void)j; (void)k;\n";
+            Body body(p, l, none, st.stratum, ind);
+            const std::string v = body.value(st.value, Offset{0, 0, 0});
+            src << body.code();
+            const std::string into = host ? "racc" : "acc";
+            const char* cmp = r.op == Reduce::Max ? ">" : "<";
+            if (r.op == Reduce::Sum)
+                src << ind << into << " += " << v << ";\n";
+            else
+                src << ind << "const Scalar w = " << v << ";\n" << ind << "if (w " << cmp << " " << into << ") " << into
+                    << " = w;\n";
+            if (host) {
+                src << "                    }\n";
+                if (r.op == Reduce::Sum)
+                    src << "                    acc += racc;\n";
+                else
+                    src << "                    if (racc " << cmp << " acc) acc = racc;\n";
+            }
+            src << "                }, Kokkos::" << reducer << "<Scalar>(part));\n";
+            if (r.op == Reduce::Sum)
+                src << "            total += part;\n";
+            else
+                src << "            if (part " << (r.op == Reduce::Max ? ">" : "<") << " total) total = part;\n";
+            src << "        }\n";
+        }
+        src << "        ra.result[0] = total;\n";
+        src << "        break;\n";
+        src << "    }\n";
+    }
+    src << "    default: break;\n";
+    src << "    }\n";
+    src << "}\n";
+}
+
 } // namespace
 
 std::string no_kernel(const Program& p, const Step& s)
@@ -606,6 +703,24 @@ Emitted emit(const Program& p)
         }
         e.kernels.push_back("declib_group_" + std::to_string(g));
         write_kernel(src, p, l, e.kernels.back(), comment, sts, slot_of, inlined);
+    }
+    // One reduce kernel per compiled step with reductions over cells.
+    e.reduces.assign(p.steps().size(), false);
+    for (std::size_t si = 0; si < p.steps().size(); ++si) {
+        if (!e.compiled[si]) continue;
+        const Step& s = p.steps()[si];
+        bool cells = false;
+        for (const auto& r : s.reductions) cells = cells || r.op != Reduce::Component;
+        if (!cells) continue;
+        if (!e.reduce_abi) {
+            // Only in programs with reductions: the text (and the cached
+            // kernels) of the others stays as it was.
+            src << "\nstruct DeclibReduce {\n    DeclibArgs a;\n    Scalar* result;\n    int which;\n};\n";
+            e.reduce_abi = true;
+        }
+        e.reduces[si] = true;
+        e.kernels.push_back("declib_reduce_" + std::to_string(si));
+        write_reduce_kernel(src, p, l, s, e.kernels.back());
     }
     if (p.fill_field() >= 0) {
         write_fill_kernel(src, p, l);

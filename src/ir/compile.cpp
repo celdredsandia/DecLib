@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <set>
@@ -172,7 +173,7 @@ std::string build(const std::string& source, const std::string& dir, const std::
 
 // Loads `path` (or finds it loaded) and the kernels of the compiled steps.
 std::string load(const std::string& key, const fs::path& path, CompiledProgram& cp, const std::vector<bool>& compiled,
-                 bool fill)
+                 const std::vector<bool>& reduces, bool fill)
 {
     void* h = nullptr;
     {
@@ -205,6 +206,13 @@ std::string load(const std::string& key, const fs::path& path, CompiledProgram& 
         auto f = reinterpret_cast<DeclibStep>(::dlsym(h, sym.c_str()));
         if (!f) return "the kernel " + path.string() + " has no " + sym;
         cp.group_kernel[g] = f;
+    }
+    for (std::size_t s = 0; s < reduces.size(); ++s) {
+        if (!reduces[s]) continue;
+        const std::string sym = "declib_reduce_" + std::to_string(s) + "_entry";
+        auto f = reinterpret_cast<DeclibStep>(::dlsym(h, sym.c_str()));
+        if (!f) return "the kernel " + path.string() + " has no " + sym;
+        cp.reduce_kernel[s] = f;
     }
     if (fill) {
         auto f = reinterpret_cast<DeclibStep>(::dlsym(h, "declib_fill_entry"));
@@ -291,14 +299,14 @@ using View = Kokkos::View<PetscScalar*, MemSpace>;
 void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, const Form*>>& inputs,
                              const std::vector<std::pair<int, Form*>>& outs,
                              const std::vector<const Statement*>& statements, Scalar* fill_values,
-                             const long* fill_base) const
+                             const long* fill_base, Scalar* reduce_result, int reduce_which) const
 {
     const auto& fields = program.fields();
     std::vector<DeclibIn> in(fields.size(), DeclibIn{nullptr, {0, 0, 0}, {1, 1, 1}});
     std::vector<std::pair<Vec, ConstView>> views;
     auto open = [&](int f, Vec v) {
         DeclibIn& d = in[static_cast<std::size_t>(f)];
-        if (d.x) return;
+        if (d.x || !is_stag(fields[static_cast<std::size_t>(f)].dm)) return;
         for (const auto& pv : views)
             if (pv.first == v) {
                 d.x = pv.second.data();
@@ -396,19 +404,23 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
         for (const auto& r : program.fill())
             add_box(fields[static_cast<std::size_t>(program.fill_field())].dm, r.stratum);
     a.box = boxes.data();
-    a.scalars = program.scalars().data();
+    a.scalars = scalars.data();
     a.tables = tables.data();
     a.tile[0] = tile[0];
     a.tile[1] = tile[1];
     {
         PetscInt N[3] = {1, 1, 1};
-        DM dm = fields[static_cast<std::size_t>(fill_values ? program.fill_field() : outs.front().first)].dm;
+        const int nf = fill_values ? program.fill_field() : outs.empty() ? statements.front()->field : outs.front().first;
+        DM dm = fields[static_cast<std::size_t>(nf)].dm;
         DECLIB_PETSC(DMStagGetGlobalSizes(dm, &N[0], &N[1], &N[2]));
         for (int i = 0; i < 3; ++i) a.N[i] = static_cast<int>(N[i]);
     }
     if (fill_values) {
         const DeclibFill f{a, fill_values, fill_base};
         fn(&f);
+    } else if (reduce_result) {
+        const DeclibReduce r{a, reduce_result, reduce_which};
+        fn(&r);
     } else {
         fn(&a);
     }
@@ -432,6 +444,43 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
     }
 }
 
+void CompiledProgram::reduce(int s, const std::vector<std::pair<int, const Form*>>& inputs) const
+{
+    const Step& st = program.steps()[static_cast<std::size_t>(s)];
+    if (st.reductions.empty()) return;
+    const auto& fields = program.fields();
+    MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(fields[static_cast<std::size_t>(st.output)].dm));
+    for (std::size_t ri = 0; ri < st.reductions.size(); ++ri) {
+        const Reduction& r = st.reductions[ri];
+        Scalar v = 0;
+        if (r.op == Reduce::Component) {
+            // Every rank holds every entry of a GlobalSpace form.
+            const Form* x = nullptr;
+            for (const auto& [f, form] : inputs)
+                if (f == r.field) x = form;
+            if (!x) throw Error("ir::CompiledProgram: the reductions of " + st.name + " read a field they do not take");
+            const PetscScalar* a = nullptr;
+            DECLIB_PETSC(VecGetArrayRead(x->local_vec(), &a));
+            v = a[r.index];
+            DECLIB_PETSC(VecRestoreArrayRead(x->local_vec(), &a));
+        } else {
+            std::vector<const Statement*> terms;
+            for (const auto& t : r.terms) terms.push_back(&t);
+            if (terms.empty()) {
+                v = r.op == Reduce::Sum   ? Scalar(0)
+                    : r.op == Reduce::Max ? -std::numeric_limits<Scalar>::infinity()
+                                          : std::numeric_limits<Scalar>::infinity();
+            } else {
+                launch(reduce_kernel[static_cast<std::size_t>(s)], inputs, {}, terms, nullptr, nullptr, &v,
+                       static_cast<int>(ri));
+            }
+            MPI_Op op = r.op == Reduce::Sum ? MPI_SUM : r.op == Reduce::Max ? MPI_MAX : MPI_MIN;
+            MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPIU_SCALAR, op, comm);
+        }
+        scalars[static_cast<std::size_t>(r.scalar)] = v;
+    }
+}
+
 bool CompiledProgram::run(int node, const std::vector<const Form*>& x, Form& y) const
 {
     if (node < 0 || static_cast<std::size_t>(node) >= step_of_node.size()) return false;
@@ -442,6 +491,7 @@ bool CompiledProgram::run(int node, const std::vector<const Form*>& x, Form& y) 
     for (std::size_t c = 0; c < st.inputs.size(); ++c) inputs.emplace_back(st.inputs[c], x[c]);
     std::vector<const Statement*> sts;
     for (const auto& t : st.statements) sts.push_back(&t);
+    reduce(s, inputs);
     launch(kernel[static_cast<std::size_t>(s)], inputs, {{st.output, &y}}, sts);
     return true;
 }
@@ -464,6 +514,13 @@ void CompiledProgram::run_group(int g, const std::vector<const Form*>& val, cons
         const Step& st = program.steps()[static_cast<std::size_t>(s)];
         if (std::find(G.writes.begin(), G.writes.end(), st.output) != G.writes.end())
             for (const auto& t : st.statements) sts.push_back(&t);
+        if (!st.reductions.empty()) {
+            // Only the first step of a group computes reductions (plan_groups).
+            std::vector<std::pair<int, const Form*>> rin;
+            for (int f : st.inputs)
+                rin.emplace_back(f, val[static_cast<std::size_t>(fields[static_cast<std::size_t>(f)].node)]);
+            reduce(s, rin);
+        }
     }
     launch(group_kernel[static_cast<std::size_t>(g)], inputs, outs, sts);
 }
@@ -482,6 +539,8 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
     const Program& prog = cp->program;
     const std::size_t nsteps = prog.steps().size();
     cp->kernel.assign(nsteps, nullptr);
+    cp->reduce_kernel.assign(nsteps, nullptr);
+    cp->scalars = prog.scalars();
     int maxnode = -1;
     for (const auto& s : prog.steps()) maxnode = std::max(maxnode, s.node);
     for (const auto& f : prog.fields()) maxnode = std::max(maxnode, f.node);
@@ -559,6 +618,8 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
             for (std::size_t s = 0; s < nsteps; ++s)
                 if (e.compiled[s]) cp->kernel[s] = fn[k++];
             for (std::size_t g = 0; g < cp->plan.groups.size(); ++g) cp->group_kernel[g] = fn[k++];
+            for (std::size_t s = 0; s < nsteps; ++s)
+                if (e.reduces[s]) cp->reduce_kernel[s] = fn[k++];
             if (e.fill) cp->fill_kernel = fn[k++];
             cp->origin = Origin::Linked;
             cp->key = e.linked_key;
@@ -598,12 +659,13 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
             double s = 0;
             mine = build(e.source, dir, name, path, s);
         }
-        if (mine.empty()) mine = load(cp->key, path, *cp, e.compiled, e.fill);
+        if (mine.empty()) mine = load(cp->key, path, *cp, e.compiled, e.reduces, e.fill);
         err = first_error(mine, comm);
     }
     if (!err.empty()) {
         cp->kernel.assign(nsteps, nullptr);
         cp->group_kernel.assign(cp->plan.groups.size(), nullptr);
+        cp->reduce_kernel.assign(nsteps, nullptr);
         cp->fill_kernel = nullptr;
         cp->origin = Origin::Fallback;
         cp->message = err;

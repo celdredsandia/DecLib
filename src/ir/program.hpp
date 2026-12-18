@@ -198,6 +198,21 @@ struct Statement {
     Ref value = -1;
 };
 
+// A global reduction that a step computes before its statements, into the
+// run-time scalar `scalar` (which the statements, and later steps, read):
+// the sum, maximum or minimum over the ranks of the values of its terms,
+// each term over the owned cells of its stratum of its field (the term's
+// `field` gives the box, it is not written); or (Component) entry `index`
+// of the form of the GlobalSpace field `field`, every value on every rank.
+enum class Reduce { Sum, Max, Min, Component };
+struct Reduction {
+    Reduce op = Reduce::Sum;
+    int scalar = 0;
+    std::vector<Statement> terms;
+    int field = -1; // Component: the GlobalSpace field
+    int index = 0;  // Component: the entry
+};
+
 // The value of entry `slot` of table `t` at element index `i` along its
 // axis (wrapped on a periodic axis, 0 outside the table elsewhere).
 inline Scalar table_value(const Table& t, int slot, long i)
@@ -232,6 +247,7 @@ struct Step {
     int output = 0;          // the field written
     std::vector<int> inputs; // the fields of the node's inputs
     std::vector<Statement> statements;
+    std::vector<Reduction> reductions; // computed before the statements
     std::shared_ptr<const detail::ExprNode> source; // the node (opaque steps evaluate it)
 };
 
@@ -277,6 +293,9 @@ public:
     // in floating point: 1 x = x, (-1) x = -x, a + (-b) = a - b, ...)
     Ref constant(Scalar c);
     Ref scalar(Scalar value); // a new run-time scalar with this value
+    // A new run-time scalar that a reduction computes (Reduction::scalar is
+    // node(r).index); it reads 0 until then.
+    Ref reduced_scalar() { return scalar(0); }
     Ref read(int field, unsigned stratum, int component, Offset offset = {0, 0, 0});
     Ref negate(Ref a);
     Ref add(Ref a, Ref b);

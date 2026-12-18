@@ -492,6 +492,10 @@ std::string Program::print() const
         if (f.role == Role::Argument) o << " " << f.argument;
         if (f.role == Role::Value || f.role == Role::Parameter) o << " of node " << f.node;
         if (!f.what.empty()) o << ", " << f.what;
+        if (!is_stag(f.dm)) {
+            o << " (read as run-time scalars)\n";
+            continue;
+        }
         o << ", strata";
         for (unsigned axes = 0; axes < 8; ++axes)
             if ((f.strata >> axes) & 1u) o << " " << stratum_name(axes);
@@ -539,12 +543,29 @@ std::string Program::print() const
             order.push_back(k);
         };
         for (const auto& st : s.statements) walk(st.value);
+        for (const auto& r : s.reductions)
+            for (const auto& t : r.terms) walk(t.value);
         std::map<Ref, std::string> lets;
         for (Ref k : order) {
             if (is_atom(node(k).op) || uses[k] < 2) continue;
             const std::string name = "e" + std::to_string(lets.size());
             o << "    let " << name << " = " << print(k, lets) << "\n";
             lets.emplace(k, name);
+        }
+        static const char* reduce_name[] = {"sum", "max", "min", "component"};
+        for (const auto& r : s.reductions) {
+            o << "    s" << r.scalar << " = " << reduce_name[static_cast<int>(r.op)];
+            if (r.op == Reduce::Component) {
+                o << " " << r.index << " of " << field(r.field).name << "\n";
+                continue;
+            }
+            o << " over the ranks of\n";
+            for (const auto& t : r.terms) {
+                const Field& f = field(t.field);
+                o << "      " << print(t.value, lets) << "   for p in owned(" << f.name << "[" << stratum_name(t.stratum);
+                if (f.ncomp > 1) o << ":" << t.component;
+                o << "])\n";
+            }
         }
         for (const auto& st : s.statements) {
             const Field& f = field(st.field);

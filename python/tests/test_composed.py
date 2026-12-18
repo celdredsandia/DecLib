@@ -242,6 +242,35 @@ def test_compiled_trisk_operators():
     assert "node by node" not in text, text
 
 
+def test_compiled_scalings():
+    # Forms scaled by pairs, inner products, sums, maxima and the numbers of
+    # a GlobalSpace: the scalars are reductions computed by generated kernels
+    # (summed over the ranks), no node runs node by node, and the values and
+    # the tangents match.
+    M = manifold(2, 6)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    D = V.dual_space()
+    G = dl.GlobalSpace(M, 2)
+    a, x, b, g = dl.Expr.argument(V, "a"), dl.Expr.argument(V, "x"), dl.Expr.argument(D, "b"), dl.Expr.argument(G, "g")
+    outs = [dl.pair(a, b) / (dl.inner(a, a) + 1.0).sqrt() * x,
+            (dl.max_of(a) - dl.sum_of(x)) * x + dl.component(g, 1) * a]
+    Cm = dl.ComposedOperator(outs, [a, x, b, g], "compiled", evaluation="compiled")
+    R = dl.ComposedOperator(outs, [a, x, b, g], "pernode", evaluation="pernode")
+    fa, fx, fb, fg = random_form(V, 3), random_form(V, 4), random_form(D, 5), G.form([0.7, -0.3])
+    p, q = Cm(fa, fx, fb, fg), R(fa, fx, fb, fg)
+    for i in range(len(outs)):
+        assert max_diff(p[i], q[i]) < 1e-12 * (1 + q[i].norm("max")), i
+    text = Cm.explain()
+    assert "node by node" not in text, text
+    # The tangent of the first output in a, x and b.
+    y = outs[0]
+    Ct = dl.ComposedOperator(y, [a, x, b], "compiled", evaluation="compiled").tangent_operator()
+    Rt = dl.ComposedOperator(y, [a, x, b], "pernode", evaluation="pernode").tangent_operator()
+    d = [random_form(V, 6), random_form(V, 7), random_form(D, 8)]
+    assert max_diff(Ct(fa, fx, fb, *d), Rt(fa, fx, fb, *d)) < 1e-12 * (1 + Rt(fa, fx, fb, *d).norm("max"))
+    assert "node by node" not in Ct.explain(), Ct.explain()
+
+
 def test_compiled_assembly():
     # A compiled operator assembles its Jacobians with a generated kernel
     # that writes the matrix values in place; the matrices match the

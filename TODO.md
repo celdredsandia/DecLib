@@ -114,7 +114,14 @@ as coefficient fields), and with them the TRiSK R, W, Phi, kinetic energy
 and mass flux (diagonal star), and the density-weighted velocity of order 2
 on periodic grids. Still node by node: the Hollingsworth and Custom
 kinetic energies, the mass flux with a non-diagonal star, W's slot columns
-on open faces, the density-weighted velocity with walls or of order 4. Not
+on open faces, the density-weighted velocity with walls or of order 4. 4e:
+reductions in the stencil language (sums, maxima and minima over the ranks,
+entries of a GlobalSpace) computed by a reduce kernel before a step's
+statements, so forms scaled by pairs, inner products, integrals, sums,
+maxima, minima and numbers lower, with their tangents and adjoints. Still
+node by node: the derivatives of a maximum or minimum in the form it reads
+(a point covector), of a node whose scaled form its scalar also reads, and
+the composed functionals' own values (scalars, not forms). Not
 lowered yet: the boundary-space nodes
 (`with_boundary_values`, `with_natural_values`, `impose_inflow`) and
 exterior values, which their consumers (the interior products, step 5)

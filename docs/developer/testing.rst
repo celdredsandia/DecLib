@@ -933,7 +933,10 @@ cores, so entries running side by side would share them.
    kinetic energy and the mass flux with the combinatorial, metric and
    blended schemes) on periodic, walled and mapped 2D grids with both
    mappings, with no opaque step, and the density-weighted velocity
-   (lowered on the periodic grids, opaque with walls). The tangent and gather-form adjoint
+   (lowered on the periodic grids, opaque with walls). Forms scaled by
+   pairs, inner products, integrals, sums, maxima, minima, the numbers of a
+   GlobalSpace and their arithmetic, for every degree and orientation in
+   1D–3D on grids of every kind, with no opaque step. The tangent and gather-form adjoint
    statements (``src/ir/derivative.hpp``) of one expression of two
    arguments with every built-in function and binary operation, on 0- and
    :math:`n`-forms in 1D–3D, periodic and bounded, against the
@@ -944,7 +947,7 @@ cores, so entries running side by side would share them.
    grids of every layout with both mappings, with no opaque step, its data
    part written by statements outside the domain exactly when d reads
    natural data (and not zero), and the adjoint graph of
-   :math:`u u + d^T w`. Three printed programs are golden files in
+   :math:`u u + d^T w`. Four printed programs (one with reductions) are golden files in
    ``tests/golden/ir/`` (``DECLIB_UPDATE_GOLDEN=1`` rewrites them).
 ``test_kernels.cpp``
    Generated kernels (``Evaluation::Compiled``) against node-by-node
@@ -1004,7 +1007,10 @@ cores, so entries running side by side would share them.
    :math:`K(u) + \mathrm{Phi}(u, F(h, u))` with their tangent and adjoint
    operators compiled, the Jacobians of :math:`K` and of
    :math:`u \mapsto F(h_0, u)` and the matrices of R and W assembled by
-   generated kernels.
+   generated kernels. Scalings by reductions in 1D–3D, periodic and
+   bounded (reduce kernels summed over the ranks), and their tangent and
+   adjoint operators with every step compiled; the tangent of a maximum of
+   the differentiated form stays the node's own.
    Generated assembly: the matrices and transposes of :math:`Lu + 2u`
    (``as_linear()``), of :math:`(La)\,b` with either argument frozen, of the
    Jacobian of :math:`Lu + u^3 + e^u u` and of the Jacobian of its adjoint

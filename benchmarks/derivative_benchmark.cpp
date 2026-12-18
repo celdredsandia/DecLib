@@ -39,6 +39,7 @@
 //   -reps 10        applications per timing (the mean is reported)
 //   -part all       ops | transposes | tendency | newton | all
 //   -evaluation both  pernode | compiled | both (ops, tendency)
+//   -only <text>    ops: only the graphs whose name contains <text>
 //   -blocks         also time the assembly of every block of the Jacobian of
 //                   the adjoint graph (ops, tendency)
 //
@@ -171,8 +172,9 @@ void print_header()
                 "asm adjJ");
 }
 
-// One row: the evaluation time and the derivative costs as multiples of it.
-void graph_row(const std::string& name, const ComposedPtr& G, int reps)
+// One row: the evaluation time and the derivative costs as multiples of it
+// (without the assembled Jacobians when `assemble` is false: dense ones).
+void graph_row(const std::string& name, const ComposedPtr& G, int reps, bool assemble = true)
 {
     const DerivativeQuality q1 = G->derivative_quality(1), q2 = G->derivative_quality(2);
     if (q1 == DerivativeQuality::None) {
@@ -220,9 +222,9 @@ void graph_row(const std::string& name, const ComposedPtr& G, int reps)
             MatDestroy(&m2);
         });
     };
-    const double aj = assemble_time(*G, x, k1);
+    const double aj = assemble ? assemble_time(*G, x, k1) : -1;
     double aa = -1;
-    if (S) aa = assemble_time(*A, xa, k2);
+    if (S && assemble) aa = assemble_time(*A, xa, k2);
     PetscBool blocks = PETSC_FALSE;
     PetscOptionsHasName(nullptr, nullptr, "-blocks", &blocks);
     if (S && blocks) {
@@ -245,7 +247,11 @@ void graph_row(const std::string& name, const ComposedPtr& G, int reps)
         PetscPrintf(PETSC_COMM_WORLD, "%7.2f ", ts / t);
     else
         PetscPrintf(PETSC_COMM_WORLD, "%7s ", "-");
-    PetscPrintf(PETSC_COMM_WORLD, "%7.2f %7.2f %9.1f %8.1f %9.2f ", tj / t, tv / t, build + first, aj / t, aj);
+    PetscPrintf(PETSC_COMM_WORLD, "%7.2f %7.2f %9.1f ", tj / t, tv / t, build + first);
+    if (aj >= 0)
+        PetscPrintf(PETSC_COMM_WORLD, "%8.1f %9.2f ", aj / t, aj);
+    else
+        PetscPrintf(PETSC_COMM_WORLD, "%8s %9s ", "-", "-");
     if (aa >= 0)
         PetscPrintf(PETSC_COMM_WORLD, "%8.1f\n", aa / t);
     else
@@ -272,9 +278,13 @@ void run_ops(const Spaces& s, int reps)
 {
     PetscPrintf(PETSC_COMM_WORLD, "\nOperators (times of derivatives as multiples of one evaluation)\n");
     print_header();
-    auto row = [&](const std::string& name, const std::function<ComposedPtr(const ComposedOptions&)>& make) {
+    // -only <text>: the rows whose name contains it.
+    const std::string only = get_string("-only", "");
+    auto row = [&](const std::string& name, const std::function<ComposedPtr(const ComposedOptions&)>& make,
+                   bool assemble = true) {
+        if (!only.empty() && name.find(only) == std::string::npos) return;
         for (const Evaluation e : evaluations()) try {
-                graph_row(name, make(with(e)), reps);
+                graph_row(name, make(with(e)), reps, assemble);
             } catch (const TypeError& err) {
                 PetscPrintf(PETSC_COMM_WORLD, "%-34s skipped: %s\n", name.c_str(), err.what());
             }
@@ -343,6 +353,12 @@ void run_ops(const Spaces& s, int reps)
         const Expr hh = Expr::argument(s.Tn, "h");
         return ComposedOperator::create((*MassFlux::create(s.S1, PhiScheme::Metric))(hh, a), {hh, a}, "composed", o);
     });
+    // A form scaled by reductions (sums over the ranks before the statements).
+    row("<a, b> / sqrt((a, a) + 1) x", [&](const ComposedOptions& o) {
+        const Expr bd = Expr::argument(s.S1->dual_space(), "b"), x = Expr::argument(s.S1, "x");
+        return ComposedOperator::create(pair(a, bd) / scalar::sqrt(inner(a, a) + 1.0) * x, {a, bd, x}, "composed",
+                                        o);
+    }, false); // its Jacobian is dense (a rank-one part per scalar)
     const Expr X = Expr::argument(s.Tn1, "X"), h = Expr::argument(s.Tn, "h");
     auto ip = [&](const std::shared_ptr<const ExtrusionScheme>& sch, const ComposedOptions& o) {
         return ComposedOperator::create((*InteriorProduct::create(s.Tn1, s.Tn, sch))(X, h), {X, h}, "composed", o);

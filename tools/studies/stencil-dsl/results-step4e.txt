@@ -1,0 +1,19 @@
+# Derivative benchmark, a scaling by reductions after step 4e (stencil DSL)
+# Release build, one thread, one rank, development container, 2026-12-18, while the
+# full test suite of another branch ran on the other cores (absolute times noisy).
+# benchmarks/derivative_benchmark -part ops -dim 2 -N 128 -reps 20 -only sqrt
+# (its Jacobian is dense, a rank-one part per scalar: not assembled)
+derivative benchmark: 2D, N = 128, 1 ranks, 20 reps
+Operators (times of derivatives as multiples of one evaluation)
+graph                              eval order 1   order 2    apply ms     tan     adj     soa     jvp     vjp  build ms    asm J  asm J ms asm adjJ
+<a, b> / sqrt((a, a) + 1) x        node exact     exact         0.314    0.60    0.48   85.36    5.92    6.10      74.6        -         -        -
+<a, b> / sqrt((a, a) + 1) x        comp exact     exact         0.407    3.02    1.75   63.78    2.46    1.35   17530.8        -         -        -
+
+# Evaluation alone (Python, 300 applications, 2D N = 128, straight 1-forms, same conditions):
+# graph                       node by node   compiled
+# <a, b> x                    0.13 ms        0.09 ms
+# (a, a) x                    0.27 ms        0.11 ms
+# sum(a) x                    0.10 ms        0.09 ms
+# <a, b> / sqrt((a, a) + 1) x 0.33 ms        0.27 ms
+# Before the reduce kernels looped over rows with a local accumulator (one flat
+# index per cell, three integer divisions each): sum(a) x 0.50 ms compiled.

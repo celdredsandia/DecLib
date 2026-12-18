@@ -967,7 +967,7 @@ bool MaterialHodgeStar::lower(ir::NodeBuilder& b) const
     if (b.inputs() != 2) return false;
     // The rows of the star without a material, written for the form (input 1).
     ir::NodeBuilder base(b.program(), {b.input(1)}, b.output());
-    if (!base_->lower(base)) return false;
+    if (!base_->lower(base) || !base.reductions().empty()) return false;
     for (const auto& st : base.statements())
         if (st.region.kind != ir::Region::Kind::Owned) return false;
     const FormType& t = domain_->type();

@@ -1,5 +1,7 @@
 #include "ir/evaluate.hpp"
 
+#include <limits>
+
 #include <algorithm>
 #include <array>
 #include <functional>
@@ -98,6 +100,8 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
     const auto& nodes = p.nodes();
     const auto& accesses = p.accesses();
     std::vector<Scalar> val(nodes.size(), 0);
+    // The run-time scalars, those of reductions written as their steps compute them.
+    std::vector<Scalar> scalars = p.scalars();
     for (const auto& s : p.steps()) {
         std::vector<const Form*> in;
         for (int f : s.inputs) in.push_back(form[static_cast<std::size_t>(f)]);
@@ -109,6 +113,7 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
         // The ghosted values of the inputs (with their data outside the domain).
         const std::set<int> distinct(s.inputs.begin(), s.inputs.end());
         for (int f : distinct) {
+            if (!is_stag(fields[static_cast<std::size_t>(f)].dm)) continue; // a GlobalSpace (read by Component)
             const Form* x = form[static_cast<std::size_t>(f)];
             readers[static_cast<std::size_t>(f)].open(fields[static_cast<std::size_t>(f)].dm, x->local_vec(), dim);
         }
@@ -145,89 +150,126 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
             DECLIB_PETSC(DMStagGetBoundaryTypes(out.dm, &bt[0], &bt[1], &bt[2]));
             for (std::size_t a = 0; a < 3; ++a) oper[a] = bt[a] == DM_BOUNDARY_PERIODIC;
         }
+        // The value of expression `root` at the point (i, j, k).
+        int i = 0, j = 0, k = 0;
+        auto at_point = [&](Ref root, int pi, int pj, int pk) -> Scalar {
+            i = pi;
+            j = pj;
+            k = pk;
+            ++point;
+            std::function<Scalar(Ref)> eval = [&](Ref r) -> Scalar {
+                const auto ur = static_cast<std::size_t>(r);
+                if (stamp[ur] == point) return val[ur];
+                const Node& n = nodes[ur];
+                const auto a = [&] { return eval(n.a); };
+                const auto b = [&] { return eval(n.b); };
+                Scalar v = 0;
+                switch (n.op) {
+                case Op::Constant: v = n.value; break;
+                case Op::Scalar: v = scalars[static_cast<std::size_t>(n.index)]; break;
+                case Op::Read: {
+                    const Access& acc = accesses[static_cast<std::size_t>(n.index)];
+                    const Reader& rd = readers[static_cast<std::size_t>(acc.field)];
+                    if (!rd.a)
+                        throw Error("ir::evaluate: step " + s.name + " reads a field it does not take");
+                    const int pi = i + acc.offset[0], pj = j + acc.offset[1], pk = k + acc.offset[2];
+                    const auto& l = rd.layout;
+                    if (pi < l.g0[0] || pi >= l.g0[0] + l.gn[0] || pj < l.g0[1] ||
+                        pj >= l.g0[1] + l.gn[1] || pk < l.g0[2] || pk >= l.g0[2] + l.gn[2])
+                        throw Error("ir::evaluate: step " + s.name + " reads beyond the ghost layers of " +
+                                    fields[static_cast<std::size_t>(acc.field)].name);
+                    const int slot =
+                        rd.slots.s[stag::detail::stratum_index(acc.stratum, dim)][acc.component];
+                    v = rd.a[l.index(pi, pj, pk, slot)];
+                    break;
+                }
+                case Op::Negate: v = -a(); break;
+                case Op::Add: v = a() + b(); break;
+                case Op::Subtract: v = a() - b(); break;
+                case Op::Multiply: v = a() * b(); break;
+                case Op::Divide: v = a() / b(); break;
+                case Op::Function: {
+                    Scalar f, df;
+                    pf::unary_eval(n.index, a(), f, df);
+                    v = f;
+                    break;
+                }
+                case Op::Power: v = pf::PowF{n.value}(a()); break;
+                case Op::Binary: {
+                    Scalar g, ga, gb;
+                    pf::binary_eval(n.index, a(), b(), g, ga, gb);
+                    v = g;
+                    break;
+                }
+                case Op::Guard: {
+                    const GuardSpec& g = p.guards()[static_cast<std::size_t>(n.index)];
+                    const auto f = static_cast<std::size_t>(g.field);
+                    const int q[3] = {i + g.offset[0], j + g.offset[1], k + g.offset[2]};
+                    bool in = true;
+                    for (int ax = 0; ax < dim; ++ax) {
+                        const auto ua = static_cast<std::size_t>(ax);
+                        if (gper[f][ua] || !((g.axes >> ax) & 1u)) continue;
+                        const int top = static_cast<int>(gsize[f][ua]) - (((g.stratum >> ax) & 1u) ? 1 : 0);
+                        in = in && q[ax] >= 0 && q[ax] <= top;
+                    }
+                    v = in ? a() : Scalar(0);
+                    break;
+                }
+                case Op::StopGradient: v = a(); break;
+                case Op::Table: {
+                    const TableAccess& ta = p.table_accesses()[static_cast<std::size_t>(n.index)];
+                    const Table& t = p.tables()[static_cast<std::size_t>(ta.table)];
+                    const int at[3] = {i, j, k};
+                    v = table_value(t, ta.slot, at[t.axis] + ta.shift);
+                    break;
+                }
+                }
+                stamp[ur] = point;
+                val[ur] = v;
+                return v;
+            };
+            return eval(root);
+        };
+        // The reductions, before the statements.
+        for (const auto& r : s.reductions) {
+            Scalar acc = r.op == Reduce::Max   ? -std::numeric_limits<Scalar>::infinity()
+                         : r.op == Reduce::Min ? std::numeric_limits<Scalar>::infinity()
+                                               : Scalar(0);
+            if (r.op == Reduce::Component) {
+                const PetscScalar* a = nullptr;
+                Vec l = form[static_cast<std::size_t>(r.field)]->local_vec();
+                DECLIB_PETSC(VecGetArrayRead(l, &a));
+                acc = a[r.index];
+                DECLIB_PETSC(VecRestoreArrayRead(l, &a));
+                scalars[static_cast<std::size_t>(r.scalar)] = acc;
+                continue;
+            }
+            for (const auto& t : r.terms) {
+                const stag::detail::Box box =
+                    stag::detail::owned_cells(fields[static_cast<std::size_t>(t.field)].dm, t.stratum);
+                for (int kk = box.lo[2]; kk < box.hi[2]; ++kk)
+                    for (int jj = box.lo[1]; jj < box.hi[1]; ++jj)
+                        for (int ii = box.lo[0]; ii < box.hi[0]; ++ii) {
+                            const Scalar v = at_point(t.value, ii, jj, kk);
+                            acc = r.op == Reduce::Sum ? acc + v : r.op == Reduce::Max ? std::max(acc, v) : std::min(acc, v);
+                        }
+            }
+            MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(out.dm));
+            MPI_Op op = r.op == Reduce::Sum ? MPI_SUM : r.op == Reduce::Max ? MPI_MAX : MPI_MIN;
+            MPI_Allreduce(MPI_IN_PLACE, &acc, 1, MPIU_SCALAR, op, comm);
+            scalars[static_cast<std::size_t>(r.scalar)] = acc;
+        }
         for (const auto& st : s.statements) {
             const int yslot = yslots.s[stag::detail::stratum_index(st.stratum, dim)][st.component];
             const bool outside = st.region.kind == Region::Kind::Outside;
             const stag::detail::Box box =
                 outside ? outside_box(out) : stag::detail::owned_cells(out.dm, st.stratum);
-            for (int k = box.lo[2]; k < box.hi[2]; ++k)
-                for (int j = box.lo[1]; j < box.hi[1]; ++j)
-                    for (int i = box.lo[0]; i < box.hi[0]; ++i) {
-                        if (outside && !outside_domain(dim, osize, oper, st.stratum, {i, j, k})) continue;
-                        ++point;
-                        std::function<Scalar(Ref)> eval = [&](Ref r) -> Scalar {
-                            const auto ur = static_cast<std::size_t>(r);
-                            if (stamp[ur] == point) return val[ur];
-                            const Node& n = nodes[ur];
-                            const auto a = [&] { return eval(n.a); };
-                            const auto b = [&] { return eval(n.b); };
-                            Scalar v = 0;
-                            switch (n.op) {
-                            case Op::Constant: v = n.value; break;
-                            case Op::Scalar: v = p.scalars()[static_cast<std::size_t>(n.index)]; break;
-                            case Op::Read: {
-                                const Access& acc = accesses[static_cast<std::size_t>(n.index)];
-                                const Reader& rd = readers[static_cast<std::size_t>(acc.field)];
-                                if (!rd.a)
-                                    throw Error("ir::evaluate: step " + s.name + " reads a field it does not take");
-                                const int pi = i + acc.offset[0], pj = j + acc.offset[1], pk = k + acc.offset[2];
-                                const auto& l = rd.layout;
-                                if (pi < l.g0[0] || pi >= l.g0[0] + l.gn[0] || pj < l.g0[1] ||
-                                    pj >= l.g0[1] + l.gn[1] || pk < l.g0[2] || pk >= l.g0[2] + l.gn[2])
-                                    throw Error("ir::evaluate: step " + s.name + " reads beyond the ghost layers of " +
-                                                fields[static_cast<std::size_t>(acc.field)].name);
-                                const int slot =
-                                    rd.slots.s[stag::detail::stratum_index(acc.stratum, dim)][acc.component];
-                                v = rd.a[l.index(pi, pj, pk, slot)];
-                                break;
-                            }
-                            case Op::Negate: v = -a(); break;
-                            case Op::Add: v = a() + b(); break;
-                            case Op::Subtract: v = a() - b(); break;
-                            case Op::Multiply: v = a() * b(); break;
-                            case Op::Divide: v = a() / b(); break;
-                            case Op::Function: {
-                                Scalar f, df;
-                                pf::unary_eval(n.index, a(), f, df);
-                                v = f;
-                                break;
-                            }
-                            case Op::Power: v = pf::PowF{n.value}(a()); break;
-                            case Op::Binary: {
-                                Scalar g, ga, gb;
-                                pf::binary_eval(n.index, a(), b(), g, ga, gb);
-                                v = g;
-                                break;
-                            }
-                            case Op::Guard: {
-                                const GuardSpec& g = p.guards()[static_cast<std::size_t>(n.index)];
-                                const auto f = static_cast<std::size_t>(g.field);
-                                const int q[3] = {i + g.offset[0], j + g.offset[1], k + g.offset[2]};
-                                bool in = true;
-                                for (int ax = 0; ax < dim; ++ax) {
-                                    const auto ua = static_cast<std::size_t>(ax);
-                                    if (gper[f][ua] || !((g.axes >> ax) & 1u)) continue;
-                                    const int top = static_cast<int>(gsize[f][ua]) - (((g.stratum >> ax) & 1u) ? 1 : 0);
-                                    in = in && q[ax] >= 0 && q[ax] <= top;
-                                }
-                                v = in ? a() : Scalar(0);
-                                break;
-                            }
-                            case Op::StopGradient: v = a(); break;
-                            case Op::Table: {
-                                const TableAccess& ta = p.table_accesses()[static_cast<std::size_t>(n.index)];
-                                const Table& t = p.tables()[static_cast<std::size_t>(ta.table)];
-                                const int at[3] = {i, j, k};
-                                v = table_value(t, ta.slot, at[t.axis] + ta.shift);
-                                break;
-                            }
-                            }
-                            stamp[ur] = point;
-                            val[ur] = v;
-                            return v;
-                        };
-                        val[static_cast<std::size_t>(st.value)] = eval(st.value);
-                        const PetscInt at = yl_layout.index(i, j, k, yslot);
+            for (int kk = box.lo[2]; kk < box.hi[2]; ++kk)
+                for (int jj = box.lo[1]; jj < box.hi[1]; ++jj)
+                    for (int ii = box.lo[0]; ii < box.hi[0]; ++ii) {
+                        if (outside && !outside_domain(dim, osize, oper, st.stratum, {ii, jj, kk})) continue;
+                        val[static_cast<std::size_t>(st.value)] = at_point(st.value, ii, jj, kk);
+                        const PetscInt at = yl_layout.index(ii, jj, kk, yslot);
                         ya[at] = val[static_cast<std::size_t>(st.value)];
                         if (outside) outside_cells.push_back(at);
                     }
