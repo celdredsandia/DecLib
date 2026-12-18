@@ -34,7 +34,8 @@ Fields
    (axis masks), its fiber components, and its *exterior rule*: what a read
    beyond a non-periodic boundary returns. Arguments and parameters read
    their natural boundary data there (``data``), lowered node values read
-   zero (``zero``), and the values of opaque nodes read whatever their
+   zero (``zero``) unless their step writes a data part (``data``, see
+   `Regions at walls`_), and the values of opaque nodes read whatever their
    operator stored.
 Accesses
    ``field[stratum, component](p + o)``: a value of a field at the element
@@ -55,11 +56,12 @@ The scalar DAG
    numbers as the node-by-node evaluation.
 Statements and regions
    ``field[stratum, component](p) = expression`` for every :math:`p` of a
-   region. The only region so far is the owned cells of the stratum (with
-   the extra plane at the high wall of a non-periodic axis for the strata
-   that do not extend along it); regions at walls come with the operators
-   that need them. The statements of one node are simultaneous: each value
-   is written once and the node never reads its own output.
+   region: the owned cells of the stratum (with the extra plane at the high
+   wall of a non-periodic axis for the strata that do not extend along it),
+   or the cells of the stratum in the rank's ghosted box that lie outside
+   the domain, the node's data part (`Regions at walls`_). The statements of
+   one node are simultaneous: each value is written once per region and the
+   node never reads its own output.
 Steps
    One per node that is not an argument or a parameter, in the order of the
    graph. A *lowered* step holds the node's statements. An *opaque* step
@@ -121,12 +123,61 @@ What is lowered
   measures :math:`m` on :math:`n`-forms, and :math:`f(x)` on 0-forms and
   on values, in the order of operations of the kernels.
 
-- The transposes of the operators above (their rows in gather form) and
-  the local derivative nodes of derivative graphs (the tangent or adjoint
-  of the node's statements), see `Derivatives`_.
+- The transposes of the operators above (their rows in gather form), with
+  their data parts at walls, and the local derivative nodes of derivative
+  graphs (the tangent or adjoint of the node's statements), see
+  `Derivatives`_.
+- The sums with data of derivative graphs and their derivatives (the data
+  parts of terms summed on the cells outside the domain), and the
+  essential-boundary projection (``boundary_projection()``, a diagonal mask
+  that ``with_essential_values()`` and ``constrained_residual()`` build on),
+  see `Regions at walls`_.
 
 Everything else is opaque, and so is every node on a boundary space or a
 global space.
+
+Regions at walls
+----------------
+
+A form on a space with cells outside the domain (forms hosted on the dual
+complex at walls) carries *natural boundary data* there, in its ghosted local
+vector: d on such a form reads them. The transpose of such an operator has
+a data part (:cpp:func:`declib::LinearOperator::has_data_transpose`): the
+sums of the covector onto the cells outside the domain, which adjoint dot
+tests and adjoint graphs pair with the data of the argument. Its lowering
+writes them with a second set of statements, over the region *outside the
+domain*: the same gather-form rows, every term guarded by the point of the
+covector it reads, which must be in the domain::
+
+   program transpose, dimension 1
+   fields
+     a0: argument 0, straight 1-form on the dual complex "w", strata v, outside the domain: data
+     t1: value of node 1, straight 0-form on the dual complex, strata x, outside the domain: data
+   steps
+     node 1 (d0^T): t1 = statements of a0
+       t1[x](p) = a0[v](p) - a0[v](p+x)   for p in owned
+       t1[x](p) = inside(a0[v](p+x), -a0[v](p+x)) + inside(a0[v](p), a0[v](p))   for p outside the domain
+   outputs t1
+
+A field whose step writes such statements reads its data beyond the walls
+(``outside the domain: data``), and so cannot be inlined into the steps that
+read it: a group of kernels ends there. Every rank writes every copy of an
+outside cell in its ghosted box with its full sum (the gather form needs no
+fold across ranks, unlike the node-by-node scatter), and the output form is
+marked as carrying data. The sums with data of derivative graphs lower the
+same way: their owned statements are the sums, their outside statements
+the sums of the terms that carry data (values whose steps write data parts,
+constant parameters with natural data); a term that may carry exterior
+values (an argument, a parameter the caller can change, an opaque value)
+keeps the sum opaque, as no statement holds exterior values. Matrices hold
+owned values only: the assembly inlines the owned statements, and the data
+parts are not part of a matrix.
+
+In generated kernels (kernel interface version 6) the output of a step
+with outside statements also carries the ghosted local vector of the form
+(``DeclibOut::data`` with its ghosted box). The outside statements loop
+over the ghosted box, skip the cells in the domain, and evaluate with every
+read clamped to the ghosted box and both walls checked in the guards.
 
 Writing a lowering
 ------------------
@@ -375,11 +426,12 @@ on 0-forms of a periodic 2D grid, the adjoint operator lowers to::
      t9[v](p) = inside(t8[x](p), -t8[x](p)) + inside(t8[x](p-x), t8[x](p-x)) + ...
 
 and every step runs as a kernel (``explain()`` lists them; the guards of
-``d0^T`` cost nothing on periodic axes, where the kernels leave them out). Not lowered:
-the transposes of operators that read or write natural boundary data or
-exterior values (d on dual forms at walls; the data parts of their
-transposes come with the regions at walls), the sums with data of
-derivative graphs, local derivatives with the approximate rule (a Picard
+``d0^T`` cost nothing on periodic axes, where the kernels leave them out).
+At walls the transposes of operators that read natural boundary data (d on
+dual forms) also write their data parts (`Regions at walls`_). Not lowered:
+the transposes of operators that read exterior values or write data, the
+sums with data that may carry exterior values, local derivatives of nodes
+that read or write data, local derivatives with the approximate rule (a Picard
 linearization is not the derivative of the statements), and every node
 whose forward operator does not lower. ``ir::stop_gradient`` marks a value
 whose derivative is zero (identity in value).

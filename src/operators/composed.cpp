@@ -3046,6 +3046,8 @@ public:
         // (the tangent's output, or the covector, which have its space).
         ir::NodeBuilder fb(p, inputs, transpose_ ? v : b.output());
         if (!ir::lower_node(fb, *node_)) return false;
+        for (const auto& t : fb.statements())
+            if (t.region.kind != ir::Region::Kind::Owned) return false;
         std::vector<ir::Statement> st;
         if (transpose_) {
             st = ir::adjoint_statements(p, fb.statements(), xs, v, b.output());
@@ -3229,6 +3231,7 @@ public:
     Mat assemble_transpose(MatType type) const override { return assemble(type); }
     bool is_diagonal() const noexcept override { return true; }
     std::string name() const override { return "I (with data)"; }
+    bool lower(ir::NodeBuilder& b) const override { return ir::lower_data_sum(b, {Scalar(1)}); }
 
 private:
     SpacePtr V_;
@@ -3262,6 +3265,9 @@ public:
     bool writes_data() const noexcept override { return true; }
     bool has_data_derivative(int) const noexcept override { return true; }
     std::string name() const override { return "sum (with data)"; }
+    // The sums, and on the cells outside the domain the sums of the data
+    // parts (ir::lower_data_sum(); not for inputs that may carry exterior values).
+    bool lower(ir::NodeBuilder& b) const override { return ir::lower_data_sum(b, a_); }
 
 private:
     SpacePtr V_;

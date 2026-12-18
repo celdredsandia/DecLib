@@ -7,6 +7,7 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "detail/petsc.hpp"
 #include "forms/boundary_space_data.hpp"
+#include "ir/builder.hpp"
 #include "operators/frozen_extrusion.hpp"
 
 namespace declib {
@@ -61,6 +62,8 @@ public:
     }
     bool is_diagonal() const noexcept override { return true; }
     std::string name() const override { return "P_boundary"; }
+    // y = mask x on every value (the mask a coefficient field).
+    bool lower(ir::NodeBuilder& b) const override { return ir::lower_diagonal(b, mask_, "essential boundary mask"); }
 
 private:
     SpacePtr space_;

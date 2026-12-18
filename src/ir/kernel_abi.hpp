@@ -9,7 +9,7 @@
 
 namespace declib::ir {
 
-inline constexpr int kernel_abi_version = 5;
+inline constexpr int kernel_abi_version = 6;
 
 extern "C" {
 
@@ -21,7 +21,10 @@ struct DeclibIn {
     int gn[3]; // ghosted elements per axis
 };
 
-// The owned part of the global vector a step writes (stag::detail::OwnedLayout).
+// The owned part of the global vector a step writes (stag::detail::OwnedLayout),
+// and, for a field with a data part (statements over Region::Outside), its
+// ghosted local values: the cells outside the domain are written there
+// (data is null otherwise).
 struct DeclibOut {
     Scalar* y;
     int lo[3];
@@ -29,6 +32,9 @@ struct DeclibOut {
     int dofs[8];
     int row[2];
     int plane;
+    Scalar* data;
+    int g0[3];
+    int gn[3];
 };
 
 // A half-open box of element indices.
@@ -40,7 +46,7 @@ struct DeclibBox {
 struct DeclibArgs {
     const DeclibIn* in;    // by field of the program (unread fields: null pointers)
     const DeclibOut* out;  // by output slot of the kernel (the fields it writes, in order)
-    const DeclibBox* box;  // by statement of the kernel: its owned cells
+    const DeclibBox* box;  // by statement of the kernel: its owned cells (outside statements: the ghosted box)
     const Scalar* scalars; // the run-time scalars of the program
     int N[3];              // elements of the grid per axis (the walls of non-periodic axes)
     int tile[2];           // host row loops: rows per tile along the second axis, planes along the third

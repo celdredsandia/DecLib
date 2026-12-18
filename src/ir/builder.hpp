@@ -36,6 +36,19 @@ public:
         statements_.push_back(Statement{output_, stratum, component, Region{}, value});
     }
 
+    // output[stratum, component](p) = value on the cells outside the domain
+    // (its data part, Region::Kind::Outside).
+    void assign_outside(unsigned stratum, int component, Ref value)
+    {
+        statements_.push_back(Statement{output_, stratum, component, Region{Region::Kind::Outside}, value});
+    }
+
+    // A statement as it is (its region included).
+    void add(const Statement& s)
+    {
+        statements_.push_back(Statement{output_, s.stratum, s.component, s.region, s.value});
+    }
+
     [[nodiscard]] const std::vector<Statement>& statements() const noexcept { return statements_; }
 
 private:
@@ -54,6 +67,13 @@ bool lower_stencil(NodeBuilder& b, const detail::StencilOp& op, const std::strin
 // output = diagonal * input0 on every value, with `diagonal` a global
 // vector on the output's DMStag (a coefficient field described by `what`).
 bool lower_diagonal(NodeBuilder& b, Vec diagonal, const std::string& what);
+
+// output = sum_s a[s] input_s on every value, with the data: the data parts
+// of the inputs that carry them summed on the cells outside the domain
+// (Region::Kind::Outside). False when an input may carry exterior values
+// (an argument, a parameter that is not a constant of the graph, an opaque
+// value).
+bool lower_data_sum(NodeBuilder& b, const std::vector<Scalar>& a);
 
 // output = m f(input0 / m) on every value, with f the built-in function
 // `builtin` (a PointwiseFunction, or -2 for the power with `exponent`) and

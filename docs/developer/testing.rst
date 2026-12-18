@@ -926,9 +926,13 @@ cores, so entries running side by side would share them.
    :math:`n`-forms in 1D–3D, periodic and bounded, against the
    node-by-node tangent and adjoint operators; guards (zero beyond the
    wall on the vertices of a bounded grid, compared value by value) and
-   stop-gradients (printed form, zero tangent). Two printed programs are
-   golden files in ``tests/golden/ir/`` (``DECLIB_UPDATE_GOLDEN=1``
-   rewrites them).
+   stop-gradients (printed form, zero tangent). Transposes at walls: the
+   transpose of d for every degree and orientation in 1D–3D on bounded
+   grids of every layout with both mappings, with no opaque step, its data
+   part written by statements outside the domain exactly when d reads
+   natural data (and not zero), and the adjoint graph of
+   :math:`u u + d^T w`. Three printed programs are golden files in
+   ``tests/golden/ir/`` (``DECLIB_UPDATE_GOLDEN=1`` rewrites them).
 ``test_kernels.cpp``
    Generated kernels (``Evaluation::Compiled``) against node-by-node
    evaluation of the same graph to :math:`10^{-12}`, with every value of
@@ -959,16 +963,22 @@ cores, so entries running side by side would share them.
    tangent, adjoint and second-order adjoint operators of a compiled
    :math:`\star^{-1} d \star d u + u^3 + e^u u` and a value-wise product of
    :math:`d u`, in 1D–3D, periodic and bounded (both grid mappings in 2D),
-   against the node-by-node ones, with every step compiled on periodic grids;
-   ``apply_jacobian`` and ``apply_jacobian_transpose`` of the compiled
-   operator run the compiled tangent and adjoint operators and agree.
+   against the node-by-node ones (data parts included), with every step
+   compiled, at walls too (the transposes of d on dual forms write their
+   data parts, the sums with data lower); ``apply_jacobian`` and
+   ``apply_jacobian_transpose`` of the compiled operator run the compiled
+   tangent and adjoint operators and agree. Walls and boundary data:
+   :math:`d^T w`, :math:`d^T w + u u` and :math:`d\,d^T w` for every degree
+   and orientation in 1D–3D on bounded grids, plus, on primal-hosted forms,
+   ``with_essential_values()`` and the essential-boundary projection of a
+   value-wise map, every step a kernel and the data parts equal to the
+   node-by-node ones.
    Generated assembly: the matrices and transposes of :math:`Lu + 2u`
    (``as_linear()``), of :math:`(La)\,b` with either argument frozen, of the
    Jacobian of :math:`Lu + u^3 + e^u u` and of the Jacobian of its adjoint
    graph, in 1D–3D, periodic and bounded (both grid mappings in 2D),
    against the products of the node-by-node assembly, with the generated
-   path asserted through ``ir::generated_assemblies()`` (the adjoint
-   graph's Jacobian at walls stays on the products); a refill at a new
+   path asserted through ``ir::generated_assemblies()``, at walls too; a refill at a new
    point writes the values in place, and a matrix of another pattern takes
    the general refill. Functionals: the value, gradient and Hessian action
    of a compiled :math:`\tfrac12 (F(u), F(u))` against the node-by-node
@@ -1677,8 +1687,9 @@ evaluation (``evaluation="compiled"``) against node-by-node evaluation with
 ``explain()`` (this also checks that generated kernels load into the Python
 process, that d and the star built in Python are lowered, the
 ``row_tile`` option, the collection of kernels for linking, the compiled
-derivative operators and Jacobian products, the generated assembly of
-a Jacobian and its transpose against the node-by-node matrices, and the
+derivative operators and Jacobian products, the transpose of d on a
+dual-hosted form at walls with its data part, the generated assembly of a
+Jacobian and its transpose against the node-by-node matrices, and the
 gradient and Hessian action of a compiled functional).
 
 ``python/tests/test_differentiability.py`` checks derivative qualities of

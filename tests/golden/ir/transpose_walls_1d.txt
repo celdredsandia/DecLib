@@ -1,0 +1,9 @@
+program transpose, dimension 1
+fields
+  a0: argument 0, straight 1-form on the dual complex "w", strata v, outside the domain: data
+  t1: value of node 1, straight 0-form on the dual complex, strata x, outside the domain: data
+steps
+  node 1 (d0^T): t1 = statements of a0
+    t1[x](p) = a0[v](p) - a0[v](p+x)   for p in owned
+    t1[x](p) = inside(a0[v](p+x), -a0[v](p+x)) + inside(a0[v](p), a0[v](p))   for p outside the domain
+outputs t1

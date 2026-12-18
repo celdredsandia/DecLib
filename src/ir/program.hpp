@@ -68,8 +68,10 @@ struct Field {
     int argument = -1;          // Argument: its number
     int node = -1;              // Parameter and Value: the graph node
     const Form* form = nullptr; // Parameter: the form (held by the graph)
+    bool fixed = false;         // Parameter: a constant the graph owns (Expr::constant(); nothing changes it)
     Vec vec = nullptr;          // Coefficient: the values (a reference is held)
     bool local = false;         // Coefficient: vec is a ghosted local vector (else a global one)
+    bool written_outside = false; // Value: its step writes its data (Region::Kind::Outside), no exterior values
 };
 
 // A value at an offset from the element p: field[stratum, component](p + offset).
@@ -127,8 +129,11 @@ struct Node {
 // A box of element indices relative to the rank's part of the grid.
 struct Region {
     enum class Kind {
-        Owned // the cells of the stratum this rank owns (with the extra plane at the high wall of a
-              // non-periodic axis for the strata that do not extend along it)
+        Owned,  // the cells of the stratum this rank owns (with the extra plane at the high wall of a
+                // non-periodic axis for the strata that do not extend along it)
+        Outside // the cells of the stratum in the rank's ghosted box that lie outside the domain (beyond
+                // the wall of a non-periodic axis): the data part of a value, written into the ghosted
+                // local vector (natural boundary data, or the data part of a covector)
     };
     Kind kind = Kind::Owned;
 };
@@ -190,7 +195,18 @@ public:
     [[nodiscard]] const std::vector<Field>& fields() const noexcept { return fields_; }
     [[nodiscard]] const Field& field(int f) const { return fields_.at(static_cast<std::size_t>(f)); }
     void set_exterior(int f, Exterior e) { fields_.at(static_cast<std::size_t>(f)).exterior = e; }
-    void set_parameter_form(int f, const Form* form) { fields_.at(static_cast<std::size_t>(f)).form = form; }
+    // Marks a Value field whose step writes statements on Region::Kind::Outside: its data are natural
+    // boundary data only (no exterior values), computed by the program.
+    void set_written_outside(int f)
+    {
+        fields_.at(static_cast<std::size_t>(f)).exterior = Exterior::Data;
+        fields_.at(static_cast<std::size_t>(f)).written_outside = true;
+    }
+    void set_parameter_form(int f, const Form* form, bool fixed = false)
+    {
+        fields_.at(static_cast<std::size_t>(f)).form = form;
+        fields_.at(static_cast<std::size_t>(f)).fixed = fixed;
+    }
 
     // ---- scalar DAG (hash-consed, with the simplifications that are exact
     // in floating point: 1 x = x, (-1) x = -x, a + (-b) = a - b, ...)
@@ -269,6 +285,12 @@ private:
 
 // True for a DMStag.
 bool is_stag(DM dm);
+
+// Whether element p of `stratum` lies outside the domain: beyond a wall of
+// a non-periodic axis (index below 0 or above N - 1 along the axes the
+// stratum extends along, above N along the others). N: elements per axis.
+bool outside_domain(int dim, const std::array<PetscInt, 3>& N, const std::array<bool, 3>& periodic, unsigned stratum,
+                    const std::array<int, 3>& p);
 
 // The stratum masks (axes) of a DMStag of dimension `dim` that carry values.
 unsigned strata_of(DM dm, int dim);

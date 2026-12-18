@@ -150,6 +150,26 @@ def test_compiled_derivatives():
 
 
 
+def test_compiled_transposes_at_walls():
+    # At walls the transpose of d on a dual-hosted space writes a data part,
+    # the sums on the cells outside the domain: it runs as a generated
+    # kernel and matches the node-by-node values, data included.
+    M = manifold(2, 6, dl.Boundary.NONE)
+    V = M.space(0, dl.Orientation.TWISTED)
+    d = dl.ExteriorDerivative(V)
+    w = dl.Expr.argument(d.range, "w")
+    out = d.T(w)
+    C = dl.ComposedOperator(out, [w], "compiled", evaluation="compiled")
+    R = dl.ComposedOperator(out, [w], "pernode", evaluation="pernode")
+    y = random_form(d.range, 7)
+    a, b = C(y), R(y)
+    assert b.has_data and a.has_data
+    assert max_diff(a, b) < 1e-12 * (1 + b.norm("max"))
+    assert abs(a.data_dot(a) - b.data_dot(b)) < 1e-12 * (1 + b.data_dot(b))
+    assert abs(a.data_dot(b) - b.data_dot(b)) < 1e-12 * (1 + b.data_dot(b))
+    text = C.explain()
+    assert "for p outside the domain" in text and "node by node" not in text, text
+
 def test_compiled_assembly():
     # A compiled operator assembles its Jacobians with a generated kernel
     # that writes the matrix values in place; the matrices match the

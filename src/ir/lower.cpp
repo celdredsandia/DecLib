@@ -1,8 +1,10 @@
 #include "ir/lower.hpp"
 
+#include <algorithm>
 #include <optional>
 
 #include "declib/core/error.hpp"
+#include "declib/forms/form.hpp"
 #include "declib/forms/form_type.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/operators/linear_operator.hpp"
@@ -183,6 +185,45 @@ bool lower_diagonal(NodeBuilder& b, Vec diagonal, const std::string& what)
     return true;
 }
 
+bool lower_data_sum(NodeBuilder& b, const std::vector<Scalar>& a)
+{
+    if (b.inputs() != static_cast<int>(a.size()) || a.empty()) return false;
+    Program& p = b.program();
+    const Field& out = b.field(b.output());
+    if (!is_stag(out.dm) || out.strata == 0) return false;
+    // The inputs whose data parts are known: values written by lowered
+    // steps (zero outside the domain, or their data part written there) and
+    // constants of the graph without exterior values. Arguments and other
+    // parameters may carry exterior values, which no statement holds.
+    std::vector<bool> data(a.size(), false);
+    for (std::size_t s = 0; s < a.size(); ++s) {
+        const Field& f = b.field(b.input(static_cast<int>(s)));
+        if (f.role == Role::Value) {
+            if (f.exterior != Exterior::Zero && !f.written_outside) return false;
+            data[s] = f.written_outside;
+        } else if (f.role == Role::Parameter) {
+            if (!f.fixed || !f.form || f.form->has_exterior_values()) return false;
+            data[s] = f.form->has_data();
+        } else {
+            return false;
+        }
+    }
+    std::vector<Ref> c;
+    for (Scalar x : a) c.push_back(coefficient(p, x));
+    const bool any = std::find(data.begin(), data.end(), true) != data.end();
+    for_each_value(b, [&](unsigned axes, int comp) {
+        Ref acc = -1, outside = -1;
+        for (std::size_t s = 0; s < a.size(); ++s) {
+            const Ref t = p.multiply(c[s], p.read(b.input(static_cast<int>(s)), axes, comp));
+            acc = acc < 0 ? t : p.add(acc, t);
+            if (data[s]) outside = outside < 0 ? t : p.add(outside, t);
+        }
+        b.assign(axes, comp, acc);
+        if (any) b.assign_outside(axes, comp, outside < 0 ? p.constant(0) : outside);
+    });
+    return true;
+}
+
 bool lower_unary(NodeBuilder& b, int builtin, Scalar exponent, Vec measures)
 {
     if (b.inputs() != 1 || (builtin < 0 && builtin != -2)) return false;
@@ -238,7 +279,7 @@ Program lower(const ComposedOperator& op, bool keep_alive)
         if (n.kind == NodeKind::Parameter) {
             field_of[i] = p.add_form_field(Role::Parameter, n.space, -1, node,
                                            describe(n.space) + (n.name.empty() ? "" : " \"" + n.name + "\""));
-            p.set_parameter_form(field_of[i], n.form);
+            p.set_parameter_form(field_of[i], n.form, n.owned != nullptr);
             continue;
         }
         const int f = p.add_form_field(Role::Value, n.space, -1, node, describe(n.space));
@@ -258,6 +299,8 @@ Program lower(const ComposedOperator& op, bool keep_alive)
             if (lower_node(b, n)) {
                 s.lowered = true;
                 s.statements = b.statements();
+                for (const auto& st : s.statements)
+                    if (st.region.kind == Region::Kind::Outside) p.set_written_outside(f);
             }
         }
         // An opaque node's value is whatever its operator stores, data included.

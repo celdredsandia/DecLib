@@ -454,15 +454,58 @@ TEST(Kernels, GroupsInlineAcrossWallsAndSplitWhenTheHaloRunsOut)
                 }
 }
 
+TEST(Kernels, WallsAndBoundaryDataRunGeneratedKernels)
+{
+    // At walls: the transpose of d on a dual-hosted space reads the natural
+    // data of its argument, so its own transpose writes a data part (the
+    // sums on the cells outside the domain), and the sum of such values
+    // with others carries it on. The essential-boundary projection is a
+    // diagonal mask. Every step runs as a generated kernel and agrees with
+    // the node-by-node evaluation, data parts included.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings) {
+            if (n != 2 && !(m == GridMapping::twisted_on_primal())) continue;
+            const PetscInt N = n == 1 ? 12 : n == 2 ? 6 : 4;
+            const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {false, false, false}, m, 1);
+            const std::string what = std::to_string(n) + "D, bounded, " + test::mapping_name(m);
+            for (int k = 0; k < n; ++k)
+                for (Orientation o : {Orientation::Straight, Orientation::Twisted}) {
+                    const auto V = M->space(k, o);
+                    const bool dual = V->cells().complex == Complex::Dual;
+                    const std::string at = what + ", " + to_string(V->type());
+                    const auto d = ExteriorDerivative::create(V);
+                    const Expr u = Expr::argument(V, "u");
+                    const Expr w = Expr::argument(d->range(), "w");
+                    const Expr dt = (*transpose(d))(w);
+                    std::vector<Expr> outs{dt, dt + valuewise::multiply(u, u), (*d)(dt)};
+                    if (!dual) {
+                        // The projection needs boundary cells of the space's own complex.
+                        const std::vector<BoundaryRegion> low{BoundaryRegion::face(0, Side::Low)};
+                        outs.push_back(with_essential_values(u, dt, low));
+                        outs.push_back((*boundary_projection(V, low))(valuewise::tanh(u)));
+                    }
+                    const auto C = compiled(outs, {u, w}, "walls");
+                    const auto R = per_node(outs, {u, w}, "walls");
+                    const Form x = argument_form(V, 0.3), y = argument_form(d->range(), 0.7);
+                    const auto steps = static_cast<int>(ir::lower(*C, false).steps().size());
+                    expect_same(C, R, {&x, &y}, steps, at);
+                    // The transpose writes the cells outside the domain when d reads the data there.
+                    if (d->reads_boundary_data())
+                        EXPECT_NE(C->explain().find("for p outside the domain"), std::string::npos) << at;
+                }
+        }
+}
+
 TEST(Kernels, DerivativeOperatorsRunGeneratedKernels)
 {
     // The tangent, adjoint and second-order adjoint operators of a compiled
     // operator are compiled too: their transposed nodes (gather-form rows of
     // d and the stars) and their local derivatives run as kernels, and agree
-    // with the node-by-node derivative operators. On periodic grids every
-    // step lowers; at walls the transposes of operators that read natural
-    // data stay opaque. apply_jacobian() and apply_jacobian_transpose() run
-    // the compiled derivative operators.
+    // with the node-by-node derivative operators, natural data included.
+    // Every step lowers, at walls too: the transposes of operators that read
+    // natural data (d on the dual complex) write their data parts.
+    // apply_jacobian() and apply_jacobian_transpose() run the compiled
+    // derivative operators.
     for (int n = 1; n <= 3; ++n)
         for (const bool periodic : {true, false})
             for (const auto& m : mappings) {
@@ -500,8 +543,7 @@ TEST(Kernels, DerivativeOperatorsRunGeneratedKernels)
                     const std::string e = Cd->explain();
                     const int k = kernel_count(*Cd);
                     const auto steps = static_cast<int>(ir::lower(*Cd, false).steps().size());
-                    if (periodic) EXPECT_EQ(k, steps) << what << ", " << names[i] << "\n" << e;
-                    EXPECT_GT(k, steps / 2) << what << ", " << names[i] << "\n" << e;
+                    EXPECT_EQ(k, steps) << what << ", " << names[i] << "\n" << e;
                     expect_same(Cd, Rd, args[i], k, what + ", " + names[i]);
                 }
                 // The Jacobian products of the one-output operator.
@@ -630,8 +672,7 @@ TEST(Kernels, GeneratedAssemblyMatchesTheProducts)
                     MatDestroy(&A);
                     MatDestroy(&B);
                     const auto CA = C->adjoint_operator(), RA = R->adjoint_operator();
-                    // At walls the transposes of d on the dual complex (natural data) stay opaque.
-                    expect_same_assembly(CA->jacobian({&x, &w}, 0), RA->jacobian({&x, &w}, 0), periodic,
+                    expect_same_assembly(CA->jacobian({&x, &w}, 0), RA->jacobian({&x, &w}, 0), true,
                                          what + ", Jacobian of the adjoint");
                 }
                 // Two outputs of two arguments: the blocks of the multi-form Jacobian.

@@ -294,7 +294,8 @@ Implemented and tested on CPU (OpenMP backend):
   `declib_add_kernels()` in CMake), so it needs no compiler at run time.
   The tangent, adjoint and second-order adjoint operators of a compiled
   operator are compiled too: transposes lower to their rows in gather form
-  (no atomics) and local derivatives to the derivatives of the node's
+  (no atomics), with their data parts on the cells outside the domain at
+  walls, and local derivatives to the derivatives of the node's
   statements, and the Jacobian products of a compiled operator run them.
   Its matrices (`as_linear()`, `fix_left()`/`fix_right()`, Jacobians,
   their blocks and transposes, the Jacobians of its derivative graphs) are

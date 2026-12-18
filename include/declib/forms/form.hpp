@@ -370,8 +370,8 @@ private:
     // Record that the cells outside the domain of the local vector hold the
     // natural-data part of a covector, written with contributions in copies
     // too: sum the copies and give each the sum (stag::detail::fold_outside());
-    // no derived corners.
-    void mark_covector_data();
+    // no derived corners. Without `fold`, every copy already holds its sum.
+    void mark_covector_data(bool fold = true);
 
     SpacePtr space_;
     Vec global_ = nullptr;
