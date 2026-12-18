@@ -313,6 +313,28 @@ Progress (section M):
   `Kernels.MaterialStarsRunGeneratedKernels`,
   `test_compiled_high_order_and_material_stars`; the derivative benchmark
   has a high-order star row.
+- 4d: matrix rows (`ir::MatrixStencil`, `src/ir/matrix.*`): a host-assembled
+  matrix between DMStag layouts becomes one row per stratum and component,
+  each entry matched to the nearest ghosted copy of its column (periodic
+  columns unwrapped), the terms the union over the ranks; a weight that is
+  the same on every row of its stratum is a constant, the others are read
+  from coefficient fields (at most eight components each, ghosted for the
+  gather-form adjoints); terms with an offset are guarded. `TriskR`,
+  `TriskW` (not with slot columns, which read natural data), `TriskPhi`
+  (Phi times the pairing signs), `KineticEnergy` (1/2 Phi(s u star u) with
+  the star's statements inlined by `ir::shifted`) and `MassFlux` (he star u
+  with a diagonal star, he the rows of Phi^T (h/|c|)) lower, rectilinear or
+  mapped, periodic or with walls. `DensityWeightedVelocity` lowers with the
+  face density of order 2 on periodic grids (F (i_E 1) / (i_E rho), the
+  rows of the centered interior product). Left opaque: Hollingsworth and
+  Custom kinetic energies (sums over mapped velocities), the mass flux
+  with a non-diagonal star (needs the star's transpose), W's slot columns,
+  the density-weighted velocity with walls (exterior values, step 5) or of
+  order 4. A fully inlined W F(h0, u) reads h0 two cells away, beyond one
+  ghost layer, so its Jacobian is assembled as the product (each factor
+  by a generated kernel). Tests: `IR.TriskOperatorsMatchTheNodeByNodeEvaluation`,
+  `Kernels.TriskOperatorsRunGeneratedKernels`, `test_compiled_trisk_operators`;
+  the derivative benchmark has TRiSK rows.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

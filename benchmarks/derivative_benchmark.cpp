@@ -331,6 +331,18 @@ void run_ops(const Spaces& s, int reps)
         return ComposedOperator::create((*Wedge::create(s.T1, s.Tn1, WhitneyCup::create()))(u1, t1), {u1, t1},
                                         "composed", o);
     });
+    // TRiSK operators (2D): matrix rows with the weights as constants or coefficient fields.
+    row("TRiSK W (metric)", [&](const ComposedOptions& o) {
+        const Expr F = Expr::argument(s.T1, "F");
+        return ComposedOperator::create((*TriskW::create(s.T1, TriskWeights::Metric))(F), {F}, "composed", o);
+    });
+    row("kinetic energy (TRiSK, metric)", [&](const ComposedOptions& o) {
+        return ComposedOperator::create((*KineticEnergy::create(s.S1, PhiScheme::Metric))(a), {a}, "composed", o);
+    });
+    row("mass flux (TRiSK, metric)", [&](const ComposedOptions& o) {
+        const Expr hh = Expr::argument(s.Tn, "h");
+        return ComposedOperator::create((*MassFlux::create(s.S1, PhiScheme::Metric))(hh, a), {hh, a}, "composed", o);
+    });
     const Expr X = Expr::argument(s.Tn1, "X"), h = Expr::argument(s.Tn, "h");
     auto ip = [&](const std::shared_ptr<const ExtrusionScheme>& sch, const ComposedOptions& o) {
         return ComposedOperator::create((*InteriorProduct::create(s.Tn1, s.Tn, sch))(X, h), {X, h}, "composed", o);

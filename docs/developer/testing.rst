@@ -929,7 +929,11 @@ cores, so entries running side by side would share them.
    with every axis layout, and material stars (coefficient on cells or
    vertices, scalar or a diagonal tensor, every average, both series of the
    layered one, reciprocals) on rectilinear grids of every kind, with no
-   opaque step. The tangent and gather-form adjoint
+   opaque step. TRiSK operators (R and W with both weights, Phi, the
+   kinetic energy and the mass flux with the combinatorial, metric and
+   blended schemes) on periodic, walled and mapped 2D grids with both
+   mappings, with no opaque step, and the density-weighted velocity
+   (lowered on the periodic grids, opaque with walls). The tangent and gather-form adjoint
    statements (``src/ir/derivative.hpp``) of one expression of two
    arguments with every built-in function and binary operation, on 0- and
    :math:`n`-forms in 1D–3D, periodic and bounded, against the
@@ -994,7 +998,13 @@ cores, so entries running side by side would share them.
    linear part and its Jacobian. Material stars: every average and its
    reciprocal on cells and vertices in 2D and 3D, the tangent and adjoint
    operators in both inputs, the Jacobian in the coefficient and the matrix
-   in the form.
+   in the form. TRiSK operators: R, W, Phi, the kinetic energy and the mass
+   flux (metric weights), periodic and in a box with both grid mappings,
+   every step a kernel; the shallow water terms :math:`W F(h, u)` and
+   :math:`K(u) + \mathrm{Phi}(u, F(h, u))` with their tangent and adjoint
+   operators compiled, the Jacobians of :math:`K` and of
+   :math:`u \mapsto F(h_0, u)` and the matrices of R and W assembled by
+   generated kernels.
    Generated assembly: the matrices and transposes of :math:`Lu + 2u`
    (``as_linear()``), of :math:`(La)\,b` with either argument frozen, of the
    Jacobian of :math:`Lu + u^3 + e^u u` and of the Jacobian of its adjoint

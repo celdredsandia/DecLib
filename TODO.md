@@ -108,7 +108,14 @@ applied forward (Pam, Full, Sbp with their wall closures) and
 their derivatives in the coefficient are compiled and assembled. Still
 node by node: the Sbp star on mapped geometries (assembled), the material
 star on mapped geometries (each sample carries the map's volume factor),
-the Krylov inverses (step 7). Not lowered yet: the boundary-space nodes
+the Krylov inverses (step 7). 4d: host-assembled matrices lower as
+stencil rows (`ir::MatrixStencil`: uniform weights as constants, the others
+as coefficient fields), and with them the TRiSK R, W, Phi, kinetic energy
+and mass flux (diagonal star), and the density-weighted velocity of order 2
+on periodic grids. Still node by node: the Hollingsworth and Custom
+kinetic energies, the mass flux with a non-diagonal star, W's slot columns
+on open faces, the density-weighted velocity with walls or of order 4. Not
+lowered yet: the boundary-space nodes
 (`with_boundary_values`, `with_natural_values`, `impose_inflow`) and
 exterior values, which their consumers (the interior products, step 5)
 read.

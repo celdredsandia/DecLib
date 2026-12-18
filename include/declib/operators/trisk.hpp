@@ -45,6 +45,13 @@ class TriskWallClosureCore;
 class TriskOpenBoundaryCore;
 } // namespace detail
 
+/// @cond INTERNAL
+namespace ir {
+class MatrixStencil;
+class NodeBuilder;
+} // namespace ir
+/// @endcond
+
 /**
  * @brief Weights of the TRiSK maps R and W.
  *
@@ -188,12 +195,17 @@ public:
     [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
     /// @brief `trisk-r`.
     [[nodiscard]] std::string name() const override { return "trisk-r"; }
+    /// @cond INTERNAL
+    [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
+    /// @endcond
 
 private:
     TriskR(SpacePtr domain, TriskWeights weights);
     SpacePtr domain_, range_;
     TriskWeights weights_;
     Mat mat_ = nullptr;
+    mutable std::shared_ptr<const ir::MatrixStencil> stencil_; // its rows for the stencil representation
+    mutable bool lowered_ = false;
 };
 
 /**
@@ -280,6 +292,9 @@ public:
     [[nodiscard]] bool has_data_transpose() const noexcept override { return true; }
     /// @brief `trisk-w`.
     [[nodiscard]] std::string name() const override { return "trisk-w"; }
+    /// @cond INTERNAL
+    [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
+    /// @endcond
 
 private:
     TriskW(SpacePtr domain, TriskWeights weights, std::vector<BoundaryRegion> open);
@@ -291,6 +306,8 @@ private:
     std::vector<int> slot_row_, slot_col_;
     std::vector<Real> slot_w_;
     bool slots_ = false;
+    mutable std::shared_ptr<const ir::MatrixStencil> stencil_; // its rows for the stencil representation
+    mutable bool lowered_ = false;
 };
 
 /**
@@ -576,6 +593,9 @@ public:
     [[nodiscard]] OpPtr fix_right(const Form& b) const override;
     /// @brief `trisk-phi`.
     [[nodiscard]] std::string name() const override { return "trisk-phi"; }
+    /// @cond INTERNAL
+    [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
+    /// @endcond
 
 private:
     explicit TriskPhi(std::shared_ptr<const detail::TriskPhiCore> core);
@@ -636,6 +656,9 @@ public:
     void apply_second_derivative_transpose(const Form& x, const Form& v, const Form& w, Form& z) const override;
     /// @brief `kinetic-energy`.
     [[nodiscard]] std::string name() const override { return "kinetic-energy"; }
+    /// @cond INTERNAL
+    [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
+    /// @endcond
 
 private:
     KineticEnergy(std::shared_ptr<const detail::TriskPhiCore> core, OpPtr star,
@@ -697,6 +720,9 @@ public:
     void edge_depth(const Form& h, Form& he) const;
     /// @brief `mass-flux`.
     [[nodiscard]] std::string name() const override { return "mass-flux"; }
+    /// @cond INTERNAL
+    [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
+    /// @endcond
 
 private:
     MassFlux(std::shared_ptr<const detail::TriskPhiCore> core, OpPtr star,

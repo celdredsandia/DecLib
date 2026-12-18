@@ -18,6 +18,12 @@
 
 namespace declib {
 
+/// @cond INTERNAL
+namespace ir {
+class MatrixStencil;
+} // namespace ir
+/// @endcond
+
 /**
  * @brief Material coefficients per form degree, for the weighted operators.
  *
@@ -352,6 +358,7 @@ private:
     void sync_one(const Form& rho) const;
     friend class DensityJacobian;
     friend class DensityVelocityTerms;
+    friend class DensityVelocityLowering;
     [[nodiscard]] Mat assemble_jacobian(const Form& F, const Form& rho, MatType type) const;
 
     SpacePtr flux_, density_;
@@ -359,6 +366,8 @@ private:
     std::shared_ptr<const InteriorProduct> ip_; // centered i_E on densities
     Form E_;                                    // de Rham map of the vector (1, ..., 1)
     mutable Form one_, num_, den_;              // the density 1; i_E rho; i_E 1
+    mutable std::shared_ptr<const ir::MatrixStencil> num_rows_; // rows of i_E for the stencil representation
+    mutable bool lowered_ = false;
 };
 
 /**

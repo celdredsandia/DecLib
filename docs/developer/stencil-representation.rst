@@ -146,6 +146,23 @@ What is lowered
   where it ends (``inside_x(...)``: a guard on a subset of the axes); the
   rows on extended boundary cells, which write the natural data of the
   result, are statements outside the domain (`Regions at walls`_).
+- The TRiSK operators :cpp:class:`declib::TriskR`,
+  :cpp:class:`declib::TriskW`, :cpp:class:`declib::TriskPhi`,
+  :cpp:class:`declib::KineticEnergy` and :cpp:class:`declib::MassFlux`, on
+  rectilinear and mapped grids with either mapping, periodic or with walls:
+  the rows of their host-assembled matrices (`Matrix rows`_), the
+  kinetic energy as :math:`\tfrac12 \mathrm{Phi}(s\,u\,\star u)` with
+  the star's rows inlined at each edge, the mass flux as
+  :math:`h_e \star u` with the edge depth :math:`h_e` as the rows of
+  :math:`\mathrm{Phi}^T (h / |c|)` (a diagonal star; other stars need the
+  star's transpose and stay opaque). The schemes that sum energies of
+  mapped velocities (``Hollingsworth``, ``Custom``) and W's slot columns on
+  open faces (natural data) stay opaque.
+- :cpp:class:`declib::DensityWeightedVelocity` with the face density of
+  order 2 on periodic grids: :math:`F\,(i_E 1) / (i_E \rho)` with the rows of
+  the centered interior product. With walls (exterior values of the
+  arguments, the data of the result) and with the face density of order 4
+  it stays opaque.
 - The transposes of the operators above (their rows in gather form), with
   their data parts at walls, and the local derivative nodes of derivative
   graphs (the tangent or adjoint of the node's statements), see
@@ -173,6 +190,24 @@ zero, and shifting an expression (``ir::shifted``, gather-form adjoints,
 inlining) shifts their index too. Generated kernels (kernel interface
 version 7) read them from ``DeclibArgs::tables``, copied once to the memory
 of the default execution space when the program is compiled.
+
+Matrix rows
+-----------
+
+Operators that are assembled on the host from weights computed cell by
+cell (the TRiSK operators) lower through ``ir::MatrixStencil``: each row of
+the matrix is matched to its stratum, component and element, each column to
+the nearest copy in the ghosted local layout (so periodic columns are
+unwrapped), and the entries become the terms
+:math:`y[s, c](p) = \sum_t w_t(p)\, x[s_t, c_t](p + o_t)`, one row per
+stratum and component with the union of the terms of every rank. A weight
+that is the same on every row of its stratum (on every rank) is a
+constant, so a uniform periodic grid gets the same code as a hand-written
+stencil; the others are read from coefficient fields (ghosted local vectors
+on a DMStag with one component per such term, at most eight per field),
+whose ghost values the gather-form adjoints read. Terms with a nonzero
+offset are guarded, as their column may lie beyond a wall. A matrix whose
+column lies beyond the ghost layers of its row is not lowered.
 
 Regions at walls
 ----------------
