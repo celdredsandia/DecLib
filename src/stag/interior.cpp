@@ -875,7 +875,7 @@ KOKKOS_INLINE_FUNCTION void recon_side_irregular(int kind, Num eps, const IxCell
         const Num sum = a0 + a1 + a2;
         const Num w[3] = {a0 / sum, a1 / sum, a2 / sum};
         for (int k = 0; k < 3; ++k)
-            if (w[k] != Num(0))
+            if (!ad::is_zero(w[k]))
                 for (int q = 0; q < 3; ++q) lam[S(k - 2 + q)] += w[k] * T.c5[k][q];
         return;
     }
@@ -1165,6 +1165,32 @@ KOKKOS_INLINE_FUNCTION LimFormT<Num> lf_cell(const Num* v5, int j)
     return f;
 }
 
+// Whether Num builds statements (the lowering, LNum): the comparisons of the
+// limiters then become selections of every weight and of the value, the
+// branch taken by the numbers as the kernels take it.
+template <class Num>
+inline constexpr bool lowering_v = std::is_same_v<Num, LNum>;
+
+// c >= 0 ? a : b, weight by weight.
+inline LimFormT<LNum> lf_select(const LNum& c, const LimFormT<LNum>& a, const LimFormT<LNum>& b)
+{
+    LimFormT<LNum> f;
+    for (int q = 0; q < 5; ++q) f.w[q] = ad::select(c, a.w[q], b.w[q]);
+    f.val = ad::select(c, a.val, b.val);
+    return f;
+}
+
+// minmod(a, b) as selections: zero unless a and b have one sign, else the
+// one of smaller magnitude (a on a tie), as lf_minmod() picks it.
+inline LimFormT<LNum> lf_minmod2_lowered(const LimFormT<LNum>& a, const LimFormT<LNum>& b)
+{
+    const LimFormT<LNum> zero{};
+    const LimFormT<LNum> pick = lf_select(ad::abs(b.val) - ad::abs(a.val), a, b);
+    const LimFormT<LNum> apos = lf_select(-b.val, zero, pick); // a > 0: b > 0 too
+    const LimFormT<LNum> aneg = lf_select(b.val, zero, pick);  // a < 0: b < 0 too
+    return lf_select(-a.val, lf_select(a.val, zero, aneg), apos);
+}
+
 // a * x + b * y.
 template <class Num>
 KOKKOS_INLINE_FUNCTION LimFormT<Num> lf_comb(std::type_identity_t<Num> a, const LimFormT<Num>& x,
@@ -1186,14 +1212,22 @@ KOKKOS_INLINE_FUNCTION LimFormT<Num> lf_scale(std::type_identity_t<Num> a, const
 template <class Num>
 KOKKOS_INLINE_FUNCTION LimFormT<Num> lf_minmod(const LimFormT<Num>* x, int m)
 {
-    bool pos = true, neg = true;
-    int k = 0;
-    for (int i = 0; i < m; ++i) {
-        pos = pos && x[i].val > 0;
-        neg = neg && x[i].val < 0;
-        if (ad::abs(x[i].val) < ad::abs(x[k].val)) k = i;
+    if constexpr (lowering_v<Num>) {
+        // minmod is associative, and the chain keeps the first argument of
+        // smallest magnitude as the loop below does.
+        LimFormT<Num> r = x[0];
+        for (int i = 1; i < m; ++i) r = lf_minmod2_lowered(r, x[i]);
+        return r;
+    } else {
+        bool pos = true, neg = true;
+        int k = 0;
+        for (int i = 0; i < m; ++i) {
+            pos = pos && x[i].val > 0;
+            neg = neg && x[i].val < 0;
+            if (ad::abs(x[i].val) < ad::abs(x[k].val)) k = i;
+        }
+        return pos || neg ? x[k] : LimFormT<Num>{};
     }
-    return pos || neg ? x[k] : LimFormT<Num>{};
 }
 
 template <class Num>
@@ -1204,19 +1238,31 @@ KOKKOS_INLINE_FUNCTION LimFormT<Num> lf_minmod2(const LimFormT<Num>& a, const Li
 }
 
 template <class Num>
-KOKKOS_INLINE_FUNCTION const LimFormT<Num>& lf_min(const LimFormT<Num>& a, const LimFormT<Num>& b) { return b.val < a.val ? b : a; }
+KOKKOS_INLINE_FUNCTION LimFormT<Num> lf_min(const LimFormT<Num>& a, const LimFormT<Num>& b)
+{
+    if constexpr (lowering_v<Num>) return lf_select(b.val - a.val, a, b);
+    else return b.val < a.val ? b : a;
+}
 template <class Num>
-KOKKOS_INLINE_FUNCTION const LimFormT<Num>& lf_max(const LimFormT<Num>& a, const LimFormT<Num>& b) { return b.val > a.val ? b : a; }
+KOKKOS_INLINE_FUNCTION LimFormT<Num> lf_max(const LimFormT<Num>& a, const LimFormT<Num>& b)
+{
+    if constexpr (lowering_v<Num>) return lf_select(a.val - b.val, a, b);
+    else return b.val > a.val ? b : a;
+}
 
 // The median of x, lo and hi for lo <= hi: x clipped into [lo, hi].
 template <class Num>
 KOKKOS_INLINE_FUNCTION LimFormT<Num> lf_clip(const LimFormT<Num>& x, const LimFormT<Num>& lo, const LimFormT<Num>& hi, bool& clipped)
 {
     clipped = true;
-    if (x.val < lo.val) return lo;
-    if (x.val > hi.val) return hi;
-    clipped = false;
-    return x;
+    if constexpr (lowering_v<Num>) {
+        return lf_select(x.val - lo.val, lf_select(hi.val - x.val, x, hi), lo);
+    } else {
+        if (x.val < lo.val) return lo;
+        if (x.val > hi.val) return hi;
+        clipped = false;
+        return x;
+    }
 }
 
 // The limited slope of the cell at offset 0 from the one-sided slopes sm
@@ -1232,7 +1278,8 @@ KOKKOS_INLINE_FUNCTION LimFormT<Num> limited_slope(int limiter, const LimFormT<N
     }
     case SlopeSuperbee: {
         const LimFormT<Num> a = lf_minmod2(lf_scale(2, sm), sp), b = lf_minmod2(sm, lf_scale(2, sp));
-        return ad::abs(b.val) > ad::abs(a.val) ? b : a;
+        if constexpr (lowering_v<Num>) return lf_select(ad::abs(a.val) - ad::abs(b.val), a, b);
+        else return ad::abs(b.val) > ad::abs(a.val) ? b : a;
     }
     default: { // SlopeMC
         const LimFormT<Num> x[3] = {lf_scale(2, sm), lf_comb(Num(0.5), sm, Num(0.5), sp), lf_scale(2, sp)};
@@ -1294,13 +1341,26 @@ KOKKOS_INLINE_FUNCTION void recon_side_limited(int limiter, const IxCellT<Num>& 
 // v_0 + minmod(v_1 - v_0, alpha (v_0 - v_{-1})), else clipped into
 // [f_min, f_max] built from the curvatures d_j = v_{j-1} - 2 v_j + v_{j+1}.
 template <class Num>
-KOKKOS_INLINE_FUNCTION LimFormT<Num> mp_limit(const LimFormT<Num>& f, const Num* v5, Real alpha, bool& clipped)
+struct MpBoundsT {
+    LimFormT<Num> v0, f_mp, f_min, f_max;
+};
+
+template <class Num>
+KOKKOS_INLINE_FUNCTION MpBoundsT<Num> mp_bounds(const Num* v5, Real alpha, const LimFormT<Num>* f = nullptr,
+                                                bool* inside = nullptr)
 {
-    clipped = false;
+    MpBoundsT<Num> B;
     const LimFormT<Num> vm2 = lf_cell(v5, -2), vm = lf_cell(v5, -1), v0 = lf_cell(v5, 0), vp = lf_cell(v5, 1),
                   vp2 = lf_cell(v5, 2);
-    const LimFormT<Num> f_mp = lf_comb(1, v0, 1, lf_minmod2(lf_comb(1, vp, -1, v0), lf_scale(alpha, lf_comb(1, v0, -1, vm))));
-    if ((f.val - v0.val) * (f.val - f_mp.val) <= 0) return f;
+    B.v0 = v0;
+    B.f_mp = lf_comb(1, v0, 1, lf_minmod2(lf_comb(1, vp, -1, v0), lf_scale(alpha, lf_comb(1, v0, -1, vm))));
+    if constexpr (!lowering_v<Num>) {
+        // The kernels stop here when f lies in the interval.
+        if (f && (f->val - v0.val) * (f->val - B.f_mp.val) <= 0) {
+            *inside = true;
+            return B;
+        }
+    }
     auto curv = [](const LimFormT<Num>& a, const LimFormT<Num>& b, const LimFormT<Num>& c) {
         return lf_comb(1, lf_comb(1, a, -2, b), 1, c);
     };
@@ -1312,9 +1372,24 @@ KOKKOS_INLINE_FUNCTION LimFormT<Num> mp_limit(const LimFormT<Num>& f, const Num*
     const LimFormT<Num> f_av = lf_comb(Num(0.5), v0, Num(0.5), vp);
     const LimFormT<Num> f_md = lf_comb(1, f_av, Num(-0.5), dm4r);
     const LimFormT<Num> f_lc = lf_comb(1, lf_comb(Num(1.5), v0, Num(-0.5), vm), Num(4) / 3, dm4l);
-    const LimFormT<Num> f_min = lf_max(lf_min(lf_min(v0, vp), f_md), lf_min(lf_min(v0, f_ul), f_lc));
-    const LimFormT<Num> f_max = lf_min(lf_max(lf_max(v0, vp), f_md), lf_max(lf_max(v0, f_ul), f_lc));
-    return lf_clip(f, f_min, f_max, clipped);
+    B.f_min = lf_max(lf_min(lf_min(v0, vp), f_md), lf_min(lf_min(v0, f_ul), f_lc));
+    B.f_max = lf_min(lf_max(lf_max(v0, vp), f_md), lf_max(lf_max(v0, f_ul), f_lc));
+    return B;
+}
+
+template <class Num>
+KOKKOS_INLINE_FUNCTION LimFormT<Num> mp_limit(const LimFormT<Num>& f, const Num* v5, Real alpha, bool& clipped)
+{
+    clipped = false;
+    bool inside = false;
+    const MpBoundsT<Num> B = mp_bounds(v5, alpha, &f, &inside);
+    if constexpr (lowering_v<Num>) {
+        const LNum keep = -((f.val - B.v0.val) * (f.val - B.f_mp.val));
+        return lf_select(keep, f, lf_clip(f, B.f_min, B.f_max, clipped));
+    } else {
+        if (inside) return f;
+        return lf_clip(f, B.f_min, B.f_max, clipped);
+    }
 }
 
 // The face value of the piecewise parabolic method with the extremum-
@@ -1335,43 +1410,70 @@ KOKKOS_INLINE_FUNCTION LimFormT<Num> ppm_face(const Num* v5)
     // sign * min(|x_i|) if all x_i share a sign, else zero (with x_i the
     // argument chosen: its sign is the common one).
     auto lim2 = [&](const LimFormT<Num>* x, const Num* c, int m) {
-        bool pos = true, neg = true;
-        int k = 0;
-        for (int i = 0; i < m; ++i) {
-            pos = pos && x[i].val > 0;
-            neg = neg && x[i].val < 0;
-            if (c[i] * ad::abs(x[i].val) < c[k] * ad::abs(x[k].val)) k = i;
+        if constexpr (lowering_v<Num>) {
+            // The minmod of the scaled arguments (c > 0 keeps their signs
+            // and order of magnitudes).
+            LimFormT<Num> y[4];
+            for (int i = 0; i < m; ++i) y[i] = lf_scale(c[i], x[i]);
+            return lf_minmod(y, m);
+        } else {
+            bool pos = true, neg = true;
+            int k = 0;
+            for (int i = 0; i < m; ++i) {
+                pos = pos && x[i].val > 0;
+                neg = neg && x[i].val < 0;
+                if (c[i] * ad::abs(x[i].val) < c[k] * ad::abs(x[k].val)) k = i;
+            }
+            return pos || neg ? lf_scale(c[k], x[k]) : LimFormT<Num>{};
         }
-        return pos || neg ? lf_scale(c[k], x[k]) : LimFormT<Num>{};
     };
     // The interface value between offsets jl and jl + 1, fourth-order
     // interpolation limited where it leaves the range of its neighbours.
     auto iface = [&](int jl) {
         LimFormT<Num> a = lf_comb(Num(7) / 12, lf_comb(1, V(jl), 1, V(jl + 1)), Num(-1) / 12,
                             lf_comb(1, V(jl - 1), 1, V(jl + 2)));
-        if ((a.val - V(jl).val) * (V(jl + 1).val - a.val) < 0) {
+        if constexpr (lowering_v<Num>) {
             const LimFormT<Num> x[3] = {lf_scale(3, curv(V(jl), a, V(jl + 1))), curv(V(jl - 1), V(jl), V(jl + 1)),
-                                  curv(V(jl), V(jl + 1), V(jl + 2))};
+                                        curv(V(jl), V(jl + 1), V(jl + 2))};
             const Num c[3] = {1, C, C};
-            a = lf_comb(Num(0.5), lf_comb(1, V(jl), 1, V(jl + 1)), Num(-1) / 6, lim2(x, c, 3));
+            const LimFormT<Num> alt = lf_comb(Num(0.5), lf_comb(1, V(jl), 1, V(jl + 1)), Num(-1) / 6, lim2(x, c, 3));
+            return lf_select((a.val - V(jl).val) * (V(jl + 1).val - a.val), a, alt);
+        } else {
+            if ((a.val - V(jl).val) * (V(jl + 1).val - a.val) < 0) {
+                const LimFormT<Num> x[3] = {lf_scale(3, curv(V(jl), a, V(jl + 1))), curv(V(jl - 1), V(jl), V(jl + 1)),
+                                      curv(V(jl), V(jl + 1), V(jl + 2))};
+                const Num c[3] = {1, C, C};
+                a = lf_comb(Num(0.5), lf_comb(1, V(jl), 1, V(jl + 1)), Num(-1) / 6, lim2(x, c, 3));
+            }
+            return a;
         }
-        return a;
     };
     const LimFormT<Num> aL = iface(-1), c0 = V(0);
     LimFormT<Num> aR = iface(0);
     const LimFormT<Num> dR = lf_comb(1, aR, -1, c0), dL = lf_comb(1, aL, -1, c0);
-    if (dR.val * dL.val >= 0 || (V(1).val - c0.val) * (c0.val - V(-1).val) <= 0) {
-        // A local extremum: scale the parabola's deviation by D2lim / D2a.
+    if constexpr (lowering_v<Num>) {
         const LimFormT<Num> d2a = lf_scale(6, curv(aL, c0, aR));
         const LimFormT<Num> x[4] = {d2a, curv(V(-2), V(-1), c0), curv(V(-1), c0, V(1)), curv(c0, V(1), V(2))};
         const Num c[4] = {1, C, C, C};
         const LimFormT<Num> d2lim = lim2(x, c, 4);
-        const Num rho = d2a.val != 0 ? d2lim.val / d2a.val : Num(0);
-        return lf_comb(1, c0, rho, dR);
+        const Num rho = ad::select(-ad::abs(d2a.val), Num(0), d2lim.val / d2a.val);
+        const LimFormT<Num> ext = lf_comb(1, c0, rho, dR);
+        const LimFormT<Num> mono = lf_select(ad::abs(dR.val) - 2 * ad::abs(dL.val), lf_comb(1, c0, -2, dL), aR);
+        return lf_select(dR.val * dL.val, ext, lf_select(-((V(1).val - c0.val) * (c0.val - V(-1).val)), ext, mono));
+    } else {
+        if (dR.val * dL.val >= 0 || (V(1).val - c0.val) * (c0.val - V(-1).val) <= 0) {
+            // A local extremum: scale the parabola's deviation by D2lim / D2a.
+            const LimFormT<Num> d2a = lf_scale(6, curv(aL, c0, aR));
+            const LimFormT<Num> x[4] = {d2a, curv(V(-2), V(-1), c0), curv(V(-1), c0, V(1)), curv(c0, V(1), V(2))};
+            const Num c[4] = {1, C, C, C};
+            const LimFormT<Num> d2lim = lim2(x, c, 4);
+            const Num rho = d2a.val != 0 ? d2lim.val / d2a.val : Num(0);
+            return lf_comb(1, c0, rho, dR);
+        }
+        // Monotone: keep the parabola monotone in the cell.
+        if (ad::abs(dR.val) >= 2 * ad::abs(dL.val)) aR = lf_comb(1, c0, -2, dL);
+        return aR;
     }
-    // Monotone: keep the parabola monotone in the cell.
-    if (ad::abs(dR.val) >= 2 * ad::abs(dL.val)) aR = lf_comb(1, c0, -2, dL);
-    return aR;
 }
 
 // ReconMP5 and ReconPPM: on uniform cells with -2..2 usable, the MP5 value
@@ -1421,9 +1523,22 @@ KOKKOS_INLINE_FUNCTION void mp_clip(const IxGrid& g, const IxCellT<Num>& cell, b
     // The family's value (it may read cells beyond -2..2); kept unless clipped.
     LimFormT<Num> f;
     for (int m = 0; m < ix_slots; ++m) f.val += lam[m] * cell.v[m];
-    bool clipped;
-    const LimFormT<Num> h = mp_limit(f, v5, g.mp_alpha, clipped);
-    if (clipped) lf_store(h, right, lam);
+    if constexpr (lowering_v<Num>) {
+        // lam where f lies in the interval or between f_min and f_max, else
+        // the weights of the bound it passes.
+        const MpBoundsT<Num> B = mp_bounds(v5, g.mp_alpha);
+        const LNum keep = -((f.val - B.v0.val) * (f.val - B.f_mp.val));
+        Num lo[ix_slots], hi[ix_slots];
+        lf_store(B.f_min, right, lo);
+        lf_store(B.f_max, right, hi);
+        for (int m = 0; m < ix_slots; ++m)
+            lam[m] = ad::select(keep, lam[m],
+                                ad::select(f.val - B.f_min.val, ad::select(B.f_max.val - f.val, lam[m], hi[m]), lo[m]));
+    } else {
+        bool clipped;
+        const LimFormT<Num> h = mp_limit(f, v5, g.mp_alpha, clipped);
+        if (clipped) lf_store(h, right, lam);
+    }
 }
 
 // The adaptive-order and multi-resolution schemes (IxGrid::ao), from the
@@ -1655,6 +1770,22 @@ KOKKOS_INLINE_FUNCTION void thinc_side(Real beta, const IxCellT<Num>& cell, bool
     auto S = [right](int j) { return right ? ix_right - j : ix_left + j; };
     for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
     const Num vm = cell.v[S(-1)], v0 = cell.v[S(0)], vp = cell.v[S(1)];
+    if constexpr (lowering_v<Num>) {
+        const Scalar tb = Kokkos::tanh(Scalar(beta));
+        auto ratio = [&](const Num& qmin, const Num& dq, Scalar th) {
+            const Num C = (v0 - qmin) / dq;
+            const Num B = ad::exp(th * Scalar(beta) * (Scalar(2) * C - Scalar(1)));
+            const Num A = (B / Kokkos::cosh(Scalar(beta)) - Scalar(1)) / tb;
+            return Scalar(0.5) * (Scalar(1) + th * (tb + A) / (Scalar(1) + A * tb));
+        };
+        // Not strictly monotone: the upwind cell; else by the direction of growth.
+        const Num flat = -((vp - v0) * (v0 - vm));
+        const Num r_up = ratio(vm, vp - vm, Scalar(1)), r_dn = ratio(vp, vm - vp, Scalar(-1));
+        lam[S(0)] = ad::select(flat, Num(1), Num(0));
+        lam[S(-1)] = ad::select(flat, Num(0), ad::select(vm - vp, r_dn, Scalar(1) - r_up));
+        lam[S(1)] = ad::select(flat, Num(0), ad::select(vm - vp, Scalar(1) - r_dn, r_up));
+        return;
+    }
     if (!(ad::value(vp - v0) * ad::value(v0 - vm) > 0)) {
         lam[S(0)] = 1;
         return;
@@ -1731,6 +1862,12 @@ KOKKOS_INLINE_FUNCTION void bvd_select(const IxGrid& g, Num eps, const IxCellT<N
     recon_side_base(g, eps, sh, !right, u_r);
     thinc_side(g.thinc_beta, sh, right, s_l);
     thinc_side(g.thinc_beta, sh, !right, s_r);
+    if constexpr (lowering_v<Num>) {
+        const Num tbv_w = ad::abs(lam_value(lam, cell) - lam_value(w_r, cell)) + ad::abs(lam_value(u_l, sh) - lam_value(u_r, sh));
+        const Num tbv_t = ad::abs(lam_value(t_l, cell) - lam_value(t_r, cell)) + ad::abs(lam_value(s_l, sh) - lam_value(s_r, sh));
+        for (int m = 0; m < ix_slots; ++m) lam[m] = ad::select(tbv_t - tbv_w, lam[m], t_l[m]);
+        return;
+    }
     // The selection compares values: with dual numbers the derivative of the selected branch.
     const Scalar tbv_w = Kokkos::abs(ad::value(lam_value(lam, cell) - lam_value(w_r, cell))) +
                          Kokkos::abs(ad::value(lam_value(u_l, sh) - lam_value(u_r, sh)));
@@ -8853,8 +8990,6 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
     if (g0.irregular) return refuse("axes with irregular boundary cells are not lowered yet");
     for (int a = 0; a < n; ++a)
         if (!g0.periodic[a]) return refuse("walls (exterior values, boundary closures) are not lowered yet");
-    if (g0.kind == ReconLimited || g0.kind == ReconMP5 || g0.kind == ReconPPM || g0.mp || g0.bvd)
-        return refuse("limited reconstructions are not lowered yet");
     if (g0.bound != BoundNone || g0.ratio != RatioNone || carrier_ || reference_.kind != RefNone)
         return refuse("face bounds, mixing ratios and reference states are not lowered yet");
     if (g0.teno_adaptive) return refuse("the adaptive TENO cutoff is not lowered yet");
@@ -8880,7 +9015,7 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
     // The epsilon along b of fiber component c (the WENO family and presets):
     // eps * s + floor, s the domain mean of the squared differences of
     // neighbouring densities along b (a reduction), or 1 with a fixed epsilon.
-    const bool reads_eps = g.kind >= ReconWeno3;
+    const bool reads_eps = g.kind >= ReconWeno3 && g.kind != ReconLimited && g.kind != ReconMP5 && g.kind != ReconPPM;
     std::map<std::pair<int, int>, LNum> eps_of;
     auto epsilon = [&](int bb, int c) -> LNum {
         if (auto it = eps_of.find({bb, c}); it != eps_of.end()) return it->second;
@@ -8972,12 +9107,9 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
             return dot(lam);
         }
         const LNum eps = reads_eps ? epsilon(d.b, c) : LNum(0);
-        auto side = [&](bool right, LNum* lam) {
-            if (g.ao != AoNone) recon_side_ao(g, eps, cell, right, lam);
-            else if (g.cset != CandNone) recon_side_cand(g, eps, cell, right, lam);
-            else if (g.kind == ReconWeno) recon_side_weno(g, eps, cell, right, lam);
-            else recon_side_presets(g.kind, eps, cell, right, lam);
-        };
+        // The kernel's reconstruction of either side: the rule, the
+        // limiters and the MP clip, then the BVD selection.
+        auto side = [&](bool right, LNum* lam) { recon_side(g, eps, cell, right, lam); };
         LNum ll[ix_slots], lr[ix_slots];
         side(false, ll);
         side(true, lr);

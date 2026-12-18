@@ -792,6 +792,45 @@ std::vector<std::pair<std::string, ExtrusionOptions>> pencil_extrusions()
     return s;
 }
 
+// The limited pencil schemes (step 5b): the TVD limiters, MP5, PPM, the MP
+// clip after a WENO family member and the THINC-BVD selection.
+std::vector<std::pair<std::string, ExtrusionOptions>> limited_extrusions()
+{
+    std::vector<std::pair<std::string, ExtrusionOptions>> s;
+    auto add = [&](std::string name, ExtrusionOptions o) { s.emplace_back(std::move(name), o); };
+    for (const auto l : {SlopeLimiter::MonotonizedCentral, SlopeLimiter::Koren, SlopeLimiter::Superbee}) {
+        ExtrusionOptions o;
+        o.reconstruction = Reconstruction::Limited;
+        o.recon.limiter = l;
+        add(l == SlopeLimiter::Koren ? "koren" : l == SlopeLimiter::Superbee ? "superbee" : "mc", o);
+    }
+    for (const auto r : {Reconstruction::MP5, Reconstruction::PPM}) {
+        ExtrusionOptions o;
+        o.reconstruction = r;
+        o.velocity_order = 4;
+        add(r == Reconstruction::MP5 ? "mp5" : "ppm", o);
+    }
+    {
+        ExtrusionOptions o;
+        o.reconstruction = Reconstruction::WENO;
+        o.recon.order = 5;
+        o.recon.weights = WenoWeights::Z;
+        o.recon.monotonicity_preserving = true;
+        add("weno5z mp", o);
+        o.recon.monotonicity_preserving = false;
+        o.recon.bvd = true;
+        add("weno5z bvd", o);
+        ExtrusionOptions l;
+        l.reconstruction = Reconstruction::Limited;
+        l.recon.bvd = true;
+        add("mc bvd", l);
+        l.upwind_switch = UpwindSwitch::Tanh;
+        l.switch_width = 0.3;
+        add("mc bvd tanh", l);
+    }
+    return s;
+}
+
 // A periodic box with room for the pencils' reach on 4 ranks.
 std::shared_ptr<const DiscreteManifold> extrusion_grid(int n)
 {
@@ -814,7 +853,9 @@ TEST(IR, ExtrusionsMatchTheNodeByNodeEvaluation)
         const auto M = extrusion_grid(n);
         const auto XS = M->space(n - 1, Orientation::Twisted);
         const Form X = argument_form(XS, 0.4);
-        for (const auto& [name, o] : pencil_extrusions()) {
+        auto schemes = pencil_extrusions();
+        for (auto& e : limited_extrusions()) schemes.push_back(e);
+        for (const auto& [name, o] : schemes) {
             if (n == 3 && (o.recon.order == 7 || o.recon.order == 8)) continue;
             const auto scheme = ExtrusionScheme::create(o);
             std::vector<Expr> args{Expr::argument(XS, "X")}, outs;

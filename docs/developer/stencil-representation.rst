@@ -186,8 +186,9 @@ What is lowered
   :cpp:class:`declib::ExtrusionScheme` on periodic rectilinear axes, with
   the pencil reconstructions: centered, upwind, the WENO family (JS, Z and
   Z+ weights at orders 3, 5 and 7, WENO-CU6), TENO of orders 5, 6 and 8,
-  the adaptive-order schemes, with the sign, tanh and algebraic upwind
-  switches and a fixed or domain-mean epsilon, see `Extrusions`_.
+  the adaptive-order schemes, the TVD limiters (MC, Koren, Superbee),
+  MP5, PPM, the MP clip and THINC-BVD, with the sign, tanh and algebraic
+  upwind switches and a fixed or domain-mean epsilon, see `Extrusions`_.
 
 - A form scaled by a scalar of forms (``ScalarExpr * Expr``): pairs, inner
   products (the mass lowered inline), integrals, sums, maxima and minima of
@@ -296,7 +297,13 @@ velocity and form stencils) and the reconstructions :math:`a_r` of the
 form's densities :math:`v = A / |c|` on either side.
 
 The comparisons of the schemes (the upwind side, TENO's cutoff, a zero
-smoothness indicator) are selects. A select's derivative is the select of
+smoothness indicator) are selects. The limiters build their face values as
+linear forms over the cells, chosen by comparisons (minmod, median, the MP
+interval, the PPM extremum test, the BVD choice of the smaller total
+variation); with the lowering's number type each choice selects every
+weight of the form and its value (``lf_select``), and ``minmod`` of three
+or four arguments is a chain of two-argument ones, which picks the same
+argument. A select's derivative is the select of
 the derivatives of its branches, the derivative of the branch that is
 taken: these derivatives are piecewise (``Linearization::Piecewise``), as
 the kernel's own. The tanh and algebraic switches blend the two sides
@@ -323,10 +330,11 @@ nodes, a kernel that takes over ten minutes to compile. A derivative step
 of more than ``ir::max_derivative_nodes`` (150,000) stays the node's own,
 until values are buffered between kernels.
 
-Still opaque: block, directional and sector reconstructions, the limiters,
-MP5, PPM, THINC-BVD, face bounds, mixing ratios and reference states,
-mapped and irregular grids, walls and their exterior values, and TENO with
-an adaptive cutoff.
+Still opaque: block, directional and sector reconstructions, face bounds,
+mixing ratios and reference states, mapped and irregular grids, walls and
+their exterior values, and TENO with an adaptive cutoff. MP5 and PPM lower,
+but their nodes' derivatives are approximate (frozen branches), so their
+derivative graphs stay node by node.
 
 Regions at walls
 ----------------

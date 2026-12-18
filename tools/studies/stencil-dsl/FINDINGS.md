@@ -305,3 +305,24 @@ multiples of each row's evaluation):
   about as long as node by node for the nonlinear schemes (4.7 against
   5.3 s for WENO5-Z), for the same recomputation.
 
+## Limited extrusions (step 5b, first part)
+
+The same benchmark with the limiters (`results-step5b.txt`; 2D N = 128,
+one thread, ms, node by node / compiled):
+
+| scheme | evaluation | tangent | adjoint | Jacobian assembly |
+|---|---|---|---|---|
+| MC limiter | 13.6 / 1.04 | 59.7 / 1.49 | 60.3 / 3.04 | 64.6 / 21.4 |
+| MP5 | 14.3 / 2.86 | (approximate: node by node) | | 43.5 / 44.5 |
+| PPM | 15.1 / 2.25 | (approximate: node by node) | | 42.2 / 44.6 |
+
+- Evaluation is 5 to 13 times faster. The limiter's selections are
+  branches in the generated code; MP5 and PPM evaluate both bounds of
+  their intervals before choosing, the kernel only where it needs them.
+- The MC adjoint is 20 times faster than node by node and costs three
+  evaluations: its stencil is narrow (three cells), so the gather form
+  recomputes little, unlike WENO's.
+- MP5 and PPM keep approximate node derivatives, so their derivative
+  graphs stay node by node; with piecewise derivatives taken from the
+  statements they would compile too.
+

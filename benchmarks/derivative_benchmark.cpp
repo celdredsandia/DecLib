@@ -370,6 +370,7 @@ void run_ops(const Spaces& s, int reps)
     row("i_X h TENO5", [&](const ComposedOptions& o) { return ip(ExtrusionScheme::teno(5), o); });
     row("i_X h limited (MC)", [&](const ComposedOptions& o) { return ip(ExtrusionScheme::limited(), o); });
     row("i_X h MP5", [&](const ComposedOptions& o) { return ip(ExtrusionScheme::mp5(), o); });
+    row("i_X h PPM", [&](const ComposedOptions& o) { return ip(ExtrusionScheme::ppm(), o); });
     row("d i_X h WENO5-Z (X fixed)", [&](const ComposedOptions& o) {
         Form Xf = s.Tn1->zeros();
         randomize(Xf.global_vec(), -1, 1, 21);
