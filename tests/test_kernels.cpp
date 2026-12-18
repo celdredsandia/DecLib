@@ -212,6 +212,26 @@ TEST(Kernels, CompiledEvaluationMatchesNodeByNode)
             }
 }
 
+namespace {
+
+// An operator without a lowering (a stand-in for the nodes that stay
+// opaque): another operator applied as it is.
+class NoLowering final : public LinearOperator {
+public:
+    explicit NoLowering(OpPtr A) : A_(std::move(A)) {}
+    const SpacePtr& domain() const noexcept override { return A_->domain(); }
+    const SpacePtr& range() const noexcept override { return A_->range(); }
+    void apply(const Form& x, Form& y) const override { A_->apply(x, y); }
+    void apply_transpose(const Form& y, Form& x) const override { A_->apply_transpose(y, x); }
+    Mat assemble(MatType type) const override { return A_->assemble(type); }
+    std::string name() const override { return "opaque " + A_->name(); }
+
+private:
+    OpPtr A_;
+};
+
+} // namespace
+
 TEST(Kernels, VectorValuedFormsOpaqueNodesAndParameters)
 {
     for (int n = 1; n <= 3; ++n) {
@@ -223,14 +243,16 @@ TEST(Kernels, VectorValuedFormsOpaqueNodesAndParameters)
         const auto dW = CovariantExteriorDerivative::create(W);
         const auto sW = HodgeStar::create(dW->range());
         const Expr w = Expr::argument(W, "w");
-        // An opaque wedge between lowered nodes, a parameter, and an argument as an output.
+        // An opaque node between lowered ones (a cup product among them), a
+        // parameter, and an argument as an output.
         const auto V0 = M->space(0, Orientation::Straight);
         const auto V1 = M->space(1, Orientation::Straight);
         const auto d0 = ExteriorDerivative::create(V0);
         const auto wedge = Wedge::create(V0, V1, CupProduct::create());
         Form c = test::random_form(V1);
         const Expr f = Expr::argument(V0, "f"), q = Expr::parameter(c, "c");
-        const std::vector<Expr> outs{(*sW)((*dW)(w)), (*wedge)(f, (*d0)(f)) + 2.0 * (*d0)(f)-q, f};
+        const auto opaque = std::make_shared<const NoLowering>(identity(V1));
+        const std::vector<Expr> outs{(*sW)((*dW)(w)), (*opaque)((*wedge)(f, (*d0)(f))) + 2.0 * (*d0)(f)-q, f};
         const auto C = compiled(outs, {w, f}, "mixed");
         const auto R = per_node(outs, {w, f}, "mixed");
         const Form xw = argument_form(W, 0.4), xf = argument_form(V0, 0.6);
@@ -606,6 +628,105 @@ void expect_same_assembly(const OpPtr& A, const OpPtr& B, bool generated, const 
 }
 
 } // namespace
+
+TEST(Kernels, CupProductsRunGeneratedKernels)
+{
+    // Cup products of every kind (straight with straight, the adjoint cup
+    // in either order, the Whitney cup) on every pair of degrees, and fiber
+    // products, as generated kernels: every step compiled, the values and
+    // the natural data the products write at walls equal to the node-by-node
+    // ones. Then the operator B of the benchmark,
+    // star0^-1 d star1 ((u u + 1) cup d u): its derivative operators and
+    // Jacobian products are compiled (where its cups touch no data) and its
+    // Jacobian is assembled by a generated kernel.
+    for (int n = 1; n <= 3; ++n)
+        for (const bool periodic : {true, false})
+            for (const auto& m : mappings) {
+                if (n != 2 && !(m == GridMapping::straight_on_primal())) continue;
+                const PetscInt N = n == 1 ? 12 : n == 2 ? 6 : 4;
+                const auto M =
+                    test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {periodic, periodic, periodic}, m, 1);
+                const std::string what =
+                    std::to_string(n) + "D, " + (periodic ? "periodic" : "bounded") + ", " + test::mapping_name(m);
+                std::vector<Expr> args, outs;
+                std::vector<Form> forms;
+                std::map<std::pair<int, Orientation>, std::size_t> index;
+                auto arg = [&](int k, Orientation o) {
+                    auto [it, fresh] = index.try_emplace({k, o}, args.size());
+                    if (fresh) {
+                        const auto V = M->space(k, o);
+                        args.push_back(Expr::argument(V, "a" + std::to_string(args.size())));
+                        forms.push_back(argument_form(V, 0.1 * static_cast<Real>(args.size())));
+                    }
+                    return args[it->second];
+                };
+                const auto plain = CupProduct::create(CupProduct::Variant::Plain);
+                const auto sym = CupProduct::create(CupProduct::Variant::Symmetrized);
+                for (int k = 0; k <= n; ++k)
+                    for (int l = 0; k + l <= n; ++l) {
+                        const auto S = Orientation::Straight, T = Orientation::Twisted;
+                        auto wedge = [&](Orientation oa, Orientation ob, std::shared_ptr<const WedgeScheme> s) {
+                            const Expr a = arg(k, oa), b = arg(l, ob);
+                            outs.push_back((*Wedge::create(a.space(), b.space(), std::move(s)))(a, b));
+                        };
+                        wedge(S, S, k + l == n ? sym : plain);
+                        wedge(S, T, AdjointCup::create());
+                        wedge(T, S, AdjointCup::create());
+                        wedge(T, T, WhitneyCup::create());
+                    }
+                const auto V0v = M->space(0, Orientation::Straight, Bundle::trivial(3));
+                const auto V1v = M->space(1, Orientation::Straight, Bundle::trivial(3));
+                args.push_back(Expr::argument(V0v, "v0"));
+                forms.push_back(argument_form(V0v, 0.7));
+                args.push_back(Expr::argument(V1v, "v1"));
+                forms.push_back(argument_form(V1v, 0.8));
+                const Expr f0 = arg(0, Orientation::Straight);
+                const std::size_t nv = args.size();
+                outs.push_back((*Wedge::create(f0.space(), V1v, plain, FiberProduct::scale()))(f0, args[nv - 1]));
+                outs.push_back((*Wedge::create(V0v, V1v, plain, FiberProduct::dot()))(args[nv - 2], args[nv - 1]));
+                const auto C = compiled(outs, args, "cups");
+                const auto R = per_node(outs, args, "cups");
+                std::vector<const Form*> x;
+                for (const auto& f : forms) x.push_back(&f);
+                const auto steps = static_cast<int>(ir::lower(*C, false).steps().size());
+                expect_same(C, R, x, steps, what + ", cups");
+
+                // Operator B and its derivatives.
+                const auto V0 = M->space(0, Orientation::Straight);
+                const auto d0 = ExteriorDerivative::create(V0);
+                const auto s1 = HodgeStar::create(d0->range());
+                const auto d1 = ExteriorDerivative::create(s1->range());
+                const auto s0i = inverse(HodgeStar::create(V0));
+                const auto w01 = Wedge::create(V0, d0->range(), plain);
+                const Expr u = Expr::argument(V0, "u");
+                const Expr B = (*s0i)((*d1)((*s1)((*w01)(u * u + 1.0, (*d0)(u)))));
+                const auto CB = compiled({B}, {u}, "operator B");
+                const auto RB = per_node({B}, {u}, "operator B");
+                const Form xb = positive_form(V0), vb = test::random_form(V0), wb = test::random_form(V0);
+                expect_same(CB, RB, {&xb}, static_cast<int>(ir::lower(*CB, false).steps().size()), what + ", B");
+                const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
+                    {CB->tangent_operator(), RB->tangent_operator()}, {CB->adjoint_operator(), RB->adjoint_operator()}};
+                const std::vector<std::vector<const Form*>> dargs{{&xb, &vb}, {&xb, &wb}};
+                for (std::size_t i = 0; i < pairs.size(); ++i) {
+                    const auto& [Cd, Rd] = pairs[i];
+                    const int k = kernel_count(*Cd);
+                    const auto st = static_cast<int>(ir::lower(*Cd, false).steps().size());
+                    // On the primal complex the cup touches no data; on the dual one at walls its derivatives
+                    // stay opaque.
+                    if (periodic || V0->cells().complex == Complex::Primal) EXPECT_EQ(k, st) << what << "\n" << Cd->explain();
+                    expect_same(Cd, Rd, dargs[i], k, what + (i ? ", B adjoint" : ", B tangent"));
+                }
+                if (periodic || V0->cells().complex == Complex::Primal) {
+                    const long before = ir::generated_assemblies();
+                    Mat A = CB->jacobian(xb)->assemble(MATAIJ);
+                    EXPECT_EQ(ir::generated_assemblies() - before, 1) << what << ", B Jacobian";
+                    Mat Bm = RB->jacobian(xb)->assemble(MATAIJ);
+                    expect_same_matrix(A, Bm, what + ", B Jacobian");
+                    MatDestroy(&A);
+                    MatDestroy(&Bm);
+                }
+            }
+}
 
 TEST(Kernels, GeneratedAssemblyMatchesTheProducts)
 {

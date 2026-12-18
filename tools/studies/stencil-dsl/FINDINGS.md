@@ -161,3 +161,28 @@ one thread). For the graphs whose nodes all lower:
   tendency gains only in its sweeps (2.9 to 2.0 evaluations).
 - Compiling the derivative operators' kernels takes 3.5 to 9 s per graph
   with a cold cache, once.
+
+## Cup products (step 4b)
+
+With the cup products lowered, `B = ⋆₀⁻¹ d ⋆₁ ((u u + 1) ⌣ d u)` compiles
+with no node left node by node: one group of six steps
+(`results-step4b.txt`, Release build, same machine and sizes as above).
+
+| grid, threads | composed | generated-style | compiled | compiled / generated-style |
+|---|---|---|---|---|
+| 3D 128³, 1 thread | 415 ms | 15.7 ms | 19.1 ms | 1.21 |
+| 2D 1024², 1 thread | 145 ms | 3.64 ms | 4.61 ms | 1.27 |
+| 3D 128³, 4 threads | 145 ms | 4.46 ms | 6.26 ms | 1.40 |
+| 2D 1024², 4 threads | 51.6 ms | 1.55 ms | 1.66 ms | 1.07 |
+
+The acceptance of step 2 (within 1.5× of the generated-style kernel) is
+now met for `B` too, and the compiled `B` is 22 to 31 times faster than
+the composed operator. The gap to the generated-style kernel is larger
+than for `A` (1.07 to 1.40 against 1.04 to 1.17 in this run). Not
+measured, but the likely cause: the compiled cup rows recompute the
+inlined `u u + 1` and `d u` at every corner they read, where the
+hand-written kernel shares them between neighbouring rows. Sharing values
+between rows is a scheduling question, left to step 6. The composed timings of this run are slower
+than those of step 2b on the same graph (415 against 239 ms in 3D); the
+machine was shared with other work and the composed rows are not used
+for the acceptance.

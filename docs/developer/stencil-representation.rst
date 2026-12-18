@@ -123,6 +123,14 @@ What is lowered
   measures :math:`m` on :math:`n`-forms, and :math:`f(x)` on 0-forms and
   on values, in the order of operations of the kernels.
 
+- :cpp:class:`declib::Wedge` with the cup products
+  (:cpp:class:`declib::CupProduct`, :cpp:class:`declib::AdjointCup`,
+  :cpp:class:`declib::WhitneyCup`) and fiber products: each row of the
+  cup kernel, coefficient times a value of each argument, in the order of
+  the kernel. A term whose range ends at a wall is guarded along the axes
+  where it ends (``inside_x(...)``: a guard on a subset of the axes); the
+  rows on extended boundary cells, which write the natural data of the
+  result, are statements outside the domain (`Regions at walls`_).
 - The transposes of the operators above (their rows in gather form), with
   their data parts at walls, and the local derivative nodes of derivative
   graphs (the tangent or adjoint of the node's statements), see
@@ -173,11 +181,24 @@ keeps the sum opaque, as no statement holds exterior values. Matrices hold
 owned values only: the assembly inlines the owned statements, and the data
 parts are not part of a matrix.
 
+Cup products write the natural data of their result at walls, the rows of
+the extended boundary cells, as the faces of a boundary form rather than
+as gathered sums. Their outside statements carry two guards, one along
+the axes where the cell lies in the domain and one along the normal axis,
+one cell inward. The output field records how its data part ends
+(``ir::DataWrite``): with faces, each rank writes only the outside cells
+whose coordinates along the other axes it owns (``ir::outside_box``),
+then the ghost copies and corners are completed as
+``Form::set_boundary_values()`` does; when the operator writes data only
+if an argument carries some (the cup of a twisted form with natural data)
+and none does, the data part is cleared, as in the kernel.
+
 In generated kernels (kernel interface version 6) the output of a step
 with outside statements also carries the ghosted local vector of the form
 (``DeclibOut::data`` with its ghosted box). The outside statements loop
-over the ghosted box, skip the cells in the domain, and evaluate with every
-read clamped to the ghosted box and both walls checked in the guards.
+over their box (the ghosted box in gather form), skip the cells in the
+domain, and evaluate with every read clamped to the ghosted box and both
+walls checked in the guards.
 
 Writing a lowering
 ------------------

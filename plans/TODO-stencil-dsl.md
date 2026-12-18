@@ -254,6 +254,33 @@ Progress (section M):
   values (a separate vector) get no statements, so the boundary-space
   nodes (`with_boundary_values`, `with_natural_values`, `impose_inflow`)
   stay opaque until the interior products that read them lower (step 5).
+- 4b: `Wedge` lowers through its cup kernel (`CupKernel::lower`):
+  `CupProduct` (both variants), `AdjointCup`, `WhitneyCup` and the fiber
+  products, each row coefficient times a value of each argument in the
+  kernel's order. A term range `[lo, hi]` that ends at a wall becomes a
+  guard on the axes where it ends (`GuardSpec::axes`, printed
+  `inside_x(...)`); the rows on extended boundary cells become outside
+  statements with two guards (the other axes at the cell, the normal axis
+  one cell inward). Their data part is written as faces
+  (`ir::DataWrite`: each rank writes the outside cells it owns along the
+  other axes, `ir::outside_box`, then the ghost copies and corners are
+  completed as `set_boundary_values()` does, or the data are cleared when
+  the kernel writes them only for arguments with data and none has any).
+  Found on two ranks: in gather form every ghost copy needs neighbours
+  beyond the ghost layers at rank corners, hence the owned box for faces.
+  Operator B compiles with no node-by-node step, one group: 1.21 / 1.27
+  (3D / 2D, one thread) and 1.40 / 1.07 (four threads) times the
+  generated-style kernel, within the 1.5x acceptance
+  (`tools/studies/stencil-dsl/results-step4b.txt`, FINDINGS). Tests:
+  `IR.CupProductsMatchTheNodeByNodeEvaluation`,
+  `Kernels.CupProductsRunGeneratedKernels` (with B's derivative
+  operators and generated Jacobian assembly), `test_compiled_cup_products_at_walls`;
+  the tests that used the wedge as their opaque node use a test operator
+  with no lowering, and the golden `mixed_1d` now shows the lowered cup.
+  Left: derivatives of cups that read or write natural data stay node by
+  node (`LocalDerivative::lower` refuses data), and the frozen-argument
+  wedges as linear nodes (`FixedArgument`, from a wedge's `fix_left()`
+  or `fix_right()`) are not lowered.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

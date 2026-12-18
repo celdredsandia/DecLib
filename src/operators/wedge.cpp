@@ -214,4 +214,6 @@ bool Wedge::reads_data(int s) const noexcept { return kernel_->reads_outside(s =
 
 bool Wedge::writes_data() const noexcept { return kernel_->writes_boundary(); }
 
+bool Wedge::lower(ir::NodeBuilder& b) const { return kernel_->lower(b); }
+
 } // namespace declib

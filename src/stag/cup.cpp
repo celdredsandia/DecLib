@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <map>
 
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
@@ -14,6 +15,7 @@
 #include "forms/boundary_writer.hpp"
 #include "stag/boundary.hpp"
 #include "forms/boundary_space_data.hpp"
+#include "ir/builder.hpp"
 
 namespace declib::detail {
 
@@ -502,6 +504,8 @@ CupKernel make_cup_kernel(const FormSpace& a, const FormSpace& b, const FormSpac
                 for (bool high : {false, true}) {
                     CupRow br = row;
                     br.box = face_sites(c.dm(), g, row.dst_axes & ~(1u << nb), nb, high);
+                    br.site_axis = nb;
+                    br.site_high = high;
                     brows.push_back(std::move(br));
                 }
             }
@@ -608,6 +612,8 @@ CupKernel make_adjoint_cup_kernel(const FormSpace& left, const FormSpace& right,
                 for (unsigned A = 0; A < (1u << n); ++A) {
                     if ((A & bit) || std::popcount(A) != m - 1) continue;
                     CupRow row = new_row(A | bit, face_sites(c.dm(), g, A, nb, high));
+                    row.site_axis = nb;
+                    row.site_high = high;
                     for (unsigned S = 0; S < (1u << n); ++S) {
                         if ((S & bit) || (A & ~S) || std::popcount(S) != m - 1 + k) continue;
                         const Scalar ratio = boundary_pair_sign(S, nb, n) * boundary_pair_sign(A, nb, n);
@@ -659,6 +665,10 @@ CupKernel make_whitney_cup_kernel(const FormSpace& a, const FormSpace& b, const 
         CupRow row;
         row.dst_axes = storage;
         row.box = box;
+        if (nb >= 0) {
+            row.site_axis = nb;
+            row.site_high = nboff == 0;
+        }
         const int sc = stag::detail::stratum_index(storage, n);
         for (int q = 0; q < c.type().bundle.rank(); ++q) row.out_slot[q] = cs.s[sc][q];
         for (const auto& w : wt) {
@@ -717,6 +727,111 @@ CupKernel make_whitney_cup_kernel(const FormSpace& a, const FormSpace& b, const 
     const bool boundary = !brows.empty();
     return CupKernel(c.type().bundle.rank(), std::move(rows), a.dm(), b.dm(), c.dm(), std::move(brows), false, false,
                      boundary);
+}
+
+bool CupKernel::lower(ir::NodeBuilder& b) const
+{
+    if (b.inputs() != 2) return false;
+    ir::Program& p = b.program();
+    const int n = p.dimension();
+    const int fa = b.input(0), fb = b.input(1), out = b.output();
+    const ir::Field& of = b.field(out);
+    PetscInt N[3] = {1, 1, 1};
+    DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    DECLIB_PETSC(DMStagGetGlobalSizes(cdm_, &N[0], &N[1], &N[2]));
+    DECLIB_PETSC(DMStagGetBoundaryTypes(cdm_, &bt[0], &bt[1], &bt[2]));
+    // The stratum and component of every slot of a and b.
+    auto slot_map = [&](DM dm) {
+        std::vector<std::pair<unsigned, int>> m;
+        const auto sl = stag::detail::slots_of(dm, n);
+        for (unsigned axes = 0; axes < (1u << n); ++axes)
+            for (int c = 0; c < stag::detail::max_components; ++c) {
+                const int s = sl.s[stag::detail::stratum_index(axes, n)][c];
+                if (s < 0) continue;
+                if (s >= static_cast<int>(m.size())) m.resize(static_cast<std::size_t>(s) + 1, {0u, -1});
+                m[static_cast<std::size_t>(s)] = {axes, c};
+            }
+        return m;
+    };
+    const auto am = slot_map(adm_), bm = slot_map(bdm_);
+    auto offset = [](const int* o) { return ir::Offset{o[0], o[1], o[2]}; };
+    // A term's range, [lo, hi] along an axis, as a guard: lo = -o and
+    // hi = N - h - o (o an offset, h = 0 or 1 by the stratum) is "p + o in
+    // the domain of a stratum", the same for every grid size.
+    auto range_guard = [&](ir::Ref e, const CupTerm& T, ir::Ref& g) {
+        unsigned axes = 0, stratum = 0;
+        ir::Offset off{0, 0, 0};
+        for (int ax = 0; ax < 3; ++ax) {
+            const bool lo = T.lo[ax] != -cup_unbounded, hi = T.hi[ax] != cup_unbounded;
+            if (!lo && !hi) continue;
+            if (ax >= n || bt[ax] == DM_BOUNDARY_PERIODIC || !lo || !hi) return false;
+            const int h = static_cast<int>(N[ax]) + T.lo[ax] - T.hi[ax];
+            if (h != 0 && h != 1) return false;
+            axes |= 1u << ax;
+            if (h) stratum |= 1u << ax;
+            off[static_cast<std::size_t>(ax)] = -T.lo[ax];
+        }
+        g = axes ? p.guard(e, out, stratum, off, axes) : e;
+        return true;
+    };
+    // The sum of a row's terms on component q (-1 if none), as run() sums them.
+    auto row_value = [&](const CupRow& r, int q, ir::Ref& acc) {
+        acc = -1;
+        for (const auto& T : r.terms) {
+            if (T.out != q) continue;
+            if (T.a_slot >= static_cast<int>(am.size()) || T.b_slot >= static_cast<int>(bm.size())) return false;
+            const auto [sa, ca] = am[static_cast<std::size_t>(T.a_slot)];
+            const auto [sb, cb] = bm[static_cast<std::size_t>(T.b_slot)];
+            if (ca < 0 || cb < 0) return false;
+            ir::Ref t = p.multiply(p.multiply(p.constant(T.coef), p.read(fa, sa, ca, offset(T.a_off))),
+                                   p.read(fb, sb, cb, offset(T.b_off)));
+            if (!range_guard(t, T, t)) return false;
+            acc = acc < 0 ? t : p.add(acc, t);
+        }
+        return true;
+    };
+    std::vector<ir::Statement> owned;
+    for (const auto& r : rows_)
+        for (int q = 0; q < ncomp_; ++q) {
+            ir::Ref acc;
+            if (!row_value(r, q, acc)) return false;
+            owned.push_back(ir::Statement{out, r.dst_axes, q, {}, acc < 0 ? p.constant(0) : acc});
+        }
+    // Rows on extended boundary cells: the cells one layer beyond the wall
+    // normal to site_axis (inside the domain along the other axes), on the
+    // side of the row.
+    std::map<std::pair<unsigned, int>, ir::Ref> outside;
+    for (const auto& r : brows_) {
+        const int nb = r.site_axis;
+        if (nb < 0 || !((r.dst_axes >> nb) & 1u)) return false;
+        const unsigned bit = 1u << nb, all = (1u << n) - 1u;
+        ir::Offset step{0, 0, 0};
+        step[static_cast<std::size_t>(nb)] = r.site_high ? -1 : 1;
+        for (int q = 0; q < ncomp_; ++q) {
+            ir::Ref acc;
+            if (!row_value(r, q, acc)) return false;
+            if (acc < 0) continue;
+            acc = p.guard(p.guard(acc, out, r.dst_axes, {0, 0, 0}, all & ~bit), out, r.dst_axes, step, bit);
+            ir::Ref& s = outside.try_emplace({r.dst_axes, q}, -1).first->second;
+            s = s < 0 ? acc : p.add(s, acc);
+        }
+    }
+    for (const auto& st : owned) b.assign(st.stratum, st.component, st.value);
+    if (!brows_.empty()) {
+        for (unsigned axes = 0; axes < (1u << n); ++axes)
+            if ((of.strata >> axes) & 1u)
+                for (int q = 0; q < of.ncomp; ++q) {
+                    auto it = outside.find({axes, q});
+                    b.assign_outside(axes, q, it == outside.end() ? p.constant(0) : it->second);
+                }
+        ir::DataWrite w;
+        w.faces = true;
+        w.always = balways_;
+        if (breads_a_) w.triggers.push_back(fa);
+        if (breads_b_) w.triggers.push_back(fb);
+        b.set_data_write(std::move(w));
+    }
+    return true;
 }
 
 } // namespace declib::detail

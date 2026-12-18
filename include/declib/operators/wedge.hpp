@@ -369,6 +369,11 @@ public:
     [[nodiscard]] bool has_data_derivative(int) const noexcept override { return true; }
     [[nodiscard]] std::string name() const override;
 
+    /// @cond INTERNAL
+    // The rows of the cup kernel as statements (src/stag/cup.hpp, CupKernel::lower()).
+    [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
+    /// @endcond
+
 private:
     Wedge(SpacePtr left, SpacePtr right, std::shared_ptr<const WedgeScheme> scheme, FiberProduct fiber);
 

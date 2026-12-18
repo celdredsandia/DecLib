@@ -148,12 +148,8 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
         for (const auto& st : s.statements) {
             const int yslot = yslots.s[stag::detail::stratum_index(st.stratum, dim)][st.component];
             const bool outside = st.region.kind == Region::Kind::Outside;
-            stag::detail::Box box = stag::detail::owned_cells(out.dm, st.stratum);
-            if (outside)
-                for (int a = 0; a < 3; ++a) {
-                    box.lo[a] = static_cast<int>(yl_layout.g0[a]);
-                    box.hi[a] = static_cast<int>(yl_layout.g0[a] + yl_layout.gn[a]);
-                }
+            const stag::detail::Box box =
+                outside ? outside_box(out) : stag::detail::owned_cells(out.dm, st.stratum);
             for (int k = box.lo[2]; k < box.hi[2]; ++k)
                 for (int j = box.lo[1]; j < box.hi[1]; ++j)
                     for (int i = box.lo[0]; i < box.hi[0]; ++i) {
@@ -210,7 +206,7 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                                 bool in = true;
                                 for (int ax = 0; ax < dim; ++ax) {
                                     const auto ua = static_cast<std::size_t>(ax);
-                                    if (gper[f][ua]) continue;
+                                    if (gper[f][ua] || !((g.axes >> ax) & 1u)) continue;
                                     const int top = static_cast<int>(gsize[f][ua]) - (((g.stratum >> ax) & 1u) ? 1 : 0);
                                     in = in && q[ax] >= 0 && q[ax] <= top;
                                 }
@@ -242,7 +238,7 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
             for (PetscInt at : outside_cells) la[at] = src[at];
             DECLIB_PETSC(VecRestoreArray(l, &la));
             DECLIB_PETSC(VecRestoreArrayRead(yl, &src));
-            detail::FormBoundaryWriter::mark_gathered(y);
+            finish_data_part(out, y, [&](int f) { return form[static_cast<std::size_t>(f)]; });
         }
         DECLIB_PETSC(DMRestoreLocalVector(out.dm, &yl));
         for (int f : distinct) readers[static_cast<std::size_t>(f)].close();
@@ -251,6 +247,45 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
         if (fields[f].role == Role::Coefficient) readers[f].close();
     for (std::size_t o = 0; o < outputs.size(); ++o)
         copy_output(*form[static_cast<std::size_t>(p.outputs()[o])], *outputs[o]);
+}
+
+stag::detail::Box outside_box(const Field& out)
+{
+    const auto l = stag::detail::local_layout(out.dm);
+    stag::detail::Box b;
+    for (int a = 0; a < 3; ++a) {
+        b.lo[a] = static_cast<int>(l.g0[a]);
+        b.hi[a] = static_cast<int>(l.g0[a] + l.gn[a]);
+    }
+    if (!out.outside_faces) return b;
+    PetscInt dim;
+    PetscInt x[3] = {0, 0, 0}, m[3] = {1, 1, 1}, N[3] = {1, 1, 1};
+    DECLIB_PETSC(DMGetDimension(out.dm, &dim));
+    DECLIB_PETSC(DMStagGetCorners(out.dm, &x[0], &x[1], &x[2], &m[0], &m[1], &m[2], nullptr, nullptr, nullptr));
+    DECLIB_PETSC(DMStagGetGlobalSizes(out.dm, &N[0], &N[1], &N[2]));
+    // Owned along an axis, or beyond a wall the rank touches.
+    for (int a = 0; a < dim; ++a) {
+        if (x[a] > 0) b.lo[a] = static_cast<int>(x[a]);
+        if (x[a] + m[a] < N[a]) b.hi[a] = static_cast<int>(x[a] + m[a]);
+    }
+    return b;
+}
+
+void finish_data_part(const Field& out, Form& y, const std::function<const Form*(int)>& form_of)
+{
+    if (!out.outside_faces) {
+        detail::FormBoundaryWriter::mark_gathered(y);
+        return;
+    }
+    bool keep = out.outside_always;
+    for (int f : out.outside_triggers) {
+        const Form* x = form_of(f);
+        keep = keep || (x && x->has_boundary_values());
+    }
+    if (keep)
+        detail::FormBoundaryWriter::mark(y);
+    else
+        y.clear_boundary_values();
 }
 
 } // namespace declib::ir
