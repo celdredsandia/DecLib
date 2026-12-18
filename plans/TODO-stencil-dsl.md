@@ -197,6 +197,25 @@ Progress (section M):
   products (its transposes of d on dual forms read natural data, step 4);
   a fill whose reads exceed the ghost layers stays on the products
   (step 6 may split it).
+- 3c (closes step 3): `benchmarks/derivative_benchmark -evaluation
+  pernode|compiled|both` (one row per evaluation, assembly also in ms,
+  two graphs that lower completely: the Laplacian on 0-forms and
+  `⋆⁻¹d⋆d u + u³ + eᵘu`); results in
+  `tools/studies/stencil-dsl/results-step3c.txt` and FINDINGS.md, the
+  table in the *Cost of derivatives* section. For `⋆⁻¹d⋆d u + u³ + eᵘu`
+  on 128² (one thread): Jacobian products 2.9 / 2.7 ms node by node
+  against 0.18 ms compiled, assembly 12.1 against 2.7 ms, the adjoint
+  graph's Jacobian 23.3 against 6.9 ms; on 32³ 7.3 / 6.8 against 0.5 ms,
+  33 against 7.8 ms. Graphs with nodes that do not lower yet (cups,
+  interior products, the material star) gain only in their sweeps.
+  Found while writing it: functional gradients and Hessian actions (in
+  this step's scope) were not compiled; `ComposedFunctional::create`
+  takes `ComposedOptions` (Python `evaluation=`), `apply_and_pullback`
+  of a compiled operator evaluates, seeds and pulls back through the
+  compiled adjoint operator, and the Hessian operators take the
+  functional's options. Tests: `Kernels.FunctionalDerivativesRunCompiledOperators`,
+  `test_compiled_functional`. Left to step 6: the compiled evaluation of
+  that graph costs about twice its compiled tangent (not investigated).
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

@@ -2560,9 +2560,28 @@ void ComposedOperator::apply_and_pullback(
 {
     check_arguments(*impl_, x);
     check_transpose_forms(*this, {}, z);
+    const std::size_t m = impl_->outs.size();
+    // Compiled: evaluate, seed, and pull back with the compiled adjoint operator.
+    if (routed_derivative(*this, 1, kind)) {
+        std::vector<Form> yf, wf;
+        yf.reserve(m);
+        wf.reserve(m);
+        std::vector<Form*> yp(m), w(m);
+        std::vector<const Form*> y(m), wc(m);
+        for (std::size_t i = 0; i < m; ++i) {
+            yf.push_back(range(static_cast<int>(i))->zeros());
+            wf.push_back(range(static_cast<int>(i))->zeros());
+            yp[i] = &yf[i];
+            y[i] = &yf[i];
+            wc[i] = w[i] = &wf[i];
+        }
+        apply(x, yp);
+        seed(y, w);
+        routed_adjoint(*this, x, wc, z, kind);
+        return;
+    }
     Linearizer& lin = sweep(*impl_, kind);
     lin.build(x);
-    const std::size_t m = impl_->outs.size();
     std::vector<const Form*> y(m);
     std::vector<Form> wf;
     wf.reserve(m);

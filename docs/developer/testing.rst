@@ -970,7 +970,10 @@ cores, so entries running side by side would share them.
    path asserted through ``ir::generated_assemblies()`` (the adjoint
    graph's Jacobian at walls stays on the products); a refill at a new
    point writes the values in place, and a matrix of another pattern takes
-   the general refill. Each
+   the general refill. Functionals: the value, gradient and Hessian action
+   of a compiled :math:`\tfrac12 (F(u), F(u))` against the node-by-node
+   functional in 1D–3D, periodic and bounded, with the gradient's compiled
+   adjoint operator asserted. Each
    distinct program compiles once (a few seconds); CTest points ``DECLIB_KERNEL_CACHE`` at
    ``tests/kernel-cache`` in the build tree, so later runs and the 2- and
    4-rank runs load them.
@@ -1674,8 +1677,9 @@ evaluation (``evaluation="compiled"``) against node-by-node evaluation with
 ``explain()`` (this also checks that generated kernels load into the Python
 process, that d and the star built in Python are lowered, the
 ``row_tile`` option, the collection of kernels for linking, the compiled
-derivative operators and Jacobian products, and the generated assembly of
-a Jacobian and its transpose against the node-by-node matrices).
+derivative operators and Jacobian products, the generated assembly of
+a Jacobian and its transpose against the node-by-node matrices, and the
+gradient and Hessian action of a compiled functional).
 
 ``python/tests/test_differentiability.py`` checks derivative qualities of
 graphs, pointwise maps, functionals, interior products and Lie

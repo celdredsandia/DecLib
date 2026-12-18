@@ -4551,6 +4551,11 @@ A functional of several arguments takes one form per argument or a
 multi-form in ``domains()``, and its gradient goes to the multi-form space
 ``domains()->dual_space()``. The constants of a functional (such as the
 weights of ``integral``) are built once, with the functional's expression.
+The last argument of ``create`` is a :cpp:struct:`declib::ComposedOptions`
+(Python: ``evaluation="compiled"``): with compiled evaluation the graph of
+forms under the scalar nodes runs generated kernels, the gradient pulls
+back through the compiled adjoint operator of that graph (exact and
+active-branch rules), and the Hessian actions are compiled operators too.
 
 Derivative graphs
 -----------------

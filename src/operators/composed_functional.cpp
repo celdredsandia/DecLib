@@ -442,6 +442,7 @@ private:
 
 struct ComposedFunctional::Impl {
     std::string name;
+    ComposedOptions options;
     std::vector<Expr> arguments;
     std::vector<SpacePtr> arg_spaces;
     MultiSpacePtr domains;
@@ -695,10 +696,11 @@ ComposedFunctional::ComposedFunctional(std::unique_ptr<Impl> impl) : impl_(std::
 ComposedFunctional::~ComposedFunctional() = default;
 
 ComposedFunctionalPtr ComposedFunctional::create(const ScalarExpr& expression, std::vector<Expr> arguments,
-                                                 std::string name)
+                                                 std::string name, ComposedOptions options)
 {
     auto g = std::make_unique<Impl>();
     g->name = std::move(name);
+    g->options = options;
     if (arguments.empty()) throw TypeError(g->name + ": a functional needs at least one argument");
     std::unordered_set<const void*> seen_args;
     for (const auto& a : arguments) {
@@ -733,7 +735,7 @@ ComposedFunctionalPtr ComposedFunctional::create(const ScalarExpr& expression, s
 
     if (!g->outs.empty()) {
         // ComposedOperator::create checks that every argument the forms depend on is listed.
-        g->op = ComposedOperator::create(g->outs, arguments, g->name);
+        g->op = ComposedOperator::create(g->outs, arguments, g->name, g->options);
         g->exact = g->op->has_exact_jacobian();
         for (const auto& f : g->outs) g->vals.push_back(f.space()->zeros());
     }
@@ -1298,7 +1300,7 @@ void ComposedFunctional::hessian_action(const std::vector<const Form*>& x, const
             dirs.emplace_back(impl_->arguments[static_cast<std::size_t>(j)], d);
             args.push_back(d);
         }
-        H = ComposedOperator::create(tangent(g, dirs, kind), args, impl_->name + " Hessian");
+        H = ComposedOperator::create(tangent(g, dirs, kind), args, impl_->name + " Hessian", impl_->options);
     }
     std::vector<const Form*> in = x;
     in.insert(in.end(), v.begin(), v.end());
@@ -1338,7 +1340,7 @@ void ComposedFunctional::hessian_covector(const std::vector<const Form*>& x, con
             dirs.emplace_back(impl_->arguments[static_cast<std::size_t>(j)], d);
             args.push_back(d);
         }
-        H = ComposedOperator::create(tangent(g, dirs, kind), args, impl_->name + " Hessian covector");
+        H = ComposedOperator::create(tangent(g, dirs, kind), args, impl_->name + " Hessian covector", impl_->options);
     }
     std::vector<const Form*> in = x;
     in.insert(in.end(), v.begin(), v.end());

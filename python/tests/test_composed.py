@@ -173,6 +173,33 @@ def test_compiled_assembly():
         assert A.norm(PETSc.NormType.INFINITY) < 1e-12 * (1 + scale), how
 
 
+
+def test_compiled_functional():
+    # A compiled functional's gradient (through the compiled adjoint
+    # operator) and Hessian action agree with the node-by-node functional.
+    M = manifold(2, 6)
+    V0 = M.space(0, dl.Orientation.STRAIGHT)
+    d0 = dl.ExteriorDerivative(V0)
+    s1 = dl.HodgeStar(d0.range)
+    d1 = dl.ExteriorDerivative(s1.range)
+    s2 = dl.HodgeStar(d1.range)
+    f = dl.Expr.argument(V0, "f")
+    out = s2(d1(s1(d0(f)))) + f ** 3.0 + pw.exp(f) * f
+    J = 0.5 * dl.inner(out, out)
+    C = dl.ComposedFunctional(J, [f], "compiled", evaluation="compiled")
+    R = dl.ComposedFunctional(J, [f], "pernode", evaluation="pernode")
+    x, v = positive_form(V0, 4), random_form(V0, 5)
+    assert C.value(x) == pytest.approx(R.value(x), rel=1e-12)
+    gc, gr = V0.dual_space().zeros(), V0.dual_space().zeros()
+    C.gradient(x, gc)
+    R.gradient(x, gr)
+    assert max_diff(gc, gr) < 1e-12 * (1 + gr.norm("max"))
+    hc, hr = V0.dual_space().zeros(), V0.dual_space().zeros()
+    C.hessian_action(x, v, hc)
+    R.hessian_action(x, v, hr)
+    assert max_diff(hc, hr) < 1e-12 * (1 + hr.norm("max"))
+
+
 def test_collected_kernels(tmp_path, monkeypatch):
     # With DECLIB_KERNEL_COLLECT set, a compiled operator writes the source of
     # its kernels there, for linking into the extension ahead of time.

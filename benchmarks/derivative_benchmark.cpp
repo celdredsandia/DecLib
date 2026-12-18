@@ -10,7 +10,13 @@
 //              it; the time to build the three derivative operators (with
 //              their first application); and the assembly of the Jacobian
 //              and of the Jacobian of the adjoint graph, as multiples of an
-//              evaluation.
+//              evaluation, with the Jacobian assembly also in milliseconds.
+//              With -evaluation both (the default) every graph gets one row
+//              per evaluation: node by node ("node") and with generated
+//              kernels ("comp", ComposedOptions{Evaluation::Compiled}); the
+//              multiples are of that row's own evaluation. A compiled row's
+//              build time includes compiling the derivative operators'
+//              kernels unless the kernel cache already holds them.
 //   transposes The partial applications of the bilinear operators and of
 //              their partial transposes (transpose_left()): application and
 //              assembly. The transposes assemble by coloring.
@@ -32,6 +38,7 @@
 //   -N 64           cells per axis
 //   -reps 10        applications per timing (the mean is reported)
 //   -part all       ops | transposes | tendency | newton | all
+//   -evaluation both  pernode | compiled | both (ops, tendency)
 //   -blocks         also time the assembly of every block of the Jacobian of
 //                   the adjoint graph (ops, tendency)
 //
@@ -141,10 +148,27 @@ const char* quality_name(DerivativeQuality q)
     return "?";
 }
 
+// The evaluations to time, from -evaluation.
+std::vector<Evaluation> evaluations()
+{
+    const std::string e = get_string("-evaluation", "both");
+    if (e == "pernode") return {Evaluation::PerNode};
+    if (e == "compiled") return {Evaluation::Compiled};
+    return {Evaluation::PerNode, Evaluation::Compiled};
+}
+
+ComposedOptions with(Evaluation e)
+{
+    ComposedOptions o;
+    o.evaluation = e;
+    return o;
+}
+
 void print_header()
 {
-    PetscPrintf(PETSC_COMM_WORLD, "%-30s %-9s %-9s %9s %7s %7s %7s %7s %7s %9s %8s %8s\n", "graph", "order 1",
-                "order 2", "apply ms", "tan", "adj", "soa", "jvp", "vjp", "build ms", "asm J", "asm adjJ");
+    PetscPrintf(PETSC_COMM_WORLD, "%-34s %-4s %-9s %-9s %9s %7s %7s %7s %7s %7s %9s %8s %9s %8s\n", "graph", "eval",
+                "order 1", "order 2", "apply ms", "tan", "adj", "soa", "jvp", "vjp", "build ms", "asm J", "asm J ms",
+                "asm adjJ");
 }
 
 // One row: the evaluation time and the derivative costs as multiples of it.
@@ -152,7 +176,7 @@ void graph_row(const std::string& name, const ComposedPtr& G, int reps)
 {
     const DerivativeQuality q1 = G->derivative_quality(1), q2 = G->derivative_quality(2);
     if (q1 == DerivativeQuality::None) {
-        PetscPrintf(PETSC_COMM_WORLD, "%-30s no derivative\n", name.c_str());
+        PetscPrintf(PETSC_COMM_WORLD, "%-34s no derivative\n", name.c_str());
         return;
     }
     const Linearization k1 = kind_for(q1), k2 = kind_for(q2);
@@ -214,13 +238,14 @@ void graph_row(const std::string& name, const ComposedPtr& G, int reps)
                 PetscPrintf(PETSC_COMM_WORLD, "   block (%zu, %zu) %s: %.1f ms\n", i, j, b->name().c_str(), tb);
             }
     }
-    PetscPrintf(PETSC_COMM_WORLD, "%-30s %-9s %-9s %9.3f %7.2f %7.2f ", name.c_str(), quality_name(q1),
-                quality_name(q2), t, tt / t, ta / t);
+    const bool compiled = G->evaluation() == Evaluation::Compiled;
+    PetscPrintf(PETSC_COMM_WORLD, "%-34s %-4s %-9s %-9s %9.3f %7.2f %7.2f ", name.c_str(), compiled ? "comp" : "node",
+                quality_name(q1), quality_name(q2), t, tt / t, ta / t);
     if (ts >= 0)
         PetscPrintf(PETSC_COMM_WORLD, "%7.2f ", ts / t);
     else
         PetscPrintf(PETSC_COMM_WORLD, "%7s ", "-");
-    PetscPrintf(PETSC_COMM_WORLD, "%7.2f %7.2f %9.1f %8.1f ", tj / t, tv / t, build + first, aj / t);
+    PetscPrintf(PETSC_COMM_WORLD, "%7.2f %7.2f %9.1f %8.1f %9.2f ", tj / t, tv / t, build + first, aj / t, aj);
     if (aa >= 0)
         PetscPrintf(PETSC_COMM_WORLD, "%8.1f\n", aa / t);
     else
@@ -247,58 +272,79 @@ void run_ops(const Spaces& s, int reps)
 {
     PetscPrintf(PETSC_COMM_WORLD, "\nOperators (times of derivatives as multiples of one evaluation)\n");
     print_header();
-    auto row = [&](const std::string& name, const std::function<ComposedPtr()>& make) {
-        try {
-            graph_row(name, make(), reps);
-        } catch (const TypeError& e) {
-            PetscPrintf(PETSC_COMM_WORLD, "%-30s skipped: %s\n", name.c_str(), e.what());
-        }
+    auto row = [&](const std::string& name, const std::function<ComposedPtr(const ComposedOptions&)>& make) {
+        for (const Evaluation e : evaluations()) try {
+                graph_row(name, make(with(e)), reps);
+            } catch (const TypeError& err) {
+                PetscPrintf(PETSC_COMM_WORLD, "%-34s skipped: %s\n", name.c_str(), err.what());
+            }
     };
     const Expr a = Expr::argument(s.S1, "a");
-    row("d (1-forms)", [&] { return ComposedOperator::create((*ExteriorDerivative::create(s.S1))(a), {a}); });
-    row("star (diagonal, 1-forms)", [&] { return ComposedOperator::create((*HodgeStar::create(s.S1))(a), {a}); });
-    row("material star (c, x)", [&] {
+    row("d (1-forms)", [&](const ComposedOptions& o) {
+        return ComposedOperator::create((*ExteriorDerivative::create(s.S1))(a), {a}, "composed", o);
+    });
+    row("star (diagonal, 1-forms)", [&](const ComposedOptions& o) {
+        return ComposedOperator::create((*HodgeStar::create(s.S1))(a), {a}, "composed", o);
+    });
+    row("material star (c, x)", [&](const ComposedOptions& o) {
         const Expr c = Expr::argument(s.S0, "c");
         MaterialOptions mo;
         mo.average = CoefficientAverage::Harmonic;
         const auto N = MaterialHodgeStar::create(s.S1, s.S0, mo);
-        return ComposedOperator::create((*N)({c, a}), {c, a});
+        return ComposedOperator::create((*N)({c, a}), {c, a}, "composed", o);
     });
-    row("exp(p) * q (pointwise, 0-forms)", [&] {
+    row("exp(p) * q (pointwise, 0-forms)", [&](const ComposedOptions& o) {
         const Expr p = Expr::argument(s.S0, "p"), q = Expr::argument(s.S0, "q");
-        return ComposedOperator::create(pointwise::exp(p) * q, {p, q});
+        return ComposedOperator::create(pointwise::exp(p) * q, {p, q}, "composed", o);
+    });
+    // Graphs of operators that lower (d, the diagonal star, pointwise maps): every node runs in generated kernels.
+    const Expr u0 = Expr::argument(s.S0, "u");
+    auto laplacian = [&]() {
+        const OpPtr d0 = ExteriorDerivative::create(s.S0), s1 = HodgeStar::create(d0->range());
+        const OpPtr dn = ExteriorDerivative::create(s1->range()), s0 = inverse(HodgeStar::create(s.S0));
+        return (*s0)((*dn)((*s1)((*d0)(u0))));
+    };
+    row("Laplacian (0-forms)",
+        [&](const ComposedOptions& o) { return ComposedOperator::create(laplacian(), {u0}, "composed", o); });
+    row("Laplacian + u^3 + exp(u) u", [&](const ComposedOptions& o) {
+        return ComposedOperator::create(laplacian() + pointwise::pow(u0, 3) + pointwise::exp(u0) * u0, {u0}, "composed",
+                                        o);
     });
     const Expr b1 = Expr::argument(s.S1, "b"), t1 = Expr::argument(s.Tn1, "t");
-    row("cup (1 ^ 1)", [&] {
-        return ComposedOperator::create((*Wedge::create(s.S1, s.S1, CupProduct::create()))(a, b1), {a, b1});
+    row("cup (1 ^ 1)", [&](const ComposedOptions& o) {
+        return ComposedOperator::create((*Wedge::create(s.S1, s.S1, CupProduct::create()))(a, b1), {a, b1}, "composed",
+                                        o);
     });
-    row("cup (a ^ a)", [&] {
-        return ComposedOperator::create((*Wedge::create(s.S1, s.S1, CupProduct::create()))(a, a), {a});
+    row("cup (a ^ a)", [&](const ComposedOptions& o) {
+        return ComposedOperator::create((*Wedge::create(s.S1, s.S1, CupProduct::create()))(a, a), {a}, "composed", o);
     });
-    row("adjoint cup (1 ^ n-1~)", [&] {
-        return ComposedOperator::create((*Wedge::create(s.S1, s.Tn1, AdjointCup::create()))(a, t1), {a, t1});
+    row("adjoint cup (1 ^ n-1~)", [&](const ComposedOptions& o) {
+        return ComposedOperator::create((*Wedge::create(s.S1, s.Tn1, AdjointCup::create()))(a, t1), {a, t1}, "composed",
+                                        o);
     });
-    row("Whitney cup (1~ ^ n-1~)", [&] {
+    row("Whitney cup (1~ ^ n-1~)", [&](const ComposedOptions& o) {
         const Expr u1 = Expr::argument(s.T1, "u");
-        return ComposedOperator::create((*Wedge::create(s.T1, s.Tn1, WhitneyCup::create()))(u1, t1), {u1, t1});
+        return ComposedOperator::create((*Wedge::create(s.T1, s.Tn1, WhitneyCup::create()))(u1, t1), {u1, t1},
+                                        "composed", o);
     });
     const Expr X = Expr::argument(s.Tn1, "X"), h = Expr::argument(s.Tn, "h");
-    auto ip = [&](const std::shared_ptr<const ExtrusionScheme>& sch) {
-        return ComposedOperator::create((*InteriorProduct::create(s.Tn1, s.Tn, sch))(X, h), {X, h});
+    auto ip = [&](const std::shared_ptr<const ExtrusionScheme>& sch, const ComposedOptions& o) {
+        return ComposedOperator::create((*InteriorProduct::create(s.Tn1, s.Tn, sch))(X, h), {X, h}, "composed", o);
     };
-    row("i_X h centered", [&] { return ip(ExtrusionScheme::centered()); });
-    row("i_X h centered4", [&] { return ip(ExtrusionScheme::centered(4, 4)); });
-    row("i_X h upwind", [&] { return ip(ExtrusionScheme::upwind()); });
-    row("i_X h WENO5-Z", [&] { return ip(ExtrusionScheme::weno(5, WenoWeights::Z)); });
-    row("i_X h TENO5", [&] { return ip(ExtrusionScheme::teno(5)); });
-    row("i_X h limited (MC)", [&] { return ip(ExtrusionScheme::limited()); });
-    row("i_X h MP5", [&] { return ip(ExtrusionScheme::mp5()); });
-    row("d i_X h WENO5-Z (X fixed)", [&] {
+    row("i_X h centered", [&](const ComposedOptions& o) { return ip(ExtrusionScheme::centered(), o); });
+    row("i_X h centered4", [&](const ComposedOptions& o) { return ip(ExtrusionScheme::centered(4, 4), o); });
+    row("i_X h upwind", [&](const ComposedOptions& o) { return ip(ExtrusionScheme::upwind(), o); });
+    row("i_X h WENO5-Z", [&](const ComposedOptions& o) { return ip(ExtrusionScheme::weno(5, WenoWeights::Z), o); });
+    row("i_X h TENO5", [&](const ComposedOptions& o) { return ip(ExtrusionScheme::teno(5), o); });
+    row("i_X h limited (MC)", [&](const ComposedOptions& o) { return ip(ExtrusionScheme::limited(), o); });
+    row("i_X h MP5", [&](const ComposedOptions& o) { return ip(ExtrusionScheme::mp5(), o); });
+    row("d i_X h WENO5-Z (X fixed)", [&](const ComposedOptions& o) {
         Form Xf = s.Tn1->zeros();
         randomize(Xf.global_vec(), -1, 1, 21);
         auto held = std::make_shared<const Form>(std::move(Xf));
         const auto I = InteriorProduct::create(s.Tn1, s.Tn, ExtrusionScheme::weno(5, WenoWeights::Z));
-        return ComposedOperator::create((*ExteriorDerivative::create(I->range()))((*I)(Expr::parameter(held), h)), {h});
+        return ComposedOperator::create((*ExteriorDerivative::create(I->range()))((*I)(Expr::parameter(held), h)), {h},
+                                        "composed", o);
     });
 }
 
@@ -351,7 +397,8 @@ void run_transposes(const Spaces& s, int reps)
 }
 
 // h_t = -d i_X h, u_t = -i_X d u - d(K + g *h), X = *u, K = *(u ^ X) / 2.
-ComposedPtr swe_tendency(const Spaces& s, const std::shared_ptr<const ExtrusionScheme>& mass)
+ComposedPtr swe_tendency(const Spaces& s, const std::shared_ptr<const ExtrusionScheme>& mass,
+                         const ComposedOptions& options)
 {
     const Real g = 10;
     const Expr h = Expr::argument(s.Tn, "h"), u = Expr::argument(s.S1, "u");
@@ -367,7 +414,7 @@ ComposedPtr swe_tendency(const Spaces& s, const std::shared_ptr<const ExtrusionS
     const Expr B = 0.5 * (*star_k)((*ke)(u, X)) + g * (*star_h)(h);
     const Expr ht = -1.0 * (*dm)((*im)(X, h));
     const Expr ut = -1.0 * (*iv)(X, (*d1)(u)) - (*d0)(B);
-    return ComposedOperator::create({ht, ut}, {h, u}, "swe");
+    return ComposedOperator::create({ht, ut}, {h, u}, "swe", options);
 }
 
 void run_tendency(const Spaces& s, int reps)
@@ -378,9 +425,11 @@ void run_tendency(const Spaces& s, int reps)
     }
     PetscPrintf(PETSC_COMM_WORLD, "\nShallow-water tendency (vector-invariant, X = *u)\n");
     print_header();
-    graph_row("swe, centered mass flux", swe_tendency(s, ExtrusionScheme::centered()), reps);
-    graph_row("swe, WENO5-Z mass flux", swe_tendency(s, ExtrusionScheme::weno(5, WenoWeights::Z)), reps);
-    graph_row("swe, TENO5 mass flux", swe_tendency(s, ExtrusionScheme::teno(5)), reps);
+    for (const Evaluation e : evaluations()) {
+        graph_row("swe, centered mass flux", swe_tendency(s, ExtrusionScheme::centered(), with(e)), reps);
+        graph_row("swe, WENO5-Z mass flux", swe_tendency(s, ExtrusionScheme::weno(5, WenoWeights::Z), with(e)), reps);
+        graph_row("swe, TENO5 mass flux", swe_tendency(s, ExtrusionScheme::teno(5), with(e)), reps);
+    }
 }
 
 void run_newton(const Spaces& s)
