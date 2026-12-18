@@ -17,6 +17,7 @@ struct Emitted {
     std::vector<bool> compiled;       // by step: the step has a kernel, declib_step_<step>
     std::vector<std::string> reasons; // by step: why it has none (empty when it has one)
     GroupPlan plan;                   // the groups of the steps with kernels, declib_group_<group>
+    bool fill = false;                // the program has a fill: kernel declib_fill, last
 };
 
 // Why step s gets no kernel ("" if it gets one).

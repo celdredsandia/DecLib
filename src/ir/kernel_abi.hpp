@@ -9,7 +9,7 @@
 
 namespace declib::ir {
 
-inline constexpr int kernel_abi_version = 4;
+inline constexpr int kernel_abi_version = 5;
 
 extern "C" {
 
@@ -46,7 +46,17 @@ struct DeclibArgs {
     int tile[2];           // host row loops: rows per tile along the second axis, planes along the third
 };
 
-// A kernel; its argument is a const DeclibArgs*.
+// The argument of a fill kernel (an assembled matrix): the values of the
+// COO entries, row after row of the program's fill, at the points of each
+// row's box (a.box, by row) in k, j, i order, the terms of a point
+// together; base[r] is the first value of row r.
+struct DeclibFill {
+    DeclibArgs a;
+    Scalar* v;
+    const long* base;
+};
+
+// A kernel; its argument is a const DeclibArgs* (a const DeclibFill* for the fill kernel).
 using DeclibStep = void (*)(const void*);
 
 } // extern "C"

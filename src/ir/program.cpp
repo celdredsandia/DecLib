@@ -168,6 +168,8 @@ Program& Program::operator=(Program&& o) noexcept
         scalars_ = std::move(o.scalars_);
         steps_ = std::move(o.steps_);
         outputs_ = std::move(o.outputs_);
+        fill_field_ = o.fill_field_;
+        fill_ = std::move(o.fill_);
         held_ = std::move(o.held_);
         o.fields_.clear();
     }
@@ -354,6 +356,18 @@ void Program::add_step(Step s)
     steps_.push_back(std::move(s));
 }
 
+void Program::set_fill(int row_field, std::vector<FillRow> rows)
+{
+    const Field& f = field(row_field);
+    for (const auto& r : rows) {
+        if (!((f.strata >> r.stratum) & 1u) || r.component < 0 || r.component >= f.ncomp)
+            throw Error("ir::Program: a fill row on a value " + f.name + " does not have");
+        for (const auto& t : r.terms) (void)read(t.column.field, t.column.stratum, t.column.component, t.column.offset);
+    }
+    fill_field_ = row_field;
+    fill_ = std::move(rows);
+}
+
 int Program::lowered_steps() const
 {
     int n = 0;
@@ -465,6 +479,21 @@ std::string Program::print() const
     o << "outputs";
     for (int f : outputs_) o << " " << field(f).name;
     o << "\n";
+    if (fill_field_ >= 0) {
+        o << "matrix\n";
+        const Field& f = field(fill_field_);
+        for (const auto& r : fill_) {
+            o << "  row " << f.name << "[" << stratum_name(r.stratum);
+            if (f.ncomp > 1) o << ":" << r.component;
+            o << "](p), for p in owned\n";
+            for (const auto& t : r.terms) {
+                const Field& c = field(t.column.field);
+                o << "    column " << c.name << "[" << stratum_name(t.column.stratum);
+                if (c.ncomp > 1) o << ":" << t.column.component;
+                o << "](" << offset_text(t.column.offset) << "): " << print(t.coef) << "\n";
+            }
+        }
+    }
     return o.str();
 }
 

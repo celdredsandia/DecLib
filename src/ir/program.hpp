@@ -142,6 +142,22 @@ struct Statement {
     Ref value = -1;
 };
 
+// One entry of a row of an assembled matrix: the column is the value
+// `column` (an access of the column field, relative to the row's point),
+// the value the expression `coef` at the row's point.
+struct FillTerm {
+    Access column;
+    Ref coef = -1;
+};
+
+// The rows of an assembled matrix for the values (stratum, component) of
+// the row field over its owned cells: one entry per term at every point.
+struct FillRow {
+    unsigned stratum = 0;
+    int component = 0;
+    std::vector<FillTerm> terms;
+};
+
 // The evaluation of one node of the graph.
 struct Step {
     int node = 0;            // the graph node
@@ -206,6 +222,18 @@ public:
     void add_output(int field) { outputs_.push_back(field); }
     [[nodiscard]] const std::vector<int>& outputs() const noexcept { return outputs_; }
 
+    // ---- the matrix a fill kernel assembles (src/ir/assemble.hpp): rows on
+    // the values of `row_field`, columns on those of the fields the terms read.
+    void set_fill(int row_field, std::vector<FillRow> rows);
+    [[nodiscard]] int fill_field() const noexcept { return fill_field_; }
+    [[nodiscard]] const std::vector<FillRow>& fill() const noexcept { return fill_; }
+    // Drops the steps and outputs (a program of a fill alone).
+    void clear_steps()
+    {
+        steps_.clear();
+        outputs_.clear();
+    }
+
     // Keeps `p` alive as long as the program (the operators the steps refer to).
     void hold(std::shared_ptr<const void> p) { held_.push_back(std::move(p)); }
 
@@ -234,6 +262,8 @@ private:
     std::vector<Scalar> scalars_;
     std::vector<Step> steps_;
     std::vector<int> outputs_;
+    int fill_field_ = -1;
+    std::vector<FillRow> fill_;
     std::vector<std::shared_ptr<const void>> held_;
 };
 

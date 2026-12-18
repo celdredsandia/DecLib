@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from petsc4py import PETSc
 
 import declib as dl
 from declib import pointwise as pw
@@ -146,6 +147,30 @@ def test_compiled_derivatives():
     C.apply_jacobian_transpose(x, w, jc)
     R.apply_jacobian_transpose(x, w, jr)
     assert max_diff(jc, jr) < 1e-12 * (1 + jr.norm("max"))
+
+
+
+def test_compiled_assembly():
+    # A compiled operator assembles its Jacobians with a generated kernel
+    # that writes the matrix values in place; the matrices match the
+    # node-by-node products, transposes included.
+    M = manifold(2, 6)
+    V0 = M.space(0, dl.Orientation.STRAIGHT)
+    d0 = dl.ExteriorDerivative(V0)
+    s1 = dl.HodgeStar(d0.range)
+    d1 = dl.ExteriorDerivative(s1.range)
+    s2 = dl.HodgeStar(d1.range)
+    f = dl.Expr.argument(V0, "f")
+    out = s2(d1(s1(d0(f)))) + f ** 3.0 + pw.exp(f) * f
+    C = dl.ComposedOperator(out, [f], "compiled", evaluation="compiled")
+    R = dl.ComposedOperator(out, [f], "pernode", evaluation="pernode")
+    x = positive_form(V0, 4)
+    for how in ("assemble", "assemble_transpose"):
+        A = getattr(C.jacobian(x), how)("aij")
+        B = getattr(R.jacobian(x), how)("aij")
+        scale = B.norm(PETSc.NormType.INFINITY)
+        A.axpy(-1.0, B, PETSc.Mat.Structure.DIFFERENT_NONZERO_PATTERN)
+        assert A.norm(PETSc.NormType.INFINITY) < 1e-12 * (1 + scale), how
 
 
 def test_collected_kernels(tmp_path, monkeypatch):

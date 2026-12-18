@@ -16,7 +16,9 @@
 #include "operator_contract.hpp"
 
 #include "declib/core/linked_kernels.hpp"
+#include "declib/forms/multi_form.hpp"
 #include "ir/compile.hpp"
+#include "ir/assemble.hpp"
 #include "ir/lower.hpp"
 #include "operators/composed_impl.hpp"
 #include "ir/kernel_abi.hpp"
@@ -518,5 +520,138 @@ TEST(Kernels, DerivativeOperatorsRunGeneratedKernels)
                 EXPECT_TRUE(Cf->impl().routed.at({0, Linearization::Exact})) << what;
                 EXPECT_TRUE(Cf->impl().routed.at({1, Linearization::Exact})) << what;
                 EXPECT_TRUE(Rf->impl().routed.empty()) << what;
+            }
+}
+
+namespace {
+
+// ||A - B||_F <= tol (1 + ||B||_F), and the matrices have the same sizes.
+void expect_same_matrix(Mat A, Mat B, const std::string& what)
+{
+    PetscInt ma, na, mb, nb;
+    MatGetSize(A, &ma, &na);
+    MatGetSize(B, &mb, &nb);
+    ASSERT_EQ(ma, mb) << what;
+    ASSERT_EQ(na, nb) << what;
+    Mat D;
+    MatDuplicate(A, MAT_COPY_VALUES, &D);
+    MatAXPY(D, -1, B, DIFFERENT_NONZERO_PATTERN);
+    PetscReal nd, nr;
+    MatNorm(D, NORM_FROBENIUS, &nd);
+    MatNorm(B, NORM_FROBENIUS, &nr);
+    EXPECT_LE(nd, tol * (1 + nr)) << what;
+    EXPECT_GT(nr, 0) << what;
+    MatDestroy(&D);
+}
+
+// A.assemble() and A.assemble_transpose() against B's, and whether A's took the generated path.
+void expect_same_assembly(const OpPtr& A, const OpPtr& B, bool generated, const std::string& what)
+{
+    for (const bool t : {false, true}) {
+        const long before = ir::generated_assemblies();
+        Mat a = t ? A->assemble_transpose(MATAIJ) : A->assemble(MATAIJ);
+        const long used = ir::generated_assemblies() - before;
+        Mat b = t ? B->assemble_transpose(MATAIJ) : B->assemble(MATAIJ);
+        expect_same_matrix(a, b, what + (t ? ", transpose" : ""));
+        if (generated)
+            EXPECT_EQ(used, 1) << what << (t ? ", transpose" : "") << ": not assembled by a generated kernel";
+        else
+            EXPECT_EQ(used, 0) << what << (t ? ", transpose" : "");
+        MatDestroy(&a);
+        MatDestroy(&b);
+    }
+}
+
+} // namespace
+
+TEST(Kernels, GeneratedAssemblyMatchesTheProducts)
+{
+    // The matrices of compiled composed operators come from a generated fill
+    // (the tangent inlined along the lowered graph) and agree with the
+    // products of the node-by-node assembly: a linear operator (as_linear()),
+    // a bilinear one with one argument frozen, the Jacobian of a nonlinear
+    // one and the Jacobian of its adjoint graph, with their transposes.
+    for (int n = 1; n <= 3; ++n)
+        for (const bool periodic : {true, false})
+            for (const auto& m : mappings) {
+                if (n != 2 && !(m == GridMapping::straight_on_primal())) continue;
+                const PetscInt N = n == 1 ? 12 : n == 2 ? 6 : 4;
+                const auto M =
+                    test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {periodic, periodic, periodic}, m, 2);
+                const std::string what =
+                    std::to_string(n) + "D, " + (periodic ? "periodic" : "bounded") + ", " + test::mapping_name(m);
+                const auto V = M->space(0, Orientation::Straight);
+                const auto d0 = ExteriorDerivative::create(V);
+                const auto s1 = HodgeStar::create(d0->range());
+                const auto d1 = ExteriorDerivative::create(s1->range());
+                const auto s0 = inverse(HodgeStar::create(V));
+                const Expr u = Expr::argument(V, "u"), b = Expr::argument(V, "b");
+                const Expr Lu = (*s0)((*d1)((*s1)((*d0)(u))));
+                const Form x = positive_form(V), w = test::random_form(V), y = positive_form(V);
+                // Linear.
+                {
+                    const auto C = compiled({Lu + 2.0 * u}, {u}, "linear");
+                    const auto R = per_node({Lu + 2.0 * u}, {u}, "linear");
+                    expect_same_assembly(C->as_linear(), R->as_linear(), true, what + ", linear");
+                }
+                // Bilinear with the first argument frozen: (L a) * b.
+                {
+                    const Expr B = Lu * b;
+                    const auto C = compiled({B}, {u, b}, "bilinear");
+                    const auto R = per_node({B}, {u, b}, "bilinear");
+                    expect_same_assembly(C->as_bilinear()->fix_left(x), R->as_bilinear()->fix_left(x), true,
+                                         what + ", fix_left");
+                    expect_same_assembly(C->as_bilinear()->fix_right(y), R->as_bilinear()->fix_right(y), true,
+                                         what + ", fix_right");
+                }
+                // Nonlinear: the Jacobian, and the Jacobian of the adjoint graph in the point.
+                {
+                    const Expr F = Lu + pointwise::pow(u, 3) + pointwise::exp(u) * u;
+                    const auto C = compiled({F}, {u}, "nonlinear");
+                    const auto R = per_node({F}, {u}, "nonlinear");
+                    expect_same_assembly(C->jacobian(x), R->jacobian(x), true, what + ", Jacobian");
+                    // A refill writes the values of the new point into the matrix in place.
+                    Form z = x.copy();
+                    const auto J = C->jacobian(z);
+                    Mat A = J->assemble(MATAIJ);
+                    z.scale(1.5);
+                    const long before = ir::generated_assemblies();
+                    J->assemble_into(A);
+                    EXPECT_EQ(ir::generated_assemblies() - before, 1) << what << ", refill";
+                    Mat B = R->jacobian(z)->assemble(MATAIJ);
+                    expect_same_matrix(A, B, what + ", refill");
+                    // A matrix of another operator's pattern takes the general refill.
+                    z.scale(0.5);
+                    J->assemble_into(B);
+                    MatDestroy(&A);
+                    A = R->jacobian(z)->assemble(MATAIJ);
+                    expect_same_matrix(B, A, what + ", refill of another matrix");
+                    MatDestroy(&A);
+                    MatDestroy(&B);
+                    const auto CA = C->adjoint_operator(), RA = R->adjoint_operator();
+                    // At walls the transposes of d on the dual complex (natural data) stay opaque.
+                    expect_same_assembly(CA->jacobian({&x, &w}, 0), RA->jacobian({&x, &w}, 0), periodic,
+                                         what + ", Jacobian of the adjoint");
+                }
+                // Two outputs of two arguments: the blocks of the multi-form Jacobian.
+                {
+                    const Expr F = Lu + pointwise::pow(u, 3), H = u * pointwise::exp(b);
+                    const auto C = compiled({F, H}, {u, b}, "blocks");
+                    const auto R = per_node({F, H}, {u, b}, "blocks");
+                    MultiForm X(C->domains());
+                    VecCopy(x.global_vec(), X.component(0).global_vec());
+                    VecCopy(y.global_vec(), X.component(1).global_vec());
+                    const auto JC = C->jacobian(X), JR = R->jacobian(X);
+                    int blocks = 0;
+                    for (std::size_t i = 0; i < 2; ++i)
+                        for (std::size_t j = 0; j < 2; ++j) {
+                            ASSERT_EQ(!JC->block(i, j), !JR->block(i, j));
+                            if (!JR->block(i, j)) continue;
+                            ++blocks;
+                            expect_same_assembly(JC->block(i, j), JR->block(i, j), true,
+                                                 what + ", block " + std::to_string(i) + std::to_string(j));
+                        }
+                    EXPECT_EQ(blocks, 3) << what;
+                }
             }
 }

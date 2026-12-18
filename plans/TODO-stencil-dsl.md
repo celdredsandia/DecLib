@@ -168,6 +168,35 @@ Progress (section M):
   (`pointwise_derivative`), so the two agree to round-off. On periodic
   grids every step of the tangent, adjoint and second-order adjoint of
   `⋆⁻¹d⋆d u + u³ + eᵘu` runs as a kernel.
+- 3b: `src/ir/assemble.*` (`GeneratedJacobian`): the output's statements
+  inlined along the lowered graph (values read beyond a wall guarded), the
+  coefficient of each distinct read of the argument its tangent with the
+  direction one there (`ir::tangent`), recorded as the program's matrix
+  (`Program::set_fill`, `FillRow`/`FillTerm`, printed under `matrix:`);
+  a generated `declib_fill` kernel (ABI 5, `DeclibFill`) writes the values
+  per owned point, the terms of a row together; the global COO indices
+  are built once on the host (periodic wrap, -1 outside a bounded domain)
+  and the matrix is `MatSetPreallocationCOO` + `MatSetValuesCOO` in the
+  requested type; transposes swap the indices; `assemble_into` of a
+  matrix built this way reruns the fill only (the matrix carries the
+  block's serial number). Every block goes through `ComposedJacobian`, so
+  `as_linear`, `fix_left`/`fix_right`, Jacobians, the blocks of
+  multi-form Jacobians and `as_multi_linear`, and the Jacobians of
+  derivative graphs all take it, with the Exact or Piecewise rule (or
+  Approximate when every node's derivative is exact, none dense and no
+  node has its own rule). Measured: the Jacobian of `⋆⁻¹d⋆d u + u³ + eᵘu`
+  on 512² periodic cells, one thread, 0.16 s with the products, 0.013 s
+  generated (0.20 / 0.025 s from Python, `aijkokkos`). Tests:
+  `Kernels.GeneratedAssemblyMatchesTheProducts` (1D-3D, periodic and
+  bounded, both mappings in 2D; generated path asserted through
+  `ir::generated_assemblies()`; refills), `test_compiled_assembly` in
+  Python. Choices made there: one kernel per block assembles the whole
+  block at once (no per-node matrices, no products), and duplicate
+  columns (a periodic axis shorter than the stencil) are summed by PETSc's
+  COO assembly; the Jacobian of an adjoint graph at walls stays on the
+  products (its transposes of d on dual forms read natural data, step 4);
+  a fill whose reads exceed the ghost layers stays on the products
+  (step 6 may split it).
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

@@ -438,7 +438,9 @@ class ComposedOperator:
         How to evaluate the graph (:cpp:struct:`declib::ComposedOptions`):
         node by node, or by kernels generated from the graph and compiled
         at run time on first use (``"compiled"``; steps without a kernel
-        still run node by node). The default comes from the PETSc option
+        still run node by node; matrices of Jacobians, linear graphs and
+        frozen bilinear arguments are filled by a generated kernel when
+        their paths lower). The default comes from the PETSc option
         ``-declib_kernels``, else ``"pernode"``. Kernels linked into the
         extension ahead of time come first: run once with the environment
         variable ``DECLIB_KERNEL_COLLECT`` set to a directory, which

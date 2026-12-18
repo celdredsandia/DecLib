@@ -4439,8 +4439,20 @@ run time as before. For Python programs, configure DecLib++ with
 :cpp:func:`declib::ComposedOperator::explain` prints the lowered program,
 which steps have kernels, whether they were linked, compiled, found in the
 cache or already loaded, why a step has none, the kernels' groups of nodes and why
-a group ends. Generated derivatives and assembly are listed in
-``TODO.md``.
+a group ends.
+
+The matrices of a compiled operator are generated too: ``as_linear()``,
+``fix_left()`` and ``fix_right()`` of ``as_bilinear()``, Jacobians and
+their blocks, their transposes and the Jacobians of the derivative graphs
+are assembled by a kernel that evaluates the derivative of the lowered
+statements with respect to each value read and writes it straight into a
+COO pattern built once, instead of multiplying the matrices of the nodes.
+``assemble_into()`` reruns only that kernel. The values agree with the
+products to round-off; the Jacobian of :math:`\star^{-1} d \star d u + u^3 +
+e^u u` on :math:`512^2` cells assembles about 12 times faster on one
+thread. A block with a node on its paths that does not lower (or that a
+Picard linearization approximates) is assembled from the products as
+before (see :doc:`../developer/stencil-representation`).
 
 .. code-block:: cpp
 

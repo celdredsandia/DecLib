@@ -71,12 +71,16 @@ with guards at walls, stop-gradients), transposes and local derivative
 nodes lowered, the derivative operators built with the operator's options,
 and the Jacobian products of compiled operators through them. Not lowered
 yet: transposes of operators that read or write natural data, and sums
-with data (step 4, regions at walls). Next: 3b, generated assembly; 3c,
-the derivative benchmark with compiled columns. Chris asked on
-2026-12-17 that by the end of the plan assembly be generated as well as
-evaluation: linear operators including composed ones, bilinear operators
-with one argument frozen, Jacobians and their transposes (step 3 of the
-plan, section H.7).
+with data (step 4, regions at walls). The second (3b): generated
+assembly (`src/ir/assemble.*`): every matrix of a compiled composed
+operator (linear graphs, bilinear operators with one argument frozen,
+Jacobians and their blocks, transposes, Jacobians of derivative graphs)
+is filled by a generated kernel from the tangents of the inlined
+statements into a COO pattern built once, and refilled in place. Blocks
+with an opaque node on their paths (Picard linearizations, data at walls,
+operators that do not lower yet) stay on the matrix products until steps
+4, 5 and 7 lower them. Next: 3c, the derivative benchmark with compiled
+columns and assembly.
 
 The three changes that the baseline found and that need no compiler (row
 loops and a factor computed once in `StencilOp`, owned values written

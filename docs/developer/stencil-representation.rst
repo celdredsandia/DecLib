@@ -390,3 +390,60 @@ node-by-node tangent and adjoint operators, and the guards and
 stop-gradients; ``tests/test_kernels.cpp`` checks the compiled derivative
 operators and Jacobian products against the node-by-node ones (see
 :doc:`testing`).
+
+Generated assembly
+------------------
+
+Every matrix of a composed operator is a block of a Jacobian: the matrix of
+a linear graph (``as_linear()``), a bilinear operator with one argument
+frozen (``fix_left()``, ``fix_right()``), the Jacobian at a point, the
+blocks of ``as_multi_linear()``, and the Jacobians of the derivative graphs.
+Node by node, a block is a chain of sparse matrix products over the
+assembled matrices of its nodes. With compiled evaluation it is assembled
+from the statements instead (``ir::GeneratedJacobian`` in
+``src/ir/assemble.hpp``):
+
+1. The statements of the output are inlined along the lowered graph: every
+   read of an intermediate value becomes the statement that writes it,
+   moved to the point read and guarded at walls, so the output is one
+   expression of the arguments (and parameters) per stratum and component.
+2. Each distinct read :math:`a = x_{\tau,d}(p + o)` of the argument is a
+   column of the row :math:`(\sigma, c, p)`; its coefficient is the tangent
+   of the expression with the direction one at that read and zero at the
+   others (``ir::tangent``). Reads that land on the same column at a point
+   (a periodic axis shorter than the stencil) are summed by the assembly.
+   The program records the rows and their columns as its *matrix*
+   (``Program::set_fill``), printed after the steps::
+
+      matrix:
+        row t[v](p), for p in owned
+          column a0[v](p): coef
+          column a0[v](p+x): coef
+          ...
+
+3. A generated kernel ``declib_fill`` evaluates the coefficients of every
+   point of the owned part and writes them in place, the columns of a row
+   next to each other, with the operations of the inlined expressions in
+   the order of the scalar DAG. Coefficients whose reads leave the ghost
+   layers keep the block on the products.
+4. The global row and column indices of the entries are computed once on
+   the host from the ownership ranges (periodic axes wrap; a column outside
+   a non-periodic domain gets index -1, which PETSc drops), and the matrix
+   is assembled with ``MatSetPreallocationCOO`` and ``MatSetValuesCOO`` in
+   the requested type. ``assemble_transpose()`` swaps the row and column
+   indices; ``assemble_into()`` of a matrix built this way only reruns the
+   fill and ``MatSetValuesCOO`` (a matrix of another pattern takes the
+   general refill).
+
+The blocks of the exact and active-branch linearizations take this path,
+and the approximate one where every node's derivative is exact and none is
+dense or has a user rule; the Picard linearizations of nonlinear nodes stay
+on the products. A block falls back to the products when a node on its
+paths does not lower. On 512x512
+cells (periodic, one thread) the Jacobian of :math:`\Delta u + u^3 + e^u u`
+assembles in 0.013 s against 0.16 s for the products.
+
+``tests/test_kernels.cpp`` compares the generated matrices, their transposes
+and their refills with the products for linear, frozen-argument bilinear and
+nonlinear graphs and the Jacobians of adjoint graphs, and checks through a
+counter (``ir::generated_assemblies()``) that each took the generated path.
