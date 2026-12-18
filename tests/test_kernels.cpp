@@ -897,6 +897,71 @@ TEST(Kernels, MaterialStarsRunGeneratedKernels)
             }
 }
 
+TEST(Kernels, TriskOperatorsRunGeneratedKernels)
+{
+    // The TRiSK operators R, W, Phi, the kinetic energy and the mass flux as
+    // generated kernels, periodic (uniform weights: constants) and in a box
+    // (weights near the walls: coefficient fields), both mappings: every
+    // step compiled. Then W F(h, u) and K(u) + Phi(u, F(h, u)): their
+    // tangent and adjoint operators compiled, and the Jacobians of K and of
+    // u -> F(h0, u) and the matrices of R and W assembled by generated kernels.
+    for (const bool periodic : {true, false})
+        for (const auto& m : mappings) {
+            const auto M = test::make_box_manifold(2, {6, 8, 1}, {1.0, 0.7, 1}, {periodic, periodic, true}, m, 1);
+            const std::string what = std::string(periodic ? "periodic" : "box") + ", " + test::mapping_name(m);
+            const auto S1 = M->space(1, Orientation::Straight), T1 = M->space(1, Orientation::Twisted);
+            const auto T2 = M->space(2, Orientation::Twisted);
+            const Expr u = Expr::argument(S1, "u"), F = Expr::argument(T1, "F"), h = Expr::argument(T2, "h");
+            const Form fu = argument_form(S1, 0.1), fF = argument_form(T1, 0.2), fh = positive_form(T2);
+            const auto R = TriskR::create(T2, TriskWeights::Metric);
+            const auto W = TriskW::create(T1, TriskWeights::Metric);
+            const auto Phi = TriskPhi::create(S1, PhiScheme::Metric);
+            const auto K = KineticEnergy::create(S1, PhiScheme::Metric);
+            const auto MF = MassFlux::create(S1, PhiScheme::Metric);
+            const std::vector<Expr> outs{(*R)(h), (*W)(F), (*Phi)(u, F), (*K)(u), (*MF)(h, u)};
+            const auto C = compiled(outs, {u, F, h}, "trisk");
+            const auto Rn = per_node(outs, {u, F, h}, "trisk");
+            const auto steps = static_cast<int>(ir::lower(*C, false).steps().size());
+            EXPECT_EQ(ir::lower(*C, false).opaque_steps(), 0) << what;
+            expect_same(C, Rn, {&fu, &fF, &fh}, steps, what);
+
+            const Expr flux = (*MF)(h, u);
+            const std::vector<Expr> sw{(*W)(flux), (*K)(u) + (*Phi)(u, flux)};
+            const auto CS = compiled(sw, {h, u}, "shallow water terms");
+            const auto RS = per_node(sw, {h, u}, "shallow water terms");
+            const Form dh = test::random_form(T2), du = test::random_form(S1);
+            const Form w0 = test::random_form(S1), w1 = test::random_form(T2);
+            const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
+                {CS->tangent_operator(), RS->tangent_operator()}, {CS->adjoint_operator(), RS->adjoint_operator()}};
+            const std::vector<std::vector<const Form*>> dargs{{&fh, &fu, &dh, &du}, {&fh, &fu, &w0, &w1}};
+            for (std::size_t i = 0; i < pairs.size(); ++i) {
+                const auto& [Cd, Rd] = pairs[i];
+                const int k = kernel_count(*Cd);
+                EXPECT_EQ(k, static_cast<int>(ir::lower(*Cd, false).steps().size())) << what << "\n" << Cd->explain();
+                expect_same(Cd, Rd, dargs[i], k, what + (i ? ", adjoint" : ", tangent"));
+            }
+            // The Jacobians of u -> K(u) and u -> F(h0, u). (Inlined into one
+            // expression, W F(h0, u) reads h0 two cells away, beyond the ghost
+            // layers, and is assembled as the product.)
+            const Expr h0 = Expr::constant(fh.copy(), "h0");
+            for (const Expr& y : {(*K)(u), (*MF)(h0, u)}) {
+                const auto CJ = compiled({y}, {u}, "trisk Jacobian");
+                const auto RJ = per_node({y}, {u}, "trisk Jacobian");
+                const long before = ir::generated_assemblies();
+                Mat A = CJ->jacobian(fu)->assemble(MATAIJ);
+                EXPECT_EQ(ir::generated_assemblies() - before, 1) << what << ", Jacobian";
+                Mat B = RJ->jacobian(fu)->assemble(MATAIJ);
+                expect_same_matrix(A, B, what + ", Jacobian");
+                MatDestroy(&A);
+                MatDestroy(&B);
+            }
+            expect_same_assembly(compiled({(*W)(F)}, {F}, "W")->as_linear(), per_node({(*W)(F)}, {F}, "W")->as_linear(),
+                                 true, what + ", W");
+            expect_same_assembly(compiled({(*R)(h)}, {h}, "R")->as_linear(), per_node({(*R)(h)}, {h}, "R")->as_linear(),
+                                 true, what + ", R");
+        }
+}
+
 TEST(Kernels, GeneratedAssemblyMatchesTheProducts)
 {
     // The matrices of compiled composed operators come from a generated fill

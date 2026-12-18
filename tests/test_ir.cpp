@@ -9,6 +9,7 @@
 #include <sstream>
 
 #include "operator_contract.hpp"
+#include "mapped_common.hpp"
 
 #include "ir/derivative.hpp"
 #include "ir/evaluate.hpp"
@@ -615,6 +616,60 @@ TEST(IR, MaterialStarsMatchTheNodeByNodeEvaluation)
                                                           to_string(series) + (recip ? ", reciprocal" : ""));
                                 }
             }
+}
+
+TEST(IR, TriskOperatorsMatchTheNodeByNodeEvaluation)
+{
+    // R, W, Phi (each weight scheme), the kinetic energy and the mass flux
+    // (the diagonal star) on periodic, walled and mapped 2D grids under both
+    // mappings: the rows of their assembled matrices with the weights as
+    // constants where they are uniform, else as coefficient fields, the
+    // star's rows inlined; no opaque step. The density-weighted velocity
+    // F / rho_bar (face density of order 2) as the rows of the centered
+    // interior product, on the periodic grids.
+    const test::mapped::Perturbed pm{2};
+    for (const auto& m : mappings) {
+        std::vector<std::pair<std::string, std::shared_ptr<const DiscreteManifold>>> grids;
+        grids.push_back({"periodic", test::make_box_manifold(2, {6, 6, 1}, {1, 1, 1}, {true, true, true}, m)});
+        grids.push_back({"stretched box", test::make_box_manifold(2, {6, 8, 1}, {2.0, 0.7, 1}, {false, false, true}, m)});
+        grids.push_back({"channel, dual layout",
+                         test::make_box_manifold(2, {6, 6, 1}, {1, 1, 1}, {false, true, true}, m, 1,
+                                                 {stag::AxisLayout::UniformDual, stag::AxisLayout::UniformDual,
+                                                  stag::AxisLayout::UniformDual})});
+        grids.push_back({"perturbed map", test::mapped::analytic_manifold(2, {true, true, true}, [&](auto& o) {
+                             o.map = pm.map();
+                             o.jacobian = pm.jacobian();
+                         }, {6, 6, 1}, m)});
+        for (const auto& [name, M] : grids) {
+            const std::string at = name + ", " + test::mapping_name(m);
+            const auto S1 = M->space(1, Orientation::Straight), T1 = M->space(1, Orientation::Twisted);
+            const auto T2 = M->space(2, Orientation::Twisted);
+            const Expr u = Expr::argument(S1, "u"), F = Expr::argument(T1, "F"), h = Expr::argument(T2, "h");
+            Form uf = argument_form(S1, 0.1), Ff = argument_form(T1, 0.2), hf = test::random_form(T2);
+            VecScale(hf.global_vec(), 0.5);
+            VecShift(hf.global_vec(), 1);
+            VecPointwiseMult(hf.global_vec(), hf.global_vec(), trisk_cell_measures(T2).global_vec());
+            std::vector<Expr> outs;
+            for (const auto w : {TriskWeights::Combinatorial, TriskWeights::Metric}) {
+                outs.push_back((*TriskR::create(T2, w))(h));
+                outs.push_back((*TriskW::create(T1, w))(F));
+            }
+            for (const auto s : {PhiScheme::Combinatorial, PhiScheme::Metric, PhiScheme::Blended}) {
+                PhiOptions o = s;
+                if (s == PhiScheme::Blended) o.blend = 0.3;
+                outs.push_back((*TriskPhi::create(S1, o))(u, F));
+                // On the map the default star is not diagonal (and stays opaque).
+                if (name == "perturbed map") continue;
+                outs.push_back((*KineticEnergy::create(S1, o))(u));
+                outs.push_back((*MassFlux::create(S1, o))(h, u));
+            }
+            // F / rho_bar: lowered on periodic grids; with walls (exterior values) it stays opaque.
+            const bool periodic = name == "periodic" || name == "perturbed map";
+            outs.push_back((*DensityWeightedVelocity::create(T1, T2))(F, h));
+            const auto G = ComposedOperator::create(outs, {u, F, h}, "trisk");
+            expect_equivalent(G, {&uf, &Ff, &hf}, periodic ? 0 : 1, at);
+        }
+    }
 }
 
 TEST(IR, TransposesWriteTheirDataPartsOutsideTheDomain)

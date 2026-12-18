@@ -23,6 +23,8 @@
 #include "stag/stencil.hpp"
 #include "operators/frozen_extrusion.hpp"
 #include "operators/node_helpers.hpp"
+#include "ir/builder.hpp"
+#include "ir/matrix.hpp"
 
 namespace declib {
 
@@ -1643,6 +1645,47 @@ Hyper operator/(const Hyper& x, const Hyper& y)
 // C_f = sum_c (sum_t delta_t rho_bar_t) (sum_t eps_t F_t / rho_bar_t) / div_c (order 4; C = 0 for order 2). The
 // stencils and the data are those of the point; the directions carry no data. Holds host views of the forms
 // while it lives.
+// The lowering of X = F / rho_bar for the stencil representation: with the
+// face density of order 2 on a periodic grid, X = F (i_E 1) / (i_E rho) with
+// the rows of the centered interior product (fixed vector E) and i_E 1 as a
+// coefficient. Walls (exterior values of F and rho, the data of X) and the
+// face density of order 4 stay opaque.
+class DensityVelocityLowering {
+public:
+    static bool lower(const DensityWeightedVelocity& w, ir::NodeBuilder& b)
+    {
+        if (w.order_ != 2 || b.inputs() != 2) return false;
+        const int n = w.flux_->manifold().dimension();
+        DM fdm = w.flux_->dm();
+        DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+        DECLIB_PETSC(DMStagGetBoundaryTypes(fdm, &bt[0], &bt[1], &bt[2]));
+        for (int a = 0; a < n; ++a)
+            if (bt[a] != DM_BOUNDARY_PERIODIC) return false;
+        if (!w.lowered_) {
+            w.lowered_ = true;
+            const OpPtr A = w.ip_->fix_left(w.E_);
+            Mat M = A->assemble(MATAIJ);
+            w.num_rows_ = ir::MatrixStencil::create(M, A->range()->dm(), A->domain()->dm(), n,
+                                                    "centered interior product weights");
+            DECLIB_PETSC(MatDestroy(&M));
+        }
+        if (!w.num_rows_) return false;
+        ir::Program& p = b.program();
+        const int F = b.input(0), rho = b.input(1);
+        const int den = p.add_coefficient(w.den_.local_vec(), fdm, true, "i_E 1 (centered)");
+        for (const auto& r : w.num_rows_->rows()) {
+            const ir::Ref num = w.num_rows_->sum(p, r, rho, [&](const ir::MatrixStencil::Term& t) {
+                return p.read(rho, t.stratum, t.component, t.offset);
+            });
+            if (num < 0) return false;
+            b.assign(r.stratum, r.component,
+                     p.divide(p.multiply(p.read(F, r.stratum, r.component), p.read(den, r.stratum, r.component)),
+                              num));
+        }
+        return true;
+    }
+};
+
 class DensityVelocityTerms {
 public:
     DensityVelocityTerms(const DensityWeightedVelocity& w, const Form& F, const Form& rho)
@@ -2048,6 +2091,7 @@ public:
     bool reads_data(int) const noexcept override { return true; }
     bool writes_data() const noexcept override { return true; }
     std::string name() const override { return "F / rho_bar"; }
+    bool lower(ir::NodeBuilder& b) const override { return DensityVelocityLowering::lower(*w_, b); }
 
 private:
     std::shared_ptr<const DensityWeightedVelocity> w_;

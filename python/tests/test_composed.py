@@ -219,6 +219,29 @@ def test_compiled_high_order_and_material_stars():
     assert "node by node" not in text and "tables" in text, text
 
 
+def test_compiled_trisk_operators():
+    # The TRiSK operators R, W, Phi, the kinetic energy, the mass flux and
+    # F / rho_bar are lowered on a periodic grid: compiled, no node runs node
+    # by node, and the values match.
+    topo = dl.StagTopology((8, 6), boundary=dl.Boundary.PERIODIC)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    S1 = M.space(1, dl.Orientation.STRAIGHT)
+    T1 = M.space(1, dl.Orientation.TWISTED)
+    T2 = M.space(2, dl.Orientation.TWISTED)
+    u, F, h = dl.Expr.argument(S1, "u"), dl.Expr.argument(T1, "F"), dl.Expr.argument(T2, "h")
+    metric = dl.TriskWeights.METRIC
+    outs = [dl.TriskR(T2, metric)(h), dl.TriskW(T1, metric)(F), dl.TriskPhi(S1)(u, F),
+            dl.KineticEnergy(S1)(u), dl.MassFlux(S1)(h, u), dl.DensityWeightedVelocity(T1, T2)(F, h)]
+    Cm = dl.ComposedOperator(outs, [u, F, h], "compiled", evaluation="compiled")
+    R = dl.ComposedOperator(outs, [u, F, h], "pernode", evaluation="pernode")
+    uf, Ff, hf = random_form(S1, 7), random_form(T1, 8), positive_form(T2, 9)
+    a, b = Cm(uf, Ff, hf), R(uf, Ff, hf)
+    for i in range(len(outs)):
+        assert max_diff(a[i], b[i]) < 1e-12 * (1 + b[i].norm("max")), i
+    text = Cm.explain()
+    assert "node by node" not in text, text
+
+
 def test_compiled_assembly():
     # A compiled operator assembles its Jacobians with a generated kernel
     # that writes the matrix values in place; the matrices match the

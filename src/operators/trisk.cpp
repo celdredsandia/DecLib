@@ -1,6 +1,7 @@
 #include "declib/operators/trisk.hpp"
 
 #include <cmath>
+#include <map>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -12,6 +13,9 @@
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
 #include "stag/trisk.hpp"
+#include "ir/builder.hpp"
+#include "ir/derivative.hpp"
+#include "ir/matrix.hpp"
 
 namespace declib {
 
@@ -101,6 +105,39 @@ public:
     // out = in / |c| on twisted 2-cells.
     void divide_measures(Vec in, Vec out) const { DECLIB_PETSC(VecPointwiseDivide(out, in, measures_)); }
 
+    // The rows of Phi with the pairing signs on its columns, Phi(s u y) =
+    // sum_e (phi_{c,e} s_e) u_e y_e, for the stencil representation; null
+    // when they do not fit the ghost layers. Collective (built on first use).
+    const ir::MatrixStencil* phi_stencil() const
+    {
+        if (!phi_tried_) {
+            phi_tried_ = true;
+            Mat P = assemble_trisk(t2_->dm(), t1_->dm(), coo_, MATAIJ);
+            DECLIB_PETSC(MatDiagonalScale(P, nullptr, signs_));
+            phi_stencil_ = ir::MatrixStencil::create(P, t2_->dm(), t1_->dm(), 2, "Phi weights times pairing signs");
+            DECLIB_PETSC(MatDestroy(&P));
+        }
+        return phi_stencil_.get();
+    }
+    // The rows of the edge depth he = Phi^T (h / |c|), as phi_stencil().
+    const ir::MatrixStencil* depth_stencil() const
+    {
+        if (!depth_tried_) {
+            depth_tried_ = true;
+            Mat P = assemble_trisk(t2_->dm(), t1_->dm(), coo_, MATAIJ);
+            Mat E = nullptr;
+            DECLIB_PETSC(MatTranspose(P, MAT_INITIAL_MATRIX, &E));
+            TmpVec inv(measures_);
+            DECLIB_PETSC(VecCopy(measures_, inv.v));
+            DECLIB_PETSC(VecReciprocal(inv.v));
+            DECLIB_PETSC(MatDiagonalScale(E, nullptr, inv.v));
+            depth_stencil_ = ir::MatrixStencil::create(E, t1_->dm(), t2_->dm(), 2, "Phi weights over cell measures");
+            DECLIB_PETSC(MatDestroy(&E));
+            DECLIB_PETSC(MatDestroy(&P));
+        }
+        return depth_stencil_.get();
+    }
+
 private:
     SpacePtr s1_, t1_, t2_;
     PhiScheme scheme_;
@@ -108,6 +145,8 @@ private:
     Mat mat_ = nullptr;
     Vec signs_ = nullptr;
     Vec measures_ = nullptr;
+    mutable std::shared_ptr<const ir::MatrixStencil> phi_stencil_, depth_stencil_;
+    mutable bool phi_tried_ = false, depth_tried_ = false;
 };
 
 // The terms w_k K_0(A_k u) of a kinetic energy that sums energies of mapped
@@ -823,6 +862,125 @@ Form trisk_potential_vorticity(const Form& eta, const Form& h, const TriskR& R)
     Form q = h.space().manifold().space(0, Orientation::Twisted)->zeros();
     trisk_potential_vorticity(eta, h, R, q);
     return q;
+}
+
+// ---------------------------------------------------------------- lowerings
+
+namespace detail {
+namespace {
+
+// The values of a linear operator's output written for the form x (its
+// statements at p by stratum and component), as the operator lowers them;
+// false when it has no lowering or writes data parts.
+bool lowered_values(const LinearOperator& op, ir::Program& p, int x, int out,
+                    std::map<std::pair<unsigned, int>, ir::Ref>& values)
+{
+    ir::NodeBuilder sb(p, {x}, out);
+    if (!op.lower(sb)) return false;
+    for (const auto& st : sb.statements()) {
+        if (st.region.kind != ir::Region::Kind::Owned) return false;
+        values[{st.stratum, st.component}] = st.value;
+    }
+    return true;
+}
+
+// The matrix rows of an assembled TRiSK operator, built on first use.
+const ir::MatrixStencil* matrix_stencil(const LinearOperator& op, std::shared_ptr<const ir::MatrixStencil>& cache,
+                                        bool& tried, const char* what)
+{
+    if (!tried) {
+        tried = true;
+        Mat A = op.assemble(MATAIJ);
+        cache = ir::MatrixStencil::create(A, op.range()->dm(), op.domain()->dm(), 2, what);
+        DECLIB_PETSC(MatDestroy(&A));
+    }
+    return cache.get();
+}
+
+} // namespace
+} // namespace detail
+
+bool TriskR::lower(ir::NodeBuilder& b) const
+{
+    const auto* S = detail::matrix_stencil(*this, stencil_, lowered_, "R weights");
+    return S && S->lower(b);
+}
+
+bool TriskW::lower(ir::NodeBuilder& b) const
+{
+    // The slot columns read the natural data of the fluxes: opaque.
+    if (slots_) return false;
+    const auto* S = detail::matrix_stencil(*this, stencil_, lowered_, "W weights");
+    return S && S->lower(b);
+}
+
+bool TriskPhi::lower(ir::NodeBuilder& b) const
+{
+    if (b.inputs() != 2) return false;
+    const auto* P = core_->phi_stencil();
+    if (!P) return false;
+    ir::Program& p = b.program();
+    const int u = b.input(0), y = b.input(1);
+    for (const auto& r : P->rows()) {
+        const ir::Ref v = P->sum(p, r, u, [&](const ir::MatrixStencil::Term& t) {
+            return p.multiply(p.read(u, t.stratum, t.component, t.offset), p.read(y, t.stratum, t.component, t.offset));
+        });
+        b.assign(r.stratum, r.component, v < 0 ? p.constant(0) : v);
+    }
+    return true;
+}
+
+bool KineticEnergy::lower(ir::NodeBuilder& b) const
+{
+    // K = 1/2 Phi(s u star u), with the star's rows inlined at each edge.
+    if (terms_ || b.inputs() != 1) return false;
+    const auto* P = core_->phi_stencil();
+    if (!P) return false;
+    ir::Program& p = b.program();
+    const int u = b.input(0);
+    std::map<std::pair<unsigned, int>, ir::Ref> su;
+    if (!detail::lowered_values(*star_, p, u, b.output(), su)) return false;
+    bool missing = false;
+    for (const auto& r : P->rows()) {
+        const ir::Ref v = P->sum(p, r, u, [&](const ir::MatrixStencil::Term& t) {
+            const auto it = su.find({t.stratum, t.component});
+            if (it == su.end()) {
+                missing = true;
+                return p.constant(0);
+            }
+            return p.multiply(p.read(u, t.stratum, t.component, t.offset), ir::shifted(p, it->second, t.offset));
+        });
+        b.assign(r.stratum, r.component, v < 0 ? p.constant(0) : p.multiply(p.constant(0.5), v));
+    }
+    std::string why;
+    return !missing && ir::reads_fit(p, b.statements(), why);
+}
+
+bool MassFlux::lower(ir::NodeBuilder& b) const
+{
+    // With a diagonal star F = he star u, he = Phi^T (h / |c|); other stars
+    // need the star's transpose and stay opaque.
+    if (terms_ || b.inputs() != 2 || !star_->is_diagonal()) return false;
+    const auto* D = core_->depth_stencil();
+    if (!D) return false;
+    ir::Program& p = b.program();
+    const int h = b.input(0), u = b.input(1);
+    std::map<std::pair<unsigned, int>, ir::Ref> su;
+    if (!detail::lowered_values(*star_, p, u, b.output(), su)) return false;
+    for (const auto& r : D->rows()) {
+        const ir::Ref he = D->sum(p, r, h, [&](const ir::MatrixStencil::Term& t) {
+            return p.read(h, t.stratum, t.component, t.offset);
+        });
+        const auto it = su.find({r.stratum, r.component});
+        if (he < 0) {
+            b.assign(r.stratum, r.component, p.constant(0));
+            continue;
+        }
+        if (it == su.end()) return false;
+        b.assign(r.stratum, r.component, p.multiply(he, it->second));
+    }
+    std::string why;
+    return ir::reads_fit(p, b.statements(), why);
 }
 
 } // namespace declib

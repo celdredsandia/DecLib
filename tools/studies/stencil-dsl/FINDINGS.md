@@ -213,3 +213,28 @@ derivatives as multiples of one evaluation, as in step 3):
   fast as node by node (1.1 against 1.0 ms): the gather form reads each
   value through both arguments. Sharing the partial derivatives between
   neighbouring points is a scheduling question for step 6.
+
+## TRiSK operators (step 4d)
+
+The same benchmark with the TRiSK rows (`results-step4d.txt`, Release
+build, one thread, 2D N = 128, metric weights; measured while another
+build's tests ran on the other cores, so the absolute times are noisy):
+
+| graph | evaluation, node / compiled | VJP, node / compiled | Jacobian assembly, node / compiled |
+|---|---|---|---|
+| W | 0.14 / 0.057 ms | 0.45 / 0.043 ms | 135 / 7.3 ms |
+| kinetic energy | 0.22 / 0.037 ms | 0.64 / 0.053 ms | 18 900 / 2.6 ms |
+| mass flux (h, u) | 0.46 / 0.047 ms | 1.5 / 0.17 ms | 26 800 / 15.8 ms |
+
+- W, R and Phi are matrices assembled on the host; compiled they are
+  stencil rows whose weights are constants where they are uniform and
+  coefficient fields elsewhere, 2.4 times faster than the matrix product
+  for W and 6 to 10 times for the kinetic energy and the mass flux, which
+  node by node chain a star, pointwise products and two matrix products.
+- The node-by-node Jacobians of the kinetic energy and the mass flux have
+  no assembly of their own and are assembled column by column (19 and 27
+  s on 128² cells); the generated assembly writes them in 3 and 16 ms.
+- The compiled adjoint of the kinetic energy costs 6.8 evaluations (0.25
+  ms, still below the node-by-node 0.42 ms): the gather form recomputes
+  the inlined star at every edge of each row it reads. Hoisting the star
+  into its own value is a scheduling question for step 6.
