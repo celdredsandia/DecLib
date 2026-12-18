@@ -371,6 +371,20 @@ void run_ops(const Spaces& s, int reps)
     row("i_X h limited (MC)", [&](const ComposedOptions& o) { return ip(ExtrusionScheme::limited(), o); });
     row("i_X h MP5", [&](const ComposedOptions& o) { return ip(ExtrusionScheme::mp5(), o); });
     row("i_X h PPM", [&](const ComposedOptions& o) { return ip(ExtrusionScheme::ppm(), o); });
+    // The face bound and the mixing ratio (a carrier of density 1.2): their clips are branches too.
+    ExtrusionOptions bo;
+    bo.reconstruction = Reconstruction::WENO;
+    bo.recon.order = 5;
+    bo.recon.weights = WenoWeights::Z;
+    bo.recon.epsilon_scale = EpsilonScale::Fixed;
+    bo.bound = FaceBound::Positive;
+    Form carrier = pointwise::cell_measures(s.Tn);
+    carrier.scale(1.2);
+    row("i_X h WENO5-Z positive", [&](const ComposedOptions& o) { return ip(ExtrusionScheme::create(bo), o); });
+    row("i_X h mixing ratio (WENO5-Z positive)", [&](const ComposedOptions& o) {
+        const auto I = InteriorProduct::create(s.Tn1, s.Tn, ExtrusionScheme::create(bo), MixingRatio{&carrier, 0.0, 2.0});
+        return ComposedOperator::create((*I)(X, h), {X, h}, "composed", o);
+    });
     row("d i_X h WENO5-Z (X fixed)", [&](const ComposedOptions& o) {
         Form Xf = s.Tn1->zeros();
         randomize(Xf.global_vec(), -1, 1, 21);

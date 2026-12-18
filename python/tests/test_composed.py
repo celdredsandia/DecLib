@@ -303,15 +303,15 @@ def test_compiled_extrusions():
 def test_compiled_limited_extrusions():
     # The limited pencil schemes (TVD limiter, MP5, WENO-Z with THINC-BVD):
     # the limiters' comparisons are branches of the generated kernels; the
-    # values match, and so do the tangents where the node's derivative is
-    # piecewise.
+    # values match, and so do the tangents (MP5 on periodic axes never reads
+    # the epsilon of its WENO5 fallback: its derivative is piecewise too).
     M = manifold(2, 10, stencil_width=5)  # five cells per rank on 4 ranks
     XS = M.space(1, dl.Orientation.TWISTED)
     V = M.space(1, dl.Orientation.STRAIGHT)
     R = dl.Reconstruction
     bvd = dl.ReconstructionOptions(order=5, weights=dl.WenoWeights.Z, bvd=True,
                                    epsilon_scale=dl.EpsilonScale.FIXED)
-    for scheme, piecewise in ((dl.ExtrusionScheme(R.LIMITED), True), (dl.ExtrusionScheme(R.MP5), False),
+    for scheme, piecewise in ((dl.ExtrusionScheme(R.LIMITED), True), (dl.ExtrusionScheme(R.MP5), True),
                               (dl.ExtrusionScheme(R.WENO, recon=bvd), True)):
         ip = dl.InteriorProduct(XS, V, scheme)
         X, h = dl.Expr.argument(XS, "X"), dl.Expr.argument(V, "h")
@@ -322,6 +322,37 @@ def test_compiled_limited_extrusions():
         assert "node by node" not in C.explain(), C.explain()
         if not piecewise:
             continue
+        kind = dl.Linearization.PIECEWISE
+        dX, dh = random_form(XS, 5), random_form(V, 6)
+        Ct, Rt = C.tangent_operator(kind=kind), Rn.tangent_operator(kind=kind)
+        t = Rt(fX, fh, dX, dh)
+        assert max_diff(Ct(fX, fh, dX, dh), t) < 1e-11 * (1 + t.norm("max"))
+        assert "node by node" not in Ct.explain(), Ct.explain()
+
+
+def test_compiled_bounded_extrusions():
+    # The face bound and the mixing ratio (twisted 2-forms, a carrier with a
+    # few empty cells): the bound's blend, the carrier's face value, the ratio
+    # interval and the clips are branches of the generated kernels; the values
+    # and the tangents match the node's.
+    M = manifold(2, 10, stencil_width=5)
+    XS = M.space(1, dl.Orientation.TWISTED)
+    V = M.space(2, dl.Orientation.TWISTED)
+    R = dl.Reconstruction
+    fixed = dl.ReconstructionOptions(order=5, weights=dl.WenoWeights.Z, epsilon_scale=dl.EpsilonScale.FIXED)
+    rho = V.zeros()
+    rho.vec.setArray(np.random.default_rng(7).uniform(-0.2, 1.8, V.local_size) / 100.0)
+    bounded = dl.ExtrusionScheme(R.WENO, recon=fixed, velocity_order=4, bound=dl.FaceBound.POSITIVE)
+    relaxed = dl.ExtrusionScheme(R.LIMITED, ratio_bounds=dl.RatioBounds.RELAXED)
+    for ip in (dl.InteriorProduct(XS, V, bounded), dl.InteriorProduct(XS, V, bounded, carrier=rho),
+               dl.InteriorProduct(XS, V, relaxed, carrier=rho, lower=-2.0, upper=2.0)):
+        X, h = dl.Expr.argument(XS, "X"), dl.Expr.argument(V, "h")
+        C = dl.ComposedOperator(ip(X, h), [X, h], "compiled", evaluation="compiled")
+        Rn = dl.ComposedOperator(ip(X, h), [X, h], "pernode", evaluation="pernode")
+        fX, fh = random_form(XS, 3), random_form(V, 4)
+        ref = Rn(fX, fh)
+        assert max_diff(C(fX, fh), ref) < 1e-12 * (1 + ref.norm("max"))
+        assert "node by node" not in C.explain(), C.explain()
         kind = dl.Linearization.PIECEWISE
         dX, dh = random_form(XS, 5), random_form(V, 6)
         Ct, Rt = C.tangent_operator(kind=kind), Rn.tangent_operator(kind=kind)

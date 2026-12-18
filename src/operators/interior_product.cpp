@@ -1759,9 +1759,10 @@ bool InteriorProduct::has_piecewise_jacobian_right() const noexcept
     if (!e || (e->options().bound != FaceBound::None && e->options().stencil != ExtrusionStencil::Pencil))
         return false;
     // derivative_in_form() holds an epsilon scaled by the domain mean of the data fixed: not the derivative of
-    // any branch (MP5 and PPM read it in their WENO5 fallback next to walls and irregular cells).
+    // any branch (MP5 and PPM read it only in their WENO5 fallback next to walls and irregular cells, which
+    // periodic axes of regular cells never reach).
     const auto& o = e->options();
-    const bool reads_epsilon = o.reconstruction != Reconstruction::Limited;
+    const bool reads_epsilon = kernel_ ? kernel_->reads_epsilon() : o.reconstruction != Reconstruction::Limited;
     return !(reads_epsilon && resolved_epsilon_scale(o.reconstruction, o.recon, o.stencil) == EpsilonScale::DomainMean);
 }
 
@@ -1889,7 +1890,7 @@ void InteriorProduct::apply(const Form& X, const Form& alpha, Form& out) const
 
 bool InteriorProduct::lower(ir::NodeBuilder& b) const
 {
-    if (!kernel_ || reference_.form || mixing_ratio_.carrier) return false;
+    if (!kernel_ || reference_.form) return false;
     std::string why;
     return kernel_->lower(b, why);
 }

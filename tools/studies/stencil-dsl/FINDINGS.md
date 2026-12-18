@@ -326,3 +326,29 @@ one thread, ms, node by node / compiled):
   graphs stay node by node; with piecewise derivatives taken from the
   statements they would compile too.
 
+## Bounded extrusions and mixing ratios (step 5b, second part)
+
+Second run of the same command (`results-step5b.txt`, second table; ms, node
+by node / compiled). MP5 and PPM now report piecewise derivatives on
+periodic axes (their WENO5 fallback, the only part that reads the
+domain-mean epsilon, runs only next to walls and irregular cells).
+
+| scheme | evaluation | tangent | adjoint | Jacobian assembly |
+|---|---|---|---|---|
+| MP5 | 14.2 / 2.76 | 96.6 / 4.9 | 96.7 / 83.2 | 108.9 / 27.1 |
+| PPM | 14.6 / 2.03 | 91.5 / 4.9 | 92.8 / 77.0 | 101.3 / 27.9 |
+| WENO5-Z, positive bound | 14.9 / 0.92 | 89.4 / 3.0 | 89.7 / 72.9 | 104.6 / 26.1 |
+| mixing ratio (WENO5-Z, bound) | 23.7 / 4.17 | 190.5 / 7.9 | 2226 / 1109 | 821 / 38.3 |
+
+- Evaluation is 5 to 16 times faster, tangents 12 to 30 times, the
+  Jacobian assemblies 4 to 21 times (the mixing ratio's node assembly
+  goes through the frozen extrusion node's coloring).
+- The adjoints are barely faster than node by node (30 to 266
+  evaluations): the gather form recomputes the whole face expression,
+  bound and clips included, at every point that reads it, and with a mixing
+  ratio that expression holds two reconstructions, the ratio interval and
+  two clips per target. Buffering the face values between kernels (G.2,
+  step 6) is what removes this.
+- Kernel build times grow with the expression: 9 s for the bounded
+  WENO-Z5 adjoint, 23 s for the mixing ratio's (cached afterwards).
+
