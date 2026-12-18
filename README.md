@@ -305,7 +305,8 @@ Implemented and tested on CPU (OpenMP backend):
   (`pair`, `inner`, `integral`, `sum_of`, `max_of`, `min_of`, scalar
   arithmetic and functions) over composed operators, with gradients by
   reverse mode (one evaluation and one reverse sweep), as dual forms or
-  coefficient covectors.
+  coefficient covectors; with `ComposedOptions{Evaluation::Compiled}` the
+  gradient and Hessian actions run generated kernels.
 - Derivative graphs (`tangent`, `adjoint`): derivatives of expressions as
   expressions, differentiable again (second derivatives of every
   pointwise function, nonlinear operator, interior product and

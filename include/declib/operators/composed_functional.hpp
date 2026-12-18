@@ -230,10 +230,17 @@ public:
      *                   each an Expr::argument() listed once, every argument
      *                   the expression depends on listed.
      * @param name       Name used in error messages.
+     * @param options    How the graph of forms under the scalar nodes, and
+     *                   the graphs of the Hessian actions, evaluate
+     *                   (ComposedOperator::create()). With
+     *                   Evaluation::Compiled and an exact or active-branch
+     *                   rule, gradients pull back through the compiled
+     *                   adjoint operator and Hessian actions run generated
+     *                   kernels where the nodes lower.
      * @throws TypeError for an unlisted, repeated or non-argument entry, or no arguments.
      */
     [[nodiscard]] static ComposedFunctionalPtr create(const ScalarExpr& expression, std::vector<Expr> arguments,
-                                                      std::string name = "functional");
+                                                      std::string name = "functional", ComposedOptions options = {});
 
     ~ComposedFunctional() override;
     ComposedFunctional(const ComposedFunctional&) = delete;

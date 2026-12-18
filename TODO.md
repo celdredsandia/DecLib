@@ -79,8 +79,14 @@ is filled by a generated kernel from the tangents of the inlined
 statements into a COO pattern built once, and refilled in place. Blocks
 with an opaque node on their paths (Picard linearizations, data at walls,
 operators that do not lower yet) stay on the matrix products until steps
-4, 5 and 7 lower them. Next: 3c, the derivative benchmark with compiled
-columns and assembly.
+4, 5 and 7 lower them. The third (3c): `derivative_benchmark -evaluation`
+(compiled rows: Jacobian products 10 to 20 times and assembly 3 to 5
+times faster for graphs that lower), and composed functionals with
+`ComposedOptions` (gradients through the compiled adjoint operator,
+compiled Hessian actions); step 3 is complete. Next: step 4 (products,
+walls, data nodes, high-order stars). Measured and left to step 6: the
+compiled evaluation of `⋆⁻¹d⋆d u + u³ + eᵘu` costs about twice its
+compiled tangent.
 
 The three changes that the baseline found and that need no compiler (row
 loops and a factor computed once in `StencilOp`, owned values written

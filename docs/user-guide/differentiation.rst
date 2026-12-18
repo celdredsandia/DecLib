@@ -961,7 +961,9 @@ Hessian actions and Riesz representatives
 of a functional, :math:`h_j = \sum_k \partial^2 \mathcal{F} / \partial x_j
 \partial x_k\, v_k`: the tangent of its gradient graph, a dual form like the
 gradient. :cpp:func:`declib::ComposedFunctional::hessian_covector` gives the
-same as coefficient covectors. A gradient or Hessian action is a dual form
+same as coefficient covectors. Both are composed operators built on the
+first call, with the functional's options, so a functional created with
+``Evaluation::Compiled`` applies them with generated kernels. A gradient or Hessian action is a dual form
 (or a covector); optimization methods that work in the :math:`L^2` geometry
 of the forms need its Riesz representative :math:`r`, with
 :math:`(r, u) = c(u)` for every :math:`u`, which
@@ -1156,6 +1158,85 @@ The partial transposes of the bilinear operators (the adjoint of
 times the cost of the forward partial application, so no direct transpose
 kernels are needed: the adjoint of a time step costs about what its tangent
 does.
+
+With compiled evaluation (``-evaluation compiled`` or ``both``; see
+:ref:`composed-operators`) the derivative operators run generated kernels,
+the Jacobian sweeps apply them, and the Jacobians assemble from a generated
+fill (see :doc:`../developer/stencil-representation`). For graphs whose
+nodes all lower, times in milliseconds on one thread (release build, warm
+kernel cache):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 10 10 10 10 10 10 10
+
+   * - Graph, cells, evaluation
+     - evaluation
+     - tangent
+     - adjoint
+     - JVP
+     - VJP
+     - Jacobian assembly
+     - adjoint-graph Jacobian
+   * - Laplacian :math:`\star^{-1} d \star d u`, :math:`128^2`, node by node
+     - 0.29
+     - 0.29
+     - 0.23
+     - 0.54
+     - 0.55
+     - 9.5
+     - 11.7
+   * - same, compiled
+     - 0.029
+     - 0.028
+     - 0.032
+     - 0.028
+     - 0.032
+     - 2.9
+     - 2.8
+   * - :math:`\star^{-1} d \star d u + u^3 + e^u u`, :math:`128^2`, node by node
+     - 0.88
+     - 1.20
+     - 1.13
+     - 2.90
+     - 2.72
+     - 12.1
+     - 23.3
+   * - same, compiled
+     - 0.34
+     - 0.18
+     - 0.19
+     - 0.18
+     - 0.18
+     - 2.7
+     - 6.9
+   * - same, :math:`32^3`, node by node
+     - 2.34
+     - 2.95
+     - 2.60
+     - 7.31
+     - 6.84
+     - 33.2
+     - 62.1
+   * - same, compiled
+     - 0.99
+     - 0.51
+     - 0.50
+     - 0.52
+     - 0.53
+     - 7.8
+     - 18.0
+
+The Jacobian-vector and vector-Jacobian products of a compiled operator cost
+what its tangent and adjoint operators cost, about one evaluation or less, against
+two to three evaluations for the sweeps; assembly is three to five times
+faster than the products of the node matrices. Building the derivative
+operators of a compiled graph compiles their kernels the first time (3.5 to
+9 s for these graphs, once per kernel cache; a few milliseconds when they are
+cached or linked). Graphs with nodes that do not lower yet (cups, interior
+products, the material and non-diagonal stars) run those nodes node by node
+and keep their node-by-node costs: the shallow-water tendency gains only in
+its Jacobian sweeps (2.9 to 2.0 evaluations).
 
 ``-part newton`` compares Newton's method with the derivative of the active
 branch (``JacobianMode::Piecewise``) to Picard (frozen weights) and

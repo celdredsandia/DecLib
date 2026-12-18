@@ -17,6 +17,7 @@
 
 #include "declib/core/linked_kernels.hpp"
 #include "declib/forms/multi_form.hpp"
+#include "declib/operators/composed_functional.hpp"
 #include "ir/compile.hpp"
 #include "ir/assemble.hpp"
 #include "ir/lower.hpp"
@@ -654,4 +655,43 @@ TEST(Kernels, GeneratedAssemblyMatchesTheProducts)
                     EXPECT_EQ(blocks, 3) << what;
                 }
             }
+}
+
+TEST(Kernels, FunctionalDerivativesRunCompiledOperators)
+{
+    // A compiled functional pulls its gradient back through the compiled
+    // adjoint operator of its graph of forms, and its Hessian actions are
+    // compiled operators; both agree with the node-by-node functional.
+    for (int n = 1; n <= 3; ++n)
+        for (const bool periodic : {true, false}) {
+            const PetscInt N = n == 1 ? 12 : n == 2 ? 6 : 4;
+            const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {periodic, periodic, periodic},
+                                                   GridMapping::straight_on_primal(), 2);
+            const std::string what = std::to_string(n) + "D, " + (periodic ? "periodic" : "bounded");
+            const auto V = M->space(0, Orientation::Straight);
+            const auto d0 = ExteriorDerivative::create(V);
+            const auto s1 = HodgeStar::create(d0->range());
+            const auto d1 = ExteriorDerivative::create(s1->range());
+            const auto s0 = inverse(HodgeStar::create(V));
+            const Expr u = Expr::argument(V, "u");
+            const Expr F = (*s0)((*d1)((*s1)((*d0)(u)))) + pointwise::pow(u, 3) + pointwise::exp(u) * u;
+            const ScalarExpr J = 0.5 * inner(F, F);
+            const auto C = ComposedFunctional::create(J, {u}, "J", ComposedOptions{Evaluation::Compiled});
+            const auto R = ComposedFunctional::create(J, {u}, "J", ComposedOptions{Evaluation::PerNode});
+            const Form x = positive_form(V), v = test::random_form(V);
+            const Scalar jc = C->value(x), jr = R->value(x);
+            EXPECT_NEAR(jc, jr, tol * (1 + std::abs(jr))) << what;
+            Form gc = V->dual_space()->zeros(), gr = V->dual_space()->zeros();
+            C->gradient(x, gc);
+            R->gradient(x, gr);
+            EXPECT_LT(test::diff_max(gc, gr), tol * (1 + gr.norm_max())) << what << ", gradient";
+            // The gradient took the compiled adjoint operator.
+            const auto& routed = C->forms()->impl().routed;
+            const auto it = routed.find({1, Linearization::Exact});
+            ASSERT_TRUE(it != routed.end() && it->second) << what;
+            Form hc = V->dual_space()->zeros(), hr = V->dual_space()->zeros();
+            C->hessian_action(x, v, hc);
+            R->hessian_action(x, v, hr);
+            EXPECT_LT(test::diff_max(hc, hr), tol * (1 + hr.norm_max())) << what << ", Hessian action";
+        }
 }

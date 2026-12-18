@@ -2819,60 +2819,66 @@ PYBIND11_MODULE(_core, m)
         .def("is_constant", [](const PyScalarExpr& x) { return x.s.is_constant(); });
 
     py::class_<PyFunctional>(m, "ComposedFunctional")
-        .def(py::init([](const PyScalarExpr& e, const std::vector<PyExpr>& args, const std::string& name) {
+        .def(py::init([](const PyScalarExpr& e, const std::vector<PyExpr>& args, const std::string& name,
+                         const std::string& evaluation) {
             std::vector<Expr> a;
             for (const auto& x : args) a.push_back(x.e);
-            return PyFunctional{ComposedFunctional::create(e.s, a, name)};
+            return PyFunctional{ComposedFunctional::create(e.s, a, name, composed_options(evaluation))};
         }))
         .def("num_arguments", [](const PyFunctional& F) { return F.p->num_arguments(); })
         .def("domains", [](const PyFunctional& F) { return PyMultiSpace{F.p->domains()}; })
         .def("value", [](const PyFunctional& F, const std::vector<PyForm>& x) { return F.p->value(form_ptrs(x)); })
         .def("value_multi", [](const PyFunctional& F, const PyMultiForm& x) { return F.p->value(*x.p); })
-        .def("value_and_gradient", [](const PyFunctional& F, const std::vector<PyForm>& x,
-                                      const std::vector<std::optional<PyForm>>& g, const std::string& kind) {
-            std::vector<Form*> gp;
-            for (const auto& f : g) gp.push_back(f ? f->p.get() : nullptr);
-            return F.p->value_and_gradient(form_ptrs(x), gp, linearization(kind));
-        })
-        .def("value_and_gradient_multi", [](const PyFunctional& F, const PyMultiForm& x, PyMultiForm& g, const std::string& kind) {
-            return F.p->value_and_gradient(*x.p, *g.p, linearization(kind));
-        })
-        .def("covector", [](const PyFunctional& F, const std::vector<PyForm>& x, const std::vector<std::optional<PyForm>>& c,
-                            const std::string& kind) {
-            std::vector<Form*> cp;
-            for (const auto& f : c) cp.push_back(f ? f->p.get() : nullptr);
-            return F.p->covector(form_ptrs(x), cp, linearization(kind));
-        })
-        .def("hessian_action", [](const PyFunctional& F, const std::vector<PyForm>& x, const std::vector<PyForm>& v,
-                                  const std::vector<std::optional<PyForm>>& h, const std::string& kind) {
-            std::vector<Form*> hp;
-            for (const auto& f : h) hp.push_back(f ? f->p.get() : nullptr);
-            F.p->hessian_action(form_ptrs(x), form_ptrs(v), hp, linearization(kind));
-        })
-        .def("hessian_action_multi", [](const PyFunctional& F, const PyMultiForm& x, const PyMultiForm& v,
-                                        PyMultiForm& h, const std::string& kind) {
-            F.p->hessian_action(*x.p, *v.p, *h.p, linearization(kind));
-        })
-        .def("hessian_covector", [](const PyFunctional& F, const std::vector<PyForm>& x, const std::vector<PyForm>& v,
-                                    const std::vector<std::optional<PyForm>>& c, const std::string& kind) {
-            std::vector<Form*> cp;
-            for (const auto& f : c) cp.push_back(f ? f->p.get() : nullptr);
-            F.p->hessian_covector(form_ptrs(x), form_ptrs(v), cp, linearization(kind));
-        })
+        .def("value_and_gradient",
+             [](const PyFunctional& F, const std::vector<PyForm>& x, const std::vector<std::optional<PyForm>>& g,
+                const std::string& kind) {
+                 std::vector<Form*> gp;
+                 for (const auto& f : g) gp.push_back(f ? f->p.get() : nullptr);
+                 return F.p->value_and_gradient(form_ptrs(x), gp, linearization(kind));
+             })
+        .def("value_and_gradient_multi",
+             [](const PyFunctional& F, const PyMultiForm& x, PyMultiForm& g, const std::string& kind) {
+                 return F.p->value_and_gradient(*x.p, *g.p, linearization(kind));
+             })
+        .def("covector",
+             [](const PyFunctional& F, const std::vector<PyForm>& x, const std::vector<std::optional<PyForm>>& c,
+                const std::string& kind) {
+                 std::vector<Form*> cp;
+                 for (const auto& f : c) cp.push_back(f ? f->p.get() : nullptr);
+                 return F.p->covector(form_ptrs(x), cp, linearization(kind));
+             })
+        .def("hessian_action",
+             [](const PyFunctional& F, const std::vector<PyForm>& x, const std::vector<PyForm>& v,
+                const std::vector<std::optional<PyForm>>& h, const std::string& kind) {
+                 std::vector<Form*> hp;
+                 for (const auto& f : h) hp.push_back(f ? f->p.get() : nullptr);
+                 F.p->hessian_action(form_ptrs(x), form_ptrs(v), hp, linearization(kind));
+             })
+        .def("hessian_action_multi",
+             [](const PyFunctional& F, const PyMultiForm& x, const PyMultiForm& v, PyMultiForm& h,
+                const std::string& kind) { F.p->hessian_action(*x.p, *v.p, *h.p, linearization(kind)); })
+        .def("hessian_covector",
+             [](const PyFunctional& F, const std::vector<PyForm>& x, const std::vector<PyForm>& v,
+                const std::vector<std::optional<PyForm>>& c, const std::string& kind) {
+                 std::vector<Form*> cp;
+                 for (const auto& f : c) cp.push_back(f ? f->p.get() : nullptr);
+                 F.p->hessian_covector(form_ptrs(x), form_ptrs(v), cp, linearization(kind));
+             })
         .def("has_exact_gradient", [](const PyFunctional& F) { return F.p->has_exact_gradient(); })
-        .def("derivative_quality", [](const PyFunctional& F, int order) { return quality_name(F.p->derivative_quality(order)); })
-        .def("covector_expression", [](const PyFunctional& F, int j, const std::string& kind) {
-            return PyExpr{F.p->covector_expression(j, linearization(kind))};
-        })
-        .def("gradient_expression", [](const PyFunctional& F, int j, const std::string& kind) {
-            return PyExpr{F.p->gradient_expression(j, linearization(kind))};
-        })
-        .def("check_gradient", [](const PyFunctional& F, const PyForm& x, const PyForm& v, Real h0, int n) {
-            return F.p->check_gradient(*x.p, *v.p, h0, n);
-        })
-        .def("check_gradient_multi", [](const PyFunctional& F, const PyMultiForm& x, const PyMultiForm& v, Real h0, int n) {
-            return F.p->check_gradient(*x.p, *v.p, h0, n);
-        })
+        .def("derivative_quality",
+             [](const PyFunctional& F, int order) { return quality_name(F.p->derivative_quality(order)); })
+        .def("covector_expression",
+             [](const PyFunctional& F, int j, const std::string& kind) {
+                 return PyExpr{F.p->covector_expression(j, linearization(kind))};
+             })
+        .def("gradient_expression",
+             [](const PyFunctional& F, int j, const std::string& kind) {
+                 return PyExpr{F.p->gradient_expression(j, linearization(kind))};
+             })
+        .def("check_gradient", [](const PyFunctional& F, const PyForm& x, const PyForm& v, Real h0,
+                                  int n) { return F.p->check_gradient(*x.p, *v.p, h0, n); })
+        .def("check_gradient_multi", [](const PyFunctional& F, const PyMultiForm& x, const PyMultiForm& v, Real h0,
+                                        int n) { return F.p->check_gradient(*x.p, *v.p, h0, n); })
         .def("name", [](const PyFunctional& F) { return F.p->name(); });
 
     // Linear problems and solvers.

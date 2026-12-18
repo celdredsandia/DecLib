@@ -134,3 +134,30 @@ Row tiles (`-row_tile J,K`: J rows times K planes per parallel iteration)
 change little at 128³: 1x1, 8x8, 32x4, 128x2 and 16x16 are within the
 run-to-run noise of about 15 percent on one and four threads, so the
 default stays one row per iteration.
+
+## Derivatives and assembly (step 3)
+
+`benchmarks/derivative_benchmark -evaluation both` gives every graph a
+row node by node and a row compiled (`results-step3c.txt`, Release build,
+one thread). For the graphs whose nodes all lower:
+
+| graph | evaluation | JVP | VJP | Jacobian assembly | adjoint-graph Jacobian |
+|---|---|---|---|---|---|
+| `⋆⁻¹d⋆d u`, 128², node / compiled | 0.29 / 0.029 ms | 0.54 / 0.028 | 0.55 / 0.032 | 9.5 / 2.9 | 11.7 / 2.8 |
+| `⋆⁻¹d⋆d u + u³ + eᵘu`, 128² | 0.88 / 0.34 | 2.90 / 0.18 | 2.72 / 0.18 | 12.1 / 2.7 | 23.3 / 6.9 |
+| same, 32³ | 2.34 / 0.99 | 7.31 / 0.52 | 6.84 / 0.53 | 33.2 / 7.8 | 62.1 / 18.0 |
+
+- The Jacobian products run the compiled tangent and adjoint operators:
+  about one compiled evaluation, 10 to 20 times faster than the sweeps.
+- Generated assembly is 3 to 5 times faster than the products of the node
+  matrices. The timings include building the matrix (COO preallocation)
+  each time; `assemble_into` refills a matrix in place and skips it. How
+  the time splits between the fill kernel and PETSc was not measured.
+- The compiled evaluation of `⋆⁻¹d⋆d u + u³ + eᵘu` costs more than its
+  compiled tangent (0.34 against 0.18 ms in 2D); not investigated here,
+  left to step 6 (scheduling).
+- Graphs with cups, interior products or the material star gain nothing
+  yet (those nodes run node by node until steps 4 and 5); the shallow-water
+  tendency gains only in its sweeps (2.9 to 2.0 evaluations).
+- Compiling the derivative operators' kernels takes 3.5 to 9 s per graph
+  with a cold cache, once.

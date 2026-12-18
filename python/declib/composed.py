@@ -1006,11 +1006,18 @@ class ComposedFunctional(Functional):
         The arguments, in order; each an :meth:`Expr.argument`.
     name : str
         Name used in error messages.
+    evaluation : {"pernode", "compiled"}, optional
+        How the graph of forms and the graphs of the Hessian actions
+        evaluate, as for :class:`ComposedOperator`. With ``"compiled"`` and
+        an exact or piecewise ``kind`` the gradient pulls back through the
+        compiled adjoint operator.
     """
 
-    def __init__(self, expression: ScalarExpr | float, arguments: Sequence[Expr], name: str = "functional"):
+    def __init__(self, expression: ScalarExpr | float, arguments: Sequence[Expr], name: str = "functional",
+                 evaluation: str | None = None):
         expression = ScalarExpr._of(expression)
-        self._impl = _core.ComposedFunctional(expression._impl, [a._impl for a in arguments], name)
+        self._impl = _core.ComposedFunctional(expression._impl, [a._impl for a in arguments], name,
+                                              evaluation or "")
         self._refs = expression._refs
         self.domains = tuple(a.space for a in arguments)
         """Spaces of the arguments."""

@@ -62,8 +62,10 @@ has its results::
     OMP_NUM_THREADS=1 ./benchmarks/derivative_benchmark -dim 2 -N 32 -part ops
 
 Options: ``-dim`` (2 or 3), ``-N``, ``-reps``, ``-part`` (``ops``,
-``transposes``, ``tendency``, ``newton`` or ``all``) and ``-blocks`` (also
-time every block of the Jacobian of the adjoint graph). The Newton part
+``transposes``, ``tendency``, ``newton`` or ``all``), ``-evaluation``
+(``pernode``, ``compiled`` or ``both``, the default: one row per evaluation
+of each graph in ``ops`` and ``tendency``) and ``-blocks`` (also time every
+block of the Jacobian of the adjoint graph). The Newton part
 solves with GMRES and MUMPS's LU unless ``-pc_type`` is given.
 
 Galerkin (Whitney and MGD) stars on the host
