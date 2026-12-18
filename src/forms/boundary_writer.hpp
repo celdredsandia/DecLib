@@ -15,6 +15,10 @@ struct FormBoundaryWriter {
     // local vector, copies included: sum the copies, give each the sum, and
     // keep the result as it is (no derived corners).
     static void mark_covector(Form& f) { f.mark_covector_data(); }
+    // As mark_covector(), for a writer that gave every copy of a cell
+    // outside the domain its full value (the gather-form adjoints of
+    // generated kernels): nothing to sum.
+    static void mark_gathered(Form& f) { f.mark_covector_data(false); }
 };
 
 } // namespace declib::detail

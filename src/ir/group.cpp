@@ -156,6 +156,7 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel)
         std::map<std::pair<unsigned, int>, Reaches> mine;
         if (joins)
             for (const auto& t : st.statements) {
+                if (t.region.kind == Region::Kind::Outside) continue; // guarded, clamped; never inlined
                 Reaches r = reach_of(p, t.value, t.stratum, reaches);
                 if (!fits(p, r, why)) {
                     joins = false;
@@ -168,11 +169,14 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel)
                       ? ""
                       : "node " + std::to_string(st.node) + " (" + st.name + ") starts a new group: " + why);
             mine.clear();
-            for (const auto& t : st.statements) mine[{t.stratum, t.component}] = reach_of(p, t.value, t.stratum, {});
+            for (const auto& t : st.statements)
+                if (t.region.kind != Region::Kind::Outside)
+                    mine[{t.stratum, t.component}] = reach_of(p, t.value, t.stratum, {});
         }
         cur.steps.push_back(static_cast<int>(s));
         plan.group_of_step[s] = static_cast<int>(plan.groups.size());
-        for (const auto& t : st.statements) values[st.output][{t.stratum, t.component}] = t.value;
+        for (const auto& t : st.statements)
+            if (t.region.kind != Region::Kind::Outside) values[st.output][{t.stratum, t.component}] = t.value;
         reaches[st.output] = std::move(mine);
     }
     close("");
@@ -199,7 +203,9 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel)
         for (int s : G.steps) {
             const Step& st = steps[static_cast<std::size_t>(s)];
             std::map<std::pair<unsigned, int>, Reaches> m;
-            for (const auto& t : st.statements) m[{t.stratum, t.component}] = reach_of(p, t.value, t.stratum, mr);
+            for (const auto& t : st.statements)
+                if (t.region.kind != Region::Kind::Outside)
+                    m[{t.stratum, t.component}] = reach_of(p, t.value, t.stratum, mr);
             const bool written = std::find(G.writes.begin(), G.writes.end(), st.output) != G.writes.end();
             if (written)
                 for (const auto& [key, r] : m)

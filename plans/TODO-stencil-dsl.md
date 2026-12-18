@@ -216,6 +216,44 @@ Progress (section M):
   functional's options. Tests: `Kernels.FunctionalDerivativesRunCompiledOperators`,
   `test_compiled_functional`. Left to step 6: the compiled evaluation of
   that graph costs about twice its compiled tangent (not investigated).
+- Step 4 split into five pull requests (Chris, 2026-12-18), one per
+  kind, each with its generated assembly and derivatives: 4a walls and
+  boundary data; 4b cup products (straight, adjoint, Whitney) and fiber
+  products, with the acceptance of operator B; 4c the material star and
+  the high-order stars applied forward with their wall closures; 4d the
+  TRiSK linear and bilinear operators (R, W, Phi, kinetic energy, mass
+  flux, density-weighted velocity); 4e scalar nodes as reductions.
+- 4a: a second region, `Region::Kind::Outside` (the cells of the stratum
+  in the rank's ghosted box outside the domain: the node's data part, in
+  the ghosted local vector), printed `for p outside the domain`; a field
+  whose step writes it reads `data` beyond the walls
+  (`Field::written_outside`). `ir::adjoint_statements(..., outside)`
+  adds the outside statements of a transpose (the same gather-form rows,
+  every term guarded by the covector point it reads), so `Transposed`
+  lowers for operators that read natural data and have their data
+  transposes (d on dual forms at walls), and `(B^T)^T` lowers as B.
+  `ir::lower_data_sum` lowers the sums with data of derivative graphs
+  and their `DataCopy` derivatives (data parts summed outside; inputs
+  that may carry exterior values keep them opaque: arguments, parameters
+  that are not constants of the graph, opaque values), and the
+  essential-boundary projection lowers as a diagonal mask. Host
+  evaluator, emitter (kernel interface version 6: `DeclibOut::data` and
+  its ghosted box; the outside loop clamps every read and checks both
+  walls) and launcher (`Form::mark_covector_data(false)`: every copy of an
+  outside cell holds its full sum, no fold). Groups never inline a value
+  with a data part, and the assembly inlines owned statements only
+  (matrices hold owned values). Tests:
+  `IR.TransposesWriteTheirDataPartsOutsideTheDomain` (golden
+  `transpose_walls_1d`), `Kernels.WallsAndBoundaryDataRunGeneratedKernels`,
+  `Kernels.DerivativeOperatorsRunGeneratedKernels` and
+  `Kernels.GeneratedAssemblyMatchesTheProducts` now with every step
+  compiled and the generated path at walls too,
+  `test_compiled_transposes_at_walls` in Python. Choices made there: the
+  data part is written in gather form on every rank's ghost copies rather
+  than scattered and folded, matching the owned statements; exterior
+  values (a separate vector) get no statements, so the boundary-space
+  nodes (`with_boundary_values`, `with_natural_values`, `impose_inflow`)
+  stay opaque until the interior products that read them lower (step 5).
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

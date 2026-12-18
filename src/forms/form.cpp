@@ -253,9 +253,9 @@ void Form::mark_boundary_values_set(bool corners_written)
     has_boundary_ = true;
 }
 
-void Form::mark_covector_data()
+void Form::mark_covector_data(bool fold)
 {
-    if (stag_domain_space(*space_)) stag::detail::fold_outside(space_->dm(), local_vec());
+    if (fold && stag_domain_space(*space_)) stag::detail::fold_outside(space_->dm(), local_vec());
     boundary_revision_ = next_revision++;
     has_boundary_ = true;
     explicit_corners_ = true;

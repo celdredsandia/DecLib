@@ -25,6 +25,7 @@
 #include "declib/core/linked_kernels.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "detail/petsc.hpp"
+#include "forms/boundary_writer.hpp"
 #include "ir/build_config.hpp"
 #include "ir/emit.hpp"
 
@@ -333,6 +334,25 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
     a.in = in.data();
     std::vector<DeclibOut> out(outs.size());
     std::vector<View> yv(outs.size());
+    // Outputs with a data part: their cells outside the domain are written
+    // into the ghosted local vector (an owned-value scatter leaves them).
+    // Opened before the global vectors (refreshing the local vector reads them).
+    std::vector<View> dv(outs.size());
+    std::vector<Vec> dvec(outs.size(), nullptr);
+    for (std::size_t o = 0; o < outs.size(); ++o) {
+        const Field& fd = fields[static_cast<std::size_t>(outs[o].first)];
+        out[o].data = nullptr;
+        if (!fd.written_outside) continue;
+        outs[o].second->clear_data();
+        dvec[o] = outs[o].second->local_vec();
+        DECLIB_PETSC(VecGetKokkosView(dvec[o], &dv[o]));
+        out[o].data = dv[o].data();
+        const auto l = stag::detail::local_layout(fd.dm);
+        for (int i = 0; i < 3; ++i) {
+            out[o].g0[i] = l.g0[i];
+            out[o].gn[i] = l.gn[i];
+        }
+    }
     for (std::size_t o = 0; o < outs.size(); ++o) {
         DM dm = fields[static_cast<std::size_t>(outs[o].first)].dm;
         const auto ol = stag::detail::owned_layout(dm);
@@ -358,7 +378,20 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
         }
         boxes.push_back(db);
     };
-    for (const Statement* st : statements) add_box(fields[static_cast<std::size_t>(st->field)].dm, st->stratum);
+    for (const Statement* st : statements) {
+        DM dm = fields[static_cast<std::size_t>(st->field)].dm;
+        if (st->region.kind == Region::Kind::Outside) {
+            const auto l = stag::detail::local_layout(dm);
+            DeclibBox db{};
+            for (int i = 0; i < 3; ++i) {
+                db.lo[i] = l.g0[i];
+                db.hi[i] = l.g0[i] + l.gn[i];
+            }
+            boxes.push_back(db);
+        } else {
+            add_box(dm, st->stratum);
+        }
+    }
     if (fill_values)
         for (const auto& r : program.fill())
             add_box(fields[static_cast<std::size_t>(program.fill_field())].dm, r.stratum);
@@ -378,8 +411,14 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
     } else {
         fn(&a);
     }
-    for (std::size_t o = 0; o < outs.size(); ++o)
+    for (std::size_t o = 0; o < outs.size(); ++o) {
+        if (dvec[o]) {
+            // Every copy of an outside cell holds its full value (gather form): no fold.
+            DECLIB_PETSC(VecRestoreKokkosView(dvec[o], &dv[o]));
+            declib::detail::FormBoundaryWriter::mark_gathered(*outs[o].second);
+        }
         DECLIB_PETSC(VecRestoreKokkosViewWrite(outs[o].second->global_vec(), &yv[o]));
+    }
     for (auto& pv : views) DECLIB_PETSC(VecRestoreKokkosView(pv.first, &pv.second));
 }
 

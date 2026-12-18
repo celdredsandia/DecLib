@@ -43,7 +43,8 @@ bool inline_values(Program& p, Ref r, Ref& out, std::string& why)
     std::map<int, const Step*> step_of;
     for (const auto& s : p.steps()) {
         step_of[s.output] = &s;
-        for (const auto& st : s.statements) writes[{st.field, {st.stratum, st.component}}] = st.value;
+        for (const auto& st : s.statements)
+            if (st.region.kind != Region::Kind::Outside) writes[{st.field, {st.stratum, st.component}}] = st.value;
     }
     std::map<Ref, Ref> memo;
     bool ok = true;
@@ -140,6 +141,9 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build(const Composed
         for (const auto& s : p.steps())
             if (s.output == yf)
                 for (const auto& st : s.statements) {
+                    // The rows of the matrix: owned values (data parts are
+                    // not part of a matrix; inlined values read zero there).
+                    if (st.region.kind == Region::Kind::Outside) continue;
                     Ref e;
                     if (!inline_values(p, st.value, e, why)) return nullptr;
                     value[{st.stratum, st.component}] = e;

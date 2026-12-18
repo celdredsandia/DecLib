@@ -11,6 +11,7 @@
 #include "declib/core/error.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "detail/petsc.hpp"
+#include "forms/boundary_writer.hpp"
 #include "operators/composed_impl.hpp"
 #include "operators/pointwise_functions.hpp"
 
@@ -134,12 +135,29 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
         // read beyond the ghost layers there).
         std::vector<long> stamp(nodes.size(), -1);
         long point = 0;
+        // The cells outside the domain that statements on Region::Kind::Outside write.
+        std::vector<PetscInt> outside_cells;
+        std::array<PetscInt, 3> osize{1, 1, 1};
+        std::array<bool, 3> oper{true, true, true};
+        {
+            DMBoundaryType bt[3] = {DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE};
+            DECLIB_PETSC(DMStagGetGlobalSizes(out.dm, &osize[0], &osize[1], &osize[2]));
+            DECLIB_PETSC(DMStagGetBoundaryTypes(out.dm, &bt[0], &bt[1], &bt[2]));
+            for (std::size_t a = 0; a < 3; ++a) oper[a] = bt[a] == DM_BOUNDARY_PERIODIC;
+        }
         for (const auto& st : s.statements) {
             const int yslot = yslots.s[stag::detail::stratum_index(st.stratum, dim)][st.component];
-            const auto box = stag::detail::owned_cells(out.dm, st.stratum);
+            const bool outside = st.region.kind == Region::Kind::Outside;
+            stag::detail::Box box = stag::detail::owned_cells(out.dm, st.stratum);
+            if (outside)
+                for (int a = 0; a < 3; ++a) {
+                    box.lo[a] = static_cast<int>(yl_layout.g0[a]);
+                    box.hi[a] = static_cast<int>(yl_layout.g0[a] + yl_layout.gn[a]);
+                }
             for (int k = box.lo[2]; k < box.hi[2]; ++k)
                 for (int j = box.lo[1]; j < box.hi[1]; ++j)
                     for (int i = box.lo[0]; i < box.hi[0]; ++i) {
+                        if (outside && !outside_domain(dim, osize, oper, st.stratum, {i, j, k})) continue;
                         ++point;
                         std::function<Scalar(Ref)> eval = [&](Ref r) -> Scalar {
                             const auto ur = static_cast<std::size_t>(r);
@@ -206,11 +224,26 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                             return v;
                         };
                         val[static_cast<std::size_t>(st.value)] = eval(st.value);
-                        ya[yl_layout.index(i, j, k, yslot)] = val[static_cast<std::size_t>(st.value)];
+                        const PetscInt at = yl_layout.index(i, j, k, yslot);
+                        ya[at] = val[static_cast<std::size_t>(st.value)];
+                        if (outside) outside_cells.push_back(at);
                     }
         }
         DECLIB_PETSC(VecRestoreArray(yl, &ya));
         DECLIB_PETSC(DMLocalToGlobal(out.dm, yl, INSERT_VALUES, y.global_vec()));
+        if (out.written_outside) {
+            // The data part: the cells outside the domain of y's local vector.
+            y.clear_data();
+            Vec l = y.local_vec();
+            PetscScalar* la;
+            const PetscScalar* src;
+            DECLIB_PETSC(VecGetArrayRead(yl, &src));
+            DECLIB_PETSC(VecGetArray(l, &la));
+            for (PetscInt at : outside_cells) la[at] = src[at];
+            DECLIB_PETSC(VecRestoreArray(l, &la));
+            DECLIB_PETSC(VecRestoreArrayRead(yl, &src));
+            detail::FormBoundaryWriter::mark_gathered(y);
+        }
         DECLIB_PETSC(DMRestoreLocalVector(out.dm, &yl));
         for (int f : distinct) readers[static_cast<std::size_t>(f)].close();
     }

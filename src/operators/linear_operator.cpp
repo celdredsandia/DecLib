@@ -683,19 +683,25 @@ public:
     }
     // The statements of A transposed in gather form (ir::adjoint_statements()):
     // A lowered with this operator's output as its input and this operator's
-    // input as its output. Not for an A that reads or writes boundary data or
-    // exterior values, whose transpose carries the data parts.
+    // input as its output. For an A that reads the natural boundary data of
+    // its argument (d on dual forms at walls), the transpose also writes its
+    // data part, the sums on the cells outside the domain, as
+    // apply_transpose() does. Not for an A that reads exterior values or
+    // writes data, whose transposes read the data part of the covector.
     bool lower(ir::NodeBuilder& b) const override
     {
         if (b.inputs() != 1) return false;
-        if (A_->reads_boundary_data() || A_->reads_exterior_values() || A_->writes_boundary_data() ||
-            A_->writes_exterior_values())
-            return false;
+        // (B^T)^T applies B (the adjoints of adjoint graphs).
+        if (const auto* t = dynamic_cast<const Transposed*>(A_.get())) return t->A_->lower(b);
+        if (A_->reads_exterior_values() || A_->writes_boundary_data() || A_->writes_exterior_values()) return false;
+        if (A_->reads_boundary_data() && !A_->has_data_transpose()) return false;
         ir::Program& p = b.program();
         const int x = b.output(), w = b.input(0);
         ir::NodeBuilder fb(p, {x}, w);
         if (!A_->lower(fb)) return false;
-        const auto st = ir::adjoint_statements(p, fb.statements(), x, w, x);
+        for (const auto& t : fb.statements())
+            if (t.region.kind != ir::Region::Kind::Owned) return false;
+        const auto st = ir::adjoint_statements(p, fb.statements(), x, w, x, A_->reads_boundary_data());
         // A linear A has derivatives that do not read its input.
         std::string why;
         if (!ir::reads_fit(p, st, why)) return false;
@@ -712,7 +718,7 @@ public:
             walk(t.value);
             if (reads_x) return false;
         }
-        for (const auto& t : st) b.assign(t.stratum, t.component, t.value);
+        for (const auto& t : st) b.add(t);
         return true;
     }
 

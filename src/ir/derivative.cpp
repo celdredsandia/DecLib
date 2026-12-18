@@ -205,9 +205,10 @@ std::vector<Statement> tangent_statements(Program& p, const std::vector<Statemen
     return s;
 }
 
-std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out)
+std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out,
+                                          bool outside)
 {
-    std::map<std::pair<unsigned, int>, Ref> sum;
+    std::map<std::pair<unsigned, int>, Ref> sum, sum_out;
     for (const auto& st : forward) {
         // The reads of wrt in the statement, in a fixed order.
         std::set<Access> reads;
@@ -227,10 +228,17 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
             const Ref d = tangent(p, st.value, [&](const Access& b) { return same(a, b) ? p.constant(1) : -1; });
             if (d < 0) continue;
             const Offset m{-a.offset[0], -a.offset[1], -a.offset[2]};
-            Ref term = p.multiply(shifted(p, d, m), p.read(cot, st.stratum, st.component, m));
-            if (!always_inside(p.dimension(), st.stratum, a.stratum, m)) term = p.guard(term, cot, st.stratum, m);
+            const Ref raw = p.multiply(shifted(p, d, m), p.read(cot, st.stratum, st.component, m));
+            Ref term = raw;
+            if (!always_inside(p.dimension(), st.stratum, a.stratum, m)) term = p.guard(raw, cot, st.stratum, m);
             Ref& acc = sum.try_emplace({a.stratum, a.component}, -1).first->second;
             acc = acc < 0 ? term : p.add(acc, term);
+            if (outside) {
+                // Outside the domain no point q = p - o is known to be written.
+                const Ref g = p.guard(raw, cot, st.stratum, m);
+                Ref& ao = sum_out.try_emplace({a.stratum, a.component}, -1).first->second;
+                ao = ao < 0 ? g : p.add(ao, g);
+            }
         }
     }
     std::vector<Statement> s;
@@ -241,6 +249,14 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
                 auto it = sum.find({axes, c});
                 s.push_back(Statement{out, axes, c, Region{}, it == sum.end() ? p.constant(0) : it->second});
             }
+    if (outside)
+        for (unsigned axes = 0; axes < 8; ++axes)
+            if ((f.strata >> axes) & 1u)
+                for (int c = 0; c < f.ncomp; ++c) {
+                    auto it = sum_out.find({axes, c});
+                    s.push_back(Statement{out, axes, c, Region{Region::Kind::Outside},
+                                          it == sum_out.end() ? p.constant(0) : it->second});
+                }
     return s;
 }
 

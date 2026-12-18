@@ -43,7 +43,14 @@ std::vector<Statement> tangent_statements(Program& p, const std::vector<Statemen
 // values it writes (the points q = p - o its statements write). `cot` is a
 // field on the grid of the forward output. Values of `wrt` that no
 // statement reads get zero.
-std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out);
+//
+// With `outside`, the same sums are also written on the cells of `wrt`
+// outside the domain (Region::Kind::Outside, every term guarded): the data
+// part of the covector, for a forward step that reads the natural boundary
+// data of `wrt`. Each copy of a cell outside the domain gets its full sum
+// (gather form), so the data part needs no fold over the ranks.
+std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out,
+                                          bool outside = false);
 
 // Whether the reads of `statements` stay within the ghost layers of the
 // fields they read: |offset| <= the stencil width between ranks and across

@@ -83,10 +83,20 @@ operators that do not lower yet) stay on the matrix products until steps
 (compiled rows: Jacobian products 10 to 20 times and assembly 3 to 5
 times faster for graphs that lower), and composed functionals with
 `ComposedOptions` (gradients through the compiled adjoint operator,
-compiled Hessian actions); step 3 is complete. Next: step 4 (products,
-walls, data nodes, high-order stars). Measured and left to step 6: the
-compiled evaluation of `⋆⁻¹d⋆d u + u³ + eᵘu` costs about twice its
-compiled tangent.
+compiled Hessian actions); step 3 is complete. Measured and left to
+step 6: the compiled evaluation of `⋆⁻¹d⋆d u + u³ + eᵘu` costs about
+twice its compiled tangent. Step 4 runs as five pull requests (Chris,
+2026-12-18): 4a walls and boundary data, 4b cup and fiber products, 4c
+the material star and the high-order stars, 4d the TRiSK operators, 4e
+scalar nodes as reductions. 4a: statements over the cells outside the
+domain (the data part of a node), so the transposes of d on dual forms
+at walls write their data parts, the sums with data of derivative graphs
+and the essential-boundary projection lower, and the derivative graphs
+and Jacobians of adjoint graphs at walls are compiled and assembled by
+generated kernels. Not lowered yet: the boundary-space nodes
+(`with_boundary_values`, `with_natural_values`, `impose_inflow`) and
+exterior values, which their consumers (the interior products, step 5)
+read.
 
 The three changes that the baseline found and that need no compiler (row
 loops and a factor computed once in `StencilOp`, owned values written

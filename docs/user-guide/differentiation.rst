@@ -234,9 +234,11 @@ The derivative operators evaluate as :math:`G` does
 run generated kernels too. The transposes of d, the diagonal stars and
 their inverses lower to their rows in gather form, and the local
 derivatives of lowered nonlinear nodes to the derivatives of their
-statements (see :doc:`../developer/stencil-representation`), so on a
-periodic grid a graph of those operators and pointwise maps has no node
-left to evaluate one at a time. Its
+statements (see :doc:`../developer/stencil-representation`), so a graph
+of those operators and pointwise maps has no node left to evaluate one at
+a time, on periodic grids and at walls alike (there the transposes of d on
+dual forms also write their data parts, and the sums with data of the
+derivative graphs lower). Its
 :cpp:func:`~declib::ComposedOperator::apply_jacobian` and
 :cpp:func:`~declib::ComposedOperator::apply_jacobian_transpose` with
 ``Linearization::Exact`` or ``Linearization::Piecewise`` then apply the

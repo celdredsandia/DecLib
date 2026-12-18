@@ -421,6 +421,56 @@ TEST(IR, TangentAndAdjointStatementsMatchTheGraphDerivatives)
             }
 }
 
+TEST(IR, TransposesWriteTheirDataPartsOutsideTheDomain)
+{
+    // d on a space of the dual complex reads the natural data of its
+    // argument; its transpose has a data part, the sums of the covector on
+    // the cells outside the domain (apply_transpose() with
+    // has_data_transpose()). The lowered transpose writes it with
+    // statements "for p outside the domain". In the adjoint graph of
+    // u u + d^T w, (d^T)^T lowers as d: no opaque step.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& g : test::grid_kinds) {
+            if (g.periodic) continue;
+            for (const auto& m : mappings) {
+                const auto M = grid(n, g, m);
+                for (const Orientation o : orientations)
+                    for (int k = 0; k < n; ++k) {
+                        const std::string what = label(n, g, m, o) + ", k = " + std::to_string(k);
+                        const auto V = M->space(k, o);
+                        const auto d = ExteriorDerivative::create(V);
+                        const Expr w = Expr::argument(d->range(), "w");
+                        const auto T = ComposedOperator::create((*transpose(d))(w), {w}, "transpose");
+                        const Form y = argument_form(d->range(), 0.7);
+                        expect_equivalent(T, {&y}, 0, what + ", transpose");
+                        const ir::Program p = ir::lower(*T);
+                        const bool outside = p.print().find("for p outside the domain") != std::string::npos;
+                        EXPECT_EQ(outside, d->reads_boundary_data()) << what << "\n" << p.print();
+                        if (d->reads_boundary_data()) {
+                            // The data part is not zero.
+                            Form t = (*T)(y);
+                            Form t0 = t.copy();
+                            t0.clear_data();
+                            EXPECT_GT(test::detail::full_norm(test::detail::full_diff(t, t0)), 1e-3) << what;
+                        }
+                        // The adjoint graph of u u + d^T w.
+                        const Expr u = Expr::argument(V, "u");
+                        const auto S = ComposedOperator::create(valuewise::multiply(u, u) + (*transpose(d))(w), {u, w});
+                        const Form x = argument_form(V, 0.3), z = argument_form(V, 0.9);
+                        expect_equivalent(S->adjoint_operator(), {&x, &y, &z}, 0, what + ", adjoint graph");
+                    }
+            }
+        }
+    // A printed program: the transpose of d on the dual vertices of a 1D grid.
+    const auto M = test::make_box_manifold(1, {4, 4, 4}, {1.0, 1.0, 1.0}, {false, false, false},
+                                           GridMapping::twisted_on_primal(), 1);
+    const auto V = M->space(0, Orientation::Straight);
+    const auto d = ExteriorDerivative::create(V);
+    ASSERT_TRUE(d->reads_boundary_data());
+    const Expr w = Expr::argument(d->range(), "w");
+    expect_golden(ir::lower(*ComposedOperator::create((*transpose(d))(w), {w}, "transpose")), "transpose_walls_1d");
+}
+
 TEST(IR, GuardsAndStopGradientsPrintAndEvaluate)
 {
     // inside(a0[x](p-x), a0[x](p-x)) on the vertices of a bounded 2D grid:

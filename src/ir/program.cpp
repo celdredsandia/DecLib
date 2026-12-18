@@ -8,6 +8,7 @@
 #include <functional>
 #include <set>
 #include <sstream>
+#include <tuple>
 
 #include "declib/core/error.hpp"
 #include "declib/forms/form_type.hpp"
@@ -115,6 +116,18 @@ int precedence(const Node& n)
 }
 
 } // namespace
+
+bool outside_domain(int dim, const std::array<PetscInt, 3>& N, const std::array<bool, 3>& periodic, unsigned stratum,
+                    const std::array<int, 3>& p)
+{
+    for (int a = 0; a < dim; ++a) {
+        const auto ua = static_cast<std::size_t>(a);
+        if (periodic[ua]) continue;
+        const int top = static_cast<int>(N[ua]) - (((stratum >> a) & 1u) ? 1 : 0);
+        if (p[ua] < 0 || p[ua] > top) return true;
+    }
+    return false;
+}
 
 bool is_stag(DM dm)
 {
@@ -342,14 +355,15 @@ Ref Program::binary(PointwiseBinary op, Ref a, Ref b)
 
 void Program::add_step(Step s)
 {
-    // Single assignment: each value of the output once per step, and never read by the step itself.
-    std::set<std::pair<unsigned, int>> written;
+    // Single assignment: each value of the output once per step and region,
+    // and never read by the step itself.
+    std::set<std::tuple<unsigned, int, int>> written;
     for (const auto& st : s.statements) {
         if (st.field != s.output) throw Error("ir::Program: a statement of step " + s.name + " writes another field");
         const Field& f = field(st.field);
         if (!((f.strata >> st.stratum) & 1u) || st.component < 0 || st.component >= f.ncomp)
             throw Error("ir::Program: step " + s.name + " writes a value its field does not have");
-        if (!written.emplace(st.stratum, st.component).second)
+        if (!written.emplace(st.stratum, st.component, static_cast<int>(st.region.kind)).second)
             throw Error("ir::Program: step " + s.name + " writes " + f.name + "[" + stratum_name(st.stratum) +
                         "] twice");
     }
@@ -473,7 +487,8 @@ std::string Program::print() const
             const Field& f = field(st.field);
             o << "    " << f.name << "[" << stratum_name(st.stratum);
             if (f.ncomp > 1) o << ":" << st.component;
-            o << "](p) = " << print(st.value, lets) << "   for p in owned\n";
+            o << "](p) = " << print(st.value, lets)
+              << (st.region.kind == Region::Kind::Outside ? "   for p outside the domain\n" : "   for p in owned\n");
         }
     }
     o << "outputs";
