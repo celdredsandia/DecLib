@@ -64,7 +64,15 @@ one thread (operator B waits for the cup products, step 4). The third
 (2c): kernels linked ahead of time (collected with `DECLIB_KERNEL_COLLECT`,
 added with the CMake function `declib_add_kernels()`, looked up before the
 cache) and a precompiled Kokkos header for run-time compilation; step 2
-is complete. Next: step 3, derivatives. Chris asked on
+is complete. Step 3 (derivatives) runs as three pull requests (Chris,
+2026-12-17). The first (3a): derivatives of statements
+(`src/ir/derivative.*`: tangents by forward mode, adjoints in gather form
+with guards at walls, stop-gradients), transposes and local derivative
+nodes lowered, the derivative operators built with the operator's options,
+and the Jacobian products of compiled operators through them. Not lowered
+yet: transposes of operators that read or write natural data, and sums
+with data (step 4, regions at walls). Next: 3b, generated assembly; 3c,
+the derivative benchmark with compiled columns. Chris asked on
 2026-12-17 that by the end of the plan assembly be generated as well as
 evaluation: linear operators including composed ones, bilinear operators
 with one argument frozen, Jacobians and their transposes (step 3 of the

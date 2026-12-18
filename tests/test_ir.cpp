@@ -3,11 +3,14 @@
 // evaluation, and the printed form of a few programs (golden files in
 // tests/golden/ir/; DECLIB_UPDATE_GOLDEN=1 rewrites them).
 #include <cstdlib>
+#include <functional>
+#include <map>
 #include <fstream>
 #include <sstream>
 
 #include "operator_contract.hpp"
 
+#include "ir/derivative.hpp"
 #include "ir/evaluate.hpp"
 #include "ir/lower.hpp"
 
@@ -291,4 +294,197 @@ TEST(IR, PrintedPrograms)
                                                 {a}, "mixed");
         expect_golden(ir::lower(*G), "mixed_1d");
     }
+}
+
+namespace {
+
+// A lowered step appended to p: field `out` (a new value field on `space`)
+// written by `statements` that read `inputs`.
+int add_lowered_step(ir::Program& p, const SpacePtr& space, const std::vector<int>& inputs, int node,
+                     const std::function<std::vector<ir::Statement>(int out)>& statements)
+{
+    const int out = p.add_form_field(ir::Role::Value, space, -1, node, "derivative");
+    ir::Step s;
+    s.node = node;
+    s.name = "derivative";
+    s.output = out;
+    s.inputs = inputs;
+    s.lowered = true;
+    s.statements = statements(out);
+    p.add_step(std::move(s));
+    p.add_output(out);
+    return out;
+}
+
+// Expression r with the reads of value fields replaced by the statements
+// that write them (inlined recursively): an expression of the arguments.
+ir::Ref inlined(ir::Program& p, ir::Ref r)
+{
+    std::map<std::pair<int, std::pair<unsigned, int>>, ir::Ref> writes;
+    for (const auto& s : p.steps())
+        for (const auto& st : s.statements) writes[{st.field, {st.stratum, st.component}}] = st.value;
+    std::map<ir::Ref, ir::Ref> memo;
+    std::function<ir::Ref(ir::Ref)> walk = [&](ir::Ref x) -> ir::Ref {
+        if (auto it = memo.find(x); it != memo.end()) return it->second;
+        const ir::Node n = p.node(x);
+        ir::Ref y = x;
+        switch (n.op) {
+        case ir::Op::Read: {
+            const ir::Access acc = p.accesses()[static_cast<std::size_t>(n.index)];
+            if (auto w = writes.find({acc.field, {acc.stratum, acc.component}}); w != writes.end())
+                y = ir::shifted(p, walk(w->second), acc.offset);
+            break;
+        }
+        case ir::Op::Negate: y = p.negate(walk(n.a)); break;
+        case ir::Op::Add: y = p.add(walk(n.a), walk(n.b)); break;
+        case ir::Op::Subtract: y = p.subtract(walk(n.a), walk(n.b)); break;
+        case ir::Op::Multiply: y = p.multiply(walk(n.a), walk(n.b)); break;
+        case ir::Op::Divide: y = p.divide(walk(n.a), walk(n.b)); break;
+        case ir::Op::Function: y = p.function(static_cast<PointwiseFunction>(n.index), walk(n.a)); break;
+        case ir::Op::Power: y = p.power(walk(n.a), n.value); break;
+        case ir::Op::Binary: y = p.binary(static_cast<PointwiseBinary>(n.index), walk(n.a), walk(n.b)); break;
+        default: break;
+        }
+        memo[x] = y;
+        return y;
+    };
+    return walk(r);
+}
+
+} // namespace
+
+TEST(IR, TangentAndAdjointStatementsMatchTheGraphDerivatives)
+{
+    // One fused statement of two arguments with every built-in function and
+    // binary operation (on 0-forms and, with measures, on top forms):
+    // its tangent statements against the node-by-node tangent operator, its
+    // adjoint statements in each argument against the adjoint operator.
+    for (int n = 1; n <= 3; ++n)
+        for (const bool periodic : {true, false})
+            for (const int degree : {0, n}) {
+                const std::string what = std::to_string(n) + "D, " + (periodic ? "periodic" : "bounded") + ", degree " +
+                                         std::to_string(degree);
+                const auto M = test::make_box_manifold(n, {6, 6, 6}, {1.0, 0.7, 1.3}, {periodic, periodic, periodic},
+                                                       GridMapping::straight_on_primal(), 1);
+                const auto V = M->space(degree, Orientation::Straight);
+                const Expr a = Expr::argument(V, "a"), b = Expr::argument(V, "b");
+                using namespace pointwise;
+                const Expr e = exp(a) * sin(b) + log(a) * sqrt(b) - cos(a) / b + tan(0.3 * a) + atan(b) * tanh(a) +
+                               sinh(0.5 * a) * cosh(0.5 * b) + abs(a - b) + asin(0.5 * a) - acos(0.4 * b) +
+                               pow(a, 2.0) + pow(b, 3.0) * pow(a, -1.5) + pow(a, b) + atan2(a, b) +
+                               min(a, b) * max(a, b) + sign(a - b) * step(b);
+                const auto G = ComposedOperator::create(e, {a, b}, "chain");
+                ir::Program p = ir::lower(*G);
+                // The output's statements with every step inlined: one expression of a and b.
+                for (const auto& st : p.steps()) ASSERT_TRUE(st.lowered) << what << "\n" << p.print();
+                std::vector<ir::Statement> fwd = p.steps().back().statements;
+                for (auto& st : fwd) st.value = inlined(p, st.value);
+                int xa = -1, xb = -1;
+                for (int f = 0; f < static_cast<int>(p.fields().size()); ++f) {
+                    if (p.field(f).role != ir::Role::Argument) continue;
+                    (p.field(f).argument == 0 ? xa : xb) = f;
+                }
+                ASSERT_GE(xa, 0);
+                ASSERT_GE(xb, 0);
+                const int va = p.add_form_field(ir::Role::Argument, V, 2, -1, "direction of a");
+                const int vb = p.add_form_field(ir::Role::Argument, V, 3, -1, "direction of b");
+                const int w = p.add_form_field(ir::Role::Argument, V, 4, -1, "covector");
+                std::vector<int> ins{xa, xb, va, vb};
+                add_lowered_step(p, V, ins, 100, [&](int o) {
+                    return ir::tangent_statements(p, fwd, o, [&](const ir::Access& acc) {
+                        if (acc.field == xa) return p.read(va, acc.stratum, acc.component, acc.offset);
+                        if (acc.field == xb) return p.read(vb, acc.stratum, acc.component, acc.offset);
+                        return ir::Ref(-1);
+                    });
+                });
+                const std::vector<int> adj{xa, xb, w};
+                for (const int x : {xa, xb})
+                    add_lowered_step(p, V, adj, 101 + x,
+                                     [&](int o) { return ir::adjoint_statements(p, fwd, x, w, o); });
+                const Form x0 = positive_form(V), x1 = positive_form(V);
+                const Form v0 = test::random_form(V), v1 = test::random_form(V), wf = test::random_form(V);
+                Form y = V->zeros(), t = V->zeros(), z0 = V->zeros(), z1 = V->zeros();
+                ir::evaluate(p, {&x0, &x1, &v0, &v1, &wf}, {&y, &t, &z0, &z1});
+                // Against the node-by-node derivative operators.
+                Form tr = V->zeros(), zr0 = V->zeros(), zr1 = V->zeros();
+                G->tangent_operator({}, Linearization::Piecewise)->apply({&x0, &x1, &v0, &v1}, tr);
+                G->adjoint_operator({}, Linearization::Piecewise)
+                    ->apply(std::vector<const Form*>{&x0, &x1, &wf}, std::vector<Form*>{&zr0, &zr1});
+                auto expect_near = [&](const Form& got, const Form& ref, const char* which) {
+                    const Real scale = std::max<Real>(1, test::detail::full_norm(ref));
+                    EXPECT_LE(test::detail::full_norm(test::detail::full_diff(got, ref)), tol * scale)
+                        << what << ", " << which;
+                };
+                expect_near(t, tr, "tangent");
+                expect_near(z0, zr0, "adjoint in a");
+                expect_near(z1, zr1, "adjoint in b");
+            }
+}
+
+TEST(IR, GuardsAndStopGradientsPrintAndEvaluate)
+{
+    // inside(a0[x](p-x), a0[x](p-x)) on the vertices of a bounded 2D grid:
+    // zero on the vertices of the first column, where the edge p - x is
+    // beyond the wall; the value elsewhere. stop_gradient leaves the value
+    // and has tangent zero.
+    const auto M = test::make_box_manifold(2, {6, 6, 6}, {1.0, 0.7, 1.3}, {false, false, false},
+                                           GridMapping::straight_on_primal(), 1);
+    const auto V1 = M->space(1, Orientation::Straight);
+    const auto V0 = M->space(0, Orientation::Straight);
+    ir::Program p("guards", 2);
+    const int a = p.add_form_field(ir::Role::Argument, V1, 0, -1, "edges");
+    const ir::Ref r = p.read(a, 1u, 0, {-1, 0, 0});
+    const ir::Ref g = p.guard(r, a, 1u, {-1, 0, 0});
+    const ir::Ref sg = p.stop_gradient(p.multiply(g, g));
+    EXPECT_EQ(p.stop_gradient(sg), sg);
+    EXPECT_EQ(p.stop_gradient(p.constant(2)), p.constant(2));
+    EXPECT_EQ(p.print(g), "inside(a0[x](p-x), a0[x](p-x))");
+    EXPECT_EQ(p.print(sg), "stop_gradient(inside(a0[x](p-x), a0[x](p-x)) * inside(a0[x](p-x), a0[x](p-x)))");
+    EXPECT_EQ(ir::tangent(p, sg, [&](const ir::Access& acc) { return p.read(a, acc.stratum, 0, acc.offset); }), -1);
+    EXPECT_EQ(ir::shifted(p, g, {1, 0, 0}), p.guard(p.read(a, 1u, 0), a, 1u, {0, 0, 0}));
+    EXPECT_TRUE(ir::always_inside(2, 1u, 0u, {0, 0, 0}) == false); // the vertex at N has no edge x
+    EXPECT_TRUE(ir::always_inside(2, 0u, 1u, {0, 0, 0}));
+    EXPECT_TRUE(ir::always_inside(2, 0u, 1u, {1, 0, 0}));
+    EXPECT_FALSE(ir::always_inside(2, 0u, 0u, {1, 0, 0}));
+    add_lowered_step(p, V0, {a}, 1, [&](int o) { return std::vector<ir::Statement>{{o, 0u, 0, {}, p.add(g, sg)}}; });
+    const Form x = test::random_form(V1);
+    Form y = V0->zeros();
+    ir::evaluate(p, {&x}, {&y});
+    // The expected values from the global layout of the vertices.
+    DM dm = V0->dm();
+    DMStagStencil pos{};
+    PetscInt xs, ys, zs, nx, ny, nz;
+    DMStagGetCorners(dm, &xs, &ys, &zs, &nx, &ny, &nz, nullptr, nullptr, nullptr);
+    PetscInt N[3];
+    DMStagGetGlobalSizes(dm, &N[0], &N[1], &N[2]);
+    Vec xl, yl;
+    DMGetLocalVector(x.space().dm(), &xl);
+    DMGlobalToLocal(x.space().dm(), x.global_vec(), INSERT_VALUES, xl);
+    DMGetLocalVector(dm, &yl);
+    DMGlobalToLocal(dm, y.global_vec(), INSERT_VALUES, yl);
+    Real err = 0;
+    for (PetscInt j = ys; j < ys + ny + (ys + ny == N[1] ? 1 : 0); ++j)
+        for (PetscInt i = xs; i < xs + nx + (xs + nx == N[0] ? 1 : 0); ++i) {
+            Real expected = 0;
+            if (i >= 1) {
+                DMStagStencil e{};
+                e.i = i - 1;
+                e.j = j;
+                e.loc = DMSTAG_DOWN;
+                e.c = 0;
+                PetscScalar v;
+                DMStagVecGetValuesStencil(x.space().dm(), xl, 1, &e, &v);
+                expected = v + v * v;
+            }
+            pos.i = i;
+            pos.j = j;
+            pos.loc = DMSTAG_DOWN_LEFT;
+            pos.c = 0;
+            PetscScalar got;
+            DMStagVecGetValuesStencil(dm, yl, 1, &pos, &got);
+            err = std::max<Real>(err, std::abs(got - expected));
+        }
+    DMRestoreLocalVector(x.space().dm(), &xl);
+    DMRestoreLocalVector(dm, &yl);
+    EXPECT_LE(err, 1e-14);
 }

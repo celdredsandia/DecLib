@@ -229,6 +229,21 @@ operator: it can be applied, linearized, assembled and differentiated again.
    S = G.second_order_adjoint_operator()
    Tc = G.tangent_operator([c])
 
+The derivative operators evaluate as :math:`G` does
+(:cpp:struct:`declib::ComposedOptions`): with ``Evaluation::Compiled`` they
+run generated kernels too. The transposes of d, the diagonal stars and
+their inverses lower to their rows in gather form, and the local
+derivatives of lowered nonlinear nodes to the derivatives of their
+statements (see :doc:`../developer/stencil-representation`), so on a
+periodic grid a graph of those operators and pointwise maps has no node
+left to evaluate one at a time. Its
+:cpp:func:`~declib::ComposedOperator::apply_jacobian` and
+:cpp:func:`~declib::ComposedOperator::apply_jacobian_transpose` with
+``Linearization::Exact`` or ``Linearization::Piecewise`` then apply the
+compiled tangent and adjoint operators instead of the sweeps of the
+linearization (the values agree to round-off); the approximate rule keeps
+the sweeps.
+
 Second derivatives
 ------------------
 

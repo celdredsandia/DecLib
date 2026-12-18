@@ -116,18 +116,6 @@ bool on_grid(const Program& p, const SpacePtr& space)
     return dim == p.dimension();
 }
 
-bool lower_node(NodeBuilder& b, const ExprNode& n)
-{
-    switch (n.kind) {
-    case NodeKind::Linear: return n.linear->lower(b);
-    case NodeKind::Nonlinear: return n.nonlinear->lower(b);
-    case NodeKind::Combination: return lower_combination(b, n.coeffs);
-    case NodeKind::Pointwise: return lower_binary(b, n.binop, measures_of(n.space, n.on_values));
-    case NodeKind::Fused: return lower_fused(b, *n.fused);
-    default: return false;
-    }
-}
-
 std::string describe(const SpacePtr& space)
 {
     std::string s = to_string(space->type());
@@ -136,6 +124,19 @@ std::string describe(const SpacePtr& space)
 }
 
 } // namespace
+
+bool lower_node(NodeBuilder& b, const ExprNode& n)
+{
+    switch (n.kind) {
+    case NodeKind::Linear: return n.linear->lower(b);
+    case NodeKind::Nonlinear: return n.nonlinear->lower(b);
+    case NodeKind::Combination: return lower_combination(b, n.coeffs);
+    case NodeKind::Pointwise: return lower_binary(b, n.binop, measures_of(n.space, n.on_values));
+    case NodeKind::Fused: return lower_fused(b, *n.fused);
+    case NodeKind::Nary: return n.nary->lower(b);
+    default: return false;
+    }
+}
 
 bool lower_stencil(NodeBuilder& b, const detail::StencilOp& op, const std::string& scale_what)
 {

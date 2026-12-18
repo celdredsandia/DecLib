@@ -292,6 +292,10 @@ Implemented and tested on CPU (OpenMP backend):
   hand-written fused kernel on one thread. Kernels can be collected and
   linked into an application ahead of time (`DECLIB_KERNEL_COLLECT`,
   `declib_add_kernels()` in CMake), so it needs no compiler at run time.
+  The tangent, adjoint and second-order adjoint operators of a compiled
+  operator are compiled too: transposes lower to their rows in gather form
+  (no atomics) and local derivatives to the derivatives of the node's
+  statements, and the Jacobian products of a compiled operator run them.
 - Composed functionals (`ScalarExpr`, `ComposedFunctional`): scalar nodes
   (`pair`, `inner`, `integral`, `sum_of`, `max_of`, `min_of`, scalar
   arithmetic and functions) over composed operators, with gradients by

@@ -675,7 +675,11 @@ class ComposedOperator:
 
     def apply_jacobian(self, x: Form | MultiForm, v: Form | MultiForm, y: Form | MultiForm,
                        kind: Linearization = Linearization.EXACT) -> None:
-        """:math:`y = DG(x)\\, v` by a forward sweep (forms for one-argument operators, or multi-forms)."""
+        """:math:`y = DG(x)\\, v` by a forward sweep (forms for one-argument operators, or multi-forms).
+
+        With ``evaluation="compiled"`` and an exact or piecewise ``kind`` it applies the compiled
+        :meth:`tangent_operator` instead (see :cpp:func:`declib::ComposedOperator::apply_jacobian`).
+        """
         if isinstance(x, MultiForm):
             self._impl.apply_jacobian_multi(x._impl, v._impl, y._impl, kind.value)
             return

@@ -394,6 +394,17 @@ public:
 
     /// @brief The node \f$G(x_0, \dots)\f$. @throws TypeError for a wrong number or type of inputs.
     [[nodiscard]] Expr operator()(const std::vector<Expr>& inputs) const;
+
+    /// @cond INTERNAL
+    // Writes the statements of this operator for the stencil representation
+    // (src/ir/builder.hpp) into b; false when the operator has none and stays
+    // an opaque call.
+    [[nodiscard]] virtual bool lower(ir::NodeBuilder& b) const
+    {
+        (void)b;
+        return false;
+    }
+    /// @endcond
 };
 
 /// @brief Shared pointer to an immutable NaryOperator.
@@ -690,7 +701,7 @@ public:
      */
     [[nodiscard]] MultiOpPtr jacobian(const MultiForm& x, Linearization kind = Linearization::Exact) const;
 
-    /// @brief \f$y = DG(x)\, v\f$ by one forward sweep.
+    /// @brief \f$y = DG(x)\, v\f$ by one forward sweep (compiled evaluation: as the one-argument overload).
     void apply_jacobian(const MultiForm& x, const MultiForm& v, MultiForm& y,
                         Linearization kind = Linearization::Exact) const;
 
@@ -761,7 +772,14 @@ public:
     [[nodiscard]] OpPtr jacobian(const std::vector<const Form*>& x, int j,
                                  Linearization kind = Linearization::Exact) const;
 
-    /// @brief \f$y = DG(x)\, v\f$ by a forward sweep, for a one-argument operator.
+    /**
+     * @brief \f$y = DG(x)\, v\f$ by a forward sweep, for a one-argument operator.
+     *
+     * With Evaluation::Compiled and an exact or active-branch @p kind, the
+     * Jacobian products (this one and apply_jacobian_transpose()) apply
+     * tangent_operator() and adjoint_operator() instead, whose lowered nodes
+     * run as generated kernels; the values agree to round-off.
+     */
     void apply_jacobian(const Form& x, const Form& v, Form& y, Linearization kind = Linearization::Exact) const;
 
     /// @brief \f$z = DG(x)^T w\f$ by a reverse sweep, for a one-argument operator.
@@ -852,7 +870,10 @@ public:
      *
      * Its arguments are those of this operator followed by one direction per
      * leaf (in the leaf's space); its outputs are the tangents of the
-     * outputs. It agrees with apply_jacobian() to round-off.
+     * outputs. It agrees with apply_jacobian() to round-off. It is built
+     * with the ComposedOptions of this operator (and so evaluates the same
+     * way); with Evaluation::Compiled its transposed and local derivative
+     * nodes lower too.
      * @throws TypeError as tangent().
      */
     [[nodiscard]] ComposedPtr tangent_operator(const std::vector<Expr>& leaves = {},

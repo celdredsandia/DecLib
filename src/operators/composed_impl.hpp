@@ -92,6 +92,10 @@ struct ComposedOperator::Impl {
     // The linearizer of the sweeps (apply_jacobian(), apply_jacobian_transpose(),
     // apply_and_pullback()) by kind, kept with its workspace between calls.
     mutable std::map<Linearization, std::shared_ptr<void>> sweeps;
+    // Evaluation::Compiled: the derived operators that apply_jacobian()
+    // (which = 0) and apply_jacobian_transpose() (which = 1) run instead of
+    // the sweeps, by kind; null where they cannot be built.
+    mutable std::map<std::pair<int, Linearization>, std::shared_ptr<const ComposedOperator>> routed;
     // Evaluation::Compiled: the kernels, built at the first evaluation.
     Evaluation evaluation = Evaluation::PerNode;
     std::array<int, 2> row_tile{1, 1};

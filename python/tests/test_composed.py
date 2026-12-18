@@ -115,6 +115,39 @@ def test_compiled_evaluation():
     assert "groups: " in T.explain()
 
 
+def test_compiled_derivatives():
+    # The derivative operators of a compiled operator are compiled: on a
+    # periodic grid every node, the transposes of d and the stars included,
+    # runs as a generated kernel, with the node-by-node values; the Jacobian
+    # products run them.
+    M = manifold(2, 6)
+    V0 = M.space(0, dl.Orientation.STRAIGHT)
+    d0 = dl.ExteriorDerivative(V0)
+    s1 = dl.HodgeStar(d0.range)
+    d1 = dl.ExteriorDerivative(s1.range)
+    s2 = dl.HodgeStar(d1.range)
+    f = dl.Expr.argument(V0, "f")
+    out = s2(d1(s1(d0(f)))) + f ** 3.0 + pw.exp(f) * f
+    C = dl.ComposedOperator(out, [f], "compiled", evaluation="compiled")
+    R = dl.ComposedOperator(out, [f], "pernode", evaluation="pernode")
+    x, v, w = positive_form(V0, 4), random_form(V0, 5), random_form(V0, 6)
+    for name in ("tangent_operator", "adjoint_operator"):
+        Cd, Rd = getattr(C, name)(), getattr(R, name)()
+        assert Cd.evaluation == "compiled" and Rd.evaluation == "pernode"
+        second = v if name == "tangent_operator" else w
+        a, b = Cd(x, second), Rd(x, second)
+        assert max_diff(a, b) < 1e-12 * (1 + b.norm("max"))
+        text = Cd.explain()
+        assert "node by node" not in text, text
+    jc, jr = V0.zeros(), V0.zeros()
+    C.apply_jacobian(x, v, jc)
+    R.apply_jacobian(x, v, jr)
+    assert max_diff(jc, jr) < 1e-12 * (1 + jr.norm("max"))
+    C.apply_jacobian_transpose(x, w, jc)
+    R.apply_jacobian_transpose(x, w, jr)
+    assert max_diff(jc, jr) < 1e-12 * (1 + jr.norm("max"))
+
+
 def test_collected_kernels(tmp_path, monkeypatch):
     # With DECLIB_KERNEL_COLLECT set, a compiled operator writes the source of
     # its kernels there, for linking into the extension ahead of time.

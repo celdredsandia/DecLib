@@ -1,9 +1,11 @@
 #include "declib/operators/linear_operator.hpp"
 #include "declib/solvers/linear_solver.hpp"
 
+#include <functional>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -18,6 +20,7 @@
 #include "detail/diagonal.hpp"
 #include "detail/petsc.hpp"
 #include "ir/builder.hpp"
+#include "ir/derivative.hpp"
 #include "operators/frozen_extrusion.hpp"
 
 // ---------------------------------------------------------------- shell
@@ -677,6 +680,40 @@ public:
     std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
     {
         return detail::lower_operator(A_, c, y);
+    }
+    // The statements of A transposed in gather form (ir::adjoint_statements()):
+    // A lowered with this operator's output as its input and this operator's
+    // input as its output. Not for an A that reads or writes boundary data or
+    // exterior values, whose transpose carries the data parts.
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (b.inputs() != 1) return false;
+        if (A_->reads_boundary_data() || A_->reads_exterior_values() || A_->writes_boundary_data() ||
+            A_->writes_exterior_values())
+            return false;
+        ir::Program& p = b.program();
+        const int x = b.output(), w = b.input(0);
+        ir::NodeBuilder fb(p, {x}, w);
+        if (!A_->lower(fb)) return false;
+        const auto st = ir::adjoint_statements(p, fb.statements(), x, w, x);
+        // A linear A has derivatives that do not read its input.
+        std::string why;
+        if (!ir::reads_fit(p, st, why)) return false;
+        for (const auto& t : st) {
+            bool reads_x = false;
+            std::set<ir::Ref> seen;
+            std::function<void(ir::Ref)> walk = [&](ir::Ref r) {
+                if (!seen.insert(r).second) return;
+                const ir::Node& n = p.node(r);
+                if (n.op == ir::Op::Read && p.accesses()[static_cast<std::size_t>(n.index)].field == x) reads_x = true;
+                if (n.a >= 0) walk(n.a);
+                if (n.b >= 0) walk(n.b);
+            };
+            walk(t.value);
+            if (reads_x) return false;
+        }
+        for (const auto& t : st) b.assign(t.stratum, t.component, t.value);
+        return true;
     }
 
 private:

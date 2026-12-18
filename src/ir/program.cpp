@@ -163,6 +163,8 @@ Program& Program::operator=(Program&& o) noexcept
         index_ = std::move(o.index_);
         accesses_ = std::move(o.accesses_);
         access_index_ = std::move(o.access_index_);
+        guards_ = std::move(o.guards_);
+        guard_index_ = std::move(o.guard_index_);
         scalars_ = std::move(o.scalars_);
         steps_ = std::move(o.steps_);
         outputs_ = std::move(o.outputs_);
@@ -308,6 +310,23 @@ Ref Program::function(PointwiseFunction f, Ref a) { return intern(Node{Op::Funct
 
 Ref Program::power(Ref a, Scalar exponent) { return intern(Node{Op::Power, a, -1, 0, exponent}); }
 
+Ref Program::guard(Ref a, int field, unsigned stratum, Offset offset)
+{
+    const GuardSpec g{field, stratum, offset};
+    auto it = guard_index_.find(g);
+    if (it == guard_index_.end()) {
+        guards_.push_back(g);
+        it = guard_index_.emplace(g, static_cast<int>(guards_.size()) - 1).first;
+    }
+    return intern(Node{Op::Guard, a, -1, it->second, 0});
+}
+
+Ref Program::stop_gradient(Ref a)
+{
+    if (node(a).op == Op::Constant || node(a).op == Op::StopGradient) return a;
+    return intern(Node{Op::StopGradient, a, -1, 0, 0});
+}
+
 Ref Program::binary(PointwiseBinary op, Ref a, Ref b)
 {
     switch (op) {
@@ -369,6 +388,13 @@ std::string Program::print(Ref r, const std::map<Ref, std::string>& lets) const
         case Op::Function: s = std::string(function_text(n.index)) + "(" + text(n.a, 0) + ")"; break;
         case Op::Power: s = "pow(" + text(n.a, 0) + ", " + number(n.value) + ")"; break;
         case Op::Binary: s = std::string(binary_text(n.index)) + "(" + text(n.a, 0) + ", " + text(n.b, 0) + ")"; break;
+        case Op::Guard: {
+            const GuardSpec& g = guards_[static_cast<std::size_t>(n.index)];
+            s = "inside(" + field(g.field).name + "[" + stratum_name(g.stratum) + "](" + offset_text(g.offset) + "), " +
+                text(n.a, 0) + ")";
+            break;
+        }
+        case Op::StopGradient: s = "stop_gradient(" + text(n.a, 0) + ")"; break;
         }
         return precedence(n) < outer ? "(" + s + ")" : s;
     };

@@ -85,17 +85,36 @@ struct Access {
 };
 
 enum class Op : std::uint8_t {
-    Constant, // value
-    Scalar,   // run-time scalar `index`
-    Read,     // access `index`
-    Negate,   // -a
-    Add,      // a + b
-    Subtract, // a - b
-    Multiply, // a * b
-    Divide,   // a / b
-    Function, // PointwiseFunction `index` of a
-    Power,    // a^value, a constant exponent
-    Binary    // PointwiseBinary `index` (Power, Atan2, Min, Max) of a and b
+    Constant,    // value
+    Scalar,      // run-time scalar `index`
+    Read,        // access `index`
+    Negate,      // -a
+    Add,         // a + b
+    Subtract,    // a - b
+    Multiply,    // a * b
+    Divide,      // a / b
+    Function,    // PointwiseFunction `index` of a
+    Power,       // a^value, a constant exponent
+    Binary,      // PointwiseBinary `index` (Power, Atan2, Min, Max) of a and b
+    Guard,       // a where the point p + offset of guard `index` lies in the domain of its stratum, else 0
+    StopGradient // a, with derivative zero (the Approximate and Frozen rules)
+};
+
+// The condition of a Guard: the point p + offset is one of the elements of
+// `stratum` that a statement on that stratum writes (indices 0 to N - 1
+// along the axes the stratum extends along, 0 to N along the others) on
+// every non-periodic axis of the DMStag of `field`. Adjoint statements in
+// gather form read the forward statement's partial derivatives and
+// cotangent at p + offset, which must be a point the forward statement
+// wrote.
+struct GuardSpec {
+    int field = 0;
+    unsigned stratum = 0;
+    Offset offset{0, 0, 0};
+    bool operator<(const GuardSpec& o) const
+    {
+        return std::tie(field, stratum, offset) < std::tie(o.field, o.stratum, o.offset);
+    }
 };
 
 struct Node {
@@ -170,11 +189,16 @@ public:
     Ref function(PointwiseFunction f, Ref a);
     Ref power(Ref a, Scalar exponent);
     Ref binary(PointwiseBinary op, Ref a, Ref b);
+    // a where p + offset is in the domain of `stratum` of `field`'s grid (GuardSpec), else 0.
+    Ref guard(Ref a, int field, unsigned stratum, Offset offset);
+    // a, whose derivative is zero.
+    Ref stop_gradient(Ref a);
 
     [[nodiscard]] const std::vector<Node>& nodes() const noexcept { return nodes_; }
     [[nodiscard]] const Node& node(Ref r) const { return nodes_.at(static_cast<std::size_t>(r)); }
     [[nodiscard]] const std::vector<Access>& accesses() const noexcept { return accesses_; }
     [[nodiscard]] const std::vector<Scalar>& scalars() const noexcept { return scalars_; }
+    [[nodiscard]] const std::vector<GuardSpec>& guards() const noexcept { return guards_; }
 
     // ---- steps and outputs
     void add_step(Step s);
@@ -205,6 +229,8 @@ private:
     std::map<std::tuple<int, Ref, Ref, int, std::uint64_t>, Ref> index_;
     std::vector<Access> accesses_;
     std::map<Access, int> access_index_;
+    std::vector<GuardSpec> guards_;
+    std::map<GuardSpec, int> guard_index_;
     std::vector<Scalar> scalars_;
     std::vector<Step> steps_;
     std::vector<int> outputs_;
