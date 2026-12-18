@@ -280,6 +280,13 @@ public:
 
     /// @brief Name used in error messages.
     [[nodiscard]] virtual std::string name() const;
+
+    /// @cond INTERNAL
+    // Writes the statements of this product for the stencil representation
+    // (src/ir/builder.hpp; inputs a and b) into b; false when the product
+    // has none and stays an opaque call.
+    [[nodiscard]] virtual bool lower(ir::NodeBuilder&) const { return false; }
+    /// @endcond
 };
 
 /// @brief Shared pointer to an immutable BilinearOperator.

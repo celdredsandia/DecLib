@@ -25,9 +25,9 @@
 #include "declib/core/linked_kernels.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "detail/petsc.hpp"
-#include "forms/boundary_writer.hpp"
 #include "ir/build_config.hpp"
 #include "ir/emit.hpp"
+#include "ir/evaluate.hpp"
 
 namespace declib::ir {
 
@@ -381,11 +381,11 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
     for (const Statement* st : statements) {
         DM dm = fields[static_cast<std::size_t>(st->field)].dm;
         if (st->region.kind == Region::Kind::Outside) {
-            const auto l = stag::detail::local_layout(dm);
+            const auto b = outside_box(fields[static_cast<std::size_t>(st->field)]);
             DeclibBox db{};
             for (int i = 0; i < 3; ++i) {
-                db.lo[i] = l.g0[i];
-                db.hi[i] = l.g0[i] + l.gn[i];
+                db.lo[i] = b.lo[i];
+                db.hi[i] = b.hi[i];
             }
             boxes.push_back(db);
         } else {
@@ -413,13 +413,22 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
     }
     for (std::size_t o = 0; o < outs.size(); ++o) {
         if (dvec[o]) {
-            // Every copy of an outside cell holds its full value (gather form): no fold.
             DECLIB_PETSC(VecRestoreKokkosView(dvec[o], &dv[o]));
-            declib::detail::FormBoundaryWriter::mark_gathered(*outs[o].second);
         }
         DECLIB_PETSC(VecRestoreKokkosViewWrite(outs[o].second->global_vec(), &yv[o]));
     }
     for (auto& pv : views) DECLIB_PETSC(VecRestoreKokkosView(pv.first, &pv.second));
+    views.clear();
+    for (std::size_t o = 0; o < outs.size(); ++o) {
+        if (!dvec[o]) continue;
+        // Gather form: every copy of an outside cell holds its full value (no
+        // fold); faces: ghost copies and corners completed (ir::finish_data_part).
+        finish_data_part(fields[static_cast<std::size_t>(outs[o].first)], *outs[o].second, [&](int f) -> const Form* {
+            for (const auto& [g, x] : inputs)
+                if (g == f) return x;
+            return nullptr;
+        });
+    }
 }
 
 bool CompiledProgram::run(int node, const std::vector<const Form*>& x, Form& y) const

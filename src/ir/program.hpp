@@ -72,6 +72,13 @@ struct Field {
     Vec vec = nullptr;          // Coefficient: the values (a reference is held)
     bool local = false;         // Coefficient: vec is a ghosted local vector (else a global one)
     bool written_outside = false; // Value: its step writes its data (Region::Kind::Outside), no exterior values
+    // Value written outside (DataWrite): natural boundary data written on the
+    // face sites, the ghost copies and corners completed as
+    // FormBoundaryWriter::mark() does; kept only when `outside_always` or a
+    // field of `outside_triggers` (read by the step) carries natural data.
+    bool outside_faces = false;
+    bool outside_always = false;
+    std::vector<int> outside_triggers;
 };
 
 // A value at an offset from the element p: field[stratum, component](p + offset).
@@ -113,9 +120,10 @@ struct GuardSpec {
     int field = 0;
     unsigned stratum = 0;
     Offset offset{0, 0, 0};
+    unsigned axes = 7; // the axes checked (bit a); the others are left free
     bool operator<(const GuardSpec& o) const
     {
-        return std::tie(field, stratum, offset) < std::tie(o.field, o.stratum, o.offset);
+        return std::tie(field, stratum, offset, axes) < std::tie(o.field, o.stratum, o.offset, o.axes);
     }
 };
 
@@ -136,6 +144,21 @@ struct Region {
                 // local vector (natural boundary data, or the data part of a covector)
     };
     Kind kind = Kind::Owned;
+};
+
+// How a step writes the data part of its value (its statements on
+// Region::Kind::Outside). By default every copy of a cell outside the
+// domain in the ghosted box gets its full value (gather form; the data
+// part of a covector). With `faces`, the values are natural boundary data
+// on the face sites (one layer beyond one wall); afterwards the ghost
+// copies are exchanged and the corner cells derived from the faces
+// (FormBoundaryWriter::mark()), and the data are kept only when `always`
+// or one of the fields in `triggers` carries natural boundary data (else
+// they are cleared), as the node-by-node kernels do.
+struct DataWrite {
+    bool faces = false;
+    bool always = false;
+    std::vector<int> triggers;
 };
 
 // field[stratum, component](p) = value for p in region.
@@ -197,10 +220,14 @@ public:
     void set_exterior(int f, Exterior e) { fields_.at(static_cast<std::size_t>(f)).exterior = e; }
     // Marks a Value field whose step writes statements on Region::Kind::Outside: its data are natural
     // boundary data only (no exterior values), computed by the program.
-    void set_written_outside(int f)
+    void set_written_outside(int f, const DataWrite& w = {})
     {
-        fields_.at(static_cast<std::size_t>(f)).exterior = Exterior::Data;
-        fields_.at(static_cast<std::size_t>(f)).written_outside = true;
+        Field& fd = fields_.at(static_cast<std::size_t>(f));
+        fd.exterior = Exterior::Data;
+        fd.written_outside = true;
+        fd.outside_faces = w.faces;
+        fd.outside_always = w.always;
+        fd.outside_triggers = w.triggers;
     }
     void set_parameter_form(int f, const Form* form, bool fixed = false)
     {
@@ -221,8 +248,9 @@ public:
     Ref function(PointwiseFunction f, Ref a);
     Ref power(Ref a, Scalar exponent);
     Ref binary(PointwiseBinary op, Ref a, Ref b);
-    // a where p + offset is in the domain of `stratum` of `field`'s grid (GuardSpec), else 0.
-    Ref guard(Ref a, int field, unsigned stratum, Offset offset);
+    // a where p + offset is in the domain of `stratum` of `field`'s grid
+    // along the axes in `axes` (GuardSpec), else 0.
+    Ref guard(Ref a, int field, unsigned stratum, Offset offset, unsigned axes = 7);
     // a, whose derivative is zero.
     Ref stop_gradient(Ref a);
 

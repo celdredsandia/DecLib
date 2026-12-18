@@ -212,7 +212,7 @@ public:
             const GuardSpec& g = p_.guards()[static_cast<std::size_t>(n.index)];
             Offset t;
             for (std::size_t ax = 0; ax < 3; ++ax) t[ax] = shift[ax] + g.offset[ax];
-            const std::string cond = inside(g.field, g.stratum, t);
+            const std::string cond = inside(g.field, g.stratum, t, g.axes);
             if (!cond.empty()) ++guarded_;
             const std::string inner = value(n.a, shift);
             if (!cond.empty()) --guarded_;
@@ -259,7 +259,7 @@ private:
     // The condition that the point p + t of `stratum` of field f is in the
     // domain, on the non-periodic axes where it can be outside ("" if it
     // cannot be).
-    std::string inside(int f, unsigned stratum, const Offset& t) const
+    std::string inside(int f, unsigned stratum, const Offset& t, unsigned axes = 7) const
     {
         static const char* idx[3] = {"i", "j", "k"};
         const auto& per = l_.periodic[static_cast<std::size_t>(f)];
@@ -267,7 +267,7 @@ private:
         auto add = [&](const std::string& c) { g += (g.empty() ? "" : " && ") + c; };
         for (int ax = 0; ax < p_.dimension(); ++ax) {
             const std::size_t ua = static_cast<std::size_t>(ax);
-            if (per[ua]) continue;
+            if (per[ua] || !((axes >> ax) & 1u)) continue;
             const int off = t[ua];
             const int hi = (stratum >> ax) & 1u ? 1 : 0;     // valid up to N - hi
             const int reader = (reader_ >> ax) & 1u ? 1 : 0; // the box goes up to N - reader
@@ -329,7 +329,7 @@ void write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
         const Statement& st = *statements[t];
         const Field& out = p.field(st.field);
         if (st.region.kind == Region::Kind::Outside) {
-            // The data part: the cells of the ghosted box (a.box[t]) outside
+            // The data part: the cells of a.box[t] (ir::outside_box) outside
             // the domain, written into the ghosted local values o.data.
             const auto uf = static_cast<std::size_t>(st.field);
             const int slot = l.slots[uf].s[stag::detail::stratum_index(st.stratum, dim)][st.component];

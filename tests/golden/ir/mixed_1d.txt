@@ -4,7 +4,7 @@ fields
   q0: parameter of node 1, straight 0-form on the dual complex "-1.000000", strata x, outside the domain: data
   t2: value of node 2, straight 0-form on the dual complex, strata x, outside the domain: zero
   t3: value of node 3, straight 1-form on the dual complex, strata v, outside the domain: zero
-  t4: value of node 4, straight 1-form on the dual complex, strata v, outside the domain: data
+  t4: value of node 4, straight 1-form on the dual complex, strata v, outside the domain: zero
   t5: value of node 5, straight 1-form on the dual complex, strata v, outside the domain: zero
 scalars
   s0 = 3
@@ -14,7 +14,8 @@ steps
     t2[x](p) = a0[x](p) * exp(a0[x](p)) + s0 * a0[x](p) + q0[x](p)   for p in owned
   node 3 (d0): t3 = statements of a0
     t3[v](p) = a0[x](p) - a0[x](p-x)   for p in owned
-  node 4 (Wedge(cup)): t4 = opaque of a0 t3
+  node 4 (Wedge(cup)): t4 = statements of a0 t3
+    t4[v](p) = a0[x](p-x) * t3[v](p)   for p in owned
   node 5 (fused -): t5 = statements of t3 t4
     t5[v](p) = sin(t3[v](p)) - s1 * t4[v](p)   for p in owned
 outputs t2 t5

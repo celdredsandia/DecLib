@@ -80,7 +80,7 @@ def test_apply_and_structure():
 
 def test_compiled_evaluation():
     # Generated kernels (compiled once, then from the kernel cache) give the
-    # node-by-node values; the wedge stays node by node.
+    # node-by-node values; the cup product is lowered too.
     M = manifold(2, 6, stencil_width=3)
     V0 = M.space(0, dl.Orientation.STRAIGHT)
     V1 = M.space(1, dl.Orientation.STRAIGHT)
@@ -98,18 +98,16 @@ def test_compiled_evaluation():
     for a, b in zip(yc, yr):
         assert max_diff(a, b) < 1e-12 * (1 + b.norm("max"))
     text = C.explain()
-    assert "node by node (opaque)" in text
     summary = text[text.index("kernels: "):].splitlines()[0]
     assert "node by node" not in summary and not summary.startswith("kernels: 0 ")
     # d and the star are lowered through the handles that keep the Python
-    # operators alive; only the wedge is opaque.
-    assert text.count("node by node (opaque)") == 1
+    # operators alive, and the wedge: nothing is opaque.
+    assert "node by node (opaque)" not in text, text
     assert "(d0): kernel" in text or "d0): kernel" in text
     assert "kernels:" not in R.explain()
     with pytest.raises(ValueError):
         dl.ComposedOperator(outs[0], [f], evaluation="fast")
-    # One fused kernel for the star of d (the wedge's inputs are written),
-    # with tiles of rows.
+    # Groups of kernels, with tiles of rows.
     T = dl.ComposedOperator(outs, [f], "tiled", evaluation="compiled", row_tile=(2, 3))
     for a, b in zip(T(x), yr):
         assert max_diff(a, b) < 1e-12 * (1 + b.norm("max"))
@@ -169,6 +167,33 @@ def test_compiled_transposes_at_walls():
     assert abs(a.data_dot(b) - b.data_dot(b)) < 1e-12 * (1 + b.data_dot(b))
     text = C.explain()
     assert "for p outside the domain" in text and "node by node" not in text, text
+
+def test_compiled_cup_products_at_walls():
+    # The adjoint cup of a twisted and a straight form writes natural
+    # boundary data at walls when its twisted argument carries some;
+    # compiled, its rows on the extended boundary cells run as statements
+    # outside the domain, with the node-by-node values and data.
+    M = manifold(2, 6, dl.Boundary.NONE)
+    V0 = M.space(0, dl.Orientation.TWISTED)
+    V1 = M.space(1, dl.Orientation.STRAIGHT)
+    w = dl.Wedge(V0, V1, dl.AdjointCup())
+    f, g = dl.Expr.argument(V0, "f"), dl.Expr.argument(V1, "g")
+    C = dl.ComposedOperator(w(f, g), [f, g], "compiled", evaluation="compiled")
+    R = dl.ComposedOperator(w(f, g), [f, g], "pernode", evaluation="pernode")
+    x, y = random_form(V0, 8), random_form(V1, 9)
+    # Without natural data on the twisted argument the product has none either.
+    a, b = C(x, y), R(x, y)
+    assert not b.has_data and not a.has_data
+    assert max_diff(a, b) < 1e-12 * (1 + b.norm("max"))
+    x.set_boundary_values(random_form(V0.boundary_space(), 18))
+    a, b = C(x, y), R(x, y)
+    assert b.has_data and a.has_data
+    assert max_diff(a, b) < 1e-12 * (1 + b.norm("max"))
+    assert abs(a.data_dot(b) - b.data_dot(b)) < 1e-12 * (1 + b.data_dot(b))
+    assert abs(a.data_dot(a) - b.data_dot(b)) < 1e-12 * (1 + b.data_dot(b))
+    text = C.explain()
+    assert "for p outside the domain" in text and "node by node" not in text, text
+
 
 def test_compiled_assembly():
     # A compiled operator assembles its Jacobians with a generated kernel

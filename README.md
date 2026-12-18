@@ -279,7 +279,9 @@ Implemented and tested on CPU (OpenMP backend):
 - A stencil representation of composed operators (internal, `src/ir/`):
   graphs lower to programs of statements over the strata of the grid (d,
   the diagonal Hodge star, pointwise and value-wise maps, linear
-  combinations and fused chains; other nodes stay opaque calls), with a
+  combinations and fused chains, the cup products and fiber products with
+  the natural data they write at walls; other nodes stay opaque calls),
+  with a
   printed form and a host evaluator that the tests check against the
   node-by-node evaluation. With `ComposedOptions{Evaluation::Compiled}`
   (or `-declib_kernels compiled`) a composed operator runs generated
@@ -289,7 +291,8 @@ Implemented and tested on CPU (OpenMP backend):
   came from. Consecutive lowered nodes run as one kernel, recomputing the
   intermediate values they read instead of storing them, as far as the
   ghost layers allow; on 128³ cells `⋆d⋆d u + u³` runs within 1.2 times a
-  hand-written fused kernel on one thread. Kernels can be collected and
+  hand-written fused kernel on one thread, and the nonlinear diffusion
+  `⋆⁻¹d⋆((u u + 1) ⌣ d u)` within 1.4 times. Kernels can be collected and
   linked into an application ahead of time (`DECLIB_KERNEL_COLLECT`,
   `declib_add_kernels()` in CMake), so it needs no compiler at run time.
   The tangent, adjoint and second-order adjoint operators of a compiled

@@ -93,7 +93,15 @@ domain (the data part of a node), so the transposes of d on dual forms
 at walls write their data parts, the sums with data of derivative graphs
 and the essential-boundary projection lower, and the derivative graphs
 and Jacobians of adjoint graphs at walls are compiled and assembled by
-generated kernels. Not lowered yet: the boundary-space nodes
+generated kernels. 4b: the cup products (straight, adjoint, Whitney)
+and fiber products lower (guards on a subset of the axes where a term's
+range ends at a wall; the rows on extended boundary cells write the
+natural data of the result as faces, completed across ranks as
+`set_boundary_values()` does), and the operator B of the benchmark
+compiles to one kernel within 1.07 to 1.40 times the generated-style
+kernel. Still node by node: the derivatives of cups that read or write
+natural data (dual forms at walls), and frozen-argument wedges as linear
+nodes (`fix_left`/`fix_right`). Not lowered yet: the boundary-space nodes
 (`with_boundary_values`, `with_natural_values`, `impose_inflow`) and
 exterior values, which their consumers (the interior products, step 5)
 read.

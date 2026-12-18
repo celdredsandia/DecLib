@@ -325,9 +325,12 @@ Ref Program::function(PointwiseFunction f, Ref a) { return intern(Node{Op::Funct
 
 Ref Program::power(Ref a, Scalar exponent) { return intern(Node{Op::Power, a, -1, 0, exponent}); }
 
-Ref Program::guard(Ref a, int field, unsigned stratum, Offset offset)
+Ref Program::guard(Ref a, int field, unsigned stratum, Offset offset, unsigned axes)
 {
-    const GuardSpec g{field, stratum, offset};
+    // Only the axes of the grid count.
+    axes &= (1u << dim_) - 1u;
+    if (axes == 0) return a;
+    const GuardSpec g{field, stratum, offset, axes == (1u << dim_) - 1u ? 7u : axes};
     auto it = guard_index_.find(g);
     if (it == guard_index_.end()) {
         guards_.push_back(g);
@@ -418,7 +421,11 @@ std::string Program::print(Ref r, const std::map<Ref, std::string>& lets) const
         case Op::Binary: s = std::string(binary_text(n.index)) + "(" + text(n.a, 0) + ", " + text(n.b, 0) + ")"; break;
         case Op::Guard: {
             const GuardSpec& g = guards_[static_cast<std::size_t>(n.index)];
-            s = "inside(" + field(g.field).name + "[" + stratum_name(g.stratum) + "](" + offset_text(g.offset) + "), " +
+            std::string which;
+            if (g.axes != 7u)
+                for (int ax = 0; ax < 3; ++ax)
+                    if ((g.axes >> ax) & 1u) which += "xyz"[ax];
+            s = "inside" + (which.empty() ? std::string() : "_" + which) + "(" + field(g.field).name + "[" + stratum_name(g.stratum) + "](" + offset_text(g.offset) + "), " +
                 text(n.a, 0) + ")";
             break;
         }

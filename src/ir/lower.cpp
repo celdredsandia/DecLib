@@ -131,6 +131,7 @@ bool lower_node(NodeBuilder& b, const ExprNode& n)
 {
     switch (n.kind) {
     case NodeKind::Linear: return n.linear->lower(b);
+    case NodeKind::Bilinear: return n.bilinear->lower(b);
     case NodeKind::Nonlinear: return n.nonlinear->lower(b);
     case NodeKind::Combination: return lower_combination(b, n.coeffs);
     case NodeKind::Pointwise: return lower_binary(b, n.binop, measures_of(n.space, n.on_values));
@@ -300,7 +301,7 @@ Program lower(const ComposedOperator& op, bool keep_alive)
                 s.lowered = true;
                 s.statements = b.statements();
                 for (const auto& st : s.statements)
-                    if (st.region.kind == Region::Kind::Outside) p.set_written_outside(f);
+                    if (st.region.kind == Region::Kind::Outside) p.set_written_outside(f, b.data_write());
             }
         }
         // An opaque node's value is whatever its operator stores, data included.

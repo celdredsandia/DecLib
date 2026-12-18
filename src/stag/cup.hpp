@@ -10,6 +10,10 @@
 #include "declib/forms/form.hpp"
 #include "declib/stag/detail/layout.hpp"
 
+namespace declib::ir {
+class NodeBuilder;
+} // namespace declib::ir
+
 namespace declib::detail {
 
 // c(out_comp) += coef * a(a_slot, cell + a_off) * b(b_slot, cell + b_off),
@@ -37,6 +41,10 @@ struct CupRow {
     int out_slot[stag::detail::max_components] = {};
     std::vector<CupTerm> terms;
     stag::detail::Box box;
+    // Rows on extended boundary cells: the axis normal to their face and
+    // the side (the box is one layer beyond that wall, empty off it).
+    int site_axis = -1;
+    bool site_high = false;
     Kokkos::View<CupTerm*, MemSpace> dterms;
 };
 
@@ -78,6 +86,13 @@ public:
 
     // Matrix-free transpose of that matrix: x = A^T y.
     void apply_transpose(const Form& fixed, bool fixed_is_a, const Form& y, Form& x) const;
+
+    // The statements of apply() for the stencil representation (inputs a
+    // and b): the rows on owned cells, each term guarded where its range
+    // ends at a wall, and the rows on extended boundary cells as
+    // statements outside the domain (ir::DataWrite with faces). False when
+    // a term's range is not relative to the walls.
+    [[nodiscard]] bool lower(ir::NodeBuilder& b) const;
 
 private:
     void run(const std::vector<CupRow>& rows, Vec aloc, Vec bloc, Vec cloc) const;

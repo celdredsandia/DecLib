@@ -919,8 +919,11 @@ cores, so entries running side by side would share them.
    with every axis layout, on grids with unequal axes; covariant
    derivatives of fiber-rank-2 forms; fused chains, shared pointwise nodes
    and every built-in binary on 0- and :math:`n`-forms; value-wise maps on
-   every degree; an opaque wedge between lowered nodes, a parameter, and
-   an argument as an output. The tangent and gather-form adjoint
+   every degree; an opaque node (a test operator with no lowering) between
+   lowered nodes, a parameter, and an argument as an output. Cup products
+   of every kind (straight with straight, the adjoint cup in either order,
+   the Whitney cup) on every pair of degrees and both fiber products, in
+   1D–3D on every grid kind with both mappings, with no opaque step. The tangent and gather-form adjoint
    statements (``src/ir/derivative.hpp``) of one expression of two
    arguments with every built-in function and binary operation, on 0- and
    :math:`n`-forms in 1D–3D, periodic and bounded, against the
@@ -943,7 +946,7 @@ cores, so entries running side by side would share them.
    fused chains, binaries and value-wise maps on :math:`n`-forms, in 1D–3D
    with both grid mappings, periodic and bounded (shifted dual in 2D), with
    natural data, evaluated twice with other values; covariant derivatives
-   of fiber-rank-2 forms, an opaque wedge between kernels, a parameter
+   of fiber-rank-2 forms, an opaque node between kernels, a parameter
    whose values change between evaluations and an argument as an output;
    the default and the ``-declib_kernels`` option, kernels compiled into an
    empty cache and then loaded by a second operator, and a failing
@@ -972,7 +975,13 @@ cores, so entries running side by side would share them.
    and orientation in 1D–3D on bounded grids, plus, on primal-hosted forms,
    ``with_essential_values()`` and the essential-boundary projection of a
    value-wise map, every step a kernel and the data parts equal to the
-   node-by-node ones.
+   node-by-node ones. Cup and fiber products: every kind on every pair of
+   degrees in 1D–3D, periodic and bounded (both grid mappings in 2D),
+   every step a kernel, with the natural data they write at walls; the
+   operator B of the benchmark, :math:`\star^{-1} d \star ((u u + 1)
+   \smile d u)`, with its tangent and adjoint operators compiled where
+   its cups touch no data and its Jacobian assembled by a generated
+   kernel.
    Generated assembly: the matrices and transposes of :math:`Lu + 2u`
    (``as_linear()``), of :math:`(La)\,b` with either argument frozen, of the
    Jacobian of :math:`Lu + u^3 + e^u u` and of the Jacobian of its adjoint
@@ -1685,10 +1694,12 @@ frozen nodes, and Lie derivatives, Python callables and Python subclasses of
 ``LinearOperator`` and ``NonlinearOperator`` as nodes, and compiled
 evaluation (``evaluation="compiled"``) against node-by-node evaluation with
 ``explain()`` (this also checks that generated kernels load into the Python
-process, that d and the star built in Python are lowered, the
+process, that d, the star and the wedge built in Python are lowered, the
 ``row_tile`` option, the collection of kernels for linking, the compiled
 derivative operators and Jacobian products, the transpose of d on a
-dual-hosted form at walls with its data part, the generated assembly of a
+dual-hosted form at walls with its data part, the adjoint cup of a
+twisted and a straight form at walls, whose natural data follow those of
+its twisted argument, the generated assembly of a
 Jacobian and its transpose against the node-by-node matrices, and the
 gradient and Hessian action of a compiled functional).
 

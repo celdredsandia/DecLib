@@ -80,7 +80,7 @@ bool inline_values(Program& p, Ref r, Ref& out, std::string& why)
         case Op::Binary: y = p.binary(static_cast<PointwiseBinary>(n.index), walk(n.a), walk(n.b)); break;
         case Op::Guard: {
             const GuardSpec g = p.guards()[static_cast<std::size_t>(n.index)];
-            y = p.guard(walk(n.a), g.field, g.stratum, g.offset);
+            y = p.guard(walk(n.a), g.field, g.stratum, g.offset, g.axes);
             break;
         }
         case Op::StopGradient: y = p.stop_gradient(walk(n.a)); break;

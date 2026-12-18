@@ -51,11 +51,17 @@ public:
 
     [[nodiscard]] const std::vector<Statement>& statements() const noexcept { return statements_; }
 
+    // How the outside statements write the data part (DataWrite; gather
+    // form unless set).
+    void set_data_write(DataWrite w) { data_write_ = std::move(w); }
+    [[nodiscard]] const DataWrite& data_write() const noexcept { return data_write_; }
+
 private:
     Program& program_;
     std::vector<int> inputs_;
     int output_;
     std::vector<Statement> statements_;
+    DataWrite data_write_;
 };
 
 // The rows of a stencil engine operator (d, the diagonal Hodge star):

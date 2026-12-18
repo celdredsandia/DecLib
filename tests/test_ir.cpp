@@ -244,6 +244,26 @@ TEST(IR, PointwiseAndValueWiseOperationsMatch)
             }
 }
 
+namespace {
+
+// An operator without a lowering (a stand-in for the nodes that stay
+// opaque): another operator applied as it is.
+class NoLowering final : public LinearOperator {
+public:
+    explicit NoLowering(OpPtr A) : A_(std::move(A)) {}
+    const SpacePtr& domain() const noexcept override { return A_->domain(); }
+    const SpacePtr& range() const noexcept override { return A_->range(); }
+    void apply(const Form& x, Form& y) const override { A_->apply(x, y); }
+    void apply_transpose(const Form& y, Form& x) const override { A_->apply_transpose(y, x); }
+    Mat assemble(MatType type) const override { return A_->assemble(type); }
+    std::string name() const override { return "opaque " + A_->name(); }
+
+private:
+    OpPtr A_;
+};
+
+} // namespace
+
 TEST(IR, OpaqueNodesAndParametersJoinLoweredSteps)
 {
     for (int n = 1; n <= 3; ++n)
@@ -253,13 +273,13 @@ TEST(IR, OpaqueNodesAndParametersJoinLoweredSteps)
             const auto V0 = M->space(0, Orientation::Straight);
             const auto V1 = M->space(1, Orientation::Straight);
             const auto d0 = ExteriorDerivative::create(V0);
-            const auto w = Wedge::create(V0, V1, CupProduct::create());
+            const auto opaque = std::make_shared<const NoLowering>(identity(V1));
             const Form c = test::random_form(V1);
             const Expr f = Expr::argument(V0, "f"), q = Expr::parameter(c, "c");
-            // The wedge is opaque; the d before it and the combination after it are lowered.
-            const Expr e = (*w)(f, (*d0)(f)) + 2.0 * (*d0)(f)-q;
+            // An opaque node; the d before it and the combination after it are lowered.
+            const Expr e = (*opaque)((*d0)(f)) + 2.0 * (*d0)(f)-q;
             const Form x = test::random_form(V0);
-            expect_equivalent(ComposedOperator::create(e, {f}), {&x}, 1, what + ", wedge");
+            expect_equivalent(ComposedOperator::create(e, {f}), {&x}, 1, what + ", opaque node");
             // An argument as an output, next to a lowered one.
             expect_equivalent(ComposedOperator::create(std::vector<Expr>{f, (*d0)(f)}, {f}), {&x}, 0,
                               what + ", argument output");
@@ -281,7 +301,7 @@ TEST(IR, PrintedPrograms)
         expect_golden(ir::lower(*G), "laplacian_2d");
     }
     {
-        // A fused chain, a value-wise map and an opaque wedge on a bounded 1D grid with natural data.
+        // A fused chain, a value-wise map and a cup product on a bounded 1D grid with natural data.
         const auto M = test::make_manifold(1, 12, false, GridMapping::twisted_on_primal());
         const auto V0 = M->space(0, Orientation::Straight);
         const auto V1 = M->space(1, Orientation::Straight);
@@ -418,6 +438,67 @@ TEST(IR, TangentAndAdjointStatementsMatchTheGraphDerivatives)
                 expect_near(t, tr, "tangent");
                 expect_near(z0, zr0, "adjoint in a");
                 expect_near(z1, zr1, "adjoint in b");
+            }
+}
+
+TEST(IR, CupProductsMatchTheNodeByNodeEvaluation)
+{
+    // The cup products (straight with straight, both variants; the adjoint
+    // cup of a straight and a twisted form, in either order; the Whitney
+    // cup of two twisted forms) on every pair of degrees, and fiber
+    // products, lower with no opaque step: their rows on owned cells, each
+    // term guarded where its range ends at a wall, and at walls the rows on
+    // extended boundary cells (natural boundary data of the result) as
+    // statements outside the domain.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& g : test::grid_kinds)
+            for (const auto& m : mappings) {
+                if (n == 3 && test::is_shifted(g.layout)) continue;
+                const auto M = grid(n, g, m);
+                const std::string at = label(n, g, m, Orientation::Straight);
+                std::vector<Expr> args, outs;
+                std::vector<Form> forms;
+                std::map<std::pair<int, Orientation>, std::size_t> index;
+                auto arg = [&](int k, Orientation o) {
+                    auto [it, fresh] = index.try_emplace({k, o}, args.size());
+                    if (fresh) {
+                        const auto V = M->space(k, o);
+                        args.push_back(Expr::argument(V, "a" + std::to_string(args.size())));
+                        forms.push_back(argument_form(V, 0.1 * static_cast<Real>(args.size())));
+                    }
+                    return args[it->second];
+                };
+                const auto plain = CupProduct::create(CupProduct::Variant::Plain);
+                const auto sym = CupProduct::create(CupProduct::Variant::Symmetrized);
+                const auto adj = AdjointCup::create();
+                const auto whit = WhitneyCup::create();
+                for (int k = 0; k <= n; ++k)
+                    for (int l = 0; k + l <= n; ++l) {
+                        const auto S = Orientation::Straight, T = Orientation::Twisted;
+                        auto wedge = [&](Orientation oa, Orientation ob, std::shared_ptr<const WedgeScheme> s) {
+                            const Expr a = arg(k, oa), b = arg(l, ob);
+                            outs.push_back((*Wedge::create(a.space(), b.space(), std::move(s)))(a, b));
+                        };
+                        wedge(S, S, k + l == n ? sym : plain);
+                        wedge(S, T, adj);
+                        wedge(T, S, adj);
+                        wedge(T, T, whit);
+                    }
+                // Fiber products: a scalar 0-form times a vector 1-form, a dot product.
+                const auto V0v = M->space(0, Orientation::Straight, Bundle::trivial(3));
+                const auto V1v = M->space(1, Orientation::Straight, Bundle::trivial(3));
+                args.push_back(Expr::argument(V0v, "v0"));
+                forms.push_back(argument_form(V0v, 0.7));
+                args.push_back(Expr::argument(V1v, "v1"));
+                forms.push_back(argument_form(V1v, 0.8));
+                const Expr f0 = arg(0, Orientation::Straight);
+                const std::size_t nv = args.size();
+                outs.push_back((*Wedge::create(f0.space(), V1v, plain, FiberProduct::scale()))(f0, args[nv - 1]));
+                outs.push_back((*Wedge::create(V0v, V1v, plain, FiberProduct::dot()))(args[nv - 2], args[nv - 1]));
+                const auto G = ComposedOperator::create(outs, args, "cups");
+                std::vector<const Form*> x;
+                for (const auto& f : forms) x.push_back(&f);
+                expect_equivalent(G, x, 0, at + ", cups");
             }
 }
 

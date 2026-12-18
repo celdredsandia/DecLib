@@ -131,7 +131,7 @@ Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot)
             const Ref ta = walk(n.a);
             if (ta < 0) break;
             const GuardSpec g = p.guards()[static_cast<std::size_t>(n.index)];
-            d = p.guard(ta, g.field, g.stratum, g.offset);
+            d = p.guard(ta, g.field, g.stratum, g.offset, g.axes);
             break;
         }
         }
@@ -172,7 +172,7 @@ Ref shifted(Program& p, Ref r, const Offset& o)
         case Op::Binary: y = p.binary(static_cast<PointwiseBinary>(n.index), walk(n.a), walk(n.b)); break;
         case Op::Guard: {
             const GuardSpec g = p.guards()[static_cast<std::size_t>(n.index)];
-            y = p.guard(walk(n.a), g.field, g.stratum, plus(g.offset));
+            y = p.guard(walk(n.a), g.field, g.stratum, plus(g.offset), g.axes);
             break;
         }
         case Op::StopGradient: y = p.stop_gradient(walk(n.a)); break;
@@ -263,9 +263,10 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
 bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::string& why)
 {
     for (const auto& st : statements) {
-        std::set<std::pair<Ref, bool>> seen;
+        std::set<std::pair<Ref, unsigned>> seen;
         bool ok = true;
-        std::function<void(Ref, bool)> walk = [&](Ref x, bool guarded) {
+        // guarded: the axes along which a guard around x cuts the reads off at walls.
+        std::function<void(Ref, unsigned)> walk = [&](Ref x, unsigned guarded) {
             if (!ok || !seen.insert({x, guarded}).second) return;
             const Node& n = p.node(x);
             if (n.op == Op::Read) {
@@ -277,7 +278,7 @@ bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::
                     const std::size_t ua = static_cast<std::size_t>(ax);
                     const int off = a.offset[ua];
                     int need = std::abs(off);
-                    if (!per[ua] && !guarded) {
+                    if (!per[ua] && !((guarded >> ax) & 1u)) {
                         const int top = (st.stratum >> ax) & 1u ? 1 : 0;
                         need = std::max({need, -off, off - top + 1});
                     }
@@ -288,11 +289,12 @@ bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::
                     }
                 }
             }
-            const bool g = guarded || n.op == Op::Guard;
+            const unsigned g =
+                guarded | (n.op == Op::Guard ? p.guards()[static_cast<std::size_t>(n.index)].axes : 0u);
             if (n.a >= 0) walk(n.a, g);
             if (n.b >= 0) walk(n.b, g);
         };
-        walk(st.value, false);
+        walk(st.value, 0u);
         if (!ok) return false;
     }
     return true;
