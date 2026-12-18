@@ -712,8 +712,8 @@ public:
                 if (!seen.insert(r).second) return;
                 const ir::Node& n = p.node(r);
                 if (n.op == ir::Op::Read && p.accesses()[static_cast<std::size_t>(n.index)].field == x) reads_x = true;
-                if (n.a >= 0) walk(n.a);
-                if (n.b >= 0) walk(n.b);
+                for (ir::Ref c : ir::operands(n))
+                    if (c >= 0) walk(c);
             };
             walk(t.value);
             if (reads_x) return false;

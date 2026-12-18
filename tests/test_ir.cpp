@@ -721,6 +721,126 @@ TEST(IR, ScalingsByReductionsMatchTheNodeByNodeEvaluation)
         }
 }
 
+namespace {
+
+// The extrusion schemes of the pencil lowering (InteriorKernel::lower()), by
+// name: centered of orders 2, 4, 6, upwind, the WENO3 and WENO5 presets, the
+// WENO family (Jiang-Shu, Z, Z+ weights of orders 3, 5, 7, WENO-CU6), TENO 5,
+// 6, 8 (sharp and smooth cutoffs), the adaptive-order schemes, the smooth
+// upwind switches; velocity orders 2, 4 and 6; epsilons scaled by the domain
+// mean (a reduction) or fixed.
+std::vector<std::pair<std::string, ExtrusionOptions>> pencil_extrusions()
+{
+    std::vector<std::pair<std::string, ExtrusionOptions>> s;
+    auto add = [&](std::string name, ExtrusionOptions o) { s.emplace_back(std::move(name), o); };
+    for (const int c : {2, 4, 6}) {
+        ExtrusionOptions o;
+        o.centered_order = c;
+        o.velocity_order = c;
+        add("centered " + std::to_string(c), o);
+    }
+    {
+        ExtrusionOptions o;
+        o.reconstruction = Reconstruction::Upwind;
+        add("upwind", o);
+    }
+    for (const auto r : {Reconstruction::WENO3, Reconstruction::WENO5}) {
+        ExtrusionOptions o;
+        o.reconstruction = r;
+        o.velocity_order = 4;
+        add(r == Reconstruction::WENO3 ? "weno3" : "weno5", o);
+    }
+    for (const auto w : {WenoWeights::JiangShu, WenoWeights::Z, WenoWeights::ZPlus})
+        for (const int order : {3, 5, 7}) {
+            ExtrusionOptions o;
+            o.reconstruction = Reconstruction::WENO;
+            o.recon.order = order;
+            o.recon.weights = w;
+            o.velocity_order = order == 7 ? 6 : 2;
+            o.recon.epsilon_scale = order == 5 ? EpsilonScale::Fixed : EpsilonScale::DomainMean;
+            add("weno" + std::to_string(order) + (w == WenoWeights::Z ? "z" : w == WenoWeights::ZPlus ? "z+" : "js"), o);
+        }
+    {
+        ExtrusionOptions o;
+        o.reconstruction = Reconstruction::WENO;
+        o.recon.order = 6;
+        o.recon.weights = WenoWeights::CentralUpwind;
+        add("weno-cu6", o);
+    }
+    for (const int order : {5, 6, 8})
+        for (const auto cut : {TenoCutoff::Sharp, TenoCutoff::Smooth}) {
+            ExtrusionOptions o;
+            o.reconstruction = Reconstruction::TENO;
+            o.recon.order = order;
+            o.recon.teno_cutoff_kind = cut;
+            o.velocity_order = order == 5 ? 4 : 2;
+            add("teno" + std::to_string(order) + (cut == TenoCutoff::Smooth ? " smooth" : ""), o);
+        }
+    for (const auto a : {AdaptiveOrderScheme::WenoAO, AdaptiveOrderScheme::CentralWenoZ}) {
+        ExtrusionOptions o;
+        o.reconstruction = Reconstruction::AdaptiveOrder;
+        o.recon.adaptive = a;
+        add(a == AdaptiveOrderScheme::WenoAO ? "weno-ao" : "cweno-z", o);
+    }
+    for (const auto sw : {UpwindSwitch::Tanh, UpwindSwitch::Algebraic}) {
+        ExtrusionOptions o;
+        o.reconstruction = Reconstruction::WENO5;
+        o.upwind_switch = sw;
+        o.switch_width = 0.3;
+        add(sw == UpwindSwitch::Tanh ? "weno5 tanh" : "weno5 algebraic", o);
+    }
+    return s;
+}
+
+// A periodic box with room for the pencils' reach on 4 ranks.
+std::shared_ptr<const DiscreteManifold> extrusion_grid(int n)
+{
+    const PetscInt N = n == 1 ? 24 : n == 2 ? 10 : 8;
+    return test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {true, true, true},
+                                   GridMapping::straight_on_primal(), 4);
+}
+
+} // namespace
+
+TEST(IR, ExtrusionsMatchTheNodeByNodeEvaluation)
+{
+    // i_X alpha with every pencil scheme above, on every degree and
+    // orientation of alpha, with the flux of a twisted (n-1)-form as X (and
+    // a vector 0-form once), and a fiber of two components once, lowers with
+    // no opaque step and evaluates as the kernel does: the velocity samples,
+    // the densities and the reconstructions of the targets as expressions,
+    // the upwind side a selection, the domain-mean epsilon a reduction.
+    for (int n = 1; n <= 3; ++n) {
+        const auto M = extrusion_grid(n);
+        const auto XS = M->space(n - 1, Orientation::Twisted);
+        const Form X = argument_form(XS, 0.4);
+        for (const auto& [name, o] : pencil_extrusions()) {
+            if (n == 3 && (o.recon.order == 7 || o.recon.order == 8)) continue;
+            const auto scheme = ExtrusionScheme::create(o);
+            std::vector<Expr> args{Expr::argument(XS, "X")}, outs;
+            std::vector<Form> forms;
+            for (int k = 1; k <= n; ++k)
+                for (const Orientation or_ : orientations) {
+                    if (n == 3 && k == 2 && or_ == Orientation::Twisted) continue;
+                    const auto V = M->space(k, or_);
+                    args.push_back(Expr::argument(V, "a" + std::to_string(args.size())));
+                    forms.push_back(argument_form(V, 0.1 * static_cast<Real>(args.size())));
+                    outs.push_back((*InteriorProduct::create(XS, V, scheme))(args[0], args.back()));
+                }
+            if (name == "weno5") {
+                const auto Vb = M->space(n, Orientation::Twisted, Bundle::trivial(2));
+                args.push_back(Expr::argument(Vb, "b"));
+                forms.push_back(argument_form(Vb, 0.9));
+                outs.push_back((*InteriorProduct::create(XS, Vb, scheme))(args[0], args.back()));
+            }
+            const auto G = ComposedOperator::create(outs, args, "extrusions");
+            std::vector<const Form*> x{&X};
+            for (const auto& f : forms) x.push_back(&f);
+            expect_equivalent(G, x, 0, std::to_string(n) + "D, " + name);
+        }
+    }
+}
+
 TEST(IR, TransposesWriteTheirDataPartsOutsideTheDomain)
 {
     // d on a space of the dual complex reads the natural data of its

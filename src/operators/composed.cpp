@@ -3067,8 +3067,8 @@ public:
                 if (n.op == ir::Op::Read && f >= 0 && p.accesses()[static_cast<std::size_t>(n.index)].field == f)
                     found = true;
                 if (n.op == ir::Op::Scalar && f < 0 && reduced.count(n.index)) found = true;
-                if (n.a >= 0) walk(n.a);
-                if (n.b >= 0) walk(n.b);
+                for (ir::Ref c : ir::operands(n))
+                    if (c >= 0) walk(c);
             };
             walk(root);
             return found;
@@ -3137,6 +3137,7 @@ public:
         }
         std::string why;
         if (!ir::reads_fit(p, st, why)) return false;
+        if (ir::size(p, st) > ir::max_derivative_nodes) return false;
         for (const auto& r : b.reductions())
             if (!ir::reads_fit(p, r.terms, why)) return false;
         for (const auto& t : st) b.assign(t.stratum, t.component, t.value);

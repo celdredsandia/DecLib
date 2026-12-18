@@ -286,8 +286,10 @@ Implemented and tested on CPU (OpenMP backend):
   Phi, the kinetic energy and the mass flux as the rows of their
   host-assembled matrices, the density-weighted velocity on periodic
   grids, and forms scaled by pairs, inner products, integrals, sums,
-  maxima, minima and the numbers of a GlobalSpace as reductions; other
-  nodes stay opaque calls),
+  maxima, minima and the numbers of a GlobalSpace as reductions, and the
+  extrusion interior product with the pencil reconstructions on periodic
+  rectilinear grids, its branches as selects and the domain-mean WENO
+  epsilon as a reduction; other nodes stay opaque calls),
   with a
   printed form and a host evaluator that the tests check against the
   node-by-node evaluation. With `ComposedOptions{Evaluation::Compiled}`

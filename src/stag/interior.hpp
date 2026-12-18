@@ -25,6 +25,7 @@
 
 #include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include <petscdmstag.h>
@@ -35,6 +36,10 @@
 #include "declib/stag/axis_grid.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "stag/block_tables.hpp"
+
+namespace declib::ir {
+class NodeBuilder;
+} // namespace declib::ir
 
 namespace declib::detail {
 
@@ -675,6 +680,13 @@ public:
     void epsilon_gradient(const Form& a, int b, int c, Form& out) const;
     void epsilon_mask(int b, int c, Form& out) const;
     [[nodiscard]] int components() const noexcept { return grid_.ncomp; }
+
+    // i_X alpha as statements (src/ir): the velocity samples, the densities
+    // and the reconstruction of every target as expressions, the epsilon
+    // scaled by the domain mean as a reduction. Pencil stencils on periodic
+    // axes of rectilinear geometries, without limiters, mixing ratios or
+    // reference states; false (and why) elsewhere.
+    bool lower(ir::NodeBuilder& b, std::string& why) const;
 
 private:
     // The sums over the pairs of epsilon_pairs() (acc[b * mc + c]) and their number per axis (acc[3 * mc + b]).

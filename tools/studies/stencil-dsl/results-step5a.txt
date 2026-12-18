@@ -1,0 +1,26 @@
+# Derivative benchmark, the extrusion interior product after step 5a (stencil DSL)
+# Release build, one thread, one rank, development container, 2026-12-18.
+# benchmarks/derivative_benchmark -part ops -dim 2 -N 128 -reps 20 -only "i_X h"
+# (periodic, stencil width 3; X a twisted 1-form, h a twisted 2-form; the
+# derivative columns are multiples of each row's own evaluation time).
+# limited (MC) and MP5 stay node by node until 5b (the "comp" rows of those
+# two run the node's kernel).
+derivative benchmark: 2D, N = 128, 1 ranks, 20 reps
+Operators (times of derivatives as multiples of one evaluation)
+graph                              eval order 1   order 2    apply ms     tan     adj     soa     jvp     vjp  build ms    asm J  asm J ms asm adjJ
+i_X h centered                     node exact     exact        11.010    2.06    2.10    4.32    3.06    3.20      98.9      3.2     34.89     20.2
+i_X h centered                     comp exact     exact         0.093    1.37    1.95    2.81    1.23    1.91       8.5    156.4     14.47    269.7
+i_X h centered4                    node exact     exact        21.540    2.05    2.11    4.26    2.88    3.28     186.6      4.9    105.28    138.2
+i_X h centered4                    comp exact     exact         0.558    1.33    2.03    3.35    1.35    2.30      18.7     79.4     44.32    189.2
+i_X h upwind                       node piecewise piecewise    12.221    2.25    2.15    4.41    2.91    3.08     121.9      2.8     34.82     10.9
+i_X h upwind                       comp piecewise piecewise     0.163    1.00    1.29    2.28    1.06    1.26    7318.9     77.5     12.61    134.8
+i_X h WENO5-Z                      node piecewise piecewise    15.987    2.96    2.92   13.51    4.13    3.89     304.1      3.8     60.94    332.5
+i_X h WENO5-Z                      comp piecewise piecewise     0.857    3.09   35.99  194.86    3.05   42.50    8695.8     31.0     26.57   5464.5
+i_X h TENO5                        node piecewise piecewise    15.057    3.37    3.81   16.50    4.78    4.55     350.6      6.4     96.73    417.5
+i_X h TENO5                        comp piecewise piecewise     2.033    1.31   15.75   95.84    1.31   19.42    9132.2     14.1     28.70   2760.0
+i_X h limited (MC)                 node piecewise piecewise    13.457    4.89    4.58   22.26    5.68    5.24     404.9      5.3     70.98    211.9
+i_X h limited (MC)                 comp piecewise piecewise    14.830    3.89    4.04   21.62    3.92    4.22    3936.7      4.5     66.27    203.3
+i_X h MP5                          node approx    approx       16.845    2.21    1.94    1.82    3.29    3.02     100.0      2.5     42.76      2.4
+i_X h MP5                          comp approx    approx       13.557    2.34    2.40    2.45    4.20    5.30      94.2      3.7     50.31      3.0
+d i_X h WENO5-Z (X fixed)          node exact     exact        16.359    2.10    1.85    6.35    3.12    3.47     173.7      2.7     44.41    223.4
+d i_X h WENO5-Z (X fixed)          comp exact     exact         1.703    2.33   17.57   59.14    2.38   19.29    7032.9     10.2     17.32   2067.9

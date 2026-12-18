@@ -4,6 +4,7 @@
 #include "stag/interior.hpp"
 
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <bit>
 #include <cmath>
@@ -25,6 +26,9 @@
 #include "forms/boundary_writer.hpp"
 #include "stag/boundary.hpp"
 #include "stag/stencil.hpp"
+#include "ir/builder.hpp"
+#include "ir/derivative.hpp"
+#include "ir/program.hpp"
 
 namespace declib::detail {
 
@@ -149,6 +153,25 @@ KOKKOS_INLINE_FUNCTION Dual<N, T> exp(const Dual<N, T>& x)
     for (int k = 0; k < N; ++k) r.d[k] = r.v * x.d[k];
     return r;
 }
+// Comparisons of the reconstructions, written so that the lowering to
+// statements (LNum below) can turn them into selections: below(x, lim, yes,
+// no) is x < lim ? yes : no; positive(x, f, no) is x > 0 ? f() : no;
+// is_zero(x) whether x is known to be zero (the value, for numbers).
+template <class Num>
+KOKKOS_INLINE_FUNCTION Num below(const Num& x, const Num& lim, const Num& yes, const Num& no)
+{
+    return x < lim ? yes : no;
+}
+template <class Num, class F>
+KOKKOS_INLINE_FUNCTION Num positive(const Num& x, F&& f, const Num& no)
+{
+    return x > Num(0) ? f() : no;
+}
+template <class Num>
+KOKKOS_INLINE_FUNCTION bool is_zero(const Num& x)
+{
+    return x == Num(0);
+}
 KOKKOS_INLINE_FUNCTION Scalar tanh(Scalar x) { return Kokkos::tanh(x); }
 template <int N, class T>
 KOKKOS_INLINE_FUNCTION Dual<N, T> tanh(const Dual<N, T>& x)
@@ -159,6 +182,104 @@ KOKKOS_INLINE_FUNCTION Dual<N, T> tanh(const Dual<N, T>& x)
     for (int k = 0; k < N; ++k) r.d[k] = s * x.d[k];
     return r;
 }
+} // namespace ad
+
+// A number of the lowering to statements (InteriorKernel::lower()): an
+// expression of the scalar DAG of the program being built, so that the
+// reconstructions, written for any number type, write their statements.
+// Constants fold as the kernels compute them (the same double operations), and
+// the identities that are exact in floating point (x + 0, x 0, 0 / x) drop the
+// zero terms of the tables.
+struct LNum {
+    static thread_local ir::Program* prog;
+    ir::Ref r = -1;
+    LNum() : r(prog->constant(0)) {}
+    LNum(Scalar c) : r(prog->constant(c)) {} // NOLINT: implicit, so that constants mix in
+    static LNum of(ir::Ref x)
+    {
+        LNum n(0);
+        n.r = x;
+        return n;
+    }
+    [[nodiscard]] bool constant() const { return prog->node(r).op == ir::Op::Constant; }
+    [[nodiscard]] Scalar value() const { return prog->node(r).value; }
+    [[nodiscard]] bool is(Scalar c) const { return constant() && value() == c; }
+    friend LNum operator+(const LNum& a, const LNum& b)
+    {
+        if (a.constant() && b.constant()) return LNum(a.value() + b.value());
+        if (a.is(0)) return b;
+        if (b.is(0)) return a;
+        return of(prog->add(a.r, b.r));
+    }
+    friend LNum operator-(const LNum& a, const LNum& b)
+    {
+        if (a.constant() && b.constant()) return LNum(a.value() - b.value());
+        if (b.is(0)) return a;
+        if (a.is(0)) return of(prog->negate(b.r));
+        return of(prog->subtract(a.r, b.r));
+    }
+    friend LNum operator*(const LNum& a, const LNum& b)
+    {
+        if (a.constant() && b.constant()) return LNum(a.value() * b.value());
+        if (a.is(0) || b.is(0)) return LNum(0);
+        return of(prog->multiply(a.r, b.r));
+    }
+    friend LNum operator/(const LNum& a, const LNum& b)
+    {
+        if (a.constant() && b.constant()) return LNum(a.value() / b.value());
+        if (a.is(0)) return LNum(0);
+        return of(prog->divide(a.r, b.r));
+    }
+    friend LNum operator-(const LNum& a) { return a.constant() ? LNum(-a.value()) : of(prog->negate(a.r)); }
+    LNum& operator+=(const LNum& b) { return *this = *this + b; }
+    LNum& operator-=(const LNum& b) { return *this = *this - b; }
+    LNum& operator*=(const LNum& b) { return *this = *this * b; }
+    LNum& operator/=(const LNum& b) { return *this = *this / b; }
+};
+thread_local ir::Program* LNum::prog = nullptr;
+
+namespace ad {
+inline Scalar value(const LNum&) { throw Error("interior product: no value while lowering"); }
+inline LNum abs(const LNum& x)
+{
+    return x.constant() ? LNum(Kokkos::abs(x.value())) : LNum::of(LNum::prog->function(PointwiseFunction::Abs, x.r));
+}
+inline LNum min(const LNum& a, const LNum& b)
+{
+    if (a.constant() && b.constant()) return b.value() < a.value() ? b : a;
+    return LNum::of(LNum::prog->binary(PointwiseBinary::Min, a.r, b.r));
+}
+inline LNum max(const LNum& a, const LNum& b)
+{
+    if (a.constant() && b.constant()) return b.value() > a.value() ? b : a;
+    return LNum::of(LNum::prog->binary(PointwiseBinary::Max, a.r, b.r));
+}
+inline LNum pow(const LNum& x, Real e)
+{
+    return x.constant() ? LNum(Kokkos::pow(x.value(), Scalar(e))) : LNum::of(LNum::prog->power(x.r, Scalar(e)));
+}
+inline LNum exp(const LNum& x)
+{
+    return x.constant() ? LNum(Kokkos::exp(x.value())) : LNum::of(LNum::prog->function(PointwiseFunction::Exp, x.r));
+}
+inline LNum tanh(const LNum& x)
+{
+    return x.constant() ? LNum(Kokkos::tanh(x.value()))
+                        : LNum::of(LNum::prog->function(PointwiseFunction::Tanh, x.r));
+}
+// x >= 0 ? a : b, only the branch taken evaluated.
+inline LNum select(const LNum& x, const LNum& a, const LNum& b)
+{
+    if (x.constant()) return x.value() >= 0 ? a : b;
+    return LNum::of(LNum::prog->select(x.r, a.r, b.r));
+}
+inline LNum below(const LNum& x, const LNum& lim, const LNum& yes, const LNum& no) { return select(x - lim, no, yes); }
+template <class F>
+inline LNum positive(const LNum& x, F&& f, const LNum& no)
+{
+    return select(-x, no, f());
+}
+inline bool is_zero(const LNum& x) { return x.is(0); }
 } // namespace ad
 
 // Densities gathered for one target cell, component and direction (Num:
@@ -1006,15 +1127,15 @@ KOKKOS_INLINE_FUNCTION void recon_side_cand(const IxGrid& g, Num eps, const IxCe
         for (int k = 0; k < cs.nc; ++k) {
             const Num c = chi[k] / gs;
             Num delta;
-            if (!g.teno_smooth) delta = c < ct ? Num(0) : Num(1);
-            else delta = c > Num(0) ? Num(1) / (Num(1) + cs_pow(ct / c, g.teno_s)) : Num(0);
+            if (!g.teno_smooth) delta = ad::below(c, ct, Num(0), Num(1));
+            else delta = ad::positive(c, [&] { return Num(1) / (Num(1) + cs_pow(ct / c, g.teno_s)); }, Num(0));
             w[k] = Num(T.d[k]) * delta;
             sum += w[k];
         }
     }
     for (int k = 0; k < cs.nc; ++k) {
         const Num wk = w[k] / sum;
-        if (wk == Num(0)) continue;
+        if (ad::is_zero(wk)) continue;
         for (int q = 0; q < cs.r[k]; ++q) lam[S(cs.lo[k] + q)] += wk * T.C[k][q];
     }
 }
@@ -1372,6 +1493,9 @@ KOKKOS_INLINE_FUNCTION void recon_side_ao(const IxGrid& g, Num eps, const IxCell
 }
 
 template <class Num>
+KOKKOS_INLINE_FUNCTION void recon_side_presets(int kind, Num eps, const IxCellT<Num>& cell, bool right, Num* lam);
+
+template <class Num>
 KOKKOS_INLINE_FUNCTION void recon_side_values(const IxGrid& g, Num eps, const IxCellT<Num>& cell, bool right,
                                               Num* lam, const IxCellT<Num>* clip_cell = nullptr)
 {
@@ -1397,6 +1521,15 @@ KOKKOS_INLINE_FUNCTION void recon_side_values(const IxGrid& g, Num eps, const Ix
         recon_side_irregular(kind, eps, cell, right, lam, g.rt[cell.tab].side[right ? 1 : 0]);
         return;
     }
+    recon_side_presets(kind, eps, cell, right, lam);
+}
+
+// The presets on regular cells (recon_side_values()): Jiang and Shu's WENO5
+// and WENO3 with their literal formulas, their fallbacks near walls, and the
+// upwind cell.
+template <class Num>
+KOKKOS_INLINE_FUNCTION void recon_side_presets(int kind, Num eps, const IxCellT<Num>& cell, bool right, Num* lam)
+{
     const Num* v = cell.v;
     const unsigned valid = cell.valid, ext = cell.ext;
     for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
@@ -8678,6 +8811,231 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
                           std::move(physical_ma));
     if (indicator_table) kernel.set_indicator_table(std::move(indicator_table));
     return kernel;
+}
+
+
+// ---------------------------------------------------------------- lowering to statements
+
+namespace {
+
+// Sets LNum::prog for the lowering and clears it after.
+struct LoweringProgram {
+    explicit LoweringProgram(ir::Program& p) { LNum::prog = &p; }
+    ~LoweringProgram() { LNum::prog = nullptr; }
+    LoweringProgram(const LoweringProgram&) = delete;
+    LoweringProgram& operator=(const LoweringProgram&) = delete;
+};
+
+// The component c whose slot in stratum `axes` of dm is `slot` (-1 if none).
+int component_of_slot(DM dm, int n, unsigned axes, int slot)
+{
+    const auto sl = stag::detail::slots_of(dm, n);
+    const int st = stag::detail::stratum_index(axes, n);
+    for (int c = 0; c < stag::detail::max_components; ++c)
+        if (sl.s[st][c] == slot) return c;
+    return -1;
+}
+
+} // namespace
+
+bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
+{
+    auto refuse = [&](const std::string& w) {
+        why = w;
+        return false;
+    };
+    if (b.inputs() != 2) return refuse("needs the vector field and the form");
+    const IxGrid& g0 = grid_;
+    const int n = g0.n;
+    if (g0.block) return refuse("block stencils are not lowered yet");
+    if (g0.convert != 0 || owned_mx_ || owned_ma_ || jinv_ || ind_ || g0.ind_phys)
+        return refuse("mapped geometries are not lowered yet");
+    if (g0.irregular) return refuse("axes with irregular boundary cells are not lowered yet");
+    for (int a = 0; a < n; ++a)
+        if (!g0.periodic[a]) return refuse("walls (exterior values, boundary closures) are not lowered yet");
+    if (g0.kind == ReconLimited || g0.kind == ReconMP5 || g0.kind == ReconPPM || g0.mp || g0.bvd)
+        return refuse("limited reconstructions are not lowered yet");
+    if (g0.bound != BoundNone || g0.ratio != RatioNone || carrier_ || reference_.kind != RefNone)
+        return refuse("face bounds, mixing ratios and reference states are not lowered yet");
+    if (g0.teno_adaptive) return refuse("the adaptive TENO cutoff is not lowered yet");
+    if (g0.derivative) return refuse("derivative modes are not lowered");
+
+    IxGrid g = g0;
+    bind_tables(g, true);
+    ir::Program& p = b.program();
+    const LoweringProgram scope(p);
+    const int fx = b.input(0), fa = b.input(1), out = b.output();
+    if (b.field(fx).dm != xdm_ || b.field(fa).dm != adm_ || b.field(out).dm != tdm_)
+        return refuse("the fields are not on the kernel's grids");
+    DM mxdm = nullptr, madm = nullptr, mtdm = nullptr;
+    DECLIB_PETSC(VecGetDM(mx_, &mxdm));
+    DECLIB_PETSC(VecGetDM(ma_, &madm));
+    DECLIB_PETSC(VecGetDM(mt_, &mtdm));
+    if (!mxdm || !madm || !mtdm) return refuse("the measures have no grid");
+    const int cmx = p.add_coefficient(mx_, mxdm, true, "measures of the cells of the vector field");
+    const int cma = p.add_coefficient(ma_, madm, true, "measures of the cells of the form");
+    const int cmt = p.add_coefficient(mt_, mtdm, true, "measures of the cells of the result");
+    auto off = [](const int* o) { return ir::Offset{o[0], o[1], o[2]}; };
+
+    // The epsilon along b of fiber component c (the WENO family and presets):
+    // eps * s + floor, s the domain mean of the squared differences of
+    // neighbouring densities along b (a reduction), or 1 with a fixed epsilon.
+    const bool reads_eps = g.kind >= ReconWeno3;
+    std::map<std::pair<int, int>, LNum> eps_of;
+    auto epsilon = [&](int bb, int c) -> LNum {
+        if (auto it = eps_of.find({bb, c}); it != eps_of.end()) return it->second;
+        LNum e;
+        if (g.eps_fixed) {
+            e = LNum(g.eps * Scalar(1) + eps_floor);
+        } else {
+            ir::Reduction red;
+            red.op = ir::Reduce::Sum;
+            const ir::Ref sref = p.reduced_scalar();
+            red.scalar = p.node(sref).index;
+            Real cnt = 0;
+            for (const auto& gr : groups_)
+                for (int dd = 0; dd < gr.ndir; ++dd) {
+                    const IxDir& d = gr.dirs[dd];
+                    if (d.b != bb) continue;
+                    int q[3] = {0, 0, 0};
+                    ++q[bb];
+                    const ir::Ref ap = p.read(fa, d.a_mask, c), aq = p.read(fa, d.a_mask, c, off(q));
+                    const LNum ip = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0));
+                    const LNum iq = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(q)));
+                    const LNum diff = LNum::of(aq) * iq - LNum::of(ap) * ip;
+                    red.terms.push_back(ir::Statement{fa, d.a_mask, c, {}, (diff * diff).r});
+                    Real cells = 1;
+                    for (int a = 0; a < n; ++a) cells *= Real(g.N[a]);
+                    cnt += cells;
+                }
+            b.reduce(std::move(red));
+            const LNum scale = cnt > 0 ? LNum::of(sref) / LNum(Scalar(cnt)) : LNum(0);
+            e = LNum(g.eps) * scale + LNum(eps_floor);
+        }
+        eps_of.emplace(std::make_pair(bb, c), e);
+        return e;
+    };
+
+    // u^b at the target t of the velocity interpolation of order index `top`
+    // (velocity_points() away from walls): sum of w / |cell| X over the
+    // tensor product of the axes' stencils.
+    auto velocity_at = [&](const IxDir& d, const int* t, int top) {
+        if (top < 0 || top > g.vel_order) top = g.vel_order;
+        const int comp = component_of_slot(xdm_, n, d.x_mask, d.x_slot);
+        int slo[3], scnt[3];
+        Scalar wa[3][ix_vel_pts];
+        for (int a = 0; a < 3; ++a) {
+            const IxAxis& s = d.vel[a];
+            const int o = a < g.n ? top : 0;
+            slo[a] = s.lo[o];
+            scnt[a] = s.cnt[o];
+            for (int q = 0; q < scnt[a]; ++q) wa[a][q] = s.w[o][q];
+        }
+        LNum u = 0;
+        for (int q2 = 0; q2 < scnt[2]; ++q2)
+            for (int q1 = 0; q1 < scnt[1]; ++q1)
+                for (int q0 = 0; q0 < scnt[0]; ++q0) {
+                    const int jdx[3] = {t[0] + slo[0] + q0, t[1] + slo[1] + q1, t[2] + slo[2] + q2};
+                    const Scalar w = d.rep_sign * wa[0][q0] * wa[1][q1] * wa[2][q2];
+                    if (w == Scalar(0)) continue;
+                    const LNum cx = LNum(w) / LNum::of(p.read(cmx, d.x_mask, 0, off(jdx)));
+                    u += cx * LNum::of(p.read(fx, d.x_mask, comp, off(jdx)));
+                }
+        return u;
+    };
+
+    // The face value at target t along d of component c, upwind for u.
+    auto face_value = [&](const IxDir& d, int c, const int* t, const LNum& u) {
+        IxCellT<LNum> cell;
+        cell.axis = d.b;
+        cell.valid = 0;
+        cell.ext = 0;
+        cell.irregular = 0;
+        for (int m = g.slot_lo; m <= g.slot_hi; ++m) {
+            int jdx[3] = {t[0], t[1], t[2]};
+            jdx[d.b] += d.left_off + m - ix_left;
+            const LNum inv = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jdx)));
+            cell.v[m] = LNum::of(p.read(fa, d.a_mask, c, off(jdx))) * inv;
+            cell.valid |= 1u << m;
+        }
+        auto dot = [&](const LNum* lam) {
+            LNum s = 0;
+            for (int m = 0; m < ix_slots; ++m) s += lam[m] * cell.v[m];
+            return s;
+        };
+        if (g.kind == ReconCentered) {
+            LNum lam[ix_slots];
+            if (!(g.order >= 4 && recon_centered_high(g, cell, lam))) {
+                for (auto& l : lam) l = 0;
+                lam[ix_left] = lam[ix_right] = LNum(0.5);
+            }
+            return dot(lam);
+        }
+        const LNum eps = reads_eps ? epsilon(d.b, c) : LNum(0);
+        auto side = [&](bool right, LNum* lam) {
+            if (g.ao != AoNone) recon_side_ao(g, eps, cell, right, lam);
+            else if (g.cset != CandNone) recon_side_cand(g, eps, cell, right, lam);
+            else if (g.kind == ReconWeno) recon_side_weno(g, eps, cell, right, lam);
+            else recon_side_presets(g.kind, eps, cell, right, lam);
+        };
+        LNum ll[ix_slots], lr[ix_slots];
+        side(false, ll);
+        side(true, lr);
+        if (g.upwind_switch == UpwindSign) return ad::select(u, dot(ll), dot(lr));
+        const Real delta = g.switch_width;
+        LNum th;
+        if (g.upwind_switch == UpwindTanh) {
+            th = LNum(0.5) * (LNum(1) + ad::tanh(u / LNum(delta)));
+        } else {
+            const LNum r = u * u + LNum(delta * delta);
+            th = LNum(0.5) * (LNum(1) + u / LNum::of(p.function(PointwiseFunction::Sqrt, r.r)));
+        }
+        LNum lam[ix_slots];
+        for (int m = 0; m < ix_slots; ++m) lam[m] = th * ll[m] + (LNum(1) - th) * lr[m];
+        return dot(lam);
+    };
+
+    for (const auto& gr : groups_) {
+        const int origin[3] = {0, 0, 0};
+        for (int c = 0; c < g.ncomp; ++c) {
+            LNum acc = 0;
+            for (int dd = 0; dd < gr.ndir; ++dd) {
+                const IxDir& d = gr.dirs[dd];
+                // The plan of make_plan() away from walls: its layout and the
+                // coefficients C of the velocity samples (no limiter).
+                IxPlan P;
+                IxTerms T;
+                bool split = false;
+                plan_layout(g, gr, origin, P, T, split);
+                auto ucor = [split](int r) { return split ? r + 1 : r; };
+                LNum u[ix_plan_max];
+                for (int qv = 0; qv < P.nu; ++qv) u[qv] = velocity_at(d, P.uq[qv], P.uo[qv]);
+                for (int a = 0; a < P.nu; ++a)
+                    for (int r = 0; r < P.n; ++r) P.C[a][r] = 0;
+                P.C[0][0] = 1;
+                for (int t = 0; t < T.nt; ++t) {
+                    const Scalar k = Scalar(1) * T.c[t];
+                    for (int q = 0; q < P.n; ++q) {
+                        if (T.Lu[t][q] == Scalar(0)) continue;
+                        for (int r = 0; r < P.n; ++r)
+                            if (T.La[t][r] != Scalar(0)) P.C[ucor(q)][r] += k * T.Lu[t][q] * T.La[t][r];
+                    }
+                }
+                LNum val = 0;
+                for (int r = 0; r < P.n; ++r) {
+                    LNum coef = 0;
+                    for (int q = 0; q < P.nu; ++q) coef += LNum(P.C[q][r]) * u[q];
+                    if (coef.is(0)) continue;
+                    const LNum& ur = r == 0 ? u[0] : u[ucor(r)];
+                    val += coef * face_value(d, c, P.q[r], ur);
+                }
+                const LNum tm = LNum::of(p.read(cmt, gr.dst_axes, 0));
+                acc += LNum(d.sign) * tm * val;
+            }
+            b.assign(gr.dst_axes, c, acc.r);
+        }
+    }
+    return ir::reads_fit(p, b.statements(), why);
 }
 
 } // namespace declib::detail

@@ -84,7 +84,7 @@ Reaches reach_of(const Program& p, Ref root, unsigned stratum, const MemberReach
                 merge(out, a.field, s);
             }
         }
-        for (Ref c : {n.a, n.b})
+        for (Ref c : operands(n))
             if (c >= 0)
                 for (const auto& [f, rr] : walk(c)) merge(out, f, rr);
         return memo.emplace(r, std::move(out)).first->second;

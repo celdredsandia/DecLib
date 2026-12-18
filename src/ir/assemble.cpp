@@ -85,6 +85,7 @@ bool inline_values(Program& p, Ref r, Ref& out, std::string& why)
             break;
         }
         case Op::StopGradient: y = p.stop_gradient(walk(n.a)); break;
+        case Op::Select: y = p.select(walk(n.index), walk(n.a), walk(n.b)); break;
         }
         memo[x] = y;
         return y;
@@ -177,8 +178,8 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build(const Composed
                 const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
                 if (a.field == xf) reads.insert(a);
             }
-            if (n.a >= 0) walk(n.a);
-            if (n.b >= 0) walk(n.b);
+            for (Ref c : operands(n))
+                if (c >= 0) walk(c);
         };
         walk(e);
         for (const Access& a : reads) {

@@ -137,6 +137,13 @@ Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot, con
             d = p.guard(ta, g.field, g.stratum, g.offset, g.axes);
             break;
         }
+        case Op::Select: {
+            // The derivative of the branch taken (the condition is piecewise constant).
+            const Ref ta = walk(n.a), tb = walk(n.b);
+            if (ta < 0 && tb < 0) break;
+            d = p.select(n.index, ta < 0 ? p.constant(0) : ta, tb < 0 ? p.constant(0) : tb);
+            break;
+        }
         }
         memo[x] = d;
         return d;
@@ -179,6 +186,7 @@ Ref shifted(Program& p, Ref r, const Offset& o)
             break;
         }
         case Op::StopGradient: y = p.stop_gradient(walk(n.a)); break;
+        case Op::Select: y = p.select(walk(n.index), walk(n.a), walk(n.b)); break;
         case Op::Table: {
             const TableAccess a = p.table_accesses()[static_cast<std::size_t>(n.index)];
             const int axis = p.tables()[static_cast<std::size_t>(a.table)].axis;
@@ -236,8 +244,8 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                 const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
                 if (a.field == wrt) reads.insert(a);
             }
-            if (n.a >= 0) walk(n.a);
-            if (n.b >= 0) walk(n.b);
+            for (Ref c : operands(n))
+                if (c >= 0) walk(c);
         };
         walk(st.value);
         for (const Access& a : reads) {
@@ -292,6 +300,23 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
     return gather(p, forward, wrt, out, false, cot, -1);
 }
 
+std::size_t size(const Program& p, const std::vector<Statement>& statements)
+{
+    std::vector<char> seen(p.nodes().size(), 0);
+    std::vector<Ref> stack;
+    std::size_t n = 0;
+    for (const auto& st : statements) stack.push_back(st.value);
+    while (!stack.empty()) {
+        const Ref r = stack.back();
+        stack.pop_back();
+        if (r < 0 || seen[static_cast<std::size_t>(r)]) continue;
+        seen[static_cast<std::size_t>(r)] = 1;
+        ++n;
+        for (Ref c : operands(p.node(r))) stack.push_back(c);
+    }
+    return n;
+}
+
 bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::string& why)
 {
     for (const auto& st : statements) {
@@ -323,8 +348,8 @@ bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::
             }
             const unsigned g =
                 guarded | (n.op == Op::Guard ? p.guards()[static_cast<std::size_t>(n.index)].axes : 0u);
-            if (n.a >= 0) walk(n.a, g);
-            if (n.b >= 0) walk(n.b, g);
+            for (Ref c : operands(n))
+                if (c >= 0) walk(c, g);
         };
         walk(st.value, 0u);
         if (!ok) return false;

@@ -1464,8 +1464,9 @@ public:
     [[nodiscard]] const SpacePtr& right() const noexcept override;
     [[nodiscard]] const SpacePtr& range() const noexcept override;
     void apply(const Form& X, const Form& alpha, Form& out) const override;
-    /// @brief True: the extrusion reads the exterior values (inflow data) of its arguments.
-    [[nodiscard]] bool reads_data(int) const noexcept override { return true; }
+    /// @brief True on a grid with a wall: the extrusion reads the exterior values (inflow data) of its arguments.
+    ///        False when every axis is periodic (no cells outside the domain).
+    [[nodiscard]] bool reads_data(int) const noexcept override { return walls_; }
     /**
      * @brief True if the derivatives in either argument carry the exterior values: on pencil stencils without a
      *        mixing ratio, a reference state or a face bound.
@@ -1478,6 +1479,10 @@ public:
      */
     [[nodiscard]] bool has_data_derivative(int s) const noexcept override;
     [[nodiscard]] std::string name() const override;
+    /// @cond INTERNAL
+    // The extrusion as statements (detail::InteriorKernel::lower()), without a mixing ratio or reference state.
+    [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
+    /// @endcond
 
 private:
     // True if the frozen extrusion node of a limiter (a mixing ratio, or a face bound on block stencils; no
@@ -1510,6 +1515,8 @@ private:
     std::shared_ptr<const detail::ReferenceFaces> faces_;
     // True if a limiter reads the reference (FaceBound with an offset reference, bounds of a ratio reference).
     bool limited_reference_ = false;
+    // True if the grid has a wall (cells outside the domain that hold data).
+    bool walls_ = true;
     // True if kernel_ reads the reference and one pass over the deviation gives the whole result: with a limiter
     // that reads it, or ReferenceState::single_pass for an offset reference.
     bool kernel_reference_ = false;

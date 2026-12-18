@@ -70,4 +70,15 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
 // false, with the reason in `why`.
 bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::string& why);
 
+// The number of distinct nodes of the scalar DAG that `statements` compute.
+std::size_t size(const Program& p, const std::vector<Statement>& statements);
+
+// The most nodes a derivative step's statements may have and still lower.
+// A gather-form adjoint recomputes the forward expression at every point
+// that reads a value, and for the widest extrusions in 3D (WENO-Z5 with
+// sixth-order velocities) that is over half a million nodes per step,
+// whose kernel takes over ten minutes to compile; such a step stays the
+// node's own until values are buffered between kernels.
+inline constexpr std::size_t max_derivative_nodes = 150000;
+
 } // namespace declib::ir
