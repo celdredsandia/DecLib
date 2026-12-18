@@ -52,6 +52,7 @@ public:
     std::vector<int> group_of_node;       // by graph node: its group, -1 if none
     std::vector<int> last_node;           // by group: the graph node of its last step
     std::array<int, 2> tile{1, 1};        // host row loops: rows and planes per tile (ComposedOptions::row_tile)
+    DeclibStep fill_kernel = nullptr;     // the program's fill (null if it has none, or on fallback)
 
     // Runs the kernel of node `node` on the values x of its inputs into y.
     // False if the node has no kernel.
@@ -62,6 +63,13 @@ public:
     // graph node).
     void run_group(int g, const std::vector<const Form*>& val, const std::vector<Form*>& own) const;
 
+    // Runs the fill kernel: reads the forms `inputs` (by field) and the
+    // coefficients, writes the values of the COO entries into `values`
+    // (a pointer in the memory space of the default execution space), row r
+    // of the fill from base[r]. False if there is no fill kernel.
+    bool run_fill(const std::vector<std::pair<int, const Form*>>& inputs, Scalar* values,
+                  const std::vector<long>& base) const;
+
     // Whether evaluation runs group kernels.
     [[nodiscard]] bool grouped() const { return !group_kernel.empty() && group_kernel.front() != nullptr; }
 
@@ -69,7 +77,8 @@ public:
 
 private:
     void launch(DeclibStep fn, const std::vector<std::pair<int, const Form*>>& inputs,
-                const std::vector<std::pair<int, Form*>>& outs, const std::vector<const Statement*>& statements) const;
+                const std::vector<std::pair<int, Form*>>& outs, const std::vector<const Statement*>& statements,
+                Scalar* fill_values = nullptr, const long* fill_base = nullptr) const;
 };
 
 // The build used for run-time compilation: the compiler, its flags and the

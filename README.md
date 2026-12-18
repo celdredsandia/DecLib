@@ -296,6 +296,11 @@ Implemented and tested on CPU (OpenMP backend):
   operator are compiled too: transposes lower to their rows in gather form
   (no atomics) and local derivatives to the derivatives of the node's
   statements, and the Jacobian products of a compiled operator run them.
+  Its matrices (`as_linear()`, `fix_left()`/`fix_right()`, Jacobians,
+  their blocks and transposes, the Jacobians of its derivative graphs) are
+  assembled by a generated kernel that writes the values of a fixed COO
+  pattern, and refilled in place (about 12x faster than the products of
+  the node matrices on a 2D Laplacian plus pointwise terms).
 - Composed functionals (`ScalarExpr`, `ComposedFunctional`): scalar nodes
   (`pair`, `inner`, `integral`, `sum_of`, `max_of`, `min_of`, scalar
   arithmetic and functions) over composed operators, with gradients by

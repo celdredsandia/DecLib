@@ -24,6 +24,7 @@
 
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
+#include "ir/assemble.hpp"
 #include "ir/builder.hpp"
 #include "ir/compile.hpp"
 #include "ir/derivative.hpp"
@@ -1517,8 +1518,8 @@ std::vector<PetscObjectState> states(const Impl& g, const std::vector<const Form
 // the blocks of a Jacobian and refreshed when an argument or parameter
 // changes.
 struct LinPoint {
-    LinPoint(ComposedPtr g, std::vector<const Form*> x_, Linearization kind, std::vector<std::shared_ptr<void>> own)
-        : G(std::move(g)), x(std::move(x_)), owned(std::move(own)), lin(G->impl(), kind)
+    LinPoint(ComposedPtr g, std::vector<const Form*> x_, Linearization kind_, std::vector<std::shared_ptr<void>> own)
+        : G(std::move(g)), x(std::move(x_)), owned(std::move(own)), kind(kind_), lin(G->impl(), kind_)
     {
         check_arguments(G->impl(), x);
     }
@@ -1541,6 +1542,7 @@ struct LinPoint {
     ComposedPtr G;
     std::vector<const Form*> x;
     std::vector<std::shared_ptr<void>> owned;
+    Linearization kind;
     Linearizer lin;
     std::vector<PetscObjectState> seen;
     bool built = false;
@@ -1579,9 +1581,21 @@ public:
         z[static_cast<std::size_t>(j_)] = &x;
         P_->lin.vjp(w, z);
     }
-    Mat assemble(MatType type) const override { return op()->assemble(type); }
-    void assemble_into(Mat A) const override { op()->assemble_into(A); }
-    Mat assemble_transpose(MatType type) const override { return op()->assemble_transpose(type); }
+    Mat assemble(MatType type) const override
+    {
+        if (const auto* J = generated()) return J->assemble(P_->x, type, false);
+        return op()->assemble(type);
+    }
+    void assemble_into(Mat A) const override
+    {
+        if (const auto* J = generated(); J && J->refill(P_->x, A)) return;
+        op()->assemble_into(A);
+    }
+    Mat assemble_transpose(MatType type) const override
+    {
+        if (const auto* J = generated()) return J->assemble(P_->x, type, true);
+        return op()->assemble_transpose(type);
+    }
     std::size_t symbolic_products() const noexcept override { return sym_ ? sym_->symbolic_products() : 0; }
     bool reads_boundary_data() const noexcept override { return data().reads; }
     bool reads_exterior_values() const noexcept override { return data().reads; }
@@ -1623,9 +1637,32 @@ private:
         return *data_;
     }
 
+    // Evaluation::Compiled: the block assembled by a generated kernel
+    // (ir::GeneratedJacobian), built once; null when every node on its
+    // paths does not lower, or the rule is approximate somewhere (a
+    // Picard linearization is not the derivative of the statements).
+    const ir::GeneratedJacobian* generated() const
+    {
+        if (gen_tried_) return gen_.get();
+        gen_tried_ = true;
+        const auto& g = P_->G->impl();
+        if (g.evaluation != Evaluation::Compiled) return nullptr;
+        bool rules = P_->kind == Linearization::Exact || P_->kind == Linearization::Piecewise;
+        if (P_->kind == Linearization::Approximate) {
+            rules = g.all_exact && !g.any_dense;
+            for (const auto& n : g.nodes) rules = rules && !n->rule;
+        }
+        if (!rules) return nullptr;
+        gen_ = ir::GeneratedJacobian::build(*P_->G, i_, j_, gen_why_);
+        return gen_.get();
+    }
+
     std::shared_ptr<LinPoint> P_;
     std::size_t i_;
     int j_;
+    mutable bool gen_tried_ = false;
+    mutable std::shared_ptr<const ir::GeneratedJacobian> gen_;
+    mutable std::string gen_why_;
     mutable OpPtr sym_;
     mutable std::optional<GraphData> data_;
 };

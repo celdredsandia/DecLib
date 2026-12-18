@@ -110,6 +110,12 @@ struct DeclibArgs {
     int tile[2];
 };
 
+struct DeclibFill {
+    DeclibArgs a;
+    Scalar* v;
+    const long* base;
+};
+
 KOKKOS_INLINE_FUNCTION unsigned declib_extra(const DeclibOut& o, int i, int j, int k)
 {
     return (i - o.lo[0] == o.n[0] ? 1u : 0u) | (j - o.lo[1] == o.n[1] ? 2u : 0u) | (k - o.lo[2] == o.n[2] ? 4u : 0u);
@@ -384,6 +390,66 @@ void write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
     src << "}\n";
 }
 
+// The fill kernel: the value of every term of every row of the program's
+// fill at the points of the row's box, into f.v (kernel_abi.hpp, DeclibFill).
+void write_fill_kernel(std::ostringstream& src, const Program& p, const Layouts& l)
+{
+    const std::map<int, std::map<std::pair<unsigned, int>, Ref>> none;
+    std::set<int> fields, scalars;
+    std::set<Ref> seen;
+    std::function<void(Ref)> walk = [&](Ref r) {
+        if (!seen.insert(r).second) return;
+        const Node& n = p.node(r);
+        if (n.op == Op::Read) fields.insert(p.accesses()[static_cast<std::size_t>(n.index)].field);
+        if (n.op == Op::Scalar) scalars.insert(n.index);
+        if (n.a >= 0) walk(n.a);
+        if (n.b >= 0) walk(n.b);
+    };
+    for (const auto& r : p.fill())
+        for (const auto& t : r.terms) walk(t.coef);
+    const Field& rf = p.field(p.fill_field());
+    src << "\n// the matrix: rows of " << rf.name << "\n";
+    src << "void declib_fill(const void* args)\n{\n";
+    src << "    const DeclibFill fa = *static_cast<const DeclibFill*>(args);\n";
+    src << "    const DeclibArgs a = fa.a;\n";
+    for (int f : fields) src << "    const DeclibIn f" << f << " = a.in[" << f << "];\n";
+    for (int k : scalars) src << "    const Scalar s" << k << " = a.scalars[" << k << "];\n";
+    src << "    Scalar* const values = fa.v;\n";
+    for (std::size_t t = 0; t < p.fill().size(); ++t) {
+        const FillRow& r = p.fill()[t];
+        const std::size_t K = r.terms.size();
+        src << "    { // row " << rf.name << "[" << stratum_name(r.stratum);
+        if (rf.ncomp > 1) src << ":" << r.component;
+        src << "], " << K << " terms\n";
+        src << "        const DeclibBox b = a.box[" << t << "];\n";
+        src << "        const long base = fa.base[" << t << "];\n";
+        src << "        const int lo0 = b.lo[0], lo1 = b.lo[1], lo2 = b.lo[2];\n";
+        src << "        const int ni = b.hi[0] - lo0, nj = b.hi[1] - lo1, nk = b.hi[2] - lo2;\n";
+        if (K == 0) {
+            src << "        (void)base;\n    }\n";
+            continue;
+        }
+        src << "        if (ni > 0 && nj > 0 && nk > 0)\n";
+        src << "            Kokkos::parallel_for(\"declib::fill\", Kokkos::RangePolicy<Exec, "
+               "Kokkos::IndexType<long>>(0, "
+               "static_cast<long>(ni) * nj * nk), KOKKOS_LAMBDA(long q) {\n";
+        src << "                const int i = lo0 + static_cast<int>(q % ni);\n";
+        src << "                const int j = lo1 + static_cast<int>((q / ni) % nj);\n";
+        src << "                const int k = lo2 + static_cast<int>(q / (static_cast<long>(ni) * nj));\n";
+        src << "                (void)i; (void)j; (void)k;\n";
+        Body body(p, l, none, r.stratum, "                ");
+        std::vector<std::string> v;
+        for (const auto& term : r.terms) v.push_back(body.value(term.coef, Offset{0, 0, 0}));
+        src << body.code();
+        src << "                Scalar* const e = values + base + q * " << K << ";\n";
+        for (std::size_t k = 0; k < K; ++k) src << "                e[" << k << "] = " << v[k] << ";\n";
+        src << "            });\n";
+        src << "    }\n";
+    }
+    src << "    Kokkos::fence();\n";
+    src << "}\n";
+}
+
 } // namespace
 
 std::string no_kernel(const Program& p, const Step& s)
@@ -460,6 +526,11 @@ Emitted emit(const Program& p)
         }
         e.kernels.push_back("declib_group_" + std::to_string(g));
         write_kernel(src, p, l, e.kernels.back(), comment, sts, slot_of, inlined);
+    }
+    if (p.fill_field() >= 0) {
+        write_fill_kernel(src, p, l);
+        e.kernels.push_back("declib_fill");
+        e.fill = true;
     }
     const std::string body = src.str();
     e.linked_key = "declib_linked_" + hash_text(body);

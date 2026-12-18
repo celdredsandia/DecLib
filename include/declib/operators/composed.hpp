@@ -531,7 +531,9 @@ enum class Evaluation {
     /// The nodes that lower to the stencil representation run as generated
     /// Kokkos kernels, compiled at the first application (or found in the
     /// kernel cache); the other nodes, and every node when no kernel can be
-    /// built, run node by node.
+    /// built, run node by node. Matrices (as_linear(), frozen arguments of
+    /// as_bilinear(), Jacobians and their transposes) whose paths lower are
+    /// assembled by a generated kernel into a COO pattern built once.
     Compiled
 };
 

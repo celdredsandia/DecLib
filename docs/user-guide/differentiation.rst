@@ -242,7 +242,9 @@ left to evaluate one at a time. Its
 ``Linearization::Exact`` or ``Linearization::Piecewise`` then apply the
 compiled tangent and adjoint operators instead of the sweeps of the
 linearization (the values agree to round-off); the approximate rule keeps
-the sweeps.
+the sweeps. The assembled Jacobians and their transposes come from a
+generated kernel as well, which writes the derivatives of the statements
+into the matrix directly (see :ref:`composed-operators`).
 
 Second derivatives
 ------------------

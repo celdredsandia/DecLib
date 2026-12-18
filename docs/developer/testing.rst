@@ -961,7 +961,16 @@ cores, so entries running side by side would share them.
    :math:`d u`, in 1D–3D, periodic and bounded (both grid mappings in 2D),
    against the node-by-node ones, with every step compiled on periodic grids;
    ``apply_jacobian`` and ``apply_jacobian_transpose`` of the compiled
-   operator run the compiled tangent and adjoint operators and agree. Each
+   operator run the compiled tangent and adjoint operators and agree.
+   Generated assembly: the matrices and transposes of :math:`Lu + 2u`
+   (``as_linear()``), of :math:`(La)\,b` with either argument frozen, of the
+   Jacobian of :math:`Lu + u^3 + e^u u` and of the Jacobian of its adjoint
+   graph, in 1D–3D, periodic and bounded (both grid mappings in 2D),
+   against the products of the node-by-node assembly, with the generated
+   path asserted through ``ir::generated_assemblies()`` (the adjoint
+   graph's Jacobian at walls stays on the products); a refill at a new
+   point writes the values in place, and a matrix of another pattern takes
+   the general refill. Each
    distinct program compiles once (a few seconds); CTest points ``DECLIB_KERNEL_CACHE`` at
    ``tests/kernel-cache`` in the build tree, so later runs and the 2- and
    4-rank runs load them.
@@ -1664,7 +1673,9 @@ frozen nodes, and Lie derivatives, Python callables and Python subclasses of
 evaluation (``evaluation="compiled"``) against node-by-node evaluation with
 ``explain()`` (this also checks that generated kernels load into the Python
 process, that d and the star built in Python are lowered, the
-``row_tile`` option, and the collection of kernels for linking).
+``row_tile`` option, the collection of kernels for linking, the compiled
+derivative operators and Jacobian products, and the generated assembly of
+a Jacobian and its transpose against the node-by-node matrices).
 
 ``python/tests/test_differentiability.py`` checks derivative qualities of
 graphs, pointwise maps, functionals, interior products and Lie

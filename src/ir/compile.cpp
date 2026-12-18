@@ -170,7 +170,8 @@ std::string build(const std::string& source, const std::string& dir, const std::
 }
 
 // Loads `path` (or finds it loaded) and the kernels of the compiled steps.
-std::string load(const std::string& key, const fs::path& path, CompiledProgram& cp, const std::vector<bool>& compiled)
+std::string load(const std::string& key, const fs::path& path, CompiledProgram& cp, const std::vector<bool>& compiled,
+                 bool fill)
 {
     void* h = nullptr;
     {
@@ -203,6 +204,11 @@ std::string load(const std::string& key, const fs::path& path, CompiledProgram& 
         auto f = reinterpret_cast<DeclibStep>(::dlsym(h, sym.c_str()));
         if (!f) return "the kernel " + path.string() + " has no " + sym;
         cp.group_kernel[g] = f;
+    }
+    if (fill) {
+        auto f = reinterpret_cast<DeclibStep>(::dlsym(h, "declib_fill_entry"));
+        if (!f) return "the kernel " + path.string() + " has no declib_fill_entry";
+        cp.fill_kernel = f;
     }
     return {};
 }
@@ -283,7 +289,8 @@ using View = Kokkos::View<PetscScalar*, MemSpace>;
 
 void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, const Form*>>& inputs,
                              const std::vector<std::pair<int, Form*>>& outs,
-                             const std::vector<const Statement*>& statements) const
+                             const std::vector<const Statement*>& statements, Scalar* fill_values,
+                             const long* fill_base) const
 {
     const auto& fields = program.fields();
     std::vector<DeclibIn> in(fields.size(), DeclibIn{nullptr, {0, 0, 0}, {1, 1, 1}});
@@ -342,26 +349,35 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
     }
     a.out = out.data();
     std::vector<DeclibBox> boxes;
-    for (const Statement* st : statements) {
-        const auto b = stag::detail::owned_cells(fields[static_cast<std::size_t>(st->field)].dm, st->stratum);
+    auto add_box = [&](DM dm, unsigned stratum) {
+        const auto b = stag::detail::owned_cells(dm, stratum);
         DeclibBox db{};
         for (int i = 0; i < 3; ++i) {
             db.lo[i] = b.lo[i];
             db.hi[i] = b.hi[i];
         }
         boxes.push_back(db);
-    }
+    };
+    for (const Statement* st : statements) add_box(fields[static_cast<std::size_t>(st->field)].dm, st->stratum);
+    if (fill_values)
+        for (const auto& r : program.fill())
+            add_box(fields[static_cast<std::size_t>(program.fill_field())].dm, r.stratum);
     a.box = boxes.data();
     a.scalars = program.scalars().data();
     a.tile[0] = tile[0];
     a.tile[1] = tile[1];
     {
         PetscInt N[3] = {1, 1, 1};
-        DM dm = fields[static_cast<std::size_t>(outs.front().first)].dm;
+        DM dm = fields[static_cast<std::size_t>(fill_values ? program.fill_field() : outs.front().first)].dm;
         DECLIB_PETSC(DMStagGetGlobalSizes(dm, &N[0], &N[1], &N[2]));
         for (int i = 0; i < 3; ++i) a.N[i] = static_cast<int>(N[i]);
     }
-    fn(&a);
+    if (fill_values) {
+        const DeclibFill f{a, fill_values, fill_base};
+        fn(&f);
+    } else {
+        fn(&a);
+    }
     for (std::size_t o = 0; o < outs.size(); ++o)
         DECLIB_PETSC(VecRestoreKokkosViewWrite(outs[o].second->global_vec(), &yv[o]));
     for (auto& pv : views) DECLIB_PETSC(VecRestoreKokkosView(pv.first, &pv.second));
@@ -403,6 +419,14 @@ void CompiledProgram::run_group(int g, const std::vector<const Form*>& val, cons
     launch(group_kernel[static_cast<std::size_t>(g)], inputs, outs, sts);
 }
 
+bool CompiledProgram::run_fill(const std::vector<std::pair<int, const Form*>>& inputs, Scalar* values,
+                               const std::vector<long>& base) const
+{
+    if (!fill_kernel) return false;
+    launch(fill_kernel, inputs, {}, {}, values, base.data());
+    return true;
+}
+
 std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
 {
     auto cp = std::make_shared<CompiledProgram>(std::move(p));
@@ -427,7 +451,7 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
             cp->group_of_node[static_cast<std::size_t>(node)] = static_cast<int>(g);
             cp->last_node[g] = node;
         }
-    bool any = false;
+    bool any = e.fill;
     for (bool c : e.compiled) any = any || c;
     if (!any) {
         cp->message = "no step has a kernel";
@@ -473,6 +497,7 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
             for (std::size_t s = 0; s < nsteps; ++s)
                 if (e.compiled[s]) cp->kernel[s] = fn[k++];
             for (std::size_t g = 0; g < cp->plan.groups.size(); ++g) cp->group_kernel[g] = fn[k++];
+            if (e.fill) cp->fill_kernel = fn[k++];
             cp->origin = Origin::Linked;
             cp->key = e.linked_key;
             cp->message = e.linked_key;
@@ -511,12 +536,13 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
             double s = 0;
             mine = build(e.source, dir, name, path, s);
         }
-        if (mine.empty()) mine = load(cp->key, path, *cp, e.compiled);
+        if (mine.empty()) mine = load(cp->key, path, *cp, e.compiled, e.fill);
         err = first_error(mine, comm);
     }
     if (!err.empty()) {
         cp->kernel.assign(nsteps, nullptr);
         cp->group_kernel.assign(cp->plan.groups.size(), nullptr);
+        cp->fill_kernel = nullptr;
         cp->origin = Origin::Fallback;
         cp->message = err;
         return cp;

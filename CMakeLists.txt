@@ -130,6 +130,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/ir/emit.cpp
     src/ir/group.cpp
     src/ir/derivative.cpp
+    src/ir/assemble.cpp
     src/ir/compile.cpp
     src/operators/composed_functional.cpp
     src/operators/frozen_apply.cpp
