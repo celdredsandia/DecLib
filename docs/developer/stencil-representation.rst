@@ -114,9 +114,24 @@ What is lowered
   :cpp:class:`declib::CovariantExteriorDerivative` (identity transport):
   the rows of their ``StencilOp``, per fiber component.
 - The diagonal :cpp:class:`declib::HodgeStar` (with a material's pair
-  weights): the sign times the measure ratio, a coefficient field. The
-  other schemes (high-order, Galerkin, collocation, cross-paired and
-  Krylov inverses) stay opaque.
+  weights): the sign times the measure ratio, a coefficient field.
+- The high-order :cpp:class:`declib::HodgeStar` applied forward (``Pam``,
+  ``Full`` and ``Sbp`` variants, with the closures of bounded and shifted
+  axes): the tensor-product rows, their per-axis factors as tables
+  (`Tables`_), each term guarded where it reaches beyond a wall. The Sbp
+  star of a mapped geometry (an assembled matrix) and the Krylov inverses
+  stay opaque, as do the Galerkin, collocation and cross-paired stars.
+- :cpp:class:`declib::MaterialHodgeStar` and ``material_mass()`` on
+  rectilinear geometries: the rows of the diagonal star times the averaged
+  weight of each pair, written from the coefficient's values (the
+  quadrature weights and interpolation coordinates of the samples as
+  tables, the half cells beyond a wall guarded), so that its derivatives
+  in the coefficient come from the statements. On mapped geometries (whose
+  samples carry the volume factor of the map) it stays opaque. The
+  transpose of its derivative in the coefficient stays the node's own
+  (``NaryOperator::lowers_adjoint()``): the gather form recomputes each
+  pair's weight gradient for every sample that reads a value, and measured
+  2.5 times slower than the node's scatter.
 - :cpp:class:`declib::PointwiseMap` with a built-in function or a constant
   power, :cpp:class:`declib::PointwiseBinaryMap` nodes, value-wise maps,
   linear combinations and fused chains: :math:`m f(x / m)` with the cell
@@ -143,6 +158,21 @@ What is lowered
 
 Everything else is opaque, and so is every node on a boundary space or a
 global space.
+
+Tables
+------
+
+Coefficients that vary along one axis only (the per-axis factors of the
+high-order stars, with their wall closures; the quadrature weights and
+coordinates of nonuniform axes) are *tables* (``ir::Table``) rather than
+coefficient fields: ``width`` values for each global element index along
+the table's axis, wrapped on a periodic axis and zero beyond the ends
+elsewhere. ``T0[2](p+x)`` reads entry 2 of table ``T0`` at the point's
+index along its axis plus one. Tables are constants: their derivatives are
+zero, and shifting an expression (``ir::shifted``, gather-form adjoints,
+inlining) shifts their index too. Generated kernels (kernel interface
+version 7) read them from ``DeclibArgs::tables``, copied once to the memory
+of the default execution space when the program is compiled.
 
 Regions at walls
 ----------------
@@ -193,7 +223,7 @@ then the ghost copies and corners are completed as
 if an argument carries some (the cup of a twisted form with natural data)
 and none does, the data part is cleared, as in the kernel.
 
-In generated kernels (kernel interface version 6) the output of a step
+In generated kernels (kernel interface version 6 and later) the output of a step
 with outside statements also carries the ghosted local vector of the form
 (``DeclibOut::data`` with its ghosted box). The outside statements loop
 over their box (the ghosted box in gather form), skip the cells in the

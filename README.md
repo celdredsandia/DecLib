@@ -280,7 +280,10 @@ Implemented and tested on CPU (OpenMP backend):
   graphs lower to programs of statements over the strata of the grid (d,
   the diagonal Hodge star, pointwise and value-wise maps, linear
   combinations and fused chains, the cup products and fiber products with
-  the natural data they write at walls; other nodes stay opaque calls),
+  the natural data they write at walls, the high-order stars applied
+  forward and the material star with its coefficient as an input, whose
+  per-axis factors are one-dimensional tables; other nodes stay opaque
+  calls),
   with a
   printed form and a host evaluator that the tests check against the
   node-by-node evaluation. With `ComposedOptions{Evaluation::Compiled}`

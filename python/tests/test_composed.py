@@ -195,6 +195,30 @@ def test_compiled_cup_products_at_walls():
     assert "for p outside the domain" in text and "node by node" not in text, text
 
 
+def test_compiled_high_order_and_material_stars():
+    # The high-order star applied forward and the material star with its
+    # coefficient as an input are lowered: compiled, no node runs node by
+    # node, and the values match.
+    topo = dl.StagTopology((8, 6), boundary=dl.Boundary.GHOSTED, stencil_width=2)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    V1 = M.space(1, dl.Orientation.STRAIGHT)
+    h = dl.HodgeStar(V1, dl.HodgeOptions.high_order(4, dl.HighOrderVariant.FULL))
+    C = [M.space(0, o) for o in (dl.Orientation.STRAIGHT, dl.Orientation.TWISTED)
+         if M.space(0, o).complex is dl.Complex.DUAL][0]
+    S = dl.MaterialHodgeStar(V1, C, average=dl.CoefficientAverage.HARMONIC)
+    c, x = dl.Expr.argument(C, "c"), dl.Expr.argument(V1, "x")
+    outs = [h(x), S(c, x)]
+    Cm = dl.ComposedOperator(outs, [c, x], "compiled", evaluation="compiled")
+    R = dl.ComposedOperator(outs, [c, x], "pernode", evaluation="pernode")
+    cf = positive_form(C, 5)
+    xf = random_form(V1, 6)
+    a, b = Cm(cf, xf), R(cf, xf)
+    for i in range(2):
+        assert max_diff(a[i], b[i]) < 1e-12 * (1 + b[i].norm("max"))
+    text = Cm.explain()
+    assert "node by node" not in text and "tables" in text, text
+
+
 def test_compiled_assembly():
     # A compiled operator assembles its Jacobians with a generated kernel
     # that writes the matrix values in place; the matrices match the

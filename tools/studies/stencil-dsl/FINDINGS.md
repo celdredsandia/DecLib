@@ -186,3 +186,30 @@ between rows is a scheduling question, left to step 6. The composed timings of t
 than those of step 2b on the same graph (415 against 239 ms in 3D); the
 machine was shared with other work and the composed rows are not used
 for the acceptance.
+
+## Stars and products in the derivative benchmark (step 4c)
+
+`benchmarks/derivative_benchmark -part ops -dim 2 -N 128` after steps 4b
+and 4c (`results-step4c.txt`, Release build, one thread; times of the
+derivatives as multiples of one evaluation, as in step 3):
+
+| graph | evaluation, node / compiled | VJP, node / compiled | Jacobian assembly, node / compiled |
+|---|---|---|---|
+| high-order star (Full, order 4), 1-forms | 1.42 / 0.47 ms | 2.2 / 0.59 ms | 26.1 / 19.0 ms |
+| material star (harmonic), in (c, x) | 2.99 / 2.20 ms | 12.4 / 9.6 ms | 51.6 / 28.2 ms |
+| cup 1 ⌣ 1 | 0.26 / 0.021 ms | 1.40 / 0.072 ms | 4.9 / 4.7 ms |
+| Whitney cup | 2.52 / 0.15 ms | 17.5 / 0.19 ms | 40.0 / 21.3 ms |
+
+- The high-order star runs 3 times faster compiled (the tensor-product
+  sum with its factors as tables, against the hand kernel with its
+  zero-weight branches), the cups 12 to 17 times (the node-by-node cups
+  are host loops).
+- The material star's adjoint in its coefficient stays the node's own
+  (`NaryOperator::lowers_adjoint`): compiled in gather form it recomputed
+  the derivative of each pair's weight for every sample that reads a
+  coefficient value and took 24 ms against 9.7 ms node by node. Its
+  tangent, and its transpose in the form, are compiled.
+- The cup of a form with itself (`a ⌣ a`) has a compiled adjoint about as
+  fast as node by node (1.1 against 1.0 ms): the gather form reads each
+  value through both arguments. Sharing the partial derivatives between
+  neighbouring points is a scheduling question for step 6.

@@ -13,6 +13,7 @@
 #include "declib/stag/detail/layout.hpp"
 #include "declib/stag/orientation.hpp"
 #include "detail/petsc.hpp"
+#include "ir/builder.hpp"
 #include "stag/stencil.hpp"
 
 namespace declib::detail {
@@ -539,6 +540,69 @@ void HighOrderStar::apply(const Form& x, Form& y) const
     DECLIB_PETSC(VecRestoreKokkosView(yloc, &yv));
     DECLIB_PETSC(DMLocalToGlobal(ydm, yloc, INSERT_VALUES, y.global_vec()));
     DECLIB_PETSC(DMRestoreLocalVector(ydm, &yloc));
+}
+
+bool HighOrderStar::lower(ir::NodeBuilder& b, const std::string& what) const
+{
+    if (matrix || b.dimension() != dim || b.inputs() != 1) return false;
+    ir::Program& p = b.program();
+    const int x = b.input(0);
+    DM mdm = nullptr;
+    DECLIB_PETSC(VecGetDM(num, &mdm));
+    if (!mdm) return false;
+    const int fnum = scaled ? p.add_coefficient(num, mdm, true, "target measures of " + what) : -1;
+    const int fden = scaled ? p.add_coefficient(den, mdm, true, "source measures of " + what) : -1;
+    DMBoundaryType bt[3] = {DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE};
+    DECLIB_PETSC(DMStagGetBoundaryTypes(b.field(x).dm, &bt[0], &bt[1], &bt[2]));
+    unsigned axes_of[stag::detail::max_strata] = {};
+    for (unsigned axes = 0; axes < (1u << dim); ++axes) axes_of[stag::detail::stratum_index(axes, dim)] = axes;
+    static const char* axis_name = "xyz";
+    for (const auto& row : rows) {
+        const unsigned stratum = axes_of[row.stratum];
+        // The tables of the per-axis factors; a missing axis contributes its single entry.
+        int table[3] = {-1, -1, -1};
+        Scalar fixed = 1;
+        for (int a = 0; a < 3; ++a) {
+            const auto& h = row.host[a];
+            const int width = 2 * row.radius[a] + 1;
+            if (a >= dim) {
+                fixed *= h(0, row.radius[a]);
+                continue;
+            }
+            std::vector<Scalar> v(h.extent(0) * static_cast<std::size_t>(width));
+            for (std::size_t i = 0; i < h.extent(0); ++i)
+                for (int o = 0; o < width; ++o) v[i * static_cast<std::size_t>(width) + static_cast<std::size_t>(o)] = h(i, o);
+            table[a] = p.add_table(a, width, bt[a] == DM_BOUNDARY_PERIODIC, std::move(v),
+                                   std::string("factor along ") + axis_name[a] + " of " + what);
+        }
+        for (int c = 0; c < ncomp; ++c) {
+            // sum_o2 T2[o2] (sum_o1 T1[o1] (sum_o0 T0[o0] x(p+o) / den(p+o))): the terms that
+            // reach beyond a wall have weight zero, and are guarded (the measures there may be zero).
+            ir::Ref s2 = -1;
+            for (int o2 = -row.radius[2]; o2 <= row.radius[2]; ++o2) {
+                ir::Ref s1 = -1;
+                for (int o1 = -row.radius[1]; o1 <= row.radius[1]; ++o1) {
+                    ir::Ref s0 = -1;
+                    for (int o0 = -row.radius[0]; o0 <= row.radius[0]; ++o0) {
+                        const ir::Offset o{o0, o1, o2};
+                        ir::Ref t = p.read(x, stratum, c, o);
+                        if (fden >= 0) t = p.divide(t, p.read(fden, stratum, 0, o));
+                        t = p.multiply(p.table(table[0], o0 + row.radius[0]), t);
+                        if (o != ir::Offset{0, 0, 0}) t = p.guard(t, x, stratum, o);
+                        s0 = s0 < 0 ? t : p.add(s0, t);
+                    }
+                    if (table[1] >= 0) s0 = p.multiply(p.table(table[1], o1 + row.radius[1]), s0);
+                    s1 = s1 < 0 ? s0 : p.add(s1, s0);
+                }
+                if (table[2] >= 0) s1 = p.multiply(p.table(table[2], o2 + row.radius[2]), s1);
+                s2 = s2 < 0 ? s1 : p.add(s2, s1);
+            }
+            ir::Ref y = p.multiply(p.constant(row.sign * fixed), s2);
+            if (fnum >= 0) y = p.multiply(y, p.read(fnum, stratum, 0));
+            b.assign(stratum, c, y);
+        }
+    }
+    return true;
 }
 
 Mat HighOrderStar::assemble(DM xdm, DM ydm, MatType type) const

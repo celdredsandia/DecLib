@@ -61,6 +61,7 @@ Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot)
         switch (n.op) {
         case Op::Constant:
         case Op::Scalar:
+        case Op::Table:
         case Op::StopGradient: break;
         case Op::Read: d = dot(p.accesses()[static_cast<std::size_t>(n.index)]); break;
         case Op::Negate: {
@@ -176,6 +177,12 @@ Ref shifted(Program& p, Ref r, const Offset& o)
             break;
         }
         case Op::StopGradient: y = p.stop_gradient(walk(n.a)); break;
+        case Op::Table: {
+            const TableAccess a = p.table_accesses()[static_cast<std::size_t>(n.index)];
+            const int axis = p.tables()[static_cast<std::size_t>(a.table)].axis;
+            y = p.table(a.table, a.slot, a.shift + o[static_cast<std::size_t>(axis)]);
+            break;
+        }
         }
         memo[x] = y;
         return y;

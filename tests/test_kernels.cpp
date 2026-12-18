@@ -728,6 +728,175 @@ TEST(Kernels, CupProductsRunGeneratedKernels)
             }
 }
 
+TEST(Kernels, HighOrderStarsRunGeneratedKernels)
+{
+    // The high-order stars applied forward (Pam, Full, Sbp) on every degree
+    // and orientation as generated kernels with their tables, periodic and
+    // bounded (shifted dual in 2D); then s0^-1 d1 s1 d0 u + u^3 with a
+    // high-order star s1 (s0 diagonal; the Full variant): its tangent and adjoint operators compiled, the matrix of its
+    // linear part and its Jacobian assembled by generated kernels.
+    struct Case {
+        int n;
+        bool periodic;
+        test::AxisLayout layout;
+        int order;
+    };
+    const Case cases[] = {{1, true, test::AxisLayout::UniformPrimal, 6},  {1, false, test::AxisLayout::UniformDual, 4},
+                          {2, true, test::AxisLayout::UniformPrimal, 4},  {2, false, test::AxisLayout::UniformPrimal, 4},
+                          {2, false, test::AxisLayout::ShiftedDual, 6},   {3, true, test::AxisLayout::UniformPrimal, 4},
+                          {3, false, test::AxisLayout::UniformPrimal, 4}};
+    for (const auto& c : cases)
+        for (const HighOrderVariant v : {HighOrderVariant::Pam, HighOrderVariant::Full, HighOrderVariant::Sbp}) {
+            const bool sbp = v == HighOrderVariant::Sbp;
+            if (sbp && !c.periodic && (test::is_shifted(c.layout) || c.order == 6)) continue;
+            const int w = sbp ? (c.periodic ? c.order - 2 : 3) : c.order / 2;
+            const PetscInt N0 = std::max<PetscInt>(12, 4 * w), N1 = std::max<PetscInt>(c.order == 4 ? 10 : 12, 2 * w);
+            const auto M = test::make_box_manifold(c.n, {N0, N1, N1}, {1.0, 0.7, 1.3},
+                                                   {c.periodic, c.periodic, c.periodic},
+                                                   GridMapping::straight_on_primal(), w, {c.layout, c.layout, c.layout});
+            const std::string what = std::to_string(c.n) + "D, " + test::grid_label(c.periodic, c.layout) + ", order " +
+                                     std::to_string(c.order) +
+                                     (v == HighOrderVariant::Pam ? " pam" : v == HighOrderVariant::Full ? " full" : " sbp");
+            const HodgeOptions h = HodgeOptions::high_order(c.order, v);
+            std::vector<Expr> args, outs;
+            std::vector<Form> forms;
+            for (int k = 0; k <= c.n; ++k)
+                for (const Orientation o : {Orientation::Straight, Orientation::Twisted}) {
+                    const auto V = M->space(k, o);
+                    const auto S = HodgeStar::create(V, h);
+                    if (S->name().find("_inv") != std::string::npos) continue;
+                    args.push_back(Expr::argument(V, "a" + std::to_string(args.size())));
+                    forms.push_back(argument_form(V, 0.1 * static_cast<Real>(args.size())));
+                    outs.push_back((*S)(args.back()));
+                }
+            const auto C = compiled(outs, args, "high-order stars");
+            const auto R = per_node(outs, args, "high-order stars");
+            std::vector<const Form*> x;
+            for (const auto& f : forms) x.push_back(&f);
+            expect_same(C, R, x, static_cast<int>(ir::lower(*C, false).steps().size()), what);
+
+            // A graph with the star of 1-forms (sparse from the primal complex by default), for one
+            // variant (each distinct program compiles once, a few seconds).
+            if (v != HighOrderVariant::Full) continue;
+            const auto V0 = M->space(0, Orientation::Straight);
+            const auto d0 = ExteriorDerivative::create(V0);
+            const auto s1 = HodgeStar::create(d0->range(), h);
+            if (s1->name().find("_inv") != std::string::npos) continue;
+            const auto d1 = ExteriorDerivative::create(s1->range());
+            const auto s0i = inverse(HodgeStar::create(V0)); // diagonal
+            const Expr u = Expr::argument(V0, "u");
+            const Expr L = (*s0i)((*d1)((*s1)((*d0)(u))));
+            const Expr F = L + pointwise::pow(u, 3);
+            const auto CF = compiled({F}, {u}, "high-order Laplacian");
+            const auto RF = per_node({F}, {u}, "high-order Laplacian");
+            const Form xu = positive_form(V0), vu = test::random_form(V0), wu = test::random_form(V0);
+            expect_same(CF, RF, {&xu}, static_cast<int>(ir::lower(*CF, false).steps().size()), what + ", F");
+            const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
+                {CF->tangent_operator(), RF->tangent_operator()}, {CF->adjoint_operator(), RF->adjoint_operator()}};
+            const std::vector<std::vector<const Form*>> dargs{{&xu, &vu}, {&xu, &wu}};
+            for (std::size_t i = 0; i < pairs.size(); ++i) {
+                const auto& [Cd, Rd] = pairs[i];
+                const auto st = static_cast<int>(ir::lower(*Cd, false).steps().size());
+                expect_same(Cd, Rd, dargs[i], st, what + (i ? ", F adjoint" : ", F tangent"));
+            }
+            const auto CL = compiled({L}, {u}, "high-order Laplacian, linear");
+            const auto RL = per_node({L}, {u}, "high-order Laplacian, linear");
+            expect_same_assembly(CL->as_linear(), RL->as_linear(), true, what + ", linear");
+            const long before = ir::generated_assemblies();
+            Mat A = CF->jacobian(xu)->assemble(MATAIJ);
+            EXPECT_EQ(ir::generated_assemblies() - before, 1) << what << ", Jacobian";
+            Mat B = RF->jacobian(xu)->assemble(MATAIJ);
+            expect_same_matrix(A, B, what + ", Jacobian");
+            MatDestroy(&A);
+            MatDestroy(&B);
+        }
+}
+
+TEST(Kernels, MaterialStarsRunGeneratedKernels)
+{
+    // The material star (MaterialHodgeStar) as generated kernels: every
+    // average and its reciprocal, the coefficient on cells and on vertices,
+    // on 1-forms in 2D and 3D, periodic and bounded (both mappings in 2D when
+    // bounded); its tangent operator compiled, its adjoint compiled but for
+    // the transpose in the coefficient (the node's own), and its matrices in the coefficient
+    // (the Jacobian of c -> S(c, x)) and in the form (as_linear() of
+    // x -> S(c, x)) assembled by generated kernels.
+    for (int n = 2; n <= 3; ++n)
+        for (const bool periodic : {true, false})
+            for (const auto& m : mappings) {
+                if (n == 3 && !(m == GridMapping::straight_on_primal())) continue;
+                if (periodic && !(m == GridMapping::straight_on_primal())) continue;
+                const PetscInt N = n == 2 ? 6 : 4;
+                const auto M =
+                    test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {periodic, periodic, periodic}, m, 1);
+                const std::string what =
+                    std::to_string(n) + "D, " + (periodic ? "periodic" : "bounded") + ", " + test::mapping_name(m);
+                SpacePtr Cc, Cv;
+                for (const Orientation o : {Orientation::Straight, Orientation::Twisted}) {
+                    const auto V = M->space(0, o);
+                    (V->cells().complex == Complex::Dual ? Cc : Cv) = V;
+                }
+                auto positive = [](const SpacePtr& V) {
+                    Form c = test::random_form(V);
+                    VecScale(c.global_vec(), 0.5);
+                    VecShift(c.global_vec(), 1);
+                    return c;
+                };
+                const Form fc = positive(Cc), fv = positive(Cv);
+                const auto V1 = M->space(1, Orientation::Straight);
+                const Form fx = argument_form(V1, 0.3), vx = test::random_form(V1);
+                const Expr c = Expr::argument(Cc, "c"), cv = Expr::argument(Cv, "cv"), x = Expr::argument(V1, "x");
+                std::vector<Expr> outs;
+                for (const auto avg : {CoefficientAverage::Point, CoefficientAverage::Arithmetic,
+                                       CoefficientAverage::Harmonic, CoefficientAverage::Layered})
+                    for (const bool recip : {false, true}) {
+                        MaterialOptions opt;
+                        opt.average = avg;
+                        outs.push_back((*MaterialHodgeStar::create(V1, Cc, opt, {}, recip))({c, x}));
+                        outs.push_back((*MaterialHodgeStar::create(V1, Cv, opt, {}, recip))({cv, x}));
+                    }
+                const auto C = compiled(outs, {c, cv, x}, "material stars");
+                const auto R = per_node(outs, {c, cv, x}, "material stars");
+                expect_same(C, R, {&fc, &fv, &fx}, static_cast<int>(ir::lower(*C, false).steps().size()), what);
+
+                // One star, harmonic, as a graph of both inputs.
+                MaterialOptions opt;
+                opt.average = CoefficientAverage::Harmonic;
+                const auto S = MaterialHodgeStar::create(V1, Cc, opt);
+                const Expr y = (*S)({c, x});
+                const Form wy = test::random_form(S->range());
+                const auto CS = compiled({y}, {c, x}, "material star");
+                const auto RS = per_node({y}, {c, x}, "material star");
+                const Form dc = test::random_form(Cc);
+                const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
+                    {CS->tangent_operator(), RS->tangent_operator()}, {CS->adjoint_operator(), RS->adjoint_operator()}};
+                const std::vector<std::vector<const Form*>> dargs{{&fc, &fx, &dc, &vx}, {&fc, &fx, &wy}};
+                for (std::size_t i = 0; i < pairs.size(); ++i) {
+                    const auto& [Cd, Rd] = pairs[i];
+                    const ir::Program pd = ir::lower(*Cd, false);
+                    const auto st = static_cast<int>(pd.steps().size());
+                    // The transpose in the coefficient stays the node's own (lowers_adjoint()).
+                    EXPECT_EQ(pd.opaque_steps(), i ? 1 : 0) << what << "\n" << pd.print();
+                    expect_same(Cd, Rd, dargs[i], st - (i ? 1 : 0), what + (i ? ", adjoint" : ", tangent"));
+                }
+                // In the coefficient: the Jacobian of c -> S(c, x) at fixed x.
+                const Expr yc = (*S)({c, Expr::constant(fx.copy(), "x")});
+                const auto Cc1 = compiled({yc}, {c}, "material star in c");
+                const auto Rc1 = per_node({yc}, {c}, "material star in c");
+                const long before = ir::generated_assemblies();
+                Mat A = Cc1->jacobian(fc)->assemble(MATAIJ);
+                EXPECT_EQ(ir::generated_assemblies() - before, 1) << what << ", Jacobian in c";
+                Mat B = Rc1->jacobian(fc)->assemble(MATAIJ);
+                expect_same_matrix(A, B, what + ", Jacobian in c");
+                MatDestroy(&A);
+                MatDestroy(&B);
+                // In the form: x -> S(c, x) at fixed c.
+                const Expr yx = (*S)({Expr::constant(fc.copy(), "c"), x});
+                expect_same_assembly(compiled({yx}, {x}, "material star in x")->as_linear(),
+                                     per_node({yx}, {x}, "material star in x")->as_linear(), true, what + ", in x");
+            }
+}
+
 TEST(Kernels, GeneratedAssemblyMatchesTheProducts)
 {
     // The matrices of compiled composed operators come from a generated fill

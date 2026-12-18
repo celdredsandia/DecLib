@@ -99,7 +99,7 @@ std::string offset_text(const Offset& o)
     return s;
 }
 
-bool is_atom(Op op) { return op == Op::Constant || op == Op::Scalar || op == Op::Read; }
+bool is_atom(Op op) { return op == Op::Constant || op == Op::Scalar || op == Op::Read || op == Op::Table; }
 
 // Binding strength of the printed form of a node.
 int precedence(const Node& n)
@@ -179,6 +179,9 @@ Program& Program::operator=(Program&& o) noexcept
         guards_ = std::move(o.guards_);
         guard_index_ = std::move(o.guard_index_);
         scalars_ = std::move(o.scalars_);
+        tables_ = std::move(o.tables_);
+        table_accesses_ = std::move(o.table_accesses_);
+        table_access_index_ = std::move(o.table_access_index_);
         steps_ = std::move(o.steps_);
         outputs_ = std::move(o.outputs_);
         fill_field_ = o.fill_field_;
@@ -339,6 +342,41 @@ Ref Program::guard(Ref a, int field, unsigned stratum, Offset offset, unsigned a
     return intern(Node{Op::Guard, a, -1, it->second, 0});
 }
 
+int Program::add_table(int axis, int width, bool periodic, std::vector<Scalar> values, std::string what)
+{
+    if (axis < 0 || axis >= dim_) throw Error("ir::Program: a table along a missing axis");
+    if (width < 1 || values.size() % static_cast<std::size_t>(width) != 0)
+        throw Error("ir::Program: a table's values are not a whole number of rows");
+    for (std::size_t t = 0; t < tables_.size(); ++t) {
+        const Table& o = tables_[t];
+        if (o.axis == axis && o.width == width && o.periodic == periodic && o.values == values)
+            return static_cast<int>(t);
+    }
+    Table t;
+    t.name = "T" + std::to_string(tables_.size());
+    t.what = std::move(what);
+    t.axis = axis;
+    t.width = width;
+    t.count = static_cast<int>(values.size() / static_cast<std::size_t>(width));
+    t.periodic = periodic;
+    t.values = std::move(values);
+    tables_.push_back(std::move(t));
+    return static_cast<int>(tables_.size()) - 1;
+}
+
+Ref Program::table(int t, int slot, int shift)
+{
+    const Table& tb = tables_.at(static_cast<std::size_t>(t));
+    if (slot < 0 || slot >= tb.width) throw Error("ir::Program: table " + tb.name + " has no slot " + std::to_string(slot));
+    const TableAccess acc{t, slot, shift};
+    auto it = table_access_index_.find(acc);
+    if (it == table_access_index_.end()) {
+        table_accesses_.push_back(acc);
+        it = table_access_index_.emplace(acc, static_cast<int>(table_accesses_.size()) - 1).first;
+    }
+    return intern(Node{Op::Table, -1, -1, it->second, 0});
+}
+
 Ref Program::stop_gradient(Ref a)
 {
     if (node(a).op == Op::Constant || node(a).op == Op::StopGradient) return a;
@@ -430,6 +468,14 @@ std::string Program::print(Ref r, const std::map<Ref, std::string>& lets) const
             break;
         }
         case Op::StopGradient: s = "stop_gradient(" + text(n.a, 0) + ")"; break;
+        case Op::Table: {
+            const TableAccess& a = table_accesses_[static_cast<std::size_t>(n.index)];
+            const Table& t = tables_[static_cast<std::size_t>(a.table)];
+            Offset o{0, 0, 0};
+            o[static_cast<std::size_t>(t.axis)] = a.shift;
+            s = t.name + "[" + std::to_string(a.slot) + "](" + offset_text(o) + ")";
+            break;
+        }
         }
         return precedence(n) < outer ? "(" + s + ")" : s;
     };
@@ -457,6 +503,16 @@ std::string Program::print() const
     if (!scalars_.empty()) {
         o << "scalars\n";
         for (std::size_t s = 0; s < scalars_.size(); ++s) o << "  s" << s << " = " << number(scalars_[s]) << "\n";
+    }
+    if (!tables_.empty()) {
+        o << "tables\n";
+        static const char* axis = "xyz";
+        for (const auto& t : tables_) {
+            o << "  " << t.name << ": along " << axis[t.axis] << ", " << t.width << " per index, " << t.count
+              << " indices" << (t.periodic ? " (periodic)" : "");
+            if (!t.what.empty()) o << ", " << t.what;
+            o << "\n";
+        }
     }
     o << "steps\n";
     for (const auto& s : steps_) {

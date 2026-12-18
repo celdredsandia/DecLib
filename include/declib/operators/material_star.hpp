@@ -76,6 +76,18 @@ public:
                                            const Form& w, Form& z) const override;
     [[nodiscard]] std::string name() const override;
 
+    /// @cond INTERNAL
+    // The rows of the diagonal star times the averaged weight, written from
+    // the coefficient's values (rectilinear geometries; on mapped ones the
+    // node stays an opaque call).
+    [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
+    // The transpose of the derivative in the coefficient stays the node's
+    // own (it scatters each pair's weight gradient once; the gather form
+    // recomputes it for every sample that reads a value, measured 2.5x
+    // slower for the harmonic average).
+    [[nodiscard]] bool lowers_adjoint(int s) const override { return s != 0; }
+    /// @endcond
+
     /// @brief The star without a material, \f$\star\f$.
     [[nodiscard]] const std::shared_ptr<const HodgeStar>& base() const noexcept { return base_; }
     /// @brief The averaging options.
