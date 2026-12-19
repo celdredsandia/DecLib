@@ -689,11 +689,21 @@ public:
     // data part, the sums on the cells outside the domain, as
     // apply_transpose() does. Not for an A that reads exterior values or
     // writes data, whose transposes read the data part of the covector.
+    bool lower_transpose(ir::NodeBuilder& b) const override { return A_->lower(b); }
     bool lower(ir::NodeBuilder& b) const override
     {
         if (b.inputs() != 1) return false;
         // (B^T)^T applies B (the adjoints of adjoint graphs).
         if (const auto* t = dynamic_cast<const Transposed*>(A_.get())) return t->A_->lower(b);
+        {
+            ir::NodeBuilder tb(b.program(), {b.input(0)}, b.output());
+            if (A_->lower_transpose(tb)) {
+                for (const auto& t : tb.statements()) b.add(t);
+                for (const auto& r : tb.reductions()) b.reduce(r);
+                b.set_data_write(tb.data_write());
+                return true;
+            }
+        }
         if (A_->reads_exterior_values() || A_->writes_boundary_data() || A_->writes_exterior_values()) return false;
         if (A_->reads_boundary_data() && !A_->has_data_transpose()) return false;
         ir::Program& p = b.program();
@@ -1285,6 +1295,12 @@ bool LinearOperator::lower(ir::NodeBuilder& b) const
 {
     if (const OpPtr f = forwarded()) return f->lower(b);
     if (const auto* L = dynamic_cast<const detail::Lowerable*>(this)) return detail::lower_lowerable(*this, *L, b);
+    return false;
+}
+
+bool LinearOperator::lower_transpose(ir::NodeBuilder& b) const
+{
+    if (const OpPtr f = forwarded()) return f->lower_transpose(b);
     return false;
 }
 

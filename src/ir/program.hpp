@@ -79,17 +79,33 @@ struct Field {
     bool outside_faces = false;
     bool outside_always = false;
     std::vector<int> outside_triggers;
+    // Value written on Region::Kind::Exterior: its exterior values, kept only
+    // when `exterior_always` or a field of `exterior_triggers` (read by the
+    // step) has exterior values (else they are cleared, as the node-by-node
+    // kernels copy them only from a form that has them).
+    bool written_exterior = false;
+    bool exterior_always = false;
+    std::vector<int> exterior_triggers;
 };
 
-// A value at an offset from the element p: field[stratum, component](p + offset).
+// Whether the exterior values of field f may be nonzero: arguments, the
+// parameters that may have them, the values of opaque steps, and the
+// values written on Region::Kind::Exterior. The others read zero there.
+bool may_have_exterior_values(const Field& f);
+
+// A value at an offset from the element p: field[stratum, component](p + offset),
+// or with `exterior` the field's exterior values there (Form::exterior_vec(),
+// zero when the form has none).
 struct Access {
     int field = 0;
     unsigned stratum = 0; // axis mask of the stratum
     int component = 0;
     Offset offset{0, 0, 0};
+    bool exterior = false;
     bool operator<(const Access& o) const
     {
-        return std::tie(field, stratum, component, offset) < std::tie(o.field, o.stratum, o.component, o.offset);
+        return std::tie(field, stratum, component, offset, exterior) <
+               std::tie(o.field, o.stratum, o.component, o.offset, o.exterior);
     }
 };
 
@@ -205,9 +221,12 @@ struct Region {
     enum class Kind {
         Owned,  // the cells of the stratum this rank owns (with the extra plane at the high wall of a
                 // non-periodic axis for the strata that do not extend along it)
-        Outside // the cells of the stratum in the rank's ghosted box that lie outside the domain (beyond
-                // the wall of a non-periodic axis): the data part of a value, written into the ghosted
-                // local vector (natural boundary data, or the data part of a covector)
+        Outside, // the cells of the stratum in the rank's ghosted box that lie outside the domain (beyond
+                 // the wall of a non-periodic axis): the data part of a value, written into the ghosted
+                 // local vector (natural boundary data, or the data part of a covector)
+        Exterior // every cell of the stratum in the rank's ghosted box, written into the value's exterior
+                 // values (Form::exterior_vec(): meaningful outside the domain and on the cells in a
+                 // boundary plane); the reads of such a statement are at offset 0 (pointwise)
     };
     Kind kind = Kind::Owned;
 };
@@ -218,9 +237,10 @@ struct Region {
 // part of a covector). With `faces`, the values are natural boundary data
 // on the face sites (one layer beyond one wall); afterwards the ghost
 // copies are exchanged and the corner cells derived from the faces
-// (FormBoundaryWriter::mark()), and the data are kept only when `always`
-// or one of the fields in `triggers` carries natural boundary data (else
-// they are cleared), as the node-by-node kernels do.
+// (FormBoundaryWriter::mark()). The data are kept only when `always` or
+// one of the fields in `triggers` carries natural boundary data (else they
+// are cleared), as the node-by-node kernels do; in gather form also when
+// there are no triggers.
 struct DataWrite {
     bool faces = false;
     bool always = false;
@@ -308,6 +328,11 @@ public:
     // a Value field no step writes, named u0, u1, ..., with node -2, -3, ...
     // (never a node of the graph). Its reads are inlined; only guards keep it.
     int add_temporary(const SpacePtr& space, std::string what);
+    // A form a node's lowering holds (a Parameter field with node -1, fixed):
+    // its values, natural boundary data and exterior values read like those
+    // of a parameter of the graph (natural data the lowering computed once,
+    // with_natural_values()). The program keeps the form alive.
+    int add_held_form(std::shared_ptr<const Form> form, std::string what);
     // A coefficient field: `v` (a global or ghosted local vector on `dm`),
     // one per vector: the same vector gives the same field.
     int add_coefficient(Vec v, DM dm, bool local, std::string what);
@@ -325,6 +350,14 @@ public:
         fd.outside_always = w.always;
         fd.outside_triggers = w.triggers;
     }
+    // Marks a Value field whose step writes statements on Region::Kind::Exterior (ExteriorWrite).
+    void set_written_exterior(int f, bool always, std::vector<int> triggers)
+    {
+        Field& fd = fields_.at(static_cast<std::size_t>(f));
+        fd.written_exterior = true;
+        fd.exterior_always = always;
+        fd.exterior_triggers = std::move(triggers);
+    }
     void set_parameter_form(int f, const Form* form, bool fixed = false)
     {
         fields_.at(static_cast<std::size_t>(f)).form = form;
@@ -339,6 +372,11 @@ public:
     // node(r).index); it reads 0 until then.
     Ref reduced_scalar() { return scalar(0); }
     Ref read(int field, unsigned stratum, int component, Offset offset = {0, 0, 0});
+    // The exterior values of the field there (Access::exterior); the constant
+    // 0 for a field whose exterior values are zero (may_have_exterior_values()).
+    Ref read_exterior(int field, unsigned stratum, int component, Offset offset = {0, 0, 0});
+    // read() or read_exterior() as `a` says, at a.offset plus `shift`, from field `field`.
+    Ref read_like(const Access& a, int field, const Offset& shift = {0, 0, 0});
     Ref negate(Ref a);
     Ref add(Ref a, Ref b);
     Ref subtract(Ref a, Ref b);
@@ -422,6 +460,7 @@ public:
 
 private:
     Ref intern(Node n);
+    Ref access(int field, unsigned stratum, int component, Offset offset, bool exterior);
 
     std::string name_;
     int dim_;

@@ -164,11 +164,19 @@ through `LinearOperator::lower()`'s expansion of `frozen_apply()`'s
 lowerable operators); kept node by node: a density-weighted velocity and
 the reference of a k-form, k < n (forms `apply()` refreshes), and the
 transposes in the skew form and the adjoint fiber term where the grid has
-fewer ghost layers than twice the extrusion's reach. Not
-lowered yet: the boundary-space nodes
-(`with_boundary_values`, `with_natural_values`, `impose_inflow`) and
-exterior values, which their consumers (the interior products, step 5)
-read.
+fewer ghost layers than twice the extrusion's reach. 5d, fourth part
+(done before the third): exterior values are a part of every field of the
+stencil representation (reads of exterior values, statements that write
+them on the ghosted box), and the boundary data nodes lower with their
+derivatives: `with_exterior_values`, `with_natural_values`,
+`with_boundary_values` with constant data, `impose_inflow` and its
+Jacobian, the data sums of derivative graphs, the generated assembly of
+graphs through them. Kept node by node: `with_boundary_values` whose data
+are an argument or a parameter (a form of the boundary space, off the grid),
+the transposes of natural data whose corners are derived (where two walls
+meet: `natural_data_transpose()`), the SAT forcing of `SkewLieDerivative`.
+Not lowered yet: the extrusion at walls (5d, third part), which reads the
+exterior values.
 
 The three changes that the baseline found and that need no compiler (row
 loops and a factor computed once in `StencilOp`, owned values written

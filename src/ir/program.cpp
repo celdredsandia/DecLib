@@ -11,6 +11,7 @@
 #include <tuple>
 
 #include "declib/core/error.hpp"
+#include "declib/forms/form.hpp"
 #include "declib/forms/form_type.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/stag/detail/layout.hpp"
@@ -230,6 +231,17 @@ int Program::add_temporary(const SpacePtr& space, std::string what)
     return f;
 }
 
+int Program::add_held_form(std::shared_ptr<const Form> form, std::string what)
+{
+    for (std::size_t i = 0; i < fields_.size(); ++i)
+        if (fields_[i].role == Role::Parameter && fields_[i].node == -1 && fields_[i].form == form.get())
+            return static_cast<int>(i);
+    const int f = add_form_field(Role::Parameter, form->space_ptr(), -1, -1, std::move(what));
+    set_parameter_form(f, form.get(), true);
+    hold(std::move(form));
+    return f;
+}
+
 int Program::add_coefficient(Vec v, DM dm, bool local, std::string what)
 {
     for (std::size_t i = 0; i < fields_.size(); ++i)
@@ -273,7 +285,24 @@ Ref Program::scalar(Scalar value)
     return intern(Node{Op::Scalar, -1, -1, static_cast<int>(scalars_.size()) - 1, 0});
 }
 
-Ref Program::read(int field, unsigned stratum, int component, Offset offset)
+bool may_have_exterior_values(const Field& f)
+{
+    switch (f.role) {
+    case Role::Argument: return true;
+    case Role::Parameter: return !f.fixed || !f.form || f.form->has_exterior_values();
+    case Role::Value: return f.written_exterior || (f.exterior == Exterior::Data && !f.written_outside);
+    case Role::Coefficient: return false;
+    }
+    return false;
+}
+
+Ref Program::read_exterior(int field, unsigned stratum, int component, Offset offset)
+{
+    if (!may_have_exterior_values(this->field(field))) return constant(0);
+    return access(field, stratum, component, offset, true);
+}
+
+Ref Program::access(int field, unsigned stratum, int component, Offset offset, bool exterior)
 {
     const Field& f = this->field(field);
     if (!((f.strata >> stratum) & 1u))
@@ -282,7 +311,7 @@ Ref Program::read(int field, unsigned stratum, int component, Offset offset)
         throw Error("ir::Program: field " + f.name + " has no component " + std::to_string(component));
     for (int a = dim_; a < 3; ++a)
         if (offset[static_cast<std::size_t>(a)] != 0) throw Error("ir::Program: offset along a missing axis");
-    const Access acc{field, stratum, component, offset};
+    const Access acc{field, stratum, component, offset, exterior};
     auto it = access_index_.find(acc);
     int k;
     if (it == access_index_.end()) {
@@ -293,6 +322,18 @@ Ref Program::read(int field, unsigned stratum, int component, Offset offset)
         k = it->second;
     }
     return intern(Node{Op::Read, -1, -1, k, 0});
+}
+
+Ref Program::read_like(const Access& a, int field, const Offset& shift)
+{
+    Offset o;
+    for (std::size_t ax = 0; ax < 3; ++ax) o[ax] = a.offset[ax] + shift[ax];
+    return a.exterior ? read_exterior(field, a.stratum, a.component, o) : read(field, a.stratum, a.component, o);
+}
+
+Ref Program::read(int field, unsigned stratum, int component, Offset offset)
+{
+    return access(field, stratum, component, offset, false);
 }
 
 Ref Program::negate(Ref a)
@@ -533,7 +574,7 @@ std::string Program::print(Ref r, const std::map<Ref, std::string>& lets, std::s
         case Op::Read: {
             const Access& a = accesses_[static_cast<std::size_t>(n.index)];
             const Field& f = field(a.field);
-            s = f.name + "[" + stratum_name(a.stratum);
+            s = (a.exterior ? "ext " : "") + f.name + "[" + stratum_name(a.stratum);
             if (f.ncomp > 1) s += ":" + std::to_string(a.component);
             s += "](" + offset_text(a.offset) + ")";
             break;
@@ -607,6 +648,7 @@ std::string Program::print() const
         if (f.ncomp > 1) o << ", " << f.ncomp << " components";
         if (f.role != Role::Coefficient)
             o << ", outside the domain: " << (f.exterior == Exterior::Data ? "data" : "zero");
+        if (f.written_exterior) o << ", exterior values written";
         o << "\n";
     }
     if (!scalars_.empty()) {
@@ -676,7 +718,9 @@ std::string Program::print() const
             o << "    " << f.name << "[" << stratum_name(st.stratum);
             if (f.ncomp > 1) o << ":" << st.component;
             o << "](p) = " << print(st.value, lets)
-              << (st.region.kind == Region::Kind::Outside ? "   for p outside the domain\n" : "   for p in owned\n");
+              << (st.region.kind == Region::Kind::Outside    ? "   for p outside the domain\n"
+                  : st.region.kind == Region::Kind::Exterior ? "   exterior values, for p in the ghosted box\n"
+                                                             : "   for p in owned\n");
         }
     }
     o << "outputs";

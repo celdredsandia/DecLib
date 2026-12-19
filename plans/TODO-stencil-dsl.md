@@ -582,6 +582,30 @@ Progress (section M):
   ms, of a 1-form 46.6 -> 5.5 ms (face values computed twice: buffering,
   step 6), the skew form 36.6 -> 0.45 ms; tangents about two evaluations,
   gather adjoints about as fast as the nodes'.
+- 5d, fourth part (before the third, which needs it): exterior values
+  as a part of every field. `ir::Access::exterior` reads a form's
+  exterior values (`Program::read_exterior()`, the constant 0 for values
+  whose step writes none: `may_have_exterior_values()`), and statements
+  on `Region::Kind::Exterior` write them on every cell of the ghosted box,
+  pointwise (reads at offset 0); the output keeps them when one of the
+  forms it reads them from has some, or when they are nonzero without
+  (`ir::exterior_write()`). Kernel ABI 8: `DeclibIn::e` (zeros for a form
+  without them) and `DeclibOut::ext`. The gather adjoint transposes reads
+  of exterior values at offset 0 into exterior statements of the
+  covector, and pointwise statements on the natural data into its data
+  part (`ir::adjoint_fits()`); `LocalDerivative` lowers nodes that read
+  and write data. Lowered: `with_exterior_values`, `with_natural_values`
+  and `with_boundary_values` with constant data (the natural data spread
+  once into a form the program holds, `Program::add_held_form()`, written
+  on the faces with the corners derived), `impose_inflow` and its
+  Jacobian, the four linear pieces of their derivatives with their
+  transposes (new `LinearOperator::lower_transpose()`), `lower_data_sum()`
+  for any inputs. Kept node by node: `with_boundary_values` with an
+  argument or a parameter as data (off the grid), transposes of natural
+  data with derived corners, the SAT forcing. Tests:
+  `IR.BoundaryDataNodesMatchTheNodeByNodeEvaluation`,
+  `Kernels.BoundaryDataNodesRunGeneratedKernels`,
+  `test_compiled_boundary_data_nodes`.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

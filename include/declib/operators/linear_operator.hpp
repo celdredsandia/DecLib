@@ -287,6 +287,12 @@ public:
     // expansion of a composite (products, sums, scalings, pairing adjoints,
     // frozen interior products: detail::lower_lowerable()).
     [[nodiscard]] virtual bool lower(ir::NodeBuilder& b) const;
+    // The statements of the transpose (its input b.input(0) in the range, its
+    // output in the domain), for operators whose transpose the gather form
+    // of lower() does not give: those that read or write data (exterior
+    // values, natural boundary data). False by default; the transpose node
+    // then tries the gather form.
+    [[nodiscard]] virtual bool lower_transpose(ir::NodeBuilder& b) const;
     /// @endcond
 
 protected:

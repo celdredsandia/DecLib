@@ -9,22 +9,26 @@
 
 namespace declib::ir {
 
-inline constexpr int kernel_abi_version = 7;
+inline constexpr int kernel_abi_version = 8;
 
 extern "C" {
 
 // The ghosted local values of a field read by a step (the slots and entries
-// per element are constants of the generated code).
+// per element are constants of the generated code), and its exterior values
+// in the same layout (Form::exterior_vec(); zeros when the form has none).
 struct DeclibIn {
     const Scalar* x;
     int g0[3]; // first ghosted element per axis
     int gn[3]; // ghosted elements per axis
+    const Scalar* e;
 };
 
 // The owned part of the global vector a step writes (stag::detail::OwnedLayout),
 // and, for a field with a data part (statements over Region::Outside), its
 // ghosted local values: the cells outside the domain are written there
-// (data is null otherwise).
+// (data is null otherwise); for a field whose step writes exterior values
+// (statements over Region::Exterior), its exterior values in the same layout
+// (ext is null otherwise, and when they are cleared).
 struct DeclibOut {
     Scalar* y;
     int lo[3];
@@ -35,6 +39,7 @@ struct DeclibOut {
     Scalar* data;
     int g0[3];
     int gn[3];
+    Scalar* ext;
 };
 
 // A half-open box of element indices.
@@ -56,7 +61,8 @@ struct DeclibTable {
 struct DeclibArgs {
     const DeclibIn* in;    // by field of the program (unread fields: null pointers)
     const DeclibOut* out;  // by output slot of the kernel (the fields it writes, in order)
-    const DeclibBox* box;  // by statement of the kernel: its owned cells (outside statements: the ghosted box)
+    const DeclibBox* box;  // by statement of the kernel: its owned cells (outside and exterior statements: the
+                           // ghosted box)
     const Scalar* scalars; // the run-time scalars of the program
     const DeclibTable* tables; // the tables of the program
     int N[3];              // elements of the grid per axis (the walls of non-periodic axes)

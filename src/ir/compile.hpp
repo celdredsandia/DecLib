@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -80,6 +81,13 @@ public:
     [[nodiscard]] int kernels() const;
 
 private:
+    // Whether a statement reads the exterior values of field f (Access::exterior).
+    bool exterior_read(int f) const;
+    // A ghosted local vector of zeros on dm: the exterior values of a form that has none.
+    Vec zero_exterior(DM dm) const;
+    mutable std::vector<char> exterior_read_;
+    mutable std::map<DM, Vec> zero_exterior_;
+
     // Computes the reductions of step s (its inputs: the forms `inputs`, by
     // field) into `scalars`: the reduce kernel on each rank, then a
     // reduction over the ranks. Collective.

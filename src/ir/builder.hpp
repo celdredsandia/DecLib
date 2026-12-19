@@ -47,6 +47,16 @@ public:
         statements_.push_back(Statement{output_, stratum, component, Region{Region::Kind::Outside}, value});
     }
 
+    // The exterior values of the output: output[stratum, component](p) =
+    // value on every cell of the ghosted box (Region::Kind::Exterior; reads
+    // at offset 0 only). They are kept when the value is nonzero with the
+    // exterior values it reads zero, or one of the fields it reads them
+    // from has some (ir::exterior_write()).
+    void assign_exterior(unsigned stratum, int component, Ref value)
+    {
+        statements_.push_back(Statement{output_, stratum, component, Region{Region::Kind::Exterior}, value});
+    }
+
     // A statement as it is (its region included).
     void add(const Statement& s)
     {
@@ -96,12 +106,23 @@ bool lower_layout_identity(NodeBuilder& b);
 // grid, or the inlined reads go beyond the ghost layers.
 bool lower_subgraph(NodeBuilder& b, const ComposedOperator& G, std::string* why = nullptr);
 
-// output = sum_s a[s] input_s on every value, with the data: the data parts
-// of the inputs that carry them summed on the cells outside the domain
-// (Region::Kind::Outside). False when an input may carry exterior values
-// (an argument, a parameter that is not a constant of the graph, an opaque
-// value).
+// output = sum_s a[s] input_s on every value, with the data: the natural
+// boundary data of the inputs that may carry them summed on the cells
+// outside the domain (Region::Kind::Outside, kept when one of them has
+// some), and their exterior values summed (Region::Kind::Exterior).
 bool lower_data_sum(NodeBuilder& b, const std::vector<Scalar>& a);
+
+// The data of input `x` (natural boundary data with `natural`, exterior
+// values with `exterior`) passed to the output as they are: Outside and
+// Exterior statements that copy them. Not for an output of another layout.
+void pass_data(NodeBuilder& b, int x, bool natural, bool exterior);
+
+// Whether the statements on Region::Kind::Exterior of a step are pointwise
+// (every read, guard and table access at offset 0), with `always` set when
+// one of them is nonzero with the exterior values it reads zero, and
+// `triggers` the fields it reads exterior values of: the output keeps its
+// exterior values when `always` or a trigger has some.
+bool exterior_write(Program& p, const std::vector<Statement>& statements, bool& always, std::vector<int>& triggers);
 
 // output = m f(input0 / m) on every value, with f the built-in function
 // `builtin` (a PointwiseFunction, or -2 for the power with `exponent`) and

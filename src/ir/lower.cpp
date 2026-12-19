@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 
 #include "declib/core/error.hpp"
 #include "declib/forms/global_space.hpp"
@@ -150,12 +151,15 @@ bool lower_node(NodeBuilder& b, const ExprNode& n)
 
 bool inline_values(Program& p, const std::vector<Step>& steps, Ref r, Ref& out, std::string& why)
 {
-    std::map<std::pair<int, std::pair<unsigned, int>>, Ref> writes;
+    std::map<std::pair<int, std::pair<unsigned, int>>, Ref> writes, exterior;
     std::map<int, const Step*> step_of;
     for (const auto& s : steps) {
         step_of[s.output] = &s;
-        for (const auto& st : s.statements)
-            if (st.region.kind != Region::Kind::Outside) writes[{st.field, {st.stratum, st.component}}] = st.value;
+        for (const auto& st : s.statements) {
+            if (st.region.kind == Region::Kind::Owned) writes[{st.field, {st.stratum, st.component}}] = st.value;
+            if (st.region.kind == Region::Kind::Exterior)
+                exterior[{st.field, {st.stratum, st.component}}] = st.value;
+        }
     }
     std::map<Ref, Ref> memo;
     bool ok = true;
@@ -178,6 +182,12 @@ bool inline_values(Program& p, const std::vector<Step>& steps, Ref r, Ref& out, 
                 why = "node " + std::to_string(s->node) + " (" + s->name + ") is opaque";
                 ok = false;
                 return x;
+            }
+            if (a.exterior) {
+                // Exterior values are written pointwise on the whole ghosted box: no guard.
+                const auto e = exterior.find({a.field, {a.stratum, a.component}});
+                y = e == exterior.end() ? p.constant(0) : shifted(p, walk(e->second), a.offset);
+                break;
             }
             const Ref v = walk(writes.at({a.field, {a.stratum, a.component}}));
             y = p.guard(shifted(p, v, a.offset), a.field, a.stratum, a.offset);
@@ -244,6 +254,8 @@ bool lower_subgraph(NodeBuilder& b, const ComposedOperator& G, std::string* why)
         if (!on_grid(p, n.space)) return refuse("node " + std::to_string(i) + " is not on the grid");
         if (n.kind == NodeKind::Parameter) {
             if (!n.form) return refuse("parameter " + std::to_string(i) + " holds no form");
+            // A coefficient field holds the owned values only.
+            if (n.form->has_exterior_values()) return refuse("parameter " + std::to_string(i) + " has exterior values");
             field_of[i] = p.add_coefficient(n.form->global_vec(), n.space->dm(), false,
                                             describe(n.space) + (n.name.empty() ? "" : " \"" + n.name + "\""));
             continue;
@@ -355,43 +367,78 @@ bool lower_layout_identity(NodeBuilder& b)
     return true;
 }
 
+namespace {
+
+// Whether the natural boundary data of field f may be nonzero.
+bool may_have_natural_data(const Field& f)
+{
+    switch (f.role) {
+    case Role::Argument: return true;
+    case Role::Parameter: return !f.fixed || !f.form || f.form->has_boundary_values();
+    case Role::Value: return f.exterior == Exterior::Data;
+    case Role::Coefficient: return false;
+    }
+    return false;
+}
+
+} // namespace
+
 bool lower_data_sum(NodeBuilder& b, const std::vector<Scalar>& a)
 {
     if (b.inputs() != static_cast<int>(a.size()) || a.empty()) return false;
     Program& p = b.program();
     const Field& out = b.field(b.output());
     if (!is_stag(out.dm) || out.strata == 0) return false;
-    // The inputs whose data parts are known: values written by lowered
-    // steps (zero outside the domain, or their data part written there) and
-    // constants of the graph without exterior values. Arguments and other
-    // parameters may carry exterior values, which no statement holds.
     std::vector<bool> data(a.size(), false);
+    DataWrite w;
     for (std::size_t s = 0; s < a.size(); ++s) {
         const Field& f = b.field(b.input(static_cast<int>(s)));
-        if (f.role == Role::Value) {
-            if (f.exterior != Exterior::Zero && !f.written_outside) return false;
-            data[s] = f.written_outside;
-        } else if (f.role == Role::Parameter) {
-            if (!f.fixed || !f.form || f.form->has_exterior_values()) return false;
-            data[s] = f.form->has_data();
-        } else {
-            return false;
-        }
+        if (f.role != Role::Value && f.role != Role::Argument && f.role != Role::Parameter) return false;
+        if (f.dm != out.dm && (f.strata != out.strata || f.ncomp != out.ncomp)) return false;
+        data[s] = may_have_natural_data(f);
+        if (data[s]) w.triggers.push_back(b.input(static_cast<int>(s)));
     }
     std::vector<Ref> c;
     for (Scalar x : a) c.push_back(coefficient(p, x));
-    const bool any = std::find(data.begin(), data.end(), true) != data.end();
+    const bool any = !w.triggers.empty();
     for_each_value(b, [&](unsigned axes, int comp) {
-        Ref acc = -1, outside = -1;
+        Ref acc = -1, outside = -1, ext = -1;
         for (std::size_t s = 0; s < a.size(); ++s) {
-            const Ref t = p.multiply(c[s], p.read(b.input(static_cast<int>(s)), axes, comp));
+            const int x = b.input(static_cast<int>(s));
+            const Ref t = p.multiply(c[s], p.read(x, axes, comp));
             acc = acc < 0 ? t : p.add(acc, t);
             if (data[s]) outside = outside < 0 ? t : p.add(outside, t);
+            const Ref e = p.read_exterior(x, axes, comp);
+            if (!(p.node(e).op == Op::Constant)) {
+                const Ref te = p.multiply(c[s], e);
+                ext = ext < 0 ? te : p.add(ext, te);
+            }
         }
         b.assign(axes, comp, acc);
-        if (any) b.assign_outside(axes, comp, outside < 0 ? p.constant(0) : outside);
+        if (any) b.assign_outside(axes, comp, outside);
+        if (ext >= 0) b.assign_exterior(axes, comp, ext);
     });
+    if (any) b.set_data_write(std::move(w));
     return true;
+}
+
+void pass_data(NodeBuilder& b, int x, bool natural, bool exterior)
+{
+    Program& p = b.program();
+    const Field& f = b.field(x);
+    const bool nat = natural && may_have_natural_data(f);
+    for_each_value(b, [&](unsigned axes, int comp) {
+        if (nat) b.assign_outside(axes, comp, p.read(x, axes, comp));
+        if (exterior) {
+            const Ref e = p.read_exterior(x, axes, comp);
+            if (p.node(e).op != Op::Constant) b.assign_exterior(axes, comp, e);
+        }
+    });
+    if (nat) {
+        DataWrite w;
+        w.triggers = {x};
+        b.set_data_write(std::move(w));
+    }
 }
 
 bool lower_unary(NodeBuilder& b, int builtin, Scalar exponent, Vec measures)
@@ -431,6 +478,42 @@ bool lower_binary(NodeBuilder& b, PointwiseBinary op, Vec measures)
     return true;
 }
 
+bool exterior_write(Program& p, const std::vector<Statement>& statements, bool& always, std::vector<int>& triggers)
+{
+    always = false;
+    std::set<int> read;
+    for (const auto& st : statements) {
+        if (st.region.kind != Region::Kind::Exterior) continue;
+        // Pointwise reads only (guards and tables at the point): the statement covers the whole ghosted box.
+        std::set<Ref> seen;
+        bool pointwise = true;
+        std::function<void(Ref)> walk = [&](Ref x) {
+            if (!seen.insert(x).second) return;
+            const Node& n = p.node(x);
+            if (n.op == Op::Read) {
+                const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
+                if (a.offset != Offset{0, 0, 0}) pointwise = false;
+                if (a.exterior) read.insert(a.field);
+            }
+            if (n.op == Op::Guard && p.guards()[static_cast<std::size_t>(n.index)].offset != Offset{0, 0, 0})
+                pointwise = false;
+            if (n.op == Op::Table && p.table_accesses()[static_cast<std::size_t>(n.index)].shift != 0) pointwise = false;
+            for (Ref c : operands(n))
+                if (c >= 0) walk(c);
+        };
+        walk(st.value);
+        if (!pointwise) return false;
+        // Zero when the exterior values it reads are: written only from forms that have them.
+        if (!always) {
+            const Ref z = without_exterior(p, st.value);
+            const Node& n = p.node(z);
+            always = !(n.op == Op::Constant && n.value == Scalar(0));
+        }
+    }
+    triggers.assign(read.begin(), read.end());
+    return true;
+}
+
 Program lower(const ComposedOperator& op, bool keep_alive)
 {
     const auto& g = op.impl();
@@ -459,21 +542,50 @@ Program lower(const ComposedOperator& op, bool keep_alive)
         s.name = n.name;
         s.output = f;
         s.source = g.nodes[i];
-        bool grid = on_grid(p, n.space);
+        bool grid = on_grid(p, n.space), constants_off_grid = false;
         for (int c : g.inputs[i]) {
             s.inputs.push_back(field_of[static_cast<std::size_t>(c)]);
             // Numbers of a GlobalSpace enter as run-time scalars (Reduce::Component).
-            const SpacePtr& in = g.nodes[static_cast<std::size_t>(c)]->space;
-            grid = grid && (on_grid(p, in) || (in && in->is_global()));
+            const ExprNode& cn = *g.nodes[static_cast<std::size_t>(c)];
+            const SpacePtr& in = cn.space;
+            const bool ok = on_grid(p, in) || (in && in->is_global());
+            // Constants off the grid (boundary data of with_boundary_values()) are read by the
+            // lowering itself, which holds what it computes from them.
+            if (!ok && cn.kind == NodeKind::Parameter && cn.owned && cn.form) {
+                constants_off_grid = true;
+                continue;
+            }
+            grid = grid && ok;
         }
         if (grid) {
             NodeBuilder b(p, s.inputs, f);
-            if (lower_node(b, n)) {
+            bool lowered = false;
+            try {
+                lowered = lower_node(b, n);
+            } catch (const Error&) {
+                // A lowering that reads such a constant as a field of the grid.
+                if (!constants_off_grid) throw;
+            }
+            if (lowered) {
                 s.lowered = true;
                 s.statements = b.statements();
                 s.reductions = b.reductions();
-                for (const auto& st : s.statements)
+                bool exterior = false;
+                for (const auto& st : s.statements) {
                     if (st.region.kind == Region::Kind::Outside) p.set_written_outside(f, b.data_write());
+                    exterior = exterior || st.region.kind == Region::Kind::Exterior;
+                }
+                if (exterior) {
+                    bool always = false;
+                    std::vector<int> triggers;
+                    if (exterior_write(p, s.statements, always, triggers)) {
+                        p.set_written_exterior(f, always, std::move(triggers));
+                    } else {
+                        s.lowered = false;
+                        s.statements.clear();
+                        s.reductions.clear();
+                    }
+                }
             }
         }
         // An opaque node's value is whatever its operator stores, data included.

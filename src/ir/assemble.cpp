@@ -89,7 +89,7 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build(const Composed
                 for (const auto& st : s.statements) {
                     // The rows of the matrix: owned values (data parts are
                     // not part of a matrix; inlined values read zero there).
-                    if (st.region.kind == Region::Kind::Outside) continue;
+                    if (st.region.kind != Region::Kind::Owned) continue;
                     Ref e;
                     if (!inline_values(p, p.steps(), st.value, e, why)) return nullptr;
                     value[{st.stratum, st.component}] = e;
@@ -114,7 +114,8 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build(const Composed
             const Node& n = p.node(x);
             if (n.op == Op::Read) {
                 const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
-                if (a.field == xf) reads.insert(a);
+                // Exterior values are data, not columns of the matrix.
+                if (a.field == xf && !a.exterior) reads.insert(a);
             }
             for (Ref c : operands(n))
                 if (c >= 0) walk(c);
