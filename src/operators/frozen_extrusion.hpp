@@ -113,13 +113,32 @@ public:
 // them: a lowered composite gives the data its operator writes.
 [[nodiscard]] Expr combination_with_data(std::vector<Scalar> a, std::vector<Expr> terms);
 
+// Leaf mode, for the stencil representation (lower_lowerable()): while a LeafScope lives on this thread,
+// lower_operator() keeps every operator it cannot expand as a linear node of itself (not only those that read
+// no forms), and coefficient_expr() gives a form that is not among the coefficients as a parameter of itself.
+// The expansion then computes the operator's values; it is not differentiable in the held forms.
+class LeafScope {
+public:
+    LeafScope();
+    ~LeafScope();
+    LeafScope(const LeafScope&) = delete;
+    LeafScope& operator=(const LeafScope&) = delete;
+};
+[[nodiscard]] bool leaf_mode() noexcept;
+// In leaf mode, a parameter expression of f (the same one for every call in the scope); null otherwise.
+[[nodiscard]] const Expr* leaf_parameter(const Form* f);
+
 // The expression of the coefficient form f, or null.
 inline const Expr* coefficient_expr(const Lowerable::Coefficients& c, const Form* f)
 {
     if (!f || f->has_exterior_values()) return nullptr;
     for (const auto& [form, e] : c)
         if (form == f) return &e;
-    return nullptr;
+    return leaf_parameter(f);
 }
+
+// The statements of a Lowerable linear operator A (LinearOperator::lower()'s default): its expansion in leaf
+// mode, as a graph in its argument, inlined into one step (ir::lower_subgraph()). False when it has none.
+[[nodiscard]] bool lower_lowerable(const LinearOperator& A, const Lowerable& L, ir::NodeBuilder& b);
 
 } // namespace declib::detail

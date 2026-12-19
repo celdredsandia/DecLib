@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <map>
 #include <memory>
 #include <cmath>
 
@@ -35,6 +36,16 @@ OpPtr derivative(const SpacePtr& space)
 {
     if (space->type().bundle.is_trivial()) return ExteriorDerivative::create(space);
     return CovariantExteriorDerivative::create(space);
+}
+
+// True if @p space lives on a grid with a non-periodic axis.
+bool has_open_axis(const FormSpace& space)
+{
+    DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    DECLIB_PETSC(DMStagGetBoundaryTypes(space.dm(), &bt[0], &bt[1], &bt[2]));
+    for (int a = 0; a < space.manifold().dimension(); ++a)
+        if (bt[a] != DM_BOUNDARY_PERIODIC) return true;
+    return false;
 }
 
 // The fiber term of L_X on forms valued in the tangent or cotangent bundle,
@@ -97,6 +108,42 @@ public:
         return detail::assemble_coo_local(vdm, vdm, ri, ci, v, type);
     }
     std::string name() const override { return cotangent_ ? "-(grad X)^T" : "grad X"; }
+    // y[s, a] = sum_b (+-) G[s, comp](p) x[s, b](p), with the rows of G = grad X computed from the values of X
+    // (a coefficient field, followed as X changes) by the velocity gradient's stencil rows.
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        const ir::MatrixStencil* S = grad_->stencil();
+        if (!S || b.inputs() != 1) return false;
+        ir::Program& p = b.program();
+        const int n = space_->manifold().dimension();
+        const int x = b.input(0);
+        const int xf =
+            p.add_coefficient(X_->global_vec(), X_->space().dm(), false, "the vector field of the fiber term");
+        std::map<std::pair<unsigned, int>, ir::Ref> G;
+        for (const auto& r : S->rows())
+            G[{r.stratum, r.component}] = S->sum(p, r, xf, [&](const ir::MatrixStencil::Term& t) {
+                return p.read(xf, t.stratum, t.component, t.offset);
+            });
+        const ir::Field& out = b.field(b.output());
+        if (out.ncomp != n) return false;
+        for (unsigned T = 0; T < 8; ++T) {
+            if (!((out.strata >> T) & 1u)) continue;
+            for (int a = 0; a < n; ++a) {
+                ir::Ref y = -1;
+                for (int c = 0; c < n; ++c) {
+                    // Vectors: -d_c X^a; covectors: d_a X^c.
+                    const int comp = cotangent_ ? c * n + a : a * n + c;
+                    const auto it = G.find({T, comp});
+                    if (it == G.end() || it->second < 0) continue;
+                    const ir::Ref t = p.multiply(it->second, p.read(x, T, c));
+                    y = y < 0 ? t : p.add(y, t);
+                }
+                if (y < 0) y = p.constant(0);
+                b.assign(T, a, cotangent_ ? y : p.negate(y));
+            }
+        }
+        return true;
+    }
 
 protected:
     PetscObjectState cache_key() const override { return X_->state(); }
@@ -568,10 +615,13 @@ public:
     Mat assemble_transpose(MatType type) const override { return d_->assemble_transpose(type); }
     bool reads_boundary_data() const noexcept override { return d_->reads_boundary_data(); }
     bool writes_boundary_data() const noexcept override { return d_->writes_boundary_data(); }
-    bool reads_exterior_values() const noexcept override { return true; }
-    bool writes_exterior_values() const noexcept override { return true; }
+    // A periodic grid has no exterior values.
+    bool reads_exterior_values() const noexcept override { return has_open_axis(*domain()); }
+    bool writes_exterior_values() const noexcept override { return has_open_axis(*domain()); }
     bool has_data_transpose() const noexcept override { return d_->has_data_transpose(); }
     std::string name() const override { return d_->name(); }
+    // d's statements: on a periodic grid there are no exterior values to derive.
+    bool lower(ir::NodeBuilder& b) const override { return !has_open_axis(*domain()) && d_->lower(b); }
 
 private:
     OpPtr d_;
@@ -875,16 +925,6 @@ private:
     mutable Form da_;
 };
 
-// True if @p space lives on a grid with a non-periodic axis.
-bool has_open_axis(const FormSpace& space)
-{
-    DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
-    DECLIB_PETSC(DMStagGetBoundaryTypes(space.dm(), &bt[0], &bt[1], &bt[2]));
-    for (int a = 0; a < space.manifold().dimension(); ++a)
-        if (bt[a] != DM_BOUNDARY_PERIODIC) return true;
-    return false;
-}
-
 // The signs of the topological pairing of @p space, as a form of it.
 Form pairing_signs(const SpacePtr& space)
 {
@@ -1071,6 +1111,30 @@ public:
     bool has_exact_jacobian() const noexcept override { return data_->ik_->scheme().is_linear_in_form(); }
     DECLIB_ZERO_SECOND_DERIVATIVE(data_->ik_->scheme().is_linear_in_form())
     std::string name() const override { return "-K_m^dagger u"; }
+    // On a periodic grid: -S_W A_m^T c as the transpose in the velocity of the frozen extrusion
+    // E(u, m; ., m) applied to c = D^T (S_V u), with u a held form (a coefficient field), as a graph in m
+    // inlined into one step.
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        const AdjointFiberData& a = *data_;
+        if (has_open_axis(*a.space_)) return false;
+        NaryPtr E;
+        try {
+            E = a.ik_->frozen_extrusion(FrozenExtrusionPart::TransposeInVelocity);
+        } catch (const TypeError&) {
+            return false;
+        }
+        const SpacePtr& U = a.u_->space_ptr();
+        const Expr m = Expr::argument(a.space_, "m");
+        const Expr u = Expr::parameter(*a.u_, "u");
+        const Expr su = (*diagonal(a.sv_.copy()))((*layout_identity(U, a.space_))(u));
+        const Expr c = (*transpose(a.d_))(su);
+        const Expr z = (*E)({u, m, m, c});
+        Form msw = a.sw_.copy();
+        msw.scale(-1);
+        const Expr y = (*layout_identity(U, a.space_))((*diagonal(std::move(msw)))(z));
+        return ir::lower_subgraph(b, *ComposedOperator::create(y, {m}, name()));
+    }
 
 private:
     std::shared_ptr<const AdjointFiberData> data_;
@@ -2642,6 +2706,34 @@ public:
         return std::make_shared<const FiberMatrix>(t_, transpose_ ? FiberMap::E : FiberMap::D, *x[1]);
     }
     std::string name() const override { return transpose_ ? "fiber contraction^T" : "fiber contraction"; }
+    // Cell by cell: y_c = sign sum_b g_comp(b, c) alpha_b, or g_comp(b, c) = sign alpha_b y_c.
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (b.inputs() != 2) return false;
+        ir::Program& p = b.program();
+        const int n = t_->V->manifold().dimension();
+        const bool cotangent = t_->V->type().bundle.kind() == BundleKind::Cotangent;
+        const int a = b.input(0), x = b.input(1);
+        const ir::Field& out = b.field(b.output());
+        const ir::Ref sign = p.constant(t_->sign);
+        for (unsigned T = 0; T < 8; ++T) {
+            if (!((out.strata >> T) & 1u)) continue;
+            for (int c = 0; c < n; ++c) {
+                ir::Ref y = -1;
+                for (int bb = 0; bb < n; ++bb) {
+                    const int comp = cotangent ? bb * n + c : c * n + bb;
+                    if (transpose_) {
+                        b.assign(T, comp, p.multiply(sign, p.multiply(p.read(a, T, bb), p.read(x, T, c))));
+                        continue;
+                    }
+                    const ir::Ref t = p.multiply(p.read(x, T, comp), p.read(a, T, bb));
+                    y = y < 0 ? t : p.add(y, t);
+                }
+                if (!transpose_) b.assign(T, c, p.multiply(sign, y));
+            }
+        }
+        return true;
+    }
 
 private:
     std::shared_ptr<const FiberTerms> t_;
@@ -3004,6 +3096,16 @@ void LieDerivative::apply(const Form& alpha, Form& y) const
     if (!y.space().same_type_as(*space_))
         throw TypeError(name() + ": forms do not match the space " + to_string(space_->type()));
     G_->apply(alpha, y);
+}
+
+bool LieDerivative::reads_data() const noexcept { return has_open_axis(*space_); }
+
+bool LieDerivative::lower(ir::NodeBuilder& b) const
+{
+    // The velocity of a density and the derivative of a reference state are refreshed by check(), which a
+    // compiled evaluation does not call; walls (exterior values, inflow data) are not lowered yet.
+    if (weight_ || dref_ || has_open_axis(*space_)) return false;
+    return ir::lower_subgraph(b, *G_);
 }
 
 bool LieDerivative::limited_by_reference() const noexcept

@@ -283,12 +283,10 @@ public:
     // Writes the statements of this operator for the stencil representation
     // (src/ir/builder.hpp) into b; false when the operator has none and stays
     // an opaque call. The default lowers the operator that forwarded()
-    // names, if any (wrappers such as the Python bindings' handles).
-    [[nodiscard]] virtual bool lower(ir::NodeBuilder& b) const
-    {
-        const OpPtr f = forwarded();
-        return f && f->lower(b);
-    }
+    // names, if any (wrappers such as the Python bindings' handles), or the
+    // expansion of a composite (products, sums, scalings, pairing adjoints,
+    // frozen interior products: detail::lower_lowerable()).
+    [[nodiscard]] virtual bool lower(ir::NodeBuilder& b) const;
     /// @endcond
 
 protected:

@@ -156,7 +156,15 @@ derivatives in the coefficients; kept node by node (too large to compile
 until buffering, step 6): the transposes of weighted blocks, the adjoints of
 a mixing ratio in its nonlinear inputs, the derivatives of the limiters'
 transposes; the generated assembly of a node with a domain-mean epsilon (a
-step with reductions). Not
+step with reductions). 5d, second part: `LieDerivative` (every degree, the
+gradient and adjoint fiber terms, mixing ratios, references of n-forms),
+`lie_derivative()` and `SkewLieDerivative` lower on periodic grids as one
+step each (their graphs inlined, `ir::lower_subgraph()`; linear composites
+through `LinearOperator::lower()`'s expansion of `frozen_apply()`'s
+lowerable operators); kept node by node: a density-weighted velocity and
+the reference of a k-form, k < n (forms `apply()` refreshes), and the
+transposes in the skew form and the adjoint fiber term where the grid has
+fewer ghost layers than twice the extrusion's reach. Not
 lowered yet: the boundary-space nodes
 (`with_boundary_values`, `with_natural_values`, `impose_inflow`) and
 exterior values, which their consumers (the interior products, step 5)

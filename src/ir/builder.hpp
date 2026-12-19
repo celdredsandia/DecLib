@@ -6,6 +6,10 @@
 
 #include "ir/program.hpp"
 
+namespace declib {
+class ComposedOperator;
+} // namespace declib
+
 namespace declib::detail {
 struct StencilOp;
 } // namespace declib::detail
@@ -81,6 +85,16 @@ bool lower_diagonal(NodeBuilder& b, Vec diagonal, const std::string& what);
 // y = x between two spaces of the same layout (the same DMStag): every value of the output read from the input
 // at the same stratum and component.
 bool lower_layout_identity(NodeBuilder& b);
+
+// The statements of an operator that evaluates the graph G (one output, its
+// arguments the node's inputs in order) as one step: every node of G lowered
+// into a value of its own (Program::add_temporary()), G's parameters read
+// as coefficient fields (the forms they hold, followed as they change), and
+// the output's statements written with the temporaries inlined
+// (inline_values()), the nodes' reductions likewise. False (the reason in
+// `why`, when given) when a node of G is opaque, writes data, is off the
+// grid, or the inlined reads go beyond the ghost layers.
+bool lower_subgraph(NodeBuilder& b, const ComposedOperator& G, std::string* why = nullptr);
 
 // output = sum_s a[s] input_s on every value, with the data: the data parts
 // of the inputs that carry them summed on the cells outside the domain

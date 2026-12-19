@@ -452,6 +452,24 @@ void run_ops(const Spaces& s, int reps)
         return ComposedOperator::create((*ExteriorDerivative::create(I->range()))((*I)(Expr::parameter(held), h)), {h},
                                         "composed", o);
     });
+    // Lie derivatives (the vector field held): their graphs inlined into one step.
+    Form Xl = s.Tn1->zeros();
+    randomize(Xl.global_vec(), -1, 1, 22);
+    ExtrusionOptions lo = bo;
+    lo.bound = FaceBound::None;
+    row("Lie derivative of h (WENO5-Z)", [&](const ComposedOptions& o) {
+        const auto L = LieDerivative::create(Xl, s.Tn, ExtrusionScheme::create(lo));
+        return ComposedOperator::create((*L)(h), {h}, "composed", o);
+    });
+    row("Lie derivative of a 1-form (WENO5-Z)", [&](const ComposedOptions& o) {
+        const auto L = LieDerivative::create(Xl, s.S1, ExtrusionScheme::create(lo));
+        return ComposedOperator::create((*L)(a), {a}, "composed", o);
+    });
+    row("skew Lie derivative (0-forms)", [&](const ComposedOptions& o) {
+        const Expr z = Expr::argument(s.S0, "z");
+        const auto S = SkewLieDerivative::create(Xl, s.S0, ExtrusionScheme::centered());
+        return ComposedOperator::create((*S)(z), {z}, "composed", o);
+    });
 }
 
 void run_transposes(const Spaces& s, int reps)

@@ -147,8 +147,9 @@ public:
      */
     [[nodiscard]] Real boundary_energy_rate(const Form& alpha) const;
 
-    /// @brief True: the transport reads the exterior values (inflow data) on its inflow cells.
-    [[nodiscard]] bool reads_data() const noexcept override { return true; }
+    /// @brief True on a grid with a non-periodic axis: the transport reads the exterior values (inflow data) on its
+    ///        inflow cells. A periodic grid has none.
+    [[nodiscard]] bool reads_data() const noexcept override { return bounded_; }
     /// @brief True: with SkewInflow::Sat the Jacobian carries the forcing by the inflow data of its direction and
     ///        its transpose returns the exterior part of the covector (the data are linear inputs).
     [[nodiscard]] bool has_data_derivative() const noexcept override { return true; }
@@ -162,6 +163,11 @@ public:
      */
     void inflow_data(const Form& in, Form& out, bool transpose, bool sat) const;
     [[nodiscard]] std::string name() const override;
+
+    /// @cond INTERNAL
+    // On a periodic grid, the statements of S (its terms expanded, LinearOperator::lower()).
+    [[nodiscard]] bool lower(ir::NodeBuilder& b) const override { return !bounded_ && linear_->lower(b); }
+    /// @endcond
 
 private:
     struct BoundaryCell {

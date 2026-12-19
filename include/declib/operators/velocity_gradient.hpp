@@ -5,10 +5,15 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 
 #include "declib/forms/form.hpp"
 #include "declib/forms/form_space.hpp"
 #include "declib/operators/linear_operator.hpp"
+
+namespace declib::ir {
+class MatrixStencil;
+} // namespace declib::ir
 
 namespace declib {
 
@@ -72,11 +77,19 @@ public:
     [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
     [[nodiscard]] std::string name() const override { return "velocity_gradient"; }
 
+    /// @cond INTERNAL
+    // The rows of the matrix as stencil rows (built on first use; null when they do not fit the ghost layers).
+    [[nodiscard]] const ir::MatrixStencil* stencil() const;
+    [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
+    /// @endcond
+
 private:
     VelocityGradient(SpacePtr vector_space, SpacePtr target);
 
     SpacePtr domain_, range_;
     Mat A_ = nullptr;
+    mutable std::once_flag stencil_once_;
+    mutable std::shared_ptr<const ir::MatrixStencil> stencil_;
 };
 
 } // namespace declib

@@ -220,6 +220,16 @@ int Program::add_form_field(Role role, const SpacePtr& space, int argument, int 
     return static_cast<int>(fields_.size()) - 1;
 }
 
+int Program::add_temporary(const SpacePtr& space, std::string what)
+{
+    int count = 0;
+    for (const auto& g : fields_)
+        if (g.role == Role::Value && g.node <= -2) ++count;
+    const int f = add_form_field(Role::Value, space, -1, -2 - count, std::move(what));
+    fields_[static_cast<std::size_t>(f)].name = "u" + std::to_string(count);
+    return f;
+}
+
 int Program::add_coefficient(Vec v, DM dm, bool local, std::string what)
 {
     for (std::size_t i = 0; i < fields_.size(); ++i)
@@ -584,7 +594,8 @@ std::string Program::print() const
     for (const auto& f : fields_) {
         o << "  " << f.name << ": " << role_text(f.role);
         if (f.role == Role::Argument) o << " " << f.argument;
-        if (f.role == Role::Value || f.role == Role::Parameter) o << " of node " << f.node;
+        if (f.role == Role::Value && f.node <= -2) o << " inlined";
+        else if (f.role == Role::Value || f.role == Role::Parameter) o << " of node " << f.node;
         if (!f.what.empty()) o << ", " << f.what;
         if (!is_stag(f.dm)) {
             o << " (read as run-time scalars)\n";

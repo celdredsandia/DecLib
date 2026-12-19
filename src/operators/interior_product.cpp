@@ -516,9 +516,13 @@ private:
         } catch (const TypeError&) {
             return std::nullopt; // face bounds on blocks, references, mixing ratios: kept as they are
         }
-        // A reconstruction linear in the form reads no weights: any form of the form space stands in.
-        const Expr& omega = eref ? *eref : x;
-        if (!eref && !omega.space()->same_type_as(*ip_->right())) return std::nullopt;
+        // A reconstruction linear in the form reads no weights: any form of the form space stands in (in leaf
+        // mode, for the transpose, a constant zero form).
+        Expr omega = eref ? *eref : x;
+        if (!eref && !omega.space()->same_type_as(*ip_->right())) {
+            if (!detail::leaf_mode()) return std::nullopt;
+            omega = Expr::constant(ip_->right()->zeros(), "any form");
+        }
         std::vector<Expr> in = {*eX, omega, *eX, x};
         if (!add_carrier_of(*ip_, c, in)) return std::nullopt;
         // Linearization::Approximate keeps only the operand (input 3), as frozen_apply() does.

@@ -690,8 +690,9 @@ public:
      */
     [[nodiscard]] const ComposedOperator& composed() const noexcept;
 
-    /// @brief True: the transport reads natural boundary data and exterior values (inflow data).
-    [[nodiscard]] bool reads_data() const noexcept override { return true; }
+    /// @brief True on a grid with a non-periodic axis: the transport reads natural boundary data and exterior
+    ///        values (inflow data). A periodic grid has none.
+    [[nodiscard]] bool reads_data() const noexcept override;
     /// @brief Whether the composed operator writes data of its result (composed()).
     [[nodiscard]] bool writes_data() const noexcept override;
     /// @brief Whether the Jacobians carry the data of their direction and the transposes return the data part of
@@ -700,6 +701,12 @@ public:
     ///        InteriorProduct::has_data_derivative()).
     [[nodiscard]] bool has_data_derivative() const noexcept override;
     [[nodiscard]] std::string name() const override;
+
+    /// @cond INTERNAL
+    // composed() inlined into one step (ir::lower_subgraph()) on a periodic grid, without a density or a
+    // reference state of a k-form, k < n (their forms are refreshed by apply()).
+    [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
+    /// @endcond
 
 private:
     LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<const InteriorScheme> scheme, LieOptions options);

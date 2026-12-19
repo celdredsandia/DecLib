@@ -1281,4 +1281,11 @@ OpPtr transpose(OpPtr A)
     return std::make_shared<const Transposed>(std::move(A));
 }
 
+bool LinearOperator::lower(ir::NodeBuilder& b) const
+{
+    if (const OpPtr f = forwarded()) return f->lower(b);
+    if (const auto* L = dynamic_cast<const detail::Lowerable*>(this)) return detail::lower_lowerable(*this, *L, b);
+    return false;
+}
+
 } // namespace declib

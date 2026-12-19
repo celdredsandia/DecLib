@@ -557,6 +557,31 @@ Progress (section M):
   16.5 -> 1.14 ms with its tangent 133 -> 3.1 ms; their gather adjoints
   about as fast as the node's (buffering, step 6); the generated Picard
   Jacobian 49 ms.
+- 5d, second part: operators whose action is a graph lower as that graph
+  inlined into one step (`ir::lower_subgraph()`: temporaries per node,
+  parameters as coefficient fields, `ir::inline_values()` shared with the
+  generated assembly), so `LocalDerivative` differentiates them as one
+  expression. `LieDerivative` on periodic grids (every degree, momentum
+  with the gradient and the adjoint fiber terms, vector 0-forms, mixing
+  ratios, references of n-forms; not with a density-weighted velocity or
+  the reference of a k-form, k < n, which `apply()` refreshes); the pieces
+  that were opaque inside its graph lower too: d with its exterior values
+  (none on periodic grids), `VelocityGradient` (`ir::MatrixStencil`), the
+  gradient fiber term, the fiber contraction of the velocity Jacobian, the
+  adjoint fiber term (the transpose in the velocity of the frozen
+  extrusion). Linear composites lower through
+  `LinearOperator::lower()`'s default: the `frozen_apply()` expansion of a
+  `detail::Lowerable` operator in leaf mode (operators it cannot expand
+  stay nodes of themselves, held forms become parameters), which covers
+  `lie_derivative()` and `SkewLieDerivative`. `LieDerivative::reads_data()`
+  and `SkewLieDerivative::reads_data()` are false on periodic grids.
+  Tests: `IR.LieDerivativesMatchTheNodeByNodeEvaluation`,
+  `Kernels.LieDerivativesRunGeneratedKernels`,
+  `test_compiled_lie_derivatives`. Measured (`results-step5d.txt`, second
+  table): the WENO-Z5 Lie derivative of a density evaluates 23.4 -> 2.0
+  ms, of a 1-form 46.6 -> 5.5 ms (face values computed twice: buffering,
+  step 6), the skew form 36.6 -> 0.45 ms; tangents about two evaluations,
+  gather adjoints about as fast as the nodes'.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.
