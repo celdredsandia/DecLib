@@ -904,6 +904,95 @@ TEST(IR, ExtrusionsMatchTheNodeByNodeEvaluation)
 
 namespace {
 
+// The block extrusions (step 5c): Block, Directional and Sector stencils,
+// by name, with the grid's stencil width they need.
+std::vector<std::pair<std::string, ExtrusionOptions>> block_extrusions()
+{
+    std::vector<std::pair<std::string, ExtrusionOptions>> s;
+    auto add = [&](std::string name, ExtrusionStencil st, Reconstruction r, auto&& tweak) {
+        ExtrusionOptions o;
+        o.stencil = st;
+        o.reconstruction = r;
+        o.velocity_order = 4;
+        tweak(o);
+        s.emplace_back(std::move(name), o);
+    };
+    auto none = [](ExtrusionOptions&) {};
+    add("block centered", ExtrusionStencil::Block, Reconstruction::Centered, none);
+    add("block upwind", ExtrusionStencil::Block, Reconstruction::Upwind, none);
+    add("block weno3", ExtrusionStencil::Block, Reconstruction::WENO3, none);
+    add("block weno5", ExtrusionStencil::Block, Reconstruction::WENO5, none);
+    add("block weno5z fixed", ExtrusionStencil::Block, Reconstruction::WENO, [](ExtrusionOptions& o) {
+        o.recon.order = 5;
+        o.recon.weights = WenoWeights::Z;
+        o.recon.epsilon_scale = EpsilonScale::Fixed;
+    });
+    add("block teno5", ExtrusionStencil::Block, Reconstruction::TENO, [](ExtrusionOptions& o) { o.recon.order = 5; });
+    add("block weno5 tanh", ExtrusionStencil::Block, Reconstruction::WENO5, [](ExtrusionOptions& o) {
+        o.upwind_switch = UpwindSwitch::Tanh;
+        o.switch_width = 0.3;
+    });
+    add("directional weno3", ExtrusionStencil::Directional, Reconstruction::WENO3, none);
+    add("directional weno5", ExtrusionStencil::Directional, Reconstruction::WENO5, none);
+    add("directional weno5z", ExtrusionStencil::Directional, Reconstruction::WENO, [](ExtrusionOptions& o) {
+        o.recon.order = 5;
+        o.recon.weights = WenoWeights::Z;
+    });
+    add("directional teno5 smooth", ExtrusionStencil::Directional, Reconstruction::TENO, [](ExtrusionOptions& o) {
+        o.recon.order = 5;
+        o.recon.teno_cutoff_kind = TenoCutoff::Smooth;
+    });
+    add("sector weno5", ExtrusionStencil::Sector, Reconstruction::WENO5, none);
+    add("sector teno5", ExtrusionStencil::Sector, Reconstruction::TENO, [](ExtrusionOptions& o) { o.recon.order = 5; });
+    return s;
+}
+
+} // namespace
+
+TEST(IR, BlockExtrusionsMatchTheNodeByNodeEvaluation)
+{
+    // i_X alpha on block stencils: the least-squares maps and indicator
+    // matrices of the blocks as matrix tables that Dot nodes read over Packs
+    // of the densities (the loop node), the multi-resolution and
+    // directional weights as expressions, the upwind side a selection.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& [name, o] : block_extrusions()) {
+            const bool dir = o.stencil != ExtrusionStencil::Block;
+            if (n == 3 && dir && name != "directional weno3") continue; // 7 or 9 candidates of 125 cells: slow here
+            const auto scheme = ExtrusionScheme::create(o);
+            const PetscInt N = n == 1 ? 24 : n == 2 ? 10 : 8;
+            const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {true, true, true},
+                                                   GridMapping::straight_on_primal(),
+                                                   std::max(4, scheme->stencil_width()));
+            const auto XS = M->space(n - 1, Orientation::Twisted);
+            const Form X = argument_form(XS, 0.4);
+            std::vector<Expr> args{Expr::argument(XS, "X")}, outs;
+            std::vector<Form> forms;
+            for (int k = 1; k <= n; ++k)
+                for (const Orientation or_ : orientations) {
+                    if (n == 3 && (k != 3 || or_ != Orientation::Twisted)) continue;
+                    const auto V = M->space(k, or_);
+                    args.push_back(Expr::argument(V, "a" + std::to_string(args.size())));
+                    forms.push_back(argument_form(V, 0.1 * static_cast<Real>(args.size())));
+                    outs.push_back((*InteriorProduct::create(XS, V, scheme))(args[0], args.back()));
+                }
+            if (name == "block weno5") {
+                const auto Vb = M->space(n, Orientation::Twisted, Bundle::trivial(2));
+                args.push_back(Expr::argument(Vb, "b"));
+                forms.push_back(argument_form(Vb, 0.9));
+                outs.push_back((*InteriorProduct::create(XS, Vb, scheme))(args[0], args.back()));
+            }
+            const auto G = ComposedOperator::create(outs, args, "extrusions");
+            std::vector<const Form*> x{&X};
+            for (const auto& f : forms) x.push_back(&f);
+            if (name != "block upwind") // the upwind density alone without product axes
+                EXPECT_NE(ir::lower(*G).print().find("dot(T"), std::string::npos) << name;
+            expect_equivalent(G, x, 0, std::to_string(n) + "D, " + name);
+        }
+}
+
+namespace {
+
 // The mixing-ratio extrusions (step 5b, second part): alpha / rho limited
 // into the ratio bounds of RatioBounds, with or without the face bound on the
 // carrier, by name, with the global bounds of the MixingRatio.
@@ -1106,6 +1195,50 @@ TEST(IR, TransposesWriteTheirDataPartsOutsideTheDomain)
     ASSERT_TRUE(d->reads_boundary_data());
     const Expr w = Expr::argument(d->range(), "w");
     expect_golden(ir::lower(*ComposedOperator::create((*transpose(d))(w), {w}, "transpose")), "transpose_walls_1d");
+}
+
+TEST(IR, DotsOfPacksPrintFoldDifferentiateAndEvaluate)
+{
+    // The loop node: dot(T[r], [values]) = sum_q T(r, q) values_q, the
+    // matrix a table of coefficients. It folds over constants, its tangent is
+    // the dot of the tangents (a unit seed folds to the coefficient), and it
+    // evaluates as the sum it stands for.
+    const auto M = test::make_box_manifold(2, {6, 6, 6}, {1.0, 0.7, 1.3}, {true, true, true},
+                                           GridMapping::straight_on_primal(), 2);
+    const auto V2 = M->space(2, Orientation::Straight);
+    ir::Program p("dots", 2);
+    const int a = p.add_form_field(ir::Role::Argument, V2, 0, -1, "cells");
+    const ir::Ref x0 = p.read(a, 3u, 0, {-1, 0, 0}), x1 = p.read(a, 3u, 0), x2 = p.read(a, 3u, 0, {1, 1, 0});
+    const int T = p.add_matrix(2, 3, {1, -2, 0.5, 0, 3, 0}, "a test matrix");
+    EXPECT_EQ(p.add_matrix(2, 3, {1, -2, 0.5, 0, 3, 0}, "again"), T);
+    const ir::Ref pk = p.pack({x0, x1, x2});
+    EXPECT_EQ(p.pack({x0, x1, x2}), pk);
+    const ir::Ref d0 = p.dot(T, 0, pk);
+    EXPECT_EQ(p.print(d0), "dot(T0[0], [a0[xy](p-x), a0[xy](p), a0[xy](p+x+y)])");
+    // Row 1 reads one value only: 3 x1.
+    EXPECT_EQ(p.dot(T, 1, pk), p.multiply(p.constant(3), x1));
+    EXPECT_EQ(p.dot(T, 0, {p.constant(1), p.constant(2), p.constant(4)}), p.constant(-1));
+    EXPECT_EQ(p.dot(T, 0, {p.constant(1), x1, p.constant(4)}), p.add(p.multiply(p.constant(-2), x1), p.constant(3)));
+    // Tangents: the dot of the tangents; seeded on x2 alone, the coefficient 0.5.
+    const ir::Ref t = ir::tangent(p, d0, [&](const ir::Access& acc) { return p.read(a, acc.stratum, 0, acc.offset); });
+    EXPECT_EQ(t, d0);
+    const ir::Access a2 = p.accesses()[static_cast<std::size_t>(p.node(x2).index)];
+    const ir::Ref t2 = ir::tangent(p, d0, [&](const ir::Access& acc) {
+        return !(acc < a2) && !(a2 < acc) ? p.constant(1) : ir::Ref(-1);
+    });
+    EXPECT_EQ(t2, p.constant(0.5));
+    EXPECT_EQ(ir::shifted(p, d0, {1, 0, 0}),
+              p.dot(T, 0, {p.read(a, 3u, 0), p.read(a, 3u, 0, {1, 0, 0}), p.read(a, 3u, 0, {2, 1, 0})}));
+    // Evaluated: the dot less the sum it stands for is zero.
+    const ir::Ref sum = p.add(p.subtract(x0, p.multiply(p.constant(2), x1)), p.multiply(p.constant(0.5), x2));
+    add_lowered_step(p, V2, {a}, 1, [&](int o) {
+        return std::vector<ir::Statement>{{o, 3u, 0, {}, p.subtract(p.multiply(d0, d0), p.multiply(sum, sum))}};
+    });
+    const Form x = test::random_form(V2);
+    Form y = V2->zeros();
+    ir::evaluate(p, {&x}, {&y});
+    EXPECT_LE(test::detail::full_norm(y), 1e-12);
+    EXPECT_NE(p.print().find("T0: matrix, 2 rows of 3, a test matrix"), std::string::npos);
 }
 
 TEST(IR, GuardsAndStopGradientsPrintAndEvaluate)

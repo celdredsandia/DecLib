@@ -1483,6 +1483,10 @@ public:
     /// @cond INTERNAL
     // The extrusion as statements (detail::InteriorKernel::lower()), without a mixing ratio or reference state.
     [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
+    // False on block stencils with nonlinear weights: the gather form of
+    // their adjoints recomputes the blocks of every face that reads a cell
+    // (megabytes of code); the node's own transpose runs instead.
+    [[nodiscard]] bool lowers_adjoint(int s) const override;
     /// @endcond
 
 private:

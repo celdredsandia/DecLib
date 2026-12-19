@@ -49,7 +49,9 @@ The scalar DAG
    :cpp:enum:`declib::PointwiseFunction`, constant powers and the binary
    functions of :cpp:enum:`declib::PointwiseBinary`, and selects
    (``select(c >= 0, a, b)``: :math:`a` where :math:`c \ge 0`, else
-   :math:`b`, for the branches of the reconstructions, see `Extrusions`_).
+   :math:`b`, for the branches of the reconstructions, see `Extrusions`_),
+   and the loop node: ``dot(T[r], [v0, v1, ...])``, the sum of row
+   :math:`r` of a matrix table times a pack of values (see `Tables`_).
    The DAG is
    hash-consed: building an expression that exists returns the existing
    node. The builder applies only simplifications that are exact in
@@ -217,6 +219,23 @@ inlining) shifts their index too. Generated kernels (kernel interface
 version 7) read them from ``DeclibArgs::tables``, copied once to the memory
 of the default execution space when the program is compiled.
 
+A *matrix table* (``Program::add_matrix()``) holds rows of coefficients
+that do not depend on the point: the least-squares maps and smoothness
+indicator matrices of the block reconstructions. The loop node reads it:
+``Program::pack()`` makes one node of a list of values (a ``Pack``, not a
+scalar itself), and ``Program::dot(T, r, pack)`` is
+:math:`\sum_q T_{rq} v_q` (a ``Dot``). A generated kernel writes the pack
+as a local array and the dot as a loop over the table's row
+(``declib_dot``, emitted only in programs with matrix tables), so a block
+of 125 cells and its 35 coefficients are a few dozen nodes and loops rather
+than thousands of products. A dot folds where it can: over constants it is
+a constant, over a single value that is not a constant ``w x + c``, so
+that the unit-seed tangents of the gather-form adjoints and of assembly
+fold to the table's coefficients. Its tangent is the dot of the tangents;
+shifting shifts the packed values. Matrix tables travel like the others
+(``DeclibArgs::tables``, ``count`` rows of ``width``): the kernel interface
+is unchanged.
+
 Matrix rows
 -----------
 
@@ -364,9 +383,26 @@ nodes, a kernel that takes over ten minutes to compile. A derivative step
 of more than ``ir::max_derivative_nodes`` (150,000) stays the node's own,
 until values are buffered between kernels.
 
-Still opaque: block, directional and sector reconstructions, mapped and
-irregular grids, walls and their exterior values, and TENO with an
-adaptive cutoff. MP5 and PPM read the epsilon only in their
+Block stencils (``ExtrusionStencil::Block``, ``Directional`` and
+``Sector``) lower on periodic axes, where the shifts of their blocks are
+constants (zero, and :math:`\pm L` for the one-sided candidates): the
+coefficients :math:`c = M v` of each candidate are dots of the
+least-squares map's rows over the pack of the block's densities, the
+indicators :math:`c^T H c` dots of the indicator matrix over the pack of
+the coefficients, the multi-resolution and directional weights (Jiang and
+Shu, Z and TENO rules; the TENO cutoff, including the smoothest candidate
+that is never cut, as selects) expressions of those, and the face value
+and its derivatives along the product axes the functionals of the face
+applied to the coefficients. Their tangents and generated Jacobian
+assembly compile. The adjoints of nonlinear block weights stay the node's
+own (``BilinearOperator::lowers_adjoint()``): the gather form recomputes
+the blocks of every face that reads a cell, megabytes of code (2D WENO-Z5
+blocks: 7.5 MB, thirteen minutes to compile) until values are buffered
+between kernels.
+
+Still opaque: limited block stencils and the face bounds, mixing ratios and
+reference states on blocks, mapped and irregular grids, walls and their
+exterior values, and TENO with an adaptive cutoff. MP5 and PPM read the epsilon only in their
 WENO5 fallback next to walls and irregular cells, so on periodic axes of
 regular cells their nodes' derivatives are piecewise and their derivative
 graphs compile too.

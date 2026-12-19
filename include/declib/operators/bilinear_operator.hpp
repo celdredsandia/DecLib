@@ -286,6 +286,14 @@ public:
     // (src/ir/builder.hpp; inputs a and b) into b; false when the product
     // has none and stays an opaque call.
     [[nodiscard]] virtual bool lower(ir::NodeBuilder&) const { return false; }
+    // Whether the transpose of the derivative in argument s (0 or 1) is
+    // lowered (the gather form of the statements' adjoint); false keeps it
+    // an opaque call where the gather form would be too large to compile.
+    [[nodiscard]] virtual bool lowers_adjoint(int s) const
+    {
+        (void)s;
+        return true;
+    }
     /// @endcond
 };
 

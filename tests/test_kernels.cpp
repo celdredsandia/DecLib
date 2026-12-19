@@ -1193,6 +1193,105 @@ TEST(Kernels, ExtrusionsRunGeneratedKernels)
     }
 }
 
+TEST(Kernels, BlockExtrusionsRunGeneratedKernels)
+{
+    // The extrusion on periodic block stencils (Block, Directional, Sector)
+    // as generated kernels: the least-squares maps and indicator matrices as
+    // tables the loops of the Dot nodes read, the weights as expressions.
+    // Then, on Block stencils with a fixed epsilon, the tangent operators in
+    // both arguments, every step compiled, against the node's exact
+    // derivatives, and the generated assembly of the Jacobian in the form.
+    // The adjoints of nonlinear weights stay the node's own (their gather
+    // form recomputes the blocks of every face that reads a cell: megabytes
+    // of code); the linear blocks' compile.
+    struct Case {
+        std::string name;
+        ExtrusionOptions o;
+    };
+    std::vector<Case> cases;
+    auto add = [&](std::string name, ExtrusionStencil st, Reconstruction r, int order, WenoWeights w,
+                   EpsilonScale e) {
+        ExtrusionOptions o;
+        o.stencil = st;
+        o.reconstruction = r;
+        o.velocity_order = 4;
+        if (r == Reconstruction::WENO || r == Reconstruction::TENO) {
+            o.recon.order = order;
+            o.recon.weights = w;
+        }
+        o.recon.epsilon_scale = e;
+        cases.push_back({std::move(name), o});
+    };
+    const auto fixed = EpsilonScale::Fixed, mean = EpsilonScale::DomainMean;
+    add("block weno5", ExtrusionStencil::Block, Reconstruction::WENO5, 5, WenoWeights::JiangShu, mean);
+    add("block weno-z5 fixed", ExtrusionStencil::Block, Reconstruction::WENO, 5, WenoWeights::Z, fixed);
+    add("block teno5 fixed", ExtrusionStencil::Block, Reconstruction::TENO, 5, WenoWeights::JiangShu, fixed);
+    add("block weno3 fixed", ExtrusionStencil::Block, Reconstruction::WENO3, 3, WenoWeights::JiangShu, fixed);
+    add("block centered", ExtrusionStencil::Block, Reconstruction::Centered, 2, WenoWeights::JiangShu, fixed);
+    add("directional weno5", ExtrusionStencil::Directional, Reconstruction::WENO5, 5, WenoWeights::JiangShu, mean);
+    add("sector teno5", ExtrusionStencil::Sector, Reconstruction::TENO, 5, WenoWeights::JiangShu, fixed);
+    for (int n = 1; n <= 3; ++n) {
+        const PetscInt N = n == 1 ? 24 : n == 2 ? 12 : 10; // at least six (five in 3D) cells per rank on 4 ranks
+        const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {true, true, true},
+                                               GridMapping::straight_on_primal(), n == 3 ? 5 : 6);
+        const auto XS = M->space(n - 1, Orientation::Twisted);
+        const auto Vn = M->space(n, Orientation::Twisted), V1 = M->space(1, Orientation::Straight);
+        const Form X = argument_form(XS, 0.4), an = positive_form(Vn), a1 = argument_form(V1, 0.2);
+        const Form dX = test::random_form(XS), d1 = test::random_form(V1);
+        for (const auto& c : cases) {
+            // In 3D only Block WENO5 compiles (the 3D block kernels take up to a minute).
+            if (n == 3 && c.name != "block weno5") continue;
+            const std::string what = std::to_string(n) + "D, " + c.name;
+            const auto scheme = ExtrusionScheme::create(c.o);
+            const auto In = InteriorProduct::create(XS, Vn, scheme), I1 = InteriorProduct::create(XS, V1, scheme);
+            const Expr x = Expr::argument(XS, "X"), en = Expr::argument(Vn, "a"), e1 = Expr::argument(V1, "b");
+            const std::vector<Expr> outs{(*In)(x, en), (*I1)(x, e1)};
+            const auto C = compiled(outs, {x, en, e1}, "extrusions");
+            const auto R = per_node(outs, {x, en, e1}, "extrusions");
+            const ir::Program pc = ir::lower(*C, false);
+            EXPECT_EQ(pc.opaque_steps(), 0) << what << "\n" << C->explain();
+            expect_same(C, R, {&X, &an, &a1}, static_cast<int>(pc.steps().size()), what);
+            if (n == 3 || c.o.stencil != ExtrusionStencil::Block || c.o.recon.epsilon_scale != fixed) continue;
+
+            // Derivatives of i_X beta on 1-forms (fixed epsilon: no reduction).
+            const std::vector<Expr> ys{(*I1)(x, e1)};
+            const auto CD = compiled(ys, {x, e1}, "extrusion");
+            const auto RD = per_node(ys, {x, e1}, "extrusion");
+            ASSERT_TRUE(RD->derivative_quality(1) == DerivativeQuality::Exact ||
+                        RD->derivative_quality(1) == DerivativeQuality::Piecewise)
+                << what;
+            const Form w = test::random_form(I1->range());
+            const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
+                {CD->tangent_operator({}, Linearization::Piecewise), RD->tangent_operator({}, Linearization::Piecewise)},
+                {CD->adjoint_operator({}, Linearization::Piecewise), RD->adjoint_operator({}, Linearization::Piecewise)}};
+            const std::vector<std::vector<const Form*>> dargs{{&X, &a1, &dX, &d1}, {&X, &a1, &w}};
+            const bool linear = c.o.reconstruction == Reconstruction::Centered;
+            for (std::size_t i = 0; i < pairs.size(); ++i) {
+                const auto& [Cd, Rd] = pairs[i];
+                const ir::Program pd = ir::lower(*Cd, false);
+                if (i == 1 && !linear) { // the adjoints in X and in the form
+                    EXPECT_EQ(pd.opaque_steps(), 2) << what << "\n" << Cd->explain();
+                    continue;
+                }
+                EXPECT_EQ(pd.opaque_steps(), 0) << what << "\n" << Cd->explain();
+                expect_same(Cd, Rd, dargs[i], static_cast<int>(pd.steps().size()),
+                            what + (i ? ", adjoint" : ", tangent"));
+            }
+            // The Jacobian in the form, X a constant of the graph.
+            const Expr xc = Expr::constant(X.copy(), "X0");
+            const auto CJ = compiled({(*I1)(xc, e1)}, {e1}, "extrusion in the form");
+            const auto RJ = per_node({(*I1)(xc, e1)}, {e1}, "extrusion in the form");
+            const long before = ir::generated_assemblies();
+            Mat A = CJ->jacobian(a1, Linearization::Piecewise)->assemble(MATAIJ);
+            EXPECT_EQ(ir::generated_assemblies() - before, 1) << what << ", Jacobian";
+            Mat B = RJ->jacobian(a1, Linearization::Piecewise)->assemble(MATAIJ);
+            expect_same_matrix(A, B, what + ", Jacobian");
+            MatDestroy(&A);
+            MatDestroy(&B);
+        }
+    }
+}
+
 TEST(Kernels, MixingRatioExtrusionsRunGeneratedKernels)
 {
     // i_X alpha with alpha carried as a mixing ratio of a carrier rho (a

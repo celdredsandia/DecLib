@@ -86,6 +86,17 @@ bool inline_values(Program& p, Ref r, Ref& out, std::string& why)
         }
         case Op::StopGradient: y = p.stop_gradient(walk(n.a)); break;
         case Op::Select: y = p.select(walk(n.index), walk(n.a), walk(n.b)); break;
+        case Op::Pack: {
+            std::vector<Ref> v(n.list, n.list + n.count);
+            for (Ref& e : v) e = walk(e);
+            y = p.pack(v);
+            break;
+        }
+        case Op::Dot: {
+            const DotRow dr = p.dots()[static_cast<std::size_t>(n.index)];
+            y = p.dot(dr.table, dr.row, walk(n.a));
+            break;
+        }
         }
         memo[x] = y;
         return y;

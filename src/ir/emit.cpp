@@ -300,6 +300,9 @@ private:
             child(n.b, shift, false);
             break;
         case Op::Table: break;
+        case Op::Pack:
+            for (int q = 0; q < n.count; ++q) child(n.list[q], shift, false);
+            break;
         default:
             if (n.a >= 0) child(n.a, shift, false);
             if (n.b >= 0) child(n.b, shift, false);
@@ -373,8 +376,24 @@ private:
                 it.name = v;
                 continue;
             }
+            if (n.op == Op::Pack) {
+                // A local array of the values, which the Dot nodes loop over.
+                code_ << indent << "const Scalar " << v << "[" << it.children.size() << "] = {";
+                for (std::size_t q = 0; q < it.children.size(); ++q)
+                    code_ << (q ? ", " : "") << name_of(static_cast<int>(q));
+                code_ << "};\n";
+                it.name = v;
+                continue;
+            }
             std::string e;
             switch (n.op) {
+            case Op::Dot: {
+                const DotRow& d = p_.dots()[static_cast<std::size_t>(n.index)];
+                const int w = p_.tables()[static_cast<std::size_t>(d.table)].width;
+                e = "declib_dot(T" + std::to_string(d.table) + ".v + " + std::to_string(d.row * w) + ", " + name_of(0) +
+                    ", " + std::to_string(w) + ")";
+                break;
+            }
             case Op::Read:
                 if (it.kind == Kind::Load) {
                     const Access& a = p_.accesses()[static_cast<std::size_t>(n.index)];
@@ -810,6 +829,16 @@ Emitted emit(const Program& p)
     replace_all(pro, "ABI_VERSION", std::to_string(kernel_abi_version));
     std::ostringstream src;
     src << pro;
+    // The loop of Dot nodes, only in programs with matrix tables (the text,
+    // and the cached kernels, of the others stays as it was).
+    bool matrices = false;
+    for (const auto& t : p.tables()) matrices = matrices || t.matrix;
+    if (matrices)
+        // Not inlined: unrolled into kernels of thousands of dots, the loops
+        // took compile times from seconds to over ten minutes (2D directional
+        // WENO5 blocks: 18 s against more than 600 s).
+        src << "\nstatic KOKKOS_FUNCTION __attribute__((noinline)) Scalar declib_dot(const Scalar* m, const Scalar* x, "
+               "int n)\n{\n    Scalar s = 0;\n    for (int q = 0; q < n; ++q) s += m[q] * x[q];\n    return s;\n}\n";
     Layouts l;
     l.epe.assign(p.fields().size(), 0);
     l.slots.resize(p.fields().size());

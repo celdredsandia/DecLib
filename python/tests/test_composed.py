@@ -361,6 +361,36 @@ def test_compiled_bounded_extrusions():
         assert "node by node" not in Ct.explain(), Ct.explain()
 
 
+def test_compiled_block_extrusions():
+    # Block, directional and sector stencils: the blocks' least-squares maps
+    # and indicator matrices are tables of the loop node, the multi-resolution
+    # and directional weights expressions; the values match the node's, and
+    # so do the tangents on blocks with a fixed epsilon.
+    M = manifold(2, 10, stencil_width=5)  # five cells per rank on 4 ranks
+    XS = M.space(1, dl.Orientation.TWISTED)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    R, S = dl.Reconstruction, dl.ExtrusionStencil
+    z = dl.ReconstructionOptions(order=5, weights=dl.WenoWeights.Z, epsilon_scale=dl.EpsilonScale.FIXED)
+    for scheme, derivatives in ((dl.ExtrusionScheme(R.WENO, recon=z, stencil=S.BLOCK, velocity_order=4), True),
+                                (dl.ExtrusionScheme(R.WENO5, stencil=S.DIRECTIONAL), False),
+                                (dl.ExtrusionScheme(R.WENO5, stencil=S.SECTOR), False)):
+        ip = dl.InteriorProduct(XS, V, scheme)
+        X, h = dl.Expr.argument(XS, "X"), dl.Expr.argument(V, "h")
+        C = dl.ComposedOperator(ip(X, h), [X, h], "compiled", evaluation="compiled")
+        Rn = dl.ComposedOperator(ip(X, h), [X, h], "pernode", evaluation="pernode")
+        fX, fh = random_form(XS, 3), random_form(V, 4)
+        assert max_diff(C(fX, fh), Rn(fX, fh)) < 1e-12 * (1 + Rn(fX, fh).norm("max"))
+        assert "node by node" not in C.explain(), C.explain()
+        if not derivatives:
+            continue
+        kind = dl.Linearization.PIECEWISE
+        dX, dh = random_form(XS, 5), random_form(V, 6)
+        Ct, Rt = C.tangent_operator(kind=kind), Rn.tangent_operator(kind=kind)
+        t = Rt(fX, fh, dX, dh)
+        assert max_diff(Ct(fX, fh, dX, dh), t) < 1e-11 * (1 + t.norm("max"))
+        assert "node by node" not in Ct.explain(), Ct.explain()
+
+
 def test_compiled_reference_extrusions():
     # Offset and ratio references (twisted 2-forms): the deviation and the
     # reference's face values are expressions of the held forms, in one pass

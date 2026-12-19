@@ -393,6 +393,19 @@ void run_ops(const Spaces& s, int reps)
         const auto I = InteriorProduct::create(s.Tn1, s.Tn, ExtrusionScheme::create(wo), ReferenceState{&carrier});
         return ComposedOperator::create((*I)(X, h), {X, h}, "composed", o);
     });
+    // Block stencils (the loop node: Dot nodes over the blocks' least-squares maps and indicator matrices).
+    row("i_X h block WENO5-Z", [&](const ComposedOptions& o) {
+        ExtrusionOptions wo = bo;
+        wo.bound = FaceBound::None;
+        wo.stencil = ExtrusionStencil::Block;
+        return ip(ExtrusionScheme::create(wo), o);
+    });
+    row("i_X h directional WENO3", [&](const ComposedOptions& o) {
+        ExtrusionOptions wo;
+        wo.reconstruction = Reconstruction::WENO3;
+        wo.stencil = ExtrusionStencil::Directional;
+        return ip(ExtrusionScheme::create(wo), o);
+    });
     row("d i_X h WENO5-Z (X fixed)", [&](const ComposedOptions& o) {
         Form Xf = s.Tn1->zeros();
         randomize(Xf.global_vec(), -1, 1, 21);

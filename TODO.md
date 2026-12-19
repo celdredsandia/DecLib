@@ -137,7 +137,14 @@ supplied face values, one pass or two) lower, their face values computed in
 the statements. Their nodes' derivatives in the vector field are
 approximate (and in the form with a bounded ratio reference), so those
 derivative graphs stay node by node, though the statements have piecewise
-derivatives: node derivatives to add before the audit (step 8). Not
+derivatives: node derivatives to add before the audit (step 8). 5c, first
+part: block, directional and sector stencils lower on periodic axes through
+the loop node (a dot of a matrix table's row over a pack of values: the
+blocks' least-squares maps and indicator matrices), with compiled tangents
+and Jacobian assembly; the adjoints of their nonlinear weights stay node by
+node (the gather form is megabytes of code; buffering, step 6). Still node
+by node: limited blocks and the face bounds, mixing ratios and reference
+states on blocks. Not
 lowered yet: the boundary-space nodes
 (`with_boundary_values`, `with_natural_values`, `impose_inflow`) and
 exterior values, which their consumers (the interior products, step 5)

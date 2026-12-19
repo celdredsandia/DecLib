@@ -714,6 +714,8 @@ public:
     // everywhere; MP5 and PPM only in their WENO5 fallback next to walls and on irregular cells; never the
     // centered, upwind and TVD-limited ones.
     [[nodiscard]] bool reads_epsilon() const noexcept;
+    // True on block stencils (Block, Directional, Sector) with nonlinear weights.
+    [[nodiscard]] bool weighted_blocks() const noexcept { return grid_.block && grid_.kind >= ReconWeno3; }
     void epsilon_values(const Form& alpha, EpsilonTable& out) const;
     void epsilon_pairs(const Form& a, const Form& v, EpsilonTable& out) const;
     void epsilon_gradient(const Form& a, int b, int c, Form& out) const;
