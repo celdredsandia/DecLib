@@ -16,6 +16,8 @@
 #include "declib/core/error.hpp"
 #include "detail/coloring.hpp"
 #include "detail/petsc.hpp"
+#include "ir/builder.hpp"
+#include "ir/derivative.hpp"
 #include "stag/interior.hpp"
 
 namespace declib::detail {
@@ -23,6 +25,37 @@ namespace declib::detail {
 namespace {
 
 using Inputs = std::vector<const Form*>;
+
+// The statements of a part of the frozen extrusion node E(s, omega; w, beta; rho) (InteriorKernel::lower_passes()
+// with the inputs (s, w, omega, beta) apart, and a mixing ratio's carrier rho as input 4 if `carrier`). The
+// transposes are the gather-form adjoints of the value in its linear input, as Transposed::lower() forms them: the
+// value lowered with the transpose's output field in the place of that input and its covector input as output.
+// Not the transposes of nonlinear block weights, whose gather form recomputes the blocks of every face that
+// reads a cell (megabytes of code).
+bool lower_frozen_part(const InteriorKernel& k, FrozenExtrusionPart part, ir::NodeBuilder& b, bool carrier = false)
+{
+    if (b.inputs() != (carrier ? 5 : 4)) return false;
+    std::string why;
+    IxLowering L;
+    L.passes.push_back(IxLowerPass{&k, {}, false});
+    L.inputs = IxLowerInputs{0, 2, 1, 3, carrier ? 4 : -1};
+    if (part == FrozenExtrusionPart::Value) return InteriorKernel::lower_passes(b, L, why);
+    if (k.weighted_blocks()) return false;
+    ir::Program& p = b.program();
+    const int x = b.output(), y = b.input(3);
+    // TransposeInVelocity: inputs (s, omega, beta, y), the vector field w in the output's place;
+    // TransposeInForm: inputs (s, omega, w, y), the form beta in the output's place.
+    const bool velocity = part == FrozenExtrusionPart::TransposeInVelocity;
+    std::vector<int> in = {b.input(0), b.input(1), velocity ? x : b.input(2), velocity ? b.input(2) : x};
+    if (carrier) in.push_back(b.input(4));
+    ir::NodeBuilder fb(p, in, y);
+    if (!InteriorKernel::lower_passes(fb, L, why)) return false;
+    const auto st = ir::adjoint_statements(p, fb.statements(), x, y, x);
+    if (ir::size(p, st) > ir::max_derivative_nodes || !ir::reads_fit(p, st, why)) return false;
+    for (const auto& r : fb.reductions()) b.reduce(r);
+    for (const auto& t : st) b.add(t);
+    return true;
+}
 
 // A derivative of the node at a point it holds by reference: its action, transpose and (where the kernel has
 // one) assembled matrix as functions of the point.
@@ -226,12 +259,13 @@ public:
     // Exterior values: those of s set the side and the velocity stencils, those of omega the weights and the
     // layout of the cells; those of the linear inputs are data there (w's on the stencils of s, beta's in the
     // layout of omega), and the transposes write the exterior part of their covector. The derivatives carry them
-    // where the interior product's do (pencils without a mixing ratio, reference state or face bound).
+    // where the interior product's do (pencils without a mixing ratio, reference state or face bound). On a
+    // periodic grid there are none.
     bool reads_data(int s) const noexcept override
     {
-        return !(part_ != FrozenExtrusionPart::Value && s == 3) && (s >= 2 || depends_on(s));
+        return !k_->periodic() && !(part_ != FrozenExtrusionPart::Value && s == 3) && (s >= 2 || depends_on(s));
     }
-    bool writes_data() const noexcept override { return part_ != FrozenExtrusionPart::Value; }
+    bool writes_data() const noexcept override { return !k_->periodic() && part_ != FrozenExtrusionPart::Value; }
     bool has_data_derivative(int) const noexcept override { return ip_->has_data_derivative(0); }
     bool has_exact_derivative(int s) const noexcept override
     {
@@ -253,6 +287,14 @@ public:
         return !depends_on(s);
     }
 
+    // The statements of the part (lower_frozen_part()).
+    bool lower(ir::NodeBuilder& b) const override { return lower_frozen_part(*k_, part_, b); }
+    bool lowers_adjoint(int) const override { return !k_->weighted_blocks(); }
+    // The derivatives of the transposes of a face bound are too large to compile: they stay the node's.
+    bool lowers_derivative(int) const override
+    {
+        return part_ == FrozenExtrusionPart::Value || !k_->limits_faces();
+    }
     OpPtr derivative(int s, const Inputs& x) const override
     {
         if (s == 0) {
@@ -758,11 +800,27 @@ public:
     bool is_linear_in(int s) const noexcept override { return s == 2 || s == 3; }
     bool depends_on(int) const noexcept override { return true; }
     // It reads the exterior values of s, omega and the carrier (and of the linear inputs in the value), and its
-    // derivatives do not carry them (a mixing ratio or a face bound on block stencils).
-    bool reads_data(int s) const noexcept override { return !(part_ != FrozenExtrusionPart::Value && s == 3); }
-    bool writes_data() const noexcept override { return part_ != FrozenExtrusionPart::Value; }
+    // derivatives do not carry them (a mixing ratio or a face bound on block stencils). On a periodic grid there
+    // are none.
+    bool reads_data(int s) const noexcept override
+    {
+        return !k_->periodic() && !(part_ != FrozenExtrusionPart::Value && s == 3);
+    }
+    bool writes_data() const noexcept override { return !k_->periodic() && part_ != FrozenExtrusionPart::Value; }
     bool has_exact_derivative(int s) const noexcept override { return s == 2 || s == 3; }
     bool has_piecewise_derivative(int s) const noexcept override { return available(s); }
+    // The statements of the part (lower_frozen_part()): the limiters' coefficients from s, omega and the carrier,
+    // applied to w and beta.
+    bool lower(ir::NodeBuilder& b) const override { return lower_frozen_part(*k_, part_, b, carrier_); }
+    // The gather adjoints of a mixing ratio in s, omega and the carrier (its clips) are too large to compile
+    // (60 MB of code in 2D): they stay the node's; those in the linear inputs are lowered.
+    bool lowers_adjoint(int s) const override
+    {
+        return !k_->weighted_blocks() && (!carrier_ || is_linear_in(s));
+    }
+    // The derivatives of the transposes (gather adjoints of the limiters) are too large to compile: they stay
+    // the node's.
+    bool lowers_derivative(int) const override { return part_ == FrozenExtrusionPart::Value; }
     // The approximation freezes the side, the weights and the carrier (a Picard linearization).
     bool has_approximate_derivative(int s) const noexcept override
     {
@@ -963,6 +1021,11 @@ public:
     std::string name() const override { return inner_->name(); }
     void apply(const Inputs& x, Form& y) const override { inner_->apply(x, y); }
     bool is_linear_in(int s) const noexcept override { return inner_->is_linear_in(s); }
+    // The statements of the inner node: the reduction of the domain-mean epsilon is part of them, so their
+    // derivatives carry its chain rule.
+    bool lower(ir::NodeBuilder& b) const override { return inner_->lower(b); }
+    bool lowers_adjoint(int s) const override { return inner_->lowers_adjoint(s); }
+    bool lowers_derivative(int s) const override { return inner_->lowers_derivative(s); }
     bool depends_on(int s) const noexcept override { return inner_->depends_on(s); }
     bool reads_data(int s) const noexcept override { return inner_->reads_data(s); }
     bool writes_data() const noexcept override { return inner_->writes_data(); }

@@ -146,7 +146,17 @@ node (the gather form is megabytes of code; buffering, step 6). 5c, second
 part: the limited linear blocks (Barth and Jespersen), the face bound, the
 mixing ratios and the offset and ratio references on blocks lower too
 (compiled tangents, Jacobian assembly, and adjoints for the limited linear
-blocks). Not
+blocks). 5d runs as four pull requests: the frozen extrusion node, the Lie
+derivatives and their composites, the extrusion at walls, the boundary data
+nodes. 5d, first part: the frozen extrusion node E(s, omega; w, beta; rho)
+and its transposes lower with every scheme the interior product lowers
+(also the face bound on blocks and the mixing ratio with the carrier as an
+input), so `frozen_apply()` of the Picard linearizations compiles with its
+derivatives in the coefficients; kept node by node (too large to compile
+until buffering, step 6): the transposes of weighted blocks, the adjoints of
+a mixing ratio in its nonlinear inputs, the derivatives of the limiters'
+transposes; the generated assembly of a node with a domain-mean epsilon (a
+step with reductions). Not
 lowered yet: the boundary-space nodes
 (`with_boundary_values`, `with_natural_values`, `impose_inflow`) and
 exterior values, which their consumers (the interior products, step 5)

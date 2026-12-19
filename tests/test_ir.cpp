@@ -1229,6 +1229,100 @@ TEST(IR, BlockMixingRatioExtrusionsMatchTheNodeByNodeEvaluation)
     }
 }
 
+TEST(IR, FrozenExtrusionNodesMatchTheNodeByNodeEvaluation)
+{
+    // The frozen extrusion node E(s, omega; w, beta) (step 5d) and its two
+    // transposes: the upwind side from s, the velocity samples from w, the
+    // weights from omega (its domain-mean epsilon a reduction over omega)
+    // dotted with the cells of beta; the limiters' coefficients (face
+    // bounds, mixing ratios with the carrier rho as input 4) from s, omega
+    // and rho; the transposes as the gather adjoints of the value in w and
+    // in beta. The transposes of weighted blocks stay opaque (their gather
+    // adjoints are too large).
+    using Part = FrozenExtrusionPart;
+    struct Case {
+        std::string name;
+        ExtrusionOptions o;
+        bool lowered_value = true, lowered_transposes = true;
+        bool carrier = false;
+        Real lower = -std::numeric_limits<Real>::infinity(), upper = std::numeric_limits<Real>::infinity();
+    };
+    std::vector<Case> cases;
+    for (const auto& [name, o] : pencil_extrusions())
+        if (name == "centered 4" || name == "upwind" || name == "weno5" || name == "weno5z" || name == "teno5" ||
+            name == "weno5 tanh" || name == "weno-cu6")
+            cases.push_back({name, o});
+    for (const auto& [name, o] : block_extrusions())
+        if (name == "block centered" || name == "block weno5" || name == "directional weno3" || name == "sector weno5")
+            cases.push_back({name, o, true, name == "block centered"});
+    {
+        ExtrusionOptions o;
+        o.stencil = ExtrusionStencil::Block;
+        o.reconstruction = Reconstruction::Limited;
+        o.velocity_order = 4;
+        cases.push_back({"block limited", o});
+    }
+    for (const auto& [name, o] : limited_extrusions())
+        if (name == "mc" || name == "mp5" || name == "ppm" || name == "weno5z mp" || name == "weno5z bvd" ||
+            name == "mc bvd")
+            cases.push_back({name, o});
+        else if (name == "weno5 positive u4" || name == "mc positive kappa u2" || name == "weno5 positive tanh")
+            cases.push_back({name, o});
+    for (const auto& mc : mixing_extrusions())
+        cases.push_back({"mixing " + mc.name, mc.o, true, true, true, mc.lower, mc.upper});
+    {
+        // Face bounds and mixing ratios on blocks.
+        ExtrusionOptions o;
+        o.stencil = ExtrusionStencil::Block;
+        o.reconstruction = Reconstruction::WENO5;
+        o.velocity_order = 4;
+        o.bound = FaceBound::Positive;
+        cases.push_back({"block weno5 positive", o, true, false});
+        cases.push_back({"mixing block weno5 positive", o, true, false, true});
+        o.reconstruction = Reconstruction::Limited;
+        o.bound_kappa = 1.5;
+        cases.push_back({"block limited positive kappa", o});
+        o.ratio_bounds = RatioBounds::Relaxed;
+        cases.push_back({"mixing block limited positive relaxed", o, true, true, true, -2.0, 2.0});
+    }
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& c : cases) {
+            if (n == 3 && c.name != "centered 4" && c.name != "weno5" && c.name != "block weno5") continue;
+            const auto scheme = ExtrusionScheme::create(c.o);
+            const PetscInt N = n == 1 ? 24 : 12;
+            const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {true, true, true},
+                                                   GridMapping::straight_on_primal(),
+                                                   std::max(6, scheme->stencil_width()));
+            const auto XS = M->space(n - 1, Orientation::Twisted);
+            const auto V = M->space(n, Orientation::Twisted);
+            // The node reads its carrier from input 4, not the interior product's.
+            const Form rho = carrier_form(V), rho_in = carrier_form(V);
+            const auto ip = std::static_pointer_cast<const InteriorProduct>(
+                c.carrier ? InteriorProduct::create(XS, V, scheme, MixingRatio{&rho, c.lower, c.upper})
+                          : InteriorProduct::create(XS, V, scheme));
+            const Form s = argument_form(XS, 0.4), w = argument_form(XS, 0.5), om = argument_form(V, 0.2),
+                       be = argument_form(V, 0.3), y = argument_form(ip->range(), 0.6);
+            for (const Part part : {Part::Value, Part::TransposeInVelocity, Part::TransposeInForm}) {
+                if (n == 3 && part != Part::Value && c.name != "centered 4") continue;
+                const auto E = ip->frozen_extrusion(part);
+                std::vector<Expr> args;
+                for (int i = 0; i < E->num_inputs(); ++i)
+                    args.push_back(Expr::argument(E->input(i), "e" + std::to_string(i)));
+                const auto G = ComposedOperator::create({(*E)(args)}, args, "frozen");
+                const bool lowered = part == Part::Value ? c.lowered_value : c.lowered_transposes;
+                using Fs = std::vector<const Form*>;
+                Fs x = part == Part::Value                 ? Fs{&s, &om, &w, &be}
+                       : part == Part::TransposeInVelocity ? Fs{&s, &om, &be, &y}
+                                                           : Fs{&s, &om, &w, &y};
+                if (c.carrier) x.push_back(&rho_in);
+                const char* pname = part == Part::Value                 ? "value"
+                                    : part == Part::TransposeInVelocity ? "transpose in w"
+                                                                        : "transpose in beta";
+                expect_equivalent(G, x, lowered ? 0 : 1, std::to_string(n) + "D, " + c.name + ", " + pname);
+            }
+        }
+}
+
 TEST(IR, ReferenceExtrusionsMatchTheNodeByNodeEvaluation)
 {
     // i_X alpha with a reference state (step 5b, third part): the deviation
