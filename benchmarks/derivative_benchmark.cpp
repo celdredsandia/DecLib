@@ -426,6 +426,24 @@ void run_ops(const Spaces& s, int reps)
         wo.stencil = ExtrusionStencil::Directional;
         return ip(ExtrusionScheme::create(wo), o);
     });
+    // The frozen extrusion node E(s, omega; w, beta) (Picard linearizations): frozen_apply() of an interior
+    // product's linearization lowers to it, its coefficients X and h inputs of the graph (with the face bound
+    // too, the node itself).
+    Form Xc = s.Tn1->zeros(), hc = s.Tn->zeros();
+    const Expr bb = Expr::argument(s.Tn, "b");
+    row("frozen_apply linearization (WENO5-Z)", [&](const ComposedOptions& o) {
+        ExtrusionOptions wo = bo;
+        wo.bound = FaceBound::None;
+        const auto I = InteriorProduct::create(s.Tn1, s.Tn, ExtrusionScheme::create(wo));
+        const Expr e = frozen_apply(I->linearization(Xc, hc), {{&Xc, X}, {&hc, h}}, bb);
+        return ComposedOperator::create(e, {X, h, bb}, "composed", o);
+    });
+    row("frozen extrusion (WENO5-Z positive)", [&](const ComposedOptions& o) {
+        const auto I = std::static_pointer_cast<const InteriorProduct>(
+            InteriorProduct::create(s.Tn1, s.Tn, ExtrusionScheme::create(bo)));
+        const Expr w = Expr::argument(s.Tn1, "w");
+        return ComposedOperator::create((*I->frozen_extrusion())({X, h, w, bb}), {X, h, w, bb}, "composed", o);
+    });
     row("d i_X h WENO5-Z (X fixed)", [&](const ComposedOptions& o) {
         Form Xf = s.Tn1->zeros();
         randomize(Xf.global_vec(), -1, 1, 21);

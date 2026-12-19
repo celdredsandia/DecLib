@@ -1416,6 +1416,181 @@ TEST(Kernels, LimitedBlockExtrusionsRunGeneratedKernels)
     }
 }
 
+TEST(Kernels, FrozenExtrusionsRunGeneratedKernels)
+{
+    // The frozen extrusion node E(s, omega; w, beta; rho) (step 5d) and its
+    // transposes in w and beta as generated kernels, in one graph: pencils
+    // (the domain-mean epsilon a reduction over omega, a slope limiter, the
+    // face bound), a mixing ratio with the carrier as an input, limited and
+    // weighted blocks (the transposes of weighted blocks node by node). Then
+    // the tangent and adjoint operators of the graph against the nodes'
+    // derivatives where these are of the active branch, the generated
+    // assembly of the value in beta, and frozen_apply() of an interior
+    // product's linearizations (the Picard graph) lowered through the node.
+    using Part = FrozenExtrusionPart;
+    struct Case {
+        std::string name;
+        ExtrusionOptions o;
+        bool mixing = false;
+    };
+    std::vector<Case> cases;
+    {
+        ExtrusionOptions o;
+        o.reconstruction = Reconstruction::WENO5;
+        o.velocity_order = 4;
+        cases.push_back({"weno5", o});
+        o.reconstruction = Reconstruction::WENO;
+        o.recon.order = 5;
+        o.recon.weights = WenoWeights::Z;
+        o.recon.epsilon_scale = EpsilonScale::Fixed;
+        cases.push_back({"weno-z5 fixed", o});
+        o.bound = FaceBound::Positive;
+        cases.push_back({"weno-z5 fixed positive", o});
+        o.ratio_bounds = RatioBounds::Relaxed;
+        cases.push_back({"weno-z5 fixed positive mixing relaxed", o, true});
+        ExtrusionOptions l;
+        l.reconstruction = Reconstruction::Limited;
+        cases.push_back({"mc", l});
+        ExtrusionOptions b;
+        b.stencil = ExtrusionStencil::Block;
+        b.reconstruction = Reconstruction::Limited;
+        b.velocity_order = 4;
+        cases.push_back({"block limited", b});
+        b.bound = FaceBound::Positive;
+        b.bound_kappa = 1.5;
+        cases.push_back({"block limited positive kappa", b});
+        cases.push_back({"block limited positive kappa mixing", b, true});
+        ExtrusionOptions w = b;
+        w.reconstruction = Reconstruction::WENO;
+        w.recon.order = 5;
+        w.recon.weights = WenoWeights::Z;
+        w.recon.epsilon_scale = EpsilonScale::Fixed;
+        w.bound = FaceBound::None;
+        cases.push_back({"block weno-z5 fixed", w});
+    }
+    for (int n = 1; n <= 2; ++n) {
+        const PetscInt N = n == 1 ? 24 : 12; // at least six cells per rank on 4 ranks
+        const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {true, true, true},
+                                               GridMapping::straight_on_primal(), 6);
+        const auto XS = M->space(n - 1, Orientation::Twisted);
+        const auto V = M->space(n, Orientation::Twisted);
+        const Form s = argument_form(XS, 0.4), w = argument_form(XS, 0.5), om = positive_form(V),
+                   be = argument_form(V, 0.3);
+        // A carrier with a few nonpositive cells (dofs in [-0.2, 1.8] times the measures).
+        Form rho = test::random_form(V);
+        VecShift(rho.global_vec(), 0.8);
+        VecPointwiseMult(rho.global_vec(), rho.global_vec(), pointwise::cell_measures(V).global_vec());
+        for (const auto& c : cases) {
+            // 1D once; the limiters without a bound (and plain WENO-Z) are in the IR test (cold compiles).
+            if ((n == 1 && c.name != "weno5") || c.name == "weno-z5 fixed" || c.name == "block limited") continue;
+            // Limiters at the faces: the derivatives of the transposes stay the nodes' (too large to compile).
+            const bool limits = c.mixing || c.o.bound != FaceBound::None;
+            const std::string what = std::to_string(n) + "D, " + c.name;
+            const auto scheme = ExtrusionScheme::create(c.o);
+            const auto ip = std::static_pointer_cast<const InteriorProduct>(
+                c.mixing ? InteriorProduct::create(XS, V, scheme, MixingRatio{&rho, -2.0, 2.0})
+                         : InteriorProduct::create(XS, V, scheme));
+            const bool weighted =
+                c.o.stencil != ExtrusionStencil::Pencil && c.o.reconstruction != Reconstruction::Limited;
+            const Expr es = Expr::argument(XS, "s"), eo = Expr::argument(V, "omega"), ew = Expr::argument(XS, "w"),
+                       eb = Expr::argument(V, "beta"), ey = Expr::argument(ip->range(), "y"),
+                       er = Expr::argument(V, "rho");
+            auto node = [&](Part part, const Expr& a, const Expr& b) {
+                std::vector<Expr> in{es, eo, a, b};
+                if (c.mixing) in.push_back(er);
+                return (*ip->frozen_extrusion(part))(in);
+            };
+            std::vector<Expr> ys{node(Part::Value, ew, eb)};
+            if (!weighted) {
+                ys.push_back(node(Part::TransposeInVelocity, eb, ey));
+                ys.push_back(node(Part::TransposeInForm, ew, ey));
+            }
+            std::vector<Expr> args{es, eo, ew, eb, ey};
+            if (c.mixing) args.push_back(er);
+            const Form y = test::random_form(ip->range());
+            std::vector<const Form*> x{&s, &om, &w, &be, &y};
+            if (c.mixing) x.push_back(&rho);
+            const auto C = compiled(ys, args, "frozen extrusions");
+            const auto R = per_node(ys, args, "frozen extrusions");
+            const ir::Program pc = ir::lower(*C, false);
+            EXPECT_EQ(pc.opaque_steps(), 0) << what << "\n" << C->explain();
+            expect_same(C, R, x, static_cast<int>(pc.steps().size()), what);
+            // The derivatives of the graph (of the value alone with limiters at the faces), where the nodes' are
+            // exact or of the active branch.
+            const std::vector<Expr> yd = limits ? std::vector<Expr>{ys[0]} : ys;
+            const auto Cg = compiled(yd, args, "frozen extrusions"), Rg = per_node(yd, args, "frozen extrusions");
+            const auto q = Rg->derivative_quality(1);
+            EXPECT_TRUE(q == DerivativeQuality::Exact || q == DerivativeQuality::Piecewise)
+                << what << ": derivative quality " << static_cast<int>(q);
+            std::vector<Form> dx, wy;
+            for (int i = 0; i < Rg->num_arguments(); ++i) dx.push_back(test::random_form(Rg->domain(i)));
+            for (int i = 0; i < Rg->num_outputs(); ++i) wy.push_back(test::random_form(Rg->range(i)));
+            std::vector<const Form*> targs = x, aargs = x;
+            for (const auto& f : dx) targs.push_back(&f);
+            for (const auto& f : wy) aargs.push_back(&f);
+            const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
+                {Cg->tangent_operator({}, Linearization::Piecewise), Rg->tangent_operator({}, Linearization::Piecewise)},
+                {Cg->adjoint_operator({}, Linearization::Piecewise), Rg->adjoint_operator({}, Linearization::Piecewise)}};
+            for (std::size_t i = 0; i < pairs.size(); ++i) {
+                const auto& [Cd, Rd] = pairs[i];
+                const ir::Program pd = ir::lower(*Cd, false);
+                const std::string wd = what + (i ? ", adjoint" : ", tangent");
+                // The adjoints of the weighted blocks' value, and of a mixing ratio's in s, omega and the
+                // carrier, stay the node's.
+                if (i == 1 && (weighted || c.mixing)) {
+                    EXPECT_GT(pd.opaque_steps(), 0) << wd << "\n" << Cd->explain();
+                    continue;
+                }
+                EXPECT_EQ(pd.opaque_steps(), 0) << wd << "\n" << Cd->explain();
+                expect_same(Cd, Rd, i ? aargs : targs, static_cast<int>(pd.steps().size()), wd);
+            }
+            // The value in beta: generated assembly.
+            const Expr sc = Expr::constant(s.copy(), "s0"), oc = Expr::constant(om.copy(), "omega0"),
+                       wc = Expr::constant(w.copy(), "w0"), rc = Expr::constant(rho.copy(), "rho0");
+            std::vector<Expr> in{sc, oc, wc, eb};
+            if (c.mixing) in.push_back(rc);
+            const Expr vb = (*ip->frozen_extrusion())(in);
+            const auto CJ = compiled({vb}, {eb}, "frozen extrusion in beta");
+            const auto RJ = per_node({vb}, {eb}, "frozen extrusion in beta");
+            const long before = ir::generated_assemblies();
+            Mat A = CJ->jacobian(be, Linearization::Piecewise)->assemble(MATAIJ);
+            // Not with a domain-mean epsilon: a step with reductions is not a fixed stencil (assembled node by node).
+            EXPECT_EQ(ir::generated_assemblies() - before, c.name == "weno5" ? 0 : 1) << what << ", assembly";
+            Mat B = RJ->jacobian(be, Linearization::Piecewise)->assemble(MATAIJ);
+            expect_same_matrix(A, B, what + ", assembly");
+            MatDestroy(&A);
+            MatDestroy(&B);
+        }
+        // frozen_apply() of the linearization and the velocity Jacobian of an interior product, and the
+        // linearization's pairing adjoint: the Picard graph, lowered through the node.
+        for (const char* name : {"weno5", "weno-z5 fixed"}) {
+            const std::string what = std::to_string(n) + "D, frozen_apply " + name;
+            ExtrusionOptions o;
+            o.reconstruction = Reconstruction::WENO;
+            o.recon.order = 5;
+            o.recon.weights = std::string(name) == "weno5" ? WenoWeights::JiangShu : WenoWeights::Z;
+            o.recon.epsilon_scale = std::string(name) == "weno5" ? EpsilonScale::DomainMean : EpsilonScale::Fixed;
+            const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
+            Form Xc = XS->zeros(), ac = V->zeros();
+            const Expr X = Expr::argument(XS, "X"), a = Expr::argument(V, "alpha"), b = Expr::argument(V, "b");
+            const Expr wv = Expr::argument(XS, "w");
+            const OpPtr L = ip->linearization(Xc, ac), A = ip->approximate_jacobian_left(Xc, ac);
+            const OpPtr Ld = L->pairing_adjoint();
+            const Expr yd = Expr::argument(Ld->domain(), "y");
+            const std::vector<std::pair<Form*, Expr>> coef = {{&Xc, X}, {&ac, a}};
+            const std::vector<Expr> ys{frozen_apply(L, coef, b), frozen_apply(A, coef, wv), frozen_apply(Ld, coef, yd)};
+            const std::vector<Expr> args{X, a, b, wv, yd};
+            const Form yv = test::random_form(Ld->domain());
+            const std::vector<const Form*> x{&s, &om, &be, &w, &yv};
+            const auto C = compiled(ys, args, "picard");
+            const auto R = per_node(ys, args, "picard");
+            const ir::Program pc = ir::lower(*C, false);
+            EXPECT_EQ(pc.opaque_steps(), 0) << what << "\n" << C->explain();
+            expect_same(C, R, x, static_cast<int>(pc.steps().size()), what);
+        }
+    }
+}
+
 TEST(Kernels, MixingRatioExtrusionsRunGeneratedKernels)
 {
     // i_X alpha with alpha carried as a mixing ratio of a carrier rho (a

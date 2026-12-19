@@ -510,11 +510,21 @@ struct IxLowerPass {
     IxLowerDensity density;
     bool scaled = false;
 };
+// Which inputs of the node the statements read (indices into NodeBuilder::input()): the vector field of the
+// upwind side (and smooth switch), the one whose velocity samples multiply the flux, the form the
+// reconstruction weights are computed from, and the form they are applied to. The interior product reads
+// (X, alpha) as (0, 0, 1, 1); the frozen extrusion node E(s, omega; w, beta) as (0, 2, 1, 3). carrier: the
+// input holding a mixing ratio's carrier (else -1: the kernel's own carrier, a coefficient field).
+struct IxLowerInputs {
+    int side = 0, velocity = 0, weights = 1, data = 1, carrier = -1;
+    [[nodiscard]] bool frozen() const noexcept { return side != velocity || weights != data; }
+};
 // The sum of the passes; faces are the reference's face values (read by kernels with a reference state
 // and by scaled passes).
 struct IxLowering {
     std::vector<IxLowerPass> passes;
     IxLowerFaces faces;
+    IxLowerInputs inputs;
 };
 
 class InteriorKernel {
@@ -720,6 +730,15 @@ public:
     {
         return grid_.block && grid_.kind >= ReconWeno3 && grid_.kind != ReconLimited;
     }
+    // True with a limiter at the faces: a face bound (FaceBound::Positive) or a mixing ratio.
+    [[nodiscard]] bool limits_faces() const noexcept;
+    // True if every axis is periodic: no exterior values to read or write.
+    [[nodiscard]] bool periodic() const noexcept
+    {
+        for (int a = 0; a < grid_.n; ++a)
+            if (!grid_.periodic[a]) return false;
+        return true;
+    }
     void epsilon_values(const Form& alpha, EpsilonTable& out) const;
     void epsilon_pairs(const Form& a, const Form& v, EpsilonTable& out) const;
     void epsilon_gradient(const Form& a, int b, int c, Form& out) const;
@@ -773,7 +792,7 @@ private:
     // One pass of lower_passes(): the value of every (group, component) as a node of b's program,
     // in groups_ order (terms[i * ncomp + c]).
     bool lower_terms(ir::NodeBuilder& b, std::string& why, const IxLowerDensity& density, const IxLowerFaces& faces,
-                     bool scaled, std::vector<int>& terms) const;
+                     bool scaled, const IxLowerInputs& in, std::vector<int>& terms) const;
 
 public:
     // The carrier of a mixing-ratio reconstruction, or null.

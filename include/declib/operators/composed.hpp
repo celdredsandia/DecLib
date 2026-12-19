@@ -412,6 +412,14 @@ public:
         (void)s;
         return true;
     }
+    // Whether the derivative in input s (its tangent and its transpose) is
+    // lowered at all; false keeps both opaque calls where the statements of
+    // the derivative would be too large to compile.
+    [[nodiscard]] virtual bool lowers_derivative(int s) const
+    {
+        (void)s;
+        return true;
+    }
     /// @endcond
 };
 
