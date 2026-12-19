@@ -78,6 +78,9 @@ bool lower_stencil(NodeBuilder& b, const detail::StencilOp& op, const std::strin
 // output = diagonal * input0 on every value, with `diagonal` a global
 // vector on the output's DMStag (a coefficient field described by `what`).
 bool lower_diagonal(NodeBuilder& b, Vec diagonal, const std::string& what);
+// y = x between two spaces of the same layout (the same DMStag): every value of the output read from the input
+// at the same stratum and component.
+bool lower_layout_identity(NodeBuilder& b);
 
 // output = sum_s a[s] input_s on every value, with the data: the data parts
 // of the inputs that carry them summed on the cells outside the domain

@@ -428,3 +428,32 @@ compiled):
   Jacobian on 128^2); the generated assembly takes 61 and 308 ms.
 - The compiled second-order adjoint of the limited block (33 evaluations)
   dominates its 92 s of kernel builds.
+
+## The frozen extrusion node (step 5d, first part)
+
+The frozen extrusion node E(s, omega; w, beta; rho), which the Picard
+linearizations of the interior product lower to through `frozen_apply()`,
+lowers as the interior product's statements with the roles of its inputs
+apart (`results-step5d.txt`; 2D, N = 128, one thread, ms, node / compiled):
+
+| graph | evaluation | tangent | adjoint | Jacobian assembly |
+|---|---|---|---|---|
+| frozen_apply of the WENO5-Z linearization (X, h, b) | 16.3 / 0.90 | 65.7 / 20.7 | 69.5 / 85.2 | column by column / 48.9 |
+| frozen extrusion node, WENO5-Z positive (s, omega, w, beta) | 16.5 / 1.14 | 133.4 / 3.1 | 135.9 / 94.7 | column by column / 51.4 |
+
+- Evaluation is 14 to 18 times faster, as for the interior product itself
+  (WENO5-Z 0.86 ms after step 5a): the frozen node costs what i_X alpha
+  costs, its four inputs read in the same kernel.
+- The tangent of the bounded node is 43 times faster; that of the
+  frozen_apply graph, whose X and h each feed two roles of the node (side
+  and velocity, weights and data), carries the weights' derivative in h
+  through the WENO weights (23 evaluations).
+- The gather adjoints recompute the weights of every face that reads a
+  cell, about as fast as the node's own: buffering (G.2, step 6) is what
+  makes them cheap. The derivatives of the limiters' transposes, and the
+  adjoints of a mixing ratio in s, omega and the carrier, stay the node's
+  (`NaryOperator::lowers_derivative()`, `lowers_adjoint()`): a 2D
+  mixing-ratio adjoint is 60 MB of code, the tangent of its transposes
+  over 100 MB.
+- The node has no assembly of its own (MatComputeOperator, one product per
+  column); the generated assembly of the Picard Jacobian takes 49 ms.

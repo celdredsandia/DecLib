@@ -964,7 +964,17 @@ cores, so entries running side by side would share them.
    mixing ratios on blocks (Block WENO5, WENO-Z5 with the bound, relaxed
    bounds and a tanh switch, the bounded limited block, Directional WENO3
    with global bounds and an algebraic switch, ratio references with and
-   without the bound), in 1D–3D with no opaque step. The loop node itself: printing, folding over constants,
+   without the bound), in 1D–3D with no opaque step. The frozen extrusion
+   node :math:`E(s, \omega; w, \beta)` and its transposes in :math:`w` and
+   :math:`\beta`, with four different inputs (the side, the weights, the
+   velocity samples and the data): centered, upwind, WENO5 with the
+   domain-mean epsilon, WENO-Z5, TENO5, WENO-CU6 and a tanh switch, the
+   slope limiter, MP5, PPM, the MP clip and BVD, the face bound on pencils
+   and blocks, mixing ratios on pencils and blocks with the carrier as the
+   node's fifth input (another form than the interior product's carrier),
+   Block, Directional, Sector and the limited linear block, in 1D–3D,
+   with the transposes of weighted blocks as the only opaque steps. The
+   loop node itself: printing, folding over constants,
    tangents (a unit seed folds to the table's coefficient), shifts and
    evaluation against the sum it stands for. The tangent and gather-form adjoint
    statements (``src/ir/derivative.hpp``) of one expression of two
@@ -1070,6 +1080,17 @@ cores, so entries running side by side would share them.
    block): every step a kernel; where the node's derivative is of the
    active branch the tangent operators, the adjoint operators (compiled for
    the limited linear blocks) and the generated Jacobian in the form.
+   The frozen extrusion node and its transposes in one graph (WENO5 with
+   the domain-mean epsilon, WENO-Z5 with the bound and with a mixing ratio
+   whose carrier is an input, the slope limiter, the bounded limited block
+   with and without a mixing ratio, Block WENO-Z5): every step a kernel;
+   the tangent and adjoint operators of the graph (of the value alone with
+   limiters at the faces; the adjoints of weighted blocks and of a mixing
+   ratio in its nonlinear inputs the node's own), the generated assembly of
+   the value in :math:`\beta` (node by node with the domain-mean epsilon,
+   a reduction), and ``frozen_apply()`` of an interior product's
+   linearization, velocity Jacobian and pairing adjoint lowered through
+   the node with no opaque step.
    Generated assembly: the matrices and transposes of :math:`Lu + 2u`
    (``as_linear()``), of :math:`(La)\,b` with either argument frozen, of the
    Jacobian of :math:`Lu + u^3 + e^u u` and of the Jacobian of its adjoint

@@ -526,6 +526,37 @@ Progress (section M):
   the carrier, alpha and the guard's per-cell weights), its tangent
   691 -> 49 ms; their generated Jacobian assembly 61 and 308 ms (the nodes
   assemble column by column).
+- 5d split (2026-12-19): four pull requests, by family: the frozen
+  extrusion node first; then the Lie derivatives and their composites;
+  then the extrusion at walls (exterior values, wall closures); then the
+  boundary data nodes (`with_boundary_values`, `with_natural_values`,
+  `impose_inflow`).
+- 5d, first part: the frozen extrusion node E(s, omega; w, beta; rho)
+  (`FrozenExtrusion`, `MixingExtrusion`, `EpsilonChainExtrusion`) lowers
+  through `InteriorKernel::lower_passes()` with the roles of its inputs
+  apart (`IxLowerInputs`: the side and smooth switch from s, the velocity
+  samples from w, the weights and the domain-mean epsilon from omega, the
+  data beta; a mixing ratio's carrier as input 4). The limiters'
+  coefficients come from s, omega and rho and multiply w and beta: the
+  face bound on pencils and blocks reads the face values of omega and the
+  correction of the side velocities, the mixing ratio its weights, ratio
+  interval and clips. The transposes are the gather-form adjoints of the
+  value in w and in beta. Kept the node's own: the transposes of weighted
+  blocks, the adjoints of a mixing ratio in s, omega and rho (60 MB of
+  code in 2D), the derivatives of the limiters' transposes (over 100 MB;
+  new `NaryOperator::lowers_derivative()`). On periodic grids the nodes
+  read and write no exterior values (`reads_data()`), so their derivatives
+  lower; the layout identity and the diagonal of the pairing adjoint's
+  signs lower too (`ir::lower_layout_identity()`), so `frozen_apply()` of
+  an interior product's linearization, velocity Jacobian and pairing
+  adjoint compiles with no opaque step. Tests:
+  `IR.FrozenExtrusionNodesMatchTheNodeByNodeEvaluation`,
+  `Kernels.FrozenExtrusionsRunGeneratedKernels`,
+  `test_compiled_frozen_extrusions`. Measured (`results-step5d.txt`): the
+  Picard graph of WENO5-Z evaluates 16.3 -> 0.90 ms, the bounded node
+  16.5 -> 1.14 ms with its tangent 133 -> 3.1 ms; their gather adjoints
+  about as fast as the node's (buffering, step 6); the generated Picard
+  Jacobian 49 ms.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

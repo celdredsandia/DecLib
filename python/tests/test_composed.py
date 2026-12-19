@@ -426,6 +426,55 @@ def test_compiled_limited_block_extrusions():
         assert "node by node" not in Ct.explain(), Ct.explain()
 
 
+def test_compiled_frozen_extrusions():
+    # The frozen extrusion node E(s, omega; w, beta; rho) and its transposes
+    # (twisted 2-forms): a WENO pencil, a face-bounded one, a mixing ratio
+    # with the carrier as an input and Barth and Jespersen's limited blocks;
+    # values, and the tangents of the value, match the nodes'.
+    M = manifold(2, 12, stencil_width=6)
+    XS = M.space(1, dl.Orientation.TWISTED)
+    V = M.space(2, dl.Orientation.TWISTED)
+    R, S = dl.Reconstruction, dl.ExtrusionStencil
+    fixed = dl.ReconstructionOptions(order=5, weights=dl.WenoWeights.Z, epsilon_scale=dl.EpsilonScale.FIXED)
+    weno = dl.ExtrusionScheme(R.WENO, recon=fixed, velocity_order=4)
+    bounded = dl.ExtrusionScheme(R.WENO, recon=fixed, velocity_order=4, bound=dl.FaceBound.POSITIVE)
+    limited = dl.ExtrusionScheme(R.LIMITED, stencil=S.BLOCK, velocity_order=4)
+    rho = positive_form(V, 8)
+    for ip, mixing in ((dl.InteriorProduct(XS, V, weno), False),
+                       (dl.InteriorProduct(XS, V, bounded), False),
+                       (dl.InteriorProduct(XS, V, bounded, carrier=rho, lower=0.2, upper=3.0), True),
+                       (dl.InteriorProduct(XS, V, limited), False)):
+        s, om, w, b = (dl.Expr.argument(XS, "s"), dl.Expr.argument(V, "omega"), dl.Expr.argument(XS, "w"),
+                       dl.Expr.argument(V, "beta"))
+        y, r = dl.Expr.argument(ip.range, "y"), dl.Expr.argument(V, "rho")
+        carrier = r if mixing else None
+        outs = [ip.frozen_extrusion(s, om, w, b, carrier=carrier),
+                ip.frozen_extrusion(s, om, b, y, "transpose_in_velocity", carrier),
+                ip.frozen_extrusion(s, om, w, y, "transpose_in_form", carrier)]
+        args = [s, om, w, b, y] + ([r] if mixing else [])
+        C = dl.ComposedOperator(outs, args, "compiled", evaluation="compiled")
+        Rn = dl.ComposedOperator(outs, args, "pernode", evaluation="pernode")
+        x = [random_form(XS, 3), positive_form(V, 4), random_form(XS, 5), random_form(V, 6), random_form(ip.range, 7)]
+        if mixing:
+            x.append(positive_form(V, 9))
+        got, want = C(*x), Rn(*x)
+        for g, e in zip(got, want):
+            assert max_diff(g, e) < 1e-12 * (1 + e.norm("max"))
+        assert "node by node" not in C.explain(), C.explain()
+        # The tangent of the value (the transposes' derivatives with a face bound stay the nodes').
+        kind = dl.Linearization.PIECEWISE
+        args = [s, om, w, b] + ([r] if mixing else [])
+        x = x[:4] + x[5:]
+        C = dl.ComposedOperator(outs[0], args, "compiled", evaluation="compiled")
+        Rn = dl.ComposedOperator(outs[0], args, "pernode", evaluation="pernode")
+        spaces = [XS, V, XS, V] + ([V] if mixing else [])
+        dx = [random_form(sp, 10 + i) for i, sp in enumerate(spaces)]
+        Ct, Rt = C.tangent_operator(kind=kind), Rn.tangent_operator(kind=kind)
+        t = Rt(*x, *dx)
+        assert max_diff(Ct(*x, *dx), t) < 1e-11 * (1 + t.norm("max"))
+        assert "node by node" not in Ct.explain(), Ct.explain()
+
+
 def test_compiled_reference_extrusions():
     # Offset and ratio references (twisted 2-forms): the deviation and the
     # reference's face values are expressions of the held forms, in one pass

@@ -189,6 +189,19 @@ bool lower_diagonal(NodeBuilder& b, Vec diagonal, const std::string& what)
     return true;
 }
 
+bool lower_layout_identity(NodeBuilder& b)
+{
+    if (b.inputs() != 1) return false;
+    const Field &out = b.field(b.output()), &in = b.field(b.input(0));
+    // The two spaces store their values alike (the same strata and components on the same grid), possibly in
+    // two DMStag objects.
+    if (!is_stag(out.dm) || !is_stag(in.dm) || out.strata == 0 || in.strata != out.strata || in.ncomp != out.ncomp)
+        return false;
+    // VecCopy(x, y).
+    for_each_value(b, [&](unsigned axes, int comp) { b.assign(axes, comp, b.program().read(b.input(0), axes, comp)); });
+    return true;
+}
+
 bool lower_data_sum(NodeBuilder& b, const std::vector<Scalar>& a)
 {
     if (b.inputs() != static_cast<int>(a.size()) || a.empty()) return false;

@@ -417,6 +417,30 @@ of the carrier's reconstruction, which the lowering forms from the
 functionals of the face applied to the least-squares maps. A ratio
 reference clips from the balanced base, as on pencils.
 
+The frozen extrusion node :math:`E(s, \omega; w, \beta; \rho)` of
+:cpp:func:`declib::InteriorProduct::frozen_extrusion` (the Picard
+linearizations of the interior product, which ``frozen_apply()`` of
+``linearization()`` and ``approximate_jacobian_left()`` lowers to, and the
+limited derivatives) lowers as the same statements with the four roles of
+the inputs apart: the upwind side and the smooth switch read :math:`s`,
+the velocity samples that multiply the flux :math:`w`, the reconstruction
+weights (and the domain-mean epsilon, a reduction) :math:`\omega`, and the
+weights are dotted with the cells of :math:`\beta`. The limiters'
+coefficients come from :math:`s`, :math:`\omega` and the carrier
+:math:`\rho` and multiply the values of :math:`w` and :math:`\beta`: the
+face bound's blend and clip on pencils and blocks (the clip reads the
+correction of the side velocities and the face values of :math:`\omega`),
+a mixing ratio's weights, ratio interval and clips with the carrier as the
+node's fifth input. Its transposes in :math:`w` and in :math:`\beta` are
+the gather-form adjoints of the value in that input. Kept the node's own
+(too large to compile until values are buffered): the transposes of
+weighted blocks, the adjoints of a mixing ratio's value in :math:`s`,
+:math:`\omega` and :math:`\rho`, and the derivatives of the transposes
+of limiters at the faces (``NaryOperator::lowers_derivative()``). On
+periodic grids the node reads and writes no exterior values, so its
+derivatives lower like the interior product's; the layout identity and
+the diagonal of the pairing adjoint's signs lower too.
+
 Still opaque: mapped and irregular grids, walls and their exterior
 values, and TENO with an adaptive cutoff. MP5 and PPM read the epsilon only in their
 WENO5 fallback next to walls and irregular cells, so on periodic axes of

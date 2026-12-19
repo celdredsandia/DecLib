@@ -1,0 +1,17 @@
+# Derivative benchmark, the frozen extrusion node after step 5d (first part, stencil DSL)
+# Release build, one thread, one rank, development container, 2026-12-19.
+# benchmarks/derivative_benchmark -part ops -dim 2 -N 128 -reps 20 -skip_node_assembly -only "frozen"
+# (periodic, stencil width 3; the derivative columns are multiples of each row's own evaluation time).
+# frozen_apply linearization (WENO5-Z): frozen_apply() of InteriorProduct::linearization() of WENO5-Z
+# (fixed epsilon), the graph (X, h, b) -> E(X, h; X, b), the Picard linearization with its coefficients as
+# inputs. frozen extrusion (WENO5-Z positive): the node E(s, omega; w, beta) itself with FaceBound::Positive.
+# The node rows skip the assembly (column by column through MatComputeOperator).
+derivative benchmark: 2D, N = 128, 1 ranks, 20 reps
+
+Operators (times of derivatives as multiples of one evaluation)
+graph                              eval order 1   order 2    apply ms     tan     adj     soa     jvp     vjp  build ms    asm J  asm J ms asm adjJ
+
+frozen_apply linearization (WENO5-Z) node piecewise piecewise    16.270    4.04    4.27   20.60    5.86    7.18     444.5        -         -        -
+frozen_apply linearization (WENO5-Z) comp piecewise piecewise     0.895   23.08   95.19  312.68   20.80   72.59   11178.6     54.6     48.87   9064.7
+frozen extrusion (WENO5-Z positive) node piecewise piecewise    16.475    8.10    8.25   40.64    9.22   10.08     905.7        -         -        -
+frozen extrusion (WENO5-Z positive) comp piecewise piecewise     1.144    2.75   82.77  401.38    2.61   83.49   14106.2     44.9     51.36  12859.0

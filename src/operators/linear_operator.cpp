@@ -573,6 +573,7 @@ public:
     }
     Mat assemble_transpose(MatType type) const override { return assemble(type); }
     std::string name() const override { return "layout identity"; }
+    bool lower(ir::NodeBuilder& b) const override { return ir::lower_layout_identity(b); }
 
 private:
     SpacePtr from_, to_;
@@ -1191,6 +1192,8 @@ public:
     Mat assemble_transpose(MatType type) const override { return assemble(type); }
     bool is_diagonal() const noexcept override { return true; }
     std::string name() const override { return "diag"; }
+    // d .* x, d read from the held form when the kernel runs.
+    bool lower(ir::NodeBuilder& b) const override { return ir::lower_diagonal(b, d_.global_vec(), "diagonal"); }
 
 private:
     Form d_;
