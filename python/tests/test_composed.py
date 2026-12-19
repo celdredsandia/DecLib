@@ -475,6 +475,42 @@ def test_compiled_frozen_extrusions():
         assert "node by node" not in Ct.explain(), Ct.explain()
 
 
+def test_compiled_lie_derivatives():
+    # L_X alpha as one generated kernel (its graph inlined): a density with
+    # WENO-Z, a momentum density with the adjoint fiber term, and the skew
+    # form of the centered Lie derivative; values match the nodes', and so
+    # does the tangent where the derivative is exact.
+    M = manifold(2, 12, stencil_width=6)
+    F = M.space(1, dl.Orientation.TWISTED)
+    Vn = M.space(2, dl.Orientation.TWISTED)
+    Vm = M.space(2, dl.Orientation.TWISTED, dl.Bundle.cotangent(2, dl.Orientation.STRAIGHT))
+    S0 = M.space(0, dl.Orientation.STRAIGHT)
+    U = Vm.dual_space()
+    fixed = dl.ReconstructionOptions(order=5, weights=dl.WenoWeights.Z, epsilon_scale=dl.EpsilonScale.FIXED)
+    weno = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=fixed, velocity_order=4)
+    centered = dl.ExtrusionScheme()
+    X, u = random_form(F, 3), random_form(U, 4)
+    cases = ((dl.LieDerivative(X, Vn, weno), Vn, True),
+             (dl.LieDerivative(u, Vm, centered, fiber="adjoint"), Vm, True),
+             (dl.SkewLieDerivative(u, S0, centered), S0, True))
+    for i, (L, V, tangent) in enumerate(cases):
+        a = dl.Expr.argument(V, "alpha")
+        y = a - 0.1 * L(a)
+        C = dl.ComposedOperator(y, [a], "compiled", evaluation="compiled")
+        Rn = dl.ComposedOperator(y, [a], "pernode", evaluation="pernode")
+        x = positive_form(V, 5 + i)
+        got, want = C(x), Rn(x)
+        assert max_diff(got, want) < 1e-12 * (1 + want.norm("max"))
+        assert "node by node" not in C.explain(), C.explain()
+        if tangent:
+            kind = dl.Linearization.PIECEWISE
+            dx = random_form(V, 20 + i)
+            Ct, Rt = C.tangent_operator(kind=kind), Rn.tangent_operator(kind=kind)
+            t = Rt(x, dx)
+            assert max_diff(Ct(x, dx), t) < 1e-11 * (1 + t.norm("max"))
+            assert "node by node" not in Ct.explain(), Ct.explain()
+
+
 def test_compiled_reference_extrusions():
     # Offset and ratio references (twisted 2-forms): the deviation and the
     # reference's face values are expressions of the held forms, in one pass

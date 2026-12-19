@@ -11,6 +11,7 @@
 #include "operator_contract.hpp"
 #include "mapped_common.hpp"
 
+#include "declib/operators/skew.hpp"
 #include "ir/derivative.hpp"
 #include "ir/evaluate.hpp"
 #include "ir/lower.hpp"
@@ -1323,6 +1324,101 @@ TEST(IR, FrozenExtrusionNodesMatchTheNodeByNodeEvaluation)
         }
 }
 
+TEST(IR, LieDerivativesMatchTheNodeByNodeEvaluation)
+{
+    // L_X alpha (step 5d, second part) as one step: the graph of
+    // LieDerivative (d i_X alpha + i_X d alpha and the fiber terms) inlined,
+    // on scalar k-forms of each degree, momentum densities with the gradient
+    // and the adjoint fiber terms, and vector 0-forms; with mixing ratios and
+    // reference states of n-forms. The linear lie_derivative() and
+    // SkewLieDerivative lower through the expansion of their terms. With a
+    // density (whose velocity apply() refreshes) the node stays opaque.
+    struct Scheme {
+        std::string name;
+        ExtrusionOptions o;
+    };
+    std::vector<Scheme> schemes;
+    for (const auto& [name, o] : pencil_extrusions())
+        if (name == "centered 4" || name == "upwind" || name == "weno5" || name == "weno5z" || name == "teno5")
+            schemes.push_back({name, o});
+    for (const auto& [name, o] : limited_extrusions())
+        if (name == "mc" || name == "mp5") schemes.push_back({name, o});
+    // The transposes inside the adjoint fiber term and SkewLieDerivative read
+    // the gather adjoints of the extrusion, twice as far: those cases run on
+    // a grid with twice the ghost layers.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& sc : schemes)
+            for (const bool wide : {false, true}) {
+                if (n == 3 && sc.name != "centered 4" && sc.name != "weno5") continue;
+                const auto scheme = ExtrusionScheme::create(sc.o);
+                const int width = wide ? 2 * scheme->stencil_width() : std::max(3, scheme->stencil_width());
+                const PetscInt N = n == 1 ? 24 : n == 2 ? 12 : (wide ? 12 : 8);
+                const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {true, true, true},
+                                                       GridMapping::straight_on_primal(), width);
+                const auto V =
+                    M->space(FormType{n, Orientation::Twisted, Bundle::cotangent(n, Orientation::Straight)});
+                const auto U = V->dual_space();
+                const auto F = M->space(n - 1, Orientation::Twisted);
+                const auto Vn = M->space(n, Orientation::Twisted);
+                const Form rho = positive_form(Vn), ref = positive_form(Vn);
+                struct Case {
+                    std::string what;
+                    SpacePtr space, XS;
+                    LieOptions options;
+                    int opaque = 0;
+                };
+                std::vector<Case> cases;
+                if (!wide) {
+                    cases.push_back({"density, flux", Vn, F, {}});
+                    cases.push_back({"density, velocity", Vn, U, {}});
+                    cases.push_back({"0-form", M->space(0, Orientation::Straight), U, {}});
+                    if (n >= 2) cases.push_back({"1-form", M->space(1, Orientation::Straight), U, {}});
+                    if (n == 3) cases.push_back({"twisted 1-form", M->space(1, Orientation::Twisted), F, {}});
+                    if (n != 3) {
+                        cases.push_back({"momentum, gradient fiber", V, U, {}});
+                        cases.push_back(
+                            {"vector 0-form", M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)}), U, {}});
+                        LieOptions mixing;
+                        mixing.mixing_ratio = MixingRatio{&rho};
+                        if (sc.name != "centered 4") cases.push_back({"density, mixing ratio", Vn, F, mixing});
+                        LieOptions offset;
+                        offset.reference = ReferenceState{&ref};
+                        cases.push_back({"density, offset reference", Vn, F, offset});
+                        LieOptions density;
+                        density.density = &rho;
+                        cases.push_back({"density weighted", Vn, F, density, 1});
+                    }
+                } else if (n != 3) {
+                    LieOptions adjoint;
+                    adjoint.fiber = LieFiber::Adjoint;
+                    cases.push_back({"momentum, adjoint fiber", V, U, adjoint});
+                }
+                for (const auto& c : cases) {
+                    const std::string what = std::to_string(n) + "D, " + sc.name + ", " + c.what;
+                    const Form X = argument_form(c.XS, 0.4), alpha = positive_form(c.space);
+                    const Expr a = Expr::argument(c.space, "alpha");
+                    const auto L = LieDerivative::create(X, c.space, scheme, c.options);
+                    expect_equivalent(ComposedOperator::create({(*L)(a)}, {a}, "lie"), {&alpha}, c.opaque, what);
+                    if (!c.options.mixing_ratio.carrier && !c.options.reference.form && !c.options.density &&
+                        scheme->is_linear_in_form()) {
+                        const OpPtr A = lie_derivative(X, c.space, scheme);
+                        expect_equivalent(ComposedOperator::create({(*A)(a)}, {a}, "linear lie"), {&alpha}, 0,
+                                          what + ", lie_derivative()");
+                    }
+                }
+                if (wide && sc.name == "centered 4")
+                    for (int k = 0; k <= n; ++k) {
+                        const auto S0 = M->space(k, Orientation::Straight);
+                        const Form X = argument_form(U, 0.4), alpha = positive_form(S0);
+                        const Expr a = Expr::argument(S0, "alpha");
+                        const auto S = SkewLieDerivative::create(X, S0, scheme);
+                        expect_equivalent(ComposedOperator::create({(*S)(a)}, {a}, "skew lie"), {&alpha}, 0,
+                                          std::to_string(n) + "D, SkewLieDerivative of " + std::to_string(k) +
+                                              "-forms");
+                    }
+            }
+}
+
 TEST(IR, ReferenceExtrusionsMatchTheNodeByNodeEvaluation)
 {
     // i_X alpha with a reference state (step 5b, third part): the deviation
@@ -1560,3 +1656,4 @@ TEST(IR, GuardsAndStopGradientsPrintAndEvaluate)
     DMRestoreLocalVector(dm, &yl);
     EXPECT_LE(err, 1e-14);
 }
+

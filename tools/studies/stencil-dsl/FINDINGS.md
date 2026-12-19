@@ -457,3 +457,30 @@ apart (`results-step5d.txt`; 2D, N = 128, one thread, ms, node / compiled):
   over 100 MB.
 - The node has no assembly of its own (MatComputeOperator, one product per
   column); the generated assembly of the Picard Jacobian takes 49 ms.
+
+## The Lie derivatives (step 5d, second part)
+
+`LieDerivative` lowers as its graph (d i_X alpha + i_X d alpha, the fiber
+terms) inlined into one step, and the linear composites (`lie_derivative()`,
+`SkewLieDerivative`) as the expansion of their terms (`results-step5d.txt`,
+second table; 2D, N = 128, one thread, ms, node / compiled):
+
+| graph | evaluation | tangent | adjoint | Jacobian assembly |
+|---|---|---|---|---|
+| Lie derivative of a twisted 2-form, WENO-Z5 | 23.4 / 2.05 | 30.2 / 3.7 | 29.3 / 30.9 | column by column / 18.4 |
+| Lie derivative of a straight 1-form, WENO-Z5 | 46.6 / 5.5 | 66.6 / 12.7 | 69.9 / 69.5 | column by column / 94.0 |
+| SkewLieDerivative of 0-forms, centered | 36.6 / 0.45 | 33.3 / 0.33 | 23.4 / 0.33 | column by column / 4.8 |
+
+- Evaluation is 8 to 11 times faster for the WENO Lie derivatives, a bit
+  less than the interior product alone (WENO5-Z 0.86 ms): every face value
+  of d i_X alpha is computed for both cells it bounds, and for 1-forms each
+  value of d alpha for every pencil that reads it. Buffering (G.2, step 6)
+  removes both.
+- The skew form is 82 times faster: the node applies four sparse matrix
+  products (A, A^T, the stars) and the step is a short stencil.
+- Tangents cost about two evaluations. The gather adjoints recompute the
+  WENO weights of every face a cell feeds and cost about what the node's
+  own adjoint does, as for the frozen extrusion node.
+- The transposes inside the skew form and the adjoint fiber term read the
+  gather adjoint of the extrusion, twice its reach: they compile on grids
+  with twice the scheme's ghost layers and stay node by node otherwise.

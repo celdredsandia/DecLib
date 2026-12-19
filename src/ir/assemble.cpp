@@ -32,79 +32,6 @@ std::atomic<std::uintptr_t> serials{0};
 // block that built it, so that a refill knows the matrix has its pattern.
 constexpr const char* tag_name = "declib::ir::GeneratedJacobian";
 
-// Expression r with the reads of lowered values replaced by the statements
-// that write them (recursively, moved to the offsets they are read at and
-// zero where that point is beyond a wall, as the node-by-node evaluation
-// reads a value there): an expression of the arguments, parameters and
-// coefficients. False when r reads the value of a step that is opaque.
-bool inline_values(Program& p, Ref r, Ref& out, std::string& why)
-{
-    std::map<std::pair<int, std::pair<unsigned, int>>, Ref> writes;
-    std::map<int, const Step*> step_of;
-    for (const auto& s : p.steps()) {
-        step_of[s.output] = &s;
-        for (const auto& st : s.statements)
-            if (st.region.kind != Region::Kind::Outside) writes[{st.field, {st.stratum, st.component}}] = st.value;
-    }
-    std::map<Ref, Ref> memo;
-    bool ok = true;
-    std::function<Ref(Ref)> walk = [&](Ref x) -> Ref {
-        if (!ok) return x;
-        if (auto it = memo.find(x); it != memo.end()) return it->second;
-        const Node n = p.node(x);
-        Ref y = x;
-        switch (n.op) {
-        case Op::Constant:
-        case Op::Scalar:
-        case Op::Table: break;
-        case Op::Read: {
-            const Access a = p.accesses()[static_cast<std::size_t>(n.index)];
-            if (p.field(a.field).role != Role::Value) break;
-            const Step* s = step_of.count(a.field) ? step_of.at(a.field) : nullptr;
-            if (!s || !s->lowered) {
-                why = "node " + (s ? std::to_string(s->node) + " (" + s->name + ")" : p.field(a.field).name) +
-                      " is opaque";
-                ok = false;
-                return x;
-            }
-            const Ref v = walk(writes.at({a.field, {a.stratum, a.component}}));
-            y = p.guard(shifted(p, v, a.offset), a.field, a.stratum, a.offset);
-            break;
-        }
-        case Op::Negate: y = p.negate(walk(n.a)); break;
-        case Op::Add: y = p.add(walk(n.a), walk(n.b)); break;
-        case Op::Subtract: y = p.subtract(walk(n.a), walk(n.b)); break;
-        case Op::Multiply: y = p.multiply(walk(n.a), walk(n.b)); break;
-        case Op::Divide: y = p.divide(walk(n.a), walk(n.b)); break;
-        case Op::Function: y = p.function(static_cast<PointwiseFunction>(n.index), walk(n.a)); break;
-        case Op::Power: y = p.power(walk(n.a), n.value); break;
-        case Op::Binary: y = p.binary(static_cast<PointwiseBinary>(n.index), walk(n.a), walk(n.b)); break;
-        case Op::Guard: {
-            const GuardSpec g = p.guards()[static_cast<std::size_t>(n.index)];
-            y = p.guard(walk(n.a), g.field, g.stratum, g.offset, g.axes);
-            break;
-        }
-        case Op::StopGradient: y = p.stop_gradient(walk(n.a)); break;
-        case Op::Select: y = p.select(walk(n.index), walk(n.a), walk(n.b)); break;
-        case Op::Pack: {
-            std::vector<Ref> v(n.list, n.list + n.count);
-            for (Ref& e : v) e = walk(e);
-            y = p.pack(v);
-            break;
-        }
-        case Op::Dot: {
-            const DotRow dr = p.dots()[static_cast<std::size_t>(n.index)];
-            y = p.dot(dr.table, dr.row, walk(n.a));
-            break;
-        }
-        }
-        memo[x] = y;
-        return y;
-    };
-    out = walk(r);
-    return ok;
-}
-
 PetscInt owned_size(DM dm)
 {
     Vec v;
@@ -164,7 +91,7 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build(const Composed
                     // not part of a matrix; inlined values read zero there).
                     if (st.region.kind == Region::Kind::Outside) continue;
                     Ref e;
-                    if (!inline_values(p, st.value, e, why)) return nullptr;
+                    if (!inline_values(p, p.steps(), st.value, e, why)) return nullptr;
                     value[{st.stratum, st.component}] = e;
                 }
     } else {

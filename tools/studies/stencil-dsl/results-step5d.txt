@@ -15,3 +15,19 @@ frozen_apply linearization (WENO5-Z) node piecewise piecewise    16.270    4.04 
 frozen_apply linearization (WENO5-Z) comp piecewise piecewise     0.895   23.08   95.19  312.68   20.80   72.59   11178.6     54.6     48.87   9064.7
 frozen extrusion (WENO5-Z positive) node piecewise piecewise    16.475    8.10    8.25   40.64    9.22   10.08     905.7        -         -        -
 frozen extrusion (WENO5-Z positive) comp piecewise piecewise     1.144    2.75   82.77  401.38    2.61   83.49   14106.2     44.9     51.36  12859.0
+
+# Derivative benchmark, the Lie derivatives after step 5d (second part, stencil DSL)
+# Release build, one thread, one rank, development container, 2026-12-19.
+# benchmarks/derivative_benchmark -part ops -dim 2 -N 128 -reps 20 -skip_node_assembly -only "<row>"
+# (periodic, stencil width 3; the derivative columns are multiples of each row's own evaluation time).
+# Lie derivative of h (WENO5-Z): LieDerivative of a twisted 2-form, WENO-Z5 with the fixed epsilon at velocity
+# order 2, the flux X held. Lie derivative of a 1-form (WENO5-Z): the same scheme on straight 1-forms
+# (d i_X a + i_X d a). skew Lie derivative (0-forms): SkewLieDerivative with the centered scheme.
+graph                              eval order 1   order 2    apply ms     tan     adj     soa     jvp     vjp  build ms    asm J  asm J ms asm adjJ
+
+Lie derivative of h (WENO5-Z)      node exact     exact        23.402    1.29    1.25    4.96    4.09    3.26     228.1        -         -        -
+Lie derivative of h (WENO5-Z)      comp exact     exact         2.046    1.81   15.11   49.90    1.77   13.87    5373.2      9.0     18.38   4505.4
+Lie derivative of a 1-form (WENO5-Z) node exact     exact        46.609    1.43    1.50    4.32    2.70    3.74     524.3        -         -        -
+Lie derivative of a 1-form (WENO5-Z) comp exact     exact         5.506    2.30   12.62   34.37    1.91   11.07   10574.8     17.1     93.95   7973.1
+skew Lie derivative (0-forms)      node exact     exact        36.583    0.91    0.64    0.63    1.25    1.27     107.6        -         -        -
+skew Lie derivative (0-forms)      comp exact     exact         0.446    0.74    0.73    0.75    0.73    0.73    5251.8     10.7      4.76     12.0
