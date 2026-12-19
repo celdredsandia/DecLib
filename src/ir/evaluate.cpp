@@ -12,6 +12,7 @@
 
 #include "declib/core/error.hpp"
 #include "declib/stag/detail/layout.hpp"
+#include "stag/boundary.hpp"
 #include "detail/petsc.hpp"
 #include "forms/boundary_writer.hpp"
 #include "operators/composed_impl.hpp"
@@ -125,6 +126,11 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
         }
         // The ghosted values of the inputs (with their data outside the domain).
         const std::set<int> distinct(s.inputs.begin(), s.inputs.end());
+        // The exterior flags of the inputs (Program::exterior_flag()).
+        for (const auto& [i, f] : p.exterior_flags())
+            if (distinct.count(f))
+                scalars[static_cast<std::size_t>(i)] =
+                    form[static_cast<std::size_t>(f)]->has_exterior_values() ? Scalar(1) : Scalar(0);
         for (int f : distinct) {
             if (!is_stag(fields[static_cast<std::size_t>(f)].dm)) continue; // a GlobalSpace (read by Component)
             const Form* x = form[static_cast<std::size_t>(f)];
@@ -235,6 +241,13 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                     const auto f = static_cast<std::size_t>(g.field);
                     const int q[3] = {i + g.offset[0], j + g.offset[1], k + g.offset[2]};
                     bool in = true;
+                    if (g.axes & guard_owned) {
+                        // Owned by the rank (guard_owned).
+                        const auto box = stag::detail::owned_cells(fields[f].dm, g.stratum);
+                        for (int ax = 0; ax < dim; ++ax) in = in && q[ax] >= box.lo[ax] && q[ax] < box.hi[ax];
+                        v = in ? a() : Scalar(0);
+                        break;
+                    }
                     for (int ax = 0; ax < dim; ++ax) {
                         const auto ua = static_cast<std::size_t>(ax);
                         if (gper[f][ua] || !((g.axes >> ax) & 1u)) continue;
@@ -301,8 +314,9 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
         }
         for (const auto& st : s.statements) {
             const int yslot = yslots.s[stag::detail::stratum_index(st.stratum, dim)][st.component];
+            const bool ext_bd = st.region.kind == Region::Kind::ExteriorBoundary;
             const bool outside = st.region.kind == Region::Kind::Outside;
-            const bool exterior = st.region.kind == Region::Kind::Exterior;
+            const bool exterior = st.region.kind == Region::Kind::Exterior || ext_bd;
             stag::detail::Box box =
                 outside ? outside_box(out) : stag::detail::owned_cells(out.dm, st.stratum);
             if (exterior)
@@ -314,6 +328,7 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                 for (int jj = box.lo[1]; jj < box.hi[1]; ++jj)
                     for (int ii = box.lo[0]; ii < box.hi[0]; ++ii) {
                         if (outside && !outside_domain(dim, osize, oper, st.stratum, {ii, jj, kk})) continue;
+                        if (ext_bd && !at_boundary(dim, osize, oper, st.stratum, {ii, jj, kk})) continue;
                         val[static_cast<std::size_t>(st.value)] = at_point(st.value, ii, jj, kk);
                         const PetscInt at = yl_layout.index(ii, jj, kk, yslot);
                         if (exterior) {
@@ -343,9 +358,13 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
         if (out.written_exterior) {
             bool keep = out.exterior_always;
             for (int f : out.exterior_triggers) keep = keep || form[static_cast<std::size_t>(f)]->has_exterior_values();
-            if (keep)
+            bool fold = false;
+            for (const auto& st : s.statements) fold = fold || st.region.kind == Region::Kind::ExteriorBoundary;
+            if (keep) {
                 DECLIB_PETSC(VecCopy(ye, y.exterior_vec_mut()));
-            else
+                // Exterior values at the boundary in gather form over the owned points: the copies summed.
+                if (fold) stag::detail::fold_exterior(out.dm, y.exterior_vec_mut());
+            } else
                 y.clear_exterior_values();
         }
         DECLIB_PETSC(DMRestoreLocalVector(out.dm, &ye));

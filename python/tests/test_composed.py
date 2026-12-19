@@ -560,6 +560,40 @@ def test_compiled_boundary_data_nodes():
     assert "node by node" not in C.explain() and C.explain().count("opaque") == 0, C.explain()
 
 
+def test_compiled_wall_extrusions():
+    # The extrusion at walls (WENO5 on a twisted 2-form, a straight 1-form
+    # velocity read through order fallbacks): each wall class of faces is a
+    # branch, exterior values of the velocity and the density are read when
+    # the forms have them. Values, tangents and adjoints match the node's.
+    M = manifold(2, 12, dl.Boundary.GHOSTED, mapping=dl.GridMapping.twisted_on_primal(), stencil_width=6)
+    XS = M.space(1, dl.Orientation.TWISTED)
+    V = M.space(2, dl.Orientation.TWISTED)
+    ip = dl.InteriorProduct(XS, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5, velocity_order=4))
+    X, h = dl.Expr.argument(XS, "X"), dl.Expr.argument(V, "h")
+    y = ip(X, h)
+    C = dl.ComposedOperator(y, [X, h], "compiled", evaluation="compiled")
+    R = dl.ComposedOperator(y, [X, h], "pernode", evaluation="pernode")
+    piecewise = dl.Linearization.PIECEWISE
+    for exterior in (False, True):
+        fX, fh = random_form(XS, 3), positive_form(V, 4)
+        if exterior:
+            fX.set_exterior_values(XS.from_vector_field(lambda *c: (0.6, -0.3), dl.FieldKind.N_MINUS_ONE_FORM))
+            fh.set_exterior_values(lambda *c: 1.0 + 0.25 * c[0])
+        a, b = C(fX, fh), R(fX, fh)
+        assert max_diff(a, b) < 1e-12 * (1 + b.norm("max"))
+        assert "node by node" not in C.explain(), C.explain()
+        dX, dh, w = random_form(XS, 5), random_form(V, 6), random_form(ip.range, 7)
+        Ct, Rt = C.tangent_operator(kind=piecewise), R.tangent_operator(kind=piecewise)
+        t = Rt(fX, fh, dX, dh)
+        assert max_diff(Ct(fX, fh, dX, dh), t) < 1e-11 * (1 + t.norm("max"))
+        assert "node by node" not in Ct.explain(), Ct.explain()
+        Ca, Ra = C.adjoint_operator(kind=piecewise), R.adjoint_operator(kind=piecewise)
+        p, q = Ca(fX, fh, w), Ra(fX, fh, w)
+        for i in range(2):
+            assert max_diff(p[i], q[i]) < 1e-11 * (1 + q[i].norm("max")), i
+        assert "node by node" not in Ca.explain(), Ca.explain()
+
+
 def test_compiled_reference_extrusions():
     # Offset and ratio references (twisted 2-forms): the deviation and the
     # reference's face values are expressions of the held forms, in one pass

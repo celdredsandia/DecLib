@@ -3114,8 +3114,15 @@ public:
                 // ... times the gather form of the terms' derivatives.
                 const auto g = ir::adjoint_statements(p, r.terms, xs, b.output(),
                                                       [&](const ir::Statement&, const ir::Offset&) { return rbar; });
-                if (g.size() != st.size()) return false;
-                for (std::size_t k = 0; k < st.size(); ++k) st[k].value = p.add(st[k].value, g[k].value);
+                // Added to the statement of the same cells (the covector's exterior and outside parts, which
+                // the reduction does not reach, stay as they are).
+                for (const auto& t : g) {
+                    auto it = std::find_if(st.begin(), st.end(), [&](const ir::Statement& u) {
+                        return u.stratum == t.stratum && u.component == t.component && u.region.kind == t.region.kind;
+                    });
+                    if (it == st.end()) return false;
+                    it->value = p.add(it->value, t.value);
+                }
             }
         } else {
             std::map<int, ir::Ref> dr;

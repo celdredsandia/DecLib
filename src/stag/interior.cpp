@@ -9125,8 +9125,20 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     if (g0.convert != 0 || owned_mx_ || owned_ma_ || jinv_ || ind_ || g0.ind_phys)
         return refuse("mapped geometries are not lowered yet");
     if (g0.irregular) return refuse("axes with irregular boundary cells are not lowered yet");
+    bool walls = false;
     for (int a = 0; a < n; ++a)
-        if (!g0.periodic[a]) return refuse("walls (exterior values, boundary closures) are not lowered yet");
+        if (!g0.periodic[a]) walls = true;
+    if (walls) {
+        if (g0.block) return refuse("block stencils at walls are not lowered yet");
+        if (in.frozen()) return refuse("the frozen extrusion node at walls is not lowered yet");
+        if (reference_.kind != RefNone || scaled || density.held || density.minus || density.ratio_num)
+            return refuse("reference states at walls are not lowered yet");
+        if (limit_kind(g0) && g0.ratio != RatioNone && carrier_)
+            return refuse("mixing ratios at walls are not lowered yet");
+        for (const auto& gr : groups_)
+            for (int dd = 0; dd < gr.ndir; ++dd)
+                if (gr.dirs[dd].alpha_dual) return refuse("forms hosted on the dual complex at walls are not lowered yet");
+    }
     if (g0.teno_adaptive) return refuse("the adaptive TENO cutoff is not lowered yet");
     if (reference_.kind == RefRatio && !(carrier_ && g0.ratio != RatioNone && limit_kind(g0)))
         return refuse("a ratio reference without a mixing ratio");
@@ -9159,7 +9171,13 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     const int cmx = p.add_coefficient(mx_, mxdm, true, "measures of the cells of the vector field");
     const int cma = p.add_coefficient(ma_, madm, true, "measures of the cells of the form");
     const int cmt = p.add_coefficient(mt_, mtdm, true, "measures of the cells of the result");
-    auto off = [](const int* o) { return ir::Offset{o[0], o[1], o[2]}; };
+    // At walls the statements of a face are built at a representative face
+    // prep of its wall class (see below): `off` turns the indices of the
+    // cells read there into offsets from the face, `roff` takes offsets as
+    // they are. Away from walls prep is the origin.
+    int prep[3] = {0, 0, 0};
+    auto off = [&prep](const int* o) { return ir::Offset{o[0] - prep[0], o[1] - prep[1], o[2] - prep[2]}; };
+    auto roff = [](const int* o) { return ir::Offset{o[0], o[1], o[2]}; };
 
     // The density the pass reconstructs (IxLowerDensity): the form argument or a held form, less an offset
     // reference or less a ratio reference times the carrier, as deviation_into() forms it (global values).
@@ -9184,10 +9202,46 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     using DofRead = std::function<LNum(int, int, ir::Offset)>;
     const DofRead wdof = frozen ? DofRead(field_dof(fom)) : DofRead(dof);
 
+    // A term of the domain mean of the squared differences of neighbouring
+    // densities along d.b (pair_sums()): only where both cells are full
+    // cells inside the domain (a table along a wall axis), with `cells` the
+    // number of such pairs.
+    auto full_pairs = [&](const IxDir& d, const LNum& term, Real& cells) {
+        const int bb = d.b;
+        LNum t = term;
+        cells = 1;
+        for (int a = 0; a < n; ++a) {
+            const bool along = ((d.a_mask >> a) & 1u) != 0;
+            if (a != bb) {
+                cells *= Real(g.periodic[a] || along ? g.N[a] : g.N[a] + 1);
+                continue;
+            }
+            if (g.periodic[a]) {
+                cells *= Real(g.N[a]);
+                continue;
+            }
+            const int cnt = along ? g.N[a] : g.N[a] + 1;
+            std::vector<Scalar> ok(static_cast<std::size_t>(cnt), Scalar(0));
+            Real pairs = 0;
+            for (int j = 0; j < cnt; ++j)
+                if (full_index(g, a, j, along, false) && full_index(g, a, j + 1, along, false)) {
+                    ok[static_cast<std::size_t>(j)] = 1;
+                    pairs += 1;
+                }
+            static const char* names = "xyz";
+            const int tab = p.add_table(a, 1, false, std::move(ok),
+                                        std::string("the pairs of full cells along ") + names[a]);
+            t = ad::select(LNum::of(p.table(tab, 0)) - LNum(0.5), t, LNum(0));
+            cells *= pairs;
+        }
+        return t;
+    };
+
     // The epsilon along b of fiber component c (the WENO family and presets):
     // eps * s + floor, s the domain mean of the squared differences of
     // neighbouring densities along b (a reduction), or 1 with a fixed epsilon.
-    const bool reads_eps = g.kind >= ReconWeno3 && g.kind != ReconLimited && g.kind != ReconMP5 && g.kind != ReconPPM;
+    // (MP5 and PPM fall back to WENO5 at walls.)
+    const bool reads_eps = reads_epsilon();
     std::map<std::pair<int, int>, LNum> eps_of;
     auto epsilon = [&](int bb, int c) -> LNum {
         if (auto it = eps_of.find({bb, c}); it != eps_of.end()) return it->second;
@@ -9206,13 +9260,13 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                     if (d.b != bb) continue;
                     int q[3] = {0, 0, 0};
                     ++q[bb];
-                    const LNum ap = wdof(d.a_mask, c, {}), aq = wdof(d.a_mask, c, off(q));
+                    const LNum ap = wdof(d.a_mask, c, {}), aq = wdof(d.a_mask, c, roff(q));
                     const LNum ip = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0));
-                    const LNum iq = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(q)));
+                    const LNum iq = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, roff(q)));
                     const LNum diff = aq * iq - ap * ip;
-                    red.terms.push_back(ir::Statement{fom, d.a_mask, c, {}, (diff * diff).r});
                     Real cells = 1;
-                    for (int a = 0; a < n; ++a) cells *= Real(g.N[a]);
+                    const LNum term = full_pairs(d, diff * diff, cells);
+                    red.terms.push_back(ir::Statement{fom, d.a_mask, c, {}, term.r});
                     cnt += cells;
                 }
             b.reduce(std::move(red));
@@ -9226,9 +9280,134 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     // u^b at the target t of the velocity interpolation of order index `top`
     // (velocity_points() away from walls): sum of w / |cell| X over the
     // tensor product of the axes' stencils.
+    // At walls (velocity_points()): along each wall axis a the stencil of
+    // the highest order whose points are full cells of X, which a table of
+    // weights by target index gives (without exterior values); with them
+    // the stencil of the configured order everywhere, each point read
+    // inside (X) and outside (its exterior values) as it lies: tables of the
+    // full cells along a (1 inside the domain, read beyond it as 0) and of
+    // the cut cells (1/2). Which of the two the kernel uses depends on
+    // whether the side field has exterior values: an exterior flag.
+    struct VelTables {
+        int plain = -1, lo = 0;  // the weights by target index and the lowest offset of their slots
+        int inside = -1, cut = -1; // the full and the cut cells of X
+    };
+    std::map<std::tuple<const IxDir*, int, int, int>, VelTables> vel_tables;
+    auto vel_tables_of = [&](const IxDir& d, int a, int top, int count) -> const VelTables& {
+        const auto key = std::make_tuple(&d, a, top, count);
+        if (auto it = vel_tables.find(key); it != vel_tables.end()) return it->second;
+        VelTables vt;
+        const IxAxis& s = d.vel[a];
+        const bool xalong = ((d.x_mask >> a) & 1u) != 0, xdual = d.x_dual != 0;
+        int lo = s.lo[0], hi = s.lo[0] + s.cnt[0];
+        for (int o = 1; o <= top; ++o) {
+            lo = std::min(lo, s.lo[o]);
+            hi = std::max(hi, s.lo[o] + s.cnt[o]);
+        }
+        const int width = hi - lo;
+        std::vector<Scalar> w(static_cast<std::size_t>(count * width), Scalar(0));
+        for (int i = 0; i < count; ++i) {
+            int ord = 0;
+            for (int o = top; o > 0 && ord == 0; --o) {
+                bool ok = true;
+                for (int q = 0; q < s.cnt[o] && ok; ++q) ok = full_index(g, a, i + s.lo[o] + q, xalong, xdual);
+                if (ok) ord = o;
+            }
+            for (int q = 0; q < s.cnt[ord]; ++q)
+                w[static_cast<std::size_t>(i * width + s.lo[ord] + q - lo)] = s.w[ord][q];
+        }
+        static const char* names = "xyz";
+        vt.plain = p.add_table(a, width, false, std::move(w),
+                               std::string("the weights of the velocity samples along ") + names[a] + " at walls");
+        vt.lo = lo;
+        const int xcount = xalong ? g.N[a] : g.N[a] + 1;
+        vt.inside = p.add_table(a, 1, false, std::vector<Scalar>(static_cast<std::size_t>(xcount), Scalar(1)),
+                                std::string("the cells of the vector field inside the domain along ") + names[a]);
+        if (xdual && !xalong) {
+            std::vector<Scalar> h(static_cast<std::size_t>(xcount), Scalar(0));
+            h.front() = h.back() = Scalar(0.5);
+            vt.cut = p.add_table(a, 1, false, std::move(h),
+                                 std::string("the cut cells of the vector field along ") + names[a]);
+        }
+        return vel_tables.emplace(key, vt).first->second;
+    };
+    auto velocity_walls = [&](const IxDir& d, const int* t, int top, int field, int count_of_axis[3]) {
+        const int comp = component_of_slot(xdm_, n, d.x_mask, d.x_slot);
+        int rel[3];
+        for (int a = 0; a < 3; ++a) rel[a] = t[a] - prep[a];
+        auto at = [&](const int* o) { return ir::Offset{o[0], o[1], o[2]}; };
+        // Without exterior values: the weights of the tables.
+        int slo[3] = {0, 0, 0}, scnt[3] = {1, 1, 1};
+        const VelTables* vt[3] = {nullptr, nullptr, nullptr};
+        for (int a = 0; a < n; ++a) {
+            const IxAxis& s = d.vel[a];
+            if (g.periodic[a]) {
+                slo[a] = s.lo[top];
+                scnt[a] = s.cnt[top];
+                continue;
+            }
+            vt[a] = &vel_tables_of(d, a, top, count_of_axis[a]);
+            int hi = s.lo[0] + s.cnt[0];
+            for (int o = 1; o <= top; ++o) hi = std::max(hi, s.lo[o] + s.cnt[o]);
+            slo[a] = vt[a]->lo;
+            scnt[a] = hi - vt[a]->lo;
+        }
+        auto weight = [&](int a, int q, bool plain) -> LNum {
+            if (a >= n) return LNum(1);
+            const IxAxis& s = d.vel[a];
+            if (!plain || g.periodic[a]) return LNum(s.w[top][q]);
+            return LNum::of(p.table(vt[a]->plain, q, rel[a]));
+        };
+        LNum up = 0;
+        for (int q2 = 0; q2 < scnt[2]; ++q2)
+            for (int q1 = 0; q1 < scnt[1]; ++q1)
+                for (int q0 = 0; q0 < scnt[0]; ++q0) {
+                    const int q[3] = {q0, q1, q2};
+                    const int o[3] = {rel[0] + slo[0] + q0, rel[1] + slo[1] + q1, rel[2] + slo[2] + q2};
+                    LNum w = LNum(d.rep_sign);
+                    for (int a = 0; a < n; ++a) w *= weight(a, q[a], true);
+                    up += w / LNum::of(p.read(cmx, d.x_mask, 0, at(o))) * LNum::of(p.read(field, d.x_mask, comp, at(o)));
+                }
+        const LNum flag = LNum::of(p.exterior_flag(fs));
+        if (flag.is(0)) return up;
+        // With exterior values: the configured order, inside and outside parts.
+        LNum ue = 0;
+        for (int a = 0; a < n; ++a) {
+            slo[a] = d.vel[a].lo[top];
+            scnt[a] = d.vel[a].cnt[top];
+        }
+        for (int q2 = 0; q2 < scnt[2]; ++q2)
+            for (int q1 = 0; q1 < scnt[1]; ++q1)
+                for (int q0 = 0; q0 < scnt[0]; ++q0) {
+                    const int q[3] = {q0, q1, q2};
+                    const int o[3] = {rel[0] + slo[0] + q0, rel[1] + slo[1] + q1, rel[2] + slo[2] + q2};
+                    LNum w = LNum(d.rep_sign);
+                    for (int a = 0; a < n; ++a) w *= weight(a, q[a], false);
+                    if (w.is(0)) continue;
+                    LNum in = 1, half = 1, whole = 1;
+                    for (int a = 0; a < n; ++a) {
+                        if (g.periodic[a]) continue;
+                        in *= LNum::of(p.table(vt[a]->inside, 0, o[a]));
+                        if (vt[a]->cut >= 0) {
+                            const LNum h = LNum::of(p.table(vt[a]->cut, 0, o[a]));
+                            half *= LNum(1) - h;
+                            whole *= LNum(1) - LNum(2) * h;
+                        }
+                    }
+                    const LNum im = LNum(1) / LNum::of(p.read(cmx, d.x_mask, 0, at(o)));
+                    const LNum cx = w * in * half, ce = w * half * (LNum(1) - in * whole);
+                    ue += cx * im * LNum::of(p.read(field, d.x_mask, comp, at(o))) +
+                          ce * im * LNum::of(p.read_exterior(field, d.x_mask, comp, at(o)));
+                }
+        if (flag.is(1)) return ue;
+        return ad::select(flag - LNum(0.5), ue, up);
+    };
+    // The number of targets along each axis (the indices of the velocity samples' tables).
+    int target_count[3] = {1, 1, 1};
     auto velocity_at = [&](const IxDir& d, const int* t, int top, int field = -1) {
         if (field < 0) field = fx;
         if (top < 0 || top > g.vel_order) top = g.vel_order;
+        if (walls) return velocity_walls(d, t, top, field, target_count);
         const int comp = component_of_slot(xdm_, n, d.x_mask, d.x_slot);
         int slo[3], scnt[3];
         Scalar wa[3][ix_vel_pts];
@@ -9254,16 +9433,32 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
 
     // The densities of component c of a field (alpha, or the carrier) in the
     // pencil of target t along d.
-    auto pencil = [&](auto&& read, int c, const IxDir& d, const int* t) {
+    // At a wall (density() for forms hosted on the primal complex) a slot
+    // beyond it holds the exterior values of the field `ext_field` (zero
+    // without them) and counts as exterior data; t is then a target of the
+    // representative face prep, so that its slots are classified as those
+    // of every face of its wall class.
+    auto pencil = [&](auto&& read, int c, const IxDir& d, const int* t, int ext_field = -2) {
+        if (ext_field == -2) ext_field = fsrc;
         IxCellT<LNum> cell;
         cell.axis = d.b;
         cell.valid = 0;
         cell.ext = 0;
         cell.irregular = 0;
+        const bool along = ((d.a_mask >> d.b) & 1u) != 0;
         for (int m = g.slot_lo; m <= g.slot_hi; ++m) {
             int jdx[3] = {t[0], t[1], t[2]};
             jdx[d.b] += d.left_off + m - ix_left;
             const LNum inv = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jdx)));
+            if (classify(g, d.b, jdx[d.b], along, false) == IxBeyond) {
+                // The kernels differentiate exterior values only where the form has them (the exterior layout):
+                // the flag keeps a direction's out of the derivative of a form without.
+                cell.v[m] = ext_field >= 0 ? LNum::of(p.exterior_flag(ext_field)) *
+                                                 LNum::of(p.read_exterior(ext_field, d.a_mask, c, off(jdx))) * inv
+                                           : LNum(0);
+                cell.ext |= 1u << m;
+                continue;
+            }
             cell.v[m] = read(d.a_mask, c, off(jdx)) * inv;
             cell.valid |= 1u << m;
         }
@@ -9426,8 +9621,8 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                     if (d.b != bb) continue;
                     int q[3] = {0, 0, 0};
                     ++q[bb];
-                    const ir::Ref rp = p.read(fcar, d.a_mask, 0), rq = p.read(fcar, d.a_mask, 0, off(q));
-                    const LNum mp = LNum::of(p.read(cma, d.a_mask, 0)), mq = LNum::of(p.read(cma, d.a_mask, 0, off(q)));
+                    const ir::Ref rp = p.read(fcar, d.a_mask, 0), rq = p.read(fcar, d.a_mask, 0, roff(q));
+                    const LNum mp = LNum::of(p.read(cma, d.a_mask, 0)), mq = LNum::of(p.read(cma, d.a_mask, 0, roff(q)));
                     const LNum dr = LNum::of(rq) / mq - LNum::of(rp) / mp;
                     red.terms.push_back(ir::Statement{fcar, d.a_mask, 0, {}, (dr * dr).r});
                     Real cells = 1;
@@ -10232,8 +10427,90 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         return true;
     };
 
+    // ---- Walls. What the kernel does at a face of direction d depends on
+    // where the face lies along each wall axis a only through a few facts:
+    // along b which slots of its pencils lie beyond the wall, along the
+    // other axes whether the product correction (of fourth or sixth order)
+    // applies there (plan_layout()). The faces along a fall into classes of
+    // equal facts (class 0 that of the faces away from the walls); the
+    // statement of a face is a chain of selects on a table of its class
+    // along each wall axis, each branch built at a representative face of
+    // its classes (prep). The velocity samples read their own tables
+    // (velocity_walls()), so that the classes do not depend on them.
+    struct WallAxis {
+        int axis = 0;
+        int table = -1;
+        std::vector<int> rep; // a face of each class
+    };
+    auto wall_axes = [&](const IxGroup& gr, const IxDir& d) {
+        std::vector<WallAxis> out;
+        const bool aalong = ((d.a_mask >> d.b) & 1u) != 0;
+        for (int a = 0; a < n; ++a) {
+            if (g.periodic[a]) continue;
+            const int cnt = target_count[a];
+            std::vector<std::vector<int>> sig(static_cast<std::size_t>(cnt));
+            for (int i = 0; i < cnt; ++i) {
+                std::vector<int>& v = sig[static_cast<std::size_t>(i)];
+                if (a == d.b)
+                    for (int m = g.slot_lo; m <= g.slot_hi; ++m)
+                        v.push_back(classify(g, a, i + d.left_off + m - ix_left, aalong, false));
+                int pp[3] = {0, 0, 0};
+                pp[a] = i;
+                v.push_back(product_axis(g, gr, pp, a) ? 1 : 0);
+                v.push_back(product6_axis(g, gr, pp, a) ? 1 : 0);
+            }
+            WallAxis W;
+            W.axis = a;
+            std::vector<std::vector<int>> classes{sig[static_cast<std::size_t>(cnt / 2)]};
+            W.rep.push_back(cnt / 2);
+            std::vector<Scalar> id(static_cast<std::size_t>(cnt), Scalar(0));
+            for (int i = 0; i < cnt; ++i) {
+                const auto& v = sig[static_cast<std::size_t>(i)];
+                std::size_t k = 0;
+                while (k < classes.size() && classes[k] != v) ++k;
+                if (k == classes.size()) {
+                    classes.push_back(v);
+                    W.rep.push_back(i);
+                }
+                id[static_cast<std::size_t>(i)] = Scalar(static_cast<Real>(k));
+            }
+            prep[a] = cnt / 2;
+            if (classes.size() == 1) continue;
+            static const char* names = "xyz";
+            W.table = p.add_table(a, 1, false, std::move(id), std::string("the wall classes of the faces along ") +
+                                                                   names[a] + " (direction " + names[d.b] + ")");
+            out.push_back(std::move(W));
+        }
+        return out;
+    };
+    auto at_walls = [&](const IxGroup& gr, const IxDir& d, const std::function<LNum()>& flux) -> LNum {
+        for (int a = 0; a < 3; ++a) prep[a] = 0;
+        if (!walls) return flux();
+        const std::vector<WallAxis> axes = wall_axes(gr, d);
+        std::function<LNum(std::size_t)> build = [&](std::size_t k) -> LNum {
+            if (k == axes.size()) return flux();
+            const WallAxis& W = axes[k];
+            std::vector<LNum> v;
+            for (int r : W.rep) {
+                prep[W.axis] = r;
+                v.push_back(build(k + 1));
+            }
+            prep[W.axis] = W.rep.front();
+            const LNum cls = LNum::of(p.table(W.table, 0));
+            LNum chain = v.back();
+            for (std::size_t c = v.size() - 1; c-- > 0;)
+                chain = ad::select(LNum(Scalar(static_cast<Real>(c) + 0.5)) - cls, v[c], chain);
+            return chain;
+        };
+        const LNum f = build(0);
+        for (int a = 0; a < 3; ++a) prep[a] = 0;
+        return f;
+    };
+
     for (const auto& gr : groups_) {
         const int origin[3] = {0, 0, 0};
+        for (int a = 0; a < 3; ++a)
+            target_count[a] = a < n && !g.periodic[a] && !((gr.dst_axes >> a) & 1u) ? g.N[a] + 1 : (a < n ? g.N[a] : 1);
         for (int c = 0; c < g.ncomp; ++c) {
             LNum acc = 0;
             for (int dd = 0; dd < gr.ndir; ++dd) {
@@ -10244,12 +10521,13 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                     acc += LNum(d.sign) * LNum::of(p.read(cmt, gr.dst_axes, 0)) * flux;
                     continue;
                 }
-                // The plan of make_plan() away from walls: its layout and the
+                // The plan of make_plan() at the face prep: its layout and the
                 // coefficients C of the velocity samples (no limiter).
+                auto flux = [&]() -> LNum {
                 IxPlan P;
                 IxTerms T;
                 bool split = false;
-                plan_layout(g, gr, origin, P, T, split);
+                plan_layout(g, gr, prep, P, T, split);
                 auto ucor = [split](int r) { return split ? r + 1 : r; };
                 LNum u[ix_plan_max];
                 for (int qv = 0; qv < P.nu; ++qv) u[qv] = velocity_at(d, P.uq[qv], P.uo[qv]);
@@ -10260,11 +10538,9 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                 LNum rf[ix_plan_max];
                 for (int r = 0; r < P.n; ++r)
                     rf[r] = reference_.kind != RefNone ? face_at(d, gr, c, P.q[r]) : LNum(0);
-                if (mix) {
-                    acc += LNum(d.sign) * LNum::of(p.read(cmt, gr.dst_axes, 0)) *
+                if (mix)
+                    return LNum(d.sign) * LNum::of(p.read(cmt, gr.dst_axes, 0)) *
                            mixing_flux(d, c, P, T, split, u, us, rf);
-                    continue;
-                }
                 // The face values of the targets (lam . v + k) and their upwind
                 // densities; fw the values on omega in the frozen node.
                 LNum fv[ix_plan_max], aup[ix_plan_max], fw[ix_plan_max];
@@ -10324,7 +10600,9 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                     val += coef * fv[r];
                 }
                 const LNum tm = LNum::of(p.read(cmt, gr.dst_axes, 0));
-                acc += LNum(d.sign) * tm * val;
+                return LNum(d.sign) * tm * val;
+                };
+                acc += at_walls(gr, d, flux);
             }
             // A pass scaled by the reference's face values (FaceScaledOp): one direction per group.
             if (scaled) acc *= face_at(gr.dirs[0], gr, c, origin);

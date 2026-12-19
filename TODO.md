@@ -175,8 +175,16 @@ graphs through them. Kept node by node: `with_boundary_values` whose data
 are an argument or a parameter (a form of the boundary space, off the grid),
 the transposes of natural data whose corners are derived (where two walls
 meet: `natural_data_transpose()`), the SAT forcing of `SkewLieDerivative`.
-Not lowered yet: the extrusion at walls (5d, third part), which reads the
-exterior values.
+5d, third part: the extrusion at walls lowers for the pencil schemes on
+uniform primal cells with primal-hosted forms (the faces' wall classes as
+branches on tables, the velocity samples' order fallbacks as weight
+tables, whether a form has exterior values a run-time flag), with its
+tangents, adjoints and generated Jacobian assembly. Kept node by node at
+walls: forms hosted on the dual complex (cut cells), block stencils, the
+frozen extrusion node, mixing ratios, reference states and scaled or held
+densities, the Lie derivatives, mapped and irregular axes, and the
+derivatives of MP5 and PPM (their WENO5 fallback holds the domain-mean
+epsilon fixed: step 8).
 
 The three changes that the baseline found and that need no compiler (row
 loops and a factor computed once in `StencilOp`, owned values written

@@ -95,6 +95,22 @@ Reaches reach_of(const Program& p, Ref root, unsigned stratum, const MemberReach
 // Whether the reads stay within the ghost layers of the fields read: w
 // layers between ranks and across periodic axes, and at a wall w layers
 // below 0 and w - 1 above N (the extra plane at N is the first of them).
+// Whether expression `root` reads field f.
+bool reads_field(const Program& p, Ref root, int f)
+{
+    std::set<Ref> seen;
+    bool found = false;
+    std::function<void(Ref)> walk = [&](Ref x) {
+        if (found || !seen.insert(x).second) return;
+        const Node& n = p.node(x);
+        if (n.op == Op::Read && p.accesses()[static_cast<std::size_t>(n.index)].field == f) found = true;
+        for (Ref c : operands(n))
+            if (c >= 0) walk(c);
+    };
+    walk(root);
+    return found;
+}
+
 bool fits(const Program& p, const Reaches& r, std::string& why)
 {
     for (const auto& [f, rr] : r) {
@@ -161,6 +177,18 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel)
         std::map<std::pair<unsigned, int>, Reaches> mine;
         if (joins)
             for (const auto& t : st.statements) {
+                if (t.region.kind == Region::Kind::ExteriorBoundary) {
+                    // Reads beside the boundary cells: members inlined there could reach past the ghost layers.
+                    bool member = false;
+                    for (const auto& kv : reaches)
+                        if (reads_field(p, t.value, kv.first)) member = true;
+                    if (member) {
+                        joins = false;
+                        why = "it writes exterior values at the boundary from values of the group";
+                        break;
+                    }
+                    continue;
+                }
                 if (t.region.kind != Region::Kind::Owned) continue; // guarded or pointwise, clamped
                 Reaches r = reach_of(p, t.value, t.stratum, reaches);
                 if (!fits(p, r, why)) {

@@ -906,6 +906,64 @@ TEST(IR, ExtrusionsMatchTheNodeByNodeEvaluation)
     }
 }
 
+TEST(IR, WallExtrusionsMatchTheNodeByNodeEvaluation)
+{
+    // i_X alpha at walls (step 5d, third part): every pencil scheme on the
+    // forms hosted on the primal complex, on boxes with walls along some
+    // axes, X and alpha with and without exterior values. The faces' wall
+    // classes are chains of selects on tables, the velocity samples' weights
+    // tables, and whether X has exterior values an exterior flag.
+    for (int n = 1; n <= 3; ++n) {
+        const PetscInt N = n == 1 ? 24 : n == 2 ? 10 : 8;
+        std::vector<std::array<bool, 3>> boxes;
+        if (n == 1) boxes = {{false, true, true}};
+        if (n == 2) boxes = {{false, true, true}, {false, false, true}};
+        if (n == 3) boxes = {{true, false, false}};
+        for (const auto& per : boxes)
+            for (const auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()}) {
+                const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, per, m, 4);
+                const auto XS = M->space(n - 1, Orientation::Twisted);
+                const Form X = argument_form(XS, 0.4);
+                Form Xe = X.copy();
+                (void)test::detail::give_exterior_values(Xe, 0.3);
+                auto schemes = pencil_extrusions();
+                for (auto& e : limited_extrusions()) schemes.push_back(e);
+                std::string box;
+                for (int a = 0; a < n; ++a) box += per[static_cast<std::size_t>(a)] ? "p" : "w";
+                for (const auto& [name, o] : schemes) {
+                    if (n == 3 && name != "weno5" && name != "weno5z" && name != "mc" && name != "weno5 positive u4")
+                        continue;
+                    const auto scheme = ExtrusionScheme::create(o);
+                    std::vector<Expr> args{Expr::argument(XS, "X")}, outs;
+                    std::vector<Form> forms, ext;
+                    for (int k = 1; k <= n; ++k)
+                        for (const Orientation or_ : orientations) {
+                            const auto V = M->space(k, or_);
+                            if (V->cells().complex != Complex::Primal) continue;
+                            args.push_back(Expr::argument(V, "a" + std::to_string(args.size())));
+                            forms.push_back(argument_form(V, 0.1 * static_cast<Real>(args.size())));
+                            ext.push_back(forms.back().copy());
+                            (void)test::detail::give_exterior_values(ext.back(), 0.2 * static_cast<Real>(args.size()));
+                            outs.push_back((*InteriorProduct::create(XS, V, scheme))(args[0], args.back()));
+                        }
+                    const auto G = ComposedOperator::create(outs, args, "wall extrusions");
+                    const std::string what = std::to_string(n) + "D " + box + " " + test::mapping_name(m) + ", " + name;
+                    std::vector<const Form*> x{&X}, xe{&Xe};
+                    for (const auto& f : forms) x.push_back(&f);
+                    for (const auto& f : ext) xe.push_back(&f);
+                    expect_equivalent(G, x, 0, what);
+                    expect_equivalent(G, xe, 0, what + ", exterior values");
+                    if (name == "weno5") {
+                        // The classes as tables, and X's exterior flag a run-time scalar.
+                        const std::string text = ir::lower(*G).print();
+                        EXPECT_NE(text.find("the wall classes of the faces"), std::string::npos) << what << "\n" << text;
+                        EXPECT_NE(text.find("has exterior values, else 0"), std::string::npos) << what << "\n" << text;
+                    }
+                }
+            }
+    }
+}
+
 namespace {
 
 // The block extrusions (step 5c): Block, Directional and Sector stencils,

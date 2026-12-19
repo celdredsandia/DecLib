@@ -606,6 +606,36 @@ Progress (section M):
   `IR.BoundaryDataNodesMatchTheNodeByNodeEvaluation`,
   `Kernels.BoundaryDataNodesRunGeneratedKernels`,
   `test_compiled_boundary_data_nodes`.
+- 5d, third part: the extrusion at walls, for the pencil schemes on
+  uniform primal cells with primal-hosted forms. Along each wall axis the
+  faces fall into classes by what the kernel does there (along the
+  pencil's axis the slots beyond the wall, along the others the product
+  correction's order), a table holds each face's class, and a face's
+  statement is a select chain over the tables whose branches are the
+  kernel's code at a representative face (`InteriorKernel::lower_terms()`,
+  class 0 the interior one, tested first). The velocity samples' order
+  fallbacks are weight tables along each axis; with exterior values the
+  top order reads inside and cut cells. Whether a form has exterior values
+  is a run-time scalar of the program (`Program::exterior_flag()`, set at
+  launch from the inputs, constant where the field decides it), which
+  picks the velocity samples and multiplies the exterior reads, so
+  tangents and adjoints differentiate the exterior values only where the
+  form has them. The adjoint's exterior part at the boundary is in gather
+  form over the owned forward points (`Region::Kind::ExteriorBoundary`,
+  `guard_owned`), summed over the ranks after the kernel
+  (`fold_exterior`); the domain-mean epsilon counts the full pairs (a
+  table). Kept node by node at walls: forms hosted on the dual complex,
+  blocks, the frozen extrusion node, mixing ratios, references, scaled and
+  held densities, the Lie derivatives, mapped and irregular axes, and the
+  derivatives of MP5 and PPM (approximate: the WENO5 fallback holds the
+  domain-mean epsilon fixed; step 8). Tests:
+  `IR.WallExtrusionsMatchTheNodeByNodeEvaluation`,
+  `Kernels.WallExtrusionsRunGeneratedKernels`,
+  `test_compiled_wall_extrusions`. Measured (`results-step5d.txt`, third
+  table; walls on both axes): WENO5-Z evaluates 20.0 -> 2.5 ms (2.4 times
+  the periodic kernel: class tables and the velocity weights read from
+  tables, step 6), MC 13.3 -> 1.6 ms; tangents two to three evaluations,
+  adjoints 5 to 8, the generated Jacobian 44 and 22 ms.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

@@ -174,7 +174,8 @@ Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot, con
 namespace {
 
 // Expression r with every read replaced by read(access moved by o) and every guard and table access moved by o.
-Ref rebuild(Program& p, Ref r, const Offset& o, const std::function<Ref(const Access&)>& read)
+Ref rebuild(Program& p, Ref r, const Offset& o, const std::function<Ref(const Access&)>& read,
+            const std::function<Ref(Ref)>& scalar = nullptr)
 {
     std::map<Ref, Ref> memo;
     std::function<Ref(Ref)> walk = [&](Ref x) -> Ref {
@@ -187,8 +188,10 @@ Ref rebuild(Program& p, Ref r, const Offset& o, const std::function<Ref(const Ac
         };
         Ref y = x;
         switch (n.op) {
-        case Op::Constant:
-        case Op::Scalar: break;
+        case Op::Constant: break;
+        case Op::Scalar:
+            if (scalar) y = scalar(x);
+            break;
         case Op::Read: {
             Access a = p.accesses()[static_cast<std::size_t>(n.index)];
             a.offset = plus(a.offset);
@@ -244,8 +247,15 @@ Ref shifted(Program& p, Ref r, const Offset& o)
 
 Ref without_exterior(Program& p, Ref r)
 {
-    return rebuild(p, r, Offset{0, 0, 0},
-                   [&](const Access& a) { return a.exterior ? p.constant(0) : p.read_like(a, a.field); });
+    // The exterior flags (Program::exterior_flag()) read 0 there too.
+    const auto flags = p.exterior_flags();
+    return rebuild(
+        p, r, Offset{0, 0, 0}, [&](const Access& a) { return a.exterior ? p.constant(0) : p.read_like(a, a.field); },
+        [&](Ref x) {
+            for (const auto& [i, f] : flags)
+                if (i == p.node(x).index) return p.constant(0);
+            return x;
+        });
 }
 
 bool always_inside(int dim, unsigned stratum, unsigned reader, const Offset& o)
@@ -279,7 +289,15 @@ namespace {
 std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward, int wrt, int out, bool outside,
                               const std::function<Ref(const Statement&, const Offset&)>& cot, int guard_field)
 {
-    std::map<std::pair<unsigned, int>, Ref> sum, sum_out, sum_ext;
+    std::map<std::pair<unsigned, int>, Ref> sum, sum_out, sum_ext, sum_extbd;
+    // The exterior reads of wrt in statements in the domain, by the covector's stratum and component.
+    struct OwnedExterior {
+        Ref raw;
+        int gf;
+        unsigned stratum;
+        Offset m;
+    };
+    std::map<std::pair<unsigned, int>, std::vector<OwnedExterior>> owned_ext;
     for (const auto& st : forward) {
         const int gf = guard_field >= 0 ? guard_field : st.field;
         const bool ext_st = st.region.kind == Region::Kind::Exterior;
@@ -313,6 +331,11 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                 ao = ao < 0 ? raw : p.add(ao, raw);
                 continue;
             }
+            if (a.exterior && !ext_st) {
+                // Decided below: pointwise, or at the boundary.
+                owned_ext[{a.stratum, a.component}].push_back(OwnedExterior{raw, gf, st.stratum, m});
+                continue;
+            }
             if (a.exterior || ext_st) {
                 if (m != Offset{0, 0, 0})
                     throw Error("ir::adjoint_statements: a read of exterior values at an offset (adjoint_fits())");
@@ -338,6 +361,36 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
             }
         }
     }
+    // Exterior values read at the point only, by statements that read nothing else beside it: the covector's
+    // exterior values everywhere in the ghosted box, where the forward statement writes. Otherwise (the inflow
+    // data of a stencil): at the cells outside the domain and in boundary planes, over the forward points the
+    // rank owns, the copies summed afterwards.
+    // Whether r reads only at the point (reads, guards and tables at offset 0).
+    auto pointwise = [&](Ref r) {
+        std::set<Ref> seen;
+        bool ok = true;
+        std::function<void(Ref)> walk = [&](Ref x) {
+            if (!ok || !seen.insert(x).second) return;
+            const Node& n = p.node(x);
+            if (n.op == Op::Read && p.accesses()[static_cast<std::size_t>(n.index)].offset != Offset{0, 0, 0}) ok = false;
+            if (n.op == Op::Guard && p.guards()[static_cast<std::size_t>(n.index)].offset != Offset{0, 0, 0}) ok = false;
+            if (n.op == Op::Table && p.table_accesses()[static_cast<std::size_t>(n.index)].shift != 0) ok = false;
+            for (Ref c : operands(n))
+                if (c >= 0) walk(c);
+        };
+        walk(r);
+        return ok;
+    };
+    for (const auto& [key, terms] : owned_ext) {
+        bool beside = false;
+        for (const auto& t : terms) beside = beside || t.m != Offset{0, 0, 0} || !pointwise(t.raw);
+        for (const auto& t : terms) {
+            const Ref term = beside ? p.guard(t.raw, t.gf, t.stratum, t.m, 7u | guard_owned)
+                                    : p.guard(t.raw, t.gf, t.stratum, t.m);
+            Ref& ae = (beside ? sum_extbd : sum_ext).try_emplace(key, -1).first->second;
+            ae = ae < 0 ? term : p.add(ae, term);
+        }
+    }
     std::vector<Statement> s;
     const Field& f = p.field(wrt);
     for (unsigned axes = 0; axes < 8; ++axes)
@@ -347,6 +400,12 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                 s.push_back(Statement{out, axes, c, Region{}, it == sum.end() ? p.constant(0) : it->second});
             }
     for (const auto& [key, v] : sum_ext) s.push_back(Statement{out, key.first, key.second, Region{Region::Kind::Exterior}, v});
+    for (const auto& [key, v] : sum_extbd) {
+        // Pointwise exterior parts would be summed over the ranks' copies with them.
+        if (sum_ext.count(key))
+            throw Error("ir::adjoint_statements: exterior values read both at the point and beside it (adjoint_fits())");
+        s.push_back(Statement{out, key.first, key.second, Region{Region::Kind::ExteriorBoundary}, v});
+    }
     if (outside)
         for (unsigned axes = 0; axes < 8; ++axes)
             if ((f.strata >> axes) & 1u)
@@ -383,7 +442,10 @@ bool adjoint_fits(const Program& p, const std::vector<Statement>& forward, int w
             const Node& n = p.node(x);
             if (n.op == Op::Read) {
                 const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
-                if (a.field == wrt && (a.exterior || out_st) && a.offset != Offset{0, 0, 0}) ok = false;
+                if (a.field == wrt && out_st && a.offset != Offset{0, 0, 0}) ok = false;
+                if (a.field == wrt && a.exterior && a.offset != Offset{0, 0, 0} &&
+                    st.region.kind == Region::Kind::Exterior)
+                    ok = false;
                 if (a.field == wrt && a.exterior && out_st) ok = false;
             }
             for (Ref c : operands(n))

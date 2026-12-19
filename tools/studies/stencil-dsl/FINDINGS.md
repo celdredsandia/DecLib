@@ -513,3 +513,42 @@ at walls lower.
   would need a gather table from the boundary cells to the faces.
 - The kernel interface went to version 8 (`DeclibIn::e`, `DeclibOut::ext`):
   every cached kernel compiles again once.
+
+## The extrusion at walls (step 5d, third part)
+
+The kernel's wall code (fallback stencils, slots beyond the wall, inflow
+data, order fallbacks of the velocity samples) lowers by classes of faces
+instead of by a separate region per wall layer.
+
+- What the kernel does at a face depends on its position along a wall axis
+  only through a few facts (which pencil slots lie beyond the wall, which
+  product correction applies). Grouping the faces by those facts gives a
+  handful of classes per axis; each class
+  is one branch of the kernel's own code at a representative face, so the
+  reconstructions see the slots' validity as constants and fold. The faces'
+  class ids are tables along the axes, which keeps the kernel independent
+  of the grid size and the decomposition.
+- Measured (`results-step5d.txt`, third table; 2D, N = 128, walls on both
+  axes): WENO5-Z with the domain-mean epsilon evaluates 20.0 -> 2.5 ms, MC
+  13.3 -> 1.6 ms; tangents about two to three evaluations, adjoints 5 to 8
+  (the periodic WENO5-Z adjoint is 28 to 36: the walls' faces of every
+  class are fewer than the faces the gather recomputes). The generated
+  Jacobian assembles in 44 and 22 ms.
+- The walls' WENO5-Z evaluation is 2.4 times the periodic one (1.06 ms),
+  MC 1.6 times. Every face reads two class tables and picks a branch, and
+  the velocity samples read their weights from tables in every class
+  (constants fold in the periodic kernel), with a select on the exterior
+  flag. Constant weights inside class 0 would recover most of it
+  (buffering and specialization: step 6).
+- Whether a form has exterior values changes which velocity samples the
+  kernel reads, and the node's derivatives differentiate a form's exterior
+  values only where it has them. A run-time scalar per form (the exterior
+  flag) keeps one kernel for both; it multiplies every exterior read, so
+  the tangent and adjoint follow the node's convention exactly.
+- The adjoint's exterior part at the boundary reads the forward points
+  beside each exterior cell, which may belong to other ranks. The gather is
+  guarded to the forward points the rank owns, written on the ghosted box,
+  and the copies are summed over the ranks afterwards, as the node's
+  transposes do with their scattered terms.
+- Cold compilation is long: the WENO5-Z tangent, adjoint and second-order
+  adjoint at walls took 3.4 min (one branch per class in each).

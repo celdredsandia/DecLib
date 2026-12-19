@@ -1196,6 +1196,107 @@ TEST(Kernels, ExtrusionsRunGeneratedKernels)
     }
 }
 
+TEST(Kernels, WallExtrusionsRunGeneratedKernels)
+{
+    // The extrusion at walls (step 5d, third part) as generated kernels: the
+    // faces' wall classes as branches on tables, the velocity samples'
+    // weights from tables, whether X has exterior values a run-time flag.
+    // Then the tangent and adjoint operators in both arguments, every step
+    // compiled, against the node's: the adjoint's exterior part at the
+    // boundary in gather form over the owned points, its copies summed over
+    // the ranks; and the generated assembly of the Jacobian in the form.
+    struct Case {
+        std::string name;
+        ExtrusionOptions o;
+    };
+    std::vector<Case> cases;
+    {
+        ExtrusionOptions o;
+        o.reconstruction = Reconstruction::WENO5;
+        o.velocity_order = 4;
+        cases.push_back({"weno5", o});
+        ExtrusionOptions z;
+        z.reconstruction = Reconstruction::WENO;
+        z.recon.order = 5;
+        z.recon.weights = WenoWeights::Z;
+        z.recon.epsilon_scale = EpsilonScale::Fixed;
+        z.velocity_order = 4;
+        cases.push_back({"weno-z5 fixed", z});
+        ExtrusionOptions l;
+        l.reconstruction = Reconstruction::Limited;
+        cases.push_back({"mc", l});
+        ExtrusionOptions m;
+        m.reconstruction = Reconstruction::MP5;
+        cases.push_back({"mp5", m});
+        z.bound = FaceBound::Positive;
+        cases.push_back({"weno-z5 positive", z});
+    }
+    // Six ghost layers: the gather-form adjoint reads twice the forward reach.
+    const PetscInt N = 12;
+    for (const auto& per : std::vector<std::array<bool, 3>>{{false, true, true}, {false, false, true}})
+        for (const auto mp : {GridMapping::twisted_on_primal(), GridMapping::straight_on_primal()}) {
+            const auto M = test::make_box_manifold(2, {N, N, N}, {1.0, 0.7, 1.3}, per, mp, 6);
+            const auto XS = M->space(1, Orientation::Twisted);
+            // The form hosted on the primal complex: n-forms (twisted) or 1-forms (straight).
+            const bool twisted = M->space(2, Orientation::Twisted)->cells().complex == Complex::Primal;
+            const auto V = twisted ? M->space(2, Orientation::Twisted) : M->space(1, Orientation::Straight);
+            const Form X = argument_form(XS, 0.4), a = twisted ? positive_form(V) : argument_form(V, 0.2);
+            Form Xe = X.copy(), ae = a.copy();
+            (void)test::detail::give_exterior_values(Xe, 0.3);
+            (void)test::detail::give_exterior_values(ae, 0.7);
+            const Form dX = test::random_form(XS), da = test::random_form(V);
+            const std::string box = per[1] ? "wall x" : "walls x, y";
+            for (const auto& c : cases) {
+                const std::string what = box + ", " + test::mapping_name(mp) + ", " + c.name;
+                const auto scheme = ExtrusionScheme::create(c.o);
+                const auto I = InteriorProduct::create(XS, V, scheme);
+                const Expr x = Expr::argument(XS, "X"), e = Expr::argument(V, "a");
+                const std::vector<Expr> outs{(*I)(x, e)};
+                const auto C = compiled(outs, {x, e}, "wall extrusion");
+                const auto R = per_node(outs, {x, e}, "wall extrusion");
+                const ir::Program pc = ir::lower(*C, false);
+                EXPECT_EQ(pc.opaque_steps(), 0) << what << "\n" << pc.print();
+                const int ks = static_cast<int>(pc.steps().size());
+                expect_same(C, R, {&X, &a}, ks, what);
+                expect_same(C, R, {&Xe, &ae}, ks, what + ", exterior values");
+                // Derivatives where the node's are exact or of the active branch, with data derivatives.
+                if (R->derivative_quality(1) != DerivativeQuality::Exact &&
+                    R->derivative_quality(1) != DerivativeQuality::Piecewise)
+                    continue;
+                if (c.o.bound != FaceBound::None) continue; // no derivative in the data (the clip reads owned values)
+                const Form w = test::random_form(I->range());
+                const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
+                    {C->tangent_operator({}, Linearization::Piecewise), R->tangent_operator({}, Linearization::Piecewise)},
+                    {C->adjoint_operator({}, Linearization::Piecewise), R->adjoint_operator({}, Linearization::Piecewise)}};
+                for (const bool ext : {false, true}) {
+                    const Form& xa = ext ? Xe : X;
+                    const Form& aa = ext ? ae : a;
+                    const std::vector<std::vector<const Form*>> dargs{{&xa, &aa, &dX, &da}, {&xa, &aa, &w}};
+                    for (std::size_t i = 0; i < pairs.size(); ++i) {
+                        const auto& [Cd, Rd] = pairs[i];
+                        const ir::Program pd = ir::lower(*Cd, false);
+                        EXPECT_EQ(pd.opaque_steps(), 0) << what << "\n" << pd.print();
+                        expect_same(Cd, Rd, dargs[i], static_cast<int>(pd.steps().size()),
+                                    what + (i ? ", adjoint" : ", tangent") + (ext ? ", exterior values" : ""));
+                    }
+                }
+                if (c.o.recon.epsilon_scale == EpsilonScale::Fixed || c.o.reconstruction == Reconstruction::Limited) {
+                    // The Jacobian in the form, X a constant of the graph.
+                    const Expr xc = Expr::constant(X.copy(), "X0");
+                    const auto CJ = compiled({(*I)(xc, e)}, {e}, "wall extrusion in the form");
+                    const auto RJ = per_node({(*I)(xc, e)}, {e}, "wall extrusion in the form");
+                    const long before = ir::generated_assemblies();
+                    Mat A = CJ->jacobian(a, Linearization::Piecewise)->assemble(MATAIJ);
+                    EXPECT_EQ(ir::generated_assemblies() - before, 1) << what << ", Jacobian";
+                    Mat B = RJ->jacobian(a, Linearization::Piecewise)->assemble(MATAIJ);
+                    expect_same_matrix(A, B, what + ", Jacobian");
+                    MatDestroy(&A);
+                    MatDestroy(&B);
+                }
+            }
+        }
+}
+
 TEST(Kernels, BlockExtrusionsRunGeneratedKernels)
 {
     // The extrusion on periodic block stencils (Block, Directional, Sector)

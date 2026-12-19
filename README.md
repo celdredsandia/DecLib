@@ -288,7 +288,9 @@ Implemented and tested on CPU (OpenMP backend):
   grids, and forms scaled by pairs, inner products, integrals, sums,
   maxima, minima and the numbers of a GlobalSpace as reductions, and the
   extrusion interior product with the pencil reconstructions and limiters
-  on periodic rectilinear grids, its branches as selects and the domain-mean WENO
+  on periodic rectilinear grids and at walls (forms on the primal cells,
+  the faces' wall classes as branches on tables, exterior values read where
+  a form has them), its branches as selects and the domain-mean WENO
   epsilon as a reduction; other nodes stay opaque calls),
   with a
   printed form and a host evaluator that the tests check against the

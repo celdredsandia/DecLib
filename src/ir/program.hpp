@@ -139,11 +139,16 @@ enum class Op : std::uint8_t {
 // gather form read the forward statement's partial derivatives and
 // cotangent at p + offset, which must be a point the forward statement
 // wrote.
+// GuardSpec::axes bit: the point must be owned by the rank (rather than in the domain), as in the gather
+// form of exterior values at the boundary (Region::Kind::ExteriorBoundary), whose copies are summed over the
+// ranks afterwards.
+inline constexpr unsigned guard_owned = 8u;
+
 struct GuardSpec {
     int field = 0;
     unsigned stratum = 0;
     Offset offset{0, 0, 0};
-    unsigned axes = 7; // the axes checked (bit a); the others are left free
+    unsigned axes = 7; // the axes checked (bit a); the others are left free; guard_owned: owned by the rank
     bool operator<(const GuardSpec& o) const
     {
         return std::tie(field, stratum, offset, axes) < std::tie(o.field, o.stratum, o.offset, o.axes);
@@ -224,9 +229,14 @@ struct Region {
         Outside, // the cells of the stratum in the rank's ghosted box that lie outside the domain (beyond
                  // the wall of a non-periodic axis): the data part of a value, written into the ghosted
                  // local vector (natural boundary data, or the data part of a covector)
-        Exterior // every cell of the stratum in the rank's ghosted box, written into the value's exterior
-                 // values (Form::exterior_vec(): meaningful outside the domain and on the cells in a
-                 // boundary plane); the reads of such a statement are at offset 0 (pointwise)
+        Exterior, // every cell of the stratum in the rank's ghosted box, written into the value's exterior
+                  // values (Form::exterior_vec(): meaningful outside the domain and on the cells in a
+                  // boundary plane); the reads of such a statement are at offset 0 (pointwise)
+        ExteriorBoundary // the cells of the stratum in the rank's ghosted box outside the domain or in a
+                         // boundary plane, written into the value's exterior values (zero elsewhere): the
+                         // exterior part of a covector whose forward statements read exterior values beside
+                         // their point, in gather form over the points the rank owns (guard_owned); the copies
+                         // of each cell are then summed over the ranks (stag::detail::fold_exterior())
     };
     Kind kind = Kind::Owned;
 };
@@ -371,6 +381,10 @@ public:
     // A new run-time scalar that a reduction computes (Reduction::scalar is
     // node(r).index); it reads 0 until then.
     Ref reduced_scalar() { return scalar(0); }
+    // 1 where the form bound to `field` has exterior values, else 0: a
+    // run-time scalar that launches set from their inputs (exterior_flags()),
+    // the constant where may_have_exterior_values() decides it.
+    Ref exterior_flag(int field);
     Ref read(int field, unsigned stratum, int component, Offset offset = {0, 0, 0});
     // The exterior values of the field there (Access::exterior); the constant
     // 0 for a field whose exterior values are zero (may_have_exterior_values()).
@@ -412,6 +426,8 @@ public:
     [[nodiscard]] const Node& node(Ref r) const { return nodes_.at(static_cast<std::size_t>(r)); }
     [[nodiscard]] const std::vector<Access>& accesses() const noexcept { return accesses_; }
     [[nodiscard]] const std::vector<Scalar>& scalars() const noexcept { return scalars_; }
+    // The scalars of exterior_flag(): (scalar index, field).
+    [[nodiscard]] const std::vector<std::pair<int, int>>& exterior_flags() const noexcept { return exterior_flags_; }
     [[nodiscard]] const std::vector<GuardSpec>& guards() const noexcept { return guards_; }
     [[nodiscard]] const std::vector<Table>& tables() const noexcept { return tables_; }
     [[nodiscard]] const std::vector<TableAccess>& table_accesses() const noexcept { return table_accesses_; }
@@ -472,6 +488,7 @@ private:
     std::vector<GuardSpec> guards_;
     std::map<GuardSpec, int> guard_index_;
     std::vector<Scalar> scalars_;
+    std::vector<std::pair<int, int>> exterior_flags_;
     std::vector<Table> tables_;
     std::vector<TableAccess> table_accesses_;
     std::map<TableAccess, int> table_access_index_;
@@ -494,6 +511,10 @@ bool is_stag(DM dm);
 // stratum extends along, above N along the others). N: elements per axis.
 bool outside_domain(int dim, const std::array<PetscInt, 3>& N, const std::array<bool, 3>& periodic, unsigned stratum,
                     const std::array<int, 3>& p);
+// Whether p lies outside the domain or in a boundary plane (index 0 or N along a non-periodic axis the
+// stratum does not extend along): the cells of Region::Kind::ExteriorBoundary.
+bool at_boundary(int dim, const std::array<PetscInt, 3>& N, const std::array<bool, 3>& periodic, unsigned stratum,
+                 const std::array<int, 3>& p);
 
 // The stratum masks (axes) of a DMStag of dimension `dim` that carry values.
 unsigned strata_of(DM dm, int dim);
