@@ -391,6 +391,41 @@ def test_compiled_block_extrusions():
         assert "node by node" not in Ct.explain(), Ct.explain()
 
 
+def test_compiled_limited_block_extrusions():
+    # Limiters on block stencils (twisted 2-forms): Barth and Jespersen's
+    # limited linear blocks, the face bound, an offset reference and a
+    # mixing ratio; values, and tangents where the node's derivative is of
+    # the active branch, match the node's.
+    M = manifold(2, 10, stencil_width=5)
+    XS = M.space(1, dl.Orientation.TWISTED)
+    V = M.space(2, dl.Orientation.TWISTED)
+    R, S = dl.Reconstruction, dl.ExtrusionStencil
+    fixed = dl.ReconstructionOptions(order=5, weights=dl.WenoWeights.Z, epsilon_scale=dl.EpsilonScale.FIXED)
+    limited = dl.ExtrusionScheme(R.LIMITED, stencil=S.BLOCK, velocity_order=4, bound=dl.FaceBound.POSITIVE)
+    bounded = dl.ExtrusionScheme(R.WENO, recon=fixed, stencil=S.BLOCK, velocity_order=4,
+                                 bound=dl.FaceBound.POSITIVE)
+    ref, rho = positive_form(V, 7), positive_form(V, 8)
+    for ip in (dl.InteriorProduct(XS, V, limited),
+               dl.InteriorProduct(XS, V, bounded),
+               dl.InteriorProduct(XS, V, bounded, reference=ref),
+               dl.InteriorProduct(XS, V, bounded, carrier=rho, lower=0.2, upper=3.0)):
+        X, h = dl.Expr.argument(XS, "X"), dl.Expr.argument(V, "h")
+        C = dl.ComposedOperator(ip(X, h), [X, h], "compiled", evaluation="compiled")
+        Rn = dl.ComposedOperator(ip(X, h), [X, h], "pernode", evaluation="pernode")
+        fX, fh = random_form(XS, 3), positive_form(V, 4)
+        ref_value = Rn(fX, fh)
+        assert max_diff(C(fX, fh), ref_value) < 1e-12 * (1 + ref_value.norm("max"))
+        assert "node by node" not in C.explain(), C.explain()
+        if Rn.derivative_quality(1) == dl.DerivativeQuality.APPROXIMATE:
+            continue
+        kind = dl.Linearization.PIECEWISE
+        dX, dh = random_form(XS, 5), random_form(V, 6)
+        Ct, Rt = C.tangent_operator(kind=kind), Rn.tangent_operator(kind=kind)
+        t = Rt(fX, fh, dX, dh)
+        assert max_diff(Ct(fX, fh, dX, dh), t) < 1e-11 * (1 + t.norm("max"))
+        assert "node by node" not in Ct.explain(), Ct.explain()
+
+
 def test_compiled_reference_extrusions():
     # Offset and ratio references (twisted 2-forms): the deviation and the
     # reference's face values are expressions of the held forms, in one pass

@@ -19,3 +19,20 @@ i_X h block WENO5-Z                node piecewise piecewise    48.321    3.14   
 i_X h block WENO5-Z                comp piecewise piecewise     9.492    3.23   19.73  103.74    3.21   17.62    9029.9     31.8    301.77   7886.1
 i_X h directional WENO3            node approx    approx       57.742    2.03    2.13    2.13    3.09    3.18     366.2      3.5    200.32      3.3
 i_X h directional WENO3            comp approx    approx        5.480   22.21   22.97   22.21   22.52   23.71     371.4     37.9    207.44     33.5
+
+# Second part (limiters on blocks), same build, 2026-12-19:
+# benchmarks/derivative_benchmark -part ops -dim 2 -N 128 -reps 20 -skip_node_assembly -only "<row>"
+# Block limited positive: Barth and Jespersen's limited linear blocks with FaceBound::Positive; its
+# gather-form adjoint compiles. Block mixing ratio: WENO5-Z (fixed epsilon) with FaceBound::Positive and
+# MixingRatio{carrier of density 1.2, 0, 2}; the adjoints of its nonlinear weights stay the node's own.
+# The node rows skip the assembly: these nodes assemble column by column through MatComputeOperator
+# (over ten minutes for the limited block's Jacobian on 128^2, interrupted).
+derivative benchmark: 2D, N = 128, 1 ranks, 20 reps
+
+Operators (times of derivatives as multiples of one evaluation)
+graph                              eval order 1   order 2    apply ms     tan     adj     soa     jvp     vjp  build ms    asm J  asm J ms asm adjJ
+
+i_X h block limited positive       node piecewise piecewise    14.164    7.47   22.08  121.75    8.24   23.05    2130.5        -         -        -
+i_X h block limited positive       comp piecewise piecewise     2.204    3.12   10.71   33.42    3.69   11.16   92097.0     27.6     60.94    198.8
+i_X h block mixing ratio (WENO5-Z positive) node piecewise piecewise    95.848    7.21   12.41   77.69    8.18   13.39    9366.7        -         -        -
+i_X h block mixing ratio (WENO5-Z positive) comp piecewise piecewise    29.700    1.66   39.79  249.91    1.66   39.64    8767.7     10.4    308.10   1776.8

@@ -42,6 +42,9 @@
 //   -only <text>    ops: only the graphs whose name contains <text>
 //   -blocks         also time the assembly of every block of the Jacobian of
 //                   the adjoint graph (ops, tendency)
+//   -skip_node_assembly  ops: no assembly columns in the node-by-node rows
+//                   (nodes without an assembly path assemble column by
+//                   column through MatComputeOperator: minutes on 128^2)
 //
 // Run with OMP_NUM_THREADS set as wanted; times are wall-clock means, in
 // milliseconds, on the periodic unit box.
@@ -283,8 +286,10 @@ void run_ops(const Spaces& s, int reps)
     auto row = [&](const std::string& name, const std::function<ComposedPtr(const ComposedOptions&)>& make,
                    bool assemble = true) {
         if (!only.empty() && name.find(only) == std::string::npos) return;
+        PetscBool skip = PETSC_FALSE;
+        PetscOptionsHasName(nullptr, nullptr, "-skip_node_assembly", &skip);
         for (const Evaluation e : evaluations()) try {
-                graph_row(name, make(with(e)), reps, assemble);
+                graph_row(name, make(with(e)), reps, assemble && !(skip && e == Evaluation::PerNode));
             } catch (const TypeError& err) {
                 PetscPrintf(PETSC_COMM_WORLD, "%-34s skipped: %s\n", name.c_str(), err.what());
             }
@@ -399,6 +404,21 @@ void run_ops(const Spaces& s, int reps)
         wo.bound = FaceBound::None;
         wo.stencil = ExtrusionStencil::Block;
         return ip(ExtrusionScheme::create(wo), o);
+    });
+    // Limiters on blocks: Barth and Jespersen's limited linear blocks with the face bound, and the mixing ratio.
+    row("i_X h block limited positive", [&](const ComposedOptions& o) {
+        ExtrusionOptions lo;
+        lo.reconstruction = Reconstruction::Limited;
+        lo.stencil = ExtrusionStencil::Block;
+        lo.bound = FaceBound::Positive;
+        return ip(ExtrusionScheme::create(lo), o);
+    });
+    row("i_X h block mixing ratio (WENO5-Z positive)", [&](const ComposedOptions& o) {
+        ExtrusionOptions wo = bo;
+        wo.stencil = ExtrusionStencil::Block;
+        const MixingRatio mr{&carrier, 0.0, 2.0};
+        const auto I = InteriorProduct::create(s.Tn1, s.Tn, ExtrusionScheme::create(wo), mr);
+        return ComposedOperator::create((*I)(X, h), {X, h}, "composed", o);
     });
     row("i_X h directional WENO3", [&](const ComposedOptions& o) {
         ExtrusionOptions wo;

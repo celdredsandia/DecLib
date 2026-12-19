@@ -398,3 +398,33 @@ N = 128, one thread, ms, node / compiled):
   approximate and their derivative graphs stay node by node (directional
   WENO3 above); the statements differentiate through the reduction. The
   node rule to add is part of the audit (step 8).
+
+### Limiters on blocks (step 5c, second part)
+
+Barth and Jespersen's limited linear blocks, the face bound, offset and
+ratio references and mixing ratios on blocks lower too
+(`results-step5c.txt`, second table; 2D, N = 128, one thread, ms, node /
+compiled):
+
+| scheme | evaluation | tangent | adjoint | Jacobian assembly |
+|---|---|---|---|---|
+| block limited, positive | 14.2 / 2.2 | 105.8 / 6.9 | 312.7 / 23.6 | column by column / 60.9 |
+| block WENO5-Z mixing ratio, positive | 95.8 / 29.7 | 691.1 / 49.3 | 1189 / 1182 (node's) | column by column / 308.1 |
+
+- The limited linear block's slopes are an n x (3^n - 1) matrix table (2 x 8
+  in 2D) over the differences v_q - v_C (every cell of the 3^n block takes
+  part on periodic axes, so the least-squares weights are constants) and its
+  limiter is a minimum of selections over the vertices: a small kernel
+  whose gather-form adjoint compiles (13 times faster than the node's).
+- The block mixing ratio costs three block WENO5-Z evaluations (9.5 ms):
+  the carrier's reconstruction, alpha's, and the face ratio's cancellation
+  guard, a selection on the sum of |lam_m v_m| over the per-cell weights of
+  the carrier's reconstruction (formed from the face functionals applied
+  to the least-squares maps). The pencil mixing ratio is seven times
+  cheaper (4.2 ms), as the pencils are against the blocks without
+  limiters.
+- These nodes have no assembly path of their own (`MatComputeOperator`,
+  one product per column: over ten minutes for the limited block's
+  Jacobian on 128^2); the generated assembly takes 61 and 308 ms.
+- The compiled second-order adjoint of the limited block (33 evaluations)
+  dominates its 92 s of kernel builds.

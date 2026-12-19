@@ -400,9 +400,25 @@ the blocks of every face that reads a cell, megabytes of code (2D WENO-Z5
 blocks: 7.5 MB, thirteen minutes to compile) until values are buffered
 between kernels.
 
-Still opaque: limited block stencils and the face bounds, mixing ratios and
-reference states on blocks, mapped and irregular grids, walls and their
-exterior values, and TENO with an adaptive cutoff. MP5 and PPM read the epsilon only in their
+The limiters on blocks lower too. Barth and Jespersen's limited linear
+block (``Reconstruction::Limited`` on ``Block``) takes its least-squares
+slopes from a matrix table over the pack of the differences
+:math:`v_q - v_C` (every cell of the block takes part on periodic axes, so
+the weights are constants) and its limiter :math:`\phi` as the minimum
+over the vertices of selections; its gather-form adjoint is small and
+compiles. The face bound blends the face value toward the sign-upwind
+density and clips the product correction (``block_limit()``), with an
+offset reference toward the upwind deviation carried to the face. A
+mixing ratio reconstructs the carrier on the same blocks; the
+cancellation guard of the face ratio (the face takes the upwind ratio when
+:math:`\sum_m |\lambda_m v_m|` of the carrier's weights exceeds
+:math:`10^6` times its face value) is a selection over the per-cell weights
+of the carrier's reconstruction, which the lowering forms from the
+functionals of the face applied to the least-squares maps. A ratio
+reference clips from the balanced base, as on pencils.
+
+Still opaque: mapped and irregular grids, walls and their exterior
+values, and TENO with an adaptive cutoff. MP5 and PPM read the epsilon only in their
 WENO5 fallback next to walls and irregular cells, so on periodic axes of
 regular cells their nodes' derivatives are piecewise and their derivative
 graphs compile too.
