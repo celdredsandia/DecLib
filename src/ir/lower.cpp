@@ -1,6 +1,8 @@
 #include "ir/lower.hpp"
 
 #include <algorithm>
+#include <functional>
+#include <map>
 #include <optional>
 
 #include "declib/core/error.hpp"
@@ -8,11 +10,13 @@
 #include "declib/forms/form.hpp"
 #include "declib/forms/form_type.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
+#include "declib/operators/composed.hpp"
 #include "declib/operators/linear_operator.hpp"
 #include "declib/operators/nonlinear_operator.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "detail/petsc.hpp"
 #include "ir/builder.hpp"
+#include "ir/derivative.hpp"
 #include "operators/composed_impl.hpp"
 #include "stag/stencil.hpp"
 
@@ -142,6 +146,155 @@ bool lower_node(NodeBuilder& b, const ExprNode& n)
     case NodeKind::Nary: return n.nary->lower(b);
     default: return false;
     }
+}
+
+bool inline_values(Program& p, const std::vector<Step>& steps, Ref r, Ref& out, std::string& why)
+{
+    std::map<std::pair<int, std::pair<unsigned, int>>, Ref> writes;
+    std::map<int, const Step*> step_of;
+    for (const auto& s : steps) {
+        step_of[s.output] = &s;
+        for (const auto& st : s.statements)
+            if (st.region.kind != Region::Kind::Outside) writes[{st.field, {st.stratum, st.component}}] = st.value;
+    }
+    std::map<Ref, Ref> memo;
+    bool ok = true;
+    std::function<Ref(Ref)> walk = [&](Ref x) -> Ref {
+        if (!ok) return x;
+        if (auto it = memo.find(x); it != memo.end()) return it->second;
+        const Node n = p.node(x);
+        Ref y = x;
+        switch (n.op) {
+        case Op::Constant:
+        case Op::Scalar:
+        case Op::Table: break;
+        case Op::Read: {
+            const Access a = p.accesses()[static_cast<std::size_t>(n.index)];
+            if (p.field(a.field).role != Role::Value) break;
+            const auto it = step_of.find(a.field);
+            if (it == step_of.end()) break; // a value written elsewhere: read as it is
+            const Step* s = it->second;
+            if (!s->lowered) {
+                why = "node " + std::to_string(s->node) + " (" + s->name + ") is opaque";
+                ok = false;
+                return x;
+            }
+            const Ref v = walk(writes.at({a.field, {a.stratum, a.component}}));
+            y = p.guard(shifted(p, v, a.offset), a.field, a.stratum, a.offset);
+            break;
+        }
+        case Op::Negate: y = p.negate(walk(n.a)); break;
+        case Op::Add: y = p.add(walk(n.a), walk(n.b)); break;
+        case Op::Subtract: y = p.subtract(walk(n.a), walk(n.b)); break;
+        case Op::Multiply: y = p.multiply(walk(n.a), walk(n.b)); break;
+        case Op::Divide: y = p.divide(walk(n.a), walk(n.b)); break;
+        case Op::Function: y = p.function(static_cast<PointwiseFunction>(n.index), walk(n.a)); break;
+        case Op::Power: y = p.power(walk(n.a), n.value); break;
+        case Op::Binary: y = p.binary(static_cast<PointwiseBinary>(n.index), walk(n.a), walk(n.b)); break;
+        case Op::Guard: {
+            const GuardSpec g = p.guards()[static_cast<std::size_t>(n.index)];
+            y = p.guard(walk(n.a), g.field, g.stratum, g.offset, g.axes);
+            break;
+        }
+        case Op::StopGradient: y = p.stop_gradient(walk(n.a)); break;
+        case Op::Select: y = p.select(walk(n.index), walk(n.a), walk(n.b)); break;
+        case Op::Pack: {
+            std::vector<Ref> v(n.list, n.list + n.count);
+            for (Ref& e : v) e = walk(e);
+            y = p.pack(v);
+            break;
+        }
+        case Op::Dot: {
+            const DotRow dr = p.dots()[static_cast<std::size_t>(n.index)];
+            y = p.dot(dr.table, dr.row, walk(n.a));
+            break;
+        }
+        }
+        memo[x] = y;
+        return y;
+    };
+    out = walk(r);
+    return ok;
+}
+
+bool lower_subgraph(NodeBuilder& b, const ComposedOperator& G, std::string* why)
+{
+    std::string reason;
+    auto refuse = [&](std::string r) {
+        if (why) *why = std::move(r);
+        return false;
+    };
+    const auto& g = G.impl();
+    if (g.outs.size() != 1) return refuse("the graph has more than one output");
+    Program& p = b.program();
+    std::vector<int> field_of(g.nodes.size(), -1);
+    std::vector<Step> steps;
+    std::vector<Reduction> reductions;
+    for (std::size_t i = 0; i < g.nodes.size(); ++i) {
+        const ExprNode& n = *g.nodes[i];
+        if (n.kind == NodeKind::Argument) {
+            const int k = g.arg_of[i];
+            if (k < 0 || k >= b.inputs()) return refuse("argument " + std::to_string(k) + " is not an input");
+            const Field& in = b.field(b.input(k));
+            if (!in.space || !in.space->same_type_as(*n.space) || in.dm != n.space->dm())
+                return refuse("argument " + std::to_string(k) + " does not match its input");
+            field_of[i] = b.input(k);
+            continue;
+        }
+        if (!on_grid(p, n.space)) return refuse("node " + std::to_string(i) + " is not on the grid");
+        if (n.kind == NodeKind::Parameter) {
+            if (!n.form) return refuse("parameter " + std::to_string(i) + " holds no form");
+            field_of[i] = p.add_coefficient(n.form->global_vec(), n.space->dm(), false,
+                                            describe(n.space) + (n.name.empty() ? "" : " \"" + n.name + "\""));
+            continue;
+        }
+        Step s;
+        s.node = static_cast<int>(i);
+        s.name = n.name;
+        s.output = p.add_temporary(n.space, describe(n.space) + " (" + n.name + ")");
+        for (int c : g.inputs[i]) {
+            const int f = field_of[static_cast<std::size_t>(c)];
+            if (!is_stag(p.field(f).dm)) return refuse(n.name + " reads a form off the grid");
+            s.inputs.push_back(f);
+        }
+        NodeBuilder nb(p, s.inputs, s.output);
+        if (!lower_node(nb, n)) return refuse(n.name + " is opaque");
+        for (const auto& st : nb.statements())
+            if (st.region.kind != Region::Kind::Owned) return refuse(n.name + " writes data");
+        s.lowered = true;
+        s.statements = nb.statements();
+        for (const auto& r : nb.reductions()) reductions.push_back(r);
+        field_of[i] = s.output;
+        steps.push_back(std::move(s));
+    }
+    const int out = g.outs.front();
+    const ExprNode& on = *g.nodes[static_cast<std::size_t>(out)];
+    if (on.kind == NodeKind::Argument || on.kind == NodeKind::Parameter)
+        return refuse("the output is an argument or a parameter");
+    // The reductions, their terms inlined.
+    for (auto r : reductions) {
+        for (auto& t : r.terms) {
+            Ref e;
+            if (!inline_values(p, steps, t.value, e, reason)) return refuse(reason);
+            t.value = e;
+        }
+        b.reduce(std::move(r));
+    }
+    const Step* last = nullptr;
+    for (const auto& st : steps)
+        if (st.node == out) last = &st;
+    if (!last) return refuse("the output is not a node of its own");
+    std::vector<Statement> written;
+    for (const auto& st : last->statements) {
+        Ref e;
+        if (!inline_values(p, steps, st.value, e, reason)) return refuse(reason);
+        written.push_back(Statement{b.output(), st.stratum, st.component, st.region, e});
+    }
+    std::vector<Statement> all = written;
+    for (const auto& r : b.reductions()) all.insert(all.end(), r.terms.begin(), r.terms.end());
+    if (!reads_fit(p, all, reason)) return refuse(reason);
+    for (const auto& st : written) b.add(st);
+    return true;
 }
 
 bool lower_stencil(NodeBuilder& b, const detail::StencilOp& op, const std::string& scale_what)

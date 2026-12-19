@@ -973,7 +973,14 @@ cores, so entries running side by side would share them.
    and blocks, mixing ratios on pencils and blocks with the carrier as the
    node's fifth input (another form than the interior product's carrier),
    Block, Directional, Sector and the limited linear block, in 1D–3D,
-   with the transposes of weighted blocks as the only opaque steps. The
+   with the transposes of weighted blocks as the only opaque steps.
+   ``LieDerivative`` inlined into one step (centered, upwind, WENO5,
+   WENO-Z5, TENO5, MC, MP5): densities with a flux and a velocity, 0- and
+   1-forms, momentum densities with the gradient and the adjoint fiber
+   terms, vector 0-forms, mixing ratios and offset references, in 1D–3D,
+   with a density-weighted velocity the only opaque node; the linear
+   ``lie_derivative()`` and ``SkewLieDerivative`` of every degree through
+   the expansion of their terms. The
    loop node itself: printing, folding over constants,
    tangents (a unit seed folds to the table's coefficient), shifts and
    evaluation against the sum it stands for. The tangent and gather-form adjoint
@@ -1091,6 +1098,15 @@ cores, so entries running side by side would share them.
    a reduction), and ``frozen_apply()`` of an interior product's
    linearization, velocity Jacobian and pairing adjoint lowered through
    the node with no opaque step.
+   Lie derivatives as one kernel inside an explicit step
+   :math:`\alpha - \Delta t\, L_X \alpha` (a density with WENO-Z5, a 1-form
+   with the domain-mean epsilon, a momentum density with the adjoint fiber
+   term, a vector 0-form with the gradient fiber term): the tangent and
+   adjoint operators where the node's derivative is exact or of the active
+   branch, the generated Jacobian (node by node with the domain-mean
+   epsilon), ``frozen_apply()`` of the velocity Jacobian with no opaque
+   step, and ``SkewLieDerivative`` of every degree with its generated
+   assembly.
    Generated assembly: the matrices and transposes of :math:`Lu + 2u`
    (``as_linear()``), of :math:`(La)\,b` with either argument frozen, of the
    Jacobian of :math:`Lu + u^3 + e^u u` and of the Jacobian of its adjoint
@@ -1811,8 +1827,10 @@ twisted and a straight form at walls, whose natural data follow those of
 its twisted argument, the generated assembly of a
 Jacobian and its transpose against the node-by-node matrices, the
 gradient and Hessian action of a compiled functional, and the limited,
-bounded, mixing-ratio, reference-state and block extrusions, and the
-limiters on blocks, with their tangents).
+bounded, mixing-ratio, reference-state and block extrusions, the
+limiters on blocks, the frozen extrusion node and the Lie derivatives
+(also with the adjoint fiber term, and the skew form), with their
+tangents).
 
 ``python/tests/test_differentiability.py`` checks derivative qualities of
 graphs, pointwise maps, functionals, interior products and Lie

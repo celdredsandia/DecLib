@@ -18,6 +18,7 @@
 #include "declib/core/linked_kernels.hpp"
 #include "declib/forms/multi_form.hpp"
 #include "declib/operators/composed_functional.hpp"
+#include "declib/operators/skew.hpp"
 #include "ir/compile.hpp"
 #include "ir/assemble.hpp"
 #include "ir/lower.hpp"
@@ -1588,6 +1589,126 @@ TEST(Kernels, FrozenExtrusionsRunGeneratedKernels)
             EXPECT_EQ(pc.opaque_steps(), 0) << what << "\n" << C->explain();
             expect_same(C, R, x, static_cast<int>(pc.steps().size()), what);
         }
+    }
+}
+
+TEST(Kernels, LieDerivativesRunGeneratedKernels)
+{
+    // L_X alpha (step 5d, second part) as one generated kernel, the graph of
+    // LieDerivative inlined (d i_X alpha + i_X d alpha and the fiber terms):
+    // n-forms with WENO-Z, 1-forms with the domain-mean epsilon (a reduce
+    // kernel), momentum densities with the adjoint fiber term, vector
+    // 0-forms with the gradient fiber term; inside an explicit step
+    // alpha - dt L_X alpha. Then the tangent and adjoint operators where the
+    // node's derivatives are exact or of the active branch, the generated
+    // assembly of the Jacobian, SkewLieDerivative, and frozen_apply() of the
+    // velocity Jacobian.
+    const int n = 2;
+    const PetscInt N = 12;
+    // The transposes in the adjoint fiber term read twice as far as the extrusion.
+    const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {true, true, true},
+                                           GridMapping::straight_on_primal(), 6);
+    const auto V = M->space(FormType{n, Orientation::Twisted, Bundle::cotangent(n, Orientation::Straight)});
+    const auto U = V->dual_space();
+    const auto F = M->space(n - 1, Orientation::Twisted);
+    const auto Vn = M->space(n, Orientation::Twisted);
+    ExtrusionOptions wz;
+    wz.reconstruction = Reconstruction::WENO;
+    wz.recon.order = 5;
+    wz.recon.weights = WenoWeights::Z;
+    wz.recon.epsilon_scale = EpsilonScale::Fixed;
+    wz.velocity_order = 4;
+    ExtrusionOptions w5;
+    w5.reconstruction = Reconstruction::WENO5;
+    ExtrusionOptions up;
+    up.reconstruction = Reconstruction::Upwind;
+    LieOptions adjoint;
+    adjoint.fiber = LieFiber::Adjoint;
+    struct Case {
+        std::string name;
+        SpacePtr space, XS;
+        ExtrusionOptions o;
+        LieOptions options;
+        bool reductions = false;
+    };
+    const std::vector<Case> cases{
+        {"density, weno-z5", Vn, F, wz, {}},
+        {"1-form, weno5", M->space(1, Orientation::Straight), U, w5, {}, true},
+        {"momentum, adjoint fiber, centered", V, U, ExtrusionOptions{}, adjoint},
+        {"vector 0-form, upwind", M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)}), U, up, {}},
+    };
+    for (const auto& c : cases) {
+        const std::string what = "2D, " + c.name;
+        const auto scheme = ExtrusionScheme::create(c.o);
+        Form X = argument_form(c.XS, 0.4);
+        const Form alpha = positive_form(c.space);
+        const auto L = LieDerivative::create(X, c.space, scheme, c.options);
+        const Expr a = Expr::argument(c.space, "alpha");
+        const std::vector<Expr> ys{a - 0.1 * (*L)(a)};
+        const auto C = compiled(ys, {a}, "lie step"), R = per_node(ys, {a}, "lie step");
+        const ir::Program pc = ir::lower(*C, false);
+        EXPECT_EQ(pc.opaque_steps(), 0) << what << "\n" << C->explain();
+        expect_same(C, R, {&alpha}, static_cast<int>(pc.steps().size()), what);
+        const auto q = R->derivative_quality(1);
+        if (q == DerivativeQuality::Exact || q == DerivativeQuality::Piecewise) {
+            const Form da = test::random_form(c.space), wy = test::random_form(c.space);
+            const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
+                {C->tangent_operator({}, Linearization::Piecewise), R->tangent_operator({}, Linearization::Piecewise)},
+                {C->adjoint_operator({}, Linearization::Piecewise), R->adjoint_operator({}, Linearization::Piecewise)}};
+            for (std::size_t i = 0; i < pairs.size(); ++i) {
+                const auto& [Cd, Rd] = pairs[i];
+                const ir::Program pd = ir::lower(*Cd, false);
+                const std::string wd = what + (i ? ", adjoint" : ", tangent");
+                EXPECT_EQ(pd.opaque_steps(), 0) << wd << "\n" << Cd->explain();
+                expect_same(Cd, Rd, {&alpha, i ? &wy : &da}, static_cast<int>(pd.steps().size()), wd);
+            }
+            // The Jacobian in alpha: generated assembly (not with a reduction: not a fixed stencil).
+            const long before = ir::generated_assemblies();
+            Mat A = C->jacobian(alpha, Linearization::Piecewise)->assemble(MATAIJ);
+            EXPECT_EQ(ir::generated_assemblies() - before, c.reductions ? 0 : 1) << what << ", assembly";
+            Mat B = R->jacobian(alpha, Linearization::Piecewise)->assemble(MATAIJ);
+            expect_same_matrix(A, B, what + ", assembly");
+            MatDestroy(&A);
+            MatDestroy(&B);
+        } else {
+            // The domain-mean epsilon of WENO5 (its chain rule is not part of the interior product's derivative).
+            EXPECT_TRUE(c.reductions) << what << ": derivative quality " << static_cast<int>(q);
+        }
+        // frozen_apply() of the velocity Jacobian at (X, alpha): the fiber terms and the frozen extrusions
+        // of its interior products, lowered.
+        if (c.options.fiber == LieFiber::Gradient) {
+            Form ac = c.space->zeros();
+            const OpPtr J = L->vector_field_jacobian(ac);
+            const Expr ex = Expr::argument(c.XS, "X"), ea = Expr::argument(c.space, "alpha"),
+                       ew = Expr::argument(c.XS, "w");
+            const std::vector<std::pair<Form*, Expr>> coef = {{&X, ex}, {&ac, ea}};
+            const std::vector<Expr> yj{frozen_apply(J, coef, ew)};
+            const Form wv = argument_form(c.XS, 0.6);
+            const auto CJ = compiled(yj, {ex, ea, ew}, "velocity jacobian");
+            const auto RJ = per_node(yj, {ex, ea, ew}, "velocity jacobian");
+            const ir::Program pj = ir::lower(*CJ, false);
+            EXPECT_EQ(pj.opaque_steps(), 0) << what << ", velocity Jacobian\n" << CJ->explain();
+            expect_same(CJ, RJ, {&X, &alpha, &wv}, static_cast<int>(pj.steps().size()), what + ", velocity Jacobian");
+        }
+    }
+    // SkewLieDerivative (linear): the expansion of its terms, and its generated assembly.
+    for (int k = 0; k <= n; ++k) {
+        const std::string what = "2D, SkewLieDerivative of " + std::to_string(k) + "-forms";
+        const auto S0 = M->space(k, Orientation::Straight);
+        const Form X = argument_form(U, 0.4), alpha = positive_form(S0);
+        const auto S = SkewLieDerivative::create(X, S0, ExtrusionScheme::centered());
+        const Expr a = Expr::argument(S0, "alpha");
+        const auto C = compiled({(*S)(a)}, {a}, "skew"), R = per_node({(*S)(a)}, {a}, "skew");
+        const ir::Program pc = ir::lower(*C, false);
+        EXPECT_EQ(pc.opaque_steps(), 0) << what << "\n" << C->explain();
+        expect_same(C, R, {&alpha}, static_cast<int>(pc.steps().size()), what);
+        const long before = ir::generated_assemblies();
+        Mat A = C->jacobian(alpha, Linearization::Exact)->assemble(MATAIJ);
+        EXPECT_EQ(ir::generated_assemblies() - before, 1) << what << ", assembly";
+        Mat B = R->jacobian(alpha, Linearization::Exact)->assemble(MATAIJ);
+        expect_same_matrix(A, B, what + ", assembly");
+        MatDestroy(&A);
+        MatDestroy(&B);
     }
 }
 

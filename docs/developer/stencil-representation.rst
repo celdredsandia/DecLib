@@ -441,6 +441,36 @@ periodic grids the node reads and writes no exterior values, so its
 derivatives lower like the interior product's; the layout identity and
 the diagonal of the pairing adjoint's signs lower too.
 
+Operators whose action is a graph of other nodes lower as that graph
+inlined into one step (``ir::lower_subgraph()``): every node of the graph
+writes a temporary field (``u0``, ``u1``, ... in printed programs, no step
+writes them), the graph's parameters become coefficient fields of the
+forms they hold, and the output's statements are written with the reads
+of the temporaries replaced by the statements that compute them, moved to
+the offsets they are read at (``ir::inline_values()``, which the generated
+assembly uses too); the nodes' reductions come along with their terms
+inlined. The step is refused when a node of the graph is opaque or writes
+data, or when the inlined reads go beyond the ghost layers. A single step
+is what the tangents and gather-form adjoints of ``LocalDerivative``
+differentiate, so the derivatives of such a node compile like any other.
+``LieDerivative`` lowers so on periodic grids: its graph
+:math:`d\, i_X \alpha + i_X\, d\alpha` with the fiber terms (the velocity
+gradient's rows as constants or coefficients, ``ir::MatrixStencil``; the
+adjoint fiber term as the transpose in the velocity of the frozen
+extrusion), without a density or the reference of a :math:`k`-form,
+:math:`k < n` (forms that ``apply()`` refreshes). Each face value of
+:math:`d\, i_X \alpha` is computed for both cells it bounds (buffering,
+step 6). Linear composites (products, sums, scalings, pairing adjoints
+and the frozen interior products of ``lie_derivative()``) lower by the
+same route: ``LinearOperator::lower()`` expands an operator that
+``frozen_apply()`` knows how to expand (``detail::Lowerable``) in *leaf
+mode*, where the operators it cannot expand stay nodes of themselves and
+the forms it holds become parameters, so ``SkewLieDerivative``
+:math:`\tfrac12 (A - M^{-1} A^\dagger M)` is one step too. The transposes
+inside it and inside the adjoint fiber term read the gather adjoints of
+the extrusion, twice as far as the extrusion: they need twice its ghost
+layers.
+
 Still opaque: mapped and irregular grids, walls and their exterior
 values, and TENO with an adaptive cutoff. MP5 and PPM read the epsilon only in their
 WENO5 fallback next to walls and irregular cells, so on periodic axes of

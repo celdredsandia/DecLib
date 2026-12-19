@@ -1,5 +1,6 @@
 // frozen_apply(): a linear operator with coefficients it holds by reference, as a node of an expression graph.
 
+#include <deque>
 #include <memory>
 #include <string>
 #include <utility>
@@ -12,6 +13,7 @@
 #include "declib/operators/velocity_gradient.hpp"
 #include "operators/frozen_extrusion.hpp"
 #include "operators/node_helpers.hpp"
+#include "ir/builder.hpp"
 
 namespace declib {
 
@@ -61,12 +63,51 @@ bool reads_no_forms(const LinearOperator& A)
            dynamic_cast<const CovariantExteriorDerivative*>(&A) || dynamic_cast<const VelocityGradient*>(&A);
 }
 
+namespace {
+
+struct LeafState {
+    int depth = 0;
+    std::deque<std::pair<const Form*, Expr>> parameters;
+};
+
+LeafState& leaf_state()
+{
+    thread_local LeafState s;
+    return s;
+}
+
+} // namespace
+
+LeafScope::LeafScope() { ++leaf_state().depth; }
+
+LeafScope::~LeafScope()
+{
+    LeafState& s = leaf_state();
+    if (--s.depth == 0) s.parameters.clear();
+}
+
+bool leaf_mode() noexcept { return leaf_state().depth > 0; }
+
+const Expr* leaf_parameter(const Form* f)
+{
+    LeafState& s = leaf_state();
+    if (!f || s.depth == 0) return nullptr;
+    for (const auto& [form, e] : s.parameters)
+        if (form == f) return &e;
+    s.parameters.emplace_back(f, Expr::parameter(*f));
+    return &s.parameters.back().second;
+}
+
 std::optional<Expr> lower_operator(const OpPtr& A, const Lowerable::Coefficients& c, const Expr& x)
 {
     if (!A || !x) return std::nullopt;
     if (OpPtr f = A->forwarded()) return lower_operator(f, c, x);
-    if (const auto* L = dynamic_cast<const Lowerable*>(A.get())) return L->lower(c, x);
-    if (reads_no_forms(*A)) return (*A)(x);
+    if (const auto* L = dynamic_cast<const Lowerable*>(A.get())) {
+        auto r = L->lower(c, x);
+        if (r || !leaf_mode()) return r;
+        return (*A)(x);
+    }
+    if (reads_no_forms(*A) || leaf_mode()) return (*A)(x);
     return std::nullopt;
 }
 
@@ -74,9 +115,30 @@ std::optional<Expr> lower_operator_transpose(const OpPtr& A, const Lowerable::Co
 {
     if (!A || !y) return std::nullopt;
     if (OpPtr f = A->forwarded()) return lower_operator_transpose(f, c, y);
-    if (const auto* L = dynamic_cast<const Lowerable*>(A.get())) return L->lower_transpose(c, y);
-    if (reads_no_forms(*A)) return (*transpose(A))(y);
+    if (const auto* L = dynamic_cast<const Lowerable*>(A.get())) {
+        auto r = L->lower_transpose(c, y);
+        if (r || !leaf_mode()) return r;
+        return (*transpose(A))(y);
+    }
+    if (reads_no_forms(*A) || leaf_mode()) return (*transpose(A))(y);
     return std::nullopt;
+}
+
+bool lower_lowerable(const LinearOperator& A, const Lowerable& L, ir::NodeBuilder& b)
+{
+    const Expr x = Expr::argument(A.domain(), "x");
+    std::optional<Expr> e;
+    {
+        const LeafScope leaves;
+        try {
+            e = L.lower({}, x);
+        } catch (const TypeError&) {
+            return false;
+        }
+    }
+    if (!e) return false;
+    const ComposedPtr G = ComposedOperator::create(*e, {x}, A.name());
+    return ir::lower_subgraph(b, *G);
 }
 
 } // namespace detail

@@ -17,6 +17,7 @@
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
 #include "stag/stencil.hpp"
+#include "ir/matrix.hpp"
 
 namespace declib {
 
@@ -187,6 +188,23 @@ void VelocityGradient::apply_transpose(const Form& y, Form& x) const
 {
     check_args(x, y);
     DECLIB_PETSC(MatMultTranspose(A_, y.global_vec(), x.global_vec()));
+}
+
+const ir::MatrixStencil* VelocityGradient::stencil() const
+{
+    std::call_once(stencil_once_, [&] {
+        Mat A = assemble(MATAIJ);
+        stencil_ = ir::MatrixStencil::create(A, range_->dm(), domain_->dm(), range_->manifold().dimension(),
+                                             "velocity gradient weights");
+        DECLIB_PETSC(MatDestroy(&A));
+    });
+    return stencil_.get();
+}
+
+bool VelocityGradient::lower(ir::NodeBuilder& b) const
+{
+    const ir::MatrixStencil* S = stencil();
+    return S && S->lower(b);
 }
 
 Mat VelocityGradient::assemble(MatType type) const

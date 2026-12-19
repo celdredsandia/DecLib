@@ -25,4 +25,12 @@ class NodeBuilder;
 // the node has none.
 bool lower_node(NodeBuilder& b, const detail::ExprNode& n);
 
+// Expression r with the reads of the values that `steps` write replaced by
+// the statements that write them (recursively, moved to the offsets they are
+// read at and zero where that point is beyond a wall, as the node-by-node
+// evaluation reads a value there). Reads of other fields stay. False (with
+// the reason in `why`) when r reads the value of one of the steps that is
+// opaque.
+bool inline_values(Program& p, const std::vector<Step>& steps, Ref r, Ref& out, std::string& why);
+
 } // namespace declib::ir

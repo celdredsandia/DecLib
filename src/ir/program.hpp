@@ -304,6 +304,10 @@ public:
     // ---- fields
     // A field of a form space (argument, parameter or node value).
     int add_form_field(Role role, const SpacePtr& space, int argument, int node, std::string what);
+    // A value of a node inside another node's lowering (ir::lower_subgraph()):
+    // a Value field no step writes, named u0, u1, ..., with node -2, -3, ...
+    // (never a node of the graph). Its reads are inlined; only guards keep it.
+    int add_temporary(const SpacePtr& space, std::string what);
     // A coefficient field: `v` (a global or ghosted local vector on `dm`),
     // one per vector: the same vector gives the same field.
     int add_coefficient(Vec v, DM dm, bool local, std::string what);
