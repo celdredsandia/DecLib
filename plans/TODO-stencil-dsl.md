@@ -500,6 +500,32 @@ Progress (section M):
   WENO5-Z evaluates 48 -> 9.5 ms, its tangent 152 -> 31 ms, its Jacobian
   assembly 1.25 times slower than the node's dual-number one (one tangent
   per column; step 6); directional WENO3 evaluates 58 -> 5.5 ms.
+- 5c, second part: the limiters on blocks. Barth and Jespersen's limited
+  linear block: least-squares slopes as a matrix table over the pack of
+  the differences v_q - v_C, the limiter the minimum over the vertices of
+  selections; its gather-form adjoint compiles
+  (`InteriorKernel::weighted_blocks()` leaves it out). The face bound
+  (`block_limit()`: the blend toward the sign-upwind density, the clip of
+  the product correction; with an offset reference toward the upwind
+  deviation carried to the face), the offset reference's face values, the
+  scaled pass of two-pass references, and the mixing ratio (the carrier on
+  the same blocks, the ratio interval of the pencil cells, the face
+  ratio's clip and the correction's clips; also with a ratio reference).
+  The face ratio's cancellation guard (the upwind ratio where the
+  carrier's sum_m |lam_m v_m| exceeds 1e6 times its face value) needs the
+  per-cell weights of the carrier's reconstruction: the lowering forms
+  them from the face functionals applied to the least-squares maps and
+  selects on their sum. Tests:
+  `IR.LimitedBlockExtrusionsMatchTheNodeByNodeEvaluation`,
+  `IR.BlockMixingRatioExtrusionsMatchTheNodeByNodeEvaluation`,
+  `Kernels.LimitedBlockExtrusionsRunGeneratedKernels`,
+  `test_compiled_limited_block_extrusions`. Measured
+  (`results-step5c.txt`, second table): the bounded limited block
+  evaluates 14.2 -> 2.2 ms, its adjoint 313 -> 24 ms; the bounded block
+  WENO5-Z mixing ratio 96 -> 30 ms (three block reconstructions' worth:
+  the carrier, alpha and the guard's per-cell weights), its tangent
+  691 -> 49 ms; their generated Jacobian assembly 61 and 308 ms (the nodes
+  assemble column by column).
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

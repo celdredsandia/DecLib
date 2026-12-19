@@ -4,6 +4,8 @@
 #include "stag/interior.hpp"
 
 #include <algorithm>
+#include <array>
+#include <functional>
 #include <map>
 #include <memory>
 #include <bit>
@@ -5061,10 +5063,15 @@ struct BlockLimIn {
 template <class Num>
 KOKKOS_INLINE_FUNCTION Num block_positive(Real kappa, const Num& f, const Num& a)
 {
-    if (!(a > Num(0))) return Num(0);
-    if (f < Num(0)) return a / (a - f);
-    if (f > Num(Scalar(kappa)) * a) return Num(Scalar(kappa - 1)) * a / (f - a);
-    return Num(1);
+    if constexpr (lowering_v<Num>) {
+        const Num above = ad::select(Num(Scalar(kappa)) * a - f, Num(1), Num(Scalar(kappa - 1)) * a / (f - a));
+        return ad::select(-a, Num(0), ad::select(f, above, a / (a - f)));
+    } else {
+        if (!(a > Num(0))) return Num(0);
+        if (f < Num(0)) return a / (a - f);
+        if (f > Num(Scalar(kappa)) * a) return Num(Scalar(kappa - 1)) * a / (f - a);
+        return Num(1);
+    }
 }
 
 // The limited block plan in the basis of the unlimited one (block_limit()):
@@ -9125,9 +9132,6 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     static const Scalar bound_carrier = 0;
     g.car = carrier_ && g.ratio != RatioNone && limit_kind(g) ? &bound_carrier : nullptr;
     g.care = nullptr;
-    if (g.block && (g.kind == ReconLimited || limited(g) || reference_.kind != RefNone || scaled))
-        return refuse("limited block stencils, and face bounds, mixing ratios and reference states on block "
-                      "stencils are not lowered yet");
     if (g.block && (g.ind || !blocks_)) return refuse("block stencils without their tables");
     ir::Program& p = b.program();
     const int fx = b.input(0), fa = b.input(1), out = b.output();
@@ -9407,6 +9411,55 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         ceps_of.emplace(bb, e);
         return e;
     };
+    // ratio_interval() of the sign-upwind slot up over the pencil cells of
+    // alpha (cell) and the carrier (rc), with the reference's ratios sref.
+    auto ratio_interval_lowered = [&](const IxCellT<LNum>& cell, const IxCellT<LNum>& rc, int up, const LNum* sref,
+                                      LNum& lo, LNum& hi) {
+        const int dn = up == ix_left ? ix_right : ix_left;
+        // Whether slot m holds a positive carrier: f(yes) where it does.
+        auto when = [&](int m, const LNum& yes, const LNum& no) {
+            if (m < g.slot_lo || m > g.slot_hi) return no;
+            if (m == up) return yes;
+            return ad::select(-rc.v[m], no, yes);
+        };
+        LNum sc[ix_slots];
+        for (int m = 0; m < ix_slots; ++m)
+            sc[m] = m < g.slot_lo || m > g.slot_hi ? LNum(0)
+                                                   : ad::select(-rc.v[m], LNum(0), cell.v[m] / rc.v[m] + sref[m]);
+        // ratio_bounds() of slot j over the cells with a positive carrier.
+        auto bounds = [&](int j, LNum& blo, LNum& bhi) {
+            constexpr Real big = 1e300;
+            if (g.ratio == RatioGlobal) {
+                blo = when(j, LNum(g.ratio_lo), LNum(-big));
+                bhi = when(j, LNum(g.ratio_hi), LNum(big));
+                return;
+            }
+            LNum mn = sc[j], mx = sc[j];
+            for (int m = j - 1; m <= j + 1; m += 2) {
+                mn = when(m, ad::min(mn, sc[m]), mn);
+                mx = when(m, ad::max(mx, sc[m]), mx);
+            }
+            if (g.ratio == RatioRelaxed) {
+                LNum dd(0);
+                for (int k = j - 1; k <= j + 1; ++k) {
+                    const LNum cand = ad::max(dd, ad::abs(sc[k - 1] - LNum(2) * sc[k] + sc[k + 1]));
+                    dd = when(k - 1, when(k, when(k + 1, cand, dd), dd), dd);
+                }
+                mn -= LNum(g.ratio_relax) * dd;
+                mx += LNum(g.ratio_relax) * dd;
+            }
+            blo = when(j, ad::max(mn, LNum(g.ratio_lo)), LNum(-big));
+            bhi = when(j, ad::min(mx, LNum(g.ratio_hi)), LNum(big));
+        };
+        LNum lo_d, hi_d, lo_u, hi_u;
+        bounds(dn, lo_d, hi_d);
+        bounds(up, lo_u, hi_u);
+        const LNum su = sc[up];
+        const LNum l = ad::max(lo_d, su - LNum(g.ratio_c) * (hi_u - su));
+        const LNum h = ad::min(hi_d, su + LNum(g.ratio_c) * (su - lo_u));
+        lo = ad::min(l, su);
+        hi = ad::max(h, su);
+    };
     auto mixing_face = [&](const IxDir& d, int c, const int* t, const LNum& u, const LNum& sf) {
         const IxCellT<LNum> cell = pencil(dof, c, d, t), rc = pencil(field_dof(fcar), 0, d, t);
         // A ratio reference: its ratios sigma_ref (zero where its carrier is
@@ -9423,51 +9476,12 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         recon_both(rc, ceps, u, lrc);
         Mix M[2];
         for (int s = 0; s < 2; ++s) {
-            const int up = ups[s], dn = ups[1 - s];
+            const int up = ups[s];
             Mix& R = M[s];
             const LNum rup = rc.v[up];
-            // Whether slot m holds a positive carrier: f(yes) where it does.
-            auto when = [&](int m, const LNum& yes, const LNum& no) {
-                if (m < g.slot_lo || m > g.slot_hi) return no;
-                if (m == up) return yes;
-                return ad::select(-rc.v[m], no, yes);
-            };
-            LNum sc[ix_slots];
-            for (int m = 0; m < ix_slots; ++m)
-                sc[m] = m < g.slot_lo || m > g.slot_hi ? LNum(0)
-                                                       : ad::select(-rc.v[m], LNum(0), cell.v[m] / rc.v[m] + sref[m]);
-            // ratio_bounds() of slot j over the cells with a positive carrier.
-            auto bounds = [&](int j, LNum& lo, LNum& hi) {
-                constexpr Real big = 1e300;
-                if (g.ratio == RatioGlobal) {
-                    lo = when(j, LNum(g.ratio_lo), LNum(-big));
-                    hi = when(j, LNum(g.ratio_hi), LNum(big));
-                    return;
-                }
-                LNum mn = sc[j], mx = sc[j];
-                for (int m = j - 1; m <= j + 1; m += 2) {
-                    mn = when(m, ad::min(mn, sc[m]), mn);
-                    mx = when(m, ad::max(mx, sc[m]), mx);
-                }
-                if (g.ratio == RatioRelaxed) {
-                    LNum dd(0);
-                    for (int k = j - 1; k <= j + 1; ++k) {
-                        const LNum cand = ad::max(dd, ad::abs(sc[k - 1] - LNum(2) * sc[k] + sc[k + 1]));
-                        dd = when(k - 1, when(k, when(k + 1, cand, dd), dd), dd);
-                    }
-                    mn -= LNum(g.ratio_relax) * dd;
-                    mx += LNum(g.ratio_relax) * dd;
-                }
-                lo = when(j, ad::max(mn, LNum(g.ratio_lo)), LNum(-big));
-                hi = when(j, ad::min(mx, LNum(g.ratio_hi)), LNum(big));
-            };
-            LNum lo_d, hi_d, lo_u, hi_u;
-            bounds(dn, lo_d, hi_d);
-            bounds(up, lo_u, hi_u);
-            const LNum su = sc[up];
-            const LNum l = ad::max(lo_d, su - LNum(g.ratio_c) * (hi_u - su));
-            const LNum h = ad::min(hi_d, su + LNum(g.ratio_c) * (su - lo_u));
-            const LNum lo = ad::min(l, su), hi = ad::max(h, su);
+            LNum lo, hi;
+            ratio_interval_lowered(cell, rc, up, sref, lo, hi);
+            const LNum su = cell.v[up] / rup + sref[up];
             // The carrier's face value, bounded like alpha's would be.
             LNum lr[ix_slots];
             for (int m = 0; m < ix_slots; ++m) lr[m] = lrc[s][m];
@@ -9623,14 +9637,28 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         return t;
     };
     std::string block_why;
+    // The densities the blocks read: alpha's (dof), or the carrier's of a mixing ratio.
+    std::function<LNum(int, int, ir::Offset)> block_read = dof;
+    // Per-cell weights of a side's face value (lam . v), kept when block_cells is set (the cancellation guard
+    // of a mixing ratio's face ratio): cell index -> (weight, density).
+    using BlockCells = std::map<std::array<int, 3>, std::pair<LNum, LNum>>;
+    bool block_cells = false;
+    auto block_cell_add = [&](BlockCells& m, const int* j, const LNum& w, const LNum& v) {
+        const std::array<int, 3> key{j[0], j[1], j[2]};
+        auto it = m.find(key);
+        if (it == m.end()) m.emplace(key, std::make_pair(w, v));
+        else it->second.first += w;
+    };
     // The coefficients M v of the polynomial of level L on the block shifted by sh around jC (null: untabulated).
-    auto block_coefs = [&](const IxDir& d, int c, const int* jC, int L, const int* sh, std::vector<LNum>& coef) {
+    auto block_coefs = [&](const IxDir& d, int c, const int* jC, int L, const int* sh, std::vector<LNum>& coef,
+                           int* table = nullptr) {
         const unsigned emask = d.alpha_dual ? (~d.a_mask & ((1u << g.n) - 1u)) : d.a_mask;
         const int o = g.blk_off[(emask * 3 + L) * ix_block_codes + block_code_dev(sh, g.n)];
         if (o < 0) {
             block_why = "a block shift without a table";
             return false;
         }
+        if (table) *table = o;
         const int nc = g.blk_ncoef[L], ncell = g.blk_ncell[L], w = 2 * L + 1;
         std::vector<ir::Ref> vals;
         for (int q = 0; q < ncell; ++q) {
@@ -9640,7 +9668,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                 rest /= w;
             }
             const LNum inv = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jdx)));
-            vals.push_back((dof(d.a_mask, c, off(jdx)) * inv).r);
+            vals.push_back((block_read(d.a_mask, c, off(jdx)) * inv).r);
         }
         const int t = block_table(g.blk + o, nc, ncell, "least-squares map of a block");
         const ir::Ref pk = p.pack(vals);
@@ -9662,6 +9690,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     // The face density a0 and twice its derivatives at along the product axes, of one side.
     struct BlockFace {
         LNum a0, at[2];
+        BlockCells cells; // with block_cells
     };
     // e . c for the functional e of the face (dax < 0) or of the derivative along dax.
     auto block_apply = [&](const IxDir& d, int sigma, int dax, const std::vector<LNum>& coef) {
@@ -9673,15 +9702,34 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         }
         return s;
     };
+    // Adds w times the face functional's weights over the cells of the block of level L shifted by sh around jC
+    // (table offset o) to F.cells.
+    auto block_cells_of = [&](const IxDir& d, int c, const int* jC, int L, const int* sh, int o, int sigma,
+                              const LNum& w, BlockFace& F) {
+        const int nc = g.blk_ncoef[L], ncell = g.blk_ncell[L], wd = 2 * L + 1;
+        for (int q = 0; q < ncell; ++q) {
+            Scalar r = 0;
+            for (int i = 0; i < nc; ++i)
+                r += block_functional(g, i, d.b, sigma, d.t_span, -1) * g.blk[o + i * ncell + q];
+            int jdx[3] = {jC[0], jC[1], jC[2]}, rest = q;
+            for (int a = 0; a < g.n; ++a) {
+                jdx[a] += sh[a] - L + rest % wd;
+                rest /= wd;
+            }
+            const LNum v = block_read(d.a_mask, c, off(jdx)) * (LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jdx))));
+            block_cell_add(F.cells, jdx, w * LNum(r), v);
+        }
+    };
     // block_side() of the cell jC at its face sigma / 2 (no limiter).
     auto block_side_lowered = [&](const IxDir& d, int c, const int* jC, int sigma, int mode, const LNum& eps, int nax,
                                   const int* pax, BlockFace& F) {
         const int zero[3] = {0, 0, 0};
         std::vector<LNum> c2, c3;
-        if (!block_coefs(d, c, jC, 1, zero, c2)) return false;
-        if (mode == BlockWeno5 && !block_coefs(d, c, jC, 2, zero, c3)) return false;
+        int o2 = -1, o3 = -1;
+        if (!block_coefs(d, c, jC, 1, zero, c2, &o2)) return false;
+        if (mode == BlockWeno5 && !block_coefs(d, c, jC, 2, zero, c3, &o3)) return false;
         LNum W[3] = {0, 0, 0}, Wd[3] = {0, 0, 0};
-        const LNum vc = dof(d.a_mask, c, off(jC)) * (LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jC))));
+        const LNum vc = block_read(d.a_mask, c, off(jC)) * (LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jC))));
         if (mode == BlockUpwind) {
             W[0] = 1;
             Wd[1] = 1;
@@ -9697,7 +9745,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                     int jdx[3] = {jC[0], jC[1], jC[2]};
                     jdx[a] += k == 0 ? -1 : 1;
                     const LNum v =
-                        dof(d.a_mask, c, off(jdx)) * (LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jdx))));
+                        block_read(d.a_mask, c, off(jdx)) * (LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jdx))));
                     sl[a][k] = k == 0 ? -(v - vc) : v - vc;
                 }
                 ns[a] = 2;
@@ -9713,6 +9761,12 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             F.at[t] = Wd[1] * block_apply(d, sigma, pax[t], c2);
             if (mode == BlockWeno5) F.at[t] += Wd[2] * block_apply(d, sigma, pax[t], c3);
         }
+        if (block_cells) {
+            F.cells.clear();
+            block_cell_add(F.cells, jC, W[0], vc);
+            if (!W[1].is(0)) block_cells_of(d, c, jC, 1, zero, o2, sigma, W[1], F);
+            if (mode == BlockWeno5) block_cells_of(d, c, jC, 2, zero, o3, sigma, W[2], F);
+        }
         return true;
     };
     // block_side_directional(): the central block and the one-sided ones (sectors).
@@ -9722,6 +9776,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         const int ns = 1 + (sectors ? (1 << g.n) : 2 * g.n);
         std::vector<LNum> coef[15];
         LNum ind[15], omega[15];
+        int tab[15], shs[15][3];
         for (int s = 0; s < ns; ++s) {
             int sh[3] = {0, 0, 0};
             for (int a = 0; a < g.n && s > 0; ++a) {
@@ -9730,7 +9785,8 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                 else if ((s - 1) / 2 == a) dir = (s - 1) % 2 == 0 ? -1 : 1;
                 sh[a] = dir * L;
             }
-            if (!block_coefs(d, c, jC, L, sh, coef[s])) return false;
+            if (!block_coefs(d, c, jC, L, sh, coef[s], &tab[s])) return false;
+            for (int a = 0; a < 3; ++a) shs[s][a] = sh[a];
             ind[s] = block_quadratic(L == 2 ? g.blk_h2 : g.blk_h1, L, coef[s]);
         }
         dk_block_weights(g, ns, ind, eps, omega);
@@ -9740,9 +9796,91 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             F.a0 += omega[s] * block_apply(d, sigma, -1, coef[s]);
             for (int t = 0; t < nax; ++t) F.at[t] += omega[s] * block_apply(d, sigma, pax[t], coef[s]);
         }
+        if (block_cells) {
+            F.cells.clear();
+            for (int s = 0; s < ns; ++s) block_cells_of(d, c, jC, L, shs[s], tab[s], sigma, omega[s], F);
+        }
         return true;
     };
-    // The flux of block_flux() through the face p = 0 along d of component c.
+    // block_side_limited(): the least-squares linear polynomial on the 3^n
+    // block, its slope limited by Barth and Jespersen's phi. On periodic axes
+    // every cell of the block takes part, so the least-squares weights are
+    // constants: a matrix table over the differences v_q - v_C.
+    int bj_table = -1;
+    Scalar bj_norm[3] = {1, 1, 1};
+    auto block_side_bj = [&](const IxDir& d, int c, const int* jC, int sigma, int nax, const int* pax, BlockFace& F) {
+        const int cells = g.blk_ncell[1];
+        int offs[27][3] = {};
+        int qc = 0;
+        for (int a = g.n - 1; a >= 0; --a) qc = qc * 3 + 1;
+        for (int q = 0; q < cells; ++q) {
+            int rest = q;
+            for (int a = 0; a < g.n; ++a) {
+                offs[q][a] = rest % 3 - 1;
+                rest /= 3;
+            }
+        }
+        if (bj_table < 0) {
+            // N G = sum_q o_q (v_q - v_C), N = sum_q o_q o_q^T (diagonal on the full block).
+            Scalar* N = bj_norm;
+            for (int a = 0; a < g.n; ++a) N[a] = 0;
+            for (int q = 0; q < cells; ++q)
+                for (int a = 0; a < g.n; ++a) N[a] += Scalar(offs[q][a] * offs[q][a]);
+            std::vector<Scalar> W;
+            for (int a = 0; a < g.n; ++a)
+                for (int q = 0; q < cells; ++q)
+                    if (q != qc) W.push_back(Scalar(offs[q][a]) / N[a]);
+            bj_table = p.add_matrix(g.n, cells - 1, W, "least-squares slopes of a limited block");
+        }
+        auto value = [&](const int* o) {
+            int jdx[3] = {jC[0], jC[1], jC[2]};
+            for (int a = 0; a < g.n; ++a) jdx[a] += o[a];
+            return block_read(d.a_mask, c, off(jdx)) * (LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jdx))));
+        };
+        const LNum vc = value(offs[qc]);
+        LNum M = vc, m = vc;
+        std::vector<ir::Ref> diffs;
+        for (int q = 0; q < cells; ++q) {
+            if (q == qc) continue;
+            const LNum v = value(offs[q]);
+            M = ad::max(M, v);
+            m = ad::min(m, v);
+            diffs.push_back((v - vc).r);
+        }
+        const ir::Ref pk = p.pack(diffs);
+        LNum G[3] = {0, 0, 0};
+        for (int a = 0; a < g.n; ++a) G[a] = LNum::of(p.dot(bj_table, a, pk));
+        // phi = min over the vertices of max(0, min(1, (bound - v_C) / D)), D = G . x_v (vertices with D = 0
+        // left out).
+        LNum phi = 1;
+        for (int v = 0; v < (1 << g.n); ++v) {
+            LNum D = 0;
+            for (int a = 0; a < g.n; ++a) D += G[a] * LNum(((v >> a) & 1) ? 0.5 : -0.5);
+            const LNum up = ad::max(LNum(0), ad::min(LNum(1), (M - vc) / D));
+            const LNum dn = ad::max(LNum(0), ad::min(LNum(1), (m - vc) / D));
+            phi = ad::min(phi, ad::select(D, ad::select(-D, LNum(1), up), dn));
+        }
+        F.a0 = vc + LNum(Scalar(0.5) * Scalar(sigma)) * phi * G[d.b];
+        for (int t = 0; t < nax; ++t) F.at[t] = LNum(2) * phi * G[pax[t]];
+        if (block_cells) {
+            // v_C + hf sum_q w_q (v_q - v_C), hf = phi sigma / 2.
+            F.cells.clear();
+            const LNum hf = LNum(Scalar(0.5) * Scalar(sigma)) * phi;
+            Scalar wsum = 0;
+            for (int q = 0; q < cells; ++q) {
+                if (q == qc) continue;
+                const Scalar wq = Scalar(offs[q][d.b]) / bj_norm[d.b];
+                wsum += wq;
+                int jdx[3] = {jC[0], jC[1], jC[2]};
+                for (int a = 0; a < g.n; ++a) jdx[a] += offs[q][a];
+                block_cell_add(F.cells, jdx, hf * LNum(wq), value(offs[q]));
+            }
+            block_cell_add(F.cells, jC, LNum(1) - hf * LNum(wsum), vc);
+        }
+        return true;
+    };
+    // The flux of block_flux() through the face p = 0 along d of component c
+    // (make_block_plan(): with a face bound, and an offset reference's face values).
     auto block_flux_lowered = [&](const IxGroup& gr, const IxDir& d, int c, LNum& flux) {
         const int origin[3] = {0, 0, 0};
         auto B = std::make_unique<BlockPlan>();
@@ -9753,7 +9891,14 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         jl[d.b] += d.left_off;
         int jr[3] = {jl[0], jl[1], jl[2]};
         ++jr[d.b];
-        const LNum eps = g.kind >= ReconWeno3 ? epsilon(d.b, c) : LNum(0);
+        const int mode = g.kind == ReconCentered  ? BlockLinear
+                         : g.kind == ReconUpwind  ? BlockUpwind
+                         : g.kind == ReconWeno3   ? BlockWeno3
+                         : g.kind == ReconLimited ? BlockLimited
+                                                  : BlockWeno5;
+        const bool dir = g.blk_dir && mode != BlockUpwind && g.kind != ReconCentered;
+        // Barth and Jespersen's limiter (on Block only) reads no epsilon.
+        const LNum eps = g.kind >= ReconWeno3 && mode != BlockLimited ? epsilon(d.b, c) : LNum(0);
         BlockFace F;
         if (g.kind == ReconCentered) {
             BlockFace L, R;
@@ -9762,35 +9907,224 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                 return false;
             F.a0 = LNum(0.5) * L.a0 + LNum(0.5) * R.a0;
             for (int t = 0; t < B->nax; ++t) F.at[t] = LNum(0.5) * L.at[t] + LNum(0.5) * R.at[t];
-        } else {
-            const int mode = g.kind == ReconUpwind ? BlockUpwind : g.kind == ReconWeno3 ? BlockWeno3 : BlockWeno5;
-            const bool dir = g.blk_dir && mode != BlockUpwind;
-            auto side = [&](bool from_left, BlockFace& S) {
-                const int* jC = from_left ? jl : jr;
-                const int sg = from_left ? 1 : -1;
-                return dir ? block_side_dir(d, c, jC, sg, mode == BlockWeno5 ? 2 : 1, eps, B->nax, B->pax, S)
-                           : block_side_lowered(d, c, jC, sg, mode, eps, B->nax, B->pax, S);
-            };
-            BlockFace L, R;
-            if (!side(true, L) || !side(false, R)) return false;
-            if (g.upwind_switch == UpwindSign) {
-                F.a0 = ad::select(u[0], L.a0, R.a0);
-                for (int t = 0; t < B->nax; ++t) F.at[t] = ad::select(u[0], L.at[t], R.at[t]);
-            } else {
-                const Real delta = g.switch_width;
-                LNum th;
-                if (g.upwind_switch == UpwindTanh) {
-                    th = LNum(0.5) * (LNum(1) + ad::tanh(u[0] / LNum(delta)));
-                } else {
-                    const LNum r = u[0] * u[0] + LNum(delta * delta);
-                    th = LNum(0.5) * (LNum(1) + u[0] / LNum::of(p.function(PointwiseFunction::Sqrt, r.r)));
-                }
-                F.a0 = th * L.a0 + (LNum(1) - th) * R.a0;
-                for (int t = 0; t < B->nax; ++t) F.at[t] = th * L.at[t] + (LNum(1) - th) * R.at[t];
-            }
+            flux = u[0] * F.a0;
+            for (int t = 0; t < B->nax; ++t) flux += (u[1 + 2 * t] - u[2 + 2 * t]) * (LNum(B->k[t]) * F.at[t]);
+            return true;
         }
-        flux = u[0] * F.a0;
-        for (int t = 0; t < B->nax; ++t) flux += (u[1 + 2 * t] - u[2 + 2 * t]) * (LNum(B->k[t]) * F.at[t]);
+        auto side = [&](bool from_left, int cc, const LNum& ee, BlockFace& S) {
+            const int* jC = from_left ? jl : jr;
+            const int sg = from_left ? 1 : -1;
+            if (mode == BlockLimited) return block_side_bj(d, cc, jC, sg, B->nax, B->pax, S);
+            if (dir) return block_side_dir(d, cc, jC, sg, mode == BlockWeno5 ? 2 : 1, ee, B->nax, B->pax, S);
+            return block_side_lowered(d, cc, jC, sg, mode, ee, B->nax, B->pax, S);
+        };
+        // The upwind switch: theta(u_0) (1 or 0 with the sign switch, where the selection picks the side).
+        const bool sign = g.upwind_switch == UpwindSign;
+        LNum th = 1;
+        if (!sign) {
+            const Real delta = g.switch_width;
+            if (g.upwind_switch == UpwindTanh) {
+                th = LNum(0.5) * (LNum(1) + ad::tanh(u[0] / LNum(delta)));
+            } else {
+                const LNum r = u[0] * u[0] + LNum(delta * delta);
+                th = LNum(0.5) * (LNum(1) + u[0] / LNum::of(p.function(PointwiseFunction::Sqrt, r.r)));
+            }
+            // With a limiter the node leaves the switch's derivative out (limited()).
+            if (limited(g)) th = LNum::of(p.stop_gradient(th.r));
+        }
+        auto combine = [&](const BlockFace& L, const BlockFace& R, BlockFace& S) {
+            if (sign) {
+                S.a0 = ad::select(u[0], L.a0, R.a0);
+                for (int t = 0; t < B->nax; ++t) S.at[t] = ad::select(u[0], L.at[t], R.at[t]);
+            } else {
+                S.a0 = th * L.a0 + (LNum(1) - th) * R.a0;
+                for (int t = 0; t < B->nax; ++t) S.at[t] = th * L.at[t] + (LNum(1) - th) * R.at[t];
+            }
+        };
+        BlockFace L, R;
+        if (!side(true, c, eps, L) || !side(false, c, eps, R)) return false;
+        combine(L, R, F);
+        auto du = [&](int t) { return LNum(B->k[t]) * (u[1 + 2 * t] - u[2 + 2 * t]); };
+        // The reference's face values: r_f at the target, and the differences
+        // of its neighbours' along the product axes (an offset reference).
+        LNum rf0 = 0, rfd[2] = {0, 0};
+        if (offset_ref) {
+            rf0 = face_at(d, gr, c, origin);
+            for (int t = 0; t < B->nax; ++t)
+                rfd[t] = face_at(d, gr, c, B->q[1 + 2 * t]) - face_at(d, gr, c, B->q[2 + 2 * t]);
+        }
+        if (mix) {
+            // MixingRatio (block_limit(), or make_block_plan() with a ratio
+            // reference): the carrier's reconstruction on the same blocks
+            // (bounded like alpha's would be), the face ratio clipped into the
+            // ratio interval of the pencil cells, the clips of the product
+            // correction. Nothing leaves a cell without carrier.
+            const LNum ceps = g.kind >= ReconWeno3 && mode != BlockLimited ? carrier_epsilon(d.b) : LNum(0);
+            block_read = field_dof(fcar);
+            block_cells = true;
+            BlockFace Lr, Rr, Fr;
+            const bool ok = side(true, 0, ceps, Lr) && side(false, 0, ceps, Rr);
+            block_read = dof;
+            block_cells = false;
+            if (!ok) return false;
+            combine(Lr, Rr, Fr);
+            const bool bounded_c = g.bound == BoundPositive;
+            const LNum kap(Scalar(g.kappa)), one(1), zero(0);
+            auto at_cell = [&](int fld, int cc, const int* j) {
+                const LNum inv = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(j)));
+                return (fld < 0 ? dof(d.a_mask, cc, off(j)) : LNum::of(p.read(fld, d.a_mask, cc, off(j)))) * inv;
+            };
+            const LNum rup = ad::select(u[0], at_cell(fcar, 0, jl), at_cell(fcar, 0, jr));
+            const LNum vmc = ad::select(u[0], at_cell(-1, c, jl), at_cell(-1, c, jr));
+            const LNum thr = bounded_c ? block_positive(g.kappa, Fr.a0, rup) : one;
+            LNum rho_f0 = thr * Fr.a0 + (one - thr) * rup;
+            // Held at a bound by the carrier's face bound: the bound itself (block_limit(), no reference).
+            if (bounded_c && !ratio_ref)
+                rho_f0 = ad::select(thr - one, rho_f0, ad::select(-rup, rho_f0, ad::select(Fr.a0, kap * rup, zero)));
+            LNum pr = 0;
+            for (int t = 0; t < B->nax; ++t) pr += du(t) * Fr.at[t];
+            const LNum top = kap * ad::max(rup, zero);
+            LNum thc = one, Fc = u[0] * rho_f0 + pr;
+            if (bounded_c && B->nax > 0) {
+                const LNum target = rho_f0 + pr / u[0];
+                const LNum tc = clip_theta(rho_f0, target, zero, top);
+                const LNum zero_u = -ad::abs(u[0]); // >= 0 where u0 == 0
+                const LNum th0 = ad::select(-ad::abs(pr), one, zero);
+                thc = ad::select(zero_u, th0, tc);
+                // Clipped, the carrier's effective face value is the bound itself (no reference).
+                const LNum Fb = ratio_ref ? u[0] * rho_f0 + tc * pr
+                                          : ad::select(tc - one, u[0] * rho_f0 + tc * pr,
+                                                       ad::select(target, u[0] * top, zero));
+                Fc = ad::select(zero_u, th0 * pr, Fb);
+            }
+            // The cancellation guard of the face ratio: sum_m |lam_m v_m| of the
+            // carrier's weights (blended by thr toward the sign-upwind cell),
+            // per plan cell of block_reconstruct() (the sides' cells apart on
+            // Block, shared on Directional and Sector).
+            auto amp_of = [&](bool left_up) {
+                const int* jm = left_up ? jl : jr;
+                const std::array<int, 3> km{jm[0], jm[1], jm[2]};
+                LNum a = 0;
+                auto add = [&](const BlockCells& cells, const LNum& w, bool has_mc) {
+                    for (const auto& [key, wv] : cells) {
+                        LNum lw = thr * (w * wv.first);
+                        if (has_mc && key == km) lw += one - thr;
+                        a += ad::abs(lw * wv.second);
+                    }
+                };
+                if (sign) {
+                    add(left_up ? Lr.cells : Rr.cells, one, true);
+                } else if (dir) {
+                    BlockCells m;
+                    for (const auto& [key, wv] : Lr.cells) block_cell_add(m, key.data(), th * wv.first, wv.second);
+                    for (const auto& [key, wv] : Rr.cells)
+                        block_cell_add(m, key.data(), (one - th) * wv.first, wv.second);
+                    add(m, one, true);
+                } else {
+                    add(Lr.cells, th, left_up);
+                    add(Rr.cells, one - th, !left_up);
+                }
+                return a;
+            };
+            const LNum amp = ad::select(u[0], amp_of(true), amp_of(false));
+            // The ratio interval of the sign-upwind slot over the pencil cells.
+            const IxCellT<LNum> acell = pencil(dof, c, d, origin), rcell = pencil(field_dof(fcar), 0, d, origin);
+            LNum sref[ix_slots];
+            if (ratio_ref) {
+                const IxCellT<LNum> qa = pencil(field_dof(fref), 0, d, origin),
+                                    qc = pencil(field_dof(frcar), 0, d, origin);
+                for (int m = g.slot_lo; m <= g.slot_hi; ++m)
+                    sref[m] = ad::select(-qc.v[m], LNum(0), qa.v[m] / qc.v[m]);
+            }
+            LNum lo_l, hi_l, lo_r, hi_r;
+            ratio_interval_lowered(acell, rcell, ix_left, sref, lo_l, hi_l);
+            ratio_interval_lowered(acell, rcell, ix_right, sref, lo_r, hi_r);
+            const LNum lo = ad::select(u[0], lo_l, lo_r), hi = ad::select(u[0], hi_l, hi_r);
+            const LNum sref_up = ratio_ref ? ad::select(u[0], sref[ix_left], sref[ix_right]) : zero;
+            const LNum sf0 = ratio_ref ? face_at(d, gr, c, origin) : zero;
+            const LNum su = vmc / rup + sref_up;
+            const LNum ab = thr * F.a0 + (one - thr) * vmc; // alpha's face value, blended by thr
+            const LNum target = sf0 + ab / rho_f0;
+            // With a ratio reference the clip starts from the balanced base
+            // beta = sf + w_u / rho_u where that lies in [lo, hi].
+            const LNum beta = sf0 + vmc / rup;
+            const LNum balanced = ratio_ref ? ad::select(beta - lo, ad::select(hi - beta, one, zero), zero) : zero;
+            const LNum base = ratio_ref ? ad::select(balanced - one, beta, su) : su;
+            const LNum tsc = clip_theta(base, target, lo, hi);
+            const LNum guard = LNum(Scalar(1e6)) * rho_f0 - amp; // >= 0: no cancellation to fear
+            const LNum ts = ad::select(-rho_f0, zero, ad::select(guard, tsc, zero));
+            const LNum sl = ad::select(-rho_f0, zero, ts / rho_f0);
+            const LNum mu0 = sl * thr, mum = sl * (one - thr) + (one - ts) / rup;
+            const LNum ks = ratio_ref ? ad::select(balanced - one, sf0, (one - ts) * sref_up + ts * sf0) : zero;
+            const LNum sig_free = mu0 * F.a0 + mum * vmc + ks;
+            // Without a reference the face ratio held at a bound by the clip is the bound itself.
+            const LNum held = ad::select(tsc - one, sig_free, ad::select(hi - target, lo, hi));
+            const LNum sig0 =
+                ratio_ref ? sig_free : ad::select(-rho_f0, sig_free, ad::select(guard, held, sig_free));
+            LNum ths = one;
+            if (B->nax > 0) {
+                LNum ps = 0;
+                for (int t = 0; t < B->nax; ++t) ps += du(t) * (F.at[t] + (sf0 - sig0) * Fr.at[t]);
+                const LNum none = ad::select(-ad::abs(ps), one, zero);
+                ths = ad::select(-ad::abs(Fc), none, clip_theta(sig0, sig0 + ps / Fc, lo, hi));
+            }
+            if (ratio_ref) {
+                flux = u[0] * rho_f0 * sig0;
+                for (int t = 0; t < B->nax; ++t)
+                    flux += du(t) * ((thc - ths) * Fr.at[t] * sig0 + ths * (F.at[t] + sf0 * Fr.at[t]));
+            } else {
+                const LNum sv = mu0 * F.a0 + mum * vmc;
+                flux = u[0] * (rho_f0 * sv);
+                for (int t = 0; t < B->nax; ++t) flux += du(t) * ((thc - ths) * Fr.at[t] * sv + ths * F.at[t]);
+            }
+            flux = ad::select(-rup, zero, flux);
+            return true;
+        }
+        if (!(limit_kind(g) && g.bound == BoundPositive)) {
+            flux = u[0] * (F.a0 + rf0);
+            for (int t = 0; t < B->nax; ++t) flux += du(t) * (F.at[t] + rfd[t]);
+            return true;
+        }
+        // FaceBound::Positive (make_block_plan(), block_limit()): the face
+        // value blended toward the sign-upwind density into [0, kappa a], the
+        // correction scaled into the same interval.
+        auto cell_value = [&](int fld, const int* j) {
+            const LNum inv = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(j)));
+            return (fld < 0 ? dof(d.a_mask, c, off(j)) : LNum::of(p.read(fld, d.a_mask, c, off(j)))) * inv;
+        };
+        const LNum wu = ad::select(u[0], cell_value(-1, jl), cell_value(-1, jr));
+        const LNum kap(Scalar(g.kappa));
+        LNum a = wu, face, b0;
+        if (offset_ref) {
+            // bound_positive_ref on the block's weights: the upwind total
+            // a = w_u + r_u, the face value blended toward r_f + w_u clamped
+            // into [0, kappa a]; nothing but u_0 a where a <= 0.
+            const LNum ru = ad::select(u[0], cell_value(fref, jl), cell_value(fref, jr));
+            a = wu + ru;
+            const LNum top = kap * a, x = rf0 + wu;
+            const LNum aL = ad::select(x, ad::select(top - x, x, top), LNum(0));
+            const LNum th = clip_theta(aL, F.a0 + rf0, LNum(0), top);
+            const LNum free = th * F.a0 + (LNum(1) - th) * wu + rf0;
+            const LNum low = th * (F.a0 + rf0);
+            const LNum high = low + (LNum(1) - th) * top;
+            face = ad::select(x, ad::select(top - x, free, high), low);
+            b0 = face;
+        } else {
+            const LNum th = block_positive(g.kappa, F.a0, a);
+            face = th * F.a0 + (LNum(1) - th) * a;
+            // The base of the correction's clip at a clip of the face value is
+            // the clip's bound (block_limit()).
+            b0 = ad::select(th - LNum(1), face, ad::select(-a, face, ad::select(F.a0, kap * a, LNum(0))));
+        }
+        flux = u[0] * face;
+        if (B->nax > 0) {
+            LNum corr = 0;
+            for (int t = 0; t < B->nax; ++t) corr += du(t) * (F.at[t] + rfd[t]);
+            const LNum tc = ad::select(-ad::abs(u[0]), ad::select(-ad::abs(corr), LNum(1), LNum(0)),
+                                       clip_theta(b0, b0 + corr / u[0], LNum(0), kap * ad::max(a, LNum(0))));
+            flux += tc * corr;
+        }
+        if (offset_ref) flux = ad::select(-a, u[0] * a, flux);
         return true;
     };
 

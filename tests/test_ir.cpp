@@ -991,6 +991,88 @@ TEST(IR, BlockExtrusionsMatchTheNodeByNodeEvaluation)
         }
 }
 
+TEST(IR, LimitedBlockExtrusionsMatchTheNodeByNodeEvaluation)
+{
+    // i_X alpha on block stencils with limiters (step 5c, second part):
+    // Barth and Jespersen's limited linear polynomial (its least-squares
+    // slopes a matrix table over the differences of the block's densities,
+    // the limiter a minimum of selections over the vertices), the face bound
+    // (the blend toward the upwind density and the clip of the product
+    // correction) and an offset reference's face values, in one pass or two.
+    for (int n = 1; n <= 3; ++n) {
+        const auto M = extrusion_grid(n);
+        const auto XS = M->space(n - 1, Orientation::Twisted);
+        const auto V = M->space(n, Orientation::Twisted), V1 = M->space(1, Orientation::Straight);
+        const Form X = argument_form(XS, 0.4), a = argument_form(V, 0.2), a1 = argument_form(V1, 0.3);
+        const Form pa = positive_form(V), ref = positive_form(V), faces = argument_form(XS, 0.8);
+        auto make = [](ExtrusionStencil st, Reconstruction r) {
+            ExtrusionOptions o;
+            o.stencil = st;
+            o.reconstruction = r;
+            o.velocity_order = 4;
+            return o;
+        };
+        struct Case {
+            std::string name;
+            ExtrusionOptions o;
+            ReferenceState r;
+            bool one_form = false, positive = false;
+        };
+        std::vector<Case> cases;
+        const ExtrusionOptions bj = make(ExtrusionStencil::Block, Reconstruction::Limited);
+        ExtrusionOptions bjt = bj;
+        bjt.upwind_switch = UpwindSwitch::Algebraic;
+        bjt.switch_width = 0.3;
+        ExtrusionOptions bjb = bj;
+        bjb.bound = FaceBound::Positive;
+        bjb.bound_kappa = 1.5;
+        ExtrusionOptions w5b = make(ExtrusionStencil::Block, Reconstruction::WENO5);
+        w5b.bound = FaceBound::Positive;
+        ExtrusionOptions zt = make(ExtrusionStencil::Block, Reconstruction::WENO);
+        zt.recon.order = 5;
+        zt.recon.weights = WenoWeights::Z;
+        zt.recon.epsilon_scale = EpsilonScale::Fixed;
+        zt.bound = FaceBound::Positive;
+        zt.upwind_switch = UpwindSwitch::Tanh;
+        zt.switch_width = 0.3;
+        ExtrusionOptions sb = make(ExtrusionStencil::Sector, Reconstruction::WENO3);
+        sb.bound = FaceBound::Positive;
+        const ExtrusionOptions w5 = make(ExtrusionStencil::Block, Reconstruction::WENO5);
+        cases.push_back({"block limited", bj, {}});
+        cases.push_back({"block limited 1-forms", bj, {}, true});
+        cases.push_back({"block limited algebraic", bjt, {}});
+        cases.push_back({"block limited positive kappa", bjb, {}});
+        cases.push_back({"block limited positive kappa, positive data", bjb, {}, false, true});
+        cases.push_back({"block weno5 positive", w5b, {}});
+        cases.push_back({"block weno5 positive, positive data", w5b, {}, false, true});
+        cases.push_back({"block weno5z positive tanh", zt, {}});
+        cases.push_back({"sector weno3 positive", sb, {}});
+        auto offset = [&](ReferenceFace f, bool single) {
+            ReferenceState r{&ref, f};
+            r.single_pass = single;
+            if (f == ReferenceFace::Supplied) r.face_values = &faces;
+            return r;
+        };
+        cases.push_back({"block weno5 offset single pass", w5, offset(ReferenceFace::Centered, true)});
+        cases.push_back({"block weno5 offset two passes", w5, offset(ReferenceFace::Centered, false)});
+        cases.push_back({"block weno5 offset supplied two passes", w5, offset(ReferenceFace::Supplied, false)});
+        cases.push_back({"block weno5 offset positive", w5b, offset(ReferenceFace::Centered, true)});
+        cases.push_back({"block limited offset positive supplied", bjb, offset(ReferenceFace::Supplied, true), false,
+                         true});
+        for (const auto& c : cases) {
+            if (n == 3 && c.o.stencil != ExtrusionStencil::Block) continue; // 7 or 9 candidates: slow here
+            const auto scheme = ExtrusionScheme::create(c.o);
+            const auto& VV = c.one_form ? V1 : V;
+            const auto I =
+                c.r.form ? InteriorProduct::create(XS, VV, scheme, c.r) : InteriorProduct::create(XS, VV, scheme);
+            const Expr x = Expr::argument(XS, "X"), y = Expr::argument(VV, "a");
+            const auto G = ComposedOperator::create({(*I)(x, y)}, {x, y}, "limited blocks");
+            EXPECT_NE(ir::lower(*G).print().find("dot(T"), std::string::npos) << c.name;
+            expect_equivalent(G, {&X, c.one_form ? &a1 : c.positive ? &pa : &a}, 0, std::to_string(n) + "D, " + c.name);
+        }
+    }
+}
+
 namespace {
 
 // The mixing-ratio extrusions (step 5b, second part): alpha / rho limited
@@ -1067,6 +1149,82 @@ TEST(IR, MixingRatioExtrusionsMatchTheNodeByNodeEvaluation)
             const Expr x = Expr::argument(XS, "X"), y = Expr::argument(V, "a");
             const auto G = ComposedOperator::create({(*I)(x, y)}, {x, y}, "mixing");
             expect_equivalent(G, {&X, &a}, 0, std::to_string(n) + "D, " + mc.name);
+        }
+    }
+}
+
+TEST(IR, BlockMixingRatioExtrusionsMatchTheNodeByNodeEvaluation)
+{
+    // Mixing ratios on block stencils (step 5c, second part): the carrier's
+    // reconstruction on the same blocks, the cancellation guard of the face
+    // ratio over the per-cell weights, the ratio interval of the pencil
+    // cells and the clips as selections; also with a ratio reference.
+    for (int n = 1; n <= 3; ++n) {
+        const auto M = extrusion_grid(n);
+        const auto XS = M->space(n - 1, Orientation::Twisted);
+        const auto V = M->space(n, Orientation::Twisted);
+        const Form X = argument_form(XS, 0.4), a = argument_form(V, 0.2), rho = carrier_form(V);
+        const Form rho_p = positive_form(V), rref = positive_form(V);
+        auto make = [](ExtrusionStencil st, Reconstruction r) {
+            ExtrusionOptions o;
+            o.stencil = st;
+            o.reconstruction = r;
+            o.velocity_order = 4;
+            return o;
+        };
+        struct Case {
+            std::string name;
+            ExtrusionOptions o;
+            Real lower = -std::numeric_limits<Real>::infinity(), upper = std::numeric_limits<Real>::infinity();
+            bool reference = false;
+        };
+        std::vector<Case> cases;
+        cases.push_back({"block weno5 local", make(ExtrusionStencil::Block, Reconstruction::WENO5)});
+        {
+            ExtrusionOptions o = make(ExtrusionStencil::Block, Reconstruction::WENO);
+            o.recon.order = 5;
+            o.recon.weights = WenoWeights::Z;
+            o.recon.epsilon_scale = EpsilonScale::Fixed;
+            o.bound = FaceBound::Positive;
+            o.ratio_bounds = RatioBounds::Relaxed;
+            o.upwind_switch = UpwindSwitch::Tanh;
+            o.switch_width = 0.3;
+            cases.push_back({"block weno5z positive relaxed tanh", o, -2.0, 2.0});
+        }
+        {
+            ExtrusionOptions o = make(ExtrusionStencil::Block, Reconstruction::Limited);
+            o.bound = FaceBound::Positive;
+            o.bound_kappa = 1.5;
+            cases.push_back({"block limited positive kappa local", o});
+        }
+        {
+            ExtrusionOptions o = make(ExtrusionStencil::Directional, Reconstruction::WENO3);
+            o.ratio_bounds = RatioBounds::Global;
+            cases.push_back({"directional weno3 global", o, -1.0, 1.5});
+            o.upwind_switch = UpwindSwitch::Algebraic;
+            o.switch_width = 0.3;
+            o.bound = FaceBound::Positive;
+            cases.push_back({"directional weno3 global positive algebraic", o, -1.0, 1.5});
+        }
+        cases.push_back({"block weno5 ratio reference", make(ExtrusionStencil::Block, Reconstruction::WENO5), -1e300,
+                         1e300, true});
+        {
+            ExtrusionOptions o = make(ExtrusionStencil::Block, Reconstruction::WENO5);
+            o.bound = FaceBound::Positive;
+            cases.push_back({"block weno5 ratio reference bounded", o, 0.2, 3.0, true});
+        }
+        for (const auto& c : cases) {
+            if (n == 3 && c.o.stencil != ExtrusionStencil::Block) continue; // 7 or 9 candidates: slow here
+            const auto scheme = ExtrusionScheme::create(c.o);
+            const Form& r = c.reference ? rho_p : rho;
+            const MixingRatio m{&r, c.lower, c.upper};
+            const ReferenceState rs{&rref, ReferenceFace::Centered, &r};
+            const auto I = c.reference ? InteriorProduct::create(XS, V, scheme, m, rs)
+                                       : InteriorProduct::create(XS, V, scheme, m);
+            const Expr x = Expr::argument(XS, "X"), y = Expr::argument(V, "a");
+            const auto G = ComposedOperator::create({(*I)(x, y)}, {x, y}, "block mixing");
+            EXPECT_NE(ir::lower(*G).print().find("dot(T"), std::string::npos) << c.name;
+            expect_equivalent(G, {&X, &a}, 0, std::to_string(n) + "D, " + c.name);
         }
     }
 }

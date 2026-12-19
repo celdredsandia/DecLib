@@ -956,7 +956,15 @@ cores, so entries running side by side would share them.
    epsilon, TENO5, WENO5 with a tanh switch), Directional (WENO3, WENO5,
    WENO-Z5, TENO5 with the smooth cutoff) and Sector (WENO5, TENO5), in
    1D–3D (one directional scheme in 3D), with matrix tables read by dots and
-   no opaque step. The loop node itself: printing, folding over constants,
+   no opaque step. Limiters on blocks: Barth and Jespersen's limited linear
+   block (sign and algebraic switches, on 1-forms too), the positivity bound
+   on it (with a :math:`\kappa`) and on Block WENO5, WENO-Z5 with a tanh
+   switch and Sector WENO3, on signed and positive data, offset references
+   in one and two passes (centered and supplied faces, with the bound); and
+   mixing ratios on blocks (Block WENO5, WENO-Z5 with the bound, relaxed
+   bounds and a tanh switch, the bounded limited block, Directional WENO3
+   with global bounds and an algebraic switch, ratio references with and
+   without the bound), in 1D–3D with no opaque step. The loop node itself: printing, folding over constants,
    tangents (a unit seed folds to the table's coefficient), shifts and
    evaluation against the sum it stands for. The tangent and gather-form adjoint
    statements (``src/ir/derivative.hpp``) of one expression of two
@@ -1055,7 +1063,13 @@ cores, so entries running side by side would share them.
    step a kernel; on Block stencils with a fixed epsilon the tangent
    operators and the generated Jacobian in the form, and the adjoint
    operators with the nonlinear weights' adjoints the node's own (the
-   centered blocks' compiled).
+   centered blocks' compiled). Limiters on blocks in 1D–3D (the limited
+   linear block, also with the bound; Block WENO-Z5 with the bound, an
+   offset reference and a mixing ratio; the limited block, Directional
+   WENO3 and a ratio reference with a mixing ratio; in 3D the limited
+   block): every step a kernel; where the node's derivative is of the
+   active branch the tangent operators, the adjoint operators (compiled for
+   the limited linear blocks) and the generated Jacobian in the form.
    Generated assembly: the matrices and transposes of :math:`Lu + 2u`
    (``as_linear()``), of :math:`(La)\,b` with either argument frozen, of the
    Jacobian of :math:`Lu + u^3 + e^u u` and of the Jacobian of its adjoint
@@ -1776,7 +1790,8 @@ twisted and a straight form at walls, whose natural data follow those of
 its twisted argument, the generated assembly of a
 Jacobian and its transpose against the node-by-node matrices, the
 gradient and Hessian action of a compiled functional, and the limited,
-bounded, mixing-ratio, reference-state and block extrusions with their tangents).
+bounded, mixing-ratio, reference-state and block extrusions, and the
+limiters on blocks, with their tangents).
 
 ``python/tests/test_differentiability.py`` checks derivative qualities of
 graphs, pointwise maps, functionals, interior products and Lie

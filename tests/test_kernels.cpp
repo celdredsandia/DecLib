@@ -1292,6 +1292,130 @@ TEST(Kernels, BlockExtrusionsRunGeneratedKernels)
     }
 }
 
+TEST(Kernels, LimitedBlockExtrusionsRunGeneratedKernels)
+{
+    // Limiters on periodic block stencils as generated kernels: Barth and
+    // Jespersen's limited linear blocks (least-squares slopes as a table,
+    // the limiter as branches), the face bound and an offset reference's
+    // face values, a mixing ratio (the carrier on the same blocks; also with a
+    // ratio reference). Then the tangent operators against the node's derivatives
+    // where these are of the active branch, the adjoints (compiled for the
+    // limited linear blocks; the node's own for nonlinear weights), and the
+    // generated assembly of the Jacobian in the form.
+    struct Case {
+        std::string name;
+        ExtrusionOptions o;
+        bool reference = false, mixing = false;
+        Real lower = -std::numeric_limits<Real>::infinity(), upper = std::numeric_limits<Real>::infinity();
+    };
+    std::vector<Case> cases;
+    {
+        ExtrusionOptions bj;
+        bj.stencil = ExtrusionStencil::Block;
+        bj.reconstruction = Reconstruction::Limited;
+        bj.velocity_order = 4;
+        cases.push_back({"block limited", bj});
+        bj.bound = FaceBound::Positive;
+        bj.bound_kappa = 1.5;
+        cases.push_back({"block limited positive kappa", bj});
+        ExtrusionOptions z = bj;
+        z.reconstruction = Reconstruction::WENO;
+        z.recon.order = 5;
+        z.recon.weights = WenoWeights::Z;
+        z.recon.epsilon_scale = EpsilonScale::Fixed;
+        z.bound_kappa = 2;
+        cases.push_back({"block weno-z5 fixed positive", z});
+        cases.push_back({"block weno-z5 fixed positive offset", z, true});
+        ExtrusionOptions m = z;
+        m.ratio_bounds = RatioBounds::Relaxed;
+        cases.push_back({"block weno-z5 fixed positive mixing relaxed", m, false, true, -2.0, 2.0});
+        ExtrusionOptions l = bj;
+        l.bound = FaceBound::None;
+        cases.push_back({"block limited mixing", l, false, true});
+        ExtrusionOptions dg;
+        dg.stencil = ExtrusionStencil::Directional;
+        dg.reconstruction = Reconstruction::WENO3;
+        dg.velocity_order = 4;
+        dg.ratio_bounds = RatioBounds::Global;
+        cases.push_back({"directional weno3 mixing global", dg, false, true, -1.0, 1.5});
+        cases.push_back({"block weno-z5 fixed positive mixing ratio reference", z, true, true, 0.2, 3.0});
+    }
+    for (int n = 1; n <= 3; ++n) {
+        const PetscInt N = n == 1 ? 24 : n == 2 ? 12 : 10; // at least six (five in 3D) cells per rank on 4 ranks
+        const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {true, true, true},
+                                               GridMapping::straight_on_primal(), n == 3 ? 5 : 6);
+        const auto XS = M->space(n - 1, Orientation::Twisted);
+        const auto V = M->space(n, Orientation::Twisted);
+        const Form X = argument_form(XS, 0.4), a = positive_form(V), ref = positive_form(V);
+        const Form dX = test::random_form(XS), da = test::random_form(V);
+        // Densities about the reference's, so that the bound acts on the total.
+        Form dev = argument_form(V, 0.2);
+        VecScale(dev.global_vec(), 0.3);
+        // A carrier with a few nonpositive cells (dofs in [-0.2, 1.8] times the measures), and a positive one
+        // for the ratio reference.
+        Form rho = test::random_form(V);
+        VecShift(rho.global_vec(), 0.8);
+        VecPointwiseMult(rho.global_vec(), rho.global_vec(), pointwise::cell_measures(V).global_vec());
+        const Form rho_p = positive_form(V), rref = positive_form(V), ma = argument_form(V, 0.2);
+        for (const auto& c : cases) {
+            // In 3D only the limited linear blocks (the 3D WENO blocks take up to a minute).
+            if (n == 3 && c.name != "block limited") continue;
+            const std::string what = std::to_string(n) + "D, " + c.name;
+            const auto scheme = ExtrusionScheme::create(c.o);
+            std::shared_ptr<const InteriorProduct> Iop;
+            if (c.mixing) {
+                const Form& r = c.reference ? rho_p : rho;
+                const MixingRatio mr{&r, c.lower, c.upper};
+                const ReferenceState rs{&rref, ReferenceFace::Centered, &r};
+                Iop = c.reference ? InteriorProduct::create(XS, V, scheme, mr, rs)
+                                  : InteriorProduct::create(XS, V, scheme, mr);
+            } else {
+                Iop = c.reference ? InteriorProduct::create(XS, V, scheme, ReferenceState{&ref})
+                                  : InteriorProduct::create(XS, V, scheme);
+            }
+            const auto& I = Iop;
+            const Form& alpha = c.mixing ? ma : c.reference ? dev : a;
+            const Expr x = Expr::argument(XS, "X"), e = Expr::argument(V, "a");
+            const std::vector<Expr> ys{(*I)(x, e)};
+            const auto C = compiled(ys, {x, e}, "limited blocks");
+            const auto R = per_node(ys, {x, e}, "limited blocks");
+            const ir::Program pc = ir::lower(*C, false);
+            EXPECT_EQ(pc.opaque_steps(), 0) << what << "\n" << C->explain();
+            expect_same(C, R, {&X, &alpha}, static_cast<int>(pc.steps().size()), what);
+            if (n == 3 || (R->derivative_quality(1) != DerivativeQuality::Exact &&
+                           R->derivative_quality(1) != DerivativeQuality::Piecewise))
+                continue;
+            const Form w = test::random_form(I->range());
+            const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
+                {C->tangent_operator({}, Linearization::Piecewise), R->tangent_operator({}, Linearization::Piecewise)},
+                {C->adjoint_operator({}, Linearization::Piecewise), R->adjoint_operator({}, Linearization::Piecewise)}};
+            const std::vector<std::vector<const Form*>> dargs{{&X, &alpha, &dX, &da}, {&X, &alpha, &w}};
+            const bool weights = c.o.reconstruction != Reconstruction::Limited;
+            for (std::size_t i = 0; i < pairs.size(); ++i) {
+                const auto& [Cd, Rd] = pairs[i];
+                const ir::Program pd = ir::lower(*Cd, false);
+                if (i == 1 && weights) { // the adjoints in X and in the form
+                    EXPECT_EQ(pd.opaque_steps(), 2) << what << "\n" << Cd->explain();
+                    continue;
+                }
+                EXPECT_EQ(pd.opaque_steps(), 0) << what << "\n" << Cd->explain();
+                expect_same(Cd, Rd, dargs[i], static_cast<int>(pd.steps().size()),
+                            what + (i ? ", adjoint" : ", tangent"));
+            }
+            const Expr xc = Expr::constant(X.copy(), "X0");
+            const auto CJ = compiled({(*I)(xc, e)}, {e}, "limited blocks in the form");
+            const auto RJ = per_node({(*I)(xc, e)}, {e}, "limited blocks in the form");
+            const long before = ir::generated_assemblies();
+            Mat A = CJ->jacobian(alpha, Linearization::Piecewise)->assemble(MATAIJ);
+            EXPECT_EQ(ir::generated_assemblies() - before, 1) << what << ", Jacobian";
+            Mat B = RJ->jacobian(alpha, Linearization::Piecewise)->assemble(MATAIJ);
+            expect_same_matrix(A, B, what + ", Jacobian");
+            MatDestroy(&A);
+            MatDestroy(&B);
+        }
+    }
+}
+
 TEST(Kernels, MixingRatioExtrusionsRunGeneratedKernels)
 {
     // i_X alpha with alpha carried as a mixing ratio of a carrier rho (a
