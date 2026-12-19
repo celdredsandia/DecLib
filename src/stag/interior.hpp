@@ -675,6 +675,10 @@ public:
     //   epsilon_mask(): 1 on the outputs that read eps_bc, 0 elsewhere (the range).
     using EpsilonTable = Real[3][stag::detail::max_components];
     [[nodiscard]] bool epsilon_chain() const noexcept;
+    // True if a reconstruction reads the epsilon of the nonlinear weights: the WENO family and presets
+    // everywhere; MP5 and PPM only in their WENO5 fallback next to walls and on irregular cells; never the
+    // centered, upwind and TVD-limited ones.
+    [[nodiscard]] bool reads_epsilon() const noexcept;
     void epsilon_values(const Form& alpha, EpsilonTable& out) const;
     void epsilon_pairs(const Form& a, const Form& v, EpsilonTable& out) const;
     void epsilon_gradient(const Form& a, int b, int c, Form& out) const;
@@ -683,9 +687,10 @@ public:
 
     // i_X alpha as statements (src/ir): the velocity samples, the densities
     // and the reconstruction of every target as expressions, the epsilon
-    // scaled by the domain mean as a reduction. Pencil stencils on periodic
-    // axes of rectilinear geometries, without limiters, mixing ratios or
-    // reference states; false (and why) elsewhere.
+    // scaled by the domain mean as a reduction, the limiters, the face bound
+    // and mixing ratios (the carrier a coefficient field) as selects. Pencil
+    // stencils on periodic axes of rectilinear geometries, without reference
+    // states; false (and why) elsewhere.
     bool lower(ir::NodeBuilder& b, std::string& why) const;
 
 private:

@@ -942,8 +942,12 @@ cores, so entries running side by side would share them.
    with sharp and smooth cutoffs, WENO-AO, CWENO-Z, the tanh and algebraic
    switches, a two-component fiber; the MC, Koren and Superbee limiters,
    MP5, PPM, WENO-Z5 with the MP clip and with THINC-BVD, MC with BVD and
-   a tanh switch) on periodic grids in 1D–3D, every
-   degree and orientation, with no opaque step. The tangent and gather-form adjoint
+   a tanh switch; the positivity bound with WENO5, MC and a tanh switch at
+   velocity orders 2 and 4) on periodic grids in 1D–3D, every
+   degree and orientation, with no opaque step. Mixing ratios: WENO5, MC,
+   WENO-Z5 with a tanh switch and upwind, every ``RatioBounds``, with and
+   without the positivity bound, at velocity orders 2 and 4, a carrier with
+   a few empty cells, in 1D–3D with no opaque step. The tangent and gather-form adjoint
    statements (``src/ir/derivative.hpp``) of one expression of two
    arguments with every built-in function and binary operation, on 0- and
    :math:`n`-forms in 1D–3D, periodic and bounded, against the
@@ -1021,12 +1025,18 @@ cores, so entries running side by side would share them.
    pencils in 1D and 2D (WENO5 with the domain-mean epsilon and with a
    tanh switch, WENO-Z5 and TENO6 with a fixed epsilon, CWENO-Z, centered
    of order 4, the MC and Superbee limiters, MP5, PPM, WENO-Z5 with the MP
-   clip and with THINC-BVD) and in 3D (WENO5, MC): every step a kernel, the tangent and adjoint operators
-   compiled and matching the node's piecewise derivatives (five ghost
+   clip and with THINC-BVD, WENO-Z5 with the positivity bound, MC with the
+   bound and a tanh switch) and in 3D (WENO5, MC): every step a kernel, the tangent and adjoint operators
+   compiled and matching the node's piecewise derivatives (MP5 and PPM
+   included) (five ghost
    layers, which the widest gather adjoints read; in 3D the adjoint of
    WENO-Z5 with sixth-order velocities is over the size limit and stays the
    node's own, checked on its program), and the Jacobian in the
    form assembled by a generated kernel where the epsilon is fixed.
+   Mixing ratios in 1D and 2D (WENO-Z5 with the bound and local ratio
+   bounds, MC with relaxed bounds, WENO5 with global bounds and the
+   carrier's domain-mean epsilon): every step a kernel, the tangent and
+   adjoint operators, and the generated Jacobian in the form.
    Generated assembly: the matrices and transposes of :math:`Lu + 2u`
    (``as_linear()``), of :math:`(La)\,b` with either argument frozen, of the
    Jacobian of :math:`Lu + u^3 + e^u u` and of the Jacobian of its adjoint
@@ -1745,8 +1755,9 @@ derivative operators and Jacobian products, the transpose of d on a
 dual-hosted form at walls with its data part, the adjoint cup of a
 twisted and a straight form at walls, whose natural data follow those of
 its twisted argument, the generated assembly of a
-Jacobian and its transpose against the node-by-node matrices, and the
-gradient and Hessian action of a compiled functional).
+Jacobian and its transpose against the node-by-node matrices, the
+gradient and Hessian action of a compiled functional, and the limited,
+bounded and mixing-ratio extrusions with their tangents).
 
 ``python/tests/test_differentiability.py`` checks derivative qualities of
 graphs, pointwise maps, functionals, interior products and Lie

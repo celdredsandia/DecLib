@@ -2135,19 +2135,33 @@ KOKKOS_INLINE_FUNCTION Num positive_theta(Real kappa, const Num* v, int up, cons
     const Num a = v[up];
     Num f(0);
     for (int m = 0; m < ix_slots; ++m) f += lam[m] * v[m];
-    if (!(a > Num(0))) return Num(0);
-    if (f < Num(0)) return a / (a - f);
-    if (f > Num(Scalar(kappa)) * a) return (Num(Scalar(kappa)) - Num(1)) * a / (f - a);
-    return Num(1);
+    if constexpr (lowering_v<Num>) {
+        const Num above = ad::select(Num(Scalar(kappa)) * a - f, Num(1),
+                                     (Num(Scalar(kappa)) - Num(1)) * a / (f - a));
+        return ad::select(-a, Num(0), ad::select(f, above, a / (a - f)));
+    } else {
+        if (!(a > Num(0))) return Num(0);
+        if (f < Num(0)) return a / (a - f);
+        if (f > Num(Scalar(kappa)) * a) return (Num(Scalar(kappa)) - Num(1)) * a / (f - a);
+        return Num(1);
+    }
 }
 
 // lam <- up + theta (lam - up).
 template <class Num>
 KOKKOS_INLINE_FUNCTION void blend_upwind(const Num& th, int up, Num* lam)
 {
-    if (th >= Num(1)) return;
-    for (int m = 0; m < ix_slots; ++m) lam[m] *= th;
-    lam[up] += Num(1) - th;
+    if constexpr (lowering_v<Num>) {
+        for (int m = 0; m < ix_slots; ++m) {
+            Num b = lam[m] * th;
+            if (m == up) b += Num(1) - th;
+            lam[m] = ad::select(th - Num(1), lam[m], b);
+        }
+    } else {
+        if (th >= Num(1)) return;
+        for (int m = 0; m < ix_slots; ++m) lam[m] *= th;
+        lam[up] += Num(1) - th;
+    }
 }
 
 template <class Num>
@@ -2201,9 +2215,15 @@ template <class Num, class L, class H>
 KOKKOS_INLINE_FUNCTION Num clip_theta(const Num& base, const Num& target, const L& lo_, const H& hi_)
 {
     const Num lo(lo_), hi(hi_);
-    if (target < lo) return target < base ? ad::max(Num(0), (base - lo) / (base - target)) : Num(1);
-    if (target > hi) return target > base ? ad::max(Num(0), (hi - base) / (target - base)) : Num(1);
-    return Num(1);
+    if constexpr (lowering_v<Num>) {
+        const Num below = ad::select(target - base, Num(1), ad::max(Num(0), (base - lo) / (base - target)));
+        const Num above = ad::select(base - target, Num(1), ad::max(Num(0), (hi - base) / (target - base)));
+        return ad::select(target - lo, ad::select(hi - target, Num(1), above), below);
+    } else {
+        if (target < lo) return target < base ? ad::max(Num(0), (base - lo) / (base - target)) : Num(1);
+        if (target > hi) return target > base ? ad::max(Num(0), (hi - base) / (target - base)) : Num(1);
+        return Num(1);
+    }
 }
 
 // FaceBound::Positive with an offset reference: the densities v are those of
@@ -6220,6 +6240,17 @@ bool InteriorKernel::epsilon_chain() const noexcept
     return true;
 }
 
+bool InteriorKernel::reads_epsilon() const noexcept
+{
+    const IxGrid& g = grid_;
+    if (g.kind < ReconWeno3 || g.kind == ReconLimited) return false;
+    if (g.kind != ReconMP5 && g.kind != ReconPPM) return true;
+    if (g.irregular) return true;
+    for (int a = 0; a < g.n; ++a)
+        if (!g.periodic[a]) return true;
+    return false;
+}
+
 void InteriorKernel::epsilon_values(const Form& alpha, EpsilonTable& out) const
 {
     const IxGrid g = grid_for(&alpha);
@@ -8990,13 +9021,17 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
     if (g0.irregular) return refuse("axes with irregular boundary cells are not lowered yet");
     for (int a = 0; a < n; ++a)
         if (!g0.periodic[a]) return refuse("walls (exterior values, boundary closures) are not lowered yet");
-    if (g0.bound != BoundNone || g0.ratio != RatioNone || carrier_ || reference_.kind != RefNone)
-        return refuse("face bounds, mixing ratios and reference states are not lowered yet");
+    if (reference_.kind != RefNone) return refuse("reference states are not lowered yet");
     if (g0.teno_adaptive) return refuse("the adaptive TENO cutoff is not lowered yet");
     if (g0.derivative) return refuse("derivative modes are not lowered");
 
     IxGrid g = g0;
     bind_tables(g, true);
+    // mixing() reads whether a carrier is bound (CarrierAccess at run time);
+    // the lowering reads the carrier as a coefficient field, never g.car.
+    static const Scalar bound_carrier = 0;
+    g.car = carrier_ && g.ratio != RatioNone && limit_kind(g) ? &bound_carrier : nullptr;
+    g.care = nullptr;
     ir::Program& p = b.program();
     const LoweringProgram scope(p);
     const int fx = b.input(0), fa = b.input(1), out = b.output();
@@ -9079,8 +9114,9 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
         return u;
     };
 
-    // The face value at target t along d of component c, upwind for u.
-    auto face_value = [&](const IxDir& d, int c, const int* t, const LNum& u) {
+    // The densities of component c of a field (alpha, or the carrier) in the
+    // pencil of target t along d.
+    auto pencil = [&](int field, int c, const IxDir& d, const int* t) {
         IxCellT<LNum> cell;
         cell.axis = d.b;
         cell.valid = 0;
@@ -9090,30 +9126,33 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
             int jdx[3] = {t[0], t[1], t[2]};
             jdx[d.b] += d.left_off + m - ix_left;
             const LNum inv = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jdx)));
-            cell.v[m] = LNum::of(p.read(fa, d.a_mask, c, off(jdx))) * inv;
+            cell.v[m] = LNum::of(p.read(field, d.a_mask, c, off(jdx))) * inv;
             cell.valid |= 1u << m;
         }
-        auto dot = [&](const LNum* lam) {
-            LNum s = 0;
-            for (int m = 0; m < ix_slots; ++m) s += lam[m] * cell.v[m];
-            return s;
-        };
+        return cell;
+    };
+    // The weights of recon() for the upwind slot of either sign of u
+    // (lam[0]: u >= 0, the left cell upwind; lam[1]: u < 0): the side's rule
+    // with the sign switch, the blend of both sides with a smooth one.
+    auto recon_both = [&](const IxCellT<LNum>& cell, const LNum& eps, const LNum& u, LNum (*lam)[ix_slots]) {
         if (g.kind == ReconCentered) {
-            LNum lam[ix_slots];
-            if (!(g.order >= 4 && recon_centered_high(g, cell, lam))) {
-                for (auto& l : lam) l = 0;
-                lam[ix_left] = lam[ix_right] = LNum(0.5);
+            if (!(g.order >= 4 && recon_centered_high(g, cell, lam[0]))) {
+                for (auto& l : lam[0]) l = 0;
+                lam[0][ix_left] = lam[0][ix_right] = LNum(0.5);
             }
-            return dot(lam);
+            for (int m = 0; m < ix_slots; ++m) lam[1][m] = lam[0][m];
+            return;
         }
-        const LNum eps = reads_eps ? epsilon(d.b, c) : LNum(0);
-        // The kernel's reconstruction of either side: the rule, the
-        // limiters and the MP clip, then the BVD selection.
-        auto side = [&](bool right, LNum* lam) { recon_side(g, eps, cell, right, lam); };
         LNum ll[ix_slots], lr[ix_slots];
-        side(false, ll);
-        side(true, lr);
-        if (g.upwind_switch == UpwindSign) return ad::select(u, dot(ll), dot(lr));
+        recon_side(g, eps, cell, false, ll);
+        recon_side(g, eps, cell, true, lr);
+        if (g.upwind_switch == UpwindSign) {
+            for (int m = 0; m < ix_slots; ++m) {
+                lam[0][m] = ll[m];
+                lam[1][m] = lr[m];
+            }
+            return;
+        }
         const Real delta = g.switch_width;
         LNum th;
         if (g.upwind_switch == UpwindTanh) {
@@ -9122,9 +9161,256 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
             const LNum r = u * u + LNum(delta * delta);
             th = LNum(0.5) * (LNum(1) + u / LNum::of(p.function(PointwiseFunction::Sqrt, r.r)));
         }
-        LNum lam[ix_slots];
-        for (int m = 0; m < ix_slots; ++m) lam[m] = th * ll[m] + (LNum(1) - th) * lr[m];
-        return dot(lam);
+        // With a limiter the node leaves the switch's derivative out (limited()).
+        if (limited(g)) th = LNum::of(p.stop_gradient(th.r));
+        for (int m = 0; m < ix_slots; ++m) lam[0][m] = lam[1][m] = th * ll[m] + (LNum(1) - th) * lr[m];
+    };
+    auto dot = [](const LNum* lam, const IxCellT<LNum>& cell) {
+        LNum s = 0;
+        for (int m = 0; m < ix_slots; ++m) s += lam[m] * cell.v[m];
+        return s;
+    };
+    const int ups[2] = {ix_left, ix_right};
+
+    // The face value at target t along d of component c, upwind for u, and
+    // the upwind density aup there (the cell the face bound blends toward).
+    const bool bounded = face_bounded(g);
+    auto face_value = [&](const IxDir& d, int c, const int* t, const LNum& u, LNum& aup) {
+        const IxCellT<LNum> cell = pencil(fa, c, d, t);
+        aup = ad::select(u, cell.v[ix_left], cell.v[ix_right]);
+        const LNum eps = reads_eps ? epsilon(d.b, c) : LNum(0);
+        LNum lam[2][ix_slots];
+        recon_both(cell, eps, u, lam);
+        if (g.kind == ReconCentered) return dot(lam[0], cell);
+        // FaceBound::Positive (limit_face()): the weights blended toward the
+        // upwind cell, which the sign of u picks.
+        if (bounded)
+            for (int s = 0; s < 2; ++s) bound_positive(g.kappa, cell.v, ups[s], lam[s]);
+        if (g.upwind_switch != UpwindSign && !bounded) return dot(lam[0], cell);
+        return ad::select(u, dot(lam[0], cell), dot(lam[1], cell));
+    };
+
+    // MixingRatio (mixing_ratio_cells() without a reference): per target the
+    // weights mu of the face ratio, the carrier's face value rho_f, the
+    // carrier upwind, the ratio interval and the face ratio sigma that the
+    // plan reads (the bound itself where the clip holds it there).
+    struct Mix {
+        LNum mu[ix_slots];
+        LNum rho_f, rho_up, lo, hi, sig;
+    };
+    const bool mix = mixing(g);
+    int fcar = -1;
+    if (mix) fcar = p.add_coefficient(carrier_->global_vec(), adm_, false, "the carrier of the mixing ratio");
+    // The carrier's epsilon along b (cscale: the domain mean of its squared differences).
+    std::map<int, LNum> ceps_of;
+    auto carrier_epsilon = [&](int bb) -> LNum {
+        if (auto it = ceps_of.find(bb); it != ceps_of.end()) return it->second;
+        LNum e;
+        if (g.eps_fixed) {
+            e = LNum(g.eps * Scalar(1) + eps_floor);
+        } else {
+            ir::Reduction red;
+            red.op = ir::Reduce::Sum;
+            const ir::Ref sref = p.reduced_scalar();
+            red.scalar = p.node(sref).index;
+            Real cnt = 0;
+            for (const auto& gr : groups_)
+                for (int dd = 0; dd < gr.ndir; ++dd) {
+                    const IxDir& d = gr.dirs[dd];
+                    if (d.b != bb) continue;
+                    int q[3] = {0, 0, 0};
+                    ++q[bb];
+                    const ir::Ref rp = p.read(fcar, d.a_mask, 0), rq = p.read(fcar, d.a_mask, 0, off(q));
+                    const LNum mp = LNum::of(p.read(cma, d.a_mask, 0)), mq = LNum::of(p.read(cma, d.a_mask, 0, off(q)));
+                    const LNum dr = LNum::of(rq) / mq - LNum::of(rp) / mp;
+                    red.terms.push_back(ir::Statement{fcar, d.a_mask, 0, {}, (dr * dr).r});
+                    Real cells = 1;
+                    for (int a = 0; a < n; ++a) cells *= Real(g.N[a]);
+                    cnt += cells;
+                }
+            b.reduce(std::move(red));
+            const LNum scale = cnt > 0 ? LNum::of(sref) / LNum(Scalar(cnt)) : LNum(0);
+            e = LNum(g.eps) * scale + LNum(eps_floor);
+        }
+        ceps_of.emplace(bb, e);
+        return e;
+    };
+    auto mixing_face = [&](const IxDir& d, int c, const int* t, const LNum& u) {
+        const IxCellT<LNum> cell = pencil(fa, c, d, t), rc = pencil(fcar, 0, d, t);
+        const LNum eps = reads_eps ? epsilon(d.b, c) : LNum(0);
+        const LNum ceps = reads_eps ? carrier_epsilon(d.b) : LNum(0);
+        LNum lam[2][ix_slots], lrc[2][ix_slots];
+        recon_both(cell, eps, u, lam);
+        recon_both(rc, ceps, u, lrc);
+        Mix M[2];
+        for (int s = 0; s < 2; ++s) {
+            const int up = ups[s], dn = ups[1 - s];
+            Mix& R = M[s];
+            const LNum rup = rc.v[up];
+            // Whether slot m holds a positive carrier: f(yes) where it does.
+            auto when = [&](int m, const LNum& yes, const LNum& no) {
+                if (m < g.slot_lo || m > g.slot_hi) return no;
+                if (m == up) return yes;
+                return ad::select(-rc.v[m], no, yes);
+            };
+            LNum sc[ix_slots];
+            for (int m = 0; m < ix_slots; ++m)
+                sc[m] = m < g.slot_lo || m > g.slot_hi ? LNum(0)
+                                                       : ad::select(-rc.v[m], LNum(0), cell.v[m] / rc.v[m] + LNum(0));
+            // ratio_bounds() of slot j over the cells with a positive carrier.
+            auto bounds = [&](int j, LNum& lo, LNum& hi) {
+                constexpr Real big = 1e300;
+                if (g.ratio == RatioGlobal) {
+                    lo = when(j, LNum(g.ratio_lo), LNum(-big));
+                    hi = when(j, LNum(g.ratio_hi), LNum(big));
+                    return;
+                }
+                LNum mn = sc[j], mx = sc[j];
+                for (int m = j - 1; m <= j + 1; m += 2) {
+                    mn = when(m, ad::min(mn, sc[m]), mn);
+                    mx = when(m, ad::max(mx, sc[m]), mx);
+                }
+                if (g.ratio == RatioRelaxed) {
+                    LNum dd(0);
+                    for (int k = j - 1; k <= j + 1; ++k) {
+                        const LNum cand = ad::max(dd, ad::abs(sc[k - 1] - LNum(2) * sc[k] + sc[k + 1]));
+                        dd = when(k - 1, when(k, when(k + 1, cand, dd), dd), dd);
+                    }
+                    mn -= LNum(g.ratio_relax) * dd;
+                    mx += LNum(g.ratio_relax) * dd;
+                }
+                lo = when(j, ad::max(mn, LNum(g.ratio_lo)), LNum(-big));
+                hi = when(j, ad::min(mx, LNum(g.ratio_hi)), LNum(big));
+            };
+            LNum lo_d, hi_d, lo_u, hi_u;
+            bounds(dn, lo_d, hi_d);
+            bounds(up, lo_u, hi_u);
+            const LNum su = sc[up];
+            const LNum l = ad::max(lo_d, su - LNum(g.ratio_c) * (hi_u - su));
+            const LNum h = ad::min(hi_d, su + LNum(g.ratio_c) * (su - lo_u));
+            const LNum lo = ad::min(l, su), hi = ad::max(h, su);
+            // The carrier's face value, bounded like alpha's would be.
+            LNum lr[ix_slots];
+            for (int m = 0; m < ix_slots; ++m) lr[m] = lrc[s][m];
+            const LNum thr = g.bound == BoundPositive ? positive_theta(g.kappa, rc.v, up, lr) : LNum(1);
+            const LNum f0 = dot(lr, rc);
+            blend_upwind(thr, up, lr);
+            const LNum rho_b = dot(lr, rc);
+            const LNum rho_f = ad::select(thr - LNum(1), rho_b,
+                                          ad::select(f0, LNum(Scalar(g.kappa)) * rup, LNum(0)));
+            // The target ratio, clipped toward the upwind ratio into [lo, hi].
+            LNum ls[ix_slots];
+            for (int m = 0; m < ix_slots; ++m) ls[m] = lam[s][m];
+            blend_upwind(thr, up, ls);
+            const LNum target = LNum(0) + dot(ls, cell) / rho_f;
+            const LNum th = clip_theta(su, target, lo, hi);
+            LNum mu[ix_slots];
+            for (int m = 0; m < ix_slots; ++m) mu[m] = th * ls[m] / rho_f;
+            mu[up] += (LNum(1) - th) / rup;
+            const LNum sig_free = dot(mu, cell) + LNum(0);
+            const LNum sig_full = ad::select(th - LNum(1), sig_free, ad::select(hi - target, lo, hi));
+            // No carrier at the face (rho_f <= 0): the upwind ratio.
+            LNum mu0[ix_slots];
+            for (int m = 0; m < ix_slots; ++m) mu0[m] = LNum(0);
+            mu0[up] = LNum(1) / rup;
+            const LNum sig0 = dot(mu0, cell) + LNum(0);
+            const LNum nof = -rho_f; // >= 0: no carrier at the face
+            // No carrier upwind (rc_up <= 0): nothing leaves the cell.
+            const LNum none = -rup;
+            for (int m = 0; m < ix_slots; ++m)
+                R.mu[m] = ad::select(none, LNum(0), ad::select(nof, mu0[m], mu[m]));
+            R.rho_f = ad::select(none, LNum(0), ad::select(nof, LNum(0), rho_f));
+            R.rho_up = rup;
+            R.lo = ad::select(none, LNum(0), lo);
+            R.hi = ad::select(none, LNum(0), hi);
+            R.sig = ad::select(none, LNum(0) + LNum(0), ad::select(nof, sig0, sig_full));
+        }
+        // The sign-upwind side.
+        Mix R;
+        for (int m = 0; m < ix_slots; ++m) R.mu[m] = ad::select(u, M[0].mu[m], M[1].mu[m]);
+        R.rho_f = ad::select(u, M[0].rho_f, M[1].rho_f);
+        R.rho_up = ad::select(u, M[0].rho_up, M[1].rho_up);
+        R.lo = ad::select(u, M[0].lo, M[1].lo);
+        R.hi = ad::select(u, M[0].hi, M[1].hi);
+        R.sig = ad::select(u, M[0].sig, M[1].sig);
+        // The face ratio mu . v the flux reads.
+        return std::make_pair(R, dot(R.mu, cell));
+    };
+
+    // The flux of a face with a mixing ratio (mix_face()): the carrier's
+    // flux u0 rho_f and the ratio's product correction, both clipped with
+    // the face bound, over the face ratios sigma_r = mu_r . v_r.
+    auto mixing_flux = [&](const IxDir& d, int c, const IxPlan& P, const IxTerms& T, bool split, const LNum* u) {
+        auto ucor = [split](int r) { return split ? r + 1 : r; };
+        const int nt = P.n;
+        Mix R[ix_plan_max];
+        LNum fr[ix_plan_max], sig[ix_plan_max], rho[ix_plan_max], rs[ix_plan_max];
+        for (int r = 0; r < nt; ++r) {
+            auto mf = mixing_face(d, c, P.q[r], r == 0 ? u[0] : u[ucor(r)]);
+            R[r] = mf.first;
+            fr[r] = mf.second;
+            sig[r] = R[r].sig;
+            rho[r] = R[r].rho_f;
+            rs[r] = rho[r] * sig[r];
+        }
+        LNum C[ix_plan_max][ix_plan_max];
+        C[0][0] = R[0].rho_f;
+        if (T.nt > 0) {
+            auto lu = [&](int t) {
+                LNum s = 0;
+                for (int r = 0; r < nt; ++r)
+                    if (T.Lu[t][r] != Scalar(0)) s += LNum(T.Lu[t][r]) * u[ucor(r)];
+                return s;
+            };
+            auto la = [&](int t, const LNum* x) {
+                LNum s = 0;
+                for (int r = 0; r < nt; ++r)
+                    if (T.La[t][r] != Scalar(0)) s += LNum(T.La[t][r]) * x[r];
+                return s;
+            };
+            const LNum u0 = u[0];
+            LNum pr = 0;
+            for (int t = 0; t < T.nt; ++t) pr += LNum(T.c[t]) * lu(t) * la(t, rho);
+            LNum thr = 1;
+            LNum F = u0 * R[0].rho_f + pr;
+            if (g.bound == BoundPositive) {
+                const LNum top = LNum(Scalar(g.kappa)) * ad::max(R[0].rho_up, LNum(0));
+                const LNum target = R[0].rho_f + pr / u0;
+                const LNum th = clip_theta(R[0].rho_f, target, LNum(0), top);
+                // Clipped, the carrier's effective face value is the bound itself.
+                const LNum Fc = ad::select(th - LNum(1), F, ad::select(target, u0 * top, LNum(0)));
+                const LNum th0 = ad::select(-ad::abs(pr), LNum(1), LNum(0));
+                const LNum zero_u = -ad::abs(u0); // >= 0 where u0 == 0
+                thr = ad::select(zero_u, th0, th);
+                F = ad::select(zero_u, th0 * pr, Fc);
+            }
+            LNum ps = 0;
+            for (int t = 0; t < T.nt; ++t) ps += LNum(T.c[t]) * lu(t) * (la(t, rs) - sig[0] * la(t, rho));
+            // ths: the clip of the ratio's correction (F != 0 and a positive upwind carrier), else 1 where
+            // there is nothing to correct and 0 otherwise.
+            const LNum none = ad::select(-ad::abs(ps), LNum(1), LNum(0));
+            const LNum clip = clip_theta(sig[0], sig[0] + ps / F, R[0].lo, R[0].hi);
+            const LNum ths = ad::select(-ad::abs(F), none, ad::select(-R[0].rho_up, none, clip));
+            for (int t = 0; t < T.nt; ++t) {
+                const LNum lr = la(t, rho);
+                const LNum k0 = (thr - ths) * LNum(T.c[t]);
+                const LNum ks = ths * LNum(T.c[t]);
+                for (int q = 0; q < nt; ++q) {
+                    if (T.Lu[t][q] == Scalar(0)) continue;
+                    C[ucor(q)][0] += k0 * LNum(T.Lu[t][q]) * lr;
+                    for (int r = 0; r < nt; ++r)
+                        if (T.La[t][r] != Scalar(0)) C[ucor(q)][r] += ks * LNum(T.Lu[t][q] * T.La[t][r]) * rho[r];
+                }
+            }
+        }
+        LNum val = 0;
+        for (int r = 0; r < nt; ++r) {
+            LNum coef = 0;
+            for (int q = 0; q < P.nu; ++q) coef += C[q][r] * u[q];
+            if (coef.is(0)) continue;
+            val += coef * fr[r];
+        }
+        return val;
     };
 
     for (const auto& gr : groups_) {
@@ -9142,24 +9428,60 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
                 auto ucor = [split](int r) { return split ? r + 1 : r; };
                 LNum u[ix_plan_max];
                 for (int qv = 0; qv < P.nu; ++qv) u[qv] = velocity_at(d, P.uq[qv], P.uo[qv]);
-                for (int a = 0; a < P.nu; ++a)
-                    for (int r = 0; r < P.n; ++r) P.C[a][r] = 0;
-                P.C[0][0] = 1;
+                if (mix) {
+                    acc += LNum(d.sign) * LNum::of(p.read(cmt, gr.dst_axes, 0)) * mixing_flux(d, c, P, T, split, u);
+                    continue;
+                }
+                // The face values of the targets (lam . v) and their upwind densities.
+                LNum fv[ix_plan_max], aup[ix_plan_max];
+                for (int r = 0; r < P.n; ++r) fv[r] = face_value(d, c, P.q[r], r == 0 ? u[0] : u[ucor(r)], aup[r]);
+                // The face bound's clip theta of the product correction (make_plan()).
+                LNum th = 1;
+                if (bounded && T.nt > 0) {
+                    LNum a[ix_plan_max];
+                    for (int r = 0; r < P.n; ++r) {
+                        // A value at a bound to round-off is that bound.
+                        const LNum tol = LNum(1e-13) * aup[r], top = LNum(Scalar(g.kappa)) * aup[r];
+                        const LNum snapped = ad::select(tol - ad::abs(fv[r]), LNum(0),
+                                                        ad::select(tol * LNum(Scalar(g.kappa)) - ad::abs(fv[r] - top),
+                                                                   top, fv[r]));
+                        a[r] = ad::select(-aup[r], fv[r], snapped);
+                    }
+                    auto lu = [&](int t) {
+                        LNum s = 0;
+                        for (int r = 0; r < P.n; ++r)
+                            if (T.Lu[t][r] != Scalar(0)) s += LNum(T.Lu[t][r]) * u[ucor(r)];
+                        return s;
+                    };
+                    auto la = [&](int t) {
+                        LNum s = 0;
+                        for (int r = 0; r < P.n; ++r)
+                            if (T.La[t][r] != Scalar(0)) s += LNum(T.La[t][r]) * a[r];
+                        return s;
+                    };
+                    LNum corr = 0;
+                    for (int t = 0; t < T.nt; ++t) corr += LNum(T.c[t]) * lu(t) * la(t);
+                    const LNum u0 = u[0];
+                    const LNum hi = LNum(Scalar(g.kappa)) * ad::max(aup[0], LNum(0));
+                    th = ad::select(-ad::abs(u0), ad::select(-ad::abs(corr), LNum(1), LNum(0)),
+                                    clip_theta(a[0], a[0] + corr / u0, LNum(0), hi));
+                }
+                LNum C[ix_plan_max][ix_plan_max];
+                C[0][0] = 1;
                 for (int t = 0; t < T.nt; ++t) {
-                    const Scalar k = Scalar(1) * T.c[t];
+                    const LNum k = th * LNum(T.c[t]);
                     for (int q = 0; q < P.n; ++q) {
                         if (T.Lu[t][q] == Scalar(0)) continue;
                         for (int r = 0; r < P.n; ++r)
-                            if (T.La[t][r] != Scalar(0)) P.C[ucor(q)][r] += k * T.Lu[t][q] * T.La[t][r];
+                            if (T.La[t][r] != Scalar(0)) C[ucor(q)][r] += k * LNum(T.Lu[t][q]) * LNum(T.La[t][r]);
                     }
                 }
                 LNum val = 0;
                 for (int r = 0; r < P.n; ++r) {
                     LNum coef = 0;
-                    for (int q = 0; q < P.nu; ++q) coef += LNum(P.C[q][r]) * u[q];
+                    for (int q = 0; q < P.nu; ++q) coef += C[q][r] * u[q];
                     if (coef.is(0)) continue;
-                    const LNum& ur = r == 0 ? u[0] : u[ucor(r)];
-                    val += coef * face_value(d, c, P.q[r], ur);
+                    val += coef * fv[r];
                 }
                 const LNum tm = LNum::of(p.read(cmt, gr.dst_axes, 0));
                 acc += LNum(d.sign) * tm * val;

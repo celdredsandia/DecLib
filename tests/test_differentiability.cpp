@@ -179,13 +179,18 @@ TEST(Differentiability, InteriorProducts)
     for (const char* s : {"teno:5:eps=1e-6", "limited:mc", "weno:5:z:bvd:eps=1e-6"})
         EXPECT_EQ(InteriorProduct::create(XS, V, spec_scheme(s))->differentiability(1), Q::Piecewise) << s;
     // An epsilon scaled by the domain mean: its chain rule for the smooth rules (n-forms), held fixed (not the
-    // derivative of a branch) for the limited ones, which read it in their WENO5 fallback.
+    // derivative of a branch) for MP5 and PPM where they read it, in their WENO5 fallback next to walls; on
+    // periodic axes the fallback never runs.
     EXPECT_EQ(InteriorProduct::create(XS, V, spec_scheme("weno5"))->differentiability(1), Q::Exact);
     EXPECT_EQ(InteriorProduct::create(XS, M->space(1, Orientation::Straight), spec_scheme("weno5"))->differentiability(1),
               Q::Approximate);
+    const auto Mw = grid(n, false, 4);
+    const auto XSw = Mw->space(n - 1, Orientation::Twisted);
+    const auto Vw = Mw->space(n, Orientation::Twisted);
     for (const char* s : {"mp5", "ppm"}) {
-        EXPECT_EQ(InteriorProduct::create(XS, V, spec_scheme(s))->differentiability(1), Q::Approximate) << s;
-        EXPECT_EQ(InteriorProduct::create(XS, V, spec_scheme(s, true))->differentiability(1), Q::Piecewise) << s;
+        EXPECT_EQ(InteriorProduct::create(XS, V, spec_scheme(s))->differentiability(1), Q::Piecewise) << s;
+        EXPECT_EQ(InteriorProduct::create(XSw, Vw, spec_scheme(s))->differentiability(1), Q::Approximate) << s;
+        EXPECT_EQ(InteriorProduct::create(XSw, Vw, spec_scheme(s, true))->differentiability(1), Q::Piecewise) << s;
     }
     ExtrusionScheme::Options bounded;
     test::apply_recon_spec("weno:5:z:eps=1e-6", bounded);

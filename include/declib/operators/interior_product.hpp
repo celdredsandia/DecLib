@@ -1360,8 +1360,9 @@ public:
      * @brief True when derivative_in_form() is the exact derivative of the smooth schemes or the derivative
      *        of the active branch of the piecewise-smooth ones (Linearization::Piecewise): no face bound with
      *        a reference state on a block stencil, no bounded ratio reference, no mixing ratio with velocity
-     *        order 6 and no face bound on pencils, and no epsilon of EpsilonScale::DomainMean (the WENO3 and WENO5 presets, and MP5 and PPM, whose fallback next to
-     *        walls and irregular cells reads it, unless ReconstructionOptions::epsilon_scale is Fixed).
+     *        order 6 and no face bound on pencils, and no epsilon of EpsilonScale::DomainMean (the WENO3 and WENO5 presets, and MP5 and PPM on grids with walls or
+     *        irregular cells, whose WENO5 fallback there reads it, unless ReconstructionOptions::epsilon_scale is
+     *        Fixed). On periodic axes of regular cells MP5 and PPM never read the epsilon.
      */
     [[nodiscard]] bool has_piecewise_jacobian_right() const noexcept override;
     /// @brief exact_jacobian_right() where there is one, else derivative_in_form(X, alpha).

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -23,10 +24,14 @@ namespace {
 // A floating-point literal that reads back exactly.
 std::string literal(Scalar v)
 {
+    const double x = static_cast<double>(PetscRealPart(v));
+    // The infinite bounds of an interval (the global bounds of a mixing ratio by default).
+    if (std::isinf(x)) return x > 0 ? "Scalar(__builtin_huge_val())" : "Scalar(-__builtin_huge_val())";
+    if (std::isnan(x)) return "Scalar(__builtin_nan(\"\"))";
     char buf[64];
-    const auto r = std::to_chars(buf, buf + sizeof buf, static_cast<double>(PetscRealPart(v)));
+    const auto r = std::to_chars(buf, buf + sizeof buf, x);
     std::string s(buf, r.ptr);
-    if (s.find_first_of(".eEn") == std::string::npos) s += ".0"; // not an integer literal (nan/inf are not expected)
+    if (s.find_first_of(".eE") == std::string::npos) s += ".0"; // not an integer literal
     return "Scalar(" + s + ")";
 }
 

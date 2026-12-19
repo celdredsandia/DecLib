@@ -419,13 +419,37 @@ Progress (section M):
   kernels' branches, which stay as they were); minmod of 3 or 4 arguments
   is a chain of two-argument ones; the MP clip after a family member
   selects slot weights; THINC's ratios and the BVD choice are selects.
-  MP5 and PPM nodes report approximate derivatives (frozen branches), so
-  their derivative graphs stay node by node although the statements have
-  piecewise derivatives (reporting Piecewise for lowered nodes is for the
-  audit, step 8). Measured (`results-step5b.txt`): MC 13.6 -> 1.0 ms,
+  MP5 and PPM nodes reported approximate derivatives, so their derivative
+  graphs stayed node by node (fixed in the second part). Measured (`results-step5b.txt`): MC 13.6 -> 1.0 ms,
   MP5 14.3 -> 2.9 ms, PPM 15.1 -> 2.2 ms; the MC adjoint 60 -> 3 ms.
   Tests: the IR and kernel extrusion tests with ten more schemes,
   `test_compiled_limited_extrusions`.
+- 5b split again (2026-12-18): face bounds and mixing ratios second,
+  reference states third (they compose two passes and read the reference's
+  face values, which `ReferenceFaces` recomputes when the reference
+  changes).
+- 5b, second part: `FaceBound::Positive` (the blend toward the upwind
+  cell, the clip of the product correction, values within round-off of a
+  bound snapped to it) and `MixingRatio` with every `RatioBounds` (the
+  carrier a coefficient field, its face value bounded, the ratio interval
+  over the cells with carrier, the clip of the face ratio and of the
+  product correction as `mix_face` clips them, the carrier's domain-mean
+  epsilon a second reduction). Infinite constants (the default global
+  ratio bounds) are emitted as `__builtin_huge_val()`. MP5 and PPM: their
+  node derivatives were approximate only because their WENO5 fallback
+  next to walls and irregular cells reads the domain-mean epsilon, held
+  fixed by the derivative; on periodic axes of regular cells the fallback
+  never runs (`InteriorKernel::reads_epsilon()`), so they now report
+  Piecewise there and their tangents, adjoints and Jacobian assembly
+  compile (Chris asked, 2026-12-18; near walls with the walls in 5d).
+  Tests: `IR.MixingRatioExtrusionsMatchTheNodeByNodeEvaluation`,
+  `Kernels.MixingRatioExtrusionsRunGeneratedKernels`, bound cases in the
+  extrusion tests, `test_compiled_bounded_extrusions`. Measured
+  (`results-step5b.txt`, FINDINGS): evaluation 5 to 16 times faster
+  (bounded WENO-Z5 14.9 -> 0.92 ms, mixing ratio 23.7 -> 4.2 ms),
+  tangents 12 to 30 times, Jacobian assembly 4 to 21 times; the gather
+  adjoints of these wide expressions cost 30 to 266 evaluations (buffering,
+  step 6).
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

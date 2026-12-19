@@ -1094,6 +1094,24 @@ TEST(Kernels, ExtrusionsRunGeneratedKernels)
         w.recon.bvd = true;
         cases.push_back({"weno-z5 bvd", w});
     }
+    {
+        // FaceBound::Positive: the bound's blend and the clip of the product
+        // correction as branches.
+        ExtrusionOptions w;
+        w.reconstruction = Reconstruction::WENO;
+        w.recon.order = 5;
+        w.recon.weights = WenoWeights::Z;
+        w.recon.epsilon_scale = EpsilonScale::Fixed;
+        w.velocity_order = 4;
+        w.bound = FaceBound::Positive;
+        cases.push_back({"weno-z5 positive", w});
+        ExtrusionOptions l;
+        l.reconstruction = Reconstruction::Limited;
+        l.bound = FaceBound::Positive;
+        l.upwind_switch = UpwindSwitch::Tanh;
+        l.switch_width = 0.3;
+        cases.push_back({"mc positive tanh", l});
+    }
     // Five ghost layers: the gather-form adjoint reads up to twice the
     // forward reach, five cells for WENO-Z5 with sixth-order velocities and
     // for TENO6 (with four the adjoint step stays node by node).
@@ -1171,6 +1189,92 @@ TEST(Kernels, ExtrusionsRunGeneratedKernels)
                 MatDestroy(&A);
                 MatDestroy(&B);
             }
+        }
+    }
+}
+
+TEST(Kernels, MixingRatioExtrusionsRunGeneratedKernels)
+{
+    // i_X alpha with alpha carried as a mixing ratio of a carrier rho (a
+    // coefficient field of the kernels; a few cells without carrier) as
+    // generated kernels: the carrier's face value, the ratio interval, the
+    // clips of the face ratio and of the product correction as branches, the
+    // carrier's domain-mean epsilon a reduce kernel. Then the tangent and
+    // adjoint operators against the node's derivatives where these are of the
+    // active branch, and the generated assembly of the Jacobian in alpha.
+    struct Case {
+        std::string name;
+        ExtrusionOptions o;
+        Real lower = -std::numeric_limits<Real>::infinity(), upper = std::numeric_limits<Real>::infinity();
+    };
+    std::vector<Case> cases;
+    {
+        ExtrusionOptions w;
+        w.reconstruction = Reconstruction::WENO;
+        w.recon.order = 5;
+        w.recon.weights = WenoWeights::Z;
+        w.recon.epsilon_scale = EpsilonScale::Fixed;
+        w.velocity_order = 4;
+        w.bound = FaceBound::Positive;
+        cases.push_back({"weno-z5 positive local", w});
+        ExtrusionOptions l;
+        l.reconstruction = Reconstruction::Limited;
+        l.ratio_bounds = RatioBounds::Relaxed;
+        cases.push_back({"mc relaxed", l, -2.0, 2.0});
+        ExtrusionOptions d;
+        d.reconstruction = Reconstruction::WENO5;
+        d.ratio_bounds = RatioBounds::Global;
+        cases.push_back({"weno5 global", d, -1.0, 1.5});
+    }
+    for (int n = 1; n <= 2; ++n) {
+        const PetscInt N = n == 1 ? 24 : 10;
+        const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {true, true, true},
+                                               GridMapping::straight_on_primal(), 5);
+        const auto XS = M->space(n - 1, Orientation::Twisted);
+        const auto V = M->space(n, Orientation::Twisted);
+        const Form X = argument_form(XS, 0.4), a = argument_form(V, 0.2);
+        const Form dX = test::random_form(XS), da = test::random_form(V);
+        // The carrier: dofs in [-0.2, 1.8] times the measures.
+        Form rho = test::random_form(V);
+        VecShift(rho.global_vec(), 0.8);
+        VecPointwiseMult(rho.global_vec(), rho.global_vec(), pointwise::cell_measures(V).global_vec());
+        for (const auto& c : cases) {
+            const std::string what = std::to_string(n) + "D, " + c.name;
+            const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::create(c.o),
+                                                   MixingRatio{&rho, c.lower, c.upper});
+            const Expr x = Expr::argument(XS, "X"), e = Expr::argument(V, "a");
+            const std::vector<Expr> ys{(*I)(x, e)};
+            const auto C = compiled(ys, {x, e}, "mixing");
+            const auto R = per_node(ys, {x, e}, "mixing");
+            const ir::Program pc = ir::lower(*C, false);
+            EXPECT_EQ(pc.opaque_steps(), 0) << what << "\n" << pc.print();
+            expect_same(C, R, {&X, &a}, static_cast<int>(pc.steps().size()), what);
+            if (R->derivative_quality(1) != DerivativeQuality::Exact &&
+                R->derivative_quality(1) != DerivativeQuality::Piecewise)
+                continue;
+            const Form w = test::random_form(I->range());
+            const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
+                {C->tangent_operator({}, Linearization::Piecewise), R->tangent_operator({}, Linearization::Piecewise)},
+                {C->adjoint_operator({}, Linearization::Piecewise), R->adjoint_operator({}, Linearization::Piecewise)}};
+            const std::vector<std::vector<const Form*>> dargs{{&X, &a, &dX, &da}, {&X, &a, &w}};
+            for (std::size_t i = 0; i < pairs.size(); ++i) {
+                const auto& [Cd, Rd] = pairs[i];
+                const ir::Program pd = ir::lower(*Cd, false);
+                EXPECT_EQ(pd.opaque_steps(), 0) << what << "\n" << pd.print();
+                expect_same(Cd, Rd, dargs[i], static_cast<int>(pd.steps().size()),
+                            what + (i ? ", adjoint" : ", tangent"));
+            }
+            if (c.o.reconstruction == Reconstruction::WENO5) continue; // a reduction: the products' assembly
+            const Expr xc = Expr::constant(X.copy(), "X0");
+            const auto CJ = compiled({(*I)(xc, e)}, {e}, "mixing in the form");
+            const auto RJ = per_node({(*I)(xc, e)}, {e}, "mixing in the form");
+            const long before = ir::generated_assemblies();
+            Mat A = CJ->jacobian(a, Linearization::Piecewise)->assemble(MATAIJ);
+            EXPECT_EQ(ir::generated_assemblies() - before, 1) << what << ", Jacobian";
+            Mat B = RJ->jacobian(a, Linearization::Piecewise)->assemble(MATAIJ);
+            expect_same_matrix(A, B, what + ", Jacobian");
+            MatDestroy(&A);
+            MatDestroy(&B);
         }
     }
 }

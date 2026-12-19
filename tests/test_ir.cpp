@@ -828,6 +828,26 @@ std::vector<std::pair<std::string, ExtrusionOptions>> limited_extrusions()
         l.switch_width = 0.3;
         add("mc bvd tanh", l);
     }
+    // FaceBound::Positive (step 5b, second part): the face values blended
+    // toward the upwind cell, and the clip of the product correction.
+    for (const int vo : {2, 4}) {
+        ExtrusionOptions o;
+        o.reconstruction = Reconstruction::WENO5;
+        o.velocity_order = vo;
+        o.bound = FaceBound::Positive;
+        add("weno5 positive u" + std::to_string(vo), o);
+        o.reconstruction = Reconstruction::Limited;
+        o.bound_kappa = 1.5;
+        add("mc positive kappa u" + std::to_string(vo), o);
+    }
+    {
+        ExtrusionOptions o;
+        o.reconstruction = Reconstruction::WENO5;
+        o.bound = FaceBound::Positive;
+        o.upwind_switch = UpwindSwitch::Tanh;
+        o.switch_width = 0.3;
+        add("weno5 positive tanh", o);
+    }
     return s;
 }
 
@@ -878,6 +898,86 @@ TEST(IR, ExtrusionsMatchTheNodeByNodeEvaluation)
             std::vector<const Form*> x{&X};
             for (const auto& f : forms) x.push_back(&f);
             expect_equivalent(G, x, 0, std::to_string(n) + "D, " + name);
+        }
+    }
+}
+
+namespace {
+
+// The mixing-ratio extrusions (step 5b, second part): alpha / rho limited
+// into the ratio bounds of RatioBounds, with or without the face bound on the
+// carrier, by name, with the global bounds of the MixingRatio.
+struct MixingCase {
+    std::string name;
+    ExtrusionOptions o;
+    Real lower = -std::numeric_limits<Real>::infinity(), upper = std::numeric_limits<Real>::infinity();
+};
+
+std::vector<MixingCase> mixing_extrusions()
+{
+    std::vector<MixingCase> s;
+    for (const int vo : {2, 4}) {
+        ExtrusionOptions o;
+        o.reconstruction = Reconstruction::WENO5;
+        o.velocity_order = vo;
+        s.push_back({"weno5 local u" + std::to_string(vo), o});
+        o.ratio_bounds = RatioBounds::Global;
+        s.push_back({"weno5 global u" + std::to_string(vo), o, -1.0, 1.5});
+        o.ratio_bounds = RatioBounds::Relaxed;
+        o.bound = FaceBound::Positive;
+        s.push_back({"weno5 positive relaxed u" + std::to_string(vo), o, -2.0, 2.0});
+        o.reconstruction = Reconstruction::Limited;
+        o.ratio_bounds = RatioBounds::Local;
+        o.bound_kappa = 1.5;
+        s.push_back({"mc positive kappa local u" + std::to_string(vo), o});
+    }
+    {
+        ExtrusionOptions o;
+        o.reconstruction = Reconstruction::WENO;
+        o.recon.order = 5;
+        o.recon.weights = WenoWeights::Z;
+        o.recon.epsilon_scale = EpsilonScale::Fixed;
+        o.bound = FaceBound::Positive;
+        o.upwind_switch = UpwindSwitch::Tanh;
+        o.switch_width = 0.3;
+        s.push_back({"weno5z positive tanh", o});
+        ExtrusionOptions u;
+        u.reconstruction = Reconstruction::Upwind;
+        u.velocity_order = 4;
+        s.push_back({"upwind local u4", u});
+    }
+    return s;
+}
+
+// A carrier density with a few nonpositive cells (dofs in [-0.2, 1.8] times
+// the measures), so that the branches without a carrier are taken too.
+Form carrier_form(const SpacePtr& V)
+{
+    Form x = test::random_form(V);
+    VecShift(x.global_vec(), 0.8);
+    VecPointwiseMult(x.global_vec(), x.global_vec(), pointwise::cell_measures(V).global_vec());
+    return x;
+}
+
+} // namespace
+
+TEST(IR, MixingRatioExtrusionsMatchTheNodeByNodeEvaluation)
+{
+    // i_X alpha with alpha carried as a mixing ratio of rho (twisted
+    // n-forms): the carrier's face value (bounded like alpha's), the ratio
+    // interval of every RatioBounds, the clip of the face ratio and of the
+    // product correction, as selections; rho a coefficient field.
+    for (int n = 1; n <= 3; ++n) {
+        const auto M = extrusion_grid(n);
+        const auto XS = M->space(n - 1, Orientation::Twisted);
+        const auto V = M->space(n, Orientation::Twisted);
+        const Form X = argument_form(XS, 0.4), a = argument_form(V, 0.2), rho = carrier_form(V);
+        for (const auto& mc : mixing_extrusions()) {
+            const auto scheme = ExtrusionScheme::create(mc.o);
+            const auto I = InteriorProduct::create(XS, V, scheme, MixingRatio{&rho, mc.lower, mc.upper});
+            const Expr x = Expr::argument(XS, "X"), y = Expr::argument(V, "a");
+            const auto G = ComposedOperator::create({(*I)(x, y)}, {x, y}, "mixing");
+            expect_equivalent(G, {&X, &a}, 0, std::to_string(n) + "D, " + mc.name);
         }
     }
 }
