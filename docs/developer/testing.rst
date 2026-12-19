@@ -67,10 +67,12 @@ cores, so entries running side by side would share them.
    side, the TRiSK R and W (both weights), Phi and the mass flux frozen on
    either side and the kinetic energy (diagonal and Galerkin stars), the
    TRiSK Q frozen on the flux, linearized in the potential vorticity, its
-   APVM velocity derivative and its (approximate) Jacobian for every edge
-   reconstruction and wall rule, the derivatives of the graph nodes
+   exact Jacobian in the potential vorticity (the WENO weights
+   differentiated), its APVM velocity derivative and its approximate
+   Jacobian for every edge reconstruction and wall rule, the derivatives of the graph nodes
    ``TriskQ::node()`` and ``MassFluxRatio::node()`` (both parts) in every
-   input, the mass derivative with a straight form, every interior
+   input, the mass derivative and the exact mass derivative (twisted and
+   straight forms), every interior
    product scheme frozen on either side and linearized, the exact velocity
    Jacobian under a tanh switch (upwind and WENO5-Z at velocity order 4), the limited
    (positive and mixing-ratio) linearizations, the active-branch derivatives
@@ -933,7 +935,11 @@ cores, so entries running side by side would share them.
    kinetic energy and the mass flux with the combinatorial, metric and
    blended schemes) on periodic, walled and mapped 2D grids with both
    mappings, with no opaque step, and the density-weighted velocity
-   (lowered on the periodic grids, opaque with walls). Forms scaled by
+   (lowered on the periodic grids, opaque with walls). The TRiSK PV flux
+   (every scheme and edge reconstruction, operator and node, every wall
+   rule; only ``LoopMean`` stays opaque) and the mass flux ratio (every
+   depth reconstruction, operator and node, both parts) on periodic,
+   channel and box grids with both mappings. Forms scaled by
    pairs, inner products, integrals, sums, maxima, minima, the numbers of a
    GlobalSpace and their arithmetic, for every degree and orientation in
    1D–3D on grids of every kind, with no opaque step. Extrusion interior
@@ -1072,7 +1078,12 @@ cores, so entries running side by side would share them.
    :math:`K(u) + \mathrm{Phi}(u, F(h, u))` with their tangent and adjoint
    operators compiled, the Jacobians of :math:`K` and of
    :math:`u \mapsto F(h_0, u)` and the matrices of R and W assembled by
-   generated kernels. Scalings by reductions in 1D–3D, periodic and
+   generated kernels. The TRiSK PV flux node (APVM and WENO edge values,
+   energy-conserving and plain coefficients) and the mass flux ratio node
+   (upwind and WENO depths, both parts), periodic and in a box with both
+   mappings: forward, tangent and adjoint operators with every step a
+   kernel, and the Jacobians in the potential vorticity and in the mass
+   assembled by generated kernels. Scalings by reductions in 1D–3D, periodic and
    bounded (reduce kernels summed over the ranks), and their tangent and
    adjoint operators with every step compiled; the tangent of a maximum of
    the differentiated form stays the node's own. Extrusions on periodic
@@ -1302,9 +1313,12 @@ cores, so entries running side by side would share them.
    the TRiSK graph nodes ``TriskQ::node()`` (centered, APVM and WENO edge
    values) and ``MassFluxRatio::node()`` (centered, upwind and WENO depths,
    flux and gradient parts): their values against the operators they wrap,
-   the qualities, the derivatives in every input against Taylor remainders
-   and their transposes, the approximate derivatives against
-   ``linearization()`` and ``mass_derivative()``, second derivatives, and
+   the qualities (exact in the potential vorticity and the mass for every
+   reconstruction), the derivatives in every input against Taylor remainders
+   and their transposes, the exact derivatives against
+   ``exact_jacobian_left()`` and ``exact_mass_derivative()``, the
+   approximate ones (frozen WENO weights) against ``linearization()`` and
+   ``mass_derivative()``, second derivatives, and
    ``check_adjoint`` of a graph, on 2D periodic and bounded grids, both
    mappings.
 ``test_boundary_nodes.cpp``
@@ -1854,7 +1868,9 @@ gradient and Hessian action of a compiled functional, and the limited,
 bounded, mixing-ratio, reference-state and block extrusions, the
 limiters on blocks, the frozen extrusion node, the Lie derivatives
 (also with the adjoint fiber term, and the skew form) and the extrusion at
-walls with exterior values, with their tangents).
+walls with exterior values, with their tangents, and the TRiSK PV flux
+with WENO edge values and the mass flux ratio with WENO depths, with
+their tangent and adjoint operators).
 
 ``python/tests/test_differentiability.py`` checks derivative qualities of
 graphs, pointwise maps, functionals, interior products and Lie
@@ -1863,8 +1879,10 @@ the two transposes), the ``Piecewise`` kind (Taylor test, Jacobians as nodes,
 ``check_adjoint``), the derivative operators with ``check_adjoint`` and
 ``check_second_derivative``, second derivatives of pointwise nodes, of
 Python ``NonlinearOperator`` subclasses and of Python ``NaryOperator``
-nodes (with their own and with the default second derivatives), and
-Hessian actions with Riesz representatives through the Python interface.
+nodes (with their own and with the default second derivatives), the
+TRiSK graph nodes (and Taylor tests of the exact WENO derivatives in the
+potential vorticity and the mass), and Hessian actions with Riesz
+representatives through the Python interface.
 
 ``python/tests/test_skew.py`` checks :class:`~declib.operators.SkewLieDerivative`
 through the Python interface: on periodic grids it is

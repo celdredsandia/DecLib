@@ -1,0 +1,27 @@
+# Derivative benchmark, the TRiSK PV flux and mass flux ratio after step 5e (first part, stencil DSL)
+# Release build, one thread, one rank, development container, 2026-12-19.
+# benchmarks/derivative_benchmark -part ops -dim 2 -N 128 -reps 20 -only "PV flux"
+# benchmarks/derivative_benchmark -part ops -dim 2 -N 128 -reps 20 -only "mass-flux ratio"
+# (periodic, stencil width 3; the derivative columns are multiples of each row's own evaluation time).
+# PV flux Q: TriskQ::node (q, F, u) with energy-conserving coefficients and APVM or WENO5 edge values.
+# mass-flux ratio: MassFluxRatio::node (h, F, G), flux part, WENO5 depths. All inputs in [0.5, 1.5]
+# (one upwind side everywhere). The node of the ratio keeps r while h and F do not change, so its
+# evaluation row (0.039 ms) is r * G alone; its tangent (16 evaluations, 0.63 ms) recomputes r and is
+# the fair comparison for the compiled evaluation (0.60 ms), which computes r every time.
+# asm adjJ: the Jacobian of the adjoint graph; not generated for these nodes (column by column).
+derivative benchmark: 2D, N = 128, 1 ranks, 20 reps
+
+Operators (times of derivatives as multiples of one evaluation)
+graph                              eval order 1   order 2    apply ms     tan     adj     soa     jvp     vjp  build ms    asm J  asm J ms asm adjJ
+
+PV flux Q (TRiSK, APVM)            node piecewise approx        6.790    0.47    0.38    0.20    3.77    3.69      66.7  10397.1  70596.67  10860.0
+PV flux Q (TRiSK, APVM)            comp piecewise approx        1.095    2.31    3.66    1.36    2.41    3.83    8740.6     90.9     99.60  66786.1
+PV flux Q (TRiSK, WENO5)           node piecewise approx        3.336    0.45    0.34    0.34    5.72    5.38      45.6   5852.3  19525.46   5946.2
+PV flux Q (TRiSK, WENO5)           comp piecewise approx        2.272    2.64    1.41    0.51    2.68    1.44    9019.2     33.9     77.11   8703.9
+derivative benchmark: 2D, N = 128, 1 ranks, 20 reps
+
+Operators (times of derivatives as multiples of one evaluation)
+graph                              eval order 1   order 2    apply ms     tan     adj     soa     jvp     vjp  build ms    asm J  asm J ms asm adjJ
+
+mass-flux ratio (TRiSK, WENO5)     node piecewise approx        0.039   16.14   16.19   16.87   17.14   18.21      24.3 219041.9   8553.71 224634.5
+mass-flux ratio (TRiSK, WENO5)     comp piecewise approx        0.602    2.12    1.97    1.00    1.91    1.84    4686.6     44.5     26.79  14701.6

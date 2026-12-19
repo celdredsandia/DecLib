@@ -320,6 +320,36 @@ def test_trisk_nodes():
     check_linear(md)
     with pytest.raises(TypeError):
         dl.MassFluxRatio.node(eh, eF, eG, part="other")
+    # The exact derivatives with WENO (the weights differentiated): a Taylor
+    # test along a direction of the mass or the PV.
+    Rw = dl.MassFluxRatio(h, F, reconstruction=dl.DepthReconstruction.WENO)
+    Qw = dl.TriskQ(T1, edge=dl.QEdgeReconstruction.WENO, velocity=u)
+    dh, dq = random_form(T2, 12), random_form(T0, 13)
+    dh.vec.pointwiseMult(dh.vec, dl.trisk_cell_measures(T2).vec)
+    em = Rw.exact_mass_derivative(F)
+    check_linear(em)
+    check_linear(Qw.exact_jacobian_left(q, F))
+    r0, rq = Rw(F), Qw(q, F)
+
+    def taylor(value, slope, x, dx):
+        errs = []
+        for k in range(4):
+            eps = 1e-3 / 2 ** k
+            xe = x.copy()
+            xe.vec.axpy(eps, dx.vec)
+            e = value(xe)
+            e.vec.axpy(-1.0, value(x).vec)
+            e.vec.axpy(-eps, slope.vec)
+            errs.append(e.norm("max"))
+        return errs
+
+    def mass_value(he):
+        return dl.MassFluxRatio(he, F, reconstruction=dl.DepthReconstruction.WENO)(F)
+
+    for errs in (taylor(mass_value, em(dh), h, dh),
+                 taylor(lambda qe: Qw(qe, F), Qw.exact_jacobian_left(q, F)(dq), q, dq)):
+        assert all(errs[i - 1] / errs[i] > 3.0 for i in range(1, len(errs))), errs
+    assert r0.norm("max") > 0 and rq.norm("max") > 0
 
 
 def test_derivative_operators_and_checks():

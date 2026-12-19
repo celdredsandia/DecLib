@@ -242,6 +242,50 @@ def test_compiled_trisk_operators():
     assert "node by node" not in text, text
 
 
+def test_compiled_trisk_q_and_mass_flux_ratio():
+    # The PV flux with WENO edge values (the upwind side a branch on the sign
+    # of the velocity, an input) and the mass flux ratio with WENO depths (both
+    # parts) run generated kernels, and so do their tangent and adjoint
+    # operators, which match the nodes' own (exact in q and h, the derivative
+    # of the active branch in u and F).
+    M = manifold(2, 12, stencil_width=6)  # six cells per rank on 4 ranks
+    T0, T1, T2 = (M.space(k, dl.Orientation.TWISTED) for k in (0, 1, 2))
+    S1 = M.space(1, dl.Orientation.STRAIGHT)
+    Q_ = dl.TriskQ(T1, edge=dl.QEdgeReconstruction.WENO, velocity=S1.zeros())  # its velocity is not read
+    weno = dl.DepthReconstruction.WENO
+    q, F, u = dl.Expr.argument(T0, "q"), dl.Expr.argument(T1, "F"), dl.Expr.argument(S1, "u")
+    h, G, Gf = dl.Expr.argument(T2, "h"), dl.Expr.argument(S1, "G"), dl.Expr.argument(T1, "Gf")
+    # The flux part reads its factor as a separate input: with node(h, F, F)
+    # the derivatives in F (one per input slot that reads it) stay node by node.
+    outs = [Q_.node(q, F, u), dl.MassFluxRatio.node(h, F, Gf, reconstruction=weno),
+            dl.MassFluxRatio.node(h, F, G, reconstruction=weno, part="gradient")]
+    args = [q, F, u, h, G, Gf]
+    C = dl.ComposedOperator(outs, args, "compiled", evaluation="compiled")
+    R = dl.ComposedOperator(outs, args, "pernode", evaluation="pernode")
+    fh = dl.trisk_cell_measures(T2)
+    noise = random_form(T2, 10)
+    noise.vec.pointwiseMult(noise.vec, fh.vec)
+    fh.vec.axpy(0.3, noise.vec)
+    x = [random_form(T0, 3), random_form(T1, 4), random_form(S1, 5), fh, random_form(S1, 6), random_form(T1, 7)]
+    a, b = C(*x), R(*x)
+    for i in range(len(outs)):
+        assert max_diff(a[i], b[i]) < 1e-12 * (1 + b[i].norm("max")), i
+    assert "node by node" not in C.explain(), C.explain()
+    piecewise = dl.Linearization.PIECEWISE
+    d = [random_form(V, 20 + i) for i, V in enumerate((T0, T1, S1, T2, S1, T1))]
+    Ct, Rt = C.tangent_operator(kind=piecewise), R.tangent_operator(kind=piecewise)
+    p, r = Ct(*x, *d), Rt(*x, *d)
+    for i in range(len(outs)):
+        assert max_diff(p[i], r[i]) < 1e-11 * (1 + r[i].norm("max")), i
+    assert "node by node" not in Ct.explain(), Ct.explain()
+    w = [random_form(S1, 30), random_form(T1, 31), random_form(S1, 32)]
+    Ca, Ra = C.adjoint_operator(kind=piecewise), R.adjoint_operator(kind=piecewise)
+    p, r = Ca(*x, *w), Ra(*x, *w)
+    for i in range(len(args)):
+        assert max_diff(p[i], r[i]) < 1e-11 * (1 + r[i].norm("max")), i
+    assert "node by node" not in Ca.explain(), Ca.explain()
+
+
 def test_compiled_scalings():
     # Forms scaled by pairs, inner products, sums, maxima and the numbers of
     # a GlobalSpace: the scalars are reductions computed by generated kernels

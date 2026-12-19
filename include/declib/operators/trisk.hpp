@@ -477,9 +477,10 @@ public:
      * values of the velocity, not its boundary values, and the boundary
      * data of \f$\tilde q\f$ and \f$\tilde F\f$ as apply() does. Derivatives:
      * - in \f$\tilde F\f$: fix_left(), exact;
-     * - in \f$\tilde q\f$: fix_right(), exact for QEdgeReconstruction::Centered and
-     *   QEdgeReconstruction::Apvm; with QEdgeReconstruction::Weno only
-     *   linearization() (Linearization::Approximate: the WENO weights frozen);
+     * - in \f$\tilde q\f$: fix_right() for QEdgeReconstruction::Centered and
+     *   QEdgeReconstruction::Apvm, exact_jacobian_left() for
+     *   QEdgeReconstruction::Weno (the WENO weights differentiated), exact;
+     *   Linearization::Approximate freezes the WENO weights (linearization());
      * - in \f$u\f$: none for Centered (not read); velocity_derivative() for
      *   Apvm, the derivative away from edges where \f$v_e = w_e = 0\f$
      *   (DerivativeQuality::Piecewise); zero for Weno, which reads only the
@@ -518,6 +519,19 @@ public:
     [[nodiscard]] OpPtr linearization(const Form& q, const Form& F) const;
     /// @brief linearization(a, b).
     [[nodiscard]] OpPtr approximate_jacobian_left(const Form& a, const Form& b) const override;
+    /// @brief True: Weno's edge values are smooth in \f$\tilde q\f$ at fixed upwind sides.
+    [[nodiscard]] bool has_exact_jacobian_left() const noexcept override { return true; }
+    /**
+     * @brief \f$\delta\tilde q \mapsto \partial_{\tilde q} (Q(\tilde q) \tilde F)\, \delta\tilde q\f$ at
+     *        @p a, with @p b as \f$\tilde F\f$: fix_right() for Centered and
+     *        Apvm; for Weno the edge stencil of the derivatives of the WENO
+     *        values (their nonlinear weights differentiated) at the upwind
+     *        sides of the velocity, with the boundary data of the direction
+     *        read as apply() reads those of \f$\tilde q\f$.
+     *
+     * Holds both forms by reference.
+     */
+    [[nodiscard]] OpPtr exact_jacobian_left(const Form& a, const Form& b) const override;
     /// @brief True: every edge reconstruction has linearization().
     [[nodiscard]] bool has_approximate_jacobian_left() const noexcept override { return true; }
     /**
@@ -546,6 +560,11 @@ public:
     [[nodiscard]] bool has_data_derivative(int) const noexcept override { return true; }
     /// @brief `trisk-q`.
     [[nodiscard]] std::string name() const override { return "trisk-q"; }
+    /// @cond INTERNAL
+    [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
+    // The statements with the velocity read from field `u` (-1: the held velocity).
+    [[nodiscard]] bool lower_with(ir::NodeBuilder& b, int u) const;
+    /// @endcond
 
 private:
     explicit TriskQ(std::shared_ptr<const detail::TriskQCore> core);
@@ -827,10 +846,11 @@ public:
      * its own, copied from inputs 0 and 1 when they change (their owned
      * values). Derivatives:
      * - in \f$G\f$: the ratio itself (or pairing_adjoint()), exact;
-     * - in \f$\tilde h\f$: mass_derivative(), exact for
-     *   DepthReconstruction::Upwind; with DepthReconstruction::Weno only with
-     *   Linearization::Approximate (the WENO weights frozen); none for
-     *   DepthReconstruction::Centered, whose ratio is 1;
+     * - in \f$\tilde h\f$: exact_mass_derivative(), exact (for
+     *   DepthReconstruction::Weno the WENO weights differentiated);
+     *   Linearization::Approximate freezes the WENO weights
+     *   (mass_derivative()); none for DepthReconstruction::Centered, whose
+     *   ratio is 1;
      * - in \f$\tilde F\f$: zero, the derivative of the active branch
      *   (the ratio reads only the signs of \f$\tilde F\f$), dropped by
      *   Linearization::Approximate.
@@ -870,8 +890,26 @@ public:
      * @throws TypeError unless @p G is a twisted or a straight 1-form of the grid.
      */
     [[nodiscard]] OpPtr mass_derivative(const Form& G) const;
+    /**
+     * @brief \f$\delta \tilde h \mapsto (\partial_{\tilde h} r\, \delta \tilde h) \odot \tilde G\f$
+     *        with the WENO weights differentiated (their nonlinear weights
+     *        are smooth in \f$\tilde h\f$): the derivative of the ratio in the mass
+     *        at fixed upwind sides, exact for every DepthReconstruction
+     *        (mass_derivative() for Centered and Upwind).
+     *
+     * @p G as for mass_derivative(). Holds @p G by reference; matrix-free,
+     * with a matrix-free transpose.
+     * @throws TypeError as mass_derivative().
+     */
+    [[nodiscard]] OpPtr exact_mass_derivative(const Form& G) const;
     /// @brief `mass-flux-ratio`.
     [[nodiscard]] std::string name() const override { return "mass-flux-ratio"; }
+    /// @cond INTERNAL
+    [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
+    // r(h, F) G as statements: h, F and G read from the fields of the
+    // program (-1: the held h or F).
+    [[nodiscard]] bool lower_with(ir::NodeBuilder& b, int h, int F, int G) const;
+    /// @endcond
 
 protected:
     [[nodiscard]] PetscObjectState cache_key() const override;

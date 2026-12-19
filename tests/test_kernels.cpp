@@ -965,6 +965,121 @@ TEST(Kernels, TriskOperatorsRunGeneratedKernels)
         }
 }
 
+TEST(Kernels, TriskPvFluxRunsGeneratedKernels)
+{
+    // Q(q; u) F (TriskQ as a node with the velocity as an input) with
+    // centered, APVM and WENO5 edge values, periodic and in a box (wall rule
+    // with the boundary data of q), both mappings: every step compiled. Then
+    // its tangent and adjoint operators, every step compiled (the WENO
+    // weights differentiated: the node's derivative in q is exact), and the
+    // Jacobian in q assembled by a generated kernel.
+    for (const bool periodic : {true, false})
+        for (const auto& m : mappings) {
+            // Six ghost layers: the gather-form adjoints read twice the forward reach.
+            const auto M = test::make_box_manifold(2, {12, 12, 1}, {1.0, 0.7, 1}, {periodic, periodic, true}, m, 6);
+            const auto S1 = M->space(1, Orientation::Straight), T1 = M->space(1, Orientation::Twisted);
+            const auto T0 = M->space(0, Orientation::Twisted);
+            const Expr q = Expr::argument(T0, "q"), F = Expr::argument(T1, "F"), u = Expr::argument(S1, "u");
+            const Form fq = argument_form(T0, 0.3), fF = argument_form(T1, 0.2), fu = argument_form(S1, 0.1);
+            const Form dq = argument_form(T0, 0.4), dF = test::random_form(T1), du = test::random_form(S1);
+            const Form w = test::random_form(S1);
+            for (const auto edge : {QEdgeReconstruction::Centered, QEdgeReconstruction::Apvm, QEdgeReconstruction::Weno}) {
+                const std::string what = std::string(periodic ? "periodic" : "box") + ", " + test::mapping_name(m) +
+                                         ", edge " + std::to_string(static_cast<int>(edge));
+                TriskQOptions o;
+                o.edge = edge;
+                const auto node = TriskQ::node(T1, o);
+                const std::vector<Expr> outs{(*node)({q, F, u})};
+                const auto C = compiled(outs, {q, F, u}, "trisk-q");
+                const auto R = per_node(outs, {q, F, u}, "trisk-q");
+                const ir::Program pc = ir::lower(*C, false);
+                EXPECT_EQ(pc.opaque_steps(), 0) << what << "\n" << pc.print();
+                expect_same(C, R, {&fq, &fF, &fu}, static_cast<int>(pc.steps().size()), what);
+                const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
+                    {C->tangent_operator({}, Linearization::Piecewise), R->tangent_operator({}, Linearization::Piecewise)},
+                    {C->adjoint_operator({}, Linearization::Piecewise), R->adjoint_operator({}, Linearization::Piecewise)}};
+                const std::vector<std::vector<const Form*>> dargs{{&fq, &fF, &fu, &dq, &dF, &du}, {&fq, &fF, &fu, &w}};
+                for (std::size_t i = 0; i < pairs.size(); ++i) {
+                    const auto& [Cd, Rd] = pairs[i];
+                    const int k = kernel_count(*Cd);
+                    EXPECT_EQ(k, static_cast<int>(ir::lower(*Cd, false).steps().size())) << what << "\n" << Cd->explain();
+                    expect_same(Cd, Rd, dargs[i], k, what + (i ? ", adjoint" : ", tangent"));
+                }
+                // The Jacobian in q at fixed F and u.
+                const Expr F0 = Expr::constant(fF.copy(), "F0"), u0 = Expr::constant(fu.copy(), "u0");
+                const std::vector<Expr> yq{(*node)({q, F0, u0})};
+                const auto CJ = compiled(yq, {q}, "trisk-q Jacobian");
+                const auto RJ = per_node(yq, {q}, "trisk-q Jacobian");
+                const long before = ir::generated_assemblies();
+                Mat A = CJ->jacobian(fq)->assemble(MATAIJ);
+                EXPECT_EQ(ir::generated_assemblies() - before, 1) << what << ", Jacobian";
+                Mat B = RJ->jacobian(fq)->assemble(MATAIJ);
+                expect_same_matrix(A, B, what + ", Jacobian");
+                MatDestroy(&A);
+                MatDestroy(&B);
+            }
+        }
+}
+
+TEST(Kernels, TriskMassFluxRatioRunsGeneratedKernels)
+{
+    // r(h, F) G (MassFluxRatio as a node on the flux and on the gradient)
+    // with upwind and WENO5 depths, periodic and in a box, both mappings:
+    // every step compiled. Then the tangent and adjoint operators, every step
+    // compiled (the WENO weights differentiated: the node's derivative in h
+    // is exact), and the Jacobian in h assembled by a generated kernel.
+    for (const bool periodic : {true, false})
+        for (const auto& m : mappings) {
+            const auto M = test::make_box_manifold(2, {12, 12, 1}, {1.0, 0.7, 1}, {periodic, periodic, true}, m, 6);
+            const auto S1 = M->space(1, Orientation::Straight), T1 = M->space(1, Orientation::Twisted);
+            const auto T2 = M->space(2, Orientation::Twisted);
+            const Expr h = Expr::argument(T2, "h"), F = Expr::argument(T1, "F"), G = Expr::argument(T1, "G");
+            const Expr B = Expr::argument(S1, "B");
+            const Form fh = positive_form(T2), fF = argument_form(T1, 0.2), fG = argument_form(T1, 0.4);
+            const Form fB = argument_form(S1, 0.1);
+            const Form dh = test::random_form(T2), dF = test::random_form(T1), dG = test::random_form(T1);
+            const Form dB = test::random_form(S1), w0 = test::random_form(T1), w1 = test::random_form(S1);
+            for (const auto recon : {DepthReconstruction::Upwind, DepthReconstruction::Weno}) {
+                const std::string what = std::string(periodic ? "periodic" : "box") + ", " + test::mapping_name(m) +
+                                         ", reconstruction " + std::to_string(static_cast<int>(recon));
+                MassFluxRatioOptions o;
+                o.reconstruction = recon;
+                o.phi = PhiScheme::Metric;
+                const auto flux = MassFluxRatio::node(T1, o, MassFluxRatioPart::Flux);
+                const auto grad = MassFluxRatio::node(T1, o, MassFluxRatioPart::Gradient);
+                const std::vector<Expr> outs{(*flux)({h, F, G}), (*grad)({h, F, B})};
+                const auto C = compiled(outs, {h, F, G, B}, "mass-flux ratio");
+                const auto R = per_node(outs, {h, F, G, B}, "mass-flux ratio");
+                const ir::Program pc = ir::lower(*C, false);
+                EXPECT_EQ(pc.opaque_steps(), 0) << what << "\n" << pc.print();
+                expect_same(C, R, {&fh, &fF, &fG, &fB}, static_cast<int>(pc.steps().size()), what);
+                const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
+                    {C->tangent_operator({}, Linearization::Piecewise), R->tangent_operator({}, Linearization::Piecewise)},
+                    {C->adjoint_operator({}, Linearization::Piecewise), R->adjoint_operator({}, Linearization::Piecewise)}};
+                const std::vector<std::vector<const Form*>> dargs{{&fh, &fF, &fG, &fB, &dh, &dF, &dG, &dB},
+                                                                  {&fh, &fF, &fG, &fB, &w0, &w1}};
+                for (std::size_t i = 0; i < pairs.size(); ++i) {
+                    const auto& [Cd, Rd] = pairs[i];
+                    const int k = kernel_count(*Cd);
+                    EXPECT_EQ(k, static_cast<int>(ir::lower(*Cd, false).steps().size())) << what << "\n" << Cd->explain();
+                    expect_same(Cd, Rd, dargs[i], k, what + (i ? ", adjoint" : ", tangent"));
+                }
+                // The Jacobian in h at fixed F and G.
+                const Expr F0 = Expr::constant(fF.copy(), "F0"), G0 = Expr::constant(fG.copy(), "G0");
+                const std::vector<Expr> yh{(*flux)({h, F0, G0})};
+                const auto CJ = compiled(yh, {h}, "mass-flux ratio Jacobian");
+                const auto RJ = per_node(yh, {h}, "mass-flux ratio Jacobian");
+                const long before = ir::generated_assemblies();
+                Mat A = CJ->jacobian(fh)->assemble(MATAIJ);
+                EXPECT_EQ(ir::generated_assemblies() - before, 1) << what << ", Jacobian";
+                Mat Bm = RJ->jacobian(fh)->assemble(MATAIJ);
+                expect_same_matrix(A, Bm, what + ", Jacobian");
+                MatDestroy(&A);
+                MatDestroy(&Bm);
+            }
+        }
+}
+
 TEST(Kernels, ScalingsByReductionsRunGeneratedKernels)
 {
     // Forms scaled by pairs, inner products, integrals, sums, maxima, minima

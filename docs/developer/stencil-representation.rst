@@ -169,6 +169,25 @@ What is lowered
   star's transpose and stay opaque). The schemes that sum energies of
   mapped velocities (``Hollingsworth``, ``Custom``) and W's slot columns on
   open faces (natural data) stay opaque.
+- :cpp:class:`declib::TriskQ` (and ``TriskQ::node()``, with the velocity as
+  an input) and :cpp:class:`declib::MassFluxRatio` (and
+  ``MassFluxRatio::node()``, both parts), on the same grids. Q's
+  coefficients are W's rows split by the kind of each entry (the row's
+  edge value, the column's, their mean, or the boundary datum of a wall
+  edge), so ``Q(q) F`` is a sum of matrix rows of ``F`` times shifted edge
+  values. The edge values are computed in the kernel: centered, APVM
+  (:math:`C q - (c/s)(v\,\partial_b q + w\,\partial_e q)`, a select on
+  :math:`s > 0`) or WENO (the six pencil points as matrix rows; the upwind
+  side, the WENO5-to-WENO3-to-centered fallback where the pencil runs out
+  and the centered value where the velocity vanishes are selects on the
+  sign of :math:`v` and on flags of the pencil rows). The ratio
+  :math:`r = \hat h_e / h_e` reads the edge depth as the rows of
+  :math:`\mathrm{Phi}^T (h/|c|)` and the line of cells as six rows on each
+  side, the side chosen by the incidence and the sign of the flux. The
+  pencil and line rows come from the operators' own index lists
+  (``MatrixStencil::create_local``: columns already in the ghosted local
+  layout). The ``LoopMean`` wall rule (a mean over a wall loop) and Q's
+  slot columns on open faces stay opaque.
 - :cpp:class:`declib::DensityWeightedVelocity` with the face density of
   order 2 on periodic grids: :math:`F\,(i_E 1) / (i_E \rho)` with the rows of
   the centered interior product. With walls (exterior values of the
@@ -253,6 +272,13 @@ on a DMStag with one component per such term, at most eight per field),
 whose ghost values the gather-form adjoints read. Terms with a nonzero
 offset are guarded, as their column may lie beyond a wall. A matrix whose
 column lies beyond the ghost layers of its row is not lowered.
+
+Operators that store their stencils as lists of local indices (the pencils
+of :cpp:class:`declib::TriskQ`'s WENO edge values, the lines of
+:cpp:class:`declib::MassFluxRatio`) build the same rows with
+``MatrixStencil::create_local``: the columns are positions in the ghosted
+local layout of the column's DMStag, cells outside the domain included,
+so no global matrix is assembled.
 
 Scalings by reductions
 ----------------------

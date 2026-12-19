@@ -3231,6 +3231,15 @@ class TriskQ(BilinearOperator):
         """``p -> Q(p) F`` with the WENO weights frozen at ``q`` (``fix_right(F)`` otherwise)."""
         return _Wrapped(self.left, self.range, _core.trisk_q_linearization(self._impl, q._impl, F._impl))
 
+    def exact_jacobian_left(self, q: Form, F: Form) -> LinearOperator:
+        """``p -> d/dq (Q(q) F) p``, the exact derivative in ``q``.
+
+        Mirror of :cpp:func:`declib::TriskQ::exact_jacobian_left`. For the WENO edge values the
+        nonlinear weights are differentiated (the upwind side, fixed by the sign of the velocity, is
+        held); for the centered and APVM edge values it is :meth:`linearization`.
+        """
+        return _Wrapped(self.left, self.range, _core.trisk_q_exact_jacobian_left(self._impl, q._impl, F._impl))
+
     def velocity_derivative(self, q: Form, F: Form) -> LinearOperator | None:
         """The derivative of ``Q(q) F`` in the velocity (APVM), or ``None`` where it is zero."""
         impl = _core.trisk_q_velocity_derivative(self._impl, q._impl, F._impl)
@@ -3241,9 +3250,10 @@ class TriskQ(BilinearOperator):
 
         Mirror of :cpp:func:`declib::TriskQ::node` with this operator's options (its ``velocity`` is not
         read). ``q``, ``F`` and ``u`` are :class:`~declib.composed.Expr` nodes of the twisted 0-forms,
-        ``right`` and the straight 1-forms. Derivatives: exact in ``F``, and in ``q`` for the centered and
-        APVM edge values (WENO: only with the approximate linearization, the weights frozen); in ``u`` the
-        APVM derivative :meth:`velocity_derivative` and zero for WENO (derivatives of the active branch).
+        ``right`` and the straight 1-forms. Derivatives: exact in ``F`` and in ``q`` (for WENO the weights
+        are differentiated, :meth:`exact_jacobian_left`); in ``u`` the APVM derivative
+        :meth:`velocity_derivative` and zero for WENO (derivatives of the active branch). With the compiled
+        evaluation the node runs as a generated kernel.
         """
         from declib.composed import Expr
 
@@ -3352,6 +3362,17 @@ class MassFluxRatio(LinearOperator):
         T2 = self.domain.manifold.space(2, Orientation.TWISTED)
         return _Wrapped(T2, G.space, self._handle.mass_derivative(G._impl))
 
+    def exact_mass_derivative(self, G: Form) -> LinearOperator:
+        """``dh -> G * (dr/dh dh)`` with the WENO weights differentiated.
+
+        Mirror of :cpp:func:`declib::MassFluxRatio::exact_mass_derivative`: the exact derivative in the
+        mass for every reconstruction (the upwind side, fixed by the signs of the flux, is held). It
+        equals :meth:`mass_derivative` except for :attr:`DepthReconstruction.WENO`. ``G`` is held by
+        reference.
+        """
+        T2 = self.domain.manifold.space(2, Orientation.TWISTED)
+        return _Wrapped(T2, G.space, self._handle.exact_mass_derivative(G._impl))
+
     @staticmethod
     def node(h, F, G, reconstruction: DepthReconstruction = DepthReconstruction.CENTERED,
              phi: PhiScheme = PhiScheme.COMBINATORIAL, weno_order: int = 5, weno_epsilon: float = 1e-6,
@@ -3361,9 +3382,10 @@ class MassFluxRatio(LinearOperator):
         Mirror of :cpp:func:`declib::MassFluxRatio::node`. ``h``, ``F`` and ``G`` are
         :class:`~declib.composed.Expr` nodes of the twisted 2-forms, the twisted 1-forms and, for
         ``part="flux"``, the twisted 1-forms (``part="gradient"``: the straight 1-forms, the factor of the
-        gradient term). Derivatives: exact in ``G``; in ``h`` exact for :attr:`DepthReconstruction.UPWIND`,
-        only approximate (the weights frozen) for :attr:`DepthReconstruction.WENO`; zero in ``F`` (its signs
-        only, the derivative of the active branch). The other parameters are those of the constructor.
+        gradient term). Derivatives: exact in ``G`` and in ``h`` (for :attr:`DepthReconstruction.WENO` the
+        weights are differentiated, :meth:`exact_mass_derivative`); zero in ``F`` (its signs only, the
+        derivative of the active branch). With the compiled evaluation the node runs as a generated kernel.
+        The other parameters are those of the constructor.
         """
         from declib.composed import Expr
 

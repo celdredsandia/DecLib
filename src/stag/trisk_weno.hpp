@@ -47,4 +47,79 @@ inline bool weno_left(int order, const std::array<Real, 6>& q, const std::array<
     return true;
 }
 
+// The same reconstruction as a value, for any number type with + - * /
+// (Real, the forward-mode WenoDual below, the stencil representation's
+// expressions): the order-5 (positions 0 to 4) or order-3 (1 to 3) formula,
+// assuming its positions are present.
+template <class Num>
+Num weno_value(int order, const std::array<Num, 6>& q, Real eps)
+{
+    if (order == 5) {
+        const Num &a = q[0], &b = q[1], &c = q[2], &d = q[3], &e = q[4];
+        const Num t0 = a - 2 * b + c, u0 = a - 4 * b + 3 * c;
+        const Num t1 = b - 2 * c + d, u1 = b - d;
+        const Num t2 = c - 2 * d + e, u2 = 3 * c - 4 * d + e;
+        const Num b0 = Real(13.0 / 12) * t0 * t0 + Real(0.25) * u0 * u0;
+        const Num b1 = Real(13.0 / 12) * t1 * t1 + Real(0.25) * u1 * u1;
+        const Num b2 = Real(13.0 / 12) * t2 * t2 + Real(0.25) * u2 * u2;
+        const Num e0 = eps + b0, e1 = eps + b1, e2 = eps + b2;
+        const Num a0 = Real(0.1) / (e0 * e0), a1 = Real(0.6) / (e1 * e1), a2 = Real(0.3) / (e2 * e2);
+        const Num p0 = (2 * a - 7 * b + 11 * c) / Real(6);
+        const Num p1 = (-1 * b + 5 * c + 2 * d) / Real(6);
+        const Num p2 = (2 * c + 5 * d - e) / Real(6);
+        return (a0 * p0 + a1 * p1 + a2 * p2) / (a0 + a1 + a2);
+    }
+    const Num &b = q[1], &c = q[2], &d = q[3];
+    const Num d0 = c - b, d1 = d - c;
+    const Num e0 = eps + d0 * d0, e1 = eps + d1 * d1;
+    const Num a0 = Real(1.0 / 3) / (e0 * e0), a1 = Real(2.0 / 3) / (e1 * e1);
+    const Num p0 = Real(-0.5) * b + Real(1.5) * c, p1 = Real(0.5) * c + Real(0.5) * d;
+    return (a0 * p0 + a1 * p1) / (a0 + a1);
+}
+
+// A value with its derivatives in the six positions of a WENO line.
+struct WenoDual {
+    Real v = 0;
+    std::array<Real, 6> d{};
+    WenoDual() = default;
+    WenoDual(Real x) : v(x) {} // NOLINT: implicit, so that constants mix in
+    friend WenoDual operator+(WenoDual a, const WenoDual& b)
+    {
+        a.v += b.v;
+        for (int k = 0; k < 6; ++k) a.d[k] += b.d[k];
+        return a;
+    }
+    friend WenoDual operator-(WenoDual a, const WenoDual& b)
+    {
+        a.v -= b.v;
+        for (int k = 0; k < 6; ++k) a.d[k] -= b.d[k];
+        return a;
+    }
+    friend WenoDual operator*(WenoDual a, const WenoDual& b)
+    {
+        for (int k = 0; k < 6; ++k) a.d[k] = a.d[k] * b.v + a.v * b.d[k];
+        a.v *= b.v;
+        return a;
+    }
+    friend WenoDual operator/(WenoDual a, const WenoDual& b)
+    {
+        const Real q = a.v / b.v;
+        for (int k = 0; k < 6; ++k) a.d[k] = (a.d[k] - q * b.d[k]) / b.v;
+        a.v = q;
+        return a;
+    }
+};
+
+// The derivatives of the WENO value in the six positions (the exact
+// Jacobian row of the reconstruction; the weights' derivatives included).
+inline std::array<Real, 6> weno_gradient(int order, const std::array<Real, 6>& q, Real eps)
+{
+    std::array<WenoDual, 6> x;
+    for (int m = 0; m < 6; ++m) {
+        x[m].v = q[m];
+        x[m].d[m] = 1;
+    }
+    return weno_value(order, x, eps).d;
+}
+
 } // namespace declib::detail::trisk
