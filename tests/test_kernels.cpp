@@ -18,6 +18,8 @@
 #include "declib/core/linked_kernels.hpp"
 #include "declib/forms/multi_form.hpp"
 #include "declib/operators/composed_functional.hpp"
+#include "declib/operators/boundary_nodes.hpp"
+#include "declib/operators/essential.hpp"
 #include "declib/operators/skew.hpp"
 #include "ir/compile.hpp"
 #include "ir/assemble.hpp"
@@ -1710,6 +1712,100 @@ TEST(Kernels, LieDerivativesRunGeneratedKernels)
         MatDestroy(&A);
         MatDestroy(&B);
     }
+}
+
+TEST(Kernels, BoundaryDataNodesRunGeneratedKernels)
+{
+    // The boundary data nodes (step 5d) as generated kernels on a bounded 2D
+    // grid: with_exterior_values, with_natural_values under d, constant
+    // with_boundary_values, sums that carry the data, their tangent and
+    // adjoint operators; impose_inflow with its derivatives and the
+    // generated assembly of its Jacobian. The exterior values are written
+    // by the kernels (Region::Kind::Exterior) and agree with the
+    // node-by-node evaluation, as do the natural data.
+    const int n = 2;
+    const FormFunction smooth = [](std::span<const Real> x, std::span<Scalar> out) {
+        out[0] = 0.3 + std::sin(1.3 * x[0] + 0.2) + std::sin(1.3 * x[1] + 0.4);
+    };
+    const auto M = test::make_manifold(n, 8, false, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 3);
+    for (const Orientation o : {Orientation::Straight, Orientation::Twisted}) {
+        const auto V0 = M->space(0, o);
+        const bool dual = V0->cells().complex == Complex::Dual;
+        const std::string what = std::string("2D, ") + (dual ? "dual" : "primal") + " 0-forms";
+        const auto V = dual ? V0->with_natural({NaturalCondition{.region = BoundaryRegion::all(), .value = smooth}})
+                            : V0;
+        const Expr x = Expr::argument(V, "x"), e = Expr::argument(V, "e");
+        const Expr we = with_exterior_values(x, e);
+        std::vector<Expr> ys{we, we + valuewise::multiply(x, x), 2.0 * we - e};
+        if (dual) {
+            const auto d = ExteriorDerivative::create(V);
+            const Form gb = test::random_form(V->boundary_space());
+            ys.push_back((*d)(with_natural_values(x)));
+            ys.push_back((*d)(with_boundary_values(x, Expr::constant(gb.copy(), "g"))));
+        }
+        const auto C = compiled(ys, {x, e}, "boundary data"), R = per_node(ys, {x, e}, "boundary data");
+        Form xv = argument_form(V, 0.3), ev = test::random_form(V);
+        (void)test::detail::give_exterior_values(ev, 0.9);
+        const ir::Program pc = ir::lower(*C, false);
+        EXPECT_EQ(pc.opaque_steps(), 0) << what << "\n" << C->explain();
+        expect_same(C, R, {&xv, &ev}, static_cast<int>(pc.steps().size()), what);
+        EXPECT_NE(C->explain().find("exterior values, for p in the ghosted box"), std::string::npos) << what;
+        // Without data: the exterior values are cleared, as node by node.
+        const Form plain = test::random_form(V);
+        expect_same(C, R, {&plain, &plain}, static_cast<int>(pc.steps().size()), what + ", no data");
+        // The derivatives of with_exterior_values and the sum.
+        const std::vector<Expr> yd{we, we + valuewise::multiply(x, x)};
+        const auto Cd = compiled(yd, {x, e}, "data derivatives"), Rd = per_node(yd, {x, e}, "data derivatives");
+        Form dx = argument_form(V, 0.5), de = test::random_form(V), w0 = argument_form(V, 1.1), w1 = argument_form(V, 1.3);
+        (void)test::detail::give_exterior_values(de, 0.4);
+        (void)test::detail::give_exterior_values(w0, 0.6);
+        const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{{Cd->tangent_operator(), Rd->tangent_operator()},
+                                                                     {Cd->adjoint_operator(), Rd->adjoint_operator()}};
+        for (std::size_t i = 0; i < pairs.size(); ++i) {
+            const auto& [Ct, Rt] = pairs[i];
+            const ir::Program pd = ir::lower(*Ct, false);
+            const std::string wd = what + (i ? ", adjoint" : ", tangent");
+            EXPECT_EQ(pd.opaque_steps(), 0) << wd << "\n" << Ct->explain();
+            if (i == 0)
+                expect_same(Ct, Rt, {&xv, &ev, &dx, &de}, static_cast<int>(pd.steps().size()), wd);
+            else
+                expect_same(Ct, Rt, {&xv, &ev, &w0, &w1}, static_cast<int>(pd.steps().size()), wd);
+        }
+    }
+    // impose_inflow on primal 0-forms, with the inflow data of a parameter.
+    auto V = M->space(0, Orientation::Straight);
+    if (V->cells().complex != Complex::Primal) V = M->space(0, Orientation::Twisted);
+    const auto XS = M->space(n - 1, Orientation::Twisted);
+    const auto U = [](std::span<const Real> y, Real* v) {
+        const Real c[3] = {0.7, -0.45, 0.35};
+        for (std::size_t a = 0; a < y.size(); ++a) v[a] = c[a];
+    };
+    Form X = XS->from_vector_field(test::vector_of(U, n), FieldKind::NMinusOneForm, {6});
+    X.set_exterior_values(test::vector_of(U, n), FieldKind::NMinusOneForm, {6});
+    const auto L = SkewLieDerivative::create(X, V, ExtrusionScheme::centered(), SkewInflow::Strong);
+    Form data = V->zeros();
+    data.set_exterior_values(smooth, {6});
+    const Expr a = Expr::argument(V, "a");
+    const std::vector<Expr> yi{impose_inflow(L, with_exterior_values(a, Expr::parameter(data, "data")))};
+    const auto C = compiled(yi, {a}, "inflow"), R = per_node(yi, {a}, "inflow");
+    const Form av = argument_form(V, 0.2), da = test::random_form(V);
+    Form wa = test::random_form(V);
+    (void)test::detail::give_exterior_values(wa, 0.6);
+    const ir::Program pc = ir::lower(*C, false);
+    EXPECT_EQ(pc.opaque_steps(), 0) << "impose_inflow\n" << C->explain();
+    expect_same(C, R, {&av}, static_cast<int>(pc.steps().size()), "impose_inflow");
+    expect_same(C->tangent_operator(), R->tangent_operator(), {&av, &da},
+                static_cast<int>(ir::lower(*C->tangent_operator(), false).steps().size()), "impose_inflow, tangent");
+    expect_same(C->adjoint_operator(), R->adjoint_operator(), {&av, &wa},
+                static_cast<int>(ir::lower(*C->adjoint_operator(), false).steps().size()), "impose_inflow, adjoint");
+    // The generated assembly of its Jacobian: diag(1 - m), the inflow data a constant part.
+    const long before = ir::generated_assemblies();
+    Mat A = C->jacobian(av)->assemble(MATAIJ);
+    EXPECT_EQ(ir::generated_assemblies() - before, 1) << "impose_inflow, assembly";
+    Mat B = R->jacobian(av)->assemble(MATAIJ);
+    expect_same_matrix(A, B, "impose_inflow, assembly");
+    MatDestroy(&A);
+    MatDestroy(&B);
 }
 
 TEST(Kernels, MixingRatioExtrusionsRunGeneratedKernels)

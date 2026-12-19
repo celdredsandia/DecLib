@@ -11,10 +11,13 @@
 #include "operator_contract.hpp"
 #include "mapped_common.hpp"
 
+#include "declib/operators/boundary_nodes.hpp"
+#include "declib/operators/essential.hpp"
 #include "declib/operators/skew.hpp"
 #include "ir/derivative.hpp"
 #include "ir/evaluate.hpp"
 #include "ir/lower.hpp"
+#include "operators/composed_impl.hpp"
 
 using namespace declib;
 
@@ -1543,6 +1546,107 @@ TEST(IR, TransposesWriteTheirDataPartsOutsideTheDomain)
     ASSERT_TRUE(d->reads_boundary_data());
     const Expr w = Expr::argument(d->range(), "w");
     expect_golden(ir::lower(*ComposedOperator::create((*transpose(d))(w), {w}, "transpose")), "transpose_walls_1d");
+}
+
+TEST(IR, BoundaryDataNodesMatchTheNodeByNodeEvaluation)
+{
+    // The boundary data nodes lower to statements on the owned values, the
+    // natural boundary data (outside the domain) and the exterior values
+    // (Region::Kind::Exterior, reads of exterior values): with_exterior_values,
+    // with_natural_values, with_boundary_values with constant data,
+    // impose_inflow, and their tangent and adjoint graphs.
+    const FormFunction smooth = [](std::span<const Real> x, std::span<Scalar> out) {
+        Real r = 0.3;
+        for (std::size_t a = 0; a < x.size(); ++a) r += std::sin(1.3 * x[a] + 0.2 * static_cast<Real>(a + 1));
+        out[0] = r;
+    };
+    const test::GridKind walls{false, stag::AxisLayout::UniformPrimal};
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings) {
+            const auto M = grid(n, walls, m);
+            for (const Orientation o : orientations)
+                for (int k = 0; k <= n; ++k) {
+                    const std::string what = label(n, walls, m, o) + ", k = " + std::to_string(k);
+                    const auto V = M->space(k, o);
+                    // with_exterior_values(x, e): x's natural data, e's exterior values, or none.
+                    const Expr x = Expr::argument(V, "x"), e = Expr::argument(V, "e");
+                    const auto W = ComposedOperator::create(with_exterior_values(x, e), {x, e}, "exterior");
+                    Form xv = argument_form(V, 0.3), ev = test::random_form(V);
+                    const bool ext = test::detail::give_exterior_values(ev, 0.9);
+                    expect_equivalent(W, {&xv, &ev}, 0, what + ", with_exterior_values");
+                    const Form plain = test::random_form(V);
+                    expect_equivalent(W, {&plain, &plain}, 0, what + ", with_exterior_values without data");
+                    if (ext) {
+                        const ir::Program p = ir::lower(*W);
+                        EXPECT_NE(p.print().find("exterior values, for p in the ghosted box"), std::string::npos)
+                            << what << "\n" << p.print();
+                    }
+                    // Its derivatives: the tangent carries the data of the directions, the adjoint those of
+                    // the covector.
+                    const Form dx = argument_form(V, 0.5), w = argument_form(V, 1.1);
+                    Form de = test::random_form(V);
+                    (void)test::detail::give_exterior_values(de, 0.4);
+                    Form wd = w.copy();
+                    (void)test::detail::give_exterior_values(wd, 0.6);
+                    expect_equivalent(W->tangent_operator(), {&xv, &ev, &dx, &de}, 0, what + ", tangent");
+                    expect_equivalent(W->adjoint_operator(), {&xv, &ev, &wd}, 0, what + ", adjoint");
+                    if (V->cells().complex != Complex::Dual || k >= n) continue;
+                    // with_natural_values(x) on a space with a natural condition, under d.
+                    if (k == 1 && n == 2) continue; // degree-1 data in 2D need a field kind
+                    const auto Vn = V->with_natural({NaturalCondition{.region = BoundaryRegion::all(), .value = smooth}});
+                    const auto d = ExteriorDerivative::create(Vn);
+                    const Expr xn = Expr::argument(Vn, "x");
+                    const auto N = ComposedOperator::create((*d)(with_natural_values(xn)), {xn}, "natural");
+                    Form xs = Vn->zeros();
+                    VecCopy(xv.global_vec(), xs.global_vec());
+                    (void)test::detail::give_exterior_values(xs, 0.2);
+                    expect_equivalent(N, {&xs}, 0, what + ", d(with_natural_values)");
+                    const auto NW = ComposedOperator::create(with_natural_values(xn), {xn}, "natural values");
+                    expect_equivalent(NW, {&xs}, 0, what + ", with_natural_values");
+                    // with_boundary_values(x, g): constant data lower, a parameter stays opaque.
+                    const Form gb = test::random_form(V->boundary_space());
+                    const Expr xb = Expr::argument(V, "x");
+                    const auto B = ComposedOperator::create(with_boundary_values(xb, Expr::constant(gb.copy(), "g")),
+                                                            {xb}, "constant data");
+                    expect_equivalent(B, {&xv}, 0, what + ", with_boundary_values (constant)");
+                    const auto BP = ComposedOperator::create(with_boundary_values(xb, Expr::parameter(gb, "g")), {xb},
+                                                             "parameter data");
+                    expect_equivalent(BP, {&xv}, 1, what + ", with_boundary_values (parameter)");
+                }
+            // impose_inflow on 0-forms with the inflow data of a parameter, and its derivatives (the skew
+            // Lie derivative needs three ghost layers for its exterior values).
+            const auto M3 = test::make_manifold(n, n == 1 ? 12 : 6, false, m, 1, PETSC_COMM_WORLD, 3);
+            auto V = M3->space(0, Orientation::Straight);
+            if (V->cells().complex != Complex::Primal) V = M3->space(0, Orientation::Twisted);
+            const auto XS = M3->space(n - 1, Orientation::Twisted);
+            const auto U = [](std::span<const Real> y, Real* v) {
+                const Real c[3] = {0.7, -0.45, 0.35};
+                for (std::size_t a = 0; a < y.size(); ++a) v[a] = c[a];
+            };
+            Form X = XS->from_vector_field(test::vector_of(U, n), FieldKind::NMinusOneForm, {6});
+            X.set_exterior_values(test::vector_of(U, n), FieldKind::NMinusOneForm, {6});
+            const auto L = SkewLieDerivative::create(X, V, ExtrusionScheme::centered(), SkewInflow::Strong);
+            Form data = V->zeros();
+            data.set_exterior_values(smooth, {6});
+            const Expr a = Expr::argument(V, "a");
+            const auto I = ComposedOperator::create(impose_inflow(L, with_exterior_values(a, Expr::parameter(data, "data"))),
+                                                    {a}, "imposed");
+            const Form av = test::random_form(V), da = test::random_form(V);
+            Form wa = test::random_form(V);
+            (void)test::detail::give_exterior_values(wa, 0.6);
+            const std::string what = std::to_string(n) + "D " + test::mapping_name(m) + ", impose_inflow";
+            expect_equivalent(I, {&av}, 0, what);
+            expect_equivalent(I->tangent_operator(), {&av, &da}, 0, what + ", tangent");
+            expect_equivalent(I->adjoint_operator(), {&av, &wa}, 0, what + ", adjoint");
+            // Its Jacobian and transpose as operators (the inflow data of the direction, or the covector).
+            const Expr imposed = impose_inflow(L, Expr::argument(V, "b"));
+            const auto J = imposed.node()->nonlinear->jacobian(av);
+            const Expr v = Expr::argument(V, "v");
+            Form dv = test::random_form(V);
+            (void)test::detail::give_exterior_values(dv, 0.8);
+            expect_equivalent(ComposedOperator::create((*J)(v), {v}, "J"), {&dv}, 0, what + ", J");
+            expect_equivalent(ComposedOperator::create((*transpose(J))(v), {v}, "J^T"), {&wa}, 0, what + ", J^T");
+        }
 }
 
 TEST(IR, DotsOfPacksPrintFoldDifferentiateAndEvaluate)

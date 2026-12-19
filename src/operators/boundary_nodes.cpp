@@ -7,10 +7,51 @@
 #include "declib/operators/essential.hpp"
 #include "detail/petsc.hpp"
 #include "forms/boundary_space_data.hpp"
+#include "ir/builder.hpp"
 
 namespace declib {
 
 namespace {
+
+// ---- statements (src/ir/builder.hpp): the owned values and the data, copied or set.
+
+// Calls f(stratum, component) for every value of the output.
+template <class F>
+void each_value(const ir::NodeBuilder& b, F&& f)
+{
+    const ir::Field& out = b.field(b.output());
+    for (unsigned axes = 0; axes < 8; ++axes)
+        if ((out.strata >> axes) & 1u)
+            for (int c = 0; c < out.ncomp; ++c) f(axes, c);
+}
+
+// Whether the output and field x store their values alike (one layout on the grid).
+bool same_layout(const ir::NodeBuilder& b, int x)
+{
+    const ir::Field &out = b.field(b.output()), &in = b.field(x);
+    return out.strata != 0 && in.strata == out.strata && in.ncomp == out.ncomp && in.dm == out.dm;
+}
+
+// output = x on the owned values (x < 0: zero).
+void owned_copy(ir::NodeBuilder& b, int x)
+{
+    ir::Program& p = b.program();
+    each_value(b, [&](unsigned axes, int c) { b.assign(axes, c, x < 0 ? p.constant(0) : p.read(x, axes, c)); });
+}
+
+// Natural boundary data on the face sites, read from the held form z (or
+// zero), the cells where walls meet derived from the faces and the owned
+// values (FormBoundaryWriter::mark()), as Form::set_boundary_values() does.
+void natural_faces(ir::NodeBuilder& b, const std::shared_ptr<const Form>& z, const std::string& what)
+{
+    ir::Program& p = b.program();
+    const int f = z ? p.add_held_form(z, what) : -1;
+    each_value(b, [&](unsigned axes, int c) { b.assign_outside(axes, c, f < 0 ? p.constant(0) : p.read(f, axes, c)); });
+    ir::DataWrite w;
+    w.faces = true;
+    w.always = true;
+    b.set_data_write(std::move(w));
+}
 
 // The zero matrix from `cols` to `rows`.
 Mat zero_matrix(const FormSpace& rows, const FormSpace& cols, MatType type)
@@ -57,6 +98,17 @@ public:
     bool has_data_transpose() const noexcept override { return true; }
     Mat assemble(MatType type) const override { return identity(V_)->assemble(type); }
     std::string name() const override { return "keep (no natural data)"; }
+    // The owned values and exterior values copied; zero natural data (their corners derived).
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (b.inputs() != 1 || !same_layout(b, b.input(0))) return false;
+        owned_copy(b, b.input(0));
+        ir::pass_data(b, b.input(0), false, true);
+        if (corners_) natural_faces(b, nullptr, "");
+        return true;
+    }
+    // The transpose of the derived corners sums them into the faces (natural_data_transpose()): not lowered.
+    bool lower_transpose(ir::NodeBuilder& b) const override { return !corners_ && lower(b); }
 
 private:
     SpacePtr V_;
@@ -104,6 +156,14 @@ public:
     bool has_data_transpose() const noexcept override { return true; }
     Mat assemble(MatType type) const override { return identity(V_)->assemble(type); }
     std::string name() const override { return "keep (no exterior values)"; }
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (b.inputs() != 1 || !same_layout(b, b.input(0))) return false;
+        owned_copy(b, b.input(0));
+        ir::pass_data(b, b.input(0), true, false);
+        return true;
+    }
+    bool lower_transpose(ir::NodeBuilder& b) const override { return lower(b); }
 
 private:
     SpacePtr V_;
@@ -127,6 +187,14 @@ public:
     bool has_data_transpose() const noexcept override { return true; }
     Mat assemble(MatType type) const override { return zero_matrix(*V_, *V_, type); }
     std::string name() const override { return "exterior values lift"; }
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (b.inputs() != 1 || !same_layout(b, b.input(0))) return false;
+        owned_copy(b, -1);
+        ir::pass_data(b, b.input(0), false, true);
+        return true;
+    }
+    bool lower_transpose(ir::NodeBuilder& b) const override { return lower(b); }
 
 private:
     SpacePtr V_;
@@ -178,6 +246,31 @@ public:
     {
         return what_ == What::Exterior ? "with_exterior_values" : "with_boundary_values";
     }
+    // with_exterior_values: x with its natural data and the exterior values
+    // of d. with_boundary_values: x with its exterior values and the natural
+    // data of g, for a g that is a constant of the graph (a form of the
+    // boundary space, off the grid: its face values are spread once into a
+    // held form).
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (b.inputs() != 2 || !same_layout(b, b.input(0))) return false;
+        const int x = b.input(0), d = b.input(1);
+        if (what_ == What::Exterior) {
+            if (!same_layout(b, d)) return false;
+            owned_copy(b, x);
+            ir::pass_data(b, x, true, false);
+            ir::pass_data(b, d, false, true);
+            return true;
+        }
+        const ir::Field& g = b.field(d);
+        if (g.role != ir::Role::Parameter || !g.fixed || !g.form) return false;
+        auto z = std::make_shared<Form>(in_[0]->zeros());
+        z->set_boundary_values(*g.form);
+        owned_copy(b, x);
+        ir::pass_data(b, x, false, true);
+        natural_faces(b, std::move(z), "natural data of " + g.name);
+        return true;
+    }
 
 private:
     What what_;
@@ -221,10 +314,44 @@ public:
     bool writes_data() const noexcept override { return true; }
     bool has_data_derivative(int) const noexcept override { return true; }
     std::string name() const override { return "with_natural_values"; }
+    // x with its exterior values and the natural data its space declares
+    // (computed once into a held form, its corners derived from x).
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (b.inputs() != 1 || !same_layout(b, b.input(0))) return false;
+        auto z = std::make_shared<Form>(x_->zeros());
+        set_natural_values(*x_, *z);
+        owned_copy(b, b.input(0));
+        ir::pass_data(b, b.input(0), false, true);
+        natural_faces(b, std::move(z), "natural data of the space");
+        return true;
+    }
 
 private:
     SpacePtr x_;
 };
+
+// The strong inflow condition (SkewLieDerivative::impose_inflow()): x off
+// the inflow cells, its exterior values on them, its data passed on.
+bool lower_inflow(ir::NodeBuilder& b, const SkewLieDerivative& L)
+{
+    if (b.inputs() != 1 || !same_layout(b, b.input(0))) return false;
+    ir::Program& p = b.program();
+    const int x = b.input(0);
+    const Form& cells = L.inflow_cells();
+    const int m = cells.global_vec() ? p.add_coefficient(cells.global_vec(), b.field(x).dm, false, "inflow cells") : -1;
+    each_value(b, [&](unsigned axes, int c) {
+        const ir::Ref v = p.read(x, axes, c);
+        if (m < 0) {
+            b.assign(axes, c, v);
+            return;
+        }
+        const ir::Ref in = p.subtract(p.read(m, axes, c), p.constant(0.5));
+        b.assign(axes, c, p.select(in, p.read_exterior(x, axes, c), v));
+    });
+    ir::pass_data(b, x, true, true);
+    return true;
+}
 
 // The Jacobian of the strong inflow condition: the owned values off the inflow cells, the inflow data of the
 // direction on them, and its data passed on (the condition is affine in the form and its data together).
@@ -260,6 +387,25 @@ public:
     bool writes_exterior_values() const noexcept override { return true; }
     bool has_data_transpose() const noexcept override { return true; }
     std::string name() const override { return "d impose_inflow"; }
+    // As the condition itself (it is affine): the inflow cells take the exterior values.
+    bool lower(ir::NodeBuilder& b) const override { return lower_inflow(b, *L_); }
+    // y off the inflow cells; the data of y, and y on the inflow cells added to the exterior values.
+    bool lower_transpose(ir::NodeBuilder& b) const override
+    {
+        if (b.inputs() != 1 || !same_layout(b, b.input(0)) || !L_->inflow_cells().global_vec()) return false;
+        ir::Program& p = b.program();
+        const int y = b.input(0);
+        const int m = p.add_coefficient(L_->inflow_cells().global_vec(), b.field(y).dm, false, "inflow cells");
+        each_value(b, [&](unsigned axes, int c) {
+            const ir::Ref in = p.subtract(p.read(m, axes, c), p.constant(0.5));
+            b.assign(axes, c, p.select(in, p.constant(0), p.read(y, axes, c)));
+            // On every copy of the inflow cells (inside the domain).
+            const ir::Ref t = p.guard(p.multiply(p.read(m, axes, c), p.read(y, axes, c)), y, axes, {0, 0, 0});
+            b.assign_exterior(axes, c, p.add(p.read_exterior(y, axes, c), t));
+        });
+        ir::pass_data(b, y, true, false);
+        return true;
+    }
 
 private:
     std::shared_ptr<const SkewLieDerivative> L_;
@@ -300,6 +446,7 @@ public:
     bool writes_data() const noexcept override { return true; }
     bool has_data_derivative() const noexcept override { return true; }
     std::string name() const override { return "impose_inflow(" + L_->name() + ")"; }
+    bool lower(ir::NodeBuilder& b) const override { return lower_inflow(b, *L_); }
 
 private:
     std::shared_ptr<const SkewLieDerivative> L_;

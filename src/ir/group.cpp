@@ -59,7 +59,7 @@ Reaches reach_of(const Program& p, Ref root, unsigned stratum, const MemberReach
         const Node& n = p.node(r);
         if (n.op == Op::Read) {
             const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
-            if (auto m = members.find(a.field); m != members.end()) {
+            if (auto m = members.find(a.field); m != members.end() && !a.exterior) {
                 // The member's reads, from the points q = p + o where it is read:
                 // its own wall range holds for every q of its box, and q is
                 // also within the reader's box shifted by o.
@@ -154,14 +154,14 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel)
         }
         if (joins)
             for (int f : st.inputs)
-                if (reaches.count(f) && p.field(f).exterior != Exterior::Zero) {
+                if (reaches.count(f) && (p.field(f).exterior != Exterior::Zero || p.field(f).written_exterior)) {
                     joins = false;
                     why = "it reads " + p.field(f).name + ", which has data outside the domain";
                 }
         std::map<std::pair<unsigned, int>, Reaches> mine;
         if (joins)
             for (const auto& t : st.statements) {
-                if (t.region.kind == Region::Kind::Outside) continue; // guarded, clamped; never inlined
+                if (t.region.kind != Region::Kind::Owned) continue; // guarded or pointwise, clamped
                 Reaches r = reach_of(p, t.value, t.stratum, reaches);
                 if (!fits(p, r, why)) {
                     joins = false;
@@ -175,13 +175,13 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel)
                       : "node " + std::to_string(st.node) + " (" + st.name + ") starts a new group: " + why);
             mine.clear();
             for (const auto& t : st.statements)
-                if (t.region.kind != Region::Kind::Outside)
+                if (t.region.kind == Region::Kind::Owned)
                     mine[{t.stratum, t.component}] = reach_of(p, t.value, t.stratum, {});
         }
         cur.steps.push_back(static_cast<int>(s));
         plan.group_of_step[s] = static_cast<int>(plan.groups.size());
         for (const auto& t : st.statements)
-            if (t.region.kind != Region::Kind::Outside) values[st.output][{t.stratum, t.component}] = t.value;
+            if (t.region.kind == Region::Kind::Owned) values[st.output][{t.stratum, t.component}] = t.value;
         reaches[st.output] = std::move(mine);
     }
     close("");
@@ -208,13 +208,19 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel)
         for (int s : G.steps) {
             const Step& st = steps[static_cast<std::size_t>(s)];
             std::map<std::pair<unsigned, int>, Reaches> m;
-            for (const auto& t : st.statements)
-                if (t.region.kind != Region::Kind::Outside)
+            Reaches data; // the reads of its statements on the data (outside the domain, exterior values)
+            for (const auto& t : st.statements) {
+                if (t.region.kind == Region::Kind::Owned)
                     m[{t.stratum, t.component}] = reach_of(p, t.value, t.stratum, mr);
+                else
+                    for (const auto& [f, rr] : reach_of(p, t.value, t.stratum, mr)) merge(data, f, rr);
+            }
             const bool written = std::find(G.writes.begin(), G.writes.end(), st.output) != G.writes.end();
-            if (written)
+            if (written) {
                 for (const auto& [key, r] : m)
                     for (const auto& [f, rr] : r) merge(G.reads, f, rr);
+                for (const auto& [f, rr] : data) merge(G.reads, f, rr);
+            }
             mr[st.output] = std::move(m);
         }
     }

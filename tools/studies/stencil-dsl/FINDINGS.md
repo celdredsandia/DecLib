@@ -484,3 +484,32 @@ second table; 2D, N = 128, one thread, ms, node / compiled):
 - The transposes inside the skew form and the adjoint fiber term read the
   gather adjoint of the extrusion, twice its reach: they compile on grids
   with twice the scheme's ghost layers and stay node by node otherwise.
+
+## Exterior values and the boundary data nodes (step 5d, fourth part)
+
+Exterior values became a part of every field (reads at an offset, statements
+on the ghosted box) so that the boundary data nodes and, next, the extrusion
+at walls lower.
+
+- The nodes themselves are copies and selects: what lowering them buys is
+  that the graphs around them stay compiled. Before, `with_exterior_values`
+  or `impose_inflow` between two lowered nodes split the group, and every
+  derivative graph through them kept the node's own derivative; the
+  generated assembly refused a graph with any opaque step.
+- The exterior statements are pointwise, so they need no exchange: every
+  rank writes every copy in its ghosted box from the ghost values it holds.
+  The gather adjoint of the inflow condition writes the inflow cells of the
+  covector's exterior values the same way, where the node-by-node transpose
+  writes the owned cells and folds the copies over the ranks.
+- Natural data written on the faces have their corners (cells beyond two
+  walls) derived afterwards from the faces and the owned values. Their
+  transpose sums the corners back onto the faces
+  (`natural_data_transpose()`), which a pointwise gather does not express:
+  those adjoints stay node by node (dual 0-forms in 3D, k <= n - 2 with two
+  or more walls).
+- `with_boundary_values(x, g)` reads g on the boundary space, a `DMShell`
+  off the grid. With constant g the lowering spreads it once into a form of
+  the grid; with g an argument (boundary data as a differentiable input) it
+  would need a gather table from the boundary cells to the faces.
+- The kernel interface went to version 8 (`DeclibIn::e`, `DeclibOut::ext`):
+  every cached kernel compiles again once.

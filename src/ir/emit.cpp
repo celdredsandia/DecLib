@@ -90,6 +90,7 @@ struct DeclibIn {
     const Scalar* x;
     int g0[3];
     int gn[3];
+    const Scalar* e;
 };
 
 struct DeclibOut {
@@ -102,6 +103,7 @@ struct DeclibOut {
     Scalar* data;
     int g0[3];
     int gn[3];
+    Scalar* ext;
 };
 
 struct DeclibBox {
@@ -267,7 +269,7 @@ private:
             const Access& a = p_.accesses()[static_cast<std::size_t>(n.index)];
             Offset t;
             for (std::size_t ax = 0; ax < 3; ++ax) t[ax] = shift[ax] + a.offset[ax];
-            if (auto m = inlined_.find(a.field); m != inlined_.end()) {
+            if (auto m = inlined_.find(a.field); m != inlined_.end() && !a.exterior) {
                 // Beyond a wall the value is zero; it is computed anyway (no
                 // branch), from loads clamped to the ghosted box.
                 it.guard = inside(a.field, a.stratum, t);
@@ -450,7 +452,8 @@ private:
         const int dim = p_.dimension();
         const int slot =
             l_.slots[static_cast<std::size_t>(a.field)].s[stag::detail::stratum_index(a.stratum, dim)][a.component];
-        return f + ".x[((" + c[2] + " * " + f + ".gn[1] + " + c[1] + ") * " + f + ".gn[0] + " + c[0] + ") * " +
+        return f + (a.exterior ? ".e" : ".x") + "[((" + c[2] + " * " + f + ".gn[1] + " + c[1] + ") * " + f +
+               ".gn[0] + " + c[0] + ") * " +
                std::to_string(l_.epe[static_cast<std::size_t>(a.field)]) + " + " + std::to_string(slot) + "]";
     }
 
@@ -510,7 +513,7 @@ void write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
         const Node& n = p.node(r);
         if (n.op == Op::Read) {
             const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
-            if (auto m = inlined.find(a.field); m != inlined.end())
+            if (auto m = inlined.find(a.field); m != inlined.end() && !a.exterior)
                 walk(m->second.at({a.stratum, a.component}));
             else
                 fields.insert(a.field);
@@ -530,6 +533,33 @@ void write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
     for (std::size_t t = 0; t < statements.size(); ++t) {
         const Statement& st = *statements[t];
         const Field& out = p.field(st.field);
+        if (st.region.kind == Region::Kind::Exterior) {
+            // The exterior values: every cell of a.box[t] (the ghosted box),
+            // written into o.ext (null when they are cleared).
+            const auto uf = static_cast<std::size_t>(st.field);
+            const int slot = l.slots[uf].s[stag::detail::stratum_index(st.stratum, dim)][st.component];
+            src << "    { // exterior " << out.name << "[" << stratum_name(st.stratum);
+            if (out.ncomp > 1) src << ":" << st.component;
+            src << "](p) = " << p.print(st.value, {}, 48) << "\n";
+            src << "        const DeclibOut o = a.out[" << slot_of.at(st.field) << "];\n";
+            src << "        const DeclibBox b = a.box[" << t << "];\n";
+            src << "        const int lo0 = b.lo[0], lo1 = b.lo[1], lo2 = b.lo[2];\n";
+            src << "        const int ni = b.hi[0] - lo0, nj = b.hi[1] - lo1, nk = b.hi[2] - lo2;\n";
+            src << "        if (ni > 0 && nj > 0 && nk > 0 && o.ext)\n";
+            src << "            Kokkos::parallel_for(\"declib::generated\", Kokkos::RangePolicy<Exec, "
+                   "Kokkos::IndexType<long>>(0, static_cast<long>(ni) * nj * nk), KOKKOS_LAMBDA(long q) {\n";
+            src << "                const int i = lo0 + static_cast<int>(q % ni);\n";
+            src << "                const int j = lo1 + static_cast<int>((q / ni) % nj);\n";
+            src << "                const int k = lo2 + static_cast<int>(q / (static_cast<long>(ni) * nj));\n";
+            Body cell(p, l, inlined, st.stratum, "                ", true);
+            const std::string v = cell.value(st.value, Offset{0, 0, 0});
+            src << cell.code();
+            src << "                o.ext[(((k - o.g0[2]) * o.gn[1] + (j - o.g0[1])) * o.gn[0] + (i - o.g0[0])) * "
+                << l.epe[uf] << " + " << slot << "] = " << v << ";\n";
+            src << "            });\n";
+            src << "    }\n";
+            continue;
+        }
         if (st.region.kind == Region::Kind::Outside) {
             // The data part: the cells of a.box[t] (ir::outside_box) outside
             // the domain, written into the ghosted local values o.data.
@@ -873,7 +903,7 @@ Emitted emit(const Program& p)
             const Step& st = p.steps()[static_cast<std::size_t>(s)];
             if (std::find(G.inlined.begin(), G.inlined.end(), st.output) != G.inlined.end())
                 for (const auto& t : st.statements)
-                    if (t.region.kind != Region::Kind::Outside) inlined[st.output][{t.stratum, t.component}] = t.value;
+                    if (t.region.kind == Region::Kind::Owned) inlined[st.output][{t.stratum, t.component}] = t.value;
         }
         std::vector<const Statement*> sts;
         std::string comment = "group " + std::to_string(g) + ": nodes";

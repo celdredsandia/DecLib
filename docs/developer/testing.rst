@@ -994,7 +994,14 @@ cores, so entries running side by side would share them.
    grids of every layout with both mappings, with no opaque step, its data
    part written by statements outside the domain exactly when d reads
    natural data (and not zero), and the adjoint graph of
-   :math:`u u + d^T w`. Four printed programs (one with reductions) are golden files in
+   :math:`u u + d^T w`. Boundary data nodes on bounded grids in 1D–3D with
+   both mappings, every degree and orientation, with no opaque step:
+   ``with_exterior_values`` (with data and without, its exterior statements
+   printed) with its tangent and adjoint graphs, ``with_natural_values``
+   alone and under d, ``with_boundary_values`` with constant data (a
+   parameter as data stays the one opaque step), and ``impose_inflow`` with
+   its tangent and adjoint graphs, its Jacobian and the Jacobian's
+   transpose. Four printed programs (one with reductions) are golden files in
    ``tests/golden/ir/`` (``DECLIB_UPDATE_GOLDEN=1`` rewrites them).
 ``test_kernels.cpp``
    Generated kernels (``Evaluation::Compiled``) against node-by-node
@@ -1035,7 +1042,12 @@ cores, so entries running side by side would share them.
    and orientation in 1D–3D on bounded grids, plus, on primal-hosted forms,
    ``with_essential_values()`` and the essential-boundary projection of a
    value-wise map, every step a kernel and the data parts equal to the
-   node-by-node ones. Cup and fiber products: every kind on every pair of
+   node-by-node ones; the boundary data nodes in 2D on both complexes
+   (``with_exterior_values`` in sums, ``with_natural_values`` and constant
+   ``with_boundary_values`` under d, with data and without, the tangent and
+   adjoint operators) and ``impose_inflow`` with its tangent, adjoint and the
+   generated assembly of its Jacobian, the exterior values written by the
+   kernels. Cup and fiber products: every kind on every pair of
    degrees in 1D–3D, periodic and bounded (both grid mappings in 2D),
    every step a kernel, with the natural data they write at walls; the
    operator B of the benchmark, :math:`\star^{-1} d \star ((u u + 1)

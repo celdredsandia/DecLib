@@ -67,7 +67,7 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
     if (outputs.size() != p.outputs().size()) throw Error("ir::evaluate: one output form per output expected");
     std::vector<const Form*> form(fields.size(), nullptr);
     std::vector<std::unique_ptr<Form>> own(fields.size());
-    std::vector<Reader> readers(fields.size());
+    std::vector<Reader> readers(fields.size()), ext_readers(fields.size());
     for (std::size_t f = 0; f < fields.size(); ++f) {
         const Field& fd = fields[f];
         switch (fd.role) {
@@ -78,7 +78,20 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
             form[f] = args[static_cast<std::size_t>(fd.argument)];
             if (!form[f]->space().same_type_as(*fd.space)) throw TypeError("ir::evaluate: argument of the wrong type");
             break;
-        case Role::Parameter: form[f] = fd.form; break;
+        case Role::Parameter:
+            form[f] = fd.form;
+            if (fd.node == -1) {
+                // A form a lowering holds: read by its steps without being an input.
+                readers[f].open(fd.dm, fd.form->local_vec(), dim);
+                Vec ev = fd.form->exterior_vec();
+                if (!ev) {
+                    DECLIB_PETSC(DMGetLocalVector(fd.dm, &ev));
+                    DECLIB_PETSC(VecSet(ev, 0));
+                    ext_readers[f].restore = true;
+                }
+                ext_readers[f].open(fd.dm, ev, dim);
+            }
+            break;
         case Role::Value:
             own[f] = std::make_unique<Form>(fd.space->zeros());
             form[f] = own[f].get();
@@ -116,6 +129,16 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
             if (!is_stag(fields[static_cast<std::size_t>(f)].dm)) continue; // a GlobalSpace (read by Component)
             const Form* x = form[static_cast<std::size_t>(f)];
             readers[static_cast<std::size_t>(f)].open(fields[static_cast<std::size_t>(f)].dm, x->local_vec(), dim);
+            // The exterior values (zero if the form has none).
+            Reader& er = ext_readers[static_cast<std::size_t>(f)];
+            DM fdm = fields[static_cast<std::size_t>(f)].dm;
+            Vec ev = x->exterior_vec();
+            if (!ev) {
+                DECLIB_PETSC(DMGetLocalVector(fdm, &ev));
+                DECLIB_PETSC(VecSet(ev, 0));
+                er.restore = true;
+            }
+            er.open(fdm, ev, dim);
         }
         const Field& out = fields[static_cast<std::size_t>(s.output)];
         Vec yl;
@@ -123,6 +146,12 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
         DECLIB_PETSC(VecSet(yl, 0));
         PetscScalar* ya;
         DECLIB_PETSC(VecGetArray(yl, &ya));
+        // The exterior values the statements on Region::Kind::Exterior write.
+        Vec ye;
+        DECLIB_PETSC(DMGetLocalVector(out.dm, &ye));
+        DECLIB_PETSC(VecSet(ye, 0));
+        PetscScalar* yea;
+        DECLIB_PETSC(VecGetArray(ye, &yea));
         const auto yl_layout = stag::detail::local_layout(out.dm);
         const auto yslots = stag::detail::slots_of(out.dm, dim);
         // Global sizes and periodic axes of the fields the guards name.
@@ -169,7 +198,7 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                 case Op::Scalar: v = scalars[static_cast<std::size_t>(n.index)]; break;
                 case Op::Read: {
                     const Access& acc = accesses[static_cast<std::size_t>(n.index)];
-                    const Reader& rd = readers[static_cast<std::size_t>(acc.field)];
+                    const Reader& rd = (acc.exterior ? ext_readers : readers)[static_cast<std::size_t>(acc.field)];
                     if (!rd.a)
                         throw Error("ir::evaluate: step " + s.name + " reads a field it does not take");
                     const int pi = i + acc.offset[0], pj = j + acc.offset[1], pk = k + acc.offset[2];
@@ -273,14 +302,24 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
         for (const auto& st : s.statements) {
             const int yslot = yslots.s[stag::detail::stratum_index(st.stratum, dim)][st.component];
             const bool outside = st.region.kind == Region::Kind::Outside;
-            const stag::detail::Box box =
+            const bool exterior = st.region.kind == Region::Kind::Exterior;
+            stag::detail::Box box =
                 outside ? outside_box(out) : stag::detail::owned_cells(out.dm, st.stratum);
+            if (exterior)
+                for (int a = 0; a < 3; ++a) {
+                    box.lo[a] = static_cast<int>(yl_layout.g0[a]);
+                    box.hi[a] = static_cast<int>(yl_layout.g0[a] + yl_layout.gn[a]);
+                }
             for (int kk = box.lo[2]; kk < box.hi[2]; ++kk)
                 for (int jj = box.lo[1]; jj < box.hi[1]; ++jj)
                     for (int ii = box.lo[0]; ii < box.hi[0]; ++ii) {
                         if (outside && !outside_domain(dim, osize, oper, st.stratum, {ii, jj, kk})) continue;
                         val[static_cast<std::size_t>(st.value)] = at_point(st.value, ii, jj, kk);
                         const PetscInt at = yl_layout.index(ii, jj, kk, yslot);
+                        if (exterior) {
+                            yea[at] = val[static_cast<std::size_t>(st.value)];
+                            continue;
+                        }
                         ya[at] = val[static_cast<std::size_t>(st.value)];
                         if (outside) outside_cells.push_back(at);
                     }
@@ -300,11 +339,27 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
             DECLIB_PETSC(VecRestoreArrayRead(yl, &src));
             finish_data_part(out, y, [&](int f) { return form[static_cast<std::size_t>(f)]; });
         }
+        DECLIB_PETSC(VecRestoreArray(ye, &yea));
+        if (out.written_exterior) {
+            bool keep = out.exterior_always;
+            for (int f : out.exterior_triggers) keep = keep || form[static_cast<std::size_t>(f)]->has_exterior_values();
+            if (keep)
+                DECLIB_PETSC(VecCopy(ye, y.exterior_vec_mut()));
+            else
+                y.clear_exterior_values();
+        }
+        DECLIB_PETSC(DMRestoreLocalVector(out.dm, &ye));
         DECLIB_PETSC(DMRestoreLocalVector(out.dm, &yl));
-        for (int f : distinct) readers[static_cast<std::size_t>(f)].close();
+        for (int f : distinct) {
+            readers[static_cast<std::size_t>(f)].close();
+            ext_readers[static_cast<std::size_t>(f)].close();
+        }
     }
     for (std::size_t f = 0; f < fields.size(); ++f)
-        if (fields[f].role == Role::Coefficient) readers[f].close();
+        if (fields[f].role == Role::Coefficient || (fields[f].role == Role::Parameter && fields[f].node == -1)) {
+            readers[f].close();
+            ext_readers[f].close();
+        }
     for (std::size_t o = 0; o < outputs.size(); ++o)
         copy_output(*form[static_cast<std::size_t>(p.outputs()[o])], *outputs[o]);
 }
@@ -333,14 +388,17 @@ stag::detail::Box outside_box(const Field& out)
 
 void finish_data_part(const Field& out, Form& y, const std::function<const Form*(int)>& form_of)
 {
-    if (!out.outside_faces) {
-        detail::FormBoundaryWriter::mark_gathered(y);
-        return;
-    }
-    bool keep = out.outside_always;
+    bool keep = out.outside_always || (!out.outside_faces && out.outside_triggers.empty());
     for (int f : out.outside_triggers) {
         const Form* x = form_of(f);
         keep = keep || (x && x->has_boundary_values());
+    }
+    if (!out.outside_faces) {
+        if (keep)
+            detail::FormBoundaryWriter::mark_gathered(y);
+        else
+            y.clear_boundary_values();
+        return;
     }
     if (keep)
         detail::FormBoundaryWriter::mark(y);

@@ -3035,7 +3035,9 @@ public:
     bool lower(ir::NodeBuilder& b) const override
     {
         if (rule_ == Linearization::Approximate || b.inputs() != k_ + 1) return false;
-        if (node_reads_data(*node_, s_) || node_writes_data(*node_)) return false;
+        // With data, the derivative carries those of the direction (or the covector).
+        const bool data = node_reads_data(*node_, s_) || node_writes_data(*node_);
+        if (data && !node_data_derivative(*node_, s_, transpose_)) return false;
         if (node_->kind == NodeKind::Nary && !node_->nary->lowers_derivative(s_)) return false;
         if (transpose_ && node_->kind == NodeKind::Nary && !node_->nary->lowers_adjoint(s_)) return false;
         if (transpose_ && node_->kind == NodeKind::Bilinear && !node_->bilinear->lowers_adjoint(s_)) return false;
@@ -3049,10 +3051,14 @@ public:
         // (the tangent's output, or the covector, which have its space).
         ir::NodeBuilder fb(p, inputs, transpose_ ? v : b.output());
         if (!ir::lower_node(fb, *node_)) return false;
+        // Natural data written on the faces have corners derived from them, whose transpose is not lowered.
+        bool outside = false;
         for (const auto& t : fb.statements())
-            if (t.region.kind != ir::Region::Kind::Owned) return false;
+            if (t.region.kind == ir::Region::Kind::Outside) outside = true;
+        if (outside && transpose_ && fb.data_write().faces) return false;
+        if (transpose_ && !ir::adjoint_fits(p, fb.statements(), xs)) return false;
         const auto dot = [&](const ir::Access& a) {
-            return a.field == xs ? p.read(v, a.stratum, a.component, a.offset) : ir::Ref(-1);
+            return a.field == xs ? p.read_like(a, v) : ir::Ref(-1);
         };
         // The node's reductions (scaling by a scalar of the forms): computed
         // again here, with their tangents or the adjoints of their scalars.
@@ -3082,7 +3088,7 @@ public:
         }
         std::vector<ir::Statement> st;
         if (transpose_) {
-            st = ir::adjoint_statements(p, fb.statements(), xs, v, b.output());
+            st = ir::adjoint_statements(p, fb.statements(), xs, v, b.output(), outside || node_reads_data(*node_, s_));
             for (const auto& r : red) {
                 if (r.op == ir::Reduce::Component) {
                     if (r.field == xs) return false; // the covector of a number is not on the grid
@@ -3136,13 +3142,30 @@ public:
                 const auto it = dr.find(k);
                 return it == dr.end() ? ir::Ref(-1) : it->second;
             });
+            if (outside) {
+                // The natural data of the tangent: those of the direction where the node's come from input s.
+                ir::DataWrite w = fb.data_write();
+                std::vector<int> triggers;
+                for (int f : w.triggers)
+                    if (f == xs) triggers.push_back(v);
+                if (!w.triggers.empty() && triggers.empty() && !w.always) {
+                    // None from input s: no natural data.
+                    std::vector<ir::Statement> owned;
+                    for (const auto& t : st)
+                        if (t.region.kind != ir::Region::Kind::Outside) owned.push_back(t);
+                    st = std::move(owned);
+                } else {
+                    w.triggers = std::move(triggers);
+                    b.set_data_write(std::move(w));
+                }
+            }
         }
         std::string why;
         if (!ir::reads_fit(p, st, why)) return false;
         if (ir::size(p, st) > ir::max_derivative_nodes) return false;
         for (const auto& r : b.reductions())
             if (!ir::reads_fit(p, r.terms, why)) return false;
-        for (const auto& t : st) b.assign(t.stratum, t.component, t.value);
+        for (const auto& t : st) b.add(t);
         return true;
     }
 
@@ -3316,6 +3339,7 @@ public:
     bool is_diagonal() const noexcept override { return true; }
     std::string name() const override { return "I (with data)"; }
     bool lower(ir::NodeBuilder& b) const override { return ir::lower_data_sum(b, {Scalar(1)}); }
+    bool lower_transpose(ir::NodeBuilder& b) const override { return ir::lower_data_sum(b, {Scalar(1)}); }
 
 private:
     SpacePtr V_;
@@ -3349,8 +3373,8 @@ public:
     bool writes_data() const noexcept override { return true; }
     bool has_data_derivative(int) const noexcept override { return true; }
     std::string name() const override { return "sum (with data)"; }
-    // The sums, and on the cells outside the domain the sums of the data
-    // parts (ir::lower_data_sum(); not for inputs that may carry exterior values).
+    // The sums, with the sums of the natural boundary data and of the
+    // exterior values (ir::lower_data_sum()).
     bool lower(ir::NodeBuilder& b) const override { return ir::lower_data_sum(b, a_); }
 
 private:

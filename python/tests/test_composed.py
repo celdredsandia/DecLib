@@ -511,6 +511,55 @@ def test_compiled_lie_derivatives():
             assert "node by node" not in Ct.explain(), Ct.explain()
 
 
+def test_compiled_boundary_data_nodes():
+    # with_exterior_values, constant with_boundary_values and impose_inflow as
+    # generated kernels at walls: owned values, natural data and exterior
+    # values match the node-by-node evaluation, and so do the tangent and
+    # adjoint operators of with_exterior_values.
+    M = manifold(2, 8, dl.Boundary.NONE, stencil_width=3)
+    V = M.space(0, dl.Orientation.TWISTED)
+    S0 = M.space(0, dl.Orientation.STRAIGHT)
+    d = dl.ExteriorDerivative(V)
+    x, e = dl.Expr.argument(V, "x"), dl.Expr.argument(V, "e")
+    gb = random_form(V.boundary_space(), 3)
+    for y, args, vals in ((dl.with_exterior_values(x, e), [x, e], None),
+                          (d(dl.with_boundary_values(x, dl.Expr.constant(gb, "g"))), [x], None)):
+        C = dl.ComposedOperator(y, args, "compiled", evaluation="compiled")
+        R = dl.ComposedOperator(y, args, "pernode", evaluation="pernode")
+        xv, ev = random_form(V, 4), random_form(V, 5)
+        ev.set_exterior_values(lambda *c: 1.0 + 0.5 * c[0])
+        inputs = (xv, ev)[:len(args)]
+        a, b = C(*inputs), R(*inputs)
+        assert max_diff(a, b) < 1e-12 * (1 + b.norm("max"))
+        assert abs(a.data_dot(a) - b.data_dot(b)) < 1e-12 * (1 + b.data_dot(b))
+        assert abs(a.data_dot(b) - b.data_dot(b)) < 1e-12 * (1 + b.data_dot(b))
+        assert "node by node" not in C.explain(), C.explain()
+        assert C.explain().count("opaque") == 0, C.explain()
+        if len(args) == 2:
+            assert a.has_exterior_values
+            Ct, Rt = C.tangent_operator(), R.tangent_operator()
+            dx, de = random_form(V, 6), random_form(V, 7)
+            de.set_exterior_values(lambda *c: 0.3 - c[1])
+            t, tr = Ct(xv, ev, dx, de), Rt(xv, ev, dx, de)
+            assert max_diff(t, tr) < 1e-12 * (1 + tr.norm("max"))
+            assert abs(t.data_dot(tr) - tr.data_dot(tr)) < 1e-12 * (1 + tr.data_dot(tr))
+    # impose_inflow with inflow data from a parameter.
+    Xf = M.space(1, dl.Orientation.TWISTED).from_vector_field(lambda *c: (0.7, -0.45), dl.FieldKind.N_MINUS_ONE_FORM)
+    Xf.set_exterior_values(Xf.space.from_vector_field(lambda *c: (0.7, -0.45), dl.FieldKind.N_MINUS_ONE_FORM))
+    L = dl.SkewLieDerivative(Xf, S0, dl.ExtrusionScheme(), inflow=dl.SkewInflow.STRONG)
+    data = S0.zeros()
+    data.set_exterior_values(lambda *c: 1.0 + 0.5 * c[0])
+    s = dl.Expr.argument(S0, "s")
+    y = dl.impose_inflow(L, dl.with_exterior_values(s, dl.Expr.parameter(data, "data")))
+    C = dl.ComposedOperator(y, [s], "compiled", evaluation="compiled")
+    R = dl.ComposedOperator(y, [s], "pernode", evaluation="pernode")
+    sv = random_form(S0, 8)
+    a, b = C(sv), R(sv)
+    assert max_diff(a, b) < 1e-12 * (1 + b.norm("max"))
+    assert max_diff(b, sv) > 1e-3
+    assert "node by node" not in C.explain() and C.explain().count("opaque") == 0, C.explain()
+
+
 def test_compiled_reference_extrusions():
     # Offset and ratio references (twisted 2-forms): the deviation and the
     # reference's face values are expressions of the held forms, in one pass

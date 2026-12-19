@@ -25,6 +25,9 @@ Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot,
 // is the value of r at p + o.
 Ref shifted(Program& p, Ref r, const Offset& o);
 
+// Expression r with its reads of exterior values (Access::exterior) zero.
+Ref without_exterior(Program& p, Ref r);
+
 // Whether the guard of a value of `stratum` at p + o is true for every point
 // p that a statement on `reader` writes (no condition needed).
 bool always_inside(int dim, unsigned stratum, unsigned reader, const Offset& o);
@@ -56,12 +59,26 @@ std::vector<Statement> tangent_statements(Program& p, const std::vector<Statemen
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out,
                                           bool outside = false);
 
+// Exterior values (Access::exterior, Region::Kind::Exterior): a read of the
+// exterior values of `wrt` adds to the exterior values of the covector (a
+// statement of `out` on Region::Kind::Exterior), and an exterior statement
+// of the forward step reads those of `cot`. Only for reads of exterior
+// values at offset 0 (adjoint_fits()).
+//
 // The same with the cotangent of statement st at the offset m given by
 // cot(st, m) (an expression at the point p, the value at p + m), and the
 // points p + m that st writes checked on the grid of its own field: for
 // reduction terms, whose cotangent is a run-time scalar.
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int out,
                                           const std::function<Ref(const Statement&, const Offset&)>& cot);
+
+// Whether adjoint_statements() can transpose `forward` in `wrt`: every read
+// of the exterior values of `wrt` is at offset 0 (the covector's exterior
+// values are written on the whole ghosted box, from the cotangent there),
+// and so is every read of `wrt` by a statement outside the domain (a data
+// part written from the data part of `wrt`, transposed into the covector's
+// data part, which needs `outside`).
+bool adjoint_fits(const Program& p, const std::vector<Statement>& forward, int wrt);
 
 // Whether the reads of `statements` stay within the ghost layers of the
 // fields they read: |offset| <= the stencil width between ranks and across

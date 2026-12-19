@@ -508,11 +508,12 @@ fold across ranks, unlike the node-by-node scatter), and the output form is
 marked as carrying data. The sums with data of derivative graphs lower the
 same way: their owned statements are the sums, their outside statements
 the sums of the terms that carry data (values whose steps write data parts,
-constant parameters with natural data); a term that may carry exterior
-values (an argument, a parameter the caller can change, an opaque value)
-keeps the sum opaque, as no statement holds exterior values. Matrices hold
-owned values only: the assembly inlines the owned statements, and the data
-parts are not part of a matrix.
+constant parameters with natural data, arguments and parameters the caller
+can change, opaque values), kept only when one of those terms carries
+natural data, and their exterior statements the sums of the exterior values
+(`Exterior values`_). Matrices hold owned values only: the assembly inlines
+the owned statements, and the data parts and exterior values are not part
+of a matrix.
 
 Cup products write the natural data of their result at walls, the rows of
 the extended boundary cells, as the faces of a boundary form rather than
@@ -532,6 +533,52 @@ with outside statements also carries the ghosted local vector of the form
 over their box (the ghosted box in gather form), skip the cells in the
 domain, and evaluate with every read clamped to the ghosted box and both
 walls checked in the guards.
+
+Exterior values
+---------------
+
+A form may also carry *exterior values* (:cpp:func:`declib::Form::set_exterior_values`):
+data for the cells beyond the walls and on the cells in a boundary plane,
+kept beside the ghosted local vector, which the interior products read as
+inflow data. They are a part of every field: a read of them prints as
+``ext a0[x](p)`` (``ir::Access::exterior``, ``Program::read_exterior()``),
+and statements on ``Region::Kind::Exterior`` write those of a step's value
+on every cell of the ghosted box, pointwise (every read at offset 0, so no
+fold or exchange is needed)::
+
+   node 2 (with_exterior_values): t2 = statements of a0 a1
+     t2[x](p) = a0[x](p)   for p in owned
+     t2[x](p) = a0[x](p)   for p outside the domain
+     t2[x](p) = ext a1[x](p)   exterior values, for p in the ghosted box
+
+Reads of the exterior values of a value whose step writes none fold to
+zero (``ir::may_have_exterior_values()``: arguments, parameters, opaque
+values and values written on the exterior may have some). A value keeps
+its exterior values when one of the forms it reads them from has some, or
+when they are nonzero without (``ir::exterior_write()``, the transpose of
+the inflow condition); otherwise they are cleared, as the node-by-node
+kernels leave a form without them. Generated kernels (interface version 8)
+get the exterior values of every field they read them from in
+``DeclibIn::e`` (zeros for a form without them) and write those of their
+outputs into ``DeclibOut::ext``; a group of kernels ends at a value whose
+exterior values a later step reads.
+
+Derivatives carry them: a tangent reads those of the direction, and the
+gather adjoint turns a read of the exterior values of its input at offset
+0 into an exterior statement of the covector (and a pointwise statement on
+the natural data into its data part; ``ir::adjoint_fits()``). The boundary
+data nodes lower this way: ``with_exterior_values``,
+``with_natural_values`` and ``with_boundary_values`` with constant data
+(their natural data spread once into a form the program holds,
+``Program::add_held_form()``, and written on the faces with the corners
+derived), ``impose_inflow`` (a select on the inflow cells between the
+value and its exterior values) and its Jacobian, the linear pieces of their
+derivatives and their transposes
+(``LinearOperator::lower_transpose()``). Still node by node:
+``with_boundary_values`` whose data are an argument or a parameter (a form
+of the boundary space, off the grid), the transposes of natural data with
+corners derived from the faces, and the SAT forcing of
+:cpp:class:`declib::SkewLieDerivative`.
 
 Writing a lowering
 ------------------
@@ -786,10 +833,11 @@ on 0-forms of a periodic 2D grid, the adjoint operator lowers to::
 and every step runs as a kernel (``explain()`` lists them; the guards of
 ``d0^T`` cost nothing on periodic axes, where the kernels leave them out).
 At walls the transposes of operators that read natural boundary data (d on
-dual forms) also write their data parts (`Regions at walls`_). Not lowered:
-the transposes of operators that read exterior values or write data, the
-sums with data that may carry exterior values, local derivatives of nodes
-that read or write data, local derivatives with the approximate rule (a Picard
+dual forms) also write their data parts (`Regions at walls`_), and the
+derivatives of nodes that read or write data carry those of their
+directions and covectors (`Exterior values`_). Not lowered: the transposes
+of operators that read exterior values at an offset, data written on the
+faces with derived corners (their transposes), local derivatives with the approximate rule (a Picard
 linearization is not the derivative of the statements), and every node
 whose forward operator does not lower. ``ir::stop_gradient`` marks a value
 whose derivative is zero (identity in value).

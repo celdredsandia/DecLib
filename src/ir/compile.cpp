@@ -280,6 +280,28 @@ CompiledProgram::~CompiledProgram()
 {
     for (Vec& v : local)
         if (v) VecDestroy(&v);
+    for (auto& [dm, v] : zero_exterior_)
+        if (v) VecDestroy(&v);
+}
+
+bool CompiledProgram::exterior_read(int f) const
+{
+    if (exterior_read_.empty()) {
+        exterior_read_.assign(program.fields().size(), 0);
+        for (const auto& a : program.accesses())
+            if (a.exterior) exterior_read_[static_cast<std::size_t>(a.field)] = 1;
+    }
+    return exterior_read_[static_cast<std::size_t>(f)] != 0;
+}
+
+Vec CompiledProgram::zero_exterior(DM dm) const
+{
+    Vec& v = zero_exterior_[dm];
+    if (!v) {
+        DECLIB_PETSC(DMCreateLocalVector(dm, &v));
+        DECLIB_PETSC(VecSet(v, 0));
+    }
+    return v;
 }
 
 int CompiledProgram::kernels() const
@@ -302,29 +324,32 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
                              const long* fill_base, Scalar* reduce_result, int reduce_which) const
 {
     const auto& fields = program.fields();
-    std::vector<DeclibIn> in(fields.size(), DeclibIn{nullptr, {0, 0, 0}, {1, 1, 1}});
+    std::vector<DeclibIn> in(fields.size(), DeclibIn{nullptr, {0, 0, 0}, {1, 1, 1}, nullptr});
     std::vector<std::pair<Vec, ConstView>> views;
-    auto open = [&](int f, Vec v) {
+    auto view_of = [&](Vec v) -> const Scalar* {
+        for (const auto& pv : views)
+            if (pv.first == v) return pv.second.data();
+        ConstView view;
+        DECLIB_PETSC(VecGetKokkosView(v, &view));
+        views.emplace_back(v, view);
+        return view.data();
+    };
+    auto open = [&](int f, Vec v, Vec e = nullptr) {
         DeclibIn& d = in[static_cast<std::size_t>(f)];
         if (d.x || !is_stag(fields[static_cast<std::size_t>(f)].dm)) return;
-        for (const auto& pv : views)
-            if (pv.first == v) {
-                d.x = pv.second.data();
-                break;
-            }
-        if (!d.x) {
-            ConstView view;
-            DECLIB_PETSC(VecGetKokkosView(v, &view));
-            views.emplace_back(v, view);
-            d.x = view.data();
-        }
+        d.x = view_of(v);
+        if (exterior_read(f)) d.e = view_of(e ? e : zero_exterior(fields[static_cast<std::size_t>(f)].dm));
         const auto l = stag::detail::local_layout(fields[static_cast<std::size_t>(f)].dm);
         for (int a = 0; a < 3; ++a) {
             d.g0[a] = l.g0[a];
             d.gn[a] = l.gn[a];
         }
     };
-    for (const auto& [f, x] : inputs) open(f, x->local_vec());
+    for (const auto& [f, x] : inputs) open(f, x->local_vec(), x->exterior_vec());
+    // Forms the lowerings hold (Program::add_held_form()).
+    for (std::size_t f = 0; f < fields.size(); ++f)
+        if (fields[f].role == Role::Parameter && fields[f].node == -1 && fields[f].form)
+            open(static_cast<int>(f), fields[f].form->local_vec(), fields[f].form->exterior_vec());
     for (std::size_t f = 0; f < fields.size(); ++f) {
         if (fields[f].role != Role::Coefficient) continue;
         if (!fields[f].local) {
@@ -361,6 +386,33 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
             out[o].gn[i] = l.gn[i];
         }
     }
+    // Outputs with exterior values: written into the form's exterior values,
+    // or cleared when none of the forms they are copied from has any.
+    std::vector<View> ev(outs.size());
+    std::vector<Vec> evec(outs.size(), nullptr);
+    for (std::size_t o = 0; o < outs.size(); ++o) {
+        const Field& fd = fields[static_cast<std::size_t>(outs[o].first)];
+        out[o].ext = nullptr;
+        if (!fd.written_exterior) continue;
+        bool keep = fd.exterior_always;
+        for (int f : fd.exterior_triggers)
+            for (const auto& [g, x] : inputs)
+                if (g == f && x->has_exterior_values()) keep = true;
+        if (!keep) {
+            outs[o].second->clear_exterior_values();
+            continue;
+        }
+        evec[o] = outs[o].second->exterior_vec_mut();
+        DECLIB_PETSC(VecGetKokkosView(evec[o], &ev[o]));
+        out[o].ext = ev[o].data();
+        if (!fd.written_outside) {
+            const auto l = stag::detail::local_layout(fd.dm);
+            for (int i = 0; i < 3; ++i) {
+                out[o].g0[i] = l.g0[i];
+                out[o].gn[i] = l.gn[i];
+            }
+        }
+    }
     for (std::size_t o = 0; o < outs.size(); ++o) {
         DM dm = fields[static_cast<std::size_t>(outs[o].first)].dm;
         const auto ol = stag::detail::owned_layout(dm);
@@ -388,7 +440,15 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
     };
     for (const Statement* st : statements) {
         DM dm = fields[static_cast<std::size_t>(st->field)].dm;
-        if (st->region.kind == Region::Kind::Outside) {
+        if (st->region.kind == Region::Kind::Exterior) {
+            const auto l = stag::detail::local_layout(dm);
+            DeclibBox db{};
+            for (int i = 0; i < 3; ++i) {
+                db.lo[i] = static_cast<int>(l.g0[i]);
+                db.hi[i] = static_cast<int>(l.g0[i] + l.gn[i]);
+            }
+            boxes.push_back(db);
+        } else if (st->region.kind == Region::Kind::Outside) {
             const auto b = outside_box(fields[static_cast<std::size_t>(st->field)]);
             DeclibBox db{};
             for (int i = 0; i < 3; ++i) {
@@ -428,6 +488,7 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
         if (dvec[o]) {
             DECLIB_PETSC(VecRestoreKokkosView(dvec[o], &dv[o]));
         }
+        if (evec[o]) DECLIB_PETSC(VecRestoreKokkosView(evec[o], &ev[o]));
         DECLIB_PETSC(VecRestoreKokkosViewWrite(outs[o].second->global_vec(), &yv[o]));
     }
     for (auto& pv : views) DECLIB_PETSC(VecRestoreKokkosView(pv.first, &pv.second));
@@ -503,7 +564,7 @@ void CompiledProgram::run_group(int g, const std::vector<const Form*>& val, cons
     std::vector<std::pair<int, const Form*>> inputs;
     for (const auto& [f, r] : G.reads) {
         const Field& fd = fields[static_cast<std::size_t>(f)];
-        if (fd.role == Role::Coefficient) continue;
+        if (fd.role == Role::Coefficient || fd.node == -1) continue; // opened by launch()
         inputs.emplace_back(f, val[static_cast<std::size_t>(fd.node)]);
     }
     std::vector<std::pair<int, Form*>> outs;
