@@ -466,6 +466,26 @@ private:
         const auto& per = l_.periodic[static_cast<std::size_t>(f)];
         std::string g;
         auto add = [&](const std::string& c) { g += (g.empty() ? "" : " && ") + c; };
+        if (axes & guard_owned) {
+            // Owned by the rank: in its element range [o.lo, o.lo + o.n) of the statement's output (the grids of
+            // one topology share it), or in the plane at the high wall of a stratum that does not extend along
+            // the axis, which the last rank owns.
+            for (int ax = 0; ax < p_.dimension(); ++ax) {
+                const std::size_t ua = static_cast<std::size_t>(ax);
+                const int off = t[ua];
+                const std::string pos = std::string(idx[ax]) + (off > 0   ? " + " + std::to_string(off)
+                                                                : off < 0 ? " - " + std::to_string(-off)
+                                                                          : "");
+                const std::string a = std::to_string(ax);
+                add(pos + " >= o.lo[" + a + "]");
+                if (!per[ua] && !((stratum >> ax) & 1u))
+                    add("(" + pos + " < o.lo[" + a + "] + o.n[" + a + "] || (" + pos + " == a.N[" + a + "] && o.lo[" +
+                        a + "] + o.n[" + a + "] == a.N[" + a + "]))");
+                else
+                    add(pos + " < o.lo[" + a + "] + o.n[" + a + "]");
+            }
+            return g;
+        }
         for (int ax = 0; ax < p_.dimension(); ++ax) {
             const std::size_t ua = static_cast<std::size_t>(ax);
             if (per[ua] || !((axes >> ax) & 1u)) continue;
@@ -560,9 +580,13 @@ void write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
             src << "    }\n";
             continue;
         }
-        if (st.region.kind == Region::Kind::Outside) {
+        if (st.region.kind == Region::Kind::Outside || st.region.kind == Region::Kind::ExteriorBoundary) {
             // The data part: the cells of a.box[t] (ir::outside_box) outside
-            // the domain, written into the ghosted local values o.data.
+            // the domain, written into the ghosted local values o.data; or
+            // the exterior values o.ext at the boundary, those cells and the
+            // boundary planes of a.box[t] (the ghosted box).
+            const bool ext = st.region.kind == Region::Kind::ExteriorBoundary;
+            const char* target = ext ? "o.ext" : "o.data";
             const auto uf = static_cast<std::size_t>(st.field);
             const int slot = l.slots[uf].s[stag::detail::stratum_index(st.stratum, dim)][st.component];
             std::string outside;
@@ -570,12 +594,18 @@ void write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
             for (int ax = 0; ax < dim; ++ax) {
                 if (l.periodic[uf][static_cast<std::size_t>(ax)]) continue;
                 const bool hi = (st.stratum >> ax) & 1u;
+                if (ext && !hi) {
+                    outside += std::string(outside.empty() ? "" : " || ") + idx[ax] + " <= 0 || " + idx[ax] +
+                               " >= a.N[" + std::to_string(ax) + "]";
+                    continue;
+                }
                 outside += std::string(outside.empty() ? "" : " || ") + idx[ax] + " < 0 || " + idx[ax] + " > a.N[" +
                            std::to_string(ax) + "]" + (hi ? " - 1" : "");
             }
             src << "    { // " << out.name << "[" << stratum_name(st.stratum);
             if (out.ncomp > 1) src << ":" << st.component;
-            src << "](p outside the domain) = " << p.print(st.value, {}, 48) << "\n";
+            src << "](p " << (ext ? "at the boundary, exterior values" : "outside the domain") << ") = "
+                << p.print(st.value, {}, 48) << "\n";
             src << "        const DeclibOut o = a.out[" << slot_of.at(st.field) << "];\n";
             src << "        const DeclibBox b = a.box[" << t << "];\n";
             src << "        const int lo0 = b.lo[0], lo1 = b.lo[1], lo2 = b.lo[2];\n";
@@ -584,7 +614,7 @@ void write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
                 src << "        (void)o; (void)ni; (void)nj; (void)nk;\n    }\n";
                 continue;
             }
-            src << "        if (ni > 0 && nj > 0 && nk > 0 && o.data)\n";
+            src << "        if (ni > 0 && nj > 0 && nk > 0 && " << target << ")\n";
             src << "            Kokkos::parallel_for(\"declib::generated\", Kokkos::RangePolicy<Exec, "
                    "Kokkos::IndexType<long>>(0, static_cast<long>(ni) * nj * nk), KOKKOS_LAMBDA(long q) {\n";
             src << "                const int i = lo0 + static_cast<int>(q % ni);\n";
@@ -594,8 +624,9 @@ void write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
             Body cell(p, l, inlined, st.stratum, "                ", true);
             const std::string v = cell.value(st.value, Offset{0, 0, 0});
             src << cell.code();
-            src << "                o.data[(((k - o.g0[2]) * o.gn[1] + (j - o.g0[1])) * o.gn[0] + (i - o.g0[0])) * "
-                << l.epe[uf] << " + " << slot << "] = " << v << ";\n";
+            src << "                " << target
+                << "[(((k - o.g0[2]) * o.gn[1] + (j - o.g0[1])) * o.gn[0] + (i - o.g0[0])) * " << l.epe[uf] << " + "
+                << slot << "] = " << v << ";\n";
             src << "            });\n";
             src << "    }\n";
             continue;

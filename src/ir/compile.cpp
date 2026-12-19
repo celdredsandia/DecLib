@@ -25,6 +25,7 @@
 #include "declib/core/error.hpp"
 #include "declib/core/linked_kernels.hpp"
 #include "declib/stag/detail/layout.hpp"
+#include "stag/boundary.hpp"
 #include "detail/petsc.hpp"
 #include "ir/build_config.hpp"
 #include "ir/emit.hpp"
@@ -403,6 +404,12 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
             continue;
         }
         evec[o] = outs[o].second->exterior_vec_mut();
+        // Statements at the boundary alone leave the other exterior values zero.
+        for (const Statement* st : statements)
+            if (st->field == outs[o].first && st->region.kind == Region::Kind::ExteriorBoundary) {
+                DECLIB_PETSC(VecZeroEntries(evec[o]));
+                break;
+            }
         DECLIB_PETSC(VecGetKokkosView(evec[o], &ev[o]));
         out[o].ext = ev[o].data();
         if (!fd.written_outside) {
@@ -440,7 +447,7 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
     };
     for (const Statement* st : statements) {
         DM dm = fields[static_cast<std::size_t>(st->field)].dm;
-        if (st->region.kind == Region::Kind::Exterior) {
+        if (st->region.kind == Region::Kind::Exterior || st->region.kind == Region::Kind::ExteriorBoundary) {
             const auto l = stag::detail::local_layout(dm);
             DeclibBox db{};
             for (int i = 0; i < 3; ++i) {
@@ -464,6 +471,10 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
         for (const auto& r : program.fill())
             add_box(fields[static_cast<std::size_t>(program.fill_field())].dm, r.stratum);
     a.box = boxes.data();
+    // The exterior flags of the inputs (Program::exterior_flag()).
+    for (const auto& [s, f] : program.exterior_flags())
+        for (const auto& [g, x] : inputs)
+            if (g == f) scalars[static_cast<std::size_t>(s)] = x->has_exterior_values() ? Scalar(1) : Scalar(0);
     a.scalars = scalars.data();
     a.tables = tables.data();
     a.tile[0] = tile[0];
@@ -488,7 +499,15 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
         if (dvec[o]) {
             DECLIB_PETSC(VecRestoreKokkosView(dvec[o], &dv[o]));
         }
-        if (evec[o]) DECLIB_PETSC(VecRestoreKokkosView(evec[o], &ev[o]));
+        if (evec[o]) {
+            DECLIB_PETSC(VecRestoreKokkosView(evec[o], &ev[o]));
+            // Exterior values at the boundary in gather form over the owned points: the copies summed.
+            for (const Statement* st : statements)
+                if (st->field == outs[o].first && st->region.kind == Region::Kind::ExteriorBoundary) {
+                    stag::detail::fold_exterior(fields[static_cast<std::size_t>(outs[o].first)].dm, evec[o]);
+                    break;
+                }
+        }
         DECLIB_PETSC(VecRestoreKokkosViewWrite(outs[o].second->global_vec(), &yv[o]));
     }
     for (auto& pv : views) DECLIB_PETSC(VecRestoreKokkosView(pv.first, &pv.second));

@@ -31,3 +31,17 @@ Lie derivative of a 1-form (WENO5-Z) node exact     exact        46.609    1.43 
 Lie derivative of a 1-form (WENO5-Z) comp exact     exact         5.506    2.30   12.62   34.37    1.91   11.07   10574.8     17.1     93.95   7973.1
 skew Lie derivative (0-forms)      node exact     exact        36.583    0.91    0.64    0.63    1.25    1.27     107.6        -         -        -
 skew Lie derivative (0-forms)      comp exact     exact         0.446    0.74    0.73    0.75    0.73    0.73    5251.8     10.7      4.76     12.0
+
+# Derivative benchmark, the extrusion at walls after step 5d (third part, stencil DSL)
+# Release build, one thread, one rank, development container, 2026-12-19.
+# benchmarks/derivative_benchmark -part ops -dim 2 -N 128 -reps 10 -skip_node_assembly -only "walls"
+# (walls on both axes, twisted_on_primal mapping, stencil width 6; the derivative columns are multiples of each
+# row's own evaluation time). i_X h WENO5-Z (walls): WENO-Z5 with the domain-mean epsilon (a reduction over the
+# full pairs) on a twisted 2-form on the primal cells. i_X h limited (MC, walls): the MC slope limiter. The
+# build column of the compiled rows is the cold compilation of the tangent, adjoint and second-order adjoint.
+graph                              eval order 1   order 2    apply ms     tan     adj     soa     jvp     vjp  build ms    asm J  asm J ms asm adjJ
+
+i_X h WENO5-Z (walls)              node piecewise piecewise    19.963    3.12    2.61   15.80    3.06    3.42     376.9        -         -        -
+i_X h WENO5-Z (walls)              comp piecewise piecewise     2.521    2.67    8.03   45.77    3.59    8.31  201918.9     17.3     43.56     95.1
+i_X h limited (MC, walls)          node piecewise piecewise    13.280    5.59    5.03   23.58    5.21    5.36     417.6        -         -        -
+i_X h limited (MC, walls)          comp piecewise piecewise     1.625    1.71    4.86   15.25    2.07    6.14   76337.2     13.5     21.88     38.1

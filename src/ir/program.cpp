@@ -130,6 +130,19 @@ bool outside_domain(int dim, const std::array<PetscInt, 3>& N, const std::array<
     return false;
 }
 
+bool at_boundary(int dim, const std::array<PetscInt, 3>& N, const std::array<bool, 3>& periodic, unsigned stratum,
+                 const std::array<int, 3>& p)
+{
+    for (int a = 0; a < dim; ++a) {
+        const auto ua = static_cast<std::size_t>(a);
+        if (periodic[ua]) continue;
+        const bool along = ((stratum >> a) & 1u) != 0;
+        const int n = static_cast<int>(N[ua]);
+        if (along ? (p[ua] < 0 || p[ua] > n - 1) : (p[ua] <= 0 || p[ua] >= n)) return true;
+    }
+    return false;
+}
+
 bool is_stag(DM dm)
 {
     if (!dm) return false;
@@ -180,6 +193,7 @@ Program& Program::operator=(Program&& o) noexcept
         guards_ = std::move(o.guards_);
         guard_index_ = std::move(o.guard_index_);
         scalars_ = std::move(o.scalars_);
+        exterior_flags_ = std::move(o.exterior_flags_);
         tables_ = std::move(o.tables_);
         table_accesses_ = std::move(o.table_accesses_);
         table_access_index_ = std::move(o.table_access_index_);
@@ -296,6 +310,18 @@ bool may_have_exterior_values(const Field& f)
     return false;
 }
 
+Ref Program::exterior_flag(int field)
+{
+    const Field& f = this->field(field);
+    if (!may_have_exterior_values(f)) return constant(0);
+    if (f.role == Role::Parameter && f.fixed && f.form) return constant(f.form->has_exterior_values() ? 1 : 0);
+    for (const auto& [s, g] : exterior_flags_)
+        if (g == field) return intern(Node{Op::Scalar, -1, -1, s, 0});
+    const Ref r = scalar(0);
+    exterior_flags_.emplace_back(node(r).index, field);
+    return r;
+}
+
 Ref Program::read_exterior(int field, unsigned stratum, int component, Offset offset)
 {
     if (!may_have_exterior_values(this->field(field))) return constant(0);
@@ -381,10 +407,12 @@ Ref Program::power(Ref a, Scalar exponent) { return intern(Node{Op::Power, a, -1
 
 Ref Program::guard(Ref a, int field, unsigned stratum, Offset offset, unsigned axes)
 {
-    // Only the axes of the grid count.
+    // Only the axes of the grid count (ownership is checked along every axis).
+    const unsigned owned = axes & guard_owned;
     axes &= (1u << dim_) - 1u;
-    if (axes == 0) return a;
-    const GuardSpec g{field, stratum, offset, axes == (1u << dim_) - 1u ? 7u : axes};
+    if (axes == 0 && !owned) return a;
+    if (owned) axes = (1u << dim_) - 1u;
+    const GuardSpec g{field, stratum, offset, (axes == (1u << dim_) - 1u ? 7u : axes) | owned};
     auto it = guard_index_.find(g);
     if (it == guard_index_.end()) {
         guards_.push_back(g);
@@ -590,10 +618,11 @@ std::string Program::print(Ref r, const std::map<Ref, std::string>& lets, std::s
         case Op::Guard: {
             const GuardSpec& g = guards_[static_cast<std::size_t>(n.index)];
             std::string which;
-            if (g.axes != 7u)
+            if ((g.axes & 7u) != 7u)
                 for (int ax = 0; ax < 3; ++ax)
                     if ((g.axes >> ax) & 1u) which += "xyz"[ax];
-            s = "inside" + (which.empty() ? std::string() : "_" + which) + "(" + field(g.field).name + "[" + stratum_name(g.stratum) + "](" + offset_text(g.offset) + "), " +
+            s = std::string((g.axes & guard_owned) ? "owned" : "inside") + (which.empty() ? std::string() : "_" + which) +
+                "(" + field(g.field).name + "[" + stratum_name(g.stratum) + "](" + offset_text(g.offset) + "), " +
                 text(n.a, 0) + ")";
             break;
         }
@@ -653,7 +682,14 @@ std::string Program::print() const
     }
     if (!scalars_.empty()) {
         o << "scalars\n";
-        for (std::size_t s = 0; s < scalars_.size(); ++s) o << "  s" << s << " = " << number(scalars_[s]) << "\n";
+        for (std::size_t s = 0; s < scalars_.size(); ++s) {
+            o << "  s" << s << " = ";
+            int flag = -1;
+            for (const auto& [i, f] : exterior_flags_)
+                if (static_cast<std::size_t>(i) == s) flag = f;
+            if (flag >= 0) o << "1 if " << fields_[static_cast<std::size_t>(flag)].name << " has exterior values, else 0\n";
+            else o << number(scalars_[s]) << "\n";
+        }
     }
     if (!tables_.empty()) {
         o << "tables\n";
@@ -720,6 +756,7 @@ std::string Program::print() const
             o << "](p) = " << print(st.value, lets)
               << (st.region.kind == Region::Kind::Outside    ? "   for p outside the domain\n"
                   : st.region.kind == Region::Kind::Exterior ? "   exterior values, for p in the ghosted box\n"
+                  : st.region.kind == Region::Kind::ExteriorBoundary ? "   exterior values, for p outside the domain\n"
                                                              : "   for p in owned\n");
         }
     }

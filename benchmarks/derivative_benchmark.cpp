@@ -79,19 +79,22 @@ std::string get_string(const char* name, const char* def)
 }
 
 template <int Dim>
-std::shared_ptr<const DiscreteManifold> box(PetscInt N)
+std::shared_ptr<const DiscreteManifold> box(PetscInt N, bool walls)
 {
     typename stag::Topology<Dim>::Options o;
     o.cells.fill(N);
-    o.stencil_width = 3;
-    o.boundary.fill(stag::Boundary::Periodic);
+    // At walls six ghost layers: the gather-form adjoints read twice the forward reach.
+    o.stencil_width = walls ? 6 : 3;
+    o.boundary.fill(walls ? stag::Boundary::Ghosted : stag::Boundary::Periodic);
     auto topo = stag::Topology<Dim>::create(PETSC_COMM_WORLD, o);
-    return DiscreteManifold::create(topo, stag::RectilinearGeometry<Dim>::create(topo, {}));
+    // At walls the twisted n-forms on the primal cells (the extrusion lowers primal-hosted densities there).
+    return DiscreteManifold::create(topo, stag::RectilinearGeometry<Dim>::create(topo, {}),
+                                    walls ? GridMapping::twisted_on_primal() : GridMapping::straight_on_primal());
 }
 
-std::shared_ptr<const DiscreteManifold> make_box(int dim, PetscInt N)
+std::shared_ptr<const DiscreteManifold> make_box(int dim, PetscInt N, bool walls = false)
 {
-    return dim == 3 ? box<3>(N) : box<2>(N);
+    return dim == 3 ? box<3>(N, walls) : box<2>(N, walls);
 }
 
 // Uniform random values in [lo, hi].
@@ -277,7 +280,7 @@ struct Spaces {
     }
 };
 
-void run_ops(const Spaces& s, int reps)
+void run_ops(const Spaces& s, int reps, PetscInt N)
 {
     PetscPrintf(PETSC_COMM_WORLD, "\nOperators (times of derivatives as multiples of one evaluation)\n");
     print_header();
@@ -470,6 +473,14 @@ void run_ops(const Spaces& s, int reps)
         const auto S = SkewLieDerivative::create(Xl, s.S0, ExtrusionScheme::centered());
         return ComposedOperator::create((*S)(z), {z}, "composed", o);
     });
+    // The extrusion on a box with walls on every axis (twisted n-forms on the primal cells).
+    const Spaces w(make_box(s.n, N, true));
+    const Expr Xw = Expr::argument(w.Tn1, "X"), hw = Expr::argument(w.Tn, "h");
+    auto ipw = [&](const std::shared_ptr<const ExtrusionScheme>& sch, const ComposedOptions& o) {
+        return ComposedOperator::create((*InteriorProduct::create(w.Tn1, w.Tn, sch))(Xw, hw), {Xw, hw}, "composed", o);
+    };
+    row("i_X h WENO5-Z (walls)", [&](const ComposedOptions& o) { return ipw(ExtrusionScheme::weno(5, WenoWeights::Z), o); });
+    row("i_X h limited (MC, walls)", [&](const ComposedOptions& o) { return ipw(ExtrusionScheme::limited(), o); });
 }
 
 void run_transposes(const Spaces& s, int reps)
@@ -643,7 +654,7 @@ int main(int argc, char** argv)
         }
         PetscPrintf(PETSC_COMM_WORLD, "derivative benchmark: %dD, N = %d, %d ranks, %d reps\n", dim, N, size, reps);
         const Spaces s(make_box(dim, N));
-        if (part == "ops" || part == "all") run_ops(s, reps);
+        if (part == "ops" || part == "all") run_ops(s, reps, N);
         if (part == "transposes" || part == "all") run_transposes(s, reps);
         if (part == "tendency" || part == "all") run_tendency(s, reps);
         if (part == "newton" || part == "all") run_newton(s);

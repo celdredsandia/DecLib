@@ -964,7 +964,13 @@ cores, so entries running side by side would share them.
    mixing ratios on blocks (Block WENO5, WENO-Z5 with the bound, relaxed
    bounds and a tanh switch, the bounded limited block, Directional WENO3
    with global bounds and an algebraic switch, ratio references with and
-   without the bound), in 1D–3D with no opaque step. The frozen extrusion
+   without the bound), in 1D–3D with no opaque step. Extrusions at walls:
+   every pencil scheme and limiter on primal-hosted forms (twisted
+   :math:`n`-forms or straight 1-forms, both mappings) on a 1D box, 2D
+   boxes with one and two walls and a 3D box with two (WENO5, WENO-Z5, MC
+   and the bound in 3D), with and without exterior values of the vector
+   field and of the density, with no opaque step, the faces' wall classes
+   and the exterior flag in the printed program. The frozen extrusion
    node :math:`E(s, \omega; w, \beta)` and its transposes in :math:`w` and
    :math:`\beta`, with four different inputs (the side, the weights, the
    velocity samples and the data): centered, upwind, WENO5 with the
@@ -1119,6 +1125,12 @@ cores, so entries running side by side would share them.
    epsilon), ``frozen_apply()`` of the velocity Jacobian with no opaque
    step, and ``SkewLieDerivative`` of every degree with its generated
    assembly.
+   Extrusions at walls (WENO5 with the domain-mean epsilon, WENO-Z5 with a
+   fixed epsilon, MC, MP5, WENO-Z5 with the bound) on 2D boxes with one and
+   two walls, both mappings, with and without exterior values: every step a
+   kernel; where the node's derivative is exact or of the active branch the
+   tangent and adjoint operators (the adjoint's exterior part at the
+   boundary, summed over the ranks) and the generated Jacobian in the form.
    Generated assembly: the matrices and transposes of :math:`Lu + 2u`
    (``as_linear()``), of :math:`(La)\,b` with either argument frozen, of the
    Jacobian of :math:`Lu + u^3 + e^u u` and of the Jacobian of its adjoint
@@ -1840,9 +1852,9 @@ its twisted argument, the generated assembly of a
 Jacobian and its transpose against the node-by-node matrices, the
 gradient and Hessian action of a compiled functional, and the limited,
 bounded, mixing-ratio, reference-state and block extrusions, the
-limiters on blocks, the frozen extrusion node and the Lie derivatives
-(also with the adjoint fiber term, and the skew form), with their
-tangents).
+limiters on blocks, the frozen extrusion node, the Lie derivatives
+(also with the adjoint fiber term, and the skew form) and the extrusion at
+walls with exterior values, with their tangents).
 
 ``python/tests/test_differentiability.py`` checks derivative qualities of
 graphs, pointwise maps, functionals, interior products and Lie

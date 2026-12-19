@@ -471,11 +471,47 @@ inside it and inside the adjoint fiber term read the gather adjoints of
 the extrusion, twice as far as the extrusion: they need twice its ghost
 layers.
 
-Still opaque: mapped and irregular grids, walls and their exterior
-values, and TENO with an adaptive cutoff. MP5 and PPM read the epsilon only in their
-WENO5 fallback next to walls and irregular cells, so on periodic axes of
-regular cells their nodes' derivatives are piecewise and their derivative
-graphs compile too.
+At walls (uniform primal cells, forms hosted on the primal complex) the
+pencil schemes lower too. What the kernel does at a face depends on where
+the face lies along a wall axis only through a few facts: along the
+pencil's axis which slots lie beyond the wall (they hold exterior values,
+inflow data, and the reconstruction falls back to the candidates it can
+use), along the other axes whether the product correction of fourth or
+sixth order applies there. The faces along each wall axis fall into
+classes of equal facts, class 0 that of the faces away from the walls, and
+a table along the axis holds each face's class. The statement of a face is
+a chain of selects on those tables, each branch the kernel's own code run
+at a representative face of its classes (the reconstructions see the
+slots' validity as constants), so a generated kernel tests the interior
+class first and computes one branch. The velocity samples do not split
+the classes: along each wall axis a table gives the weights of the stencil
+that the kernel uses at each target index (the highest order whose points
+are full cells), and with exterior values the configured order with each
+point read inside and outside (tables of the full and of the cut cells of
+the vector field). Which of the two the kernel samples depends on whether
+the vector field has exterior values, which a program reads as an
+*exterior flag* (``Program::exterior_flag()``): a run-time scalar that
+launches set from their inputs, a constant where the field's kind decides
+it. The domain-mean epsilon counts the pairs of full cells (a table of
+them along the wall axis). The kernels differentiate a form's exterior
+values only where it has them (the exterior layout), so the lowering
+multiplies the exterior reads of the form by its flag: a direction's
+exterior values enter the tangent only then, and the adjoint writes the
+covector's exterior part only then. That part is in gather form at the
+cells beyond the walls and in the boundary planes
+(``Region::Kind::ExteriorBoundary``), each term guarded to the forward
+points the rank owns (``guard_owned``), and the copies of each cell are
+summed over the ranks afterwards (``fold_exterior``), as the kernel's
+transposes do with their scattered terms.
+
+Still opaque: mapped and irregular grids, forms hosted on the dual complex
+at walls (cut cells), block stencils, the frozen extrusion node, mixing
+ratios, reference states and the Lie derivatives at walls, and TENO with
+an adaptive cutoff. MP5 and PPM read the epsilon only in their WENO5
+fallback next to walls and irregular cells, so on periodic axes of regular
+cells their nodes' derivatives are piecewise and their derivative graphs
+compile too; at walls their values compile and their derivatives, which
+hold that epsilon fixed, stay the node's.
 
 Regions at walls
 ----------------

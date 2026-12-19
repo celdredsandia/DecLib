@@ -152,6 +152,7 @@ bool lower_node(NodeBuilder& b, const ExprNode& n)
 bool inline_values(Program& p, const std::vector<Step>& steps, Ref r, Ref& out, std::string& why)
 {
     std::map<std::pair<int, std::pair<unsigned, int>>, Ref> writes, exterior;
+    std::set<int> exterior_boundary;
     std::map<int, const Step*> step_of;
     for (const auto& s : steps) {
         step_of[s.output] = &s;
@@ -159,6 +160,7 @@ bool inline_values(Program& p, const std::vector<Step>& steps, Ref r, Ref& out, 
             if (st.region.kind == Region::Kind::Owned) writes[{st.field, {st.stratum, st.component}}] = st.value;
             if (st.region.kind == Region::Kind::Exterior)
                 exterior[{st.field, {st.stratum, st.component}}] = st.value;
+            if (st.region.kind == Region::Kind::ExteriorBoundary) exterior_boundary.insert(st.field);
         }
     }
     std::map<Ref, Ref> memo;
@@ -170,8 +172,27 @@ bool inline_values(Program& p, const std::vector<Step>& steps, Ref r, Ref& out, 
         Ref y = x;
         switch (n.op) {
         case Op::Constant:
-        case Op::Scalar:
         case Op::Table: break;
+        case Op::Scalar: {
+            // The exterior flag of an inlined value: whether one of the fields it copies its exterior values
+            // from has some (Field::exterior_triggers), or 1 where it always writes them.
+            const std::vector<std::pair<int, int>> flags = p.exterior_flags(); // exterior_flag() may add to them
+            for (const auto& [i, f] : flags) {
+                if (i != n.index) continue;
+                const auto it = step_of.find(f);
+                if (it == step_of.end()) break;
+                const Field& fd = p.field(f);
+                if (fd.exterior_always) {
+                    y = p.constant(1);
+                    break;
+                }
+                y = p.constant(0);
+                for (int t : fd.exterior_triggers)
+                    y = p.select(p.subtract(p.exterior_flag(t), p.constant(0.5)), p.constant(1), y);
+                break;
+            }
+            break;
+        }
         case Op::Read: {
             const Access a = p.accesses()[static_cast<std::size_t>(n.index)];
             if (p.field(a.field).role != Role::Value) break;
@@ -180,6 +201,11 @@ bool inline_values(Program& p, const std::vector<Step>& steps, Ref r, Ref& out, 
             const Step* s = it->second;
             if (!s->lowered) {
                 why = "node " + std::to_string(s->node) + " (" + s->name + ") is opaque";
+                ok = false;
+                return x;
+            }
+            if (a.exterior && exterior_boundary.count(a.field)) {
+                why = "node " + std::to_string(s->node) + " (" + s->name + ") writes exterior values outside the domain";
                 ok = false;
                 return x;
             }
@@ -482,9 +508,12 @@ bool exterior_write(Program& p, const std::vector<Statement>& statements, bool& 
 {
     always = false;
     std::set<int> read;
+    const auto flags = p.exterior_flags();
     for (const auto& st : statements) {
-        if (st.region.kind != Region::Kind::Exterior) continue;
-        // Pointwise reads only (guards and tables at the point): the statement covers the whole ghosted box.
+        if (st.region.kind != Region::Kind::Exterior && st.region.kind != Region::Kind::ExteriorBoundary) continue;
+        // Exterior: pointwise reads only (guards and tables at the point), the statement covers the whole
+        // ghosted box. ExteriorBoundary: the cells outside the domain, whose reads reads_fit() checks.
+        const bool whole = st.region.kind == Region::Kind::Exterior;
         std::set<Ref> seen;
         bool pointwise = true;
         std::function<void(Ref)> walk = [&](Ref x) {
@@ -495,6 +524,10 @@ bool exterior_write(Program& p, const std::vector<Statement>& statements, bool& 
                 if (a.offset != Offset{0, 0, 0}) pointwise = false;
                 if (a.exterior) read.insert(a.field);
             }
+            // An exterior flag: the values are zero where the form it reads has none.
+            if (n.op == Op::Scalar)
+                for (const auto& [i, f] : flags)
+                    if (i == n.index) read.insert(f);
             if (n.op == Op::Guard && p.guards()[static_cast<std::size_t>(n.index)].offset != Offset{0, 0, 0})
                 pointwise = false;
             if (n.op == Op::Table && p.table_accesses()[static_cast<std::size_t>(n.index)].shift != 0) pointwise = false;
@@ -502,7 +535,7 @@ bool exterior_write(Program& p, const std::vector<Statement>& statements, bool& 
                 if (c >= 0) walk(c);
         };
         walk(st.value);
-        if (!pointwise) return false;
+        if (!pointwise && whole) return false;
         // Zero when the exterior values it reads are: written only from forms that have them.
         if (!always) {
             const Ref z = without_exterior(p, st.value);
@@ -573,7 +606,8 @@ Program lower(const ComposedOperator& op, bool keep_alive)
                 bool exterior = false;
                 for (const auto& st : s.statements) {
                     if (st.region.kind == Region::Kind::Outside) p.set_written_outside(f, b.data_write());
-                    exterior = exterior || st.region.kind == Region::Kind::Exterior;
+                    exterior = exterior || st.region.kind == Region::Kind::Exterior ||
+                               st.region.kind == Region::Kind::ExteriorBoundary;
                 }
                 if (exterior) {
                     bool always = false;
