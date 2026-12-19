@@ -450,6 +450,27 @@ Progress (section M):
   tangents 12 to 30 times, Jacobian assembly 4 to 21 times; the gather
   adjoints of these wide expressions cost 30 to 266 evaluations (buffering,
   step 6).
+- 5b, third part: reference states. `InteriorKernel::lower_passes()` sums
+  passes (`IxLowering`): the kernel on the deviation (the form less an
+  offset reference, or less the ratio reference times the carrier, as
+  coefficient fields), plus, where the kernel does not add the reference
+  itself, the reference's centered transport or the face values times the
+  transport of the carrier (ratio) or of the unit density (supplied
+  offset), each pass with its own epsilon reduction. The reference's face
+  values are computed in the statements (the centered reconstruction of the
+  reference over that of its carrier or of the unit density, orders 2 to 6)
+  or read from the supplied form, so they follow changes of the reference
+  that `ReferenceFaces` would catch through the object state. Single-pass
+  kernels: the offset bound (`bound_positive_ref` as selects) and the ratio
+  reference's clip from the balanced base with the `K` terms of the plan.
+  The nodes' derivatives in X with a reference state are approximate (and
+  in the form with a bounded ratio reference): those derivative graphs stay
+  node by node until the nodes get piecewise ones (needed for the audit,
+  step 8); the derivatives in the form compile.
+  Tests: `IR.ReferenceExtrusionsMatchTheNodeByNodeEvaluation` (12 cases, 1D
+  to 3D), `Kernels.ReferenceExtrusionsRunGeneratedKernels`,
+  `test_compiled_reference_extrusions`. Measured: an offset reference in
+  one pass evaluates 14.7 -> 0.97 ms.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

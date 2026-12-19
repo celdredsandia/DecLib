@@ -982,6 +982,82 @@ TEST(IR, MixingRatioExtrusionsMatchTheNodeByNodeEvaluation)
     }
 }
 
+TEST(IR, ReferenceExtrusionsMatchTheNodeByNodeEvaluation)
+{
+    // i_X alpha with a reference state (step 5b, third part): the deviation
+    // from an offset or ratio reference as expressions of held forms, the
+    // reference's face values (centered of orders 2 and 4, or supplied)
+    // computed in the statements, in one pass (the kernel adds them, or
+    // bounds the total with them) or two (the reference's own transport, or
+    // the face values times the transport of the carrier or unit density).
+    for (int n = 1; n <= 3; ++n) {
+        const auto M = extrusion_grid(n);
+        const auto XS = M->space(n - 1, Orientation::Twisted);
+        const auto V = M->space(n, Orientation::Twisted), V1 = M->space(1, Orientation::Straight);
+        const Form X = argument_form(XS, 0.4), a = argument_form(V, 0.2), a1 = argument_form(V1, 0.3);
+        const Form ref = positive_form(V), ref1 = argument_form(V1, 0.6);
+        const Form rho = positive_form(V), rref = positive_form(V);
+        const Form faces = argument_form(XS, 0.8);
+        ExtrusionOptions w;
+        w.reconstruction = Reconstruction::WENO5;
+        w.velocity_order = 4;
+        ExtrusionOptions w2 = w;
+        w2.velocity_order = 2;
+        ExtrusionOptions wb = w;
+        wb.bound = FaceBound::Positive;
+        ExtrusionOptions mc;
+        mc.reconstruction = Reconstruction::Limited;
+        mc.bound = FaceBound::Positive;
+        struct Case {
+            std::string name;
+            ExtrusionOptions o;
+            ReferenceState r;
+            MixingRatio m;
+            bool one_form = false;
+        };
+        std::vector<Case> cases;
+        auto offset = [&](ReferenceFace f, int order, bool single) {
+            ReferenceState r{&ref, f};
+            r.face_order = order;
+            r.single_pass = single;
+            if (f == ReferenceFace::Supplied) r.face_values = &faces;
+            return r;
+        };
+        cases.push_back({"offset single pass", w, offset(ReferenceFace::Centered, 2, true), {}});
+        cases.push_back({"offset single pass faces 4", w, offset(ReferenceFace::Centered, 4, true), {}});
+        cases.push_back({"offset two passes faces 4", w, offset(ReferenceFace::Centered, 4, false), {}});
+        cases.push_back({"offset supplied single pass", w2, offset(ReferenceFace::Supplied, 2, true), {}});
+        cases.push_back({"offset supplied two passes", w, offset(ReferenceFace::Supplied, 2, false), {}});
+        cases.push_back({"offset positive", wb, offset(ReferenceFace::Centered, 2, true), {}});
+        cases.push_back({"offset positive mc supplied", mc, offset(ReferenceFace::Supplied, 2, true), {}});
+        {
+            ReferenceState r1{&ref1};
+            cases.push_back({"offset 1-forms", w, r1, {}, true});
+        }
+        ReferenceState rr{&rref, ReferenceFace::Centered, &rho};
+        cases.push_back({"ratio", w, rr, MixingRatio{&rho}});
+        ReferenceState rs{&rref, ReferenceFace::Supplied, &rho};
+        rs.face_values = &faces;
+        cases.push_back({"ratio supplied", w, rs, MixingRatio{&rho}});
+        cases.push_back({"ratio bounded", wb, rr, MixingRatio{&rho, 0.2, 3.0}});
+        cases.push_back({"ratio bounded relaxed", [&] {
+                             ExtrusionOptions o = w;
+                             o.ratio_bounds = RatioBounds::Relaxed;
+                             return o;
+                         }(),
+                         rr, MixingRatio{&rho, 0.2, 3.0}});
+        for (const auto& c : cases) {
+            const auto scheme = ExtrusionScheme::create(c.o);
+            const auto& VV = c.one_form ? V1 : V;
+            const auto I = c.m.carrier ? InteriorProduct::create(XS, VV, scheme, c.m, c.r)
+                                       : InteriorProduct::create(XS, VV, scheme, c.r);
+            const Expr x = Expr::argument(XS, "X"), y = Expr::argument(VV, "a");
+            const auto G = ComposedOperator::create({(*I)(x, y)}, {x, y}, "reference");
+            expect_equivalent(G, {&X, c.one_form ? &a1 : &a}, 0, std::to_string(n) + "D, " + c.name);
+        }
+    }
+}
+
 TEST(IR, TransposesWriteTheirDataPartsOutsideTheDomain)
 {
     // d on a space of the dual complex reads the natural data of its

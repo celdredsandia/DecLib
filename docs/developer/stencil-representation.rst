@@ -189,8 +189,10 @@ What is lowered
   the adaptive-order schemes, the TVD limiters (MC, Koren, Superbee),
   MP5, PPM, the MP clip and THINC-BVD, with the sign, tanh and algebraic
   upwind switches and a fixed or domain-mean epsilon, the positivity bound
-  (``FaceBound::Positive``) and mixing ratios (:cpp:struct:`declib::MixingRatio`,
-  every ``RatioBounds``), see `Extrusions`_.
+  (``FaceBound::Positive``), mixing ratios (:cpp:struct:`declib::MixingRatio`,
+  every ``RatioBounds``) and reference states (:cpp:struct:`declib::ReferenceState`,
+  offset and ratio, centered or supplied face values, one pass or two),
+  see `Extrusions`_.
 
 - A form scaled by a scalar of forms (``ScalarExpr * Expr``): pairs, inner
   products (the mass lowered inline), integrals, sums, maxima and minima of
@@ -325,6 +327,22 @@ without carrier, are branches too. The carrier's domain-mean epsilon is a
 second reduction. With a limiter the derivative of a smooth upwind switch
 is left out (``stop_gradient``), as the node leaves it out.
 
+With a reference state the kernel reconstructs the deviation, the form less
+the reference (or less the reference's ratio times the carrier), whose
+statements read the reference and its carrier as coefficient fields (held
+data). The reference's face values are computed in the statements too, the
+centered reconstruction of the reference over that of its carrier or of
+the unit density, or read from the supplied face values, so that they
+follow every change of the reference (the node caches them per state). A
+single-pass kernel adds them to the face values, or bounds the total with
+them (the offset bound, ``bound_positive_ref``; the ratio reference's clip
+from the balanced base); otherwise a second pass adds the reference's own
+transport, or the face values times the transport of the carrier or of the
+unit density (``InteriorKernel::lower_passes``), all in one statement per
+face. The nodes' derivatives with a reference state are approximate in the
+vector field (and in the form with a bounded ratio reference), so those
+derivative graphs stay node by node; the derivatives in the form compile.
+
 The domain-mean epsilon of the WENO weights, :math:`\varepsilon\, \overline{(v_q
 - v_p)^2}` over neighbouring pairs of cells, is a reduction (see `Scalings by
 reductions`_): a sum over the owned cells of each direction, divided by the
@@ -346,9 +364,9 @@ nodes, a kernel that takes over ten minutes to compile. A derivative step
 of more than ``ir::max_derivative_nodes`` (150,000) stays the node's own,
 until values are buffered between kernels.
 
-Still opaque: block, directional and sector reconstructions, reference
-states, mapped and irregular grids, walls and their exterior values, and
-TENO with an adaptive cutoff. MP5 and PPM read the epsilon only in their
+Still opaque: block, directional and sector reconstructions, mapped and
+irregular grids, walls and their exterior values, and TENO with an
+adaptive cutoff. MP5 and PPM read the epsilon only in their
 WENO5 fallback next to walls and irregular cells, so on periodic axes of
 regular cells their nodes' derivatives are piecewise and their derivative
 graphs compile too.

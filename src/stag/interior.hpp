@@ -482,6 +482,41 @@ struct IxInflowTerm {
     PetscScalar v;
 };
 
+class InteriorKernel;
+
+// How InteriorProduct::lower() composes kernels into statements (InteriorKernel::lower_passes()).
+//
+// The density a pass reconstructs: the node's form argument (held null) or a held form (a coefficient
+// field), less `minus` (the deviation from an offset reference), or less (ratio_num / ratio_den) ratio_mul
+// (the deviation from a ratio reference: alpha - (alpha_ref / rho_ref) rho).
+struct IxLowerDensity {
+    const Form* held = nullptr;
+    const Form* minus = nullptr;
+    const Form* ratio_num = nullptr;
+    const Form* ratio_den = nullptr;
+    const Form* ratio_mul = nullptr;
+};
+// The reference's face values (ReferenceFaces): supplied (a form of the range, one number per face) or
+// the centered reconstruction of order `order` of num's densities over that of den's, at each face.
+struct IxLowerFaces {
+    const Form* supplied = nullptr;
+    const Form* num = nullptr;
+    const Form* den = nullptr;
+    int order = 2;
+};
+// One kernel applied to a density, its result times the face values if scaled.
+struct IxLowerPass {
+    const InteriorKernel* kernel = nullptr;
+    IxLowerDensity density;
+    bool scaled = false;
+};
+// The sum of the passes; faces are the reference's face values (read by kernels with a reference state
+// and by scaled passes).
+struct IxLowering {
+    std::vector<IxLowerPass> passes;
+    IxLowerFaces faces;
+};
+
 class InteriorKernel {
 public:
     // Measure fields are ghosted local vectors owned by the geometry.
@@ -689,9 +724,13 @@ public:
     // and the reconstruction of every target as expressions, the epsilon
     // scaled by the domain mean as a reduction, the limiters, the face bound
     // and mixing ratios (the carrier a coefficient field) as selects. Pencil
-    // stencils on periodic axes of rectilinear geometries, without reference
-    // states; false (and why) elsewhere.
+    // stencils on periodic axes of rectilinear geometries; a kernel with a
+    // reference state lowers through lower_passes() (InteriorProduct::lower()),
+    // which gives its face values. False (and why) elsewhere.
     bool lower(ir::NodeBuilder& b, std::string& why) const;
+    // The statements of a sum of passes (IxLowering): with a reference state, the deviation's kernel and
+    // the reference's part (InteriorProduct::apply()), every pass on the same groups of faces.
+    static bool lower_passes(ir::NodeBuilder& b, const IxLowering& L, std::string& why);
 
 private:
     // The sums over the pairs of epsilon_pairs() (acc[b * mc + c]) and their number per axis (acc[3 * mc + b]).
@@ -725,6 +764,10 @@ private:
     std::shared_ptr<const ReconStore> recon_; // reconstruction tables, host and device copies
     // Points the table pointers of g (blocks, reconstructions) at the host or device copies.
     void bind_tables(IxGrid& g, bool host) const;
+    // One pass of lower_passes(): the value of every (group, component) as a node of b's program,
+    // in groups_ order (terms[i * ncomp + c]).
+    bool lower_terms(ir::NodeBuilder& b, std::string& why, const IxLowerDensity& density, const IxLowerFaces& faces,
+                     bool scaled, std::vector<int>& terms) const;
 
 public:
     // The carrier of a mixing-ratio reconstruction, or null.

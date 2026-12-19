@@ -2241,10 +2241,29 @@ KOKKOS_INLINE_FUNCTION Num clip_theta(const Num& base, const Num& target, const 
 // face value is the composition lam . w + rf, and at an equilibrium (w
 // uniform) nothing is blended unless the clamp acts. A nonpositive a_u gives
 // the upwind total itself.
-template <class Num>
-KOKKOS_INLINE_FUNCTION void bound_positive_ref(Real kappa, const Num* v, int up, Scalar ru, Scalar rf, Num* lam,
+template <class Num, class S>
+KOKKOS_INLINE_FUNCTION void bound_positive_ref(Real kappa, const Num* v, int up, const S& ru, const S& rf, Num* lam,
                                                Num& k)
 {
+    if constexpr (lowering_v<Num>) {
+        // The clamps of a_L and the nonpositive upwind total as selections.
+        const Num wu = v[up], au = wu + ru;
+        const Num top = Num(Scalar(kappa)) * au;
+        const Num aL0 = rf + wu;
+        const Num aL = ad::select(aL0, ad::select(top - aL0, aL0, top), Num(0));
+        Num f = rf;
+        for (int m = 0; m < ix_slots; ++m) f += lam[m] * v[m];
+        const Num th = clip_theta(aL, f, Num(0), top);
+        const Num kk = ad::select(aL0, ad::select(top - aL0, rf, th * rf + (Num(1) - th) * (Num(Scalar(kappa)) * ru)),
+                                  th * rf);
+        const Num lup = ad::select(aL0, ad::select(top - aL0, Num(1) - th, (Num(1) - th) * Num(Scalar(kappa))), Num(0));
+        for (int m = 0; m < ix_slots; ++m) {
+            const Num l = th * lam[m] + (m == up ? lup : Num(0));
+            lam[m] = ad::select(-au, Num(m == up ? 1 : 0), l);
+        }
+        k = ad::select(-au, ru, kk);
+        return;
+    } else {
     const Num wu = v[up], au = wu + Num(ru);
     if (!(au > Num(0))) {
         for (int m = 0; m < ix_slots; ++m) lam[m] = Num(0);
@@ -2273,6 +2292,7 @@ KOKKOS_INLINE_FUNCTION void bound_positive_ref(Real kappa, const Num* v, int up,
     } else if (clamp == 2) {
         lam[up] += (Num(1) - th) * Num(Scalar(kappa));
         k += (Num(1) - th) * Num(Scalar(kappa) * ru);
+    }
     }
 }
 
@@ -9008,11 +9028,59 @@ int component_of_slot(DM dm, int n, unsigned axes, int slot)
 
 bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
 {
+    if (reference_.kind != RefNone) {
+        why = "a kernel with a reference state lowers with its face values (lower_passes())";
+        return false;
+    }
+    IxLowering L;
+    L.passes.push_back(IxLowerPass{this, {}, false});
+    return lower_passes(b, L, why);
+}
+
+bool InteriorKernel::lower_passes(ir::NodeBuilder& b, const IxLowering& L, std::string& why)
+{
+    if (L.passes.empty() || b.inputs() != 2) {
+        why = "needs the vector field and the form";
+        return false;
+    }
+    ir::Program& p = b.program();
+    const LoweringProgram scope(p);
+    const InteriorKernel& k0 = *L.passes.front().kernel;
+    const int ncomp = k0.grid_.ncomp;
+    std::vector<int> sum;
+    for (const auto& pass : L.passes) {
+        const InteriorKernel& k = *pass.kernel;
+        // Every pass writes the same groups of faces (kernels of the same spaces).
+        if (k.groups_.size() != k0.groups_.size() || k.grid_.ncomp != ncomp) {
+            why = "the passes write different faces";
+            return false;
+        }
+        for (std::size_t i = 0; i < k.groups_.size(); ++i)
+            if (k.groups_[i].dst_axes != k0.groups_[i].dst_axes) {
+                why = "the passes write different faces";
+                return false;
+            }
+        std::vector<int> t;
+        if (!k.lower_terms(b, why, pass.density, L.faces, pass.scaled, t)) return false;
+        if (sum.empty()) {
+            sum = std::move(t);
+        } else {
+            for (std::size_t i = 0; i < sum.size(); ++i) sum[i] = (LNum::of(sum[i]) + LNum::of(t[i])).r;
+        }
+    }
+    for (std::size_t i = 0; i < k0.groups_.size(); ++i)
+        for (int c = 0; c < ncomp; ++c)
+            b.assign(k0.groups_[i].dst_axes, c, sum[i * static_cast<std::size_t>(ncomp) + static_cast<std::size_t>(c)]);
+    return ir::reads_fit(p, b.statements(), why);
+}
+
+bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxLowerDensity& density,
+                                 const IxLowerFaces& faces, bool scaled, std::vector<int>& terms) const
+{
     auto refuse = [&](const std::string& w) {
         why = w;
         return false;
     };
-    if (b.inputs() != 2) return refuse("needs the vector field and the form");
     const IxGrid& g0 = grid_;
     const int n = g0.n;
     if (g0.block) return refuse("block stencils are not lowered yet");
@@ -9021,8 +9089,9 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
     if (g0.irregular) return refuse("axes with irregular boundary cells are not lowered yet");
     for (int a = 0; a < n; ++a)
         if (!g0.periodic[a]) return refuse("walls (exterior values, boundary closures) are not lowered yet");
-    if (reference_.kind != RefNone) return refuse("reference states are not lowered yet");
     if (g0.teno_adaptive) return refuse("the adaptive TENO cutoff is not lowered yet");
+    if (reference_.kind == RefRatio && !(carrier_ && g0.ratio != RatioNone && limit_kind(g0)))
+        return refuse("a ratio reference without a mixing ratio");
     if (g0.derivative) return refuse("derivative modes are not lowered");
 
     IxGrid g = g0;
@@ -9033,7 +9102,6 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
     g.car = carrier_ && g.ratio != RatioNone && limit_kind(g) ? &bound_carrier : nullptr;
     g.care = nullptr;
     ir::Program& p = b.program();
-    const LoweringProgram scope(p);
     const int fx = b.input(0), fa = b.input(1), out = b.output();
     if (b.field(fx).dm != xdm_ || b.field(fa).dm != adm_ || b.field(out).dm != tdm_)
         return refuse("the fields are not on the kernel's grids");
@@ -9046,6 +9114,26 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
     const int cma = p.add_coefficient(ma_, madm, true, "measures of the cells of the form");
     const int cmt = p.add_coefficient(mt_, mtdm, true, "measures of the cells of the result");
     auto off = [](const int* o) { return ir::Offset{o[0], o[1], o[2]}; };
+
+    // The density the pass reconstructs (IxLowerDensity): the form argument or a held form, less an offset
+    // reference or less a ratio reference times the carrier, as deviation_into() forms it (global values).
+    auto held = [&](const Form* f, const char* what) {
+        return f ? p.add_coefficient(f->global_vec(), adm_, false, what) : -1;
+    };
+    const int fsrc = density.held ? held(density.held, "the form of a reference pass") : fa;
+    const int fminus = held(density.minus, "the offset reference state");
+    const int fnum = held(density.ratio_num, "the ratio reference state");
+    const int fden = held(density.ratio_den, "the carrier of the ratio reference state");
+    const int fmul = held(density.ratio_mul, "the carrier of the mixing ratio");
+    auto dof = [&](int mask, int c, ir::Offset o) {
+        LNum v = LNum::of(p.read(fsrc, mask, c, o));
+        if (fminus >= 0) v -= LNum::of(p.read(fminus, mask, c, o));
+        if (fnum >= 0)
+            v -= LNum::of(p.read(fnum, mask, c, o)) / LNum::of(p.read(fden, mask, 0, o)) *
+                 LNum::of(p.read(fmul, mask, 0, o));
+        return v;
+    };
+    auto field_dof = [&](int f) { return [&p, f](int mask, int c, ir::Offset o) { return LNum::of(p.read(f, mask, c, o)); }; };
 
     // The epsilon along b of fiber component c (the WENO family and presets):
     // eps * s + floor, s the domain mean of the squared differences of
@@ -9069,10 +9157,10 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
                     if (d.b != bb) continue;
                     int q[3] = {0, 0, 0};
                     ++q[bb];
-                    const ir::Ref ap = p.read(fa, d.a_mask, c), aq = p.read(fa, d.a_mask, c, off(q));
+                    const LNum ap = dof(d.a_mask, c, {}), aq = dof(d.a_mask, c, off(q));
                     const LNum ip = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0));
                     const LNum iq = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(q)));
-                    const LNum diff = LNum::of(aq) * iq - LNum::of(ap) * ip;
+                    const LNum diff = aq * iq - ap * ip;
                     red.terms.push_back(ir::Statement{fa, d.a_mask, c, {}, (diff * diff).r});
                     Real cells = 1;
                     for (int a = 0; a < n; ++a) cells *= Real(g.N[a]);
@@ -9116,7 +9204,7 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
 
     // The densities of component c of a field (alpha, or the carrier) in the
     // pencil of target t along d.
-    auto pencil = [&](int field, int c, const IxDir& d, const int* t) {
+    auto pencil = [&](auto&& read, int c, const IxDir& d, const int* t) {
         IxCellT<LNum> cell;
         cell.axis = d.b;
         cell.valid = 0;
@@ -9126,7 +9214,7 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
             int jdx[3] = {t[0], t[1], t[2]};
             jdx[d.b] += d.left_off + m - ix_left;
             const LNum inv = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jdx)));
-            cell.v[m] = LNum::of(p.read(field, d.a_mask, c, off(jdx))) * inv;
+            cell.v[m] = read(d.a_mask, c, off(jdx)) * inv;
             cell.valid |= 1u << m;
         }
         return cell;
@@ -9172,22 +9260,78 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
     };
     const int ups[2] = {ix_left, ix_right};
 
+    // A reference state read by the kernel (single pass): its densities and
+    // face values r_f (an offset reference) or sigma_ref,f (a ratio one).
+    const bool offset_ref = reference_.kind == RefOffset, ratio_ref = reference_.kind == RefRatio;
+    const int fref = reference_.kind != RefNone ? held(reference_.form, "the reference state") : -1;
+    const int frcar = ratio_ref ? held(reference_.carrier, "the carrier of the reference state") : -1;
+    const bool reads_faces = reference_.kind != RefNone || scaled;
+    if (reads_faces && !faces.supplied && !(faces.num && faces.den))
+        return refuse("the reference's face values are not given");
+    if (scaled)
+        for (const auto& gr : groups_)
+            if (gr.ndir != 1) return refuse("face values scale n-forms only");
+    const int fsup = reads_faces && faces.supplied
+                         ? p.add_coefficient(faces.supplied->global_vec(), tdm_, false, "the reference's face values")
+                         : -1;
+    const int ffn = reads_faces && fsup < 0 ? held(faces.num, "the reference state (face values)") : -1;
+    const int ffd = reads_faces && fsup < 0 ? held(faces.den, "the denominator of the reference's face values") : -1;
+    // The face value of the reference at target t along d (ReferenceFaces):
+    // supplied, or the centered reconstruction of order faces.order of num's
+    // densities over den's (the kernel of ReferenceFaces up to the factor
+    // that the quotient cancels).
+    auto face_at = [&](const IxDir& d, const IxGroup& gr, int c, const int* t) -> LNum {
+        if (fsup >= 0) return LNum::of(p.read(fsup, gr.dst_axes, c, off(t)));
+        const int r = faces.order / 2;
+        Scalar w[ix_slots] = {};
+        if (faces.order == 6) {
+            const Scalar w6[6] = {1, -8, 37, 37, -8, 1};
+            for (int q = 0; q < 6; ++q) w[ix_left - 2 + q] = w6[q] / Scalar(60);
+        } else if (faces.order == 4) {
+            const Scalar w4[4] = {-1, 7, 7, -1};
+            for (int q = 0; q < 4; ++q) w[ix_left - 1 + q] = w4[q] / Scalar(12);
+        } else {
+            w[ix_left] = w[ix_right] = Scalar(0.5);
+        }
+        LNum sn = 0, sd = 0;
+        for (int m = ix_left - (r - 1); m <= ix_right + (r - 1); ++m) {
+            int jdx[3] = {t[0], t[1], t[2]};
+            jdx[d.b] += d.left_off + m - ix_left;
+            const LNum inv = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jdx)));
+            sn += LNum(w[m]) * (LNum::of(p.read(ffn, d.a_mask, c, off(jdx))) * inv);
+            sd += LNum(w[m]) * (LNum::of(p.read(ffd, d.a_mask, c, off(jdx))) * inv);
+        }
+        return sn / sd;
+    };
+
     // The face value at target t along d of component c, upwind for u, and
-    // the upwind density aup there (the cell the face bound blends toward).
+    // the upwind density aup there (the cell the face bound blends toward);
+    // rf the face value of an offset reference (limit_face()).
     const bool bounded = face_bounded(g);
-    auto face_value = [&](const IxDir& d, int c, const int* t, const LNum& u, LNum& aup) {
-        const IxCellT<LNum> cell = pencil(fa, c, d, t);
-        aup = ad::select(u, cell.v[ix_left], cell.v[ix_right]);
+    auto face_value = [&](const IxDir& d, int c, const int* t, const LNum& u, const LNum& rf, LNum& aup) {
+        const IxCellT<LNum> cell = pencil(dof, c, d, t);
+        LNum ru[2] = {0, 0};
+        if (offset_ref) {
+            const IxCellT<LNum> rc = pencil(field_dof(fref), c, d, t);
+            for (int s = 0; s < 2; ++s) ru[s] = rc.v[ups[s]];
+        }
+        aup = ad::select(u, cell.v[ix_left] + ru[0], cell.v[ix_right] + ru[1]);
+        const LNum k0 = offset_ref ? rf : LNum(0);
         const LNum eps = reads_eps ? epsilon(d.b, c) : LNum(0);
         LNum lam[2][ix_slots];
         recon_both(cell, eps, u, lam);
-        if (g.kind == ReconCentered) return dot(lam[0], cell);
+        if (g.kind == ReconCentered) return dot(lam[0], cell) + k0;
         // FaceBound::Positive (limit_face()): the weights blended toward the
-        // upwind cell, which the sign of u picks.
+        // upwind cell, which the sign of u picks (with an offset reference
+        // toward the upwind total, bound_positive_ref()).
+        LNum k[2] = {k0, k0};
         if (bounded)
-            for (int s = 0; s < 2; ++s) bound_positive(g.kappa, cell.v, ups[s], lam[s]);
-        if (g.upwind_switch != UpwindSign && !bounded) return dot(lam[0], cell);
-        return ad::select(u, dot(lam[0], cell), dot(lam[1], cell));
+            for (int s = 0; s < 2; ++s) {
+                if (offset_ref) bound_positive_ref(g.kappa, cell.v, ups[s], ru[s], rf, lam[s], k[s]);
+                else bound_positive(g.kappa, cell.v, ups[s], lam[s]);
+            }
+        if (g.upwind_switch != UpwindSign && !bounded) return dot(lam[0], cell) + k[0];
+        return ad::select(u, dot(lam[0], cell) + k[0], dot(lam[1], cell) + k[1]);
     };
 
     // MixingRatio (mixing_ratio_cells() without a reference): per target the
@@ -9196,7 +9340,7 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
     // plan reads (the bound itself where the clip holds it there).
     struct Mix {
         LNum mu[ix_slots];
-        LNum rho_f, rho_up, lo, hi, sig;
+        LNum ks, rho_f, rho_up, lo, hi, sig;
     };
     const bool mix = mixing(g);
     int fcar = -1;
@@ -9235,8 +9379,15 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
         ceps_of.emplace(bb, e);
         return e;
     };
-    auto mixing_face = [&](const IxDir& d, int c, const int* t, const LNum& u) {
-        const IxCellT<LNum> cell = pencil(fa, c, d, t), rc = pencil(fcar, 0, d, t);
+    auto mixing_face = [&](const IxDir& d, int c, const int* t, const LNum& u, const LNum& sf) {
+        const IxCellT<LNum> cell = pencil(dof, c, d, t), rc = pencil(field_dof(fcar), 0, d, t);
+        // A ratio reference: its ratios sigma_ref (zero where its carrier is
+        // not positive) and its face ratio sf.
+        LNum sref[ix_slots];
+        if (ratio_ref) {
+            const IxCellT<LNum> qa = pencil(field_dof(fref), 0, d, t), qc = pencil(field_dof(frcar), 0, d, t);
+            for (int m = g.slot_lo; m <= g.slot_hi; ++m) sref[m] = ad::select(-qc.v[m], LNum(0), qa.v[m] / qc.v[m]);
+        }
         const LNum eps = reads_eps ? epsilon(d.b, c) : LNum(0);
         const LNum ceps = reads_eps ? carrier_epsilon(d.b) : LNum(0);
         LNum lam[2][ix_slots], lrc[2][ix_slots];
@@ -9256,7 +9407,7 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
             LNum sc[ix_slots];
             for (int m = 0; m < ix_slots; ++m)
                 sc[m] = m < g.slot_lo || m > g.slot_hi ? LNum(0)
-                                                       : ad::select(-rc.v[m], LNum(0), cell.v[m] / rc.v[m] + LNum(0));
+                                                       : ad::select(-rc.v[m], LNum(0), cell.v[m] / rc.v[m] + sref[m]);
             // ratio_bounds() of slot j over the cells with a positive carrier.
             auto bounds = [&](int j, LNum& lo, LNum& hi) {
                 constexpr Real big = 1e300;
@@ -9302,23 +9453,31 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
             LNum ls[ix_slots];
             for (int m = 0; m < ix_slots; ++m) ls[m] = lam[s][m];
             blend_upwind(thr, up, ls);
-            const LNum target = LNum(0) + dot(ls, cell) / rho_f;
-            const LNum th = clip_theta(su, target, lo, hi);
+            // With a ratio reference the clip starts from the balanced base
+            // beta = sf + (sigma_up - sigma_ref,up) where it lies in [lo, hi].
+            const LNum target = sf + dot(ls, cell) / rho_f;
+            const LNum beta = sf + cell.v[up] / rup;
+            const LNum balanced = ratio_ref ? ad::select(beta - lo, ad::select(hi - beta, LNum(1), LNum(0)), LNum(0))
+                                            : LNum(0);
+            const LNum base = ratio_ref ? ad::select(balanced - LNum(1), beta, su) : su;
+            const LNum th = clip_theta(base, target, lo, hi);
             LNum mu[ix_slots];
             for (int m = 0; m < ix_slots; ++m) mu[m] = th * ls[m] / rho_f;
             mu[up] += (LNum(1) - th) / rup;
-            const LNum sig_free = dot(mu, cell) + LNum(0);
+            const LNum ks = ratio_ref ? ad::select(balanced - LNum(1), sf, (LNum(1) - th) * sref[up] + th * sf) : LNum(0);
+            const LNum sig_free = dot(mu, cell) + ks;
             const LNum sig_full = ad::select(th - LNum(1), sig_free, ad::select(hi - target, lo, hi));
             // No carrier at the face (rho_f <= 0): the upwind ratio.
             LNum mu0[ix_slots];
             for (int m = 0; m < ix_slots; ++m) mu0[m] = LNum(0);
             mu0[up] = LNum(1) / rup;
-            const LNum sig0 = dot(mu0, cell) + LNum(0);
+            const LNum sig0 = dot(mu0, cell) + sref[up];
             const LNum nof = -rho_f; // >= 0: no carrier at the face
             // No carrier upwind (rc_up <= 0): nothing leaves the cell.
             const LNum none = -rup;
             for (int m = 0; m < ix_slots; ++m)
                 R.mu[m] = ad::select(none, LNum(0), ad::select(nof, mu0[m], mu[m]));
+            R.ks = ad::select(none, LNum(0), ad::select(nof, sref[up], ks));
             R.rho_f = ad::select(none, LNum(0), ad::select(nof, LNum(0), rho_f));
             R.rho_up = rup;
             R.lo = ad::select(none, LNum(0), lo);
@@ -9328,31 +9487,37 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
         // The sign-upwind side.
         Mix R;
         for (int m = 0; m < ix_slots; ++m) R.mu[m] = ad::select(u, M[0].mu[m], M[1].mu[m]);
+        R.ks = ad::select(u, M[0].ks, M[1].ks);
         R.rho_f = ad::select(u, M[0].rho_f, M[1].rho_f);
         R.rho_up = ad::select(u, M[0].rho_up, M[1].rho_up);
         R.lo = ad::select(u, M[0].lo, M[1].lo);
         R.hi = ad::select(u, M[0].hi, M[1].hi);
         R.sig = ad::select(u, M[0].sig, M[1].sig);
-        // The face ratio mu . v the flux reads.
-        return std::make_pair(R, dot(R.mu, cell));
+        // The face ratio mu . v + ks the flux reads.
+        return std::make_pair(R, dot(R.mu, cell) + R.ks);
     };
 
     // The flux of a face with a mixing ratio (mix_face()): the carrier's
     // flux u0 rho_f and the ratio's product correction, both clipped with
     // the face bound, over the face ratios sigma_r = mu_r . v_r.
-    auto mixing_flux = [&](const IxDir& d, int c, const IxPlan& P, const IxTerms& T, bool split, const LNum* u) {
+    // With a ratio reference sf holds its face ratios at the targets: the
+    // ratio's part is that of the deviation sigma - sf (make_plan()).
+    auto mixing_flux = [&](const IxDir& d, int c, const IxPlan& P, const IxTerms& T, bool split, const LNum* u,
+                           const LNum* sf) {
         auto ucor = [split](int r) { return split ? r + 1 : r; };
         const int nt = P.n;
         Mix R[ix_plan_max];
-        LNum fr[ix_plan_max], sig[ix_plan_max], rho[ix_plan_max], rs[ix_plan_max];
+        LNum fr[ix_plan_max], sig[ix_plan_max], rho[ix_plan_max], rs[ix_plan_max], rr[ix_plan_max];
         for (int r = 0; r < nt; ++r) {
-            auto mf = mixing_face(d, c, P.q[r], r == 0 ? u[0] : u[ucor(r)]);
+            auto mf = mixing_face(d, c, P.q[r], r == 0 ? u[0] : u[ucor(r)], sf[r]);
             R[r] = mf.first;
             fr[r] = mf.second;
             sig[r] = R[r].sig;
             rho[r] = R[r].rho_f;
-            rs[r] = rho[r] * sig[r];
+            rs[r] = rho[r] * (sig[r] - sf[r]);
+            rr[r] = rho[r] * sf[r];
         }
+        LNum K[ix_plan_max];
         LNum C[ix_plan_max][ix_plan_max];
         C[0][0] = R[0].rho_f;
         if (T.nt > 0) {
@@ -9385,7 +9550,7 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
                 F = ad::select(zero_u, th0 * pr, Fc);
             }
             LNum ps = 0;
-            for (int t = 0; t < T.nt; ++t) ps += LNum(T.c[t]) * lu(t) * (la(t, rs) - sig[0] * la(t, rho));
+            for (int t = 0; t < T.nt; ++t) ps += LNum(T.c[t]) * lu(t) * (la(t, rs) - (sig[0] - sf[0]) * la(t, rho));
             // ths: the clip of the ratio's correction (F != 0 and a positive upwind carrier), else 1 where
             // there is nothing to correct and 0 otherwise.
             const LNum none = ad::select(-ad::abs(ps), LNum(1), LNum(0));
@@ -9400,6 +9565,7 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
                     C[ucor(q)][0] += k0 * LNum(T.Lu[t][q]) * lr;
                     for (int r = 0; r < nt; ++r)
                         if (T.La[t][r] != Scalar(0)) C[ucor(q)][r] += ks * LNum(T.Lu[t][q] * T.La[t][r]) * rho[r];
+                    if (ratio_ref) K[ucor(q)] += ks * LNum(T.Lu[t][q]) * (sf[0] * lr - la(t, rr));
                 }
             }
         }
@@ -9410,6 +9576,7 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
             if (coef.is(0)) continue;
             val += coef * fr[r];
         }
+        for (int q = 0; q < P.nu; ++q) val += K[q] * u[q];
         return val;
     };
 
@@ -9428,13 +9595,18 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
                 auto ucor = [split](int r) { return split ? r + 1 : r; };
                 LNum u[ix_plan_max];
                 for (int qv = 0; qv < P.nu; ++qv) u[qv] = velocity_at(d, P.uq[qv], P.uo[qv]);
+                // The reference's face values at the targets.
+                LNum rf[ix_plan_max];
+                for (int r = 0; r < P.n; ++r)
+                    rf[r] = reference_.kind != RefNone ? face_at(d, gr, c, P.q[r]) : LNum(0);
                 if (mix) {
-                    acc += LNum(d.sign) * LNum::of(p.read(cmt, gr.dst_axes, 0)) * mixing_flux(d, c, P, T, split, u);
+                    acc += LNum(d.sign) * LNum::of(p.read(cmt, gr.dst_axes, 0)) * mixing_flux(d, c, P, T, split, u, rf);
                     continue;
                 }
-                // The face values of the targets (lam . v) and their upwind densities.
+                // The face values of the targets (lam . v + k) and their upwind densities.
                 LNum fv[ix_plan_max], aup[ix_plan_max];
-                for (int r = 0; r < P.n; ++r) fv[r] = face_value(d, c, P.q[r], r == 0 ? u[0] : u[ucor(r)], aup[r]);
+                for (int r = 0; r < P.n; ++r)
+                    fv[r] = face_value(d, c, P.q[r], r == 0 ? u[0] : u[ucor(r)], rf[r], aup[r]);
                 // The face bound's clip theta of the product correction (make_plan()).
                 LNum th = 1;
                 if (bounded && T.nt > 0) {
@@ -9486,10 +9658,12 @@ bool InteriorKernel::lower(ir::NodeBuilder& b, std::string& why) const
                 const LNum tm = LNum::of(p.read(cmt, gr.dst_axes, 0));
                 acc += LNum(d.sign) * tm * val;
             }
-            b.assign(gr.dst_axes, c, acc.r);
+            // A pass scaled by the reference's face values (FaceScaledOp): one direction per group.
+            if (scaled) acc *= face_at(gr.dirs[0], gr, c, origin);
+            terms.push_back(acc.r);
         }
     }
-    return ir::reads_fit(p, b.statements(), why);
+    return true;
 }
 
 } // namespace declib::detail

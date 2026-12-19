@@ -126,13 +126,18 @@ extrusion interior product lowers on periodic rectilinear pencils
 (centered, upwind, the WENO family, TENO, adaptive order; sign, tanh and
 algebraic switches; fixed or domain-mean epsilon, the latter a reduction),
 with compiled tangents, adjoints and generated Jacobian assembly. Still
-node by node: block, directional and sector stencils, reference states,
-mapped and irregular grids, walls, adaptive TENO cutoffs (5b to 5d). 5b, first part: the TVD limiters, MP5, PPM, the MP
+node by node: block, directional and sector stencils, mapped and
+irregular grids, walls, adaptive TENO cutoffs (5c, 5d). 5b, first part: the TVD limiters, MP5, PPM, the MP
 clip and THINC-BVD lower (their comparisons as selects). 5b, second part:
 the positivity bound and mixing ratios lower, and MP5 and PPM have piecewise
 derivatives on periodic axes of regular cells (their WENO5 fallback, which
 reads the domain-mean epsilon, runs only next to walls and irregular
-cells). Reference states are the third part of 5b. Not
+cells). 5b, third part: reference states (offset and ratio, centered or
+supplied face values, one pass or two) lower, their face values computed in
+the statements. Their nodes' derivatives in the vector field are
+approximate (and in the form with a bounded ratio reference), so those
+derivative graphs stay node by node, though the statements have piecewise
+derivatives: node derivatives to add before the audit (step 8). Not
 lowered yet: the boundary-space nodes
 (`with_boundary_values`, `with_natural_values`, `impose_inflow`) and
 exterior values, which their consumers (the interior products, step 5)
