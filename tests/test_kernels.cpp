@@ -1071,6 +1071,29 @@ TEST(Kernels, ExtrusionsRunGeneratedKernels)
         c.velocity_order = 4;
         cases.push_back({"centered 4", c});
     }
+    {
+        // The limited schemes: comparisons of the limiters as branches.
+        ExtrusionOptions o;
+        o.reconstruction = Reconstruction::Limited;
+        cases.push_back({"mc", o});
+        o.recon.limiter = SlopeLimiter::Superbee;
+        cases.push_back({"superbee", o});
+        ExtrusionOptions m;
+        m.reconstruction = Reconstruction::MP5;
+        cases.push_back({"mp5", m});
+        m.reconstruction = Reconstruction::PPM;
+        cases.push_back({"ppm", m});
+        ExtrusionOptions w;
+        w.reconstruction = Reconstruction::WENO;
+        w.recon.order = 5;
+        w.recon.weights = WenoWeights::Z;
+        w.recon.epsilon_scale = EpsilonScale::Fixed;
+        w.recon.monotonicity_preserving = true;
+        cases.push_back({"weno-z5 mp", w});
+        w.recon.monotonicity_preserving = false;
+        w.recon.bvd = true;
+        cases.push_back({"weno-z5 bvd", w});
+    }
     // Five ghost layers: the gather-form adjoint reads up to twice the
     // forward reach, five cells for WENO-Z5 with sixth-order velocities and
     // for TENO6 (with four the adjoint step stays node by node).
@@ -1096,9 +1119,9 @@ TEST(Kernels, ExtrusionsRunGeneratedKernels)
                 EXPECT_GE(ir::lower(*Cd, false).opaque_steps(), 1) << what;
                 continue;
             }
-            // In 3D only WENO5 compiles: every scheme's kernels compile in
-            // 1D and 2D, and a 3D kernel of a wide scheme takes up to a minute.
-            if (n == 3 && c.name != "weno5") continue;
+            // In 3D only WENO5 and MC compile: every scheme's kernels compile
+            // in 1D and 2D, and a 3D kernel of a wide scheme takes up to a minute.
+            if (n == 3 && c.name != "weno5" && c.name != "mc") continue;
             const std::vector<Expr> outs{(*In)(x, en), (*I1)(x, e1)};
             const auto C = compiled(outs, {x, en, e1}, "extrusions");
             const auto R = per_node(outs, {x, en, e1}, "extrusions");
@@ -1108,7 +1131,9 @@ TEST(Kernels, ExtrusionsRunGeneratedKernels)
 
             // Derivatives where the node's are exact or of the active branch.
             const bool fixed = c.o.recon.epsilon_scale == EpsilonScale::Fixed ||
-                               c.o.reconstruction == Reconstruction::Centered;
+                               c.o.reconstruction == Reconstruction::Centered ||
+                               c.o.reconstruction == Reconstruction::Limited ||
+                               c.o.reconstruction == Reconstruction::MP5 || c.o.reconstruction == Reconstruction::PPM;
             const auto& I = fixed ? I1 : In;
             const auto& e = fixed ? e1 : en;
             const Form& a = fixed ? a1 : an;
@@ -1116,6 +1141,11 @@ TEST(Kernels, ExtrusionsRunGeneratedKernels)
             const std::vector<Expr> ys{(*I)(x, e)};
             const auto CD = compiled(ys, {x, e}, "extrusion");
             const auto RD = per_node(ys, {x, e}, "extrusion");
+            // MP5 and PPM: the node's derivatives are approximate (frozen
+            // branches), which the statements do not reproduce.
+            if (RD->derivative_quality(1) != DerivativeQuality::Exact &&
+                RD->derivative_quality(1) != DerivativeQuality::Piecewise)
+                continue;
             const Form w = test::random_form(I->range());
             const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
                 {CD->tangent_operator({}, Linearization::Piecewise), RD->tangent_operator({}, Linearization::Piecewise)},

@@ -300,6 +300,36 @@ def test_compiled_extrusions():
     assert "node by node" not in Ca.explain(), Ca.explain()
 
 
+def test_compiled_limited_extrusions():
+    # The limited pencil schemes (TVD limiter, MP5, WENO-Z with THINC-BVD):
+    # the limiters' comparisons are branches of the generated kernels; the
+    # values match, and so do the tangents where the node's derivative is
+    # piecewise.
+    M = manifold(2, 10, stencil_width=5)  # five cells per rank on 4 ranks
+    XS = M.space(1, dl.Orientation.TWISTED)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    R = dl.Reconstruction
+    bvd = dl.ReconstructionOptions(order=5, weights=dl.WenoWeights.Z, bvd=True,
+                                   epsilon_scale=dl.EpsilonScale.FIXED)
+    for scheme, piecewise in ((dl.ExtrusionScheme(R.LIMITED), True), (dl.ExtrusionScheme(R.MP5), False),
+                              (dl.ExtrusionScheme(R.WENO, recon=bvd), True)):
+        ip = dl.InteriorProduct(XS, V, scheme)
+        X, h = dl.Expr.argument(XS, "X"), dl.Expr.argument(V, "h")
+        C = dl.ComposedOperator(ip(X, h), [X, h], "compiled", evaluation="compiled")
+        Rn = dl.ComposedOperator(ip(X, h), [X, h], "pernode", evaluation="pernode")
+        fX, fh = random_form(XS, 3), random_form(V, 4)
+        assert max_diff(C(fX, fh), Rn(fX, fh)) < 1e-12 * (1 + Rn(fX, fh).norm("max"))
+        assert "node by node" not in C.explain(), C.explain()
+        if not piecewise:
+            continue
+        kind = dl.Linearization.PIECEWISE
+        dX, dh = random_form(XS, 5), random_form(V, 6)
+        Ct, Rt = C.tangent_operator(kind=kind), Rn.tangent_operator(kind=kind)
+        t = Rt(fX, fh, dX, dh)
+        assert max_diff(Ct(fX, fh, dX, dh), t) < 1e-11 * (1 + t.norm("max"))
+        assert "node by node" not in Ct.explain(), Ct.explain()
+
+
 def test_compiled_assembly():
     # A compiled operator assembles its Jacobians with a generated kernel
     # that writes the matrix values in place; the matrices match the

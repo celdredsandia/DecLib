@@ -409,6 +409,23 @@ Progress (section M):
   times faster; the gather adjoints of WENO/TENO cost 15 to 36 evaluations
   (about as fast as node by node), the recomputation that buffering (G.2,
   step 6) removes.
+- 5b split in two pull requests (the limiters first; face bounds, mixing
+  ratios and reference states second, which change the product
+  corrections' plan and read the carrier and the reference data).
+- 5b, first part: the TVD limiters (MC, Koren, Superbee), MP5, PPM, the MP
+  clip and THINC-BVD lower through the same kernel templates. Each
+  comparison of the limiters selects every weight of its linear form and
+  the value (`lf_select`, `if constexpr (lowering_v<Num>)` beside the
+  kernels' branches, which stay as they were); minmod of 3 or 4 arguments
+  is a chain of two-argument ones; the MP clip after a family member
+  selects slot weights; THINC's ratios and the BVD choice are selects.
+  MP5 and PPM nodes report approximate derivatives (frozen branches), so
+  their derivative graphs stay node by node although the statements have
+  piecewise derivatives (reporting Piecewise for lowered nodes is for the
+  audit, step 8). Measured (`results-step5b.txt`): MC 13.6 -> 1.0 ms,
+  MP5 14.3 -> 2.9 ms, PPM 15.1 -> 2.2 ms; the MC adjoint 60 -> 3 ms.
+  Tests: the IR and kernel extrusion tests with ten more schemes,
+  `test_compiled_limited_extrusions`.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.
