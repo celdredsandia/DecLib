@@ -951,7 +951,14 @@ cores, so entries running side by side would share them.
    offset references in one pass (centered faces of orders 2 and 4,
    supplied faces), in two passes, with the positivity bound (WENO5, MC),
    on 1-forms, and ratio references (centered and supplied faces, bounded
-   with local and relaxed bounds), in 1D–3D with no opaque step. The tangent and gather-form adjoint
+   with local and relaxed bounds), in 1D–3D with no opaque step. Block
+   stencils: Block (centered, upwind, WENO3, WENO5, WENO-Z5 with a fixed
+   epsilon, TENO5, WENO5 with a tanh switch), Directional (WENO3, WENO5,
+   WENO-Z5, TENO5 with the smooth cutoff) and Sector (WENO5, TENO5), in
+   1D–3D (one directional scheme in 3D), with matrix tables read by dots and
+   no opaque step. The loop node itself: printing, folding over constants,
+   tangents (a unit seed folds to the table's coefficient), shifts and
+   evaluation against the sum it stands for. The tangent and gather-form adjoint
    statements (``src/ir/derivative.hpp``) of one expression of two
    arguments with every built-in function and binary operation, on 0- and
    :math:`n`-forms in 1D–3D, periodic and bounded, against the
@@ -1043,6 +1050,12 @@ cores, so entries running side by side would share them.
    adjoint operators, and the generated Jacobian in the form. Reference
    states in 1D and 2D (offset in one and two passes, supplied faces, with
    the bound; ratio, unbounded and bounded): the same checks.
+   Block stencils in 1D–3D (Block WENO5, WENO-Z5, TENO5, WENO3 and
+   centered, Directional WENO5, Sector TENO5; in 3D Block WENO5): every
+   step a kernel; on Block stencils with a fixed epsilon the tangent
+   operators and the generated Jacobian in the form, and the adjoint
+   operators with the nonlinear weights' adjoints the node's own (the
+   centered blocks' compiled).
    Generated assembly: the matrices and transposes of :math:`Lu + 2u`
    (``as_linear()``), of :math:`(La)\,b` with either argument frozen, of the
    Jacobian of :math:`Lu + u^3 + e^u u` and of the Jacobian of its adjoint
@@ -1763,7 +1776,7 @@ twisted and a straight form at walls, whose natural data follow those of
 its twisted argument, the generated assembly of a
 Jacobian and its transpose against the node-by-node matrices, the
 gradient and Hessian action of a compiled functional, and the limited,
-bounded, mixing-ratio and reference-state extrusions with their tangents).
+bounded, mixing-ratio, reference-state and block extrusions with their tangents).
 
 ``python/tests/test_differentiability.py`` checks derivative qualities of
 graphs, pointwise maps, functionals, interior products and Lie

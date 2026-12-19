@@ -224,6 +224,16 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                     v = table_value(t, ta.slot, at[t.axis] + ta.shift);
                     break;
                 }
+                case Op::Pack: break; // not a scalar: its Dot nodes read the values
+                case Op::Dot: {
+                    const DotRow& dr = p.dots()[static_cast<std::size_t>(n.index)];
+                    const Table& t = p.tables()[static_cast<std::size_t>(dr.table)];
+                    const Node& pk = nodes[static_cast<std::size_t>(n.a)];
+                    const Scalar* m = t.values.data() + static_cast<std::size_t>(dr.row) * static_cast<std::size_t>(t.width);
+                    for (int q = 0; q < pk.count; ++q)
+                        if (m[q] != Scalar(0)) v += m[q] * eval(pk.list[q]);
+                    break;
+                }
                 }
                 stamp[ur] = point;
                 val[ur] = v;

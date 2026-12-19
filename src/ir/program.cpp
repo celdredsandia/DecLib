@@ -349,7 +349,7 @@ int Program::add_table(int axis, int width, bool periodic, std::vector<Scalar> v
         throw Error("ir::Program: a table's values are not a whole number of rows");
     for (std::size_t t = 0; t < tables_.size(); ++t) {
         const Table& o = tables_[t];
-        if (o.axis == axis && o.width == width && o.periodic == periodic && o.values == values)
+        if (!o.matrix && o.axis == axis && o.width == width && o.periodic == periodic && o.values == values)
             return static_cast<int>(t);
     }
     Table t;
@@ -375,6 +375,75 @@ Ref Program::table(int t, int slot, int shift)
         it = table_access_index_.emplace(acc, static_cast<int>(table_accesses_.size()) - 1).first;
     }
     return intern(Node{Op::Table, -1, -1, it->second, 0});
+}
+
+int Program::add_matrix(int rows, int cols, std::vector<Scalar> values, std::string what)
+{
+    if (rows < 1 || cols < 1 || values.size() != static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols))
+        throw Error("ir::Program: a matrix table's values are not rows x columns");
+    for (std::size_t t = 0; t < tables_.size(); ++t) {
+        const Table& o = tables_[t];
+        if (o.matrix && o.width == cols && o.values == values) return static_cast<int>(t);
+    }
+    Table t;
+    t.name = "T" + std::to_string(tables_.size());
+    t.what = std::move(what);
+    t.width = cols;
+    t.count = rows;
+    t.matrix = true;
+    t.values = std::move(values);
+    tables_.push_back(std::move(t));
+    return static_cast<int>(tables_.size()) - 1;
+}
+
+Ref Program::pack(const std::vector<Ref>& values)
+{
+    auto it = pack_index_.find(values);
+    if (it == pack_index_.end()) {
+        packs_.push_back(values);
+        it = pack_index_.emplace(values, static_cast<int>(packs_.size()) - 1).first;
+    }
+    const auto& v = packs_[static_cast<std::size_t>(it->second)];
+    Node n{Op::Pack, -1, -1, it->second, 0};
+    n.list = v.data();
+    n.count = static_cast<int>(v.size());
+    return intern(n);
+}
+
+Ref Program::dot(int matrix, int row, Ref values)
+{
+    const Table& t = tables_.at(static_cast<std::size_t>(matrix));
+    const Node& pk = node(values);
+    if (!t.matrix || pk.op != Op::Pack || pk.count != t.width || row < 0 || row >= t.count)
+        throw Error("ir::Program: a dot of a pack and a matrix row that do not match");
+    const Scalar* m = t.values.data() + static_cast<std::size_t>(row) * static_cast<std::size_t>(t.width);
+    // The constant part, and the values with a nonzero coefficient that are not constants.
+    Scalar c = 0;
+    int free = 0;
+    Ref x = -1;
+    Scalar w = 0;
+    for (int q = 0; q < pk.count; ++q) {
+        if (m[q] == Scalar(0)) continue;
+        const Node& e = node(pk.list[q]);
+        if (e.op == Op::Constant) {
+            c += m[q] * e.value;
+        } else if (free++ == 0) {
+            x = pk.list[q];
+            w = m[q];
+        }
+    }
+    if (free == 0) return constant(c);
+    if (free == 1) {
+        const Ref wx = multiply(constant(w), x);
+        return c == Scalar(0) ? wx : add(wx, constant(c));
+    }
+    const DotRow dr{matrix, row};
+    auto it = dot_index_.find(dr);
+    if (it == dot_index_.end()) {
+        dots_.push_back(dr);
+        it = dot_index_.emplace(dr, static_cast<int>(dots_.size()) - 1).first;
+    }
+    return intern(Node{Op::Dot, values, -1, it->second, 0});
 }
 
 Ref Program::stop_gradient(Ref a)
@@ -489,6 +558,18 @@ std::string Program::print(Ref r, const std::map<Ref, std::string>& lets, std::s
             s = t.name + "[" + std::to_string(a.slot) + "](" + offset_text(o) + ")";
             break;
         }
+        case Op::Pack: {
+            s = "[";
+            for (int q = 0; q < n.count; ++q) s += (q ? ", " : "") + text(n.list[q], 0);
+            s += "]";
+            break;
+        }
+        case Op::Dot: {
+            const DotRow& d = dots_[static_cast<std::size_t>(n.index)];
+            s = "dot(" + tables_[static_cast<std::size_t>(d.table)].name + "[" + std::to_string(d.row) + "], " +
+                text(n.a, 0) + ")";
+            break;
+        }
         }
         return precedence(n) < outer ? "(" + s + ")" : s;
     };
@@ -525,8 +606,11 @@ std::string Program::print() const
         o << "tables\n";
         static const char* axis = "xyz";
         for (const auto& t : tables_) {
-            o << "  " << t.name << ": along " << axis[t.axis] << ", " << t.width << " per index, " << t.count
-              << " indices" << (t.periodic ? " (periodic)" : "");
+            if (t.matrix)
+                o << "  " << t.name << ": matrix, " << t.count << " rows of " << t.width;
+            else
+                o << "  " << t.name << ": along " << axis[t.axis] << ", " << t.width << " per index, " << t.count
+                  << " indices" << (t.periodic ? " (periodic)" : "");
             if (!t.what.empty()) o << ", " << t.what;
             o << "\n";
         }

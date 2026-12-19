@@ -1,0 +1,21 @@
+# Derivative benchmark, the extrusion interior product on block stencils after step 5c (stencil DSL)
+# Release build, one thread, one rank, development container, 2026-12-19.
+# benchmarks/derivative_benchmark -part ops -dim 2 -N 128 -reps 20 -only "i_X h block"
+# benchmarks/derivative_benchmark -part ops -dim 2 -N 128 -reps 20 -only "i_X h directional"
+# (periodic, stencil width 3; the derivative columns are multiples of each
+# row's own evaluation time). Block WENO5-Z: fixed epsilon (piecewise node
+# derivatives); its compiled adjoints stay the node's own (InteriorProduct::
+# lowers_adjoint()). Directional WENO3: the domain-mean epsilon, whose chain
+# rule the block nodes do not carry (approximate): its derivative graphs stay
+# node by node. With the dot loop inlined the block evaluation takes 8.53 ms
+# instead of 9.49 (its kernel builds in 6.7 s; a 2D directional WENO5 kernel
+# in over ten minutes instead of 18 s).
+derivative benchmark: 2D, N = 128, 1 ranks, 20 reps
+
+Operators (times of derivatives as multiples of one evaluation)
+graph                              eval order 1   order 2    apply ms     tan     adj     soa     jvp     vjp  build ms    asm J  asm J ms asm adjJ
+
+i_X h block WENO5-Z                node piecewise piecewise    48.321    3.14    3.32   19.40    4.16    4.17    1280.2      5.0    242.27   1422.9
+i_X h block WENO5-Z                comp piecewise piecewise     9.492    3.23   19.73  103.74    3.21   17.62    9029.9     31.8    301.77   7886.1
+i_X h directional WENO3            node approx    approx       57.742    2.03    2.13    2.13    3.09    3.18     366.2      3.5    200.32      3.3
+i_X h directional WENO3            comp approx    approx        5.480   22.21   22.97   22.21   22.52   23.71     371.4     37.9    207.44     33.5

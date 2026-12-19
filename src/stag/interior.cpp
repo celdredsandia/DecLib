@@ -3797,6 +3797,30 @@ KOKKOS_INLINE_FUNCTION void block_teno(const IxGrid& g, int K, const Scalar* d, 
         chi[k] = cs_pow(x[k] / xmax, g.gam_q);
         gs += chi[k];
     }
+    if constexpr (lowering_v<Num>) {
+        // The cutoff as selects; candidate `keep` (keep < 0: the first
+        // largest x, as the comparisons below pick it) is never cut.
+        const Num ct = Num(Scalar(g.teno_ct));
+        Num sum = 0;
+        for (int k = 0; k < K; ++k) {
+            const Num c = chi[k] / gs;
+            const Num cut = !g.teno_smooth ? ad::select(c - ct, Num(1), Num(0))
+                                           : ad::select(-c, Num(0), Num(1) / (Num(1) + cs_pow(ct / c, g.teno_s)));
+            Num delta = cut;
+            if (keep >= 0) {
+                if (k == keep) delta = 1;
+            } else {
+                Num r = 1;
+                for (int j = K - 1; j > k; --j) r = ad::select(x[k] - x[j], r, cut);
+                for (int j = k - 1; j >= 0; --j) r = ad::select(x[j] - x[k], cut, r);
+                delta = r;
+            }
+            o[k] = Num(d[k]) * delta;
+            sum += o[k];
+        }
+        for (int k = 0; k < K; ++k) o[k] /= sum;
+        return;
+    } else {
     if (keep < 0) {
         keep = 0;
         for (int k = 1; k < K; ++k)
@@ -3814,6 +3838,7 @@ KOKKOS_INLINE_FUNCTION void block_teno(const IxGrid& g, int K, const Scalar* d, 
         sum += o[k];
     }
     for (int k = 0; k < K; ++k) o[k] /= sum;
+    }
 }
 
 // The weight-rule hook of the multi-resolution blocks (Zhu and Shu 2018):
@@ -9083,7 +9108,6 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     };
     const IxGrid& g0 = grid_;
     const int n = g0.n;
-    if (g0.block) return refuse("block stencils are not lowered yet");
     if (g0.convert != 0 || owned_mx_ || owned_ma_ || jinv_ || ind_ || g0.ind_phys)
         return refuse("mapped geometries are not lowered yet");
     if (g0.irregular) return refuse("axes with irregular boundary cells are not lowered yet");
@@ -9101,6 +9125,10 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     static const Scalar bound_carrier = 0;
     g.car = carrier_ && g.ratio != RatioNone && limit_kind(g) ? &bound_carrier : nullptr;
     g.care = nullptr;
+    if (g.block && (g.kind == ReconLimited || limited(g) || reference_.kind != RefNone || scaled))
+        return refuse("limited block stencils, and face bounds, mixing ratios and reference states on block "
+                      "stencils are not lowered yet");
+    if (g.block && (g.ind || !blocks_)) return refuse("block stencils without their tables");
     ir::Program& p = b.program();
     const int fx = b.input(0), fa = b.input(1), out = b.output();
     if (b.field(fx).dm != xdm_ || b.field(fa).dm != adm_ || b.field(out).dm != tdm_)
@@ -9580,12 +9608,204 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         return val;
     };
 
+    // ---- Block stencils (ExtrusionStencil::Block, Directional and Sector;
+    // block_reconstruct()). On periodic axes the shifts of the blocks are
+    // constants (0, and +-L for the one-sided candidates), so their
+    // least-squares maps and indicator matrices are fixed: matrix tables that
+    // Dot nodes read over Packs of the block's densities (the loop node).
+    std::map<const Scalar*, int> block_tables;
+    auto block_table = [&](const Scalar* M, int rows, int cols, const char* what) {
+        if (auto it = block_tables.find(M); it != block_tables.end()) return it->second;
+        const int t = p.add_matrix(rows, cols,
+                                   std::vector<Scalar>(M, M + static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols)),
+                                   what);
+        block_tables.emplace(M, t);
+        return t;
+    };
+    std::string block_why;
+    // The coefficients M v of the polynomial of level L on the block shifted by sh around jC (null: untabulated).
+    auto block_coefs = [&](const IxDir& d, int c, const int* jC, int L, const int* sh, std::vector<LNum>& coef) {
+        const unsigned emask = d.alpha_dual ? (~d.a_mask & ((1u << g.n) - 1u)) : d.a_mask;
+        const int o = g.blk_off[(emask * 3 + L) * ix_block_codes + block_code_dev(sh, g.n)];
+        if (o < 0) {
+            block_why = "a block shift without a table";
+            return false;
+        }
+        const int nc = g.blk_ncoef[L], ncell = g.blk_ncell[L], w = 2 * L + 1;
+        std::vector<ir::Ref> vals;
+        for (int q = 0; q < ncell; ++q) {
+            int jdx[3] = {jC[0], jC[1], jC[2]}, rest = q;
+            for (int a = 0; a < g.n; ++a) {
+                jdx[a] += sh[a] - L + rest % w;
+                rest /= w;
+            }
+            const LNum inv = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jdx)));
+            vals.push_back((dof(d.a_mask, c, off(jdx)) * inv).r);
+        }
+        const int t = block_table(g.blk + o, nc, ncell, "least-squares map of a block");
+        const ir::Ref pk = p.pack(vals);
+        coef.clear();
+        for (int i = 0; i < nc; ++i) coef.push_back(LNum::of(p.dot(t, i, pk)));
+        return true;
+    };
+    // c^T H c (block_quad()).
+    auto block_quadratic = [&](int h, int L, const std::vector<LNum>& coef) {
+        const int nc = g.blk_ncoef[L];
+        const int t = block_table(g.blk + h, nc, nc, "smoothness indicator matrix of a block");
+        std::vector<ir::Ref> cs;
+        for (const LNum& x : coef) cs.push_back(x.r);
+        const ir::Ref pk = p.pack(cs);
+        LNum s = 0;
+        for (int i = 0; i < nc; ++i) s += coef[static_cast<std::size_t>(i)] * LNum::of(p.dot(t, i, pk));
+        return s;
+    };
+    // The face density a0 and twice its derivatives at along the product axes, of one side.
+    struct BlockFace {
+        LNum a0, at[2];
+    };
+    // e . c for the functional e of the face (dax < 0) or of the derivative along dax.
+    auto block_apply = [&](const IxDir& d, int sigma, int dax, const std::vector<LNum>& coef) {
+        LNum s = 0;
+        const Scalar f = dax < 0 ? Scalar(1) : Scalar(2);
+        for (std::size_t i = 0; i < coef.size(); ++i) {
+            const Scalar e = f * block_functional(g, static_cast<int>(i), d.b, sigma, d.t_span, dax);
+            if (e != Scalar(0)) s += LNum(e) * coef[i];
+        }
+        return s;
+    };
+    // block_side() of the cell jC at its face sigma / 2 (no limiter).
+    auto block_side_lowered = [&](const IxDir& d, int c, const int* jC, int sigma, int mode, const LNum& eps, int nax,
+                                  const int* pax, BlockFace& F) {
+        const int zero[3] = {0, 0, 0};
+        std::vector<LNum> c2, c3;
+        if (!block_coefs(d, c, jC, 1, zero, c2)) return false;
+        if (mode == BlockWeno5 && !block_coefs(d, c, jC, 2, zero, c3)) return false;
+        LNum W[3] = {0, 0, 0}, Wd[3] = {0, 0, 0};
+        const LNum vc = dof(d.a_mask, c, off(jC)) * (LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jC))));
+        if (mode == BlockUpwind) {
+            W[0] = 1;
+            Wd[1] = 1;
+        } else if (mode == BlockLinear) {
+            W[1] = Wd[1] = 1;
+        } else {
+            LNum sl[3][2];
+            int ns[3] = {1, 1, 1};
+            for (int a = 0; a < 3; ++a)
+                for (int k = 0; k < 2; ++k) sl[a][k] = 0;
+            for (int a = 0; a < g.n; ++a) {
+                for (int k = 0; k < 2; ++k) {
+                    int jdx[3] = {jC[0], jC[1], jC[2]};
+                    jdx[a] += k == 0 ? -1 : 1;
+                    const LNum v =
+                        dof(d.a_mask, c, off(jdx)) * (LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jdx))));
+                    sl[a][k] = k == 0 ? -(v - vc) : v - vc;
+                }
+                ns[a] = 2;
+            }
+            const LNum b2 = block_quadratic(g.blk_h1, 1, c2);
+            const LNum b3 = mode == BlockWeno5 ? block_quadratic(g.blk_h2, 2, c3) : LNum(0);
+            mr_block_combination(g, mode == BlockWeno5 ? 3 : 2, sl, ns, b2, b3, eps, W);
+            for (int l = 0; l < 3; ++l) Wd[l] = W[l];
+        }
+        F.a0 = W[0] * vc + W[1] * block_apply(d, sigma, -1, c2);
+        if (mode == BlockWeno5) F.a0 += W[2] * block_apply(d, sigma, -1, c3);
+        for (int t = 0; t < nax; ++t) {
+            F.at[t] = Wd[1] * block_apply(d, sigma, pax[t], c2);
+            if (mode == BlockWeno5) F.at[t] += Wd[2] * block_apply(d, sigma, pax[t], c3);
+        }
+        return true;
+    };
+    // block_side_directional(): the central block and the one-sided ones (sectors).
+    auto block_side_dir = [&](const IxDir& d, int c, const int* jC, int sigma, int L, const LNum& eps, int nax,
+                              const int* pax, BlockFace& F) {
+        const bool sectors = g.blk_dir == 2;
+        const int ns = 1 + (sectors ? (1 << g.n) : 2 * g.n);
+        std::vector<LNum> coef[15];
+        LNum ind[15], omega[15];
+        for (int s = 0; s < ns; ++s) {
+            int sh[3] = {0, 0, 0};
+            for (int a = 0; a < g.n && s > 0; ++a) {
+                int dir = 0;
+                if (sectors) dir = ((s - 1) >> a) & 1 ? 1 : -1;
+                else if ((s - 1) / 2 == a) dir = (s - 1) % 2 == 0 ? -1 : 1;
+                sh[a] = dir * L;
+            }
+            if (!block_coefs(d, c, jC, L, sh, coef[s])) return false;
+            ind[s] = block_quadratic(L == 2 ? g.blk_h2 : g.blk_h1, L, coef[s]);
+        }
+        dk_block_weights(g, ns, ind, eps, omega);
+        F.a0 = 0;
+        for (int t = 0; t < nax; ++t) F.at[t] = 0;
+        for (int s = 0; s < ns; ++s) {
+            F.a0 += omega[s] * block_apply(d, sigma, -1, coef[s]);
+            for (int t = 0; t < nax; ++t) F.at[t] += omega[s] * block_apply(d, sigma, pax[t], coef[s]);
+        }
+        return true;
+    };
+    // The flux of block_flux() through the face p = 0 along d of component c.
+    auto block_flux_lowered = [&](const IxGroup& gr, const IxDir& d, int c, LNum& flux) {
+        const int origin[3] = {0, 0, 0};
+        auto B = std::make_unique<BlockPlan>();
+        block_layout(g, gr, d, origin, nullptr, nullptr, nullptr, nullptr, nullptr, *B);
+        LNum u[5];
+        for (int r = 0; r < B->n; ++r) u[r] = velocity_at(d, B->q[r], -1);
+        int jl[3] = {0, 0, 0};
+        jl[d.b] += d.left_off;
+        int jr[3] = {jl[0], jl[1], jl[2]};
+        ++jr[d.b];
+        const LNum eps = g.kind >= ReconWeno3 ? epsilon(d.b, c) : LNum(0);
+        BlockFace F;
+        if (g.kind == ReconCentered) {
+            BlockFace L, R;
+            if (!block_side_lowered(d, c, jl, 1, BlockLinear, eps, B->nax, B->pax, L) ||
+                !block_side_lowered(d, c, jr, -1, BlockLinear, eps, B->nax, B->pax, R))
+                return false;
+            F.a0 = LNum(0.5) * L.a0 + LNum(0.5) * R.a0;
+            for (int t = 0; t < B->nax; ++t) F.at[t] = LNum(0.5) * L.at[t] + LNum(0.5) * R.at[t];
+        } else {
+            const int mode = g.kind == ReconUpwind ? BlockUpwind : g.kind == ReconWeno3 ? BlockWeno3 : BlockWeno5;
+            const bool dir = g.blk_dir && mode != BlockUpwind;
+            auto side = [&](bool from_left, BlockFace& S) {
+                const int* jC = from_left ? jl : jr;
+                const int sg = from_left ? 1 : -1;
+                return dir ? block_side_dir(d, c, jC, sg, mode == BlockWeno5 ? 2 : 1, eps, B->nax, B->pax, S)
+                           : block_side_lowered(d, c, jC, sg, mode, eps, B->nax, B->pax, S);
+            };
+            BlockFace L, R;
+            if (!side(true, L) || !side(false, R)) return false;
+            if (g.upwind_switch == UpwindSign) {
+                F.a0 = ad::select(u[0], L.a0, R.a0);
+                for (int t = 0; t < B->nax; ++t) F.at[t] = ad::select(u[0], L.at[t], R.at[t]);
+            } else {
+                const Real delta = g.switch_width;
+                LNum th;
+                if (g.upwind_switch == UpwindTanh) {
+                    th = LNum(0.5) * (LNum(1) + ad::tanh(u[0] / LNum(delta)));
+                } else {
+                    const LNum r = u[0] * u[0] + LNum(delta * delta);
+                    th = LNum(0.5) * (LNum(1) + u[0] / LNum::of(p.function(PointwiseFunction::Sqrt, r.r)));
+                }
+                F.a0 = th * L.a0 + (LNum(1) - th) * R.a0;
+                for (int t = 0; t < B->nax; ++t) F.at[t] = th * L.at[t] + (LNum(1) - th) * R.at[t];
+            }
+        }
+        flux = u[0] * F.a0;
+        for (int t = 0; t < B->nax; ++t) flux += (u[1 + 2 * t] - u[2 + 2 * t]) * (LNum(B->k[t]) * F.at[t]);
+        return true;
+    };
+
     for (const auto& gr : groups_) {
         const int origin[3] = {0, 0, 0};
         for (int c = 0; c < g.ncomp; ++c) {
             LNum acc = 0;
             for (int dd = 0; dd < gr.ndir; ++dd) {
                 const IxDir& d = gr.dirs[dd];
+                if (g.block) {
+                    LNum flux;
+                    if (!block_flux_lowered(gr, d, c, flux)) return refuse(block_why);
+                    acc += LNum(d.sign) * LNum::of(p.read(cmt, gr.dst_axes, 0)) * flux;
+                    continue;
+                }
                 // The plan of make_plan() away from walls: its layout and the
                 // coefficients C of the velocity samples (no limiter).
                 IxPlan P;

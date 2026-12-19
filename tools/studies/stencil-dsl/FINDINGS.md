@@ -361,3 +361,40 @@ derivative in X is approximate, so the derivative graphs stay node by node
 (32 to 35 compiled evaluations, as fast as before); the derivatives in the
 form compile (tests).
 
+
+## Block stencils and the loop node (step 5c)
+
+Block, directional and sector stencils lower on periodic axes through the
+loop node: a `Dot` of a matrix table's row over a `Pack` of values, emitted
+as a local array and a call of a small loop (`results-step5c.txt`, 2D,
+N = 128, one thread, ms, node / compiled):
+
+| scheme | evaluation | tangent | adjoint | Jacobian assembly |
+|---|---|---|---|---|
+| block WENO5-Z (fixed epsilon) | 48.3 / 9.5 | 151.7 / 30.7 | 160.4 / 187.3 (node's) | 242.3 / 301.8 |
+| directional WENO3 (domain mean) | 57.7 / 5.5 | node's | node's | node's |
+
+- Evaluation is 5 to 10 times faster. A block face does about 25 times
+  the work of a pencil face (2D WENO5 blocks: the 25-cell least-squares map
+  and the 15 x 15 indicator form per side), so the compiled block kernel
+  stays ten times slower than the compiled pencil one (0.86 ms).
+- The dot loop is a non-inlined function. Inlined, GCC unrolls every loop
+  of every dot into straight-line code: a 2D directional WENO5 kernel
+  (4,641 dots) built for over ten minutes instead of 18 s, for 10% faster
+  evaluation (block WENO5-Z: 8.53 against 9.49 ms).
+- The gather-form adjoints of nonlinear block weights stay the node's own
+  (`BilinearOperator::lowers_adjoint()`): the 2D WENO-Z5 block adjoint was
+  7.5 MB of code (thirteen minutes to build), because it recomputes the
+  blocks of every face that reads a cell. Buffering (G.2, step 6) removes
+  that recomputation.
+- The generated Jacobian assembly is 1.25 times slower than the node's
+  dual-number one: one tangent per column, each through the weights'
+  derivatives in all the block's indicators. The node folds those into a
+  few inputs (the indicators and slopes) before chaining to the cells; the
+  same split in the statements (derivatives in the inputs, then their
+  gradients) is step 6 work.
+- The block nodes do not carry the chain rule of the domain-mean epsilon
+  (`epsilon_chain()` is pencils only), so with it their derivatives are
+  approximate and their derivative graphs stay node by node (directional
+  WENO3 above); the statements differentiate through the reduction. The
+  node rule to add is part of the audit (step 8).

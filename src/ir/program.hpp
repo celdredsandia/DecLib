@@ -108,8 +108,12 @@ enum class Op : std::uint8_t {
     Guard,       // a where the point p + offset of guard `index` lies in the domain of its stratum, else 0
     StopGradient, // a, with derivative zero (the Approximate and Frozen rules)
     Table,       // entry `index` of Program::table_accesses(): a coefficient of a one-dimensional table
-    Select       // a where the condition (the node `index`) is >= 0, else b; only the branch taken is
+    Select,      // a where the condition (the node `index`) is >= 0, else b; only the branch taken is
                  // evaluated, and the derivative is that of the branch (the condition is piecewise constant)
+    Pack,        // the values of pack `index` (Program::pack_values()), the operand of Dot nodes; not a
+                 // scalar itself
+    Dot          // sum_q M(r, q) a_q over the values a_q of the Pack a, with M row r of a matrix table
+                 // (Program::dots()): the loop node, a bounded loop over a table of coefficients
 };
 
 // The condition of a Guard: the point p + offset is one of the elements of
@@ -135,6 +139,8 @@ struct GuardSpec {
 // quadrature weights of nonuniform axes): `width` values for each global
 // element index 0 to count - 1 along `axis`. On a periodic axis indices
 // wrap modulo `count`; elsewhere an index outside the table reads 0.
+// A matrix table (`matrix`) holds the coefficients of Dot nodes instead:
+// `count` rows of `width` values, independent of the point.
 struct Table {
     std::string name; // short name in printed programs: T0, T1
     std::string what; // description
@@ -142,6 +148,7 @@ struct Table {
     int width = 1;
     int count = 0;
     bool periodic = false;
+    bool matrix = false;
     std::vector<Scalar> values; // values[index * width + slot]
 };
 
@@ -162,13 +169,36 @@ struct Node {
     Ref a = -1, b = -1;
     int index = 0;
     Scalar value = 0;
+    // Pack: its values (the program's storage of pack `index`, which stays
+    // where it is as packs are added).
+    const Ref* list = nullptr;
+    int count = 0;
 };
 
-// The operands of a node (-1 where it has fewer): a, b and the condition of a Select.
-inline std::array<Ref, 3> operands(const Node& n)
-{
-    return {n.a, n.b, n.op == Op::Select ? static_cast<Ref>(n.index) : Ref(-1)};
-}
+// The operands of a node, for range-for (-1 where a node has fewer than
+// three and no list): a, b and the condition of a Select, or the values of a Pack.
+class Operands {
+public:
+    explicit Operands(const Node& n)
+        : small_{n.a, n.b, n.op == Op::Select ? static_cast<Ref>(n.index) : Ref(-1)}, list_(n.list), count_(n.count)
+    {
+    }
+    [[nodiscard]] const Ref* begin() const noexcept { return list_ ? list_ : small_.data(); }
+    [[nodiscard]] const Ref* end() const noexcept { return list_ ? list_ + count_ : small_.data() + 3; }
+
+private:
+    std::array<Ref, 3> small_;
+    const Ref* list_;
+    int count_;
+};
+inline Operands operands(const Node& n) { return Operands(n); }
+
+// A row of a matrix table (Table::matrix) that a Dot node reads.
+struct DotRow {
+    int table = 0;
+    int row = 0;
+    bool operator<(const DotRow& o) const { return std::tie(table, row) < std::tie(o.table, o.row); }
+};
 
 // A box of element indices relative to the rank's part of the grid.
 struct Region {
@@ -324,6 +354,17 @@ public:
     int add_table(int axis, int width, bool periodic, std::vector<Scalar> values, std::string what);
     // Entry `slot` of table `t` at the point's index along its axis plus `shift`.
     Ref table(int t, int slot, int shift = 0);
+    // A matrix table (Table::matrix) of `rows` rows of `cols` coefficients
+    // (row-major); the same values give the same table.
+    int add_matrix(int rows, int cols, std::vector<Scalar> values, std::string what);
+    // The values as one Pack node (the same values give the same node).
+    Ref pack(const std::vector<Ref>& values);
+    // sum_q M(row, q) values_q for the Pack `values` (Op::Dot), M the matrix
+    // table `matrix`: a constant where every value is, a * x + c where one
+    // value with a nonzero coefficient is not.
+    Ref dot(int matrix, int row, Ref values);
+    // The same over a list of values (a Pack of them).
+    Ref dot(int matrix, int row, const std::vector<Ref>& values) { return dot(matrix, row, pack(values)); }
 
     [[nodiscard]] const std::vector<Node>& nodes() const noexcept { return nodes_; }
     [[nodiscard]] const Node& node(Ref r) const { return nodes_.at(static_cast<std::size_t>(r)); }
@@ -332,6 +373,13 @@ public:
     [[nodiscard]] const std::vector<GuardSpec>& guards() const noexcept { return guards_; }
     [[nodiscard]] const std::vector<Table>& tables() const noexcept { return tables_; }
     [[nodiscard]] const std::vector<TableAccess>& table_accesses() const noexcept { return table_accesses_; }
+    [[nodiscard]] const std::vector<DotRow>& dots() const noexcept { return dots_; }
+    // The values of the Pack node r.
+    [[nodiscard]] std::vector<Ref> pack_values(Ref r) const
+    {
+        const Node& n = node(r);
+        return std::vector<Ref>(n.list, n.list + n.count);
+    }
 
     // ---- steps and outputs
     void add_step(Step s);
@@ -384,6 +432,10 @@ private:
     std::vector<Table> tables_;
     std::vector<TableAccess> table_accesses_;
     std::map<TableAccess, int> table_access_index_;
+    std::vector<std::vector<Ref>> packs_; // moving the outer vector keeps each pack's values where they are
+    std::map<std::vector<Ref>, int> pack_index_;
+    std::vector<DotRow> dots_;
+    std::map<DotRow, int> dot_index_;
     std::vector<Step> steps_;
     std::vector<int> outputs_;
     int fill_field_ = -1;

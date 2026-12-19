@@ -471,6 +471,35 @@ Progress (section M):
   to 3D), `Kernels.ReferenceExtrusionsRunGeneratedKernels`,
   `test_compiled_reference_extrusions`. Measured: an offset reference in
   one pass evaluates 14.7 -> 0.97 ms.
+- 5c split (2026-12-19): the loop node with the unlimited block,
+  directional and sector reconstructions first; limited blocks and the
+  face bounds, mixing ratios and reference states on blocks second.
+- 5c, first part: the loop node (`Op::Pack`, `Op::Dot`; matrix tables,
+  `Program::add_matrix()`, so the kernel interface is unchanged). A dot
+  folds over constants (unit-seed tangents fold to the table's
+  coefficients), its tangent is the dot of the tangents, and a generated
+  kernel writes the pack as a local array and the dot as a call of a
+  non-inlined loop (inlined, GCC unrolled thousands of loops: a 2D
+  directional WENO5 kernel built in over ten minutes instead of 18 s, for
+  10% faster evaluation). The block reconstructions lower on periodic
+  axes, where the blocks' shifts are constants: the coefficients are dots
+  of the least-squares maps, the indicators dots of the indicator matrices
+  over the coefficients, the multi-resolution (Jiang and Shu, Z, TENO) and
+  directional weights expressions (the TENO cutoff and its smoothest
+  candidate as selects), the face value and its derivatives along the
+  product axes functionals of the coefficients. Tangents and generated
+  Jacobian assembly compile; the gather-form adjoints of nonlinear block
+  weights stay the node's own (`BilinearOperator::lowers_adjoint()`; 7.5
+  MB of code for the 2D WENO-Z5 block adjoint), until buffering (G.2, step
+  6). The block nodes have no chain rule for the domain-mean epsilon, so
+  with it their derivative graphs stay node by node (a node rule for the
+  audit, step 8). Tests: `IR.DotsOfPacksPrintFoldDifferentiateAndEvaluate`,
+  `IR.BlockExtrusionsMatchTheNodeByNodeEvaluation` (13 schemes, 1D to 3D),
+  `Kernels.BlockExtrusionsRunGeneratedKernels`,
+  `test_compiled_block_extrusions`. Measured (`results-step5c.txt`): block
+  WENO5-Z evaluates 48 -> 9.5 ms, its tangent 152 -> 31 ms, its Jacobian
+  assembly 1.25 times slower than the node's dual-number one (one tangent
+  per column; step 6); directional WENO3 evaluates 58 -> 5.5 ms.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.
@@ -749,7 +778,9 @@ lookups (`table[axis](i_a + o)`, and small tables indexed by a computed
 wall class), and `stop_gradient` (section H.4). Sums over axes,
 candidates and stencil points are unrolled when the operator is lowered;
 bounded loops over large tables (the 729-point boxes of the block
-reconstructions) are a loop node added when those are lowered.
+reconstructions) are a loop node added when those are lowered (step 5c:
+`Pack` and `Dot`, a row of a matrix table times a pack of values, emitted
+as a local array and a loop).
 
 ### E.4 Statements
 
@@ -809,7 +840,7 @@ called through `apply()` as now, and it ends a fusion group.
 | `InteriorProduct` with `ExtrusionScheme` on pencils (centered, upwind, the WENO weights `JiangShu`, `Z`, `ZPlus` and CU6, TENO, adaptive order, the slope limiters, MP5, PPM, THINC-BVD; velocity orders 2 to 6 and the product corrections; face bounds, mixing ratios, reference states), `InteriorProductAdjoint`, the frozen extrusion node, `LieDerivative`, `SkewLieDerivative` and the Lie-derivative composites of `derived.hpp` | Nonlinear rows: the upwind switch is a `select` (or its smooth form), the reconstruction weights are shared subexpressions and the first candidates for buffering (section G.2), irregular wall layouts are tables, the domain-mean epsilon is a reduction. The frozen extrusion node is the same rows with the frozen point as separate inputs. The largest piece of work (step 5) |
 | `TriskR`, `TriskW`, `TriskPhi`, `KineticEnergy`, `MassFlux`, `DensityWeightedVelocity` (2D) | Linear and bilinear rows with the kite and Thuburn weights as hoisted coefficient fields |
 | `TriskQ`, `MassFluxRatio` | Rows on the entries of W with the upwind and WENO weights of `trisk_weno.hpp` as subexpressions (step 5, with the extrusion). The wall and open-boundary closures stay opaque (they are not graph nodes yet) |
-| Block, directional and sector reconstructions | Opaque until the loop node of E.3 exists |
+| Block, directional and sector reconstructions | Nonlinear rows through the loop node of E.3 (step 5c): dots of the least-squares maps' and indicator matrices' rows (matrix tables) over packs of the block's densities and coefficients |
 | Derivative nodes of derivative graphs: the local Jacobian of a node and its transpose, the partial transposes of bilinear nodes, second derivatives, `frozen_apply` of a lowered linearization | Not lowered by hand: the tangent, the gather-form adjoint or the tangent of the adjoint of the statements of the operator they differentiate (section H). Opaque when that operator is |
 | Scalar nodes (`pair`, `inner`, `integral`, `sum_of`, `max_of`, `min_of` and their boundary versions with lowered operators) | Reductions (E.6) in the loop nest that computes their arguments; scalar leaves (`GlobalSpace`) are run-time scalars |
 

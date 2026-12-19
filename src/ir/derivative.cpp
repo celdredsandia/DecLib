@@ -144,6 +144,26 @@ Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot, con
             d = p.select(n.index, ta < 0 ? p.constant(0) : ta, tb < 0 ? p.constant(0) : tb);
             break;
         }
+        case Op::Pack: {
+            // The pack of the tangents of its values (zeros kept), or zero.
+            std::vector<Ref> ts(n.list, n.list + n.count);
+            bool any = false;
+            for (Ref& e : ts) {
+                e = walk(e);
+                any = any || e >= 0;
+                if (e < 0) e = p.constant(0);
+            }
+            if (any) d = p.pack(ts);
+            break;
+        }
+        case Op::Dot: {
+            // Linear in the pack's values.
+            const Ref ta = walk(n.a);
+            if (ta < 0) break;
+            const DotRow dr = p.dots()[static_cast<std::size_t>(n.index)];
+            d = p.dot(dr.table, dr.row, ta);
+            break;
+        }
         }
         memo[x] = d;
         return d;
@@ -191,6 +211,17 @@ Ref shifted(Program& p, Ref r, const Offset& o)
             const TableAccess a = p.table_accesses()[static_cast<std::size_t>(n.index)];
             const int axis = p.tables()[static_cast<std::size_t>(a.table)].axis;
             y = p.table(a.table, a.slot, a.shift + o[static_cast<std::size_t>(axis)]);
+            break;
+        }
+        case Op::Pack: {
+            std::vector<Ref> v(n.list, n.list + n.count);
+            for (Ref& e : v) e = walk(e);
+            y = p.pack(v);
+            break;
+        }
+        case Op::Dot: {
+            const DotRow dr = p.dots()[static_cast<std::size_t>(n.index)];
+            y = p.dot(dr.table, dr.row, walk(n.a));
             break;
         }
         }
