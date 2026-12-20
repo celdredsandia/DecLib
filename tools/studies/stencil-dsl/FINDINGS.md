@@ -590,3 +590,51 @@ fixed by the sign of an input).
   (step 6).
 - The Jacobians of the adjoint graphs (second derivatives) of these nodes
   are not generated (column by column, 9 to 73 s).
+
+## Compiled evaluation as the default: the N.6 measurements (step 5e, third part)
+
+`derivative_benchmark -part startup` measures, for the 41 graphs of the
+operator table and the four shallow-water tendencies, the time to the
+first result (build the graph, apply it once) node by node and compiled,
+one application of each, and the number of applications after which the
+compiled path has paid for its first result; the same for the tangent and
+adjoint operators. It runs twice, with an empty kernel cache and with the
+cache it filled (`results-step5e-n6.txt`; 2D, N = 128, one thread).
+
+- **Cold cache.** The first compiled result takes 1.0 to 7.4 s (median
+  1.9 s): compiling. The tangent and adjoint operators add 1.4 to 42 s
+  (median 4.8 s; the wall kernels are the slowest). For the transport
+  graphs and the tendencies, compiling pays for itself after 54 to 712
+  evaluations (WENO5-Z interior product 123, the WENO5-Z shallow-water
+  tendency 177, the TRiSK tendency 358), a few seconds of node-by-node
+  evaluation. For cheap linear graphs (d, the diagonal star, W) it takes
+  thousands to a hundred thousand evaluations: they are already fast node
+  by node.
+- **Warm cache.** The compiled first result is at most the node-by-node
+  one for 32 of the 45 graphs, and pays for itself within three
+  evaluations for all but the TRiSK operators, whose matrix stencils are
+  built from the assembled matrices on the host at every graph build (W
+  250 ms, Q 230 ms, the TRiSK tendency 444 ms: break-even 15 to 1441
+  evaluations). Caching the stencils with the operator would remove that.
+- **Per application**, compiled is faster for every graph but two: the
+  WENO5 mass flux ratio, whose node keeps r while h and F do not change
+  (0.03 ms against 0.48 ms; with r recomputed the node takes 0.63 ms),
+  and the tangent and adjoint of a graph scaled by reductions (1.4 against
+  0.34 ms: the forward reductions are recomputed in every derivative
+  node). Both are step 6 items (buffering, sharing reductions).
+- **Speed-ups** of one evaluation (warm): 1.1 to 3.6 for d, the stars and
+  pointwise maps (10 for the Laplacian), 12 to 16 for the cup products, 5
+  to 120 for the interior products and Lie derivatives, 1.6 to 9 for the
+  TRiSK operators (not the ratio), 6 to 41 for the tendencies. Tangent
+  plus adjoint: up to 160 (the centered interior product), slower only for
+  the reduction graph.
+- Whole passes: 642 s cold against 151 s warm, so about 11 s of compiling
+  per graph with its tangent and adjoint.
+
+What a global switch would cost: a C++ compiler and the DecLib headers at
+run time (already needed to opt in), seconds of compiling the first time
+each graph runs on a machine (then cached), and a test suite that compiles
+every graph it builds unless the tests that do not check compiled
+evaluation pin node-by-node evaluation. What it buys: every model that
+time-steps or iterates more than a few hundred evaluations runs 5 to 40
+times faster without asking for it.

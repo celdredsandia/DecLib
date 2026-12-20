@@ -691,6 +691,20 @@ Progress (section M):
   `TriskClosureNodes.WallClosureNodesMatchTheClosure`,
   `TriskClosureNodes.OpenBoundaryNodesMatchTheClosure`,
   `test_trisk_closure_nodes`.
+- 5e, third part: the N.6 measurements. `derivative_benchmark -part
+  startup` times the first result (build and one application), one
+  application and the break-even count, node by node against compiled, for
+  the 45 graphs of the operator and tendency tables, with an empty and a
+  filled kernel cache (`results-step5e-n6.txt`, FINDINGS). Cold: 1.0 to
+  7.4 s to the first compiled result, 1.4 to 42 s more for the tangent and
+  adjoint, repaid after 54 to 712 evaluations for transport graphs and
+  tendencies (thousands for cheap linear graphs). Warm: the compiled first
+  result is at most the node-by-node one for 32 of 45 graphs and pays off
+  within three evaluations except the TRiSK operators (their matrix
+  stencils are rebuilt on the host at every graph build). Per application
+  compiled is slower only for the cached WENO5 ratio and the derivatives of
+  reduction-scaled graphs (step 6). The benchmark also gains the TRiSK
+  shallow-water tendency. Decision: see N.6.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

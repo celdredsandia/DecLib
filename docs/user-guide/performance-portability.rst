@@ -55,18 +55,26 @@ wide) and ``-reps``. Time a release build (``-DCMAKE_BUILD_TYPE=Release``).
 ``benchmarks/derivative_benchmark`` times the derivatives of composed
 operators (tangent, adjoint and second-order adjoint operators, Jacobian
 sweeps, Jacobian assemblies) as multiples of one evaluation, the partial
-transposes of the bilinear operators, a shallow-water tendency, and Newton
-against Picard on an implicit advection step; :ref:`cost-of-derivatives`
-has its results::
+transposes of the bilinear operators, shallow-water tendencies (in
+vector-invariant form and the TRiSK form), and Newton against Picard on an
+implicit advection step; :ref:`cost-of-derivatives` has its results::
 
     OMP_NUM_THREADS=1 ./benchmarks/derivative_benchmark -dim 2 -N 32 -part ops
 
 Options: ``-dim`` (2 or 3), ``-N``, ``-reps``, ``-part`` (``ops``,
-``transposes``, ``tendency``, ``newton`` or ``all``), ``-evaluation``
-(``pernode``, ``compiled`` or ``both``, the default: one row per evaluation
-of each graph in ``ops`` and ``tendency``) and ``-blocks`` (also time every
-block of the Jacobian of the adjoint graph). The Newton part
-solves with GMRES and MUMPS's LU unless ``-pc_type`` is given.
+``transposes``, ``tendency``, ``newton``, ``startup`` or ``all``),
+``-evaluation`` (``pernode``, ``compiled`` or ``both``, the default: one
+row per evaluation of each graph in ``ops`` and ``tendency``), ``-only``
+(the graphs of ``ops`` whose name contains the text), ``-blocks`` (also
+time every block of the Jacobian of the adjoint graph) and
+``-skip_node_assembly``. The Newton part solves with GMRES and MUMPS's LU
+unless ``-pc_type`` is given. The ``startup`` part (not in ``all``) times,
+for the graphs of ``ops`` and ``tendency``, the first result (building the
+graph and applying it once) node by node and compiled, one application of
+each, and the number of applications after which compiling has paid for
+itself, for the graph and for its tangent and adjoint operators; point
+``DECLIB_KERNEL_CACHE`` at an empty directory to include compiling, and
+run it again to see the times with the kernels cached.
 
 Galerkin (Whitney and MGD) stars on the host
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
