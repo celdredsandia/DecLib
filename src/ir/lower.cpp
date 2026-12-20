@@ -149,6 +149,34 @@ bool lower_node(NodeBuilder& b, const ExprNode& n)
     }
 }
 
+bool is_temporary(const Program& p, int f)
+{
+    const Field& fd = p.field(f);
+    return fd.role == Role::Value && fd.node <= -2;
+}
+
+bool plain_temporaries(const Program& p, const std::vector<Ref>& roots)
+{
+    std::set<int> flags; // the run-time scalars that are exterior flags of temporaries
+    for (const auto& [i, f] : p.exterior_flags())
+        if (is_temporary(p, f)) flags.insert(i);
+    std::set<Ref> seen;
+    bool ok = true;
+    std::function<void(Ref)> walk = [&](Ref x) {
+        if (!ok || !seen.insert(x).second) return;
+        const Node& n = p.node(x);
+        if (n.op == Op::Read) {
+            const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
+            if (a.exterior && is_temporary(p, a.field)) ok = false;
+        }
+        if (n.op == Op::Scalar && flags.count(n.index)) ok = false;
+        for (Ref c : operands(n))
+            if (c >= 0) walk(c);
+    };
+    for (Ref r : roots) walk(r);
+    return ok;
+}
+
 bool inline_values(Program& p, const std::vector<Step>& steps, Ref r, Ref& out, std::string& why)
 {
     std::map<std::pair<int, std::pair<unsigned, int>>, Ref> writes, exterior;
@@ -266,6 +294,10 @@ bool lower_subgraph(NodeBuilder& b, const ComposedOperator& G, std::string* why)
     std::vector<int> field_of(g.nodes.size(), -1);
     std::vector<Step> steps;
     std::vector<Reduction> reductions;
+    // The temporaries' statements in terms of each other (the steps' local
+    // values where they have them), and those of the nodes' own lowerings.
+    std::vector<std::vector<Statement>> local_steps;
+    std::vector<Statement> inner_locals;
     for (std::size_t i = 0; i < g.nodes.size(); ++i) {
         const ExprNode& n = *g.nodes[i];
         if (n.kind == NodeKind::Argument) {
@@ -302,6 +334,12 @@ bool lower_subgraph(NodeBuilder& b, const ComposedOperator& G, std::string* why)
         s.lowered = true;
         s.statements = nb.statements();
         for (const auto& r : nb.reductions()) reductions.push_back(r);
+        std::vector<Statement> mine = nb.statements();
+        const std::vector<Ref> lv = nb.local_values();
+        for (std::size_t k = 0; k < lv.size(); ++k)
+            if (lv[k] >= 0) mine[k].value = lv[k];
+        local_steps.push_back(std::move(mine));
+        for (const auto& l : nb.locals()) inner_locals.push_back(l);
         field_of[i] = s.output;
         steps.push_back(std::move(s));
     }
@@ -319,8 +357,12 @@ bool lower_subgraph(NodeBuilder& b, const ComposedOperator& G, std::string* why)
         b.reduce(std::move(r));
     }
     const Step* last = nullptr;
-    for (const auto& st : steps)
-        if (st.node == out) last = &st;
+    std::size_t last_index = 0;
+    for (std::size_t k = 0; k < steps.size(); ++k)
+        if (steps[k].node == out) {
+            last = &steps[k];
+            last_index = k;
+        }
     if (!last) return refuse("the output is not a node of its own");
     std::vector<Statement> written;
     for (const auto& st : last->statements) {
@@ -331,7 +373,25 @@ bool lower_subgraph(NodeBuilder& b, const ComposedOperator& G, std::string* why)
     std::vector<Statement> all = written;
     for (const auto& r : b.reductions()) all.insert(all.end(), r.terms.begin(), r.terms.end());
     if (!reads_fit(p, all, reason)) return refuse(reason);
-    for (const auto& st : written) b.add(st);
+    // The same statements with the temporaries kept (Step::locals), for the
+    // emitter: every temporary's statements, and the output's in terms of
+    // them; unless a temporary is read as the emitter does not inline it.
+    std::vector<Statement> locals = inner_locals;
+    for (std::size_t k = 0; k < steps.size(); ++k)
+        if (k != last_index)
+            for (const auto& st : local_steps[k]) locals.push_back(st);
+    std::vector<Ref> roots;
+    for (const auto& st : locals) roots.push_back(st.value);
+    for (const auto& st : local_steps[last_index]) roots.push_back(st.value);
+    const bool keep = plain_temporaries(p, roots);
+    if (keep)
+        for (const auto& st : locals) b.define_local(st);
+    for (std::size_t k = 0; k < written.size(); ++k) {
+        if (keep)
+            b.add(written[k], local_steps[last_index][k].value);
+        else
+            b.add(written[k]);
+    }
     return true;
 }
 
@@ -603,6 +663,8 @@ Program lower(const ComposedOperator& op, bool keep_alive)
                 s.lowered = true;
                 s.statements = b.statements();
                 s.reductions = b.reductions();
+                s.local_values = b.local_values();
+                if (!s.local_values.empty()) s.locals = b.locals();
                 bool exterior = false;
                 for (const auto& st : s.statements) {
                     if (st.region.kind == Region::Kind::Outside) p.set_written_outside(f, b.data_write());
@@ -618,6 +680,8 @@ Program lower(const ComposedOperator& op, bool keep_alive)
                         s.lowered = false;
                         s.statements.clear();
                         s.reductions.clear();
+                        s.locals.clear();
+                        s.local_values.clear();
                     }
                 }
             }

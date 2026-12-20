@@ -1,0 +1,50 @@
+# Rolling buffers after step 6b (stencil DSL): the schedule benchmark with a buffer column, the Lie
+# derivative composites and the TRiSK PV flux with and without buffers.
+# Release build, one thread (OMP_NUM_THREADS=1), one rank, development container, 2026-12-20.
+#
+# Part 1. benchmarks/schedule_benchmark -dim 2 (N = 512, 20 evaluations) and -dim 3 (N = 64).
+# Periodic unit box, four ghost layers. Each row varies the schedule of one node
+# (ComposedOptions::schedule): "inline" recomputes it at every offset its reader reads it at,
+# "material." writes it and reads it back in a second kernel after the ghost exchange, "buffer"
+# computes it once per point into a rolling buffer of the reading loop (Schedule::Buffer; the other
+# nodes are left to the cost model), "auto" is the cost model (ir::materialize_cost = 30 per value,
+# ir::buffer_overhead = 1.1, ir::buffer_cost = 2 per value, 1 per read). /best = auto over the
+# fastest of the three. Times vary by about 10 % between runs on this container.
+Schedule of compiled evaluation, 2D, N = 512, ms per evaluation
+graph (varied node)                         inline material.    buffer      auto  /best  why the cost model splits
+star d u inside the Laplacian (linear)       0.797     1.769     0.803     0.622   0.78  
+exp(u) inside the Laplacian                  9.144     2.649     2.413     2.178   0.90  
+sin(u) exp(u) / (1 + u^2) in the Laplacian    25.747     8.262     5.204     4.925   0.95  
+Laplacian of the Laplacian                   1.915     1.545     1.109     1.100   0.99  
+Laplacian of the Laplacian of exp(u)         4.271     3.177     3.943     2.701   0.85  
+d of the flux, centered                      1.940     2.285     1.783     1.495   0.84  
+d of the flux, upwind                        9.062     7.564     5.940     5.804   0.98  
+d of the flux, limited (MC)                 38.252    25.425    21.025    22.000   1.05  recomputing t2 at 4 points (2630 operations against 1375 materialized) costs more than materializing
+d of the flux, WENO3-Z                      15.874    13.885    12.444    11.658   0.94  
+
+Schedule of compiled evaluation, 3D, N = 64, ms per evaluation
+graph (varied node)                         inline material.    buffer      auto  /best  why the cost model splits
+star d u inside the Laplacian (linear)       1.107     3.423     1.596     1.096   0.99  
+exp(u) inside the Laplacian                 11.023     3.369     3.499     3.314   0.98  
+sin(u) exp(u) / (1 + u^2) in the Laplacian    28.250    11.437     7.328     7.523   1.03  
+Laplacian of the Laplacian                   4.536     2.577     2.223     2.263   1.02  
+Laplacian of the Laplacian of exp(u)        10.376     4.741     5.365     5.203   1.10  
+d of the flux, centered                      5.452     5.298     2.986     3.086   1.03  
+d of the flux, upwind                       15.184    10.732     9.988     9.471   0.95  
+d of the flux, limited (MC)                 59.935    35.048    34.745    35.622   1.03  recomputing t2 at 6 points (3944 operations against 2062 materialized) costs more than materializing
+d of the flux, WENO3-Z                      24.902    18.403    16.682    16.063   0.96  
+
+# Part 2. benchmarks/derivative_benchmark -part ops -evaluation compiled -N 128 -reps 20
+#   -only "Lie derivative" and -only "PV flux", with the buffers switched off (the emitter's
+#   buffer choice disabled for the measurement: the kernels of 6a) and on. Evaluation in ms; the
+#   Lie derivative composites lower through ir::lower_subgraph, whose inner values are now
+#   temporaries of the step (Step::locals) that the emitter buffers or inlines; the PV flux's WENO5
+#   edge values, read at each of W's column terms, are a temporary of TriskQ's lowering.
+graph                                  without buffers   with buffers   buffered values (explain())
+Lie derivative of h (WENO5-Z)                  1.675          0.980     u0 = i_X h (4 reads per point)
+Lie derivative of a 1-form (WENO5-Z)           5.251          2.110     u0 = i_X a, u2 = d a (12 reads)
+skew Lie derivative (0-forms)                  0.329          0.365     none
+PV flux Q (TRiSK, WENO5)                       1.687          0.378     u0 = edge values (10 reads per point)
+# For comparison: the node-by-node Lie derivatives (their inner graphs compiled as their own composed
+# operators) run 1.01 (density) and 2.47 ms (1-form); the outer compiled graph is now as fast or
+# faster than the inner one, where it was 1.6 and 2.1 times slower.

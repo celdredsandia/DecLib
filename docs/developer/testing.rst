@@ -1043,11 +1043,22 @@ cores, so entries running side by side would share them.
    (whose forward sweep runs the per-node kernels) agrees too. The
    schedule (``Kernels.ScheduleInlinesOrMaterializesByCostOrOverride``,
    1D–3D, periodic and bounded): the Laplacian stays one group and splits
-   when :math:`d u` is materialized on request; :math:`\Delta e^u` splits
-   by the cost model, with its reason in ``explain()``, and is one group
-   with its chain inlined on request; every schedule agrees with the
-   node-by-node evaluation; a schedule naming an expression outside the
-   graph throws ``TypeError``. An opaque node that reads none of a group's
+   when :math:`d u` is materialized on request; the cost model buffers
+   :math:`e^u` in :math:`\Delta e^u` on host backends (one group, the
+   buffered value in ``explain()``) and splits it on device backends, with
+   its reason, it splits with :math:`e^u` materialized on request and is
+   one group with its chain inlined on request; every schedule agrees with
+   the node-by-node evaluation; a schedule naming an expression outside the
+   graph throws ``TypeError``. Rolling buffers
+   (``Kernels.BuffersMatchTheNodeByNodeEvaluation``, 1D–3D, periodic and
+   with walls): d of a WENO3-Z flux with the flux buffered on request and
+   with the cost model, :math:`\Delta e^u` with :math:`e^u` buffered, and
+   with :math:`\star d e^u` buffered as well (a buffer filled from another
+   buffer, one group): the values agree with the node-by-node evaluation,
+   zero beyond the walls, and ``explain()`` lists the buffers on host
+   backends and none on device backends. The Lie derivative composites and
+   the TRiSK PV flux, whose temporaries are buffered by the cost model, are
+   checked by their own tests below. An opaque node that reads none of a group's
    values runs before it without ending it, one that reads them ends it
    (``Kernels.GroupsRunPastOpaqueNodesThatReadNoneOfTheirValues``). The
    per-node kernels compile only when an evaluation that keeps every value
@@ -1889,9 +1900,10 @@ frozen nodes, and Lie derivatives, Python callables and Python subclasses of
 evaluation (``evaluation="compiled"``) against node-by-node evaluation with
 ``explain()`` (this also checks that generated kernels load into the Python
 process, that d, the star and the wedge built in Python are lowered, the
-``row_tile`` option, the ``schedule`` option (the cost model's split of
-:math:`\Delta e^u`, the chain inlined on request, a value materialized on
-request, unknown schedules and expressions outside the graph refused), the
+``row_tile`` option, the ``schedule`` option (the cost model's choice for
+:math:`e^u` in :math:`\Delta e^u`, buffered or materialized, the chain
+inlined on request, a value materialized or buffered on request, unknown
+schedules and expressions outside the graph refused), the
 collection of kernels for linking, the compiled
 derivative operators and Jacobian products, the transpose of d on a
 dual-hosted form at walls with its data part, the adjoint cup of a

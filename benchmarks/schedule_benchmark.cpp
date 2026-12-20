@@ -2,10 +2,12 @@
 // plans/TODO-stencil-dsl.md): for graphs where a node's value is read at
 // several offsets by the next node, the time of one evaluation with the
 // value inlined (recomputed at each offset), materialized (written, its
-// ghost layers exchanged, read back by a second kernel) and with the cost
-// model's choice (ComposedOptions::schedule), with the groups each makes.
-// The rows calibrate ir::materialize_cost and check that the cost model
-// picks the faster schedule.
+// ghost layers exchanged, read back by a second kernel), buffered (computed
+// once per point into a rolling buffer of the reading loop; host backends)
+// and with the cost model's choice (ComposedOptions::schedule), with the
+// groups each makes. The rows calibrate ir::materialize_cost and
+// ir::buffer_overhead / ir::buffer_cost and check that the cost model picks
+// the faster schedule.
 //
 // Options:
 //   -dim 2|3   the dimension (default 2)
@@ -105,10 +107,13 @@ void run(const Row& r, int reps)
         const char* name;
         Schedule s;
     };
-    const Variant variants[] = {{"inline", Schedule::Inline}, {"materialize", Schedule::Materialize}, {"auto", Schedule::Auto}};
-    double t[3] = {0, 0, 0};
-    std::pair<int, std::string> g[3];
-    for (int k = 0; k < 3; ++k) {
+    const Variant variants[] = {{"inline", Schedule::Inline},
+                                {"materialize", Schedule::Materialize},
+                                {"buffer", Schedule::Buffer},
+                                {"auto", Schedule::Auto}};
+    double t[4] = {0, 0, 0, 0};
+    std::pair<int, std::string> g[4];
+    for (int k = 0; k < 4; ++k) {
         ComposedOptions o;
         o.evaluation = Evaluation::Compiled;
         if (variants[k].s != Schedule::Auto) o.schedule.emplace_back(r.inner, variants[k].s);
@@ -122,9 +127,9 @@ void run(const Row& r, int reps)
         PetscOptionsHasName(nullptr, nullptr, "-explain", &show);
         if (show) PetscPrintf(PETSC_COMM_WORLD, "%s: %s\n%s\n", r.name.c_str(), variants[k].name, G->explain().c_str());
     }
-    const double best = std::min(t[0], t[1]);
-    PetscPrintf(PETSC_COMM_WORLD, "%-40s %9.3f %9.3f %9.3f %6.2f  %s\n", r.name.c_str(), t[0], t[1], t[2], t[2] / best,
-                g[2].second.c_str());
+    const double best = std::min({t[0], t[1], t[2]});
+    PetscPrintf(PETSC_COMM_WORLD, "%-40s %9.3f %9.3f %9.3f %9.3f %6.2f  %s\n", r.name.c_str(), t[0], t[1], t[2], t[3],
+                t[3] / best, g[3].second.c_str());
 }
 
 } // namespace
@@ -190,8 +195,8 @@ int main(int argc, char** argv)
 
         PetscPrintf(PETSC_COMM_WORLD, "Schedule of compiled evaluation, %dD, N = %d, ms per evaluation\n", dim,
                     static_cast<int>(N));
-            PetscPrintf(PETSC_COMM_WORLD, "%-40s %9s %9s %9s %6s  %s\n", "graph (varied node)", "inline", "material.",
-                    "auto", "/best", "why the cost model splits");
+        PetscPrintf(PETSC_COMM_WORLD, "%-40s %9s %9s %9s %9s %6s  %s\n", "graph (varied node)", "inline", "material.",
+                    "buffer", "auto", "/best", "why the cost model splits");
         for (const auto& r : rows) {
             if (!only.empty() && r.name.find(only) == std::string::npos) continue;
             try {

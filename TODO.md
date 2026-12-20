@@ -213,9 +213,16 @@ materializing (`ComposedOptions::schedule` overrides it; until then every
 value within the halo was inlined, 1.4 to 4.4 times slower for expensive
 values read at every neighbour), groups run past opaque nodes that read
 none of their values, and the per-node kernels compile only when a
-linearization needs them. Still to do in step 6: rolling buffers for face
-values (6b), buffered adjoints (6c), tiling across kernels, shared loop
-nests and hoisted coefficient structure (6d).
+linearization needs them. 6b, rolling buffers: on host backends a value
+read at a few offsets (a face value read by the two cells it separates)
+can be computed once per point into a buffer of the reading loop, by the
+cost model or `Schedule::Buffer`; the values inside the Lie derivative
+composites and the TRiSK PV flux's edge values are temporaries the
+emitter buffers or inlines (the 1-form Lie derivative no longer computes
+its face values once per component). Still to do in step 6: buffered
+adjoints and the derivative graphs' forward values and reductions shared
+(6c), tiling across kernels, shared loop nests for kernels without
+buffers and hoisted coefficient structure (6d).
 
 The three changes that the baseline found and that need no compiler (row
 loops and a factor computed once in `StencilOp`, owned values written

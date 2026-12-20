@@ -681,3 +681,37 @@ thread).
   (`ir::lower_subgraph`, where the cost model does not reach): the face
   values that the materialized schedule computes once are recomputed
   there. Buffering them is 6b.
+
+## Rolling buffers (step 6b)
+
+`benchmarks/schedule_benchmark` gained a buffer column, and the Lie
+derivative and TRiSK PV flux rows of `benchmarks/derivative_benchmark`
+were timed with the buffers switched off and on (`results-step6b.txt`;
+one thread).
+
+- **A buffer beats materializing when the value is read at few
+  offsets.** d of a reconstructed flux reads each face value twice per
+  axis: buffered, the 3D centered flux runs in 3.0 ms against 5.3 inlined
+  and 5.3 materialized, the 2D upwind flux in 5.9 against 7.6
+  materialized; for the MC and WENO3 fluxes buffering is 1 to 17 % faster
+  than materializing. Values read at every neighbour by a cheap reader
+  (e^u in a 3D Laplacian) are as fast materialized, and the cost model
+  keeps the choice within about 10 % of the fastest column.
+- **One loop nest per kernel.** Buffers filled per statement compute a
+  value read by every component (the face values of the 1-form Lie
+  derivative) once per component; with all owned statements in one nest
+  they are computed once. Without that nest the 1-form Lie derivative was
+  2.9 ms buffered, with it 2.1 ms.
+- **Values inside a node.** The Lie derivative composites and the TRiSK
+  PV flux keep their inner values as temporaries of the step, which the
+  emitter buffers: the Lie derivative of a density 1.68 -> 0.98 ms, of a
+  1-form 5.25 -> 2.11 ms (both now at or below their inner graphs compiled
+  on their own), the WENO5 PV flux 1.69 -> 0.38 ms (its edge value was
+  recomputed at each of W's ten column terms).
+- **Ring along the last axis.** A tile of rows (2D) or planes (3D) fills
+  its buffers one row or plane ahead, so only the first rows of a tile
+  are computed twice: with 32 rows per tile in 2D and 8 x 16 in 3D the
+  overhead is a few percent (`ir::buffer_overhead` = 1.1).
+- **Not buffered yet.** The derivative graphs (gather adjoints and
+  tangents) and the reductions they compute again are 6c; kernels without
+  buffers still run one nest per statement (6d).

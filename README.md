@@ -305,7 +305,9 @@ Implemented and tested on CPU (OpenMP backend):
   came from. Consecutive lowered nodes run as one kernel, recomputing the
   intermediate values they read instead of storing them, as far as the
   ghost layers allow and where a cost model finds it cheaper than storing
-  them (`ComposedOptions::schedule` overrides it per node); on 128³ cells `⋆d⋆d u + u³` runs within 1.2 times a
+  them, or, on host backends, computing values such as face fluxes once
+  per point into rolling buffers of the loops that read them
+  (`ComposedOptions::schedule` overrides it per node); on 128³ cells `⋆d⋆d u + u³` runs within 1.2 times a
   hand-written fused kernel on one thread, and the nonlinear diffusion
   `⋆⁻¹d⋆((u u + 1) ⌣ d u)` within 1.4 times. Kernels can be collected and
   linked into an application ahead of time (`DECLIB_KERNEL_COLLECT`,

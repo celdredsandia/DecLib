@@ -183,6 +183,39 @@ struct Layouts {
     std::vector<std::array<bool, 3>> periodic; // by field
 };
 
+// The values recomputed where they are read, by field and (stratum, component).
+using Values = std::map<int, std::map<std::pair<unsigned, int>, Ref>>;
+
+// A value computed into a buffer (section G.2, choice 3): (field, stratum, component).
+using BufferKey = std::tuple<int, unsigned, int>;
+
+// A buffer of a host row loop, as the code names it: `name` holds the value
+// on a box around the tile, with name_i0 / name_ni the first element and
+// the length along the first axis, name_j0 / name_nj those along the second
+// (in 3D), and a ring of mask + 1 rows (2D) or planes (3D) along the last
+// axis, filled one row or plane ahead of the loop (a rolling buffer).
+struct BufferUse {
+    std::string name;
+    unsigned mask = 0;
+};
+
+std::string plus(const char* v, int off)
+{
+    return std::string(v) + (off > 0 ? " + " + std::to_string(off) : off < 0 ? " - " + std::to_string(-off) : "");
+}
+
+// The entry of buffer b at the point (i, j, k) + t.
+std::string buffer_entry(const BufferUse& b, int dim, const Offset& t)
+{
+    const std::string i = "(" + plus("i", t[0]) + " - " + b.name + "_i0)";
+    if (dim == 1) return b.name + "[" + i + "]";
+    if (dim == 2)
+        return b.name + "[((" + plus("j", t[1]) + ") & " + std::to_string(b.mask) + ") * " + b.name + "_ni + " + i +
+               "]";
+    return b.name + "[(((" + plus("k", t[2]) + ") & " + std::to_string(b.mask) + ") * " + b.name + "_nj + (" +
+           plus("j", t[1]) + " - " + b.name + "_j0)) * " + b.name + "_ni + " + i + "]";
+}
+
 // The code that computes the value of a statement at the point (i, j, k)
 // of its box, with the values of `inlined` fields recomputed from their
 // statements at the offsets they are read at (zero beyond a wall, as the
@@ -193,11 +226,16 @@ struct Layouts {
 // never computed twice.
 class Body {
 public:
-    Body(const Program& p, const Layouts& l, const std::map<int, std::map<std::pair<unsigned, int>, Ref>>& inlined,
-         unsigned reader, std::string indent, bool anywhere = false)
-        : p_(p), l_(l), inlined_(inlined), reader_(reader), indent_(std::move(indent)), anywhere_(anywhere)
+    Body(const Program& p, const Layouts& l, const Values& inlined, unsigned reader, std::string indent,
+         bool anywhere = false, const std::map<BufferKey, BufferUse>* buffers = nullptr)
+        : p_(p), l_(l), inlined_(inlined), reader_(reader), indent_(std::move(indent)), anywhere_(anywhere),
+          buffers_(buffers)
     {
     }
+
+    // The condition that the point (i, j, k) of `stratum` of field f is in
+    // the domain (both bounds when the point may be anywhere).
+    [[nodiscard]] std::string domain_guard(int f, unsigned stratum) const { return inside(f, stratum, Offset{0, 0, 0}); }
 
     // The names of the values of the roots, their code in code().
     std::vector<std::string> values(const std::vector<Ref>& roots)
@@ -234,6 +272,7 @@ private:
         std::vector<int> children;  // Select: condition, then, else
         std::vector<bool> edge_guard; // the edge to each child enters a value that is zero beyond a wall
         std::string guard;          // Read of an inlined value or Guard: the condition (empty: none)
+        const BufferUse* buffer = nullptr; // Load: of a buffered value (zero beyond a wall already)
         bool guarded = false;       // some path to it passes such a guard (its loads are clamped)
         bool have_path = false;
         Path path;                  // where it is computed
@@ -269,6 +308,13 @@ private:
             const Access& a = p_.accesses()[static_cast<std::size_t>(n.index)];
             Offset t;
             for (std::size_t ax = 0; ax < 3; ++ax) t[ax] = shift[ax] + a.offset[ax];
+            if (auto m = inlined_.find(a.field); m != inlined_.end() && !a.exterior && buffers_) {
+                if (auto b = buffers_->find(BufferKey{a.field, a.stratum, a.component}); b != buffers_->end()) {
+                    it.kind = Kind::Load;
+                    it.buffer = &b->second;
+                    break;
+                }
+            }
             if (auto m = inlined_.find(a.field); m != inlined_.end() && !a.exterior) {
                 // Beyond a wall the value is zero; it is computed anyway (no
                 // branch), from loads clamped to the ghosted box.
@@ -402,7 +448,7 @@ private:
                     Offset t;
                     const Offset shift = shift_of(it.key);
                     for (std::size_t ax = 0; ax < 3; ++ax) t[ax] = shift[ax] + a.offset[ax];
-                    e = load(a, t, it.guarded || anywhere_);
+                    e = it.buffer ? buffer_entry(*it.buffer, p_.dimension(), t) : load(a, t, it.guarded || anywhere_);
                 } else {
                     e = "(" + it.guard + ") ? " + name_of(0) + " : Scalar(0)";
                 }
@@ -504,10 +550,11 @@ private:
 
     const Program& p_;
     const Layouts& l_;
-    const std::map<int, std::map<std::pair<unsigned, int>, Ref>>& inlined_;
+    const Values& inlined_;
     unsigned reader_;
     std::string indent_;
     bool anywhere_; // the point (i, j, k) itself may be outside the domain: every load clamped, both bounds checked
+    const std::map<BufferKey, BufferUse>* buffers_; // inlined values read from buffers (null: none)
     std::vector<Item> nodes_;
     std::map<Key, int> index_;
     std::map<Path, std::vector<int>> by_path_;
@@ -516,13 +563,285 @@ private:
     std::ostringstream code_;
 };
 
-// One kernel: the given statements, each written to output slot
-// `slot_of[field]`, in loops over the boxes a.box[0], a.box[1], ...
-void write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, const std::string& fn,
-                  const std::string& comment, const std::vector<const Statement*>& statements,
-                  const std::map<int, int>& slot_of,
-                  const std::map<int, std::map<std::pair<unsigned, int>, Ref>>& inlined)
+// A box of offsets from the point a loop writes, on every axis lo <= t <= hi.
+struct OffsetBox {
+    Offset lo{0, 0, 0};
+    Offset hi{0, 0, 0};
+    bool any = false;
+    void add(const Offset& a, const Offset& b)
+    {
+        for (std::size_t ax = 0; ax < 3; ++ax) {
+            lo[ax] = any ? std::min(lo[ax], a[ax]) : a[ax];
+            hi[ax] = any ? std::max(hi[ax], b[ax]) : b[ax];
+        }
+        any = true;
+    }
+};
+
+// The buffered values that expression `root` reads, not through another
+// buffered value (inlined values in between recomputed at their offsets),
+// with the offsets it reads them at.
+std::map<BufferKey, OffsetBox> buffered_reads(const Program& p, Ref root, const Values& inlined,
+                                              const std::set<int>& buffered)
 {
+    std::map<BufferKey, OffsetBox> out;
+    std::set<std::tuple<Ref, int, int, int>> seen;
+    std::function<void(Ref, const Offset&)> walk = [&](Ref r, const Offset& s) {
+        if (!seen.insert({r, s[0], s[1], s[2]}).second) return;
+        const Node& n = p.node(r);
+        if (n.op == Op::Read) {
+            const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
+            const auto m = inlined.find(a.field);
+            if (m == inlined.end() || a.exterior) return;
+            Offset t;
+            for (std::size_t ax = 0; ax < 3; ++ax) t[ax] = s[ax] + a.offset[ax];
+            if (buffered.count(a.field))
+                out[BufferKey{a.field, a.stratum, a.component}].add(t, t);
+            else
+                walk(m->second.at({a.stratum, a.component}), t);
+            return;
+        }
+        for (Ref c : operands(n))
+            if (c >= 0) walk(c, s);
+    };
+    walk(root, Offset{0, 0, 0});
+    return out;
+}
+
+// The buffers of one loop nest: in the order they are filled (each after
+// the buffers it reads), each on the box of offsets its readers need.
+struct BufferPlan {
+    std::vector<BufferKey> order;
+    std::map<BufferKey, OffsetBox> box;
+};
+
+BufferPlan plan_buffers(const Program& p, const std::vector<Ref>& roots, const Values& inlined,
+                        const std::set<int>& buffered)
+{
+    BufferPlan plan;
+    if (buffered.empty()) return plan;
+    std::map<BufferKey, OffsetBox> top;
+    for (Ref root : roots)
+        for (const auto& [k, b] : buffered_reads(p, root, inlined, buffered)) top[k].add(b.lo, b.hi);
+    std::map<BufferKey, std::map<BufferKey, OffsetBox>> deps;
+    std::function<void(const BufferKey&)> visit = [&](const BufferKey& k) {
+        if (deps.count(k)) return;
+        const auto& [f, stratum, c] = k;
+        deps[k] = buffered_reads(p, inlined.at(f).at({stratum, c}), inlined, buffered);
+        for (const auto& kv : deps[k]) visit(kv.first);
+        plan.order.push_back(k); // after what it reads
+    };
+    for (const auto& kv : top) visit(kv.first);
+    plan.box = top;
+    // Readers before what they read: each box is final before it widens the boxes of the buffers it reads.
+    for (auto it = plan.order.rbegin(); it != plan.order.rend(); ++it) {
+        const OffsetBox b = plan.box.at(*it);
+        for (const auto& [k2, d] : deps.at(*it)) {
+            Offset lo, hi;
+            for (std::size_t ax = 0; ax < 3; ++ax) {
+                lo[ax] = b.lo[ax] + d.lo[ax];
+                hi[ax] = b.hi[ax] + d.hi[ax];
+            }
+            plan.box[k2].add(lo, hi);
+        }
+    }
+    return plan;
+}
+
+// The owned statements `owned` (indices into statements) of a kernel in
+// one loop nest on a host backend: tiles of rows over the union of their
+// boxes, the buffers of `bp` filled one row (2D) or plane (3D) ahead of the
+// rows that read them (a ring along the last axis, a box around the tile
+// along the others), and in each row the elements of each statement whose
+// box holds the row.
+void write_buffered_nest(std::ostringstream& src, const Program& p, const Layouts& l,
+                         const std::vector<const Statement*>& statements, const std::vector<Ref>& roots,
+                         const std::vector<std::size_t>& owned, const std::map<int, int>& slot_of,
+                         const Values& inlined, const BufferPlan& bp)
+{
+    const int dim = p.dimension();
+    std::map<BufferKey, BufferUse> uses;
+    std::map<BufferKey, int> number;
+    for (const auto& k : bp.order) {
+        const OffsetBox& b = bp.box.at(k);
+        BufferUse u;
+        u.name = "b" + std::to_string(number.size());
+        unsigned ring = 1;
+        if (dim >= 2) {
+            const auto r = static_cast<std::size_t>(dim - 1);
+            while (ring < static_cast<unsigned>(b.hi[r] - b.lo[r] + 1)) ring *= 2;
+        }
+        u.mask = ring - 1;
+        number[k] = static_cast<int>(number.size());
+        uses[k] = u;
+    }
+    src << "    { // one loop nest, with buffers:";
+    for (std::size_t t : owned) {
+        const Statement& st = *statements[t];
+        const Field& out = p.field(st.field);
+        src << " " << out.name << "[" << stratum_name(st.stratum);
+        if (out.ncomp > 1) src << ":" << st.component;
+        src << "]";
+    }
+    src << "\n";
+    for (std::size_t q = 0; q < owned.size(); ++q) {
+        const std::size_t t = owned[q];
+        const Statement& st = *statements[t];
+        const Field& out = p.field(st.field);
+        const auto os = stag::detail::owned_slots(out.dm, dim, stag::detail::stratum_index(st.stratum, dim));
+        src << "        // " << q << ": " << out.name << "[" << stratum_name(st.stratum);
+        if (out.ncomp > 1) src << ":" << st.component;
+        src << "](p) = " << p.print(st.value, {}, 48) << "\n";
+        src << "        constexpr int OS" << q << "[8] = {";
+        for (int m = 0; m < 8; ++m) src << (m ? ", " : "") << os.s[m][st.component];
+        src << "};\n";
+        src << "        const DeclibOut o" << q << " = a.out[" << slot_of.at(st.field) << "];\n";
+        src << "        const DeclibBox b" << q << "x = a.box[" << t << "];\n";
+    }
+    // The union of the boxes that hold elements.
+    src << "        int lo0 = 1 << 30, lo1 = 1 << 30, lo2 = 1 << 30, hi0 = -(1 << 30), hi1 = -(1 << 30), hi2 = -(1 << 30);\n";
+    for (std::size_t q = 0; q < owned.size(); ++q) {
+        const std::string b = "b" + std::to_string(q) + "x";
+        src << "        if (" << b << ".hi[0] > " << b << ".lo[0] && " << b << ".hi[1] > " << b << ".lo[1] && " << b
+            << ".hi[2] > " << b << ".lo[2]) {\n";
+        for (int ax = 0; ax < 3; ++ax) {
+            const std::string a = std::to_string(ax);
+            src << "            lo" << a << " = Kokkos::min(lo" << a << ", " << b << ".lo[" << a << "]); hi" << a
+                << " = Kokkos::max(hi" << a << ", " << b << ".hi[" << a << "]);\n";
+        }
+        src << "        }\n";
+    }
+    src << "        const int ni = hi0 - lo0, nj = hi1 - lo1, nk = hi2 - lo2;\n";
+    src << "        if (ni > 0 && nj > 0 && nk > 0) {\n";
+    // Tiles of at least 32 rows (2D) or 8 rows times 16 planes (3D): the
+    // rows or planes of the ring that lie beyond the tile are computed by
+    // both tiles.
+    const char* min_tj = dim == 1 ? "1" : dim == 2 ? "32" : "8";
+    const char* min_tk = dim < 3 ? "1" : "16";
+    src << "            const int tj = Kokkos::max(a.tile[0], " << min_tj << "), tk = Kokkos::max(a.tile[1], " << min_tk
+        << ");\n";
+    src << "            const int ntj = (nj + tj - 1) / tj, ntk = (nk + tk - 1) / tk;\n";
+    src << "            Kokkos::parallel_for(\"declib::generated\", Kokkos::RangePolicy<Exec, "
+           "Kokkos::IndexType<int>>(0, ntj * ntk), KOKKOS_LAMBDA(int t) {\n";
+    src << "                const int j0 = lo1 + (t % ntj) * tj, k0 = lo2 + (t / ntj) * tk;\n";
+    src << "                const int j1 = j0 + tj < lo1 + nj ? j0 + tj : lo1 + nj;\n";
+    src << "                const int k1 = k0 + tk < lo2 + nk ? k0 + tk : lo2 + nk;\n";
+    std::string fill_ahead, prefill;
+    for (const auto& k : bp.order) {
+        const BufferUse& u = uses.at(k);
+        const OffsetBox& b = bp.box.at(k);
+        const auto& [bf, bstratum, bc] = k;
+        const std::string& n = u.name;
+        src << "                // " << n << ": " << p.field(bf).name << "[" << stratum_name(bstratum);
+        if (p.field(bf).ncomp > 1) src << ":" << bc;
+        src << "] at offsets";
+        for (int ax = 0; ax < dim; ++ax)
+            src << (ax ? " x " : " ") << "[" << b.lo[static_cast<std::size_t>(ax)] << ", "
+                << b.hi[static_cast<std::size_t>(ax)] << "]";
+        src << "\n";
+        src << "                const int " << n << "_i0 = " << plus("lo0", b.lo[0]) << ", " << n
+            << "_ni = " << plus("ni", b.hi[0] - b.lo[0]) << ";\n";
+        std::string size = std::to_string(u.mask + 1) + "L * " + n + "_ni";
+        if (dim == 3) {
+            src << "                const int " << n << "_j0 = " << plus("j0", b.lo[1]) << ", " << n
+                << "_nj = " << plus("j1 - j0", b.hi[1] - b.lo[1]) << ";\n";
+            size += " * " + n + "_nj";
+        }
+        src << "                Scalar* const " << n << " = declib_buffer(" << number.at(k) << ", " << size << ");\n";
+        // Zero beyond a wall, as an inlined value; computed anyway from loads clamped to the ghosted box.
+        Body fill(p, l, inlined, bstratum, "                        ", true, &uses);
+        const std::string fv = fill.value(inlined.at(bf).at({bstratum, bc}), Offset{0, 0, 0});
+        const std::string guard = fill.domain_guard(bf, bstratum);
+        const std::string entry = buffer_entry(u, dim, Offset{0, 0, 0});
+        const std::string value = guard.empty() ? fv : "(" + guard + ") ? " + fv + " : Scalar(0)";
+        if (dim == 3) {
+            src << "                auto fill_" << n << " = [&](const int k) {\n";
+            src << "                    for (int j = " << n << "_j0; j < " << n << "_j0 + " << n << "_nj; ++j)\n";
+        } else {
+            src << "                auto fill_" << n << " = [&](const int j, const int k) {\n";
+            src << "                    (void)j; (void)k;\n";
+        }
+        src << "                    for (int i = " << n << "_i0; i < " << n << "_i0 + " << n << "_ni; ++i) {\n";
+        src << fill.code();
+        src << "                        " << entry << " = " << value << ";\n";
+        src << "                    }\n";
+        src << "                };\n";
+        if (dim == 3) {
+            prefill += "                for (int q = " + plus("k0", b.lo[2]) + "; q < " + plus("k0", b.hi[2]) +
+                       "; ++q) fill_" + n + "(q);\n";
+            fill_ahead += "                fill_" + n + "(" + plus("k", b.hi[2]) + ");\n";
+        } else if (dim == 2) {
+            prefill += "                for (int q = " + plus("j0", b.lo[1]) + "; q < " + plus("j0", b.hi[1]) +
+                       "; ++q) fill_" + n + "(q, k);\n";
+            fill_ahead += "                fill_" + n + "(" + plus("j", b.hi[1]) + ", k);\n";
+        } else {
+            fill_ahead += "                fill_" + n + "(j, k);\n";
+        }
+    }
+    if (dim == 3) {
+        src << prefill;
+        src << "                for (int k = k0; k < k1; ++k) {\n";
+        src << fill_ahead;
+        src << "                for (int j = j0; j < j1; ++j) {\n";
+    } else {
+        src << "                for (int k = k0; k < k1; ++k) {\n";
+        src << prefill;
+        src << "                for (int j = j0; j < j1; ++j) {\n";
+        src << fill_ahead;
+    }
+    for (std::size_t q = 0; q < owned.size(); ++q) {
+        const std::size_t t = owned[q];
+        const Statement& st = *statements[t];
+        const Field& out = p.field(st.field);
+        const std::string qs = std::to_string(q), b = "b" + qs + "x", o = "o" + qs;
+        // A row of the owned part of the global vector: constant stride,
+        // except the element on the extra layer of the first axis.
+        Body row(p, l, inlined, st.stratum, "                    ", false, &uses);
+        const std::string v = row.value(roots[t], Offset{0, 0, 0});
+        const auto ol = stag::detail::owned_layout(out.dm);
+        bool uniform = true;
+        for (int m = 1; m < 8; ++m) uniform = uniform && ol.dofs[m] == ol.dofs[0];
+        src << "                if (j >= " << b << ".lo[1] && j < " << b << ".hi[1] && k >= " << b << ".lo[2] && k < "
+            << b << ".hi[2] && " << b << ".hi[0] > " << b << ".lo[0]) { // " << qs << "\n";
+        src << "                const int l0 = " << b << ".lo[0], li = " << b << ".hi[0] - l0;\n";
+        src << "                const int nreg = l0 + li > " << o << ".lo[0] + " << o << ".n[0] ? li - 1 : li;\n";
+        src << "                const unsigned m = declib_extra(" << o << ", l0, j, k);\n";
+        if (uniform)
+            src << "                constexpr int ys = " << ol.dofs[0] << ";\n";
+        else
+            src << "                const int ys = " << o << ".dofs[m];\n";
+        src << "                Scalar* const yr = " << o << ".y + declib_element(" << o << ", l0, j, k) + OS" << qs
+            << "[m];\n";
+        src << "                for (int i = l0; i < l0 + nreg; ++i) {\n";
+        src << row.code();
+        src << "                    yr[(i - l0) * ys] = " << v << ";\n";
+        src << "                }\n";
+        src << "                if (nreg < li) {\n";
+        src << "                    const int i = l0 + nreg;\n";
+        src << row.code();
+        src << "                    " << o << ".y[declib_element(" << o << ", i, j, k) + OS" << qs << "[m | 1u]] = " << v
+            << ";\n";
+        src << "                }\n";
+        src << "                }\n";
+    }
+    src << "                }\n";
+    src << "                }\n";
+    src << "            });\n";
+    src << "        }\n";
+    src << "    }\n";
+}
+
+// One kernel: the given statements (their values `roots`, in terms of the
+// steps' temporaries where they have them), each written to output slot
+// `slot_of[field]`, in loops over the boxes a.box[0], a.box[1], ...; the
+// values of `buffered` fields (inlined ones) computed into rolling buffers
+// on host backends. Returns whether a loop uses a buffer.
+bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, const std::string& fn,
+                  const std::string& comment, const std::vector<const Statement*>& statements,
+                  const std::vector<Ref>& roots, const std::map<int, int>& slot_of, const Values& inlined,
+                  const std::set<int>& buffered)
+{
+    bool used_buffers = false;
     constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
     const int dim = p.dimension();
     // Fields and scalars read.
@@ -542,7 +861,7 @@ void write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
         for (Ref c : operands(n))
             if (c >= 0) walk(c);
     };
-    for (const Statement* st : statements) walk(st->value);
+    for (Ref r : roots) walk(r);
     src << "\n// " << comment << "\n";
     src << "void " << fn << "(const void* args)\n{\n";
     src << "    const DeclibArgs a = *static_cast<const DeclibArgs*>(args);\n";
@@ -550,9 +869,26 @@ void write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
     for (int k : scalars) src << "    const Scalar s" << k << " = a.scalars[" << k << "];\n";
     for (std::size_t t = 0; t < p.tables().size(); ++t)
         src << "    const DeclibTable T" << t << " = a.tables[" << t << "];\n    (void)T" << t << ";\n";
+    // With buffers (host backends), the owned statements run in one loop
+    // nest that fills the buffers once for all of them.
+    std::vector<std::size_t> owned;
+    for (std::size_t t = 0; t < statements.size(); ++t)
+        if (statements[t]->region.kind == Region::Kind::Owned) owned.push_back(t);
+    bool shared = false;
+    if (host && !buffered.empty()) {
+        std::vector<Ref> owned_roots;
+        for (std::size_t t : owned) owned_roots.push_back(roots[t]);
+        const BufferPlan bp = plan_buffers(p, owned_roots, inlined, buffered);
+        if (!bp.order.empty()) {
+            write_buffered_nest(src, p, l, statements, roots, owned, slot_of, inlined, bp);
+            shared = true;
+            used_buffers = true;
+        }
+    }
     for (std::size_t t = 0; t < statements.size(); ++t) {
         const Statement& st = *statements[t];
         const Field& out = p.field(st.field);
+        if (shared && st.region.kind == Region::Kind::Owned) continue;
         if (st.region.kind == Region::Kind::Exterior) {
             // The exterior values: every cell of a.box[t] (the ghosted box),
             // written into o.ext (null when they are cleared).
@@ -572,7 +908,7 @@ void write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
             src << "                const int j = lo1 + static_cast<int>((q / ni) % nj);\n";
             src << "                const int k = lo2 + static_cast<int>(q / (static_cast<long>(ni) * nj));\n";
             Body cell(p, l, inlined, st.stratum, "                ", true);
-            const std::string v = cell.value(st.value, Offset{0, 0, 0});
+            const std::string v = cell.value(roots[t], Offset{0, 0, 0});
             src << cell.code();
             src << "                o.ext[(((k - o.g0[2]) * o.gn[1] + (j - o.g0[1])) * o.gn[0] + (i - o.g0[0])) * "
                 << l.epe[uf] << " + " << slot << "] = " << v << ";\n";
@@ -622,7 +958,7 @@ void write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
             src << "                const int k = lo2 + static_cast<int>(q / (static_cast<long>(ni) * nj));\n";
             src << "                if (!(" << outside << ")) return;\n";
             Body cell(p, l, inlined, st.stratum, "                ", true);
-            const std::string v = cell.value(st.value, Offset{0, 0, 0});
+            const std::string v = cell.value(roots[t], Offset{0, 0, 0});
             src << cell.code();
             src << "                " << target
                 << "[(((k - o.g0[2]) * o.gn[1] + (j - o.g0[1])) * o.gn[0] + (i - o.g0[0])) * " << l.epe[uf] << " + "
@@ -647,7 +983,7 @@ void write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
             // A row of the owned part of the global vector: constant stride,
             // except the element on the extra layer of the first axis.
             Body row(p, l, inlined, st.stratum, "                    ");
-            const std::string v = row.value(st.value, Offset{0, 0, 0});
+            const std::string v = row.value(roots[t], Offset{0, 0, 0});
             // Strides of the owned layout: a constant of the code when every
             // kind of element has as many values (one for most forms).
             const auto ol = stag::detail::owned_layout(out.dm);
@@ -684,7 +1020,7 @@ void write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
             src << "            });\n";
         } else {
             Body cell(p, l, inlined, st.stratum, "                ");
-            const std::string v = cell.value(st.value, Offset{0, 0, 0});
+            const std::string v = cell.value(roots[t], Offset{0, 0, 0});
             src << "            Kokkos::parallel_for(\"declib::generated\", Kokkos::MDRangePolicy<Exec, "
                    "Kokkos::Rank<3>>({lo0, lo1, lo2}, {b.hi[0], b.hi[1], b.hi[2]}), KOKKOS_LAMBDA(int i, int j, "
                    "int k) {\n";
@@ -697,6 +1033,7 @@ void write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
     }
     src << "    Kokkos::fence();\n";
     src << "}\n";
+    return used_buffers;
 }
 
 // The fill kernel: the value of every term of every row of the program's
@@ -883,7 +1220,8 @@ Emitted emit(const Program& p, EmitPart part)
         e.compiled.push_back(why.empty());
         e.reasons.push_back(why);
     }
-    e.plan = plan_groups(p, e.compiled);
+    constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
+    e.plan = plan_groups(p, e.compiled, host);
     const int dim = p.dimension();
     std::string pro = prologue;
     replace_all(pro, "SCALAR_TYPE", sizeof(Scalar) == sizeof(double) ? "double" : "float");
@@ -911,42 +1249,81 @@ Emitted emit(const Program& p, EmitPart part)
         l.slots[f] = stag::detail::slots_of(fd.dm, dim);
         l.periodic[f] = periodic_axes(fd.dm);
     }
-    const std::map<int, std::map<std::pair<unsigned, int>, Ref>> none;
+    // The kernels go after the helpers they use, which only the programs
+    // that need them get (the text, and the cached kernels, of the others
+    // stays as it was).
+    std::ostringstream ksrc;
+    bool buffers = false;
+    // A step's temporaries (Step::locals), inlined, and its statements in terms of them.
+    auto add_locals = [](const Step& st, Values& inlined) {
+        for (const auto& t : st.locals)
+            if (t.region.kind == Region::Kind::Owned) inlined[t.field][{t.stratum, t.component}] = t.value;
+    };
+    auto root_of = [](const Step& st, std::size_t k) {
+        return k < st.local_values.size() && st.local_values[k] >= 0 ? st.local_values[k] : st.statements[k].value;
+    };
     // One kernel per step: for evaluations that keep every node's value
     // (the linearizations read them).
     for (std::size_t si = 0; part == EmitPart::Steps && si < p.steps().size(); ++si) {
         if (!e.compiled[si]) continue;
         const Step& s = p.steps()[si];
         std::vector<const Statement*> sts;
-        for (const auto& st : s.statements) sts.push_back(&st);
+        std::vector<Ref> roots;
+        for (std::size_t k = 0; k < s.statements.size(); ++k) {
+            sts.push_back(&s.statements[k]);
+            roots.push_back(root_of(s, k));
+        }
+        Values inlined;
+        add_locals(s, inlined);
+        const std::vector<int> b = buffered_locals(p, s, host);
         e.kernels.push_back("declib_step_" + std::to_string(si));
-        write_kernel(src, p, l, e.kernels.back(),
-                     "node " + std::to_string(s.node) + " (" + s.name + "): " + p.field(s.output).name, sts,
-                     {{s.output, 0}}, none);
+        buffers = write_kernel(ksrc, p, l, e.kernels.back(),
+                               "node " + std::to_string(s.node) + " (" + s.name + "): " + p.field(s.output).name, sts,
+                               roots, {{s.output, 0}}, inlined, std::set<int>(b.begin(), b.end())) ||
+                  buffers;
     }
-    // One kernel per group: the inlined values recomputed, the written ones stored.
+    // One kernel per group: the inlined values recomputed (or buffered), the written ones stored.
     for (std::size_t g = 0; part == EmitPart::Evaluation && g < e.plan.groups.size(); ++g) {
         const Group& G = e.plan.groups[g];
-        std::map<int, std::map<std::pair<unsigned, int>, Ref>> inlined;
+        Values inlined;
         std::map<int, int> slot_of;
         for (std::size_t w = 0; w < G.writes.size(); ++w) slot_of[G.writes[w]] = static_cast<int>(w);
         for (int s : G.steps) {
             const Step& st = p.steps()[static_cast<std::size_t>(s)];
+            add_locals(st, inlined);
             if (std::find(G.inlined.begin(), G.inlined.end(), st.output) != G.inlined.end())
-                for (const auto& t : st.statements)
-                    if (t.region.kind == Region::Kind::Owned) inlined[st.output][{t.stratum, t.component}] = t.value;
+                for (std::size_t k = 0; k < st.statements.size(); ++k) {
+                    const Statement& t = st.statements[k];
+                    if (t.region.kind == Region::Kind::Owned)
+                        inlined[st.output][{t.stratum, t.component}] = root_of(st, k);
+                }
         }
         std::vector<const Statement*> sts;
+        std::vector<Ref> roots;
         std::string comment = "group " + std::to_string(g) + ": nodes";
         for (int s : G.steps) {
             const Step& st = p.steps()[static_cast<std::size_t>(s)];
             comment += " " + std::to_string(st.node);
             if (slot_of.count(st.output))
-                for (const auto& t : st.statements) sts.push_back(&t);
+                for (std::size_t k = 0; k < st.statements.size(); ++k) {
+                    sts.push_back(&st.statements[k]);
+                    roots.push_back(root_of(st, k));
+                }
         }
         e.kernels.push_back("declib_group_" + std::to_string(g));
-        write_kernel(src, p, l, e.kernels.back(), comment, sts, slot_of, inlined);
+        buffers = write_kernel(ksrc, p, l, e.kernels.back(), comment, sts, roots, slot_of, inlined,
+                               std::set<int>(G.buffered.begin(), G.buffered.end())) ||
+                  buffers;
     }
+    if (buffers)
+        // Per thread of the host backend, one growing array per buffer of a loop nest.
+        src << "\nstatic Scalar* declib_buffer(int which, long n)\n{\n"
+               "    thread_local std::vector<std::vector<Scalar>> b;\n"
+               "    if (static_cast<int>(b.size()) <= which) b.resize(static_cast<std::size_t>(which) + 1);\n"
+               "    auto& v = b[static_cast<std::size_t>(which)];\n"
+               "    if (static_cast<long>(v.size()) < n) v.resize(static_cast<std::size_t>(n));\n"
+               "    return v.data();\n}\n";
+    src << ksrc.str();
     // One reduce kernel per compiled step with reductions over cells.
     e.reduces.assign(p.steps().size(), false);
     for (std::size_t si = 0; part == EmitPart::Evaluation && si < p.steps().size(); ++si) {

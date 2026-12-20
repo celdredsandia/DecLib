@@ -205,7 +205,112 @@ double expression_cost(const Program& p, Ref root, const InlinedCosts& inlined)
     return cost;
 }
 
-GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel)
+namespace {
+
+// The statements of the temporaries of step s, by field and (stratum, component).
+MemberValues local_definitions(const Step& s)
+{
+    MemberValues defs;
+    for (const auto& st : s.locals)
+        if (st.region.kind == Region::Kind::Owned) defs[st.field][{st.stratum, st.component}] = st.value;
+    return defs;
+}
+
+// The owned statements' values of step s, in terms of its temporaries where it has them.
+std::vector<Ref> local_roots(const Step& s)
+{
+    std::vector<Ref> roots;
+    for (std::size_t k = 0; k < s.statements.size(); ++k) {
+        if (s.statements[k].region.kind != Region::Kind::Owned) continue;
+        roots.push_back(k < s.local_values.size() && s.local_values[k] >= 0 ? s.local_values[k] : s.statements[k].value);
+    }
+    return roots;
+}
+
+// The temporaries of `defs` in an order where each comes after those it reads.
+std::vector<int> bottom_up(const Program& p, const MemberValues& defs)
+{
+    std::vector<int> order;
+    std::set<int> done;
+    std::function<void(int)> visit = [&](int f) {
+        if (!done.insert(f).second) return;
+        for (const auto& kv : defs.at(f))
+            for (const auto& [g, refs] : direct_reads(p, kv.second))
+                if (defs.count(g)) visit(g);
+        order.push_back(f);
+    };
+    for (const auto& kv : defs) visit(kv.first);
+    return order;
+}
+
+// The costs of the temporaries of `defs` per point: buffered ones a load,
+// the others their expressions (with the temporaries they read at their own
+// cost and the members at `members`).
+InlinedCosts local_costs(const Program& p, const MemberValues& defs, const std::set<int>& buffered,
+                         const InlinedCosts& members)
+{
+    InlinedCosts out = members;
+    for (int f : bottom_up(p, defs))
+        for (const auto& [key, v] : defs.at(f)) out[f][key] = buffered.count(f) ? 1.0 : expression_cost(p, v, out);
+    return out;
+}
+
+} // namespace
+
+std::vector<int> buffered_locals(const Program& p, const Step& s, bool buffers, std::map<int, std::string>* notes)
+{
+    if (!buffers || s.locals.empty() || s.local_values.empty()) return {};
+    const MemberValues defs = local_definitions(s);
+    const std::vector<int> up = bottom_up(p, defs);
+    // What one point of each temporary costs with every temporary inlined.
+    const InlinedCosts full = local_costs(p, defs, {}, {});
+    // Top-down: how many times per point each value of a temporary is
+    // evaluated (n), and the choice, which sets how many times it evaluates
+    // what it reads.
+    std::map<int, std::map<std::pair<unsigned, int>, double>> n;
+    const std::vector<Ref> roots = local_roots(s);
+    auto count_reads = [&](Ref v, double times) {
+        for (const auto& [g, refs] : direct_reads(p, v)) {
+            if (!defs.count(g)) continue;
+            for (Ref x : refs) {
+                const Access& a = p.accesses()[static_cast<std::size_t>(p.node(x).index)];
+                if (a.exterior) continue;
+                n[g][{a.stratum, a.component}] += times;
+            }
+        }
+    };
+    for (Ref r : roots) count_reads(r, 1.0);
+    std::vector<int> out;
+    for (auto it = up.rbegin(); it != up.rend(); ++it) {
+        const int f = *it;
+        const auto nf = n.find(f);
+        if (nf == n.end()) continue;
+        double inlined = 0, once = 0, reads = 0;
+        for (const auto& [key, times] : nf->second) {
+            const double c = full.at(f).at(key);
+            inlined += times * c;
+            once += c;
+            reads += times;
+        }
+        // One loop nest fills the buffers of every statement (write_kernel).
+        const double values = static_cast<double>(nf->second.size());
+        const double buffered = buffer_overhead * once + buffer_cost * values + reads;
+        const bool buffer = buffered < inlined;
+        if (buffer) out.push_back(f);
+        for (const auto& [key, times] : nf->second)
+            count_reads(defs.at(f).at(key), buffer ? buffer_overhead : times);
+        if (notes) {
+            std::ostringstream o;
+            o << "about " << std::lround(once / values) << " operations per point, read " << std::lround(reads)
+              << (std::lround(reads) == 1 ? " time" : " times") << " per point (" << std::lround(inlined)
+              << " operations inlined, " << std::lround(buffered) << " buffered)";
+            (*notes)[f] = o.str();
+        }
+    }
+    return out;
+}
+
+GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, bool buffers)
 {
     GroupPlan plan;
     const auto& steps = p.steps();
@@ -220,6 +325,8 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel)
     InlinedCosts costs;                // the members' values, inlined: their cost per point
     std::map<int, double> computed;    // by member: how many times the group computes it per point
     std::vector<int> skipped;          // steps without kernels since the group's first step
+    std::set<int> buffered;            // members computed into buffers
+    std::map<int, std::string> local_notes; // the temporaries' accounts
     auto close = [&](const std::string& why) {
         if (cur.steps.empty()) return;
         cur.split = why;
@@ -231,10 +338,16 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel)
             double c = 0;
             for (const auto& kv : costs[f]) c = std::max(c, kv.second);
             std::ostringstream o;
-            o << "about " << std::lround(c) << " operations per point, computed " << std::lround(n)
-              << (std::lround(n) == 1 ? " time" : " times") << " per point";
+            o << "about " << std::lround(c) << " operations per point, ";
+            if (buffered.count(f))
+                o << "computed once per point into a buffer, read " << std::lround(n)
+                  << (std::lround(n) == 1 ? " time" : " times") << " per point";
+            else
+                o << "computed " << std::lround(n) << (std::lround(n) == 1 ? " time" : " times") << " per point";
             cur.notes[f] = o.str();
         }
+        for (const auto& [f, note] : local_notes) cur.notes[f] = note;
+        for (int f : buffered) cur.buffered.push_back(f);
         plan.groups.push_back(std::move(cur));
         cur = Group{};
         values.clear();
@@ -242,6 +355,8 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel)
         costs.clear();
         computed.clear();
         skipped.clear();
+        buffered.clear();
+        local_notes.clear();
     };
     for (std::size_t s = 0; s < steps.size(); ++s) {
         const Step& st = steps[s];
@@ -298,6 +413,7 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel)
         // against computing each of its values once and materializing them.
         std::map<int, double> inline_cost, once_cost, reads;
         std::map<int, std::set<std::pair<unsigned, int>>> values_read;
+        std::vector<int> to_buffer;
         if (joins) {
             for (const auto& t : st.statements) {
                 if (t.region.kind != Region::Kind::Owned) continue;
@@ -324,8 +440,20 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel)
                     why = "it reads " + p.field(f).name + ", materialized by ComposedOptions::schedule";
                     break;
                 }
+                if (buffered.count(f)) continue; // read from its buffer
+                if (sc == Schedule::Buffer) {
+                    if (buffers) to_buffer.push_back(f);
+                    continue;
+                }
                 if (sc == Schedule::Inline) continue;
-                const double g = ic - once_cost[f] - materialize_cost * static_cast<double>(values_read[f].size());
+                const double vr = static_cast<double>(values_read[f].size());
+                const double mc = once_cost[f] + materialize_cost * vr;
+                const double bc = buffer_overhead * once_cost[f] + buffer_cost * vr + reads[f];
+                if (buffers && bc < ic && bc <= mc) {
+                    to_buffer.push_back(f);
+                    continue;
+                }
+                const double g = ic - mc;
                 gain += g;
                 if (g > 0)
                     acct << (acct.tellp() > 0 ? ", " : "") << p.field(f).name << " at " << reads[f]
@@ -348,13 +476,31 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel)
                 if (t.region.kind == Region::Kind::Owned)
                     mine[{t.stratum, t.component}] = reach_of(p, t.value, t.stratum, {});
         }
+        if (joins)
+            for (int f : to_buffer) buffered.insert(f);
         for (const auto& [f, n] : reads) computed[f] += n;
         cur.steps.push_back(static_cast<int>(s));
         plan.group_of_step[s] = static_cast<int>(plan.groups.size());
+        // Its temporaries, buffered or inlined; its values' costs with them
+        // (buffered members and temporaries a load each).
+        std::map<int, std::string> notes;
+        const std::vector<int> mine_buffered = buffered_locals(p, st, buffers, &notes);
+        for (const auto& kv : notes) local_notes[kv.first] = kv.second;
+        InlinedCosts read_costs = costs;
+        for (int f : buffered)
+            for (auto& kv : read_costs[f]) kv.second = 1.0;
+        const MemberValues defs = local_definitions(st);
+        if (!defs.empty()) {
+            const std::set<int> lb(mine_buffered.begin(), mine_buffered.end());
+            read_costs = local_costs(p, defs, lb, read_costs);
+        }
+        for (int f : mine_buffered) buffered.insert(f);
+        const std::vector<Ref> roots = local_roots(st);
+        std::size_t r = 0;
         for (const auto& t : st.statements)
             if (t.region.kind == Region::Kind::Owned) {
                 values[st.output][{t.stratum, t.component}] = t.value;
-                costs[st.output][{t.stratum, t.component}] = expression_cost(p, t.value, costs);
+                costs[st.output][{t.stratum, t.component}] = expression_cost(p, roots[r++], read_costs);
             }
         reaches[st.output] = std::move(mine);
     }

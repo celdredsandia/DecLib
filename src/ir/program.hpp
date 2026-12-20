@@ -311,9 +311,11 @@ struct FillRow {
 // How the value of a step is used by the steps of its group that read it
 // (section G.2): Auto leaves it to the cost model (plan_groups), Inline
 // recomputes it at every offset it is read at, as long as the ghost layers
-// allow, and Materialize writes it and starts a new group at its first
-// reader. ComposedOptions::schedule sets them by graph node.
-enum class Schedule : std::uint8_t { Auto, Inline, Materialize };
+// allow, Materialize writes it and starts a new group at its first reader,
+// and Buffer computes it once per point into a rolling buffer of the loops
+// that read it (on host backends; inlined on device backends).
+// ComposedOptions::schedule sets them by graph node.
+enum class Schedule : std::uint8_t { Auto, Inline, Materialize, Buffer };
 
 struct Step {
     int node = 0;            // the graph node
@@ -324,6 +326,15 @@ struct Step {
     std::vector<Statement> statements;
     std::vector<Reduction> reductions; // computed before the statements
     std::shared_ptr<const detail::ExprNode> source; // the node (opaque steps evaluate it)
+    // Values inside the node's lowering (ir::lower_subgraph()): statements
+    // that write temporaries (Program::add_temporary(), owned values only),
+    // and by statement the value written in terms of them (-1 where a
+    // statement has none; empty when no statement has). `statements` holds
+    // the same values with the temporaries inlined, which every consumer
+    // but the emitter reads; the emitter computes a temporary once per point
+    // and offset, or in a buffer (Schedule::Buffer).
+    std::vector<Statement> locals;
+    std::vector<Ref> local_values;
 };
 
 class Program {

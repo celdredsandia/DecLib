@@ -491,9 +491,9 @@ TEST(Kernels, ScheduleInlinesOrMaterializesByCostOrOverride)
 {
     // The cost model (section G.2): a cheap linear value read at a few
     // offsets is inlined (star d u inside the Laplacian), an expensive one
-    // (exp(u) read by d at every neighbour) is materialized, and
-    // ComposedOptions::schedule overrides either way. Every schedule agrees
-    // with the node-by-node evaluation.
+    // (exp(u) read by d at every neighbour) is buffered (host backends) or
+    // materialized, and ComposedOptions::schedule overrides either way.
+    // Every schedule agrees with the node-by-node evaluation.
     for (int n = 1; n <= 3; ++n)
         for (const bool periodic : {true, false}) {
             const PetscInt N = n == 1 ? 12 : n == 2 ? 6 : 4;
@@ -529,15 +529,25 @@ TEST(Kernels, ScheduleInlinesOrMaterializesByCostOrOverride)
                 EXPECT_GE(group_count(*Cm), 2) << what << "\n" << em;
                 EXPECT_NE(em.find("materialized by ComposedOptions::schedule"), std::string::npos) << what << "\n" << em;
             }
-            // exp(u) read at 2n points: materialized by the cost model, inlined
-            // on request (with the values that hold it inlined, which the
-            // cost model would materialize next).
+            // exp(u) read at 2n points: buffered by the cost model on host
+            // backends, materialized on device backends; inlined on request
+            // (with the values that hold it inlined, which the cost model
+            // would materialize or buffer next).
             {
+                constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
                 const auto C = with(Le, {});
                 const std::string ec = C->explain();
                 expect_same(C, per_node({Le}, {u}, "schedule"), {&x}, kernel_count(*C), what + ", exp");
-                EXPECT_GE(group_count(*C), 2) << what << "\n" << ec;
-                EXPECT_NE(ec.find("costs more than materializing"), std::string::npos) << what << "\n" << ec;
+                if (host) {
+                    EXPECT_EQ(group_count(*C), 1) << what << "\n" << ec;
+                    EXPECT_NE(ec.find("buffered t"), std::string::npos) << what << "\n" << ec;
+                } else {
+                    EXPECT_GE(group_count(*C), 2) << what << "\n" << ec;
+                    EXPECT_NE(ec.find("costs more than materializing"), std::string::npos) << what << "\n" << ec;
+                }
+                const auto Cm = with(Le, {{e, Schedule::Materialize}});
+                expect_same(Cm, per_node({Le}, {u}, "schedule"), {&x}, kernel_count(*Cm), what + ", exp materialized");
+                EXPECT_GE(group_count(*Cm), 2) << what << "\n" << Cm->explain();
                 const auto Ci = with(Le, {{e, Schedule::Inline}, {de, Schedule::Inline}, {sde, Schedule::Inline},
                                           {dsde, Schedule::Inline}});
                 expect_same(Ci, per_node({Le}, {u}, "schedule"), {&x}, kernel_count(*Ci), what + ", exp inlined");
@@ -627,6 +637,77 @@ TEST(Kernels, NodeKernelsCompileWhenALinearizationNeedsThem)
     EXPECT_EQ(e.find("node kernels: compiled when"), std::string::npos) << e;
     EXPECT_EQ(e.find("node kernels: fallback"), std::string::npos) << e;
     EXPECT_NE(e.find("node kernels: "), std::string::npos) << e;
+}
+
+TEST(Kernels, BuffersMatchTheNodeByNodeEvaluation)
+{
+    // Rolling buffers (section G.2, choice 3; host backends): d of a
+    // reconstructed flux (read at two faces per axis), exp(u) inside the
+    // Laplacian (read at every neighbour), and a buffered value read by
+    // another (star d exp(u), which reads exp(u) through d), with
+    // Schedule::Buffer and with the cost model, on periodic boxes and boxes
+    // with walls (a buffered value is zero beyond a wall, as an inlined one),
+    // against the node-by-node evaluation. On device backends the buffered
+    // values are inlined.
+    constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
+    for (int n = 1; n <= 3; ++n)
+        for (const bool periodic : {true, false}) {
+            // Three ghost layers (the flux's reach plus d's), at least three cells per rank on 4 ranks.
+            const PetscInt N = n == 1 ? 16 : n == 2 ? 8 : 6;
+            const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {periodic, periodic, periodic},
+                                                   GridMapping::twisted_on_primal(), 3);
+            const std::string what = std::to_string(n) + "D, " + (periodic ? "periodic" : "walls");
+            auto with = [&](const Expr& out, const std::vector<Expr>& args,
+                            std::vector<std::pair<Expr, Schedule>> sch) {
+                ComposedOptions o{Evaluation::Compiled};
+                o.schedule = std::move(sch);
+                return ComposedOperator::create(out, args, "buffers", o);
+            };
+            auto check = [&](const ComposedPtr& C, const ComposedPtr& R, const std::vector<const Form*>& x,
+                             const std::string& w, bool buffered) {
+                expect_same(C, R, x, kernel_count(*C), w);
+                const std::string e = C->explain();
+                if (host && buffered) EXPECT_NE(e.find("    buffers "), std::string::npos) << w << "\n" << e;
+                if (!host) EXPECT_EQ(e.find("    buffers "), std::string::npos) << w << "\n" << e;
+            };
+            // d of the WENO3-Z flux.
+            {
+                const auto XS = M->space(n - 1, Orientation::Twisted);
+                const auto V = M->space(n, Orientation::Twisted);
+                const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::weno(3, WenoWeights::Z));
+                const auto d = ExteriorDerivative::create(I->range());
+                const Expr x = Expr::argument(XS, "X"), h = Expr::argument(V, "h");
+                const Expr flux = (*I)(x, h), out = (*d)(flux);
+                const Form X = argument_form(XS, 0.4), hf = positive_form(V);
+                const auto R = per_node({out}, {x, h}, "buffers");
+                check(with(out, {x, h}, {{flux, Schedule::Buffer}}), R, {&X, &hf}, what + ", flux buffered", true);
+                check(with(out, {x, h}, {}), R, {&X, &hf}, what + ", flux, cost model", false);
+            }
+            // exp(u) in the Laplacian, buffered; then star d exp(u) buffered as well (it reads the buffer of exp(u)).
+            {
+                const auto V = M->space(0, Orientation::Straight);
+                const auto d0 = ExteriorDerivative::create(V);
+                const auto s1 = HodgeStar::create(d0->range());
+                const auto d1 = ExteriorDerivative::create(s1->range());
+                const auto s0 = inverse(HodgeStar::create(V));
+                const Expr u = Expr::argument(V, "u");
+                const Expr e = pointwise::exp(u), de = (*d0)(e), sde = (*s1)(de), Le = (*s0)((*d1)(sde));
+                const Form x = positive_form(V);
+                const auto R = per_node({Le}, {u}, "buffers");
+                check(with(Le, {u}, {{e, Schedule::Buffer}}), R, {&x}, what + ", exp buffered", true);
+                const auto C2 = with(Le, {u}, {{e, Schedule::Buffer}, {sde, Schedule::Buffer}});
+                check(C2, R, {&x}, what + ", exp and star d exp buffered", true);
+                if (host) {
+                    const std::string e2 = C2->explain();
+                    EXPECT_EQ(group_count(*C2), 1) << what << "\n" << e2;
+                    // Both buffered: two names after "buffers".
+                    const auto at = e2.find("    buffers ");
+                    ASSERT_NE(at, std::string::npos) << e2;
+                    const std::string line = e2.substr(at, e2.find('\n', at) - at);
+                    EXPECT_EQ(std::count(line.begin(), line.end(), ' '), 6) << line;
+                }
+            }
+        }
 }
 
 TEST(Kernels, WallsAndBoundaryDataRunGeneratedKernels)

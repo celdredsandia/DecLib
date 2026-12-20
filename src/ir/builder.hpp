@@ -1,6 +1,7 @@
 // Internal: what an operator's lower() writes its statements with.
 #pragma once
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -63,7 +64,29 @@ public:
         statements_.push_back(Statement{output_, s.stratum, s.component, s.region, s.value});
     }
 
+    // A statement as it is, with its value in terms of the temporaries
+    // that define_local() defines (Step::local_values).
+    void add(const Statement& s, Ref local_value)
+    {
+        add(s);
+        local_values_[statements_.size() - 1] = local_value;
+    }
+
     [[nodiscard]] const std::vector<Statement>& statements() const noexcept { return statements_; }
+
+    // A statement of a temporary inside the lowering (Step::locals).
+    void define_local(const Statement& s) { locals_.push_back(s); }
+    [[nodiscard]] const std::vector<Statement>& locals() const noexcept { return locals_; }
+    // By statement, its value in terms of the temporaries (-1 where it has
+    // none); empty when no statement has one.
+    [[nodiscard]] std::vector<Ref> local_values() const
+    {
+        if (local_values_.empty()) return {};
+        std::vector<Ref> v(statements_.size(), -1);
+        for (const auto& [i, r] : local_values_)
+            if (i < v.size()) v[i] = r;
+        return v;
+    }
 
     // A reduction computed before the statements (Reduction).
     void reduce(Reduction r) { reductions_.push_back(std::move(r)); }
@@ -81,6 +104,8 @@ private:
     std::vector<Statement> statements_;
     std::vector<Reduction> reductions_;
     DataWrite data_write_;
+    std::vector<Statement> locals_;
+    std::map<std::size_t, Ref> local_values_;
 };
 
 // The rows of a stencil engine operator (d, the diagonal Hodge star):

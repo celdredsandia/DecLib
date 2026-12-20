@@ -748,6 +748,37 @@ Progress (section M):
   358 for the TRiSK tendency (`results-step6a.txt`, second part). Not done: the TRiSK matrix stencils are already built once
   per operator (5e-3's warm start rebuilt the operators with each graph,
   which an application does not); buffering (choice 3 of G.2) is 6b.
+- 6b: rolling buffers, choice 3 of G.2, on host backends.
+  `ir::Schedule::Buffer` (`declib::Schedule::Buffer`, Python
+  `"buffer"`) and the cost model's third option: `plan_groups(p,
+  has_kernel, buffers)` buffers a member when computing it once per point
+  into a buffer (`ir::buffer_overhead` = 1.1 times one evaluation per
+  value, `ir::buffer_cost` = 2 per value, 1 per read) is cheaper than its
+  inlined evaluations and no dearer than materializing
+  (`Group::buffered`); device backends inline instead. A kernel with
+  buffers runs its owned statements in one loop nest
+  (`write_buffered_nest`): tiles of at least 32 rows (2D) or 8 rows x 16
+  planes (3D) over the union of the statements' boxes, each buffer a box
+  around the tile with a ring along the last axis filled one row or plane
+  ahead (`plan_buffers` orders buffers read by buffers and widens their
+  boxes), zero beyond walls as an inlined value, per-thread storage
+  (`declib_buffer`, emitted only where used). Values inside a node:
+  `Step::locals` and `Step::local_values` keep the temporaries of
+  `ir::lower_subgraph` (the Lie derivative composites) and of TriskQ's
+  edge values beside the inlined statements that every other consumer
+  reads; `ir::buffered_locals` buffers those that pay. `explain()` lists
+  each group's buffers and the account of each. Tests:
+  `Kernels.BuffersMatchTheNodeByNodeEvaluation` (1D to 3D, periodic and
+  walls, nested buffers), the schedule test and `test_compiled_schedule`
+  updated (the cost model now buffers e^u inside the Laplacian on host).
+  Measured (`results-step6b.txt`, FINDINGS): d of a centered flux in 3D
+  5.3 -> 3.0 ms, of an upwind flux in 2D 7.6 -> 5.9 ms against the best
+  schedule of 6a; the Lie derivative of a density 1.68 -> 0.98 ms, of a
+  1-form 5.25 -> 2.11 ms (face values no longer computed once per
+  component); the WENO5 PV flux 1.69 -> 0.38 ms. Left to 6c: buffers in
+  the derivative graphs (gather adjoints), and sharing the forward values
+  and reductions that the derivative nodes compute again; to 6d: one nest
+  per kernel without buffers (G.7).
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.
