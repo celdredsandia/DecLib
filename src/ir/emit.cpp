@@ -875,7 +875,7 @@ std::string no_kernel(const Program& p, const Step& s)
     return {};
 }
 
-Emitted emit(const Program& p)
+Emitted emit(const Program& p, EmitPart part)
 {
     Emitted e;
     for (const auto& s : p.steps()) {
@@ -914,7 +914,7 @@ Emitted emit(const Program& p)
     const std::map<int, std::map<std::pair<unsigned, int>, Ref>> none;
     // One kernel per step: for evaluations that keep every node's value
     // (the linearizations read them).
-    for (std::size_t si = 0; si < p.steps().size(); ++si) {
+    for (std::size_t si = 0; part == EmitPart::Steps && si < p.steps().size(); ++si) {
         if (!e.compiled[si]) continue;
         const Step& s = p.steps()[si];
         std::vector<const Statement*> sts;
@@ -925,7 +925,7 @@ Emitted emit(const Program& p)
                      {{s.output, 0}}, none);
     }
     // One kernel per group: the inlined values recomputed, the written ones stored.
-    for (std::size_t g = 0; g < e.plan.groups.size(); ++g) {
+    for (std::size_t g = 0; part == EmitPart::Evaluation && g < e.plan.groups.size(); ++g) {
         const Group& G = e.plan.groups[g];
         std::map<int, std::map<std::pair<unsigned, int>, Ref>> inlined;
         std::map<int, int> slot_of;
@@ -949,7 +949,7 @@ Emitted emit(const Program& p)
     }
     // One reduce kernel per compiled step with reductions over cells.
     e.reduces.assign(p.steps().size(), false);
-    for (std::size_t si = 0; si < p.steps().size(); ++si) {
+    for (std::size_t si = 0; part == EmitPart::Evaluation && si < p.steps().size(); ++si) {
         if (!e.compiled[si]) continue;
         const Step& s = p.steps()[si];
         bool cells = false;
@@ -965,7 +965,7 @@ Emitted emit(const Program& p)
         e.kernels.push_back("declib_reduce_" + std::to_string(si));
         write_reduce_kernel(src, p, l, s, e.kernels.back());
     }
-    if (p.fill_field() >= 0) {
+    if (part == EmitPart::Evaluation && p.fill_field() >= 0) {
         write_fill_kernel(src, p, l);
         e.kernels.push_back("declib_fill");
         e.fill = true;

@@ -496,11 +496,26 @@ Linearization linearization(const std::string& s)
     throw py::value_error("unknown linearization " + s);
 }
 
+using ScheduleList = std::vector<std::pair<PyExpr, std::string>>;
+
 // "" leaves the choice to the -declib_kernels option.
-ComposedOptions composed_options(const std::string& evaluation, std::array<int, 2> row_tile = {1, 1})
+ComposedOptions composed_options(const std::string& evaluation, std::array<int, 2> row_tile = {1, 1},
+                                 const ScheduleList& schedule = {})
 {
     ComposedOptions o;
     o.row_tile = row_tile;
+    for (const auto& [x, s] : schedule) {
+        Schedule v;
+        if (s == "auto")
+            v = Schedule::Auto;
+        else if (s == "inline")
+            v = Schedule::Inline;
+        else if (s == "materialize")
+            v = Schedule::Materialize;
+        else
+            throw py::value_error("unknown schedule " + s + " (auto, inline or materialize)");
+        o.schedule.emplace_back(x.e, v);
+    }
     if (evaluation == "pernode")
         o.evaluation = Evaluation::PerNode;
     else if (evaluation == "compiled")
@@ -2450,11 +2465,13 @@ PYBIND11_MODULE(_core, m)
 
     py::class_<PyComposed>(m, "ComposedOperator")
         .def(py::init([](const PyExpr& out, const std::vector<PyExpr>& args, const std::string& name,
-                         const std::string& evaluation, std::array<int, 2> row_tile) {
+                         const std::string& evaluation, std::array<int, 2> row_tile, const ScheduleList& schedule) {
             std::vector<Expr> a;
             for (const auto& x : args) a.push_back(x.e);
-            return PyComposed{ComposedOperator::create(out.e, a, name, composed_options(evaluation, row_tile))};
-        }))
+            return PyComposed{
+                ComposedOperator::create(out.e, a, name, composed_options(evaluation, row_tile, schedule))};
+        }), py::arg("output"), py::arg("arguments"), py::arg("name"), py::arg("evaluation"), py::arg("row_tile"),
+            py::arg("schedule") = ScheduleList{})
         .def("evaluation", [](const PyComposed& G) {
             return std::string(G.p->evaluation() == Evaluation::Compiled ? "compiled" : "pernode");
         })
@@ -2749,12 +2766,13 @@ PYBIND11_MODULE(_core, m)
         return keep(approximate ? B.p->approximate_jacobian(*a.p, *b.p) : B.p->jacobian(*a.p, *b.p), {a.p, b.p, B.carrier});
     });
     m.def("composed_multi", [](const std::vector<PyExpr>& outs, const std::vector<PyExpr>& args, const std::string& name,
-                               const std::string& evaluation, std::array<int, 2> row_tile) {
+                               const std::string& evaluation, std::array<int, 2> row_tile, const ScheduleList& schedule) {
         std::vector<Expr> o, a;
         for (const auto& x : outs) o.push_back(x.e);
         for (const auto& x : args) a.push_back(x.e);
-        return PyComposed{ComposedOperator::create(o, a, name, composed_options(evaluation, row_tile))};
-    });
+        return PyComposed{ComposedOperator::create(o, a, name, composed_options(evaluation, row_tile, schedule))};
+    }, py::arg("outputs"), py::arg("arguments"), py::arg("name"), py::arg("evaluation"), py::arg("row_tile"),
+       py::arg("schedule") = ScheduleList{});
 
     // Derivative graphs.
     m.def("expr_derivative_quality", [](const std::vector<PyExpr>& outs, const std::vector<PyExpr>& leaves, int order) {

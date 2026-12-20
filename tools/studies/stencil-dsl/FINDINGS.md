@@ -638,3 +638,46 @@ every graph it builds unless the tests that do not check compiled
 evaluation pin node-by-node evaluation. What it buys: every model that
 time-steps or iterates more than a few hundred evaluations runs 5 to 40
 times faster without asking for it.
+
+## The schedule: inline or materialize (step 6a)
+
+`benchmarks/schedule_benchmark` times graphs in which one node's value is
+read at several offsets by the next, with that node inlined, materialized
+and chosen by the cost model (`results-step6a.txt`; 2D 512², 3D 64³, one
+thread).
+
+- **Inlining everything was often the slower choice.** Until 6a every
+  value that fit the halo was inlined. For an expensive value read at
+  every neighbour that is 1.4 to 4.4 times slower than computing it once
+  and storing it: e^u inside a Laplacian 7.3 against 2.3 ms in 2D and
+  11.8 against 2.7 ms in 3D, the Laplacian of a Laplacian 2.4 against
+  1.2 ms (3D 5.9 against 1.8), d of an upwind, MC or WENO3 flux 1.4 to
+  1.8 times. Cheap linear values (d u inside the Laplacian, a centered
+  flux in 2D) are faster inlined, by up to three times.
+- **The cost model** compares weighted operation counts: the inlined
+  evaluations (one per distinct read in each statement) against one
+  evaluation per value plus 30 per value materialized. Selects weigh 8:
+  the upwind flux has about as many arithmetic operations as the centered
+  one, but its branch stops the row loop from vectorizing, and only that
+  weight separates the two. With it the model's choice is within 3 % of
+  the faster schedule in 17 of the 18 rows; the 3D centered flux, which it
+  inlines, is 14 % slower than materialized.
+- **Overrides compose along chains.** Inlining one node makes every value
+  that holds it more expensive, so the cost model may split at the next
+  reader instead; inlining a whole chain (as the halo test of
+  `Kernels.GroupsInline...` does for the inner Laplacian) names each node.
+- **Node kernels on demand.** The per-node kernels serve only the
+  evaluations that keep every value. Compiling them only when one of
+  those runs makes the cold first compiled result 0.47 to 0.91 times as
+  long (median 0.69) and the derivative operators' 0.25 to 1.12 times
+  (median 0.58); the break-even of the WENO5-Z tendency drops from 177 to
+  99 evaluations (`results-step6a.txt`, second part).
+- **Composites follow the process default.** Operators whose action is a
+  composed operator of their own (the Lie derivative of a 1-form) build
+  it with the process default, compiled since N.6, so a node-by-node
+  outer graph still compiles that inner graph.  For the Lie derivative of a density that inner graph, compiled with
+  the schedule, now runs in 0.98 ms against 1.63 ms for the outer
+  compiled graph, which inlines the composite as one step
+  (`ir::lower_subgraph`, where the cost model does not reach): the face
+  values that the materialized schedule computes once are recomputed
+  there. Buffering them is 6b.

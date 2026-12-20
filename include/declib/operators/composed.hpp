@@ -553,6 +553,27 @@ enum class Evaluation {
     Compiled
 };
 
+/**
+ * @brief How compiled evaluation uses the value of a node that other nodes of
+ *        its fused kernel read (ComposedOptions::schedule).
+ *
+ * The generated kernel of a group of consecutive lowered nodes recomputes
+ * the value of a node at every offset its readers read it at (inlines it)
+ * as long as the ghost layers allow; or it writes the value and starts a
+ * new kernel at its first reader, which reads it back after its ghost
+ * layers are exchanged (materializes it). With Auto a cost model decides:
+ * it inlines unless recomputing the value at its offsets costs more
+ * operations than computing it once and storing it.
+ */
+enum class Schedule {
+    /// The cost model decides (the default).
+    Auto,
+    /// Recomputed at every offset it is read at, while the ghost layers allow.
+    Inline,
+    /// Written and read back by a new kernel.
+    Materialize
+};
+
 /// @brief Options of ComposedOperator::create().
 struct ComposedOptions {
     /**
@@ -569,6 +590,14 @@ struct ComposedOptions {
      *        one row per tile, suits grids whose planes fit in cache.
      */
     std::array<int, 2> row_tile{1, 1};
+    /**
+     * @brief Compiled evaluation: the schedule of chosen nodes of the graph
+     *        (expressions of the output's graph), overriding the cost model.
+     *        explain() prints the groups, what each inlines and why a group
+     *        ends. The derived operators (tangent_operator() and the others)
+     *        have graphs of their own and do not inherit them.
+     */
+    std::vector<std::pair<Expr, Schedule>> schedule;
 };
 
 /**

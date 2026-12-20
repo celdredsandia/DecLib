@@ -4454,12 +4454,41 @@ Kokkos kernels for it and compiles them at run time on first use, with the
 compiler, flags and Kokkos that built the library. Consecutive lowered
 nodes run as one kernel: an intermediate value that only later nodes of
 the same kernel read is recomputed where it is read instead of being
-stored, and a kernel ends where reading such values would need more ghost
-layers than the grid has (give the topology a larger ``stencil_width`` to
-fuse more) or at a node without a lowering (the assembled non-diagonal
-stars, the TRiSK closures, the extrusion on mapped grids, ...; the list is
-in :doc:`../developer/stencil-representation`), which still runs node by
-node between kernels.
+stored (inlined), and a kernel ends where reading such values would need
+more ghost layers than the grid has (give the topology a larger
+``stencil_width`` to fuse more), where a cost model finds that
+recomputing a value at each offset it is read at costs more than storing
+it and reading it back (materializing it: :math:`e^u` or a reconstructed
+flux read by d at every neighbour, while :math:`d u` inside a Laplacian
+stays inlined), or at a node that reads one of its values and has no
+lowering (the assembled non-diagonal stars, the TRiSK closures, the
+extrusion on mapped grids, ...; the list is in
+:doc:`../developer/stencil-representation`), which still runs node by
+node. A node without a lowering that reads none of the kernel's values
+runs before it and does not end it.
+
+``ComposedOptions::schedule`` (Python: ``schedule=``) overrides the cost
+model for chosen nodes with :cpp:enumerator:`declib::Schedule::Inline` or
+:cpp:enumerator:`declib::Schedule::Materialize`. Inlining a node makes the
+values that hold it more expensive in turn, so inlining a whole chain
+means naming each of its nodes:
+
+.. code-block:: cpp
+
+   const Expr e = pointwise::exp(u), de = (*d0)(e);
+   ComposedOptions o{Evaluation::Compiled};
+   o.schedule = {{e, Schedule::Inline}, {de, Schedule::Inline}};
+   auto G = ComposedOperator::create((*s0)((*d1)((*s1)(de))), {u}, "schedule", o);
+
+.. code-block:: python
+
+   G = dl.ComposedOperator(s0(d1(s1(de))), [u], "schedule", schedule={e: "inline", de: "inline"})
+
+On one thread the cost model's choice runs within 3 % of the faster of the
+two schedules for 17 of the 18 graphs of ``benchmarks/schedule_benchmark``
+(2D :math:`512^2` and 3D :math:`64^3` cells), and 1.4 to 4.4 times faster
+than inlining everything where it materializes
+(``tools/studies/stencil-dsl/results-step6a.txt``).
 The results agree with node-by-node evaluation to round-off. For
 :math:`\star d \star d u + u^3` on 0-forms the generated kernel runs within
 1.2 times the time of a hand-written fused kernel on one thread (3D,
@@ -4476,14 +4505,19 @@ others load its file (each rank compiles its own when they share no file
 system). If a kernel cannot be compiled or loaded, every rank falls back to
 node-by-node evaluation and prints why once.
 
-Compiling takes seconds the first time a graph runs on a machine: 1 to
-7 s for the graphs of ``benchmarks/derivative_benchmark -part startup``
-(2D, :math:`128^2` cells, one thread), and 1 to 40 s more for their
-tangent and adjoint operators. For transport operators and shallow-water
-tendencies that is repaid after about 50 to 700 evaluations; with the
+Compiling takes seconds the first time a graph runs on a machine: 0.9 to
+5 s for the graphs of ``benchmarks/derivative_benchmark -part startup``
+(2D, :math:`128^2` cells, one thread), and up to 23 s more for their
+tangent and adjoint operators. The kernels of single nodes, which the
+evaluations that keep every node's value run (the sweeps of Jacobian
+products with the approximate rule, the products behind assembled
+Jacobians of nodes that do not lower), compile separately, the first time
+one of those needs them. For transport operators and shallow-water
+tendencies that is repaid after about 30 to 400 evaluations; with the
 kernels cached, the compiled first result is usually as fast as the
 node-by-node one and pays off within a few evaluations
-(``tools/studies/stencil-dsl/results-step5e-n6.txt``).
+(``tools/studies/stencil-dsl/results-step5e-n6.txt`` and
+``results-step6a.txt``).
 
 Kernels can also be linked into an application ahead of time, for machines
 without a compiler at run time or to avoid compiling at start-up: run the
@@ -4506,8 +4540,10 @@ run time as before. For Python programs, configure DecLib++ with
 ``-DDECLIB_KERNELS=<directory>`` and rebuild the extension.
 :cpp:func:`declib::ComposedOperator::explain` prints the lowered program,
 which steps have kernels, whether they were linked, compiled, found in the
-cache or already loaded, why a step has none, the kernels' groups of nodes and why
-a group ends.
+cache or already loaded (and the node kernels separately), why a step has
+none, the kernels' groups of nodes, what each inlines with the cost
+model's account of it, the nodes without kernels that run before a group,
+and why a group ends.
 
 The matrices of a compiled operator are generated too: ``as_linear()``,
 ``fix_left()`` and ``fix_right()`` of ``as_bilinear()``, Jacobians and
