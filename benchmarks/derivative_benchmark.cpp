@@ -20,10 +20,22 @@
 //   transposes The partial applications of the bilinear operators and of
 //              their partial transposes (transpose_left()): application and
 //              assembly. The transposes assemble by coloring.
-//   tendency   The same as ops for a shallow-water tendency in vector-invariant
+//   tendency   The same as ops for shallow-water tendencies: in vector-invariant
 //              form, h_t = -d i_X h, u_t = -i_X d u - d(K + g *h), with
 //              X = *u and K = *(u ^ X) / 2 (2D), with centered, WENO5-Z or TENO5 mass
-//              fluxes.
+//              fluxes; and the TRiSK form with the potential vorticity q as an
+//              input, h_t = -d(r F), u_t = -(Q(q) F + r dB), F the energy-consistent
+//              mass flux, B = *(K + g h), APVM edge values and the WENO5 ratio r.
+//   startup    For the graphs of ops and tendency: the time to the first
+//              result, building the graph and applying it once, node by node
+//              and compiled, then the time of one evaluation of each and the
+//              number of evaluations after which compiling has paid for
+//              itself; the same for the tangent and adjoint operators (built
+//              from the graph and applied once, then one application of
+//              each). With a kernel cache that does not hold the kernels yet
+//              (DECLIB_KERNEL_CACHE set to an empty directory) the compiled
+//              times include compiling; run twice to see them with the
+//              cache warm. Not part of all.
 //   newton     One implicit Euler step of h_t + d i_X h = 0 (X fixed, CFL 2)
 //              for piecewise-smooth reconstructions: Picard
 //              (JacobianMode::Approximate), Jacobian-free Newton-Krylov with
@@ -37,12 +49,12 @@
 //   -dim 2          dimension (2 or 3; the tendency is 2D only)
 //   -N 64           cells per axis
 //   -reps 10        applications per timing (the mean is reported)
-//   -part all       ops | transposes | tendency | newton | all
+//   -part all       ops | transposes | tendency | newton | startup | all
 //   -evaluation both  pernode | compiled | both (ops, tendency)
 //   -only <text>    ops: only the graphs whose name contains <text>
 //   -blocks         also time the assembly of every block of the Jacobian of
 //                   the adjoint graph (ops, tendency)
-//   -skip_node_assembly  ops: no assembly columns in the node-by-node rows
+//   -skip_node_assembly  ops, tendency: no assembly columns in the node-by-node rows
 //                   (nodes without an assembly path assemble column by
 //                   column through MatComputeOperator: minutes on 128^2)
 //
@@ -52,6 +64,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -178,6 +191,76 @@ void print_header()
                 "asm adjJ");
 }
 
+bool startup_mode = false;
+
+void print_startup_header()
+{
+    PetscPrintf(PETSC_COMM_WORLD, "%-34s %10s %10s %9s %9s %7s %9s %10s %10s %9s %9s %9s\n", "graph", "first node",
+                "first comp", "eval node", "eval comp", "ratio", "break-even", "deriv node", "deriv comp", "tan+adj n",
+                "tan+adj c", "break-even");
+}
+
+// Applications after which the compiled path has paid for its first result: (first_c - first_n) / (t_n - t_c).
+std::string break_even(double first_n, double first_c, double t_n, double t_c)
+{
+    if (first_c <= first_n) return "0";
+    if (t_c >= t_n) return "never";
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.0f", std::ceil((first_c - first_n) / (t_n - t_c)));
+    return buf;
+}
+
+// One row of the startup part: times in ms of the first result and of one application, node by node and
+// compiled, for the graph and for its tangent and adjoint operators.
+void startup_row(const std::string& name, const std::function<ComposedPtr(const ComposedOptions&)>& make, int reps)
+{
+    struct Times {
+        double first = 0, eval = 0, dfirst = 0, deval = 0;
+        bool derivatives = false;
+    };
+    auto measure = [&](Evaluation e) {
+        Times r;
+        ComposedPtr G;
+        std::optional<MultiForm> x, y;
+        r.first = once_ms([&] {
+            G = make(with(e));
+            x.emplace(random_multi(G->domains(), 11));
+            y.emplace(G->ranges());
+            G->apply(*x, *y);
+        });
+        r.eval = time_ms([&] { G->apply(*x, *y); }, reps);
+        const DerivativeQuality q1 = G->derivative_quality(1);
+        if (q1 == DerivativeQuality::None) return r;
+        r.derivatives = true;
+        const Linearization k1 = kind_for(q1);
+        ComposedPtr T, A;
+        std::optional<MultiForm> xt, yt, xa, ya;
+        r.dfirst = once_ms([&] {
+            T = G->tangent_operator({}, k1);
+            A = G->adjoint_operator({}, k1);
+            xt.emplace(random_multi(T->domains(), 12));
+            yt.emplace(T->ranges());
+            xa.emplace(random_multi(A->domains(), 13));
+            ya.emplace(A->ranges());
+            T->apply(*xt, *yt);
+            A->apply(*xa, *ya);
+        });
+        r.deval = time_ms([&] {
+            T->apply(*xt, *yt);
+            A->apply(*xa, *ya);
+        }, reps);
+        return r;
+    };
+    const Times n = measure(Evaluation::PerNode), c = measure(Evaluation::Compiled);
+    PetscPrintf(PETSC_COMM_WORLD, "%-34s %10.1f %10.1f %9.3f %9.3f %7.2f %9s ", name.c_str(), n.first, c.first, n.eval,
+                c.eval, n.eval / c.eval, break_even(n.first, c.first, n.eval, c.eval).c_str());
+    if (n.derivatives && c.derivatives)
+        PetscPrintf(PETSC_COMM_WORLD, "%10.1f %10.1f %9.3f %9.3f %9s\n", n.dfirst, c.dfirst, n.deval, c.deval,
+                    break_even(n.dfirst, c.dfirst, n.deval, c.deval).c_str());
+    else
+        PetscPrintf(PETSC_COMM_WORLD, "%10s\n", "no derivative");
+}
+
 // One row: the evaluation time and the derivative costs as multiples of it
 // (without the assembled Jacobians when `assemble` is false: dense ones).
 void graph_row(const std::string& name, const ComposedPtr& G, int reps, bool assemble = true)
@@ -282,8 +365,13 @@ struct Spaces {
 
 void run_ops(const Spaces& s, int reps, PetscInt N)
 {
-    PetscPrintf(PETSC_COMM_WORLD, "\nOperators (times of derivatives as multiples of one evaluation)\n");
-    print_header();
+    if (startup_mode) {
+        PetscPrintf(PETSC_COMM_WORLD, "\nOperators: time to the first result and break-even (ms)\n");
+        print_startup_header();
+    } else {
+        PetscPrintf(PETSC_COMM_WORLD, "\nOperators (times of derivatives as multiples of one evaluation)\n");
+        print_header();
+    }
     // -only <text>: the rows whose name contains it.
     const std::string only = get_string("-only", "");
     auto row = [&](const std::string& name, const std::function<ComposedPtr(const ComposedOptions&)>& make,
@@ -291,6 +379,14 @@ void run_ops(const Spaces& s, int reps, PetscInt N)
         if (!only.empty() && name.find(only) == std::string::npos) return;
         PetscBool skip = PETSC_FALSE;
         PetscOptionsHasName(nullptr, nullptr, "-skip_node_assembly", &skip);
+        if (startup_mode) {
+            try {
+                startup_row(name, make, reps);
+            } catch (const TypeError& err) {
+                PetscPrintf(PETSC_COMM_WORLD, "%-34s skipped: %s\n", name.c_str(), err.what());
+            }
+            return;
+        }
         for (const Evaluation e : evaluations()) try {
                 graph_row(name, make(with(e)), reps, assemble && !(skip && e == Evaluation::PerNode));
             } catch (const TypeError& err) {
@@ -567,19 +663,55 @@ ComposedPtr swe_tendency(const Spaces& s, const std::shared_ptr<const ExtrusionS
     return ComposedOperator::create({ht, ut}, {h, u}, "swe", options);
 }
 
+// The TRiSK shallow-water tendency (periodic) with the potential vorticity q given:
+// F = MF(h, u), B = *(K(u) + g h), h_t = -dT(r F), u_t = -(Q(q) F + r dB), r the WENO5 mass flux ratio.
+ComposedPtr trisk_tendency(const Spaces& s, const ComposedOptions& options)
+{
+    const Real g = 10;
+    const auto T0 = s.M->space(0, Orientation::Twisted);
+    const Expr h = Expr::argument(s.Tn, "h"), u = Expr::argument(s.S1, "u"), q = Expr::argument(T0, "q");
+    const auto MF = MassFlux::create(s.S1, PhiScheme::Metric);
+    const auto K = KineticEnergy::create(s.S1, PhiScheme::Metric);
+    const OpPtr star = HodgeStar::create(s.Tn);
+    const OpPtr d0 = ExteriorDerivative::create(star->range());
+    const OpPtr dT = ExteriorDerivative::create(s.T1);
+    MassFluxRatioOptions ro;
+    ro.reconstruction = DepthReconstruction::Weno;
+    TriskQOptions qo;
+    qo.edge = QEdgeReconstruction::Apvm;
+    const Expr F = (*MF)(h, u);
+    const Expr B = (*star)((*K)(u) + g * h);
+    const Expr ht = -1.0 * (*dT)((*MassFluxRatio::node(s.T1, ro))({h, F, F}));
+    const Expr rdB = (*MassFluxRatio::node(s.T1, ro, MassFluxRatioPart::Gradient))({h, F, (*d0)(B)});
+    const Expr ut = -1.0 * ((*TriskQ::node(s.T1, qo))({q, F, u}) + rdB);
+    return ComposedOperator::create({ht, ut}, {h, u, q}, "trisk swe", options);
+}
+
 void run_tendency(const Spaces& s, int reps)
 {
     if (s.n != 2) {
         PetscPrintf(PETSC_COMM_WORLD, "\nShallow-water tendency: 2D only\n");
         return;
     }
-    PetscPrintf(PETSC_COMM_WORLD, "\nShallow-water tendency (vector-invariant, X = *u)\n");
-    print_header();
-    for (const Evaluation e : evaluations()) {
-        graph_row("swe, centered mass flux", swe_tendency(s, ExtrusionScheme::centered(), with(e)), reps);
-        graph_row("swe, WENO5-Z mass flux", swe_tendency(s, ExtrusionScheme::weno(5, WenoWeights::Z), with(e)), reps);
-        graph_row("swe, TENO5 mass flux", swe_tendency(s, ExtrusionScheme::teno(5), with(e)), reps);
+    const std::pair<std::string, std::function<ComposedPtr(const ComposedOptions&)>> graphs[] = {
+        {"swe, centered mass flux", [&](const ComposedOptions& o) { return swe_tendency(s, ExtrusionScheme::centered(), o); }},
+        {"swe, WENO5-Z mass flux",
+         [&](const ComposedOptions& o) { return swe_tendency(s, ExtrusionScheme::weno(5, WenoWeights::Z), o); }},
+        {"swe, TENO5 mass flux", [&](const ComposedOptions& o) { return swe_tendency(s, ExtrusionScheme::teno(5), o); }},
+        {"TRiSK swe, APVM q, WENO5 r", [&](const ComposedOptions& o) { return trisk_tendency(s, o); }}};
+    if (startup_mode) {
+        PetscPrintf(PETSC_COMM_WORLD, "\nShallow-water tendencies: time to the first result and break-even (ms)\n");
+        print_startup_header();
+        for (const auto& [name, make] : graphs) startup_row(name, make, reps);
+        return;
     }
+    PetscPrintf(PETSC_COMM_WORLD, "\nShallow-water tendencies (vector-invariant with X = *u, and TRiSK)\n");
+    print_header();
+    PetscBool skip = PETSC_FALSE;
+    PetscOptionsHasName(nullptr, nullptr, "-skip_node_assembly", &skip);
+    for (const Evaluation e : evaluations())
+        for (const auto& [name, make] : graphs)
+            graph_row(name, make(with(e)), reps, !(skip && e == Evaluation::PerNode));
 }
 
 void run_newton(const Spaces& s)
@@ -673,6 +805,11 @@ int main(int argc, char** argv)
         if (part == "transposes" || part == "all") run_transposes(s, reps);
         if (part == "tendency" || part == "all") run_tendency(s, reps);
         if (part == "newton" || part == "all") run_newton(s);
+        if (part == "startup") {
+            startup_mode = true;
+            run_ops(s, reps, N);
+            run_tendency(s, reps);
+        }
     }
     PetscFinalize();
     return 0;

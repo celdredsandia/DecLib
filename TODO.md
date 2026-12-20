@@ -199,6 +199,13 @@ are graph nodes (`TriskWallClosure::wall_bernoulli_node`,
 `TriskOpenBoundary::open_pv_node`, `radiation_flux_node`), run node by
 node: lowering them means statements on the outside cells (one site per
 wall, a few reads each), left for the step 8 audit.
+5e, third part: the N.6 measurements (`derivative_benchmark -part startup`,
+`tools/studies/stencil-dsl/results-step5e-n6.txt`); the switch of the
+default evaluation waits for the decision. Found there: the TRiSK
+operators rebuild their matrix stencils on the host at every graph build
+(100 to 250 ms; cache them with the operator), and the WENO5 ratio and
+the derivatives of reduction-scaled graphs are slower compiled than node
+by node per application (step 6).
 
 The three changes that the baseline found and that need no compiler (row
 loops and a factor computed once in `StencilOp`, owned values written

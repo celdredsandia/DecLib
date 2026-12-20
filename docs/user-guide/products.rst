@@ -4456,8 +4456,10 @@ nodes run as one kernel: an intermediate value that only later nodes of
 the same kernel read is recomputed where it is read instead of being
 stored, and a kernel ends where reading such values would need more ghost
 layers than the grid has (give the topology a larger ``stencil_width`` to
-fuse more) or at a node without a lowering (wedges, interior products, the
-non-diagonal stars, ...), which still runs node by node between kernels.
+fuse more) or at a node without a lowering (the assembled non-diagonal
+stars, the TRiSK closures, the extrusion on mapped grids, ...; the list is
+in :doc:`../developer/stencil-representation`), which still runs node by
+node between kernels.
 The results agree with node-by-node evaluation to round-off. For
 :math:`\star d \star d u + u^3` on 0-forms the generated kernel runs within
 1.2 times the time of a hand-written fused kernel on one thread (3D,
@@ -4473,6 +4475,15 @@ the same program, loads them; on several ranks rank 0 compiles and the
 others load its file (each rank compiles its own when they share no file
 system). If a kernel cannot be compiled or loaded, every rank falls back to
 node-by-node evaluation and prints why once.
+
+Compiling takes seconds the first time a graph runs on a machine: 1 to
+7 s for the graphs of ``benchmarks/derivative_benchmark -part startup``
+(2D, :math:`128^2` cells, one thread), and 1 to 40 s more for their
+tangent and adjoint operators. For transport operators and shallow-water
+tendencies that is repaid after about 50 to 700 evaluations; with the
+kernels cached, the compiled first result is usually as fast as the
+node-by-node one and pays off within a few evaluations
+(``tools/studies/stencil-dsl/results-step5e-n6.txt``).
 
 Kernels can also be linked into an application ahead of time, for machines
 without a compiler at run time or to avoid compiling at start-up: run the
