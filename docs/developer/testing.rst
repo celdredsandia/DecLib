@@ -2118,7 +2118,7 @@ evaluation compile. The ``CI (compiled kernels)`` workflow
 every Sunday with ``-DDECLIB_TEST_KERNELS=compiled``, so every graph the
 tests build goes through the generated kernels and is checked against the
 tests' references. It calls the ``CI`` workflow with ``kernels: compiled``
-and ``parts: 16`` (the kernel cache starts cold, so it uses sixteen jobs:
-with eight, two of them ran past the job's 350 minutes) and
+and ``parts: 32`` (the kernel cache starts cold, so it uses 32 jobs: with
+eight and with sixteen, some of them ran past the job's 350 minutes) and
 keeps its CTest timings apart. It also runs on pull requests that change
 either workflow, and can be started by hand (``workflow_dispatch``).
