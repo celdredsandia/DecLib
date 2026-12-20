@@ -15,6 +15,12 @@ set_property(CACHE DECLIB_ENABLE_HDF5 PROPERTY STRINGS AUTO ON OFF)
 set(DECLIB_ENABLE_SLEPC AUTO CACHE STRING
     "SLEPc eigensolvers (EigenSolver): AUTO uses SLEPc when pkg-config finds it, ON requires it, OFF disables it")
 set_property(CACHE DECLIB_ENABLE_SLEPC PROPERTY STRINGS AUTO ON OFF)
+set(DECLIB_TEST_KERNELS pernode CACHE STRING
+    "Default evaluation of composed operators in the test suites: pernode (node by node) or compiled (generated kernels)")
+set_property(CACHE DECLIB_TEST_KERNELS PROPERTY STRINGS pernode compiled)
+if(NOT DECLIB_TEST_KERNELS MATCHES "^(pernode|compiled)$")
+  message(FATAL_ERROR "DECLIB_TEST_KERNELS must be pernode or compiled, not '${DECLIB_TEST_KERNELS}'")
+endif()
 
 if(DECLIB_BUILD_LIBRARY)
   set(CMAKE_CXX_STANDARD 20)

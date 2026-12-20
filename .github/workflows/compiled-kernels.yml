@@ -1,0 +1,26 @@
+name: CI (compiled kernels)
+
+# The usual CI runs the test suites with composed operators evaluated node by
+# node (DECLIB_TEST_KERNELS=pernode), so only the tests that ask for compiled
+# evaluation compile. Once a week this workflow runs the whole suite on main
+# with compiled evaluation as the default, so every graph the tests build goes
+# through the generated kernels and is checked against the tests' references.
+on:
+  schedule:
+    - cron: "17 7 * * 0"   # Sundays 07:17 UTC
+  workflow_dispatch:
+  # Runs on a pull request that changes this workflow or the one it calls.
+  pull_request:
+    paths:
+      - .github/workflows/compiled-kernels.yml
+      - .github/workflows/ci.yml
+
+permissions:
+  contents: read
+
+jobs:
+  compiled:
+    uses: ./.github/workflows/ci.yml
+    with:
+      kernels: compiled
+      parts: 8

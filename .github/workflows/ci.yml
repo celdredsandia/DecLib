@@ -5,12 +5,26 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # The weekly run with compiled kernels (compiled-kernels.yml) calls this
+  # workflow with kernels: compiled.
+  workflow_call:
+    inputs:
+      kernels:
+        description: "Default evaluation of composed operators in the tests (DECLIB_TEST_KERNELS)"
+        type: string
+        default: pernode
+      parts:
+        description: "Number of jobs the CTest entries are split into"
+        type: number
+        default: 4
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # github.workflow is the caller's name when another workflow calls this one,
+  # so the weekly compiled run and the push run on main do not cancel each other.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -21,15 +35,22 @@ jobs:
   build-and-test:
     # The tests take about 4 runner-hours of CPU in all, so four jobs each run
     # every fourth CTest entry (ctest -I part,,4) on their own 4-core runner.
-    name: Build and test (OpenMP, part ${{ matrix.part }} of 4)
+    # The weekly compiled run compiles every graph the tests build with a cold
+    # kernel cache, so it uses more jobs (inputs.parts).
+    name: Build and test (OpenMP, ${{ inputs.kernels || 'pernode' }}, part ${{ matrix.part }} of ${{ inputs.parts || 4 }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: ${{ fromJSON(inputs.parts == 8 && '[1, 2, 3, 4, 5, 6, 7, 8]' || '[1, 2, 3, 4]') }}
     env:
       OMP_NUM_THREADS: "1"
       OMP_PROC_BIND: "false"
+      TEST_KERNELS: ${{ inputs.kernels || 'pernode' }}
+      TEST_PARTS: ${{ inputs.parts || 4 }}
+      # Keeps the CTest timings of the compiled run apart from the usual ones.
+      COSTS_KEY: ctest-costs${{ inputs.kernels == 'compiled' && '-compiled' || '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -88,7 +109,8 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=mpicc -DCMAKE_CXX_COMPILER=mpicxx \
             -DDECLIB_BUILD_PYTHON=ON -DPython_EXECUTABLE="$(which python)" \
-            -DDECLIB_MPIEXEC_PREFLAGS="--oversubscribe --bind-to none" -DDECLIB_ENABLE_HDF5=ON -DDECLIB_ENABLE_SLEPC=ON
+            -DDECLIB_MPIEXEC_PREFLAGS="--oversubscribe --bind-to none" -DDECLIB_ENABLE_HDF5=ON -DDECLIB_ENABLE_SLEPC=ON \
+            -DDECLIB_TEST_KERNELS="$TEST_KERNELS"
 
       - name: Build
         run: cmake --build build -j
@@ -98,18 +120,18 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: build/Testing/Temporary/CTestCostData.txt
-          key: ctest-costs-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ctest-costs-${{ matrix.part }}-
+          key: ${{ env.COSTS_KEY }}-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ env.COSTS_KEY }}-${{ matrix.part }}-
 
       - name: Test
-        run: ctest --test-dir build -j 4 --output-on-failure -I ${{ matrix.part }},,4
+        run: ctest --test-dir build -j 4 --output-on-failure -I ${{ matrix.part }},,$TEST_PARTS
 
       - name: Save CTest timings
         if: always()
         uses: actions/cache/save@v4
         with:
           path: build/Testing/Temporary/CTestCostData.txt
-          key: ctest-costs-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ env.COSTS_KEY }}-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Test summaries
         if: always()

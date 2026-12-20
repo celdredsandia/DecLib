@@ -1160,8 +1160,10 @@ cores, so entries running side by side would share them.
    4-rank runs load them. Composed operators compile by default; CTest sets
    ``PETSC_OPTIONS=-declib_kernels pernode`` for the C++ suites and pytest
    so that only the graphs that ask for compiled evaluation compile (set
-   it too when running the suites by hand). The examples run with the
-   default.
+   it too when running the suites by hand). Configure with
+   ``-DDECLIB_TEST_KERNELS=compiled`` to run the suites with the default
+   instead, as the weekly CI run does (`Continuous integration`_). The
+   examples run with the default.
 ``test_graph_derivatives.cpp``
    Derivative graphs: the composed operators of ``tangent`` and ``adjoint``
    against ``apply_jacobian`` and ``apply_jacobian_transpose`` for every node
@@ -2090,3 +2092,14 @@ pytest suite). After CTest, the ``Test summaries`` step runs
 ``build/Testing/Temporary/LastTest.log`` how many tests each entry ran,
 passed, skipped or failed, with the names of skipped tests and pytest's skip
 reasons (``-rs``). Run it locally after ``ctest`` the same way.
+
+The usual run evaluates composed operators node by node in the test suites
+(``DECLIB_TEST_KERNELS=pernode``), so only the tests that ask for compiled
+evaluation compile. The ``CI (compiled kernels)`` workflow
+(``.github/workflows/compiled-kernels.yml``) runs the whole suite on ``main``
+every Sunday with ``-DDECLIB_TEST_KERNELS=compiled``, so every graph the
+tests build goes through the generated kernels and is checked against the
+tests' references. It calls the ``CI`` workflow with ``kernels: compiled``
+and ``parts: 8`` (the kernel cache starts cold, so it uses eight jobs) and
+keeps its CTest timings apart. It also runs on pull requests that change
+either workflow, and can be started by hand (``workflow_dispatch``).

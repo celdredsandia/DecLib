@@ -40,7 +40,7 @@ if(DECLIB_BUILD_TESTS)
                    ${Python_EXECUTABLE} -m pytest -q -rs -p no:cacheprovider ${CMAKE_CURRENT_SOURCE_DIR}/tests)
   set_tests_properties(python_tests_np4 PROPERTIES PROCESSORS 4 TIMEOUT 3600
                        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-                       ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}:$ENV{PYTHONPATH};OMP_NUM_THREADS=1;OMP_PROC_BIND=false;DECLIB_PYTEST_MPI_TMP=${CMAKE_CURRENT_BINARY_DIR}/pytest-mpi-tmp;DECLIB_KERNEL_CACHE=${CMAKE_CURRENT_BINARY_DIR}/kernel-cache;PETSC_OPTIONS=-declib_kernels pernode")
+                       ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}:$ENV{PYTHONPATH};OMP_NUM_THREADS=1;OMP_PROC_BIND=false;DECLIB_PYTEST_MPI_TMP=${CMAKE_CURRENT_BINARY_DIR}/pytest-mpi-tmp;DECLIB_KERNEL_CACHE=${CMAKE_CURRENT_BINARY_DIR}/kernel-cache;PETSC_OPTIONS=-declib_kernels ${DECLIB_TEST_KERNELS}")
   add_test(NAME example_quickstart_py
            COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/quickstart.py)
   add_test(NAME example_mixed_poisson_py
@@ -77,7 +77,8 @@ if(DECLIB_BUILD_TESTS)
                        example_trisk_shallow_water_py
                        example_checkpoint_py example_plot_checkpoint_py PROPERTIES
                        ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}:$ENV{PYTHONPATH};OMP_NUM_THREADS=1;DECLIB_KERNEL_CACHE=${CMAKE_CURRENT_BINARY_DIR}/kernel-cache")
-  # The tests evaluate composed operators node by node unless they ask for compiled kernels.
+  # The tests evaluate composed operators node by node unless they ask for compiled kernels
+  # (DECLIB_TEST_KERNELS, see tests/CMakeLists.txt).
   set_tests_properties(python_tests PROPERTIES
-                       ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}:$ENV{PYTHONPATH};OMP_NUM_THREADS=1;DECLIB_KERNEL_CACHE=${CMAKE_CURRENT_BINARY_DIR}/kernel-cache;PETSC_OPTIONS=-declib_kernels pernode")
+                       ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}:$ENV{PYTHONPATH};OMP_NUM_THREADS=1;DECLIB_KERNEL_CACHE=${CMAKE_CURRENT_BINARY_DIR}/kernel-cache;PETSC_OPTIONS=-declib_kernels ${DECLIB_TEST_KERNELS}")
 endif()
