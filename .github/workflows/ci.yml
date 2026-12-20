@@ -36,14 +36,16 @@ jobs:
     # The tests take about 4 runner-hours of CPU in all, so four jobs each run
     # every fourth CTest entry (ctest -I part,,4) on their own 4-core runner.
     # The weekly compiled run compiles every graph the tests build with a cold
-    # kernel cache, so it uses more jobs (inputs.parts).
+    # kernel cache, so it uses more jobs (inputs.parts, 16: with 8, the parts
+    # with the 4-rank Lie derivative and THINC-BVD suites ran past the job's
+    # 350 minutes).
     name: Build and test (OpenMP, ${{ inputs.kernels || 'pernode' }}, part ${{ matrix.part }} of ${{ inputs.parts || 4 }})
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(inputs.parts == 8 && '[1, 2, 3, 4, 5, 6, 7, 8]' || '[1, 2, 3, 4]') }}
+        part: ${{ fromJSON(inputs.parts == 16 && '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]' || '[1, 2, 3, 4]') }}
     env:
       OMP_NUM_THREADS: "1"
       OMP_PROC_BIND: "false"
