@@ -1101,7 +1101,9 @@ cores, so entries running side by side would share them.
    assembled by generated kernels. Scalings by reductions in 1D–3D, periodic and
    bounded (reduce kernels summed over the ranks), and their tangent and
    adjoint operators with every step compiled; the tangent of a maximum of
-   the differentiated form stays the node's own. Extrusions on periodic
+   the differentiated form stays the node's own. A covector whose last group
+   runs reductions of a value no statement of the group reads (that value
+   stays alive until the group's kernel runs). Extrusions on periodic
    pencils in 1D and 2D (WENO5 with the domain-mean epsilon and with a
    tanh switch, WENO-Z5 and TENO6 with a fixed epsilon, CWENO-Z, centered
    of order 4, the MC and Superbee limiters, MP5, PPM, WENO-Z5 with the MP

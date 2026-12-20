@@ -31,6 +31,36 @@ std::atomic<std::uintptr_t> serials{0};
 // The name under which an assembled matrix carries the serial number of the
 // block that built it, so that a refill knows the matrix has its pattern.
 constexpr const char* tag_name = "declib::ir::GeneratedJacobian";
+// And the nonzero state the matrix had then: a matrix whose pattern changed
+// since (a sum that added another matrix's entries into it, say) keeps the
+// tag, but no longer the layout its values are set in.
+constexpr const char* state_name = "declib::ir::GeneratedJacobian::nonzero_state";
+
+void compose_number(Mat A, const char* name, std::uintptr_t n)
+{
+    PetscContainer c;
+    DECLIB_PETSC(PetscContainerCreate(PETSC_COMM_SELF, &c));
+    DECLIB_PETSC(PetscContainerSetPointer(c, reinterpret_cast<void*>(n)));
+    DECLIB_PETSC(PetscObjectCompose(reinterpret_cast<PetscObject>(A), name, reinterpret_cast<PetscObject>(c)));
+    DECLIB_PETSC(PetscContainerDestroy(&c));
+}
+
+// The number composed under `name`, or 0 for none.
+std::uintptr_t composed_number(Mat A, const char* name)
+{
+    PetscObject c = nullptr;
+    DECLIB_PETSC(PetscObjectQuery(reinterpret_cast<PetscObject>(A), name, &c));
+    void* n = nullptr;
+    if (c) DECLIB_PETSC(PetscContainerGetPointer(reinterpret_cast<PetscContainer>(c), &n));
+    return reinterpret_cast<std::uintptr_t>(n);
+}
+
+std::uintptr_t nonzero_state(Mat A)
+{
+    PetscObjectState s;
+    DECLIB_PETSC(MatGetNonzeroState(A, &s));
+    return static_cast<std::uintptr_t>(s) + 1;
+}
 
 PetscInt owned_size(DM dm)
 {
@@ -209,12 +239,8 @@ Mat GeneratedJacobian::assemble(const std::vector<const Form*>& x, MatType type,
     DECLIB_PETSC(MatSetPreallocationCOO(A, static_cast<PetscCount>(ri.size()), ri.data(), ci.data()));
     DECLIB_PETSC(MatSetValuesCOO(A, hv.data(), INSERT_VALUES));
     if (!transpose) {
-        PetscContainer tag;
-        DECLIB_PETSC(PetscContainerCreate(PETSC_COMM_SELF, &tag));
-        DECLIB_PETSC(PetscContainerSetPointer(tag, reinterpret_cast<void*>(serial_)));
-        DECLIB_PETSC(
-            PetscObjectCompose(reinterpret_cast<PetscObject>(A), tag_name, reinterpret_cast<PetscObject>(tag)));
-        DECLIB_PETSC(PetscContainerDestroy(&tag));
+        compose_number(A, tag_name, serial_);
+        compose_number(A, state_name, nonzero_state(A));
     }
     ++assemblies;
     return A;
@@ -222,13 +248,10 @@ Mat GeneratedJacobian::assemble(const std::vector<const Form*>& x, MatType type,
 
 bool GeneratedJacobian::refill(const std::vector<const Form*>& x, Mat A) const
 {
-    PetscObject tag = nullptr;
-    DECLIB_PETSC(PetscObjectQuery(reinterpret_cast<PetscObject>(A), tag_name, &tag));
-    void* serial = nullptr;
-    if (tag) DECLIB_PETSC(PetscContainerGetPointer(reinterpret_cast<PetscContainer>(tag), &serial));
-    // Every rank holds the same tag: the matrix came from one collective
-    // assemble(), so the ranks agree on the branch.
-    if (!tag || reinterpret_cast<std::uintptr_t>(serial) != serial_) return false;
+    // Every rank holds the same tag and nonzero state (summed over the ranks
+    // at assembly): the matrix came from one collective assemble(), so the
+    // ranks agree on the branch.
+    if (composed_number(A, tag_name) != serial_ || composed_number(A, state_name) != nonzero_state(A)) return false;
     const auto hv = values(x);
     DECLIB_PETSC(MatSetValuesCOO(A, hv.data(), INSERT_VALUES));
     ++assemblies;
