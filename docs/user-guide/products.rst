@@ -4448,7 +4448,7 @@ only the numeric phase.
 
 **Generated kernels.** With
 ``ComposedOptions{Evaluation::Compiled}`` (Python:
-``evaluation="compiled"``) the operator lowers its graph to the stencil
+``evaluation="compiled"``), the default, the operator lowers its graph to the stencil
 representation (:doc:`../developer/stencil-representation`), writes
 Kokkos kernels for it and compiles them at run time on first use, with the
 compiler, flags and Kokkos that built the library. Consecutive lowered

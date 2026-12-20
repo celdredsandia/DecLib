@@ -69,8 +69,8 @@ Progress (section M):
   and libraries; rank 0 compiles, ranks that do not see its file compile
   their own, and a failure on any rank turns the whole program back to
   node-by-node evaluation with the first failing rank's message; the
-  default comes from the PETSc option `-declib_kernels` (N.6 keeps it
-  `pernode`).
+  default comes from the PETSc option `-declib_kernels` (`pernode` until
+  step 5e, `compiled` since: N.6).
 - 2b: `src/ir/group.*` (groups, halo analysis), the group kernels in
   `emit.*` and `compile.*` (kernel interface version 3: several outputs,
   the global element counts, the row tile), the storage of the composed
@@ -704,7 +704,9 @@ Progress (section M):
   stencils are rebuilt on the host at every graph build). Per application
   compiled is slower only for the cached WENO5 ratio and the derivatives of
   reduction-scaled graphs (step 6). The benchmark also gains the TRiSK
-  shallow-water tendency. Decision: see N.6.
+  shallow-water tendency. Decision (Chris, 2026-12-20): compiled by
+  default, see N.6; CTest pins node-by-node evaluation for the C++ suites
+  and pytest with `PETSC_OPTIONS=-declib_kernels pernode`.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.
@@ -1643,7 +1645,11 @@ words are quoted where they add to the option that was suggested.
 6. **When compiled evaluation becomes the default.** Opt in first
    (`ComposedOptions`, the PETSc option), default per operator kind once
    its equivalence tests pass; the switch of the global default is decided
-   at the end of step 5.
+   at the end of step 5. Decided by Chris on 2026-12-20, after the
+   measurements of 5e (`results-step5e-n6.txt`): compiled evaluation is
+   the global default (`-declib_kernels pernode` turns it off for a run;
+   the test suites set it, so only the tests that ask for compiled
+   evaluation compile).
 7. **Equivalence standard.** Compiled results agree with node-by-node
    results to round-off, not bit for bit; no reassociation, fast-math or
    contraction beyond the compiler's defaults; a relative tolerance of

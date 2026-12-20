@@ -200,8 +200,9 @@ are graph nodes (`TriskWallClosure::wall_bernoulli_node`,
 node: lowering them means statements on the outside cells (one site per
 wall, a few reads each), left for the step 8 audit.
 5e, third part: the N.6 measurements (`derivative_benchmark -part startup`,
-`tools/studies/stencil-dsl/results-step5e-n6.txt`); the switch of the
-default evaluation waits for the decision. Found there: the TRiSK
+`tools/studies/stencil-dsl/results-step5e-n6.txt`); compiled evaluation
+is the default since (Chris's decision; the test suites pin node by node
+with `PETSC_OPTIONS=-declib_kernels pernode`). Found there: the TRiSK
 operators rebuild their matrix stencils on the host at every graph build
 (100 to 250 ms; cache them with the operator), and the WENO5 ratio and
 the derivatives of reduction-scaled graphs are slower compiled than node

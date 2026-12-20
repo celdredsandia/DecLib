@@ -297,8 +297,8 @@ Implemented and tested on CPU (OpenMP backend):
   epsilon as a reduction; other nodes stay opaque calls),
   with a
   printed form and a host evaluator that the tests check against the
-  node-by-node evaluation. With `ComposedOptions{Evaluation::Compiled}`
-  (or `-declib_kernels compiled`) a composed operator runs generated
+  node-by-node evaluation. By default (`ComposedOptions{Evaluation::Compiled}`;
+  `-declib_kernels pernode` turns it off) a composed operator runs generated
   Kokkos kernels for its lowered nodes, compiled at run time and cached on
   disk, falling back to node-by-node evaluation with a message when they
   cannot be built; `explain()` shows the program and where its kernels
