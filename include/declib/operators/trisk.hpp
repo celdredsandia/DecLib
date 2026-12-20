@@ -1033,6 +1033,46 @@ public:
     /// @brief As above, returning a new form of wall_circulation_space().
     [[nodiscard]] Form wall_circulation_tendency(const Form& B, const Form& q, const Form& F, const Form& q_in) const;
 
+    /**
+     * @brief set_wall_bernoulli() as a graph node:
+     *        \f$(Q\tilde F, B) \mapsto B\f$ with the wall values
+     *        \f$B_w\f$ as its natural data.
+     *
+     * Inputs: \f$Q\tilde F\f$ (straight 1-form) and \f$B\f$ (straight
+     * 0-form); the result is \f$B\f$ with \f$B_w = B_c - (Q\tilde F)_e / s_e\f$
+     * on each closed wall (\f$c\f$ the cell inside, \f$e\f$ the
+     * wall-crossing edge, \f$s_e\f$ the coefficient of \f$B_w\f$ in
+     * \f$(dB)_e\f$), so \f$(Q\tilde F + dB)_e = 0\f$ there, and the data
+     * of \f$B\f$ on the open walls. Linear in both inputs together, with
+     * exact derivatives whose transposes carry the data parts.
+     */
+    [[nodiscard]] NaryPtr wall_bernoulli_node() const;
+    /**
+     * @brief set_radiation_bernoulli() as a graph node:
+     *        \f$(\tilde F, B) \mapsto B\f$ with
+     *        \f$B_w = g H + F^{out}_w / \lambda_w\f$ on the open walls.
+     *
+     * Inputs: the flux (twisted 1-form) and \f$B\f$ (straight 0-form),
+     * whose other data are kept. Affine, with exact derivatives.
+     * @throws TypeError unless @p gravity and @p depth are positive.
+     */
+    [[nodiscard]] NaryPtr radiation_bernoulli_node(Real gravity, Real depth) const;
+    /**
+     * @brief wall_circulation_tendency() as a graph node: the velocity
+     *        tendency with \f$\partial_t u_b\f$ as its natural data.
+     *
+     * Inputs: the velocity tendency \f$u_t\f$ (straight 1-form, usually
+     * \f$-(Q\tilde F + dB)\f$, whose owned values the result keeps and
+     * whose natural data it replaces) and \f$B\f$ (straight 0-form, whose
+     * wall values it reads); with open faces also \f$\tilde q\f$,
+     * \f$\tilde F\f$ and \f$\tilde q_{in}\f$ (twisted 0-form, twisted
+     * 1-form, twisted 0-form), for the PV flux of the open edges. Exact
+     * derivatives in \f$u_t\f$, \f$B\f$, \f$\tilde q\f$ and
+     * \f$\tilde q_{in}\f$; in \f$\tilde F\f$ the derivative of the
+     * active branch (the upwind side is picked by the sign of the flux).
+     */
+    [[nodiscard]] NaryPtr circulation_tendency_node() const;
+
 private:
     explicit TriskWallClosure(std::shared_ptr<const detail::TriskWallClosureCore> core);
     std::shared_ptr<const detail::TriskWallClosureCore> core_;
@@ -1138,6 +1178,29 @@ public:
      *         @p depth are positive.
      */
     void set_radiation_flux(const Form& B, const Form& q, Real gravity, Real depth, Form& F) const;
+    /**
+     * @brief set_open_pv() as a graph node: \f$(\tilde F, \tilde q_{in},
+     *        \tilde q) \mapsto \tilde q\f$ with the boundary data of the
+     *        open wall edges.
+     *
+     * Inputs: the flux (twisted 1-form, whose slot data pick the side),
+     * the inflow potential vorticity and \f$\tilde q\f$ (twisted
+     * 0-forms). Exact derivatives in \f$\tilde q_{in}\f$ and
+     * \f$\tilde q\f$; in \f$\tilde F\f$ the derivative of the active
+     * branch (zero).
+     */
+    [[nodiscard]] NaryPtr open_pv_node() const;
+    /**
+     * @brief set_radiation_flux() as a graph node: \f$(B, \tilde q,
+     *        \tilde F) \mapsto \tilde F\f$ with the slot fluxes
+     *        \f$F_b = \lambda_b (B^*_b - g H)\f$ as its natural data.
+     *
+     * Inputs: \f$B\f$ (straight 0-form), \f$\tilde q\f$ (twisted
+     * 0-form, whose boundary data \f$B^*\f$ reads) and \f$\tilde F\f$
+     * (twisted 1-form). Exact first and second derivatives.
+     * @throws TypeError unless @p gravity and @p depth are positive.
+     */
+    [[nodiscard]] NaryPtr radiation_flux_node(Real gravity, Real depth) const;
     /// @brief \f$\sum_b F_b\f$, the outward slot fluxes of @p F (collective).
     [[nodiscard]] Real outward_flux(const Form& F) const;
     /// @brief \f$\sum_b B^*_b F_b\f$ (collective).

@@ -170,8 +170,9 @@ Implemented and tested on CPU (OpenMP backend):
   port data and the PV flux of the open edges; boundary flux slots and
   `TriskOpenBoundary` with `straight_on_primal`; energy-stable
   Flather-type radiation conditions; mass, energy and circulation change
-  only by boundary fluxes, PV compatibility exact), and a shallow water
-  example.
+  only by boundary fluxes, PV compatibility exact), the closures as graph
+  nodes (exact or piecewise derivatives with data parts), and a shallow
+  water example.
 - The extrusion interior product of Mullen et al. (2011) with centered
   (order 2, 4 or 6, bilinear), upwind, WENO3 and WENO5 reconstructions, a WENO family configured by
   `ReconstructionOptions` (order 3, 5 or 7; Z (default), Jiang–Shu and Z+ weights,

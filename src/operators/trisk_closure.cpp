@@ -1,8 +1,10 @@
 // The depth upwinding of the TRiSK mass flux (MassFluxRatio) and the wall
 // closure of twisted_on_primal (TriskWallClosure).
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -15,9 +17,11 @@
 #include "declib/operators/trisk.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "detail/petsc.hpp"
+#include "operators/data_sites.hpp"
 #include "operators/node_helpers.hpp"
 #include "detail/spaces.hpp"
 #include "forms/boundary_writer.hpp"
+#include "stag/boundary.hpp"
 #include "stag/measure_reader.hpp"
 #include "stag/stencil.hpp"
 #include "stag/trisk.hpp"
@@ -34,6 +38,70 @@ namespace detail {
 using namespace trisk;
 
 namespace {
+
+// The local indices of the cells outside the domain that this rank owns
+// (one copy of each), in a ghosted local vector of dm.
+std::vector<int> owned_outside(DM dm)
+{
+    Vec ones, mark;
+    DECLIB_PETSC(DMGetLocalVector(dm, &ones));
+    DECLIB_PETSC(DMGetLocalVector(dm, &mark));
+    DECLIB_PETSC(VecSet(ones, 1));
+    DECLIB_PETSC(VecSet(mark, 0));
+    stag::detail::outside_canonical(dm, mark, ones);
+    std::vector<int> out;
+    PetscInt n = 0;
+    const PetscScalar* a;
+    DECLIB_PETSC(VecGetLocalSize(mark, &n));
+    DECLIB_PETSC(VecGetArrayRead(mark, &a));
+    for (PetscInt i = 0; i < n; ++i)
+        if (PetscRealPart(a[i]) > 0.5) out.push_back(static_cast<int>(i));
+    DECLIB_PETSC(VecRestoreArrayRead(mark, &a));
+    DECLIB_PETSC(DMRestoreLocalVector(dm, &mark));
+    DECLIB_PETSC(DMRestoreLocalVector(dm, &ones));
+    return out;
+}
+
+// The global number (plus one) of every point of a ghosted local vector of
+// dm, zero outside the domain.
+std::vector<Real> local_ids(DM dm)
+{
+    Vec g, loc;
+    DECLIB_PETSC(DMGetGlobalVector(dm, &g));
+    DECLIB_PETSC(DMGetLocalVector(dm, &loc));
+    PetscInt lo = 0, hi = 0;
+    DECLIB_PETSC(VecGetOwnershipRange(g, &lo, &hi));
+    PetscScalar* a;
+    DECLIB_PETSC(VecGetArray(g, &a));
+    for (PetscInt i = lo; i < hi; ++i) a[i - lo] = static_cast<Real>(i + 1);
+    DECLIB_PETSC(VecRestoreArray(g, &a));
+    DECLIB_PETSC(VecSet(loc, 0));
+    DECLIB_PETSC(DMGlobalToLocal(dm, g, INSERT_VALUES, loc));
+    PetscInt n = 0;
+    const PetscScalar* r;
+    DECLIB_PETSC(VecGetLocalSize(loc, &n));
+    DECLIB_PETSC(VecGetArrayRead(loc, &r));
+    std::vector<Real> out(static_cast<std::size_t>(n));
+    for (PetscInt i = 0; i < n; ++i) out[static_cast<std::size_t>(i)] = PetscRealPart(r[i]);
+    DECLIB_PETSC(VecRestoreArrayRead(loc, &r));
+    DECLIB_PETSC(DMRestoreLocalVector(dm, &loc));
+    DECLIB_PETSC(DMRestoreGlobalVector(dm, &g));
+    return out;
+}
+
+// Whether a probe pair (a = coefficient times a point's number, b = the
+// coefficient) names one point: b nonzero and a / b a whole number.
+bool decoded(Real a, Real b)
+{
+    if (b == 0) {
+        if (a != 0) throw Error("TriskWallClosure: probe of the closure data failed (internal error)");
+        return false;
+    }
+    const Real id = a / b;
+    if (std::abs(id - std::round(id)) > 1e-6 * std::max(Real(1), std::abs(id)) || std::round(id) < 1)
+        throw Error("TriskWallClosure: probe of the closure data failed (internal error)");
+    return true;
+}
 
 void require_form(const Form& f, const FormType& want, const std::string& who, const char* what)
 {
@@ -560,6 +628,11 @@ public:
                     // The wall-edge midpoint: the dual vertex just outside the wall.
                     const Cell b = A == 1u ? Cell{3u, i, j == 0 ? -1 : g.N(1)} : Cell{3u, i == 0 ? -1 : g.N(0), j};
                     Wall w{s1lay.index(i, j, 0, slot), s0lay.index(b.i, b.j, 0, bslot), 0};
+                    // The cell inside, the other end of the wall-crossing edge.
+                    const Cell c = A == 1u ? Cell{3u, i, j == 0 ? 0 : g.N(1) - 1} : Cell{3u, i == 0 ? 0 : g.N(0) - 1, j};
+                    w.inner = s0lay.index(c.i, c.j, 0, bslot);
+                    w.bi = b.i;
+                    w.bj = b.j;
                     if (faces.edge(g, e)) {
                         w.open = true;
                         w.flux = t1lay.index(i, j, 0, tslot);
@@ -578,6 +651,10 @@ public:
                 }
         }
         any_open_ = faces.any();
+        for (int a = 0; a < 2; ++a) {
+            N_[a] = g.N(a);
+            periodic_[a] = g.periodic(a);
+        }
         // The coefficient of each wall value in dB on its wall-crossing edge.
         Form one = s0_->zeros();
         write_walls(one, std::vector<Real>(walls_.size(), 1), false);
@@ -663,6 +740,13 @@ public:
         ub_t.scale(-1);
     }
 
+    Form core_tendency(const Form& B) const
+    {
+        Form out = bs1_->zeros();
+        wall_circulation_tendency(B, out);
+        return out;
+    }
+
     // ub_t -= the PV flux of the open edges: each sends - q_w F_out / 2 into
     // the vorticity of the dual cells of its two end vertices.
     void add_open_circulation(const Form& q, const Form& F, const Form& q_in, Form& ub_t) const
@@ -680,7 +764,13 @@ public:
         }
         Form p = t0_->zeros();
         P.add_to(p.global_vec());
-        // Divide by the coefficient of u_b in the vorticity (zero off the boundary).
+        add_vertex_values(p, ub_t);
+    }
+
+    // ub_t += the trace of p divided by the coefficient of u_b in the
+    // vorticity of each boundary vertex (zero off the boundary).
+    void add_vertex_values(Form& p, Form& ub_t) const
+    {
         {
             PetscScalar* pa;
             const PetscScalar* ia;
@@ -696,11 +786,257 @@ public:
         DECLIB_PETSC(VecAXPY(ub_t.global_vec(), 1, trace.global_vec()));
     }
 
+    // ---- graph nodes (data_sites.hpp): the closure's natural data as sites.
+
+    // (QF, B) -> B with B_w on every wall: B_c - QF_e / sign on the closed
+    // wall-crossing edges, the data of B on the open ones.
+    std::shared_ptr<const DataSiteSpec> bernoulli_spec() const
+    {
+        auto spec = std::make_shared<DataSiteSpec>();
+        spec->name = "TriskWallClosure wall Bernoulli";
+        spec->inputs = {s1_, s0_};
+        spec->range = s0_;
+        spec->base = 1;
+        spec->keep_data = false;
+        spec->reads_data = {false, any_open_};
+        for (const Wall& w : walls_) {
+            DataSite site;
+            site.index = w.point;
+            SitePart part;
+            if (w.open)
+                part.terms.push_back(SiteTerm{1, SiteRead{1, w.point}, {}});
+            else {
+                part.terms.push_back(SiteTerm{1, SiteRead{1, w.inner}, {}});
+                part.terms.push_back(SiteTerm{-1 / w.sign, SiteRead{0, w.edge}, {}});
+            }
+            site.parts.push_back(std::move(part));
+            spec->sites.push_back(std::move(site));
+        }
+        return spec;
+    }
+
+    // (F, B) -> B with the radiation values g H + F_out / lambda on the open walls.
+    std::shared_ptr<const DataSiteSpec> radiation_spec(Real gravity, Real depth) const
+    {
+        auto spec = std::make_shared<DataSiteSpec>();
+        spec->name = "TriskWallClosure radiation Bernoulli";
+        spec->inputs = {t1_, s0_};
+        spec->range = s0_;
+        spec->base = 1;
+        spec->keep_data = true;
+        spec->reads_data = {false, false};
+        const Real c = std::sqrt(gravity * depth);
+        for (const Wall& w : walls_) {
+            if (!w.open) continue;
+            DataSite site;
+            site.index = w.point;
+            site.constant = gravity * depth;
+            const Real lam = w.length * c / gravity;
+            SitePart part;
+            part.terms.push_back(SiteTerm{w.outward / lam, SiteRead{0, w.flux}, {}});
+            site.parts.push_back(std::move(part));
+            spec->sites.push_back(std::move(site));
+        }
+        return spec;
+    }
+
+    // B (and q, F, q_in with open faces) -> the straight 1-form with zero
+    // owned values and the wall circulation tendency as its natural data.
+    // Each datum's dependence on the wall values (and the open edges' PV
+    // flux on the boundary vertices) is read off wall_circulation_tendency()
+    // by probing: the values of one colour of midpoints at a time, once as
+    // their numbers and once as ones.
+    std::shared_ptr<const DataSiteSpec> tendency_spec() const
+    {
+        auto spec = std::make_shared<DataSiteSpec>();
+        spec->name = any_open_ ? "TriskWallClosure circulation tendency (open faces)"
+                               : "TriskWallClosure circulation tendency";
+        // Input 0 is the velocity tendency, whose owned values the result keeps.
+        spec->range = s1_;
+        spec->base = 0;
+        spec->keep_data = false;
+        if (any_open_) {
+            spec->inputs = {s1_, s0_, t0_, t1_, t0_};
+            spec->reads_data = {false, true, false, false, false};
+        } else {
+            spec->inputs = {s1_, s0_};
+            spec->reads_data = {false, true};
+        }
+        DM dm1 = s1_->dm(), dm0 = s0_->dm();
+        const std::vector<int> sites = owned_outside(dm1);
+        std::vector<std::vector<SitePart>> parts(sites.size());
+        std::vector<SitePart> closed(sites.size());
+        // The midpoints' numbers and where this rank holds them.
+        PetscInt n = static_cast<PetscInt>(walls_.size()), first = 0;
+        DECLIB_PETSC(MPI_Exscan(&n, &first, 1, MPIU_INT, MPI_SUM, PetscObjectComm(reinterpret_cast<PetscObject>(dm0))));
+        int rank = 0;
+        DECLIB_PETSC(MPI_Comm_rank(PetscObjectComm(reinterpret_cast<PetscObject>(dm0)), &rank));
+        if (rank == 0) first = 0;
+        std::map<long, int> point_of;
+        {
+            Vec loc;
+            DECLIB_PETSC(DMGetLocalVector(dm0, &loc));
+            DECLIB_PETSC(VecSet(loc, 0));
+            PetscScalar* a;
+            DECLIB_PETSC(VecGetArray(loc, &a));
+            for (std::size_t k = 0; k < walls_.size(); ++k) a[walls_[k].point] = static_cast<Real>(first + k + 1);
+            DECLIB_PETSC(VecRestoreArray(loc, &a));
+            stag::detail::exchange_boundary_ghosts(dm0, loc);
+            const PetscScalar* r;
+            PetscInt m = 0;
+            DECLIB_PETSC(VecGetLocalSize(loc, &m));
+            DECLIB_PETSC(VecGetArrayRead(loc, &r));
+            for (PetscInt i = 0; i < m; ++i) {
+                const long id = std::lround(PetscRealPart(r[i]));
+                if (id > 0 && PetscRealPart(r[i]) == static_cast<Real>(id)) point_of.emplace(id, static_cast<int>(i));
+            }
+            DECLIB_PETSC(VecRestoreArrayRead(loc, &r));
+            DECLIB_PETSC(DMRestoreLocalVector(dm0, &loc));
+        }
+        // The response of the data of a straight 1-form to wall values v of the midpoints of colour c.
+        const auto respond = [&](const std::vector<Real>& v) {
+            Form B = s0_->zeros();
+            write_walls(B, v, false);
+            Form y = s1_->zeros();
+            y.set_boundary_values(core_tendency(B));
+            std::vector<Real> out(sites.size());
+            const PetscScalar* r;
+            Vec loc = y.local_vec();
+            DECLIB_PETSC(VecGetArrayRead(loc, &r));
+            for (std::size_t k = 0; k < sites.size(); ++k) out[k] = PetscRealPart(r[sites[k]]);
+            DECLIB_PETSC(VecRestoreArrayRead(loc, &r));
+            return out;
+        };
+        int colours = 0;
+        for (const Wall& w : walls_) colours = std::max(colours, colour(w) + 1);
+        int all = 0;
+        DECLIB_PETSC(MPI_Allreduce(&colours, &all, 1, MPI_INT, MPI_MAX, PetscObjectComm(reinterpret_cast<PetscObject>(dm0))));
+        for (int c = 0; c < all; ++c) {
+            std::vector<Real> ids(walls_.size(), 0), ones(walls_.size(), 0);
+            for (std::size_t k = 0; k < walls_.size(); ++k)
+                if (colour(walls_[k]) == c) {
+                    ids[k] = static_cast<Real>(first + k + 1);
+                    ones[k] = 1;
+                }
+            const std::vector<Real> a = respond(ids), b = respond(ones);
+            for (std::size_t k = 0; k < sites.size(); ++k)
+                if (decoded(a[k], b[k])) {
+                    const auto it = point_of.find(std::lround(a[k] / b[k]));
+                    if (it == point_of.end())
+                        throw Error("TriskWallClosure: wall value beyond the ghost layers (internal error)");
+                    closed[k].terms.push_back(SiteTerm{b[k], SiteRead{1, it->second}, {}});
+                }
+        }
+        for (std::size_t k = 0; k < sites.size(); ++k)
+            if (!closed[k].terms.empty()) parts[k].push_back(std::move(closed[k]));
+        if (any_open_) add_open_parts(sites, parts);
+        for (std::size_t k = 0; k < sites.size(); ++k) {
+            if (parts[k].empty()) continue;
+            DataSite site;
+            site.index = sites[k];
+            site.parts = std::move(parts[k]);
+            spec->sites.push_back(std::move(site));
+        }
+        return spec;
+    }
+
+    // The PV flux of the open edges: each sends -q_w F_out / 2 into the
+    // vorticity of its two end vertices (q_w the mean of the ends, of q_in
+    // where the flux enters), which the tendency reads through the boundary
+    // vertex of each datum (probed: the vertices' numbers, then ones).
+    void add_open_parts(const std::vector<int>& sites, std::vector<std::vector<SitePart>>& parts) const
+    {
+        DM dt0 = t0_->dm(), dt1 = t1_->dm();
+        const std::vector<Real> vid = local_ids(dt0), fid = local_ids(dt1);
+        const auto respond = [&](bool ids) {
+            Form p = t0_->zeros();
+            PetscInt lo = 0, hi = 0;
+            DECLIB_PETSC(VecGetOwnershipRange(p.global_vec(), &lo, &hi));
+            PetscScalar* a;
+            DECLIB_PETSC(VecGetArray(p.global_vec(), &a));
+            for (PetscInt i = lo; i < hi; ++i) a[i - lo] = ids ? static_cast<Real>(i + 1) : Real(1);
+            DECLIB_PETSC(VecRestoreArray(p.global_vec(), &a));
+            Form ub = bs1_->zeros();
+            add_vertex_values(p, ub);
+            Form y = s1_->zeros();
+            y.set_boundary_values(ub);
+            std::vector<Real> out(sites.size());
+            const PetscScalar* r;
+            Vec loc = y.local_vec();
+            DECLIB_PETSC(VecGetArrayRead(loc, &r));
+            for (std::size_t k = 0; k < sites.size(); ++k) out[k] = PetscRealPart(r[sites[k]]);
+            DECLIB_PETSC(VecRestoreArrayRead(loc, &r));
+            return out;
+        };
+        const std::vector<Real> a = respond(true), b = respond(false);
+        // The open edges this rank sees (owned and one layer of ghosts), once each.
+        const TriskGrid g(*s1_, false, "TriskWallClosure");
+        const OpenFaces faces(g, open_, "TriskWallClosure");
+        const auto t1lay = stag::detail::local_layout(dt1);
+        const auto t0lay = stag::detail::local_layout(dt0);
+        const auto t1slots = stag::detail::slots_of(dt1, 2);
+        const auto t0slots = stag::detail::slots_of(dt0, 2);
+        const int vslot = t0slots.s[stag::detail::stratum_index(0u, 2)][0];
+        PetscInt gx = 0, gy = 0, gz = 0, gm = 0, gn = 0, gp = 0;
+        DECLIB_PETSC(DMStagGetGhostCorners(dt0, &gx, &gy, &gz, &gm, &gn, &gp));
+        PetscBool last[3] = {PETSC_FALSE, PETSC_FALSE, PETSC_FALSE};
+        DECLIB_PETSC(DMStagGetIsLastRank(dt0, &last[0], &last[1], &last[2]));
+        const PetscInt top[2] = {gx + gm + (last[0] && !periodic_[0] ? 1 : 0), gy + gn + (last[1] && !periodic_[1] ? 1 : 0)};
+        const auto local = [&](int i, int j) { return i >= gx && i < top[0] && j >= gy && j < top[1]; };
+        struct Open {
+            int flux, outward;
+            std::array<int, 2> ends;
+            std::array<long, 2> end_ids;
+        };
+        std::map<long, Open> edges;
+        for (unsigned A = 1; A <= 2; ++A) {
+            const int tslot = t1slots.s[stag::detail::stratum_index(A, 2)][0];
+            for (int j = static_cast<int>(gy); j < top[1]; ++j)
+                for (int i = static_cast<int>(gx); i < top[0]; ++i) {
+                    // Domain edges only along the bounded axes.
+                    if (!periodic_[0] && (i < 0 || i > N_[0] - (A == 1u ? 1 : 0))) continue;
+                    if (!periodic_[1] && (j < 0 || j > N_[1] - (A == 2u ? 1 : 0))) continue;
+                    const Cell e{A, i, j};
+                    if (!g.wall_edge(e) || !faces.edge(g, e)) continue;
+                    const auto ends = edge_vertices(e);
+                    if (!local(ends[0].i, ends[0].j) || !local(ends[1].i, ends[1].j)) continue;
+                    Open o{};
+                    o.flux = t1lay.index(i, j, 0, tslot);
+                    const auto cells = edge_cells(e);
+                    const Cell& c = g.present(cells[0]) ? cells[0] : cells[1];
+                    o.outward = primal_incidence(c, e);
+                    for (int k = 0; k < 2; ++k) {
+                        const auto ku = static_cast<std::size_t>(k);
+                        o.ends[ku] = t0lay.index(ends[ku].i, ends[ku].j, 0, vslot);
+                        o.end_ids[ku] = std::lround(vid[static_cast<std::size_t>(o.ends[ku])]);
+                    }
+                    edges.emplace(std::lround(fid[static_cast<std::size_t>(o.flux)]), o);
+                }
+        }
+        for (std::size_t k = 0; k < sites.size(); ++k) {
+            if (!decoded(a[k], b[k])) continue;
+            const long v = std::lround(a[k] / b[k]);
+            for (const auto& [id, o] : edges) {
+                if (o.end_ids[0] != v && o.end_ids[1] != v) continue;
+                SitePart part;
+                part.cond.push_back(SiteTerm{static_cast<Real>(o.outward), SiteRead{3, o.flux}, {}});
+                for (int end : o.ends) {
+                    const Real coef = b[k] * Real(-0.25) * o.outward;
+                    part.terms.push_back(SiteTerm{coef, SiteRead{3, o.flux}, SiteRead{2, end}});
+                    part.alt.push_back(SiteTerm{coef, SiteRead{3, o.flux}, SiteRead{4, end}});
+                }
+                parts[k].push_back(std::move(part));
+            }
+        }
+    }
+
 private:
     struct Wall {
         int edge = 0;  // wall-crossing edge, straight 1-form local index
         int point = 0; // wall-edge midpoint, straight 0-form local index
         Real sign = 0;
+        int inner = 0;      // the cell inside (straight 0-form local index)
+        int bi = 0, bj = 0; // the midpoint's cell
         bool open = false;
         int flux = 0;                // open: the flux, twisted 1-form local index
         int outward = 0;             // open: the sign of the outward flux
@@ -721,7 +1057,19 @@ private:
         FormBoundaryWriter::mark(f);
     }
 
+    // A colour per midpoint such that two midpoints at most one cell apart differ.
+    [[nodiscard]] int colour(const Wall& w) const
+    {
+        const auto c = [&](int i, int a) {
+            if (periodic_[a] && i == N_[a] - 1 && N_[a] % 3 == 1) return 3;
+            return ((i % 3) + 3) % 3;
+        };
+        return c(w.bi, 0) + 4 * c(w.bj, 1);
+    }
+
     SpacePtr s1_, s0_, t0_, t1_, bs1_;
+    std::array<int, 2> N_{};
+    std::array<bool, 2> periodic_{};
     std::vector<BoundaryRegion> open_;
     OpPtr d0_;
     std::shared_ptr<const BoundaryExteriorDerivative> dbd_;
@@ -1105,6 +1453,20 @@ void TriskWallClosure::wall_circulation_tendency(const Form& B, const Form& q, c
     require_closure_form(F, core_->t1(), "the flux");
     wall_circulation_tendency(B, ub_t);
     core_->add_open_circulation(q, F, q_in, ub_t);
+}
+
+NaryPtr TriskWallClosure::wall_bernoulli_node() const { return detail::data_site_node(core_->bernoulli_spec()); }
+
+NaryPtr TriskWallClosure::radiation_bernoulli_node(Real gravity, Real depth) const
+{
+    if (!(gravity > 0) || !(depth > 0))
+        throw TypeError("TriskWallClosure::radiation_bernoulli_node: needs a positive gravity and external depth");
+    return detail::data_site_node(core_->radiation_spec(gravity, depth));
+}
+
+NaryPtr TriskWallClosure::circulation_tendency_node() const
+{
+    return detail::data_site_node(core_->tendency_spec());
 }
 
 Form TriskWallClosure::wall_circulation_tendency(const Form& B, const Form& q, const Form& F, const Form& q_in) const

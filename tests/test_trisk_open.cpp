@@ -647,3 +647,256 @@ TEST(TriskOpenStraight, Validation)
     // B* = 0 and g = H = 1: F_b = -lambda g H = -|b|, and the slots of the face add up to its length 1.
     EXPECT_NEAR(ob->outward_flux(F), -1.0, 1e-12);
 }
+
+// ------------------------------------------------------------ closures as graph nodes
+
+namespace {
+
+// The owned values and the data of two forms, compared.
+Real full_diff(const Form& a, const Form& b)
+{
+    Form d = a.copy();
+    d.axpy(-1, b);
+    d.add_data(-1, b);
+    return std::max(d.norm_max(), std::sqrt(std::abs(PetscRealPart(d.data_dot(d)))));
+}
+
+// The pairing of a form with a covector, data included.
+Real full_dot(const Form& a, const Form& w) { return test::dot(a, w) + PetscRealPart(a.data_dot(w)); }
+
+// A random form, with random natural data where its space has them (dual-hosted forms).
+Form with_data(const SpacePtr& V)
+{
+    Form f = test::random_form(V);
+    if (V->cells().complex == Complex::Dual && V->type().degree < V->manifold().dimension())
+        f.set_boundary_values(test::random_form(V->boundary_space()));
+    return f;
+}
+
+Form shifted(const Form& x, Real h, const Form& v)
+{
+    Form p = x.copy();
+    p.axpy(h, v);
+    p.add_data(h, v);
+    return p;
+}
+
+Form node_value(const NaryOperator& N, const std::vector<const Form*>& x)
+{
+    Form y = N.range()->zeros();
+    N.apply(x, y);
+    return y;
+}
+
+// A node of degree at most two in its inputs (data included): every
+// derivative against central differences (exact up to round-off), its
+// transpose with the data parts, and every second derivative and its
+// transpose.
+void check_data_node(const NaryOperator& N, const std::vector<const Form*>& x, const std::string& what)
+{
+    const Real h = 1e-6;
+    const int n = N.num_inputs();
+    for (int k = 0; k < n; ++k) {
+        SCOPED_TRACE(what + ", input " + std::to_string(k));
+        const auto ku = static_cast<std::size_t>(k);
+        const Form v = with_data(N.input(k)), w = with_data(N.range());
+        const OpPtr J = N.piecewise_derivative(k, x);
+        const Form jv = (*J)(v);
+        const Form p = shifted(*x[ku], h, v), m = shifted(*x[ku], -h, v);
+        std::vector<const Form*> xp = x, xm = x;
+        xp[ku] = &p;
+        xm[ku] = &m;
+        Form fd = node_value(N, xp);
+        const Form ym = node_value(N, xm);
+        fd.axpy(-1, ym);
+        fd.add_data(-1, ym);
+        fd.scale(1 / (2 * h));
+        fd.scale_data(1 / (2 * h));
+        const Real scale = std::max<Real>(1, std::sqrt(std::abs(full_dot(jv, jv))));
+        EXPECT_LT(full_diff(fd, jv), 1e-7 * scale) << "derivative";
+        Form jt = N.input(k)->zeros();
+        J->apply_transpose(w, jt);
+        EXPECT_NEAR(full_dot(jv, w), full_dot(v, jt), 1e-11 * scale * std::max<Real>(1, std::sqrt(full_dot(w, w))))
+            << "transpose";
+        for (int t = 0; t < n; ++t) {
+            SCOPED_TRACE("second derivative in " + std::to_string(t));
+            ASSERT_TRUE(N.has_second_derivative(k, t));
+            const Form u = with_data(N.input(t));
+            Form y = N.range()->zeros();
+            N.apply_second_derivative(k, t, x, v, u, y);
+            Form d2 = (*N.piecewise_derivative(t, xp))(u);
+            const Form d2m = (*N.piecewise_derivative(t, xm))(u);
+            d2.axpy(-1, d2m);
+            d2.add_data(-1, d2m);
+            d2.scale(1 / (2 * h));
+            d2.scale_data(1 / (2 * h));
+            EXPECT_LT(full_diff(d2, y), 1e-7 * std::max<Real>(1, std::sqrt(std::abs(full_dot(y, y)))));
+            Form z = N.input(t)->zeros();
+            N.apply_second_derivative_transpose(k, t, x, v, w, z);
+            EXPECT_NEAR(full_dot(y, w), full_dot(u, z), 1e-11 * std::max<Real>(1, std::sqrt(std::abs(full_dot(y, y)))) *
+                                                            std::max<Real>(1, std::sqrt(full_dot(w, w))))
+                << "second-order adjoint";
+        }
+    }
+}
+
+// The dot-product test of the derivative graphs of G at x with the data
+// parts in the pairing: <DG v, w> against <v, DG^T w>, relative.
+Real graph_adjoint(const ComposedOperator& G, const std::vector<Form>& x, const std::vector<Form>& v,
+                   const std::vector<Form>& w)
+{
+    const ComposedPtr T = G.tangent_operator({}, Linearization::Piecewise);
+    const ComposedPtr A = G.adjoint_operator({}, Linearization::Piecewise);
+    std::vector<Form> tv, atw;
+    for (std::size_t j = 0; j < w.size(); ++j) tv.push_back(w[j].space_ptr()->zeros());
+    for (std::size_t j = 0; j < v.size(); ++j) atw.push_back(v[j].space_ptr()->zeros());
+    std::vector<const Form*> in;
+    std::vector<Form*> out;
+    for (const Form& f : x) in.push_back(&f);
+    for (const Form& f : v) in.push_back(&f);
+    for (Form& f : tv) out.push_back(&f);
+    T->apply(in, out);
+    in.clear();
+    out.clear();
+    for (const Form& f : x) in.push_back(&f);
+    for (const Form& f : w) in.push_back(&f);
+    for (Form& f : atw) out.push_back(&f);
+    A->apply(in, out);
+    Real a = 0, b = 0, sa = 0, sb = 0;
+    for (std::size_t j = 0; j < w.size(); ++j) {
+        a += full_dot(tv[j], w[j]);
+        sa += std::abs(full_dot(tv[j], tv[j])) * std::abs(full_dot(w[j], w[j]));
+    }
+    for (std::size_t j = 0; j < v.size(); ++j) {
+        b += full_dot(v[j], atw[j]);
+        sb += std::abs(full_dot(v[j], v[j])) * std::abs(full_dot(atw[j], atw[j]));
+    }
+    return std::abs(a - b) / std::max<Real>(1e-300, std::sqrt(sa) + std::sqrt(sb));
+}
+
+} // namespace
+
+TEST(TriskClosureNodes, WallClosureNodesMatchTheClosure)
+{
+    // TriskWallClosure's nodes (twisted_on_primal): the values (owned and
+    // natural data) of set_wall_bernoulli(), set_radiation_bernoulli() and
+    // wall_circulation_tendency() (with the open edges' PV flux), and their
+    // derivatives, transposes and second derivatives.
+    for (const auto& c : cases()) {
+        SCOPED_TRACE(c.label);
+        const DiscreteManifold& M = *c.M;
+        const SpacePtr S0 = M.space(0, Orientation::Straight), S1 = M.space(1, Orientation::Straight),
+                       T0 = M.space(0, Orientation::Twisted), T1 = M.space(1, Orientation::Twisted);
+        const auto wc = TriskWallClosure::create(S1, nullptr, c.open);
+        const Form QF = test::random_form(S1), F = test::random_form(T1);
+        const Form q = test::random_form(T0), qin = test::random_form(T0);
+        const Form B = with_data(S0);
+        // The wall values.
+        const auto Nb = wc->wall_bernoulli_node();
+        const Form yb = node_value(*Nb, {&QF, &B});
+        Form want = B.copy();
+        wc->set_wall_bernoulli(QF, want);
+        EXPECT_LT(full_diff(yb, want), 1e-13) << "wall Bernoulli";
+        EXPECT_TRUE(Nb->is_linear());
+        check_data_node(*Nb, {&QF, &B}, "wall Bernoulli");
+        // The radiation values on the open walls.
+        const auto Nr = wc->radiation_bernoulli_node(1.3, 0.8);
+        const Form yr = node_value(*Nr, {&F, &yb});
+        want = yb.copy();
+        wc->set_radiation_bernoulli(F, 1.3, 0.8, want);
+        EXPECT_LT(full_diff(yr, want), 1e-13) << "radiation Bernoulli";
+        check_data_node(*Nr, {&F, &yb}, "radiation Bernoulli");
+        // The circulation tendency, as the data of the velocity tendency (whose own data it replaces).
+        const auto Nt = wc->circulation_tendency_node();
+        const bool open = !c.open.empty();
+        ASSERT_EQ(Nt->num_inputs(), open ? 5 : 2);
+        const Form ut0 = with_data(S1);
+        std::vector<const Form*> xt = {&ut0, &yr};
+        if (open) xt = {&ut0, &yr, &q, &F, &qin};
+        const Form yt = node_value(*Nt, xt);
+        Form tend = ut0.copy();
+        tend.set_boundary_values(open ? wc->wall_circulation_tendency(yr, q, F, qin) : wc->wall_circulation_tendency(yr));
+        EXPECT_LT(full_diff(yt, tend), 1e-12 * std::max<Real>(1, std::sqrt(full_dot(tend, tend)))) << "tendency";
+        EXPECT_GT(PetscRealPart(tend.data_dot(tend)), 1e-6);
+        check_data_node(*Nt, xt, "circulation tendency");
+        // In a graph: dB + QF with the closure's B, plus the circulation tendency as data; on the closed
+        // wall-crossing edges dB + QF vanishes. The derivative graphs carry the data of B.
+        const Expr eQF = Expr::argument(S1, "QF"), eB = Expr::argument(S0, "B"), eF = Expr::argument(T1, "F"),
+                   eq = Expr::argument(T0, "q"), ein = Expr::argument(T0, "q_in");
+        const Expr eBr = (*Nr)({eF, (*Nb)({eQF, eB})});
+        const Expr ut0e = (*ExteriorDerivative::create(S0))(eBr) + eQF;
+        const Expr ut = open ? (*Nt)({ut0e, eBr, eq, eF, ein}) : (*Nt)({ut0e, eBr});
+        const auto G = ComposedOperator::create({ut}, {eQF, eB, eF, eq, ein}, "closure");
+        std::vector<Form> X, V;
+        for (const Form* f : {&QF, &B, &F, &q, &qin}) X.push_back(f->copy());
+        {
+            // The graph's value: d B_r + QF with the circulation tendency of B_r as its data.
+            Form yg0 = S1->zeros();
+            std::vector<const Form*> in;
+            for (const Form& f : X) in.push_back(&f);
+            std::vector<Form*> out{&yg0};
+            G->apply(in, out);
+            Form Bw = B.copy();
+            wc->set_wall_bernoulli(QF, Bw);
+            if (open) wc->set_radiation_bernoulli(F, 1.3, 0.8, Bw);
+            Form wantg = (*ExteriorDerivative::create(S0))(Bw);
+            wantg.axpy(1, QF);
+            wantg.set_boundary_values(open ? wc->wall_circulation_tendency(Bw, q, F, qin) : wc->wall_circulation_tendency(Bw));
+            EXPECT_LT(full_diff(yg0, wantg), 1e-12 * std::max<Real>(1, std::sqrt(full_dot(wantg, wantg)))) << "graph value";
+            EXPECT_GT(PetscRealPart(yg0.data_dot(yg0)), 1e-6) << "graph value carries the data";
+        }
+        for (int j = 0; j < 5; ++j) V.push_back(with_data(G->domain(j)));
+        std::vector<Form> W;
+        W.push_back(with_data(G->range(0)));
+        EXPECT_LT(graph_adjoint(*G, X, V, W), 1e-12) << "graph";
+    }
+    // Closed walls only.
+    const auto box = test::make_box_manifold(2, {12, 12, 1}, {1, 1, 1}, {false, false, true}, m1, 1);
+    const SpacePtr S0 = box->space(0, Orientation::Straight), S1 = box->space(1, Orientation::Straight);
+    const auto wc = TriskWallClosure::create(S1);
+    const Form QF = test::random_form(S1), B = with_data(S0);
+    Form want = B.copy();
+    wc->set_wall_bernoulli(QF, want);
+    EXPECT_LT(full_diff(node_value(*wc->wall_bernoulli_node(), {&QF, &B}), want), 1e-13);
+    const auto Nt = wc->circulation_tendency_node();
+    const Form ut0 = test::random_form(S1);
+    Form tend = ut0.copy();
+    tend.set_boundary_values(wc->wall_circulation_tendency(want));
+    EXPECT_LT(full_diff(node_value(*Nt, {&ut0, &want}), tend), 1e-12);
+    check_data_node(*Nt, {&ut0, &want}, "closed tendency");
+    EXPECT_THROW((void)wc->radiation_bernoulli_node(0, 1), TypeError);
+}
+
+TEST(TriskClosureNodes, OpenBoundaryNodesMatchTheClosure)
+{
+    // TriskOpenBoundary's nodes (straight_on_primal): set_open_pv() and
+    // set_radiation_flux() as graph nodes, their values and derivatives.
+    for (const auto& c : cases2()) {
+        SCOPED_TRACE(c.label);
+        const OpenSwe2 s(c);
+        const Form F = with_data(s.T1), qin = with_data(s.T0), q = with_data(s.T0), B = test::random_form(s.S0);
+        const auto Np = s.ob->open_pv_node();
+        const Form yp = node_value(*Np, {&F, &qin, &q});
+        Form want = q.copy();
+        s.ob->set_open_pv(F, qin, want);
+        EXPECT_LT(full_diff(yp, want), 1e-13) << "open PV";
+        check_data_node(*Np, {&F, &qin, &q}, "open PV");
+        const auto Nf = s.ob->radiation_flux_node(s.g, 0.8);
+        const Form yf = node_value(*Nf, {&B, &yp, &F});
+        want = F.copy();
+        s.ob->set_radiation_flux(B, yp, s.g, 0.8, want);
+        EXPECT_LT(full_diff(yf, want), 1e-13) << "radiation flux";
+        check_data_node(*Nf, {&B, &yp, &F}, "radiation flux");
+        // In a graph: the mass tendency -d F with the radiation slot fluxes, and Q(q) F with the open PV.
+        const Expr eB = Expr::argument(s.S0, "B"), eq = Expr::argument(s.T0, "q"), eF = Expr::argument(s.T1, "F"),
+                   ein = Expr::argument(s.T0, "q_in");
+        const Expr eqd = (*Np)({eF, ein, eq});
+        const Expr eFr = (*Nf)({eB, eqd, eF});
+        const auto G = ComposedOperator::create({-(*s.dt1)(eFr), (*s.Q)(eqd, eFr)}, {eB, eq, eF, ein}, "open");
+        std::vector<Form> X, V, W;
+        for (const Form* f : {&B, &q, &F, &qin}) X.push_back(f->copy());
+        for (int j = 0; j < 4; ++j) V.push_back(with_data(G->domain(j)));
+        for (int j = 0; j < 2; ++j) W.push_back(with_data(G->range(j)));
+        EXPECT_LT(graph_adjoint(*G, X, V, W), 1e-12) << "graph";
+    }
+}

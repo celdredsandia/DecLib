@@ -684,3 +684,80 @@ def test_weight_derivatives_on_block_stencils(stencil):
     assert ip.differentiability(1) == Q.EXACT and ip.differentiability(0) == Q.PIECEWISE
     e = dl.Expr.argument(V, "alpha")
     assert dl.ComposedOperator(ip(dl.Expr.parameter(X), e), [e]).derivative_quality(2) == Q.EXACT
+
+
+def test_trisk_closure_nodes():
+    # The TRiSK closures as graph nodes: the values of set_wall_bernoulli,
+    # set_radiation_bernoulli, wall_circulation_tendency, set_open_pv and
+    # set_radiation_flux, and the derivative graphs of a graph built on them.
+    topo = dl.StagTopology((8, 8), boundary=dl.Boundary.GHOSTED)
+    right = dl.BoundaryRegion.face(0, dl.Side.HIGH)
+    # twisted_on_primal: the wall closure.
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), dl.GridMapping.twisted_on_primal())
+    S0, S1 = M.space(0, dl.Orientation.STRAIGHT), M.space(1, dl.Orientation.STRAIGHT)
+    T0, T1 = M.space(0, dl.Orientation.TWISTED), M.space(1, dl.Orientation.TWISTED)
+    closure = dl.TriskWallClosure(S1, open=[right])
+    QF, B, F = random_form(S1, 1), random_form(S0, 2), random_form(T1, 3)
+    q, qin = random_form(T0, 4), random_form(T0, 5)
+    eQF, eB, eF = dl.Expr.argument(S1, "QF"), dl.Expr.argument(S0, "B"), dl.Expr.argument(T1, "F")
+    eq, ein = dl.Expr.argument(T0, "q"), dl.Expr.argument(T0, "q_in")
+    eBr = closure.radiation_bernoulli_node(eF, closure.wall_bernoulli_node(eQF, eB), 1.3, 0.9)
+    ut = closure.circulation_tendency_node(dl.ExteriorDerivative(S0)(eBr) + eQF, eBr, eq, eF, ein)
+    G = dl.ComposedOperator([eBr, ut], [eQF, eB, eF, eq, ein], "closure")
+    x = dl.MultiForm(G.domain_space)
+    for i, f in enumerate((QF, B, F, q, qin)):
+        x[i] = f
+    y = dl.MultiForm(G.range_space)
+    G.apply(x, y)
+    Bw = B.copy()
+    closure.set_wall_bernoulli(QF, Bw)
+    closure.set_radiation_bernoulli(F, 1.3, 0.9, Bw)
+    d = y[0].copy()
+    d -= Bw
+    assert d.norm("max") < 1e-13
+    want = dl.ExteriorDerivative(S0)(Bw)
+    want += QF
+    want.set_boundary_values(closure.wall_circulation_tendency(Bw, q, F, qin))
+    d = y[1].copy()
+    d -= want
+    assert d.norm("max") < 1e-12
+    assert abs((y[1].data_dot(y[1]) - want.data_dot(want))) < 1e-10 * (1 + want.data_dot(want))
+    assert abs((y[1].data_dot(want) - want.data_dot(want))) < 1e-10 * (1 + want.data_dot(want))
+    v, w = dl.MultiForm(G.domain_space), dl.MultiForm(G.range_space)
+    for i in range(5):
+        v[i] = random_form(G.domains[i], 10 + i)
+    for i in range(2):
+        w[i] = random_form(G.ranges[i], 20 + i)
+    assert dl.check_adjoint(G, x, v, w, kind=dl.Linearization.PIECEWISE) < 1e-12
+    with pytest.raises(TypeError):
+        closure.circulation_tendency_node(eQF, eB, eq)
+    # straight_on_primal: the open boundary.
+    M2 = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), dl.GridMapping.straight_on_primal())
+    S0, T0, T1 = M2.space(0, dl.Orientation.STRAIGHT), M2.space(0, dl.Orientation.TWISTED), M2.space(1, dl.Orientation.TWISTED)
+    ob = dl.TriskOpenBoundary(T1, [right])
+    B, q, qin, F = random_form(S0, 6), random_form(T0, 7), random_form(T0, 8), random_form(T1, 9)
+    qin.set_boundary_values(random_form(T0.boundary_space(), 10))
+    eB, eq, ein, eF = (dl.Expr.argument(V, n) for V, n in ((S0, "B"), (T0, "q"), (T0, "q_in"), (T1, "F")))
+    eqd = ob.open_pv_node(eF, ein, eq)
+    eFr = ob.radiation_flux_node(eB, eqd, eF, 1.3, 0.9)
+    G = dl.ComposedOperator([eqd, eFr], [eB, eq, ein, eF], "open")
+    x = dl.MultiForm(G.domain_space)
+    for i, f in enumerate((B, q, qin, F)):
+        x[i] = f
+    y = dl.MultiForm(G.range_space)
+    G.apply(x, y)
+    qd = q.copy()
+    ob.set_open_pv(F, qin, qd)
+    Fr = F.copy()
+    ob.set_radiation_flux(B, qd, 1.3, 0.9, Fr)
+    for got, want in ((y[0], qd), (y[1], Fr)):
+        d = got.copy()
+        d -= want
+        assert d.norm("max") < 1e-13
+        assert abs(got.data_dot(want) - want.data_dot(want)) < 1e-10 * (1 + want.data_dot(want))
+    v, w = dl.MultiForm(G.domain_space), dl.MultiForm(G.range_space)
+    for i in range(4):
+        v[i] = random_form(G.domains[i], 30 + i)
+    for i in range(2):
+        w[i] = random_form(G.ranges[i], 40 + i)
+    assert dl.check_adjoint(G, x, v, w, kind=dl.Linearization.PIECEWISE) < 1e-12

@@ -193,7 +193,12 @@ nodes are exact in the potential vorticity and the mass for WENO as well
 Still node by node: the `LoopMean` wall rule, Q's slot columns on open
 faces, derivatives in an input that another input of the node also reads
 (`MassFluxRatio::node(h, F, F)`: one derivative node per input slot), and
-the Jacobians of their adjoint graphs.
+the Jacobians of their adjoint graphs. 5e, second part: the TRiSK closures
+are graph nodes (`TriskWallClosure::wall_bernoulli_node`,
+`radiation_bernoulli_node`, `circulation_tendency_node`,
+`TriskOpenBoundary::open_pv_node`, `radiation_flux_node`), run node by
+node: lowering them means statements on the outside cells (one site per
+wall, a few reads each), left for the step 8 audit.
 
 The three changes that the baseline found and that need no compiler (row
 loops and a factor computed once in `StencilOp`, owned values written
@@ -1040,13 +1045,9 @@ Done when: WENO5 measures fifth order for every degree in
   `impose_inflow`); the transport kernels on block stencils, with mixing
   ratios, reference states or face bounds refuse an exact derivative in
   data that depend on a leaf (see "Differentiable operators" below).
-- The TRiSK closures (`TriskWallClosure`, `TriskOpenBoundary`) are not
-  graph nodes yet: they write natural data that `d`, `TriskW` and `TriskQ`
-  read downstream. As nodes they become composites whose outputs are
-  coefficient forms (the Bernoulli gradient with the wall data, the wall
-  circulation tendency, with the open-edge PV flux), with per-wall
-  transposes. Wanted when a model uses them (the curl-form shallow water
-  plan of GEMINA-DEC).
+- The TRiSK closures (`TriskWallClosure`, `TriskOpenBoundary`) are graph
+  nodes whose derivatives carry the data parts; they run node by node (not
+  lowered to generated kernels).
 
 ## Safeguarded Anderson iteration
 
