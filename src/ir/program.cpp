@@ -194,6 +194,7 @@ Program& Program::operator=(Program&& o) noexcept
         guard_index_ = std::move(o.guard_index_);
         scalars_ = std::move(o.scalars_);
         exterior_flags_ = std::move(o.exterior_flags_);
+        uniforms_ = std::move(o.uniforms_);
         tables_ = std::move(o.tables_);
         table_accesses_ = std::move(o.table_accesses_);
         table_access_index_ = std::move(o.table_access_index_);
@@ -314,6 +315,17 @@ bool may_have_exterior_values(const Field& f)
     case Role::Coefficient: return false;
     }
     return false;
+}
+
+void Program::set_uniform(int field, unsigned stratum, int component, int scalar)
+{
+    uniforms_[{field, stratum, component}] = scalar;
+}
+
+int Program::uniform_scalar(int field, unsigned stratum, int component) const
+{
+    const auto u = uniforms_.find({field, stratum, component});
+    return u == uniforms_.end() ? -1 : u->second;
 }
 
 Ref Program::exterior_flag(int field)
@@ -694,7 +706,15 @@ std::string Program::print() const
             int flag = -1;
             for (const auto& [i, f] : exterior_flags_)
                 if (static_cast<std::size_t>(i) == s) flag = f;
+            std::string uniform;
+            for (const auto& [k, i] : uniforms_)
+                if (static_cast<std::size_t>(i) == s) {
+                    const Field& f = fields_[static_cast<std::size_t>(std::get<0>(k))];
+                    uniform = f.name + "[" + stratum_name(std::get<1>(k)) +
+                              (f.ncomp > 1 ? ":" + std::to_string(std::get<2>(k)) : std::string()) + "]";
+                }
             if (flag >= 0) o << "1 if " << fields_[static_cast<std::size_t>(flag)].name << " has exterior values, else 0\n";
+            else if (!uniform.empty()) o << "the value of " << uniform << " at every point (uniform), " << number(scalars_[s]) << "\n";
             else o << number(scalars_[s]) << "\n";
         }
     }

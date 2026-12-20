@@ -49,6 +49,9 @@ public:
     double seconds = 0;                          // time spent compiling (rank 0)
     std::vector<Vec> local;                      // ghosted local values of global coefficient fields (by field)
     mutable std::vector<PetscObjectState> state; // the state of each global coefficient when `local` was filled
+    // The state of each coefficient with uniform strata (Program::uniforms())
+    // when their scalars were last set (-1: none).
+    mutable std::vector<PetscObjectState> uniform_state;
     std::vector<DeclibTable> tables;             // the program's tables, their values in table_memory
     std::shared_ptr<const void> table_memory;    // the tables' values in the default execution space's memory
 

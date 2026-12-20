@@ -1726,6 +1726,141 @@ TEST(Kernels, WallExtrusionsRunGeneratedKernels)
         }
 }
 
+// The generated source of a compiled operator's evaluation kernels, from
+// the cache path that explain() names ("" when it was not compiled from
+// the cache, e.g. linked).
+std::string generated_source(const ComposedOperator& G)
+{
+    const std::string e = G.explain();
+    const auto a = e.find("cache (");
+    if (a == std::string::npos) return "";
+    const auto b = e.find(".so)", a);
+    if (b == std::string::npos) return "";
+    std::ifstream in(e.substr(a + 7, b - a - 7) + ".cpp");
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+TEST(Kernels, WallStatementsSplitOffAnInteriorBox)
+{
+    // Region splitting (G.6, host backends): a statement that reads wall
+    // tables (the classes of the faces, the weights of the velocity samples)
+    // or conditions of the walls gets a second body for the box where every
+    // table holds its interior row and every point it reads is inside the
+    // domain: the rows as constants, no conditions, no clamped loads. The
+    // box is found at launch (from the tables, the extents), so on grids
+    // large enough to have one the interior and the wall points both run,
+    // on 1, 2 and 4 ranks.
+    constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
+    for (int n = 2; n <= 3; ++n) {
+        const PetscInt N = n == 2 ? 24 : 12;
+        const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {false, false, n == 3},
+                                               GridMapping::twisted_on_primal(), 3);
+        const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(n, Orientation::Twisted);
+        const Form X = argument_form(XS, 0.4), h = positive_form(V);
+        Form Xe = X.copy(), he = h.copy();
+        (void)test::detail::give_exterior_values(Xe, 0.3);
+        (void)test::detail::give_exterior_values(he, 0.7);
+        for (const auto& scheme : {ExtrusionScheme::weno(5, WenoWeights::Z), ExtrusionScheme::limited(SlopeLimiter::MonotonizedCentral)}) {
+            const std::string what = std::to_string(n) + "D, " + scheme->name();
+            const auto I = InteriorProduct::create(XS, V, scheme);
+            const Expr x = Expr::argument(XS, "X"), a = Expr::argument(V, "h");
+            const auto C = compiled({(*I)(x, a)}, {x, a}, "interior box");
+            const auto R = per_node({(*I)(x, a)}, {x, a}, "interior box");
+            expect_same(C, R, {&X, &h}, 1, what);
+            expect_same(C, R, {&Xe, &he}, 1, what + ", exterior values");
+            const std::string src = generated_source(*C);
+            if (host && !src.empty()) {
+                EXPECT_NE(src.find("// interior box"), std::string::npos) << what;
+                EXPECT_NE(src.find("declib_run("), std::string::npos) << what;
+            }
+            // d of the flux: the conditions of the walls on the flux read by d.
+            const auto d = ExteriorDerivative::create(I->range());
+            const auto Cd = compiled({(*d)((*I)(x, a))}, {x, a}, "interior box, d");
+            const auto Rd = per_node({(*d)((*I)(x, a))}, {x, a}, "interior box, d");
+            expect_same(Cd, Rd, {&X, &h}, kernel_count(*Cd), what + ", d of the flux");
+        }
+    }
+}
+
+TEST(Kernels, UniformCoefficientsBecomeRunTimeScalars)
+{
+    // Coefficient structure (G.4): a coefficient with one value on every
+    // point of a stratum (the measures of a uniform grid) is read as a
+    // run-time scalar, so kernels divide by it once; on layouts whose
+    // measures vary near walls it stays a field. When the coefficient
+    // changes the launches set the scalar again, and refuse one that is no
+    // longer uniform.
+    for (const auto& g : test::grid_kinds) {
+        // The diagonal star of 1-forms and 2-forms (bounded shifted layouts: measures that vary near the walls).
+        const auto M = test::make_manifold(2, 8, g.periodic, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 1,
+                                           g.layout);
+        const std::string what = test::grid_label(g.periodic, g.layout);
+        for (int k = 1; k <= 2; ++k) {
+            const auto V = M->space(k, Orientation::Straight);
+            const auto S = HodgeStar::create(V);
+            const Expr u = Expr::argument(V, "u");
+            const Form x = argument_form(V, 0.3);
+            const auto C = compiled({(*S)(u)}, {u}, "uniform");
+            expect_same(C, per_node({(*S)(u)}, {u}, "uniform"), {&x}, 1, what + ", star of " + std::to_string(k) + "-forms");
+            const std::string e = C->explain();
+            if (g.periodic) EXPECT_NE(e.find("(uniform)"), std::string::npos) << what << "\n" << e;
+            if (test::is_shifted(g.layout) && k == 1) // dual edges that vary near the walls
+                EXPECT_EQ(e.find("(uniform)"), std::string::npos) << what << "\n" << e;
+        }
+    }
+    {
+        // The measures in the fourth-order centered extrusion, divided once.
+        const auto M = test::make_manifold(2, 8, true, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 3);
+        const auto XS = M->space(1, Orientation::Twisted), V = M->space(2, Orientation::Twisted);
+        const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::centered(4, 4));
+        const Expr x = Expr::argument(XS, "X"), a = Expr::argument(V, "h");
+        const Form X = argument_form(XS, 0.4), h = positive_form(V);
+        const auto C = compiled({(*I)(x, a)}, {x, a}, "uniform");
+        expect_same(C, per_node({(*I)(x, a)}, {x, a}, "uniform"), {&X, &h}, 1, "centered4");
+        EXPECT_NE(C->explain().find("(uniform)"), std::string::npos) << C->explain();
+    }
+    // The diagonal star of 1-forms, its coefficient changed after the kernels were generated.
+    const auto M = test::make_manifold(2, 8, true);
+    const auto V = M->space(1, Orientation::Straight);
+    const auto S = HodgeStar::create(V);
+    const Expr u = Expr::argument(V, "u");
+    const auto G = compiled({(*S)(u)}, {u}, "star");
+    ir::Program p = ir::lower(*G);
+    int coef = -1;
+    for (std::size_t f = 0; f < p.fields().size(); ++f)
+        if (p.fields()[f].role == ir::Role::Coefficient) coef = static_cast<int>(f);
+    ASSERT_GE(coef, 0) << p.print();
+    Vec c = p.field(coef).vec;
+    PetscObjectReference(reinterpret_cast<PetscObject>(c));
+    auto cp = ir::compile(std::move(p), PETSC_COMM_WORLD);
+    EXPECT_GE(cp->program.uniform_scalar(coef, 1u, 0), 0) << cp->program.print();
+    cp->ensure_step_kernels();
+    const int node = cp->program.steps().front().node;
+    const Form x = test::random_form(V);
+    Form y1 = S->range()->zeros(), y2 = S->range()->zeros();
+    ASSERT_TRUE(cp->run(node, {&x}, y1)) << cp->message;
+    EXPECT_LT(test::diff_max(y1, (*S)(x)), 1e-14);
+    VecScale(c, 2);
+    ASSERT_TRUE(cp->run(node, {&x}, y2));
+    VecScale(y1.global_vec(), 2);
+    EXPECT_LT(test::diff_max(y2, y1), 1e-14);
+    // A few values changed (in the middle of rank 0's values, owned ones among them; the vector may be a ghosted
+    // local one): no longer uniform.
+    int rank = 0;
+    MPI_Comm_rank(PETSC_COMM_WORLD, &rank);
+    PetscScalar* cv = nullptr;
+    PetscInt cn = 0;
+    VecGetLocalSize(c, &cn);
+    VecGetArray(c, &cv);
+    if (rank == 0)
+        for (PetscInt q = cn / 2; q < std::min(cn, cn / 2 + 8); ++q) cv[q] = 5.0;
+    VecRestoreArray(c, &cv);
+    EXPECT_THROW((void)cp->run(node, {&x}, y2), Error);
+    VecDestroy(&c);
+}
+
 TEST(Kernels, BlockExtrusionsRunGeneratedKernels)
 {
     // The extrusion on periodic block stencils (Block, Directional, Sector)

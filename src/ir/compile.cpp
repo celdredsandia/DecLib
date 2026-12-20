@@ -37,6 +37,10 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// Defined below, with compile().
+std::pair<Scalar, Scalar> value_range(const Field& fd, int dim, unsigned stratum, int comp, MPI_Comm comm);
+bool uniform_range(const std::pair<Scalar, Scalar>& r);
+
 std::uint64_t fnv1a(const std::string& s)
 {
     std::uint64_t h = 1469598103934665603ull;
@@ -361,6 +365,23 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
             open(static_cast<int>(f), fields[f].form->local_vec(), fields[f].form->exterior_vec());
     for (std::size_t f = 0; f < fields.size(); ++f) {
         if (fields[f].role != Role::Coefficient) continue;
+        if (uniform_state[f] != -1) {
+            // A uniform coefficient that changed: its scalars again (it must stay uniform).
+            PetscObjectState now = 0;
+            DECLIB_PETSC(PetscObjectStateGet(reinterpret_cast<PetscObject>(fields[f].vec), &now));
+            if (now != uniform_state[f]) {
+                for (const auto& [k, i] : program.uniforms()) {
+                    if (std::get<0>(k) != static_cast<int>(f)) continue;
+                    const auto r = value_range(fields[f], program.dimension(), std::get<1>(k), std::get<2>(k), comm);
+                    if (!uniform_range(r))
+                        throw Error("ir::compile: coefficient " + fields[f].name + " (" + fields[f].what +
+                                    ") was uniform when the kernels were generated and no longer is; build the "
+                                    "operator again");
+                    scalars[static_cast<std::size_t>(i)] = r.second;
+                }
+                uniform_state[f] = now;
+            }
+        }
         if (!fields[f].local) {
             // Refresh the ghosted copy when the coefficient changed since.
             PetscObjectState now = 0;
@@ -787,8 +808,81 @@ Obtained obtain(const Emitted& e, CompiledProgram& cp, MPI_Comm comm)
 
 } // namespace
 
+namespace {
+
+// The smallest and largest value of a coefficient on every point of a
+// stratum and component, over every rank (empty range: lo > hi).
+std::pair<Scalar, Scalar> value_range(const Field& fd, int dim, unsigned stratum, int comp, MPI_Comm comm)
+{
+    Vec v = fd.vec;
+    Vec tmp = nullptr;
+    if (!fd.local) {
+        DECLIB_PETSC(DMGetLocalVector(fd.dm, &tmp));
+        DECLIB_PETSC(DMGlobalToLocal(fd.dm, fd.vec, INSERT_VALUES, tmp));
+        v = tmp;
+    }
+    const auto l = stag::detail::local_layout(fd.dm);
+    const int slot = stag::detail::slots_of(fd.dm, dim).s[stag::detail::stratum_index(stratum, dim)][comp];
+    PetscInt st[3] = {0, 0, 0}, n[3] = {1, 1, 1}, ex[3] = {0, 0, 0};
+    DECLIB_PETSC(DMStagGetCorners(fd.dm, &st[0], &st[1], &st[2], &n[0], &n[1], &n[2], &ex[0], &ex[1], &ex[2]));
+    int lo[3] = {0, 0, 0}, hi[3] = {1, 1, 1};
+    for (int a = 0; a < dim; ++a) {
+        lo[a] = static_cast<int>(st[a]);
+        // A stratum that does not extend along the axis has points on the
+        // high wall too (the extra element of the last rank).
+        hi[a] = static_cast<int>(st[a] + n[a] + (((stratum >> a) & 1u) ? 0 : ex[a]));
+    }
+    Scalar mn = std::numeric_limits<Scalar>::max(), mx = std::numeric_limits<Scalar>::lowest();
+    const PetscScalar* x = nullptr;
+    DECLIB_PETSC(VecGetArrayRead(v, &x));
+    if (slot >= 0)
+        for (int k = lo[2]; k < hi[2]; ++k)
+            for (int j = lo[1]; j < hi[1]; ++j)
+                for (int i = lo[0]; i < hi[0]; ++i) {
+                    const Scalar y =
+                        x[(((k - l.g0[2]) * l.gn[1] + (j - l.g0[1])) * l.gn[0] + (i - l.g0[0])) * l.epe + slot];
+                    mn = std::min(mn, y);
+                    mx = std::max(mx, y);
+                }
+    DECLIB_PETSC(VecRestoreArrayRead(v, &x));
+    if (tmp) DECLIB_PETSC(DMRestoreLocalVector(fd.dm, &tmp));
+    Scalar r[2] = {-mn, mx};
+    MPI_Allreduce(MPI_IN_PLACE, r, 2, MPIU_SCALAR, MPI_MAX, comm);
+    return {-r[0], r[1]};
+}
+
+// One value up to round-off (the measures of a uniform grid, computed from
+// coordinates, differ by a few units in the last place).
+bool uniform_range(const std::pair<Scalar, Scalar>& r)
+{
+    return r.first <= r.second &&
+           r.second - r.first <= 8 * std::numeric_limits<Scalar>::epsilon() * std::max(std::abs(r.first), std::abs(r.second));
+}
+
+// Coefficients uniform on a stratum and component become run-time scalars
+// (Program::set_uniform(), G.4).
+void find_uniform_coefficients(Program& p, MPI_Comm comm)
+{
+    for (std::size_t f = 0; f < p.fields().size(); ++f) {
+        const Field fd = p.fields()[f];
+        if (fd.role != Role::Coefficient || !fd.vec || !fd.dm || fd.strata == 0) continue;
+        for (unsigned s = 0; s < 8; ++s) {
+            if (!((fd.strata >> s) & 1u)) continue;
+            for (int c = 0; c < fd.ncomp; ++c) {
+                const auto r = value_range(fd, p.dimension(), s, c, comm);
+                if (!uniform_range(r)) continue;
+                const Ref x = p.scalar(r.second);
+                p.set_uniform(static_cast<int>(f), s, c, p.node(x).index);
+            }
+        }
+    }
+}
+
+} // namespace
+
 std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
 {
+    find_uniform_coefficients(p, comm);
     auto cp = std::make_shared<CompiledProgram>(std::move(p));
     const Program& prog = cp->program;
     const std::size_t nsteps = prog.steps().size();
@@ -797,6 +891,12 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
     cp->reduce_kernel.assign(nsteps, nullptr);
     cp->partials_kernel.assign(nsteps, nullptr);
     cp->scalars = prog.scalars();
+    cp->uniform_state.assign(prog.fields().size(), -1);
+    for (const auto& [k, i] : prog.uniforms()) {
+        const Field& fd = prog.fields()[static_cast<std::size_t>(std::get<0>(k))];
+        DECLIB_PETSC(PetscObjectStateGet(reinterpret_cast<PetscObject>(fd.vec),
+                                         &cp->uniform_state[static_cast<std::size_t>(std::get<0>(k))]));
+    }
     int maxnode = -1;
     for (const auto& s : prog.steps()) maxnode = std::max(maxnode, s.node);
     for (const auto& f : prog.fields()) maxnode = std::max(maxnode, f.node);

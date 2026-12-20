@@ -923,6 +923,58 @@ buffered values of each group and the account of each::
    buffers u0 u2
    buffered u0: about 618 operations per point, read 4 times per point (2472 operations inlined, 1368 buffered)
 
+Interior boxes at walls
+^^^^^^^^^^^^^^^^^^^^^^^
+
+On host backends a statement that reads wall tables (the classes of the
+faces of the extrusion at walls, the weights of its velocity samples; see
+`Regions at walls`_) or conditions of the walls (a value inlined at an
+offset beyond a wall, a guard) gets a second body for its *interior box*:
+the points where every such table holds its interior row and every point
+the statement reads is inside the domain. There the rows are constants of
+the code, so the compiler folds the branches on the wall classes away, and
+the conditions and the clamping of loads are dropped; the rest of each row
+runs the general body (``write_kernel`` in ``src/ir/emit.cpp``). The
+interior row of a table is the row of its longest run of equal rows, used
+only when its entries are small whole numbers (classes, unit weights), so
+that the code does not depend on the resolution; tables of measures or of
+nonuniform axes keep their reads. The box is found at launch
+(``declib_run`` scans each table for its run; the distances from the walls
+come from the offsets the body read, ``Body::wall_distance()``), so one
+kernel still serves every grid and rank. Statements that read guards of
+ownership (the adjoint's exterior parts) keep their conditions in the
+interior body. The WENO5-Z interior product with walls on both axes went
+from 1.9 to 1.15 times its periodic time (``results-step6d.txt`` in
+``tools/studies/stencil-dsl``).
+
+Uniform coefficients
+^^^^^^^^^^^^^^^^^^^^
+
+A coefficient field with one value on every point of a stratum and
+component, up to round-off (the cell measures and measure ratios of a
+uniform grid), is read as a run-time scalar instead
+(``Program::set_uniform()``, found by ``ir::compile`` before emitting): the
+kernel loads nothing per point for it and divides by it once, out of the
+loop. ``explain()`` lists those scalars (``s2 = the value of c1[v] at every
+point (uniform), 16384``). The test is per stratum over every rank, so a
+layout whose measures vary near walls keeps its fields there. The
+generated code names the scalar, not its value, and a launch that finds
+the coefficient's PETSc state changed sets the scalar again, and refuses a
+coefficient that is no longer uniform (build the operator again). The
+fourth-order centered extrusion went from 0.44 to 0.09 ms, the WENO5-Z one
+from 0.64 to 0.56 ms at 128 x 128.
+
+Small whole powers (``pow(x, 3)``, up to the fourth, also negative) are
+emitted as products: a call of ``pow`` costs as much as one of ``exp``.
+
+What was measured and left out (step 6d): one loop nest for the owned
+statements of a kernel without buffers (G.7) ran as fast as one nest per
+statement, within a few percent on one and four threads, so kernels
+without buffers keep one nest per statement; tiling across kernels (G.8)
+is what the buffers do within the ghost layers, and a chain that
+materializes because its reach passes them would need ghost layers as deep
+as the chain, so it stays a sequence of kernels.
+
 Derivatives
 -----------
 

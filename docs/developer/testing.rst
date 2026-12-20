@@ -1068,7 +1068,20 @@ cores, so entries running side by side would share them.
    host evaluation of a stored step, and
    ``Kernels.AdjointsOfUntakenBranchesStayFinite`` the compiled adjoint of the TRiSK PV
    flux with APVM edge values in a walled box, where the branch not taken
-   divides by a zero velocity norm. The helpers' norms with the data parts
+   divides by a zero velocity norm. Interior boxes at walls
+   (``Kernels.WallStatementsSplitOffAnInteriorBox``, 2D with walls on both
+   axes and 3D with walls on two, WENO5-Z and MC interior products with and
+   without exterior values, and d of their fluxes): the values agree with
+   the node-by-node evaluation on grids large enough to have both interior
+   and wall points on 1, 2 and 4 ranks, and the generated source has the
+   interior body on host backends. Uniform coefficients
+   (``Kernels.UniformCoefficientsBecomeRunTimeScalars``): the diagonal
+   stars of 1- and 2-forms on every grid kind and the fourth-order centered
+   extrusion agree with the node-by-node evaluation, ``explain()`` lists
+   uniform scalars on periodic grids and none for the 1-form star on the
+   shifted layouts; a coefficient scaled after the kernels were generated
+   scales the result, and one that is no longer uniform makes the launch
+   throw. The helpers' norms with the data parts
    (``full_norm``) return NaN for a NaN value rather than clipping it to
    zero. The block extrusion tests now expect
    the adjoints of weighted blocks to compile with stored partials, the
