@@ -202,11 +202,20 @@ wall, a few reads each), left for the step 8 audit.
 5e, third part: the N.6 measurements (`derivative_benchmark -part startup`,
 `tools/studies/stencil-dsl/results-step5e-n6.txt`); compiled evaluation
 is the default since (Chris's decision; the test suites pin node by node
-with `PETSC_OPTIONS=-declib_kernels pernode`). Found there: the TRiSK
-operators rebuild their matrix stencils on the host at every graph build
-(100 to 250 ms; cache them with the operator), and the WENO5 ratio and
-the derivatives of reduction-scaled graphs are slower compiled than node
-by node per application (step 6).
+with `PETSC_OPTIONS=-declib_kernels pernode`; `-DDECLIB_TEST_KERNELS=compiled`
+drops the pin, as the weekly `CI (compiled kernels)` workflow does). Found
+there: the WENO5 ratio and the derivatives of reduction-scaled graphs are
+slower compiled than node by node per application (step 6); the TRiSK
+matrix stencils, rebuilt with every new operator, are built once per
+operator already. Step 6 runs as four pull requests (Chris, 2026-12-20).
+6a, the schedule: a cost model chooses per value between inlining and
+materializing (`ComposedOptions::schedule` overrides it; until then every
+value within the halo was inlined, 1.4 to 4.4 times slower for expensive
+values read at every neighbour), groups run past opaque nodes that read
+none of their values, and the per-node kernels compile only when a
+linearization needs them. Still to do in step 6: rolling buffers for face
+values (6b), buffered adjoints (6c), tiling across kernels, shared loop
+nests and hoisted coefficient structure (6d).
 
 The three changes that the baseline found and that need no compiler (row
 loops and a factor computed once in `StencilOp`, owned values written

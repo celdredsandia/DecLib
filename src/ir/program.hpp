@@ -308,6 +308,13 @@ struct FillRow {
 };
 
 // The evaluation of one node of the graph.
+// How the value of a step is used by the steps of its group that read it
+// (section G.2): Auto leaves it to the cost model (plan_groups), Inline
+// recomputes it at every offset it is read at, as long as the ghost layers
+// allow, and Materialize writes it and starts a new group at its first
+// reader. ComposedOptions::schedule sets them by graph node.
+enum class Schedule : std::uint8_t { Auto, Inline, Materialize };
+
 struct Step {
     int node = 0;            // the graph node
     std::string name;        // the node's name
@@ -457,6 +464,21 @@ public:
         outputs_.clear();
     }
 
+    // ---- schedule overrides, by graph node (Schedule::Auto when not set)
+    void set_schedule(int node, Schedule s)
+    {
+        if (s == Schedule::Auto)
+            schedule_.erase(node);
+        else
+            schedule_[node] = s;
+    }
+    [[nodiscard]] Schedule schedule(int node) const
+    {
+        auto it = schedule_.find(node);
+        return it == schedule_.end() ? Schedule::Auto : it->second;
+    }
+    [[nodiscard]] const std::map<int, Schedule>& schedules() const noexcept { return schedule_; }
+
     // Keeps `p` alive as long as the program (the operators the steps refer to).
     void hold(std::shared_ptr<const void> p) { held_.push_back(std::move(p)); }
 
@@ -500,6 +522,7 @@ private:
     std::vector<int> outputs_;
     int fill_field_ = -1;
     std::vector<FillRow> fill_;
+    std::map<int, Schedule> schedule_;
     std::vector<std::shared_ptr<const void>> held_;
 };
 

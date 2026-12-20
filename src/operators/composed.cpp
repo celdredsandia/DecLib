@@ -546,6 +546,16 @@ public:
         }
     }
 
+    // Keeps node n a node of its own (as an output), not fused into the chain of its reader.
+    void keep(const ExprNode* n) { outputs_.insert(n); }
+
+    // What node n became (null if it was not rewritten).
+    NodePtr rewritten(const ExprNode* n) const
+    {
+        auto it = done_.find(n);
+        return it == done_.end() ? nullptr : it->second;
+    }
+
     NodePtr rewrite(const NodePtr& n)
     {
         if (auto it = done_.find(n.get()); it != done_.end()) return it->second;
@@ -720,7 +730,12 @@ void ensure_compiled(const Impl& g)
     if (!self) return;
     DM dm = g.nodes[static_cast<std::size_t>(g.out)]->space->dm();
     const MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(dm));
-    g.compiled = ir::compile(ir::lower(*self, false), comm);
+    ir::Program prog = ir::lower(*self, false);
+    for (const auto& [node, sc] : g.schedule)
+        prog.set_schedule(node, sc == Schedule::Inline        ? ir::Schedule::Inline
+                                : sc == Schedule::Materialize ? ir::Schedule::Materialize
+                                                              : ir::Schedule::Auto);
+    g.compiled = ir::compile(std::move(prog), comm);
     g.compiled->tile = g.row_tile;
     if (g.compiled->origin == ir::Origin::Fallback && g.compiled->kernel.size() > 0 &&
         g.compiled->message != "no step has a kernel")
@@ -844,8 +859,10 @@ struct Workspace {
     void evaluate(const Impl& g, const std::vector<const Form*>& args)
     {
         ensure_compiled(g);
-        // Evaluations that keep every node's value (pins) run node kernels.
+        // Evaluations that keep every node's value (pins) run node kernels,
+        // compiled the first time one needs them.
         const bool groups = !any_pinned && g.compiled && g.compiled->grouped();
+        if (any_pinned && g.compiled) g.compiled->ensure_step_kernels();
         if (groups && !group_layout) lay_out_groups(g);
         for (std::size_t i = 0; i < g.nodes.size(); ++i) {
             const ExprNode& n = *g.nodes[i];
@@ -1883,14 +1900,17 @@ ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr
     }
     g->out_exprs = outputs;
     g->arg_exprs = arguments;
-    // Chains of pointwise operations become single nodes.
+    // Chains of pointwise operations become single nodes (except the nodes
+    // with a schedule of their own).
     std::vector<NodePtr> roots;
-    {
-        std::vector<NodePtr> original;
-        for (const auto& o : outputs) original.push_back(o.node());
-        Fuser fuser(original);
-        for (const auto& o : original) roots.push_back(fuser.rewrite(o));
+    std::vector<NodePtr> original;
+    for (const auto& o : outputs) original.push_back(o.node());
+    Fuser fuser(original);
+    for (const auto& [e, sc] : options.schedule) {
+        if (!e) throw Error(g->name + ": ComposedOptions::schedule holds an empty expression");
+        fuser.keep(e.node().get());
     }
+    for (const auto& o : original) roots.push_back(fuser.rewrite(o));
     // Topological order by depth-first search (iterative, inputs first).
     std::unordered_map<const ExprNode*, int> index;
     std::function<int(const NodePtr&)> visit = [&](const NodePtr& n) -> int {
@@ -1905,6 +1925,15 @@ ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr
     };
     for (const auto& o : roots) g->outs.push_back(visit(o));
     g->out = g->outs.front();
+    for (const auto& [e, sc] : options.schedule) {
+        const NodePtr r = fuser.rewritten(e.node().get());
+        auto it = r ? index.find(r.get()) : index.end();
+        if (it == index.end())
+            throw TypeError(g->name + ": ComposedOptions::schedule names " +
+                            (e.name().empty() ? std::string("an expression") : e.name()) +
+                            ", which is not in the graph of the outputs");
+        g->schedule.emplace_back(it->second, sc);
+    }
     const std::size_t N = g->nodes.size();
     g->arg_of.assign(N, -1);
     g->arg_node.assign(arguments.size(), -1);
@@ -2164,10 +2193,21 @@ std::string ComposedOperator::explain() const
     if (!c.message.empty()) o << " (" << c.message << ")";
     o << "\n";
     if (!c.collected.empty()) o << "collected: " << c.collected << "\n";
+    if (c.kernels() > 0) {
+        // The per-node kernels serve the evaluations that keep every value (linearizations).
+        o << "node kernels: ";
+        if (!c.steps_tried)
+            o << "compiled when an evaluation that keeps every node's value needs them";
+        else
+            o << ir::to_string(c.step_origin)
+              << (c.step_origin == ir::Origin::Compiled ? " in " + std::to_string(c.step_seconds) + " s" : std::string())
+              << (c.step_origin == ir::Origin::Fallback ? " (" + c.step_message + ")" : std::string());
+        o << "\n";
+    }
     for (std::size_t s = 0; s < c.program.steps().size(); ++s) {
         const auto& st = c.program.steps()[s];
         o << "  node " << st.node << " (" << st.name << "): ";
-        if (c.kernel[s])
+        if (c.origin != ir::Origin::Fallback && c.lowered[s])
             o << "kernel declib_step_" << s;
         else
             o << "node by node" << (c.reason[s].empty() ? "" : " (" + c.reason[s] + ")");
@@ -2196,6 +2236,13 @@ std::string ComposedOperator::explain() const
                 if (w > 0) o << " (halo " << w << ")";
             }
             o << "\n";
+            for (const auto& [f, note] : G.notes)
+                o << "    inlined " << fields[static_cast<std::size_t>(f)].name << ": " << note << "\n";
+            if (!G.skipped.empty()) {
+                o << "    after nodes";
+                for (int s : G.skipped) o << " " << c.program.steps()[static_cast<std::size_t>(s)].node;
+                o << " (between its nodes, without kernels, reading none of its values)\n";
+            }
             if (!G.split.empty()) o << "    " << G.split << "\n";
         }
     }

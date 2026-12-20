@@ -1035,11 +1035,24 @@ cores, so entries running side by side would share them.
    with the same message and unchanged results. Groups of nodes in one
    kernel: :math:`L(Lu) + u^3` and :math:`Lu` as outputs, with
    :math:`L = \star^{-1} d \star d` on 0-forms of either complex, in 1D–3D,
-   periodic and bounded, with one and two ghost layers: the number of
+   periodic and bounded, with one and two ghost layers and the inner
+   :math:`L` inlined (``ComposedOptions::schedule``): the number of
    groups is asserted (two with one layer, with the halo message in
    ``explain()``; one with two), the inlined values beyond the walls are
    zero as in the node-by-node evaluation, and in 2D the Jacobian action
-   (whose forward sweep runs the per-node kernels) agrees too. Linked
+   (whose forward sweep runs the per-node kernels) agrees too. The
+   schedule (``Kernels.ScheduleInlinesOrMaterializesByCostOrOverride``,
+   1D–3D, periodic and bounded): the Laplacian stays one group and splits
+   when :math:`d u` is materialized on request; :math:`\Delta e^u` splits
+   by the cost model, with its reason in ``explain()``, and is one group
+   with its chain inlined on request; every schedule agrees with the
+   node-by-node evaluation; a schedule naming an expression outside the
+   graph throws ``TypeError``. An opaque node that reads none of a group's
+   values runs before it without ending it, one that reads them ends it
+   (``Kernels.GroupsRunPastOpaqueNodesThatReadNoneOfTheirValues``). The
+   per-node kernels compile only when an evaluation that keeps every value
+   needs them (``Kernels.NodeKernelsCompileWhenALinearizationNeedsThem``:
+   ``explain()`` before and after an approximate Jacobian product). Linked
    kernels: an operator collects its source (``DECLIB_KERNEL_COLLECT``);
    its kernels, registered under the collected name, are then used by a new
    operator with no compiler and an empty cache, and a registration with
@@ -1876,7 +1889,10 @@ frozen nodes, and Lie derivatives, Python callables and Python subclasses of
 evaluation (``evaluation="compiled"``) against node-by-node evaluation with
 ``explain()`` (this also checks that generated kernels load into the Python
 process, that d, the star and the wedge built in Python are lowered, the
-``row_tile`` option, the collection of kernels for linking, the compiled
+``row_tile`` option, the ``schedule`` option (the cost model's split of
+:math:`\Delta e^u`, the chain inlined on request, a value materialized on
+request, unknown schedules and expressions outside the graph refused), the
+collection of kernels for linking, the compiled
 derivative operators and Jacobian products, the transpose of d on a
 dual-hosted form at walls with its data part, the adjoint cup of a
 twisted and a straight form at walls, whose natural data follow those of

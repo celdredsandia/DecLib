@@ -1,12 +1,15 @@
 #include "ir/group.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <sstream>
 #include <functional>
 #include <set>
 
 #include <petscdmstag.h>
 
 #include "declib/core/error.hpp"
+#include "declib/operators/pointwise.hpp"
 #include "detail/petsc.hpp"
 
 namespace declib::ir {
@@ -131,7 +134,76 @@ bool fits(const Program& p, const Reaches& r, std::string& why)
     return true;
 }
 
+// The weighted operations of node n itself (its operands not included).
+double node_cost(const Program& p, const Node& n)
+{
+    switch (n.op) {
+    case Op::Constant:
+    case Op::Scalar:
+    case Op::Pack:
+    case Op::StopGradient: return 0;
+    case Op::Divide: return 4;
+    case Op::Function: {
+        const auto f = static_cast<PointwiseFunction>(n.index);
+        if (f == PointwiseFunction::Abs || f == PointwiseFunction::Sign || f == PointwiseFunction::Step) return 1;
+        if (f == PointwiseFunction::Sqrt) return 4;
+        return 16;
+    }
+    case Op::Power: {
+        const double e = static_cast<double>(n.value);
+        if (e == std::round(e) && std::abs(e) <= 4) return std::max(1.0, std::abs(e) - 1 + (e < 0 ? 4 : 0));
+        if (e == 0.5) return 4;
+        return 16;
+    }
+    case Op::Binary: {
+        const auto b = static_cast<PointwiseBinary>(n.index);
+        if (b == PointwiseBinary::Divide) return 4;
+        if (b == PointwiseBinary::Power || b == PointwiseBinary::Atan2) return 16;
+        return 1;
+    }
+    case Op::Dot: return 2.0 * p.node(n.a).count;
+    case Op::Select: return 8; // a branch: the row loop no longer vectorizes
+    default: return 1;         // reads, arithmetic, guards, tables
+    }
+}
+
+// The distinct reads of each field in expression `root` (each a Read node).
+std::map<int, std::vector<Ref>> direct_reads(const Program& p, Ref root)
+{
+    std::map<int, std::vector<Ref>> out;
+    std::set<Ref> seen;
+    std::function<void(Ref)> walk = [&](Ref x) {
+        if (!seen.insert(x).second) return;
+        const Node& n = p.node(x);
+        if (n.op == Op::Read) out[p.accesses()[static_cast<std::size_t>(n.index)].field].push_back(x);
+        for (Ref c : operands(n))
+            if (c >= 0) walk(c);
+    };
+    walk(root);
+    return out;
+}
+
 } // namespace
+
+double expression_cost(const Program& p, Ref root, const InlinedCosts& inlined)
+{
+    std::set<Ref> seen;
+    double cost = 0;
+    std::function<void(Ref)> walk = [&](Ref x) {
+        if (!seen.insert(x).second) return;
+        const Node& n = p.node(x);
+        cost += node_cost(p, n);
+        if (n.op == Op::Read) {
+            const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
+            if (auto m = inlined.find(a.field); m != inlined.end() && !a.exterior)
+                if (auto c = m->second.find({a.stratum, a.component}); c != m->second.end()) cost += c->second;
+        }
+        for (Ref c : operands(n))
+            if (c >= 0) walk(c);
+    };
+    walk(root);
+    return cost;
+}
 
 GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel)
 {
@@ -145,18 +217,42 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel)
     Group cur;
     MemberValues values;
     MemberReaches reaches;
+    InlinedCosts costs;                // the members' values, inlined: their cost per point
+    std::map<int, double> computed;    // by member: how many times the group computes it per point
+    std::vector<int> skipped;          // steps without kernels since the group's first step
     auto close = [&](const std::string& why) {
         if (cur.steps.empty()) return;
         cur.split = why;
+        // The skipped steps that run before its last step.
+        for (int s : skipped)
+            if (s < cur.steps.back()) cur.skipped.push_back(s);
+        for (const auto& [f, n] : computed) {
+            if (n <= 0) continue;
+            double c = 0;
+            for (const auto& kv : costs[f]) c = std::max(c, kv.second);
+            std::ostringstream o;
+            o << "about " << std::lround(c) << " operations per point, computed " << std::lround(n)
+              << (std::lround(n) == 1 ? " time" : " times") << " per point";
+            cur.notes[f] = o.str();
+        }
         plan.groups.push_back(std::move(cur));
         cur = Group{};
         values.clear();
         reaches.clear();
+        costs.clear();
+        computed.clear();
+        skipped.clear();
     };
     for (std::size_t s = 0; s < steps.size(); ++s) {
         const Step& st = steps[s];
         if (!has_kernel[s]) {
-            close("");
+            // It runs before the group's kernel, unless it reads one of the group's values.
+            bool reads_member = false;
+            for (int f : st.inputs) reads_member = reads_member || reaches.count(f) > 0;
+            if (reads_member)
+                close("");
+            else if (!cur.steps.empty())
+                skipped.push_back(static_cast<int>(s));
             continue;
         }
         // Inline what it reads from the group, if every such value can be
@@ -197,19 +293,69 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel)
                 }
                 mine[{t.stratum, t.component}] = std::move(r);
             }
+        // The schedule: per member it reads, the inlined evaluations (one per
+        // distinct read in each statement, each statement its own loop nest)
+        // against computing each of its values once and materializing them.
+        std::map<int, double> inline_cost, once_cost, reads;
+        std::map<int, std::set<std::pair<unsigned, int>>> values_read;
+        if (joins) {
+            for (const auto& t : st.statements) {
+                if (t.region.kind != Region::Kind::Owned) continue;
+                for (const auto& [f, refs] : direct_reads(p, t.value)) {
+                    auto m = costs.find(f);
+                    if (m == costs.end()) continue;
+                    for (Ref x : refs) {
+                        const Access& a = p.accesses()[static_cast<std::size_t>(p.node(x).index)];
+                        if (a.exterior) continue;
+                        auto c = m->second.find({a.stratum, a.component});
+                        if (c == m->second.end()) continue;
+                        inline_cost[f] += c->second;
+                        reads[f] += 1;
+                        if (values_read[f].insert({a.stratum, a.component}).second) once_cost[f] += c->second;
+                    }
+                }
+            }
+            double gain = 0;
+            std::ostringstream acct;
+            for (const auto& [f, ic] : inline_cost) {
+                const Schedule sc = p.schedule(p.field(f).node);
+                if (sc == Schedule::Materialize) {
+                    joins = false;
+                    why = "it reads " + p.field(f).name + ", materialized by ComposedOptions::schedule";
+                    break;
+                }
+                if (sc == Schedule::Inline) continue;
+                const double g = ic - once_cost[f] - materialize_cost * static_cast<double>(values_read[f].size());
+                gain += g;
+                if (g > 0)
+                    acct << (acct.tellp() > 0 ? ", " : "") << p.field(f).name << " at " << reads[f]
+                         << (reads[f] == 1 ? " point" : " points") << " (" << std::lround(ic) << " operations against "
+                         << std::lround(once_cost[f] + materialize_cost * static_cast<double>(values_read[f].size()))
+                         << " materialized)";
+            }
+            if (joins && gain > 0) {
+                joins = false;
+                why = "recomputing " + acct.str() + " costs more than materializing";
+            }
+        }
         if (!joins) {
             close(cur.steps.empty()
                       ? ""
                       : "node " + std::to_string(st.node) + " (" + st.name + ") starts a new group: " + why);
             mine.clear();
+            reads.clear();
             for (const auto& t : st.statements)
                 if (t.region.kind == Region::Kind::Owned)
                     mine[{t.stratum, t.component}] = reach_of(p, t.value, t.stratum, {});
         }
+        for (const auto& [f, n] : reads) computed[f] += n;
         cur.steps.push_back(static_cast<int>(s));
         plan.group_of_step[s] = static_cast<int>(plan.groups.size());
         for (const auto& t : st.statements)
-            if (t.region.kind == Region::Kind::Owned) values[st.output][{t.stratum, t.component}] = t.value;
+            if (t.region.kind == Region::Kind::Owned) {
+                values[st.output][{t.stratum, t.component}] = t.value;
+                costs[st.output][{t.stratum, t.component}] = expression_cost(p, t.value, costs);
+            }
         reaches[st.output] = std::move(mine);
     }
     close("");

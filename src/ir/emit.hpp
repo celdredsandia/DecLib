@@ -22,12 +22,18 @@ struct Emitted {
     bool fill = false;                // the program has a fill: kernel declib_fill, last
 };
 
+// Which kernels a translation unit holds: those that evaluation runs (one
+// per group, the reduce kernels, the fill), or one per lowered step, which
+// the evaluations that keep every node's value (the linearizations) run and
+// which are compiled only when one needs them.
+enum class EmitPart { Evaluation, Steps };
+
 // Why step s gets no kernel ("" if it gets one).
 std::string no_kernel(const Program& p, const Step& s);
 
-// One kernel per lowered step that writes every value of its output, and
-// one per group of such steps (group.hpp) with the values read inside the
-// group inlined, as
+// One kernel per group of lowered steps (group.hpp) with the values read
+// inside the group inlined (EmitPart::Evaluation), or one kernel per
+// lowered step that writes every value of its output (EmitPart::Steps), as
 // Kokkos functors over raw pointers: on host backends a parallel loop over
 // grid rows with the elements of a row in an inner loop, on device backends
 // a loop over the cells of the box. Slots, entries per element and offsets
@@ -36,6 +42,6 @@ std::string no_kernel(const Program& p, const Step& s);
 // kernel serves every rank and resolution. The text depends only on the
 // program, never on the rank or the build, and so does linked_key (a hash
 // of the kernels' code).
-Emitted emit(const Program& p);
+Emitted emit(const Program& p, EmitPart part = EmitPart::Evaluation);
 
 } // namespace declib::ir
