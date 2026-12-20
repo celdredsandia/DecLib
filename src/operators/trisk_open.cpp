@@ -15,6 +15,7 @@
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
 #include "forms/boundary_writer.hpp"
+#include "operators/data_sites.hpp"
 #include "stag/boundary.hpp"
 #include "stag/measure_reader.hpp"
 #include "stag/trisk.hpp"
@@ -225,6 +226,59 @@ public:
         return allsum(sum);
     }
 
+    // ---- graph nodes (data_sites.hpp).
+
+    // (F, q_in, q) -> q with the boundary data of the open wall edges: q_in's
+    // datum where the flux enters, the cell's value where it leaves.
+    std::shared_ptr<const DataSiteSpec> open_pv_spec() const
+    {
+        auto spec = std::make_shared<DataSiteSpec>();
+        spec->name = "TriskOpenBoundary open PV";
+        spec->inputs = {t1_, t0_, t0_};
+        spec->range = t0_;
+        spec->base = 2;
+        spec->keep_data = true;
+        spec->reads_data = {true, true, false};
+        for (const Edge& w : edges_) {
+            DataSite site;
+            site.index = w.datum;
+            SitePart part;
+            part.cond.push_back(SiteTerm{static_cast<Real>(w.outward), SiteRead{0, w.ends[0]}, {}});
+            part.cond.push_back(SiteTerm{static_cast<Real>(w.outward), SiteRead{0, w.ends[1]}, {}});
+            part.terms.push_back(SiteTerm{1, SiteRead{2, w.cell}, {}});
+            part.alt.push_back(SiteTerm{1, SiteRead{1, w.datum}, {}});
+            site.parts.push_back(std::move(part));
+            spec->sites.push_back(std::move(site));
+        }
+        return spec;
+    }
+
+    // (B, q, F) -> F with the radiation slot fluxes lambda_b (B*_b - g H).
+    std::shared_ptr<const DataSiteSpec> radiation_spec(Real gravity, Real depth) const
+    {
+        auto spec = std::make_shared<DataSiteSpec>();
+        spec->name = "TriskOpenBoundary radiation flux";
+        spec->inputs = {s0_, t0_, t1_};
+        spec->range = t1_;
+        spec->base = 2;
+        spec->keep_data = true;
+        spec->reads_data = {false, true, false};
+        const Real c = std::sqrt(gravity * depth);
+        for (const Slot& sl : slots_) {
+            DataSite site;
+            site.index = sl.flux;
+            const Real f = sl.outward * sl.length * c / gravity;
+            site.constant = -f * gravity * depth;
+            SitePart part;
+            part.terms.push_back(SiteTerm{f, SiteRead{0, sl.vertex}, {}});
+            for (const Row& r : sl.rows)
+                part.terms.push_back(SiteTerm{f * r.sign * r.r / r.inc, SiteRead{1, r.datum}, SiteRead{2, r.flux}});
+            site.parts.push_back(std::move(part));
+            spec->sites.push_back(std::move(site));
+        }
+        return spec;
+    }
+
 private:
     struct Row {
         int flux = 0;  // the wall edge, twisted 1-form local index
@@ -316,6 +370,15 @@ void TriskOpenBoundary::set_radiation_flux(const Form& B, const Form& q, Real gr
     if (!(gravity > 0) || !(depth > 0))
         throw TypeError(std::string(who) + ": gravity and depth must be positive");
     core_->set_radiation_flux(B, q, gravity, depth, F);
+}
+
+NaryPtr TriskOpenBoundary::open_pv_node() const { return detail::data_site_node(core_->open_pv_spec()); }
+
+NaryPtr TriskOpenBoundary::radiation_flux_node(Real gravity, Real depth) const
+{
+    if (!(gravity > 0) || !(depth > 0))
+        throw TypeError("TriskOpenBoundary::radiation_flux_node: needs a positive gravity and external depth");
+    return detail::data_site_node(core_->radiation_spec(gravity, depth));
 }
 
 Real TriskOpenBoundary::outward_flux(const Form& F) const

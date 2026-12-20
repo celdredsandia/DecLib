@@ -187,7 +187,11 @@ What is lowered
   pencil and line rows come from the operators' own index lists
   (``MatrixStencil::create_local``: columns already in the ghosted local
   layout). The ``LoopMean`` wall rule (a mean over a wall loop) and Q's
-  slot columns on open faces stay opaque.
+  slot columns on open faces stay opaque, and so do the closure nodes of
+  :cpp:class:`declib::TriskWallClosure` and
+  :cpp:class:`declib::TriskOpenBoundary` (each wall site writes the data
+  of one outside cell from a few reads; lowered they would be statements
+  on the outside cells).
 - :cpp:class:`declib::DensityWeightedVelocity` with the face density of
   order 2 on periodic grids: :math:`F\,(i_E 1) / (i_E \rho)` with the rows of
   the centered interior product. With walls (exterior values of the

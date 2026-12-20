@@ -835,6 +835,63 @@ q = 1` and the radiation identity on the same grids.
    ht = -dT1(F)
    ut = -(Q(q, F) + d0(B))
 
+**The closures as graph nodes.** Each closure function that writes natural
+data has a node form for composed operators, so a model whose tendency
+uses the closures is one ``ComposedOperator`` with exact tangents,
+adjoints and Jacobians (see :doc:`differentiation`). Each node returns its
+last input with the data the function would write; its derivatives and
+their transposes carry the data parts, and inputs whose data the closure
+reads take derivatives in those data too.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Node
+     - Inputs
+     - Result
+   * - ``TriskWallClosure::wall_bernoulli_node()``
+     - :math:`Q\tilde F`, :math:`B`
+     - :math:`B` with the closed-wall values :math:`B_w`
+   * - ``TriskWallClosure::radiation_bernoulli_node(g, H)``
+     - :math:`\tilde F`, :math:`B`
+     - :math:`B` with the radiation values :math:`B_w` on the open walls
+   * - ``TriskWallClosure::circulation_tendency_node()``
+     - :math:`u_t`, :math:`B` (with open faces also :math:`\tilde q`, :math:`\tilde F`, :math:`\tilde q_{in}`)
+     - :math:`u_t` with :math:`\partial_t u_b` as natural data
+   * - ``TriskOpenBoundary::open_pv_node()``
+     - :math:`\tilde F`, :math:`\tilde q_{in}`, :math:`\tilde q`
+     - :math:`\tilde q` with the open-edge data :math:`q_e`
+   * - ``TriskOpenBoundary::radiation_flux_node(g, H)``
+     - :math:`B`, :math:`\tilde q`, :math:`\tilde F`
+     - :math:`\tilde F` with the radiation slot fluxes
+
+The circulation tendency node takes the velocity tendency
+:math:`u_t = -(Q\tilde F + dB)` as its first input and puts
+:math:`\partial_t u_b` on it as natural data: a sum in a graph drops data
+(as :cpp:func:`declib::Form::axpy` does), so the data go on last. The upwind choices (the side of :math:`q_w` and of :math:`q_e`) are
+picked by the sign of the flux, so in :math:`\tilde F` those nodes give
+the derivative of the active branch (``Linearization::Piecewise``); every
+other derivative is exact. The nodes run node by node: the generated
+kernels do not compute them yet (the wall sites would be statements on the
+outside cells).
+
+.. code-block:: cpp
+
+   auto eQF = Expr::argument(S1, "QF"), eB = Expr::argument(S0, "B");
+   auto eF = Expr::argument(T1, "F"), eq = Expr::argument(T0, "q"), ein = Expr::argument(T0, "q_in");
+   auto Nb = closure->wall_bernoulli_node();
+   auto Nr = closure->radiation_bernoulli_node(g, H);
+   auto Nt = closure->circulation_tendency_node();
+   Expr Br = (*Nr)({eF, (*Nb)({eQF, eB})});
+   Expr ut = (*Nt)({-1.0 * ((*d0)(Br) + eQF), Br, eq, eF, ein});
+
+.. code-block:: python
+
+   Br = closure.radiation_bernoulli_node(eF, closure.wall_bernoulli_node(eQF, eB), g, H)
+   ut = closure.circulation_tendency_node(-(d0(Br) + eQF), Br, eq, eF, ein)
+   qd = ob.open_pv_node(eF, ein, eq)
+   Fr = ob.radiation_flux_node(eB, qd, eF, g, H)
+
 **The shallow water equations.**
 :download:`examples/trisk_shallow_water.cpp <../../examples/trisk_shallow_water.cpp>`
 (and :download:`trisk_shallow_water.py <../../examples/trisk_shallow_water.py>`)

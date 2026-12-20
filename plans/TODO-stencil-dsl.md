@@ -671,6 +671,26 @@ Progress (section M):
   Jacobians 100, 77 and 27 ms against 71, 20 and 8.6 s. The nodes' own
   tangents and adjoints are cheaper than the compiled ones at a fixed
   state (they keep their weights), which bears on N.6.
+- 5e, second part: the TRiSK closures as graph nodes.
+  `TriskWallClosure::wall_bernoulli_node()`, `radiation_bernoulli_node(g,
+  H)`, `circulation_tendency_node()` and
+  `TriskOpenBoundary::open_pv_node()`, `radiation_flux_node(g, H)` return
+  their last input with the data the closure function writes. All five
+  share one site table (`src/operators/data_sites.*`): each wall site is a
+  constant plus terms `c a` or `c a b` over reads of owned values or data
+  of the inputs, with an alternative where an upwind condition (a sum of
+  reads) is negative. The derivatives, transposes (data parts included)
+  and second derivatives come from the table; the flags that shape a
+  derivative graph are reduced over ranks, since only some ranks hold wall
+  sites. Exact except in the flux where a side is picked (piecewise). The
+  circulation tendency node takes the velocity tendency as an input and
+  returns it with the wall data, since a sum in a graph drops data. Kept
+  node by node rather than lowered: a lowered site is a statement on an
+  outside cell with a handful of reads, little to fuse and no ghost
+  exchange saved; left for the step 8 audit. Tests:
+  `TriskClosureNodes.WallClosureNodesMatchTheClosure`,
+  `TriskClosureNodes.OpenBoundaryNodesMatchTheClosure`,
+  `test_trisk_closure_nodes`.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

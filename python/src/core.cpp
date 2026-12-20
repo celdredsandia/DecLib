@@ -2146,7 +2146,26 @@ PYBIND11_MODULE(_core, m)
                     throw TypeError("TriskWallClosure: the open-edge PV flux needs q, F and q_in together");
                 c.p->wall_circulation_tendency(*B.p, *q->p, *F->p, *q_in->p, *out.p);
             },
-            py::arg("B"), py::arg("out"), py::arg("q") = nullptr, py::arg("F") = nullptr, py::arg("q_in") = nullptr);
+            py::arg("B"), py::arg("out"), py::arg("q") = nullptr, py::arg("F") = nullptr, py::arg("q_in") = nullptr)
+        .def("wall_bernoulli_node", [](const PyWallClosure& c, const PyExpr& QF, const PyExpr& B) {
+            return PyExpr{(*c.p->wall_bernoulli_node())({QF.e, B.e})};
+        })
+        .def("radiation_bernoulli_node", [](const PyWallClosure& c, const PyExpr& F, const PyExpr& B, Real g,
+                                            Real H) { return PyExpr{(*c.p->radiation_bernoulli_node(g, H))({F.e, B.e})}; })
+        .def(
+            "circulation_tendency_node",
+            [](const PyWallClosure& c, const PyExpr& ut, const PyExpr& B, const PyExpr* q, const PyExpr* F,
+               const PyExpr* q_in) {
+                const NaryPtr N = c.p->circulation_tendency_node();
+                if (N->num_inputs() == 2) {
+                    if (q || F || q_in) throw TypeError("TriskWallClosure: without open faces the tendency reads B only");
+                    return PyExpr{(*N)({ut.e, B.e})};
+                }
+                if (!q || !F || !q_in)
+                    throw TypeError("TriskWallClosure: with open faces the tendency needs q, F and q_in");
+                return PyExpr{(*N)({ut.e, B.e, q->e, F->e, q_in->e})};
+            },
+            py::arg("ut"), py::arg("B"), py::arg("q") = nullptr, py::arg("F") = nullptr, py::arg("q_in") = nullptr);
     struct PyOpenBoundary {
         std::shared_ptr<const TriskOpenBoundary> p;
     };
@@ -2167,6 +2186,13 @@ PYBIND11_MODULE(_core, m)
         })
         .def("pv_flux", [](const PyOpenBoundary& c, const PyForm& q, const PyForm& F) {
             return c.p->pv_flux(*q.p, *F.p);
+        })
+        .def("open_pv_node", [](const PyOpenBoundary& c, const PyExpr& F, const PyExpr& q_in, const PyExpr& q) {
+            return PyExpr{(*c.p->open_pv_node())({F.e, q_in.e, q.e})};
+        })
+        .def("radiation_flux_node", [](const PyOpenBoundary& c, const PyExpr& B, const PyExpr& q, const PyExpr& F,
+                                       Real g, Real H) {
+            return PyExpr{(*c.p->radiation_flux_node(g, H))({B.e, q.e, F.e})};
         });
     m.def("trisk_potential_vorticity", [](const PyForm& eta, const PyForm& h, const PyOp& R, PyForm& q) {
         const auto* r = dynamic_cast<const TriskR*>(R.p.get());

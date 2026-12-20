@@ -72,7 +72,9 @@ cores, so entries running side by side would share them.
    Jacobian for every edge reconstruction and wall rule, the derivatives of the graph nodes
    ``TriskQ::node()`` and ``MassFluxRatio::node()`` (both parts) in every
    input, the mass derivative and the exact mass derivative (twisted and
-   straight forms), every interior
+   straight forms), the derivatives of the TRiSK closure nodes in every
+   input (``Contract.TriskClosureNodes``: closed boxes and an open face,
+   every bounded layout), every interior
    product scheme frozen on either side and linearized, the exact velocity
    Jacobian under a tanh switch (upwind and WENO5-Z at velocity order 4), the limited
    (positive and mixing-ratio) linearizations, the active-branch derivatives
@@ -1644,7 +1646,17 @@ cores, so entries running side by side would share them.
    (loop mean) change exactly by ``outward_flux``, ``energy_flux`` and
    ``pv_flux``, :math:`\tilde q = 1` stays 1, the radiation fluxes
    dissipate the available energy with inflow PV from ``set_open_pv``,
-   and validation.
+   and validation. ``TriskClosureNodes`` checks the closures as graph
+   nodes on the same grids (closed boxes, open faces and corners, both
+   mappings): their values and data match the closure functions, their
+   derivatives match central differences in the owned values and the data
+   of every input, their transposes pass the dot-product test with data
+   parts, their second derivatives (and transposes) match differences of
+   the first, and the shallow water graphs built on them
+   (the circulation tendency on ``d0(B_r) + QF``, whose value carries the
+   wall data, the open PV and
+   radiation flux feeding ``-dT1`` and Q) pass a tangent/adjoint test that
+   pairs the data parts.
 ``test_trisk_kinetic.cpp``
    The TRiSK kinetic energies against the Hollingsworth instability, on
    periodic, box, channel and stretched grids and a perturbed periodic map
@@ -1881,7 +1893,8 @@ the two transposes), the ``Piecewise`` kind (Taylor test, Jacobians as nodes,
 Python ``NonlinearOperator`` subclasses and of Python ``NaryOperator``
 nodes (with their own and with the default second derivatives), the
 TRiSK graph nodes (and Taylor tests of the exact WENO derivatives in the
-potential vorticity and the mass), and Hessian actions with Riesz
+potential vorticity and the mass), the TRiSK closure nodes (values against
+the closure functions, ``check_adjoint`` of graphs built on them), and Hessian actions with Riesz
 representatives through the Python interface.
 
 ``python/tests/test_skew.py`` checks :class:`~declib.operators.SkewLieDerivative`

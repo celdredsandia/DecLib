@@ -3464,6 +3464,56 @@ class TriskWallClosure:
                                              q_in._impl if q_in is not None else None)
         return out
 
+    def wall_bernoulli_node(self, QF, B):
+        """:meth:`set_wall_bernoulli` as a node of expression graphs: ``B`` with the wall values ``B_w``.
+
+        Mirror of :cpp:func:`declib::TriskWallClosure::wall_bernoulli_node`. ``QF`` (straight
+        1-forms) and ``B`` (straight 0-forms) are :class:`~declib.composed.Expr` nodes; the result is
+        ``B`` with ``B_w = B_c - (Q F)_e / s_e`` on the closed walls (so ``Q F + dB`` vanishes on their
+        wall-crossing edges) and the data of ``B`` on the open ones. Linear, with exact derivatives
+        whose transposes carry the data parts.
+        """
+        from declib.composed import Expr
+
+        return Expr._make(self._impl.wall_bernoulli_node(QF._impl, B._impl), self.bernoulli_space,
+                          (self,) + QF._refs + B._refs)
+
+    def radiation_bernoulli_node(self, F, B, gravity: float, depth: float):
+        """:meth:`set_radiation_bernoulli` as a node: ``B`` with ``g H + F_out / lam`` on the open walls.
+
+        Mirror of :cpp:func:`declib::TriskWallClosure::radiation_bernoulli_node`. ``F`` (twisted
+        1-forms) and ``B`` are :class:`~declib.composed.Expr` nodes; the other data of ``B`` are kept.
+        Affine, with exact derivatives.
+        """
+        from declib.composed import Expr
+
+        return Expr._make(self._impl.radiation_bernoulli_node(F._impl, B._impl, gravity, depth),
+                          self.bernoulli_space, (self,) + F._refs + B._refs)
+
+    def circulation_tendency_node(self, ut, B, q=None, F=None, q_in=None):
+        """:meth:`wall_circulation_tendency` as a node: the velocity tendency ``ut`` with ``du_b/dt``
+        as its natural data.
+
+        Mirror of :cpp:func:`declib::TriskWallClosure::circulation_tendency_node`. ``ut`` (usually
+        ``-(Q F + dB)``) is an :class:`~declib.composed.Expr` of straight 1-forms whose owned values
+        the result keeps, ``B`` one of straight 0-forms; with open faces also pass ``q``, ``F`` and
+        ``q_in``. Exact derivatives, the active branch in ``F`` (the upwind side).
+
+        Raises
+        ------
+        TypeError
+            If only some of ``q``, ``F`` and ``q_in`` are given, or they do not match the open faces.
+        """
+        from declib.composed import Expr
+
+        extra = [e for e in (q, F, q_in) if e is not None]
+        if extra and len(extra) != 3:
+            raise TypeError("TriskWallClosure.circulation_tendency_node: pass q, F and q_in together")
+        impl = self._impl.circulation_tendency_node(ut._impl, B._impl,
+                                                    *(e._impl for e in (q, F, q_in)) if extra else ())
+        refs = (self,) + ut._refs + B._refs + sum((e._refs for e in extra), ())
+        return Expr._make(impl, self.velocity_space, refs)
+
 
 class TriskOpenBoundary:
     """Open boundaries of the TRiSK shallow water equations with ``GridMapping.straight_on_primal``.
@@ -3534,6 +3584,31 @@ class TriskOpenBoundary:
     def pv_flux(self, q: Form, F: Form) -> float:
         """``sum qbar_b F_b`` with ``qbar_b = sum_e R q_e``."""
         return self._impl.pv_flux(q._impl, F._impl)
+
+    def open_pv_node(self, F, q_in, q):
+        """:meth:`set_open_pv` as a node of expression graphs: ``q`` with the data of the open wall edges.
+
+        Mirror of :cpp:func:`declib::TriskOpenBoundary::open_pv_node`. ``F`` (twisted 1-forms, whose
+        slot data pick the side), ``q_in`` and ``q`` (twisted 0-forms) are
+        :class:`~declib.composed.Expr` nodes. Exact derivatives in ``q_in`` and ``q``, the active
+        branch (zero) in ``F``.
+        """
+        from declib.composed import Expr
+
+        return Expr._make(self._impl.open_pv_node(F._impl, q_in._impl, q._impl), self.pv_space,
+                          (self,) + F._refs + q_in._refs + q._refs)
+
+    def radiation_flux_node(self, B, q, F, gravity: float, depth: float):
+        """:meth:`set_radiation_flux` as a node: ``F`` with the slot fluxes ``lam (B*_b - g H)``.
+
+        Mirror of :cpp:func:`declib::TriskOpenBoundary::radiation_flux_node`. ``B`` (straight
+        0-forms), ``q`` (twisted 0-forms, whose boundary data ``B*`` reads) and ``F`` (twisted 1-forms)
+        are :class:`~declib.composed.Expr` nodes. Exact first and second derivatives.
+        """
+        from declib.composed import Expr
+
+        return Expr._make(self._impl.radiation_flux_node(B._impl, q._impl, F._impl, gravity, depth),
+                          self.flux_space, (self,) + B._refs + q._refs + F._refs)
 
 
 class Functional:

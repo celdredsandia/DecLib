@@ -767,6 +767,18 @@ change.
    pv_flux = Q.node(q, F, u)                     # Q a TriskQ: its options, the velocity as an input
    mass_flux = dl.MassFluxRatio.node(h, F, F, reconstruction=dl.DepthReconstruction.UPWIND)
 
+The boundary closures of the shallow water equations are nodes too
+(:cpp:func:`declib::TriskWallClosure::wall_bernoulli_node`,
+``radiation_bernoulli_node``, ``circulation_tendency_node``,
+:cpp:func:`declib::TriskOpenBoundary::open_pv_node`,
+``radiation_flux_node``; see :doc:`products`). They write natural data
+(wall Bernoulli values, the wall circulation tendency, open-edge PV values,
+slot fluxes) and read the data of their inputs, so their derivatives and
+transposes carry data parts. They are exact in every input except the flux
+where it picks an upwind side (piecewise: the derivative of the active
+branch), and the radiation flux node has exact second derivatives in
+:math:`(\tilde q, \tilde F)`.
+
 Boundary data and essential data
 --------------------------------
 
@@ -829,7 +841,9 @@ have transposes with the data parts:
   :cpp:class:`declib::TriskQ` (open faces), and the edge values and wall
   rule of :cpp:class:`declib::TriskQ` that reach the boundary data of
   :math:`\tilde q` (``QWallRule::BoundaryData``); its velocity derivative
-  reads data as its Hodge star does.
+  reads data as its Hodge star does; the closure nodes of
+  :cpp:class:`declib::TriskWallClosure` and
+  :cpp:class:`declib::TriskOpenBoundary` read and write data site by site.
 
 Traces and pointwise maps read no data. The transport operators take
 their data as inputs too:

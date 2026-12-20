@@ -361,6 +361,47 @@ TEST(Contract, TriskOperators)
         }
 }
 
+TEST(Contract, TriskClosureNodes)
+{
+    // The closures as graph nodes, with a closed box and with an open face: the derivatives in every input.
+    for (const auto& m : mappings)
+        for (const auto& [periodic, layout] : test::grid_kinds) {
+            if (periodic) continue;
+            const auto M = test::make_manifold(2, 8, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
+            const auto S0 = M->space(0, Orientation::Straight);
+            const auto S1 = M->space(1, Orientation::Straight);
+            const auto T0 = M->space(0, Orientation::Twisted);
+            const auto T1 = M->space(1, Orientation::Twisted);
+            const Form u = test::random_form(S1), y = test::random_form(T1), B = test::random_form(S0);
+            const Form qc = test::random_form(T0), qin = test::random_form(T0);
+            const auto check_node = [&](const NaryPtr& N, const std::vector<const Form*>& x, const std::string& w) {
+                for (int k = 0; k < N->num_inputs(); ++k)
+                    check_linear_contract(N->has_piecewise_derivative(k) ? N->piecewise_derivative(k, x)
+                                                                         : N->approximate_derivative(k, x),
+                                          label(2, m, periodic, w + " input " + std::to_string(k)));
+            };
+            for (bool open : {false, true}) {
+                std::vector<BoundaryRegion> faces;
+                if (open) faces.push_back(BoundaryRegion::face(0, Side::High));
+                const std::string os = open ? " open" : " closed";
+                if (m == GridMapping::twisted_on_primal()) {
+                    const auto c = TriskWallClosure::create(S1, nullptr, faces);
+                    check_node(c->wall_bernoulli_node(), {&u, &B}, "wall Bernoulli node" + os);
+                    check_node(c->radiation_bernoulli_node(1.3, 0.9), {&y, &B}, "radiation Bernoulli node" + os);
+                    const auto Nt = c->circulation_tendency_node();
+                    if (open)
+                        check_node(Nt, {&u, &B, &qc, &y, &qin}, "circulation tendency node" + os);
+                    else
+                        check_node(Nt, {&u, &B}, "circulation tendency node" + os);
+                } else if (open) {
+                    const auto ob = TriskOpenBoundary::create(T1, faces);
+                    check_node(ob->open_pv_node(), {&y, &qin, &qc}, "open PV node");
+                    check_node(ob->radiation_flux_node(1.3, 0.9), {&B, &qc, &y}, "radiation flux node");
+                }
+            }
+        }
+}
+
 TEST(Contract, InteriorProducts)
 {
     for (int n = 1; n <= 3; ++n)
