@@ -119,7 +119,8 @@ swe, TENO5 mass flux                     29.0       11.0    26.664     3.050    
 TRiSK swe, APVM q, WENO5 r              244.2      444.1    16.687     2.726    6.12        15       93.2       84.4    68.166    30.384         0
 
 == tendencies (warm cache; -part tendency -skip_node_assembly for the node rows, -evaluation compiled for the compiled rows)
-# derivative columns are multiples of each row's own evaluation; the compiled TRiSK row's Jacobian of the adjoint graph assembles column by column (not generated) and is left out: its evaluation, tangent and adjoint are in the startup tables above.
+# derivative columns are multiples of each row's own evaluation; the compiled TRiSK row's Jacobian of the adjoint
+# graph is assembled column by column (its nodes' second derivatives are not generated: 574 s).
 graph                              eval order 1   order 2    apply ms     tan     adj     soa     jvp     vjp  build ms    asm J  asm J ms asm adjJ
 swe, centered mass flux            node exact     exact        23.113    2.06    2.27    4.47    3.16    3.33     236.8        -         -        -
 swe, WENO5-Z mass flux             node piecewise piecewise    27.503    2.50    2.63    9.22    3.52    3.68     406.5        -         -        -
@@ -128,3 +129,4 @@ TRiSK swe, APVM q, WENO5 r         node piecewise approx       21.592    1.94   
 swe, centered mass flux            comp exact     exact         0.568    1.48    2.54    3.91    1.36    2.51      46.3     85.9     48.79    281.6
 swe, WENO5-Z mass flux             comp piecewise piecewise     1.873    2.32   16.27   75.83    2.37   16.57     222.9     33.7     63.11   2346.9
 swe, TENO5 mass flux               comp piecewise piecewise     3.098    1.86   11.11   50.23    1.75   10.73     245.4     19.4     59.96   1655.9
+TRiSK swe, APVM q, WENO5 r         comp piecewise approx        3.202    4.39    7.19   11.08    4.14    7.23     151.1     60.7    194.38 179243.0
