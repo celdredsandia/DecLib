@@ -361,6 +361,21 @@ void run_ops(const Spaces& s, int reps, PetscInt N)
         const Expr hh = Expr::argument(s.Tn, "h");
         return ComposedOperator::create((*MassFlux::create(s.S1, PhiScheme::Metric))(hh, a), {hh, a}, "composed", o);
     });
+    // The PV flux and the depth upwinding (nodes with the velocity, the mass and the flux as inputs).
+    auto pv_flux = [&](QEdgeReconstruction edge, const ComposedOptions& o) {
+        const Expr q = Expr::argument(s.M->space(0, Orientation::Twisted), "q"), F = Expr::argument(s.T1, "F");
+        TriskQOptions qo;
+        qo.edge = edge;
+        return ComposedOperator::create((*TriskQ::node(s.T1, qo))({q, F, a}), {q, F, a}, "composed", o);
+    };
+    row("PV flux Q (TRiSK, APVM)", [&](const ComposedOptions& o) { return pv_flux(QEdgeReconstruction::Apvm, o); });
+    row("PV flux Q (TRiSK, WENO5)", [&](const ComposedOptions& o) { return pv_flux(QEdgeReconstruction::Weno, o); });
+    row("mass-flux ratio (TRiSK, WENO5)", [&](const ComposedOptions& o) {
+        const Expr hh = Expr::argument(s.Tn, "h"), F = Expr::argument(s.T1, "F"), G = Expr::argument(s.T1, "G");
+        MassFluxRatioOptions mo;
+        mo.reconstruction = DepthReconstruction::Weno;
+        return ComposedOperator::create((*MassFluxRatio::node(s.T1, mo))({hh, F, G}), {hh, F, G}, "composed", o);
+    });
     // A form scaled by reductions (sums over the ranks before the statements).
     row("<a, b> / sqrt((a, a) + 1) x", [&](const ComposedOptions& o) {
         const Expr bd = Expr::argument(s.S1->dual_space(), "b"), x = Expr::argument(s.S1, "x");

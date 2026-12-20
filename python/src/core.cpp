@@ -2046,6 +2046,9 @@ PYBIND11_MODULE(_core, m)
     m.def("trisk_q_linearization", [as_trisk_q](const PyBilinear& B, const PyForm& q, const PyForm& F) {
         return keep(as_trisk_q(B).linearization(*q.p, *F.p), {q.p, F.p, B.carrier});
     });
+    m.def("trisk_q_exact_jacobian_left", [as_trisk_q](const PyBilinear& B, const PyForm& q, const PyForm& F) {
+        return keep(as_trisk_q(B).exact_jacobian_left(*q.p, *F.p), {q.p, F.p, B.carrier});
+    });
     m.def("trisk_q_velocity_derivative",
           [as_trisk_q](const PyBilinear& B, const PyForm& q, const PyForm& F) -> std::optional<PyOp> {
               OpPtr d = as_trisk_q(B).velocity_derivative(*q.p, *F.p);
@@ -2073,7 +2076,10 @@ PYBIND11_MODULE(_core, m)
         .def("pairing_adjoint", [](const PyRatio& r) { return keep(r.p->pairing_adjoint(), {r.h, r.F}); })
         .def("ratio", [](const PyRatio& r, PyForm& out) { r.p->ratio(*out.p); })
         .def("mass_derivative",
-             [](const PyRatio& r, const PyForm& G) { return keep(r.p->mass_derivative(*G.p), {r.h, r.F, G.p}); });
+             [](const PyRatio& r, const PyForm& G) { return keep(r.p->mass_derivative(*G.p), {r.h, r.F, G.p}); })
+        .def("exact_mass_derivative", [](const PyRatio& r, const PyForm& G) {
+            return keep(r.p->exact_mass_derivative(*G.p), {r.h, r.F, G.p});
+        });
     m.def("MassFluxRatio", [phi_scheme](const PyForm& h, const PyForm& F, const std::string& rec, const std::string& phi,
                                         int weno_order, Real weno_epsilon, Real blend) {
         MassFluxRatioOptions o;

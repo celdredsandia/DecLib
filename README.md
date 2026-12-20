@@ -284,7 +284,9 @@ Implemented and tested on CPU (OpenMP backend):
   forward and the material star with its coefficient as an input, whose
   per-axis factors are one-dimensional tables, the TRiSK operators R, W,
   Phi, the kinetic energy and the mass flux as the rows of their
-  host-assembled matrices, the density-weighted velocity on periodic
+  host-assembled matrices, the PV flux `TriskQ` and the depth ratio
+  `MassFluxRatio` with their centered, APVM, upwind and WENO edge values
+  computed in the kernel, the density-weighted velocity on periodic
   grids, and forms scaled by pairs, inner products, integrals, sums,
   maxima, minima and the numbers of a GlobalSpace as reductions, and the
   extrusion interior product with the pencil reconstructions and limiters
@@ -355,7 +357,8 @@ Implemented and tested on CPU (OpenMP backend):
   of the weights by nested forward-mode differentiation, on pencil, block,
   directional and sector stencils); the TRiSK PV flux and depth ratio are graph
   nodes of the velocity, mass and flux they read (`TriskQ::node`,
-  `MassFluxRatio::node`); the material coefficient of the diagonal Hodge
+  `MassFluxRatio::node`, exact in the potential vorticity and the mass with
+  the WENO weights differentiated); the material coefficient of the diagonal Hodge
   star is a graph input with exact first and second derivatives
   (`MaterialHodgeStar`, `material_mass`); scalar parameters are forms of a
   `GlobalSpace` (numbers on rank 0, in multi-forms with fields) whose

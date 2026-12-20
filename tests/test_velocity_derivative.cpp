@@ -213,7 +213,7 @@ const char* edge_name(QEdgeReconstruction e)
 TEST(TriskNodes, QWithTheVelocityAsAnInput)
 {
     // TriskQ::node(): the value of TriskQ with that velocity; the qualities of its derivatives; the derivatives
-    // in q (Centered, Apvm), F and u (Apvm: velocity_derivative(); Weno: zero) against Taylor remainders and
+    // in q (Centered, Apvm, Weno with its weights differentiated), F and u (Apvm: velocity_derivative(); Weno: zero) against Taylor remainders and
     // their transposes; the bilinear (q, F) second derivative; and the node in a composed operator.
     for (const auto& m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()})
         for (bool periodic : {true, false}) {
@@ -236,17 +236,18 @@ TEST(TriskNodes, QWithTheVelocityAsAnInput)
                 N->apply(x, y);
                 Qop->apply(q, F, want);
                 EXPECT_LT(test::diff_max(y, want), 1e-13 * std::max<Real>(1, want.norm_max())) << "value";
-                EXPECT_EQ(N->differentiability(0), e == QEdgeReconstruction::Weno ? Q::Approximate : Q::Exact);
+                EXPECT_EQ(N->differentiability(0), Q::Exact);
                 EXPECT_EQ(N->differentiability(1), Q::Exact);
                 EXPECT_EQ(N->differentiability(2), e == QEdgeReconstruction::Centered ? Q::Exact : Q::Piecewise);
                 for (int k = 0; k < 3; ++k) {
                     if (k == 0 && e == QEdgeReconstruction::Weno) {
-                        EXPECT_THROW((void)N->derivative(0, x), TypeError);
                         // The frozen weights: linearization() at the node's velocity.
                         const Form v = test::random_form(T0);
                         const Form a = (*N->approximate_derivative(0, x))(v), b = (*Qop->linearization(q, F))(v);
                         EXPECT_LT(test::diff_max(a, b), 1e-13 * std::max<Real>(1, b.norm_max())) << "linearization";
-                        continue;
+                        // The exact derivative (the weights differentiated): exact_jacobian_left().
+                        const Form c = (*N->derivative(0, x))(v), d = (*Qop->exact_jacobian_left(q, F))(v);
+                        EXPECT_LT(test::diff_max(c, d), 1e-13 * std::max<Real>(1, d.norm_max())) << "exact";
                     }
                     check_node_input(*N, x, k, N->piecewise_derivative(k, x), what);
                 }
@@ -263,17 +264,18 @@ TEST(TriskNodes, QWithTheVelocityAsAnInput)
                 X[2] = u.copy();
                 for (int j = 0; j < 3; ++j) V[static_cast<std::size_t>(j)] = test::random_form(G->domain(j));
                 W[0] = test::random_form(G->range(0));
-                const Linearization kind =
-                    e == QEdgeReconstruction::Weno ? Linearization::Approximate : Linearization::Piecewise;
-                EXPECT_LT(check_adjoint(*G, X, V, W, kind), 1e-12);
+                EXPECT_LT(check_adjoint(*G, X, V, W, Linearization::Piecewise), 1e-12);
+                if (e == QEdgeReconstruction::Weno)
+                    EXPECT_LT(check_adjoint(*G, X, V, W, Linearization::Approximate), 1e-12);
             }
         }
 }
 
 TEST(TriskNodes, MassFluxRatioWithTheMassAndFluxAsInputs)
 {
-    // MassFluxRatio::node(), both parts: the value of the ratio at (h, F); the derivatives in h (Upwind exact,
-    // Weno only approximate), F (zero) and G against Taylor remainders and their transposes; the (h, G) second
+    // MassFluxRatio::node(), both parts: the value of the ratio at (h, F); the derivatives in h (exact, Weno
+    // with its weights differentiated; the frozen weights as the approximation), F (zero) and G against Taylor
+    // remainders and their transposes; the (h, G) second
     // derivative for Upwind; mass_derivative() with a straight G against the gradient factor.
     for (const auto& m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()})
         for (bool periodic : {true, false}) {
@@ -309,16 +311,16 @@ TEST(TriskNodes, MassFluxRatioWithTheMassAndFluxAsInputs)
                     const Form want = flux ? (*R)(G) : (*R->pairing_adjoint())(G);
                     EXPECT_LT(test::diff_max(y, want), 1e-13 * std::max<Real>(1, want.norm_max())) << "value";
                     const bool centered = rec == DepthReconstruction::Centered;
-                    EXPECT_EQ(N->differentiability(0), rec == DepthReconstruction::Weno ? Q::Approximate : Q::Exact);
+                    EXPECT_EQ(N->differentiability(0), Q::Exact);
                     EXPECT_EQ(N->differentiability(1), centered ? Q::Exact : Q::Piecewise);
                     EXPECT_EQ(N->differentiability(2), Q::Exact);
                     for (int k = 0; k < 3; ++k) {
                         if (k == 0 && rec == DepthReconstruction::Weno) {
-                            EXPECT_THROW((void)N->derivative(0, x), TypeError);
                             const Form v = test::random_form(T2);
                             const Form a = (*N->approximate_derivative(0, x))(v), b = (*R->mass_derivative(G))(v);
                             EXPECT_LT(test::diff_max(a, b), 1e-13 * std::max<Real>(1, b.norm_max())) << "frozen";
-                            continue;
+                            const Form c = (*N->derivative(0, x))(v), d = (*R->exact_mass_derivative(G))(v);
+                            EXPECT_LT(test::diff_max(c, d), 1e-13 * std::max<Real>(1, d.norm_max())) << "exact";
                         }
                         check_node_input(*N, x, k, N->piecewise_derivative(k, x), what);
                     }

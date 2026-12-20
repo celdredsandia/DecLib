@@ -63,7 +63,20 @@ using Key = std::tuple<unsigned, int, int, int, int>;
 // A row: (stratum, component).
 using RowKey = std::pair<unsigned, int>;
 
+struct Entry {
+    Key key;
+    Scalar v;
+};
+struct OwnedRow {
+    Position at;
+    std::vector<Entry> entries;
+};
+
 } // namespace
+
+struct MatrixStencil::Built {
+    std::vector<OwnedRow> owned;
+};
 
 std::shared_ptr<const MatrixStencil> MatrixStencil::create(Mat A, DM row_dm, DM col_dm, int dim, std::string what)
 {
@@ -93,15 +106,8 @@ std::shared_ptr<const MatrixStencil> MatrixStencil::create(Mat A, DM row_dm, DM 
         if (cg[l] >= 0) copies[cg[l]].push_back(static_cast<int>(l));
 
     // The owned rows: their positions and entries (column positions and weights).
-    struct Entry {
-        Key key;
-        Scalar v;
-    };
-    struct OwnedRow {
-        Position at;
-        std::vector<Entry> entries;
-    };
-    std::vector<OwnedRow> owned;
+    Built built;
+    std::vector<OwnedRow>& owned = built.owned;
     bool fits = true;
     Mat B = nullptr;
     DECLIB_PETSC(MatConvert(A, MATAIJ, MAT_INITIAL_MATRIX, &B));
@@ -173,7 +179,56 @@ std::shared_ptr<const MatrixStencil> MatrixStencil::create(Mat A, DM row_dm, DM 
     int ok = fits ? 1 : 0, all = 0;
     MPI_Allreduce(&ok, &all, 1, MPI_INT, MPI_MIN, comm);
     if (!all) return nullptr;
+    return build(built, row_dm, dim, comm, std::move(what));
+}
 
+std::shared_ptr<const MatrixStencil> MatrixStencil::create_local(const std::vector<LocalRow>& rows, DM row_dm,
+                                                                 DM col_dm, int dim, std::string what)
+{
+    namespace sd = stag::detail;
+    MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(row_dm));
+    PetscInt rdim = 0, cdim = 0;
+    DECLIB_PETSC(DMGetDimension(row_dm, &rdim));
+    DECLIB_PETSC(DMGetDimension(col_dm, &cdim));
+    if (rdim != dim || cdim != dim) return nullptr;
+    PetscInt sw = 0;
+    DECLIB_PETSC(DMStagGetStencilWidth(col_dm, &sw));
+    const auto cl = sd::local_layout(col_dm);
+    const auto cslots = slot_map(col_dm, dim);
+    Built built;
+    bool fits = true;
+    for (const LocalRow& r : rows) {
+        OwnedRow row;
+        for (int a = 0; a < 3; ++a) row.at.e[a] = r.element[a];
+        row.at.stratum = r.stratum;
+        row.at.component = r.component;
+        for (const LocalEntry& e : r.entries) {
+            if (e.weight == Scalar(0)) continue;
+            const Position q = position_of(cl, cslots, e.column);
+            if (q.component < 0) {
+                fits = false;
+                continue;
+            }
+            int off[3] = {0, 0, 0};
+            for (int a = 0; a < 3; ++a) {
+                off[a] = q.e[a] - r.element[a];
+                if (std::abs(off[a]) > sw) fits = false;
+            }
+            row.entries.push_back(Entry{Key{q.stratum, q.component, off[0], off[1], off[2]}, e.weight});
+        }
+        built.owned.push_back(std::move(row));
+    }
+    int ok = fits ? 1 : 0, all = 0;
+    MPI_Allreduce(&ok, &all, 1, MPI_INT, MPI_MIN, comm);
+    if (!all) return nullptr;
+    return build(built, row_dm, dim, comm, std::move(what));
+}
+
+std::shared_ptr<const MatrixStencil> MatrixStencil::build(Built& built, DM row_dm, int dim, MPI_Comm comm,
+                                                          std::string what)
+{
+    namespace sd = stag::detail;
+    const std::vector<OwnedRow>& owned = built.owned;
     // The terms of every row kind, the same on every rank.
     std::map<RowKey, std::map<Key, int>> terms;
     {
@@ -333,6 +388,20 @@ Ref MatrixStencil::weight(Program& p, const Row& r, const Term& t) const
     return p.read(f, r.stratum, t.slot % per_field);
 }
 
+Ref MatrixStencil::weight_at(Program& p, const Row& r, unsigned stratum, int component, const Offset& o) const
+{
+    for (const auto& t : r.terms)
+        if (t.stratum == stratum && t.component == component && t.offset == o) return weight(p, r, t);
+    return p.constant(0);
+}
+
+const MatrixStencil::Row* MatrixStencil::row(unsigned stratum, int component) const
+{
+    for (const auto& r : rows_)
+        if (r.stratum == stratum && r.component == component) return &r;
+    return nullptr;
+}
+
 Ref MatrixStencil::sum(Program& p, const Row& r, int guard_field, const std::function<Ref(const Term&)>& value) const
 {
     Ref acc = -1;
@@ -356,4 +425,10 @@ bool MatrixStencil::lower(NodeBuilder& b) const
     return true;
 }
 
+} // namespace declib::ir
+
+#include "ir/num.hpp"
+
+namespace declib::ir {
+thread_local Program* Num::prog = nullptr;
 } // namespace declib::ir

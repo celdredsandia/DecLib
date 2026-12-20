@@ -738,16 +738,16 @@ make them inputs of graph nodes, with the derivatives the operators have:
    * - Node
      - Derivatives
    * - :math:`Q(\tilde q; u)\, \tilde F`
-     - exact in :math:`\tilde F`; in :math:`\tilde q` exact for the
-       centered and APVM edge values, approximate for WENO (the weights
-       frozen); in :math:`u` none for centered, ``velocity_derivative()``
+     - exact in :math:`\tilde F` and in :math:`\tilde q` (for WENO
+       ``exact_jacobian_left()``, the weights differentiated; ``Approximate``
+       freezes them, ``linearization()``); in :math:`u` none for centered, ``velocity_derivative()``
        for APVM (piecewise: exact away from edges with :math:`v_e = w_e = 0`),
        zero for WENO, which reads only the signs (piecewise)
    * - :math:`r(\tilde h, \tilde F) \odot G`
-     - exact in :math:`G`; in :math:`\tilde h` ``mass_derivative()``, exact
-       for upwind depths, approximate for WENO, none for centered
-       (:math:`r = 1`); zero in :math:`\tilde F`, which enters through its
-       signs only (piecewise)
+     - exact in :math:`G`; in :math:`\tilde h` ``exact_mass_derivative()``
+       (for WENO the weights differentiated; ``mass_derivative()`` freezes
+       them), none for centered (:math:`r = 1`); zero in :math:`\tilde F`,
+       which enters through its signs only (piecewise)
 
 ``MassFluxRatioPart::Gradient`` scales a straight 1-form, the factor of the
 gradient term :math:`r \odot dB` of the shallow water equations, so both

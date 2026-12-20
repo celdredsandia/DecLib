@@ -685,6 +685,102 @@ TEST(IR, TriskOperatorsMatchTheNodeByNodeEvaluation)
     }
 }
 
+TEST(IR, TriskPvFluxMatchesTheNodeByNodeEvaluation)
+{
+    // Q(q; u) F (TriskQ) with centered, APVM and WENO (orders 3 and 5) edge
+    // values, both coefficient schemes and the wall rules on periodic,
+    // channel and walled 2D grids under both mappings, as a node with the
+    // velocity as an input and as the bilinear operator holding it: the edge
+    // values' linear parts and Q's coefficients as stencil rows, the WENO
+    // weights and the upwind side in the expression, the boundary data of q
+    // read at walls; no opaque step. The loop-mean wall rule (a reduction per
+    // wall loop) stays opaque.
+    for (const auto& m : mappings) {
+        std::vector<std::pair<std::string, std::shared_ptr<const DiscreteManifold>>> grids;
+        grids.push_back({"periodic", test::make_box_manifold(2, {10, 10, 1}, {1, 1, 1}, {true, true, true}, m, 5)});
+        grids.push_back({"channel", test::make_box_manifold(2, {10, 10, 1}, {1.3, 0.8, 1}, {false, true, true}, m, 5)});
+        grids.push_back({"box", test::make_box_manifold(2, {10, 12, 1}, {2.0, 0.7, 1}, {false, false, true}, m, 5)});
+        for (const auto& [name, M] : grids) {
+            const auto S1 = M->space(1, Orientation::Straight), T1 = M->space(1, Orientation::Twisted);
+            const auto T0 = M->space(0, Orientation::Twisted);
+            const Expr q = Expr::argument(T0, "q"), F = Expr::argument(T1, "F"), u = Expr::argument(S1, "u");
+            const Form qf = argument_form(T0, 0.3), Ff = argument_form(T1, 0.2), uf = argument_form(S1, 0.1);
+            const bool walls = name != "periodic";
+            for (const auto edge : {QEdgeReconstruction::Centered, QEdgeReconstruction::Apvm, QEdgeReconstruction::Weno})
+                for (const auto scheme : {QScheme::EnergyConserving, QScheme::Accurate})
+                    for (const auto rule : {QWallRule::BoundaryData, QWallRule::Plain, QWallRule::LoopMean})
+                        for (const int order : {3, 5}) {
+                            if (edge != QEdgeReconstruction::Weno && order == 3) continue;
+                            if (!walls && rule != QWallRule::BoundaryData) continue;
+                            if (scheme == QScheme::Accurate && rule != QWallRule::BoundaryData) continue;
+                            TriskQOptions o;
+                            o.edge = edge;
+                            o.scheme = scheme;
+                            o.wall_rule = rule;
+                            o.weno_order = order;
+                            const std::string what = name + ", " + test::mapping_name(m) + ", edge " +
+                                                     std::to_string(static_cast<int>(edge)) + ", scheme " +
+                                                     std::to_string(static_cast<int>(scheme)) + ", rule " +
+                                                     std::to_string(static_cast<int>(rule)) + ", order " +
+                                                     std::to_string(order);
+                            // The loop mean applies with walls on straight_on_primal only.
+                            const bool loop = rule == QWallRule::LoopMean && walls &&
+                                              m == GridMapping::straight_on_primal();
+                            const auto node = TriskQ::node(T1, o);
+                            const auto G = ComposedOperator::create({(*node)({q, F, u})}, {q, F, u}, "trisk-q");
+                            expect_equivalent(G, {&qf, &Ff, &uf}, loop ? 1 : 0, what);
+                            if (edge != QEdgeReconstruction::Centered) o.velocity = &uf;
+                            const auto Q = TriskQ::create(T1, o);
+                            const auto H = ComposedOperator::create({(*Q)(q, F)}, {q, F}, "trisk-q");
+                            expect_equivalent(H, {&qf, &Ff}, loop ? 1 : 0, what + ", held velocity");
+                        }
+        }
+    }
+}
+
+TEST(IR, TriskMassFluxRatioMatchesTheNodeByNodeEvaluation)
+{
+    // r(h, F) G (MassFluxRatio) with upwind and WENO (orders 3 and 5) depths
+    // on the flux and on the gradient, on periodic, channel and walled 2D
+    // grids under both mappings, as a node with h and F as inputs and as the
+    // operator holding them: the edge depth, the incidences and the line of
+    // densities as stencil rows, the upwind side, the WENO weights and the
+    // fallbacks (r = 1) in the expression; no opaque step.
+    for (const auto& m : mappings) {
+        std::vector<std::pair<std::string, std::shared_ptr<const DiscreteManifold>>> grids;
+        grids.push_back({"periodic", test::make_box_manifold(2, {10, 10, 1}, {1, 1, 1}, {true, true, true}, m, 5)});
+        grids.push_back({"channel", test::make_box_manifold(2, {10, 10, 1}, {1.3, 0.8, 1}, {false, true, true}, m, 5)});
+        grids.push_back({"box", test::make_box_manifold(2, {10, 12, 1}, {2.0, 0.7, 1}, {false, false, true}, m, 5)});
+        for (const auto& [name, M] : grids) {
+            const auto S1 = M->space(1, Orientation::Straight), T1 = M->space(1, Orientation::Twisted);
+            const auto T2 = M->space(2, Orientation::Twisted);
+            const Expr h = Expr::argument(T2, "h"), F = Expr::argument(T1, "F");
+            const Expr G = Expr::argument(T1, "G"), B = Expr::argument(S1, "B");
+            const Form hf = positive_form(T2), Ff = argument_form(T1, 0.2), Gf = argument_form(T1, 0.4);
+            const Form Bf = argument_form(S1, 0.1);
+            for (const auto recon : {DepthReconstruction::Centered, DepthReconstruction::Upwind, DepthReconstruction::Weno})
+                for (const int order : {3, 5}) {
+                    if (recon != DepthReconstruction::Weno && order == 3) continue;
+                    MassFluxRatioOptions o;
+                    o.reconstruction = recon;
+                    o.weno_order = order;
+                    o.phi = PhiScheme::Metric;
+                    const std::string what = name + ", " + test::mapping_name(m) + ", reconstruction " +
+                                             std::to_string(static_cast<int>(recon)) + ", order " +
+                                             std::to_string(order);
+                    const auto flux = MassFluxRatio::node(T1, o, MassFluxRatioPart::Flux);
+                    const auto grad = MassFluxRatio::node(T1, o, MassFluxRatioPart::Gradient);
+                    const auto Gr = ComposedOperator::create({(*flux)({h, F, G}), (*grad)({h, F, B})}, {h, F, G, B},
+                                                             "mass-flux ratio");
+                    expect_equivalent(Gr, {&hf, &Ff, &Gf, &Bf}, 0, what);
+                    const auto R = MassFluxRatio::create(hf, Ff, o);
+                    const auto H = ComposedOperator::create({(*R)(G)}, {G}, "mass-flux ratio");
+                    expect_equivalent(H, {&Gf}, 0, what + ", held mass and flux");
+                }
+        }
+    }
+}
+
 TEST(IR, ScalingsByReductionsMatchTheNodeByNodeEvaluation)
 {
     // s x with s a scalar of the forms: pairs, inner products (the mass

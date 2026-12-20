@@ -184,7 +184,16 @@ walls: forms hosted on the dual complex (cut cells), block stencils, the
 frozen extrusion node, mixing ratios, reference states and scaled or held
 densities, the Lie derivatives, mapped and irregular axes, and the
 derivatives of MP5 and PPM (their WENO5 fallback holds the domain-mean
-epsilon fixed: step 8).
+epsilon fixed: step 8). Step 5e runs as three pull requests: the PV flux
+and the ratio, the TRiSK closures as graph nodes, the N.6 measurements.
+5e, first part: `TriskQ` and `MassFluxRatio` (operators and graph nodes)
+lower with their edge values and depths computed in the kernel, and their
+nodes are exact in the potential vorticity and the mass for WENO as well
+(`TriskQ::exact_jacobian_left()`, `MassFluxRatio::exact_mass_derivative()`).
+Still node by node: the `LoopMean` wall rule, Q's slot columns on open
+faces, derivatives in an input that another input of the node also reads
+(`MassFluxRatio::node(h, F, F)`: one derivative node per input slot), and
+the Jacobians of their adjoint graphs.
 
 The three changes that the baseline found and that need no compiler (row
 loops and a factor computed once in `StencilOp`, owned values written
@@ -282,9 +291,9 @@ Found while adding `MassFluxRatio`, `TriskWallClosure` and the example:
 - Shallow water tendencies are user code (example and tests); there is no
   composed operator for the whole system yet. `MassFluxRatio::node` and
   `TriskQ::node` make the ratio and the PV flux graph nodes of the state
-  (exact in h for upwind depths and in q, F for centered and APVM edge
-  values; approximate for the WENO depth in h and the WENO edge values in
-  q), so a user graph of the tendencies has Jacobians.
+  (exact in h and in q, F for every reconstruction, the WENO weights
+  differentiated), so a user graph of the tendencies has Jacobians; with
+  compiled evaluation both run as generated kernels.
 
 Found while adding `TriskQ`:
 

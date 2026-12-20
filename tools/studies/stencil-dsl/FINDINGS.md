@@ -552,3 +552,41 @@ instead of by a separate region per wall layer.
   transposes do with their scattered terms.
 - Cold compilation is long: the WENO5-Z tangent, adjoint and second-order
   adjoint at walls took 3.4 min (one branch per class in each).
+
+## The TRiSK PV flux and mass flux ratio (step 5e, first part)
+
+`TriskQ` and `MassFluxRatio` (operators and graph nodes) lower: Q as W's
+rows split by the kind of each coefficient times shifted edge values, the
+edge values (centered, APVM, WENO) and the ratio's depths computed in the
+kernel, the WENO pencils and the ratio's lines as matrix rows built from
+the operators' own local index lists (`MatrixStencil::create_local`).
+Their nodes are now exact in the potential vorticity and the mass for
+WENO too (the weights differentiated by forward mode, the upwind side
+fixed by the sign of an input).
+
+- Measured (`results-step5e.txt`; 2D, N = 128, periodic): the APVM PV flux
+  evaluates 6.8 -> 1.1 ms, the WENO5 one 3.3 -> 2.3 ms, the WENO5 ratio
+  0.63 -> 0.60 ms (against the node's recompute). The generated Jacobians
+  assemble in 100 ms, 77 ms and 27 ms, against 71 s, 20 s and 8.6 s column
+  by column.
+- The WENO5 PV flux gains little because each of an edge's ten or so W
+  columns reads a shifted edge value, and the fused kernel recomputes the
+  WENO reconstruction at each one (the APVM value is cheap enough to
+  recompute). Storing the edge values once per step is the buffering of
+  G.2 (step 6).
+- The compiled tangents and adjoints cost one to five compiled
+  evaluations, but the nodes' own are cheaper still in this benchmark: the
+  nodes keep their weights while the state does not change, so repeated
+  Jacobian products at one state reuse them, while the compiled
+  derivative recomputes the weights and their derivatives every time. At a
+  fixed state (Krylov iterations of one Newton step) the node's caching
+  wins; when the state changes every call (time stepping, tangent linear
+  models) the compiled derivative does. This bears on the N.6 default.
+- A derivative in an input that another input of the node also reads
+  (`MassFluxRatio::node(h, F, F)`, the flux as both the sign and the
+  factor) stays node by node: the derivative nodes are per input slot, and
+  the lowering cannot tell which slot a read of the shared field came
+  from. A derivative node per set of slots that share a form would lower
+  (step 6).
+- The Jacobians of the adjoint graphs (second derivatives) of these nodes
+  are not generated (column by column, 9 to 73 s).

@@ -636,6 +636,41 @@ Progress (section M):
   the periodic kernel: class tables and the velocity weights read from
   tables, step 6), MC 13.3 -> 1.6 ms; tangents two to three evaluations,
   adjoints 5 to 8, the generated Jacobian 44 and 22 ms.
+- 5e split (2026-12-19): three pull requests: `TriskQ` and
+  `MassFluxRatio` with exact WENO derivatives; the TRiSK closures
+  (`TriskWallClosure`, `TriskOpenBoundary`) as graph nodes, then lowered;
+  the N.6 measurements and decision.
+- 5e, first part: `TriskQ` (operator and node) and `MassFluxRatio`
+  (operator and node, both parts) lower on periodic, channel and box grids
+  with both mappings. Q's coefficients are W's rows split by the kind of
+  each entry (row value, column value, their mean, a wall edge's boundary
+  datum), so `Q(q) F` is a sum of matrix rows of `F` times shifted edge
+  values; the edge values are computed in the kernel (centered, APVM with
+  a select on `s > 0`, WENO with selects on the sign of the velocity and
+  on flags of the pencil rows for the WENO5 -> WENO3 -> centered
+  fallback). The ratio reads the edge depth as the rows of
+  `Phi^T (h/|c|)` and six line cells on each side, the side picked by the
+  incidence and the sign of the flux. The pencils and lines come from the
+  operators' own local index lists (`MatrixStencil::create_local`). WENO
+  values are written once over a number type (`ir::Num`) shared by the
+  host code and the lowering. The nodes are now exact in `q` and `h` for
+  WENO: `TriskQ::exact_jacobian_left()` and
+  `MassFluxRatio::exact_mass_derivative()` differentiate the weights by
+  forward mode (the upwind side fixed by the signs of other inputs). Kept
+  node by node: the `LoopMean` wall rule, Q's slot columns on open faces,
+  and the derivatives in an input another input also reads
+  (`MassFluxRatio::node(h, F, F)`; step 6). Tests:
+  `IR.TriskPvFluxMatchesTheNodeByNodeEvaluation`,
+  `IR.TriskMassFluxRatioMatchesTheNodeByNodeEvaluation`,
+  `Kernels.TriskPvFluxRunsGeneratedKernels`,
+  `Kernels.TriskMassFluxRatioRunsGeneratedKernels`,
+  `test_compiled_trisk_q_and_mass_flux_ratio`. Measured
+  (`results-step5e.txt`): the APVM PV flux evaluates 6.8 -> 1.1 ms, WENO5
+  3.3 -> 2.3 ms (the WENO edge value recomputed at each of W's columns:
+  buffering, step 6), the WENO5 ratio 0.63 -> 0.60 ms; the generated
+  Jacobians 100, 77 and 27 ms against 71, 20 and 8.6 s. The nodes' own
+  tangents and adjoints are cheaper than the compiled ones at a fixed
+  state (they keep their weights), which bears on N.6.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

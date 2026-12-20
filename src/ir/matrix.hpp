@@ -49,6 +49,30 @@ public:
     // Null when a column lies beyond the ghost layers of its row, or the DMs
     // are not DMStags of dimension `dim`. Collective on the matrix.
     static std::shared_ptr<const MatrixStencil> create(Mat A, DM row_dm, DM col_dm, int dim, std::string what);
+
+    // A row given by its owned position and its entries as local indices of
+    // the columns' ghosted layout (cells outside the domain included: their
+    // terms read the natural data there).
+    struct LocalEntry {
+        int column = 0; // local index in the ghosted layout of col_dm
+        Scalar weight = 0;
+    };
+    struct LocalRow {
+        int element[3] = {0, 0, 0};
+        unsigned stratum = 0;
+        int component = 0;
+        std::vector<LocalEntry> entries;
+    };
+    // The same from rows built on the host (owned rows of `row_dm`, any
+    // subset; rows not given have no terms). Null as create(). Collective.
+    static std::shared_ptr<const MatrixStencil> create_local(const std::vector<LocalRow>& rows, DM row_dm, DM col_dm,
+                                                             int dim, std::string what);
+
+    // The weight of the term of row r at (stratum, component, offset) of the
+    // columns, or the constant 0 when the row has no such term.
+    [[nodiscard]] Ref weight_at(Program& p, const Row& r, unsigned stratum, int component, const Offset& o) const;
+    // The row of (stratum, component), or null.
+    [[nodiscard]] const Row* row(unsigned stratum, int component) const;
     ~MatrixStencil();
     MatrixStencil(const MatrixStencil&) = delete;
     MatrixStencil& operator=(const MatrixStencil&) = delete;
@@ -71,6 +95,8 @@ public:
 
 private:
     MatrixStencil() = default;
+    struct Built;
+    static std::shared_ptr<const MatrixStencil> build(Built& b, DM row_dm, int dim, MPI_Comm comm, std::string what);
     std::vector<Row> rows_;
     std::string what_;
     // The coefficient fields: ghosted local vectors, at most `per_field`

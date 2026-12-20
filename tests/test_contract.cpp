@@ -279,9 +279,12 @@ TEST(Contract, TriskOperators)
                     if (e == QEdgeReconstruction::Apvm)
                         check_linear_contract(Q->velocity_derivative(q, Fq),
                                               label(2, m, periodic, "trisk Q velocity derivative" + what));
-                    if (e == QEdgeReconstruction::Centered)
+                    if (e == QEdgeReconstruction::Weno)
+                        check_linear_contract(Q->exact_jacobian_left(q, Fq),
+                                              label(2, m, periodic, "trisk Q exact Jacobian in q" + what));
+                    if (e != QEdgeReconstruction::Apvm)
                         test::check_multi_contract(Q->jacobian(q, Fq), label(2, m, periodic, "trisk Q Jacobian" + what));
-                    else
+                    if (e != QEdgeReconstruction::Centered)
                         test::check_multi_contract(Q->approximate_jacobian(q, Fq),
                                                    label(2, m, periodic, "trisk Q approximate Jacobian" + what));
                     // Open faces on a bounded grid (both mappings).
@@ -319,8 +322,12 @@ TEST(Contract, TriskOperators)
                 const Form Gs = test::random_form(S1q);
                 check_linear_contract(r->mass_derivative(Gs),
                                       label(2, m, periodic, "mass flux ratio mass derivative (straight)" + what));
+                check_linear_contract(r->exact_mass_derivative(Gq),
+                                      label(2, m, periodic, "mass flux ratio exact mass derivative" + what));
+                check_linear_contract(r->exact_mass_derivative(Gs),
+                                      label(2, m, periodic, "mass flux ratio exact mass derivative (straight)" + what));
                 // The graph node, both parts: its derivatives in every input (the mass derivative with the WENO
-                // weights frozen is the approximate one).
+                // weights differentiated).
                 for (MassFluxRatioPart part : {MassFluxRatioPart::Flux, MassFluxRatioPart::Gradient}) {
                     const auto N = MassFluxRatio::node(T1q, o, part);
                     const std::vector<const Form*> x = {&hq, &Fq, part == MassFluxRatioPart::Flux ? &Gq : &Gs};
@@ -334,7 +341,7 @@ TEST(Contract, TriskOperators)
                 }
             }
             // The graph node of Q with the velocity as an input: its derivatives in every input (WENO edge
-            // values: the approximate derivative in q).
+            // values: the exact derivative in q, the weights differentiated).
             for (QEdgeReconstruction e :
                  {QEdgeReconstruction::Centered, QEdgeReconstruction::Apvm, QEdgeReconstruction::Weno}) {
                 TriskQOptions o;
