@@ -1892,10 +1892,10 @@ void InteriorProduct::apply(const Form& X, const Form& alpha, Form& out) const
     out.axpy(1, *shift_);
 }
 
-bool InteriorProduct::lowers_adjoint(int s) const
+bool InteriorProduct::stores_adjoint_partials(int s) const
 {
     (void)s;
-    return !kernel_->weighted_blocks();
+    return kernel_->weighted_blocks();
 }
 
 bool InteriorProduct::lower(ir::NodeBuilder& b) const

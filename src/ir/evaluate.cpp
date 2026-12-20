@@ -312,7 +312,43 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
             MPI_Allreduce(MPI_IN_PLACE, &acc, 1, MPIU_SCALAR, op, comm);
             scalars[static_cast<std::size_t>(r.scalar)] = acc;
         }
-        for (const auto& st : s.statements) {
+        // Stored temporaries (Step::stored): computed at their owned points
+        // first, their ghost layers exchanged, and read by the statements'
+        // values in terms of them.
+        std::map<int, std::unique_ptr<Form>> stored;
+        if (s.stored) {
+            for (const auto& t : s.locals)
+                if (!stored.count(t.field)) stored[t.field] = std::make_unique<Form>(fields[static_cast<std::size_t>(t.field)].space);
+            for (auto& [f, tf] : stored) {
+                DM tdm = fields[static_cast<std::size_t>(f)].dm;
+                Vec tl;
+                DECLIB_PETSC(DMGetLocalVector(tdm, &tl));
+                DECLIB_PETSC(VecSet(tl, 0));
+                PetscScalar* ta;
+                DECLIB_PETSC(VecGetArray(tl, &ta));
+                const auto tlay = stag::detail::local_layout(tdm);
+                const auto tslots = stag::detail::slots_of(tdm, dim);
+                for (const auto& t : s.locals) {
+                    if (t.field != f) continue;
+                    const int slot = tslots.s[stag::detail::stratum_index(t.stratum, dim)][t.component];
+                    const stag::detail::Box box = stag::detail::owned_cells(tdm, t.stratum);
+                    for (int kk = box.lo[2]; kk < box.hi[2]; ++kk)
+                        for (int jj = box.lo[1]; jj < box.hi[1]; ++jj)
+                            for (int ii = box.lo[0]; ii < box.hi[0]; ++ii)
+                                ta[tlay.index(ii, jj, kk, slot)] = at_point(t.value, ii, jj, kk);
+                }
+                DECLIB_PETSC(VecRestoreArray(tl, &ta));
+                DECLIB_PETSC(DMLocalToGlobal(tdm, tl, INSERT_VALUES, tf->global_vec()));
+                DECLIB_PETSC(DMRestoreLocalVector(tdm, &tl));
+                readers[static_cast<std::size_t>(f)].open(tdm, tf->local_vec(), dim);
+            }
+        }
+        for (std::size_t sk = 0; sk < s.statements.size(); ++sk) {
+            const Statement& st = s.statements[sk];
+            const Ref root = s.stored && st.region.kind == Region::Kind::Owned && sk < s.local_values.size() &&
+                                     s.local_values[sk] >= 0
+                                 ? s.local_values[sk]
+                                 : st.value;
             const int yslot = yslots.s[stag::detail::stratum_index(st.stratum, dim)][st.component];
             const bool ext_bd = st.region.kind == Region::Kind::ExteriorBoundary;
             const bool outside = st.region.kind == Region::Kind::Outside;
@@ -329,13 +365,13 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                     for (int ii = box.lo[0]; ii < box.hi[0]; ++ii) {
                         if (outside && !outside_domain(dim, osize, oper, st.stratum, {ii, jj, kk})) continue;
                         if (ext_bd && !at_boundary(dim, osize, oper, st.stratum, {ii, jj, kk})) continue;
-                        val[static_cast<std::size_t>(st.value)] = at_point(st.value, ii, jj, kk);
+                        const Scalar v = at_point(root, ii, jj, kk);
                         const PetscInt at = yl_layout.index(ii, jj, kk, yslot);
                         if (exterior) {
-                            yea[at] = val[static_cast<std::size_t>(st.value)];
+                            yea[at] = v;
                             continue;
                         }
-                        ya[at] = val[static_cast<std::size_t>(st.value)];
+                        ya[at] = v;
                         if (outside) outside_cells.push_back(at);
                     }
         }
@@ -373,6 +409,7 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
             readers[static_cast<std::size_t>(f)].close();
             ext_readers[static_cast<std::size_t>(f)].close();
         }
+        for (const auto& kv : stored) readers[static_cast<std::size_t>(kv.first)].close();
     }
     for (std::size_t f = 0; f < fields.size(); ++f)
         if (fields[f].role == Role::Coefficient || (fields[f].role == Role::Parameter && fields[f].node == -1)) {

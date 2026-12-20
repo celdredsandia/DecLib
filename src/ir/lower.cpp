@@ -329,6 +329,7 @@ bool lower_subgraph(NodeBuilder& b, const ComposedOperator& G, std::string* why)
         }
         NodeBuilder nb(p, s.inputs, s.output);
         if (!lower_node(nb, n)) return refuse(n.name + " is opaque");
+        if (nb.stored()) return refuse(n.name + " computes values into storage first");
         for (const auto& st : nb.statements())
             if (st.region.kind != Region::Kind::Owned) return refuse(n.name + " writes data");
         s.lowered = true;
@@ -664,7 +665,10 @@ Program lower(const ComposedOperator& op, bool keep_alive)
                 s.statements = b.statements();
                 s.reductions = b.reductions();
                 s.local_values = b.local_values();
-                if (!s.local_values.empty()) s.locals = b.locals();
+                if (!s.local_values.empty()) {
+                    s.locals = b.locals();
+                    s.stored = b.stored();
+                }
                 bool exterior = false;
                 for (const auto& st : s.statements) {
                     if (st.region.kind == Region::Kind::Outside) p.set_written_outside(f, b.data_write());
@@ -682,6 +686,7 @@ Program lower(const ComposedOperator& op, bool keep_alive)
                         s.reductions.clear();
                         s.locals.clear();
                         s.local_values.clear();
+                        s.stored = false;
                     }
                 }
             }

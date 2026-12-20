@@ -715,3 +715,48 @@ one thread).
 - **Not buffered yet.** The derivative graphs (gather adjoints and
   tangents) and the reductions they compute again are 6c; kernels without
   buffers still run one nest per statement (6d).
+
+## Buffered gather adjoints (step 6c)
+
+All 41 operator rows of `benchmarks/derivative_benchmark` were timed on
+6b and on 6c (`results-step6c.txt`; one thread, N = 128).
+
+- **One reverse sweep instead of one expansion per offset.** A gather
+  adjoint used to expand the statement once for every offset it is read
+  at, which recomputes the WENO weights of each face many times (WENO5-Z
+  adjoint 33 evaluations, mixing ratio 268, and the nonlinear block
+  weights did not compile at all). Taking the partials of each read in
+  one reverse sweep and keeping them, times the cotangent, as temporaries
+  brings the adjoints of the pencil extrusions to 2.7 to 6 evaluations
+  (WENO5-Z 22 -> 3.4 ms, MP5 61 -> 5.3, mixing ratio 831 -> 9.9), the
+  frozen extrusion and `frozen_apply()` to 7 to 8, and the Lie
+  derivatives to 4.3 (density) and 9.8 (1-form).
+- **Store when the reach passes the ghosts.** Buffered partials are read
+  at the cotangent's offsets, so an adjoint whose expanded reach passes
+  the ghost layers (WENO-Z5 with three ghosts, the block weights) computes
+  the partials into storage first and gathers them after a ghost
+  exchange. The block WENO5-Z adjoint, 16 evaluations node by node, is 8.6
+  compiled; the block mixing ratio 41 -> 17. Storing costs memory traffic:
+  the mass-flux ratio, whose node computes its own adjoint in 1.4 ms,
+  takes 2.6 ms through six stored partials per face, the one row that got
+  clearly slower.
+- **Chain through a node's temporaries.** TriskQ's edge values and the
+  Lie derivative composites already kept their inner values as
+  temporaries (6b); differentiating through them instead of expanding them
+  takes the WENO5 PV flux tangent from 11.6 to 3.0 evaluations and the
+  APVM adjoint from 13 to 4.4, and the adjoint of cup(a ^ a) from 0.81 to
+  0.03 ms.
+- **Untaken branches must not poison sums.** The reverse sweep's adjoint
+  of a select is the cotangent masked by the condition; multiplied by an
+  infinite partial in the branch not taken (1/sqrt(0) in the APVM
+  upwinding at a wall, the bounded mixing-ratio paths) it gave NaN.
+  Products now push the factor into the nonzero branch, and sums of masked
+  terms are multiplied only where nonzero. The test norm (`full_norm` in
+  `tests/operator_contract.hpp`) clipped NaN to zero, so earlier tests
+  could not have seen it; it now propagates NaN.
+- **Not done.** At walls the WENO-Z5 adjoint in the density keeps its
+  expanded exterior parts and stays node by node (12.7 ms, 10 evaluations);
+  the offset reference and the directional WENO3 have approximate
+  derivatives and stay node by node; the transposes of weighted blocks in
+  the frozen node, the mixing ratio's adjoints in its nonlinear inputs and
+  the limiters' transposes still run node by node.

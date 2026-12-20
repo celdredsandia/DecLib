@@ -151,7 +151,12 @@ inline Form full_diff(const Form& a, const Form& b)
     return d;
 }
 
-inline Real full_norm(const Form& a) { return std::sqrt(std::max<Real>(0, PetscRealPart(full_dot(a, a)))); }
+// The norm with the data parts; NaN when a value is NaN (std::max would clip it to zero).
+inline Real full_norm(const Form& a)
+{
+    const Real d = PetscRealPart(full_dot(a, a));
+    return std::isnan(d) ? d : std::sqrt(std::max<Real>(0, d));
+}
 
 // The data contract of a linear operator: it states what it reads and
 // writes, and when it has_data_transpose(), its transpose is the transpose

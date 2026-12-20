@@ -1058,7 +1058,24 @@ cores, so entries running side by side would share them.
    zero beyond the walls, and ``explain()`` lists the buffers on host
    backends and none on device backends. The Lie derivative composites and
    the TRiSK PV flux, whose temporaries are buffered by the cost model, are
-   checked by their own tests below. An opaque node that reads none of a group's
+   checked by their own tests below. Gather adjoints with their partials
+   as temporaries (``Kernels.GatherAdjointsBufferOrStoreTheirPartials``,
+   1D–3D, WENO5-Z interior products periodic with three and six ghost
+   layers and with walls): the compiled adjoint agrees with the
+   node-by-node one, its partials stored first with three ghost layers
+   (``explain()`` lists ``stores``) and buffered together on host backends
+   with six; ``IR.StoredPartialsMatchTheNodeByNodeAdjoint`` checks the
+   host evaluation of a stored step, and
+   ``Kernels.AdjointsOfUntakenBranchesStayFinite`` the compiled adjoint of the TRiSK PV
+   flux with APVM edge values in a walled box, where the branch not taken
+   divides by a zero velocity norm. The helpers' norms with the data parts
+   (``full_norm``) return NaN for a NaN value rather than clipping it to
+   zero. The block extrusion tests now expect
+   the adjoints of weighted blocks to compile with stored partials, the
+   TRiSK mass-flux ratio test differentiates
+   ``MassFluxRatio(h, F, F)``, and the PV flux and Lie derivative tests
+   check the tangents and adjoints taken through the nodes' temporaries.
+   An opaque node that reads none of a group's
    values runs before it without ending it, one that reads them ends it
    (``Kernels.GroupsRunPastOpaqueNodesThatReadNoneOfTheirValues``). The
    per-node kernels compile only when an evaluation that keeps every value

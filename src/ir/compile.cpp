@@ -189,6 +189,8 @@ bool assign_kernel(CompiledProgram& cp, const std::string& name, DeclibStep f)
         cp.group_kernel[n] = f;
     else if (number("declib_reduce_", n) && n < cp.reduce_kernel.size())
         cp.reduce_kernel[n] = f;
+    else if (number("declib_partials_", n) && n < cp.partials_kernel.size())
+        cp.partials_kernel[n] = f;
     else if (name == "declib_fill")
         cp.fill_kernel = f;
     else
@@ -539,6 +541,13 @@ void CompiledProgram::reduce(int s, const std::vector<std::pair<int, const Form*
     for (std::size_t ri = 0; ri < st.reductions.size(); ++ri) {
         const Reduction& r = st.reductions[ri];
         Scalar v = 0;
+        if (static_cast<std::size_t>(s) < same_reduction.size() && same_reduction[static_cast<std::size_t>(s)][ri].first >= 0) {
+            // Computed by an earlier step of this evaluation.
+            const auto [s2, r2] = same_reduction[static_cast<std::size_t>(s)][ri];
+            const Reduction& o = program.steps()[static_cast<std::size_t>(s2)].reductions[static_cast<std::size_t>(r2)];
+            scalars[static_cast<std::size_t>(r.scalar)] = scalars[static_cast<std::size_t>(o.scalar)];
+            continue;
+        }
         if (r.op == Reduce::Component) {
             // Every rank holds every entry of a GlobalSpace form.
             const Form* x = nullptr;
@@ -567,6 +576,61 @@ void CompiledProgram::reduce(int s, const std::vector<std::pair<int, const Form*
     }
 }
 
+void CompiledProgram::share_reductions()
+{
+    const auto& steps = program.steps();
+    const auto& fields = program.fields();
+    same_reduction.assign(steps.size(), {});
+    auto same = [&](const Reduction& a, const Reduction& b) {
+        if (a.op != b.op || a.op == Reduce::Component || a.terms.size() != b.terms.size()) return false;
+        for (std::size_t t = 0; t < a.terms.size(); ++t) {
+            const Statement &x = a.terms[t], &y = b.terms[t];
+            // The same expression over the same points.
+            if (x.value != y.value || x.stratum != y.stratum || x.component != y.component ||
+                x.region.kind != y.region.kind ||
+                fields[static_cast<std::size_t>(x.field)].dm != fields[static_cast<std::size_t>(y.field)].dm)
+                return false;
+        }
+        return true;
+    };
+    for (std::size_t s = 0; s < steps.size(); ++s) {
+        same_reduction[s].assign(steps[s].reductions.size(), {-1, -1});
+        if (s >= lowered.size() || !lowered[s]) continue;
+        for (std::size_t ri = 0; ri < steps[s].reductions.size(); ++ri)
+            for (std::size_t s2 = 0; s2 < s && same_reduction[s][ri].first < 0; ++s2) {
+                // Only steps with kernels compute their reductions (the others run node by node).
+                if (!lowered[s2]) continue;
+                for (std::size_t r2 = 0; r2 < steps[s2].reductions.size(); ++r2)
+                    if (same_reduction[s2][r2].first < 0 && same(steps[s].reductions[ri], steps[s2].reductions[r2])) {
+                        same_reduction[s][ri] = {static_cast<int>(s2), static_cast<int>(r2)};
+                        break;
+                    }
+            }
+    }
+}
+
+void CompiledProgram::store_temporaries(int s, std::vector<std::pair<int, const Form*>>& inputs) const
+{
+    const Step& st = program.steps()[static_cast<std::size_t>(s)];
+    if (!st.stored) return;
+    const DeclibStep fn = partials_kernel[static_cast<std::size_t>(s)];
+    if (!fn) throw Error("ir::CompiledProgram: no kernel for the values node " + std::to_string(st.node) + " (" +
+                         st.name + ") stores first");
+    // In the order of the kernel's output slots (emit()).
+    std::vector<std::pair<int, Form*>> outs;
+    std::vector<const Statement*> sts;
+    for (const auto& t : st.locals) {
+        sts.push_back(&t);
+        if (std::find_if(outs.begin(), outs.end(), [&](const auto& o) { return o.first == t.field; }) != outs.end())
+            continue;
+        auto& form = stored_[t.field];
+        if (!form) form = std::make_unique<Form>(program.field(t.field).space);
+        outs.emplace_back(t.field, form.get());
+    }
+    launch(fn, inputs, outs, sts);
+    for (const auto& [f, form] : outs) inputs.emplace_back(f, form);
+}
+
 bool CompiledProgram::run(int node, const std::vector<const Form*>& x, Form& y) const
 {
     if (node < 0 || static_cast<std::size_t>(node) >= step_of_node.size()) return false;
@@ -578,6 +642,7 @@ bool CompiledProgram::run(int node, const std::vector<const Form*>& x, Form& y) 
     std::vector<const Statement*> sts;
     for (const auto& t : st.statements) sts.push_back(&t);
     reduce(s, inputs);
+    store_temporaries(s, inputs);
     launch(kernel[static_cast<std::size_t>(s)], inputs, {{st.output, &y}}, sts);
     return true;
 }
@@ -590,6 +655,7 @@ void CompiledProgram::run_group(int g, const std::vector<const Form*>& val, cons
     for (const auto& [f, r] : G.reads) {
         const Field& fd = fields[static_cast<std::size_t>(f)];
         if (fd.role == Role::Coefficient || fd.node == -1) continue; // opened by launch()
+        if (fd.node <= -2) continue;                                   // stored temporaries: store_temporaries()
         inputs.emplace_back(f, val[static_cast<std::size_t>(fd.node)]);
     }
     std::vector<std::pair<int, Form*>> outs;
@@ -607,6 +673,7 @@ void CompiledProgram::run_group(int g, const std::vector<const Form*>& val, cons
                 rin.emplace_back(f, val[static_cast<std::size_t>(fields[static_cast<std::size_t>(f)].node)]);
             reduce(s, rin);
         }
+        store_temporaries(s, inputs);
     }
     launch(group_kernel[static_cast<std::size_t>(g)], inputs, outs, sts);
 }
@@ -728,6 +795,7 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
     cp->comm = comm;
     cp->kernel.assign(nsteps, nullptr);
     cp->reduce_kernel.assign(nsteps, nullptr);
+    cp->partials_kernel.assign(nsteps, nullptr);
     cp->scalars = prog.scalars();
     int maxnode = -1;
     for (const auto& s : prog.steps()) maxnode = std::max(maxnode, s.node);
@@ -738,6 +806,7 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
     const Emitted e = emit(prog, EmitPart::Evaluation);
     cp->reason = e.reasons;
     cp->lowered = e.compiled;
+    cp->share_reductions();
     cp->plan = e.plan;
     cp->group_kernel.assign(cp->plan.groups.size(), nullptr);
     cp->group_of_node.assign(cp->step_of_node.size(), -1);

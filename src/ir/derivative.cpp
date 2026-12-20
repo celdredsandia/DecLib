@@ -171,6 +171,194 @@ Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot, con
     return walk(r);
 }
 
+std::map<Access, Ref> gradient(Program& p, Ref r, Ref seed, const std::function<bool(const Access&)>& wanted)
+{
+    // The operands an adjoint flows to (a select's condition and a table get none; a dot's go to its pack's values).
+    auto children = [&](const Node& n) {
+        std::vector<Ref> c;
+        switch (n.op) {
+        case Op::Negate:
+        case Op::Function:
+        case Op::Power:
+        case Op::Guard: c = {n.a}; break;
+        case Op::Add:
+        case Op::Subtract:
+        case Op::Multiply:
+        case Op::Divide:
+        case Op::Binary:
+        case Op::Select: c = {n.a, n.b}; break;
+        case Op::Dot: {
+            const Node& pk = p.node(n.a);
+            c.assign(pk.list, pk.list + pk.count);
+            break;
+        }
+        default: break;
+        }
+        return c;
+    };
+    // The nodes on a path to a wanted read, children before parents.
+    std::map<Ref, bool> active;
+    std::vector<Ref> order;
+    std::function<bool(Ref)> visit = [&](Ref x) -> bool {
+        if (auto it = active.find(x); it != active.end()) return it->second;
+        active[x] = false;
+        const Node n = p.node(x);
+        bool a = false;
+        if (n.op == Op::Read) a = wanted(p.accesses()[static_cast<std::size_t>(n.index)]);
+        for (Ref c : children(n)) a = visit(c) || a;
+        active[x] = a;
+        if (a) order.push_back(x);
+        return a;
+    };
+    std::map<Access, Ref> out;
+    if (!visit(r)) return out;
+    const Terms t{p};
+    std::map<Ref, Ref> adj{{r, seed}};
+    // The adjoint of a select's branch is zero where the other branch is
+    // taken. Products with it keep that zero as a branch, select(c, x, 0) * f
+    // = select(c, x * f, 0), so that a factor that is not finite where the
+    // branch is not taken (1 / sqrt(0) of a bound or a norm) multiplies
+    // nothing, and sums of the adjoints of one branch stay one select.
+    const auto zero = [&](Ref x) { return p.node(x).op == Op::Constant && p.node(x).value == Scalar(0); };
+    // Whether x is zero where some select's branch is not taken: such a
+    // select, or a sum of them.
+    std::map<Ref, bool> masked_memo;
+    std::function<bool(Ref)> masked = [&](Ref x) -> bool {
+        if (auto it = masked_memo.find(x); it != masked_memo.end()) return it->second;
+        const Node n = p.node(x);
+        bool m = false;
+        if (n.op == Op::Select) m = zero(n.a) || zero(n.b);
+        if (n.op == Op::Add) m = masked(n.a) && masked(n.b);
+        masked_memo[x] = m;
+        return m;
+    };
+    std::function<Ref(Ref, const std::function<Ref(Ref)>&)> scaled = [&](Ref a, const std::function<Ref(Ref)>& by) {
+        const Node n = p.node(a);
+        if (n.op == Op::Select) {
+            if (zero(n.b)) return p.select(n.index, scaled(n.a, by), n.b);
+            if (zero(n.a)) return p.select(n.index, n.a, scaled(n.b, by));
+        }
+        // A sum of them (the adjoints of the branches of several selects) is
+        // zero where none is taken: its products are zero there too.
+        if (n.op == Op::Add && masked(a)) return p.select(p.negate(p.multiply(a, a)), p.constant(0), by(a));
+        return by(a);
+    };
+    const auto times = [&](Ref a, Ref f) { return scaled(a, [&](Ref x) { return p.multiply(x, f); }); };
+    const auto sum = [&](Ref a, Ref b) {
+        const Node na = p.node(a), nb = p.node(b);
+        if (na.op == Op::Select && nb.op == Op::Select && na.index == nb.index) {
+            if (zero(na.b) && zero(nb.b)) return p.select(na.index, p.add(na.a, nb.a), na.b);
+            if (zero(na.a) && zero(nb.a)) return p.select(na.index, na.a, p.add(na.b, nb.b));
+        }
+        return p.add(a, b);
+    };
+    auto add_to = [&](Ref c, Ref term) {
+        if (term < 0 || !active[c]) return;
+        auto [it, fresh] = adj.try_emplace(c, term);
+        if (!fresh) it->second = sum(it->second, term);
+    };
+    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        const Ref x = *it;
+        const auto ai = adj.find(x);
+        if (ai == adj.end()) continue;
+        const Ref a = ai->second;
+        const Node n = p.node(x); // a copy: building nodes may grow the node list
+        switch (n.op) {
+        case Op::Read: {
+            const Access& acc = p.accesses()[static_cast<std::size_t>(n.index)];
+            auto [o, fresh] = out.try_emplace(acc, a);
+            if (!fresh) o->second = p.add(o->second, a);
+            break;
+        }
+        case Op::Negate: add_to(n.a, scaled(a, [&](Ref y) { return p.negate(y); })); break;
+        case Op::Add:
+            add_to(n.a, a);
+            add_to(n.b, a);
+            break;
+        case Op::Subtract:
+            add_to(n.a, a);
+            add_to(n.b, scaled(a, [&](Ref y) { return p.negate(y); }));
+            break;
+        case Op::Multiply:
+            add_to(n.a, times(a, n.b));
+            add_to(n.b, times(a, n.a));
+            break;
+        case Op::Divide:
+            // (a / b): da = 1 / b, db = -(e / b)
+            add_to(n.a, scaled(a, [&](Ref y) { return p.divide(y, n.b); }));
+            if (active[n.b]) add_to(n.b, scaled(a, [&](Ref y) { return p.negate(p.multiply(y, p.divide(x, n.b))); }));
+            break;
+        case Op::Function: {
+            const Ref f = function_derivative(p, static_cast<PointwiseFunction>(n.index), n.a, x);
+            if (f >= 0) add_to(n.a, times(a, f));
+            break;
+        }
+        case Op::Power: {
+            if (n.value == Scalar(0)) break;
+            if (n.value == Scalar(1))
+                add_to(n.a, a);
+            else if (n.value == Scalar(2))
+                add_to(n.a, times(a, p.multiply(p.constant(2), n.a)));
+            else
+                add_to(n.a, times(a, p.multiply(p.constant(n.value), p.power(n.a, n.value - Scalar(1)))));
+            break;
+        }
+        case Op::Binary:
+            switch (static_cast<PointwiseBinary>(n.index)) {
+            case PointwiseBinary::Power:
+                if (active[n.a])
+                    add_to(n.a, times(a, p.multiply(p.binary(PointwiseBinary::Power, n.a, p.subtract(n.b, p.constant(1))),
+                                                    n.b)));
+                if (active[n.b]) add_to(n.b, times(a, p.multiply(x, p.function(PointwiseFunction::Log, n.a))));
+                break;
+            case PointwiseBinary::Atan2: {
+                const Ref r2 = p.add(p.multiply(n.a, n.a), p.multiply(n.b, n.b));
+                if (active[n.a]) add_to(n.a, times(a, p.divide(n.b, r2)));
+                if (active[n.b]) add_to(n.b, times(a, p.negate(p.divide(n.a, r2))));
+                break;
+            }
+            case PointwiseBinary::Min:
+            case PointwiseBinary::Max: {
+                const bool min = static_cast<PointwiseBinary>(n.index) == PointwiseBinary::Min;
+                const Ref first =
+                    p.function(PointwiseFunction::Step, min ? p.subtract(n.b, n.a) : p.subtract(n.a, n.b));
+                if (active[n.a]) add_to(n.a, times(a, first));
+                if (active[n.b]) add_to(n.b, times(a, p.subtract(p.constant(1), first)));
+                break;
+            }
+            default: throw Error("ir::gradient: unexpected binary operation");
+            }
+            break;
+        case Op::Guard: {
+            const GuardSpec g = p.guards()[static_cast<std::size_t>(n.index)];
+            add_to(n.a, p.guard(a, g.field, g.stratum, g.offset, g.axes));
+            break;
+        }
+        case Op::Select:
+            // To the branch taken (the condition is piecewise constant). Differentiating the branches apart,
+            // select(c, d then, d else), computes only the branch taken but measured 2.5 to 10 times slower
+            // (the positive bound, the mixing ratio, PPM: branchy loops that no longer vectorize).
+            if (active[n.a]) add_to(n.a, p.select(n.index, a, p.constant(0)));
+            if (active[n.b]) add_to(n.b, p.select(n.index, p.constant(0), a));
+            break;
+        case Op::Dot: {
+            const DotRow dr = p.dots()[static_cast<std::size_t>(n.index)];
+            const Table& tb = p.tables()[static_cast<std::size_t>(dr.table)];
+            const Node pk = p.node(n.a);
+            const std::vector<Ref> list(pk.list, pk.list + pk.count);
+            for (std::size_t q = 0; q < list.size(); ++q) {
+                const Scalar w = tb.values[static_cast<std::size_t>(dr.row) * static_cast<std::size_t>(tb.width) + q];
+                if (w != Scalar(0)) add_to(list[q], times(a, p.constant(w)));
+            }
+            break;
+        }
+        default: break;
+        }
+    }
+    (void)t;
+    return out;
+}
+
 namespace {
 
 // Expression r with every read replaced by read(access moved by o) and every guard and table access moved by o.
@@ -245,6 +433,20 @@ Ref shifted(Program& p, Ref r, const Offset& o)
     return rebuild(p, r, o, [&](const Access& a) { return p.read_like(a, a.field); });
 }
 
+Ref renamed(Program& p, Ref r, int from, int to)
+{
+    return rebuild(p, r, Offset{0, 0, 0},
+                   [&](const Access& a) { return p.read_like(a, a.field == from ? to : a.field); });
+}
+
+Ref substituted(Program& p, Ref r, const std::function<Ref(const Access&)>& read)
+{
+    return rebuild(p, r, Offset{0, 0, 0}, [&](const Access& a) {
+        const Ref y = read(a);
+        return y >= 0 ? y : p.read_like(a, a.field);
+    });
+}
+
 Ref without_exterior(Program& p, Ref r)
 {
     // The exterior flags (Program::exterior_flag()) read 0 there too.
@@ -287,8 +489,20 @@ namespace {
 // cot(st, m) the cotangent of st at p + m, guard_field the field whose grid
 // tells which points st writes (-1: st's own field).
 std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward, int wrt, int out, bool outside,
-                              const std::function<Ref(const Statement&, const Offset&)>& cot, int guard_field)
+                              const std::function<Ref(const Statement&, const Offset&)>& cot, int guard_field,
+                              GatherLocals* locals = nullptr)
 {
+    // The terms again, as reads of temporaries (GatherLocals): the value at q, where the covector at q - m reads it.
+    struct LocalTerm {
+        unsigned stratum; // of the forward statement: the temporary's
+        int component;
+        int which;        // the temporary: the read's number in the statement
+        Ref value;        // at q
+        std::pair<unsigned, int> into; // the covector's stratum and component
+        Offset m;
+    };
+    std::vector<LocalTerm> local_terms;
+    bool use_locals = locals && guard_field >= 0;
     std::map<std::pair<unsigned, int>, Ref> sum, sum_out, sum_ext, sum_extbd;
     // The exterior reads of wrt in statements in the domain, by the covector's stratum and component.
     struct OwnedExterior {
@@ -302,6 +516,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         const int gf = guard_field >= 0 ? guard_field : st.field;
         const bool ext_st = st.region.kind == Region::Kind::Exterior;
         const bool out_st = st.region.kind == Region::Kind::Outside;
+        if (st.region.kind != Region::Kind::Owned) use_locals = false;
         // The reads of wrt in the statement, in a fixed order.
         std::set<Access> reads;
         std::set<Ref> seen;
@@ -316,11 +531,22 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                 if (c >= 0) walk(c);
         };
         walk(st.value);
+        int which = 0;
+        // The temporaries: the partials times the cotangent at the point, by one reverse sweep.
+        std::map<Access, Ref> grads;
+        if (use_locals && st.region.kind == Region::Kind::Owned && !reads.empty())
+            grads = gradient(p, st.value, cot(st, Offset{0, 0, 0}),
+                             [&](const Access& b) { return b.field == wrt && !b.exterior; });
         for (const Access& a : reads) {
             const Ref d = tangent(p, st.value, [&](const Access& b) { return same(a, b) ? p.constant(1) : -1; });
             if (d < 0) continue;
             const Offset m{-a.offset[0], -a.offset[1], -a.offset[2]};
             const Ref raw = p.multiply(shifted(p, d, m), cot(st, m));
+            // Exterior values go to statements of their own, which keep their expanded values.
+            if (use_locals && !a.exterior)
+                if (const auto g = grads.find(a); g != grads.end())
+                    local_terms.push_back(LocalTerm{st.stratum, st.component, which++, g->second,
+                                                    {a.stratum, a.component}, m});
             if (out_st) {
                 // The data part written from the data part, pointwise (adjoint_fits()): every cell outside the
                 // domain that the forward statement writes.
@@ -392,12 +618,38 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         }
     }
     std::vector<Statement> s;
-    const Field& f = p.field(wrt);
+    const Field f = p.field(wrt); // a copy: adding the temporaries may grow the field list
+    bool offsets = false;
+    for (const auto& t : local_terms) offsets = offsets || t.m != Offset{0, 0, 0};
+    std::map<std::pair<unsigned, int>, Ref> local_sum;
+    if (use_locals && offsets) {
+        int count = 0;
+        for (const auto& t : local_terms) count = std::max(count, t.which + 1);
+        const SpacePtr space = p.field(guard_field).space;
+        const std::string cname = p.field(guard_field).name, wname = p.field(wrt).name;
+        const int group = p.new_local_group();
+        for (int j = 0; j < count; ++j)
+            locals->fields.push_back(p.add_temporary(space,
+                                                     "partials in read " + std::to_string(j) + " of " + wname +
+                                                         " times the cotangent " + cname,
+                                                     group));
+        for (const auto& t : local_terms) {
+            const int tf = locals->fields[static_cast<std::size_t>(t.which)];
+            locals->locals.push_back(Statement{tf, t.stratum, t.component, Region{}, t.value});
+            const Ref r = p.read(tf, t.stratum, t.component, t.m);
+            Ref& acc = local_sum.try_emplace(t.into, -1).first->second;
+            acc = acc < 0 ? r : p.add(acc, r);
+        }
+    }
     for (unsigned axes = 0; axes < 8; ++axes)
         if ((f.strata >> axes) & 1u)
             for (int c = 0; c < f.ncomp; ++c) {
                 auto it = sum.find({axes, c});
                 s.push_back(Statement{out, axes, c, Region{}, it == sum.end() ? p.constant(0) : it->second});
+                if (locals && !locals->fields.empty()) {
+                    auto lt = local_sum.find({axes, c});
+                    locals->values.push_back(lt == local_sum.end() ? Ref(-1) : lt->second);
+                }
             }
     for (const auto& [key, v] : sum_ext) s.push_back(Statement{out, key.first, key.second, Region{Region::Kind::Exterior}, v});
     for (const auto& [key, v] : sum_extbd) {
@@ -414,21 +666,24 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                     s.push_back(Statement{out, axes, c, Region{Region::Kind::Outside},
                                           it == sum_out.end() ? p.constant(0) : it->second});
                 }
+    // The covector's data part and exterior values keep their expanded values.
+    if (locals && !locals->fields.empty()) locals->values.resize(s.size(), Ref(-1));
     return s;
 }
 
 } // namespace
 
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out,
-                                          bool outside)
+                                          bool outside, GatherLocals* locals)
 {
+    if (locals) *locals = GatherLocals{};
     return gather(
         p, forward, wrt, out, outside,
         [&](const Statement& st, const Offset& m) {
             return st.region.kind == Region::Kind::Exterior ? p.read_exterior(cot, st.stratum, st.component, m)
                                                             : p.read(cot, st.stratum, st.component, m);
         },
-        cot);
+        cot, locals);
 }
 
 bool adjoint_fits(const Program& p, const std::vector<Statement>& forward, int wrt)
@@ -461,6 +716,14 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
                                           const std::function<Ref(const Statement&, const Offset&)>& cot)
 {
     return gather(p, forward, wrt, out, false, cot, -1);
+}
+
+std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int out,
+                                          const std::function<Ref(const Statement&, const Offset&)>& cot,
+                                          int guard_field, GatherLocals* locals)
+{
+    if (locals) *locals = GatherLocals{};
+    return gather(p, forward, wrt, out, false, cot, guard_field, locals);
 }
 
 std::size_t size(const Program& p, const std::vector<Statement>& statements)

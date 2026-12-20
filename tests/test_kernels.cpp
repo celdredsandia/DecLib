@@ -107,6 +107,8 @@ void expect_same(const ComposedPtr& C, const ComposedPtr& R, const std::vector<c
     C->apply(x, gp);
     for (std::size_t i = 0; i < ref.size(); ++i) {
         const Real scale = std::max<Real>(1, test::detail::full_norm(ref[i]));
+        EXPECT_FALSE(std::isnan(scale)) << what << ", output " << i << ": the node-by-node value is NaN";
+        EXPECT_FALSE(std::isnan(test::detail::full_norm(got[i]))) << what << ", output " << i << ": the compiled value is NaN";
         EXPECT_LE(test::detail::full_norm(test::detail::full_diff(got[i], ref[i])), tol * scale)
             << what << ", output " << i << "\n"
             << C->explain();
@@ -710,6 +712,54 @@ TEST(Kernels, BuffersMatchTheNodeByNodeEvaluation)
         }
 }
 
+TEST(Kernels, GatherAdjointsBufferOrStoreTheirPartials)
+{
+    // The adjoint of the WENO5-Z flux in the density, in gather form, reads
+    // further than the flux: its partials (one temporary per read,
+    // ir::GatherLocals, from one reverse sweep per face) are computed once
+    // per point. With ghost layers for the whole reach they are inlined or
+    // buffered (host backends, the cost model); with ghost layers for the
+    // flux alone (three, densities on the dual complex), they are computed
+    // into storage first (Step::stored) and gathered from there, where the
+    // step would otherwise run node by node. At walls (densities on the
+    // primal complex) with the covector's data part. Against the
+    // node-by-node adjoint. (At walls the covector's exterior values at the
+    // boundary keep their expanded expressions: with three ghost layers
+    // that step stays node by node.)
+    constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
+    struct Case {
+        bool periodic;
+        int width;
+    };
+    for (int n = 1; n <= 3; ++n)
+        for (const Case cs : {Case{true, 3}, Case{true, 6}, Case{false, 6}}) {
+            // At least `width` cells per rank on 4 ranks.
+            if (cs.width == 6 && n == 3) continue;
+            const PetscInt N = cs.width == 6 ? (n == 1 ? 24 : 12) : (n == 1 ? 16 : 8);
+            const auto M = test::make_box_manifold(
+                n, {N, N, N}, {1.0, 0.7, 1.3}, {cs.periodic, cs.periodic, cs.periodic},
+                cs.periodic ? GridMapping::straight_on_primal() : GridMapping::twisted_on_primal(), cs.width);
+            const std::string what = std::to_string(n) + "D, " + (cs.periodic ? "periodic" : "walls") +
+                                     ", stencil width " + std::to_string(cs.width);
+            const auto XS = M->space(n - 1, Orientation::Twisted);
+            const auto V = M->space(n, Orientation::Twisted);
+            const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::weno(5, WenoWeights::Z));
+            const Expr x = Expr::argument(XS, "X"), h = Expr::argument(V, "h");
+            const Expr flux = (*I)(x, h);
+            const auto C = compiled({flux}, {x, h}, "partials")->adjoint_operator({}, Linearization::Piecewise);
+            const auto R = per_node({flux}, {x, h}, "partials")->adjoint_operator({}, Linearization::Piecewise);
+            const Form X = argument_form(XS, 0.4), hf = positive_form(V), w = test::random_form(I->range());
+            ASSERT_EQ(C->evaluation(), Evaluation::Compiled) << what;
+            const std::string e = C->explain();
+            const bool stored = e.find("    stores ") != std::string::npos;
+            const auto steps = static_cast<int>(ir::lower(*C, false).steps().size());
+            expect_same(C, R, {&X, &hf, &w}, steps, what);
+            if (cs.periodic) EXPECT_EQ(stored, cs.width == 3) << what << "\n" << e;
+            // Otherwise the partials are temporaries of the adjoint's own kernel (inlined or buffered).
+            if (host && !stored) EXPECT_NE(e.find("temporaries filled together"), std::string::npos) << what << "\n" << e;
+        }
+}
+
 TEST(Kernels, WallsAndBoundaryDataRunGeneratedKernels)
 {
     // At walls: the transpose of d on a dual-hosted space reads the natural
@@ -1252,13 +1302,41 @@ TEST(Kernels, TriskPvFluxRunsGeneratedKernels)
         }
 }
 
+TEST(Kernels, AdjointsOfUntakenBranchesStayFinite)
+{
+    // The APVM edge values of TriskQ divide by the norm of the velocity in a
+    // branch taken where it is not zero, and walls make it zero beyond them.
+    // The reverse-mode partials of the gather adjoint keep the zero adjoint
+    // of the branch not taken as a select branch, so the 1 / sqrt(0) of that
+    // branch multiplies nothing: the compiled adjoint has no NaN and matches
+    // the node's.
+    for (const auto& m : mappings) {
+        const auto M = test::make_box_manifold(2, {12, 12, 1}, {1, 1, 1}, {false, false, true}, m, 3);
+        const auto S1 = M->space(1, Orientation::Straight), T1 = M->space(1, Orientation::Twisted);
+        const auto T0 = M->space(0, Orientation::Twisted);
+        const Form uf = test::random_form(S1), Ff = argument_form(T1, 0.2), qf = argument_form(T0, 0.3);
+        TriskQOptions o;
+        o.edge = QEdgeReconstruction::Apvm;
+        o.velocity = &uf;
+        const auto Q = TriskQ::create(T1, o);
+        const Expr q = Expr::argument(T0, "q"), w = Expr::argument(Q->range(), "w");
+        const std::vector<Expr> outs = adjoint({(*Q)(q, Expr::parameter(Ff, "F"))}, {w}, {q});
+        const auto C = compiled(outs, {q, w}, "adjoint");
+        const auto R = per_node(outs, {q, w}, "adjoint");
+        const Form wf = test::random_form(Q->range());
+        expect_same(C, R, {&qf, &wf}, static_cast<int>(ir::lower(*C, false).steps().size()), test::mapping_name(m));
+    }
+}
+
 TEST(Kernels, TriskMassFluxRatioRunsGeneratedKernels)
 {
     // r(h, F) G (MassFluxRatio as a node on the flux and on the gradient)
     // with upwind and WENO5 depths, periodic and in a box, both mappings:
     // every step compiled. Then the tangent and adjoint operators, every step
     // compiled (the WENO weights differentiated: the node's derivative in h
-    // is exact), and the Jacobian in h assembled by a generated kernel.
+    // is exact; r(h, F) F reads F through two inputs, differentiated in each
+    // with a stand-in field), and the Jacobian in h assembled by a generated
+    // kernel.
     for (const bool periodic : {true, false})
         for (const auto& m : mappings) {
             const auto M = test::make_box_manifold(2, {12, 12, 1}, {1.0, 0.7, 1}, {periodic, periodic, true}, m, 6);
@@ -1270,6 +1348,7 @@ TEST(Kernels, TriskMassFluxRatioRunsGeneratedKernels)
             const Form fB = argument_form(S1, 0.1);
             const Form dh = test::random_form(T2), dF = test::random_form(T1), dG = test::random_form(T1);
             const Form dB = test::random_form(S1), w0 = test::random_form(T1), w1 = test::random_form(S1);
+            const Form w2 = test::random_form(T1);
             for (const auto recon : {DepthReconstruction::Upwind, DepthReconstruction::Weno}) {
                 const std::string what = std::string(periodic ? "periodic" : "box") + ", " + test::mapping_name(m) +
                                          ", reconstruction " + std::to_string(static_cast<int>(recon));
@@ -1278,7 +1357,7 @@ TEST(Kernels, TriskMassFluxRatioRunsGeneratedKernels)
                 o.phi = PhiScheme::Metric;
                 const auto flux = MassFluxRatio::node(T1, o, MassFluxRatioPart::Flux);
                 const auto grad = MassFluxRatio::node(T1, o, MassFluxRatioPart::Gradient);
-                const std::vector<Expr> outs{(*flux)({h, F, G}), (*grad)({h, F, B})};
+                const std::vector<Expr> outs{(*flux)({h, F, G}), (*grad)({h, F, B}), (*flux)({h, F, F})};
                 const auto C = compiled(outs, {h, F, G, B}, "mass-flux ratio");
                 const auto R = per_node(outs, {h, F, G, B}, "mass-flux ratio");
                 const ir::Program pc = ir::lower(*C, false);
@@ -1288,7 +1367,7 @@ TEST(Kernels, TriskMassFluxRatioRunsGeneratedKernels)
                     {C->tangent_operator({}, Linearization::Piecewise), R->tangent_operator({}, Linearization::Piecewise)},
                     {C->adjoint_operator({}, Linearization::Piecewise), R->adjoint_operator({}, Linearization::Piecewise)}};
                 const std::vector<std::vector<const Form*>> dargs{{&fh, &fF, &fG, &fB, &dh, &dF, &dG, &dB},
-                                                                  {&fh, &fF, &fG, &fB, &w0, &w1}};
+                                                                  {&fh, &fF, &fG, &fB, &w0, &w1, &w2}};
                 for (std::size_t i = 0; i < pairs.size(); ++i) {
                     const auto& [Cd, Rd] = pairs[i];
                     const int k = kernel_count(*Cd);
@@ -1463,7 +1542,7 @@ TEST(Kernels, ExtrusionsRunGeneratedKernels)
     }
     // Five ghost layers: the gather-form adjoint reads up to twice the
     // forward reach, five cells for WENO-Z5 with sixth-order velocities and
-    // for TENO6 (with four the adjoint step stays node by node).
+    // for TENO6 (with four the adjoint step stores its partials first).
     for (int n = 1; n <= 3; ++n) {
         const PetscInt N = n == 1 ? 24 : 10; // at least five cells per rank on 4 ranks
         const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {true, true, true},
@@ -1479,11 +1558,15 @@ TEST(Kernels, ExtrusionsRunGeneratedKernels)
             const Expr x = Expr::argument(XS, "X"), en = Expr::argument(Vn, "a"), e1 = Expr::argument(V1, "b");
             if (n == 3 && c.name == "weno-z5 fixed") {
                 // Over ir::max_derivative_nodes: the gather form of the
-                // sixth-order velocities' products in 3D stays the node's
-                // (checked on the program, nothing compiled).
+                // sixth-order velocities' products in 3D stores its partials
+                // first (checked on the program, nothing compiled).
                 const auto Cd = compiled({(*I1)(x, e1)}, {x, e1}, "extrusion")
                                     ->adjoint_operator({}, Linearization::Piecewise);
-                EXPECT_GE(ir::lower(*Cd, false).opaque_steps(), 1) << what;
+                const ir::Program pd = ir::lower(*Cd, false);
+                EXPECT_EQ(pd.opaque_steps(), 0) << what;
+                bool stored = false;
+                for (const auto& s : pd.steps()) stored = stored || s.stored;
+                EXPECT_TRUE(stored) << what;
                 continue;
             }
             // In 3D only WENO5 and MC compile: every scheme's kernels compile
@@ -1719,9 +1802,10 @@ TEST(Kernels, BlockExtrusionsRunGeneratedKernels)
             for (std::size_t i = 0; i < pairs.size(); ++i) {
                 const auto& [Cd, Rd] = pairs[i];
                 const ir::Program pd = ir::lower(*Cd, false);
-                if (i == 1 && !linear) { // the adjoints in X and in the form
-                    EXPECT_EQ(pd.opaque_steps(), 2) << what << "\n" << Cd->explain();
-                    continue;
+                if (i == 1 && !linear) {
+                    // The adjoints in X and in the form: their partials stored first (stores_adjoint_partials()).
+                    EXPECT_EQ(pd.opaque_steps(), 0) << what << "\n" << Cd->explain();
+                    EXPECT_NE(Cd->explain().find("    stores "), std::string::npos) << what << "\n" << Cd->explain();
                 }
                 EXPECT_EQ(pd.opaque_steps(), 0) << what << "\n" << Cd->explain();
                 expect_same(Cd, Rd, dargs[i], static_cast<int>(pd.steps().size()),
@@ -1844,8 +1928,12 @@ TEST(Kernels, LimitedBlockExtrusionsRunGeneratedKernels)
             for (std::size_t i = 0; i < pairs.size(); ++i) {
                 const auto& [Cd, Rd] = pairs[i];
                 const ir::Program pd = ir::lower(*Cd, false);
-                if (i == 1 && weights) { // the adjoints in X and in the form
-                    EXPECT_EQ(pd.opaque_steps(), 2) << what << "\n" << Cd->explain();
+                if (i == 1 && weights) {
+                    // The adjoints in X and in the form: their partials stored first where they lower
+                    // (stores_adjoint_partials()).
+                    EXPECT_NE(Cd->explain().find("    stores "), std::string::npos) << what << "\n" << Cd->explain();
+                    expect_same(Cd, Rd, dargs[i], static_cast<int>(pd.steps().size()) - pd.opaque_steps(),
+                                what + ", adjoint");
                     continue;
                 }
                 EXPECT_EQ(pd.opaque_steps(), 0) << what << "\n" << Cd->explain();

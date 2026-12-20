@@ -59,6 +59,12 @@ public:
     std::array<int, 2> tile{1, 1};        // host row loops: rows and planes per tile (ComposedOptions::row_tile)
     DeclibStep fill_kernel = nullptr;     // the program's fill (null if it has none, or on fallback)
     std::vector<DeclibStep> reduce_kernel; // by step: its reduce kernel (null if none)
+    std::vector<DeclibStep> partials_kernel; // by step: the kernel of its stored temporaries (Step::stored)
+    // By step and reduction: an earlier step's reduction of the same terms
+    // over the same points ({step, reduction}; {-1, -1} if none), whose
+    // value it takes instead of computing it again (the derivative nodes
+    // recompute their node's reductions, which the node's step computed).
+    std::vector<std::vector<std::pair<int, int>>> same_reduction;
     mutable std::vector<Scalar> scalars;   // the run-time scalars, those of reductions as last computed
 
     // The kernels of the steps (one per lowered step, for the evaluations
@@ -88,6 +94,9 @@ public:
     bool run_fill(const std::vector<std::pair<int, const Form*>>& inputs, Scalar* values,
                   const std::vector<long>& base) const;
 
+    // Fills same_reduction (after `lowered`).
+    void share_reductions();
+
     // Whether evaluation runs group kernels.
     [[nodiscard]] bool grouped() const { return !group_kernel.empty() && group_kernel.front() != nullptr; }
 
@@ -101,6 +110,12 @@ private:
     Vec zero_exterior(DM dm) const;
     mutable std::vector<char> exterior_read_;
     mutable std::map<DM, Vec> zero_exterior_;
+
+    // Runs the kernel of the stored temporaries of step s (Step::stored) on
+    // `inputs` and adds their storage (forms of their spaces, kept from one
+    // evaluation to the next) to `inputs`. Nothing for other steps.
+    void store_temporaries(int s, std::vector<std::pair<int, const Form*>>& inputs) const;
+    mutable std::map<int, std::unique_ptr<Form>> stored_;
 
     // Computes the reductions of step s (its inputs: the forms `inputs`, by
     // field) into `scalars`: the reduce kernel on each rank, then a

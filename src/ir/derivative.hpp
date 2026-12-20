@@ -4,6 +4,7 @@
 #pragma once
 
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -21,12 +22,27 @@ namespace declib::ir {
 Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot,
             const std::function<Ref(int)>& scalar_dot = {});
 
+// Reverse mode: seed times the partial derivative of expression r in each
+// of its reads a with wanted(a), by read, every value of r and of the
+// adjoints shared (one sweep for all the reads, at a few times the cost of
+// r, where tangent() costs about r per read). Reads with a zero derivative
+// are left out. The rules are those of tangent().
+std::map<Access, Ref> gradient(Program& p, Ref r, Ref seed, const std::function<bool(const Access&)>& wanted);
+
 // Expression r with every read and guard moved by offset o: its value at p
 // is the value of r at p + o.
 Ref shifted(Program& p, Ref r, const Offset& o);
 
 // Expression r with its reads of exterior values (Access::exterior) zero.
 Ref without_exterior(Program& p, Ref r);
+
+// Expression r with every read of field `from` a read of field `to` (same
+// stratum, component, offset and exterior flag).
+Ref renamed(Program& p, Ref r, int from, int to);
+
+// Expression r with every read a replaced by read(a) (a read of a's field
+// as it is where read() returns -1).
+Ref substituted(Program& p, Ref r, const std::function<Ref(const Access&)>& read);
 
 // Whether the guard of a value of `stratum` at p + o is true for every point
 // p that a statement on `reader` writes (no condition needed).
@@ -56,8 +72,27 @@ std::vector<Statement> tangent_statements(Program& p, const std::vector<Statemen
 // part of the covector, for a forward step that reads the natural boundary
 // data of `wrt`. Each copy of a cell outside the domain gets its full sum
 // (gather form), so the data part needs no fold over the ranks.
+//
+// With `locals`, the same sums are also written with temporaries
+// (Program::add_temporary(), on the space of `cot`, one group): temporary j
+// at a point q of a forward statement's stratum and component is the
+// partial derivative of that statement in its j-th read of `wrt` times the
+// cotangent, both at q, and the covector at p sums the temporaries at the
+// points p + m that read them. The partials of one point then share their
+// work (a reconstruction's weights and their derivatives): a host kernel
+// can compute them once per point into buffers (ir::buffered_locals())
+// instead of once per value that reads them, and a step whose reads
+// reach beyond the ghost layers can compute them into storage first
+// (Step::stored). Only for forward statements in the domain (the
+// covector's exterior values and data part keep their expanded values),
+// and when some read is at an offset; else locals->fields stays empty.
+struct GatherLocals {
+    std::vector<int> fields;       // the temporaries
+    std::vector<Statement> locals; // their statements
+    std::vector<Ref> values;       // by returned statement: its value in terms of them (-1: none)
+};
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out,
-                                          bool outside = false);
+                                          bool outside = false, GatherLocals* locals = nullptr);
 
 // Exterior values (Access::exterior, Region::Kind::Exterior): a read of the
 // exterior values of `wrt` adds to the exterior values of the covector (a
@@ -71,6 +106,14 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
 // reduction terms, whose cotangent is a run-time scalar.
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int out,
                                           const std::function<Ref(const Statement&, const Offset&)>& cot);
+
+// The same with the points p + m checked on the grid of `guard_field`, and
+// the partials times the cotangent as temporaries on its space (GatherLocals):
+// for the statements of a step's temporaries (Step::locals), whose
+// cotangent is the adjoint of the temporary.
+std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int out,
+                                          const std::function<Ref(const Statement&, const Offset&)>& cot,
+                                          int guard_field, GatherLocals* locals);
 
 // Whether adjoint_statements() can transpose `forward` in `wrt`: every read
 // of the exterior values of `wrt` is at offset 0 (the covector's exterior
@@ -94,8 +137,10 @@ std::size_t size(const Program& p, const std::vector<Statement>& statements);
 // A gather-form adjoint recomputes the forward expression at every point
 // that reads a value, and for the widest extrusions in 3D (WENO-Z5 with
 // sixth-order velocities) that is over half a million nodes per step,
-// whose kernel takes over ten minutes to compile; such a step stays the
-// node's own until values are buffered between kernels.
+// whose kernel takes over ten minutes to compile. Such a step computes its
+// partials into storage first (Step::stored, ir::GatherLocals), where the
+// statements of the partials and the gathers within it count; otherwise it
+// stays the node's own.
 inline constexpr std::size_t max_derivative_nodes = 150000;
 
 } // namespace declib::ir

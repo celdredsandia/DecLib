@@ -73,6 +73,9 @@ inline constexpr double buffer_cost = 2.0;
 // (stratum, component) -> cost) counts the cost of the inlined value.
 using InlinedCosts = std::map<int, std::map<std::pair<unsigned, int>, double>>;
 double expression_cost(const Program& p, Ref root, const InlinedCosts& inlined = {});
+// The same for several expressions evaluated at the same point, the nodes
+// they share counted once.
+double expression_cost(const Program& p, const std::vector<Ref>& roots, const InlinedCosts& inlined = {});
 
 // Groups the steps that have kernels (has_kernel, by step). A step joins
 // the group of the steps before it unless

@@ -88,6 +88,10 @@ public:
         return v;
     }
 
+    // The temporaries computed into storage first (Step::stored).
+    void set_stored(bool s) { stored_ = s; }
+    [[nodiscard]] bool stored() const noexcept { return stored_; }
+
     // A reduction computed before the statements (Reduction).
     void reduce(Reduction r) { reductions_.push_back(std::move(r)); }
     [[nodiscard]] const std::vector<Reduction>& reductions() const noexcept { return reductions_; }
@@ -106,6 +110,7 @@ private:
     DataWrite data_write_;
     std::vector<Statement> locals_;
     std::map<std::size_t, Ref> local_values_;
+    bool stored_ = false;
 };
 
 // The rows of a stencil engine operator (d, the diagonal Hodge star):

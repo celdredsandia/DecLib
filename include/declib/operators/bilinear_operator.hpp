@@ -294,6 +294,14 @@ public:
         (void)s;
         return true;
     }
+    // Whether that transpose is lowered only with its partials computed
+    // into storage first (ir::Step::stored): where recomputing them at every
+    // point that reads them would be too large to compile.
+    [[nodiscard]] virtual bool stores_adjoint_partials(int s) const
+    {
+        (void)s;
+        return false;
+    }
     /// @endcond
 };
 
