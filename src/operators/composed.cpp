@@ -697,13 +697,13 @@ namespace {
 using Impl = ComposedOperator::Impl;
 
 // The evaluation of operators built without ComposedOptions::evaluation:
-// the PETSc option -declib_kernels pernode|compiled, PerNode without it.
+// the PETSc option -declib_kernels pernode|compiled, Compiled without it.
 Evaluation default_evaluation()
 {
     char buf[32] = {0};
     PetscBool set = PETSC_FALSE;
     DECLIB_PETSC(PetscOptionsGetString(nullptr, nullptr, "-declib_kernels", buf, sizeof buf, &set));
-    if (!set) return Evaluation::PerNode;
+    if (!set) return Evaluation::Compiled;
     const std::string v(buf);
     if (v == "compiled") return Evaluation::Compiled;
     if (v == "pernode") return Evaluation::PerNode;

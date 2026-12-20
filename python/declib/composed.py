@@ -441,7 +441,7 @@ class ComposedOperator:
         still run node by node; matrices of Jacobians, linear graphs and
         frozen bilinear arguments are filled by a generated kernel when
         their paths lower). The default comes from the PETSc option
-        ``-declib_kernels``, else ``"pernode"``. Kernels linked into the
+        ``-declib_kernels``, else ``"compiled"``. Kernels linked into the
         extension ahead of time come first: run once with the environment
         variable ``DECLIB_KERNEL_COLLECT`` set to a directory, which
         collects the source of every compiled operator's kernels there, then

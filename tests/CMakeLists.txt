@@ -127,9 +127,11 @@ separate_arguments(_declib_preflags UNIX_COMMAND "${DECLIB_MPIEXEC_PREFLAGS}")
 # (declib_tests_np<N>/<Suite>), so `ctest -j 4` runs suites side by side.
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/MpiGTestSuites.cmake)
 # Contract and FrozenExtrusion take most of the test time (Contract: 25-40 min
-# on one rank in CI), so they run as GoogleTest shards.
+# on one rank in CI), so they run as GoogleTest shards. Composed operators
+# evaluate node by node in the tests unless a test asks for compiled kernels
+# (compiling every graph the suites build would take hours with a cold cache).
 add_mpi_gtest_suites(declib_tests PREFIX declib_tests RANKS 1 2 4 PREFLAGS ${_declib_preflags}
-                     ENVIRONMENT "OMP_NUM_THREADS=1" "OMP_PROC_BIND=false"
+                     ENVIRONMENT "OMP_NUM_THREADS=1" "OMP_PROC_BIND=false" "PETSC_OPTIONS=-declib_kernels pernode"
                                  "DECLIB_KERNEL_CACHE=${CMAKE_CURRENT_BINARY_DIR}/kernel-cache" LABELS unit
                      SHARDS Contract=8 FrozenExtrusion=3)
 

@@ -4466,9 +4466,9 @@ The results agree with node-by-node evaluation to round-off. For
 :math:`128^3` cells) and about 7 times faster than node-by-node
 evaluation (``tools/studies/stencil-dsl/``). On host backends the loops
 run over grid rows; ``ComposedOptions::row_tile`` (Python: ``row_tile``)
-groups rows and planes into larger tiles of work. The default, :cpp:enumerator:`declib::Evaluation::PerNode`,
+groups rows and planes into larger tiles of work. The default, :cpp:enumerator:`declib::Evaluation::Compiled`,
 can be changed for a whole run with the PETSc option ``-declib_kernels
-compiled``. Kernels are cached on disk by a hash of their source and the
+pernode``. Kernels are cached on disk by a hash of their source and the
 build (``$DECLIB_KERNEL_CACHE``, else ``$XDG_CACHE_HOME/declib/kernels``,
 else ``~/.cache/declib/kernels``), so a later run, and every operator with
 the same program, loads them; on several ranks rank 0 compiles and the

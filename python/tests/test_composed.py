@@ -1,5 +1,7 @@
 """Operator expressions and composed operators from Python."""
 
+import os
+
 import numpy as np
 import pytest
 from petsc4py import PETSc
@@ -92,7 +94,9 @@ def test_compiled_evaluation():
     C = dl.ComposedOperator(outs, [f], "compiled", evaluation="compiled")
     R = dl.ComposedOperator(outs, [f], "pernode", evaluation="pernode")
     assert C.evaluation == "compiled" and R.evaluation == "pernode"
-    assert dl.ComposedOperator(outs[0], [f]).evaluation == "pernode"
+    # Compiled by default; CTest pins node by node for the tests with PETSC_OPTIONS.
+    default = "pernode" if "-declib_kernels pernode" in os.environ.get("PETSC_OPTIONS", "") else "compiled"
+    assert dl.ComposedOperator(outs[0], [f]).evaluation == default
     x = positive_form(V0, 3)
     yc, yr = C(x), R(x)
     for a, b in zip(yc, yr):

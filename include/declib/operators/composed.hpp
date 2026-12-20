@@ -558,7 +558,7 @@ struct ComposedOptions {
     /**
      * @brief How to evaluate the graph. Unset: the PETSc option
      *        `-declib_kernels pernode|compiled` of the process, and
-     *        Evaluation::PerNode without it.
+     *        Evaluation::Compiled without it.
      */
     std::optional<Evaluation> evaluation;
     /**

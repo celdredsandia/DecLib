@@ -280,18 +280,21 @@ TEST(Kernels, ProvenanceFallbackAndOption)
     const Form x = argument_form(V0, 0.2);
     const std::vector<Expr> outs{(*s1)((*d0)(u)) + 0.125 * (*s1)((*d0)(u))};
 
-    // Node by node is the default, and explain() then prints the program only.
-    const auto P = ComposedOperator::create(outs, {u}, "default");
+    // Compiled is the default (the test runs set -declib_kernels pernode: cleared here and restored).
+    char held[32] = {0};
+    PetscBool was_set = PETSC_FALSE;
+    PetscOptionsGetString(nullptr, nullptr, "-declib_kernels", held, sizeof held, &was_set);
+    PetscOptionsClearValue(nullptr, "-declib_kernels");
+    EXPECT_EQ(ComposedOperator::create(outs, {u}, "default")->evaluation(), Evaluation::Compiled);
+
+    // -declib_kernels pernode changes the default, and explain() then prints the program only.
+    PetscOptionsSetValue(nullptr, "-declib_kernels", "pernode");
+    const auto P = ComposedOperator::create(outs, {u}, "option");
+    PetscOptionsClearValue(nullptr, "-declib_kernels");
+    if (was_set) PetscOptionsSetValue(nullptr, "-declib_kernels", held);
     EXPECT_EQ(P->evaluation(), Evaluation::PerNode);
     EXPECT_NE(P->explain().find("evaluation: node by node"), std::string::npos);
     EXPECT_EQ(P->explain().find("kernels:"), std::string::npos);
-
-    // -declib_kernels compiled changes the default.
-    PetscOptionsSetValue(nullptr, "-declib_kernels", "compiled");
-    const auto O = ComposedOperator::create(outs, {u}, "option");
-    PetscOptionsClearValue(nullptr, "-declib_kernels");
-    EXPECT_EQ(O->evaluation(), Evaluation::Compiled);
-    EXPECT_EQ(ComposedOperator::create(outs, {u}, "after")->evaluation(), Evaluation::PerNode);
 
     {
         // In an empty cache the kernels are compiled; the next operator with

@@ -1157,7 +1157,11 @@ cores, so entries running side by side would share them.
    adjoint operator asserted. Each
    distinct program compiles once (a few seconds); CTest points ``DECLIB_KERNEL_CACHE`` at
    ``tests/kernel-cache`` in the build tree, so later runs and the 2- and
-   4-rank runs load them.
+   4-rank runs load them. Composed operators compile by default; CTest sets
+   ``PETSC_OPTIONS=-declib_kernels pernode`` for the C++ suites and pytest
+   so that only the graphs that ask for compiled evaluation compile (set
+   it too when running the suites by hand). The examples run with the
+   default.
 ``test_graph_derivatives.cpp``
    Derivative graphs: the composed operators of ``tangent`` and ``adjoint``
    against ``apply_jacobian`` and ``apply_jacobian_transpose`` for every node
