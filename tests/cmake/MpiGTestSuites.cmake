@@ -1,5 +1,6 @@
 # add_mpi_gtest_suites(<target> PREFIX <name> RANKS <n>... [PREFLAGS <flag>...] [POSTFLAGS <flag>...]
-#                      [ENVIRONMENT <var=value>...] [LABELS <label>...] [SHARDS <suite>=<n>...])
+#                      [ENVIRONMENT <var=value>...] [LABELS <label>...] [SHARDS <suite>=<n>...]
+#                      [DEPEND_ON_FIRST_RANK])
 #
 # Register every GoogleTest suite of <target> as its own CTest entry for each
 # rank count (<name>_np<N>/<suite>, PROCESSORS <N>), so that `ctest -j N`
@@ -8,11 +9,14 @@
 # a new suite needs no CMake change. Each entry runs in its own working
 # directory, so suites that write files do not collide. SHARDS splits a long
 # suite into <n> entries (<name>_np<N>/<suite>/<i>of<n>), one GoogleTest
-# shard each, so that its tests also run side by side.
+# shard each, so that its tests also run side by side. DEPEND_ON_FIRST_RANK
+# makes each entry depend on the same suite (and shard) on the first rank
+# count, so that the first rank count runs first when both run: with compiled
+# evaluation the others then find its kernels in the kernel cache.
 set(_mpi_gtest_suites_script "${CMAKE_CURRENT_LIST_DIR}/list_gtest_suites.cmake")
 
 function(add_mpi_gtest_suites target)
-  cmake_parse_arguments(PARSE_ARGV 1 arg "" "PREFIX" "RANKS;PREFLAGS;POSTFLAGS;ENVIRONMENT;LABELS;SHARDS")
+  cmake_parse_arguments(PARSE_ARGV 1 arg "DEPEND_ON_FIRST_RANK" "PREFIX" "RANKS;PREFLAGS;POSTFLAGS;ENVIRONMENT;LABELS;SHARDS")
   set(out "${CMAKE_CURRENT_BINARY_DIR}/${arg_PREFIX}_suites.cmake")
   set(include_file "${CMAKE_CURRENT_BINARY_DIR}/${arg_PREFIX}_include.cmake")
   add_custom_command(TARGET ${target} POST_BUILD
@@ -29,6 +33,7 @@ function(add_mpi_gtest_suites target)
             "-DENVIRONMENT=${arg_ENVIRONMENT}"
             "-DLABELS=${arg_LABELS}"
             "-DSHARDS=${arg_SHARDS}"
+            -DDEPEND_ON_FIRST_RANK=${arg_DEPEND_ON_FIRST_RANK}
             -P ${_mpi_gtest_suites_script}
     COMMENT "Listing the GoogleTest suites of ${target}"
     VERBATIM)

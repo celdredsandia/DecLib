@@ -55,11 +55,26 @@ using MemberReaches = std::map<int, std::map<std::pair<unsigned, int>, Reaches>>
 // The fields a statement on `stratum` reads once the members are inlined.
 Reaches reach_of(const Program& p, Ref root, unsigned stratum, const MemberReaches& members)
 {
+    // The exterior flags (Program::exterior_flag()), set at launch from the
+    // kernel's inputs: their fields are inputs too (a tangent reads the flag
+    // of the input it differentiates in, and the values of its direction).
+    std::map<int, int> flag_field;
+    for (const auto& [i, f] : p.exterior_flags()) flag_field[i] = f;
     std::map<Ref, Reaches> memo;
     std::function<const Reaches&(Ref)> walk = [&](Ref r) -> const Reaches& {
         if (auto it = memo.find(r); it != memo.end()) return it->second;
         Reaches out;
         const Node& n = p.node(r);
+        if (n.op == Op::Scalar)
+            if (const auto ff = flag_field.find(n.index); ff != flag_field.end() && !members.count(ff->second)) {
+                Reach s;
+                for (std::size_t ax = 0; ax < 3; ++ax) {
+                    const int top = (stratum >> ax) & 1u ? 1 : 0;
+                    s.lo[ax] = s.hi[ax] = s.wlo[ax] = 0;
+                    s.whi[ax] = -top;
+                }
+                merge(out, ff->second, s);
+            }
         if (n.op == Op::Read) {
             const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
             if (auto m = members.find(a.field); m != members.end() && !a.exterior) {

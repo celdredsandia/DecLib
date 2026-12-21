@@ -843,8 +843,15 @@ struct Workspace {
             const int T = c.last_node[k];
             const ir::Group& G = c.plan.groups[k];
             for (int s : G.steps) {
-                const int node = c.program.steps()[static_cast<std::size_t>(s)].node;
-                at_least[static_cast<std::size_t>(node)] = std::max(at_least[static_cast<std::size_t>(node)], T);
+                const ir::Step& st = c.program.steps()[static_cast<std::size_t>(s)];
+                at_least[static_cast<std::size_t>(st.node)] = std::max(at_least[static_cast<std::size_t>(st.node)], T);
+                // Its reductions run with the group's kernel and read their step's inputs then.
+                if (!st.reductions.empty())
+                    for (int f : st.inputs) {
+                        const int node = fields[static_cast<std::size_t>(f)].node;
+                        if (node >= 0)
+                            at_least[static_cast<std::size_t>(node)] = std::max(at_least[static_cast<std::size_t>(node)], T);
+                    }
             }
             for (const auto& [f, r] : G.reads) {
                 const int node = fields[static_cast<std::size_t>(f)].node;
@@ -3088,12 +3095,27 @@ public:
         if (node_->kind == NodeKind::Nary && !node_->nary->lowers_derivative(s_)) return false;
         if (transpose_ && node_->kind == NodeKind::Nary && !node_->nary->lowers_adjoint(s_)) return false;
         if (transpose_ && node_->kind == NodeKind::Bilinear && !node_->bilinear->lowers_adjoint(s_)) return false;
-        const int xs = b.input(s_), v = b.input(k_);
+        const int field_s = b.input(s_), v = b.input(k_);
         for (int r = 0; r < k_; ++r)
-            if (r != s_ && b.input(r) == xs) return false;
+            if (r != s_ && b.input(r) == field_s) return false;
         ir::Program& p = b.program();
+        // A constant input (the point of a derivative graph, often a zero form) would fold in the node's
+        // lowering (its exterior values and natural data read as zero), and with it the reads to differentiate:
+        // the node reads a stand-in with data instead, renamed back.
+        const ir::Field fs = p.field(field_s); // a copy: add_temporary() may grow the field list
+        const bool constant = fs.role == ir::Role::Parameter && fs.fixed;
+        int xs = field_s;
+        if (constant) {
+            xs = p.add_temporary(fs.space, "input " + std::to_string(s_) + " of " + node_->name + ", read as " + fs.name);
+            p.set_exterior(xs, ir::Exterior::Data);
+        }
+        const auto fix = [&](ir::Ref r) { return constant ? ir::renamed(p, r, xs, field_s) : r; };
+        const auto fix_all = [&](std::vector<ir::Statement> sts) {
+            for (auto& t : sts) t.value = fix(t.value);
+            return sts;
+        };
         std::vector<int> inputs;
-        for (int r = 0; r < k_; ++r) inputs.push_back(b.input(r));
+        for (int r = 0; r < k_; ++r) inputs.push_back(r == s_ ? xs : b.input(r));
         // The node's statements, written as if into the field of its value
         // (the tangent's output, or the covector, which have its space).
         ir::NodeBuilder fb(p, inputs, transpose_ ? v : b.output());
@@ -3131,7 +3153,10 @@ public:
         for (const auto& r : red) {
             for (const auto& t : r.terms)
                 if (reads(t.value, -1)) return false; // reductions of reductions
-            b.reduce(r);
+            ir::Reduction fr = r;
+            fr.terms = fix_all(fr.terms);
+            if (fr.field == xs) fr.field = field_s;
+            b.reduce(std::move(fr));
         }
         std::vector<ir::Statement> st;
         if (transpose_) {
@@ -3157,7 +3182,7 @@ public:
                 }
                 if (terms.empty()) continue;
                 const ir::Ref rbar = p.reduced_scalar();
-                b.reduce(ir::Reduction{ir::Reduce::Sum, p.node(rbar).index, std::move(terms)});
+                b.reduce(ir::Reduction{ir::Reduce::Sum, p.node(rbar).index, fix_all(std::move(terms))});
                 // ... times the gather form of the terms' derivatives.
                 const auto g = ir::adjoint_statements(p, r.terms, xs, b.output(),
                                                       [&](const ir::Statement&, const ir::Offset&) { return rbar; });
@@ -3189,7 +3214,7 @@ public:
                 if (terms.empty()) continue;
                 if (r.op != ir::Reduce::Sum) return false;
                 const ir::Ref d = p.reduced_scalar();
-                b.reduce(ir::Reduction{ir::Reduce::Sum, p.node(d).index, std::move(terms)});
+                b.reduce(ir::Reduction{ir::Reduce::Sum, p.node(d).index, fix_all(std::move(terms))});
                 dr[r.scalar] = d;
             }
             st = ir::tangent_statements(p, fb.statements(), b.output(), dot, [&](int k) {
@@ -3214,6 +3239,7 @@ public:
                 }
             }
         }
+        st = fix_all(std::move(st));
         std::string why;
         if (!ir::reads_fit(p, st, why)) return false;
         if (ir::size(p, st) > ir::max_derivative_nodes) return false;

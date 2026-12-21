@@ -1145,9 +1145,16 @@ TEST(FrozenExtrusion, MixingRatios)
                     sum.axpy(1, (*E->piecewise_derivative(1, x))(gv[1]));
                     sum.axpy(1, (*E->derivative(3, x))(gv[1]));
                     sum.axpy(1, (*E->piecewise_derivative(4, x))(gv[2]));
-                    MultiForm jv(G->ranges());
+                    // Node by node the graph's Jacobian is that sum to round-off; compiled (the
+                    // default) its tangent kernel orders the operations differently, and the clips'
+                    // divisions by the carrier grow that difference (1.5e-12 measured).
+                    const auto Gn = ComposedOperator::create({ip->with_carrier(eX, ea, er)}, {eX, ea, er}, "carried",
+                                                             ComposedOptions{Evaluation::PerNode});
+                    MultiForm jn(G->ranges()), jv(G->ranges());
+                    Gn->apply_jacobian(gx, gv, jn, Linearization::Piecewise);
+                    EXPECT_LT(rel(jn[0], sum), 1e-12) << "with_carrier Jacobian, node by node";
                     G->apply_jacobian(gx, gv, jv, Linearization::Piecewise);
-                    EXPECT_LT(rel(jv[0], sum), 1e-12) << "with_carrier Jacobian";
+                    EXPECT_LT(rel(jv[0], sum), 1e-11) << "with_carrier Jacobian";
                 }
                 EXPECT_LT(check_adjoint(*G, gx, gv, gw, Linearization::Piecewise), 1e-12);
             }
