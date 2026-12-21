@@ -515,11 +515,14 @@ TEST(Contract, BlockInteriorProducts)
             }
 }
 
-TEST(Contract, DirectionalInteriorProducts)
+// ExtrusionStencil::Directional (WENO3 and WENO5, frozen weights) and its
+// Lie derivative in 2D, periodic and with walls. The one-sided blocks reach 5
+// cells, so 10 cells per axis keep 5 per rank on 4 ranks. One test for each
+// mapping and boundary: compiled with a cold kernel cache, the four together
+// took four hours, so they would hold one CTest shard past CI's job limit.
+namespace {
+void check_directional_interior_products(const GridMapping& m, bool periodic)
 {
-    // ExtrusionStencil::Directional (WENO3 and WENO5, frozen weights) and its
-    // Lie derivative in 2D, periodic and with walls. The one-sided blocks
-    // reach 5 cells, so 10 cells per axis keep 5 per rank on 4 ranks.
     auto with_dir = [](Reconstruction r) {
         ExtrusionScheme::Options o;
         o.reconstruction = r;
@@ -527,26 +530,44 @@ TEST(Contract, DirectionalInteriorProducts)
         return ExtrusionScheme::create(o);
     };
     const int n = 2;
-    for (const auto& m : mappings)
-        for (bool periodic : {true, false}) {
-            const auto M = test::make_manifold(n, 10, periodic, m, 1, PETSC_COMM_WORLD, 5);
-            const auto XS = M->space(n - 1, Orientation::Twisted);
-            const Form X = test::random_form(XS);
-            for (int k = 1; k <= n; ++k)
-                for (Orientation o : orientations) {
-                    const auto V = M->space(k, o);
-                    if (!periodic && V->cells().complex == Complex::Dual) continue;
-                    const Form a = test::random_form(V);
-                    for (Reconstruction r : {Reconstruction::WENO3, Reconstruction::WENO5})
-                        check_linear_contract(InteriorProduct::create(XS, V, with_dir(r))->linearization(X, a),
-                                              "directional " + label(n, m, periodic, kname("i_X on ", k, o)) + " " +
-                                                  with_dir(r)->name());
-                }
-            const auto V = M->space(1, primal_of(m));
-            test::check_nonlinear_contract(*LieDerivative::create(X, V, with_dir(Reconstruction::WENO5)),
-                                           test::random_form(V),
-                                           "directional " + label(n, m, periodic, "Lie derivative k=1"));
+    const auto M = test::make_manifold(n, 10, periodic, m, 1, PETSC_COMM_WORLD, 5);
+    const auto XS = M->space(n - 1, Orientation::Twisted);
+    const Form X = test::random_form(XS);
+    for (int k = 1; k <= n; ++k)
+        for (Orientation o : orientations) {
+            const auto V = M->space(k, o);
+            if (!periodic && V->cells().complex == Complex::Dual) continue;
+            const Form a = test::random_form(V);
+            for (Reconstruction r : {Reconstruction::WENO3, Reconstruction::WENO5})
+                check_linear_contract(InteriorProduct::create(XS, V, with_dir(r))->linearization(X, a),
+                                      "directional " + label(n, m, periodic, kname("i_X on ", k, o)) + " " +
+                                          with_dir(r)->name());
         }
+    const auto V = M->space(1, primal_of(m));
+    test::check_nonlinear_contract(*LieDerivative::create(X, V, with_dir(Reconstruction::WENO5)),
+                                   test::random_form(V),
+                                   "directional " + label(n, m, periodic, "Lie derivative k=1"));
+}
+} // namespace
+
+TEST(Contract, DirectionalInteriorProductsStraightPeriodic)
+{
+    check_directional_interior_products(GridMapping::straight_on_primal(), true);
+}
+
+TEST(Contract, DirectionalInteriorProductsStraightWalls)
+{
+    check_directional_interior_products(GridMapping::straight_on_primal(), false);
+}
+
+TEST(Contract, DirectionalInteriorProductsTwistedPeriodic)
+{
+    check_directional_interior_products(GridMapping::twisted_on_primal(), true);
+}
+
+TEST(Contract, DirectionalInteriorProductsTwistedWalls)
+{
+    check_directional_interior_products(GridMapping::twisted_on_primal(), false);
 }
 
 TEST(Contract, NonlinearOperators)
