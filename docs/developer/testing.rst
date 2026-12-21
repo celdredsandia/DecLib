@@ -2120,5 +2120,10 @@ tests build goes through the generated kernels and is checked against the
 tests' references. It calls the ``CI`` workflow with ``kernels: compiled``
 and ``parts: 32`` (the kernel cache starts cold, so it uses 32 jobs: with
 eight and with sixteen, some of them ran past the job's 350 minutes) and
-keeps its CTest timings apart. It also runs on pull requests that change
+keeps its CTest timings apart. Its jobs are not every 32nd entry: each job
+runs the 1-, 2- and 4-rank entries of the same suites
+(``tools/ctest-part.py``), and with ``-DDECLIB_TEST_KERNELS=compiled`` the
+2- and 4-rank entries of a suite wait for its 1-rank entry (``DEPENDS``) and
+find the kernels it compiled in the build's kernel cache (a suite that
+compiles for minutes on one rank then takes seconds on two and four). It also runs on pull requests that change
 either workflow, and can be started by hand (``workflow_dispatch``).
