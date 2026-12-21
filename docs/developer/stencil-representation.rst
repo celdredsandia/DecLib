@@ -730,7 +730,15 @@ compiler, flags and libraries (``ir::kernel_build()``, recorded by CMake in
 looks the shared object up in the process and then in the cache directory,
 and otherwise compiles it on rank 0 (written under a temporary name and
 renamed, so concurrent processes never load a partial file). Ranks that do
-not see the file compile their own. The generated object links the Kokkos
+not see the file compile their own. The default flags name no CPU (``-O3``,
+no ``-march``), so the generated code runs on any host of the architecture
+and one cache can serve several machines (a shared file system, the CI
+cache). Flags that contain ``native`` (``-march=native``) make the code
+depend on the host: the key then also carries the host's instruction set
+(``KernelBuild::target``, a digest of the macros the compiler predefines with
+those flags, or of ``/proc/cpuinfo`` when it does not say), so a kernel built
+on one CPU is never loaded on another; ranks on different CPUs then build
+their own. The generated object links the Kokkos
 core library explicitly, so it loads into processes that opened the library
 with ``RTLD_LOCAL`` (Python). Any failure on any rank turns every step of
 the program back to node-by-node evaluation, with the first failing rank's

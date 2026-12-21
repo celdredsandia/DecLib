@@ -125,6 +125,30 @@ jobs:
           key: ${{ env.COSTS_KEY }}-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ${{ env.COSTS_KEY }}-${{ matrix.part }}-
 
+      # The generated kernels of the last run of this job (this branch's, else
+      # main's), keyed by the kernel mode, the job's part, the Kokkos
+      # configuration they include and the compiler's version. A kernel's file name is a hash
+      # of its source, compiler, flags and libraries (and of the host's
+      # instruction set when the flags ask for native code; the default
+      # flags do not, so kernels built on one runner's CPU run on any other),
+      # so a restored kernel is the one the tests would build.
+      - name: Identify the kernel build
+        run: |
+          id=$( (cat "$PETSC_PREFIX/include/KokkosCore_config.h"; mpicxx --version) | sha256sum | cut -c1-16)
+          echo "KERNEL_BUILD_ID=$id" >> "$GITHUB_ENV"
+
+      - name: Restore generated kernels
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/tests/kernel-cache
+            build/python/kernel-cache
+          key: kernels-${{ env.TEST_KERNELS }}-${{ matrix.part }}-of-${{ env.TEST_PARTS }}-${{ env.KERNEL_BUILD_ID }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: kernels-${{ env.TEST_KERNELS }}-${{ matrix.part }}-of-${{ env.TEST_PARTS }}-${{ env.KERNEL_BUILD_ID }}-
+
+      - name: Mark the restored kernels unused
+        run: tools/prune-kernel-cache.sh mark build/tests/kernel-cache build/python/kernel-cache
+
       # The compiled run keeps the 1-, 2- and 4-rank entries of a suite in one
       # job (tools/ctest-part.py), where the 2- and 4-rank ones reuse the
       # kernels the 1-rank one compiled; the usual run takes every
@@ -137,6 +161,21 @@ jobs:
             selection="${{ matrix.part }},,$TEST_PARTS"
           fi
           ctest --test-dir build -j 4 --output-on-failure -I "$selection"
+
+      # Saved also after a failure or a timeout, so the next run starts with
+      # what this one compiled; without the kernels this run did not load.
+      - name: Drop kernels the tests did not load
+        if: always()
+        run: tools/prune-kernel-cache.sh prune build/tests/kernel-cache build/python/kernel-cache
+
+      - name: Save generated kernels
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/tests/kernel-cache
+            build/python/kernel-cache
+          key: kernels-${{ env.TEST_KERNELS }}-${{ matrix.part }}-of-${{ env.TEST_PARTS }}-${{ env.KERNEL_BUILD_ID }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Save CTest timings
         if: always()

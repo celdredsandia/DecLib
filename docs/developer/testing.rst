@@ -2102,7 +2102,20 @@ fourth CTest entry from entry ``k`` (``ctest -j 4 -I k,,4``; the runners have
 four cores). A test whose fixture another test requires also runs in that
 test's job. Each job caches its
 ``build/Testing/Temporary/CTestCostData.txt`` between runs so that CTest
-starts the slowest entries first. Run one part locally the same way. CTest prints a test's output only
+starts the slowest entries first. Each job also caches the generated kernels
+the tests compiled (``build/tests/kernel-cache`` and
+``build/python/kernel-cache``, the kernel caches CTest points
+``DECLIB_KERNEL_CACHE`` at; a local build keeps them between runs the same
+way): it restores the last run's (its branch's, else ``main``'s), marks them
+unused (``tools/prune-kernel-cache.sh mark``), and after the tests, also after
+a failure or a timeout, drops the ones no test loaded (``prune``: loading a
+kernel moves its access time) and saves the rest. The cache key holds the
+kernel mode, the part, and a digest of the Kokkos configuration and the
+compiler version, and a kernel's file name hashes its source with the
+compiler, flags and libraries, so a restored kernel is the one the tests
+would build. The default kernel flags name no CPU, so kernels built on one
+runner run on any other; flags with ``native`` add the host's instruction set
+to the hash (``KernelBuild::target``). Run one part locally the same way. CTest prints a test's output only
 when it fails, and each CTest entry runs many tests (``declib_tests_np*/<Suite>``
 a GoogleTest suite, ``python_tests`` and ``python_tests_np4`` the whole
 pytest suite). After CTest, the ``Test summaries`` step runs

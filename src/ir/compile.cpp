@@ -113,7 +113,7 @@ std::string write_once(const fs::path& path, const std::string& text)
 std::string pch_flags(const KernelBuild& kb, const std::string& dir)
 {
     if (const char* e = std::getenv("DECLIB_KERNEL_PCH"); e && std::string(e) == "0") return {};
-    const fs::path pdir = fs::path(dir) / ("pch-" + hex(fnv1a(kb.compiler + " " + kb.flags)));
+    const fs::path pdir = fs::path(dir) / ("pch-" + hex(fnv1a(kb.identity())));
     const fs::path header = pdir / "declib_kokkos.hpp";
     const fs::path gch = pdir / "declib_kokkos.hpp.gch";
     const fs::path failed = pdir / "failed";
@@ -260,6 +260,42 @@ const char* to_string(Origin o)
     return "?";
 }
 
+namespace {
+// The instruction set the compiler targets with `flags` on this host: a
+// digest of its predefined macros (__AVX2__, __AVX512F__, ...), which works
+// for GCC and Clang alike; /proc/cpuinfo's flags when the compiler does not
+// answer. Computed once per compiler and flags.
+std::string host_target(const std::string& compiler, const std::string& flags)
+{
+    static std::mutex mutex;
+    static std::map<std::string, std::string> known;
+    const std::string what = compiler + " " + flags;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (auto it = known.find(what); it != known.end()) return it->second;
+    std::string macros;
+    if (FILE* f = ::popen((what + " -E -dM -x c++ /dev/null 2>/dev/null").c_str(), "r")) {
+        char buf[4096];
+        std::size_t n;
+        while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) macros.append(buf, n);
+        if (::pclose(f) != 0) macros.clear();
+    }
+    if (macros.empty()) {
+        std::ifstream cpu("/proc/cpuinfo");
+        for (std::string line; std::getline(cpu, line);)
+            if (line.rfind("flags", 0) == 0 || line.rfind("Features", 0) == 0 || line.rfind("model name", 0) == 0)
+                macros += line + "\n";
+    }
+    // Neither: one key per process, so nothing built here is reused.
+    if (macros.empty()) macros = "unknown " + std::to_string(::getpid());
+    return known[what] = "native target " + hex(fnv1a(macros));
+}
+} // namespace
+
+std::string KernelBuild::identity() const
+{
+    return compiler + " " + flags + (target.empty() ? "" : " " + target);
+}
+
 KernelBuild kernel_build()
 {
     KernelBuild b;
@@ -270,6 +306,7 @@ KernelBuild kernel_build()
     if (const char* c = std::getenv("DECLIB_KERNEL_CXX"); c && *c) b.compiler = c;
     if (const char* f = std::getenv("DECLIB_KERNEL_FLAGS"); f && *f) b.flags = f;
     if (const char* l = std::getenv("DECLIB_KERNEL_LIBS")) b.libs = l;
+    if (b.flags.find("native") != std::string::npos) b.target = host_target(b.compiler, b.flags);
     return b;
 }
 
@@ -677,7 +714,7 @@ Obtained obtain(const Emitted& e, CompiledProgram& cp, MPI_Comm comm)
         o.message = "run-time compilation needs Kokkos as a shared library";
         return o;
     }
-    o.key = hex(fnv1a(e.source + "\n// " + kb.compiler + " " + kb.flags + " " + kb.libs + " abi " +
+    o.key = hex(fnv1a(e.source + "\n// " + kb.identity() + " " + kb.libs + " abi " +
                       std::to_string(kernel_abi_version)));
     const std::string name = "declib_" + o.key;
     const std::string dir = kernel_cache_dir();
