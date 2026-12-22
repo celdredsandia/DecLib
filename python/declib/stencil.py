@@ -1,6 +1,6 @@
-"""Operators written as statements on the grid: :class:`StencilOperator`.
+"""Operators written as statements on the grid (stencil operators).
 
-Mirror of :cpp:class:`declib::StencilOperator`. A definition reads the values of the inputs at nearby
+:class:`~declib.stencil.StencilOperator` mirrors :cpp:class:`declib::StencilOperator`. A definition reads the values of the inputs at nearby
 elements of the grid and assigns the value of each stratum of the result as a scalar expression of them;
 the action, the derivatives in each input with their transposes, the second derivatives and the
 assembled Jacobians are derived from those statements, through generated kernels or the host evaluator
@@ -51,11 +51,11 @@ def _impl(x):
 
 
 class StencilValue:
-    """A value of a stencil statement: a scalar expression of the values a :class:`Stencil` reads, at one point
+    """A value of a stencil statement: a scalar expression of the values a :class:`~declib.stencil.Stencil` reads, at one point
     of the grid.
 
-    Mirror of :cpp:class:`declib::StencilValue`. Made by :meth:`Stencil.read`, :meth:`Stencil.coefficient` and
-    :meth:`Stencil.constant`, combined with ``+``, ``-``, ``*``, ``/``, ``**``, unary ``-``, ``abs()`` and the
+    Mirror of :cpp:class:`declib::StencilValue`. Made by :meth:`~declib.stencil.Stencil.read`, :meth:`~declib.stencil.Stencil.coefficient` and
+    :meth:`~declib.stencil.Stencil.constant`, combined with ``+``, ``-``, ``*``, ``/``, ``**``, unary ``-``, ``abs()`` and the
     functions of this module (with numbers too); a value belongs to the stencil that made it.
     """
 
@@ -153,7 +153,7 @@ def select(condition: StencilValue, a: StencilValue, b: StencilValue) -> Stencil
 
 
 class Stencil:
-    """What the definition of a :class:`StencilOperator` reads and assigns.
+    """What the definition of a :class:`~declib.stencil.StencilOperator` reads and assigns.
 
     Mirror of :cpp:class:`declib::Stencil`. Values live on the elements of the grid's ``DMStag``; a stratum
     is an axis mask (bit :math:`a` set when its cells extend along axis :math:`a`: in 2D 0 the vertices, 1 the
@@ -236,12 +236,12 @@ class Stencil:
 class StencilOperator:
     r"""An operator :math:`y = G(x_0, \dots, x_{k-1})` written as statements on the grid.
 
-    Mirror of :cpp:class:`declib::StencilOperator`. ``definition`` is a callable of a :class:`Stencil` that reads
+    Mirror of :cpp:class:`declib::StencilOperator`. ``definition`` is a callable of a :class:`~declib.stencil.Stencil` that reads
     the inputs (and coefficient forms) and assigns the range. The operator is a node of expression graphs
     (``G(x0, x1)`` for :class:`~declib.composed.Expr` inputs), where it lowers to the stencil representation and
     fuses with the nodes around it; everything else is derived from the statements: the action, the
-    derivatives in each input (exact, or of the active branch in an input that a :func:`select` condition,
-    ``abs``, :func:`minimum` or :func:`maximum` depends on) with matrix-free transposes and generated
+    derivatives in each input (exact, or of the active branch in an input that a :func:`~declib.stencil.select` condition,
+    ``abs``, :func:`~declib.stencil.minimum` or :func:`~declib.stencil.maximum` depends on) with matrix-free transposes and generated
     assembly, the second derivatives, and the linearity in each input.
 
     The definition runs when the operator is created and again each time a graph that holds it is lowered;
@@ -254,11 +254,11 @@ class StencilOperator:
     range : FormSpace
         The space of the result.
     definition : callable
-        ``definition(s)`` writes the statements into the :class:`Stencil` ``s``.
+        ``definition(s)`` writes the statements into the :class:`~declib.stencil.Stencil` ``s``.
     name : str, default "stencil"
         Shown in errors.
     coefficients : sequence of Form, optional
-        Forms the statements read with :meth:`Stencil.coefficient`, held by the operator; their current
+        Forms the statements read with :meth:`~declib.stencil.Stencil.coefficient`, held by the operator; their current
         values are read at each application.
     evaluation : {"pernode", "compiled"}, optional
         How its graphs evaluate: generated kernels, or the host evaluator of the statements (default: the
@@ -362,9 +362,15 @@ class StencilOperator:
 
 def stencil_operator(inputs: Sequence[FormSpace], range: FormSpace, name: str | None = None,
                      coefficients: Sequence[Form] = (),
-                     evaluation: str | None = None) -> Callable[[Callable[[Stencil], None]], StencilOperator]:
-    """A decorator that makes a :class:`StencilOperator` of the decorated definition (named after it unless
-    ``name`` is given); the other arguments are those of :class:`StencilOperator`."""
+                     evaluation: str | None = None) -> Callable:
+    """A decorator that makes a :class:`~declib.stencil.StencilOperator` of the decorated definition (named after it unless
+    ``name`` is given); the other arguments are those of :class:`~declib.stencil.StencilOperator`.
+
+    Returns
+    -------
+    callable
+        Takes the definition and returns the :class:`~declib.stencil.StencilOperator`.
+    """
 
     def make(definition: Callable[[Stencil], None]) -> StencilOperator:
         return StencilOperator(inputs, range, definition, name or definition.__name__, coefficients, evaluation)
