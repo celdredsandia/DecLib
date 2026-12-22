@@ -751,7 +751,8 @@ after the graph is fixed, and runs ``CompiledProgram::run_group`` at the
 last node of each group in place of the operators of its nodes; everything
 else about the evaluation (pool, opaque nodes, outputs) is unchanged. The
 storage of the pool is laid out so that every value a group writes or
-reads lives until its kernel runs. Workspaces that keep the values of
+reads lives until its kernel runs, the values its reductions read included
+(they run with the kernel). Workspaces that keep the values of
 every node for a linearization (the forward sweep of a Jacobian) run the
 per-step kernels instead, which write every node. Those are a translation
 unit of their own (cached, linked and collected like the first), compiled
@@ -1118,7 +1119,9 @@ from the statements instead (``ir::GeneratedJacobian`` in
    the requested type. ``assemble_transpose()`` swaps the row and column
    indices; ``assemble_into()`` of a matrix built this way only reruns the
    fill and ``MatSetValuesCOO`` (a matrix of another pattern takes the
-   general refill).
+   general refill, and so does one whose nonzero state changed since it was
+   built: a sum adds the entries of its second term into the first term's
+   matrix).
 
 The blocks of the exact and active-branch linearizations take this path,
 and the approximate one where every node's derivative is exact and none is
@@ -1130,5 +1133,5 @@ assembles in 0.013 s against 0.16 s for the products.
 
 ``tests/test_kernels.cpp`` compares the generated matrices, their transposes
 and their refills with the products for linear, frozen-argument bilinear and
-nonlinear graphs and the Jacobians of adjoint graphs, and checks through a
+nonlinear graphs, a sum whose second term widens the pattern, and the Jacobians of adjoint graphs, and checks through a
 counter (``ir::generated_assemblies()``) that each took the generated path.

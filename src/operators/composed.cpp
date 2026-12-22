@@ -844,8 +844,15 @@ struct Workspace {
             const int T = c.last_node[k];
             const ir::Group& G = c.plan.groups[k];
             for (int s : G.steps) {
-                const int node = c.program.steps()[static_cast<std::size_t>(s)].node;
-                at_least[static_cast<std::size_t>(node)] = std::max(at_least[static_cast<std::size_t>(node)], T);
+                const ir::Step& st = c.program.steps()[static_cast<std::size_t>(s)];
+                at_least[static_cast<std::size_t>(st.node)] = std::max(at_least[static_cast<std::size_t>(st.node)], T);
+                // Its reductions run with the group's kernel and read their step's inputs then.
+                if (!st.reductions.empty())
+                    for (int f : st.inputs) {
+                        const int node = fields[static_cast<std::size_t>(f)].node;
+                        if (node >= 0)
+                            at_least[static_cast<std::size_t>(node)] = std::max(at_least[static_cast<std::size_t>(node)], T);
+                    }
             }
             for (const auto& [f, r] : G.reads) {
                 const int node = fields[static_cast<std::size_t>(f)].node;
@@ -3175,6 +3182,7 @@ public:
                 if (reads(t.value, -1)) return false; // reductions of reductions
             ir::Reduction fr = r;
             fr.terms = fix_all(fr.terms);
+            if (shared && fr.field == xs) fr.field = field_s;
             b.reduce(std::move(fr));
         }
         std::vector<ir::Statement> st;
