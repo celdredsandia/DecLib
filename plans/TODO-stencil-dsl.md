@@ -870,6 +870,30 @@ Progress (section M):
   `Contract.StencilOperatorNode`, `test_stencil_operator.py`. Not in the
   user language yet: natural data and exterior values, reductions,
   tables and the loop node.
+- 7b: the sparse Galerkin, discrete geometric and metric-averaged stars
+  applied forward lower as the rows of their assembled matrices
+  (`ir::MatrixStencil`, the weights that vary as coefficient fields), and
+  the MGD stars of orders 4 and 6 came along: their wall columns (natural
+  data of dual forms) are entries with a global row and a local column,
+  sent to the rank that owns the row (`MatrixStencil::OutsideEntry`) and
+  read unguarded (`Term::data`). Found on the way: the gather-form data
+  part of a transpose (Region::Kind::Outside) runs on every outside cell
+  of the ghosted box, and a term that reaches its forward point along two
+  axes (the MGD wall columns) then reads beyond the ghost layers from the
+  far cells; such terms are now gathered over the owned forward points and
+  the copies folded over the ranks (`DataWrite::fold`,
+  `stag::detail::fold_outside()`), in the transposes of linear nodes and
+  the adjoints of derivative nodes (the extrusion at walls has such
+  terms). Tests: `IR.MetricStarsMatchTheNodeByNodeEvaluation`,
+  `Kernels.MetricStarsRunGeneratedKernels`, `test_compiled_metric_stars`.
+  Not done: the boundary stars (`BoundaryHodgeStar`) act on boundary
+  spaces (a `DMShell`), which have no fields in the stencil
+  representation, like `Trace`; they need boundary-space fields first.
+- Chris, 2026-12-22, on whether to move the other operators to
+  `StencilOperator`: not as a rewrite; in step 8 their `apply()`,
+  transposes and assembly run their own lowered statements and the
+  hand-written kernels go, and the user language grows. Added to step 8
+  of section M.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.
@@ -1757,6 +1781,28 @@ section A that need no compiler (N.14).
      replaced are deleted, with the node-by-node evaluation kept as the
      reference only where a test needs one (the dual-number kernels of
      N.10 included, until the audit retires them).
+   - *One definition per operator.* An existing operator is not rewritten
+     as a `StencilOperator`: its `lower()` already is its definition in
+     statements. It gets the plumbing that 7a built for `StencilOperator`
+     instead: `apply()`, the transposes, the derivatives and the assembly
+     run its own lowered statements (the graph of the one node, compiled,
+     the host evaluator only as the fallback), and its hand-written
+     kernels are deleted where the lowering covers them. The simple ones
+     go first (d, the diagonal star, pointwise maps), then the others by
+     family. What stays around the statements: inverses, the shortcuts of
+     diagonal operators, the flags for boundary data. Each family is
+     measured before its kernels go: a cold first `apply()` compiles (1 to
+     7 s per program), and the host evaluator is much slower than the
+     kernels it would replace, so the tests need the kernel cache and
+     compiled evaluation in the regular CI (below) first. A deleted kernel
+     that was a test's independent reference is replaced by one in the
+     tests. The audit lists the kernels that stay, with the reason. Asked
+     for by Chris (2026-12-22).
+   - *The user language grows.* `StencilOperator` gets natural boundary
+     data and exterior values, reductions, tables and the loop node, which
+     the internal statements have, so that operators written downstream
+     (GEMINA-DEC's among them) can use them. What 7d needs of it comes
+     with 7d.
    - *Every operator lowers.* The contract tests (`check_linear_contract`
      and the others) assert that each operator they cover lowers with no
      opaque step, in every configuration they loop over; a test lists

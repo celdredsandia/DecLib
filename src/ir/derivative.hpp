@@ -71,7 +71,12 @@ std::vector<Statement> tangent_statements(Program& p, const std::vector<Statemen
 // outside the domain (Region::Kind::Outside, every term guarded): the data
 // part of the covector, for a forward step that reads the natural boundary
 // data of `wrt`. Each copy of a cell outside the domain gets its full sum
-// (gather form), so the data part needs no fold over the ranks.
+// (gather form), so the data part needs no fold over the ranks; except
+// when a term reaches its forward point along two axes or more (the wall
+// columns of a tensor-product basis), which from the far cells of the
+// ghosted box lies beyond the ghost layers: then the terms are gathered
+// over the forward points the rank owns (guard_owned) and `folded` is set,
+// and the copies must be summed over the ranks afterwards (DataWrite::fold).
 //
 // With `locals`, the same sums are also written with temporaries
 // (Program::add_temporary(), on the space of `cot`, one group): temporary j
@@ -92,7 +97,8 @@ struct GatherLocals {
     std::vector<Ref> values;       // by returned statement: its value in terms of them (-1: none)
 };
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out,
-                                          bool outside = false, GatherLocals* locals = nullptr);
+                                          bool outside = false, GatherLocals* locals = nullptr,
+                                          bool* folded = nullptr);
 
 // Exterior values (Access::exterior, Region::Kind::Exterior): a read of the
 // exterior values of `wrt` adds to the exterior values of the covector (a

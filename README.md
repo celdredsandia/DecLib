@@ -285,7 +285,10 @@ Implemented and tested on CPU (OpenMP backend):
   forward and the material star with its coefficient as an input, whose
   per-axis factors are one-dimensional tables, the TRiSK operators R, W,
   Phi, the kinetic energy and the mass flux as the rows of their
-  host-assembled matrices, the PV flux `TriskQ` and the depth ratio
+  host-assembled matrices, the sparse Galerkin (Whitney and MGD),
+  discrete geometric and metric-averaged stars as the rows of their
+  matrices with the metric as coefficient fields (the MGD wall columns
+  reading natural data), the PV flux `TriskQ` and the depth ratio
   `MassFluxRatio` with their centered, APVM, upwind and WENO edge values
   computed in the kernel, the density-weighted velocity on periodic
   grids, and forms scaled by pairs, inner products, integrals, sums,

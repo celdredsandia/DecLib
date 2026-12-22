@@ -77,6 +77,7 @@ struct Field {
     // FormBoundaryWriter::mark() does; kept only when `outside_always` or a
     // field of `outside_triggers` (read by the step) carries natural data.
     bool outside_faces = false;
+    bool outside_fold = false; // DataWrite::fold
     bool outside_always = false;
     std::vector<int> outside_triggers;
     // Value written on Region::Kind::Exterior: its exterior values, kept only
@@ -257,6 +258,10 @@ struct Region {
 // there are no triggers.
 struct DataWrite {
     bool faces = false;
+    // Gather form over the forward points the rank owns (guard_owned): the
+    // copies of each cell outside the domain are then summed over the ranks
+    // (stag::detail::fold_outside()).
+    bool fold = false;
     bool always = false;
     std::vector<int> triggers;
 };
@@ -390,6 +395,7 @@ public:
         fd.exterior = Exterior::Data;
         fd.written_outside = true;
         fd.outside_faces = w.faces;
+        fd.outside_fold = w.fold;
         fd.outside_always = w.always;
         fd.outside_triggers = w.triggers;
     }

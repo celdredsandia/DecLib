@@ -712,7 +712,9 @@ public:
         if (!A_->lower(fb) || !fb.reductions().empty()) return false;
         for (const auto& t : fb.statements())
             if (t.region.kind != ir::Region::Kind::Owned) return false;
-        const auto st = ir::adjoint_statements(p, fb.statements(), x, w, x, A_->reads_boundary_data());
+        bool folded = false;
+        const auto st =
+            ir::adjoint_statements(p, fb.statements(), x, w, x, A_->reads_boundary_data(), nullptr, &folded);
         // A linear A has derivatives that do not read its input.
         std::string why;
         if (!ir::reads_fit(p, st, why)) return false;
@@ -730,6 +732,11 @@ public:
             if (reads_x) return false;
         }
         for (const auto& t : st) b.add(t);
+        if (folded) {
+            ir::DataWrite dw;
+            dw.fold = true;
+            b.set_data_write(std::move(dw));
+        }
         return true;
     }
 

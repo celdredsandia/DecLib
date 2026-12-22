@@ -388,6 +388,8 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
             for (PetscInt at : outside_cells) la[at] = src[at];
             DECLIB_PETSC(VecRestoreArray(l, &la));
             DECLIB_PETSC(VecRestoreArrayRead(yl, &src));
+            // Gathered over the owned forward points: the copies summed (DataWrite::fold).
+            if (out.outside_fold) stag::detail::fold_outside(out.dm, l);
             finish_data_part(out, y, [&](int f) { return form[static_cast<std::size_t>(f)]; });
         }
         DECLIB_PETSC(VecRestoreArray(ye, &yea));

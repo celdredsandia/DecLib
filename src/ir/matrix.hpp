@@ -39,6 +39,10 @@ public:
         Offset offset{0, 0, 0};
         Scalar constant = 0; // the weight, when slot < 0
         int slot = -1;       // its component in the coefficient field, or -1
+        // The column is, at some rows, a cell outside the domain whose
+        // natural boundary data the row reads: the term is read unguarded
+        // (beyond a wall the read gives the data the form stores there).
+        bool data = false;
     };
     struct Row {
         unsigned stratum = 0;
@@ -49,6 +53,21 @@ public:
     // Null when a column lies beyond the ghost layers of its row, or the DMs
     // are not DMStags of dimension `dim`. Collective on the matrix.
     static std::shared_ptr<const MatrixStencil> create(Mat A, DM row_dm, DM col_dm, int dim, std::string what);
+
+    // An entry whose column is a cell outside the domain (natural boundary
+    // data at a wall): the global index of its row in row_dm (owned by any
+    // rank) and the local index of the column in this rank's ghosted layout
+    // of col_dm.
+    struct OutsideEntry {
+        PetscInt row = 0;
+        int column = 0;
+        Scalar weight = 0;
+    };
+    // The rows of A plus the entries `outside` (each sent to the rank that
+    // owns its row), whose terms read natural data (Term::data). Null as
+    // create(). Collective.
+    static std::shared_ptr<const MatrixStencil> create(Mat A, DM row_dm, DM col_dm, int dim, std::string what,
+                                                       const std::vector<OutsideEntry>& outside);
 
     // A row given by its owned position and its entries as local indices of
     // the columns' ghosted layout (cells outside the domain included: their
@@ -85,7 +104,8 @@ public:
 
     // sum_t w_t value(t) over the terms of row r, each term guarded by the
     // column of `guard_field` (a field on the grid of the columns) when its
-    // offset is not zero; -1 when the row has no terms.
+    // offset is not zero and it reads no natural data (Term::data); -1 when
+    // the row has no terms.
     [[nodiscard]] Ref sum(Program& p, const Row& r, int guard_field,
                           const std::function<Ref(const Term&)>& value) const;
 

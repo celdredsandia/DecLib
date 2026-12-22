@@ -131,7 +131,14 @@ What is lowered
   axes): the tensor-product rows, their per-axis factors as tables
   (`Tables`_), each term guarded where it reaches beyond a wall. The Sbp
   star of a mapped geometry (an assembled matrix) and the Krylov inverses
-  stay opaque, as do the Galerkin, collocation and cross-paired stars.
+  stay opaque, as do the collocation and cross-paired stars.
+- The sparse Galerkin (Whitney and MGD bases of orders 4 and 6), discrete
+  geometric and metric-averaged :cpp:class:`declib::HodgeStar` applied
+  forward, from either complex: the rows of the assembled matrix
+  (`Matrix rows`_), the weights that vary from cell to cell (the metric)
+  as coefficient fields, the columns of the MGD bases beyond a wall read
+  as natural data (`Regions at walls`_). The matrix-free MGD star lowers
+  the same rows (assembled once for its lowering).
 - :cpp:class:`declib::MaterialHodgeStar` and ``material_mass()`` on
   rectilinear geometries: the rows of the diagonal star times the averaged
   weight of each pair, written from the coefficient's values (the
@@ -276,6 +283,15 @@ on a DMStag with one component per such term, at most eight per field),
 whose ghost values the gather-form adjoints read. Terms with a nonzero
 offset are guarded, as their column may lie beyond a wall. A matrix whose
 column lies beyond the ghost layers of its row is not lowered.
+
+Entries whose column is a cell outside the domain (the wall columns of the
+sparse Galerkin stars of order 4 and 6 from dual forms, which read natural
+boundary data) come with the matrix as a list of global row indices and
+local columns, computed by any rank (``MatrixStencil::OutsideEntry``):
+each is sent to the rank that owns its row, its column's offset taken
+there (unwrapped along periodic axes). Their terms are marked as reading
+data (``Term::data``) and are read unguarded, so beyond a wall they read
+what the form stores there.
 
 Operators that store their stencils as lists of local indices (the pencils
 of :cpp:class:`declib::TriskQ`'s WENO edge values, the lines of
@@ -572,7 +588,17 @@ A field whose step writes such statements reads its data beyond the walls
 read it: a group of kernels ends there. Every rank writes every copy of an
 outside cell in its ghosted box with its full sum (the gather form needs no
 fold across ranks, unlike the node-by-node scatter), and the output form is
-marked as carrying data. The sums with data of derivative graphs lower the
+marked as carrying data. That holds while each term reaches its forward
+point along one axis: beyond a wall along that axis the point is in the
+domain only if the cell's other coordinates are, so the reads stay in the
+ghost layers. The wall columns of a tensor-product basis (the MGD stars)
+reach along two axes, and from a cell outside the domain at the far side
+of the ghosted box such a read leaves the ghost layers. Then the terms
+are gathered over the forward points the rank owns (guards of ownership,
+as for `Exterior values`_ at the boundary) and the copies of each outside
+cell are summed over the ranks after the step (``ir::DataWrite::fold``,
+``stag::detail::fold_outside()``), for the transposes of linear nodes and
+the adjoints of the derivative nodes alike. The sums with data of derivative graphs lower the
 same way: their owned statements are the sums, their outside statements
 the sums of the terms that carry data (values whose steps write data parts,
 constant parameters with natural data, arguments and parameters the caller
