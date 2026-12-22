@@ -258,6 +258,12 @@ Ref without_exterior(Program& p, Ref r)
         });
 }
 
+Ref renamed(Program& p, Ref r, int from, int to)
+{
+    return rebuild(p, r, Offset{0, 0, 0},
+                   [&](const Access& a) { return p.read_like(a, a.field == from ? to : a.field); });
+}
+
 bool always_inside(int dim, unsigned stratum, unsigned reader, const Offset& o)
 {
     for (int ax = 0; ax < dim; ++ax) {

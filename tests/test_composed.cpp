@@ -477,22 +477,29 @@ TEST(Composed, FusedChainsKeepTheStructure)
 TEST(Composed, AssembledJacobiansKeepTheirSymbolicProducts)
 {
     // F(u) = delta (u ^ d u): its Jacobian delta (fix_right(du) + fix_left(u) d)
-    // has products whose patterns do not depend on u.
+    // has products whose patterns do not depend on u. Evaluated node by node,
+    // the Jacobian assembles them as matrix products; compiled, a generated
+    // fill kernel assembles it with none.
+    for (const Evaluation e : {Evaluation::PerNode, Evaluation::Compiled})
     for (int n = 1; n <= 3; ++n) {
-        SCOPED_TRACE(std::to_string(n) + "D");
+        SCOPED_TRACE(std::to_string(n) + "D, " + (e == Evaluation::Compiled ? "compiled" : "node by node"));
         const auto M = grid(n);
         const auto V0 = M->space(0, Orientation::Straight);
         const auto d0 = ExteriorDerivative::create(V0);
         const auto w = Wedge::create(V0, d0->range(), CupProduct::create());
         const Expr u = Expr::argument(V0, "u");
-        const auto F = ComposedOperator::create((*codifferential(d0->range()))((*w)(u, (*d0)(u))), {u});
+        const auto F = ComposedOperator::create((*codifferential(d0->range()))((*w)(u, (*d0)(u))), {u}, "F",
+                                                ComposedOptions{e});
         Form x = positive_form(V0);
         const OpPtr J = F->jacobian(x);
         Mat A = J->assemble();
         // The first refill sets up the products, nested ones included.
         J->assemble_into(A);
         const std::size_t first = J->symbolic_products();
-        EXPECT_GT(first, 0u);
+        if (e == Evaluation::PerNode)
+            EXPECT_GT(first, 0u);
+        else
+            EXPECT_EQ(first, 0u);
         for (int step = 0; step < 3; ++step) {
             x.axpy(0.2, test::random_form(V0));
             J->assemble_into(A);

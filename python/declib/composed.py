@@ -43,7 +43,7 @@ mode:
 from __future__ import annotations
 
 import enum
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from declib import _core
 from declib.forms import Form, FormSpace, MultiForm, MultiFormSpace
@@ -441,7 +441,7 @@ class ComposedOperator:
         still run node by node; matrices of Jacobians, linear graphs and
         frozen bilinear arguments are filled by a generated kernel when
         their paths lower). The default comes from the PETSc option
-        ``-declib_kernels``, else ``"pernode"``. Kernels linked into the
+        ``-declib_kernels``, else ``"compiled"``. Kernels linked into the
         extension ahead of time come first: run once with the environment
         variable ``DECLIB_KERNEL_COLLECT`` set to a directory, which
         collects the source of every compiled operator's kernels there, then
@@ -452,6 +452,15 @@ class ComposedOperator:
         second axis and planes along the third of the generated row loops
         (:cpp:member:`declib::ComposedOptions::row_tile`); ``(1, 1)``, one
         row per parallel iteration, by default.
+    schedule : dict or list of tuple, optional
+        Compiled evaluation: the schedule of chosen nodes of the graph
+        (:cpp:member:`declib::ComposedOptions::schedule`, :cpp:enum:`declib::Schedule`),
+        as a dict from expressions to schedules or a list of
+        ``(expression, schedule)`` pairs, overriding the cost model: ``"inline"`` recomputes the node's value
+        at every offset its readers read it at, ``"materialize"`` writes it
+        and starts a new kernel at its first reader, ``"auto"`` leaves it to
+        the cost model. :meth:`explain` shows the groups and what each
+        inlines.
     """
 
     def __init__(
@@ -461,14 +470,17 @@ class ComposedOperator:
         name: str = "composed",
         evaluation: str | None = None,
         row_tile: tuple[int, int] = (1, 1),
+        schedule: Mapping[Expr, str] | Sequence[tuple[Expr, str]] | None = None,
     ):
         outputs = [output] if isinstance(output, Expr) else list(output)
         args = [a._impl for a in arguments]
         ev = evaluation or ""
+        items = schedule.items() if isinstance(schedule, Mapping) else (schedule or [])
+        sched = [(e._impl, str(s)) for e, s in items]
         if isinstance(output, Expr):
-            self._impl = _core.ComposedOperator(output._impl, args, name, ev, list(row_tile))
+            self._impl = _core.ComposedOperator(output._impl, args, name, ev, list(row_tile), sched)
         else:
-            self._impl = _core.composed_multi([o._impl for o in outputs], args, name, ev, list(row_tile))
+            self._impl = _core.composed_multi([o._impl for o in outputs], args, name, ev, list(row_tile), sched)
         self.domains = tuple(a.space for a in arguments)
         """Spaces of the arguments."""
         self.ranges = tuple(o.space for o in outputs)

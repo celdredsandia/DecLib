@@ -1603,36 +1603,83 @@ TEST(Contract, GeometricCarrier)
             }
 }
 
-TEST(Contract, BundleOperators)
+namespace {
+// The velocity gradient and Lie derivatives of tangent- and cotangent-valued
+// forms in n dimensions, on the grid kinds that pass `select`. Split into
+// several tests: compiled with a cold kernel cache (the weekly CI run), the
+// whole sweep took over three hours as one test (the 3D bounded grids build
+// kernels of 2-3 MB of source), holding its CTest shard past the job's time
+// limit.
+template <class Select>
+void check_bundle_operators(int n, Select select)
 {
-    // The velocity gradient and Lie derivatives of tangent- and
-    // cotangent-valued forms, on periodic and open grids.
-    for (int n = 1; n <= 3; ++n)
-        for (const auto& [periodic, layout] : test::grid_kinds) {
-            const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, GridMapping::straight_on_primal(), 1,
-                                               PETSC_COMM_WORLD, 3, layout);
-            for (bool flux : {true, false}) {
-                const auto XS = flux ? M->space(n - 1, Orientation::Twisted)
-                                     : M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
-                const Form X = test::random_form(XS);
-                const std::string rep = flux ? "flux " : "vector ";
+    for (const auto& [periodic, layout] : test::grid_kinds) {
+        if (!select(periodic, layout)) continue;
+        const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, GridMapping::straight_on_primal(), 1,
+                                           PETSC_COMM_WORLD, 3, layout);
+        for (bool flux : {true, false}) {
+            const auto XS = flux ? M->space(n - 1, Orientation::Twisted)
+                                 : M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
+            const Form X = test::random_form(XS);
+            const std::string rep = flux ? "flux " : "vector ";
+            for (int k = 0; k <= n; ++k)
+                for (Orientation o : orientations)
+                    check_linear_contract(VelocityGradient::create(XS, M->space(k, o)),
+                                          label(n, GridMapping::straight_on_primal(), periodic,
+                                                rep + kname("velocity gradient to ", k, o)));
+            for (const auto& bundle : {Bundle::tangent(n), Bundle::cotangent(n, Orientation::Twisted)})
                 for (int k = 0; k <= n; ++k)
-                    for (Orientation o : orientations)
-                        check_linear_contract(VelocityGradient::create(XS, M->space(k, o)),
-                                              label(n, GridMapping::straight_on_primal(), periodic,
-                                                    rep + kname("velocity gradient to ", k, o)));
-                for (const auto& bundle : {Bundle::tangent(n), Bundle::cotangent(n, Orientation::Twisted)})
-                    for (int k = 0; k <= n; ++k)
-                        for (auto scheme : {ExtrusionScheme::centered(), ExtrusionScheme::weno(5)}) {
-                            const auto V = M->space(FormType{k, Orientation::Straight, bundle});
-                            const Form a = test::random_form(V);
-                            test::check_nonlinear_contract(
-                                *LieDerivative::create(X, V, scheme), a,
-                                label(n, GridMapping::straight_on_primal(), periodic,
-                                      rep + "bundle Lie derivative k=" + std::to_string(k) + " " + scheme->name()));
-                        }
-            }
+                    for (auto scheme : {ExtrusionScheme::centered(), ExtrusionScheme::weno(5)}) {
+                        const auto V = M->space(FormType{k, Orientation::Straight, bundle});
+                        const Form a = test::random_form(V);
+                        test::check_nonlinear_contract(
+                            *LieDerivative::create(X, V, scheme), a,
+                            label(n, GridMapping::straight_on_primal(), periodic,
+                                  rep + "bundle Lie derivative k=" + std::to_string(k) + " " + scheme->name()));
+                    }
         }
+    }
+}
+} // namespace
+
+TEST(Contract, BundleOperators1D)
+{
+    check_bundle_operators(1, [](bool, stag::AxisLayout) { return true; });
+}
+
+TEST(Contract, BundleOperators2DPeriodic)
+{
+    check_bundle_operators(2, [](bool periodic, stag::AxisLayout) { return periodic; });
+}
+
+TEST(Contract, BundleOperators2DBounded)
+{
+    check_bundle_operators(2, [](bool periodic, stag::AxisLayout) { return !periodic; });
+}
+
+TEST(Contract, BundleOperators3DPeriodic)
+{
+    check_bundle_operators(3, [](bool periodic, stag::AxisLayout) { return periodic; });
+}
+
+TEST(Contract, BundleOperators3DBoundedUniformPrimal)
+{
+    check_bundle_operators(3, [](bool periodic, stag::AxisLayout l) { return !periodic && l == stag::AxisLayout::UniformPrimal; });
+}
+
+TEST(Contract, BundleOperators3DBoundedUniformDual)
+{
+    check_bundle_operators(3, [](bool periodic, stag::AxisLayout l) { return !periodic && l == stag::AxisLayout::UniformDual; });
+}
+
+TEST(Contract, BundleOperators3DBoundedShiftedDual)
+{
+    check_bundle_operators(3, [](bool periodic, stag::AxisLayout l) { return !periodic && l == stag::AxisLayout::ShiftedDual; });
+}
+
+TEST(Contract, BundleOperators3DBoundedShiftedBoth)
+{
+    check_bundle_operators(3, [](bool periodic, stag::AxisLayout l) { return !periodic && l == stag::AxisLayout::ShiftedBoth; });
 }
 
 TEST(Contract, PointwiseOperators)

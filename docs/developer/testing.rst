@@ -1035,11 +1035,24 @@ cores, so entries running side by side would share them.
    with the same message and unchanged results. Groups of nodes in one
    kernel: :math:`L(Lu) + u^3` and :math:`Lu` as outputs, with
    :math:`L = \star^{-1} d \star d` on 0-forms of either complex, in 1D–3D,
-   periodic and bounded, with one and two ghost layers: the number of
+   periodic and bounded, with one and two ghost layers and the inner
+   :math:`L` inlined (``ComposedOptions::schedule``): the number of
    groups is asserted (two with one layer, with the halo message in
    ``explain()``; one with two), the inlined values beyond the walls are
    zero as in the node-by-node evaluation, and in 2D the Jacobian action
-   (whose forward sweep runs the per-node kernels) agrees too. Linked
+   (whose forward sweep runs the per-node kernels) agrees too. The
+   schedule (``Kernels.ScheduleInlinesOrMaterializesByCostOrOverride``,
+   1D–3D, periodic and bounded): the Laplacian stays one group and splits
+   when :math:`d u` is materialized on request; :math:`\Delta e^u` splits
+   by the cost model, with its reason in ``explain()``, and is one group
+   with its chain inlined on request; every schedule agrees with the
+   node-by-node evaluation; a schedule naming an expression outside the
+   graph throws ``TypeError``. An opaque node that reads none of a group's
+   values runs before it without ending it, one that reads them ends it
+   (``Kernels.GroupsRunPastOpaqueNodesThatReadNoneOfTheirValues``). The
+   per-node kernels compile only when an evaluation that keeps every value
+   needs them (``Kernels.NodeKernelsCompileWhenALinearizationNeedsThem``:
+   ``explain()`` before and after an approximate Jacobian product). Linked
    kernels: an operator collects its source (``DECLIB_KERNEL_COLLECT``);
    its kernels, registered under the collected name, are then used by a new
    operator with no compiler and an empty cache, and a registration with
@@ -1088,7 +1101,9 @@ cores, so entries running side by side would share them.
    assembled by generated kernels. Scalings by reductions in 1D–3D, periodic and
    bounded (reduce kernels summed over the ranks), and their tangent and
    adjoint operators with every step compiled; the tangent of a maximum of
-   the differentiated form stays the node's own. Extrusions on periodic
+   the differentiated form stays the node's own. A covector whose last group
+   runs reductions of a value no statement of the group reads (that value
+   stays alive until the group's kernel runs). Extrusions on periodic
    pencils in 1D and 2D (WENO5 with the domain-mean epsilon and with a
    tanh switch, WENO-Z5 and TENO6 with a fixed epsilon, CWENO-Z, centered
    of order 4, the MC and Superbee limiters, MP5, PPM, WENO-Z5 with the MP
@@ -1157,7 +1172,13 @@ cores, so entries running side by side would share them.
    adjoint operator asserted. Each
    distinct program compiles once (a few seconds); CTest points ``DECLIB_KERNEL_CACHE`` at
    ``tests/kernel-cache`` in the build tree, so later runs and the 2- and
-   4-rank runs load them.
+   4-rank runs load them. Composed operators compile by default; CTest sets
+   ``PETSC_OPTIONS=-declib_kernels pernode`` for the C++ suites and pytest
+   so that only the graphs that ask for compiled evaluation compile (set
+   it too when running the suites by hand). Configure with
+   ``-DDECLIB_TEST_KERNELS=compiled`` to run the suites with the default
+   instead, as the weekly CI run does (`Continuous integration`_). The
+   examples run with the default.
 ``test_graph_derivatives.cpp``
    Derivative graphs: the composed operators of ``tangent`` and ``adjoint``
    against ``apply_jacobian`` and ``apply_jacobian_transpose`` for every node
@@ -1870,7 +1891,10 @@ frozen nodes, and Lie derivatives, Python callables and Python subclasses of
 evaluation (``evaluation="compiled"``) against node-by-node evaluation with
 ``explain()`` (this also checks that generated kernels load into the Python
 process, that d, the star and the wedge built in Python are lowered, the
-``row_tile`` option, the collection of kernels for linking, the compiled
+``row_tile`` option, the ``schedule`` option (the cost model's split of
+:math:`\Delta e^u`, the chain inlined on request, a value materialized on
+request, unknown schedules and expressions outside the graph refused), the
+collection of kernels for linking, the compiled
 derivative operators and Jacobian products, the transpose of d on a
 dual-hosted form at walls with its data part, the adjoint cup of a
 twisted and a straight form at walls, whose natural data follow those of
@@ -2086,3 +2110,20 @@ pytest suite). After CTest, the ``Test summaries`` step runs
 ``build/Testing/Temporary/LastTest.log`` how many tests each entry ran,
 passed, skipped or failed, with the names of skipped tests and pytest's skip
 reasons (``-rs``). Run it locally after ``ctest`` the same way.
+
+The usual run evaluates composed operators node by node in the test suites
+(``DECLIB_TEST_KERNELS=pernode``), so only the tests that ask for compiled
+evaluation compile. The ``CI (compiled kernels)`` workflow
+(``.github/workflows/compiled-kernels.yml``) runs the whole suite on ``main``
+every Sunday with ``-DDECLIB_TEST_KERNELS=compiled``, so every graph the
+tests build goes through the generated kernels and is checked against the
+tests' references. It calls the ``CI`` workflow with ``kernels: compiled``
+and ``parts: 32`` (the kernel cache starts cold, so it uses 32 jobs: with
+eight and with sixteen, some of them ran past the job's 350 minutes) and
+keeps its CTest timings apart. Its jobs are not every 32nd entry: each job
+runs the 1-, 2- and 4-rank entries of the same suites
+(``tools/ctest-part.py``), and with ``-DDECLIB_TEST_KERNELS=compiled`` the
+2- and 4-rank entries of a suite wait for its 1-rank entry (``DEPENDS``) and
+find the kernels it compiled in the build's kernel cache (a suite that
+compiles for minutes on one rank then takes seconds on two and four). It also runs on pull requests that change
+either workflow, and can be started by hand (``workflow_dispatch``).

@@ -37,7 +37,9 @@ public:
     CompiledProgram& operator=(const CompiledProgram&) = delete;
 
     Program program;
-    std::vector<DeclibStep> kernel;  // by step (null: runs node by node)
+    MPI_Comm comm = MPI_COMM_NULL;   // where the kernels were compiled (collective calls)
+    std::vector<bool> lowered;       // by step: it has a kernel (run() needs ensure_step_kernels())
+    std::vector<DeclibStep> kernel;  // by step (null: runs node by node, or not compiled yet)
     std::vector<std::string> reason; // by step: why it has no kernel
     std::vector<int> step_of_node;   // the step of each graph node, -1 for arguments and parameters
     Origin origin = Origin::Fallback;
@@ -59,8 +61,19 @@ public:
     std::vector<DeclibStep> reduce_kernel; // by step: its reduce kernel (null if none)
     mutable std::vector<Scalar> scalars;   // the run-time scalars, those of reductions as last computed
 
+    // The kernels of the steps (one per lowered step, for the evaluations
+    // that keep every node's value): compiled, found in the cache or linked
+    // the first time an evaluation needs them, not with the group kernels
+    // that evaluation runs. Collective on `comm`. On a failure the steps run
+    // node by node (step_message says why).
+    void ensure_step_kernels();
+    bool steps_tried = false;
+    Origin step_origin = Origin::Fallback;
+    std::string step_message;
+    double step_seconds = 0;
+
     // Runs the kernel of node `node` on the values x of its inputs into y.
-    // False if the node has no kernel.
+    // False if the node has no kernel (or ensure_step_kernels() has not run).
     bool run(int node, const std::vector<const Form*>& x, Form& y) const;
 
     // Runs the kernel of group g: reads the values `val` (by graph node) of
@@ -78,6 +91,7 @@ public:
     // Whether evaluation runs group kernels.
     [[nodiscard]] bool grouped() const { return !group_kernel.empty() && group_kernel.front() != nullptr; }
 
+    // The number of steps with kernels (Fallback: none).
     [[nodiscard]] int kernels() const;
 
 private:
@@ -114,8 +128,11 @@ KernelBuild kernel_build();
 // else $HOME/.cache/declib/kernels, else a directory under the temporary directory.
 std::string kernel_cache_dir();
 
-// Emits the kernels of `p` (and writes their source for linking ahead of
-// time into $DECLIB_KERNEL_COLLECT or -declib_kernels_collect), then finds
+// Emits the kernels that evaluation runs (EmitPart::Evaluation: the group
+// kernels, reduce kernels and the fill; the per-step kernels come later,
+// CompiledProgram::ensure_step_kernels()) of `p` (and writes their source
+// for linking ahead of time into $DECLIB_KERNEL_COLLECT or
+// -declib_kernels_collect), then finds
 // them linked into the application, or compiles (rank 0 of `comm`, or each
 // rank whose file system does not see rank 0's file) or finds in the cache,
 // and loads them. Collective on `comm`. Every rank gets the same origin; on any

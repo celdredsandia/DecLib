@@ -1,5 +1,7 @@
 """Operator expressions and composed operators from Python."""
 
+import os
+
 import numpy as np
 import pytest
 from petsc4py import PETSc
@@ -92,7 +94,9 @@ def test_compiled_evaluation():
     C = dl.ComposedOperator(outs, [f], "compiled", evaluation="compiled")
     R = dl.ComposedOperator(outs, [f], "pernode", evaluation="pernode")
     assert C.evaluation == "compiled" and R.evaluation == "pernode"
-    assert dl.ComposedOperator(outs[0], [f]).evaluation == "pernode"
+    # Compiled by default; CTest pins node by node for the tests with PETSC_OPTIONS.
+    default = "pernode" if "-declib_kernels pernode" in os.environ.get("PETSC_OPTIONS", "") else "compiled"
+    assert dl.ComposedOperator(outs[0], [f]).evaluation == default
     x = positive_form(V0, 3)
     yc, yr = C(x), R(x)
     for a, b in zip(yc, yr):
@@ -112,6 +116,39 @@ def test_compiled_evaluation():
     for a, b in zip(T(x), yr):
         assert max_diff(a, b) < 1e-12 * (1 + b.norm("max"))
     assert "groups: " in T.explain()
+
+
+def test_compiled_schedule():
+    # The cost model materializes exp(u), which d reads at every neighbour;
+    # schedule= overrides it (here inlining the chain that holds it), and
+    # every schedule gives the node-by-node values.
+    M = manifold(2, 6, stencil_width=2)
+    V0 = M.space(0, dl.Orientation.STRAIGHT)
+    d0 = dl.ExteriorDerivative(V0)
+    s1 = dl.HodgeStar(d0.range)
+    d1 = dl.ExteriorDerivative(s1.range)
+    s0 = dl.inverse(dl.HodgeStar(V0))
+    u = dl.Expr.argument(V0, "u")
+    e = pw.exp(u)
+    de = d0(e)
+    sde = s1(de)
+    dsde = d1(sde)
+    out = s0(dsde)
+    x = positive_form(V0, 5)
+    ref = dl.ComposedOperator(out, [u], "pernode", evaluation="pernode")(x)
+    auto = dl.ComposedOperator(out, [u], "auto", evaluation="compiled")
+    assert "costs more than materializing" in auto.explain(), auto.explain()
+    inl = dl.ComposedOperator(out, [u], "inline", evaluation="compiled",
+                              schedule={e: "inline", de: "inline", sde: "inline", dsde: "inline"})
+    assert "groups: 1\n" in inl.explain(), inl.explain()
+    mat = dl.ComposedOperator(out, [u], "materialize", evaluation="compiled", schedule=[(sde, "materialize")])
+    assert "materialized by ComposedOptions::schedule" in mat.explain(), mat.explain()
+    for G in (auto, inl, mat):
+        assert max_diff(G(x), ref) < 1e-12 * (1 + ref.norm("max"))
+    with pytest.raises(ValueError):
+        dl.ComposedOperator(out, [u], evaluation="compiled", schedule={e: "fast"})
+    with pytest.raises(TypeError):
+        dl.ComposedOperator(out, [u], evaluation="compiled", schedule={pw.exp(dl.Expr.argument(V0, "v")): "inline"})
 
 
 def test_compiled_derivatives():

@@ -28,6 +28,9 @@ Ref shifted(Program& p, Ref r, const Offset& o);
 // Expression r with its reads of exterior values (Access::exterior) zero.
 Ref without_exterior(Program& p, Ref r);
 
+// r with the reads of field `from` reading field `to` instead.
+Ref renamed(Program& p, Ref r, int from, int to);
+
 // Whether the guard of a value of `stratum` at p + o is true for every point
 // p that a statement on `reader` writes (no condition needed).
 bool always_inside(int dim, unsigned stratum, unsigned reader, const Offset& o);

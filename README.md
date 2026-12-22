@@ -297,14 +297,15 @@ Implemented and tested on CPU (OpenMP backend):
   epsilon as a reduction; other nodes stay opaque calls),
   with a
   printed form and a host evaluator that the tests check against the
-  node-by-node evaluation. With `ComposedOptions{Evaluation::Compiled}`
-  (or `-declib_kernels compiled`) a composed operator runs generated
+  node-by-node evaluation. By default (`ComposedOptions{Evaluation::Compiled}`;
+  `-declib_kernels pernode` turns it off) a composed operator runs generated
   Kokkos kernels for its lowered nodes, compiled at run time and cached on
   disk, falling back to node-by-node evaluation with a message when they
   cannot be built; `explain()` shows the program and where its kernels
   came from. Consecutive lowered nodes run as one kernel, recomputing the
   intermediate values they read instead of storing them, as far as the
-  ghost layers allow; on 128³ cells `⋆d⋆d u + u³` runs within 1.2 times a
+  ghost layers allow and where a cost model finds it cheaper than storing
+  them (`ComposedOptions::schedule` overrides it per node); on 128³ cells `⋆d⋆d u + u³` runs within 1.2 times a
   hand-written fused kernel on one thread, and the nonlinear diffusion
   `⋆⁻¹d⋆((u u + 1) ⌣ d u)` within 1.4 times. Kernels can be collected and
   linked into an application ahead of time (`DECLIB_KERNEL_COLLECT`,

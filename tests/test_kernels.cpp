@@ -280,18 +280,21 @@ TEST(Kernels, ProvenanceFallbackAndOption)
     const Form x = argument_form(V0, 0.2);
     const std::vector<Expr> outs{(*s1)((*d0)(u)) + 0.125 * (*s1)((*d0)(u))};
 
-    // Node by node is the default, and explain() then prints the program only.
-    const auto P = ComposedOperator::create(outs, {u}, "default");
+    // Compiled is the default (the test runs set -declib_kernels pernode: cleared here and restored).
+    char held[32] = {0};
+    PetscBool was_set = PETSC_FALSE;
+    PetscOptionsGetString(nullptr, nullptr, "-declib_kernels", held, sizeof held, &was_set);
+    PetscOptionsClearValue(nullptr, "-declib_kernels");
+    EXPECT_EQ(ComposedOperator::create(outs, {u}, "default")->evaluation(), Evaluation::Compiled);
+
+    // -declib_kernels pernode changes the default, and explain() then prints the program only.
+    PetscOptionsSetValue(nullptr, "-declib_kernels", "pernode");
+    const auto P = ComposedOperator::create(outs, {u}, "option");
+    PetscOptionsClearValue(nullptr, "-declib_kernels");
+    if (was_set) PetscOptionsSetValue(nullptr, "-declib_kernels", held);
     EXPECT_EQ(P->evaluation(), Evaluation::PerNode);
     EXPECT_NE(P->explain().find("evaluation: node by node"), std::string::npos);
     EXPECT_EQ(P->explain().find("kernels:"), std::string::npos);
-
-    // -declib_kernels compiled changes the default.
-    PetscOptionsSetValue(nullptr, "-declib_kernels", "compiled");
-    const auto O = ComposedOperator::create(outs, {u}, "option");
-    PetscOptionsClearValue(nullptr, "-declib_kernels");
-    EXPECT_EQ(O->evaluation(), Evaluation::Compiled);
-    EXPECT_EQ(ComposedOperator::create(outs, {u}, "after")->evaluation(), Evaluation::PerNode);
 
     {
         // In an empty cache the kernels are compiled; the next operator with
@@ -452,9 +455,14 @@ TEST(Kernels, GroupsInlineAcrossWallsAndSplitWhenTheHaloRunsOut)
                     const Expr u = Expr::argument(V, "u");
                     auto L = [&](const Expr& x) { return (*s0)((*d1)((*s1)((*d0)(x)))); };
                     const Expr Lu = L(u);
-                    // L u is an output too: written, and inlined into L(L u).
-                    const std::vector<Expr> outs{L(Lu) + pointwise::pow(u, 3), Lu};
-                    const auto C = compiled(outs, {u}, "twice");
+                    // L u is an output too: written, and inlined into L(L u)
+                    // (Schedule::Inline on L u and the second L's
+                    // intermediates: the cost model alone would materialize them).
+                    const Expr a1 = (*d0)(Lu), a2 = (*s1)(a1), a3 = (*d1)(a2);
+                    const std::vector<Expr> outs{(*s0)(a3) + pointwise::pow(u, 3), Lu};
+                    ComposedOptions inl{Evaluation::Compiled};
+                    for (const Expr& z : {Lu, a1, a2, a3}) inl.schedule.emplace_back(z, Schedule::Inline);
+                    const auto C = ComposedOperator::create(outs, {u}, "twice", inl);
                     const auto R = per_node(outs, {u}, "twice");
                     const Form x = argument_form(V, 0.5);
                     expect_same(C, R, {&x}, kernel_count(*C), what);
@@ -477,6 +485,148 @@ TEST(Kernels, GroupsInlineAcrossWallsAndSplitWhenTheHaloRunsOut)
                             << what << ", Jacobian";
                     }
                 }
+}
+
+TEST(Kernels, ScheduleInlinesOrMaterializesByCostOrOverride)
+{
+    // The cost model (section G.2): a cheap linear value read at a few
+    // offsets is inlined (star d u inside the Laplacian), an expensive one
+    // (exp(u) read by d at every neighbour) is materialized, and
+    // ComposedOptions::schedule overrides either way. Every schedule agrees
+    // with the node-by-node evaluation.
+    for (int n = 1; n <= 3; ++n)
+        for (const bool periodic : {true, false}) {
+            const PetscInt N = n == 1 ? 12 : n == 2 ? 6 : 4;
+            const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {periodic, periodic, periodic},
+                                                   GridMapping::straight_on_primal(), 2);
+            const std::string what = std::to_string(n) + "D, " + (periodic ? "periodic" : "bounded");
+            const auto V = M->space(0, Orientation::Straight);
+            const auto d0 = ExteriorDerivative::create(V);
+            const auto s1 = HodgeStar::create(d0->range());
+            const auto d1 = ExteriorDerivative::create(s1->range());
+            const auto s0 = inverse(HodgeStar::create(V));
+            const Expr u = Expr::argument(V, "u");
+            const Expr du = (*d0)(u);
+            const Expr e = pointwise::exp(u);
+            const Expr Lu = (*s0)((*d1)((*s1)(du)));
+            const Expr de = (*d0)(e), sde = (*s1)(de), dsde = (*d1)(sde);
+            const Expr Le = (*s0)(dsde);
+            const Form x = positive_form(V);
+            auto with = [&](const Expr& out, std::vector<std::pair<Expr, Schedule>> sch) {
+                ComposedOptions o{Evaluation::Compiled};
+                o.schedule = std::move(sch);
+                return ComposedOperator::create(out, {u}, "schedule", o);
+            };
+            // Linear: one kernel; materializing d u splits it.
+            {
+                const auto C = with(Lu, {});
+                expect_same(C, per_node({Lu}, {u}, "schedule"), {&x}, kernel_count(*C), what + ", Laplacian");
+                EXPECT_EQ(group_count(*C), 1) << what << "\n" << C->explain();
+                EXPECT_NE(C->explain().find("inlined t"), std::string::npos) << what << "\n" << C->explain();
+                const auto Cm = with(Lu, {{du, Schedule::Materialize}});
+                expect_same(Cm, per_node({Lu}, {u}, "schedule"), {&x}, kernel_count(*Cm), what + ", d u materialized");
+                const std::string em = Cm->explain();
+                EXPECT_GE(group_count(*Cm), 2) << what << "\n" << em;
+                EXPECT_NE(em.find("materialized by ComposedOptions::schedule"), std::string::npos) << what << "\n" << em;
+            }
+            // exp(u) read at 2n points: materialized by the cost model, inlined
+            // on request (with the values that hold it inlined, which the
+            // cost model would materialize next).
+            {
+                const auto C = with(Le, {});
+                const std::string ec = C->explain();
+                expect_same(C, per_node({Le}, {u}, "schedule"), {&x}, kernel_count(*C), what + ", exp");
+                EXPECT_GE(group_count(*C), 2) << what << "\n" << ec;
+                EXPECT_NE(ec.find("costs more than materializing"), std::string::npos) << what << "\n" << ec;
+                const auto Ci = with(Le, {{e, Schedule::Inline}, {de, Schedule::Inline}, {sde, Schedule::Inline},
+                                          {dsde, Schedule::Inline}});
+                expect_same(Ci, per_node({Le}, {u}, "schedule"), {&x}, kernel_count(*Ci), what + ", exp inlined");
+                const std::string ei = Ci->explain();
+                EXPECT_EQ(ei.find("costs more than materializing"), std::string::npos) << what << "\n" << ei;
+                EXPECT_EQ(group_count(*Ci), 1) << what << "\n" << ei;
+            }
+        }
+    // An expression that is not in the graph.
+    const auto M = test::make_box_manifold(2, {6, 6, 6}, {1.0, 0.7, 1.3}, {true, true, true},
+                                           GridMapping::straight_on_primal(), 1);
+    const auto V = M->space(0, Orientation::Straight);
+    const Expr u = Expr::argument(V, "u"), v = Expr::argument(V, "v");
+    ComposedOptions o{Evaluation::Compiled};
+    o.schedule.emplace_back(pointwise::exp(v), Schedule::Inline);
+    EXPECT_THROW(ComposedOperator::create(2.0 * u, {u}, "schedule", o), TypeError);
+}
+
+TEST(Kernels, GroupsRunPastOpaqueNodesThatReadNoneOfTheirValues)
+{
+    // An opaque node between the steps of a group that reads none of the
+    // group's values runs before the group's kernel: the group goes on past
+    // it, and the step after it still inlines the values before it. A node
+    // that reads one of them ends the group.
+    for (int n = 1; n <= 3; ++n) {
+        const auto& g = test::grid_kinds[1];
+        const auto M = grid(n, g, GridMapping::straight_on_primal());
+        const std::string what = label(n, g, GridMapping::straight_on_primal());
+        const auto V = M->space(0, Orientation::Straight);
+        const auto d0 = ExteriorDerivative::create(V);
+        const auto s1 = HodgeStar::create(d0->range());
+        const auto d1 = ExteriorDerivative::create(s1->range());
+        const auto s0 = inverse(HodgeStar::create(V));
+        const auto opaque = std::make_shared<const NoLowering>(identity(V));
+        const Expr u = Expr::argument(V, "u"), w = Expr::argument(V, "w");
+        const Expr Lu = (*s0)((*d1)((*s1)((*d0)(u))));
+        const Form x = argument_form(V, 0.3), y = argument_form(V, 0.7);
+        // The opaque node reads w only: one group around it.
+        {
+            const Expr out = Lu + 2.0 * (*opaque)(w);
+            const auto C = compiled({out}, {u, w}, "past");
+            expect_same(C, per_node({out}, {u, w}, "past"), {&x, &y}, kernel_count(*C), what + ", past");
+            const std::string e = C->explain();
+            EXPECT_EQ(group_count(*C), 1) << what << "\n" << e;
+            EXPECT_NE(e.find("reading none of its values"), std::string::npos) << what << "\n" << e;
+        }
+        // It reads L u: the group ends before it.
+        {
+            const Expr out = Lu + 2.0 * (*opaque)(Lu);
+            const auto C = compiled({out}, {u}, "reads");
+            expect_same(C, per_node({out}, {u}, "reads"), {&x}, kernel_count(*C), what + ", reads");
+            const std::string e = C->explain();
+            EXPECT_EQ(group_count(*C), 2) << what << "\n" << e;
+            EXPECT_EQ(e.find("reading none of its values"), std::string::npos) << what << "\n" << e;
+        }
+    }
+}
+
+TEST(Kernels, NodeKernelsCompileWhenALinearizationNeedsThem)
+{
+    // Evaluation compiles the group kernels only; the per-node kernels,
+    // which the evaluations that keep every node's value run (the sweeps
+    // of Jacobian products with the approximate rule, here), compile the
+    // first time one needs them.
+    const auto M = test::make_box_manifold(2, {6, 6, 6}, {1.0, 0.7, 1.3}, {true, true, true},
+                                           GridMapping::straight_on_primal(), 1);
+    const auto V = M->space(0, Orientation::Straight);
+    const auto d0 = ExteriorDerivative::create(V);
+    const auto s1 = HodgeStar::create(d0->range());
+    const auto d1 = ExteriorDerivative::create(s1->range());
+    const auto s0 = inverse(HodgeStar::create(V));
+    const Expr u = Expr::argument(V, "u");
+    const Expr out = (*s0)((*d1)((*s1)((*d0)(u)))) + pointwise::pow(u, 3);
+    const auto C = compiled({out}, {u}, "lazy");
+    const auto R = per_node({out}, {u}, "lazy");
+    const Form x = argument_form(V, 0.4);
+    expect_same(C, R, {&x}, kernel_count(*C), "evaluation");
+    EXPECT_NE(C->explain().find("node kernels: compiled when an evaluation that keeps every node's value needs them"),
+              std::string::npos)
+        << C->explain();
+    const Form v = test::random_form(V);
+    Form jc = V->zeros(), jr = V->zeros();
+    C->apply_jacobian(x, v, jc, Linearization::Approximate);
+    R->apply_jacobian(x, v, jr, Linearization::Approximate);
+    EXPECT_LE(test::detail::full_norm(test::detail::full_diff(jc, jr)), tol * std::max<Real>(1, test::detail::full_norm(jr)));
+    const std::string e = C->explain();
+    EXPECT_EQ(e.find("node kernels: compiled when"), std::string::npos) << e;
+    EXPECT_EQ(e.find("node kernels: fallback"), std::string::npos) << e;
+    EXPECT_NE(e.find("node kernels: "), std::string::npos) << e;
 }
 
 TEST(Kernels, WallsAndBoundaryDataRunGeneratedKernels)
@@ -1140,6 +1290,31 @@ TEST(Kernels, ScalingsByReductionsRunGeneratedKernels)
             const auto CM = compiled({max_of(a) * x}, {a, x}, "maximum");
             EXPECT_EQ(ir::lower(*CM->tangent_operator(), false).opaque_steps(), 1) << what;
         }
+}
+
+TEST(Kernels, ReductionsReadTheirInputsWhenTheirGroupRuns)
+{
+    // A step's reductions run when its group's kernel runs, at the group's
+    // last node: the values they read stay alive until then, also when no
+    // statement of the group reads them (here a0 * a0, read by the integral
+    // of the last group alone, would share storage with a later node).
+    for (int n = 1; n <= 2; ++n) {
+        const PetscInt N = n == 1 ? 12 : 6;
+        const bool periodic = n == 2;
+        const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {periodic, periodic, periodic},
+                                               GridMapping::straight_on_primal(), 1);
+        const auto V0 = M->space(0, Orientation::Straight);
+        const Expr f = Expr::argument(V0, "f");
+        const ScalarExpr E = integral(pointwise::exp(f) * f) + scalar::pow(inner(f, f), 2) / (1.0 + integral(f * f));
+        const auto F = ComposedFunctional::create(E, {f});
+        const Expr c = F->covector_expression(0);
+        const auto C = compiled({c}, {f}, "covector");
+        const auto R = per_node({c}, {f}, "covector");
+        ASSERT_TRUE(C->explain().find("groups:") != std::string::npos);
+        const Form x = positive_form(V0);
+        const Form want = (*R)(x), got = (*C)(x);
+        EXPECT_LE(test::diff_max(got, want), tol * std::max<Real>(1, want.norm_max())) << n << "D\n" << C->explain();
+    }
 }
 
 TEST(Kernels, ExtrusionsRunGeneratedKernels)
@@ -2266,6 +2441,22 @@ TEST(Kernels, GeneratedAssemblyMatchesTheProducts)
                     expect_same_matrix(B, A, what + ", refill of another matrix");
                     MatDestroy(&A);
                     MatDestroy(&B);
+                    // A sum assembles into the Jacobian's matrix and adds entries the
+                    // Laplacian has beyond its pattern: its refill takes the general path.
+                    {
+                        Form zp = x.copy();
+                        const auto CP = compiled({pointwise::pow(u, 3)}, {u}, "pointwise");
+                        const auto RP = per_node({pointwise::pow(u, 3)}, {u}, "pointwise");
+                        const auto lap = per_node({Lu}, {u}, "laplacian")->as_linear();
+                        const OpPtr S = CP->jacobian(zp) - lap;
+                        Mat P = S->assemble(MATAIJ);
+                        zp.scale(1.5);
+                        S->assemble_into(P);
+                        Mat Q = (RP->jacobian(zp) - lap)->assemble(MATAIJ);
+                        expect_same_matrix(P, Q, what + ", refill of a sum");
+                        MatDestroy(&P);
+                        MatDestroy(&Q);
+                    }
                     const auto CA = C->adjoint_operator(), RA = R->adjoint_operator();
                     expect_same_assembly(CA->jacobian({&x, &w}, 0), RA->jacobian({&x, &w}, 0), true,
                                          what + ", Jacobian of the adjoint");

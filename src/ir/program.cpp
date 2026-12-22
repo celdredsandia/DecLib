@@ -197,10 +197,15 @@ Program& Program::operator=(Program&& o) noexcept
         tables_ = std::move(o.tables_);
         table_accesses_ = std::move(o.table_accesses_);
         table_access_index_ = std::move(o.table_access_index_);
+        packs_ = std::move(o.packs_);
+        pack_index_ = std::move(o.pack_index_);
+        dots_ = std::move(o.dots_);
+        dot_index_ = std::move(o.dot_index_);
         steps_ = std::move(o.steps_);
         outputs_ = std::move(o.outputs_);
         fill_field_ = o.fill_field_;
         fill_ = std::move(o.fill_);
+        schedule_ = std::move(o.schedule_);
         held_ = std::move(o.held_);
         o.fields_.clear();
     }
@@ -763,6 +768,8 @@ std::string Program::print() const
     o << "outputs";
     for (int f : outputs_) o << " " << field(f).name;
     o << "\n";
+    for (const auto& [node, sc] : schedule_)
+        o << "schedule node " << node << ": " << (sc == Schedule::Inline ? "inline" : "materialize") << "\n";
     if (fill_field_ >= 0) {
         o << "matrix\n";
         const Field& f = field(fill_field_);

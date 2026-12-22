@@ -546,6 +546,16 @@ public:
         }
     }
 
+    // Keeps node n a node of its own (as an output), not fused into the chain of its reader.
+    void keep(const ExprNode* n) { outputs_.insert(n); }
+
+    // What node n became (null if it was not rewritten).
+    NodePtr rewritten(const ExprNode* n) const
+    {
+        auto it = done_.find(n);
+        return it == done_.end() ? nullptr : it->second;
+    }
+
     NodePtr rewrite(const NodePtr& n)
     {
         if (auto it = done_.find(n.get()); it != done_.end()) return it->second;
@@ -697,13 +707,13 @@ namespace {
 using Impl = ComposedOperator::Impl;
 
 // The evaluation of operators built without ComposedOptions::evaluation:
-// the PETSc option -declib_kernels pernode|compiled, PerNode without it.
+// the PETSc option -declib_kernels pernode|compiled, Compiled without it.
 Evaluation default_evaluation()
 {
     char buf[32] = {0};
     PetscBool set = PETSC_FALSE;
     DECLIB_PETSC(PetscOptionsGetString(nullptr, nullptr, "-declib_kernels", buf, sizeof buf, &set));
-    if (!set) return Evaluation::PerNode;
+    if (!set) return Evaluation::Compiled;
     const std::string v(buf);
     if (v == "compiled") return Evaluation::Compiled;
     if (v == "pernode") return Evaluation::PerNode;
@@ -720,7 +730,12 @@ void ensure_compiled(const Impl& g)
     if (!self) return;
     DM dm = g.nodes[static_cast<std::size_t>(g.out)]->space->dm();
     const MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(dm));
-    g.compiled = ir::compile(ir::lower(*self, false), comm);
+    ir::Program prog = ir::lower(*self, false);
+    for (const auto& [node, sc] : g.schedule)
+        prog.set_schedule(node, sc == Schedule::Inline        ? ir::Schedule::Inline
+                                : sc == Schedule::Materialize ? ir::Schedule::Materialize
+                                                              : ir::Schedule::Auto);
+    g.compiled = ir::compile(std::move(prog), comm);
     g.compiled->tile = g.row_tile;
     if (g.compiled->origin == ir::Origin::Fallback && g.compiled->kernel.size() > 0 &&
         g.compiled->message != "no step has a kernel")
@@ -828,8 +843,15 @@ struct Workspace {
             const int T = c.last_node[k];
             const ir::Group& G = c.plan.groups[k];
             for (int s : G.steps) {
-                const int node = c.program.steps()[static_cast<std::size_t>(s)].node;
-                at_least[static_cast<std::size_t>(node)] = std::max(at_least[static_cast<std::size_t>(node)], T);
+                const ir::Step& st = c.program.steps()[static_cast<std::size_t>(s)];
+                at_least[static_cast<std::size_t>(st.node)] = std::max(at_least[static_cast<std::size_t>(st.node)], T);
+                // Its reductions run with the group's kernel and read their step's inputs then.
+                if (!st.reductions.empty())
+                    for (int f : st.inputs) {
+                        const int node = fields[static_cast<std::size_t>(f)].node;
+                        if (node >= 0)
+                            at_least[static_cast<std::size_t>(node)] = std::max(at_least[static_cast<std::size_t>(node)], T);
+                    }
             }
             for (const auto& [f, r] : G.reads) {
                 const int node = fields[static_cast<std::size_t>(f)].node;
@@ -844,8 +866,10 @@ struct Workspace {
     void evaluate(const Impl& g, const std::vector<const Form*>& args)
     {
         ensure_compiled(g);
-        // Evaluations that keep every node's value (pins) run node kernels.
+        // Evaluations that keep every node's value (pins) run node kernels,
+        // compiled the first time one needs them.
         const bool groups = !any_pinned && g.compiled && g.compiled->grouped();
+        if (any_pinned && g.compiled) g.compiled->ensure_step_kernels();
         if (groups && !group_layout) lay_out_groups(g);
         for (std::size_t i = 0; i < g.nodes.size(); ++i) {
             const ExprNode& n = *g.nodes[i];
@@ -1883,14 +1907,17 @@ ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr
     }
     g->out_exprs = outputs;
     g->arg_exprs = arguments;
-    // Chains of pointwise operations become single nodes.
+    // Chains of pointwise operations become single nodes (except the nodes
+    // with a schedule of their own).
     std::vector<NodePtr> roots;
-    {
-        std::vector<NodePtr> original;
-        for (const auto& o : outputs) original.push_back(o.node());
-        Fuser fuser(original);
-        for (const auto& o : original) roots.push_back(fuser.rewrite(o));
+    std::vector<NodePtr> original;
+    for (const auto& o : outputs) original.push_back(o.node());
+    Fuser fuser(original);
+    for (const auto& [e, sc] : options.schedule) {
+        if (!e) throw Error(g->name + ": ComposedOptions::schedule holds an empty expression");
+        fuser.keep(e.node().get());
     }
+    for (const auto& o : original) roots.push_back(fuser.rewrite(o));
     // Topological order by depth-first search (iterative, inputs first).
     std::unordered_map<const ExprNode*, int> index;
     std::function<int(const NodePtr&)> visit = [&](const NodePtr& n) -> int {
@@ -1905,6 +1932,15 @@ ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr
     };
     for (const auto& o : roots) g->outs.push_back(visit(o));
     g->out = g->outs.front();
+    for (const auto& [e, sc] : options.schedule) {
+        const NodePtr r = fuser.rewritten(e.node().get());
+        auto it = r ? index.find(r.get()) : index.end();
+        if (it == index.end())
+            throw TypeError(g->name + ": ComposedOptions::schedule names " +
+                            (e.name().empty() ? std::string("an expression") : e.name()) +
+                            ", which is not in the graph of the outputs");
+        g->schedule.emplace_back(it->second, sc);
+    }
     const std::size_t N = g->nodes.size();
     g->arg_of.assign(N, -1);
     g->arg_node.assign(arguments.size(), -1);
@@ -2164,10 +2200,21 @@ std::string ComposedOperator::explain() const
     if (!c.message.empty()) o << " (" << c.message << ")";
     o << "\n";
     if (!c.collected.empty()) o << "collected: " << c.collected << "\n";
+    if (c.kernels() > 0) {
+        // The per-node kernels serve the evaluations that keep every value (linearizations).
+        o << "node kernels: ";
+        if (!c.steps_tried)
+            o << "compiled when an evaluation that keeps every node's value needs them";
+        else
+            o << ir::to_string(c.step_origin)
+              << (c.step_origin == ir::Origin::Compiled ? " in " + std::to_string(c.step_seconds) + " s" : std::string())
+              << (c.step_origin == ir::Origin::Fallback ? " (" + c.step_message + ")" : std::string());
+        o << "\n";
+    }
     for (std::size_t s = 0; s < c.program.steps().size(); ++s) {
         const auto& st = c.program.steps()[s];
         o << "  node " << st.node << " (" << st.name << "): ";
-        if (c.kernel[s])
+        if (c.origin != ir::Origin::Fallback && c.lowered[s])
             o << "kernel declib_step_" << s;
         else
             o << "node by node" << (c.reason[s].empty() ? "" : " (" + c.reason[s] + ")");
@@ -2196,6 +2243,13 @@ std::string ComposedOperator::explain() const
                 if (w > 0) o << " (halo " << w << ")";
             }
             o << "\n";
+            for (const auto& [f, note] : G.notes)
+                o << "    inlined " << fields[static_cast<std::size_t>(f)].name << ": " << note << "\n";
+            if (!G.skipped.empty()) {
+                o << "    after nodes";
+                for (int s : G.skipped) o << " " << c.program.steps()[static_cast<std::size_t>(s)].node;
+                o << " (between its nodes, without kernels, reading none of its values)\n";
+            }
             if (!G.split.empty()) o << "    " << G.split << "\n";
         }
     }
@@ -3041,12 +3095,27 @@ public:
         if (node_->kind == NodeKind::Nary && !node_->nary->lowers_derivative(s_)) return false;
         if (transpose_ && node_->kind == NodeKind::Nary && !node_->nary->lowers_adjoint(s_)) return false;
         if (transpose_ && node_->kind == NodeKind::Bilinear && !node_->bilinear->lowers_adjoint(s_)) return false;
-        const int xs = b.input(s_), v = b.input(k_);
+        const int field_s = b.input(s_), v = b.input(k_);
         for (int r = 0; r < k_; ++r)
-            if (r != s_ && b.input(r) == xs) return false;
+            if (r != s_ && b.input(r) == field_s) return false;
         ir::Program& p = b.program();
+        // A constant input (the point of a derivative graph, often a zero form) would fold in the node's
+        // lowering (its exterior values and natural data read as zero), and with it the reads to differentiate:
+        // the node reads a stand-in with data instead, renamed back.
+        const ir::Field fs = p.field(field_s); // a copy: add_temporary() may grow the field list
+        const bool constant = fs.role == ir::Role::Parameter && fs.fixed;
+        int xs = field_s;
+        if (constant) {
+            xs = p.add_temporary(fs.space, "input " + std::to_string(s_) + " of " + node_->name + ", read as " + fs.name);
+            p.set_exterior(xs, ir::Exterior::Data);
+        }
+        const auto fix = [&](ir::Ref r) { return constant ? ir::renamed(p, r, xs, field_s) : r; };
+        const auto fix_all = [&](std::vector<ir::Statement> sts) {
+            for (auto& t : sts) t.value = fix(t.value);
+            return sts;
+        };
         std::vector<int> inputs;
-        for (int r = 0; r < k_; ++r) inputs.push_back(b.input(r));
+        for (int r = 0; r < k_; ++r) inputs.push_back(r == s_ ? xs : b.input(r));
         // The node's statements, written as if into the field of its value
         // (the tangent's output, or the covector, which have its space).
         ir::NodeBuilder fb(p, inputs, transpose_ ? v : b.output());
@@ -3084,7 +3153,10 @@ public:
         for (const auto& r : red) {
             for (const auto& t : r.terms)
                 if (reads(t.value, -1)) return false; // reductions of reductions
-            b.reduce(r);
+            ir::Reduction fr = r;
+            fr.terms = fix_all(fr.terms);
+            if (fr.field == xs) fr.field = field_s;
+            b.reduce(std::move(fr));
         }
         std::vector<ir::Statement> st;
         if (transpose_) {
@@ -3110,7 +3182,7 @@ public:
                 }
                 if (terms.empty()) continue;
                 const ir::Ref rbar = p.reduced_scalar();
-                b.reduce(ir::Reduction{ir::Reduce::Sum, p.node(rbar).index, std::move(terms)});
+                b.reduce(ir::Reduction{ir::Reduce::Sum, p.node(rbar).index, fix_all(std::move(terms))});
                 // ... times the gather form of the terms' derivatives.
                 const auto g = ir::adjoint_statements(p, r.terms, xs, b.output(),
                                                       [&](const ir::Statement&, const ir::Offset&) { return rbar; });
@@ -3142,7 +3214,7 @@ public:
                 if (terms.empty()) continue;
                 if (r.op != ir::Reduce::Sum) return false;
                 const ir::Ref d = p.reduced_scalar();
-                b.reduce(ir::Reduction{ir::Reduce::Sum, p.node(d).index, std::move(terms)});
+                b.reduce(ir::Reduction{ir::Reduce::Sum, p.node(d).index, fix_all(std::move(terms))});
                 dr[r.scalar] = d;
             }
             st = ir::tangent_statements(p, fb.statements(), b.output(), dot, [&](int k) {
@@ -3167,6 +3239,7 @@ public:
                 }
             }
         }
+        st = fix_all(std::move(st));
         std::string why;
         if (!ir::reads_fit(p, st, why)) return false;
         if (ir::size(p, st) > ir::max_derivative_nodes) return false;

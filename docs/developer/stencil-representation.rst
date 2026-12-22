@@ -690,8 +690,10 @@ Generated kernels
 -----------------
 
 ``ir::emit`` (``src/ir/emit.hpp``) writes the kernels of a program, one
-``void declib_step_<s>(const void* args)`` per lowered step and one
-``declib_group_<g>`` per group of steps (see `Groups`_), as a *body* that
+``declib_group_<g>`` per group of steps (see `Groups`_) with the reduce
+kernels and the fill (``EmitPart::Evaluation``), or one ``void
+declib_step_<s>(const void* args)`` per lowered step
+(``EmitPart::Steps``), each as a *body* that
 includes nothing and goes into a namespace. The body is wrapped twice: for
 compilation at run time in an unnamed namespace, with ``extern "C"`` entry
 points ``<kernel>_entry`` and ``declib_kernel_abi()`` that the loader
@@ -748,9 +750,15 @@ after the graph is fixed, and runs ``CompiledProgram::run_group`` at the
 last node of each group in place of the operators of its nodes; everything
 else about the evaluation (pool, opaque nodes, outputs) is unchanged. The
 storage of the pool is laid out so that every value a group writes or
-reads lives until its kernel runs. Workspaces that keep the values of
+reads lives until its kernel runs, the values its reductions read included
+(they run with the kernel). Workspaces that keep the values of
 every node for a linearization (the forward sweep of a Jacobian) run the
-per-step kernels instead, which write every node.
+per-step kernels instead, which write every node. Those are a translation
+unit of their own (cached, linked and collected like the first), compiled
+by ``CompiledProgram::ensure_step_kernels()`` the first time such a
+workspace evaluates, so that an operator that is only applied compiles
+the group kernels alone; ``explain()`` says whether the node kernels have
+been compiled (``node kernels: ...``).
 ``tests/test_kernels.cpp`` compares the two evaluations on every degree,
 both complexes, both grid mappings, periodic, bounded and shifted grids in
 1 to 3 dimensions, and checks provenance and the fallback (see
@@ -820,14 +828,52 @@ and why a group was split, for instance::
        reads a0 c0 (halo 1) t4 (halo 1) c1
 
 for :math:`\Delta\Delta u + u^3` with :math:`\Delta = \star d \star d` on 0-forms
-with one ghost layer (with two, it is one group). Groups are consecutive
-in the order of the graph; an opaque node between two lowered ones ends a
-group. Coefficients are read from their ghosted copies, never recomputed,
+with one ghost layer and the inner :math:`\Delta` inlined on request (see
+`The schedule`_; with two layers it is one group). Groups are consecutive
+in the order of the graph. An opaque step between two lowered ones that
+reads none of the group's values does not end it: it runs at its own node,
+before the group's kernel runs at the group's last node (``Group::skipped``,
+printed as ``after nodes ...``); an opaque step that reads one of them
+ends the group. Coefficients are read from their ghosted copies, never recomputed,
 so a constant ratio of measures stays a load (their structure, constants
 on uniform grids and one-dimensional factors on rectilinear ones, is left
 to the cost model: the measured gap to a kernel that hoists them is small).
 The inverse of a diagonal operator lowers to a product with the reciprocal
 of its diagonal (``ir::lower_diagonal``).
+
+The schedule
+^^^^^^^^^^^^
+
+Inlining is not always cheaper than storing: a value read at k offsets is
+computed k times. Before a step joins a group, ``plan_groups`` weighs, for
+each member value it reads, the cost of the inlined evaluations (one per
+distinct read in each of its statements, since each statement is its own
+loop nest) against computing each of the member's values once and
+materializing it (``ir::materialize_cost``, 30 operations per value: the
+store, the ghost exchange and the load back). Costs are weighted
+operation counts of the expressions with the members inlined
+(``ir::expression_cost``): 1 for an addition, multiplication, load or table
+entry, 4 for a division or square root, 8 for a select (a branch keeps the
+row loop from vectorizing), 16 for a transcendental function, 2K for a dot
+of K values. When materializing is cheaper over the members the step
+reads, the step starts a new group. ``Program::set_schedule`` (from
+``ComposedOptions::schedule``, by graph node) overrides it per member:
+``Schedule::Materialize`` starts a new group at any reader in the group,
+``Schedule::Inline`` leaves the member out of the comparison (the ghost
+layers still bound it). The nodes named in the schedule are kept out of
+the fused pointwise chains of the node-by-node evaluation, so that they
+exist as steps. ``explain()`` prints the split's reason with both costs
+and, per inlined value, its cost and how many times the group computes it
+per point::
+
+   inlined t1: about 17 operations per point, computed 4 times per point
+   node 4 (d1) starts a new group: recomputing t2 at 4 points (68 operations against 47 materialized) costs more than materializing
+
+The weights were fitted on ``benchmarks/schedule_benchmark`` (one thread):
+the model's choice is within 3 % of the faster schedule in 17 of its 18
+rows, 2D and 3D, the exception being the centered flux in 3D (14 %), and
+it is 1.4 to 4.4 times faster than inlining everything on the rows where
+it materializes (``tools/studies/stencil-dsl/results-step6a.txt``).
 
 Derivatives
 -----------
@@ -957,7 +1003,9 @@ from the statements instead (``ir::GeneratedJacobian`` in
    the requested type. ``assemble_transpose()`` swaps the row and column
    indices; ``assemble_into()`` of a matrix built this way only reruns the
    fill and ``MatSetValuesCOO`` (a matrix of another pattern takes the
-   general refill).
+   general refill, and so does one whose nonzero state changed since it was
+   built: a sum adds the entries of its second term into the first term's
+   matrix).
 
 The blocks of the exact and active-branch linearizations take this path,
 and the approximate one where every node's derivative is exact and none is
@@ -969,5 +1017,5 @@ assembles in 0.013 s against 0.16 s for the products.
 
 ``tests/test_kernels.cpp`` compares the generated matrices, their transposes
 and their refills with the products for linear, frozen-argument bilinear and
-nonlinear graphs and the Jacobians of adjoint graphs, and checks through a
+nonlinear graphs, a sum whose second term widens the pattern, and the Jacobians of adjoint graphs, and checks through a
 counter (``ir::generated_assemblies()``) that each took the generated path.

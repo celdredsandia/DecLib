@@ -69,8 +69,8 @@ Progress (section M):
   and libraries; rank 0 compiles, ranks that do not see its file compile
   their own, and a failure on any rank turns the whole program back to
   node-by-node evaluation with the first failing rank's message; the
-  default comes from the PETSc option `-declib_kernels` (N.6 keeps it
-  `pernode`).
+  default comes from the PETSc option `-declib_kernels` (`pernode` until
+  step 5e, `compiled` since: N.6).
 - 2b: `src/ir/group.*` (groups, halo analysis), the group kernels in
   `emit.*` and `compile.*` (kernel interface version 3: several outputs,
   the global element counts, the row tile), the storage of the composed
@@ -704,7 +704,50 @@ Progress (section M):
   stencils are rebuilt on the host at every graph build). Per application
   compiled is slower only for the cached WENO5 ratio and the derivatives of
   reduction-scaled graphs (step 6). The benchmark also gains the TRiSK
-  shallow-water tendency. Decision: see N.6.
+  shallow-water tendency. Decision (Chris, 2026-12-20): compiled by
+  default, see N.6; CTest pins node-by-node evaluation for the C++ suites
+  and pytest with `PETSC_OPTIONS=-declib_kernels pernode`.
+  `DECLIB_TEST_KERNELS=compiled` (CMake) drops the pin; the weekly
+  `CI (compiled kernels)` workflow runs the suites that way (Chris asked
+  for it with step 6).
+- Step 6 split into four pull requests (Chris, 2026-12-20): 6a the
+  schedule (cost model, per-node overrides, groups past opaque nodes,
+  per-node kernels compiled on demand); 6b rolling buffers for face
+  values; 6c buffered adjoints; 6d tiling across kernels, shared loop
+  nests, hoisted coefficient structure and the benchmark that closes the
+  step.
+- 6a: `ir::Schedule` (`Program::set_schedule`, by graph node) from
+  `ComposedOptions::schedule` (`declib::Schedule::{Auto, Inline,
+  Materialize}`, Python `schedule=`; the named nodes are kept out of the
+  fused pointwise chains). `plan_groups` weighs, before a step joins a
+  group, the inlined evaluations of each member it reads (one per distinct
+  read per statement) against computing each value once and materializing
+  it (`ir::expression_cost`: 1 per add, multiply, load or table entry, 4
+  per division or square root, 8 per select, 16 per transcendental
+  function, 2K per dot; `ir::materialize_cost` = 30 per value). An opaque
+  step that reads none of a group's values no longer ends it
+  (`Group::skipped`): it runs at its node, before the group's kernel. The
+  per-node kernels (for the workspaces that keep every value) are a second
+  translation unit, compiled on the first evaluation that needs them
+  (`CompiledProgram::ensure_step_kernels()`); evaluation compiles the group
+  kernels alone (EmitPart). `explain()` prints the cost model's account of
+  each inlined value, the reason of each split with both costs, the
+  skipped nodes and the state of the node kernels. Measured
+  (`benchmarks/schedule_benchmark`, `results-step6a.txt`, FINDINGS): until
+  now everything that fit the halo was inlined, and that was 1.4 to 4.4
+  times slower than materializing for expensive values read at every
+  neighbour (e^u in a Laplacian 7.3 -> 2.3 ms in 2D, 11.8 -> 2.7 ms in 3D;
+  d of a WENO3 flux 16.1 -> 10.7 ms); the model's choice is within 3 % of
+  the faster schedule in 17 of 18 rows (3D centered flux 14 % slower).
+  With the per-node kernels compiled on demand the first compiled result
+  takes 0.47 to 0.91 times as long cold (median 0.69; WENO5-Z interior
+  product 1.67 -> 1.15 s, WENO5-Z shallow-water tendency 4.46 -> 2.72 s)
+  and the tangent and adjoint operators 0.25 to 1.12 times (median 0.58);
+  break-even after 82 instead of 123 evaluations for the WENO5-Z
+  interior product, 99 instead of 177 for its tendency, 193 instead of
+  358 for the TRiSK tendency (`results-step6a.txt`, second part). Not done: the TRiSK matrix stencils are already built once
+  per operator (5e-3's warm start rebuilt the operators with each graph,
+  which an application does not); buffering (choice 3 of G.2) is 6b.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.
@@ -1643,7 +1686,11 @@ words are quoted where they add to the option that was suggested.
 6. **When compiled evaluation becomes the default.** Opt in first
    (`ComposedOptions`, the PETSc option), default per operator kind once
    its equivalence tests pass; the switch of the global default is decided
-   at the end of step 5.
+   at the end of step 5. Decided by Chris on 2026-12-20, after the
+   measurements of 5e (`results-step5e-n6.txt`): compiled evaluation is
+   the global default (`-declib_kernels pernode` turns it off for a run;
+   the test suites set it, so only the tests that ask for compiled
+   evaluation compile).
 7. **Equivalence standard.** Compiled results agree with node-by-node
    results to round-off, not bit for bit; no reassociation, fast-math or
    contraction beyond the compiler's defaults; a relative tolerance of

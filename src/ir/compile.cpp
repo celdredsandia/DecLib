@@ -172,9 +172,33 @@ std::string build(const std::string& source, const std::string& dir, const std::
     return {};
 }
 
-// Loads `path` (or finds it loaded) and the kernels of the compiled steps.
-std::string load(const std::string& key, const fs::path& path, CompiledProgram& cp, const std::vector<bool>& compiled,
-                 const std::vector<bool>& reduces, bool fill)
+// Sets the kernel `name` of cp (declib_step_<s>, declib_group_<g>,
+// declib_reduce_<s> or declib_fill) to f. False for another name.
+bool assign_kernel(CompiledProgram& cp, const std::string& name, DeclibStep f)
+{
+    auto number = [&](const char* prefix, std::size_t& n) {
+        const std::string pre(prefix);
+        if (name.compare(0, pre.size(), pre) != 0) return false;
+        n = static_cast<std::size_t>(std::stoul(name.substr(pre.size())));
+        return true;
+    };
+    std::size_t n = 0;
+    if (number("declib_step_", n) && n < cp.kernel.size())
+        cp.kernel[n] = f;
+    else if (number("declib_group_", n) && n < cp.group_kernel.size())
+        cp.group_kernel[n] = f;
+    else if (number("declib_reduce_", n) && n < cp.reduce_kernel.size())
+        cp.reduce_kernel[n] = f;
+    else if (name == "declib_fill")
+        cp.fill_kernel = f;
+    else
+        return false;
+    return true;
+}
+
+// Loads `path` (or finds it loaded) and the kernels `names` from it.
+std::string load(const std::string& key, const fs::path& path, CompiledProgram& cp,
+                 const std::vector<std::string>& names)
 {
     void* h = nullptr;
     {
@@ -195,30 +219,11 @@ std::string load(const std::string& key, const fs::path& path, CompiledProgram& 
         std::lock_guard<std::mutex> lock(loaded_mutex);
         loaded().emplace(key, h);
     }
-    for (std::size_t s = 0; s < compiled.size(); ++s) {
-        if (!compiled[s]) continue;
-        const std::string sym = "declib_step_" + std::to_string(s) + "_entry";
+    for (const auto& k : names) {
+        const std::string sym = k + "_entry";
         auto f = reinterpret_cast<DeclibStep>(::dlsym(h, sym.c_str()));
         if (!f) return "the kernel " + path.string() + " has no " + sym;
-        cp.kernel[s] = f;
-    }
-    for (std::size_t g = 0; g < cp.plan.groups.size(); ++g) {
-        const std::string sym = "declib_group_" + std::to_string(g) + "_entry";
-        auto f = reinterpret_cast<DeclibStep>(::dlsym(h, sym.c_str()));
-        if (!f) return "the kernel " + path.string() + " has no " + sym;
-        cp.group_kernel[g] = f;
-    }
-    for (std::size_t s = 0; s < reduces.size(); ++s) {
-        if (!reduces[s]) continue;
-        const std::string sym = "declib_reduce_" + std::to_string(s) + "_entry";
-        auto f = reinterpret_cast<DeclibStep>(::dlsym(h, sym.c_str()));
-        if (!f) return "the kernel " + path.string() + " has no " + sym;
-        cp.reduce_kernel[s] = f;
-    }
-    if (fill) {
-        auto f = reinterpret_cast<DeclibStep>(::dlsym(h, "declib_fill_entry"));
-        if (!f) return "the kernel " + path.string() + " has no declib_fill_entry";
-        cp.fill_kernel = f;
+        if (!assign_kernel(cp, k, f)) return "unexpected kernel " + k;
     }
     return {};
 }
@@ -307,8 +312,9 @@ Vec CompiledProgram::zero_exterior(DM dm) const
 
 int CompiledProgram::kernels() const
 {
+    if (origin == Origin::Fallback) return 0;
     int n = 0;
-    for (auto k : kernel) n += k ? 1 : 0;
+    for (bool k : lowered) n += k ? 1 : 0;
     return n;
 }
 
@@ -613,11 +619,113 @@ bool CompiledProgram::run_fill(const std::vector<std::pair<int, const Form*>>& i
     return true;
 }
 
+namespace {
+
+// Where a translation unit's kernels came from.
+struct Obtained {
+    Origin origin = Origin::Fallback;
+    std::string key;       // the cache key, or the linked key
+    std::string message;   // the error (Fallback), or where the kernels are
+    std::string collected; // where the source was collected for linking ("" if not)
+    double seconds = 0;    // time spent compiling (rank 0)
+};
+
+// The kernels of the unit `e`, set in cp (assign_kernel): written for
+// linking when collecting, then found linked into the application, loaded,
+// in the cache, or compiled (rank 0 of `comm`, or each rank whose file
+// system does not see rank 0's file). Collective on `comm`; every rank gets
+// the same result. On a failure the kernels of the unit stay null.
+Obtained obtain(const Emitted& e, CompiledProgram& cp, MPI_Comm comm)
+{
+    Obtained o;
+    int rank = 0;
+    MPI_Comm_rank(comm, &rank);
+    // Collection for linking ahead of time: rank 0 writes the source, also
+    // when it cannot compile it.
+    if (const std::string cdir = collect_dir(); !cdir.empty()) {
+        std::string err;
+        const fs::path cpath = fs::path(cdir) / (e.linked_key + ".cpp");
+        if (rank == 0) err = write_once(cpath, e.linked_source);
+        err = first_error(err, comm);
+        o.collected = err.empty() ? cpath.string() : "not collected: " + err;
+    }
+    // Kernels linked into the application come first.
+    {
+        int found = 1;
+        std::vector<DeclibStep> fn;
+        {
+            std::lock_guard<std::mutex> lock(linked_mutex);
+            auto it = linked().find(e.linked_key);
+            found = it != linked().end() && it->second.abi == kernel_abi_version;
+            for (std::size_t k = 0; found && k < e.kernels.size(); ++k) {
+                auto f = it->second.kernels.find(e.kernels[k]);
+                found = f != it->second.kernels.end() && f->second;
+                if (found) fn.push_back(f->second);
+            }
+        }
+        MPI_Allreduce(MPI_IN_PLACE, &found, 1, MPI_INT, MPI_MIN, comm);
+        if (found) {
+            for (std::size_t k = 0; k < e.kernels.size(); ++k) assign_kernel(cp, e.kernels[k], fn[k]);
+            o.origin = Origin::Linked;
+            o.key = e.linked_key;
+            o.message = e.linked_key;
+            return o;
+        }
+    }
+    const KernelBuild kb = kernel_build();
+    if (!kb.available) {
+        o.message = "run-time compilation needs Kokkos as a shared library";
+        return o;
+    }
+    o.key = hex(fnv1a(e.source + "\n// " + kb.compiler + " " + kb.flags + " " + kb.libs + " abi " +
+                      std::to_string(kernel_abi_version)));
+    const std::string name = "declib_" + o.key;
+    const std::string dir = kernel_cache_dir();
+    const fs::path path = fs::path(dir) / (name + ".so");
+    bool here;
+    {
+        std::lock_guard<std::mutex> lock(loaded_mutex);
+        here = loaded().count(o.key) > 0;
+    }
+    // Rank 0 compiles what the cache does not have; the others wait.
+    int origin = static_cast<int>(here ? Origin::Loaded : Origin::Cache);
+    std::string err;
+    if (rank == 0 && !here && !fs::exists(path)) {
+        err = build(e.source, dir, name, path, o.seconds);
+        origin = static_cast<int>(Origin::Compiled);
+    }
+    MPI_Bcast(&origin, 1, MPI_INT, 0, comm);
+    MPI_Bcast(&o.seconds, 1, MPI_DOUBLE, 0, comm);
+    err = first_error(err, comm);
+    if (err.empty()) {
+        // A rank that does not see rank 0's file (no shared file system) builds its own.
+        std::string mine;
+        if (!here && !fs::exists(path)) {
+            double sec = 0;
+            mine = build(e.source, dir, name, path, sec);
+        }
+        if (mine.empty()) mine = load(o.key, path, cp, e.kernels);
+        err = first_error(mine, comm);
+    }
+    if (!err.empty()) {
+        for (const auto& k : e.kernels) assign_kernel(cp, k, nullptr);
+        o.origin = Origin::Fallback;
+        o.message = err;
+        return o;
+    }
+    o.origin = static_cast<Origin>(origin);
+    o.message = path.string();
+    return o;
+}
+
+} // namespace
+
 std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
 {
     auto cp = std::make_shared<CompiledProgram>(std::move(p));
     const Program& prog = cp->program;
     const std::size_t nsteps = prog.steps().size();
+    cp->comm = comm;
     cp->kernel.assign(nsteps, nullptr);
     cp->reduce_kernel.assign(nsteps, nullptr);
     cp->scalars = prog.scalars();
@@ -627,8 +735,9 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
     cp->step_of_node.assign(static_cast<std::size_t>(maxnode + 1), -1);
     for (std::size_t s = 0; s < nsteps; ++s)
         cp->step_of_node[static_cast<std::size_t>(prog.steps()[s].node)] = static_cast<int>(s);
-    const Emitted e = emit(prog);
+    const Emitted e = emit(prog, EmitPart::Evaluation);
     cp->reason = e.reasons;
+    cp->lowered = e.compiled;
     cp->plan = e.plan;
     cp->group_kernel.assign(cp->plan.groups.size(), nullptr);
     cp->group_of_node.assign(cp->step_of_node.size(), -1);
@@ -667,93 +776,27 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
         DECLIB_PETSC(DMCreateLocalVector(fd.dm, &cp->local[f]));
         DECLIB_PETSC(VecSet(cp->local[f], 0));
     }
-    int rank = 0;
-    MPI_Comm_rank(comm, &rank);
-    // Collection for linking ahead of time: rank 0 writes the source, also
-    // when it cannot compile it.
-    if (const std::string cdir = collect_dir(); !cdir.empty()) {
-        std::string err;
-        const fs::path cpath = fs::path(cdir) / (e.linked_key + ".cpp");
-        if (rank == 0) err = write_once(cpath, e.linked_source);
-        err = first_error(err, comm);
-        cp->collected = err.empty() ? cpath.string() : "not collected: " + err;
-    }
-    // Kernels linked into the application come first.
-    {
-        int found = 1;
-        std::vector<DeclibStep> fn;
-        {
-            std::lock_guard<std::mutex> lock(linked_mutex);
-            auto it = linked().find(e.linked_key);
-            found = it != linked().end() && it->second.abi == kernel_abi_version;
-            for (std::size_t k = 0; found && k < e.kernels.size(); ++k) {
-                auto f = it->second.kernels.find(e.kernels[k]);
-                found = f != it->second.kernels.end() && f->second;
-                if (found) fn.push_back(f->second);
-            }
-        }
-        MPI_Allreduce(MPI_IN_PLACE, &found, 1, MPI_INT, MPI_MIN, comm);
-        if (found) {
-            std::size_t k = 0;
-            for (std::size_t s = 0; s < nsteps; ++s)
-                if (e.compiled[s]) cp->kernel[s] = fn[k++];
-            for (std::size_t g = 0; g < cp->plan.groups.size(); ++g) cp->group_kernel[g] = fn[k++];
-            for (std::size_t s = 0; s < nsteps; ++s)
-                if (e.reduces[s]) cp->reduce_kernel[s] = fn[k++];
-            if (e.fill) cp->fill_kernel = fn[k++];
-            cp->origin = Origin::Linked;
-            cp->key = e.linked_key;
-            cp->message = e.linked_key;
-            return cp;
-        }
-    }
-    const KernelBuild kb = kernel_build();
-    if (!kb.available) {
-        cp->message = "run-time compilation needs Kokkos as a shared library";
-        return cp;
-    }
-    cp->key = hex(fnv1a(e.source + "\n// " + kb.compiler + " " + kb.flags + " " + kb.libs + " abi " +
-                        std::to_string(kernel_abi_version)));
-    const std::string name = "declib_" + cp->key;
-    const std::string dir = kernel_cache_dir();
-    const fs::path path = fs::path(dir) / (name + ".so");
-    bool here;
-    {
-        std::lock_guard<std::mutex> lock(loaded_mutex);
-        here = loaded().count(cp->key) > 0;
-    }
-    // Rank 0 compiles what the cache does not have; the others wait.
-    int origin = static_cast<int>(here ? Origin::Loaded : Origin::Cache);
-    std::string err;
-    if (rank == 0 && !here && !fs::exists(path)) {
-        err = build(e.source, dir, name, path, cp->seconds);
-        origin = static_cast<int>(Origin::Compiled);
-    }
-    MPI_Bcast(&origin, 1, MPI_INT, 0, comm);
-    MPI_Bcast(&cp->seconds, 1, MPI_DOUBLE, 0, comm);
-    err = first_error(err, comm);
-    if (err.empty()) {
-        // A rank that does not see rank 0's file (no shared file system) builds its own.
-        std::string mine;
-        if (!here && !fs::exists(path)) {
-            double s = 0;
-            mine = build(e.source, dir, name, path, s);
-        }
-        if (mine.empty()) mine = load(cp->key, path, *cp, e.compiled, e.reduces, e.fill);
-        err = first_error(mine, comm);
-    }
-    if (!err.empty()) {
-        cp->kernel.assign(nsteps, nullptr);
-        cp->group_kernel.assign(cp->plan.groups.size(), nullptr);
-        cp->reduce_kernel.assign(nsteps, nullptr);
-        cp->fill_kernel = nullptr;
-        cp->origin = Origin::Fallback;
-        cp->message = err;
-        return cp;
-    }
-    cp->origin = static_cast<Origin>(origin);
-    cp->message = path.string();
+    const Obtained o = obtain(e, *cp, comm);
+    cp->origin = o.origin;
+    cp->key = o.key;
+    cp->message = o.message;
+    cp->collected = o.collected;
+    cp->seconds = o.seconds;
     return cp;
+}
+
+void CompiledProgram::ensure_step_kernels()
+{
+    if (steps_tried) return;
+    steps_tried = true;
+    if (origin == Origin::Fallback) return;
+    bool any = false;
+    for (bool c : lowered) any = any || c;
+    if (!any) return;
+    const Obtained o = obtain(emit(program, EmitPart::Steps), *this, comm);
+    step_origin = o.origin;
+    step_message = o.message;
+    step_seconds = o.seconds;
 }
 
 } // namespace declib::ir

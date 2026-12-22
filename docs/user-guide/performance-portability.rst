@@ -76,6 +76,18 @@ itself, for the graph and for its tangent and adjoint operators; point
 ``DECLIB_KERNEL_CACHE`` at an empty directory to include compiling, and
 run it again to see the times with the kernels cached.
 
+``benchmarks/schedule_benchmark`` times compiled evaluation of graphs in
+which one node's value is read at several offsets by the next (an
+expensive pointwise value inside a Laplacian, a Laplacian of a Laplacian,
+d of a reconstructed flux) three ways: with that node inlined, with it
+materialized (``ComposedOptions::schedule``) and with the cost model's
+choice, which it reports with the cost model's reason::
+
+    OMP_NUM_THREADS=1 ./benchmarks/schedule_benchmark -dim 2 -N 512
+
+Options: ``-dim`` (2 or 3), ``-N``, ``-reps``, ``-only`` and ``-explain``
+(print ``explain()`` of each variant).
+
 Galerkin (Whitney and MGD) stars on the host
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

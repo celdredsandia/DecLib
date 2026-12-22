@@ -4,6 +4,7 @@ foreach(example quickstart advection mixed_poisson curvilinear_mixed_poisson mgd
   target_link_libraries(${example} PRIVATE DecLib::declib)
   if(DECLIB_BUILD_TESTS)
     add_test(NAME example_${example} COMMAND ${example})
-    set_tests_properties(example_${example} PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
+    set_tests_properties(example_${example} PROPERTIES ENVIRONMENT
+                         "OMP_NUM_THREADS=1;DECLIB_KERNEL_CACHE=${CMAKE_BINARY_DIR}/tests/kernel-cache")
   endif()
 endforeach()
