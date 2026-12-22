@@ -1101,6 +1101,24 @@ class BoundaryExteriorDerivative(LinearOperator):
         self.range = domain.manifold.boundary_space(t.degree + 1, t.orientation, t.bundle)
 
 
+class BoundaryMean(LinearOperator):
+    r"""The mean of a boundary 0-form over the two ends of every boundary 1-cell.
+
+    Mirror of :cpp:class:`declib::BoundaryMean`. A coefficient for boundary
+    1-forms: it takes out the orientation that the values of a 0-form hosted
+    on the dual complex carry, so the mean of the constant 1 is 1, and
+    ``BoundaryMean(B)(a)`` times ``BoundaryExteriorDerivative(B)(b)`` is the
+    boundary 1-form :math:`a\, db`. Takes a boundary space of 0-forms on
+    either complex (or a domain space, for its boundary space).
+    """
+
+    def __init__(self, domain: FormSpace):
+        self._impl = _core.BoundaryMean(domain._impl)  # validates the degree and the dimension
+        self.domain = _on_boundary(domain)
+        t = self.domain.type
+        self.range = domain.manifold.boundary_space(1, t.orientation, t.bundle)
+
+
 class BoundaryInnerProduct:
     """The :math:`L^2` inner product on the boundary, :math:`\\langle a, \\star_\\partial b \\rangle_\\partial`.
 

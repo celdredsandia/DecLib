@@ -62,6 +62,12 @@ void extend_into(const Form& y, Form& x);
 // covector of g.
 void natural_data_transpose(const Form& w, Form* xbar, Form* gbar);
 
+// The transpose of reading the natural data of a dual-hosted form
+// (Form::boundary_values()): x = the covector with zero owned values whose
+// data part is, on each piece sigma'_F of a boundary dual cell, s_{sigma,F}
+// g_sigma for the covector g (a form of the boundary space of x). Collective.
+void natural_values_transpose(const Form& g, Form& x);
+
 // The covector w (a form of a domain space) as the transpose of an operator
 // that writes natural data of its result with derived corners
 // (FormBoundaryWriter::mark()) reads it, into `out` (a ghosted local vector

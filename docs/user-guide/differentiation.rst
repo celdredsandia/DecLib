@@ -796,6 +796,8 @@ derivatives hold the lift :math:`L_A` too:
   data together. Their tangent takes the data of the direction of the data
   input; their adjoint returns the data part of the covector to the data
   input, for natural data as a form of the boundary space.
+- :cpp:func:`declib::boundary_values` reads the data back as a form of the
+  boundary space; its adjoint gives a covector with a data part only.
 - A linear operator applied to a tangent with data computes
   :math:`A \dot x + L_A \dot g` with its ordinary ``apply``. Its
   ``apply_transpose`` returns :math:`A^T w` with the data part

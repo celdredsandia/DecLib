@@ -130,6 +130,56 @@ private:
 };
 
 /**
+ * @brief The mean of a 0-form on the boundary over the two ends of every
+ *        boundary 1-cell, a coefficient for boundary 1-forms.
+ *
+ * \f[ (A_\partial a)_e = \tfrac12 \sum_{v \in \partial e} o_v\, a_v, \f]
+ *
+ * with \f$\partial e\f$ the two ends of \f$e\f$ (the nonzeros of
+ * \f$d_\partial\f$, BoundaryExteriorDerivative) and \f$o\f$ the de Rham
+ * map of the constant function 1, \f$\pm 1\f$: the values of a 0-form
+ * hosted on the dual complex carry the orientation of the boundary, which
+ * differs from face to face, and the mean takes it out. So
+ * \f$A_\partial\f$ of the constant 1 is 1 on every cell, and
+ * \f$(A_\partial a)_e\, (d_\partial b)_e\f$ is the boundary 1-form
+ * \f$a\, db\f$ (to second order, exactly for constant \f$a\f$). The two
+ * satisfy the product rule
+ * \f$d_\partial(o a b) = A_\partial a\, d_\partial b + A_\partial b\, d_\partial a\f$
+ * value by value. The operator is assembled once, as a sparse matrix.
+ */
+class BoundaryMean final : public LinearOperator {
+public:
+    /**
+     * @brief Build \f$A_\partial\f$ on @p domain.
+     * @param domain A boundary space of 0-forms on a boundary of dimension
+     *        at least 1 (\f$n \ge 2\f$), on either complex, or a domain
+     *        space, whose boundary_space() is used.
+     * @return Operator with range the boundary space of 1-forms, same
+     *         orientation and bundle.
+     * @throws TypeError for forms of positive degree and for \f$n = 1\f$.
+     */
+    [[nodiscard]] static std::shared_ptr<const BoundaryMean> create(SpacePtr domain);
+
+    ~BoundaryMean() override;
+    BoundaryMean(const BoundaryMean&) = delete;
+    BoundaryMean& operator=(const BoundaryMean&) = delete;
+
+    [[nodiscard]] const SpacePtr& domain() const noexcept override;
+    [[nodiscard]] const SpacePtr& range() const noexcept override;
+    void apply(const Form& x, Form& y) const override;
+    void apply_transpose(const Form& y, Form& x) const override;
+    [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
+    [[nodiscard]] std::string name() const override;
+
+private:
+    explicit BoundaryMean(SpacePtr domain);
+
+    SpacePtr domain_;
+    SpacePtr range_;
+    Mat matrix_ = nullptr;
+};
+
+/**
  * @brief The covariant exterior derivative \f$d^\nabla : \Lambda^k(E) \to \Lambda^{k+1}(E)\f$.
  *
  * Differentiates forms with values in a vector bundle \f$E\f$ using the

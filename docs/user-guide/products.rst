@@ -4759,6 +4759,10 @@ so data that change in time are a parameter that the caller refills:
   product and :cpp:class:`declib::LieDerivative` read on the upwind side);
 - :cpp:func:`declib::with_boundary_values` ``(x, g)``: a dual-hosted ``x``
   with the natural data ``g``, a form of its boundary space;
+- :cpp:func:`declib::boundary_values` ``(x)``: ``x`` read on the boundary, a
+  form of its boundary space: the trace of a primal-hosted form, the natural
+  data of a dual-hosted one (the inverse of ``with_boundary_values``), so a
+  graph can go on with wall values that an operator wrote into its result;
 - :cpp:func:`declib::with_natural_values` ``(x)``: the data that the space
   of ``x`` declares (:cpp:func:`declib::FormSpace::with_natural`);
 - :cpp:func:`declib::with_essential_values` ``(x, g)``: :math:`P x + (I - P) g`
@@ -4785,8 +4789,8 @@ are owned values: ``with_essential_values`` is linear in ``x`` and ``g``.
 :cpp:func:`declib::boundary_pair` and :cpp:func:`declib::boundary_inner` are
 the boundary pairing and boundary inner product as scalar nodes, on forms of
 a boundary space or on primal-hosted forms through their trace (a
-:cpp:class:`declib::Trace` node); natural data of dual-hosted forms are not
-values of a graph, so those enter as forms of the boundary space.
+:cpp:class:`declib::Trace` node); natural data of dual-hosted forms enter
+as forms of the boundary space (``boundary_values``).
 
 A :cpp:class:`declib::NaryOperator` that is linear in all its inputs together
 (``is_linear``) joins the structure analysis as a sum, its tangent is the node

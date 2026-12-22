@@ -86,6 +86,7 @@ __all__ = [
     "component",
     "tangent",
     "impose_inflow",
+    "boundary_values",
     "with_boundary_values",
     "with_essential_values",
     "with_exterior_values",
@@ -1214,6 +1215,22 @@ def with_boundary_values(x: Expr, g: Expr) -> Expr:
     the adjoint returns a covector in the boundary space.
     """
     return Expr._make(_core.expr_with_boundary_values(x._impl, g._impl), x.space, x._refs + g._refs)
+
+
+def boundary_values(x: Expr) -> Expr:
+    """``x`` read on the boundary, a form of its boundary space, as by :meth:`declib.forms.Form.boundary_values`.
+
+    Mirror of :cpp:func:`declib::boundary_values`: the trace of a form
+    hosted on the primal complex, the natural boundary data of one hosted on
+    the dual complex, where it is the inverse of
+    :func:`with_boundary_values`. Linear in ``x`` and its data together.
+
+    Raises
+    ------
+    TypeError
+        For :math:`n`-forms and forms already on the boundary.
+    """
+    return Expr._make(_core.expr_boundary_values(x._impl), x.space.boundary_space(), x._refs)
 
 
 def with_natural_values(x: Expr) -> Expr:

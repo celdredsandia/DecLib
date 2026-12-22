@@ -92,6 +92,7 @@ TEST(Contract, BoundaryOperators)
                     const auto B = M->boundary_space(k, o);
                     check_linear_contract(BoundaryHodgeStar::create(B), L("boundary star"));
                     if (k <= n - 2) check_linear_contract(BoundaryExteriorDerivative::create(B), L("boundary d"));
+                    if (k == 0 && n >= 2) check_linear_contract(BoundaryMean::create(B), L("boundary mean"));
                 }
             }
         }

@@ -1589,6 +1589,32 @@ def test_boundary_exterior_derivative(mapping):
         dl.BoundaryExteriorDerivative(M.boundary_space(2, primal))
 
 
+@pytest.mark.parametrize("mapping", MAPPINGS)
+def test_boundary_mean_and_boundary_values_node(mapping):
+    M = manifold(2, 6, boundary=dl.Boundary.GHOSTED, mapping=mapping)
+    for o in (dl.Orientation.STRAIGHT, dl.Orientation.TWISTED):
+        V = M.space(0, o)
+        B = V.boundary_space()
+        mean = dl.BoundaryMean(V)
+        assert mean.range.is_boundary and mean.range.type.degree == 1
+        one = mean(B.from_function(lambda x, y: 1.0))
+        assert abs(one.norm("max") - 1) < 1e-14 and abs(one.norm() ** 2 - mean.range.global_size) < 1e-10
+        # The values on the boundary as a node: the trace, or the natural data put there.
+        x, g = dl.Expr.argument(V, "x"), random_form(B, 7)
+        u = random_form(V, 8)
+        dual = mapping == MAPPINGS[0] if o == dl.Orientation.TWISTED else mapping != MAPPINGS[0]
+        if dual:
+            G = dl.ComposedOperator(dl.boundary_values(dl.with_boundary_values(x, dl.Expr.parameter(g, "g"))), [x])
+            diff = G(u)
+            diff -= g
+        else:
+            diff = dl.ComposedOperator(dl.boundary_values(x), [x])(u)
+            diff -= dl.Trace(V)(u)
+        assert diff.norm("max") < 1e-14
+    with pytest.raises(TypeError):
+        dl.BoundaryMean(M.boundary_space(1, dl.Orientation.STRAIGHT))
+
+
 def test_essential_condition_from_boundary_form():
     M = manifold(2, 6, boundary=dl.Boundary.GHOSTED)
     V0 = M.space(0, dl.Orientation.STRAIGHT)

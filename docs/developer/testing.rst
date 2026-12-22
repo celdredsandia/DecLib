@@ -159,7 +159,8 @@ cores, so entries running side by side would share them.
    \operatorname{tr}`, ``apply``/``assemble``/transpose agreement, Stokes on
    the boundary cells (:math:`d_\partial R = R\, d` for primal- and
    dual-hosted boundary spaces, 2D and 3D, both mappings) and summation by
-   parts on the closed boundary. Essential conditions given as a boundary
+   parts on the closed boundary. The boundary mean: 1 for constants and the
+   product rule with the boundary derivative. Essential conditions given as a boundary
    form produce the same constrained system as the function they come from,
    on the whole boundary and on one face.
 ``test_covariant.cpp``
@@ -1406,7 +1407,9 @@ cores, so entries running side by side would share them.
    including natural data and corners); ``with_boundary_values`` with the
    data ``g`` as a leaf (Jacobian sweeps against ``tangent()`` and
    ``adjoint()`` graphs and the linear part, dot test with the covector of
-   ``g`` in the boundary space, Taylor remainders in ``g``); directions with
+   ``g`` in the boundary space, Taylor remainders in ``g``);
+   ``boundary_values`` as its inverse (and as the trace of primal-hosted
+   forms), with the dot test of its transpose; directions with
    natural data summed over two paths; ``with_exterior_values`` with the
    data as a leaf; ``with_natural_values`` as an affine node; the
    ``TypeError`` (exact) and frozen data (approximate) when an interior

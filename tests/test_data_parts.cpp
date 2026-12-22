@@ -236,6 +236,56 @@ TEST(DataParts, BoundaryValuesAreALeaf)
             }
 }
 
+TEST(DataParts, BoundaryValuesReadTheDataBack)
+{
+    // boundary_values(x) is Form::boundary_values() as a node: the inverse of with_boundary_values() on
+    // dual-hosted forms, the trace on primal-hosted ones; linear in x and its data, with the transpose in the
+    // data part (faces only, a merged boundary cell counted once per face it touches).
+    for (const auto& m : mappings)
+        for (const auto& gr : grids)
+            for (int k = 0; k < gr.n; ++k) {
+                const auto M = manifold(gr, m);
+                for (bool primal : {false, true}) {
+                    const auto V = hosted(M, k, primal);
+                    const auto B = V->boundary_space();
+                    SCOPED_TRACE(name_of(V, gr) + " " + test::mapping_name(m) + (primal ? " primal" : " dual"));
+                    const Expr x = Expr::argument(V, "x"), g = Expr::argument(B, "g"), we = Expr::argument(B, "w");
+                    const auto L = ComposedOperator::create(boundary_values(x), {x}, "boundary values");
+                    EXPECT_EQ(L->structure(), Structure::Linear);
+                    const Form v = random_with_data(V, 0.4, !primal, false);
+                    const Form w = test::random_form(B);
+                    Form y = B->zeros(), z = V->zeros();
+                    L->apply(v, y);
+                    EXPECT_EQ(test::diff_max(y, v.boundary_values()), 0);
+                    EXPECT_GT(y.norm_max(), 1e-6);
+                    L->apply_jacobian_transpose(v, w, z);
+                    EXPECT_NEAR(PetscRealPart(test::dot(y, w)), PetscRealPart(full_dot(v, z)),
+                                tol_of({y.norm_max() * w.norm_max(), full_norm(v) * full_norm(z)}));
+                    const auto A = ComposedOperator::create(adjoint({boundary_values(x)}, {we}, {x}), {x, we}, "adjoint");
+                    Form za = V->zeros();
+                    A->apply({&v, &w}, {&za});
+                    EXPECT_LT(full_norm(full_diff(za, z)), 1e-13 * full_norm(z));
+                    if (primal) continue;
+                    EXPECT_EQ(z.norm_max(), 0) << "the owned values do not enter";
+                    // The inverse of with_boundary_values(), and its adjoint in g is w itself.
+                    const Expr back = boundary_values(with_boundary_values(x, g));
+                    const auto G = ComposedOperator::create(back, {x, g}, "data and back");
+                    const Form pg = test::random_form(B);
+                    G->apply({&v, &pg}, y);
+                    EXPECT_LT(test::diff_max(y, pg), 1e-14);
+                    const auto GA = ComposedOperator::create(adjoint({back}, {we}, {x, g}), {x, g, we}, "adjoint of both");
+                    Form zg = B->zeros();
+                    GA->apply({&v, &pg, &w}, {&z, &zg});
+                    EXPECT_LT(test::diff_max(zg, w), 1e-14);
+                    EXPECT_LT(full_norm(z), 1e-14);
+                }
+            }
+    const auto M = manifold(grids[0], GridMapping::straight_on_primal());
+    const auto V = hosted(M, 0, false);
+    EXPECT_THROW((void)boundary_values(Expr::argument(V->boundary_space(), "g")), TypeError);
+    EXPECT_THROW((void)boundary_values(Expr::argument(hosted(M, grids[0].n, false), "top")), TypeError);
+}
+
 TEST(DataParts, DirectionsCarryNaturalData)
 {
     // A direction with natural data: J v = d v + d' v with the data, and the
