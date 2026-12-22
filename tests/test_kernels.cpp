@@ -1452,6 +1452,31 @@ TEST(Kernels, ScalingsByReductionsRunGeneratedKernels)
         }
 }
 
+TEST(Kernels, ReductionsReadTheirInputsWhenTheirGroupRuns)
+{
+    // A step's reductions run when its group's kernel runs, at the group's
+    // last node: the values they read stay alive until then, also when no
+    // statement of the group reads them (here a0 * a0, read by the integral
+    // of the last group alone, would share storage with a later node).
+    for (int n = 1; n <= 2; ++n) {
+        const PetscInt N = n == 1 ? 12 : 6;
+        const bool periodic = n == 2;
+        const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {periodic, periodic, periodic},
+                                               GridMapping::straight_on_primal(), 1);
+        const auto V0 = M->space(0, Orientation::Straight);
+        const Expr f = Expr::argument(V0, "f");
+        const ScalarExpr E = integral(pointwise::exp(f) * f) + scalar::pow(inner(f, f), 2) / (1.0 + integral(f * f));
+        const auto F = ComposedFunctional::create(E, {f});
+        const Expr c = F->covector_expression(0);
+        const auto C = compiled({c}, {f}, "covector");
+        const auto R = per_node({c}, {f}, "covector");
+        ASSERT_TRUE(C->explain().find("groups:") != std::string::npos);
+        const Form x = positive_form(V0);
+        const Form want = (*R)(x), got = (*C)(x);
+        EXPECT_LE(test::diff_max(got, want), tol * std::max<Real>(1, want.norm_max())) << n << "D\n" << C->explain();
+    }
+}
+
 TEST(Kernels, ExtrusionsRunGeneratedKernels)
 {
     // The extrusion interior product on periodic pencils as generated
@@ -2720,6 +2745,22 @@ TEST(Kernels, GeneratedAssemblyMatchesTheProducts)
                     expect_same_matrix(B, A, what + ", refill of another matrix");
                     MatDestroy(&A);
                     MatDestroy(&B);
+                    // A sum assembles into the Jacobian's matrix and adds entries the
+                    // Laplacian has beyond its pattern: its refill takes the general path.
+                    {
+                        Form zp = x.copy();
+                        const auto CP = compiled({pointwise::pow(u, 3)}, {u}, "pointwise");
+                        const auto RP = per_node({pointwise::pow(u, 3)}, {u}, "pointwise");
+                        const auto lap = per_node({Lu}, {u}, "laplacian")->as_linear();
+                        const OpPtr S = CP->jacobian(zp) - lap;
+                        Mat P = S->assemble(MATAIJ);
+                        zp.scale(1.5);
+                        S->assemble_into(P);
+                        Mat Q = (RP->jacobian(zp) - lap)->assemble(MATAIJ);
+                        expect_same_matrix(P, Q, what + ", refill of a sum");
+                        MatDestroy(&P);
+                        MatDestroy(&Q);
+                    }
                     const auto CA = C->adjoint_operator(), RA = R->adjoint_operator();
                     expect_same_assembly(CA->jacobian({&x, &w}, 0), RA->jacobian({&x, &w}, 0), true,
                                          what + ", Jacobian of the adjoint");

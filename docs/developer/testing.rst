@@ -1142,7 +1142,9 @@ cores, so entries running side by side would share them.
    assembled by generated kernels. Scalings by reductions in 1D–3D, periodic and
    bounded (reduce kernels summed over the ranks), and their tangent and
    adjoint operators with every step compiled; the tangent of a maximum of
-   the differentiated form stays the node's own. Extrusions on periodic
+   the differentiated form stays the node's own. A covector whose last group
+   runs reductions of a value no statement of the group reads (that value
+   stays alive until the group's kernel runs). Extrusions on periodic
    pencils in 1D and 2D (WENO5 with the domain-mean epsilon and with a
    tanh switch, WENO-Z5 and TENO6 with a fixed epsilon, CWENO-Z, centered
    of order 4, the MC and Superbee limiters, MP5, PPM, WENO-Z5 with the MP
@@ -2158,6 +2160,12 @@ evaluation compile. The ``CI (compiled kernels)`` workflow
 every Sunday with ``-DDECLIB_TEST_KERNELS=compiled``, so every graph the
 tests build goes through the generated kernels and is checked against the
 tests' references. It calls the ``CI`` workflow with ``kernels: compiled``
-and ``parts: 8`` (the kernel cache starts cold, so it uses eight jobs) and
-keeps its CTest timings apart. It also runs on pull requests that change
+and ``parts: 32`` (the kernel cache starts cold, so it uses 32 jobs: with
+eight and with sixteen, some of them ran past the job's 350 minutes) and
+keeps its CTest timings apart. Its jobs are not every 32nd entry: each job
+runs the 1-, 2- and 4-rank entries of the same suites
+(``tools/ctest-part.py``), and with ``-DDECLIB_TEST_KERNELS=compiled`` the
+2- and 4-rank entries of a suite wait for its 1-rank entry (``DEPENDS``) and
+find the kernels it compiled in the build's kernel cache (a suite that
+compiles for minutes on one rank then takes seconds on two and four). It also runs on pull requests that change
 either workflow, and can be started by hand (``workflow_dispatch``).

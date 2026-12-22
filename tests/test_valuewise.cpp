@@ -88,6 +88,16 @@ Real raw_diff(const Form& a, const Form& b)
     return global_max(d);
 }
 
+// raw_diff relative to the largest value of b (at least 1): compiled kernels sum in another order than the
+// nodes, so values of size 100 differ by an ulp of 100.
+Real scaled_diff(const Form& a, const Form& b)
+{
+    const auto y = owned(b);
+    Real m = 1;
+    for (const Real v : y) m = std::max(m, std::abs(v));
+    return raw_diff(a, b) / global_max(m);
+}
+
 // Densities in [0.75, 1.25] on n-forms (values of the order of the cell measures).
 Form positive_densities(const SpacePtr& V)
 {
@@ -474,14 +484,14 @@ TEST(FrozenApply, AnOperatorOnHeldCoefficientsAsANode)
         G->apply(args, out);
         // The same as the operator built at (X0, a0) directly, and its pairing adjoint.
         const OpPtr T0 = ip->approximate_jacobian_left(X0, a0);
-        EXPECT_LT(raw_diff(out[0], (*T0)(w0)), 1e-13);
-        EXPECT_LT(raw_diff(out[1], (*T0->pairing_adjoint())(b0)), 1e-13);
+        EXPECT_LT(scaled_diff(out[0], (*T0)(w0)), 1e-13);
+        EXPECT_LT(scaled_diff(out[1], (*T0->pairing_adjoint())(b0)), 1e-13);
         // At other coefficients the node follows them.
         const Form X1 = test::random_form(XS);
         VecCopy(X1.global_vec(), args[0].global_vec());
         MultiForm out1 = G->ranges()->zeros();
         G->apply(args, out1);
-        EXPECT_LT(raw_diff(out1[0], (*ip->approximate_jacobian_left(X1, a0))(w0)), 1e-13);
+        EXPECT_LT(scaled_diff(out1[0], (*ip->approximate_jacobian_left(X1, a0))(w0)), 1e-13);
         // A held form written outside the graph is copied again before the next use.
         VecSet(Xh.global_vec(), 0);
         MultiForm out2 = G->ranges()->zeros();
@@ -497,7 +507,7 @@ TEST(FrozenApply, AnOperatorOnHeldCoefficientsAsANode)
         VecCopy(w0.global_vec(), dir[2].global_vec());
         MultiForm Jd = J->ranges()->zeros();
         J->apply(dir, Jd);
-        EXPECT_LT(raw_diff(Jd[0], (*ip->approximate_jacobian_left(X1, a0))(w0)), 1e-13);
+        EXPECT_LT(scaled_diff(Jd[0], (*ip->approximate_jacobian_left(X1, a0))(w0)), 1e-13);
         test::check_linear_contract(J->block(0, 2), "frozen transport derivative", {.pairing = false});
     }
 }
