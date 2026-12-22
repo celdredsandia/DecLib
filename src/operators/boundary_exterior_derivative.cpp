@@ -1,6 +1,10 @@
-// The exterior derivative of forms on the boundary.
+// The exterior derivative and the mean of forms on the boundary.
 
+#include <algorithm>
+#include <cmath>
+#include <span>
 #include <string>
+#include <vector>
 
 #include "declib/core/error.hpp"
 #include "declib/forms/boundary_space.hpp"
@@ -103,5 +107,80 @@ Mat BoundaryExteriorDerivative::assemble(MatType type) const
 }
 
 std::string BoundaryExteriorDerivative::name() const { return "d_boundary" + std::to_string(domain_->type().degree); }
+
+// ---------------------------------------------------------------- the mean
+
+BoundaryMean::BoundaryMean(SpacePtr domain) : domain_(std::move(domain))
+{
+    if (!domain_->is_boundary()) domain_ = domain_->boundary_space();
+    if (domain_->type().degree != 0)
+        throw TypeError("BoundaryMean: expected 0-forms on the boundary, got a space of " + to_string(domain_->type()) +
+                        "s");
+    const auto d = BoundaryExteriorDerivative::create(domain_);
+    range_ = d->range();
+    // |d| / 2, its columns times the orientation of the boundary at each point.
+    const Form o = domain_->from_function(
+        [](std::span<const Real>, std::span<Scalar> v) { std::fill(v.begin(), v.end(), Scalar(1)); });
+    matrix_ = d->assemble(MATAIJ);
+    {
+        Mat A = matrix_;
+        PetscInt lo, hi;
+        DECLIB_PETSC(MatGetOwnershipRange(A, &lo, &hi));
+        std::vector<PetscInt> rows;
+        std::vector<std::vector<PetscInt>> cols;
+        std::vector<std::vector<PetscScalar>> vals;
+        for (PetscInt i = lo; i < hi; ++i) {
+            PetscInt n;
+            const PetscInt* c;
+            const PetscScalar* v;
+            DECLIB_PETSC(MatGetRow(A, i, &n, &c, &v));
+            rows.push_back(i);
+            cols.emplace_back(c, c + n);
+            vals.emplace_back(v, v + n);
+            DECLIB_PETSC(MatRestoreRow(A, i, &n, &c, &v));
+        }
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            for (auto& v : vals[i]) v = 0.5 * std::abs(v);
+            DECLIB_PETSC(MatSetValues(A, 1, &rows[i], static_cast<PetscInt>(cols[i].size()), cols[i].data(),
+                                      vals[i].data(), INSERT_VALUES));
+        }
+        DECLIB_PETSC(MatAssemblyBegin(A, MAT_FINAL_ASSEMBLY));
+        DECLIB_PETSC(MatAssemblyEnd(A, MAT_FINAL_ASSEMBLY));
+        DECLIB_PETSC(MatDiagonalScale(A, nullptr, o.global_vec()));
+    }
+}
+
+BoundaryMean::~BoundaryMean() { MatDestroy(&matrix_); }
+
+std::shared_ptr<const BoundaryMean> BoundaryMean::create(SpacePtr domain)
+{
+    if (!domain) throw Error("BoundaryMean::create: null space");
+    return std::shared_ptr<const BoundaryMean>(new BoundaryMean(std::move(domain)));
+}
+
+const SpacePtr& BoundaryMean::domain() const noexcept { return domain_; }
+
+const SpacePtr& BoundaryMean::range() const noexcept { return range_; }
+
+void BoundaryMean::apply(const Form& x, Form& y) const
+{
+    check_args(x, y);
+    DECLIB_PETSC(MatMult(matrix_, x.global_vec(), y.global_vec()));
+}
+
+void BoundaryMean::apply_transpose(const Form& y, Form& x) const
+{
+    check_args(x, y);
+    DECLIB_PETSC(MatMultTranspose(matrix_, y.global_vec(), x.global_vec()));
+}
+
+Mat BoundaryMean::assemble(MatType type) const
+{
+    Mat A;
+    DECLIB_PETSC(MatConvert(matrix_, type, MAT_INITIAL_MATRIX, &A));
+    return A;
+}
+
+std::string BoundaryMean::name() const { return "boundary mean"; }
 
 } // namespace declib

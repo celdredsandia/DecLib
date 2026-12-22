@@ -173,7 +173,7 @@ derivatives: `with_exterior_values`, `with_natural_values`,
 `with_boundary_values` with constant data, `impose_inflow` and its
 Jacobian, the data sums of derivative graphs, the generated assembly of
 graphs through them. Kept node by node: `with_boundary_values` whose data
-are an argument or a parameter (a form of the boundary space, off the grid),
+are an argument or a parameter and `boundary_values` (forms of the boundary space, off the grid),
 the transposes of natural data whose corners are derived (where two walls
 meet: `natural_data_transpose()`), the SAT forcing of `SkewLieDerivative`.
 5d, third part: the extrusion at walls lowers for the pencil schemes on

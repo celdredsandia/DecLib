@@ -2790,6 +2790,7 @@ PYBIND11_MODULE(_core, m)
     // Boundary data as nodes.
     m.def("expr_with_exterior_values", [](const PyExpr& x, const PyExpr& d) { return PyExpr{with_exterior_values(x.e, d.e)}; });
     m.def("expr_with_boundary_values", [](const PyExpr& x, const PyExpr& g) { return PyExpr{with_boundary_values(x.e, g.e)}; });
+    m.def("expr_boundary_values", [](const PyExpr& x) { return PyExpr{boundary_values(x.e)}; });
     m.def("expr_impose_inflow", [](const PySkew& L, const PyExpr& a) { return PyExpr{impose_inflow(L.p, a.e)}; });
     // T applied to w, with the coefficient forms T holds by reference set from expressions before every use.
     m.def("expr_frozen_apply", [](const py::object& T, const std::vector<std::pair<PyForm, PyExpr>>& coefficients,
@@ -3233,6 +3234,7 @@ PYBIND11_MODULE(_core, m)
     });
     m.def("Trace", [](const PySpace& s) { return PyOp{Trace::create(s.p)}; });
     m.def("BoundaryExteriorDerivative", [](const PySpace& s) { return PyOp{BoundaryExteriorDerivative::create(s.p)}; });
+    m.def("BoundaryMean", [](const PySpace& s) { return PyOp{BoundaryMean::create(s.p)}; });
 
     m.def(
         "ProxyReconstruction",
