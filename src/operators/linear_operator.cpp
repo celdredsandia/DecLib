@@ -690,6 +690,7 @@ public:
     // apply_transpose() does. Not for an A that reads exterior values or
     // writes data, whose transposes read the data part of the covector.
     bool lower_transpose(ir::NodeBuilder& b) const override { return A_->lower(b); }
+    ComposedPtr kernel_chain(bool transpose) const override { return A_->kernel_chain(!transpose); }
     bool lower(ir::NodeBuilder& b) const override
     {
         if (b.inputs() != 1) return false;
@@ -1303,6 +1304,12 @@ bool LinearOperator::lower(ir::NodeBuilder& b) const
     if (const OpPtr f = forwarded()) return f->lower(b);
     if (const auto* L = dynamic_cast<const detail::Lowerable*>(this)) return detail::lower_lowerable(*this, *L, b);
     return false;
+}
+
+std::shared_ptr<const ComposedOperator> LinearOperator::kernel_chain(bool transpose) const
+{
+    if (const OpPtr f = forwarded()) return f->kernel_chain(transpose);
+    return nullptr;
 }
 
 bool LinearOperator::lower_transpose(ir::NodeBuilder& b) const

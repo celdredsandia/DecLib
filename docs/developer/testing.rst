@@ -941,7 +941,16 @@ cores, so entries running side by side would share them.
    perturbed bounded map, 1D and 2D), on every degree and orientation in
    both sparse directions, with no opaque step, and their adjoint graphs
    with no opaque step (the data parts of the MGD transposes from dual
-   forms at walls, folded over the ranks, included). TRiSK operators (R and W with both weights, Phi, the
+   forms at walls, folded over the ranks, included). Collocation stars
+   (``IR.CollocationStarsMatchTheirChainsOfStencils``): the chains of the
+   Mass and cross-paired stars of orders 4 and 6 and of their transposes
+   against their matrices, values and natural data, the metric on either
+   side, periodic and walled grids of both layouts, rectilinear and mapped,
+   the three metric stencils and vector-valued forms, in 1D and 2D, and on
+   mapped grids in 3D (order 4). Cross pairings
+   (``IR.CrossPairingsMatchTheirMatrices``): those of the MGD bases (rows)
+   and of the collocation star (a chain) with their transposes, every
+   degree, periodic and with walls. TRiSK operators (R and W with both weights, Phi, the
    kinetic energy and the mass flux with the combinatorial, metric and
    blended schemes) on periodic, walled and mapped 2D grids with both
    mappings, with no opaque step, and the density-weighted velocity
@@ -1139,7 +1148,17 @@ cores, so entries running side by side would share them.
    stars on a perturbed 2D map, periodic and with walls, every degree and
    orientation with their adjoint graph, and :math:`d \star_1 d u +
    \star_0 u^3` with the metric stars: its tangent and adjoint operators,
-   the matrix of its linear part and its Jacobian. Material stars: every average and its
+   the matrix of its linear part and its Jacobian. Collocation stars
+   (``Kernels.CollocationStarsRunChainsOfKernels``): the Mass and the
+   cross-paired star of order 4 on a perturbed 2D map, periodic and with
+   walls, the metric on either side and the ``Split`` stencil, each run as
+   a chain of generated kernels in a graph and in its adjoint graph,
+   values and natural data; on the host in 3D with walls the graph applies
+   the matrices instead, and ``-declib_chains`` overrides the choice
+   (``Kernels.CollocationStarsKeepTheirMatricesIn3DWithWalls``). Inverse stars
+   (``Kernels.InverseStarsAreSolvesOfTheGeneratedMatrices``): a
+   ``LinearSolver`` solve with the generated matrix of the Galerkin and MGD
+   stars equals their inverse. Material stars: every average and its
    reciprocal on cells and vertices in 2D and 3D, the tangent and adjoint
    operators in both inputs, the Jacobian in the coefficient and the matrix
    in the form. TRiSK operators: R, W, Phi, the kinetic energy and the mass
@@ -1979,7 +1998,8 @@ limiters on blocks, the frozen extrusion node, the Lie derivatives
 walls with exterior values, with their tangents, the TRiSK PV flux
 with WENO edge values and the mass flux ratio with WENO depths, with
 their tangent and adjoint operators, and the sparse Galerkin, discrete
-geometric, metric-averaged and MGD stars with their adjoint graph).
+geometric, metric-averaged and MGD stars with their adjoint graph, and the
+collocation stars at walls, which run as chains of kernels, with theirs).
 
 ``python/tests/test_differentiability.py`` checks derivative qualities of
 graphs, pointwise maps, functionals, interior products and Lie

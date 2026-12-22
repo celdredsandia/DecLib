@@ -18,6 +18,7 @@
 #include "ir/evaluate.hpp"
 #include "ir/lower.hpp"
 #include "operators/composed_impl.hpp"
+#include "stag/collocation_tables.hpp"
 
 using namespace declib;
 
@@ -629,6 +630,156 @@ TEST(IR, MaterialStarsMatchTheNodeByNodeEvaluation)
                                                           to_string(series) + (recip ? ", reciprocal" : ""));
                                 }
             }
+}
+
+TEST(IR, CollocationStarsMatchTheirChainsOfStencils)
+{
+    // The collocation stars, orders 4 and 6, the Mass and the cross-paired
+    // variant, the metric on the primal and on the dual side, and their
+    // transposes: the graph of small stencils (LinearOperator::kernel_chain():
+    // point values, metric, one node per Chebyshev sweep) has no opaque step
+    // and gives the values and the data of the star's matrices. Periodic and
+    // walled grids of both layouts (closure rows wider than the ghost layers,
+    // natural data at the walls, edges and corners), rectilinear (kappa
+    // constant) and mapped, the three metric stencils, vector-valued forms.
+    // Where a rank has too few cells next to a wall there is no chain.
+    using namespace test::mapped;
+    int size = 1;
+    MPI_Comm_size(PETSC_COMM_WORLD, &size);
+    struct Case {
+        const char* name;
+        bool walls, mapped;
+        test::AxisLayout layout;
+        MetricStencil stencil;
+        int rank;
+        bool in3d;
+    };
+    const Case cases[] = {
+        {"periodic", false, false, test::AxisLayout::UniformPrimal, MetricStencil::Averaged, 2, false},
+        {"periodic mapped", false, true, test::AxisLayout::UniformPrimal, MetricStencil::Averaged, 1, true},
+        {"periodic mapped, collocated", false, true, test::AxisLayout::UniformPrimal, MetricStencil::Collocated, 1, true},
+        {"walls", true, false, test::AxisLayout::UniformPrimal, MetricStencil::Averaged, 1, false},
+        {"walls mapped", true, true, test::AxisLayout::UniformPrimal, MetricStencil::Averaged, 2, true},
+        {"walls mapped, dual layout", true, true, test::AxisLayout::UniformDual, MetricStencil::Averaged, 1, false},
+        {"walls mapped, split", true, true, test::AxisLayout::UniformPrimal, MetricStencil::Split, 1, true},
+        {"walls, collocated", true, false, test::AxisLayout::UniformDual, MetricStencil::Collocated, 1, false},
+    };
+    int chains = 0, stars = 0;
+    for (int n = 1; n <= 3; ++n)
+        for (const int order : {4, 6})
+            for (const auto& c : cases) {
+                // 3D: the shapes of the statements alone (the weights are per axis, as in 1D and 2D).
+                if (n == 3 && (order == 6 || !c.in3d)) continue;
+                const int sw = order == 4 ? 2 : 3;
+                const PetscInt least = c.walls ? detail::collocation_walls(c.layout, order).min_cells : 2 * order;
+                const PetscInt N = n == 1 ? std::max<PetscInt>(least, 4 * sw) : least;
+                std::shared_ptr<const DiscreteManifold> M;
+                const std::array<bool, 3> per{!c.walls, !c.walls || n == 3, !c.walls};
+                if (!c.mapped) {
+                    M = test::make_box_manifold(n, {N, N + 1, n == 3 && c.walls ? N : N + 2}, {1.3, 0.8, 1.1}, per,
+                                                GridMapping::straight_on_primal(), sw, {c.layout, c.layout, c.layout});
+                } else {
+                    const Perturbed pm{n, 0.03};
+                    M = analytic_manifold(n, per, [&](auto& o) {
+                        o.map = pm.map();
+                        o.jacobian = pm.jacobian();
+                        for (auto& l : o.layout) l = c.layout;
+                    }, {N, N, N}, GridMapping::straight_on_primal(), sw);
+                }
+                for (const Complex side : {Complex::Primal, Complex::Dual})
+                    for (const CollocationVariant v : {CollocationVariant::Mass, CollocationVariant::CrossPaired})
+                        for (int k = 0; k <= n; ++k) {
+                            if (side == Complex::Dual && c.stencil != MetricStencil::Averaged) continue;
+                            HodgeOptions h = HodgeOptions::collocation(order, v);
+                            h.metric_stencil = c.stencil;
+                            for (auto& s : h.sparse_from) s = side;
+                            const auto V = M->space(side == Complex::Primal ? k : n - k,
+                                                    side == Complex::Primal ? Orientation::Straight : Orientation::Twisted,
+                                                    Bundle::trivial(c.rank));
+                            const auto S = HodgeStar::create(V, h);
+                            const std::string what = std::to_string(n) + "D, " + c.name + ", order " + std::to_string(order) +
+                                                     ", " + S->name() + (side == Complex::Dual ? ", dual side" : "");
+                            const Form x = argument_form(V, 0.3);
+                            const Form y = (*S)(x);
+                            for (const bool transpose : {false, true}) {
+                                ++stars;
+                                const auto G = S->kernel_chain(transpose);
+                                if (!G) continue;
+                                ++chains;
+                                const ir::Program p = ir::lower(*G);
+                                ASSERT_EQ(p.opaque_steps(), 0) << what;
+                                // The transposes read a covector with data of its own at every wall point.
+                                const Form& in = transpose ? y : x;
+                                Form got = G->range()->zeros();
+                                ir::evaluate(p, {&in}, {&got});
+                                Form ref = G->range()->zeros();
+                                if (transpose)
+                                    S->apply_transpose(in, ref);
+                                else
+                                    S->apply(in, ref);
+                                const Real scale = std::max<Real>(1, test::detail::full_norm(ref));
+                                EXPECT_LE(test::detail::full_norm(test::detail::full_diff(got, ref)), tol * scale)
+                                    << what << (transpose ? ", transposed" : "");
+                            }
+                        }
+            }
+    EXPECT_GT(stars, 0);
+    if (size == 1)
+        EXPECT_EQ(chains, stars);
+    else
+        EXPECT_GT(chains, 0);
+}
+
+TEST(IR, CrossPairingsMatchTheirMatrices)
+{
+    // The cross pairings of the cross-paired stars: that of the MGD bases as
+    // the rows of its matrix, that of the collocation star as a chain of
+    // stencils (norms, S and S~ along each axis), P and its transpose, every
+    // degree, periodic and with walls.
+    int chains = 0, rows = 0, matrices = 0, size = 1;
+    MPI_Comm_size(PETSC_COMM_WORLD, &size);
+    for (int n = 1; n <= 3; ++n)
+        for (const bool walls : {false, true})
+            for (const int order : {4, 6}) {
+                if (n == 3 && order == 6) continue;
+                const PetscInt N = n == 1 ? 28 : order == 4 ? 12 : 19;
+                const bool per = !walls;
+                for (const bool mgd : {false, true}) {
+                    if (n == 3 && mgd) continue; // rows of the same kind, wide in 3D
+                    const auto M = test::make_box_manifold(n, {N, N, N}, {1.3, 0.8, 1.1}, {per, per, per},
+                                                           GridMapping::straight_on_primal(), mgd ? order + 1 : order / 2);
+                    HodgeOptions h = mgd ? HodgeOptions::mgd(order, GalerkinVariant::CrossPaired)
+                                         : HodgeOptions::collocation(order, CollocationVariant::CrossPaired);
+                    for (int k = 0; k <= n; ++k) {
+                        const auto V = M->space(k, Orientation::Straight);
+                        const OpPtr P = CrossPairing::create(V, h)->matrix();
+                        const std::string what = std::to_string(n) + "D, " + (walls ? "walls" : "periodic") + ", " + P->name();
+                        Form x = argument_form(V, 0.3), y = test::random_form(P->range());
+                        for (const bool transpose : {false, true}) {
+                            const Form& in = transpose ? y : x;
+                            Form ref = (transpose ? V : P->range())->zeros(), got = ref.copy();
+                            if (transpose)
+                                P->apply_transpose(in, ref);
+                            else
+                                P->apply(in, ref);
+                            ++matrices;
+                            ComposedPtr G = P->kernel_chain(transpose);
+                            if (G) ++chains;
+                            const Expr a = Expr::argument(in.space_ptr(), "x");
+                            if (!G) G = ComposedOperator::create((*(transpose ? declib::transpose(P) : P))(a), {a});
+                            const ir::Program p = ir::lower(*G);
+                            if (p.opaque_steps() > 0) continue;
+                            if (mgd) ++rows;
+                            ir::evaluate(p, {&in}, {&got});
+                            const Real scale = std::max<Real>(1, ref.norm_max());
+                            EXPECT_LE(test::diff_max(got, ref), tol * scale) << what << (transpose ? ", transposed" : "");
+                        }
+                    }
+                }
+            }
+    EXPECT_GT(chains, 0);
+    EXPECT_GT(rows, 0);
+    if (size == 1) EXPECT_EQ(chains + rows, matrices);
 }
 
 TEST(IR, MetricStarsMatchTheNodeByNodeEvaluation)

@@ -141,6 +141,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/ir/matrix.cpp
     src/ir/compile.cpp
     src/operators/composed_functional.cpp
+    src/operators/collocation_chain.cpp
     src/operators/frozen_apply.cpp
     src/operators/node_helpers.cpp
     src/operators/frozen_extrusion.cpp

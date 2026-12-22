@@ -15,9 +15,30 @@
 #include "detail/petsc.hpp"
 #include "forms/boundary_writer.hpp"
 #include "stag/boundary.hpp"
+#include "operators/collocation_chain.hpp"
 #include "stag/collocation.hpp"
 
 namespace declib::detail {
+
+// The two graphs of a map of the collocation star (collocation_chain()),
+// built the first time one is asked for.
+class CollocationChains {
+public:
+    ComposedPtr get(const SpacePtr& primal, const SpacePtr& dual, const CollocationOperators& ops, CollocationMap map,
+                    bool transpose, const std::string& name) const
+    {
+        const std::size_t t = transpose ? 1 : 0;
+        if (!tried_[t]) {
+            tried_[t] = true;
+            chain_[t] = collocation_chain(primal, dual, ops, map, transpose, name + (transpose ? "^T" : ""));
+        }
+        return chain_[t];
+    }
+
+private:
+    mutable bool tried_[2] = {false, false};
+    mutable ComposedPtr chain_[2];
+};
 
 // The pieces of the collocation star between the primal k-forms of
 // `primal` and the dual forms of `dual`, with the metric on `side` (on the
@@ -114,6 +135,13 @@ public:
     bool has_data_transpose() const noexcept override { return reads_boundary_data(); }
     Mat assemble(MatType type) const override { return ops_->mass(type, row_signs_); }
     std::string name() const override { return name_; }
+    // The Mass star; the plain M of the inverse star runs in a Krylov solve.
+    ComposedPtr kernel_chain(bool transpose) const override
+    {
+        if (!row_signs_) return nullptr;
+        const bool d = ops_->side() == Complex::Dual;
+        return chains_.get(d ? range_ : domain_, d ? domain_ : range_, *ops_, CollocationMap::Mass, transpose, name_);
+    }
     // Its diagonal, as a diagonal operator between the same spaces (the
     // Jacobi preconditioner of a solve with it).
     [[nodiscard]] OpPtr diagonal_part() const
@@ -152,6 +180,7 @@ private:
     bool row_signs_;
     std::string name_;
     MaterialPtr material_;
+    CollocationChains chains_;
 };
 
 // The cross-paired collocation star from primal k-forms to dual (n-k)-forms,
@@ -191,11 +220,16 @@ public:
         throw TypeError(name_ + " is a cross-paired star (a solve along the dual cells) and cannot be assembled");
     }
     std::string name() const override { return name_; }
+    ComposedPtr kernel_chain(bool transpose) const override
+    {
+        return chains_.get(domain_, range_, *ops_, CollocationMap::Forward, transpose, name_);
+    }
 
 private:
     SpacePtr domain_, range_;
     std::shared_ptr<const CollocationOperators> ops_;
     std::string name_;
+    CollocationChains chains_;
 };
 
 // The cross-paired collocation star with the metric on the dual side, from
@@ -236,12 +270,17 @@ public:
         throw TypeError(name_ + " is a cross-paired star (a solve along the primal cells) and cannot be assembled");
     }
     std::string name() const override { return name_; }
+    ComposedPtr kernel_chain(bool transpose) const override
+    {
+        return chains_.get(range_, domain_, *ops_, CollocationMap::Forward, transpose, name_);
+    }
 
 private:
     SpacePtr domain_, range_;
     std::shared_ptr<const CollocationOperators> ops_;
     std::string name_;
     MaterialPtr material_;
+    CollocationChains chains_;
 };
 
 // The cross pairing P (primal k-forms to the layout of the dual forms) or
@@ -272,6 +311,17 @@ public:
         return transpose_ ? ops_->pairing_transpose(type) : ops_->pairing(type);
     }
     std::string name() const override { return name_; }
+    // Between a primal and a dual space (the inverse stars read P x as a
+    // vector on the space of x).
+    ComposedPtr kernel_chain(bool transpose) const override
+    {
+        const SpacePtr& primal = transpose_ ? range_ : domain_;
+        const SpacePtr& dual = transpose_ ? domain_ : range_;
+        if (primal->cells().complex != Complex::Primal || dual->cells().complex != Complex::Dual) return nullptr;
+        // (chains_[t]: the chain of P or, t = 1, of P^T.)
+        return chains_.get(primal, dual, *ops_, CollocationMap::Pairing, transpose_ != transpose,
+                           "colloc" + std::to_string(primal->type().degree) + "_cross");
+    }
 
 private:
     SpacePtr domain_, range_;
@@ -279,6 +329,7 @@ private:
     bool transpose_;
     std::string name_;
     Mat A_ = nullptr;
+    CollocationChains chains_;
 };
 
 } // namespace declib::detail

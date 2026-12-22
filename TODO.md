@@ -263,9 +263,17 @@ ranks (their columns reach along two axes, which from the far cells of
 the ghosted box leaves the ghost layers), as are those of the adjoints of
 derivative nodes whose terms reach along two axes (the extrusion at
 walls). Still node by node: the boundary stars (`BoundaryHodgeStar`, on
-boundary spaces, which the stencil representation has no fields for),
-and from 7c on the collocation and cross-paired stars, the cross pairings
-and the Krylov inverses.
+boundary spaces, which the stencil representation has no fields for).
+7c: the collocation stars (Mass and cross-paired, the metric on either
+side) and their cross pairing run as chains of generated kernels
+(`LinearOperator::kernel_chain()`: point values, metric, one kernel per
+Chebyshev sweep, a ghost exchange between them), the MGD cross pairings
+lower as rows, and the inverse stars stay solves, whose matrix the
+generated assembly fills. Left: a chain does not fuse with its
+neighbours; in 3D with walls it is 1.2 to 2.6 times slower than the
+matrices on the host, which run there by default (`-declib_chains`), so
+the matrices cannot go in step 8 before its wall rows are faster; the
+stars' own `apply()` still runs the matrices (step 8).
 
 The three changes that the baseline found and that need no compiler (row
 loops and a factor computed once in `StencilOp`, owned values written

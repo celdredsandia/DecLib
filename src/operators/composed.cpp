@@ -720,6 +720,31 @@ Evaluation default_evaluation()
     throw Error("-declib_kernels: expected pernode or compiled, got " + v);
 }
 
+// Whether a compiled graph runs the chain of kernels of an operator into V
+// (LinearOperator::kernel_chain()) or its matrices: the PETSc option
+// -declib_chains auto|always|never. Auto runs the chains except on host
+// backends in 3D with walls: the closure rows of a wall are a large part of
+// a 3D grid, and the matrices are faster there than the kernels
+// (tools/studies/stencil-dsl/results-step7c.txt).
+bool chain_pays(const FormSpace& V)
+{
+    char buf[32] = {0};
+    PetscBool set = PETSC_FALSE;
+    DECLIB_PETSC(PetscOptionsGetString(nullptr, nullptr, "-declib_chains", buf, sizeof buf, &set));
+    const std::string v = set ? std::string(buf) : std::string("auto");
+    if (v == "always") return true;
+    if (v == "never") return false;
+    if (v != "auto") throw Error("-declib_chains: expected auto, always or never, got " + v);
+    if (!std::is_same_v<Kokkos::DefaultExecutionSpace, Kokkos::DefaultHostExecutionSpace>) return true;
+    PetscInt dim = 0;
+    DMBoundaryType b[3] = {DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE};
+    DECLIB_PETSC(DMGetDimension(V.dm(), &dim));
+    DECLIB_PETSC(DMStagGetBoundaryTypes(V.dm(), &b[0], &b[1], &b[2]));
+    bool walls = false;
+    for (PetscInt a = 0; a < dim; ++a) walls = walls || b[a] != DM_BOUNDARY_PERIODIC;
+    return dim < 3 || !walls;
+}
+
 // Evaluation::Compiled: lowers the graph and builds its kernels, once.
 // Collective on the communicator of the output space.
 void ensure_compiled(const Impl& g)
@@ -742,6 +767,25 @@ void ensure_compiled(const Impl& g)
         g.compiled->message != "no step has a kernel")
         DECLIB_PETSC(PetscPrintf(comm, "DecLib++: %s: no generated kernels (%s); evaluating node by node\n",
                                  g.name.c_str(), g.compiled->message.c_str()));
+    // Linear operators that are chains of kernels.
+    g.chains.assign(g.nodes.size(), nullptr);
+    const auto& steps = g.compiled->program.steps();
+    for (std::size_t s = 0; s < steps.size(); ++s) {
+        const auto i = static_cast<std::size_t>(steps[s].node);
+        if (g.nodes[i]->kind != NodeKind::Linear || steps[s].lowered) continue;
+        const ComposedPtr chain = g.nodes[i]->linear->kernel_chain(false);
+        if (!chain) continue;
+        if (!chain_pays(*g.nodes[i]->space)) {
+            g.compiled->reason[s] = "its matrices, chosen over its chain of kernels: -declib_chains";
+            continue;
+        }
+        ensure_compiled(chain->impl());
+        const auto& c = chain->impl().compiled;
+        // Its nodes have no other evaluation: only a chain with every kernel is used.
+        if (c && c->origin != ir::Origin::Fallback && c->grouped() &&
+            c->kernels() == static_cast<int>(c->program.steps().size()))
+            g.chains[i] = chain;
+    }
 }
 
 // Forms handed out by space and returned when dead, so that nodes whose
@@ -796,9 +840,9 @@ bool keeps_inputs(NodeKind k)
 }
 
 // The values of every node at one point. Nodes share storage when their
-// values do not overlap in time, except outputs, the nodes in `pinned` and
-// NaryOperator nodes, whose results may carry boundary data or exterior
-// values (with_exterior_values()) that another node must not inherit.
+// values do not overlap in time, except outputs and the nodes in `pinned`;
+// the boundary data and exterior values of the earlier value are cleared
+// before a node is evaluated (evaluate()).
 struct Workspace {
     Pool pool;
     std::vector<Form*> own;
@@ -821,7 +865,7 @@ struct Workspace {
             for (std::size_t i = 0; i < N; ++i) last[i] = std::max(last[i], (*at_least)[i]);
         std::vector<std::vector<int>> dies(N);
         for (std::size_t i = 0; i < N; ++i)
-            if (!pinned[i] && last[i] < static_cast<int>(N) && g.nodes[i]->kind != NodeKind::Nary) dies[static_cast<std::size_t>(std::max(last[i], static_cast<int>(i)))].push_back(static_cast<int>(i));
+            if (!pinned[i] && last[i] < static_cast<int>(N)) dies[static_cast<std::size_t>(std::max(last[i], static_cast<int>(i)))].push_back(static_cast<int>(i));
         for (std::size_t i = 0; i < N; ++i) {
             const ExprNode& n = *g.nodes[i];
             if (n.kind == NodeKind::Parameter)
@@ -875,8 +919,15 @@ struct Workspace {
         for (std::size_t i = 0; i < g.nodes.size(); ++i) {
             const ExprNode& n = *g.nodes[i];
             const auto& in = g.inputs[i];
-            // Shared storage: no data of an earlier node (a node that writes data writes them).
-            if (own[i] && own[i]->has_data()) own[i]->clear_data();
+            // Shared storage: no data of an earlier node (a node that writes data writes them;
+            // a group kernel that does starts from none, CompiledProgram::launch()).
+            const auto starts_clear = [&] {
+                if (!groups || i >= g.compiled->group_of_node.size() || g.compiled->group_of_node[i] < 0) return false;
+                const ir::Program& p = g.compiled->program;
+                const auto& st = p.steps()[static_cast<std::size_t>(g.compiled->step_of_node[i])];
+                return p.field(st.output).written_outside;
+            };
+            if (own[i] && own[i]->has_data() && !starts_clear()) own[i]->clear_data();
             if (n.kind == NodeKind::Argument) {
                 val[i] = args[static_cast<std::size_t>(g.arg_of[i])];
                 continue;
@@ -891,6 +942,10 @@ struct Workspace {
             std::vector<const Form*> x;
             for (int c : in) x.push_back(val[static_cast<std::size_t>(c)]);
             if (g.compiled && g.compiled->run(static_cast<int>(i), x, *own[i])) continue;
+            if (g.compiled && g.chains[i]) {
+                g.chains[i]->apply(*x[0], *own[i]);
+                continue;
+            }
             detail::apply_node(n, x, *own[i]);
         }
     }
@@ -2196,9 +2251,14 @@ std::string ComposedOperator::explain() const
     ensure_compiled(*impl_);
     const ir::CompiledProgram& c = *impl_->compiled;
     o << c.program.print();
-    o << "kernels: " << c.kernels() << " of " << c.program.steps().size() << " steps, " << ir::to_string(c.origin);
-    if (c.origin == ir::Origin::Compiled) o << " in " << c.seconds << " s";
-    if (!c.message.empty()) o << " (" << c.message << ")";
+    const auto chained = std::count_if(impl_->chains.begin(), impl_->chains.end(), [](const auto& ch) { return ch != nullptr; });
+    o << "kernels: " << c.kernels() << " of " << c.program.steps().size() << " steps";
+    if (c.kernels() > 0 || chained == 0) {
+        o << ", " << ir::to_string(c.origin);
+        if (c.origin == ir::Origin::Compiled) o << " in " << c.seconds << " s";
+        if (!c.message.empty()) o << " (" << c.message << ")";
+    }
+    if (chained > 0) o << ", " << chained << " as chains of kernels";
     o << "\n";
     if (!c.collected.empty()) o << "collected: " << c.collected << "\n";
     if (c.kernels() > 0) {
@@ -2217,6 +2277,9 @@ std::string ComposedOperator::explain() const
         o << "  node " << st.node << " (" << st.name << "): ";
         if (c.origin != ir::Origin::Fallback && c.lowered[s])
             o << "kernel declib_step_" << s;
+        else if (const auto& chain = impl_->chains[static_cast<std::size_t>(st.node)])
+            o << "a chain of " << chain->impl().compiled->kernels() << " steps with kernels ("
+              << ir::to_string(chain->impl().compiled->origin) << ")";
         else
             o << "node by node" << (c.reason[s].empty() ? "" : " (" + c.reason[s] + ")");
         o << "\n";

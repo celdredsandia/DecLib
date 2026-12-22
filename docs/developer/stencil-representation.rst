@@ -130,15 +130,24 @@ What is lowered
   ``Full`` and ``Sbp`` variants, with the closures of bounded and shifted
   axes): the tensor-product rows, their per-axis factors as tables
   (`Tables`_), each term guarded where it reaches beyond a wall. The Sbp
-  star of a mapped geometry (an assembled matrix) and the Krylov inverses
-  stay opaque, as do the collocation and cross-paired stars.
+  star of a mapped geometry (an assembled matrix) stays opaque.
 - The sparse Galerkin (Whitney and MGD bases of orders 4 and 6), discrete
   geometric and metric-averaged :cpp:class:`declib::HodgeStar` applied
   forward, from either complex: the rows of the assembled matrix
   (`Matrix rows`_), the weights that vary from cell to cell (the metric)
   as coefficient fields, the columns of the MGD bases beyond a wall read
   as natural data (`Regions at walls`_). The matrix-free MGD star lowers
-  the same rows (assembled once for its lowering).
+  the same rows (assembled once for its lowering). So does the cross
+  pairing of the MGD bases (:cpp:class:`declib::CrossPairing`).
+- The collocation :cpp:class:`declib::HodgeStar` (the Mass star and the
+  cross-paired star, the metric on either side) and its cross pairing are
+  not one step but `Chains of kernels`_.
+- The inverse stars are solves, not kernels and not graph nodes: inside a
+  graph they stay opaque (a Krylov, tensor-product or collocation solve
+  with the matrix of the star). The same inverse as a
+  :cpp:class:`declib::LinearSolver` solve of the composed star has its
+  matrix filled by a generated kernel. The cross-paired MGD stars end in
+  such a solve too.
 - :cpp:class:`declib::MaterialHodgeStar` and ``material_mass()`` on
   rectilinear geometries: the rows of the diagonal star times the averaged
   weight of each pair, written from the coefficient's values (the
@@ -624,8 +633,58 @@ In generated kernels (kernel interface version 6 and later) the output of a step
 with outside statements also carries the ghosted local vector of the form
 (``DeclibOut::data`` with its ghosted box). The outside statements loop
 over their box (the ghosted box in gather form), skip the cells in the
-domain, and evaluate with every read clamped to the ghosted box and both
-walls checked in the guards.
+domain (on host backends row by row, so that only the ends of a row
+inside the domain along the other axes are visited), and evaluate with
+every read clamped to the ghosted box and both walls checked in the
+guards. A step whose data live on the first layer beyond the walls alone
+says so (``DataWrite::layers``), and one whose reads fit only from the
+rank's own cells writes the copies next to those cells only
+(``DataWrite::owned``; the others get the value of their owner).
+
+Chains of kernels
+-----------------
+
+A step computes its value from its inputs alone, at points within the
+ghost layers. An operator that is a product of sparse factors, or a fixed
+number of sweeps of an iteration, needs its intermediate values on the
+neighbours, so it cannot be one step. Such an operator returns a composed
+operator of its own (``LinearOperator::kernel_chain()``,
+also for its transpose): a graph whose nodes are the factors, each with
+its statements, with a ghost exchange between them. A compiled graph runs
+the chain in place of the node when every step of it has a kernel;
+``explain()`` prints ``a chain of N steps with kernels``. The node does
+not fuse with its neighbours, node-by-node evaluation and assembly use the
+operator's own matrices, and derivative graphs run the chain of the
+transpose.
+
+On host backends in 3D with walls the matrices are faster than the chain,
+1.2 to 2.6 times for the collocation stars on 32\ :sup:`3` and 64\ :sup:`3`
+cells, where much of the grid lies in the closure rows. There the compiled
+graph applies the matrices, and ``explain()`` says so. The PETSc option ``-declib_chains
+always`` (or ``never``) replaces this rule, ``auto``.
+
+The collocation stars are chains (``src/operators/collocation_chain.cpp``):
+with the metric on the primal side the Mass star is :math:`G` (edge
+integrals to point values along each axis the cell spans), the metric
+:math:`H T` at the points, and :math:`G^T`; the cross-paired star is
+:math:`G`, :math:`T` and one node per sweep of the Chebyshev iteration
+for :math:`\tilde S_b^{-1}`, as a three-term recurrence. The dual side
+and the transposes are the matching chains, and the cross pairing is
+:math:`H G` followed by the :math:`\tilde S_b^T`. The values at the
+points of the construction are forms of the dual space: a point is the
+cell of its stratum it sits at, and a point on a wall the cell one layer
+beyond the wall, where the form keeps its natural data. The
+one-dimensional factors are tables, and the metric is a form that the
+program holds, or a constant where it is the same everywhere.
+
+The closure rows at a wall are wider than the ghost layers. Along an axis
+with walls each weight is therefore a masked product,
+``select(-(w * w) >= 0, 0, w * v)``: no term is computed, and nothing
+read, where the weight is zero. Its reads carry a guard of the rank's
+ghosted box (``guard_ghosted``), which tells the lowering that they are cut
+off there. The operator checks on every rank that the rows it computes do
+fit (``fits()``); with too few cells next to a wall on some rank there is
+no chain, and the matrices run.
 
 Exterior values
 ---------------
@@ -1001,7 +1060,12 @@ runs the general body (``write_kernel`` in ``src/ir/emit.cpp``). The
 interior row of a table is the row of its longest run of equal rows, used
 only when its entries are small whole numbers (classes, unit weights), so
 that the code does not depend on the resolution; tables of measures or of
-nonuniform axes keep their reads. The box is found at launch
+nonuniform axes keep their reads. Two more kinds of row are used without
+their values in the code: of a table with other entries the zeros of its
+longest run of rows with the same zeros (the terms of a wide closure row
+that only rows near a wall have are dropped), and a row that repeats over
+more than half of a bounded axis (interpolation and difference weights),
+which the launch reads once into constants of the loop. The box is found at launch
 (``declib_run`` scans each table for its run; the distances from the walls
 come from the offsets the body read, ``Body::wall_distance()``), so one
 kernel still serves every grid and rank. Statements that read guards of
@@ -1009,6 +1073,16 @@ ownership (the adjoint's exterior parts) keep their conditions in the
 interior body. The WENO5-Z interior product with walls on both axes went
 from 1.9 to 1.15 times its periodic time (``results-step6d.txt`` in
 ``tools/studies/stencil-dsl``).
+
+Kernels with the same code
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Kernels of one program that differ only in the fields they read and in
+constants (the sweeps of an iteration, a repeated expression) are compiled
+once: a function of the field numbers and of the constants that differ,
+which each kernel calls (``share_kernels()`` in ``src/ir/emit.cpp``). The
+sweeps of the cross-paired collocation star of order 4 (about 25) are a
+few such functions.
 
 Uniform coefficients
 ^^^^^^^^^^^^^^^^^^^^

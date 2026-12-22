@@ -1,0 +1,31 @@
+# Step 7c (stencil DSL): the collocation stars as chains of generated kernels against their matrices.
+# Release build, one thread (OMP_NUM_THREADS=1), one rank, development container, 2026-12-22.
+#
+# benchmarks/hodge_star_benchmark -scheme collocation -compiled 1 -order 4 -k 1 -dim D -N N
+#   -periodic 0|1 -geom rect|wavy -variant mass|cross -reps 6 (with -declib_chains always)
+# Columns: the star's own apply() (sparse matrices), the same star in a compiled graph (its chain),
+# their ratio, the first call without cached kernels (four such runs at a time on four cores) and
+# with them, the largest difference of the values. The 64^3 rows ran on the kernels cached by the
+# 32^3 rows: the code does not depend on the resolution.
+# Times vary by 10 to 30 % between runs on this container, and by more for some of the matrix rows.
+star                                                     matrices ms  chain ms  ratio  cold s  warm s  difference
+star1_colloc4 dim=2 N=128 k=1 rect periodic                    0.251     0.046   0.18     1.6     0.0     4.4e-16
+star1_colloc4_cross dim=2 N=128 k=1 rect periodic              1.691     1.032   0.61     5.7     0.0     8.9e-16
+star1_colloc4 dim=2 N=128 k=1 wavy periodic                    0.854     0.692   0.81     1.6     0.1     1.1e-15
+star1_colloc4_cross dim=2 N=128 k=1 wavy periodic              3.528     2.329   0.66     5.6     0.1     1.3e-15
+star1_colloc4 dim=2 N=128 k=1 rect walls                       0.448     0.403   0.90     2.5     0.0     2.2e-16
+star1_colloc4_cross dim=2 N=128 k=1 rect walls                 6.597     3.013   0.46    11.7     0.0     1.1e-15
+star1_colloc4 dim=2 N=128 k=1 wavy walls                       0.778     0.710   0.91     8.1     0.0     1.3e-15
+star1_colloc4_cross dim=2 N=128 k=1 wavy walls                 3.871     3.481   0.90    14.0     0.1     1.3e-15
+star1_colloc4 dim=3 N=32 k=1 rect periodic                     0.876     0.298   0.34     1.3     0.1     2.1e-17
+star1_colloc4_cross dim=3 N=32 k=1 rect periodic              17.014    13.476   0.79    12.9     0.2     4.2e-17
+star1_colloc4 dim=3 N=32 k=1 wavy periodic                     5.120     5.519   1.08     3.9     0.5     4.9e-17
+star1_colloc4_cross dim=3 N=32 k=1 wavy periodic              16.050    13.540   0.84    13.2     0.4     5.6e-17
+star1_colloc4 dim=3 N=32 k=1 rect walls                        1.028     2.075   2.02     3.7     0.1     1.4e-17
+star1_colloc4_cross dim=3 N=32 k=1 rect walls                 30.541    74.257   2.43    19.3     0.3     4.9e-17
+star1_colloc4 dim=3 N=32 k=1 wavy walls                        6.355    14.774   2.32    25.1     0.4     6.2e-17
+star1_colloc4_cross dim=3 N=32 k=1 wavy walls                 37.801    97.160   2.57    43.2     0.6     7.6e-17
+star1_colloc4 dim=3 N=64 k=1 rect walls                       11.192    15.931   1.42       -     1.3     1.0e-17
+star1_colloc4_cross dim=3 N=64 k=1 rect walls                254.322   297.308   1.17       -     1.4     2.8e-17
+star1_colloc4 dim=3 N=64 k=1 wavy walls                       47.804   113.184   2.37       -     2.7     3.1e-17
+star1_colloc4_cross dim=3 N=64 k=1 wavy walls                297.290   461.206   1.55       -     3.1     3.5e-17

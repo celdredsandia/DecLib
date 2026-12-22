@@ -22,6 +22,7 @@
 #include "declib/operators/boundary_nodes.hpp"
 #include "declib/operators/essential.hpp"
 #include "declib/operators/skew.hpp"
+#include "declib/solvers/linear_solver.hpp"
 #include "ir/compile.hpp"
 #include "ir/assemble.hpp"
 #include "ir/lower.hpp"
@@ -1184,6 +1185,127 @@ TEST(Kernels, MetricStarsRunGeneratedKernels)
         expect_same_matrix(A, B, what + ", Jacobian");
         MatDestroy(&A);
         MatDestroy(&B);
+    }
+}
+
+TEST(Kernels, CollocationStarsRunChainsOfKernels)
+{
+    // The collocation stars (Mass and cross-paired, the metric on either
+    // side) on mapped 2D grids, periodic and with walls: compiled graphs run
+    // each as a chain of generated kernels (LinearOperator::kernel_chain()),
+    // whose values and data (the natural data the cross-paired star writes
+    // at walls) equal those of its matrices; so do those of the adjoint
+    // graph, where the chain of the transpose runs.
+    using namespace test::mapped;
+    struct Case {
+        const char* name;
+        bool walls;
+        CollocationVariant variant;
+        Complex side;
+        MetricStencil stencil;
+    };
+    const Case cases[] = {
+        {"mass, periodic", false, CollocationVariant::Mass, Complex::Primal, MetricStencil::Averaged},
+        {"cross-paired, walls", true, CollocationVariant::CrossPaired, Complex::Primal, MetricStencil::Averaged},
+        {"cross-paired, walls, dual side", true, CollocationVariant::CrossPaired, Complex::Dual, MetricStencil::Averaged},
+        {"mass, walls, split", true, CollocationVariant::Mass, Complex::Primal, MetricStencil::Split},
+    };
+    for (const auto& c : cases) {
+        const int n = 2;
+        const Perturbed pm{n, 0.03};
+        const bool per = !c.walls;
+        const auto M = analytic_manifold(n, {per, per, per}, [&](auto& o) {
+            o.map = pm.map();
+            o.jacobian = pm.jacobian();
+        }, {13, 12, 1}, GridMapping::straight_on_primal(), 2);
+        HodgeOptions h = HodgeOptions::collocation(4, c.variant);
+        h.metric_stencil = c.stencil;
+        for (auto& s : h.sparse_from) s = c.side;
+        const std::string what = c.name;
+        const int k = 1;
+        const auto V = M->space(k, c.side == Complex::Primal ? Orientation::Straight : Orientation::Twisted);
+        const auto S = HodgeStar::create(V, h);
+        ASSERT_TRUE(S->kernel_chain(false)) << what;
+        const Expr x = Expr::argument(V, "x");
+        // A second output whose nodes have kernels in the graph itself.
+        const auto V0 = M->space(0, Orientation::Straight);
+        const Expr z = Expr::argument(V0, "z");
+        const std::vector<Expr> outs{(*S)(x), 2.0 * z + pointwise::pow(z, 2)};
+        const auto C = compiled(outs, {x, z}, "collocation star");
+        const auto R = per_node(outs, {x, z}, "collocation star");
+        const auto runs_chain = [&](const ComposedPtr& G) {
+            EXPECT_NE(G->explain().find("a chain of"), std::string::npos) << what << "\n" << G->explain();
+            const ir::Program p = ir::lower(*G, false);
+            EXPECT_EQ(p.opaque_steps(), 1) << what;
+            return static_cast<int>(p.steps().size()) - 1;
+        };
+        const Form fx = argument_form(V, 0.3), fz = test::random_form(V0);
+        expect_same(C, R, {&fx, &fz}, runs_chain(C), what);
+        const auto CA = C->adjoint_operator(), RA = R->adjoint_operator();
+        const Form w = (*S)(argument_form(V, 0.7)), wz = test::random_form(V0);
+        expect_same(CA, RA, {&fx, &fz, &w, &wz}, runs_chain(CA), what + ", adjoint");
+    }
+}
+
+TEST(Kernels, CollocationStarsKeepTheirMatricesIn3DWithWalls)
+{
+    // Where the matrices are faster than the chain of kernels (host
+    // backends in 3D with walls) a compiled graph applies them; the option
+    // -declib_chains decides otherwise.
+    const auto explained = [](int n, bool walls) {
+        const auto M = test::make_box_manifold(n, {12, 12, 12}, {1.0, 0.7, 1.3}, {!walls, !walls, !walls},
+                                               GridMapping::straight_on_primal(), 2);
+        const auto V = M->space(1, Orientation::Straight);
+        const auto S = HodgeStar::create(V, HodgeOptions::collocation(4, CollocationVariant::Mass));
+        EXPECT_TRUE(S->kernel_chain(false));
+        const Expr x = Expr::argument(V, "x");
+        return compiled({(*S)(x)}, {x}, "collocation star")->explain();
+    };
+    const bool host = std::is_same_v<Kokkos::DefaultExecutionSpace, Kokkos::DefaultHostExecutionSpace>;
+    const std::string chain = "a chain of", matrices = "its matrices, chosen over its chain";
+    EXPECT_NE(explained(2, true).find(chain), std::string::npos);
+    EXPECT_NE(explained(3, true).find(host ? matrices : chain), std::string::npos);
+    ASSERT_EQ(PetscOptionsSetValue(nullptr, "-declib_chains", "never"), PETSC_SUCCESS);
+    EXPECT_NE(explained(2, false).find(matrices), std::string::npos);
+    ASSERT_EQ(PetscOptionsSetValue(nullptr, "-declib_chains", "sometimes"), PETSC_SUCCESS);
+    EXPECT_THROW(explained(2, false), Error);
+    ASSERT_EQ(PetscOptionsClearValue(nullptr, "-declib_chains"), PETSC_SUCCESS);
+}
+
+TEST(Kernels, InverseStarsAreSolvesOfTheGeneratedMatrices)
+{
+    // The inverse of a sparse star is a Krylov solve, not a kernel and not a
+    // graph node: the same inverse as a LinearSolver solve of the star's
+    // composed operator, whose matrix a generated kernel fills.
+    using namespace test::mapped;
+    const Perturbed pm{2, 0.05};
+    for (const bool per : {true, false}) {
+        const auto M = analytic_manifold(2, {per, per, per}, [&](auto& o) {
+            o.map = pm.map();
+            o.jacobian = pm.jacobian();
+        }, {10, 10, 1}, GridMapping::straight_on_primal(), 5);
+        for (const auto& [name, h] : {std::pair<std::string, HodgeOptions>{"galerkin", HodgeOptions(HodgeScheme::Galerkin)},
+                                      {"mgd4", HodgeOptions::mgd(4)}}) {
+            const std::string what = name + (per ? ", periodic" : ", walls");
+            const auto V = M->space(1, Orientation::Straight);
+            const auto S = HodgeStar::create(V, h);
+            const Expr u = Expr::argument(V, "u");
+            const auto C = compiled({(*S)(u)}, {u}, "star");
+            const Form b = test::random_form(S->range());
+            LinearSolverOptions o;
+            o.rtol = 1e-13;
+            o.ksp_type = KSPGMRES;
+            LinearSolver solver(PETSC_COMM_WORLD, o);
+            const long before = ir::generated_assemblies();
+            solver.set_problem(LinearProblem::create(C, b));
+            Form x = V->zeros();
+            (void)solver.solve(x);
+            EXPECT_GE(ir::generated_assemblies() - before, 1) << what;
+            KSPOptions ko;
+            ko.rtol = 1e-13;
+            const Form ref = (*inverse(S, ko))(b);
+            EXPECT_LE(test::diff_max(x, ref), 1e-9 * ref.norm_max()) << what;
+        }
     }
 }
 

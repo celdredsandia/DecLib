@@ -18,10 +18,16 @@
 //                   sets the topology's stencil width to order + 1)
 //   -krylov 0       Krylov solves (CG or GMRES with Jacobi) instead of the
 //                   exact tensor-product solves of the Galerkin star
+//   -compiled 0     also the star as a compiled graph (ComposedOperator, its
+//                   generated kernels) against the star itself: the first
+//                   call, which compiles unless the kernel cache holds the
+//                   kernels, and an application (the fastest of -reps), and
+//                   the largest difference; -sw sets the stencil width
 //   -reps 5         applications per timing
 //
 // PETSc option names ignore case, so the dimension is -dim, not -n.
 // Run with OMP_NUM_THREADS set as wanted; one line of results per run.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -82,7 +88,8 @@ int main(int argc, char** argv)
         const std::string scheme = get_string("-scheme", "galerkin"), variant = get_string("-variant", "mass");
         const bool wavy = get_string("-geom", "rect") == "wavy";
         const bool mf = get_int("-mf", 0) != 0;
-        const int sw = mf ? order + 1 : 1;
+        const bool compiled = get_int("-compiled", 0) != 0;
+        const int sw = get_int("-sw", mf ? order + 1 : compiled ? order / 2 : 1);
         const auto M = n == 1   ? box<1>(N, periodic, wavy, sw)
                        : n == 2 ? box<2>(N, periodic, wavy, sw)
                                 : box<3>(N, periodic, wavy, sw);
@@ -116,22 +123,57 @@ int main(int argc, char** argv)
         for (int r = 0; r < reps; ++r) S->apply(x, y);
         const double t_apply = (MPI_Wtime() - t0) / reps;
 
-        t0 = MPI_Wtime();
-        const auto Si = HodgeStar::create(S->range(), h);
-        const double t_build_inv = MPI_Wtime() - t0;
-        Form z = V->zeros();
-        Si->apply(y, z);
-        t0 = MPI_Wtime();
-        for (int r = 0; r < reps; ++r) Si->apply(y, z);
-        const double t_inv = (MPI_Wtime() - t0) / reps;
+        if (compiled) {
+            const Expr a = Expr::argument(V, "x");
+            ComposedOptions co;
+            co.evaluation = Evaluation::Compiled;
+            const auto G = ComposedOperator::create((*S)(a), {a}, "star", co);
+            PetscRandom rnd;
+            PetscRandomCreate(PETSC_COMM_WORLD, &rnd);
+            VecSetRandom(x.global_vec(), rnd);
+            PetscRandomDestroy(&rnd);
+            Form z = y.copy();
+            const auto fastest = [&](const auto& run) {
+                double t = 1e30;
+                for (int r = 0; r < reps; ++r) {
+                    MPI_Barrier(PETSC_COMM_WORLD);
+                    const double s = MPI_Wtime();
+                    run();
+                    t = std::min(t, MPI_Wtime() - s);
+                }
+                return t;
+            };
+            S->apply(x, y);
+            const double t_star = fastest([&] { S->apply(x, y); });
+            t0 = MPI_Wtime();
+            G->apply(x, z);
+            const double t_first = MPI_Wtime() - t0, t_graph = fastest([&] { G->apply(x, z); });
+            z.axpy(-1, y);
+            const std::string text = G->explain();
+            const auto at = text.find("kernels: ");
+            PetscPrintf(PETSC_COMM_WORLD,
+                        "%s dim=%d N=%d k=%d %s %s: apply %.3f ms, compiled %.3f ms, first call %.1f s, difference %.1e (%s)\n",
+                        S->name().c_str(), n, N, k, wavy ? "wavy" : "rect", periodic ? "periodic" : "walls", 1e3 * t_star,
+                        1e3 * t_graph, t_first, static_cast<double>(z.norm_max()),
+                        text.substr(at, text.find('\n', at) - at).c_str());
+        } else {
+            t0 = MPI_Wtime();
+            const auto Si = HodgeStar::create(S->range(), h);
+            const double t_build_inv = MPI_Wtime() - t0;
+            Form z = V->zeros();
+            Si->apply(y, z);
+            t0 = MPI_Wtime();
+            for (int r = 0; r < reps; ++r) Si->apply(y, z);
+            const double t_inv = (MPI_Wtime() - t0) / reps;
 
-        int size = 1;
-        MPI_Comm_size(PETSC_COMM_WORLD, &size);
-        PetscPrintf(PETSC_COMM_WORLD,
-                    "%s dim=%d N=%d k=%d order=%d %s%s%s ranks=%d dofs=%lld: build %.3f s, apply %.4f s, inverse build %.3f s, "
-                    "inverse apply %.4f s\n",
-                    S->name().c_str(), n, N, k, order, wavy ? "wavy" : "rect", mf ? " mf" : "", krylov ? " krylov" : "", size,
-                    static_cast<long long>(V->global_size()), t_build, t_apply, t_build_inv, t_inv);
+            int size = 1;
+            MPI_Comm_size(PETSC_COMM_WORLD, &size);
+            PetscPrintf(PETSC_COMM_WORLD,
+                        "%s dim=%d N=%d k=%d order=%d %s%s%s ranks=%d dofs=%lld: build %.3f s, apply %.4f s, inverse build %.3f s, "
+                        "inverse apply %.4f s\n",
+                        S->name().c_str(), n, N, k, order, wavy ? "wavy" : "rect", mf ? " mf" : "", krylov ? " krylov" : "", size,
+                        static_cast<long long>(V->global_size()), t_build, t_apply, t_build_inv, t_inv);
+        }
     }
     PetscFinalize();
     return 0;
