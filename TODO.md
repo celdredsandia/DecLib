@@ -252,7 +252,20 @@ and derivative quality derived from them; the stored partials of a
 gather-form adjoint are now read guarded at walls, as its expanded terms
 were. Left for users: statements that read or write natural boundary data
 or exterior values, reductions and tables in the stencil language (the
-internal statements have them).
+internal statements have them). 7b: the sparse Galerkin (Whitney and the
+MGD bases of orders 4 and 6), discrete geometric and metric-averaged stars
+applied forward lower as the rows of their assembled matrices
+(`ir::MatrixStencil`, the metric weights as coefficient fields); the MGD
+wall columns that read natural data come along as entries sent to the
+owners of their rows, read unguarded, and the transposes write the data
+part of the covector gathered over the owned rows and folded over the
+ranks (their columns reach along two axes, which from the far cells of
+the ghosted box leaves the ghost layers), as are those of the adjoints of
+derivative nodes whose terms reach along two axes (the extrusion at
+walls). Still node by node: the boundary stars (`BoundaryHodgeStar`, on
+boundary spaces, which the stencil representation has no fields for),
+and from 7c on the collocation and cross-paired stars, the cross pairings
+and the Krylov inverses.
 
 The three changes that the baseline found and that need no compiler (row
 loops and a factor computed once in `StencilOp`, owned values written

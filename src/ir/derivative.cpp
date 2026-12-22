@@ -490,8 +490,9 @@ namespace {
 // tells which points st writes (-1: st's own field).
 std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward, int wrt, int out, bool outside,
                               const std::function<Ref(const Statement&, const Offset&)>& cot, int guard_field,
-                              GatherLocals* locals = nullptr)
+                              GatherLocals* locals = nullptr, bool* folded = nullptr)
 {
+    if (folded) *folded = false;
     // The terms again, as reads of temporaries (GatherLocals): the value at q, where the covector at q - m reads it.
     struct LocalTerm {
         unsigned stratum; // of the forward statement: the temporary's
@@ -512,6 +513,15 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         Offset m;
     };
     std::map<std::pair<unsigned, int>, std::vector<OwnedExterior>> owned_ext;
+    // The terms of the data part (the cells outside the domain), summed below.
+    struct OutsideTerm {
+        std::pair<unsigned, int> key;
+        Ref raw;
+        int gf;
+        unsigned stratum;
+        Offset m;
+    };
+    std::vector<OutsideTerm> outside_terms;
     for (const auto& st : forward) {
         const int gf = guard_field >= 0 ? guard_field : st.field;
         const bool ext_st = st.region.kind == Region::Kind::Exterior;
@@ -579,14 +589,27 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                 term = p.guard(raw, gf, st.stratum, m);
             Ref& acc = sum.try_emplace({a.stratum, a.component}, -1).first->second;
             acc = acc < 0 ? term : p.add(acc, term);
-            if (outside && !ext_st) {
-                // Outside the domain no point q = p - o is known to be written.
-                const Ref g = p.guard(raw, gf, st.stratum, m);
-                Ref& ao = sum_out.try_emplace({a.stratum, a.component}, -1).first->second;
-                ao = ao < 0 ? g : p.add(ao, g);
-            }
+            if (outside && !ext_st) outside_terms.push_back(OutsideTerm{{a.stratum, a.component}, raw, gf, st.stratum, m});
         }
     }
+    // The data part. Outside the domain no point p + m is known to be written, so every term is guarded. A
+    // cell outside the domain anywhere in the ghosted box reads the forward points p + m: within the ghost
+    // layers when m runs along one axis only (beyond a wall along that axis p + m is in the domain only if the
+    // other coordinates of p are), not in general when it runs along two (the wall columns of a tensor-product
+    // basis): then the terms are gathered over the forward points this rank owns and the copies of each cell
+    // are summed over the ranks afterwards (DataWrite::fold, stag::detail::fold_outside()).
+    bool fold = false;
+    for (const auto& t : outside_terms) {
+        int along = 0;
+        for (int ax = 0; ax < 3; ++ax) along += t.m[static_cast<std::size_t>(ax)] != 0 ? 1 : 0;
+        fold = fold || along > 1;
+    }
+    for (const auto& t : outside_terms) {
+        const Ref g = p.guard(t.raw, t.gf, t.stratum, t.m, fold ? 7u | guard_owned : 7u);
+        Ref& ao = sum_out.try_emplace(t.key, -1).first->second;
+        ao = ao < 0 ? g : p.add(ao, g);
+    }
+    if (folded) *folded = fold;
     // Exterior values read at the point only, by statements that read nothing else beside it: the covector's
     // exterior values everywhere in the ghosted box, where the forward statement writes. Otherwise (the inflow
     // data of a stencil): at the cells outside the domain and in boundary planes, over the forward points the
@@ -678,7 +701,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
 } // namespace
 
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out,
-                                          bool outside, GatherLocals* locals)
+                                          bool outside, GatherLocals* locals, bool* folded)
 {
     if (locals) *locals = GatherLocals{};
     return gather(
@@ -687,7 +710,7 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
             return st.region.kind == Region::Kind::Exterior ? p.read_exterior(cot, st.stratum, st.component, m)
                                                             : p.read(cot, st.stratum, st.component, m);
         },
-        cot, locals);
+        cot, locals, folded);
 }
 
 bool adjoint_fits(const Program& p, const std::vector<Statement>& forward, int wrt)

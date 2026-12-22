@@ -18,6 +18,10 @@ namespace declib {
 class HodgeStar;
 struct HodgeOptions;
 
+namespace ir {
+class MatrixStencil;
+} // namespace ir
+
 namespace detail {
 struct StencilOp;
 struct HighOrderStar;
@@ -824,6 +828,11 @@ private:
     OpPtr cross_x_inv_;    // its Krylov inverse
     std::shared_ptr<const detail::GalerkinBoundary> cross_boundary_; // wall columns of P^T
     mutable OpPtr cross_pairing_;                                    // cross_pairing(), built on first use
+    // The rows of the sparse Galerkin, discrete geometric or metric-averaged
+    // star (its wall columns included) for the stencil representation,
+    // built on the first lowering.
+    mutable std::shared_ptr<const ir::MatrixStencil> rows_;
+    mutable bool rows_tried_ = false;
 };
 
 /**

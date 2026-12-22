@@ -27,6 +27,7 @@
 #include "stag/collocation.hpp"
 #include "stag/discrete_geometric.hpp"
 #include "stag/cross_pairing.hpp"
+#include "ir/matrix.hpp"
 #include "stag/galerkin.hpp"
 #include "stag/tensor_solve.hpp"
 #include "stag/hodge_high_order.hpp"
@@ -1017,11 +1018,31 @@ bool HodgeStar::lower(ir::NodeBuilder& b) const
     // The high-order star applied forward: its tensor-product rows with
     // the per-axis factors as tables (not the assembled star of a mapped
     // geometry). The diagonal star: the sign times the measure ratio (with
-    // the pair weight of a material) of each cell. The other schemes
-    // (Krylov inverses, Galerkin, collocation, cross-paired) stay opaque.
+    // the pair weight of a material) of each cell. The sparse Galerkin,
+    // discrete geometric and metric-averaged stars: the rows of their
+    // matrix, with the weights that vary from cell to cell as hoisted
+    // coefficient fields, and the wall columns that read natural data read
+    // unguarded. Krylov inverses, collocation and cross-paired stars stay
+    // opaque.
     if (cross_mode_ || inverse_) return false;
     if (high_) return high_->lower(b, name());
-    if (!stencil_ || galerkin_ || galerkin_mf_ || collocation_) return false;
+    if (galerkin_ || galerkin_mf_) {
+        if (!rows_tried_) {
+            rows_tried_ = true;
+            Mat A = galerkin_;
+            if (!A) A = cell_scheme_matrix(*domain_, *range_, options_, material_.get(), MATAIJ, true, nullptr,
+                                           natural_walls_);
+            std::vector<ir::MatrixStencil::OutsideEntry> outside;
+            if (boundary_)
+                for (std::size_t e = 0; e < boundary_->vals.size(); ++e)
+                    outside.push_back({boundary_->rows[e], static_cast<int>(boundary_->cols[e]), boundary_->vals[e]});
+            rows_ = ir::MatrixStencil::create(A, range_->dm(), domain_->dm(), domain_->manifold().dimension(),
+                                              "weights of " + name(), outside);
+            if (A != galerkin_) DECLIB_PETSC(MatDestroy(&A));
+        }
+        return rows_ && rows_->lower(b);
+    }
+    if (!stencil_ || collocation_) return false;
     return ir::lower_stencil(b, *stencil_, "measure ratio of " + name());
 }
 

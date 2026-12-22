@@ -4461,7 +4461,8 @@ recomputing a value at each offset it is read at costs more than storing
 it and reading it back (materializing it: :math:`e^u` or a reconstructed
 flux read by d at every neighbour, while :math:`d u` inside a Laplacian
 stays inlined), or at a node that reads one of its values and has no
-lowering (the assembled non-diagonal stars, the TRiSK closures, the
+lowering (the Krylov inverses of the non-diagonal stars, the collocation
+and cross-paired stars, the TRiSK closures, the
 extrusion on mapped grids, ...; the list is in
 :doc:`../developer/stencil-representation`), which still runs node by
 node. A node without a lowering that reads none of the kernel's values

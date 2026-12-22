@@ -581,7 +581,11 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
     for (std::size_t o = 0; o < outs.size(); ++o) {
         if (!dvec[o]) continue;
         // Gather form: every copy of an outside cell holds its full value (no
-        // fold); faces: ghost copies and corners completed (ir::finish_data_part).
+        // fold), or with DataWrite::fold the sum over the owned forward points
+        // (the copies summed here); faces: ghost copies and corners completed
+        // (ir::finish_data_part).
+        if (fields[static_cast<std::size_t>(outs[o].first)].outside_fold)
+            stag::detail::fold_outside(fields[static_cast<std::size_t>(outs[o].first)].dm, dvec[o]);
         finish_data_part(fields[static_cast<std::size_t>(outs[o].first)], *outs[o].second, [&](int f) -> const Form* {
             for (const auto& [g, x] : inputs)
                 if (g == f) return x;

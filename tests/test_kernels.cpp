@@ -14,6 +14,7 @@
 #include <tuple>
 
 #include "operator_contract.hpp"
+#include "mapped_common.hpp"
 
 #include "declib/core/linked_kernels.hpp"
 #include "declib/forms/multi_form.hpp"
@@ -1094,6 +1095,96 @@ TEST(Kernels, HighOrderStarsRunGeneratedKernels)
             MatDestroy(&A);
             MatDestroy(&B);
         }
+}
+
+TEST(Kernels, MetricStarsRunGeneratedKernels)
+{
+    // The sparse Galerkin, discrete geometric, metric-averaged and MGD stars
+    // on mapped 2D grids (periodic and with walls; the MGD stars also from
+    // dual forms, whose wall columns read natural data) as generated
+    // kernels with their weights as coefficient fields, every degree and
+    // orientation; then F(u) = d s1 d u + s0 (u^3) with the metric stars s1
+    // and s0 (no diagonal star on a non-orthogonal grid): its tangent and
+    // adjoint operators compiled, the matrix of its linear part and its
+    // Jacobian assembled by generated kernels.
+    using namespace test::mapped;
+    struct Case {
+        const char* name;
+        HodgeOptions h;
+        bool periodic;
+        int width;
+    };
+    const Case cases[] = {{"galerkin, periodic", HodgeOptions(HodgeScheme::Galerkin), true, 1},
+                          {"discrete geometric, walls", HodgeOptions(HodgeScheme::DiscreteGeometric), false, 1},
+                          {"metric-averaged, walls", HodgeOptions(HodgeScheme::MetricAveraged), false, 1},
+                          {"MGD 4, walls, from dual forms", flipped(HodgeOptions::mgd(4), 2), false, 5}};
+    for (const auto& c : cases) {
+        const int n = 2;
+        const std::array<PetscInt, 3> N{std::max(8, 2 * c.width), std::max(7, 2 * c.width + 1), 1};
+        const Perturbed pm{n, 0.04};
+        const auto M = analytic_manifold(n, {c.periodic, c.periodic, c.periodic}, [&](auto& o) {
+            o.map = pm.map();
+            o.jacobian = pm.jacobian();
+        }, N, GridMapping::straight_on_primal(), c.width);
+        const std::string what = c.name;
+        std::vector<Expr> args, outs;
+        std::vector<Form> forms;
+        for (int k = 0; k <= n; ++k)
+            for (const Orientation o : {Orientation::Straight, Orientation::Twisted}) {
+                const auto V = M->space(k, o);
+                const auto S = HodgeStar::create(V, c.h);
+                if (S->name().find("_inv") != std::string::npos) continue;
+                args.push_back(Expr::argument(V, "a" + std::to_string(args.size())));
+                forms.push_back(argument_form(V, 0.1 * static_cast<Real>(args.size())));
+                outs.push_back((*S)(args.back()));
+            }
+        const auto C = compiled(outs, args, "metric stars");
+        const auto R = per_node(outs, args, "metric stars");
+        std::vector<const Form*> x;
+        for (const auto& f : forms) x.push_back(&f);
+        expect_same(C, R, x, static_cast<int>(ir::lower(*C, false).steps().size()), what);
+        const auto CA = C->adjoint_operator(), RA = R->adjoint_operator();
+        std::vector<Form> cot;
+        for (int i = 0; i < C->num_outputs(); ++i) cot.push_back(test::random_form(C->range(i)));
+        std::vector<const Form*> ax = x;
+        for (const auto& f : cot) ax.push_back(&f);
+        expect_same(CA, RA, ax, static_cast<int>(ir::lower(*CA, false).steps().size()), what + ", adjoint");
+
+        // A graph with the stars of 1-forms and 0-forms from the primal complex.
+        const HodgeOptions hp = c.h.order == 4 ? HodgeOptions::mgd(4) : c.h; // the MGD case: not flipped
+        const auto V0 = M->space(0, Orientation::Straight);
+        const auto d0 = ExteriorDerivative::create(V0);
+        const auto s1 = HodgeStar::create(d0->range(), hp);
+        const auto d1 = ExteriorDerivative::create(s1->range());
+        const auto s0 = HodgeStar::create(V0, hp);
+        ASSERT_EQ(s1->name().find("_inv"), std::string::npos) << what;
+        ASSERT_EQ(s0->name().find("_inv"), std::string::npos) << what;
+        const Expr u = Expr::argument(V0, "u");
+        const Expr L = (*d1)((*s1)((*d0)(u)));
+        const Expr F = L + (*s0)(pointwise::pow(u, 3));
+        const auto CF = compiled({F}, {u}, "metric Laplacian");
+        const auto RF = per_node({F}, {u}, "metric Laplacian");
+        const Form xu = positive_form(V0), vu = test::random_form(V0), wu = test::random_form(F.space());
+        expect_same(CF, RF, {&xu}, static_cast<int>(ir::lower(*CF, false).steps().size()), what + ", F");
+        const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
+            {CF->tangent_operator(), RF->tangent_operator()}, {CF->adjoint_operator(), RF->adjoint_operator()}};
+        const std::vector<std::vector<const Form*>> dargs{{&xu, &vu}, {&xu, &wu}};
+        for (std::size_t i = 0; i < pairs.size(); ++i) {
+            const auto& [Cd, Rd] = pairs[i];
+            const auto st = static_cast<int>(ir::lower(*Cd, false).steps().size());
+            expect_same(Cd, Rd, dargs[i], st, what + (i ? ", F adjoint" : ", F tangent"));
+        }
+        const auto CL = compiled({L}, {u}, "metric Laplacian, linear");
+        const auto RL = per_node({L}, {u}, "metric Laplacian, linear");
+        expect_same_assembly(CL->as_linear(), RL->as_linear(), true, what + ", linear");
+        const long before = ir::generated_assemblies();
+        Mat A = CF->jacobian(xu)->assemble(MATAIJ);
+        EXPECT_EQ(ir::generated_assemblies() - before, 1) << what << ", Jacobian";
+        Mat B = RF->jacobian(xu)->assemble(MATAIJ);
+        expect_same_matrix(A, B, what + ", Jacobian");
+        MatDestroy(&A);
+        MatDestroy(&B);
+    }
 }
 
 TEST(Kernels, MaterialStarsRunGeneratedKernels)

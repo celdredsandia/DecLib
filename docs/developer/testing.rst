@@ -934,7 +934,15 @@ cores, so entries running side by side would share them.
    with every axis layout, and material stars (coefficient on cells or
    vertices, scalar or a diagonal tensor, every average, both series of the
    layered one, reciprocals) on rectilinear grids of every kind, with no
-   opaque step. TRiSK operators (R and W with both weights, Phi, the
+   opaque step. Sparse metric stars
+   (``IR.MetricStarsMatchTheNodeByNodeEvaluation``): the Galerkin (order
+   2), discrete geometric and metric-averaged stars on a perturbed
+   periodic map, a CG2 map with walls and barycentric duals and an annulus
+   in 1D–3D, and the MGD stars of orders 4 and 6 (periodic, bounded and a
+   perturbed bounded map, 1D and 2D), on every degree and orientation in
+   both sparse directions, with no opaque step, and their adjoint graphs
+   with no opaque step (the data parts of the MGD transposes from dual
+   forms at walls, folded over the ranks, included). TRiSK operators (R and W with both weights, Phi, the
    kinetic energy and the mass flux with the combinatorial, metric and
    blended schemes) on periodic, walled and mapped 2D grids with both
    mappings, with no opaque step, and the density-weighted velocity
@@ -1126,7 +1134,13 @@ cores, so entries running side by side would share them.
    in 1D–3D, periodic and bounded (shifted dual in 2D), and
    :math:`\star^{-1} d \star_h d u + u^3` with a high-order
    :math:`\star_h` (Full variant), its tangent and adjoint operators, the matrix of its
-   linear part and its Jacobian. Material stars: every average and its
+   linear part and its Jacobian. Sparse metric stars
+   (``Kernels.MetricStarsRunGeneratedKernels``): the Galerkin, discrete
+   geometric, metric-averaged and MGD (order 4, from dual forms at walls)
+   stars on a perturbed 2D map, periodic and with walls, every degree and
+   orientation with their adjoint graph, and :math:`d \star_1 d u +
+   \star_0 u^3` with the metric stars: its tangent and adjoint operators,
+   the matrix of its linear part and its Jacobian. Material stars: every average and its
    reciprocal on cells and vertices in 2D and 3D, the tangent and adjoint
    operators in both inputs, the Jacobian in the coefficient and the matrix
    in the form. TRiSK operators: R, W, Phi, the kinetic energy and the mass
@@ -1965,9 +1979,10 @@ gradient and Hessian action of a compiled functional, and the limited,
 bounded, mixing-ratio, reference-state and block extrusions, the
 limiters on blocks, the frozen extrusion node, the Lie derivatives
 (also with the adjoint fiber term, and the skew form) and the extrusion at
-walls with exterior values, with their tangents, and the TRiSK PV flux
+walls with exterior values, with their tangents, the TRiSK PV flux
 with WENO edge values and the mass flux ratio with WENO depths, with
-their tangent and adjoint operators).
+their tangent and adjoint operators, and the sparse Galerkin, discrete
+geometric, metric-averaged and MGD stars with their adjoint graph).
 
 ``python/tests/test_differentiability.py`` checks derivative qualities of
 graphs, pointwise maps, functionals, interior products and Lie

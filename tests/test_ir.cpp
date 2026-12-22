@@ -631,6 +631,126 @@ TEST(IR, MaterialStarsMatchTheNodeByNodeEvaluation)
             }
 }
 
+TEST(IR, MetricStarsMatchTheNodeByNodeEvaluation)
+{
+    // The sparse Galerkin (order 2), discrete geometric and metric-averaged
+    // stars on mapped geometries (periodic, bounded with barycentric duals,
+    // an annulus with walls), and the MGD Galerkin stars of orders 4 and 6
+    // (periodic and bounded, rectilinear and mapped), every degree and
+    // orientation, both sparse directions: the rows of their matrices with
+    // the weights as hoisted coefficient fields, no opaque step; and the
+    // adjoint graph (the transposes in gather form), also with no opaque
+    // step. The MGD stars from dual forms at walls read natural data (their
+    // wall columns), and their transposes write the data part of the
+    // covector, gathered over the owned rows with the copies summed (the
+    // columns reach along two axes). The Krylov inverses of the other
+    // direction stay solves.
+    using namespace test::mapped;
+    struct Case {
+        const char* name;
+        std::function<std::shared_ptr<const DiscreteManifold>(int)> make;
+    };
+    const Case cases[] = {
+        {"analytic perturbed periodic",
+         [](int n) {
+             const Perturbed pm{n, 0.06};
+             return analytic_manifold(n, {true, true, true}, [&](auto& o) {
+                 o.map = pm.map();
+                 o.jacobian = pm.jacobian();
+             });
+         }},
+        {"CG2 perturbed bounded barycentric",
+         [](int n) {
+             const Perturbed pm{n, 0.06};
+             return polynomial_manifold(n, {false, true, false}, pm.map(), [&](auto& o) {
+                 o.degree = 2;
+                 o.dual_placement = DualPlacement::Barycentric;
+             });
+         }},
+        {"analytic annulus",
+         [](int n) {
+             if (n == 1)
+                 return analytic_manifold(1, {false, false, false}, [&](auto& o) {
+                     o.map = per_point(1, [](const Real* xi, Real* x) { x[0] = xi[0] + 0.1 * xi[0] * xi[0]; }, 1);
+                 });
+             return analytic_manifold(n, {false, false, false}, [&](auto& o) {
+                 annulus(n, o);
+                 o.map = polar(n);
+             });
+         }},
+    };
+    // The stars of every degree and orientation in one graph, then its adjoint.
+    auto check = [&](const std::shared_ptr<const DiscreteManifold>& M, int n, const HodgeOptions& h,
+                     const std::string& what) {
+        std::vector<Expr> args, outs;
+        std::vector<Form> forms;
+        for (int k = 0; k <= n; ++k)
+            for (const Orientation o : orientations) {
+                const auto V = M->space(k, o);
+                const auto S = HodgeStar::create(V, h);
+                if (S->name().find("_inv") != std::string::npos) continue;
+                args.push_back(Expr::argument(V, "a" + std::to_string(args.size())));
+                forms.push_back(argument_form(V, 0.1 * static_cast<Real>(args.size())));
+                outs.push_back((*S)(args.back()));
+            }
+        ASSERT_FALSE(outs.empty()) << what;
+        const auto G = ComposedOperator::create(outs, args, "metric stars");
+        std::vector<const Form*> x;
+        for (const auto& f : forms) x.push_back(&f);
+        expect_equivalent(G, x, 0, what);
+        // The adjoint graph: arguments x then the cotangents (one per output).
+        const auto A = G->adjoint_operator();
+        std::vector<Form> cot;
+        for (int i = 0; i < G->num_outputs(); ++i) cot.push_back(test::random_form(G->range(i)));
+        std::vector<const Form*> ax = x;
+        for (const auto& f : cot) ax.push_back(&f);
+        expect_equivalent(A, ax, 0, what + ", adjoint");
+    };
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& c : cases) {
+            const auto M = c.make(n);
+            for (const HodgeScheme scheme :
+                 {HodgeScheme::Galerkin, HodgeScheme::DiscreteGeometric, HodgeScheme::MetricAveraged})
+                for (const bool flip : {false, true}) {
+                    HodgeOptions h(scheme);
+                    if (flip) h = flipped(h, n);
+                    check(M, n, h,
+                          std::to_string(n) + "D, " + c.name + ", " +
+                              (scheme == HodgeScheme::Galerkin            ? "galerkin"
+                               : scheme == HodgeScheme::DiscreteGeometric ? "discrete geometric"
+                                                                          : "metric-averaged") +
+                              (flip ? ", flipped" : ""));
+                }
+        }
+    // MGD: stencil width p + 2 (p = order - 1), enough cells per rank on 4 ranks.
+    for (int n = 1; n <= 2; ++n)
+        for (const int order : {4, 6})
+            for (const int geometry : {0, 1, 2}) {
+                const int w = order + 1;
+                const std::array<PetscInt, 3> N{n == 1 ? 4 * w : 2 * w, 2 * w + 1, 2 * w};
+                const bool per = geometry == 0;
+                std::shared_ptr<const DiscreteManifold> M;
+                if (geometry < 2) {
+                    M = test::make_box_manifold(n, N, {1.3, 0.8, 1.1}, {per, per, per},
+                                                GridMapping::straight_on_primal(), w);
+                } else {
+                    const Perturbed pm{n, 0.04};
+                    M = analytic_manifold(n, {false, false, false}, [&](auto& o) {
+                        o.map = pm.map();
+                        o.jacobian = pm.jacobian();
+                    }, N, GridMapping::straight_on_primal(), w);
+                }
+                for (const bool flip : {false, true}) {
+                    HodgeOptions h = HodgeOptions::mgd(order);
+                    if (flip) h = flipped(h, n);
+                    check(M, n, h,
+                          std::to_string(n) + "D, MGD " + std::to_string(order) + ", " +
+                              (geometry == 0 ? "periodic" : geometry == 1 ? "bounded" : "perturbed bounded") +
+                              (flip ? ", flipped" : ""));
+                }
+            }
+}
+
 TEST(IR, TriskOperatorsMatchTheNodeByNodeEvaluation)
 {
     // R, W, Phi (each weight scheme), the kinetic energy and the mass flux
@@ -1941,4 +2061,5 @@ TEST(IR, GuardsAndStopGradientsPrintAndEvaluate)
     DMRestoreLocalVector(dm, &yl);
     EXPECT_LE(err, 1e-14);
 }
+
 

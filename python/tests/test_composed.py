@@ -260,6 +260,37 @@ def test_compiled_high_order_and_material_stars():
     assert "node by node" not in text and "tables" in text, text
 
 
+def test_compiled_metric_stars():
+    # The sparse Galerkin, discrete geometric, metric-averaged and MGD stars
+    # (from primal and, for MGD, dual 1-forms at walls, whose wall columns
+    # read natural data) are lowered as the rows of their matrices: compiled,
+    # no node runs node by node, and the values and the adjoints match.
+    topo = dl.StagTopology((10, 11), boundary=dl.Boundary.GHOSTED, stencil_width=5)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    S1 = M.space(1, dl.Orientation.STRAIGHT)
+    T1 = M.space(1, dl.Orientation.TWISTED)
+    opts = [dl.HodgeOptions.galerkin(), dl.HodgeOptions.discrete_geometric(),
+            dl.HodgeOptions.metric_averaged(), dl.HodgeOptions.mgd(4)]
+    x, y = dl.Expr.argument(S1, "x"), dl.Expr.argument(T1, "y")
+    dual = dl.HodgeOptions.mgd(4)
+    dual.sparse_from = (dl.Complex.DUAL,) * 4
+    outs = [dl.HodgeStar(S1, h)(x) for h in opts] + [dl.HodgeStar(T1, dual)(y)]
+    Cm = dl.ComposedOperator(outs, [x, y], "compiled", evaluation="compiled")
+    R = dl.ComposedOperator(outs, [x, y], "pernode", evaluation="pernode")
+    xf, yf = random_form(S1, 10), random_form(T1, 11)
+    a, b = Cm(xf, yf), R(xf, yf)
+    for i in range(len(outs)):
+        assert max_diff(a[i], b[i]) < 1e-12 * (1 + b[i].norm("max"))
+    text = Cm.explain()
+    assert "node by node" not in text, text
+    Ca, Ra = Cm.adjoint_operator(), R.adjoint_operator()
+    ws = [random_form(Cm.ranges[i], 20 + i) for i in range(len(outs))]
+    a, b = Ca(xf, yf, *ws), Ra(xf, yf, *ws)
+    for i in range(2):
+        assert max_diff(a[i], b[i]) < 1e-12 * (1 + b[i].norm("max"))
+    assert "node by node" not in Ca.explain(), Ca.explain()
+
+
 def test_compiled_trisk_operators():
     # The TRiSK operators R, W, Phi, the kinetic energy, the mass flux and
     # F / rho_bar are lowered on a periodic grid: compiled, no node runs node

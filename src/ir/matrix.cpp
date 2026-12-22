@@ -66,6 +66,7 @@ using RowKey = std::pair<unsigned, int>;
 struct Entry {
     Key key;
     Scalar v;
+    bool data = false; // the column is a cell outside the domain (natural data)
 };
 struct OwnedRow {
     Position at;
@@ -79,6 +80,12 @@ struct MatrixStencil::Built {
 };
 
 std::shared_ptr<const MatrixStencil> MatrixStencil::create(Mat A, DM row_dm, DM col_dm, int dim, std::string what)
+{
+    return create(A, row_dm, col_dm, dim, std::move(what), {});
+}
+
+std::shared_ptr<const MatrixStencil> MatrixStencil::create(Mat A, DM row_dm, DM col_dm, int dim, std::string what,
+                                                           const std::vector<OutsideEntry>& outside)
 {
     namespace sd = stag::detail;
     MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(A));
@@ -108,6 +115,7 @@ std::shared_ptr<const MatrixStencil> MatrixStencil::create(Mat A, DM row_dm, DM 
     // The owned rows: their positions and entries (column positions and weights).
     Built built;
     std::vector<OwnedRow>& owned = built.owned;
+    std::unordered_map<PetscInt, std::size_t> row_of; // owned row by its global index
     bool fits = true;
     Mat B = nullptr;
     DECLIB_PETSC(MatConvert(A, MATAIJ, MAT_INITIAL_MATRIX, &B));
@@ -169,8 +177,87 @@ std::shared_ptr<const MatrixStencil> MatrixStencil::create(Mat A, DM row_dm, DM 
                                 Entry{Key{bp.stratum, bp.component, off[0], off[1], off[2]}, vals[t]});
                         }
                         DECLIB_PETSC(MatRestoreRow(B, g, &ncols, &cols, &vals));
+                        row_of[g] = owned.size();
                         owned.push_back(std::move(row));
                     }
+        }
+    }
+
+    // The entries of natural-data columns, sent to the owners of their rows
+    // with the columns' positions (unwrapped there along periodic axes).
+    int size = 1;
+    MPI_Comm_size(comm, &size);
+    int any = outside.empty() ? 0 : 1;
+    MPI_Allreduce(MPI_IN_PLACE, &any, 1, MPI_INT, MPI_MAX, comm);
+    if (any) {
+        const PetscInt* ranges = nullptr;
+        DECLIB_PETSC(MatGetOwnershipRanges(B, &ranges));
+        std::vector<std::vector<long long>> send(static_cast<std::size_t>(size));
+        std::vector<std::vector<double>> sendw(static_cast<std::size_t>(size));
+        for (const OutsideEntry& e : outside) {
+            if (e.weight == Scalar(0)) continue;
+            const Position q = position_of(cl, cslots, e.column);
+            if (q.component < 0 || e.row < ranges[0] || e.row >= ranges[size]) {
+                fits = false;
+                continue;
+            }
+            const auto owner =
+                static_cast<std::size_t>(std::upper_bound(ranges, ranges + size + 1, e.row) - ranges - 1);
+            send[owner].insert(send[owner].end(), {static_cast<long long>(e.row), static_cast<long long>(q.stratum),
+                                                   q.component, q.e[0], q.e[1], q.e[2]});
+            sendw[owner].push_back(static_cast<double>(e.weight));
+        }
+        std::vector<int> scount(static_cast<std::size_t>(size)), rcount(static_cast<std::size_t>(size));
+        for (int r = 0; r < size; ++r) scount[static_cast<std::size_t>(r)] = static_cast<int>(sendw[static_cast<std::size_t>(r)].size());
+        MPI_Alltoall(scount.data(), 1, MPI_INT, rcount.data(), 1, MPI_INT, comm);
+        std::vector<int> sd6(static_cast<std::size_t>(size)), rd6(static_cast<std::size_t>(size)),
+            sc6(static_cast<std::size_t>(size)), rc6(static_cast<std::size_t>(size)), sd1(static_cast<std::size_t>(size)),
+            rd1(static_cast<std::size_t>(size));
+        std::vector<long long> sbuf;
+        std::vector<double> swbuf;
+        int rtotal = 0;
+        for (int r = 0; r < size; ++r) {
+            const auto ri = static_cast<std::size_t>(r);
+            sd1[ri] = static_cast<int>(swbuf.size());
+            sd6[ri] = static_cast<int>(sbuf.size());
+            sc6[ri] = 6 * scount[ri];
+            sbuf.insert(sbuf.end(), send[ri].begin(), send[ri].end());
+            swbuf.insert(swbuf.end(), sendw[ri].begin(), sendw[ri].end());
+            rd1[ri] = rtotal;
+            rd6[ri] = 6 * rtotal;
+            rc6[ri] = 6 * rcount[ri];
+            rtotal += rcount[ri];
+        }
+        std::vector<long long> rbuf(static_cast<std::size_t>(6 * rtotal));
+        std::vector<double> rwbuf(static_cast<std::size_t>(rtotal));
+        MPI_Alltoallv(sbuf.data(), sc6.data(), sd6.data(), MPI_LONG_LONG, rbuf.data(), rc6.data(), rd6.data(),
+                      MPI_LONG_LONG, comm);
+        MPI_Alltoallv(swbuf.data(), scount.data(), sd1.data(), MPI_DOUBLE, rwbuf.data(), rcount.data(), rd1.data(),
+                      MPI_DOUBLE, comm);
+        PetscInt N[3] = {1, 1, 1};
+        DMBoundaryType bt[3] = {DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE};
+        DECLIB_PETSC(DMStagGetGlobalSizes(col_dm, &N[0], &N[1], &N[2]));
+        DECLIB_PETSC(DMStagGetBoundaryTypes(col_dm, &bt[0], &bt[1], &bt[2]));
+        for (int t = 0; t < rtotal; ++t) {
+            const long long* v = &rbuf[static_cast<std::size_t>(6 * t)];
+            const auto it = row_of.find(static_cast<PetscInt>(v[0]));
+            if (it == row_of.end()) {
+                fits = false;
+                continue;
+            }
+            OwnedRow& row = owned[it->second];
+            int off[3] = {0, 0, 0};
+            for (int a = 0; a < 3; ++a) {
+                off[a] = static_cast<int>(v[3 + a]) - row.at.e[a];
+                if (a < dim && bt[a] == DM_BOUNDARY_PERIODIC) {
+                    const int n = static_cast<int>(N[a]);
+                    while (2 * off[a] > n) off[a] -= n;
+                    while (2 * off[a] < -n) off[a] += n;
+                }
+                if (std::abs(off[a]) > sw) fits = false;
+            }
+            row.entries.push_back(Entry{Key{static_cast<unsigned>(v[1]), static_cast<int>(v[2]), off[0], off[1], off[2]},
+                                        static_cast<Scalar>(rwbuf[static_cast<std::size_t>(t)]), true});
         }
     }
     DECLIB_PETSC(MatDestroy(&B));
@@ -237,7 +324,7 @@ std::shared_ptr<const MatrixStencil> MatrixStencil::build(Built& built, DM row_d
             for (const auto& e : r.entries) {
                 const auto& [s, c, o0, o1, o2] = e.key;
                 mine.insert(mine.end(), {static_cast<int>(r.at.stratum), r.at.component, static_cast<int>(s), c,
-                                         o0, o1, o2});
+                                         o0, o1, o2, e.data ? 1 : 0});
             }
         int size = 0;
         MPI_Comm_size(comm, &size);
@@ -248,9 +335,10 @@ std::shared_ptr<const MatrixStencil> MatrixStencil::build(Built& built, DM row_d
             displs[static_cast<std::size_t>(r)] = displs[static_cast<std::size_t>(r - 1)] + counts[static_cast<std::size_t>(r - 1)];
         std::vector<int> every(static_cast<std::size_t>(displs.back() + counts.back()));
         MPI_Allgatherv(mine.data(), n, MPI_INT, every.data(), counts.data(), displs.data(), MPI_INT, comm);
-        for (std::size_t t = 0; t + 7 <= every.size(); t += 7)
-            terms[RowKey{static_cast<unsigned>(every[t]), every[t + 1]}].emplace(
-                Key{static_cast<unsigned>(every[t + 2]), every[t + 3], every[t + 4], every[t + 5], every[t + 6]}, 0);
+        for (std::size_t t = 0; t + 8 <= every.size(); t += 8)
+            terms[RowKey{static_cast<unsigned>(every[t]), every[t + 1]}][Key{static_cast<unsigned>(every[t + 2]),
+                                                                             every[t + 3], every[t + 4], every[t + 5],
+                                                                             every[t + 6]}] |= every[t + 7];
     }
     // Every row kind of the row DM has a row (without terms it writes zero).
     for (unsigned axes = 0; axes < (1u << dim); ++axes) {
@@ -309,10 +397,10 @@ std::shared_ptr<const MatrixStencil> MatrixStencil::build(Built& built, DM row_d
         Row row;
         row.stratum = rk.first;
         row.component = rk.second;
-        for (const auto& [k, unused] : ks) {
-            (void)unused;
+        for (const auto& [k, data] : ks) {
             const std::size_t t = index.at({rk, k});
             Term term;
+            term.data = data != 0;
             term.stratum = std::get<0>(k);
             term.component = std::get<1>(k);
             term.offset = Offset{std::get<2>(k), std::get<3>(k), std::get<4>(k)};
@@ -407,7 +495,7 @@ Ref MatrixStencil::sum(Program& p, const Row& r, int guard_field, const std::fun
     Ref acc = -1;
     for (const auto& t : r.terms) {
         Ref e = p.multiply(weight(p, r, t), value(t));
-        if (t.offset != Offset{0, 0, 0}) e = p.guard(e, guard_field, t.stratum, t.offset);
+        if (t.offset != Offset{0, 0, 0} && !t.data) e = p.guard(e, guard_field, t.stratum, t.offset);
         acc = acc < 0 ? e : p.add(acc, e);
     }
     return acc;

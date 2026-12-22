@@ -3311,8 +3311,15 @@ public:
         if (transpose_) {
             if (!chained()) {
                 gl = ir::GatherLocals{};
+                bool folded = false;
                 st = ir::adjoint_statements(p, fb.statements(), xs, v, b.output(),
-                                            outside || node_reads_data(*node_, s_), &gl);
+                                            outside || node_reads_data(*node_, s_), &gl, &folded);
+                if (folded) {
+                    // The data part gathered over the owned forward points: the copies summed after the step.
+                    ir::DataWrite w;
+                    w.fold = true;
+                    b.set_data_write(std::move(w));
+                }
             }
             for (const auto& r : red) {
                 if (r.op == ir::Reduce::Component) {
