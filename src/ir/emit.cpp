@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <type_traits>
@@ -263,6 +264,24 @@ public:
 
     [[nodiscard]] std::string code() const { return code_.str(); }
 
+    // Entries of the tables in `fixed` (by table: one row of its width) are
+    // the row's constants instead of reads (the interior box of a statement,
+    // where the wall tables hold their interior values).
+    void fix_tables(const std::map<int, std::vector<Scalar>>* fixed) { fixed_ = fixed; }
+    // The tables read so far, with the shift of the index of each read.
+    [[nodiscard]] const std::set<std::pair<int, int>>& table_reads() const { return table_reads_; }
+    // Deep in the domain: every point the body reads is inside it, so the
+    // conditions of the walls hold and loads need no clamping; the body
+    // records instead how far from each wall the point must be
+    // (wall_distance()): i >= low[a] and i <= N[a] - high[a].
+    void deep_interior() { deep_ = true; }
+    struct WallDistance {
+        std::array<int, 3> low{-(1 << 30), -(1 << 30), -(1 << 30)}, high{-(1 << 30), -(1 << 30), -(1 << 30)};
+        bool any = false;          // some condition was dropped
+        bool owned_guard = false;  // a guard of ownership was read (kept: deep_interior() does not apply)
+    };
+    [[nodiscard]] const WallDistance& wall_distance() const { return wall_; }
+
 private:
     using Key = std::tuple<Ref, int, int, int>;
     using Path = std::vector<std::pair<int, int>>; // (select, branch) from the outside in
@@ -307,6 +326,12 @@ private:
             break;
         case Op::Read: {
             const Access& a = p_.accesses()[static_cast<std::size_t>(n.index)];
+            if (const int u = a.exterior ? -1 : p_.uniform_scalar(a.field, a.stratum, a.component); u >= 0) {
+                // A uniform coefficient: its run-time scalar (G.4).
+                it.kind = Kind::Literal;
+                it.name = "s" + std::to_string(u);
+                break;
+            }
             Offset t;
             for (std::size_t ax = 0; ax < 3; ++ax) t[ax] = shift[ax] + a.offset[ax];
             if (auto m = inlined_.find(a.field); m != inlined_.end() && !a.exterior && buffers_) {
@@ -348,7 +373,17 @@ private:
             child(n.a, shift, false);
             child(n.b, shift, false);
             break;
-        case Op::Table: break;
+        case Op::Table: {
+            const TableAccess& a = p_.table_accesses()[static_cast<std::size_t>(n.index)];
+            const auto ax = static_cast<std::size_t>(p_.tables()[static_cast<std::size_t>(a.table)].axis);
+            table_reads_.insert({a.table, a.shift + shift[ax]});
+            if (fixed_)
+                if (auto f = fixed_->find(a.table); f != fixed_->end()) {
+                    it.kind = Kind::Literal;
+                    it.name = literal(f->second[static_cast<std::size_t>(a.slot)]);
+                }
+            break;
+        }
         case Op::Pack:
             for (int q = 0; q < n.count; ++q) child(n.list[q], shift, false);
             break;
@@ -461,7 +496,20 @@ private:
             case Op::Multiply: e = name_of(0) + " * " + name_of(1); break;
             case Op::Divide: e = name_of(0) + " / " + name_of(1); break;
             case Op::Function: e = function_code(n.index, name_of(0)); break;
-            case Op::Power: e = "Kokkos::pow(" + name_of(0) + ", " + literal(n.value) + ")"; break;
+            case Op::Power: {
+                // Small whole exponents as products (libm's pow costs as much as
+                // an exp; a few products differ from it by round-off only).
+                const std::string x = name_of(0);
+                const Scalar q = n.value;
+                if (q == std::floor(q) && std::abs(q) >= 2 && std::abs(q) <= 4) {
+                    std::string m = x;
+                    for (int r = 1; r < static_cast<int>(std::abs(q)); ++r) m += " * " + x;
+                    e = q > 0 ? m : "Scalar(1) / (" + m + ")";
+                } else {
+                    e = "Kokkos::pow(" + x + ", " + literal(q) + ")";
+                }
+                break;
+            }
             case Op::Binary: e = binary_code(n.index, name_of(0), name_of(1)); break;
             case Op::Table: {
                 static const char* idx[3] = {"i", "j", "k"};
@@ -492,7 +540,7 @@ private:
                      : off < 0 ? " - " + std::to_string(-off)
                                : "") +
                     " - " + f + ".g0[" + std::to_string(ax) + "])";
-            if (clamp && ax < p_.dimension() &&
+            if (clamp && !deep_ && ax < p_.dimension() &&
                 !l_.periodic[static_cast<std::size_t>(a.field)][static_cast<std::size_t>(ax)])
                 c[ax] = "Kokkos::min(Kokkos::max(" + c[ax] + ", 0), " + f + ".gn[" + std::to_string(ax) + "] - 1)";
         }
@@ -514,6 +562,7 @@ private:
         std::string g;
         auto add = [&](const std::string& c) { g += (g.empty() ? "" : " && ") + c; };
         if (axes & guard_owned) {
+            wall_.owned_guard = true;
             // Owned by the rank: in its element range [o.lo, o.lo + o.n) of the statement's output (the grids of
             // one topology share it), or in the plane at the high wall of a stratum that does not extend along
             // the axis, which the last rank owns.
@@ -542,14 +591,24 @@ private:
             const std::string pos = std::string(idx[ax]) + (off > 0   ? " + " + std::to_string(off)
                                                             : off < 0 ? " - " + std::to_string(-off)
                                                                       : "");
-            if (anywhere_ || off < 0) add(pos + " >= 0");
-            if (anywhere_ || off - reader > -hi)
-                add(pos + " <= a.N[" + std::to_string(ax) + "]" + (hi ? " - 1" : ""));
+            const bool low = anywhere_ || off < 0, high = anywhere_ || off - reader > -hi;
+            if (deep_) {
+                if (low) wall_.low[ua] = std::max(wall_.low[ua], -off);
+                if (high) wall_.high[ua] = std::max(wall_.high[ua], off + hi);
+                wall_.any = wall_.any || low || high;
+                continue;
+            }
+            if (low) add(pos + " >= 0");
+            if (high) add(pos + " <= a.N[" + std::to_string(ax) + "]" + (hi ? " - 1" : ""));
         }
         return g;
     }
 
     const Program& p_;
+    const std::map<int, std::vector<Scalar>>* fixed_ = nullptr;
+    std::set<std::pair<int, int>> table_reads_;
+    bool deep_ = false;
+    mutable WallDistance wall_;
     const Layouts& l_;
     const Values& inlined_;
     unsigned reader_;
@@ -910,7 +969,13 @@ void write_partials_kernel(std::ostringstream& src, const Program& p, const Layo
     std::function<void(Ref)> walk = [&](Ref r) {
         if (!seen.insert(r).second) return;
         const Node& n = p.node(r);
-        if (n.op == Op::Read) fields.insert(p.accesses()[static_cast<std::size_t>(n.index)].field);
+        if (n.op == Op::Read) {
+            const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
+            if (const int u = a.exterior ? -1 : p.uniform_scalar(a.field, a.stratum, a.component); u >= 0)
+                scalars.insert(u);
+            else
+                fields.insert(a.field);
+        }
         if (n.op == Op::Scalar) scalars.insert(n.index);
         for (Ref c : operands(n))
             if (c >= 0) walk(c);
@@ -976,12 +1041,52 @@ void write_partials_kernel(std::ostringstream& src, const Program& p, const Layo
 // `slot_of[field]`, in loops over the boxes a.box[0], a.box[1], ...; the
 // values of `buffered` fields (inlined ones) computed into rolling buffers
 // on host backends. Returns whether a loop uses a buffer.
+// The interior row of each table that has one: the row of the longest run
+// of equal rows, when its entries are small integers (the classes of the
+// wall faces, unit weights away from walls). Compiled into the interior box
+// of a statement as constants (region splitting, G.6), so they must not
+// depend on the resolution: tables of measures or weights of nonuniform
+// axes keep their reads.
+std::map<int, std::vector<Scalar>> interior_rows(const Program& p)
+{
+    std::map<int, std::vector<Scalar>> rows;
+    for (std::size_t t = 0; t < p.tables().size(); ++t) {
+        const Table& T = p.tables()[t];
+        if (T.matrix || T.count < 1 || T.width < 1) continue;
+        const auto w = static_cast<std::size_t>(T.width);
+        auto same = [&](int a, int b) {
+            return std::equal(T.values.begin() + static_cast<long>(a * w), T.values.begin() + static_cast<long>((a + 1) * w),
+                              T.values.begin() + static_cast<long>(b * w));
+        };
+        int best = 0, best_len = 0;
+        for (int a = 0; a < T.count;) {
+            int b = a + 1;
+            while (b < T.count && same(a, b)) ++b;
+            if (b - a > best_len) {
+                best = a;
+                best_len = b - a;
+            }
+            a = b;
+        }
+        bool small = true;
+        for (std::size_t q = 0; q < w; ++q) {
+            const Scalar v = T.values[static_cast<std::size_t>(best) * w + q];
+            small = small && std::abs(v) <= Scalar(1 << 20) && std::floor(v) == v;
+        }
+        if (small)
+            rows.emplace(static_cast<int>(t), std::vector<Scalar>(T.values.begin() + static_cast<long>(best * w),
+                                                                 T.values.begin() + static_cast<long>((best + 1) * w)));
+    }
+    return rows;
+}
+
 bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, const std::string& fn,
                   const std::string& comment, const std::vector<const Statement*>& statements,
                   const std::vector<Ref>& roots, const std::map<int, int>& slot_of, const Values& inlined,
-                  const std::set<int>& buffered)
+                  const std::set<int>& buffered, bool* runs = nullptr)
 {
     bool used_buffers = false;
+    const std::map<int, std::vector<Scalar>> rows = interior_rows(p);
     constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
     const int dim = p.dimension();
     // Fields and scalars read.
@@ -994,6 +1099,8 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
             const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
             if (auto m = inlined.find(a.field); m != inlined.end() && !a.exterior)
                 walk(m->second.at({a.stratum, a.component}));
+            else if (const int u = a.exterior ? -1 : p.uniform_scalar(a.field, a.stratum, a.component); u >= 0)
+                scalars.insert(u);
             else
                 fields.insert(a.field);
         }
@@ -1130,6 +1237,61 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
             bool uniform = true;
             for (int m = 1; m < 8; ++m) uniform = uniform && ol.dofs[m] == ol.dofs[0];
             src << "            const int nreg = lo0 + ni > o.lo[0] + o.n[0] ? ni - 1 : ni;\n";
+            // Region splitting (G.6): where every wall table the statement
+            // reads holds its interior row, a second body with those rows as
+            // constants, without the selects on the wall classes. The box is
+            // found at launch (the runs depend on the resolution, the code
+            // does not).
+            std::map<int, std::vector<Scalar>> fixed;
+            for (const auto& [tb, off] : row.table_reads())
+                if (auto r = rows.find(tb); r != rows.end()) fixed.emplace(tb, r->second);
+            // Deep in the domain the conditions of the walls hold too (and
+            // loads need no clamping), unless the statement reads guards of
+            // ownership.
+            auto make_inner = [&](bool deep) {
+                auto b = std::make_unique<Body>(p, l, inlined, st.stratum, "                    ");
+                if (!fixed.empty()) b->fix_tables(&fixed);
+                if (deep) b->deep_interior();
+                return b;
+            };
+            std::unique_ptr<Body> inner = make_inner(true);
+            std::string vi = inner->value(roots[t], Offset{0, 0, 0});
+            if (inner->wall_distance().owned_guard) {
+                inner = make_inner(false);
+                vi = inner->value(roots[t], Offset{0, 0, 0});
+            }
+            const Body::WallDistance wd = inner->wall_distance();
+            const bool split = !fixed.empty() || wd.any;
+            if (!split) fixed.clear();
+            if (split) {
+                if (runs && !fixed.empty()) *runs = true;
+                src << "            int I0lo = -(1 << 30), I0hi = 1 << 30, I1lo = -(1 << 30), I1hi = 1 << 30, I2lo = "
+                       "-(1 << 30), I2hi = 1 << 30;\n";
+                for (int ax = 0; ax < dim && wd.any; ++ax) {
+                    const auto ua = static_cast<std::size_t>(ax);
+                    const std::string a = std::to_string(ax);
+                    if (wd.low[ua] > -(1 << 30))
+                        src << "            I" << a << "lo = Kokkos::max(I" << a << "lo, " << wd.low[ua]
+                            << "); // conditions of the walls\n";
+                    if (wd.high[ua] > -(1 << 30))
+                        src << "            I" << a << "hi = Kokkos::min(I" << a << "hi, a.N[" << a << "] - (" << wd.high[ua]
+                            << ") + 1);\n";
+                }
+                for (const auto& [tb, off] : row.table_reads()) {
+                    if (!fixed.count(tb)) continue;
+                    const std::string ax = std::to_string(p.tables()[static_cast<std::size_t>(tb)].axis);
+                    const std::vector<Scalar>& r = fixed.at(tb);
+                    src << "            { // interior run of T" << tb << ", read at shift " << off << "\n";
+                    src << "                const Scalar R[" << r.size() << "] = {";
+                    for (std::size_t q = 0; q < r.size(); ++q) src << (q ? ", " : "") << literal(r[q]);
+                    src << "};\n";
+                    src << "                int rl = 0, rh = 0;\n";
+                    src << "                declib_run(T" << tb << ", R, rl, rh);\n";
+                    src << "                I" << ax << "lo = Kokkos::max(I" << ax << "lo, rl - (" << off << ")); I" << ax
+                        << "hi = Kokkos::min(I" << ax << "hi, rh - (" << off << "));\n";
+                    src << "            }\n";
+                }
+            }
             // Tiles of rows (a.tile[0] rows along the second axis times
             // a.tile[1] planes along the third), one per parallel iteration.
             src << "            const int tj = a.tile[0] > 0 ? a.tile[0] : 1, tk = a.tile[1] > 0 ? a.tile[1] : 1;\n";
@@ -1147,15 +1309,35 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
             else
                 src << "                const int ys = o.dofs[m];\n";
             src << "                Scalar* const yr = o.y + declib_element(o, lo0, j, k) + OS[m];\n";
-            src << "                for (int i = lo0; i < lo0 + nreg; ++i) {\n";
-            src << row.code();
-            src << "                    yr[(i - lo0) * ys] = " << v << ";\n";
-            src << "                }\n";
-            src << "                if (nreg < ni) {\n";
-            src << "                    const int i = lo0 + nreg;\n";
-            src << row.code();
-            src << "                    o.y[declib_element(o, i, j, k) + OS[m | 1u]] = " << v << ";\n";
-            src << "                }\n";
+            if (!split) {
+                src << "                for (int i = lo0; i < lo0 + nreg; ++i) {\n";
+                src << row.code();
+                src << "                    yr[(i - lo0) * ys] = " << v << ";\n";
+                src << "                }\n";
+                src << "                if (nreg < ni) {\n";
+                src << "                    const int i = lo0 + nreg;\n";
+                src << row.code();
+                src << "                    o.y[declib_element(o, i, j, k) + OS[m | 1u]] = " << v << ";\n";
+                src << "                }\n";
+            } else {
+                src << "                auto general = [&](const int i) -> Scalar {\n";
+                src << row.code();
+                src << "                    return " << v << ";\n";
+                src << "                };\n";
+                src << "                int a0 = lo0 + nreg, a1 = lo0 + nreg;\n";
+                src << "                if (j >= I1lo && j < I1hi && k >= I2lo && k < I2hi) {\n";
+                src << "                    a0 = Kokkos::max(lo0, Kokkos::min(I0lo, lo0 + nreg));\n";
+                src << "                    a1 = Kokkos::max(a0, Kokkos::min(I0hi, lo0 + nreg));\n";
+                src << "                }\n";
+                src << "                for (int i = lo0; i < a0; ++i) yr[(i - lo0) * ys] = general(i);\n";
+                src << "                for (int i = a0; i < a1; ++i) { // interior box\n";
+                src << inner->code();
+                src << "                    yr[(i - lo0) * ys] = " << vi << ";\n";
+                src << "                }\n";
+                src << "                for (int i = a1; i < lo0 + nreg; ++i) yr[(i - lo0) * ys] = general(i);\n";
+                src << "                if (nreg < ni) o.y[declib_element(o, lo0 + nreg, j, k) + OS[m | 1u]] = general(lo0 + "
+                       "nreg);\n";
+            }
             src << "                }\n";
             src << "            });\n";
         } else {
@@ -1186,7 +1368,13 @@ void write_fill_kernel(std::ostringstream& src, const Program& p, const Layouts&
     std::function<void(Ref)> walk = [&](Ref r) {
         if (!seen.insert(r).second) return;
         const Node& n = p.node(r);
-        if (n.op == Op::Read) fields.insert(p.accesses()[static_cast<std::size_t>(n.index)].field);
+        if (n.op == Op::Read) {
+            const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
+            if (const int u = a.exterior ? -1 : p.uniform_scalar(a.field, a.stratum, a.component); u >= 0)
+                scalars.insert(u);
+            else
+                fields.insert(a.field);
+        }
         if (n.op == Op::Scalar) scalars.insert(n.index);
         for (Ref c : operands(n))
             if (c >= 0) walk(c);
@@ -1252,7 +1440,13 @@ void write_reduce_kernel(std::ostringstream& src, const Program& p, const Layout
     std::function<void(Ref)> walk = [&](Ref r) {
         if (!seen.insert(r).second) return;
         const Node& n = p.node(r);
-        if (n.op == Op::Read) fields.insert(p.accesses()[static_cast<std::size_t>(n.index)].field);
+        if (n.op == Op::Read) {
+            const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
+            if (const int u = a.exterior ? -1 : p.uniform_scalar(a.field, a.stratum, a.component); u >= 0)
+                scalars.insert(u);
+            else
+                fields.insert(a.field);
+        }
         if (n.op == Op::Scalar) scalars.insert(n.index);
         for (Ref c : operands(n))
             if (c >= 0) walk(c);
@@ -1393,7 +1587,7 @@ Emitted emit(const Program& p, EmitPart part)
     // that need them get (the text, and the cached kernels, of the others
     // stays as it was).
     std::ostringstream ksrc;
-    bool buffers = false;
+    bool buffers = false, runs = false;
     // A step's temporaries (Step::locals), inlined, and its statements in terms of them.
     auto add_locals = [](const Step& st, Values& inlined) {
         if (st.stored) return; // read from storage
@@ -1431,7 +1625,7 @@ Emitted emit(const Program& p, EmitPart part)
         e.kernels.push_back("declib_step_" + std::to_string(si));
         buffers = write_kernel(ksrc, p, l, e.kernels.back(),
                                "node " + std::to_string(s.node) + " (" + s.name + "): " + p.field(s.output).name, sts,
-                               roots, {{s.output, 0}}, inlined, std::set<int>(b.begin(), b.end())) ||
+                               roots, {{s.output, 0}}, inlined, std::set<int>(b.begin(), b.end()), &runs) ||
                   buffers;
     }
     // One kernel per group: the inlined values recomputed (or buffered), the written ones stored.
@@ -1466,7 +1660,7 @@ Emitted emit(const Program& p, EmitPart part)
         }
         e.kernels.push_back("declib_group_" + std::to_string(g));
         buffers = write_kernel(ksrc, p, l, e.kernels.back(), comment, sts, roots, slot_of, inlined,
-                               std::set<int>(G.buffered.begin(), G.buffered.end())) ||
+                               std::set<int>(G.buffered.begin(), G.buffered.end()), &runs) ||
                   buffers;
     }
     if (buffers)
@@ -1477,6 +1671,25 @@ Emitted emit(const Program& p, EmitPart part)
                "    auto& v = b[static_cast<std::size_t>(which)];\n"
                "    if (static_cast<long>(v.size()) < n) v.resize(static_cast<std::size_t>(n));\n"
                "    return v.data();\n}\n";
+    if (runs)
+        // The longest run of rows of a table equal to `row`, [lo, hi) (all
+        // indices for a periodic table that holds it everywhere).
+        src << "\nstatic void declib_run(const DeclibTable& t, const Scalar* row, int& lo, int& hi)\n{\n"
+               "    auto eq = [&](int i) {\n"
+               "        for (int q = 0; q < t.width; ++q)\n"
+               "            if (t.v[i * t.width + q] != row[q]) return false;\n"
+               "        return true;\n"
+               "    };\n"
+               "    lo = 0;\n    hi = 0;\n"
+               "    for (int a = 0; a < t.count;) {\n"
+               "        if (!eq(a)) {\n            ++a;\n            continue;\n        }\n"
+               "        int b = a + 1;\n"
+               "        while (b < t.count && eq(b)) ++b;\n"
+               "        if (b - a > hi - lo) {\n            lo = a;\n            hi = b;\n        }\n"
+               "        a = b;\n"
+               "    }\n"
+               "    if (t.periodic && lo == 0 && hi == t.count) {\n        lo = -(1 << 30);\n        hi = 1 << 30;\n    }\n"
+               "}\n";
     src << ksrc.str();
     // One reduce kernel per compiled step with reductions over cells.
     e.reduces.assign(p.steps().size(), false);

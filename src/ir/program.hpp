@@ -461,6 +461,17 @@ public:
     [[nodiscard]] const std::vector<Scalar>& scalars() const noexcept { return scalars_; }
     // The scalars of exterior_flag(): (scalar index, field).
     [[nodiscard]] const std::vector<std::pair<int, int>>& exterior_flags() const noexcept { return exterior_flags_; }
+    // Coefficients that hold one value on every point of a stratum and
+    // component (cell measures on uniform grids): their reads are run-time
+    // scalar `scalar` instead, so kernels load nothing per point and divide
+    // by them once (compile() finds them; the launches refresh the value when
+    // the coefficient changes). Keys (field, stratum, component).
+    using UniformKey = std::tuple<int, unsigned, int>;
+    void set_uniform(int field, unsigned stratum, int component, int scalar);
+    void set_scalar(int scalar, Scalar value) { scalars_.at(static_cast<std::size_t>(scalar)) = value; }
+    // The scalar of a uniform coefficient, -1 if it is not one.
+    [[nodiscard]] int uniform_scalar(int field, unsigned stratum, int component) const;
+    [[nodiscard]] const std::map<UniformKey, int>& uniforms() const noexcept { return uniforms_; }
     [[nodiscard]] const std::vector<GuardSpec>& guards() const noexcept { return guards_; }
     [[nodiscard]] const std::vector<Table>& tables() const noexcept { return tables_; }
     [[nodiscard]] const std::vector<TableAccess>& table_accesses() const noexcept { return table_accesses_; }
@@ -538,6 +549,7 @@ private:
     std::map<GuardSpec, int> guard_index_;
     std::vector<Scalar> scalars_;
     std::vector<std::pair<int, int>> exterior_flags_;
+    std::map<UniformKey, int> uniforms_;
     std::vector<Table> tables_;
     std::vector<TableAccess> table_accesses_;
     std::map<TableAccess, int> table_access_index_;

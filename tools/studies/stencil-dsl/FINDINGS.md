@@ -760,3 +760,40 @@ All 41 operator rows of `benchmarks/derivative_benchmark` were timed on
   derivatives and stay node by node; the transposes of weighted blocks in
   the frozen node, the mixing ratio's adjoints in its nonlinear inputs and
   the limiters' transposes still run node by node.
+
+## Interior boxes, uniform coefficients, loop nests (step 6d)
+
+All 41 operator rows of `benchmarks/derivative_benchmark` were timed on
+6c and on 6d (`results-step6d.txt`; one thread, N = 128).
+
+- **The walls cost was branches and conditions, not arithmetic.** The
+  extrusion at walls chooses each face's scheme by a branch on a class
+  table and zeroes reads beyond the wall; in the interior both are
+  constant. A second body for the interior box, with the tables' interior
+  rows compiled in and the conditions and clamped loads dropped, takes the
+  WENO5-Z interior product with walls from 1.21 to 0.65 ms (1.9 to 1.15
+  times its periodic row) and its tangent from 4.9 to 2.7 ms. The MC row
+  gains less (1.16 -> 1.01 ms): its own branches are data-dependent.
+- **Uniform coefficients were per-point loads and divisions.** The
+  extrusion divides by the cell measures at every sample; on a uniform
+  grid they are one number per stratum. Read as run-time scalars, they are
+  loaded and divided once: the fourth-order centered extrusion 0.44 ->
+  0.086 ms, second order 0.076 -> 0.029, WENO5-Z 0.64 -> 0.56, the
+  diagonal star 0.026 -> 0.019. The code names the scalar, not its value,
+  so one kernel still serves every resolution.
+- **pow(x, 3) cost as much as exp(x).** Small whole powers as products
+  took the Laplacian plus u^3 + e^u u from 0.28 to 0.097 ms (it had been
+  slower than its own tangent) and the skew Lie derivative from 0.28 to
+  0.076 ms.
+- **One loop nest without buffers does not pay.** Running all owned
+  statements of a kernel in one nest (as kernels with buffers do) was
+  within a few percent of one nest per statement on one and four threads:
+  without values to share, the statements of different strata only share
+  cache lines, which the per-statement nests already reuse. Not adopted.
+- **Tiling across kernels is what the buffers do.** Within the ghost
+  layers a chain is fused and its values buffered (6b); a chain that
+  materializes because its reach passes the ghosts would need ghost layers
+  as deep as the chain to be tiled. Left as a sequence of kernels.
+- **Block assembly no longer lags.** The generated Jacobian assembly of
+  the block WENO5-Z interior product takes 161 ms against 179 ms node by
+  node (5c measured 1.25 times slower).

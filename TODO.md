@@ -235,9 +235,14 @@ the forward nodes' reductions. Left: at walls with three ghost layers the
 WENO-Z5 adjoint in the density stays node by node (its exterior parts keep
 their expanded expressions), and the items of 5d above; the mass-flux
 ratio adjoint is slower compiled (2.6 ms) than the node's own (1.4 ms),
-its six stored partials per face cost more than they save. Still to do in
-step 6: tiling across kernels, shared loop nests for kernels without
-buffers and hoisted coefficient structure (6d).
+its six stored partials per face cost more than they save. 6d, which
+completes step 6: statements at walls run a second body on their interior
+box (wall tables as constants, no conditions), coefficients uniform on a
+stratum (measures on uniform grids) are run-time scalars, and small whole
+powers are products (WENO5-Z with walls 1.15 times its periodic time,
+was 1.9; centered4 extrusion 0.44 -> 0.09 ms). One loop nest per kernel
+without buffers and tiling across kernels were measured or reasoned out
+and not done (see the plan's 6d entry).
 
 The three changes that the baseline found and that need no compiler (row
 loops and a factor computed once in `StencilOp`, owned values written

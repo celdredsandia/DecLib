@@ -809,6 +809,35 @@ Progress (section M):
   in the density (three ghosts), the frozen node's weighted-block
   transposes, mixing ratios' adjoints in their nonlinear inputs, the
   limiters' transposes (node by node; candidates for stored partials).
+- 6d, which completes step 6: region splitting (G.6) and coefficient
+  structure (G.4), and the loop-structure and tiling questions measured.
+  On host backends a statement that reads wall tables or conditions of
+  the walls gets a second body for its interior box (`write_kernel`,
+  `interior_rows`, `Body::fix_tables`, `Body::deep_interior`): the
+  tables' interior rows (the row of the longest run, when its entries are
+  small whole numbers, so the code does not depend on the resolution) as
+  constants, no conditions, no clamped loads; the box is found at launch
+  (`declib_run`, `Body::wall_distance()`); statements with guards of
+  ownership keep their conditions. Coefficients with one value per stratum
+  and component (measures on uniform grids) are run-time scalars
+  (`Program::set_uniform()`, found by `ir::compile`, set again when the
+  coefficient's PETSc state changes, a launch refuses one no longer
+  uniform). `pow(x, q)` with whole 2 <= |q| <= 4 is emitted as products.
+  Tests: `Kernels.WallStatementsSplitOffAnInteriorBox`,
+  `Kernels.UniformCoefficientsBecomeRunTimeScalars`. Measured
+  (`results-step6d.txt`, FINDINGS): WENO5-Z with walls 1.21 -> 0.65 ms
+  (1.15 times periodic, was 1.9), centered4 0.44 -> 0.086 ms, WENO5-Z
+  0.64 -> 0.56 ms, Laplacian + u^3 + e^u u 0.28 -> 0.097 ms. Decided by
+  measurement: one loop nest for the owned statements of a kernel without
+  buffers (G.7) ran within a few percent of one nest per statement on one
+  and four threads, so it is not done; tiling across kernels (G.8) is
+  what the buffers of 6b do within the ghost layers, and a chain that
+  materializes past them would need ghost layers as deep as the chain, so
+  it stays a sequence of kernels; the block Jacobian assembly is faster
+  generated than node by node now (161 against 179 ms), so it needs no
+  column-wise assembly. Step 6 is complete; left from it in `TODO.md`:
+  the mass-flux ratio adjoint (stored partials slower than the node's
+  own), the adjoints and transposes listed under 6c.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.
