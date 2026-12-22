@@ -139,6 +139,14 @@ struct KernelBuild {
     std::string flags;
     std::string libs;
     bool available = true; // false when Kokkos is a static library (kernels could not share it)
+    // The instruction set of this host when the flags ask for it (contain
+    // "native", e.g. -march=native): a digest of the macros the compiler
+    // predefines with these flags. Empty otherwise, where the code does not
+    // depend on the CPU. Part of the cache keys, so a kernel built for one
+    // CPU is never loaded on another.
+    std::string target;
+    // compiler, flags and target: what decides the code built from a source.
+    std::string identity() const;
 };
 KernelBuild kernel_build();
 

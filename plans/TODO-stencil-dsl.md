@@ -1741,6 +1741,14 @@ section A that need no compiler (N.14).
      H.7.
    - *Compiled is the default.* `explain()` of every GEMINA-DEC model
      shows no node-by-node step.
+   - *The regular CI runs compiled.* Every pull request's CI runs the
+     test suites with compiled evaluation (`-DDECLIB_TEST_KERNELS=compiled`)
+     instead of node by node, affordable with the CI kernel cache (each
+     job restores the kernels of its last run and saves what its tests
+     loaded): only the kernels a change touches compile. The weekly
+     compiled run then stays as the cold-cache check (every kernel
+     compiled from nothing), or is folded into the regular one if the
+     cache makes it redundant. Asked for by Chris (2026-12-21).
    The audit writes a report (what was checked, what passed, what is
    left with the reason) and closes the plan: records the conclusions,
    moves anything left to `TODO.md`, marks this file finished at the top

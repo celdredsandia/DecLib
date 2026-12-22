@@ -2826,3 +2826,21 @@ TEST(Kernels, FunctionalDerivativesRunCompiledOperators)
             EXPECT_LT(test::diff_max(hc, hr), tol * (1 + hr.norm_max())) << what << ", Hessian action";
         }
 }
+
+TEST(Kernels, NativeFlagsKeyTheCacheByTheHostCpu)
+{
+    // Without "native" in the flags the generated code does not depend on
+    // the CPU, so a cached kernel serves any host (a CI cache, a shared file
+    // system) and the build has no target.
+    const ir::KernelBuild plain = ir::kernel_build();
+    if (plain.flags.find("native") != std::string::npos) GTEST_SKIP() << "DECLIB_KERNEL_FLAGS asks for native code";
+    EXPECT_TRUE(plain.target.empty());
+    EXPECT_EQ(plain.identity(), plain.compiler + " " + plain.flags);
+    // With -march=native the identity (and so every cache key) carries the
+    // host's instruction set, the same on every call.
+    ScopedEnv flags("DECLIB_KERNEL_FLAGS", plain.flags + " -march=native");
+    const ir::KernelBuild native = ir::kernel_build();
+    EXPECT_EQ(native.target.rfind("native target ", 0), 0u) << native.target;
+    EXPECT_EQ(ir::kernel_build().target, native.target);
+    EXPECT_NE(native.identity(), plain.compiler + " " + native.flags);
+}
