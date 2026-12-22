@@ -38,6 +38,7 @@
 #include "declib/operators/pairing.hpp"
 #include "declib/operators/pointwise.hpp"
 #include "declib/operators/composed.hpp"
+#include "declib/operators/stencil.hpp"
 #include "declib/operators/composed_functional.hpp"
 #include "declib/operators/checks.hpp"
 #include "declib/operators/derivative_quality.hpp"

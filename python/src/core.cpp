@@ -228,6 +228,11 @@ struct PyMaterialStar {
     std::shared_ptr<const MaterialHodgeStar> p;
 };
 
+struct PyStencilOp {
+    std::shared_ptr<const StencilOperator> p;
+    std::vector<std::shared_ptr<Form>> coefficients;
+};
+
 struct PyLie {
     std::shared_ptr<const LieDerivative> p;
     std::shared_ptr<Form> X;
@@ -1816,6 +1821,119 @@ PYBIND11_MODULE(_core, m)
             return PyExpr{(*S.p)({c.e, x.e})};
         })
         .def("name", [](const PyMaterialStar& S) { return S.p->name(); });
+    // StencilOperator: the definition is a Python callable of a Stencil, run when the operator is created and
+    // each time a graph that holds it is lowered (under the GIL).
+    py::class_<StencilValue>(m, "StencilValue")
+        .def("__add__", [](const StencilValue& a, const StencilValue& b) { return a + b; })
+        .def("__add__", [](const StencilValue& a, Scalar c) { return a + c; })
+        .def("__radd__", [](const StencilValue& a, Scalar c) { return c + a; })
+        .def("__sub__", [](const StencilValue& a, const StencilValue& b) { return a - b; })
+        .def("__sub__", [](const StencilValue& a, Scalar c) { return a - c; })
+        .def("__rsub__", [](const StencilValue& a, Scalar c) { return c - a; })
+        .def("__mul__", [](const StencilValue& a, const StencilValue& b) { return a * b; })
+        .def("__mul__", [](const StencilValue& a, Scalar c) { return a * c; })
+        .def("__rmul__", [](const StencilValue& a, Scalar c) { return c * a; })
+        .def("__truediv__", [](const StencilValue& a, const StencilValue& b) { return a / b; })
+        .def("__truediv__", [](const StencilValue& a, Scalar c) { return a / c; })
+        .def("__rtruediv__", [](const StencilValue& a, Scalar c) { return c / a; })
+        .def("__neg__", [](const StencilValue& a) { return -a; })
+        .def("__pow__", [](const StencilValue& a, const StencilValue& b) { return stencil_math::pow(a, b); })
+        .def("__pow__", [](const StencilValue& a, Scalar c) { return stencil_math::pow(a, c); })
+        .def("__abs__", [](const StencilValue& a) { return stencil_math::abs(a); });
+    m.def("stencil_function", [](const std::string& f, const StencilValue& a) {
+        static const std::map<std::string, PointwiseFunction> fs = {
+            {"exp", PointwiseFunction::Exp},   {"log", PointwiseFunction::Log},   {"sqrt", PointwiseFunction::Sqrt},
+            {"sin", PointwiseFunction::Sin},   {"cos", PointwiseFunction::Cos},   {"tan", PointwiseFunction::Tan},
+            {"tanh", PointwiseFunction::Tanh}, {"abs", PointwiseFunction::Abs},   {"sign", PointwiseFunction::Sign},
+            {"step", PointwiseFunction::Step}, {"atan", PointwiseFunction::Atan}, {"sinh", PointwiseFunction::Sinh},
+            {"cosh", PointwiseFunction::Cosh}};
+        const auto it = fs.find(f);
+        if (it == fs.end()) throw py::value_error("unknown stencil function " + f);
+        return stencil_math::function_of(it->second, a);
+    });
+    m.def("stencil_min", [](const StencilValue& a, const StencilValue& b) { return stencil_math::min(a, b); });
+    m.def("stencil_max", [](const StencilValue& a, const StencilValue& b) { return stencil_math::max(a, b); });
+    m.def("stencil_select", [](const StencilValue& c, const StencilValue& a, const StencilValue& b) {
+        return stencil_math::select(c, a, b);
+    });
+    py::class_<Stencil>(m, "Stencil")
+        .def("dimension", &Stencil::dimension)
+        .def("num_inputs", &Stencil::num_inputs)
+        .def("num_coefficients", &Stencil::num_coefficients)
+        .def("strata", &Stencil::strata)
+        .def("range_strata", &Stencil::range_strata)
+        .def("coefficient_strata", &Stencil::coefficient_strata)
+        .def("components", &Stencil::components)
+        .def("range_components", &Stencil::range_components)
+        .def("read", &Stencil::read)
+        .def("coefficient", &Stencil::coefficient)
+        .def("constant", &Stencil::constant)
+        .def("assign", &Stencil::assign);
+    m.def("stencil_operator", [](const std::vector<PySpace>& inputs, const PySpace& range, py::function definition,
+                                 const std::string& name, const std::vector<PyForm>& coefficients,
+                                 const std::string& evaluation) {
+        std::vector<SpacePtr> in;
+        for (const auto& s : inputs) in.push_back(s.p);
+        std::vector<std::shared_ptr<const Form>> cs;
+        std::vector<std::shared_ptr<Form>> keep_cs;
+        for (const auto& c : coefficients) {
+            cs.push_back(c.p);
+            keep_cs.push_back(c.p);
+        }
+        // The callable is released under the GIL, wherever the operator dies.
+        std::shared_ptr<py::function> f(new py::function(std::move(definition)), [](py::function* g) {
+            py::gil_scoped_acquire gil;
+            delete g;
+        });
+        auto def = [f](Stencil& s) {
+            py::gil_scoped_acquire gil;
+            (*f)(py::cast(&s, py::return_value_policy::reference));
+        };
+        return PyStencilOp{StencilOperator::create(std::move(in), range.p, def, name, std::move(cs),
+                                                   composed_options(evaluation)),
+                           std::move(keep_cs)};
+    });
+    py::class_<PyStencilOp>(m, "StencilOperator")
+        .def("apply", [](const PyStencilOp& S, const std::vector<PyForm>& x, PyForm& y) {
+            std::vector<const Form*> xs;
+            for (const auto& f : x) xs.push_back(f.p.get());
+            S.p->apply(xs, *y.p);
+        })
+        .def("derivative", [](const PyStencilOp& S, int s, const std::vector<PyForm>& x) {
+            std::vector<const Form*> xs;
+            std::vector<std::shared_ptr<Form>> hold;
+            for (const auto& f : x) {
+                xs.push_back(f.p.get());
+                hold.push_back(f.p);
+            }
+            return keep(S.p->derivative(s, xs), hold);
+        })
+        .def("apply_second_derivative", [](const PyStencilOp& S, int s, int t, const std::vector<PyForm>& x,
+                                           const PyForm& v, const PyForm& u, PyForm& y) {
+            std::vector<const Form*> xs;
+            for (const auto& f : x) xs.push_back(f.p.get());
+            S.p->apply_second_derivative(s, t, xs, *v.p, *u.p, *y.p);
+        })
+        .def("apply_second_derivative_transpose", [](const PyStencilOp& S, int s, int t, const std::vector<PyForm>& x,
+                                                     const PyForm& v, const PyForm& w, PyForm& z) {
+            std::vector<const Form*> xs;
+            for (const auto& f : x) xs.push_back(f.p.get());
+            S.p->apply_second_derivative_transpose(s, t, xs, *v.p, *w.p, *z.p);
+        })
+        .def("is_linear_in", [](const PyStencilOp& S, int s) { return S.p->is_linear_in(s); })
+        .def("is_linear", [](const PyStencilOp& S) { return S.p->is_linear(); })
+        .def("is_affine", [](const PyStencilOp& S) { return S.p->is_affine(); })
+        .def("depends_on", [](const PyStencilOp& S, int s) { return S.p->depends_on(s); })
+        .def("has_exact_derivative", [](const PyStencilOp& S, int s) { return S.p->has_exact_derivative(s); })
+        .def("evaluation", [](const PyStencilOp& S) {
+            return std::string(S.p->evaluation() == Evaluation::Compiled ? "compiled" : "pernode");
+        })
+        .def("node", [](const PyStencilOp& S, const std::vector<PyExpr>& x) {
+            std::vector<Expr> es;
+            for (const auto& e : x) es.push_back(e.e);
+            return PyExpr{(*S.p)(es)};
+        })
+        .def("name", [](const PyStencilOp& S) { return S.p->name(); });
     m.def("apply_essential", [](const PySpace& s, const py::object& A, PyForm& x, PyForm& b) {
         apply_essential(*s.p, as_mat(A), *x.p, *b.p);
     });

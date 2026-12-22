@@ -36,7 +36,9 @@ Each layer depends only on the layers below it.
      - :cpp:class:`declib::LinearOperator`, :cpp:class:`declib::BilinearOperator`,
        :cpp:class:`declib::NonlinearOperator`, :cpp:class:`declib::Functional`,
        the concrete DEC operators, :cpp:class:`declib::ComposedOperator`
-       (graphs of :cpp:class:`declib::Expr` nodes over all of them) and
+       (graphs of :cpp:class:`declib::Expr` nodes over all of them),
+       :cpp:class:`declib::StencilOperator` (operators written as statements
+       of the stencil representation, their derivatives derived) and
        block operators (:cpp:class:`declib::MultiOperator`)
    * - Forms
      - :cpp:struct:`declib::FormType`, :cpp:class:`declib::Bundle`,

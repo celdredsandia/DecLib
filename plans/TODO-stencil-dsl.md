@@ -838,6 +838,38 @@ Progress (section M):
   column-wise assembly. Step 6 is complete; left from it in `TODO.md`:
   the mass-flux ratio adjoint (stored partials slower than the node's
   own), the adjoints and transposes listed under 6c.
+- Step 7 runs as four pull requests (Chris, 2026-12-22): 7a
+  `StencilOperator`; 7b the low-order metric stars as rows (Galerkin,
+  discrete geometric, metric-averaged, boundary stars); 7c the high-order
+  stars and pairings (MGD, collocation with its Chebyshev sweeps,
+  cross-paired stars, cross pairings, the Krylov inverse through
+  `LinearSolver`); 7d GEMINA-DEC's host-loop nodes, in GEMINA-DEC pull
+  requests.
+- 7a: `StencilOperator` (`include/declib/operators/stencil.hpp`) in C++
+  and Python (`declib.stencil`, the decorator `dl.stencil_operator`). The
+  Python form settled differently from the sketch of section J: a
+  definition receives a `Stencil` and writes statements with
+  `read(input, stratum, offset, component)`, `coefficient(...)`,
+  `constant()` and `assign(stratum, value, component)`, its values
+  `StencilValue`s with arithmetic, built-in functions, `min`, `max` and
+  `select`; it is the internal `lower()` of a `NaryOperator`, replayed on
+  each lowering (Python under the GIL). Reads are guarded (zero beyond a
+  wall, also on a stratum with one plane fewer than the one assigned).
+  The operator's own graph (a node that forwards to it, so that the graph
+  does not hold it) gives the action, compiled or by the host evaluator
+  (`ir::evaluate()`) when its graphs evaluate per node, never back
+  through `apply()`; its `tangent_operator()`/`adjoint_operator()` in one
+  input give `derivative()` (matrix-free both ways, assembled by
+  `GeneratedJacobian` when compiled), and their tangents and adjoints the
+  second derivatives. Linearity per input and together, dependence and
+  piecewise inputs come from a degree analysis of the statements. Found
+  on the way: the stored partials of a gather-form adjoint (6c) were read
+  unguarded at walls where the expanded terms are guarded, which refused
+  the 2D adjoint of a stencil whose partials reach two cells at walls;
+  they are guarded the same way now. Tests: `StencilOperator.*`,
+  `Contract.StencilOperatorNode`, `test_stencil_operator.py`. Not in the
+  user language yet: natural data and exterior values, reductions,
+  tables and the loop node.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

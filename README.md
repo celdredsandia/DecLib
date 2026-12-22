@@ -322,6 +322,14 @@ Implemented and tested on CPU (OpenMP backend):
   assembled by a generated kernel that writes the values of a fixed COO
   pattern, and refilled in place (about 12x faster than the products of
   the node matrices on a 2D Laplacian plus pointwise terms).
+- Stencil operators (`StencilOperator`, Python `dl.stencil_operator`):
+  operators written as statements on the grid (values of the inputs and of
+  coefficient forms at nearby elements, arithmetic, built-in functions,
+  selects), with the action (generated kernel or host evaluator), the
+  derivatives in each input with matrix-free transposes and generated
+  assembly, the second derivatives, linearity and derivative quality all
+  derived from the statements; they are nodes of composed operators and
+  fuse with the nodes around them.
 - Composed functionals (`ScalarExpr`, `ComposedFunctional`): scalar nodes
   (`pair`, `inner`, `integral`, `sum_of`, `max_of`, `min_of`, scalar
   arithmetic and functions) over composed operators, with gradients by

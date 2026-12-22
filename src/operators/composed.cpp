@@ -3870,6 +3870,13 @@ Expr combination_with_data(std::vector<Scalar> a, std::vector<Expr> terms)
     return (*std::make_shared<const DataSum>(V, std::move(a)))(terms);
 }
 
+bool runs_compiled(const ComposedOperator& op)
+{
+    const auto& g = op.impl();
+    ensure_compiled(g);
+    return g.compiled && g.compiled->origin != ir::Origin::Fallback;
+}
+
 } // namespace detail
 
 // Data that depend on the leaves: they enter where a node injects the

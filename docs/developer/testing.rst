@@ -1221,6 +1221,22 @@ cores, so entries running side by side would share them.
    ``-DDECLIB_TEST_KERNELS=compiled`` to run the suites with the default
    instead, as the weekly CI run does (`Continuous integration`_). The
    examples run with the default.
+``test_stencil_operator.cpp``
+   ``StencilOperator``: d written as statements against
+   ``ExteriorDerivative`` (action, assembly, contract of the derivative) on
+   0-forms in 1D–3D and 1-forms in 2D, periodic and bounded with every
+   layout, by the host evaluator and by generated kernels; reads beyond a
+   wall are zero (with natural data on the form) and wrap on periodic axes;
+   a nonlinear operator of two inputs and a coefficient, generated kernels
+   against the host evaluator for the action, both derivatives and their
+   transposes and every second derivative, a changed coefficient followed;
+   the nonlinear contract (Taylor tests, second derivatives) of its graphs
+   in each input; linearity, affinity, dependence and piecewise inputs read
+   off the statements, and the active-branch Jacobian of an upwind flux in
+   its velocity; the operator inside a composed graph with d, compiled
+   against node by node (value, Jacobian, transpose); refusals.
+   ``test_contract.cpp`` (``Contract.StencilOperatorNode``) holds the
+   contract of its derivatives on every degree, orientation and mapping.
 ``test_graph_derivatives.cpp``
    Derivative graphs: the composed operators of ``tangent`` and ``adjoint``
    against ``apply_jacobian`` and ``apply_jacobian_transpose`` for every node
@@ -2085,6 +2101,14 @@ through the Python interface.
 ``material_mass`` against the material star, their derivatives against the
 contract and in graphs, and tensor coefficients and refusals through the
 Python interface.
+
+``python/tests/test_stencil_operator.py`` checks ``StencilOperator`` and
+the decorator ``stencil_operator`` from Python: d as a stencil against
+``ExteriorDerivative`` (host and compiled), a nonlinear operator with a
+coefficient (derivatives against the contract, adjoint and second
+derivatives in a graph, the node's second derivatives against their
+transposes), selects and piecewise inputs, refusals, and an exception of
+the definition passed through.
 
 ``python/tests/test_post.py`` covers :mod:`declib.post`. It writes files
 with the compiled extension and reads them back with h5py in 1D–3D, on both

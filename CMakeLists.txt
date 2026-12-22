@@ -127,6 +127,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/nonlinear_operator.cpp
     src/operators/pairing.cpp
     src/operators/proxy.cpp
+    src/operators/stencil.cpp
     src/operators/pointwise.cpp
     src/operators/checks.cpp
     src/operators/composed.cpp

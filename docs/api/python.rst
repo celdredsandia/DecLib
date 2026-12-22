@@ -27,6 +27,7 @@ Package
    pointwise
    valuewise
    composed
+   stencil
    solvers
    io
    post

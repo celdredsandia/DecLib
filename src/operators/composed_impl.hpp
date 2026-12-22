@@ -53,6 +53,11 @@ struct ExprNode {
 // inputs into y, as the node-by-node evaluation of a ComposedOperator does.
 void apply_node(const ExprNode& n, const std::vector<const Form*>& x, Form& y);
 
+// Whether op evaluates through generated kernels: Evaluation::Compiled and
+// its kernels built (compiles them at the first call; collective on the
+// communicator of its output space).
+bool runs_compiled(const ComposedOperator& op);
+
 } // namespace detail
 
 struct ComposedOperator::Impl {

@@ -60,6 +60,7 @@ nitpick_ignore = [
     ("cpp:identifier", "declib"),
     ("cpp:identifier", "declib::pointwise"),
     ("cpp:identifier", "declib::scalar"),
+    ("cpp:identifier", "declib::stencil_math"),
     ("cpp:identifier", "declib::valuewise"),
     ("cpp:identifier", "std"),
     ("cpp:identifier", "std::size_t"),
