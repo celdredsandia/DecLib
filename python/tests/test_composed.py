@@ -119,9 +119,10 @@ def test_compiled_evaluation():
 
 
 def test_compiled_schedule():
-    # The cost model materializes exp(u), which d reads at every neighbour;
-    # schedule= overrides it (here inlining the chain that holds it), and
-    # every schedule gives the node-by-node values.
+    # The cost model buffers exp(u), which d reads at every neighbour (host
+    # backends; device backends materialize it); schedule= overrides it (here
+    # inlining the chain that holds it, or materializing or buffering a
+    # value), and every schedule gives the node-by-node values.
     M = manifold(2, 6, stencil_width=2)
     V0 = M.space(0, dl.Orientation.STRAIGHT)
     d0 = dl.ExteriorDerivative(V0)
@@ -137,13 +138,16 @@ def test_compiled_schedule():
     x = positive_form(V0, 5)
     ref = dl.ComposedOperator(out, [u], "pernode", evaluation="pernode")(x)
     auto = dl.ComposedOperator(out, [u], "auto", evaluation="compiled")
-    assert "costs more than materializing" in auto.explain(), auto.explain()
+    ea = auto.explain()
+    assert "buffered t" in ea or "costs more than materializing" in ea, ea
     inl = dl.ComposedOperator(out, [u], "inline", evaluation="compiled",
                               schedule={e: "inline", de: "inline", sde: "inline", dsde: "inline"})
     assert "groups: 1\n" in inl.explain(), inl.explain()
     mat = dl.ComposedOperator(out, [u], "materialize", evaluation="compiled", schedule=[(sde, "materialize")])
     assert "materialized by ComposedOptions::schedule" in mat.explain(), mat.explain()
-    for G in (auto, inl, mat):
+    buf = dl.ComposedOperator(out, [u], "buffer", evaluation="compiled", schedule={sde: "buffer"})
+    assert "groups: 1\n" in buf.explain(), buf.explain()
+    for G in (auto, inl, mat, buf):
         assert max_diff(G(x), ref) < 1e-12 * (1 + ref.norm("max"))
     with pytest.raises(ValueError):
         dl.ComposedOperator(out, [u], evaluation="compiled", schedule={e: "fast"})

@@ -41,6 +41,10 @@ struct Group {
     // By inlined field: the cost model's account of it (what one point of it
     // costs, how many times the group computes it per point).
     std::map<int, std::string> notes;
+    // Inlined fields computed into rolling buffers (Schedule::Buffer): members
+    // and temporaries of the steps (Step::locals), each once per point and
+    // loop nest that reads it, with the notes of the temporaries.
+    std::vector<int> buffered;
 };
 
 struct GroupPlan {
@@ -55,6 +59,14 @@ struct GroupPlan {
 // layers are exchanged (materializing it) counts `materialize_cost` per
 // value, measured on host (tools/studies/stencil-dsl/results-step6a.txt).
 inline constexpr double materialize_cost = 30.0;
+
+// Buffering a value (Schedule::Buffer, host backends) computes it once per
+// point of a box around each tile, buffer_overhead points per point of the
+// tile, stores it (buffer_cost per value) and loads it where it is read (1
+// per read); a kernel with buffers runs its statements in one loop nest, so
+// each value is buffered once.
+inline constexpr double buffer_overhead = 1.1;
+inline constexpr double buffer_cost = 2.0;
 
 // The weighted operations of one evaluation of expression `root`, each
 // distinct node counted once; a read of a field in `inlined` (field ->
@@ -77,7 +89,20 @@ double expression_cost(const Program& p, Ref root, const InlinedCosts& inlined =
 // exchanged. A step without a kernel that reads no value of the current
 // group does not end it: it runs before the group's kernel, which runs at
 // the group's last step (Group::skipped).
-GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel);
+//
+// With `buffers` (host backends), a member whose recomputation costs more
+// than computing it once into a rolling buffer, and less than materializing,
+// is buffered instead (Group::buffered), as are the members with
+// Schedule::Buffer and the temporaries of each step that buffered_locals()
+// chooses.
+GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, bool buffers = false);
+
+// The temporaries of step s (Step::locals) that the cost model buffers:
+// those whose inlined evaluations, at every offset they are read at, cost
+// more than computing them once per point into a buffer. Empty without
+// `buffers`. With `notes`, the account of each temporary read.
+std::vector<int> buffered_locals(const Program& p, const Step& s, bool buffers,
+                                 std::map<int, std::string>* notes = nullptr);
 
 // The ghost layers of the DMStag of field f, and whether each axis is periodic.
 int stencil_width(const Field& f);

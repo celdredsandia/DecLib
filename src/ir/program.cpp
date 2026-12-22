@@ -769,7 +769,9 @@ std::string Program::print() const
     for (int f : outputs_) o << " " << field(f).name;
     o << "\n";
     for (const auto& [node, sc] : schedule_)
-        o << "schedule node " << node << ": " << (sc == Schedule::Inline ? "inline" : "materialize") << "\n";
+        o << "schedule node " << node << ": " << (sc == Schedule::Inline        ? "inline"
+                                                          : sc == Schedule::Buffer ? "buffer"
+                                                                                   : "materialize") << "\n";
     if (fill_field_ >= 0) {
         o << "matrix\n";
         const Field& f = field(fill_field_);

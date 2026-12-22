@@ -734,6 +734,7 @@ void ensure_compiled(const Impl& g)
     for (const auto& [node, sc] : g.schedule)
         prog.set_schedule(node, sc == Schedule::Inline        ? ir::Schedule::Inline
                                 : sc == Schedule::Materialize ? ir::Schedule::Materialize
+                                : sc == Schedule::Buffer      ? ir::Schedule::Buffer
                                                               : ir::Schedule::Auto);
     g.compiled = ir::compile(std::move(prog), comm);
     g.compiled->tile = g.row_tile;
@@ -2234,7 +2235,9 @@ std::string ComposedOperator::explain() const
             const auto& G = c.plan.groups[k];
             o << "  group " << k << ", kernel declib_group_" << k << ": nodes";
             for (int s : G.steps) o << " " << c.program.steps()[static_cast<std::size_t>(s)].node;
-            o << "\n    writes" << names(G.writes) << "\n    inlines" << names(G.inlined) << "\n    reads";
+            o << "\n    writes" << names(G.writes) << "\n    inlines" << names(G.inlined);
+            if (!G.buffered.empty()) o << "\n    buffers" << names(G.buffered);
+            o << "\n    reads";
             for (const auto& [f, r] : G.reads) {
                 o << " " << fields[static_cast<std::size_t>(f)].name;
                 int w = 0;
@@ -2243,8 +2246,11 @@ std::string ComposedOperator::explain() const
                 if (w > 0) o << " (halo " << w << ")";
             }
             o << "\n";
-            for (const auto& [f, note] : G.notes)
-                o << "    inlined " << fields[static_cast<std::size_t>(f)].name << ": " << note << "\n";
+            for (const auto& [f, note] : G.notes) {
+                const bool b = std::find(G.buffered.begin(), G.buffered.end(), f) != G.buffered.end();
+                o << "    " << (b ? "buffered " : "inlined ") << fields[static_cast<std::size_t>(f)].name << ": " << note
+                  << "\n";
+            }
             if (!G.skipped.empty()) {
                 o << "    after nodes";
                 for (int s : G.skipped) o << " " << c.program.steps()[static_cast<std::size_t>(s)].node;

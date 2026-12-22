@@ -561,9 +561,14 @@ enum class Evaluation {
  * the value of a node at every offset its readers read it at (inlines it)
  * as long as the ghost layers allow; or it writes the value and starts a
  * new kernel at its first reader, which reads it back after its ghost
- * layers are exchanged (materializes it). With Auto a cost model decides:
- * it inlines unless recomputing the value at its offsets costs more
- * operations than computing it once and storing it.
+ * layers are exchanged (materializes it); or, on host backends, it computes
+ * the value once per point into a rolling buffer that the reading loops
+ * fill a row (2D) or plane (3D) ahead of themselves (buffers it). With Auto
+ * a cost model decides: it inlines unless recomputing the value at its
+ * offsets costs more operations than buffering it or computing it once and
+ * storing it. The values inside a node that evaluates a graph of its own
+ * (the Lie derivative composites) are buffered or inlined by the same
+ * model.
  */
 enum class Schedule {
     /// The cost model decides (the default).
@@ -571,7 +576,10 @@ enum class Schedule {
     /// Recomputed at every offset it is read at, while the ghost layers allow.
     Inline,
     /// Written and read back by a new kernel.
-    Materialize
+    Materialize,
+    /// Computed once per point into a rolling buffer of the loops that read
+    /// it (host backends; inlined on device backends).
+    Buffer
 };
 
 /// @brief Options of ComposedOperator::create().
@@ -587,14 +595,18 @@ struct ComposedOptions {
      *        over rows of the grid in tiles of `row_tile[0]` rows along the
      *        second axis times `row_tile[1]` planes along the third, one tile
      *        per parallel iteration (blocked row loops in 3D). The default,
-     *        one row per tile, suits grids whose planes fit in cache.
+     *        one row per tile, suits grids whose planes fit in cache. Kernels
+     *        with rolling buffers (Schedule::Buffer) use tiles of at least 32
+     *        rows in 2D, at least 8 rows times 16 planes in 3D: the buffered
+     *        rows or planes beyond a tile are computed by both of its
+     *        neighbours.
      */
     std::array<int, 2> row_tile{1, 1};
     /**
      * @brief Compiled evaluation: the schedule of chosen nodes of the graph
      *        (expressions of the output's graph), overriding the cost model.
-     *        explain() prints the groups, what each inlines and why a group
-     *        ends. The derived operators (tangent_operator() and the others)
+     *        explain() prints the groups, what each inlines and buffers and
+     *        why a group ends. The derived operators (tangent_operator() and the others)
      *        have graphs of their own and do not inherit them.
      */
     std::vector<std::pair<Expr, Schedule>> schedule;

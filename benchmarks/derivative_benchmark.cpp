@@ -54,6 +54,7 @@
 //   -only <text>    ops: only the graphs whose name contains <text>
 //   -blocks         also time the assembly of every block of the Jacobian of
 //                   the adjoint graph (ops, tendency)
+//   -explain        ops, tendency: print ComposedOperator::explain() before each compiled row
 //   -skip_node_assembly  ops, tendency: no assembly columns in the node-by-node rows
 //                   (nodes without an assembly path assemble column by
 //                   column through MatComputeOperator: minutes on 128^2)
@@ -330,6 +331,9 @@ void graph_row(const std::string& name, const ComposedPtr& G, int reps, bool ass
             }
     }
     const bool compiled = G->evaluation() == Evaluation::Compiled;
+    PetscBool explain = PETSC_FALSE;
+    PetscOptionsHasName(nullptr, nullptr, "-explain", &explain);
+    if (explain && compiled) PetscPrintf(PETSC_COMM_WORLD, "%s\n", G->explain().c_str());
     PetscPrintf(PETSC_COMM_WORLD, "%-34s %-4s %-9s %-9s %9.3f %7.2f %7.2f ", name.c_str(), compiled ? "comp" : "node",
                 quality_name(q1), quality_name(q2), t, tt / t, ta / t);
     if (ts >= 0)

@@ -33,4 +33,11 @@ bool lower_node(NodeBuilder& b, const detail::ExprNode& n);
 // opaque.
 bool inline_values(Program& p, const std::vector<Step>& steps, Ref r, Ref& out, std::string& why);
 
+// Whether field f is a temporary (Program::add_temporary()).
+bool is_temporary(const Program& p, int f);
+
+// Whether the expressions read temporaries only as the emitter inlines them
+// (Step::locals): their owned values, without their exterior flags.
+bool plain_temporaries(const Program& p, const std::vector<Ref>& roots);
+
 } // namespace declib::ir

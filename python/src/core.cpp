@@ -512,8 +512,10 @@ ComposedOptions composed_options(const std::string& evaluation, std::array<int, 
             v = Schedule::Inline;
         else if (s == "materialize")
             v = Schedule::Materialize;
+        else if (s == "buffer")
+            v = Schedule::Buffer;
         else
-            throw py::value_error("unknown schedule " + s + " (auto, inline or materialize)");
+            throw py::value_error("unknown schedule " + s + " (auto, inline, materialize or buffer)");
         o.schedule.emplace_back(x.e, v);
     }
     if (evaluation == "pernode")

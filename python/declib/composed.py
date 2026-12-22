@@ -458,9 +458,10 @@ class ComposedOperator:
         as a dict from expressions to schedules or a list of
         ``(expression, schedule)`` pairs, overriding the cost model: ``"inline"`` recomputes the node's value
         at every offset its readers read it at, ``"materialize"`` writes it
-        and starts a new kernel at its first reader, ``"auto"`` leaves it to
-        the cost model. :meth:`explain` shows the groups and what each
-        inlines.
+        and starts a new kernel at its first reader, ``"buffer"`` computes it
+        once per point into a rolling buffer of the loops that read it (host
+        backends), ``"auto"`` leaves it to the cost model. :meth:`explain`
+        shows the groups and what each inlines and buffers.
     """
 
     def __init__(

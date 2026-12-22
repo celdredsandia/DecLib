@@ -4467,9 +4467,17 @@ extrusion on mapped grids, ...; the list is in
 node. A node without a lowering that reads none of the kernel's values
 runs before it and does not end it.
 
+On host backends the cost model has a third choice: a value read at a
+few offsets, such as a reconstructed face value read by the two cells
+that share the face, is computed once per point into a rolling buffer of
+the loop that reads it (buffered), without a form of its own or a second
+kernel. The values inside a Lie derivative composite and the TRiSK PV
+flux's edge values are buffered or inlined the same way.
+
 ``ComposedOptions::schedule`` (Python: ``schedule=``) overrides the cost
-model for chosen nodes with :cpp:enumerator:`declib::Schedule::Inline` or
-:cpp:enumerator:`declib::Schedule::Materialize`. Inlining a node makes the
+model for chosen nodes with :cpp:enumerator:`declib::Schedule::Inline`,
+:cpp:enumerator:`declib::Schedule::Materialize` or
+:cpp:enumerator:`declib::Schedule::Buffer`. Inlining a node makes the
 values that hold it more expensive in turn, so inlining a whole chain
 means naming each of its nodes:
 

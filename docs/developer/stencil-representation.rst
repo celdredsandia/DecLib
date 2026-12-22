@@ -860,7 +860,8 @@ reads, the step starts a new group. ``Program::set_schedule`` (from
 ``ComposedOptions::schedule``, by graph node) overrides it per member:
 ``Schedule::Materialize`` starts a new group at any reader in the group,
 ``Schedule::Inline`` leaves the member out of the comparison (the ghost
-layers still bound it). The nodes named in the schedule are kept out of
+layers still bound it), ``Schedule::Buffer`` buffers it (`Rolling
+buffers`_). The nodes named in the schedule are kept out of
 the fused pointwise chains of the node-by-node evaluation, so that they
 exist as steps. ``explain()`` prints the split's reason with both costs
 and, per inlined value, its cost and how many times the group computes it
@@ -874,6 +875,53 @@ the model's choice is within 3 % of the faster schedule in 17 of its 18
 rows, 2D and 3D, the exception being the centered flux in 3D (14 %), and
 it is 1.4 to 4.4 times faster than inlining everything on the rows where
 it materializes (``tools/studies/stencil-dsl/results-step6a.txt``).
+
+Rolling buffers
+^^^^^^^^^^^^^^^
+
+The third choice of the schedule, on host backends: a value read at a few
+offsets (a reconstructed face value, read by the two cells it separates)
+is computed once per point into a buffer of the loop that reads it,
+instead of once per read or into a form of its own. ``plan_groups``
+weighs, for a member that recomputing costs more than one evaluation
+per point, buffering it (``ir::buffer_overhead`` times the cost of
+computing each value once, for the points of the box around a tile that
+the readers need, plus ``ir::buffer_cost`` per value stored and one load
+per read) against inlining and materializing, and buffers it
+(``Group::buffered``) when that is cheapest; ``Schedule::Buffer`` asks for
+it. On device backends nothing is buffered (``plan_groups(..., buffers =
+false)``): a buffered value is inlined.
+
+A kernel with buffers runs all its owned statements in one loop nest
+(``write_buffered_nest`` in ``src/ir/emit.cpp``), so a value read by
+several components is buffered once. The nest loops over tiles of the
+union of the statements' boxes, at least 32 rows in 2D and 8 rows times
+16 planes in 3D (``ComposedOptions::row_tile`` raises them). Each buffer
+holds the value on a box around the tile, as wide as the offsets its
+readers read it at along the first axes, and a ring of rows (2D) or
+planes (3D) along the last axis, filled one row or plane ahead of the
+rows that read it: before the tile's first row, the rows behind it; then,
+before each row, the row its readers need next. A buffered value read by
+another buffered value is filled first, on a box widened by the offsets
+of those reads (``plan_buffers``). The fill computes the value with every
+load clamped to the ghosted box and zero at points beyond a wall, as an
+inlined value is; the readers load it without a guard. The buffers are
+per thread (``declib_buffer``, emitted only in programs that use them, so
+that the text and the cached kernels of the others stay as they were).
+
+The values inside a node whose lowering evaluates a graph of its own (the
+Lie derivative composites through ``ir::lower_subgraph``, the TRiSK PV
+flux's edge values) are temporaries of their step (``Step::locals``):
+statements that write them, and the step's statements written in terms
+of them (``Step::local_values``), beside the same statements with the
+temporaries inlined, which every other consumer (derivatives, assembly,
+the interpreter, the halo analysis) reads. The emitter inlines a temporary
+like a member value, and ``ir::buffered_locals`` buffers those whose
+inlined evaluations cost more than buffering them; ``explain()`` lists the
+buffered values of each group and the account of each::
+
+   buffers u0 u2
+   buffered u0: about 618 operations per point, read 4 times per point (2472 operations inlined, 1368 buffered)
 
 Derivatives
 -----------

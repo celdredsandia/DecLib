@@ -1417,20 +1417,44 @@ bool TriskQ::lower_with(ir::NodeBuilder& b, int u) const
         }
         return ir::shifted(p, it->second, t.offset);
     };
+    // The edge values as a temporary of the lowering (Step::locals), which
+    // the emitter computes once per edge (in a rolling buffer) rather than
+    // once per column term that reads it.
+    const int th = p.add_temporary(p.field(b.output()).space, "edge values of " + name());
+    const auto edge = [&](const MS::Term& t) {
+        if (!qhat.count(t.stratum)) {
+            missing = true;
+            return p.constant(0);
+        }
+        return p.read(th, t.stratum, 0, t.offset);
+    };
+    std::vector<ir::Statement> rows;
+    std::vector<ir::Ref> local;
     for (const auto& r : L.cen->rows()) {
         const unsigned A = r.stratum;
-        ir::Ref y = p.multiply(qhat[A], lin(*L.mr, A, read(F)));
+        const ir::Ref mr = lin(*L.mr, A, read(F));
+        const ir::Ref b0 = p.multiply(qb[A], lin(*L.m3, A, read(F)));
+        const ir::Ref b1 = lin(*L.m3, A, [&](const MS::Term& t) {
+            return p.multiply(p.read(F, t.stratum, t.component, t.offset), at(qb, t));
+        });
+        ir::Ref y = p.multiply(qhat[A], mr);
         y = p.add(y, lin(*L.mc, A, [&](const MS::Term& t) {
             return p.multiply(p.read(F, t.stratum, t.component, t.offset), at(qhat, t));
         }));
-        y = p.add(y, p.multiply(qb[A], lin(*L.m3, A, read(F))));
-        y = p.add(y, lin(*L.m3, A, [&](const MS::Term& t) {
-            return p.multiply(p.read(F, t.stratum, t.component, t.offset), at(qb, t));
+        y = p.add(p.add(y, b0), b1);
+        ir::Ref yl = p.multiply(p.read(th, A, 0, {0, 0, 0}), mr);
+        yl = p.add(yl, lin(*L.mc, A, [&](const MS::Term& t) {
+            return p.multiply(p.read(F, t.stratum, t.component, t.offset), edge(t));
         }));
-        b.assign(A, r.component, y);
+        yl = p.add(p.add(yl, b0), b1);
+        rows.push_back(ir::Statement{b.output(), A, r.component, ir::Region{}, y});
+        local.push_back(yl);
     }
     std::string why;
-    return !missing && ir::reads_fit(p, b.statements(), why);
+    if (missing || !ir::reads_fit(p, rows, why)) return false;
+    for (const auto& [A, h] : qhat) b.define_local(ir::Statement{th, A, 0, ir::Region{}, h});
+    for (std::size_t k = 0; k < rows.size(); ++k) b.add(rows[k], local[k]);
+    return true;
 }
 
 NaryPtr TriskQ::node(SpacePtr fluxes, TriskQOptions options)
