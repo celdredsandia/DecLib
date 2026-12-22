@@ -233,6 +233,7 @@ public:
     {
     }
 
+
     // The condition that the point (i, j, k) of `stratum` of field f is in
     // the domain (both bounds when the point may be anywhere).
     [[nodiscard]] std::string domain_guard(int f, unsigned stratum) const { return inside(f, stratum, Offset{0, 0, 0}); }
@@ -608,11 +609,27 @@ std::map<BufferKey, OffsetBox> buffered_reads(const Program& p, Ref root, const 
     return out;
 }
 
-// The buffers of one loop nest: in the order they are filled (each after
-// the buffers it reads), each on the box of offsets its readers need.
+// A set of buffers filled together, at the same points by one fill loop:
+// on one stratum, the components of one field, or of the fields of one
+// group of temporaries (Field::local_group), so the values they share (the
+// weights of a reconstruction and their derivatives in every value it
+// reads) are computed once. (group, field, stratum): (-1, f, stratum) or
+// (group, -1, stratum).
+using BufferGroup = std::tuple<int, int, unsigned>;
+
+BufferGroup buffer_group(const Program& p, const BufferKey& k)
+{
+    const int g = p.field(std::get<0>(k)).local_group;
+    return g >= 0 ? BufferGroup{g, -1, std::get<1>(k)} : BufferGroup{-1, std::get<0>(k), std::get<1>(k)};
+}
+
+// The buffers of one loop nest, by group: in the order they are filled
+// (each after the groups it reads), each on the box of offsets the readers
+// of any of its buffers need.
 struct BufferPlan {
-    std::vector<BufferKey> order;
-    std::map<BufferKey, OffsetBox> box;
+    std::vector<BufferGroup> order;
+    std::map<BufferGroup, std::vector<BufferKey>> members;
+    std::map<BufferGroup, OffsetBox> box;
 };
 
 BufferPlan plan_buffers(const Program& p, const std::vector<Ref>& roots, const Values& inlined,
@@ -620,31 +637,51 @@ BufferPlan plan_buffers(const Program& p, const std::vector<Ref>& roots, const V
 {
     BufferPlan plan;
     if (buffered.empty()) return plan;
-    std::map<BufferKey, OffsetBox> top;
+    const auto group = [&](const BufferKey& k) { return buffer_group(p, k); };
+    const auto value = [&](const BufferKey& k) {
+        return inlined.at(std::get<0>(k)).at({std::get<1>(k), std::get<2>(k)});
+    };
+    std::map<BufferGroup, std::set<BufferKey>> members;
+    std::map<BufferGroup, OffsetBox> top;
+    std::vector<BufferKey> work;
     for (Ref root : roots)
-        for (const auto& [k, b] : buffered_reads(p, root, inlined, buffered)) top[k].add(b.lo, b.hi);
-    std::map<BufferKey, std::map<BufferKey, OffsetBox>> deps;
-    std::function<void(const BufferKey&)> visit = [&](const BufferKey& k) {
-        if (deps.count(k)) return;
-        const auto& [f, stratum, c] = k;
-        deps[k] = buffered_reads(p, inlined.at(f).at({stratum, c}), inlined, buffered);
-        for (const auto& kv : deps[k]) visit(kv.first);
-        plan.order.push_back(k); // after what it reads
+        for (const auto& [k, b] : buffered_reads(p, root, inlined, buffered)) {
+            top[group(k)].add(b.lo, b.hi);
+            if (members[group(k)].insert(k).second) work.push_back(k);
+        }
+    // Every buffer read, also through other buffers.
+    while (!work.empty()) {
+        const BufferKey k = work.back();
+        work.pop_back();
+        for (const auto& kv : buffered_reads(p, value(k), inlined, buffered))
+            if (members[group(kv.first)].insert(kv.first).second) work.push_back(kv.first);
+    }
+    // What each group reads: the union over its buffers (each filled at every point of the group's box).
+    std::map<BufferGroup, std::map<BufferGroup, OffsetBox>> deps;
+    std::function<void(const BufferGroup&)> visit = [&](const BufferGroup& g) {
+        if (deps.count(g)) return;
+        std::map<BufferGroup, OffsetBox> d;
+        for (const BufferKey& k : members.at(g))
+            for (const auto& [k2, b] : buffered_reads(p, value(k), inlined, buffered)) d[group(k2)].add(b.lo, b.hi);
+        deps[g] = d;
+        for (const auto& kv : d) visit(kv.first);
+        plan.order.push_back(g); // after what it reads
     };
     for (const auto& kv : top) visit(kv.first);
     plan.box = top;
-    // Readers before what they read: each box is final before it widens the boxes of the buffers it reads.
+    // Readers before what they read: each box is final before it widens the boxes of the groups it reads.
     for (auto it = plan.order.rbegin(); it != plan.order.rend(); ++it) {
         const OffsetBox b = plan.box.at(*it);
-        for (const auto& [k2, d] : deps.at(*it)) {
+        for (const auto& [g2, d] : deps.at(*it)) {
             Offset lo, hi;
             for (std::size_t ax = 0; ax < 3; ++ax) {
                 lo[ax] = b.lo[ax] + d.lo[ax];
                 hi[ax] = b.hi[ax] + d.hi[ax];
             }
-            plan.box[k2].add(lo, hi);
+            plan.box[g2].add(lo, hi);
         }
     }
+    for (const auto& [g, ks] : members) plan.members[g] = std::vector<BufferKey>(ks.begin(), ks.end());
     return plan;
 }
 
@@ -662,18 +699,20 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
     const int dim = p.dimension();
     std::map<BufferKey, BufferUse> uses;
     std::map<BufferKey, int> number;
-    for (const auto& k : bp.order) {
-        const OffsetBox& b = bp.box.at(k);
-        BufferUse u;
-        u.name = "b" + std::to_string(number.size());
+    for (const auto& g : bp.order) {
+        const OffsetBox& b = bp.box.at(g);
         unsigned ring = 1;
         if (dim >= 2) {
             const auto r = static_cast<std::size_t>(dim - 1);
             while (ring < static_cast<unsigned>(b.hi[r] - b.lo[r] + 1)) ring *= 2;
         }
-        u.mask = ring - 1;
-        number[k] = static_cast<int>(number.size());
-        uses[k] = u;
+        for (const BufferKey& k : bp.members.at(g)) {
+            BufferUse u;
+            u.name = "b" + std::to_string(number.size());
+            u.mask = ring - 1;
+            number[k] = static_cast<int>(number.size());
+            uses[k] = u;
+        }
     }
     src << "    { // one loop nest, with buffers:";
     for (std::size_t t : owned) {
@@ -727,33 +766,53 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
     src << "                const int j1 = j0 + tj < lo1 + nj ? j0 + tj : lo1 + nj;\n";
     src << "                const int k1 = k0 + tk < lo2 + nk ? k0 + tk : lo2 + nk;\n";
     std::string fill_ahead, prefill;
-    for (const auto& k : bp.order) {
-        const BufferUse& u = uses.at(k);
-        const OffsetBox& b = bp.box.at(k);
-        const auto& [bf, bstratum, bc] = k;
-        const std::string& n = u.name;
-        src << "                // " << n << ": " << p.field(bf).name << "[" << stratum_name(bstratum);
-        if (p.field(bf).ncomp > 1) src << ":" << bc;
-        src << "] at offsets";
+    for (const auto& g : bp.order) {
+        const OffsetBox& b = bp.box.at(g);
+        const unsigned bstratum = std::get<2>(g);
+        const std::vector<BufferKey>& ks = bp.members.at(g);
+        const int bf = std::get<0>(ks.front()); // a field of the group: they share their grid
+        // The group's buffers share their extents: those of the first one.
+        const std::string& n = uses.at(ks.front()).name;
+        src << "                //";
+        for (const BufferKey& k : ks) {
+            const Field& kf = p.field(std::get<0>(k));
+            src << " " << kf.name << "[" << stratum_name(bstratum);
+            if (kf.ncomp > 1) src << ":" << std::get<2>(k);
+            src << "]";
+        }
+        src << " into";
+        for (const BufferKey& k : ks) src << " " << uses.at(k).name;
+        src << ", at offsets";
         for (int ax = 0; ax < dim; ++ax)
             src << (ax ? " x " : " ") << "[" << b.lo[static_cast<std::size_t>(ax)] << ", "
                 << b.hi[static_cast<std::size_t>(ax)] << "]";
         src << "\n";
         src << "                const int " << n << "_i0 = " << plus("lo0", b.lo[0]) << ", " << n
             << "_ni = " << plus("ni", b.hi[0] - b.lo[0]) << ";\n";
-        std::string size = std::to_string(u.mask + 1) + "L * " + n + "_ni";
+        std::string size = std::to_string(uses.at(ks.front()).mask + 1) + "L * " + n + "_ni";
         if (dim == 3) {
             src << "                const int " << n << "_j0 = " << plus("j0", b.lo[1]) << ", " << n
                 << "_nj = " << plus("j1 - j0", b.hi[1] - b.lo[1]) << ";\n";
             size += " * " + n + "_nj";
         }
-        src << "                Scalar* const " << n << " = declib_buffer(" << number.at(k) << ", " << size << ");\n";
+        std::vector<Ref> roots;
+        for (const BufferKey& k : ks) {
+            const BufferUse& u = uses.at(k);
+            if (u.name != n) {
+                src << "                const int " << u.name << "_i0 = " << n << "_i0, " << u.name << "_ni = " << n
+                    << "_ni;\n";
+                if (dim == 3)
+                    src << "                const int " << u.name << "_j0 = " << n << "_j0, " << u.name << "_nj = " << n
+                        << "_nj;\n";
+            }
+            src << "                Scalar* const " << u.name << " = declib_buffer(" << number.at(k) << ", " << size
+                << ");\n";
+            roots.push_back(inlined.at(std::get<0>(k)).at({bstratum, std::get<2>(k)}));
+        }
         // Zero beyond a wall, as an inlined value; computed anyway from loads clamped to the ghosted box.
         Body fill(p, l, inlined, bstratum, "                        ", true, &uses);
-        const std::string fv = fill.value(inlined.at(bf).at({bstratum, bc}), Offset{0, 0, 0});
+        const std::vector<std::string> fv = fill.values(roots);
         const std::string guard = fill.domain_guard(bf, bstratum);
-        const std::string entry = buffer_entry(u, dim, Offset{0, 0, 0});
-        const std::string value = guard.empty() ? fv : "(" + guard + ") ? " + fv + " : Scalar(0)";
         if (dim == 3) {
             src << "                auto fill_" << n << " = [&](const int k) {\n";
             src << "                    for (int j = " << n << "_j0; j < " << n << "_j0 + " << n << "_nj; ++j)\n";
@@ -763,7 +822,11 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
         }
         src << "                    for (int i = " << n << "_i0; i < " << n << "_i0 + " << n << "_ni; ++i) {\n";
         src << fill.code();
-        src << "                        " << entry << " = " << value << ";\n";
+        for (std::size_t q = 0; q < ks.size(); ++q) {
+            const std::string entry = buffer_entry(uses.at(ks[q]), dim, Offset{0, 0, 0});
+            const std::string value = guard.empty() ? fv[q] : "(" + guard + ") ? " + fv[q] + " : Scalar(0)";
+            src << "                        " << entry << " = " << value << ";\n";
+        }
         src << "                    }\n";
         src << "                };\n";
         if (dim == 3) {
@@ -829,6 +892,83 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
     src << "            });\n";
     src << "        }\n";
     src << "    }\n";
+}
+
+// The kernel of the stored temporaries of a step (Step::stored): their
+// statements `locals`, each written to output slot slot_of[field]; the
+// statements of one stratum and component (temporaries of one group: one
+// grid, one box) in one loop over the cells, their values computed together
+// so the work they share is done once per point.
+void write_partials_kernel(std::ostringstream& src, const Program& p, const Layouts& l, const std::string& fn,
+                           const std::string& comment, const std::vector<Statement>& locals,
+                           const std::map<int, int>& slot_of)
+{
+    const int dim = p.dimension();
+    const Values none;
+    std::set<int> fields, scalars;
+    std::set<Ref> seen;
+    std::function<void(Ref)> walk = [&](Ref r) {
+        if (!seen.insert(r).second) return;
+        const Node& n = p.node(r);
+        if (n.op == Op::Read) fields.insert(p.accesses()[static_cast<std::size_t>(n.index)].field);
+        if (n.op == Op::Scalar) scalars.insert(n.index);
+        for (Ref c : operands(n))
+            if (c >= 0) walk(c);
+    };
+    for (const auto& t : locals) walk(t.value);
+    src << "\n// " << comment << "\n";
+    src << "void " << fn << "(const void* args)\n{\n";
+    src << "    const DeclibArgs a = *static_cast<const DeclibArgs*>(args);\n";
+    for (int f : fields) src << "    const DeclibIn f" << f << " = a.in[" << f << "];\n";
+    for (int k : scalars) src << "    const Scalar s" << k << " = a.scalars[" << k << "];\n";
+    for (std::size_t t = 0; t < p.tables().size(); ++t)
+        src << "    const DeclibTable T" << t << " = a.tables[" << t << "];\n    (void)T" << t << ";\n";
+    // The statements by (stratum, component), in their order.
+    std::map<std::pair<unsigned, int>, std::vector<std::size_t>> by;
+    for (std::size_t t = 0; t < locals.size(); ++t) by[{locals[t].stratum, locals[t].component}].push_back(t);
+    for (const auto& [key, ts] : by) {
+        const Field& first = p.field(locals[ts.front()].field);
+        const auto os = stag::detail::owned_slots(first.dm, dim, stag::detail::stratum_index(key.first, dim));
+        src << "    { //";
+        for (std::size_t t : ts) src << " " << p.field(locals[t].field).name;
+        src << " [" << stratum_name(key.first);
+        if (first.ncomp > 1) src << ":" << key.second;
+        src << "]\n";
+        src << "        constexpr int OS[8] = {";
+        for (int m = 0; m < 8; ++m) src << (m ? ", " : "") << os.s[m][key.second];
+        src << "};\n";
+        for (std::size_t q = 0; q < ts.size(); ++q)
+            src << "        const DeclibOut o" << q << " = a.out[" << slot_of.at(locals[ts[q]].field) << "];\n";
+        src << "        const DeclibBox b = a.box[" << ts.front() << "];\n";
+        src << "        if (b.hi[0] > b.lo[0] && b.hi[1] > b.lo[1] && b.hi[2] > b.lo[2]) {\n";
+        constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
+        if (host) {
+            // Rows along the first axis, one per iteration (on host the reverse sweeps' branches keep the
+            // three-dimensional range policy from vectorizing; rows measured faster).
+            src << "            const int nj = b.hi[1] - b.lo[1];\n";
+            src << "            Kokkos::parallel_for(\"declib::generated\", Kokkos::RangePolicy<Exec, "
+                   "Kokkos::IndexType<int>>(0, nj * (b.hi[2] - b.lo[2])), KOKKOS_LAMBDA(int t) {\n";
+            src << "                const int j = b.lo[1] + t % nj, k = b.lo[2] + t / nj;\n";
+            src << "                for (int i = b.lo[0]; i < b.hi[0]; ++i) {\n";
+        } else {
+            src << "            Kokkos::parallel_for(\"declib::generated\", Kokkos::MDRangePolicy<Exec, "
+                   "Kokkos::Rank<3>>({b.lo[0], b.lo[1], b.lo[2]}, {b.hi[0], b.hi[1], b.hi[2]}), KOKKOS_LAMBDA(int "
+                   "i, int j, int k) {\n";
+        }
+        Body cell(p, l, none, key.first, "                ");
+        std::vector<Ref> roots;
+        for (std::size_t t : ts) roots.push_back(locals[t].value);
+        const std::vector<std::string> v = cell.values(roots);
+        src << cell.code();
+        src << "                const int e = declib_element(o0, i, j, k) + OS[declib_extra(o0, i, j, k)];\n";
+        for (std::size_t q = 0; q < ts.size(); ++q) src << "                o" << q << ".y[e] = " << v[q] << ";\n";
+        if (host) src << "                }\n";
+        src << "            });\n";
+        src << "        }\n";
+        src << "    }\n";
+    }
+    src << "    Kokkos::fence();\n";
+    src << "}\n";
 }
 
 // One kernel: the given statements (their values `roots`, in terms of the
@@ -1256,11 +1396,22 @@ Emitted emit(const Program& p, EmitPart part)
     bool buffers = false;
     // A step's temporaries (Step::locals), inlined, and its statements in terms of them.
     auto add_locals = [](const Step& st, Values& inlined) {
+        if (st.stored) return; // read from storage
         for (const auto& t : st.locals)
             if (t.region.kind == Region::Kind::Owned) inlined[t.field][{t.stratum, t.component}] = t.value;
     };
     auto root_of = [](const Step& st, std::size_t k) {
         return k < st.local_values.size() && st.local_values[k] >= 0 ? st.local_values[k] : st.statements[k].value;
+    };
+    // The kernel of a step's stored temporaries (Step::stored), before the step's.
+    auto write_partials = [&](std::size_t si) {
+        const Step& s = p.steps()[si];
+        std::map<int, int> slot_of;
+        for (const auto& t : s.locals) slot_of.emplace(t.field, static_cast<int>(slot_of.size()));
+        e.kernels.push_back("declib_partials_" + std::to_string(si));
+        write_partials_kernel(ksrc, p, l, e.kernels.back(),
+                              "node " + std::to_string(s.node) + " (" + s.name + "): values stored first", s.locals,
+                              slot_of);
     };
     // One kernel per step: for evaluations that keep every node's value
     // (the linearizations read them).
@@ -1275,6 +1426,7 @@ Emitted emit(const Program& p, EmitPart part)
         }
         Values inlined;
         add_locals(s, inlined);
+        if (s.stored) write_partials(si);
         const std::vector<int> b = buffered_locals(p, s, host);
         e.kernels.push_back("declib_step_" + std::to_string(si));
         buffers = write_kernel(ksrc, p, l, e.kernels.back(),
@@ -1298,6 +1450,8 @@ Emitted emit(const Program& p, EmitPart part)
                         inlined[st.output][{t.stratum, t.component}] = root_of(st, k);
                 }
         }
+        for (int s : G.steps)
+            if (p.steps()[static_cast<std::size_t>(s)].stored) write_partials(static_cast<std::size_t>(s));
         std::vector<const Statement*> sts;
         std::vector<Ref> roots;
         std::string comment = "group " + std::to_string(g) + ": nodes";

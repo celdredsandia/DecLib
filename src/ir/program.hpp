@@ -84,6 +84,10 @@ struct Field {
     // step) has exterior values (else they are cleared, as the node-by-node
     // kernels copy them only from a form that has them).
     bool written_exterior = false;
+    // Temporary (Program::add_temporary()): temporaries with the same group
+    // (>= 0) are computed at the same points from shared work, and a host
+    // kernel that buffers them fills them together.
+    int local_group = -1;
     bool exterior_always = false;
     std::vector<int> exterior_triggers;
 };
@@ -335,6 +339,14 @@ struct Step {
     // and offset, or in a buffer (Schedule::Buffer).
     std::vector<Statement> locals;
     std::vector<Ref> local_values;
+    // The temporaries are computed into storage first, by a kernel of their
+    // own (declib_partials_<step>), with their ghost layers exchanged, and
+    // the statements read them there: for a gather-form adjoint whose
+    // expanded statements reach beyond the ghost layers of the fields they
+    // read (ir::GatherLocals). `statements` holds the expanded values all
+    // the same, for the consumers that read the whole expression (they
+    // check its reach: generated assembly refuses such a step).
+    bool stored = false;
 };
 
 class Program {
@@ -355,7 +367,10 @@ public:
     // A value of a node inside another node's lowering (ir::lower_subgraph()):
     // a Value field no step writes, named u0, u1, ..., with node -2, -3, ...
     // (never a node of the graph). Its reads are inlined; only guards keep it.
-    int add_temporary(const SpacePtr& space, std::string what);
+    // With group >= 0, its Field::local_group (Program::new_local_group()).
+    int add_temporary(const SpacePtr& space, std::string what, int group = -1);
+    // A new group of temporaries (Field::local_group).
+    int new_local_group() { return local_groups_++; }
     // A form a node's lowering holds (a Parameter field with node -1, fixed):
     // its values, natural boundary data and exterior values read like those
     // of a parameter of the graph (natural data the lowering computed once,
@@ -513,6 +528,7 @@ private:
 
     std::string name_;
     int dim_;
+    int local_groups_ = 0;
     std::vector<Field> fields_;
     std::vector<Node> nodes_;
     std::map<std::tuple<int, Ref, Ref, int, std::uint64_t>, Ref> index_;

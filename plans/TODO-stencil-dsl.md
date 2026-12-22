@@ -491,7 +491,8 @@ Progress (section M):
   Jacobian assembly compile; the gather-form adjoints of nonlinear block
   weights stay the node's own (`BilinearOperator::lowers_adjoint()`; 7.5
   MB of code for the 2D WENO-Z5 block adjoint), until buffering (G.2, step
-  6). The block nodes have no chain rule for the domain-mean epsilon, so
+  6; since 6c they compile with stored partials,
+  `BilinearOperator::stores_adjoint_partials()`). The block nodes have no chain rule for the domain-mean epsilon, so
   with it their derivative graphs stay node by node (a node rule for the
   audit, step 8). Tests: `IR.DotsOfPacksPrintFoldDifferentiateAndEvaluate`,
   `IR.BlockExtrusionsMatchTheNodeByNodeEvaluation` (13 schemes, 1D to 3D),
@@ -779,6 +780,35 @@ Progress (section M):
   the derivative graphs (gather adjoints), and sharing the forward values
   and reductions that the derivative nodes compute again; to 6d: one nest
   per kernel without buffers (G.7).
+- 6c: buffered gather adjoints and shared forward work. `ir::GatherLocals`
+  takes the partials of a statement in every read by one reverse sweep
+  (`ir::gradient`, select branches differentiated apart, products and sums
+  of masked adjoints kept finite where the untaken branch is infinite) and
+  keeps partials times cotangent as temporaries (one local group per
+  slot), which host kernels buffer or inline. Where the expanded adjoint
+  reads beyond the ghost layers, passes `ir::max_derivative_nodes`, or the
+  node asks for it (`BilinearOperator::stores_adjoint_partials()`: the
+  interior product's weighted blocks, in place of its `lowers_adjoint()`
+  override), `Step::stored` marks
+  them and a kernel `declib_partials_<step>` computes them into storage
+  before the gather. `LocalDerivative::lower` chains through a node's
+  forward temporaries (tangent temporaries, zero ones pruned; adjoint:
+  gather into the temporaries, then into the inputs), differentiates a
+  slot that shares its field with another or a constant parameter through
+  a stand-in (`ir::renamed`), and derivative graphs reuse the forward
+  reductions (`CompiledProgram::share_reductions`). Tests:
+  `Kernels.GatherAdjointsBufferOrStoreTheirPartials`,
+  `IR.StoredPartialsMatchTheNodeByNodeAdjoint`,
+  `Kernels.AdjointsOfUntakenBranchesStayFinite`; the test norm now
+  propagates NaN. Measured (`results-step6c.txt`, FINDINGS): adjoints of
+  WENO5-Z 33 -> 5.3 evaluations, mixing ratio 268 -> 3.2, MP5 30 -> 2.7,
+  blocks 16 -> 8.6 (now compiled), `frozen_apply()` 65 -> 7.1, Lie
+  derivative of a density 30 -> 4.3; PV flux tangents 7 to 12 -> 3 to 4
+  evaluations. Slower: the mass-flux ratio adjoint 1.4 -> 2.6 ms (stored
+  partials against the node's own adjoint). Left: walls' WENO-Z5 adjoint
+  in the density (three ghosts), the frozen node's weighted-block
+  transposes, mixing ratios' adjoints in their nonlinear inputs, the
+  limiters' transposes (node by node; candidates for stored partials).
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.

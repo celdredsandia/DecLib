@@ -141,8 +141,8 @@ derivatives: node derivatives to add before the audit (step 8). 5c, first
 part: block, directional and sector stencils lower on periodic axes through
 the loop node (a dot of a matrix table's row over a pack of values: the
 blocks' least-squares maps and indicator matrices), with compiled tangents
-and Jacobian assembly; the adjoints of their nonlinear weights stay node by
-node (the gather form is megabytes of code; buffering, step 6). 5c, second
+and Jacobian assembly; the adjoints of their nonlinear weights compile
+since 6c, their partials stored first. 5c, second
 part: the limited linear blocks (Barth and Jespersen), the face bound, the
 mixing ratios and the offset and ratio references on blocks lower too
 (compiled tangents, Jacobian assembly, and adjoints for the limited linear
@@ -152,10 +152,11 @@ nodes. 5d, first part: the frozen extrusion node E(s, omega; w, beta; rho)
 and its transposes lower with every scheme the interior product lowers
 (also the face bound on blocks and the mixing ratio with the carrier as an
 input), so `frozen_apply()` of the Picard linearizations compiles with its
-derivatives in the coefficients; kept node by node (too large to compile
-until buffering, step 6): the transposes of weighted blocks, the adjoints of
-a mixing ratio in its nonlinear inputs, the derivatives of the limiters'
-transposes; the generated assembly of a node with a domain-mean epsilon (a
+derivatives in the coefficients; kept node by node (too large to compile;
+6c's stored partials now make room for them): the transposes of weighted
+blocks in the frozen node, the adjoints of a mixing ratio in its nonlinear
+inputs, the derivatives of the limiters' transposes; the generated assembly
+of a node with a domain-mean epsilon (a
 step with reductions). 5d, second part: `LieDerivative` (every degree, the
 gradient and adjoint fiber terms, mixing ratios, references of n-forms),
 `lie_derivative()` and `SkewLieDerivative` lower on periodic grids as one
@@ -219,9 +220,23 @@ can be computed once per point into a buffer of the reading loop, by the
 cost model or `Schedule::Buffer`; the values inside the Lie derivative
 composites and the TRiSK PV flux's edge values are temporaries the
 emitter buffers or inlines (the 1-form Lie derivative no longer computes
-its face values once per component). Still to do in step 6: buffered
-adjoints and the derivative graphs' forward values and reductions shared
-(6c), tiling across kernels, shared loop nests for kernels without
+its face values once per component). 6c, buffered adjoints: a gather-form
+adjoint takes the partials of each statement by one reverse sweep and
+keeps them as temporaries that host kernels buffer, or, where the expanded
+adjoint reads beyond the ghost layers (WENO-Z5 at three ghost layers, the
+nonlinear block weights), computes them into storage first and gathers
+them after a ghost exchange (WENO5-Z interior product adjoint 33 to 5.3
+evaluations, mixing ratio 268 to 3.2, blocks 16 to 8.6, compiling where
+they stayed node by node); nodes with temporaries of their own (TriskQ's
+edge values, the Lie derivative composites) are differentiated through
+them (WENO5 PV flux tangent 12 to 3 evaluations, APVM adjoint 13 to 4.4); a slot that shares its field with
+another (`MassFluxRatio(h, F, F)`) differentiates; derivative nodes reuse
+the forward nodes' reductions. Left: at walls with three ghost layers the
+WENO-Z5 adjoint in the density stays node by node (its exterior parts keep
+their expanded expressions), and the items of 5d above; the mass-flux
+ratio adjoint is slower compiled (2.6 ms) than the node's own (1.4 ms),
+its six stored partials per face cost more than they save. Still to do in
+step 6: tiling across kernels, shared loop nests for kernels without
 buffers and hoisted coefficient structure (6d).
 
 The three changes that the baseline found and that need no compiler (row

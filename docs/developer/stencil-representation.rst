@@ -424,11 +424,12 @@ Shu, Z and TENO rules; the TENO cutoff, including the smoothest candidate
 that is never cut, as selects) expressions of those, and the face value
 and its derivatives along the product axes the functionals of the face
 applied to the coefficients. Their tangents and generated Jacobian
-assembly compile. The adjoints of nonlinear block weights stay the node's
-own (``BilinearOperator::lowers_adjoint()``): the gather form recomputes
-the blocks of every face that reads a cell, megabytes of code (2D WENO-Z5
-blocks: 7.5 MB, thirteen minutes to compile) until values are buffered
-between kernels.
+assembly compile. The adjoints of nonlinear block weights store their
+partials first (``BilinearOperator::stores_adjoint_partials()``, see
+`Derivatives`_): the gather form recomputing them would recompute the
+blocks of every face that reads a cell, megabytes of code (2D WENO-Z5
+blocks: 7.5 MB, thirteen minutes to compile); stored, the adjoint compiles
+in a few seconds.
 
 The limiters on blocks lower too. Barth and Jespersen's limited linear
 block (``Reconstruction::Limited`` on ``Block``) takes its least-squares
@@ -974,7 +975,74 @@ Adjoints in gather form
    nonlinear node to the adjoint statements of its statements with respect
    to input :math:`s`. The adjoint reads the partial derivatives at points
    up to twice the forward stencil away (``ir::reads_fit`` checks them
-   against the ghost layers; a node that needs more stays opaque).
+   against the ghost layers).
+
+   Written this way, the adjoint evaluates the partials of a point once for
+   every value that reads them: for a reconstructed face value, the WENO
+   weights and their derivatives once per cell of the stencil. The adjoint
+   node of a nonlinear node therefore also writes the partials as
+   temporaries of its step (``ir::GatherLocals``): temporary :math:`j` at
+   :math:`q` holds :math:`\partial e_{\sigma,c}/\partial a_j \, w_{\sigma,c}`
+   at :math:`q` for the :math:`j`-th read :math:`a_j` of the statement, all
+   of them from one reverse sweep over the statement's expression
+   (``ir::gradient``, a few times its cost, where forward mode costs about
+   one expression per read), and the covector sums the temporaries at the
+   points that read them. The temporaries of one adjoint form one group
+   (``Field::local_group``): on host backends ``ir::buffered_locals``
+   decides for the group whether to buffer them (`Rolling buffers`_, all
+   of a group's buffers filled by one loop) or inline them. Where the
+   expanded statements read beyond the ghost layers, or exceed
+   ``ir::max_derivative_nodes``, or the node asks for it
+   (``BilinearOperator::stores_adjoint_partials()``: the nonlinear block
+   weights), the step stores them instead (``Step::stored``): a kernel of
+   their own (``declib_partials_<step>``) computes every temporary at its
+   owned points into a form of its space, their ghost layers are
+   exchanged, and the step's kernel gathers them from there, reading no
+   further than the node does. A stored step runs alone in its group, and
+   ``explain()`` lists the temporaries::
+
+      stores u0 u1 u2 u3 u4 u5 first (kernel declib_partials_1)
+
+   The expanded statements stay in ``Step::statements`` for the other
+   consumers (they check the reach: generated assembly refuses a step whose
+   expanded statements read beyond the ghost layers). The covector's
+   exterior values and data part keep their expanded expressions: at walls
+   with three ghost layers the adjoint of WENO-Z5 in the density stays the
+   node's own.
+
+   The reverse sweep routes the adjoint of a select into both branches
+   (:math:`\operatorname{select}(c, \bar e, 0)` and
+   :math:`\operatorname{select}(c, 0, \bar e)`), so the kernel computes both
+   branches' values. Differentiating the branches apart and selecting their
+   partials computes only the branch taken, but measured 2.5 to 10 times
+   slower (the positive bound, the mixing ratio, PPM): the loops branch and
+   no longer vectorize. Products with such an adjoint keep its zero as a
+   branch (:math:`\operatorname{select}(c, x, 0)\, f =
+   \operatorname{select}(c, x f, 0)`, sums of two of them on one
+   condition are one select, and a sum of them on several conditions
+   multiplies only where it is not zero, a select on minus its square): a factor that is not finite where the branch
+   is not taken, such as the :math:`1/\sqrt{0}` of the APVM edge values of
+   TriskQ where walls make the velocity vanish, then multiplies nothing
+   instead of turning :math:`0 \cdot \infty` into a NaN.
+
+   A node whose lowering has temporaries of its own (``Step::locals``:
+   TriskQ's edge values, the inner values of a Lie derivative) is
+   differentiated through them. Its tangent writes the temporaries'
+   tangents as temporaries too, computed once per point of the temporary,
+   and the statements' tangents in terms of both; tangents that are zero
+   (temporaries that do not depend on input :math:`s`) and temporaries no
+   tangent reads are left out. Its adjoint takes two gathers: the adjoint
+   :math:`\bar u` of temporary :math:`u` gathers the statements' values in
+   terms of the temporaries from the cotangent, and the covector of input
+   :math:`s` gathers the temporaries' statements from :math:`\bar u` (their
+   partials times :math:`\bar u` as ``ir::GatherLocals`` on the space of
+   :math:`u`, buffered or stored as above), plus the statements' direct
+   reads of input :math:`s` from the cotangent, which may read the
+   temporaries (then computed by the adjoint as well). Expanded, the
+   partials of a statement recompute every temporary it reads: TriskQ's
+   WENO5 edge values about ten times per point, where chained they are
+   taken once per edge (PV flux adjoint 38 to 7 evaluations, tangent 12 to
+   3 at 128 x 128).
 
 For :math:`\Delta u + u^3 + e^u u` with :math:`\Delta = \star^{-1} d \star d`
 on 0-forms of a periodic 2D grid, the adjoint operator lowers to::

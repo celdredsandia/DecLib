@@ -240,13 +240,14 @@ int Program::add_form_field(Role role, const SpacePtr& space, int argument, int 
     return static_cast<int>(fields_.size()) - 1;
 }
 
-int Program::add_temporary(const SpacePtr& space, std::string what)
+int Program::add_temporary(const SpacePtr& space, std::string what, int group)
 {
     int count = 0;
     for (const auto& g : fields_)
         if (g.role == Role::Value && g.node <= -2) ++count;
     const int f = add_form_field(Role::Value, space, -1, -2 - count, std::move(what));
     fields_[static_cast<std::size_t>(f)].name = "u" + std::to_string(count);
+    fields_[static_cast<std::size_t>(f)].local_group = group;
     return f;
 }
 
@@ -564,7 +565,8 @@ void Program::add_step(Step s)
         if (st.field != s.output) throw Error("ir::Program: a statement of step " + s.name + " writes another field");
         const Field& f = field(st.field);
         if (!((f.strata >> st.stratum) & 1u) || st.component < 0 || st.component >= f.ncomp)
-            throw Error("ir::Program: step " + s.name + " writes a value its field does not have");
+            throw Error("ir::Program: step " + s.name + " writes a value its field does not have (" + f.name + "[" +
+                        stratum_name(st.stratum) + ":" + std::to_string(st.component) + "], " + f.what + ")");
         if (!written.emplace(st.stratum, st.component, static_cast<int>(st.region.kind)).second)
             throw Error("ir::Program: step " + s.name + " writes " + f.name + "[" + stratum_name(st.stratum) +
                         "] twice");

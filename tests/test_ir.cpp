@@ -1002,6 +1002,33 @@ TEST(IR, ExtrusionsMatchTheNodeByNodeEvaluation)
     }
 }
 
+TEST(IR, StoredPartialsMatchTheNodeByNodeAdjoint)
+{
+    // The gather-form adjoint of the WENO5-Z flux in the density reads
+    // further than the three ghost layers the flux needs (densities on the
+    // dual complex): its partials are stored first (ir::Step::stored), and
+    // the host evaluation computes them at their owned points, exchanges
+    // their ghost layers and gathers them, as the generated kernels do.
+    for (int n = 1; n <= 3; ++n) {
+        const PetscInt N = n == 1 ? 16 : 8;
+        const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {true, true, true},
+                                               GridMapping::straight_on_primal(), 3);
+        const auto XS = M->space(n - 1, Orientation::Twisted);
+        const auto V = M->space(n, Orientation::Twisted);
+        const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::weno(5, WenoWeights::Z));
+        const Expr x = Expr::argument(XS, "X"), h = Expr::argument(V, "h");
+        const auto A = ComposedOperator::create({(*I)(x, h)}, {x, h}, "partials")
+                           ->adjoint_operator({}, Linearization::Piecewise);
+        const Form X = argument_form(XS, 0.4), hf = positive_form(V), w = test::random_form(I->range());
+        const std::string what = std::to_string(n) + "D";
+        const ir::Program p = ir::lower(*A);
+        bool stored = false;
+        for (const auto& s : p.steps()) stored = stored || s.stored;
+        EXPECT_TRUE(stored) << what << "\n" << p.print();
+        expect_equivalent(A, {&X, &hf, &w}, 0, what);
+    }
+}
+
 TEST(IR, WallExtrusionsMatchTheNodeByNodeEvaluation)
 {
     // i_X alpha at walls (step 5d, third part): every pencil scheme on the

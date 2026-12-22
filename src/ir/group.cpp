@@ -202,6 +202,11 @@ std::map<int, std::vector<Ref>> direct_reads(const Program& p, Ref root)
 
 double expression_cost(const Program& p, Ref root, const InlinedCosts& inlined)
 {
+    return expression_cost(p, std::vector<Ref>{root}, inlined);
+}
+
+double expression_cost(const Program& p, const std::vector<Ref>& roots, const InlinedCosts& inlined)
+{
     std::set<Ref> seen;
     double cost = 0;
     std::function<void(Ref)> walk = [&](Ref x) {
@@ -216,7 +221,7 @@ double expression_cost(const Program& p, Ref root, const InlinedCosts& inlined)
         for (Ref c : operands(n))
             if (c >= 0) walk(c);
     };
-    walk(root);
+    for (Ref root : roots) walk(root);
     return cost;
 }
 
@@ -274,9 +279,29 @@ InlinedCosts local_costs(const Program& p, const MemberValues& defs, const std::
 
 std::vector<int> buffered_locals(const Program& p, const Step& s, bool buffers, std::map<int, std::string>* notes)
 {
-    if (!buffers || s.locals.empty() || s.local_values.empty()) return {};
+    if (!buffers || s.stored || s.locals.empty() || s.local_values.empty()) return {};
     const MemberValues defs = local_definitions(s);
-    const std::vector<int> up = bottom_up(p, defs);
+    // The choice is made for each group of temporaries (Field::local_group), filled together, or each temporary.
+    std::map<int, std::vector<int>> unit_fields;
+    std::map<int, int> unit_of;
+    for (const auto& kv : defs) {
+        const int g = p.field(kv.first).local_group;
+        const int u = g >= 0 ? g : -2 - kv.first;
+        unit_of[kv.first] = u;
+        unit_fields[u].push_back(kv.first);
+    }
+    // The units in an order where each comes after those it reads.
+    std::vector<int> up;
+    std::set<int> done;
+    std::function<void(int)> visit = [&](int u) {
+        if (!done.insert(u).second) return;
+        for (int f : unit_fields.at(u))
+            for (const auto& kv : defs.at(f))
+                for (const auto& [g, refs] : direct_reads(p, kv.second))
+                    if (defs.count(g) && unit_of.at(g) != u) visit(unit_of.at(g));
+        up.push_back(u);
+    };
+    for (const auto& kv : unit_fields) visit(kv.first);
     // What one point of each temporary costs with every temporary inlined.
     const InlinedCosts full = local_costs(p, defs, {}, {});
     // Top-down: how many times per point each value of a temporary is
@@ -297,29 +322,36 @@ std::vector<int> buffered_locals(const Program& p, const Step& s, bool buffers, 
     for (Ref r : roots) count_reads(r, 1.0);
     std::vector<int> out;
     for (auto it = up.rbegin(); it != up.rend(); ++it) {
-        const int f = *it;
-        const auto nf = n.find(f);
-        if (nf == n.end()) continue;
-        double inlined = 0, once = 0, reads = 0;
-        for (const auto& [key, times] : nf->second) {
-            const double c = full.at(f).at(key);
-            inlined += times * c;
-            once += c;
-            reads += times;
+        double inlined = 0, once = 0, reads = 0, values = 0;
+        // The values of each stratum are filled together, their shared parts computed once (write_buffered_nest()).
+        std::map<unsigned, std::vector<Ref>> joint;
+        std::vector<int> read;
+        for (int f : unit_fields.at(*it)) {
+            const auto nf = n.find(f);
+            if (nf == n.end()) continue;
+            read.push_back(f);
+            for (const auto& [key, times] : nf->second) {
+                inlined += times * full.at(f).at(key);
+                reads += times;
+                values += 1;
+                joint[key.first].push_back(defs.at(f).at(key));
+            }
         }
-        // One loop nest fills the buffers of every statement (write_kernel).
-        const double values = static_cast<double>(nf->second.size());
+        if (read.empty()) continue;
+        for (const auto& kv : joint) once += expression_cost(p, kv.second, full);
         const double buffered = buffer_overhead * once + buffer_cost * values + reads;
         const bool buffer = buffered < inlined;
-        if (buffer) out.push_back(f);
-        for (const auto& [key, times] : nf->second)
-            count_reads(defs.at(f).at(key), buffer ? buffer_overhead : times);
+        for (int f : read) {
+            if (buffer) out.push_back(f);
+            for (const auto& [key, times] : n.at(f)) count_reads(defs.at(f).at(key), buffer ? buffer_overhead : times);
+        }
         if (notes) {
             std::ostringstream o;
-            o << "about " << std::lround(once / values) << " operations per point, read " << std::lround(reads)
-              << (std::lround(reads) == 1 ? " time" : " times") << " per point (" << std::lround(inlined)
-              << " operations inlined, " << std::lround(buffered) << " buffered)";
-            (*notes)[f] = o.str();
+            o << "about " << std::lround(once / values) << " operations per point";
+            if (read.size() > 1) o << " each, " << read.size() << " temporaries filled together,";
+            o << " read " << std::lround(reads) << (std::lround(reads) == 1 ? " time" : " times") << " per point ("
+              << std::lround(inlined) << " operations inlined, " << std::lround(buffered) << " buffered)";
+            (*notes)[read.front()] = o.str();
         }
     }
     return out;
@@ -393,6 +425,16 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, boo
         if (joins && !st.reductions.empty()) {
             joins = false;
             why = "it computes reductions";
+        }
+        // Steps that compute values into storage by a kernel of their own first run alone.
+        if (joins && st.stored) {
+            joins = false;
+            why = "it computes values into storage first";
+        }
+        if (joins && steps[static_cast<std::size_t>(cur.steps.back())].stored) {
+            joins = false;
+            why = "node " + std::to_string(steps[static_cast<std::size_t>(cur.steps.back())].node) +
+                  " computes values into storage first";
         }
         if (joins)
             for (int f : st.inputs)
@@ -487,9 +529,14 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, boo
                       : "node " + std::to_string(st.node) + " (" + st.name + ") starts a new group: " + why);
             mine.clear();
             reads.clear();
+            const std::vector<Ref> lr = local_roots(st);
+            std::size_t r = 0;
             for (const auto& t : st.statements)
-                if (t.region.kind == Region::Kind::Owned)
-                    mine[{t.stratum, t.component}] = reach_of(p, t.value, t.stratum, {});
+                if (t.region.kind == Region::Kind::Owned) {
+                    const Ref v = st.stored ? lr[r] : t.value;
+                    ++r;
+                    mine[{t.stratum, t.component}] = reach_of(p, v, t.stratum, {});
+                }
         }
         if (joins)
             for (int f : to_buffer) buffered.insert(f);
@@ -506,7 +553,9 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, boo
             for (auto& kv : read_costs[f]) kv.second = 1.0;
         const MemberValues defs = local_definitions(st);
         if (!defs.empty()) {
-            const std::set<int> lb(mine_buffered.begin(), mine_buffered.end());
+            std::set<int> lb(mine_buffered.begin(), mine_buffered.end());
+            if (st.stored)
+                for (const auto& kv : defs) lb.insert(kv.first); // loads from storage
             read_costs = local_costs(p, defs, lb, read_costs);
         }
         for (int f : mine_buffered) buffered.insert(f);
@@ -544,12 +593,18 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, boo
             const Step& st = steps[static_cast<std::size_t>(s)];
             std::map<std::pair<unsigned, int>, Reaches> m;
             Reaches data; // the reads of its statements on the data (outside the domain, exterior values)
+            const std::vector<Ref> lr = local_roots(st);
+            std::size_t r = 0;
             for (const auto& t : st.statements) {
                 if (t.region.kind == Region::Kind::Owned)
-                    m[{t.stratum, t.component}] = reach_of(p, t.value, t.stratum, mr);
+                    m[{t.stratum, t.component}] = reach_of(p, st.stored ? lr[r++] : t.value, t.stratum, mr);
                 else
                     for (const auto& [f, rr] : reach_of(p, t.value, t.stratum, mr)) merge(data, f, rr);
             }
+            // Stored temporaries: what their kernel reads. Others: every field they read is an input of the
+            // kernel too (the expanded statements read the same fields where the temporaries' values matter).
+            for (const auto& t : st.locals)
+                for (const auto& [f, rr] : reach_of(p, t.value, t.stratum, {})) merge(data, f, rr);
             const bool written = std::find(G.writes.begin(), G.writes.end(), st.output) != G.writes.end();
             if (written) {
                 for (const auto& [key, r] : m)

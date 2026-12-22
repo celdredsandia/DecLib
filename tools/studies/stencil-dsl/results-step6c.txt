@@ -1,0 +1,77 @@
+# Buffered gather adjoints after step 6c (stencil DSL): every operator row of the derivative
+# benchmark before (6b, commit 1bd84fb) and after 6c.
+# Release build, one thread (OMP_NUM_THREADS=1), one rank, development container, 2026-12-20.
+#
+# benchmarks/derivative_benchmark -part ops -N 128 -evaluation compiled -skip_node_assembly -reps 5
+# (2D, periodic unit box unless the row says walls), run on 6b and on 6c with warm kernel caches.
+# Columns: one compiled evaluation, the tangent (jvp) and the adjoint (vjp) in ms. 6c changes:
+#   - a gather-form adjoint takes the partials of each statement in one reverse sweep
+#     (ir::GatherLocals) and keeps the partials times the cotangent as temporaries, which host
+#     kernels buffer or inline; where the expanded adjoint reads beyond the ghost layers, or would
+#     pass ir::max_derivative_nodes, or the node asks for it (BilinearOperator::
+#     stores_adjoint_partials(): the weighted blocks), the partials are computed into storage
+#     first (kernel declib_partials_<step>) and gathered after a ghost exchange;
+#   - derivatives of a node with temporaries of its own (TriskQ's edge values, the Lie derivative
+#     composites, cup(a ^ a)) chain through them instead of expanding them;
+#   - derivative graphs reuse the forward nodes' reductions (CompiledProgram::share_reductions);
+#   - a slot that shares its field with another slot, or a constant parameter, differentiates
+#     through a stand-in (MassFluxRatio(h, F, F)).
+# Rows that 6b ran node by node for lack of a compiled adjoint (block weights, mixing ratios,
+# MP5/PPM, WENO/TENO with reach beyond the ghosts) now compile. Times vary by about 10 % between
+# runs on this container; rows below 0.1 ms vary more.
+graph                                           eval 6b  eval 6c   tan 6b   tan 6c   adj 6b   adj 6c
+d (1-forms)                                       0.014    0.014     0.01     0.01     0.04     0.02
+star (diagonal, 1-forms)                          0.035    0.026     0.03     0.03     0.03     0.03
+star (high-order Full 4, 1-forms)                 0.359    0.382     0.37     0.35     0.42     0.39
+material star (c, x)                              1.828    1.841     2.45     2.76     7.31     8.10
+exp(p) * q (pointwise, 0-forms)                   0.078    0.075     0.11     0.10     0.17     0.16
+Laplacian (0-forms)                               0.025    0.025     0.04     0.03     0.03     0.02
+Laplacian + u^3 + exp(u) u                        0.287    0.276     0.10     0.10     0.12     0.11
+cup (1 ^ 1)                                       0.025    0.016     0.05     0.03     0.06     0.05
+cup (a ^ a)                                       0.014    0.013     0.03     0.02     0.81     0.03
+adjoint cup (1 ^ n-1~)                            0.022    0.021     0.06     0.05     0.06     0.05
+Whitney cup (1~ ^ n-1~)                           0.203    0.109     0.43     0.35     0.17     0.30
+TRiSK W (metric)                                  0.032    0.039     0.05     0.03     0.04     0.03
+kinetic energy (TRiSK, metric)                    0.027    0.027     0.06     0.04     0.05     0.04
+mass flux (TRiSK, metric)                         0.033    0.033     0.09     0.06     0.10     0.07
+PV flux Q (TRiSK, APVM)                           0.243    0.216     1.75     0.85     3.13     0.95
+PV flux Q (TRiSK, WENO5)                          0.390    0.388     4.52     1.18     3.21     2.55
+mass-flux ratio (TRiSK, WENO5)                    0.379    0.389     0.93     0.86     1.41     2.61
+<a, b> / sqrt((a, a) + 1) x                       0.158    0.132     0.87     0.59     0.52     0.30
+i_X h centered                                    0.066    0.076     0.10     0.07     0.15     0.19
+i_X h centered4                                   0.445    0.444     0.59     0.58     1.05     1.29
+i_X h upwind                                      0.114    0.079     0.10     0.09     0.15     0.17
+i_X h WENO5-Z                                     0.671    0.642     1.91     1.88    21.95     3.40
+i_X h TENO5                                       1.161    1.143     1.96     2.06    23.45     3.76
+i_X h limited (MC)                                0.718    0.718     1.15     1.57     2.29     1.82
+i_X h MP5                                         2.053    1.991     3.61     3.58    61.16     5.28
+i_X h PPM                                         1.546    1.439     2.98     2.96    57.17     6.42
+i_X h WENO5-Z positive                            0.676    0.641     2.37     2.22    52.86     3.93
+i_X h mixing ratio (WENO5-Z positive)             3.104    3.111     6.08     5.91   831.28     9.86
+i_X h offset reference (WENO5-Z)                  0.717    0.733    23.05    24.17    23.93    24.78
+i_X h block WENO5-Z                               7.170    6.945    22.23    22.36   113.07    59.80
+i_X h block limited positive                      1.483    1.499     4.94     4.83    15.68     8.42
+i_X h block mixing ratio (WENO5-Z positive)      21.807   22.548    35.98    36.53   888.42   380.61
+i_X h directional WENO3                           4.038    4.079    83.10    91.00    83.06    92.59
+frozen_apply linearization (WENO5-Z)              0.716    0.687    13.90     1.86    46.84     4.86
+frozen extrusion (WENO5-Z positive)               0.723    0.754     2.39     2.38    66.17     6.10
+d i_X h WENO5-Z (X fixed)                         0.772    0.746     1.51     1.53    21.79     2.99
+Lie derivative of h (WENO5-Z)                     0.722    0.699     2.73     1.52    22.01     2.97
+Lie derivative of a 1-form (WENO5-Z)              1.546    1.561     7.75     3.34    44.76    15.34
+skew Lie derivative (0-forms)                     0.302    0.280     0.24     0.28     0.24     0.27
+i_X h WENO5-Z (walls)                             1.220    1.206     4.97     4.94    14.02    12.71
+i_X h limited (MC, walls)                         1.193    1.164     2.02     2.20     5.81     5.03
+#
+# Adjoint as a multiple of one evaluation, 6b -> 6c: WENO5-Z 33 -> 5.3, TENO5 20 -> 3.3, MP5 30 -> 2.7,
+# PPM 37 -> 4.5, WENO5-Z positive 78 -> 6.1, mixing ratio 268 -> 3.2, block WENO5-Z 16 -> 8.6,
+# block mixing ratio 41 -> 17, frozen_apply 65 -> 7.1, frozen extrusion 92 -> 8.1, Lie derivative
+# of h 30 -> 4.3, of a 1-form 29 -> 9.8, TRiSK PV flux APVM 13 -> 4.4, WENO5 8.2 -> 6.6.
+# Tangents: PV flux APVM 7.2 -> 3.9, WENO5 11.6 -> 3.0 evaluations (chained through the edge
+# values), frozen_apply 19 -> 2.7, Lie derivative of a 1-form 5.0 -> 2.1.
+# Slower: the mass-flux ratio adjoint 1.41 -> 2.61 ms (6b used the node's own adjoint; 6c stores
+# its six partials per face, 12 arrays, before the gather), the Whitney cup adjoint 0.17 -> 0.30 ms
+# and the centered4 adjoint 1.05 -> 1.29 ms (short gathers that now go through the partials
+# temporaries; not investigated further).
+# Unchanged, still node by node: the offset reference (its derivatives are approximate), the
+# directional WENO3 (same), and at walls with three ghost layers the WENO-Z5 adjoint in the
+# density (12.7 ms; its exterior parts keep their expanded expressions).
