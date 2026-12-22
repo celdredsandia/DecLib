@@ -636,7 +636,11 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         for (const auto& t : local_terms) {
             const int tf = locals->fields[static_cast<std::size_t>(t.which)];
             locals->locals.push_back(Statement{tf, t.stratum, t.component, Region{}, t.value});
-            const Ref r = p.read(tf, t.stratum, t.component, t.m);
+            // Guarded as the expanded terms are: the temporary holds values only where the forward statement
+            // writes.
+            Ref r = p.read(tf, t.stratum, t.component, t.m);
+            if (!always_inside(p.dimension(), t.stratum, t.into.first, t.m))
+                r = p.guard(r, guard_field, t.stratum, t.m);
             Ref& acc = local_sum.try_emplace(t.into, -1).first->second;
             acc = acc < 0 ? r : p.add(acc, r);
         }

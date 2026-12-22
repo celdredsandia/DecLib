@@ -176,6 +176,8 @@ try:
         with_natural_values,
     )
     from declib.pointwise import PointwiseBinaryMap, PointwiseMap
+    from declib import stencil
+    from declib.stencil import Stencil, StencilOperator, StencilValue, stencil_operator
     from declib.solvers import (
         AndersonOptions,
         EigenProblem,
@@ -209,6 +211,11 @@ except ImportError as _err:
 __version__ = "0.1.0"
 
 __all__ = [
+    "Stencil",
+    "StencilOperator",
+    "StencilValue",
+    "stencil",
+    "stencil_operator",
     "BilinearOperator",
     "Boundary",
     "BoundaryExteriorDerivative",

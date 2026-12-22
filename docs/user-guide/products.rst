@@ -4584,6 +4584,102 @@ including Python subclasses of ``LinearOperator`` and ``NonlinearOperator``
 (called back from C++ for their action, Jacobian and transposes), and the
 functions of ``declib.pointwise`` accept ``Expr`` arguments.
 
+Stencil operators
+-----------------
+
+A :cpp:class:`declib::StencilOperator` is an operator written directly as
+statements on the grid: the value of each stratum of the result at each
+element is a scalar expression of the inputs' values at nearby elements and
+of coefficient forms. The statements are those of the stencil
+representation that composed operators lower to
+(:doc:`../developer/stencil-representation`), so everything else is derived
+from them:
+
+- the action, through a generated kernel (``Evaluation::Compiled``) or the
+  host evaluator of the statements (``Evaluation::PerNode``; the
+  ``-declib_kernels`` option chooses when the options leave it unset);
+- the derivative in each input, a linear operator whose action is the
+  statement-level tangent and whose transpose is the gather form of the
+  statements' adjoint (matrix-free), assembled by the generated assembly of
+  composed operators;
+- the second derivatives of every pair of inputs, the tangents of those;
+- the structure: whether it reads each input, is linear in it (for fixed
+  other inputs), and whether it is linear or affine in all of them together,
+  read off the polynomial degree of the statements;
+- the quality of the derivatives: exact, except in an input that a
+  ``select()`` condition, ``abs()``, ``min()`` or ``max()`` depends on, where
+  they are the derivative of the active branch (``Linearization::Piecewise``).
+
+The definition receives a :cpp:class:`declib::Stencil` and writes the
+statements with it. Strata are axis masks: bit :math:`a` is set when the
+stratum's cells extend along axis :math:`a` (in 2D, 0 the vertices, 1 the
+edges along :math:`x`, 2 those along :math:`y`, 3 the faces), and
+``strata(s)`` lists those input ``s`` carries. ``read(s, stratum, offset,
+component)`` is the value of input ``s`` on ``stratum`` at the element at
+``offset`` (whole elements along the axes) from the point: the vertex at
+offset :math:`(0, 0)` of an :math:`x`-edge is its low end, the one at
+:math:`(1, 0)` its high end. ``coefficient(k, ...)`` reads the coefficient
+forms the operator holds (their current values at each application), and
+``assign(stratum, value, component)`` writes the result; a stratum or
+component left unassigned is zero. Values combine with ``+ - * /``, numbers,
+and the functions of namespace ``declib::stencil_math`` (Python
+``declib.stencil``): ``exp``, ``log``, ``sqrt``, ``sin``, ``cos``,
+``tanh``, ``abs``, ``pow``, ``min``, ``max`` and ``select(c, a, b)``
+(``a`` where :math:`c \ge 0`). Signs
+are the definition's own: the statements do not consult the orientation
+conventions, so a stencil that should agree with :math:`d` takes its signs
+from them (cells oriented by their sorted axes).
+
+Reads beyond a wall are zero, including a read on a stratum with one plane
+fewer than the stratum it is assigned to (the cell at the index of the last
+vertex); periodic axes wrap. The operator reads no natural boundary data or
+exterior values and writes none. Offsets must stay within the grid's ghost
+layers (``TypeError`` otherwise; raise the stencil width of the manifold).
+The inputs, the range and the coefficients are forms on the same structured
+grid.
+
+The operator is a ``NaryOperator``, so it is a node of composed operators,
+where it lowers like any other node and fuses with the nodes around it; its
+own graphs are built with the ``ComposedOptions`` given to ``create()``. The
+definition runs when the operator is created (to check it and read its
+structure) and again each time a graph that holds it is lowered, so it must
+write the same statements every time; a Python definition runs under the
+GIL. The generated kernels and the host evaluator agree to round-off, and
+the stencil of :math:`d` agrees with ``ExteriorDerivative`` exactly
+(tests ``StencilOperator.*``).
+
+.. code-block:: cpp
+
+   // The 1D Laplacian of a 0-form, and a reaction term with a coefficient c.
+   auto L = StencilOperator::create({V0}, V0, [](Stencil& s) {
+       s.assign(0, s.read(0, 0, {1, 0, 0}) - 2.0 * s.read(0, 0) + s.read(0, 0, {-1, 0, 0}));
+   }, "laplacian");
+   auto R = StencilOperator::create({V0, V0}, V0, [](Stencil& s) {
+       const auto u = s.read(0, 0), q = s.read(1, 0);
+       s.assign(0, s.coefficient(0, 0) * u * stencil_math::exp(q) - stencil_math::pow(u, 3.0));
+   }, "reaction", {c});
+   L->is_linear();                            // true, from the statements
+   OpPtr J = R->derivative(0, {&u, &q});      // tangent, gather-form transpose, generated assembly
+   const Expr x = Expr::argument(V0, "u");
+   auto G = ComposedOperator::create((*L)({x}) + (*R)({x, Expr::parameter(q)}), {x});
+
+.. code-block:: python
+
+   from declib import stencil as st
+
+   @dl.stencil_operator([V0], V0)
+   def laplacian(s):
+       s.assign(0, s.read(0, 0, (1,)) - 2 * s.read(0, 0) + s.read(0, 0, (-1,)))
+
+   @dl.stencil_operator([V0, V0], V0, coefficients=[c])
+   def reaction(s):
+       u, q = s.read(0, 0), s.read(1, 0)
+       s.assign(0, s.coefficient(0, 0) * u * st.exp(q) - u**3)
+
+   J = reaction.derivative(0, u, q)
+   x = dl.Expr.argument(V0, "u")
+   G = dl.ComposedOperator(laplacian(x) + reaction(x, q_expr), [x])
+
 Scalar expressions and composed functionals
 -------------------------------------------
 

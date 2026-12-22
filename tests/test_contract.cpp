@@ -835,6 +835,39 @@ TEST(Contract, MaterialStarNode)
             }
 }
 
+TEST(Contract, StencilOperatorNode)
+{
+    // The derivatives of a stencil operator (x, q) -> y_m = x_m(+e0) x_m + exp(q) x_m(-e0) - sin(q(+e_last)) on
+    // every stratum m of a k-form x, with q a 0-form (on vertices or cells), in both inputs: the transposes
+    // and assembly derived from its statements (host evaluator of the statements).
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (bool periodic : {true, false}) {
+                const auto M = test::make_manifold(n, 4, periodic, m);
+                for (int k = 0; k <= n; ++k)
+                    for (Orientation o : orientations) {
+                        const auto V = M->space(k, o);
+                        const auto Q = M->space(0, o == Orientation::Straight ? Orientation::Twisted : Orientation::Straight);
+                        const auto S = StencilOperator::create(
+                            {V, Q}, V,
+                            [](Stencil& s) {
+                                const int n = s.dimension();
+                                const unsigned q0 = s.strata(1).front();
+                                std::array<int, 3> e0{1, 0, 0}, m0{-1, 0, 0}, el{0, 0, 0};
+                                el[static_cast<std::size_t>(n - 1)] = 1;
+                                for (unsigned st : s.range_strata())
+                                    s.assign(st, s.read(0, st, e0) * s.read(0, st) +
+                                                     stencil_math::exp(s.read(1, q0)) * s.read(0, st, m0) - stencil_math::sin(s.read(1, q0, el)));
+                            },
+                            "stencil node", {}, ComposedOptions{Evaluation::PerNode});
+                        const Form x = test::random_form(V), q = test::random_form(Q);
+                        const std::string w = label(n, m, periodic, kname("stencil node", k, o));
+                        check_linear_contract(S->derivative(0, {&x, &q}), w + " in x");
+                        check_linear_contract(S->derivative(1, {&x, &q}), w + " in q");
+                    }
+            }
+}
+
 TEST(Contract, GlobalSpaceLeaves)
 {
     // The Jacobian of a graph in numbers of a GlobalSpace and a field: a block operator with a column of

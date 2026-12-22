@@ -673,6 +673,34 @@ Write the expression in the order of operations of the operator's kernel:
 the tests compare to round-off, and an order that differs only by
 round-off is accepted, but the same order gives the same numbers.
 
+The user language
+-----------------
+
+:cpp:class:`declib::StencilOperator` is the stencil language offered to
+users (see :doc:`../user-guide/products`). Its definition is the body of
+an internal ``lower()``: a :cpp:class:`declib::Stencil` wraps the
+``NodeBuilder``, ``read()`` is ``Program::read`` wrapped in a guard of the
+read's own stratum and offset (skipped only for a vertex at offset zero,
+always in the domain), ``coefficient()`` reads a held form
+(``Program::add_held_form``), and the strata left unassigned get zero
+statements. The definition runs again on every lowering.
+
+The operator keeps one graph of its own, a single node whose operator
+forwards to it (a reference from the graph to the operator itself would be
+a cycle). ``apply()`` evaluates that graph: through its kernels when it is
+compiled (``detail::runs_compiled()`` reports whether the kernels were
+built), else through ``ir::evaluate`` of its lowered program, so an
+evaluation never comes back through the node's own ``apply()``. The
+derivatives are the ``tangent_operator()`` and ``adjoint_operator()`` of
+that graph in one argument (``Linearization::Piecewise``, which is the exact
+rule where the statements are smooth), the second derivatives their
+tangents and adjoints, and the assembly ``ir::GeneratedJacobian`` of the
+graph. A derivative whose statements did not lower would come back to the
+operator; a guard on the graphs being evaluated turns that into an error.
+The structure (``is_linear_in``, ``is_affine``, ``depends_on``, piecewise
+inputs) comes from a degree analysis of the statements, made once at
+``create()`` on a throwaway graph.
+
 Testing a lowering
 ------------------
 

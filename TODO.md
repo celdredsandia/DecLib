@@ -242,7 +242,17 @@ stratum (measures on uniform grids) are run-time scalars, and small whole
 powers are products (WENO5-Z with walls 1.15 times its periodic time,
 was 1.9; centered4 extrusion 0.44 -> 0.09 ms). One loop nest per kernel
 without buffers and tiling across kernels were measured or reasoned out
-and not done (see the plan's 6d entry).
+and not done (see the plan's 6d entry). Step 7 runs as four pull requests
+(Chris, 2026-12-22): `StencilOperator`, the low-order metric stars as rows,
+the high-order stars and cross pairings, GEMINA-DEC's host-loop nodes. 7a:
+`StencilOperator` in C++ and Python (`declib.stencil`,
+`dl.stencil_operator`): operators written as statements, with the action,
+derivatives, transposes, second derivatives, generated assembly, linearity
+and derivative quality derived from them; the stored partials of a
+gather-form adjoint are now read guarded at walls, as its expanded terms
+were. Left for users: statements that read or write natural boundary data
+or exterior values, reductions and tables in the stencil language (the
+internal statements have them).
 
 The three changes that the baseline found and that need no compiler (row
 loops and a factor computed once in `StencilOp`, owned values written

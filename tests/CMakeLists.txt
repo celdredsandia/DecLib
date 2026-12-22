@@ -101,6 +101,7 @@ add_executable(declib_tests
   test_sbp_star.cpp
   test_ir.cpp
   test_kernels.cpp
+  test_stencil_operator.cpp
 )
 target_link_libraries(declib_tests PRIVATE DecLib::declib GTest::gtest)
 # test_checkpoint.cpp checks the internal DMStag-to-DMDA copies.
