@@ -277,7 +277,9 @@ stars' own `apply()` still runs the matrices (step 8). 7d, the DecLib part:
 statements can call C++ code at every point (`PointFunction`,
 `Stencil::call()`), for the iterations and adaptive quadratures of
 GEMINA-DEC's cell and face kernels, and `where_defined()` states the domain
-of definition of a value. Left: such functions run on the host only.
+of definition of a value. The derivatives of a `StencilOperator` assemble
+from the statements without compiled kernels too. Left: such functions run
+on the host only.
 
 The three changes that the baseline found and that need no compiler (row
 loops and a factor computed once in `StencilOp`, owned values written

@@ -941,6 +941,16 @@ Progress (section M):
   `StencilOperator.FunctionsAreNotCalledBeyondWalls`,
   `StencilOperator.OutputsShareTheCallsOfAFunction`,
   `StencilOperator.DomainsOfDefinitionKeepDerivativesExact`.
+  Without compiled kernels (`-declib_kernels pernode`, or a function call on
+  a device backend) the derivatives of a `StencilOperator` assembled by one
+  application per column. The host evaluator now fills the same rows as the
+  generated kernel (`GeneratedJacobian::build(..., kernels = false)`), which
+  is also the fallback that step 8 needs for the assembly of the existing
+  operators. Test: `StencilOperator.DerivativesAssembleFromTheStatements`.
+  The products of node-by-node assembly build the matrix of a value's
+  derivative once, not once per path to the argument (GEMINA-DEC's viscous
+  bracket: from more than 15 minutes to a minute for its 38 Jacobians).
+  Test: `Composed.JacobiansBuildTheMatrixOfASharedValueOnce`.
 - Chris, 2026-12-22, on whether to move the other operators to
   `StencilOperator`: not as a rewrite; in step 8 their `apply()`,
   transposes and assembly run their own lowered statements and the

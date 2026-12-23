@@ -24,15 +24,17 @@ class ComposedOperator;
 namespace declib::ir {
 
 class CompiledProgram;
+class Program;
 
 class GeneratedJacobian {
 public:
     // Block (out, arg) of the Jacobian of G, or null with the reason in
     // `why` when a node on the way does not lower, the coefficients read
-    // beyond the ghost layers, or the kernel cannot be built. Collective on
-    // the communicator of G's output space.
+    // beyond the ghost layers, or the kernel cannot be built. Without
+    // `kernels` nothing is compiled: the host evaluator computes the same
+    // entries. Collective on the communicator of G's output space.
     static std::shared_ptr<const GeneratedJacobian> build(const ComposedOperator& G, std::size_t out, int arg,
-                                                          std::string& why);
+                                                          std::string& why, bool kernels = true);
     ~GeneratedJacobian();
     GeneratedJacobian(const GeneratedJacobian&) = delete;
     GeneratedJacobian& operator=(const GeneratedJacobian&) = delete;
@@ -47,15 +49,19 @@ public:
     // this block. Collective.
     bool refill(const std::vector<const Form*>& x, Mat A) const;
 
-    // The program of the fill (its printed form shows the rows and columns).
+    // The program of the fill (its printed form shows the rows and columns), of a block built with kernels.
     [[nodiscard]] const CompiledProgram& compiled() const { return *cp_; }
 
 private:
     GeneratedJacobian();
     // The values of the COO entries at x, on the host.
     [[nodiscard]] Kokkos::View<PetscScalar*, Kokkos::HostSpace> values(const std::vector<const Form*>& x) const;
+    [[nodiscard]] Kokkos::View<PetscScalar*, Kokkos::HostSpace> host_values(const std::vector<const Form*>& x) const;
 
     std::shared_ptr<CompiledProgram> cp_;
+    // Without kernels: a program whose output q holds, at every row, the
+    // row's entry number q.
+    std::shared_ptr<const Program> host_;
     std::vector<std::pair<int, int>> args_; // (field, argument) of the argument fields the fill reads
     std::vector<PetscInt> rows_, cols_;     // global COO indices (cols -1 outside the domain)
     std::vector<long> base_;                // by fill row: its first entry
@@ -64,8 +70,9 @@ private:
     std::uintptr_t serial_; // tags the matrices assemble() returns, for refill()
 };
 
-// The number of matrices assembled by generated kernels in this process
-// (the tests check that a block took this path).
+// The number of matrices assembled from statements in this process, by
+// generated kernels or the host evaluator (the tests check that a block
+// took this path).
 long generated_assemblies();
 
 } // namespace declib::ir
