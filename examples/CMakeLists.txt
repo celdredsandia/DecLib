@@ -5,6 +5,6 @@ foreach(example quickstart advection mixed_poisson curvilinear_mixed_poisson mgd
   if(DECLIB_BUILD_TESTS)
     add_test(NAME example_${example} COMMAND ${example})
     set_tests_properties(example_${example} PROPERTIES ENVIRONMENT
-                         "OMP_NUM_THREADS=1;DECLIB_KERNEL_CACHE=${CMAKE_BINARY_DIR}/tests/kernel-cache")
+                         "OMP_NUM_THREADS=1;DECLIB_KERNEL_CACHE=${CMAKE_BINARY_DIR}/tests/kernel-cache;DECLIB_KERNEL_FLAGS=${DECLIB_TEST_KERNEL_FLAGS}")
   endif()
 endforeach()

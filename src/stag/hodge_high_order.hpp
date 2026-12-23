@@ -94,6 +94,9 @@ struct SbpPointMap {
 // (xi row-major P x n, lame row-major P x n).
 using LameFunction = std::function<void(std::span<const Real> xi, std::span<Real> lame)>;
 
+// A per-axis factor by [global index][offset + radius].
+using FactorTable = Kokkos::View<Scalar**, Kokkos::LayoutRight, Kokkos::HostSpace>;
+
 struct HighOrderStar {
     int dim = 0;
     int ncomp = 1;
@@ -102,8 +105,7 @@ struct HighOrderStar {
         int stratum = 0;
         Scalar sign = 1;
         int radius[3] = {0, 0, 0};
-        Kokkos::View<Scalar**, Kokkos::LayoutRight, MemSpace> table[3];               // [global index][offset + radius]
-        Kokkos::View<Scalar**, Kokkos::LayoutRight, MemSpace>::host_mirror_type host[3]; // the same on the host
+        FactorTable host[3];
     };
     std::vector<Row> rows;
     bool scaled = true; // multiply by |target| / |source| (false for Sbp, whose factors carry the lengths)
@@ -128,22 +130,19 @@ struct HighOrderStar {
                                           const std::array<stag::AxisGrid, 3>& axes, const LameFunction& lame,
                                           DM xdm, DM ydm);
 
-    // The assembled star of build_sbp_metric() (MATAIJKOKKOS), used by
-    // apply() and assemble() when set.
+    // The assembled star of build_sbp_metric() (MATAIJKOKKOS); null for the
+    // others, whose rows are statements (lower()).
     std::shared_ptr<_p_Mat> matrix;
 
-    // y = S x on global forms.
-    void apply(const Form& x, Form& y) const;
-
-    // The statements of apply() (the stencil representation, src/ir/): per
+    // The statements of y = S x (the stencil representation, src/ir/): per
     // stratum and component, the tensor-product sum with the per-axis
     // factors as tables (ir::Table) indexed by the global element index,
     // each term guarded where it reaches beyond a wall (its weight is zero
-    // there). False for the assembled star of a mapped geometry (`matrix`).
-    bool lower(ir::NodeBuilder& b, const std::string& what) const;
-
-    // Assembled matrix with rows in the layout of `ydm` and columns of `xdm`.
-    Mat assemble(DM xdm, DM ydm, MatType type) const;
+    // there), and in terms of temporaries that hold the sums over the first
+    // axes, which make it 3 (2r + 1) terms in 3D instead of (2r + 1)^3. With
+    // `transpose` those of S^T, the same with the transposed factors. False
+    // for the assembled star of a mapped geometry (`matrix`).
+    bool lower(ir::NodeBuilder& b, const std::string& what, bool transpose = false) const;
 };
 
 } // namespace declib::detail

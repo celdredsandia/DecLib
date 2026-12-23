@@ -111,12 +111,50 @@ std::string write_once(const fs::path& path, const std::string& text)
     return {};
 }
 
-// The flags that make the compiler use a precompiled Kokkos header ("" when
+// The loops of kernels on the host (DeclibArgs::loop and reduce): Kokkos runs
+// one iteration per thread, each a range of the indices, as its static
+// schedule divides them.
+constexpr bool host_kernels = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
+
+using HostSpace = Kokkos::DefaultHostExecutionSpace;
+
+struct Ranges {
+    long n = 0, parts = 1;
+    explicit Ranges(long count) : n(count), parts(std::min<long>(count, HostSpace().concurrency())) {}
+    [[nodiscard]] long begin(long part) const { return part * (n / parts) + std::min(part, n % parts); }
+    [[nodiscard]] Kokkos::RangePolicy<HostSpace, Kokkos::IndexType<long>> policy() const { return {0, parts}; }
+};
+
+void host_loop(long n, void (*body)(const void* f, long begin, long end), const void* f)
+{
+    if (n <= 0) return;
+    const Ranges r(n);
+    Kokkos::parallel_for("declib::generated", r.policy(), [=](long t) { body(f, r.begin(t), r.begin(t + 1)); });
+    Kokkos::fence();
+}
+
+void host_reduce(long n, int op, void (*body)(const void* f, long begin, long end, Scalar* r), const void* f,
+                 Scalar* result)
+{
+    if (n <= 0) return;
+    const Ranges r(n);
+    const auto run = [=](long t, Scalar& acc) { body(f, r.begin(t), r.begin(t + 1), &acc); };
+    if (op == 0)
+        Kokkos::parallel_reduce("declib::reduce", r.policy(), run, Kokkos::Sum<Scalar>(*result));
+    else if (op == 1)
+        Kokkos::parallel_reduce("declib::reduce", r.policy(), run, Kokkos::Max<Scalar>(*result));
+    else
+        Kokkos::parallel_reduce("declib::reduce", r.policy(), run, Kokkos::Min<Scalar>(*result));
+}
+
+// The flags that make the compiler use a precompiled Kokkos header ("" for
+// kernels on the host, which do not include it, or when
 // it cannot: DECLIB_KERNEL_PCH=0, or the compiler failed to build one, which
 // is remembered). The header is built once per compiler and flags, in the
 // cache directory.
 std::string pch_flags(const KernelBuild& kb, const std::string& dir)
 {
+    if (host_kernels) return {};
     if (const char* e = std::getenv("DECLIB_KERNEL_PCH"); e && std::string(e) == "0") return {};
     const fs::path pdir = fs::path(dir) / ("pch-" + hex(fnv1a(kb.identity())));
     const fs::path header = pdir / "declib_kokkos.hpp";
@@ -554,6 +592,10 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
     a.tables = tables.data();
     a.tile[0] = tile[0];
     a.tile[1] = tile[1];
+    if (host_kernels) {
+        a.loop = host_loop;
+        a.reduce = host_reduce;
+    }
     {
         PetscInt N[3] = {1, 1, 1};
         const int nf = fill_values ? program.fill_field() : outs.empty() ? statements.front()->field : outs.front().first;
@@ -809,7 +851,7 @@ Obtained obtain(const Emitted& e, CompiledProgram& cp, MPI_Comm comm)
     }
     const KernelBuild kb = kernel_build();
     if (!kb.available) {
-        o.message = "run-time compilation needs Kokkos as a shared library";
+        o.message = "run-time compilation for a device needs Kokkos as a shared library";
         return o;
     }
     o.key = hex(fnv1a(e.source + "\n// " + kb.identity() + " " + kb.libs + " abi " +

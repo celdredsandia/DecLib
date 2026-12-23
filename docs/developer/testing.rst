@@ -123,7 +123,8 @@ cores, so entries running side by side would share them.
    operator here.
 ``test_topology.cpp``
    Cell counts with and without periodicity, strata order and ``DMStag``
-   locations, incidence matrices as transposes of :math:`d`.
+   locations, incidence matrices against :math:`d` on both complexes: its
+   matrix, its values and its transpose, which run its statements.
 ``test_forms.cpp``
    Vector operations, ghost refresh and ``commit_local``, ``FormView``
    indexing, the de Rham map of constants, boundary indices and the
@@ -1277,10 +1278,15 @@ cores, so entries running side by side would share them.
    ``tests/kernel-cache`` in the build tree, so later runs and the 2- and
    4-rank runs load them. Composed operators compile by default; CTest sets
    ``PETSC_OPTIONS=-declib_kernels pernode`` for the C++ suites and pytest
-   so that only the graphs that ask for compiled evaluation compile (set
+   so that only the graphs that ask for compiled evaluation, and the single
+   operators that run by their statements, compile (set
    it too when running the suites by hand). Configure with
    ``-DDECLIB_TEST_KERNELS=compiled`` to run the suites with the default
-   instead, as the weekly CI run does (`Continuous integration`_). The
+   instead, as CI does (`Continuous integration`_). ``OwnStatements``
+   (``Kernels.OperatorsRunTheirOwnStatements``): d, the covariant d, the
+   diagonal and the fourth-order star by their generated kernels, by the
+   host evaluator (a compiler that fails) and by their matrix, with the
+   transposes and natural data; an operator without statements throws. The
    examples run with the default.
 ``test_stencil_operator.cpp``
    ``StencilOperator``: d written as statements against
@@ -1967,10 +1973,11 @@ cores, so entries running side by side would share them.
    ``declib_package_kernels`` runs ``package/kernels/run_kernels.cmake``:
    it builds ``package/kernels`` against the build tree, runs it with a
    compiler that always fails and ``DECLIB_KERNEL_COLLECT`` (the operator
-   evaluates node by node and collects its kernels), adds the collected
-   source with ``declib_add_kernels()``, builds again and runs with the
-   failing compiler and an empty cache: the kernels must come linked and
-   agree with node-by-node evaluation. Run them alone with
+   evaluates node by node and collects its kernels, and so do d and the
+   star, which run statements of their own), adds the collected
+   sources with ``declib_add_kernels()``, builds again and runs with the
+   failing compiler and an empty cache: the kernels must come linked, with
+   nothing compiled, and agree with node-by-node evaluation. Run them alone with
    ``ctest -L package``.
 
 Python tests
@@ -2269,10 +2276,20 @@ The ``CI`` workflow builds PETSc with Kokkos (OpenMP backend), HDF5 and
 petsc4py, caches the installation, then builds DecLib++ with the bindings
 (``-DDECLIB_ENABLE_HDF5=ON``) and runs CTest. GPU backends are not tested in CI yet.
 
-The tests take about four runner-hours of CPU in all, so the workflow runs
-four jobs, each on its own runner: job ``k`` builds DecLib++ and runs every
-fourth CTest entry from entry ``k`` (``ctest -j 4 -I k,,4``; the runners have
-four cores). A test whose fixture another test requires also runs in that
+The test suites run with compiled evaluation, the library's default
+(``-DDECLIB_TEST_KERNELS=compiled``), so every graph the tests build goes
+through the generated kernels and is checked against the tests' references.
+Eight jobs share them, each on its own runner: each builds DecLib++ and runs
+the 1-, 2- and 4-rank entries of the same suites (``tools/ctest-part.py``,
+``ctest -j 4``; the runners have four cores), and the 2- and 4-rank entries
+of a suite wait for its 1-rank entry (``DEPENDS``) and find the kernels it
+compiled in the build's kernel cache. The tests compile kernels with ``-O1``
+(``DECLIB_TEST_KERNEL_OPTIMIZATION``), a third of the time of the library's
+``-O3``. With the kernels of the last run
+restored the tests take about 100 minutes in all; with none, several times that. That
+happens in the first run after a change to what every kernel contains
+(``src/ir/emit.cpp``, the compiler).
+A test whose fixture another test requires also runs in that
 test's job. Each job caches its
 ``build/Testing/Temporary/CTestCostData.txt`` between runs so that CTest
 starts the slowest entries first. Each job also caches the generated kernels
@@ -2282,9 +2299,9 @@ the tests compiled (``build/tests/kernel-cache`` and
 way): it restores the last run's (its branch's, else ``main``'s), marks them
 unused (``tools/prune-kernel-cache.sh mark``), and after the tests, also after
 a failure or a timeout, drops the ones no test loaded (``prune``: loading a
-kernel moves its access time) and saves the rest. The cache key holds the
-kernel mode, the part, and a digest of the Kokkos configuration and the
-compiler version, and a kernel's file name hashes its source with the
+kernel moves its access time), strips the new ones, and saves them when the
+run compiled any. The cache key holds the
+kernel mode, the part, and a digest of the compiler version, and a kernel's file name hashes its source with the
 compiler, flags and libraries, so a restored kernel is the one the tests
 would build. The default kernel flags name no CPU, so kernels built on one
 runner run on any other; flags with ``native`` add the host's instruction set
@@ -2297,19 +2314,10 @@ pytest suite). After CTest, the ``Test summaries`` step runs
 passed, skipped or failed, with the names of skipped tests and pytest's skip
 reasons (``-rs``). Run it locally after ``ctest`` the same way.
 
-The usual run evaluates composed operators node by node in the test suites
-(``DECLIB_TEST_KERNELS=pernode``), so only the tests that ask for compiled
-evaluation compile. The ``CI (compiled kernels)`` workflow
-(``.github/workflows/compiled-kernels.yml``) runs the whole suite on ``main``
-every Sunday with ``-DDECLIB_TEST_KERNELS=compiled``, so every graph the
-tests build goes through the generated kernels and is checked against the
-tests' references. It calls the ``CI`` workflow with ``kernels: compiled``
-and ``parts: 32`` (the kernel cache starts cold, so it uses 32 jobs: with
-eight and with sixteen, some of them ran past the job's 350 minutes) and
-keeps its CTest timings apart. Its jobs are not every 32nd entry: each job
-runs the 1-, 2- and 4-rank entries of the same suites
-(``tools/ctest-part.py``), and with ``-DDECLIB_TEST_KERNELS=compiled`` the
-2- and 4-rank entries of a suite wait for its 1-rank entry (``DEPENDS``) and
-find the kernels it compiled in the build's kernel cache (a suite that
-compiles for minutes on one rank then takes seconds on two and four). It also runs on pull requests that change
-either workflow, and can be started by hand (``workflow_dispatch``).
+The ``CI (weekly)`` workflow (``.github/workflows/weekly.yml``) runs the
+suites on ``main`` every Sunday in the two ways the usual run does not. Its
+``cold`` jobs start with an empty kernel cache, so every kernel is generated
+and compiled again, with the library's own ``-O3`` (``parts: 32``). Its ``pernode`` jobs configure with
+``-DDECLIB_TEST_KERNELS=pernode``: composed operators run node by node, one
+kernel per operator. Both call the ``CI`` workflow and keep their CTest
+timings apart; both can be started by hand (``workflow_dispatch``).

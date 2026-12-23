@@ -26,6 +26,7 @@
 #include "ir/compile.hpp"
 #include "ir/assemble.hpp"
 #include "ir/lower.hpp"
+#include "operators/own_statements.hpp"
 #include "operators/composed_impl.hpp"
 #include "ir/kernel_abi.hpp"
 
@@ -339,6 +340,71 @@ TEST(Kernels, ProvenanceFallbackAndOption)
         MPI_Barrier(PETSC_COMM_WORLD);
         if (rank == 0) std::filesystem::remove_all(dir);
     }
+}
+
+TEST(Kernels, OperatorsRunTheirOwnStatements)
+{
+    // apply(), apply_transpose() and assemble() of an operator defined by its
+    // statements: the generated kernels, the host evaluator (what runs where
+    // kernels cannot be built) and the matrix give the same values.
+    for (const bool periodic : {true, false}) {
+        const auto M = test::make_manifold(2, 6, periodic, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 2);
+        HodgeOptions high;
+        high.order = 4;
+        const std::vector<OpPtr> ops{ExteriorDerivative::create(M->space(0, Orientation::Straight)),
+                                     ExteriorDerivative::create(M->space(1, Orientation::Twisted)),
+                                     CovariantExteriorDerivative::create(
+                                         M->space(0, Orientation::Straight, Bundle::trivial(2))),
+                                     HodgeStar::create(M->space(1, Orientation::Straight)),
+                                     HodgeStar::create(M->space(1, Orientation::Straight), high)};
+        for (const OpPtr& A : ops) {
+            const std::string what = A->name() + (periodic ? " periodic" : " bounded");
+            const Form x = argument_form(A->domain(), 0.3), w = argument_form(A->range(), 0.7);
+            Form y = A->range()->zeros(), z = A->domain()->zeros();
+            detail::OwnStatements own;
+            EXPECT_FALSE(own.compiled(false));
+            own.run(*A, false, x, y);
+            own.run(*A, true, w, z);
+            EXPECT_TRUE(own.compiled(false) && own.compiled(true)) << what;
+            EXPECT_LE(test::diff_max((*A)(x), y), 0) << what;
+
+            const std::string dir = fresh_cache("own");
+            {
+                ScopedEnv cache("DECLIB_KERNEL_CACHE", dir);
+                ScopedEnv cxx("DECLIB_KERNEL_CXX", "false");
+                detail::OwnStatements host;
+                Form yh = A->range()->zeros(), zh = A->domain()->zeros();
+                host.run(*A, false, x, yh);
+                host.run(*A, true, w, zh);
+                EXPECT_FALSE(host.compiled(false) || host.compiled(true)) << what;
+                EXPECT_LE(test::diff_max(y, yh), 1e-13 * y.norm_max()) << what;
+                EXPECT_LE(test::diff_max(z, zh), 1e-13 * z.norm_max()) << what << ", transpose";
+                EXPECT_EQ(z.has_boundary_values(), zh.has_boundary_values()) << what;
+            }
+            int rank = 0;
+            MPI_Comm_rank(PETSC_COMM_WORLD, &rank);
+            MPI_Barrier(PETSC_COMM_WORLD);
+            if (rank == 0) std::filesystem::remove_all(dir);
+
+            Mat B = A->assemble(MATAIJ);
+            Form yb = A->range()->zeros(), zb = A->domain()->zeros();
+            Form x0 = x.copy();
+            x0.clear_data(); // natural data are not columns of the matrix
+            MatMult(B, x0.global_vec(), yb.global_vec());
+            MatMultTranspose(B, w.global_vec(), zb.global_vec());
+            EXPECT_LE(test::diff_max((*A)(x0), yb), 1e-13 * y.norm_max()) << what << ", matrix";
+            EXPECT_LE(test::diff_max(z, zb), 1e-13 * z.norm_max()) << what << ", transposed matrix";
+            MatDestroy(&B);
+        }
+    }
+    // An operator without statements says so.
+    const auto M = test::make_manifold(2, 6, true);
+    HodgeOptions galerkin;
+    galerkin.scheme = HodgeScheme::Galerkin;
+    const auto G = inverse(HodgeStar::create(M->space(1, Orientation::Straight), galerkin));
+    detail::OwnStatements none;
+    Form a = G->domain()->zeros(), b = G->range()->zeros();
+    EXPECT_THROW(none.run(*G, false, a, b), Error);
 }
 
 TEST(Kernels, CollectedKernelsAreFoundLinked)

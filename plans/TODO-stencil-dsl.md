@@ -960,6 +960,55 @@ Progress (section M):
   transposes and assembly run their own lowered statements and the
   hand-written kernels go, and the user language grows. Added to step 8
   of section M.
+- Step 8 (Chris's go: 2026-12-23) in six parts, each a pull request:
+  8a the plumbing with d and the diagonal and high-order stars, and the
+  regular CI compiled; 8b the plumbing for operators of several arguments
+  with the cup products; 8c the TRiSK operators; 8d the transport
+  operators (`src/stag/interior.cpp`); 8e the mass-matrix and collocation
+  stars, the pointwise maps and the growth of the user language; 8f the
+  audit proper (lints, contract and coverage tests, the GEMINA-DEC
+  differentiability rerun, the report).
+- 8a: `LinearOperator::apply_statements()`, its transpose and
+  `assemble_statements()` (`src/operators/own_statements.*`) run the
+  program of one operator (`ir::lower_operator()`, one step, without a
+  `ComposedOperator`, whose workspace and copies would cost more than a
+  small kernel). `ExteriorDerivative`, `CovariantExteriorDerivative` and
+  the diagonal and high-order `HodgeStar`s use it; the Kokkos loops of
+  `StencilOp` (apply, transpose of the data part) and of `HighOrderStar`,
+  and their assemblies, are deleted. `StencilOp::assemble()` stays for the
+  incidence matrices of a topology, which has no form spaces, and is the
+  independent reference of d in the tests; `StencilOp::apply_ghosted()` and
+  its transpose (d on exterior values) stay until the Lie derivatives run
+  by their statements (8d). Matrices come from the host evaluator, since
+  the coefficients are fixed. The pointwise maps moved from 8a to 8e: they
+  also act on forms of the boundary, which the representation has no
+  fields for, so their loops could not go yet.
+  Every operator now compiles a kernel on first use, so first compiles had
+  to get shorter: kernels for the host no longer include Kokkos (the
+  library runs their loops through function pointers in `DeclibArgs`,
+  interface version 9), which takes the common operators from 1.2-2.2 s to
+  0.2-0.7 s each at the same run time, needs no precompiled header, and
+  works with a static Kokkos. `-O2` would halve that again, but its 2D
+  kernels run 1.3 to 2 times slower, so `-O3` stays; the tests compile with
+  `-O1` (`DECLIB_TEST_KERNEL_OPTIMIZATION`), the weekly cold run with
+  `-O3`. Compiled kernels over the deleted loops, one core (Release):
+  0.4-0.7 on 128^2 periodic and 0.4-1.0 on 32^3 with walls. The high-order
+  stars, tensor products, hold their sums along the first axes in
+  temporaries (forward and, with `lower_transpose()`, transposed), which
+  makes the 3D ones 5 to 50 times faster than the deleted loops (24^3,
+  orders 4 and 6) and their sources 10 to 40 times shorter.
+  The CI runs the suites compiled in 8 jobs with the kernels of the last
+  run, whose cache holds stripped libraries without their sources; the
+  weekly run (`weekly.yml`) starts cold and also runs the suites node by
+  node. Tests: `Kernels.OperatorsRunTheirOwnStatements`,
+  `Topology.IncidenceIsTransposeOfD`.
+- For 8f, the operators that GEMINA-DEC's curl form still runs node by node
+  (found 2026-12-23 with `explain()`): on periodic grids the transposes of
+  `TriskPhi` in its left and right arguments and the pairing signs around
+  them (7 steps, also with upwind, WENO5 and APVM edge values; 14 for the
+  moist model); with walls also `with_boundary_values`, the wall Bernoulli
+  function of `TriskWallClosure`, natural data, d on the boundary, the mean
+  over the boundary and value-wise maps on boundary spaces (25 steps).
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.
@@ -2004,3 +2053,8 @@ words are quoted where they add to the option that was suggested.
 25. **Names.** `ComposedOptions`, `Evaluation::{PerNode, Compiled}`,
     `explain()`, `StencilOperator`, internal namespace `declib::ir`,
     sources in `src/ir/`.
+26. **Ready-made kernels.** None are shipped (Chris, 2026-12-24): every
+    kernel is compiled at its first use on a machine and then found in the
+    cache, also those of the common operators whose hand-written loops go
+    in step 8. Applications that must not compile at run time link theirs
+    with `declib_add_kernels()`.

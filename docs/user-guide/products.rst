@@ -4625,7 +4625,10 @@ node-by-node evaluation and prints why once.
 Compiling takes seconds the first time a graph runs on a machine: 0.9 to
 5 s for the graphs of ``benchmarks/derivative_benchmark -part startup``
 (2D, :math:`128^2` cells, one thread), and up to 23 s more for their
-tangent and adjoint operators. The kernels of single nodes, which the
+tangent and adjoint operators. The exterior derivatives and the diagonal
+and high-order Hodge stars applied by themselves run generated kernels too,
+which compile in a fraction of a second each the first time. The kernels of
+single nodes, which the
 evaluations that keep every node's value run (the sweeps of Jacobian
 products with the approximate rule, the products behind assembled
 Jacobians of nodes that do not lower), compile separately, the first time
@@ -4640,7 +4643,8 @@ Kernels can also be linked into an application ahead of time, for machines
 without a compiler at run time or to avoid compiling at start-up: run the
 application once with ``DECLIB_KERNEL_COLLECT=<directory>`` (or the PETSc
 option ``-declib_kernels_collect <directory>``), which writes the source of
-every compiled operator's kernels there (also when compilation fails), and
+every compiled operator's kernels there, those of single operators (``d``,
+the stars) too (also when compilation fails), and
 add them to the application's CMake target:
 
 .. code-block:: cmake

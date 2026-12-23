@@ -1,5 +1,6 @@
-// Internal: structured stencil operators (exterior derivatives, diagonal
-// Hodge stars) applied with Kokkos kernels or assembled into PETSc matrices.
+// Internal: the rows of structured stencil operators (exterior derivatives,
+// diagonal Hodge stars), which ir::lower_stencil() writes as statements, and
+// the assembly of matrices from COO entries.
 #pragma once
 
 #include <vector>
@@ -34,12 +35,6 @@ struct StencilOp {
     // (not owned) on a DM with one dof on the destination strata.
     Vec scale = nullptr;
 
-    // Compute owned entries of the local vector `yloc` from the ghosted local `xloc`.
-    void apply_local(DM xdm, Vec xloc, DM ydm, Vec yloc) const;
-
-    // The same values written to the owned part of the global vector `yglob`.
-    void apply_owned(DM xdm, Vec xloc, DM ydm, Vec yglob) const;
-
     // Compute every ghosted entry of `yloc` whose stencil stays inside the
     // ghosted box of `xloc`, and zero the others (unscaled stencils only).
     void apply_ghosted(DM xdm, Vec xloc, DM ydm, Vec yloc) const;
@@ -48,20 +43,10 @@ struct StencilOp {
     // stencil stays inside the ghosted box of `xloc` (unscaled stencils only).
     void apply_ghosted_transpose(DM ydm, Vec yloc, DM xdm, Vec xloc) const;
 
-    // y = S x on global forms.
-    void apply(const Form& x, Form& y) const;
-
-    // The data part of S^T y: adds coef * y(dst) to every source cell of
-    // the local vector `xloc` that lies outside the domain (natural data
-    // beyond a non-periodic boundary), for the destination cells this rank
-    // owns. Unscaled stencils only; reads y's owned values from `yloc`.
-    void transpose_outside(DM xdm, Vec xloc, DM ydm, Vec yloc) const;
-
-    // Assembled matrix with rows in the layout of `ydm` and columns of `xdm`.
+    // The matrix of the rows (unscaled stencils only) between two DMs, for
+    // the incidence matrices of a topology, which has no form spaces: rows
+    // in the layout of `ydm`, columns of `xdm`.
     Mat assemble(DM xdm, DM ydm, MatType type) const;
-
-    // apply_local() (`owned` false) or apply_owned().
-    void apply_cells(DM xdm, Vec xloc, DM ydm, Vec y, bool owned) const;
 };
 
 // Assemble COO entries given in the local numbering of `ydm` (rows) and

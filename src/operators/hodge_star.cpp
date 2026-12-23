@@ -902,8 +902,8 @@ void HodgeStar::apply(const Form& x, Form& y) const
         inverse_->apply(x, y);
         return;
     }
-    if (high_) {
-        high_->apply(x, y);
+    if (high_ && high_->matrix) {
+        DECLIB_PETSC(MatMult(high_->matrix.get(), x.global_vec(), y.global_vec()));
         return;
     }
     if (collocation_) {
@@ -923,7 +923,7 @@ void HodgeStar::apply(const Form& x, Form& y) const
             detail::apply_galerkin_boundary(*boundary_, x.local_vec(), y.global_vec());
         return;
     }
-    stencil_->apply(x, y);
+    apply_statements(x, y);
 }
 
 void HodgeStar::apply_transpose(const Form& y, Form& x) const
@@ -940,8 +940,10 @@ void HodgeStar::apply_transpose(const Form& y, Form& x) const
         galerkin_mf_->apply_transpose(y, x);
     else if (galerkin_)
         DECLIB_PETSC(MatMultTranspose(galerkin_, y.global_vec(), x.global_vec()));
+    else if (high_ && high_->matrix)
+        DECLIB_PETSC(MatMultTranspose(high_->matrix.get(), y.global_vec(), x.global_vec()));
     else
-        LinearOperator::apply_transpose(y, x);
+        apply_statements_transpose(y, x);
     // The data part: the transpose of the wall columns that read the natural
     // data of x (the inverse direction reads those of its result instead).
     if (!inverse_ && (galerkin_ || galerkin_mf_) && boundary_)
@@ -961,8 +963,12 @@ Mat HodgeStar::assemble(MatType type) const
                         " is the inverse of a sparse star (a dense matrix) and cannot be assembled");
     if (collocation_) return collocation_->assemble(type);
     if (galerkin_ || galerkin_mf_) return assemble_galerkin(type);
-    if (high_) return high_->assemble(domain_->dm(), range_->dm(), type);
-    return stencil_->assemble(domain_->dm(), range_->dm(), type);
+    if (high_ && high_->matrix) {
+        Mat A;
+        DECLIB_PETSC(MatConvert(high_->matrix.get(), type, MAT_INITIAL_MATRIX, &A));
+        return A;
+    }
+    return assemble_statements(type);
 }
 
 OpPtr HodgeStar::mass() const
@@ -1011,6 +1017,12 @@ bool HodgeStar::reads_boundary_data() const noexcept
 bool HodgeStar::writes_boundary_data() const noexcept
 {
     return cross_mode_ == 1 && options_.scheme == HodgeScheme::Collocation;
+}
+
+bool HodgeStar::lower_transpose(ir::NodeBuilder& b) const
+{
+    // The transpose of the high-order star is a tensor product too.
+    return high_ && !cross_mode_ && !inverse_ && high_->lower(b, name(), true);
 }
 
 bool HodgeStar::lower(ir::NodeBuilder& b) const

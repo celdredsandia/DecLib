@@ -5,26 +5,34 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  # The weekly run with compiled kernels (compiled-kernels.yml) calls this
-  # workflow with kernels: compiled.
+  # The weekly runs (weekly.yml) call this workflow: one with cold: true,
+  # which compiles every kernel, and one with kernels: pernode.
   workflow_call:
     inputs:
       kernels:
         description: "Default evaluation of composed operators in the tests (DECLIB_TEST_KERNELS)"
         type: string
-        default: pernode
+        default: compiled
       parts:
-        description: "Number of jobs the CTest entries are split into"
+        description: "Number of jobs the CTest entries are split into (4, 8 or 32)"
         type: number
-        default: 4
+        default: 8
+      cold:
+        description: "Start with an empty kernel cache and do not save it"
+        type: boolean
+        default: false
+      optimization:
+        description: "Optimization of the kernels the tests compile (DECLIB_TEST_KERNEL_OPTIMIZATION)"
+        type: string
+        default: "-O1"
 
 permissions:
   contents: read
 
 concurrency:
   # github.workflow is the caller's name when another workflow calls this one,
-  # so the weekly compiled run and the push run on main do not cancel each other.
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # so the weekly runs and the push run on main do not cancel each other.
+  group: ci-${{ github.workflow }}-${{ inputs.kernels || 'compiled' }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -33,26 +41,27 @@ env:
 
 jobs:
   build-and-test:
-    # The tests take about 4 runner-hours of CPU in all, so four jobs each run
-    # every fourth CTest entry (ctest -I part,,4) on their own 4-core runner.
-    # The weekly compiled run compiles every graph the tests build with a cold
-    # kernel cache, so it uses more jobs (inputs.parts, 32: with 8 and 16,
-    # some parts ran past the job's 350 minutes) and runs each suite's
-    # entries for every rank count in the same job.
-    name: Build and test (OpenMP, ${{ inputs.kernels || 'pernode' }}, part ${{ matrix.part }} of ${{ inputs.parts || 4 }})
+    # The tests run with compiled evaluation, the library's default. With the
+    # kernels of the last run restored they take about 100 minutes in all;
+    # with none, several times that (the first run after a change to what every
+    # generated kernel contains). Eight jobs keep that within the 350 minutes
+    # of a job; each runs the entries of a suite for every rank count
+    # (tools/ctest-part.py). The weekly cold run uses 32.
+    name: Build and test (OpenMP, ${{ inputs.kernels || 'compiled' }}, part ${{ matrix.part }} of ${{ inputs.parts || 8 }})
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(inputs.parts == 32 && '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]' || '[1, 2, 3, 4]') }}
+        part: ${{ fromJSON(inputs.parts == 32 && '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]' || inputs.parts == 4 && '[1, 2, 3, 4]' || '[1, 2, 3, 4, 5, 6, 7, 8]') }}
     env:
       OMP_NUM_THREADS: "1"
       OMP_PROC_BIND: "false"
-      TEST_KERNELS: ${{ inputs.kernels || 'pernode' }}
-      TEST_PARTS: ${{ inputs.parts || 4 }}
-      # Keeps the CTest timings of the compiled run apart from the usual ones.
-      COSTS_KEY: ctest-costs${{ inputs.kernels == 'compiled' && '-compiled' || '' }}
+      TEST_KERNELS: ${{ inputs.kernels || 'compiled' }}
+      TEST_PARTS: ${{ inputs.parts || 8 }}
+      TEST_KERNEL_OPTIMIZATION: ${{ inputs.optimization || '-O1' }}
+      # Keeps the CTest timings of runs that take different times apart.
+      COSTS_KEY: ctest-costs-${{ inputs.kernels || 'compiled' }}${{ inputs.cold && '-cold' || '' }}-of-${{ inputs.parts || 8 }}
     steps:
       - uses: actions/checkout@v4
 
@@ -112,7 +121,7 @@ jobs:
             -DCMAKE_C_COMPILER=mpicc -DCMAKE_CXX_COMPILER=mpicxx \
             -DDECLIB_BUILD_PYTHON=ON -DPython_EXECUTABLE="$(which python)" \
             -DDECLIB_MPIEXEC_PREFLAGS="--oversubscribe --bind-to none" -DDECLIB_ENABLE_HDF5=ON -DDECLIB_ENABLE_SLEPC=ON \
-            -DDECLIB_TEST_KERNELS="$TEST_KERNELS"
+            -DDECLIB_TEST_KERNELS="$TEST_KERNELS" -DDECLIB_TEST_KERNEL_OPTIMIZATION="$TEST_KERNEL_OPTIMIZATION"
 
       - name: Build
         run: cmake --build build -j
@@ -126,18 +135,19 @@ jobs:
           restore-keys: ${{ env.COSTS_KEY }}-${{ matrix.part }}-
 
       # The generated kernels of the last run of this job (this branch's, else
-      # main's), keyed by the kernel mode, the job's part, the Kokkos
-      # configuration they include and the compiler's version. A kernel's file name is a hash
+      # main's), keyed by the kernel mode, the job's part and the compiler's
+      # version. A kernel's file name is a hash
       # of its source, compiler, flags and libraries (and of the host's
       # instruction set when the flags ask for native code; the default
       # flags do not, so kernels built on one runner's CPU run on any other),
       # so a restored kernel is the one the tests would build.
       - name: Identify the kernel build
         run: |
-          id=$( (cat "$PETSC_PREFIX/include/KokkosCore_config.h"; mpicxx --version) | sha256sum | cut -c1-16)
+          id=$(mpicxx --version | sha256sum | cut -c1-16)
           echo "KERNEL_BUILD_ID=$id" >> "$GITHUB_ENV"
 
       - name: Restore generated kernels
+        if: ${{ !inputs.cold }}
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -149,27 +159,24 @@ jobs:
       - name: Mark the restored kernels unused
         run: tools/prune-kernel-cache.sh mark build/tests/kernel-cache build/python/kernel-cache
 
-      # The compiled run keeps the 1-, 2- and 4-rank entries of a suite in one
-      # job (tools/ctest-part.py), where the 2- and 4-rank ones reuse the
-      # kernels the 1-rank one compiled; the usual run takes every
-      # TEST_PARTS-th entry.
+      # The 1-, 2- and 4-rank entries of a suite run in one job
+      # (tools/ctest-part.py): the 2- and 4-rank ones reuse the kernels the
+      # 1-rank one compiled.
       - name: Test
         run: |
-          if [ "$TEST_KERNELS" = compiled ]; then
-            selection=$(python tools/ctest-part.py build ${{ matrix.part }} "$TEST_PARTS")
-          else
-            selection="${{ matrix.part }},,$TEST_PARTS"
-          fi
+          selection=$(python tools/ctest-part.py build ${{ matrix.part }} "$TEST_PARTS")
           ctest --test-dir build -j 4 --output-on-failure -I "$selection"
 
       # Saved also after a failure or a timeout, so the next run starts with
-      # what this one compiled; without the kernels this run did not load.
+      # what this one compiled; without the kernels this run did not load, and
+      # only when it compiled one (all the caches of a repository share 10 GB).
       - name: Drop kernels the tests did not load
-        if: always()
+        id: prune
+        if: ${{ always() && !inputs.cold }}
         run: tools/prune-kernel-cache.sh prune build/tests/kernel-cache build/python/kernel-cache
 
       - name: Save generated kernels
-        if: always()
+        if: ${{ always() && !inputs.cold && steps.prune.outputs.new == 'true' }}
         uses: actions/cache/save@v4
         with:
           path: |

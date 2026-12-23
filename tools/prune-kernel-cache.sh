@@ -7,10 +7,15 @@
 # one reads it, which moves its access time to now (relatime updates an access
 # time older than a day). `prune` removes each library still dated 2000 with
 # its source and log, the compiler's leftover temporaries and the precompiled
-# header (rebuilt in a minute, and specific to the runner's compiler).
+# header (rebuilt in a minute, and specific to the runner's compiler). Of the
+# kernels it keeps, it drops the sources and logs, which nothing reads once the
+# library exists, and strips the libraries: a quarter of the size. A library
+# that still has its source was compiled by this run; when there is one, the
+# line `new=true` goes to $GITHUB_OUTPUT.
 set -euo pipefail
 mode="$1"
 shift
+new=0
 for dir in "$@"; do
   [[ -d "$dir" ]] || continue
   case "$mode" in
@@ -26,6 +31,11 @@ for dir in "$@"; do
           dropped=$((dropped + 1))
         else
           kept=$((kept + 1))
+          if [[ -f "${so%.so}.cpp" ]]; then
+            new=$((new + 1))
+            strip --strip-unneeded "$so"
+            rm -f "${so%.so}.cpp" "${so%.so}.log"
+          fi
         fi
       done < <(find "$dir" -maxdepth 1 -name 'declib_*.so' -print0)
       # Temporaries carry the compiling process id: declib_<key>.<pid>.cpp.
@@ -39,3 +49,7 @@ for dir in "$@"; do
       ;;
   esac
 done
+if [[ "$mode" == prune ]]; then
+  echo "$new kernels compiled by this run"
+  if [[ $new -gt 0 && -n "${GITHUB_OUTPUT:-}" ]]; then echo "new=true" >> "$GITHUB_OUTPUT"; fi
+fi
