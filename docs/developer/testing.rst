@@ -1149,7 +1149,8 @@ cores, so entries running side by side would share them.
    :math:`K(u) + \mathrm{Phi}(u, F(h, u))` with their tangent and adjoint
    operators compiled, the Jacobians of :math:`K` and of
    :math:`u \mapsto F(h_0, u)` and the matrices of R and W assembled by
-   generated kernels. The TRiSK PV flux node (APVM and WENO edge values,
+   generated kernels. The TRiSK PV flux node (APVM and WENO edge values with
+   both upwindings,
    energy-conserving and plain coefficients) and the mass flux ratio node
    (upwind and WENO depths, both parts), periodic and in a box with both
    mappings: forward, tangent and adjoint operators with every step a
@@ -1406,7 +1407,7 @@ cores, so entries running side by side would share them.
    limiter at velocity orders 2, 4 and 6, with and without exterior values
    of the velocity, in 1D–3D, periodic and bounded, both grid mappings; and
    the TRiSK graph nodes ``TriskQ::node()`` (centered, APVM and WENO edge
-   values) and ``MassFluxRatio::node()`` (centered, upwind and WENO depths,
+   values, with both upwindings) and ``MassFluxRatio::node()`` (centered, upwind and WENO depths,
    flux and gradient parts): their values against the operators they wrap,
    the qualities (exact in the potential vorticity and the mass for every
    reconstruction), the derivatives in every input against Taylor remainders
@@ -1704,9 +1705,12 @@ cores, so entries running side by side would share them.
    boundary-data rule (constant data per wall loop) and the loop mean, and
    not under the plain coefficients; centred and APVM edge values are exact
    for linear data and a uniform flow, WENO3 / WENO5 edge values converge
-   at order 2 / 5 (max norm), fix_left, fix_right and linearization agree
-   with the action (also after the fixed form changes), the APVM velocity
-   derivative against finite differences, and validation.
+   at order 2 / 5 (max norm) with either upwinding, the smooth upwinding has
+   its weights (cosine of the flow direction, whatever the scale of the
+   velocity) and does not react to round-off across the flow, fix_left, fix_right and linearization agree
+   with the action (also after the fixed form changes), the velocity
+   derivative (APVM, WENO with the smooth upwinding) against finite
+   differences, and validation.
 ``test_trisk_closure.cpp``
    The upwinded mass flux, the ``twisted_on_primal`` wall closure and the
    shallow water equations built from the TRiSK operators, on the grids of

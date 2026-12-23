@@ -1340,7 +1340,7 @@ TEST(Kernels, TriskOperatorsRunGeneratedKernels)
 TEST(Kernels, TriskPvFluxRunsGeneratedKernels)
 {
     // Q(q; u) F (TriskQ as a node with the velocity as an input) with
-    // centered, APVM and WENO5 edge values, periodic and in a box (wall rule
+    // centered, APVM and WENO5 (both upwindings) edge values, periodic and in a box (wall rule
     // with the boundary data of q), both mappings: every step compiled. Then
     // its tangent and adjoint operators, every step compiled (the WENO
     // weights differentiated: the node's derivative in q is exact), and the
@@ -1355,11 +1355,15 @@ TEST(Kernels, TriskPvFluxRunsGeneratedKernels)
             const Form fq = argument_form(T0, 0.3), fF = argument_form(T1, 0.2), fu = argument_form(S1, 0.1);
             const Form dq = argument_form(T0, 0.4), dF = test::random_form(T1), du = test::random_form(S1);
             const Form w = test::random_form(S1);
-            for (const auto edge : {QEdgeReconstruction::Centered, QEdgeReconstruction::Apvm, QEdgeReconstruction::Weno}) {
+            for (const auto& [edge, upwind] :
+                 {std::pair{QEdgeReconstruction::Centered, QWenoUpwind::Sign}, {QEdgeReconstruction::Apvm, QWenoUpwind::Sign},
+                  {QEdgeReconstruction::Weno, QWenoUpwind::Sign}, {QEdgeReconstruction::Weno, QWenoUpwind::Smooth}}) {
                 const std::string what = std::string(periodic ? "periodic" : "box") + ", " + test::mapping_name(m) +
-                                         ", edge " + std::to_string(static_cast<int>(edge));
+                                         ", edge " + std::to_string(static_cast<int>(edge)) + ", upwind " +
+                                         std::to_string(static_cast<int>(upwind));
                 TriskQOptions o;
                 o.edge = edge;
+                o.weno_upwind = upwind;
                 const auto node = TriskQ::node(T1, o);
                 const std::vector<Expr> outs{(*node)({q, F, u})};
                 const auto C = compiled(outs, {q, F, u}, "trisk-q");
@@ -1395,27 +1399,32 @@ TEST(Kernels, TriskPvFluxRunsGeneratedKernels)
 
 TEST(Kernels, AdjointsOfUntakenBranchesStayFinite)
 {
-    // The APVM edge values of TriskQ divide by the norm of the velocity in a
-    // branch taken where it is not zero, and walls make it zero beyond them.
+    // The APVM edge values of TriskQ, and the WENO ones with the smooth
+    // upwinding, divide by the norm of the velocity in a branch taken where it is not zero, and walls make it zero beyond them.
     // The reverse-mode partials of the gather adjoint keep the zero adjoint
     // of the branch not taken as a select branch, so the 1 / sqrt(0) of that
     // branch multiplies nothing: the compiled adjoint has no NaN and matches
     // the node's.
     for (const auto& m : mappings) {
-        const auto M = test::make_box_manifold(2, {12, 12, 1}, {1, 1, 1}, {false, false, true}, m, 3);
+        // Six ghost layers: the gather-form adjoint of WENO5 reads twice the forward reach.
+        const auto M = test::make_box_manifold(2, {12, 12, 1}, {1, 1, 1}, {false, false, true}, m, 6);
         const auto S1 = M->space(1, Orientation::Straight), T1 = M->space(1, Orientation::Twisted);
         const auto T0 = M->space(0, Orientation::Twisted);
         const Form uf = test::random_form(S1), Ff = argument_form(T1, 0.2), qf = argument_form(T0, 0.3);
-        TriskQOptions o;
-        o.edge = QEdgeReconstruction::Apvm;
-        o.velocity = &uf;
-        const auto Q = TriskQ::create(T1, o);
-        const Expr q = Expr::argument(T0, "q"), w = Expr::argument(Q->range(), "w");
-        const std::vector<Expr> outs = adjoint({(*Q)(q, Expr::parameter(Ff, "F"))}, {w}, {q});
-        const auto C = compiled(outs, {q, w}, "adjoint");
-        const auto R = per_node(outs, {q, w}, "adjoint");
-        const Form wf = test::random_form(Q->range());
-        expect_same(C, R, {&qf, &wf}, static_cast<int>(ir::lower(*C, false).steps().size()), test::mapping_name(m));
+        for (const auto edge : {QEdgeReconstruction::Apvm, QEdgeReconstruction::Weno}) {
+            TriskQOptions o;
+            o.edge = edge;
+            o.weno_upwind = QWenoUpwind::Smooth;
+            o.velocity = &uf;
+            const auto Q = TriskQ::create(T1, o);
+            const Expr q = Expr::argument(T0, "q"), w = Expr::argument(Q->range(), "w");
+            const std::vector<Expr> outs = adjoint({(*Q)(q, Expr::parameter(Ff, "F"))}, {w}, {q});
+            const auto C = compiled(outs, {q, w}, "adjoint");
+            const auto R = per_node(outs, {q, w}, "adjoint");
+            const Form wf = test::random_form(Q->range());
+            expect_same(C, R, {&qf, &wf}, static_cast<int>(ir::lower(*C, false).steps().size()),
+                        std::string(test::mapping_name(m)) + (edge == QEdgeReconstruction::Apvm ? " apvm" : " weno"));
+        }
     }
 }
 

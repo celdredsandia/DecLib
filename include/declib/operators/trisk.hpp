@@ -384,12 +384,29 @@ enum class QEdgeReconstruction {
     Apvm,
     /// One-dimensional WENO face reconstruction (Jiang and Shu, order 3 or
     /// 5) of \f$\tilde q\f$ to the edge along the line of cells through
-    /// the ends of \f$\tilde e\f$, upwinded by the sign of \f$v_e\f$. With
+    /// the ends of \f$\tilde e\f$, upwinded by \f$v_e\f$ (QWenoUpwind). With
     /// GridMapping::straight_on_primal() the boundary data at a wall-edge
     /// midpoint are the last point of a line, and wall edges take the value
     /// of their interior cell. Where a line is too short the order drops to
     /// 3, then to Centered. Keeps constants; not linear in \f$\tilde q\f$.
     Weno
+};
+
+/// @brief How QEdgeReconstruction::Weno weighs its two one-sided values
+/// \f$q^-_e\f$ (upwind for \f$v_e > 0\f$) and \f$q^+_e\f$ (for \f$v_e < 0\f$).
+enum class QWenoUpwind {
+    /// The value of the upwind side, by the sign of \f$v_e\f$; Centered where
+    /// \f$v_e = 0\f$. The edge value jumps where \f$v_e\f$ changes sign.
+    Sign,
+    /// \f$\hat q_e = \frac{1 + c_e}{2} q^-_e + \frac{1 - c_e}{2} q^+_e\f$ with
+    /// \f$c_e = v_e / \sqrt{v_e^2 + w_e^2}\f$, the cosine of the angle
+    /// between the velocity and \f$b\f$ (0 at rest; \f$w_e\f$ and \f$b\f$
+    /// as in QEdgeReconstruction::Apvm). Fully upwind for a flow across the
+    /// edge, the mean of both sides for a flow along it, and continuous in
+    /// between, so round-off in a vanishing \f$v_e\f$ does not switch the
+    /// value. Of the same order as Sign, and independent of the units of the
+    /// velocity.
+    Smooth
 };
 
 /// @brief Options of TriskQ.
@@ -415,6 +432,8 @@ struct TriskQOptions {
     int weno_order = 5;
     /// The \f$\epsilon\f$ of the WENO smoothness weights.
     Real weno_epsilon = 1e-6;
+    /// The weights of the two one-sided WENO values.
+    QWenoUpwind weno_upwind = QWenoUpwind::Sign;
     /// The open faces: Q is built on the W of TriskW::create() with these
     /// faces. With GridMapping::twisted_on_primal() the fluxes through their
     /// wall edges enter like interior fluxes, with the same coefficients.
@@ -449,7 +468,8 @@ struct TriskQOptions {
  * for Centered and Apvm, where fix_right() is exact and reads the boundary
  * data of its argument; with Weno, linearization() freezes the WENO weights.
  * The derivative in the velocity is not part of the bilinear structure:
- * velocity_derivative() gives it for Apvm.
+ * velocity_derivative() gives it for Apvm and for Weno with
+ * QWenoUpwind::Smooth.
  */
 class TriskQ final : public BilinearOperator {
 public:
@@ -482,9 +502,10 @@ public:
      *   QEdgeReconstruction::Weno (the WENO weights differentiated), exact;
      *   Linearization::Approximate freezes the WENO weights (linearization());
      * - in \f$u\f$: none for Centered (not read); velocity_derivative() for
-     *   Apvm, the derivative away from edges where \f$v_e = w_e = 0\f$
-     *   (DerivativeQuality::Piecewise); zero for Weno, which reads only the
-     *   signs of the velocity (DerivativeQuality::Piecewise).
+     *   Apvm and for Weno with QWenoUpwind::Smooth, the derivative away
+     *   from edges where \f$v_e = w_e = 0\f$ (DerivativeQuality::Piecewise);
+     *   zero for Weno with QWenoUpwind::Sign, which reads only the signs of
+     *   the velocity (DerivativeQuality::Piecewise).
      *   Linearization::Approximate freezes the velocity.
      *
      * Second derivatives: the pair \f$(\tilde q, \tilde F)\f$ for Centered and
@@ -519,14 +540,14 @@ public:
     [[nodiscard]] OpPtr linearization(const Form& q, const Form& F) const;
     /// @brief linearization(a, b).
     [[nodiscard]] OpPtr approximate_jacobian_left(const Form& a, const Form& b) const override;
-    /// @brief True: Weno's edge values are smooth in \f$\tilde q\f$ at fixed upwind sides.
+    /// @brief True: Weno's edge values are smooth in \f$\tilde q\f$ at a fixed velocity.
     [[nodiscard]] bool has_exact_jacobian_left() const noexcept override { return true; }
     /**
      * @brief \f$\delta\tilde q \mapsto \partial_{\tilde q} (Q(\tilde q) \tilde F)\, \delta\tilde q\f$ at
      *        @p a, with @p b as \f$\tilde F\f$: fix_right() for Centered and
      *        Apvm; for Weno the edge stencil of the derivatives of the WENO
-     *        values (their nonlinear weights differentiated) at the upwind
-     *        sides of the velocity, with the boundary data of the direction
+     *        values (their nonlinear weights differentiated) at the
+     *        current velocity, with the boundary data of the direction
      *        read as apply() reads those of \f$\tilde q\f$.
      *
      * Holds both forms by reference.
@@ -538,9 +559,10 @@ public:
      * @brief The derivative of \f$Q(\tilde q) \tilde F\f$ in the velocity,
      *        \f$\delta u \mapsto \partial_u (Q(\tilde q) \tilde F)\, \delta u\f$,
      *        at the current velocity, or null where it is zero: Centered does
-     *        not read the velocity, and Weno reads only its sign.
+     *        not read the velocity, and Weno with QWenoUpwind::Sign reads
+     *        only its sign.
      *
-     * For Apvm it is exact away from edges where \f$v_e = w_e = 0\f$ (taken
+     * For Apvm and for Weno with QWenoUpwind::Smooth it is exact away from edges where \f$v_e = w_e = 0\f$ (taken
      * as zero there). Holds both forms and the velocity by reference.
      */
     [[nodiscard]] OpPtr velocity_derivative(const Form& q, const Form& F) const;

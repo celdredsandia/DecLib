@@ -137,6 +137,14 @@ struct EdgeVelocity {
     std::vector<Real> v, w;
 };
 
+// Whether the edge values have a derivative in the velocity (other than
+// zero): not centered, which do not read it, nor WENO by its sign.
+bool trisk_q_smooth_in_velocity(const TriskQOptions& o)
+{
+    return o.edge == QEdgeReconstruction::Apvm ||
+           (o.edge == QEdgeReconstruction::Weno && o.weno_upwind == QWenoUpwind::Smooth);
+}
+
 class TriskQCore {
 public:
     TriskQCore(SpacePtr t1, TriskQOptions o) : t1_(std::move(t1)), opt_(std::move(o))
@@ -224,6 +232,7 @@ public:
     const TriskQOptions& options() const noexcept { return opt_; }
     bool needs_velocity() const noexcept { return opt_.edge != QEdgeReconstruction::Centered; }
     bool linear_in_q() const noexcept { return opt_.edge != QEdgeReconstruction::Weno; }
+    bool smooth_in_velocity() const noexcept { return trisk_q_smooth_in_velocity(opt_); }
 
     // The state of the velocity (0 without one).
     PetscObjectState velocity_state() const { return needs_velocity() ? opt_.velocity->state() : 0; }
@@ -250,8 +259,8 @@ public:
     }
 
     // The edge stencil at the velocity `vel`; WENO weights from `q0` (local
-    // q values). With `dvel`, also the derivatives of the APVM edge values
-    // of `q0` in (v, w).
+    // q values). With `dvel`, also the derivatives of the edge values of
+    // `q0` in (v, w), for APVM and for WENO with QWenoUpwind::Smooth.
     // With `jacobian`, the WENO rows are the derivatives of the edge values
     // in q at q0 (the weights differentiated too) instead of the weights.
     EdgeStencil stencil(const PetscScalar* q0, const EdgeVelocity& vel,
@@ -261,8 +270,8 @@ public:
         if (dvel) dvel->assign(edges_.size(), {0, 0});
         for (std::size_t n = 0; n < edges_.size(); ++n) {
             const Edge& e = edges_[n];
-            const auto centered = [&] {
-                for (int m = 0; m < e.ncen; ++m) S.add(e.cen[m], Real(1) / e.ncen);
+            const auto centered = [&](Real scale = 1) {
+                for (int m = 0; m < e.ncen; ++m) S.add(e.cen[m], scale / e.ncen);
             };
             switch (opt_.edge) {
             case QEdgeReconstruction::Centered:
@@ -305,32 +314,24 @@ public:
                 break;
             }
             case QEdgeReconstruction::Weno: {
-                const Real v = vel.v[n];
-                if (e.wall || v == 0) {
+                const Real v = vel.v[n], w = vel.w[n];
+                const bool smooth = opt_.weno_upwind == QWenoUpwind::Smooth;
+                if (e.wall || (v == 0 && !smooth)) {
                     centered();
                     break;
                 }
-                std::array<Real, 6> q{};
-                std::array<bool, 6> ok{};
-                for (int m = 0; m < 6; ++m) {
-                    const int mm = v > 0 ? m : 5 - m;
-                    ok[m] = e.pencil[mm] >= 0;
-                    q[m] = ok[m] ? PetscRealPart(q0[e.pencil[mm]]) : 0;
-                }
-                std::array<Real, 6> lam{};
-                int order = opt_.weno_order;
-                bool done = weno_left(order, q, ok, opt_.weno_epsilon, lam);
-                if (!done && order == 5) {
-                    order = 3;
-                    done = weno_left(3, q, ok, opt_.weno_epsilon, lam);
-                }
-                if (!done) {
-                    centered();
+                if (!smooth) {
+                    weno_side(S, e, q0, v > 0, 1, jacobian, centered);
                     break;
                 }
-                if (jacobian) lam = weno_gradient(order, q, opt_.weno_epsilon);
-                for (int m = 0; m < 6; ++m)
-                    if (lam[m] != 0) S.add(e.pencil[v > 0 ? m : 5 - m], lam[m]);
+                const Real s = std::sqrt(v * v + w * w);
+                const Real c = s == 0 ? 0 : v / s;
+                const Real left = weno_side(S, e, q0, true, (1 + c) / 2, jacobian, centered);
+                const Real right = weno_side(S, e, q0, false, (1 - c) / 2, jacobian, centered);
+                if (dvel && s != 0) {
+                    const Real k = (left - right) / 2 * w / (s * s * s);
+                    (*dvel)[n] = {k * w, -k * v};
+                }
                 break;
             }
             }
@@ -597,6 +598,41 @@ private:
         int ncen = 0;
         int bq = -1; // q local index of its boundary datum (straight_on_primal wall edges)
     };
+
+    // Adds `scale` times the one-sided WENO value of edge e to the row being
+    // built (upwind for v > 0 with `positive`, else for v < 0): its weights at
+    // `q0`, or with `jacobian` its derivatives there; centered(scale) where
+    // the line is too short. Returns the unscaled value at q0.
+    template <class Centered>
+    Real weno_side(EdgeStencil& S, const Edge& e, const PetscScalar* q0, bool positive, Real scale, bool jacobian,
+                   const Centered& centered) const
+    {
+        const auto at = [&](int m) { return e.pencil[static_cast<std::size_t>(positive ? m : 5 - m)]; };
+        std::array<Real, 6> q{};
+        std::array<bool, 6> ok{};
+        for (int m = 0; m < 6; ++m) {
+            ok[m] = at(m) >= 0;
+            q[m] = ok[m] ? PetscRealPart(q0[at(m)]) : 0;
+        }
+        std::array<Real, 6> lam{};
+        int order = opt_.weno_order;
+        bool done = weno_left(order, q, ok, opt_.weno_epsilon, lam);
+        if (!done && order == 5) {
+            order = 3;
+            done = weno_left(3, q, ok, opt_.weno_epsilon, lam);
+        }
+        Real value = 0;
+        if (!done) {
+            centered(scale);
+            for (int m = 0; m < e.ncen; ++m) value += PetscRealPart(q0[e.cen[m]]) / e.ncen;
+            return value;
+        }
+        for (int m = 0; m < 6; ++m) value += lam[m] * q[m];
+        if (jacobian) lam = weno_gradient(order, q, opt_.weno_epsilon);
+        for (int m = 0; m < 6; ++m)
+            if (lam[m] != 0) S.add(at(m), scale * lam[m]);
+        return value;
+    }
     struct Entry {
         int row = 0;      // index in edges_
         int cs = 0;       // column, local index in the straight 1-form layout
@@ -1040,7 +1076,7 @@ private:
     mutable PetscObjectState key_ = 0;
 };
 
-// du -> d/du (Q(q) F) du for APVM edge values.
+// du -> d/du (Q(q) F) du for the edge values with a derivative in the velocity.
 class QInVelocity final : public LinearOperator {
 public:
     QInVelocity(QCorePtr core, const Form& q, const Form& F) : core_(std::move(core)), q_(&q), F_(&F) {}
@@ -1194,7 +1230,7 @@ OpPtr TriskQ::velocity_derivative(const Form& q, const Form& F) const
 {
     detail::require_form(q, left(), name(), "potential vorticity");
     detail::require_form(F, right(), name(), "flux");
-    if (core_->options().edge != QEdgeReconstruction::Apvm) return nullptr;
+    if (!core_->smooth_in_velocity()) return nullptr;
     return std::make_shared<const detail::QInVelocity>(core_, q, F);
 }
 
@@ -1203,7 +1239,7 @@ namespace {
 // Q(q; u) F with the velocity as an input: a TriskQ on a held velocity form, refreshed from input 2.
 class TriskQNode final : public NaryOperator {
 public:
-    TriskQNode(SpacePtr fluxes, TriskQOptions o) : edge_(o.edge)
+    TriskQNode(SpacePtr fluxes, TriskQOptions o) : edge_(o.edge), smooth_in_velocity_(detail::trisk_q_smooth_in_velocity(o))
     {
         if (!fluxes) throw Error("TriskQ::node: null space");
         held_ = std::make_shared<detail::HeldForms>();
@@ -1244,7 +1280,7 @@ public:
         if (s == 0) return edge_ != QEdgeReconstruction::Weno;
         return s == 1 || !depends_on(s);
     }
-    // In q exact for every edge reconstruction (WENO: the weights differentiated, at fixed upwind sides).
+    // In q exact for every edge reconstruction (WENO: the weights differentiated, at a fixed velocity).
     bool has_exact_derivative(int s) const noexcept override { return s == 0 || is_linear_in(s); }
     bool has_piecewise_derivative(int) const noexcept override { return true; }
     bool has_approximate_derivative(int s) const noexcept override { return s != 2 || !depends_on(2); }
@@ -1256,7 +1292,7 @@ public:
             return at(Q_->fix_right(*x[1]), x);
         case 1: return at(Q_->fix_left(*x[0]), x);
         case 2:
-            if (edge_ == QEdgeReconstruction::Apvm) return at(Q_->velocity_derivative(*x[0], *x[1]), x);
+            if (smooth_in_velocity_) return at(Q_->velocity_derivative(*x[0], *x[1]), x);
             return std::make_shared<const detail::ZeroMap>(in_[2], Q_->range());
         default: break;
         }
@@ -1286,6 +1322,7 @@ private:
     }
 
     QEdgeReconstruction edge_;
+    bool smooth_in_velocity_;
     std::shared_ptr<Form> u_;
     std::shared_ptr<detail::HeldForms> held_;
     std::shared_ptr<const TriskQ> Q_;
@@ -1404,7 +1441,18 @@ bool TriskQ::lower_with(ir::NodeBuilder& b, int u) const
                     out = p.select(all(0, 4), detail::trisk::weno_value<N>(5, x, o.weno_epsilon).r, out);
                 return out;
             };
-            h = p.select(v, p.select(p.negate(v), cen, side(true)), side(false)); // v = 0: centered
+            if (o.weno_upwind == QWenoUpwind::Smooth) {
+                // The mean of both sides plus c = v / |(v, w)| times half their difference; c = 0 at rest.
+                // On wall edges, which have no line, both sides are the centered value.
+                const ir::Ref s2 = p.add(p.multiply(v, v), p.multiply(w, w));
+                const ir::Ref c = p.select(p.negate(s2), p.constant(0),
+                                           p.divide(v, p.function(PointwiseFunction::Sqrt, s2)));
+                const ir::Ref left = side(true), right = side(false), half = p.constant(0.5);
+                h = p.add(p.multiply(half, p.add(left, right)),
+                          p.multiply(p.multiply(half, c), p.subtract(left, right)));
+            } else {
+                h = p.select(v, p.select(p.negate(v), cen, side(true)), side(false)); // v = 0: centered
+            }
         }
         qhat[A] = h;
     }
