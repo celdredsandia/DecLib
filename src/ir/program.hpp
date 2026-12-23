@@ -25,6 +25,7 @@
 #include "declib/core/types.hpp"
 #include "declib/forms/form.hpp"
 #include "declib/forms/form_space.hpp"
+#include "declib/operators/point_function.hpp"
 #include "declib/operators/pointwise.hpp"
 
 namespace declib {
@@ -78,6 +79,8 @@ struct Field {
     // field of `outside_triggers` (read by the step) carries natural data.
     bool outside_faces = false;
     bool outside_fold = false; // DataWrite::fold
+    bool outside_owned = false; // DataWrite::owned
+    int outside_layers = 0;     // DataWrite::layers
     bool outside_always = false;
     std::vector<int> outside_triggers;
     // Value written on Region::Kind::Exterior: its exterior values, kept only
@@ -133,8 +136,11 @@ enum class Op : std::uint8_t {
                  // evaluated, and the derivative is that of the branch (the condition is piecewise constant)
     Pack,        // the values of pack `index` (Program::pack_values()), the operand of Dot nodes; not a
                  // scalar itself
-    Dot          // sum_q M(r, q) a_q over the values a_q of the Pack a, with M row r of a matrix table
+    Dot,         // sum_q M(r, q) a_q over the values a_q of the Pack a, with M row r of a matrix table
                  // (Program::dots()): the loop node, a bounded loop over a table of coefficients
+    Call,        // the values of the function call `index` (Program::calls()) with the values of the Pack a as
+                 // arguments, the operand of Entry nodes; not a scalar itself
+    Entry        // value `index` of the Call a
 };
 
 // The condition of a Guard: the point p + offset is one of the elements of
@@ -148,12 +154,17 @@ enum class Op : std::uint8_t {
 // form of exterior values at the boundary (Region::Kind::ExteriorBoundary), whose copies are summed over the
 // ranks afterwards.
 inline constexpr unsigned guard_owned = 8u;
+// GuardSpec::axes bit: the point must also lie in the rank's ghosted box (of the field the guard names).
+// For a read that reaches beyond the ghost layers with a weight that is zero wherever the point is outside
+// the box (the wide closure rows at walls, whose columns the lowering checked against the ranks' boxes),
+// and for reads of statements outside the domain. Such a statement has no gather-form adjoint.
+inline constexpr unsigned guard_ghosted = 16u;
 
 struct GuardSpec {
     int field = 0;
     unsigned stratum = 0;
     Offset offset{0, 0, 0};
-    unsigned axes = 7; // the axes checked (bit a); the others are left free; guard_owned: owned by the rank
+    unsigned axes = 7; // the axes checked (bit a); the others are left free; or guard_owned, guard_ghosted
     bool operator<(const GuardSpec& o) const
     {
         return std::tie(field, stratum, offset, axes) < std::tie(o.field, o.stratum, o.offset, o.axes);
@@ -226,6 +237,29 @@ struct DotRow {
     bool operator<(const DotRow& o) const { return std::tie(table, row) < std::tie(o.table, o.row); }
 };
 
+// What a Call node computes with a PointFunction f of n inputs and m outputs.
+enum class CallMode {
+    Value,      // f(x): arguments x, m values
+    Derivative, // f'(x) v: arguments x, v, m values
+    Jacobian,   // df_o/dx_i: arguments x, m n values (o n + i)
+    Second,     // f''(x)[v, w]: arguments x, v, w, m values
+    Hessian     // f''_o(x)[v, e_i]: arguments x, v, m n values (o n + i)
+};
+
+struct CallSpec {
+    int function = 0; // Program::functions()
+    CallMode mode = CallMode::Value;
+    bool operator<(const CallSpec& o) const { return std::tie(function, mode) < std::tie(o.function, o.mode); }
+};
+
+// How many arguments and values a call has, and its values y at the arguments x.
+struct CallShape {
+    int arguments = 0;
+    int values = 0;
+};
+CallShape call_shape(const PointFunction& f, CallMode mode);
+void evaluate_call(const PointFunction& f, CallMode mode, const Scalar* x, Scalar* y);
+
 // A box of element indices relative to the rank's part of the grid.
 struct Region {
     enum class Kind {
@@ -262,6 +296,13 @@ struct DataWrite {
     // copies of each cell outside the domain are then summed over the ranks
     // (stag::detail::fold_outside()).
     bool fold = false;
+    // Only the outside cells next to the rank's own cells are computed (not
+    // the ghost copies, whose reads may lie beyond the ghost layers); with
+    // `fold` the copies then get the owner's value.
+    bool owned = false;
+    // Of the cells beyond a wall only those of the first `layers` layers are
+    // computed (0: all of the ghosted box); the others hold no data.
+    int layers = 0;
     bool always = false;
     std::vector<int> triggers;
 };
@@ -396,6 +437,8 @@ public:
         fd.written_outside = true;
         fd.outside_faces = w.faces;
         fd.outside_fold = w.fold;
+        fd.outside_owned = w.owned;
+        fd.outside_layers = w.layers;
         fd.outside_always = w.always;
         fd.outside_triggers = w.triggers;
     }
@@ -454,6 +497,11 @@ public:
     int add_matrix(int rows, int cols, std::vector<Scalar> values, std::string what);
     // The values as one Pack node (the same values give the same node).
     Ref pack(const std::vector<Ref>& values);
+    // The values of a call of `f` (kept by the program) with the arguments
+    // `args`, of which mode says how many there are.
+    std::vector<Ref> call(const std::shared_ptr<const PointFunction>& f, CallMode mode, const std::vector<Ref>& args);
+    // The same with a function of the program.
+    std::vector<Ref> call(int function, CallMode mode, const std::vector<Ref>& args);
     // sum_q M(row, q) values_q for the Pack `values` (Op::Dot), M the matrix
     // table `matrix`: a constant where every value is, a * x + c where one
     // value with a nonzero coefficient is not.
@@ -480,6 +528,11 @@ public:
     [[nodiscard]] const std::map<UniformKey, int>& uniforms() const noexcept { return uniforms_; }
     [[nodiscard]] const std::vector<GuardSpec>& guards() const noexcept { return guards_; }
     [[nodiscard]] const std::vector<Table>& tables() const noexcept { return tables_; }
+    [[nodiscard]] const std::vector<std::shared_ptr<const PointFunction>>& functions() const noexcept
+    {
+        return functions_;
+    }
+    [[nodiscard]] const std::vector<CallSpec>& calls() const noexcept { return calls_; }
     [[nodiscard]] const std::vector<TableAccess>& table_accesses() const noexcept { return table_accesses_; }
     [[nodiscard]] const std::vector<DotRow>& dots() const noexcept { return dots_; }
     // The values of the Pack node r.
@@ -563,6 +616,9 @@ private:
     std::map<std::vector<Ref>, int> pack_index_;
     std::vector<DotRow> dots_;
     std::map<DotRow, int> dot_index_;
+    std::vector<std::shared_ptr<const PointFunction>> functions_;
+    std::vector<CallSpec> calls_;
+    std::map<CallSpec, int> call_index_;
     std::vector<Step> steps_;
     std::vector<int> outputs_;
     int fill_field_ = -1;

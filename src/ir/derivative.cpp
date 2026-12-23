@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <map>
 #include <set>
+#include <vector>
 
 #include "declib/core/error.hpp"
 #include "ir/group.hpp"
@@ -20,6 +21,19 @@ struct Terms {
     Ref subtract(Ref a, Ref b) const { return b < 0 ? a : a < 0 ? p.negate(b) : p.subtract(a, b); }
     Ref times(Ref d, Ref t) const { return t < 0 ? -1 : p.multiply(d, t); } // d * t
 };
+
+// The values of a Pack (a copy: building nodes may add packs).
+std::vector<Ref> arguments(const Program& p, Ref pack)
+{
+    const Node& k = p.node(pack);
+    return {k.list, k.list + k.count};
+}
+
+Error third_derivative(const Program& p, const CallSpec& c)
+{
+    return Error("the function " + p.functions()[static_cast<std::size_t>(c.function)]->name() +
+                 " gives no third derivatives");
+}
 
 // f'(a) of a built-in function as pointwise_derivative() writes it, with
 // e = f(a); -1 for the functions whose derivative is zero.
@@ -164,6 +178,40 @@ Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot, con
             d = p.dot(dr.table, dr.row, ta);
             break;
         }
+        case Op::Call: break; // not a scalar: its Entry nodes differentiate it
+        case Op::Entry: {
+            // Along the tangents dx of the arguments (and dv of a direction v):
+            //   f(x):          f'(x) dx
+            //   f'(x) v:       f'(x) dv + f''(x)[v, dx]
+            //   df_o/dx_i (x): f''_o(x)[dx, e_i]
+            const Node c = p.node(n.a);
+            const CallSpec cs = p.calls()[static_cast<std::size_t>(c.index)];
+            const Ref ta = walk(c.a);
+            if (ta < 0) break;
+            const std::vector<Ref> x = arguments(p, c.a), dx = arguments(p, ta);
+            const auto entry = static_cast<std::size_t>(n.index);
+            const auto m = static_cast<std::ptrdiff_t>(
+                p.functions()[static_cast<std::size_t>(cs.function)]->num_inputs());
+            const auto zero = [&](std::ptrdiff_t from) {
+                return std::all_of(dx.begin() + from, dx.begin() + from + m, [&](Ref e) {
+                    return p.node(e).op == Op::Constant && p.node(e).value == Scalar(0);
+                });
+            };
+            const auto joined = [&](std::vector<Ref> a, std::ptrdiff_t from) {
+                a.insert(a.end(), dx.begin() + from, dx.begin() + from + m);
+                return a;
+            };
+            switch (cs.mode) {
+            case CallMode::Value: d = p.call(cs.function, CallMode::Derivative, joined(x, 0))[entry]; break;
+            case CallMode::Derivative:
+                if (!zero(m)) d = p.call(cs.function, CallMode::Derivative, joined({x.begin(), x.begin() + m}, m))[entry];
+                if (!zero(0)) d = t.add(d, p.call(cs.function, CallMode::Second, joined(x, 0))[entry]);
+                break;
+            case CallMode::Jacobian: d = p.call(cs.function, CallMode::Hessian, joined(x, 0))[entry]; break;
+            default: throw third_derivative(p, cs);
+            }
+            break;
+        }
         }
         memo[x] = d;
         return d;
@@ -192,6 +240,7 @@ std::map<Access, Ref> gradient(Program& p, Ref r, Ref seed, const std::function<
             c.assign(pk.list, pk.list + pk.count);
             break;
         }
+        case Op::Entry: c = arguments(p, p.node(n.a).a); break;
         default: break;
         }
         return c;
@@ -352,6 +401,38 @@ std::map<Access, Ref> gradient(Program& p, Ref r, Ref seed, const std::function<
             }
             break;
         }
+        case Op::Entry: {
+            // The rows of the Jacobian of the call (of its value, of f'(x) v in x and v, of df_o/dx_i).
+            const Node c = p.node(n.a);
+            const CallSpec cs = p.calls()[static_cast<std::size_t>(c.index)];
+            const std::vector<Ref> x = arguments(p, c.a);
+            const auto m = static_cast<std::size_t>(p.functions()[static_cast<std::size_t>(cs.function)]->num_inputs());
+            const auto o = static_cast<std::size_t>(n.index);
+            const auto any = [&](std::size_t from) {
+                return std::any_of(x.begin() + static_cast<std::ptrdiff_t>(from),
+                                   x.begin() + static_cast<std::ptrdiff_t>(from + m), [&](Ref e) { return active[e]; });
+            };
+            const auto to = [&](std::size_t from, const std::vector<Ref>& row, std::size_t out) {
+                for (std::size_t i = 0; i < m; ++i)
+                    if (active[x[from + i]]) add_to(x[from + i], times(a, row[out * m + i]));
+            };
+            const std::vector<Ref> x0(x.begin(), x.begin() + static_cast<std::ptrdiff_t>(m));
+            switch (cs.mode) {
+            case CallMode::Value: to(0, p.call(cs.function, CallMode::Jacobian, x0), o); break;
+            case CallMode::Derivative:
+                if (any(m)) to(m, p.call(cs.function, CallMode::Jacobian, x0), o);
+                if (any(0)) to(0, p.call(cs.function, CallMode::Hessian, x), o);
+                break;
+            case CallMode::Jacobian: {
+                std::vector<Ref> xe = x0;
+                for (std::size_t i = 0; i < m; ++i) xe.push_back(p.constant(i == o % m ? 1 : 0));
+                to(0, p.call(cs.function, CallMode::Hessian, xe), o / m);
+                break;
+            }
+            default: throw third_derivative(p, cs);
+            }
+            break;
+        }
         default: break;
         }
     }
@@ -416,6 +497,14 @@ Ref rebuild(Program& p, Ref r, const Offset& o, const std::function<Ref(const Ac
         case Op::Dot: {
             const DotRow dr = p.dots()[static_cast<std::size_t>(n.index)];
             y = p.dot(dr.table, dr.row, walk(n.a));
+            break;
+        }
+        case Op::Call: break; // not a scalar: its Entry nodes rebuild it
+        case Op::Entry: {
+            const Node c = p.node(n.a);
+            const CallSpec cs = p.calls()[static_cast<std::size_t>(c.index)];
+            const Ref args = walk(c.a);
+            y = p.call(cs.function, cs.mode, arguments(p, args))[static_cast<std::size_t>(n.index)];
             break;
         }
         }
@@ -533,6 +622,8 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         std::function<void(Ref)> walk = [&](Ref x) {
             if (!seen.insert(x).second) return;
             const Node& n = p.node(x);
+            if (n.op == Op::Guard && (p.guards()[static_cast<std::size_t>(n.index)].axes & guard_ghosted))
+                throw Error("ir: a statement whose reads are cut off at the ghosted box has no gather-form adjoint");
             if (n.op == Op::Read) {
                 const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
                 if (a.field == wrt) reads.insert(a);
@@ -788,7 +879,8 @@ bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::
                     const std::size_t ua = static_cast<std::size_t>(ax);
                     const int off = a.offset[ua];
                     int need = std::abs(off);
-                    if (!per[ua] && !((guarded >> ax) & 1u)) {
+                    if (guarded & guard_ghosted) need = 0; // the guard cuts the read off at the ghosted box
+                    else if (!per[ua] && !((guarded >> ax) & 1u)) {
                         const int top = (st.stratum >> ax) & 1u ? 1 : 0;
                         need = std::max({need, -off, off - top + 1});
                     }

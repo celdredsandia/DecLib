@@ -291,6 +291,27 @@ def test_compiled_metric_stars():
     assert "node by node" not in Ca.explain(), Ca.explain()
 
 
+def test_compiled_collocation_stars():
+    # The Mass and the cross-paired collocation star at walls run as chains of
+    # generated kernels: no node runs node by node, and the values and the
+    # adjoints match those of their matrices.
+    topo = dl.StagTopology((11, 12), boundary=dl.Boundary.GHOSTED, stencil_width=2)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    S1 = M.space(1, dl.Orientation.STRAIGHT)
+    x = dl.Expr.argument(S1, "x")
+    for variant in (dl.CollocationVariant.MASS, dl.CollocationVariant.CROSS_PAIRED):
+        star = dl.HodgeStar(S1, dl.HodgeOptions.collocation(4, variant))
+        Cm = dl.ComposedOperator(star(x), [x], "compiled", evaluation="compiled")
+        R = dl.ComposedOperator(star(x), [x], "pernode", evaluation="pernode")
+        xf, w = random_form(S1, 10), random_form(R.ranges[0], 11)
+        a, b = Cm(xf), R(xf)
+        assert max_diff(a, b) < 1e-12 * (1 + b.norm("max"))
+        text = Cm.explain()
+        assert "a chain of" in text and "node by node" not in text, text
+        a, b = Cm.adjoint_operator()(xf, w), R.adjoint_operator()(xf, w)
+        assert max_diff(a, b) < 1e-12 * (1 + b.norm("max"))
+
+
 def test_compiled_trisk_operators():
     # The TRiSK operators R, W, Phi, the kinetic energy, the mass flux and
     # F / rho_bar are lowered on a periodic grid: compiled, no node runs node

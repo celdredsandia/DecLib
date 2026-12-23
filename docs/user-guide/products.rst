@@ -4483,12 +4483,16 @@ recomputing a value at each offset it is read at costs more than storing
 it and reading it back (materializing it: :math:`e^u` or a reconstructed
 flux read by d at every neighbour, while :math:`d u` inside a Laplacian
 stays inlined), or at a node that reads one of its values and has no
-lowering (the Krylov inverses of the non-diagonal stars, the collocation
-and cross-paired stars, the TRiSK closures, the
+lowering (the inverses of the non-diagonal stars, the TRiSK closures, the
 extrusion on mapped grids, ...; the list is in
 :doc:`../developer/stencil-representation`), which still runs node by
-node. A node without a lowering that reads none of the kernel's values
-runs before it and does not end it.
+node. The collocation stars, a product of sparse factors with a fixed
+number of Chebyshev sweeps, run as a sequence of kernels of their own,
+also apart from their neighbours; on host backends in 3D with walls, where
+their matrices are faster, those run instead (the PETSc option
+``-declib_chains always`` runs the kernels there too, ``never`` the
+matrices everywhere). A node without a lowering that reads none of the
+kernel's values runs before it and does not end it.
 
 On host backends the cost model has a third choice: a value read at a
 few offsets, such as a reconstructed face value read by the two cells
@@ -4630,8 +4634,9 @@ from them:
   other inputs), and whether it is linear or affine in all of them together,
   read off the polynomial degree of the statements;
 - the quality of the derivatives: exact, except in an input that a
-  ``select()`` condition, ``abs()``, ``min()`` or ``max()`` depends on, where
-  they are the derivative of the active branch (``Linearization::Piecewise``).
+  ``select()`` condition, ``abs()``, ``min()`` or ``max()`` depends on (or a
+  called function that says it is piecewise), where they are the derivative
+  of the active branch (``Linearization::Piecewise``).
 
 The definition receives a :cpp:class:`declib::Stencil` and writes the
 statements with it. Strata are axis masks: bit :math:`a` is set when the
@@ -4648,8 +4653,10 @@ component left unassigned is zero. Values combine with ``+ - * /``, numbers,
 and the functions of namespace ``declib::stencil_math`` (Python
 ``declib.stencil``): ``exp``, ``log``, ``sqrt``, ``sin``, ``cos``,
 ``tanh``, ``abs``, ``pow``, ``min``, ``max`` and ``select(c, a, b)``
-(``a`` where :math:`c \ge 0`). Signs
-are the definition's own: the statements do not consult the orientation
+(``a`` where :math:`c \ge 0`). ``where_defined(c, a)`` is ``a`` where
+:math:`c \ge 0` and NaN elsewhere: the domain of definition of ``a`` (a
+positive temperature), which is not a branch and keeps the derivatives
+exact. Signs are the definition's own: the statements do not consult the orientation
 conventions, so a stencil that should agree with :math:`d` takes its signs
 from them (cells oriented by their sorted axes).
 
@@ -4702,6 +4709,32 @@ the stencil of :math:`d` agrees with ``ExteriorDerivative`` exactly
    J = reaction.derivative(0, u, q)
    x = dl.Expr.argument(V0, "u")
    G = dl.ComposedOperator(laplacian(x) + reaction(x, q_expr), [x])
+
+**Functions called at each point.** Some computations at a point are not
+statements: an iteration until convergence (the temperature that belongs to
+an internal energy, for a general equation of state) or an adaptive
+quadrature. A :cpp:class:`declib::PointFunction` is such a computation as
+C++ code, a few values in and a few values out, and ``Stencil::call(f,
+args)`` is its values at the arguments ``args``. The loops of the generated
+kernels call it at every point. The function also gives its derivative and
+its second derivative along directions, which one templated code provides
+through dual numbers, and the operator that calls it then has all the
+derivatives, transposes and assembled Jacobians of other stencil operators.
+Third derivatives do not exist: evaluating one throws.
+
+.. code-block:: cpp
+
+   struct Temperature final : PointFunction { ... };   // T(e, rho), by Newton's method
+   auto T = StencilOperator::create({V0, V0}, V0, [f = std::make_shared<Temperature>()](Stencil& s) {
+       s.assign(0, s.call(f, {s.read(0, 0), s.read(1, 0)})[0]);
+   }, "temperature");
+
+A function may throw at a point where it has no value. The loop finishes,
+and the evaluation then throws the first message on every rank. The code
+runs on the host: on device backends an operator that calls a function is
+evaluated on the host, outside the generated kernels. The class is for C++
+only, since a Python function called at every point would hold the GIL in
+the innermost loop.
 
 Scalar expressions and composed functionals
 -------------------------------------------

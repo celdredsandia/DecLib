@@ -3,15 +3,18 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
 #include <sstream>
 #include <type_traits>
+#include <unordered_map>
 
 #include "declib/core/error.hpp"
 #include "declib/stag/detail/layout.hpp"
@@ -182,6 +185,7 @@ struct Layouts {
     std::vector<int> epe;                      // entries per element, by field
     std::vector<stag::detail::Slots> slots;    // slots, by field
     std::vector<std::array<bool, 3>> periodic; // by field
+    std::vector<int> width;                    // ghost layers, by field
 };
 
 // The values recomputed where they are read, by field and (stratum, component).
@@ -239,7 +243,12 @@ public:
     // the domain (both bounds when the point may be anywhere).
     [[nodiscard]] std::string domain_guard(int f, unsigned stratum) const { return inside(f, stratum, Offset{0, 0, 0}); }
 
-    // The names of the values of the roots, their code in code().
+    // The values of the roots are used only where `guard` holds ("": everywhere).
+    void used_where(const std::string& guard) { root_guard_ = guard; }
+
+    // The names of the values of the roots, their code in code(). (Once per
+    // body in programs that call functions: the conditions of the calls are
+    // those of the uses known here.)
     std::vector<std::string> values(const std::vector<Ref>& roots)
     {
         std::vector<int> ids;
@@ -267,7 +276,14 @@ public:
     // Entries of the tables in `fixed` (by table: one row of its width) are
     // the row's constants instead of reads (the interior box of a statement,
     // where the wall tables hold their interior values).
-    void fix_tables(const std::map<int, std::vector<Scalar>>* fixed) { fixed_ = fixed; }
+    // (NaN: the entry is read; from the constants c<table>_<slot> of the
+    // row when the table is in `uniform`, whose rows are all the same in
+    // the interior box.)
+    void fix_tables(const std::map<int, std::vector<Scalar>>* fixed, const std::set<int>* uniform)
+    {
+        fixed_ = fixed;
+        uniform_ = uniform;
+    }
     // The tables read so far, with the shift of the index of each read.
     [[nodiscard]] const std::set<std::pair<int, int>>& table_reads() const { return table_reads_; }
     // Deep in the domain: every point the body reads is inside it, so the
@@ -278,7 +294,7 @@ public:
     struct WallDistance {
         std::array<int, 3> low{-(1 << 30), -(1 << 30), -(1 << 30)}, high{-(1 << 30), -(1 << 30), -(1 << 30)};
         bool any = false;          // some condition was dropped
-        bool owned_guard = false;  // a guard of ownership was read (kept: deep_interior() does not apply)
+        bool owned_guard = false;  // a guard of ownership or of the ghosted box was read (deep_interior() does not apply)
     };
     [[nodiscard]] const WallDistance& wall_distance() const { return wall_; }
 
@@ -286,6 +302,17 @@ private:
     using Key = std::tuple<Ref, int, int, int>;
     using Path = std::vector<std::pair<int, int>>; // (select, branch) from the outside in
     enum class Kind { Literal, Alias, Load, Value, Select };
+    // Alternatives, each a set of conditions that hold together; none: no use
+    // known yet; an empty alternative: everywhere.
+    using Conditions = std::set<std::set<std::string>>;
+    static void add_condition(Conditions& to, const std::set<std::string>& c)
+    {
+        for (const auto& o : to)
+            if (std::includes(c.begin(), c.end(), o.begin(), o.end())) return; // o holds wherever c does
+        for (auto it = to.begin(); it != to.end();)
+            it = std::includes(it->begin(), it->end(), c.begin(), c.end()) ? to.erase(it) : std::next(it);
+        to.insert(c);
+    }
     struct Item {
         Key key;
         Kind kind = Kind::Value;
@@ -296,8 +323,52 @@ private:
         bool guarded = false;       // some path to it passes such a guard (its loads are clamped)
         bool have_path = false;
         Path path;                  // where it is computed
+        Conditions where;           // where its value is used (only in programs that call functions)
         std::string name;
     };
+
+    // The branch of a masked product, select(-(w * w), 0, w * v) (no terms where the weight w is zero), in the
+    // interior box, where the table of w is fixed: -1 the first, 1 the second, 0 not known.
+    int masked(const Node& n) const
+    {
+        const Node& c = p_.node(static_cast<Ref>(n.index));
+        if (!fixed_ || c.op != Op::Negate) return 0;
+        const Node& s = p_.node(c.a);
+        if (s.op != Op::Multiply || s.a != s.b || p_.node(s.a).op != Op::Table) return 0;
+        const TableAccess& a = p_.table_accesses()[static_cast<std::size_t>(p_.node(s.a).index)];
+        const auto f = fixed_->find(a.table);
+        if (f == fixed_->end()) return 0;
+        return f->second[static_cast<std::size_t>(a.slot)] == Scalar(0) ? -1 : 1;
+    }
+
+    // Whether the value is zero in the interior box because of entries of the tables of fix_tables() that are
+    // zero there.
+    bool zero(Ref r)
+    {
+        if (auto it = zero_.find(r); it != zero_.end()) return it->second;
+        const Node& n = p_.node(r);
+        bool z = false;
+        switch (n.op) {
+        case Op::Table: {
+            const TableAccess& a = p_.table_accesses()[static_cast<std::size_t>(n.index)];
+            const auto f = fixed_->find(a.table);
+            z = f != fixed_->end() && f->second[static_cast<std::size_t>(a.slot)] == Scalar(0);
+            break;
+        }
+        case Op::Multiply: z = zero(n.a) || zero(n.b); break;
+        case Op::Add:
+        case Op::Subtract: z = zero(n.a) && zero(n.b); break;
+        case Op::Constant: z = n.value == Scalar(0); break;
+        case Op::Select:
+            if (const int m = masked(n); m != 0) z = zero(m < 0 ? n.a : n.b);
+            break;
+        case Op::Negate:
+        case Op::Guard: z = zero(n.a); break;
+        default: break;
+        }
+        zero_[r] = z;
+        return z;
+    }
 
     static Offset shift_of(const Key& k) { return Offset{std::get<1>(k), std::get<2>(k), std::get<3>(k)}; }
 
@@ -315,6 +386,22 @@ private:
             it.children.push_back(id);
             it.edge_guard.push_back(guard_edge);
         };
+        // Terms with a weight that is zero in the interior rows drop out.
+        const bool drop = fixed_ && zero(r);
+        const bool left = !drop && fixed_ && n.op == Op::Add && zero(n.a);
+        const bool right = !drop && fixed_ && (n.op == Op::Add || n.op == Op::Subtract) && zero(n.b);
+        const int branch = !drop && n.op == Op::Select ? masked(n) : 0;
+        if (drop || left || right || branch != 0) {
+            it.kind = drop ? Kind::Literal : Kind::Alias;
+            if (drop)
+                it.name = literal(0);
+            else
+                child(left || branch > 0 ? n.b : n.a, shift, false);
+            nodes_.push_back(std::move(it));
+            const int id = static_cast<int>(nodes_.size()) - 1;
+            index_.emplace(k, id);
+            return id;
+        }
         switch (n.op) {
         case Op::Constant:
             it.kind = Kind::Literal;
@@ -379,8 +466,12 @@ private:
             table_reads_.insert({a.table, a.shift + shift[ax]});
             if (fixed_)
                 if (auto f = fixed_->find(a.table); f != fixed_->end()) {
-                    it.kind = Kind::Literal;
-                    it.name = literal(f->second[static_cast<std::size_t>(a.slot)]);
+                    const Scalar v = f->second[static_cast<std::size_t>(a.slot)];
+                    const bool known = !std::isnan(PetscRealPart(v));
+                    if (known || uniform_->count(a.table)) {
+                        it.kind = Kind::Literal;
+                        it.name = known ? literal(v) : "c" + std::to_string(a.table) + "_" + std::to_string(a.slot);
+                    }
                 }
             break;
         }
@@ -402,11 +493,13 @@ private:
     // its uses) and whether its loads are clamped, parents before children.
     void analyse(const std::vector<int>& roots)
     {
+        const bool calls = !p_.functions().empty();
         for (int r : roots) {
             Item& it = nodes_[static_cast<std::size_t>(r)];
             if (!it.name.empty() && it.kind != Kind::Literal) continue; // already emitted
             it.path.clear();
             it.have_path = true;
+            if (calls) add_condition(it.where, root_guard_.empty() ? std::set<std::string>{} : std::set{root_guard_});
         }
         // Items are numbered children first, so a reverse sweep visits parents first.
         for (int id = static_cast<int>(nodes_.size()) - 1; id >= first_new_; --id) {
@@ -417,6 +510,11 @@ private:
                 if (it.kind == Kind::Select && c > 0) cand.emplace_back(id, static_cast<int>(c) - 1);
                 Item& ch = nodes_[static_cast<std::size_t>(it.children[c])];
                 ch.guarded = ch.guarded || it.guarded || it.edge_guard[c];
+                if (calls)
+                    for (std::set<std::string> w : it.where) {
+                        if (it.edge_guard[c]) w.insert(it.guard);
+                        add_condition(ch.where, w);
+                    }
                 if (!ch.name.empty()) continue; // emitted by an earlier call: visible everywhere
                 if (!ch.have_path) {
                     ch.path = std::move(cand);
@@ -458,6 +556,34 @@ private:
                     code_ << indent << (side == 0 ? "} else {\n" : "}\n");
                 }
                 it.name = v;
+                continue;
+            }
+            if (n.op == Op::Call) {
+                // The values of the call into a local array, which the Entry nodes read.
+                const CallSpec& c = p_.calls()[static_cast<std::size_t>(n.index)];
+                const PointFunction& f = *p_.functions()[static_cast<std::size_t>(c.function)];
+                const std::string h = "call" + std::to_string(c.function);
+                // Not beyond a wall, where the arguments are no values of the
+                // fields and nothing uses the result.
+                std::string where;
+                for (const auto& all : it.where) {
+                    std::string w;
+                    for (const auto& g : all) w += (w.empty() ? "" : " && ") + g;
+                    if (w.empty()) {
+                        where.clear();
+                        break;
+                    }
+                    where += (where.empty() ? "(" : " || (") + w + ")";
+                }
+                code_ << indent << "Scalar " << v << "[" << call_shape(f, c.mode).values << "]"
+                      << (where.empty() ? "" : " = {}") << ";\n";
+                code_ << indent << (where.empty() ? "" : "if (" + where + ") ") << h << ".f(" << h << ".context, " << static_cast<int>(c.mode) << ", " << name_of(0)
+                      << ", " << v << ");\n";
+                it.name = v;
+                continue;
+            }
+            if (n.op == Op::Entry) {
+                it.name = name_of(0) + "[" + std::to_string(n.index) + "]";
                 continue;
             }
             if (n.op == Op::Pack) {
@@ -516,9 +642,15 @@ private:
                 const TableAccess& a = p_.table_accesses()[static_cast<std::size_t>(n.index)];
                 const auto ax = static_cast<std::size_t>(p_.tables()[static_cast<std::size_t>(a.table)].axis);
                 const int off = a.shift + shift_of(it.key)[ax];
-                e = "declib_table(T" + std::to_string(a.table) + ", " + idx[ax] +
-                    (off > 0 ? " + " + std::to_string(off) : off < 0 ? " - " + std::to_string(-off) : "") + ", " +
-                    std::to_string(a.slot) + ")";
+                const Table& tb = p_.tables()[static_cast<std::size_t>(a.table)];
+                const std::string T = "T" + std::to_string(a.table);
+                const std::string at = idx[ax] + (off > 0   ? " + " + std::to_string(off)
+                                                  : off < 0 ? " - " + std::to_string(-off)
+                                                            : std::string());
+                if (fixed_ && fixed_->count(a.table) && !tb.periodic) // in the interior run: an index of the table
+                    e = T + ".v[(" + at + ") * " + std::to_string(tb.width) + " + " + std::to_string(a.slot) + "]";
+                else
+                    e = "declib_table(" + T + ", " + at + ", " + std::to_string(a.slot) + ")";
                 break;
             }
             default: throw Error("ir::emit: unexpected operation");
@@ -582,6 +714,20 @@ private:
             }
             return g;
         }
+        if (axes & guard_ghosted) {
+            // In the ghosted box of f, where the ghost layers do not already hold the point.
+            for (int ax = 0; ax < p_.dimension(); ++ax) {
+                const int off = t[static_cast<std::size_t>(ax)], w = l_.width[static_cast<std::size_t>(f)];
+                // (The last vertex the rank owns at the upper wall has one ghost layer less above it.)
+                const int above = w - (((reader_ >> ax) & 1u) ? 0 : 1);
+                if (off == 0 || (!anywhere_ && off >= -w && off <= above)) continue;
+                const std::string a = std::to_string(ax), b = "f" + std::to_string(f);
+                const std::string pos = plus(idx[ax], off);
+                if (anywhere_ || off < 0) add(pos + " >= " + b + ".g0[" + a + "]");
+                if (anywhere_ || off > 0) add(pos + " < " + b + ".g0[" + a + "] + " + b + ".gn[" + a + "]");
+                wall_.owned_guard = true;
+            }
+        }
         for (int ax = 0; ax < p_.dimension(); ++ax) {
             const std::size_t ua = static_cast<std::size_t>(ax);
             if (per[ua] || !((axes >> ax) & 1u)) continue;
@@ -606,6 +752,8 @@ private:
 
     const Program& p_;
     const std::map<int, std::vector<Scalar>>* fixed_ = nullptr;
+    const std::set<int>* uniform_ = nullptr;
+    std::unordered_map<Ref, bool> zero_; // zero()
     std::set<std::pair<int, int>> table_reads_;
     bool deep_ = false;
     mutable WallDistance wall_;
@@ -613,6 +761,7 @@ private:
     const Values& inlined_;
     unsigned reader_;
     std::string indent_;
+    std::string root_guard_; // used_where()
     bool anywhere_; // the point (i, j, k) itself may be outside the domain: every load clamped, both bounds checked
     const std::map<BufferKey, BufferUse>* buffers_; // inlined values read from buffers (null: none)
     std::vector<Item> nodes_;
@@ -744,6 +893,56 @@ BufferPlan plan_buffers(const Program& p, const std::vector<Ref>& roots, const V
     return plan;
 }
 
+// The owned statements `owned` (indices into statements) of a kernel, in
+// sets that one loop computes together: statements of one stratum that use
+// values of the same call of a PointFunction (computed once per point for all
+// of them), and every other statement alone.
+std::vector<std::vector<std::size_t>> share_calls(const Program& p, const std::vector<const Statement*>& statements,
+                                                  const std::vector<Ref>& roots, const std::vector<std::size_t>& owned,
+                                                  const Values& inlined)
+{
+    std::vector<std::vector<std::size_t>> sets;
+    if (p.functions().empty()) {
+        for (std::size_t t : owned) sets.push_back({t});
+        return sets;
+    }
+    std::map<std::pair<unsigned, Ref>, std::size_t> set_of; // of each stratum and call
+    for (std::size_t t : owned) {
+        const unsigned stratum = statements[t]->stratum;
+        std::set<Ref> calls, seen;
+        std::vector<Ref> stack{roots[t]};
+        while (!stack.empty()) {
+            const Ref r = stack.back();
+            stack.pop_back();
+            if (r < 0 || !seen.insert(r).second) continue;
+            const Node& n = p.node(r);
+            if (n.op == Op::Call) calls.insert(r);
+            if (n.op == Op::Read) {
+                const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
+                if (auto m = inlined.find(a.field); m != inlined.end() && !a.exterior)
+                    stack.push_back(m->second.at({a.stratum, a.component}));
+            }
+            for (Ref c : operands(n)) stack.push_back(c);
+        }
+        const std::size_t mine = sets.size();
+        sets.push_back({t});
+        for (Ref c : calls) {
+            const auto [it, first] = set_of.emplace(std::pair{stratum, c}, mine);
+            if (first || it->second == mine) continue;
+            // Joined with the set of an earlier statement: all of that set moves here.
+            const std::size_t other = it->second;
+            sets[mine].insert(sets[mine].end(), sets[other].begin(), sets[other].end());
+            sets[other].clear();
+            for (auto& [key, set] : set_of)
+                if (set == other) set = mine;
+        }
+    }
+    std::erase_if(sets, [](const auto& x) { return x.empty(); });
+    for (auto& x : sets) std::sort(x.begin(), x.end());
+    std::sort(sets.begin(), sets.end());
+    return sets;
+}
+
 // The owned statements `owned` (indices into statements) of a kernel in
 // one loop nest on a host backend: tiles of rows over the union of their
 // boxes, the buffers of `bp` filled one row (2D) or plane (3D) ahead of the
@@ -870,8 +1069,9 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
         }
         // Zero beyond a wall, as an inlined value; computed anyway from loads clamped to the ghosted box.
         Body fill(p, l, inlined, bstratum, "                        ", true, &uses);
-        const std::vector<std::string> fv = fill.values(roots);
         const std::string guard = fill.domain_guard(bf, bstratum);
+        fill.used_where(guard);
+        const std::vector<std::string> fv = fill.values(roots);
         if (dim == 3) {
             src << "                auto fill_" << n << " = [&](const int k) {\n";
             src << "                    for (int j = " << n << "_j0; j < " << n << "_j0 + " << n << "_nj; ++j)\n";
@@ -911,11 +1111,31 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
         src << "                for (int j = j0; j < j1; ++j) {\n";
         src << fill_ahead;
     }
-    for (std::size_t q = 0; q < owned.size(); ++q) {
-        const std::size_t t = owned[q];
+    for (const auto& set : share_calls(p, statements, roots, owned, inlined)) {
+        const std::size_t t = set.front();
+        const std::size_t q = static_cast<std::size_t>(std::find(owned.begin(), owned.end(), t) - owned.begin());
         const Statement& st = *statements[t];
         const Field& out = p.field(st.field);
         const std::string qs = std::to_string(q), b = "b" + qs + "x", o = "o" + qs;
+        if (set.size() > 1) {
+            Body row(p, l, inlined, st.stratum, "                    ", false, &uses);
+            std::vector<Ref> values;
+            for (std::size_t s : set) values.push_back(roots[s]);
+            const std::vector<std::string> v = row.values(values);
+            src << "                if (j >= " << b << ".lo[1] && j < " << b << ".hi[1] && k >= " << b << ".lo[2] && k < "
+                << b << ".hi[2])\n";
+            src << "                for (int i = " << b << ".lo[0]; i < " << b << ".hi[0]; ++i) { // " << set.size()
+                << " statements that share calls\n";
+            src << row.code();
+            for (std::size_t s = 0; s < set.size(); ++s) {
+                const std::string n =
+                    std::to_string(std::find(owned.begin(), owned.end(), set[s]) - owned.begin());
+                src << "                    o" << n << ".y[declib_element(o" << n << ", i, j, k) + OS" << n
+                    << "[declib_extra(o" << n << ", i, j, k)]] = " << v[s] << ";\n";
+            }
+            src << "                }\n";
+            continue;
+        }
         // A row of the owned part of the global vector: constant stride,
         // except the element on the extra layer of the first axis.
         Body row(p, l, inlined, st.stratum, "                    ", false, &uses);
@@ -988,6 +1208,9 @@ void write_partials_kernel(std::ostringstream& src, const Program& p, const Layo
     for (int k : scalars) src << "    const Scalar s" << k << " = a.scalars[" << k << "];\n";
     for (std::size_t t = 0; t < p.tables().size(); ++t)
         src << "    const DeclibTable T" << t << " = a.tables[" << t << "];\n    (void)T" << t << ";\n";
+    for (std::size_t f = 0; f < p.functions().size(); ++f)
+        src << "    const DeclibFunction call" << f << " = reinterpret_cast<const DeclibFunction*>(a.tables["
+            << p.tables().size() << "].v)[" << f << "];\n    (void)call" << f << ";\n";
     // The statements by (stratum, component), in their order.
     std::map<std::pair<unsigned, int>, std::vector<std::size_t>> by;
     for (std::size_t t = 0; t < locals.size(); ++t) by[{locals[t].stratum, locals[t].component}].push_back(t);
@@ -1046,8 +1269,15 @@ void write_partials_kernel(std::ostringstream& src, const Program& p, const Layo
 // wall faces, unit weights away from walls). Compiled into the interior box
 // of a statement as constants (region splitting, G.6), so they must not
 // depend on the resolution: tables of measures or weights of nonuniform
-// axes keep their reads.
-std::map<int, std::vector<Scalar>> interior_rows(const Program& p)
+// axes keep their reads. Of such a table only the zeros of the interior
+// rows are compiled in (the columns of the wide closure rows at walls; the
+// longest run of rows with the same zeros), which drops their terms: the
+// other entries of its row are NaN, and are read.
+//
+// Tables whose rows are the same over most of a bounded axis (`uniform`: the
+// weights of difference and interpolation stencils) are read there once, at
+// launch, whatever their values.
+std::map<int, std::vector<Scalar>> interior_rows(const Program& p, std::set<int>& uniform)
 {
     std::map<int, std::vector<Scalar>> rows;
     for (std::size_t t = 0; t < p.tables().size(); ++t) {
@@ -1073,11 +1303,85 @@ std::map<int, std::vector<Scalar>> interior_rows(const Program& p)
             const Scalar v = T.values[static_cast<std::size_t>(best) * w + q];
             small = small && std::abs(v) <= Scalar(1 << 20) && std::floor(v) == v;
         }
-        if (small)
+        if (small) {
             rows.emplace(static_cast<int>(t), std::vector<Scalar>(T.values.begin() + static_cast<long>(best * w),
                                                                  T.values.begin() + static_cast<long>((best + 1) * w)));
+            continue;
+        }
+        const int equal = best, equal_len = best_len;
+        auto zero = [&](int a, std::size_t q) { return T.values[static_cast<std::size_t>(a) * w + q] == Scalar(0); };
+        auto same_zeros = [&](int a, int b) {
+            for (std::size_t q = 0; q < w; ++q)
+                if (zero(a, q) != zero(b, q)) return false;
+            return true;
+        };
+        best = best_len = 0;
+        for (int a = 0; a < T.count;) {
+            int b = a + 1;
+            while (b < T.count && same_zeros(a, b)) ++b;
+            if (b - a > best_len) {
+                best = a;
+                best_len = b - a;
+            }
+            a = b;
+        }
+        if (!T.periodic && 2 * equal_len > T.count) {
+            uniform.insert(static_cast<int>(t));
+            best = equal;
+        }
+        std::vector<Scalar> row(w, std::numeric_limits<Real>::quiet_NaN());
+        bool any = false;
+        for (std::size_t q = 0; q < w; ++q)
+            if (zero(best, q)) {
+                row[q] = 0;
+                any = true;
+            }
+        if (any || uniform.count(static_cast<int>(t))) rows.emplace(static_cast<int>(t), std::move(row));
     }
     return rows;
+}
+
+// The owned statements `set` (of one stratum, indices into statements) in
+// one loop over the rows of their box, on a host backend: what they share is
+// computed once per point.
+void write_joined_loop(std::ostringstream& src, const Program& p, const Layouts& l,
+                       const std::vector<const Statement*>& statements, const std::vector<Ref>& roots,
+                       const std::vector<std::size_t>& set, const std::map<int, int>& slot_of, const Values& inlined)
+{
+    const int dim = p.dimension();
+    const Statement& first = *statements[set.front()];
+    src << "    { // " << set.size() << " statements that share calls\n";
+    std::vector<Ref> values;
+    for (std::size_t s = 0; s < set.size(); ++s) {
+        const Statement& st = *statements[set[s]];
+        const Field& out = p.field(st.field);
+        const auto os = stag::detail::owned_slots(out.dm, dim, stag::detail::stratum_index(st.stratum, dim));
+        src << "        // " << out.name << "[" << stratum_name(st.stratum);
+        if (out.ncomp > 1) src << ":" << st.component;
+        src << "](p) = " << p.print(st.value, {}, 48) << "\n";
+        src << "        constexpr int OS" << s << "[8] = {";
+        for (int m = 0; m < 8; ++m) src << (m ? ", " : "") << os.s[m][st.component];
+        src << "};\n";
+        src << "        const DeclibOut o" << s << " = a.out[" << slot_of.at(st.field) << "];\n";
+        values.push_back(roots[set[s]]);
+    }
+    Body row(p, l, inlined, first.stratum, "                    ");
+    const std::vector<std::string> v = row.values(values);
+    src << "        const DeclibOut o = o0;\n        (void)o;\n";
+    src << "        const DeclibBox b = a.box[" << set.front() << "];\n";
+    src << "        const int nj = b.hi[1] - b.lo[1], nk = b.hi[2] - b.lo[2];\n";
+    src << "        if (b.hi[0] > b.lo[0] && nj > 0 && nk > 0)\n";
+    src << "            Kokkos::parallel_for(\"declib::generated\", Kokkos::RangePolicy<Exec, "
+           "Kokkos::IndexType<int>>(0, nj * nk), KOKKOS_LAMBDA(int t) {\n";
+    src << "                const int j = b.lo[1] + t % nj, k = b.lo[2] + t / nj;\n";
+    src << "                for (int i = b.lo[0]; i < b.hi[0]; ++i) {\n";
+    src << row.code();
+    for (std::size_t s = 0; s < set.size(); ++s)
+        src << "                    o" << s << ".y[declib_element(o" << s << ", i, j, k) + OS" << s << "[declib_extra(o" << s
+            << ", i, j, k)]] = " << v[s] << ";\n";
+    src << "                }\n";
+    src << "            });\n";
+    src << "    }\n";
 }
 
 bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, const std::string& fn,
@@ -1086,7 +1390,8 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
                   const std::set<int>& buffered, bool* runs = nullptr)
 {
     bool used_buffers = false;
-    const std::map<int, std::vector<Scalar>> rows = interior_rows(p);
+    std::set<int> uniform_rows;
+    const std::map<int, std::vector<Scalar>> rows = interior_rows(p, uniform_rows);
     constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
     const int dim = p.dimension();
     // Fields and scalars read.
@@ -1116,6 +1421,9 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
     for (int k : scalars) src << "    const Scalar s" << k << " = a.scalars[" << k << "];\n";
     for (std::size_t t = 0; t < p.tables().size(); ++t)
         src << "    const DeclibTable T" << t << " = a.tables[" << t << "];\n    (void)T" << t << ";\n";
+    for (std::size_t f = 0; f < p.functions().size(); ++f)
+        src << "    const DeclibFunction call" << f << " = reinterpret_cast<const DeclibFunction*>(a.tables["
+            << p.tables().size() << "].v)[" << f << "];\n    (void)call" << f << ";\n";
     // With buffers (host backends), the owned statements run in one loop
     // nest that fills the buffers once for all of them.
     std::vector<std::size_t> owned;
@@ -1132,10 +1440,18 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
             used_buffers = true;
         }
     }
+    // Without buffers, the statements that share calls run in one loop per set.
+    std::set<std::size_t> written;
+    if (host && !shared)
+        for (const auto& set : share_calls(p, statements, roots, owned, inlined))
+            if (set.size() > 1) {
+                write_joined_loop(src, p, l, statements, roots, set, slot_of, inlined);
+                written.insert(set.begin(), set.end());
+            }
     for (std::size_t t = 0; t < statements.size(); ++t) {
         const Statement& st = *statements[t];
         const Field& out = p.field(st.field);
-        if (shared && st.region.kind == Region::Kind::Owned) continue;
+        if ((shared && st.region.kind == Region::Kind::Owned) || written.count(t)) continue;
         if (st.region.kind == Region::Kind::Exterior) {
             // The exterior values: every cell of a.box[t] (the ghosted box),
             // written into o.ext (null when they are cleared).
@@ -1198,18 +1514,45 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
                 continue;
             }
             src << "        if (ni > 0 && nj > 0 && nk > 0 && " << target << ")\n";
-            src << "            Kokkos::parallel_for(\"declib::generated\", Kokkos::RangePolicy<Exec, "
-                   "Kokkos::IndexType<long>>(0, static_cast<long>(ni) * nj * nk), KOKKOS_LAMBDA(long q) {\n";
-            src << "                const int i = lo0 + static_cast<int>(q % ni);\n";
-            src << "                const int j = lo1 + static_cast<int>((q / ni) % nj);\n";
-            src << "                const int k = lo2 + static_cast<int>(q / (static_cast<long>(ni) * nj));\n";
-            src << "                if (!(" << outside << ")) return;\n";
+            if (host) {
+                // By rows: of those inside the domain along the other axes
+                // only the ends beyond the walls of the first.
+                std::string beside, from = "lo0", to = "lo0 + ni";
+                for (int ax = 0; ax < dim; ++ax) {
+                    if (l.periodic[uf][static_cast<std::size_t>(ax)]) continue;
+                    const bool hi = (st.stratum >> ax) & 1u;
+                    const std::string first = ext && !hi ? "1" : "0";
+                    const std::string last = "a.N[" + std::to_string(ax) + "]" + (hi || ext ? " - 1" : "");
+                    if (ax == 0) {
+                        from = first;
+                        to = last + " + 1";
+                    } else {
+                        beside += std::string(beside.empty() ? "" : " && ") + idx[ax] + " >= " + first + " && " + idx[ax] +
+                                  " <= " + last;
+                    }
+                }
+                src << "            Kokkos::parallel_for(\"declib::generated\", Kokkos::RangePolicy<Exec, "
+                       "Kokkos::IndexType<int>>(0, nj * nk), KOKKOS_LAMBDA(int row) {\n";
+                src << "                const int j = lo1 + row % nj, k = lo2 + row / nj;\n";
+                src << "                const bool in = " << (beside.empty() ? "true" : beside) << ";\n";
+                src << "                const int in0 = in ? " << from << " : lo0 + ni, in1 = in ? " << to << " : lo0 + ni;\n";
+                src << "                for (int i = lo0; i < lo0 + ni; ++i) {\n";
+                src << "                if (i >= in0 && i < in1) { i = in1 - 1; continue; }\n";
+            } else {
+                src << "            Kokkos::parallel_for(\"declib::generated\", Kokkos::RangePolicy<Exec, "
+                       "Kokkos::IndexType<long>>(0, static_cast<long>(ni) * nj * nk), KOKKOS_LAMBDA(long q) {\n";
+                src << "                const int i = lo0 + static_cast<int>(q % ni);\n";
+                src << "                const int j = lo1 + static_cast<int>((q / ni) % nj);\n";
+                src << "                const int k = lo2 + static_cast<int>(q / (static_cast<long>(ni) * nj));\n";
+                src << "                if (!(" << outside << ")) return;\n";
+            }
             Body cell(p, l, inlined, st.stratum, "                ", true);
             const std::string v = cell.value(roots[t], Offset{0, 0, 0});
             src << cell.code();
             src << "                " << target
                 << "[(((k - o.g0[2]) * o.gn[1] + (j - o.g0[1])) * o.gn[0] + (i - o.g0[0])) * " << l.epe[uf] << " + "
                 << slot << "] = " << v << ";\n";
+            if (host) src << "                }\n";
             src << "            });\n";
             src << "    }\n";
             continue;
@@ -1250,7 +1593,7 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
             // ownership.
             auto make_inner = [&](bool deep) {
                 auto b = std::make_unique<Body>(p, l, inlined, st.stratum, "                    ");
-                if (!fixed.empty()) b->fix_tables(&fixed);
+                if (!fixed.empty()) b->fix_tables(&fixed, &uniform_rows);
                 if (deep) b->deep_interior();
                 return b;
             };
@@ -1263,6 +1606,7 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
             const Body::WallDistance wd = inner->wall_distance();
             const bool split = !fixed.empty() || wd.any;
             if (!split) fixed.clear();
+            std::set<int> constants; // the uniform tables read
             if (split) {
                 if (runs && !fixed.empty()) *runs = true;
                 src << "            int I0lo = -(1 << 30), I0hi = 1 << 30, I1lo = -(1 << 30), I1hi = 1 << 30, I2lo = "
@@ -1279,14 +1623,26 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
                 }
                 for (const auto& [tb, off] : row.table_reads()) {
                     if (!fixed.count(tb)) continue;
+                    const bool same = uniform_rows.count(tb) > 0;
+                    const std::string T = "T" + std::to_string(tb);
                     const std::string ax = std::to_string(p.tables()[static_cast<std::size_t>(tb)].axis);
                     const std::vector<Scalar>& r = fixed.at(tb);
+                    if (same && constants.insert(tb).second)
+                        for (std::size_t q = 0; q < r.size(); ++q)
+                            if (std::isnan(PetscRealPart(r[q])))
+                                src << "            Scalar C" << tb << "_" << q << " = 0;\n            (void)C" << tb << "_" << q
+                                    << ";\n";
                     src << "            { // interior run of T" << tb << ", read at shift " << off << "\n";
                     src << "                const Scalar R[" << r.size() << "] = {";
                     for (std::size_t q = 0; q < r.size(); ++q) src << (q ? ", " : "") << literal(r[q]);
                     src << "};\n";
                     src << "                int rl = 0, rh = 0;\n";
-                    src << "                declib_run(T" << tb << ", R, rl, rh);\n";
+                    src << "                declib_run(" << T << ", R, " << (same ? "true" : "false") << ", rl, rh);\n";
+                    if (same)
+                        for (std::size_t q = 0; q < r.size(); ++q)
+                            if (std::isnan(PetscRealPart(r[q])))
+                                src << "                if (rh > rl) C" << tb << "_" << q << " = " << T << ".v[Kokkos::max(rl, 0) * "
+                                    << r.size() << " + " << q << "];\n";
                     src << "                I" << ax << "lo = Kokkos::max(I" << ax << "lo, rl - (" << off << ")); I" << ax
                         << "hi = Kokkos::min(I" << ax << "hi, rh - (" << off << "));\n";
                     src << "            }\n";
@@ -1329,14 +1685,24 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
                 src << "                    a0 = Kokkos::max(lo0, Kokkos::min(I0lo, lo0 + nreg));\n";
                 src << "                    a1 = Kokkos::max(a0, Kokkos::min(I0hi, lo0 + nreg));\n";
                 src << "                }\n";
-                src << "                for (int i = lo0; i < a0; ++i) yr[(i - lo0) * ys] = general(i);\n";
+                // (Locals of the row, so that no write through yr can change them.)
+                for (int tb : constants) {
+                    const std::vector<Scalar>& r = fixed.at(tb);
+                    for (std::size_t q = 0; q < r.size(); ++q) {
+                        if (!std::isnan(PetscRealPart(r[q]))) continue;
+                        const std::string c = std::to_string(tb) + "_" + std::to_string(q);
+                        src << "                const Scalar c" << c << " = C" << c << ";\n                (void)c" << c << ";\n";
+                    }
+                }
                 src << "                for (int i = a0; i < a1; ++i) { // interior box\n";
                 src << inner->code();
                 src << "                    yr[(i - lo0) * ys] = " << vi << ";\n";
                 src << "                }\n";
-                src << "                for (int i = a1; i < lo0 + nreg; ++i) yr[(i - lo0) * ys] = general(i);\n";
-                src << "                if (nreg < ni) o.y[declib_element(o, lo0 + nreg, j, k) + OS[m | 1u]] = general(lo0 + "
-                       "nreg);\n";
+                src << "                for (int i = lo0; i < lo0 + ni; ++i) {\n";
+                src << "                    if (i >= a0 && i < a1) { i = a1 - 1; continue; }\n";
+                src << "                    (i < lo0 + nreg ? yr[(i - lo0) * ys] : o.y[declib_element(o, i, j, k) + OS[m | 1u]]) = "
+                       "general(i);\n";
+                src << "                }\n";
             }
             src << "                }\n";
             src << "            });\n";
@@ -1356,6 +1722,146 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
     src << "    Kokkos::fence();\n";
     src << "}\n";
     return used_buffers;
+}
+
+// Kernels whose code is the same but for the fields they read and for
+// constants (the sweeps of an iteration, the stages of a repeated
+// expression) compiled once: a function of those, called by each of them.
+// `pieces`: the text of each kernel. The text of the others stays as it is.
+std::string share_kernels(const std::vector<std::string>& pieces)
+{
+    // The text cut at the numbers of the fields and at the constants, comments left out.
+    struct Cut {
+        std::string name;                // of the kernel
+        std::string text;                // the marks '\1' (a field), '\2' (a constant), '\3' (the name)
+        std::vector<int> fields;         // at each mark, by order of appearance
+        std::vector<int> order;          // the field of each number
+        std::vector<std::string> values; // at each mark
+    };
+    auto cut = [](const std::string& s) {
+        Cut c;
+        const auto word = [](char ch) { return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_'; };
+        auto field = [&](std::size_t at, std::size_t end) {
+            const int f = std::stoi(s.substr(at, end - at));
+            auto it = std::find(c.order.begin(), c.order.end(), f);
+            c.fields.push_back(static_cast<int>(it - c.order.begin()));
+            if (it == c.order.end()) c.order.push_back(f);
+            c.text += '\1';
+        };
+        const std::string in = "a.in[", number = "Scalar(", head = "void declib_";
+        for (std::size_t i = 0; i < s.size();) {
+            const bool start = i == 0 || !word(s[i - 1]);
+            if (s.compare(i, 2, "//") == 0) {
+                while (i < s.size() && s[i] != '\n') ++i;
+            } else if (start && c.name.empty() && s.compare(i, head.size(), head) == 0) {
+                const std::size_t e = s.find('(', i);
+                c.name = s.substr(i + 5, e - i - 5);
+                c.text += "void \3";
+                i = e;
+            } else if (start && s.compare(i, in.size(), in) == 0) {
+                const std::size_t e = s.find(']', i);
+                c.text += in;
+                field(i + in.size(), e);
+                i = e;
+            } else if (start && s[i] == 'f' && i + 1 < s.size() && std::isdigit(static_cast<unsigned char>(s[i + 1]))) {
+                std::size_t e = i + 1;
+                while (e < s.size() && std::isdigit(static_cast<unsigned char>(s[e]))) ++e;
+                c.text += 'f';
+                field(i + 1, e);
+                i = e;
+            } else if (start && s.compare(i, number.size(), number) == 0 &&
+                       (std::isdigit(static_cast<unsigned char>(s[i + number.size()])) || s[i + number.size()] == '-')) {
+                const std::size_t e = s.find(')', i) + 1;
+                c.values.push_back(s.substr(i, e - i));
+                c.text += '\2';
+                i = e;
+            } else {
+                c.text += s[i++];
+            }
+        }
+        return c;
+    };
+    std::map<std::string, std::vector<std::size_t>> same;
+    std::vector<Cut> cuts;
+    for (const auto& s : pieces) {
+        cuts.push_back(cut(s));
+        std::string key = cuts.back().text;
+        for (int f : cuts.back().fields) key += ' ' + std::to_string(f);
+        same[key].push_back(cuts.size() - 1);
+    }
+    std::string r;
+    int shared = 0;
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+        std::string key = cuts[i].text;
+        for (int f : cuts[i].fields) key += ' ' + std::to_string(f);
+        const auto& group = same.at(key);
+        if (group.size() == 1) {
+            r += pieces[i];
+            continue;
+        }
+        if (group.front() != i) continue; // written with the first
+        const Cut& c = cuts[i];
+        // The constants that differ are arguments, each value once.
+        std::map<std::vector<std::string>, int> arguments;
+        std::vector<std::string> value(c.values.size());
+        for (std::size_t q = 0; q < value.size(); ++q) {
+            std::vector<std::string> v;
+            for (std::size_t k : group) v.push_back(cuts[k].values[q]);
+            if (std::all_of(v.begin(), v.end(), [&](const std::string& x) { return x == v.front(); }))
+                value[q] = v.front();
+            else
+                value[q] = "L" + std::to_string(arguments.emplace(v, static_cast<int>(arguments.size())).first->second);
+        }
+        const std::string fn = "declib_shared_" + std::to_string(shared++);
+        std::string body;
+        std::size_t nf = 0, nv = 0;
+        for (std::size_t q = 0; q < c.text.size(); ++q) {
+            const char ch = c.text[q];
+            if (ch == '\1') {
+                const std::string f = std::to_string(c.fields[nf++]);
+                body += body.ends_with("a.in[") ? "F[" + f + "]" : f;
+            } else if (ch == '\2') {
+                body += value[nv++];
+            } else if (ch == '\3') {
+                body += fn;
+            } else {
+                body += ch;
+            }
+        }
+        const std::string from = "(const void* args)\n{\n    const DeclibArgs a = *static_cast<const DeclibArgs*>(args);\n";
+        const std::size_t at = body.find(from);
+        if (at == std::string::npos) throw Error("ir::emit: a kernel does not begin as expected");
+        std::string to = "(const DeclibArgs a, const int* F, const Scalar* L)\n{\n    (void)F;\n    (void)L;\n";
+        // (Copied again in the loops: locals of theirs, which no write can change.)
+        std::string locals;
+        for (std::size_t q = 0; q < arguments.size(); ++q) {
+            const std::string n = std::to_string(q);
+            to += "    const Scalar M" + n + " = L[" + n + "], L" + n + " = M" + n + ";\n    (void)L" + n + ";\n";
+            locals += "                const Scalar L" + n + " = M" + n + ";\n                (void)L" + n + ";\n";
+        }
+        body.replace(at, from.size(), to);
+        for (std::size_t q = body.find("KOKKOS_LAMBDA("); q != std::string::npos; q = body.find("KOKKOS_LAMBDA(", q)) {
+            q = body.find("{\n", q) + 2;
+            body.insert(q, locals);
+        }
+        r += "\n// the code of";
+        for (std::size_t k : group) r += " " + cuts[k].name;
+        r += body;
+        for (std::size_t g = 0; g < group.size(); ++g) {
+            const Cut& k = cuts[group[g]];
+            const std::string& s = pieces[group[g]];
+            const std::size_t line = s.find("//");
+            r += "\n" + (line == std::string::npos ? std::string() : s.substr(line, s.find('\n', line) - line + 1));
+            r += "void " + k.name + "(const void* args)\n{\n    static const int F[] = {";
+            for (int f : k.order) r += std::to_string(f) + ", ";
+            r += "-1};\n    static const Scalar L[] = {";
+            std::vector<std::string> v(arguments.size());
+            for (const auto& [values, q] : arguments) v[static_cast<std::size_t>(q)] = values[g];
+            for (const auto& x : v) r += x + ", ";
+            r += "Scalar(0)};\n    " + fn + "(*static_cast<const DeclibArgs*>(args), F, L);\n}\n";
+        }
+    }
+    return r;
 }
 
 // The fill kernel: the value of every term of every row of the program's
@@ -1390,6 +1896,9 @@ void write_fill_kernel(std::ostringstream& src, const Program& p, const Layouts&
     for (int k : scalars) src << "    const Scalar s" << k << " = a.scalars[" << k << "];\n";
     for (std::size_t t = 0; t < p.tables().size(); ++t)
         src << "    const DeclibTable T" << t << " = a.tables[" << t << "];\n    (void)T" << t << ";\n";
+    for (std::size_t f = 0; f < p.functions().size(); ++f)
+        src << "    const DeclibFunction call" << f << " = reinterpret_cast<const DeclibFunction*>(a.tables["
+            << p.tables().size() << "].v)[" << f << "];\n    (void)call" << f << ";\n";
     src << "    Scalar* const values = fa.v;\n";
     for (std::size_t t = 0; t < p.fill().size(); ++t) {
         const FillRow& r = p.fill()[t];
@@ -1461,6 +1970,9 @@ void write_reduce_kernel(std::ostringstream& src, const Program& p, const Layout
     for (int k : scalars) src << "    const Scalar s" << k << " = a.scalars[" << k << "];\n";
     for (std::size_t t = 0; t < p.tables().size(); ++t)
         src << "    const DeclibTable T" << t << " = a.tables[" << t << "];\n    (void)T" << t << ";\n";
+    for (std::size_t f = 0; f < p.functions().size(); ++f)
+        src << "    const DeclibFunction call" << f << " = reinterpret_cast<const DeclibFunction*>(a.tables["
+            << p.tables().size() << "].v)[" << f << "];\n    (void)call" << f << ";\n";
     src << "    switch (ra.which) {\n";
     for (std::size_t ri = 0; ri < s.reductions.size(); ++ri) {
         const Reduction& r = s.reductions[ri];
@@ -1532,11 +2044,33 @@ void write_reduce_kernel(std::ostringstream& src, const Program& p, const Layout
 
 } // namespace
 
+// Whether a step calls a PointFunction.
+[[maybe_unused]] bool calls_functions(const Program& p, const Step& s)
+{
+    std::vector<char> seen(p.nodes().size(), 0);
+    std::vector<Ref> stack;
+    for (const auto& st : s.statements) stack.push_back(st.value);
+    for (const auto& r : s.reductions)
+        for (const auto& t : r.terms) stack.push_back(t.value);
+    while (!stack.empty()) {
+        const Ref r = stack.back();
+        stack.pop_back();
+        if (r < 0 || seen[static_cast<std::size_t>(r)]) continue;
+        seen[static_cast<std::size_t>(r)] = 1;
+        const Node& n = p.node(r);
+        if (n.op == Op::Call) return true;
+        for (Ref c : operands(n)) stack.push_back(c);
+    }
+    return false;
+}
+
 std::string no_kernel(const Program& p, const Step& s)
 {
     if (!s.lowered) return "opaque";
     const Field& out = p.field(s.output);
     if (!is_stag(out.dm)) return "output not on the grid";
+    if constexpr (!std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>)
+        if (calls_functions(p, s)) return "calls a function, which runs on the host only";
     std::set<std::pair<unsigned, int>> written;
     for (const auto& st : s.statements) written.emplace(st.stratum, st.component);
     for (unsigned axes = 0; axes < 8; ++axes)
@@ -1560,6 +2094,13 @@ Emitted emit(const Program& p, EmitPart part)
     std::string pro = prologue;
     replace_all(pro, "SCALAR_TYPE", sizeof(Scalar) == sizeof(double) ? "double" : "float");
     replace_all(pro, "ABI_VERSION", std::to_string(kernel_abi_version));
+    if (!p.functions().empty()) {
+        // Only in programs that call functions (the text, and the cached
+        // kernels, of the others stays as it was).
+        replace_all(pro, "struct DeclibArgs {\n",
+                    "struct DeclibFunction {\n    void (*f)(const void* context, int mode, const Scalar* x, Scalar* y);\n"
+                    "    const void* context;\n};\n\nstruct DeclibArgs {\n");
+    }
     std::ostringstream src;
     src << pro;
     // The loop of Dot nodes, only in programs with matrix tables (the text,
@@ -1576,17 +2117,24 @@ Emitted emit(const Program& p, EmitPart part)
     l.epe.assign(p.fields().size(), 0);
     l.slots.resize(p.fields().size());
     l.periodic.assign(p.fields().size(), {true, true, true});
+    l.width.assign(p.fields().size(), 0);
     for (std::size_t f = 0; f < p.fields().size(); ++f) {
         const Field& fd = p.field(static_cast<int>(f));
         if (!is_stag(fd.dm) || fd.strata == 0) continue;
         l.epe[f] = stag::detail::local_layout(fd.dm).epe;
         l.slots[f] = stag::detail::slots_of(fd.dm, dim);
         l.periodic[f] = periodic_axes(fd.dm);
+        l.width[f] = stencil_width(fd);
     }
     // The kernels go after the helpers they use, which only the programs
     // that need them get (the text, and the cached kernels, of the others
     // stays as it was).
     std::ostringstream ksrc;
+    std::vector<std::string> pieces; // the kernels of steps and groups, for share_kernels()
+    auto end_piece = [&] {
+        pieces.push_back(ksrc.str());
+        ksrc.str({});
+    };
     bool buffers = false, runs = false;
     // A step's temporaries (Step::locals), inlined, and its statements in terms of them.
     auto add_locals = [](const Step& st, Values& inlined) {
@@ -1627,6 +2175,7 @@ Emitted emit(const Program& p, EmitPart part)
                                "node " + std::to_string(s.node) + " (" + s.name + "): " + p.field(s.output).name, sts,
                                roots, {{s.output, 0}}, inlined, std::set<int>(b.begin(), b.end()), &runs) ||
                   buffers;
+        end_piece();
     }
     // One kernel per group: the inlined values recomputed (or buffered), the written ones stored.
     for (std::size_t g = 0; part == EmitPart::Evaluation && g < e.plan.groups.size(); ++g) {
@@ -1662,6 +2211,7 @@ Emitted emit(const Program& p, EmitPart part)
         buffers = write_kernel(ksrc, p, l, e.kernels.back(), comment, sts, roots, slot_of, inlined,
                                std::set<int>(G.buffered.begin(), G.buffered.end()), &runs) ||
                   buffers;
+        end_piece();
     }
     if (buffers)
         // Per thread of the host backend, one growing array per buffer of a loop nest.
@@ -1672,25 +2222,28 @@ Emitted emit(const Program& p, EmitPart part)
                "    if (static_cast<long>(v.size()) < n) v.resize(static_cast<std::size_t>(n));\n"
                "    return v.data();\n}\n";
     if (runs)
-        // The longest run of rows of a table equal to `row`, [lo, hi) (all
-        // indices for a periodic table that holds it everywhere).
-        src << "\nstatic void declib_run(const DeclibTable& t, const Scalar* row, int& lo, int& hi)\n{\n"
-               "    auto eq = [&](int i) {\n"
-               "        for (int q = 0; q < t.width; ++q)\n"
-               "            if (t.v[i * t.width + q] != row[q]) return false;\n"
+        // The longest run of rows of a table equal to `row` (where that is
+        // not NaN; `same`: and to each other), [lo, hi) (all indices for a
+        // periodic table that holds it everywhere).
+        src << "\nstatic void declib_run(const DeclibTable& t, const Scalar* row, bool same, int& lo, int& hi)\n{\n"
+               "    auto eq = [&](int i, int first) {\n"
+               "        for (int q = 0; q < t.width; ++q) {\n"
+               "            if (row[q] == row[q] && t.v[i * t.width + q] != row[q]) return false;\n"
+               "            if (same && t.v[i * t.width + q] != t.v[first * t.width + q]) return false;\n"
+               "        }\n"
                "        return true;\n"
                "    };\n"
                "    lo = 0;\n    hi = 0;\n"
                "    for (int a = 0; a < t.count;) {\n"
-               "        if (!eq(a)) {\n            ++a;\n            continue;\n        }\n"
+               "        if (!eq(a, a)) {\n            ++a;\n            continue;\n        }\n"
                "        int b = a + 1;\n"
-               "        while (b < t.count && eq(b)) ++b;\n"
+               "        while (b < t.count && eq(b, a)) ++b;\n"
                "        if (b - a > hi - lo) {\n            lo = a;\n            hi = b;\n        }\n"
                "        a = b;\n"
                "    }\n"
                "    if (t.periodic && lo == 0 && hi == t.count) {\n        lo = -(1 << 30);\n        hi = 1 << 30;\n    }\n"
                "}\n";
-    src << ksrc.str();
+    src << share_kernels(pieces) << ksrc.str();
     // One reduce kernel per compiled step with reductions over cells.
     e.reduces.assign(p.steps().size(), false);
     for (std::size_t si = 0; part == EmitPart::Evaluation && si < p.steps().size(); ++si) {

@@ -895,7 +895,9 @@ cores, so entries running side by side would share them.
    two arguments, one reverse sweep for both, zero partials and Jacobians
    following the point; the Lie derivative's Jacobian against its terms and
    :math:`d L_X = L_X d`; fused chains of linear combinations of 0- and
-   2-forms on an annulus against the sums one vector at a time; and the type errors.
+   2-forms on an annulus against the sums one vector at a time; the assembled
+   Jacobian of a graph whose every value is read several times, sixteen
+   levels deep, against the matrix-free one; and the type errors.
 ``test_composed_functional.cpp``
    Scalar expressions and composed functionals: ``pair``, ``inner``,
    ``integral`` (of 0- and :math:`n`-forms), ``sum_of``, ``max_of`` and
@@ -942,7 +944,16 @@ cores, so entries running side by side would share them.
    perturbed bounded map, 1D and 2D), on every degree and orientation in
    both sparse directions, with no opaque step, and their adjoint graphs
    with no opaque step (the data parts of the MGD transposes from dual
-   forms at walls, folded over the ranks, included). TRiSK operators (R and W with both weights, Phi, the
+   forms at walls, folded over the ranks, included). Collocation stars
+   (``IR.CollocationStarsMatchTheirChainsOfStencils``): the chains of the
+   Mass and cross-paired stars of orders 4 and 6 and of their transposes
+   against their matrices, values and natural data, the metric on either
+   side, periodic and walled grids of both layouts, rectilinear and mapped,
+   the three metric stencils and vector-valued forms, in 1D and 2D, and on
+   mapped grids in 3D (order 4). Cross pairings
+   (``IR.CrossPairingsMatchTheirMatrices``): those of the MGD bases (rows)
+   and of the collocation star (a chain) with their transposes, every
+   degree, periodic and with walls. TRiSK operators (R and W with both weights, Phi, the
    kinetic energy and the mass flux with the combinatorial, metric and
    blended schemes) on periodic, walled and mapped 2D grids with both
    mappings, with no opaque step, and the density-weighted velocity
@@ -1140,7 +1151,17 @@ cores, so entries running side by side would share them.
    stars on a perturbed 2D map, periodic and with walls, every degree and
    orientation with their adjoint graph, and :math:`d \star_1 d u +
    \star_0 u^3` with the metric stars: its tangent and adjoint operators,
-   the matrix of its linear part and its Jacobian. Material stars: every average and its
+   the matrix of its linear part and its Jacobian. Collocation stars
+   (``Kernels.CollocationStarsRunChainsOfKernels``): the Mass and the
+   cross-paired star of order 4 on a perturbed 2D map, periodic and with
+   walls, the metric on either side and the ``Split`` stencil, each run as
+   a chain of generated kernels in a graph and in its adjoint graph,
+   values and natural data; on the host in 3D with walls the graph applies
+   the matrices instead, and ``-declib_chains`` overrides the choice
+   (``Kernels.CollocationStarsKeepTheirMatricesIn3DWithWalls``). Inverse stars
+   (``Kernels.InverseStarsAreSolvesOfTheGeneratedMatrices``): a
+   ``LinearSolver`` solve with the generated matrix of the Galerkin and MGD
+   stars equals their inverse. Material stars: every average and its
    reciprocal on cells and vertices in 2D and 3D, the tangent and adjoint
    operators in both inputs, the Jacobian in the coefficient and the matrix
    in the form. TRiSK operators: R, W, Phi, the kinetic energy and the mass
@@ -1245,11 +1266,25 @@ cores, so entries running side by side would share them.
    a nonlinear operator of two inputs and a coefficient, generated kernels
    against the host evaluator for the action, both derivatives and their
    transposes and every second derivative, a changed coefficient followed;
+   the matrices of both derivatives and of their transposes, assembled from
+   the statements by a generated kernel and by the host evaluator (counted),
+   against the matrix-free action on every column (walls, several reads of a
+   row on one column, rows on edges);
    the nonlinear contract (Taylor tests, second derivatives) of its graphs
    in each input; linearity, affinity, dependence and piecewise inputs read
    off the statements, and the active-branch Jacobian of an upwind flux in
    its velocity; the operator inside a composed graph with d, compiled
-   against node by node (value, Jacobian, transpose); refusals.
+   against node by node (value, Jacobian, transpose); refusals. A
+   ``PointFunction`` (the real root of a cubic by Newton's method) against
+   the same root written as statements (Cardano's formula): values, both
+   derivatives, transposes, second derivatives and assembled Jacobians, by
+   the host evaluator and by generated kernels; a function that throws at
+   one point throws its message on every rank; a function of positive
+   arguments is not called beyond a wall when its values are recomputed,
+   buffered or stored in a graph (values, Jacobian, transpose);
+   three outputs that use one call make it once per point (counted);
+   ``where_defined()`` keeps the derivatives exact and gives NaN outside the
+   domain.
    ``test_contract.cpp`` (``Contract.StencilOperatorNode``) holds the
    contract of its derivatives on every degree, orientation and mapping.
 ``test_graph_derivatives.cpp``
@@ -1986,7 +2021,8 @@ limiters on blocks, the frozen extrusion node, the Lie derivatives
 walls with exterior values, with their tangents, the TRiSK PV flux
 with WENO edge values and the mass flux ratio with WENO depths, with
 their tangent and adjoint operators, and the sparse Galerkin, discrete
-geometric, metric-averaged and MGD stars with their adjoint graph).
+geometric, metric-averaged and MGD stars with their adjoint graph, and the
+collocation stars at walls, which run as chains of kernels, with theirs).
 
 ``python/tests/test_differentiability.py`` checks derivative qualities of
 graphs, pointwise maps, functionals, interior products and Lie
@@ -2126,8 +2162,8 @@ the decorator ``stencil_operator`` from Python: d as a stencil against
 ``ExteriorDerivative`` (host and compiled), a nonlinear operator with a
 coefficient (derivatives against the contract, adjoint and second
 derivatives in a graph, the node's second derivatives against their
-transposes), selects and piecewise inputs, refusals, and an exception of
-the definition passed through.
+transposes), selects and piecewise inputs, ``where_defined``, refusals, and
+an exception of the definition passed through.
 
 ``python/tests/test_post.py`` covers :mod:`declib.post`. It writes files
 with the compiled extension and reads them back with h5py in 1D–3D, on both

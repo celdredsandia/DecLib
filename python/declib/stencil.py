@@ -43,6 +43,7 @@ __all__ = [
     "sqrt",
     "stencil_operator",
     "tanh",
+    "where_defined",
 ]
 
 
@@ -150,6 +151,15 @@ def select(condition: StencilValue, a: StencilValue, b: StencilValue) -> Stencil
     derivative.
     """
     return StencilValue(_core.stencil_select(condition._impl, a._impl, b._impl))
+
+
+def where_defined(condition: StencilValue, a: StencilValue) -> StencilValue:
+    r"""``a`` where ``condition`` is :math:`\ge 0`, NaN elsewhere: the domain of definition of ``a``.
+
+    Mirror of :cpp:func:`declib::stencil_math::where_defined`: ``a`` is computed only inside the domain (a positive
+    temperature, a convex entropy). This is not a branch, so the derivatives stay exact.
+    """
+    return StencilValue(_core.stencil_where_defined(condition._impl, a._impl))
 
 
 class Stencil:

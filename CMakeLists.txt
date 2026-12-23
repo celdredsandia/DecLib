@@ -129,11 +129,13 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/proxy.cpp
     src/operators/stencil.cpp
     src/operators/pointwise.cpp
+    src/operators/point_function.cpp
     src/operators/checks.cpp
     src/operators/composed.cpp
     src/ir/program.cpp
     src/ir/lower.cpp
     src/ir/evaluate.cpp
+    src/ir/host_calls.cpp
     src/ir/emit.cpp
     src/ir/group.cpp
     src/ir/derivative.cpp
@@ -141,6 +143,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/ir/matrix.cpp
     src/ir/compile.cpp
     src/operators/composed_functional.cpp
+    src/operators/collocation_chain.cpp
     src/operators/frozen_apply.cpp
     src/operators/node_helpers.cpp
     src/operators/frozen_extrusion.cpp

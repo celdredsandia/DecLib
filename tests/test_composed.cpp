@@ -511,3 +511,50 @@ TEST(Composed, AssembledJacobiansKeepTheirSymbolicProducts)
         MatDestroy(&A);
     }
 }
+
+TEST(Composed, JacobiansBuildTheMatrixOfASharedValueOnce)
+{
+    // y_(k+1) = 0.5 y_k + 0.2 y_k^2 + S y_k + 0.1 (S y_k) y_k with S a scaled Laplacian on 0-forms: every value is
+    // read several times, so a matrix built once per path from u would take more than 4^16 products. The assembled
+    // Jacobian acts like the matrix-free one, its transpose and a refill at another point too.
+    for (int n = 1; n <= 2; ++n)
+        for (bool periodic : {true, false}) {
+            SCOPED_TRACE(std::to_string(n) + (periodic ? "D periodic" : "D bounded"));
+            const auto M = grid(n, periodic);
+            const auto V = M->space(0, Orientation::Straight);
+            const auto d = ExteriorDerivative::create(V);
+            const OpPtr laplacian = codifferential(d->range()) * OpPtr(d);
+            Mat L = laplacian->assemble();
+            const OpPtr S = Scalar(0.3 / test::detail::mat_norm(L)) * laplacian; // the values stay below 1
+            MatDestroy(&L);
+            const Expr u = Expr::argument(V, "u");
+            Expr y = u;
+            for (int k = 0; k < 16; ++k) {
+                const Expr s = (*S)(y);
+                y = 0.5 * y + 0.2 * valuewise::multiply(y, y) + s + 0.1 * valuewise::multiply(s, y);
+            }
+            const auto F = ComposedOperator::create(y, {u}, "shared", ComposedOptions{Evaluation::PerNode});
+            Form x = positive_form(V);
+            x.scale(1 / x.norm_max());
+            const OpPtr J = F->jacobian(x);
+            Mat A = J->assemble();
+            for (int point = 0; point < 2; ++point) {
+                if (point) {
+                    x.scale(0.7);
+                    J->assemble_into(A);
+                }
+                Mat At = J->assemble_transpose();
+                const Form v = test::random_form(V);
+                Form a = V->zeros(), b = V->zeros();
+                J->apply(v, a);
+                MatMult(A, v.global_vec(), b.global_vec());
+                EXPECT_GT(a.norm_max(), 0);
+                EXPECT_LT(test::diff_max(a, b), 1e-11 * a.norm_max());
+                J->apply_transpose(v, a);
+                MatMult(At, v.global_vec(), b.global_vec());
+                EXPECT_LT(test::diff_max(a, b), 1e-11 * a.norm_max());
+                MatDestroy(&At);
+            }
+            MatDestroy(&A);
+        }
+}

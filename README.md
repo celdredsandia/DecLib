@@ -288,7 +288,8 @@ Implemented and tested on CPU (OpenMP backend):
   host-assembled matrices, the sparse Galerkin (Whitney and MGD),
   discrete geometric and metric-averaged stars as the rows of their
   matrices with the metric as coefficient fields (the MGD wall columns
-  reading natural data), the PV flux `TriskQ` and the depth ratio
+  reading natural data), the collocation stars and the cross pairings as
+  chains of small kernels, the PV flux `TriskQ` and the depth ratio
   `MassFluxRatio` with their centered, APVM, upwind and WENO edge values
   computed in the kernel, the density-weighted velocity on periodic
   grids, and forms scaled by pairs, inner products, integrals, sums,
@@ -332,7 +333,8 @@ Implemented and tested on CPU (OpenMP backend):
   derivatives in each input with matrix-free transposes and generated
   assembly, the second derivatives, linearity and derivative quality all
   derived from the statements; they are nodes of composed operators and
-  fuse with the nodes around them.
+  fuse with the nodes around them. Statements can call a C++ function at
+  every point (`PointFunction`: an iteration, a quadrature).
 - Composed functionals (`ScalarExpr`, `ComposedFunctional`): scalar nodes
   (`pair`, `inner`, `integral`, `sum_of`, `max_of`, `min_of`, scalar
   arithmetic and functions) over composed operators, with gradients by

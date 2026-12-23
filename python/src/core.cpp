@@ -1856,6 +1856,8 @@ PYBIND11_MODULE(_core, m)
     m.def("stencil_select", [](const StencilValue& c, const StencilValue& a, const StencilValue& b) {
         return stencil_math::select(c, a, b);
     });
+    m.def("stencil_where_defined",
+          [](const StencilValue& c, const StencilValue& a) { return stencil_math::where_defined(c, a); });
     py::class_<Stencil>(m, "Stencil")
         .def("dimension", &Stencil::dimension)
         .def("num_inputs", &Stencil::num_inputs)

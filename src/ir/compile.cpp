@@ -1,6 +1,7 @@
 // petscvec_kokkos.hpp must precede every other PETSc header.
 #include <petscvec_kokkos.hpp>
 
+#include "forms/boundary_writer.hpp"
 #include "ir/compile.hpp"
 
 #include <dlfcn.h>
@@ -437,14 +438,22 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
     // Outputs with a data part: their cells outside the domain are written
     // into the ghosted local vector (an owned-value scatter leaves them).
     // Opened before the global vectors (refreshing the local vector reads them).
+    const auto input_of = [&](int f) -> const Form* {
+        for (const auto& [g, x] : inputs)
+            if (g == f) return x;
+        return nullptr;
+    };
     std::vector<View> dv(outs.size());
     std::vector<Vec> dvec(outs.size(), nullptr);
     for (std::size_t o = 0; o < outs.size(); ++o) {
         const Field& fd = fields[static_cast<std::size_t>(outs[o].first)];
         out[o].data = nullptr;
         if (!fd.written_outside) continue;
-        outs[o].second->clear_data();
-        dvec[o] = outs[o].second->local_vec();
+        if (!keeps_data_part(fd, input_of)) {
+            outs[o].second->clear_data();
+            continue;
+        }
+        dvec[o] = detail::FormBoundaryWriter::cleared(*outs[o].second);
         DECLIB_PETSC(VecGetKokkosView(dvec[o], &dv[o]));
         out[o].data = dv[o].data();
         const auto l = stag::detail::local_layout(fd.dm);
@@ -478,7 +487,7 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
             }
         DECLIB_PETSC(VecGetKokkosView(evec[o], &ev[o]));
         out[o].ext = ev[o].data();
-        if (!fd.written_outside) {
+        if (!dvec[o]) {
             const auto l = stag::detail::local_layout(fd.dm);
             for (int i = 0; i < 3; ++i) {
                 out[o].g0[i] = l.g0[i];
@@ -586,12 +595,9 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
         // (ir::finish_data_part).
         if (fields[static_cast<std::size_t>(outs[o].first)].outside_fold)
             stag::detail::fold_outside(fields[static_cast<std::size_t>(outs[o].first)].dm, dvec[o]);
-        finish_data_part(fields[static_cast<std::size_t>(outs[o].first)], *outs[o].second, [&](int f) -> const Form* {
-            for (const auto& [g, x] : inputs)
-                if (g == f) return x;
-            return nullptr;
-        });
+        finish_data_part(fields[static_cast<std::size_t>(outs[o].first)], *outs[o].second, input_of);
     }
+    calls.check(comm);
 }
 
 void CompiledProgram::reduce(int s, const std::vector<std::pair<int, const Form*>>& inputs) const
@@ -975,6 +981,8 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
             memory->push_back(v);
             cp->tables.push_back(DeclibTable{v.data(), t.count, t.width, t.periodic ? 1 : 0});
         }
+        if (!cp->calls.empty()) // DeclibFunction
+            cp->tables.push_back(DeclibTable{reinterpret_cast<const Scalar*>(cp->calls.table()), 0, 0, 0});
         cp->table_memory = memory;
     }
     // Ghosted copies of the coefficients given as global vectors.

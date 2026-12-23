@@ -108,6 +108,9 @@ struct ComposedOperator::Impl {
     std::weak_ptr<const ComposedOperator> self;
     mutable bool compile_tried = false;
     mutable std::shared_ptr<ir::CompiledProgram> compiled;
+    // By graph node: the graph whose kernels run in place of a linear
+    // operator without statements (LinearOperator::kernel_chain()), or null.
+    mutable std::vector<std::shared_ptr<const ComposedOperator>> chains;
 };
 
 } // namespace declib

@@ -50,7 +50,11 @@ for the collocation star), ``-geom``
 (``rect`` for a rectilinear box, ``wavy`` for the smooth non-orthogonal map
 :math:`x = \xi + 0.05 \prod_a \sin(2\pi\xi_a)`), ``-periodic``,
 ``-mf 1`` (``HodgeOptions::matrix_free``, with ghost layers ``order + 1``
-wide) and ``-reps``. Time a release build (``-DCMAKE_BUILD_TYPE=Release``).
+wide) and ``-reps``. ``-compiled 1`` times the star against the same star
+in a compiled graph instead, with its first call (which compiles the
+kernels unless the cache holds them); for a collocation star in 3D with
+walls add ``-declib_chains always``. Time a release build
+(``-DCMAKE_BUILD_TYPE=Release``).
 
 ``benchmarks/derivative_benchmark`` times the derivatives of composed
 operators (tangent, adjoint and second-order adjoint operators, Jacobian

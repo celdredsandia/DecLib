@@ -178,11 +178,12 @@ bound with `c = 1`; on an inflow face it becomes `a_f` in
 `dt sum_j 2 d_ij <= m_i` is `(1 + c) C <= 1` for a divergence-free flow.
 
 So `RatioBounds::Local` with `ratio_band = 1` is MCL for the upwind flux,
-with the carrier handled by sequential limiting, and the item of
-`TODO.md` that expects "the full upwind CFL number" from a bar-state
-version is not right: the factor `1 + c` is the price of limiting each
-face without knowing the time step, not of the formulation. The item is
-corrected in the pull request of this plan.
+with the carrier handled by sequential limiting, and the expectation
+`TODO.md` held until this plan (that a bar-state version would allow
+"the full upwind CFL number") was not right: the factor `1 + c` is the
+price of limiting each face without knowing the time step, not of the
+formulation. `TODO.md` no longer says so; its entry for this plan is under
+"5. Transport", Now.
 
 ### C.3 A band from the Courant number does not reach the full CFL number
 

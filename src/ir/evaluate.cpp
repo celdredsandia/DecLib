@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <functional>
+#include <map>
 #include <memory>
 #include <set>
 
@@ -15,6 +16,8 @@
 #include "stag/boundary.hpp"
 #include "detail/petsc.hpp"
 #include "forms/boundary_writer.hpp"
+#include "ir/group.hpp"
+#include "ir/host_calls.hpp"
 #include "operators/composed_impl.hpp"
 #include "operators/pointwise_functions.hpp"
 
@@ -114,6 +117,8 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
     const auto& nodes = p.nodes();
     const auto& accesses = p.accesses();
     std::vector<Scalar> val(nodes.size(), 0);
+    const HostCalls calls(p);
+    std::map<Ref, std::vector<Scalar>> call_values;
     // The run-time scalars, those of reductions written as their steps compute them.
     std::vector<Scalar> scalars = p.scalars();
     for (const auto& s : p.steps()) {
@@ -254,6 +259,12 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                         const int top = static_cast<int>(gsize[f][ua]) - (((g.stratum >> ax) & 1u) ? 1 : 0);
                         in = in && q[ax] >= 0 && q[ax] <= top;
                     }
+                    if (g.axes & guard_ghosted) {
+                        // In the rank's ghosted box (guard_ghosted).
+                        const auto gl = stag::detail::local_layout(fields[f].dm);
+                        for (int ax = 0; ax < dim; ++ax)
+                            in = in && q[ax] >= static_cast<int>(gl.g0[ax]) && q[ax] < static_cast<int>(gl.g0[ax] + gl.gn[ax]);
+                    }
                     v = in ? a() : Scalar(0);
                     break;
                 }
@@ -276,6 +287,22 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                         if (m[q] != Scalar(0)) v += m[q] * eval(pk.list[q]);
                     break;
                 }
+                case Op::Call: {
+                    // Not a scalar: the values its Entry nodes read.
+                    const CallSpec& c = p.calls()[static_cast<std::size_t>(n.index)];
+                    const Node& pk = nodes[static_cast<std::size_t>(n.a)];
+                    std::vector<Scalar> x;
+                    for (int q = 0; q < pk.count; ++q) x.push_back(eval(pk.list[q]));
+                    auto& y = call_values[r];
+                    y.resize(static_cast<std::size_t>(
+                        call_shape(*p.functions()[static_cast<std::size_t>(c.function)], c.mode).values));
+                    calls.call(c.function, c.mode, x.data(), y.data());
+                    break;
+                }
+                case Op::Entry:
+                    eval(n.a);
+                    v = call_values.at(n.a)[static_cast<std::size_t>(n.index)];
+                    break;
                 }
                 stamp[ur] = point;
                 val[ur] = v;
@@ -418,6 +445,7 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
             readers[f].close();
             ext_readers[f].close();
         }
+    if (!outputs.empty()) calls.check(PetscObjectComm(reinterpret_cast<PetscObject>(outputs.front()->space().dm())));
     for (std::size_t o = 0; o < outputs.size(); ++o)
         copy_output(*form[static_cast<std::size_t>(p.outputs()[o])], *outputs[o]);
 }
@@ -430,27 +458,41 @@ stag::detail::Box outside_box(const Field& out)
         b.lo[a] = static_cast<int>(l.g0[a]);
         b.hi[a] = static_cast<int>(l.g0[a] + l.gn[a]);
     }
-    if (!out.outside_faces) return b;
+    if (!out.outside_faces && !out.outside_owned && out.outside_layers == 0) return b;
     PetscInt dim;
     PetscInt x[3] = {0, 0, 0}, m[3] = {1, 1, 1}, N[3] = {1, 1, 1};
     DECLIB_PETSC(DMGetDimension(out.dm, &dim));
     DECLIB_PETSC(DMStagGetCorners(out.dm, &x[0], &x[1], &x[2], &m[0], &m[1], &m[2], nullptr, nullptr, nullptr));
     DECLIB_PETSC(DMStagGetGlobalSizes(out.dm, &N[0], &N[1], &N[2]));
     // Owned along an axis, or beyond a wall the rank touches.
+    const auto per = periodic_axes(out.dm);
     for (int a = 0; a < dim; ++a) {
-        if (x[a] > 0) b.lo[a] = static_cast<int>(x[a]);
-        if (x[a] + m[a] < N[a]) b.hi[a] = static_cast<int>(x[a] + m[a]);
+        // (Copies along a periodic axis count as ghosts where they are summed.)
+        const bool cut = out.outside_owned && per[static_cast<std::size_t>(a)];
+        const bool own = out.outside_faces || out.outside_owned;
+        if ((x[a] > 0 && own) || cut) b.lo[a] = static_cast<int>(x[a]);
+        if ((x[a] + m[a] < N[a] && own) || cut) b.hi[a] = static_cast<int>(x[a] + m[a]);
+        if (out.outside_layers > 0) {
+            b.lo[a] = std::max(b.lo[a], -out.outside_layers);
+            b.hi[a] = std::min(b.hi[a], static_cast<int>(N[a]) + out.outside_layers);
+        }
     }
     return b;
 }
 
-void finish_data_part(const Field& out, Form& y, const std::function<const Form*(int)>& form_of)
+bool keeps_data_part(const Field& out, const std::function<const Form*(int)>& form_of)
 {
     bool keep = out.outside_always || (!out.outside_faces && out.outside_triggers.empty());
     for (int f : out.outside_triggers) {
         const Form* x = form_of(f);
         keep = keep || (x && x->has_boundary_values());
     }
+    return keep;
+}
+
+void finish_data_part(const Field& out, Form& y, const std::function<const Form*(int)>& form_of)
+{
+    const bool keep = keeps_data_part(out, form_of);
     if (!out.outside_faces) {
         if (keep)
             detail::FormBoundaryWriter::mark_gathered(y);

@@ -425,12 +425,12 @@ Ref Program::power(Ref a, Scalar exponent) { return intern(Node{Op::Power, a, -1
 
 Ref Program::guard(Ref a, int field, unsigned stratum, Offset offset, unsigned axes)
 {
-    // Only the axes of the grid count (ownership is checked along every axis).
-    const unsigned owned = axes & guard_owned;
+    // Only the axes of the grid count (ownership and the ghosted box are checked along every axis).
+    const unsigned owned = axes & guard_owned, ghosted = axes & guard_ghosted;
     axes &= (1u << dim_) - 1u;
-    if (axes == 0 && !owned) return a;
+    if (axes == 0 && !owned && !ghosted) return a;
     if (owned) axes = (1u << dim_) - 1u;
-    const GuardSpec g{field, stratum, offset, (axes == (1u << dim_) - 1u ? 7u : axes) | owned};
+    const GuardSpec g{field, stratum, offset, (axes == (1u << dim_) - 1u ? 7u : axes) | owned | ghosted};
     auto it = guard_index_.find(g);
     if (it == guard_index_.end()) {
         guards_.push_back(g);
@@ -543,6 +543,59 @@ Ref Program::dot(int matrix, int row, Ref values)
     return intern(Node{Op::Dot, values, -1, it->second, 0});
 }
 
+std::vector<Ref> Program::call(const std::shared_ptr<const PointFunction>& f, CallMode mode,
+                               const std::vector<Ref>& args)
+{
+    int k = 0;
+    while (k < static_cast<int>(functions_.size()) && functions_[static_cast<std::size_t>(k)] != f) ++k;
+    if (k == static_cast<int>(functions_.size())) functions_.push_back(f);
+    return call(k, mode, args);
+}
+
+std::vector<Ref> Program::call(int function, CallMode mode, const std::vector<Ref>& args)
+{
+    const PointFunction& f = *functions_.at(static_cast<std::size_t>(function));
+    const CallShape shape = call_shape(f, mode);
+    if (static_cast<int>(args.size()) != shape.arguments)
+        throw Error("ir::Program: a call of " + f.name() + " with " + std::to_string(args.size()) +
+                    " arguments, not " + std::to_string(shape.arguments));
+    const CallSpec cs{function, mode};
+    auto it = call_index_.find(cs);
+    if (it == call_index_.end()) {
+        calls_.push_back(cs);
+        it = call_index_.emplace(cs, static_cast<int>(calls_.size()) - 1).first;
+    }
+    const Ref c = intern(Node{Op::Call, pack(args), -1, it->second, 0});
+    std::vector<Ref> y;
+    for (int e = 0; e < shape.values; ++e) y.push_back(intern(Node{Op::Entry, c, -1, e, 0}));
+    return y;
+}
+
+CallShape call_shape(const PointFunction& f, CallMode mode)
+{
+    const int n = f.num_inputs(), m = f.num_outputs();
+    switch (mode) {
+    case CallMode::Value: return {n, m};
+    case CallMode::Derivative: return {2 * n, m};
+    case CallMode::Jacobian: return {n, m * n};
+    case CallMode::Second: return {3 * n, m};
+    case CallMode::Hessian: return {2 * n, m * n};
+    }
+    return {};
+}
+
+void evaluate_call(const PointFunction& f, CallMode mode, const Scalar* x, Scalar* y)
+{
+    const int n = f.num_inputs();
+    switch (mode) {
+    case CallMode::Value: f.value(x, y); break;
+    case CallMode::Derivative: f.derivative(x, x + n, y); break;
+    case CallMode::Jacobian: f.jacobian(x, y); break;
+    case CallMode::Second: f.second_derivative(x, x + n, x + 2 * n, y); break;
+    case CallMode::Hessian: f.second_derivatives(x, x + n, y); break;
+    }
+}
+
 Ref Program::stop_gradient(Ref a)
 {
     if (node(a).op == Op::Constant || node(a).op == Op::StopGradient) return a;
@@ -637,10 +690,13 @@ std::string Program::print(Ref r, const std::map<Ref, std::string>& lets, std::s
         case Op::Guard: {
             const GuardSpec& g = guards_[static_cast<std::size_t>(n.index)];
             std::string which;
-            if ((g.axes & 7u) != 7u)
+            if ((g.axes & 7u) != 7u && (g.axes & 7u) != 0u)
                 for (int ax = 0; ax < 3; ++ax)
                     if ((g.axes >> ax) & 1u) which += "xyz"[ax];
-            s = std::string((g.axes & guard_owned) ? "owned" : "inside") + (which.empty() ? std::string() : "_" + which) +
+            s = std::string((g.axes & guard_owned)     ? "owned"
+                            : !(g.axes & guard_ghosted) ? "inside"
+                            : (g.axes & 7u)             ? "inside_ghosted"
+                                                        : "ghosted") + (which.empty() ? std::string() : "_" + which) +
                 "(" + field(g.field).name + "[" + stratum_name(g.stratum) + "](" + offset_text(g.offset) + "), " +
                 text(n.a, 0) + ")";
             break;
@@ -669,6 +725,13 @@ std::string Program::print(Ref r, const std::map<Ref, std::string>& lets, std::s
                 text(n.a, 0) + ")";
             break;
         }
+        case Op::Call: {
+            static const char* const what[5] = {"", "derivative ", "jacobian ", "second derivative ", "hessian "};
+            const CallSpec& c = calls_[static_cast<std::size_t>(n.index)];
+            s = what[static_cast<int>(c.mode)] + functions_[static_cast<std::size_t>(c.function)]->name() + text(n.a, 0);
+            break;
+        }
+        case Op::Entry: s = "(" + text(n.a, 0) + ")[" + std::to_string(n.index) + "]"; break;
         }
         return precedence(n) < outer ? "(" + s + ")" : s;
     };

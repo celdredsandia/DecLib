@@ -1,5 +1,6 @@
 """StencilOperator: operators written as statements on the grid, from Python."""
 
+import numpy as np
 import pytest
 
 import declib as dl
@@ -92,6 +93,16 @@ def test_selects_and_refusals():
     P = dl.StencilOperator([V], V, lambda s: s.assign(0, abs(s.read(0, 0)) + st.maximum(s.read(0, 0), s.constant(0))),
                            evaluation="pernode")
     assert not P.has_exact_derivative(0)
+    R = dl.StencilOperator([V], V, lambda s: s.assign(0, st.where_defined(s.read(0, 0), st.sqrt(s.read(0, 0)))),
+                           evaluation="pernode")
+    assert R.has_exact_derivative(0)
+    x = random_form(V, 3)
+    x.vec.abs()
+    y = R(x)
+    y.vec.pointwiseMult(y.vec, y.vec)
+    assert max_diff(y, x) < 1e-13
+    x.vec.shift(-10.0)
+    assert np.isnan(R(x).vec.getArray(readonly=True)).all()
     W = M.space(1, dl.Orientation.STRAIGHT)
     with pytest.raises(TypeError):
         dl.StencilOperator([V], W, lambda s: s.assign(0, s.read(0, 0)), evaluation="pernode")

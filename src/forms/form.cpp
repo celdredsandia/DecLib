@@ -338,6 +338,18 @@ void Form::set_exterior_values(const Form& other)
     DECLIB_PETSC(VecCopy(other.exterior_, exterior_vec_mut()));
 }
 
+Vec Form::cleared_local()
+{
+    if (!local_) DECLIB_PETSC(DMCreateLocalVector(space_->dm(), &local_));
+    DECLIB_PETSC(VecSet(local_, 0));
+    local_state_ = -1;
+    if (has_boundary_) boundary_revision_ = next_revision++;
+    has_boundary_ = false;
+    explicit_corners_ = false;
+    clear_exterior_values();
+    return local_;
+}
+
 void Form::clear_data()
 {
     clear_boundary_values();
