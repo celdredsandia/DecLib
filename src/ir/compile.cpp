@@ -930,6 +930,7 @@ void find_uniform_coefficients(Program& p, MPI_Comm comm)
 std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
 {
     find_uniform_coefficients(p, comm);
+    const bool moved = gather_calls(p);
     auto cp = std::make_shared<CompiledProgram>(std::move(p));
     const Program& prog = cp->program;
     const std::size_t nsteps = prog.steps().size();
@@ -950,6 +951,8 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
     cp->step_of_node.assign(static_cast<std::size_t>(maxnode + 1), -1);
     for (std::size_t s = 0; s < nsteps; ++s)
         cp->step_of_node[static_cast<std::size_t>(prog.steps()[s].node)] = static_cast<int>(s);
+    if (moved)
+        for (const auto& s : prog.steps()) cp->node_order.push_back(s.node);
     const Emitted e = emit(prog, EmitPart::Evaluation);
     cp->reason = e.reasons;
     cp->lowered = e.compiled;

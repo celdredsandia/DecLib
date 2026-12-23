@@ -1282,7 +1282,8 @@ cores, so entries running side by side would share them.
    one point throws its message on every rank; a function of positive
    arguments is not called beyond a wall when its values are recomputed,
    buffered or stored in a graph (values, Jacobian, transpose);
-   three outputs that use one call make it once per point (counted);
+   three outputs that use one call make it once per point (counted), also
+   where each is read at two points, which ends its group;
    ``where_defined()`` keeps the derivatives exact and gives NaN outside the
    domain.
    ``test_contract.cpp`` (``Contract.StencilOperatorNode``) holds the

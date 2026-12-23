@@ -933,13 +933,17 @@ Progress (section M):
   follow; a function that throws makes the evaluation throw on every rank
   after the loop; the functions run on the host only. A function is not
   called at points beyond a wall, and the outputs of one call are computed
-  in one loop.
+  in one loop: steps that use the same call are moved together before the
+  steps are grouped (`ir::gather_calls`), since a reader of one output at
+  several points ends its group. Without it GEMINA-DEC's conservative
+  mobility ran up to six times per cell.
   `stencil_math::where_defined()` states a domain of definition without
   making the derivatives piecewise. Tests:
   `StencilOperator.CallsAFunctionAtEachPoint`,
   `StencilOperator.FunctionsFailOnEveryRank`,
   `StencilOperator.FunctionsAreNotCalledBeyondWalls`,
   `StencilOperator.OutputsShareTheCallsOfAFunction`,
+  `StencilOperator.OutputsReadAtSeveralPointsShareTheirCalls`,
   `StencilOperator.DomainsOfDefinitionKeepDerivativesExact`.
   Without compiled kernels (`-declib_kernels pernode`, or a function call on
   a device backend) the derivatives of a `StencilOperator` assembled by one

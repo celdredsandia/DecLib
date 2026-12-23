@@ -639,6 +639,28 @@ void Program::add_step(Step s)
     steps_.push_back(std::move(s));
 }
 
+void Program::order_steps(const std::vector<int>& order)
+{
+    std::set<int> unwritten; // the values no step has written yet
+    for (const auto& s : steps_) unwritten.insert(s.output);
+    std::vector<bool> placed(steps_.size(), false);
+    if (order.size() != steps_.size()) throw Error("ir::Program: an order of the steps that does not list each once");
+    for (int s : order) {
+        const auto i = static_cast<std::size_t>(s);
+        if (s < 0 || i >= steps_.size() || placed[i])
+            throw Error("ir::Program: an order of the steps that does not list each once");
+        placed[i] = true;
+        for (int f : steps_[i].inputs)
+            if (unwritten.count(f))
+                throw Error("ir::Program: step " + steps_[i].name + " ordered before the step that writes " + field(f).name);
+        unwritten.erase(steps_[i].output);
+    }
+    std::vector<Step> steps;
+    steps.reserve(steps_.size());
+    for (int s : order) steps.push_back(std::move(steps_[static_cast<std::size_t>(s)]));
+    steps_ = std::move(steps);
+}
+
 void Program::set_fill(int row_field, std::vector<FillRow> rows)
 {
     const Field& f = field(row_field);

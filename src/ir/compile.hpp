@@ -44,6 +44,9 @@ public:
     std::vector<DeclibStep> kernel;  // by step (null: runs node by node, or not compiled yet)
     std::vector<std::string> reason; // by step: why it has no kernel
     std::vector<int> step_of_node;   // the step of each graph node, -1 for arguments and parameters
+    // The nodes of the steps in the order in which evaluation with group kernels visits them, if
+    // gather_calls() moved a step. Empty: the order of the graph.
+    std::vector<int> node_order;
     Origin origin = Origin::Fallback;
     std::string key;                             // the cache key (hash of the source and the build)
     std::string message;                         // why there are no kernels (Fallback), or where they are

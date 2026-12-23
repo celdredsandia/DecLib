@@ -77,6 +77,15 @@ double expression_cost(const Program& p, Ref root, const InlinedCosts& inlined =
 // they share counted once.
 double expression_cost(const Program& p, const std::vector<Ref>& roots, const InlinedCosts& inlined = {});
 
+// Moves every step that uses a call of a PointFunction directly behind the
+// first step that uses the same call, where the values it reads are there. A
+// function with several outputs gives one step per output; what reads them (a
+// face mean, a difference) often ends the group that computes them
+// (plan_groups()), and the next output's step in another group would call the
+// function again at every point. In one group they share the call. Programs
+// without calls keep their order. True if a step moved.
+bool gather_calls(Program& p);
+
 // Groups the steps that have kernels (has_kernel, by step). A step joins
 // the group of the steps before it unless
 // - an inlined read would need more ghost layers than the field has (its
@@ -97,7 +106,9 @@ double expression_cost(const Program& p, const std::vector<Ref>& roots, const In
 // than computing it once into a rolling buffer, and less than materializing,
 // is buffered instead (Group::buffered), as are the members with
 // Schedule::Buffer and the temporaries of each step that buffered_locals()
-// chooses.
+// chooses. A value whose call of a PointFunction another step uses too is
+// not buffered with Schedule::Auto: materialized, the outputs of the call
+// come from one loop, and a buffer of each would repeat it.
 GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, bool buffers = false);
 
 // The temporaries of step s (Step::locals) that the cost model buffers:

@@ -831,6 +831,19 @@ std::vector<int> last_use(const Impl& g)
     return last;
 }
 
+// The nodes 0 to N - 1 in the order in which they are evaluated: those not in `order` (all of them if it is
+// empty) in their own, then `order`.
+std::vector<int> visits(std::size_t N, const std::vector<int>& order)
+{
+    std::vector<bool> listed(N, false);
+    for (int i : order) listed[static_cast<std::size_t>(i)] = true;
+    std::vector<int> v;
+    for (std::size_t i = 0; i < N; ++i)
+        if (!listed[i]) v.push_back(static_cast<int>(i));
+    v.insert(v.end(), order.begin(), order.end());
+    return v;
+}
+
 // Whether node kind k reads its inputs' values beyond its own evaluation
 // (its local derivatives hold them by reference).
 bool keeps_inputs(NodeKind k)
@@ -849,31 +862,43 @@ struct Workspace {
     std::vector<const Form*> val;
     std::vector<bool> pins;
     bool any_pinned = false;
+    std::vector<int> visit;    // the nodes in the order in which they are evaluated
     bool group_layout = false; // storage laid out for the group kernels of g.compiled
 
     // `at_least` (by node, optional): keep the node's storage until that node
     // has been evaluated (a group kernel reads and writes all the values of
-    // its group at its last node).
-    Workspace(const Impl& g, const std::vector<bool>& pinned, const std::vector<int>* at_least = nullptr) : pins(pinned)
+    // its group at its last node). `order` (optional): the order in which the
+    // nodes are evaluated, that of the graph by default.
+    Workspace(const Impl& g, const std::vector<bool>& pinned, const std::vector<int>* at_least = nullptr,
+              const std::vector<int>& order = {})
+        : pins(pinned), visit(visits(g.nodes.size(), order))
     {
         const std::size_t N = g.nodes.size();
         own.assign(N, nullptr);
         val.assign(N, nullptr);
         for (bool p : pinned) any_pinned = any_pinned || p;
-        std::vector<int> last = last_use(g);
+        std::vector<int> turn(N + 1); // when each node is evaluated; the outputs live to the end
+        for (std::size_t k = 0; k < N; ++k) turn[static_cast<std::size_t>(visit[k])] = static_cast<int>(k);
+        turn[N] = static_cast<int>(N);
+        std::vector<int> last(N, -1); // the turn of the last node that reads each value
+        for (std::size_t i = 0; i < N; ++i)
+            for (int c : g.inputs[i]) last[static_cast<std::size_t>(c)] = std::max(last[static_cast<std::size_t>(c)], turn[i]);
+        for (int o : g.outs) last[static_cast<std::size_t>(o)] = turn[N];
         if (at_least)
-            for (std::size_t i = 0; i < N; ++i) last[i] = std::max(last[i], (*at_least)[i]);
+            for (std::size_t i = 0; i < N; ++i)
+                if ((*at_least)[i] >= 0) last[i] = std::max(last[i], turn[static_cast<std::size_t>((*at_least)[i])]);
         std::vector<std::vector<int>> dies(N);
         for (std::size_t i = 0; i < N; ++i)
-            if (!pinned[i] && last[i] < static_cast<int>(N)) dies[static_cast<std::size_t>(std::max(last[i], static_cast<int>(i)))].push_back(static_cast<int>(i));
-        for (std::size_t i = 0; i < N; ++i) {
+            if (!pinned[i] && last[i] < static_cast<int>(N)) dies[static_cast<std::size_t>(std::max(last[i], turn[i]))].push_back(static_cast<int>(i));
+        for (std::size_t k = 0; k < N; ++k) {
+            const auto i = static_cast<std::size_t>(visit[k]);
             const ExprNode& n = *g.nodes[i];
             if (n.kind == NodeKind::Parameter)
                 val[i] = n.form;
             else if (n.kind != NodeKind::Argument)
                 val[i] = own[i] = pool.take(n.space);
             // Storage freed after node i is evaluated, never while it reads it.
-            for (int d : dies[i]) pool.give(own[static_cast<std::size_t>(d)]);
+            for (int d : dies[k]) pool.give(own[static_cast<std::size_t>(d)]);
         }
     }
 
@@ -883,28 +908,33 @@ struct Workspace {
     {
         const ir::CompiledProgram& c = *g.compiled;
         std::vector<int> at_least(g.nodes.size(), -1);
+        const std::vector<int> order = visits(g.nodes.size(), c.node_order);
+        std::vector<int> turn(order.size());
+        for (std::size_t k = 0; k < order.size(); ++k) turn[static_cast<std::size_t>(order[k])] = static_cast<int>(k);
+        const auto keep = [&](int node, int until) {
+            int& a = at_least[static_cast<std::size_t>(node)];
+            if (a < 0 || turn[static_cast<std::size_t>(until)] > turn[static_cast<std::size_t>(a)]) a = until;
+        };
         const auto& fields = c.program.fields();
         for (std::size_t k = 0; k < c.plan.groups.size(); ++k) {
             const int T = c.last_node[k];
             const ir::Group& G = c.plan.groups[k];
             for (int s : G.steps) {
                 const ir::Step& st = c.program.steps()[static_cast<std::size_t>(s)];
-                at_least[static_cast<std::size_t>(st.node)] = std::max(at_least[static_cast<std::size_t>(st.node)], T);
+                keep(st.node, T);
                 // Its reductions run with the group's kernel and read their step's inputs then.
                 if (!st.reductions.empty())
                     for (int f : st.inputs) {
                         const int node = fields[static_cast<std::size_t>(f)].node;
-                        if (node >= 0)
-                            at_least[static_cast<std::size_t>(node)] = std::max(at_least[static_cast<std::size_t>(node)], T);
+                        if (node >= 0) keep(node, T);
                     }
             }
             for (const auto& [f, r] : G.reads) {
                 const int node = fields[static_cast<std::size_t>(f)].node;
-                if (node >= 0)
-                    at_least[static_cast<std::size_t>(node)] = std::max(at_least[static_cast<std::size_t>(node)], T);
+                if (node >= 0) keep(node, T);
             }
         }
-        *this = Workspace(g, pins, &at_least);
+        *this = Workspace(g, pins, &at_least, c.node_order);
         group_layout = true;
     }
 
@@ -916,7 +946,8 @@ struct Workspace {
         const bool groups = !any_pinned && g.compiled && g.compiled->grouped();
         if (any_pinned && g.compiled) g.compiled->ensure_step_kernels();
         if (groups && !group_layout) lay_out_groups(g);
-        for (std::size_t i = 0; i < g.nodes.size(); ++i) {
+        for (int node : visit) {
+            const auto i = static_cast<std::size_t>(node);
             const ExprNode& n = *g.nodes[i];
             const auto& in = g.inputs[i];
             // Shared storage: no data of an earlier node (a node that writes data writes them;
