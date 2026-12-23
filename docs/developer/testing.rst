@@ -1287,6 +1287,17 @@ cores, so entries running side by side would share them.
    domain.
    ``test_contract.cpp`` (``Contract.StencilOperatorNode``) holds the
    contract of its derivatives on every degree, orientation and mapping.
+``test_flux_limiter.cpp``
+   ``FaceValue``, ``NeighbourExtremum`` and ``FluxLimiter`` in 1D-3D on
+   periodic and bounded grids with both mappings: constants, the donor cell
+   against the outflow of each cell, the signs of the exterior derivative,
+   the orders of WENO3 and WENO5 in both directions, face values next to
+   walls that read nothing beyond them, the neighbours each extremum sees;
+   a step with a random high-order ratio, nearly empty cells and an outflow
+   of 0.9 of the mass stays within local bounds and above zero to round-off
+   while the unlimited one does not, factors never above those given, 1
+   where nothing needs limiting, conservation; the contract of the
+   derivative of ``FaceValue``; refusals.
 ``test_graph_derivatives.cpp``
    Derivative graphs: the composed operators of ``tangent`` and ``adjoint``
    against ``apply_jacobian`` and ``apply_jacobian_transpose`` for every node
@@ -2164,6 +2175,10 @@ coefficient (derivatives against the contract, adjoint and second
 derivatives in a graph, the node's second derivatives against their
 transposes), selects and piecewise inputs, ``where_defined``, refusals, and
 an exception of the definition passed through.
+
+``python/tests/test_limiters.py`` checks ``FluxLimiter``, ``FaceValue`` and
+``NeighbourExtremum`` from Python: a limited step within the values of its
+neighbours, face values as functions and as nodes of graphs, refusals.
 
 ``python/tests/test_post.py`` covers :mod:`declib.post`. It writes files
 with the compiled extension and reads them back with h5py in 1D–3D, on both

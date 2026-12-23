@@ -1,8 +1,8 @@
 # TODO
 
 Remaining work on DecLib++, grouped by category and, within each category,
-by urgency. What the library already does is in the status list of
-`README.md`; how each piece was built and measured is in the plans under
+by urgency. What the library already does is in the user guide (summed up
+in `README.md`); how each piece was built and measured is in the plans under
 `plans/` and the studies under `tools/studies/`.
 
 ## How to read and update this file
@@ -25,8 +25,8 @@ Urgency, within each category:
 
 Each item says what is missing and, where there is a clear test, when it
 is done. When you finish, start or discover an item, update this file in
-the same pull request, and move finished capabilities into the status list
-of `README.md` (see `AGENTS.md`). Put a new item in its category under the
+the same pull request, and document finished capabilities in the user
+guide (see `AGENTS.md`). Put a new item in its category under the
 urgency that fits, with its tag.
 
 Interfaces that are declared but not implemented throw when they are
@@ -45,7 +45,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | [2. Performance](#2-performance) |  | 3 | 12 |  | 15 |
 | [3. Hodge stars](#3-hodge-stars) |  | 6 | 16 | 9 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
-| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 8 | 13 | 9 | 13 |
+| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 8 | 14 | 10 | 13 |
 | [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) | 1 | 6 | 8 | 4 | 11 |
 | [7. Differentiability](#7-differentiability) |  | 6 | 4 | 2 | 8 |
 | [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
@@ -58,8 +58,8 @@ The items marked Now, across the whole file:
   step 8): [1](#1-code-generation).
 - **Fix**: the operators still evaluated node by node, for the step 8
   audit: [1](#1-code-generation).
-- **New**: local bounds-preserving limiting, plan decided, steps on
-  Chris's go:
+- **New**: local bounds-preserving limiting, plan decided, step 1
+  in progress:
   [5](#5-transport-interior-product-lie-derivative-reconstructions).
 - **Fix**: the O(1) inconsistent momentum equation next to walls with
   `straight_on_primal`: [6](#6-trisk-operators-and-wedge-products).
@@ -387,12 +387,13 @@ WENO5 measures fifth order for every degree in
 
 - **New: local bounds-preserving limiting.** Plan pull request #210
   (`plans/TODO-local-bounds-limiting.md`; Chris decided its 16 questions
-  on 2026-12-23, all as suggested; seven steps, on his go):
-  plain densities, 0-forms, wider neighbourhoods, smooth extrema, a
-  flux-sum limiter that takes the time step (Zalesak), cut cells and the
-  TRiSK operators. Today: `FaceBound::Positive` and `MixingRatio` with
-  local, global and relaxed bounds, not on dual-hosted forms of open grids
-  (cut cells).
+  on 2026-12-23, all as suggested; seven steps, the first in progress):
+  plain densities, 0-forms, wider neighbourhoods, smooth extrema, cut cells
+  and the TRiSK operators. Today: `FaceBound::Positive` and `MixingRatio`
+  with local, global and relaxed bounds, not on dual-hosted forms of open
+  grids (cut cells); and `FluxLimiter` (Zalesak) for a density moved by
+  given face fluxes inside a time step, with `FaceValue` and
+  `NeighbourExtremum`, on both mappings with walls.
 
 ### Next
 
@@ -498,6 +499,11 @@ WENO5 measures fifth order for every degree in
   (FINDINGS.md section 4.4).
 - **Fix: TENO-A with a fixed epsilon** takes the papers' unscaled xi², so
   it is scale invariant only with the domain-mean epsilon.
+- **New: `FluxLimiter` and `FaceValue` in more places.** Multi-block grids;
+  natural data on open faces (the ratio that flows in through a wall is
+  taken from the cell inside); TENO and slope limiters in `FaceValue`; WENO
+  next to cut cells, which falls back to the mean of the two cells; graphs
+  of 3D WENO faces compile slowly.
 
 ## 6. TRiSK operators and wedge products
 

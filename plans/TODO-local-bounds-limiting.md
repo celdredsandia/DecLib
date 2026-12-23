@@ -4,7 +4,7 @@ This file is a plan, not documentation. It says which bounds the limiters
 of DecLib++ keep today, what a local bound means for each kind of form,
 what is missing, the design that adds it, how it is tested and documented,
 the order of work, and the decisions (section N: Chris took every
-suggested default on 2026-12-23). No library code is written yet. The matching items of
+suggested default on 2026-12-23). The matching items of
 `TODO.md` are removed or narrowed as steps land; the file stays in `plans/`
 as a record when the work is done.
 
@@ -14,9 +14,20 @@ current limiters only positivity or global bounds? Section A answers it:
 for a plain density yes, for a density carried by another (a mixing
 ratio) a local bound exists already, in a restricted form.
 
-**Status: decided, not started.** Chris answered the 16 questions of
-section N on 2026-12-23, all as suggested. Steps run one at a time on
-Chris's go.
+**Status: decided; step 1 in progress.** Chris answered the 16 questions
+of section N on 2026-12-23, all as suggested, and gave the go for step 1
+the same day. Steps run one at a time on Chris's go.
+
+**Requirement for every step** (Chris, 2026-12-23): every new operator
+and option uses the stencil language (written as statements, or lowered
+to it) and is fully differentiable in all its inputs. A step that cannot
+meet this for some case says which one and why, and adds it to `TODO.md`.
+
+**What landed on `main` since the plan was written.** Pull request #214
+added `FluxLimiter` (Zalesak's factors for given face fluxes and given
+bounds), `FaceValue` and `NeighbourExtremum`, stencil operators on both
+mappings with walls. Sections A to L were written before it; section M,
+step 4, says what is left of that step.
 
 The statements marked "measured" come from a small offline study written
 for this plan (NumPy, not library code). Its scripts and output are in the
@@ -408,7 +419,10 @@ number it falls to upwind.
 
 ## G. Design: a flux-sum limiter that takes the time step
 
-A new operator, `FluxLimiter`, separate from the extrusion.
+A new operator, `FluxLimiter`, separate from the extrusion. (An operator
+of this name is on `main` since pull request #214. It computes the
+factors `theta` below from a state, bounds and fluxes that the caller
+supplies; the rest of this section is the part still to build on it.)
 
 **What it computes.** Given a density `alpha`, a low-order flux `F_L` and
 a high-order flux `F_H` (twisted `(n-1)`-forms), the time step and
@@ -665,9 +679,12 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
 3. **0-forms.** `FaceBound::Monotone`, the local extremum diminishing
    `L_X f` on both complexes with inflow data, and the study of its
    relaxation.
-4. **`FluxLimiter`.** Three pull requests: (a) the operator for plain
-   densities on periodic and bounded grids, written as statements, with
-   its derivative, `blend()` and the contract tests; (b) carriers, so
+4. **`FluxLimiter`.** Pull request #214 already has the factors, the
+   outflow, the upwind and WENO face values and the extrema over the face
+   neighbours. Three pull requests extend it: (a) the limited flux as one
+   operator of the density, the two fluxes and the time step, a node of
+   expression graphs with its derivative in every input, `blend()` (the
+   factors as such a node) and the contract tests; (b) carriers, so
    that tracers are limited consistently with a mass flux; (c)
    `LieOptions::flux_limiter`, the options of section G measured, the
    benchmarks up to the full CFL number, the sixth-order product with

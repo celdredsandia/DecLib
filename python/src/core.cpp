@@ -233,6 +233,10 @@ struct PyStencilOp {
     std::vector<std::shared_ptr<Form>> coefficients;
 };
 
+struct PyFluxLimiter {
+    std::shared_ptr<const FluxLimiter> p;
+};
+
 struct PyLie {
     std::shared_ptr<const LieDerivative> p;
     std::shared_ptr<Form> X;
@@ -1936,6 +1940,27 @@ PYBIND11_MODULE(_core, m)
             return PyExpr{(*S.p)(es)};
         })
         .def("name", [](const PyStencilOp& S) { return S.p->name(); });
+    m.def("face_value", [](const PySpace& density, const std::string& reconstruction, int weno_order, double weno_epsilon) {
+        FaceValueOptions o;
+        if (reconstruction == "centered") o.reconstruction = FaceReconstruction::Centered;
+        else if (reconstruction == "upwind") o.reconstruction = FaceReconstruction::Upwind;
+        else if (reconstruction == "weno") o.reconstruction = FaceReconstruction::Weno;
+        else throw py::value_error("unknown face reconstruction " + reconstruction);
+        o.weno_order = weno_order;
+        o.weno_epsilon = weno_epsilon;
+        return PyStencilOp{FaceValue::create(density.p, o), {}};
+    });
+    m.def("neighbour_extremum", [](const PySpace& density, bool maximum) {
+        return PyStencilOp{NeighbourExtremum::create(density.p, maximum ? Extremum::Maximum : Extremum::Minimum), {}};
+    });
+    py::class_<PyFluxLimiter>(m, "FluxLimiter")
+        .def(py::init([](const PySpace& density) { return PyFluxLimiter{FluxLimiter::create(density.p)}; }))
+        .def("fluxes", [](const PyFluxLimiter& L) { return PySpace{L.p->fluxes()}; })
+        .def("factors", [](const PyFluxLimiter& L, const PyForm& state, const std::optional<PyForm>& lower,
+                           const std::optional<PyForm>& upper, const PyForm& A, PyForm& theta) {
+            L.p->factors(*state.p, lower ? lower->p.get() : nullptr, upper ? upper->p.get() : nullptr, *A.p, *theta.p);
+        })
+        .def("outflow", [](const PyFluxLimiter& L, const PyForm& F, PyForm& out) { L.p->outflow(*F.p, *out.p); });
     m.def("apply_essential", [](const PySpace& s, const py::object& A, PyForm& x, PyForm& b) {
         apply_essential(*s.p, as_mat(A), *x.p, *b.p);
     });

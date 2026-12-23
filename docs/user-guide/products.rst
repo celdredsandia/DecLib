@@ -4985,3 +4985,64 @@ or composed operator, with coefficients and right-hand side that change
 between solves, such as the stages of an implicit time step (see
 :doc:`solvers`). A :cpp:class:`declib::Functional` returns its
 gradient in the dual space, through the metric-free pairing.
+
+Bounds inside a time step
+-------------------------
+
+A density :math:`\tilde a` that moves with the mass :math:`\tilde h` by one
+mass flux :math:`\tilde F` (integrated over the step),
+
+.. math::
+
+   \tilde h_1 = \tilde h_0 - \tilde d \tilde F, \qquad
+   \tilde a_1 = \tilde a_0 - \tilde d (\sigma \odot \tilde F),
+   \qquad \sigma = c_{up} + \theta \odot (\sigma^H - c_{up}),
+
+keeps its ratio :math:`\tilde a_1 / \tilde h_1` within any bounds that
+enclose the ratios :math:`c_0 = \tilde a_0 / \tilde h_0` of a cell and its
+neighbours, for every high-order ratio :math:`\sigma^H`. Three operators
+give the pieces; all act on scalar twisted :math:`n`- and
+:math:`(n-1)`-forms of structured grids in 1D to 3D, with either grid
+mapping, and none divides by a measure:
+
+- :cpp:class:`declib::FaceValue`: the values of cells at the faces between
+  them, as the mean, the donor cell (the side the flux comes from) or
+  WENO3/WENO5 along the line of cells across the face. Next to walls WENO
+  falls back to a lower order and then to the mean; a face in a wall takes
+  the value of its cell. The donor cell of :math:`c_0` is :math:`c_{up}`.
+- :cpp:class:`declib::NeighbourExtremum`: the smallest or largest value among
+  a cell and the cells that share a face with it, for local bounds.
+- :cpp:class:`declib::FluxLimiter`: ``factors()`` gives the largest factors
+  of Zalesak's limiter :math:`\theta \in [0, 1]` with
+  :math:`l \le \tilde a - \tilde d(\theta \odot \tilde A) \le u`, for the
+  donor-cell state :math:`\tilde a = \tilde a_0 - \tilde d(c_{up} \odot \tilde F)`,
+  the bounds :math:`l = c_{\min} \tilde h_1`, :math:`u = c_{\max} \tilde h_1`
+  (either may be left out) and the fluxes
+  :math:`\tilde A = (\sigma^H - c_{up}) \odot \tilde F`. ``outflow()`` is what a
+  mass flux takes out of each cell. The donor-cell state is within the
+  bounds when the outflow is at most :math:`\tilde h_0`; beyond that the
+  bounds can fail, so a time step is limited by it.
+
+.. code-block:: cpp
+
+   const auto limiter = FluxLimiter::create(h0.space_ptr());
+   const auto upwind = FaceValue::create(h0.space_ptr());
+   upwind->apply({&c0, &F}, c_up);                     // the ratio of the donor cells
+   // low = a0 - d(c_up F), A = (sigma_H - c_up) F, lower = c_min h1
+   theta.fill(1);                                      // the largest factors allowed
+   limiter->factors(low, &lower, &upper, A, theta);
+
+.. code-block:: python
+
+   limiter = dl.FluxLimiter(h0.space)
+   c_up = dl.FaceValue(h0.space)(c0, F)
+   theta = limiter.factors(low, A, lower=lower, upper=upper)
+
+In a Hamiltonian system where the ratio :math:`\sigma` multiplies the mass
+flux in the density's equation and, by the pairing adjoint, the gradient of
+the density's potential in the momentum equation, energy is conserved for
+every :math:`\sigma`, so limiting it costs no energy (the ratio
+:math:`r` of ``MassFluxRatio`` above enters the same way). The operators are
+stencils (``StencilOperator``): ``FaceValue`` and ``NeighbourExtremum`` are
+nodes of expression graphs, with the derivative of the active branch
+(exact for ``FaceValue`` in the cell values). Tests: ``FluxLimiter.*``.

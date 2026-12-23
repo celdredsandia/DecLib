@@ -128,6 +128,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/pairing.cpp
     src/operators/proxy.cpp
     src/operators/stencil.cpp
+    src/operators/flux_limiter.cpp
     src/operators/pointwise.cpp
     src/operators/point_function.cpp
     src/operators/checks.cpp

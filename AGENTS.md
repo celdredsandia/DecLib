@@ -191,8 +191,10 @@ scheme, option or capability ships, in the same pull request, with:
   by hand (see `docs/developer/writing-docs.rst`).
 - **Test documentation**: describe new test files in
   `docs/developer/testing.rst`.
-- **Status updates**: add the capability to the status list in `README.md`,
-  remove it from `TODO.md`, and update the concepts and architecture pages
+- **Status updates**: keep `README.md` short: its "What it does" list has
+  one entry per area, linking to the user-guide page, so add a few words
+  there only when a capability changes what an area covers (the details
+  belong on the user-guide page). Remove the item from `TODO.md`, and update the concepts and architecture pages
   if it changes how the pieces fit together.
 
 Describe what the library does now. Do not refer to development phases,
