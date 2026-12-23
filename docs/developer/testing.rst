@@ -1266,7 +1266,17 @@ cores, so entries running side by side would share them.
    in each input; linearity, affinity, dependence and piecewise inputs read
    off the statements, and the active-branch Jacobian of an upwind flux in
    its velocity; the operator inside a composed graph with d, compiled
-   against node by node (value, Jacobian, transpose); refusals.
+   against node by node (value, Jacobian, transpose); refusals. A
+   ``PointFunction`` (the real root of a cubic by Newton's method) against
+   the same root written as statements (Cardano's formula): values, both
+   derivatives, transposes, second derivatives and assembled Jacobians, by
+   the host evaluator and by generated kernels; a function that throws at
+   one point throws its message on every rank; a function of positive
+   arguments is not called beyond a wall when its values are recomputed,
+   buffered or stored in a graph (values, Jacobian, transpose);
+   three outputs that use one call make it once per point (counted);
+   ``where_defined()`` keeps the derivatives exact and gives NaN outside the
+   domain.
    ``test_contract.cpp`` (``Contract.StencilOperatorNode``) holds the
    contract of its derivatives on every degree, orientation and mapping.
 ``test_graph_derivatives.cpp``
@@ -2139,8 +2149,8 @@ the decorator ``stencil_operator`` from Python: d as a stencil against
 ``ExteriorDerivative`` (host and compiled), a nonlinear operator with a
 coefficient (derivatives against the contract, adjoint and second
 derivatives in a graph, the node's second derivatives against their
-transposes), selects and piecewise inputs, refusals, and an exception of
-the definition passed through.
+transposes), selects and piecewise inputs, ``where_defined``, refusals, and
+an exception of the definition passed through.
 
 ``python/tests/test_post.py`` covers :mod:`declib.post`. It writes files
 with the compiled extension and reads them back with h5py in 1D–3D, on both

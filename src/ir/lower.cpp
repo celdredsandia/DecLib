@@ -273,6 +273,14 @@ bool inline_values(Program& p, const std::vector<Step>& steps, Ref r, Ref& out, 
             y = p.dot(dr.table, dr.row, walk(n.a));
             break;
         }
+        case Op::Call: break; // not a scalar: its Entry nodes rebuild it
+        case Op::Entry: {
+            const Node c = p.node(n.a);
+            const CallSpec cs = p.calls()[static_cast<std::size_t>(c.index)];
+            const Node args = p.node(walk(c.a));
+            y = p.call(cs.function, cs.mode, {args.list, args.list + args.count})[static_cast<std::size_t>(n.index)];
+            break;
+        }
         }
         memo[x] = y;
         return y;

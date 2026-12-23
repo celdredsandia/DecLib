@@ -2,7 +2,13 @@
 // stencil against ExteriorDerivative, the generated kernels against the host evaluator of the statements,
 // the derivatives, transposes and second derivatives derived from the statements (contract, Taylor and
 // adjoint tests), the structure read off the statements (linearity, dependence, piecewise inputs), reads
-// beyond walls, the operator as a node of composed graphs, and refusals.
+// beyond walls, the operator as a node of composed graphs, functions called at each point against the same
+// operator written as statements, domains of definition, and refusals.
+#include <atomic>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+
 #include "operator_contract.hpp"
 
 #include "declib/operators/exterior_derivative.hpp"
@@ -313,6 +319,322 @@ TEST(StencilOperator, JoinsComposedGraphs)
         }
 }
 
+namespace {
+
+// (x, b) to (r, r b) with r the real root of r^3 + r = x, found by Newton's method until it converges; its
+// derivatives by the implicit function theorem. Throws for |x| > 1e6.
+class CubicRoot final : public PointFunction {
+public:
+    int num_inputs() const noexcept override { return 2; }
+    int num_outputs() const noexcept override { return 2; }
+    std::string name() const override { return "cubic root"; }
+    void value(const Scalar* x, Scalar* y) const override
+    {
+        y[0] = root(x[0]);
+        y[1] = y[0] * x[1];
+    }
+    void derivative(const Scalar* x, const Scalar* v, Scalar* y) const override
+    {
+        const Scalar r = root(x[0]);
+        y[0] = v[0] / (3 * r * r + 1);
+        y[1] = y[0] * x[1] + r * v[1];
+    }
+    void second_derivative(const Scalar* x, const Scalar* v, const Scalar* w, Scalar* y) const override
+    {
+        const Scalar r = root(x[0]), r1 = 1 / (3 * r * r + 1), r2 = -6 * r * r1 * r1 * r1;
+        y[0] = r2 * v[0] * w[0];
+        y[1] = y[0] * x[1] + r1 * (v[0] * w[1] + w[0] * v[1]);
+    }
+
+private:
+    static Scalar root(Scalar x)
+    {
+        if (std::abs(x) > 1e6) throw std::runtime_error("no root wanted here");
+        Scalar r = x / (1 + std::abs(x));
+        for (int it = 0; it < 200; ++it) {
+            const Scalar d = (r * r * r + r - x) / (3 * r * r + 1);
+            r -= d;
+            if (std::abs(d) <= 1e-16 * (1 + std::abs(r))) break;
+        }
+        return r;
+    }
+};
+
+// A logarithm that throws outside its domain.
+class PositiveLogarithm final : public PointFunction {
+public:
+    int num_inputs() const noexcept override { return 1; }
+    int num_outputs() const noexcept override { return 1; }
+    std::string name() const override { return "logarithm"; }
+    void value(const Scalar* x, Scalar* y) const override { y[0] = std::log(positive(x[0])); }
+    void derivative(const Scalar* x, const Scalar* v, Scalar* y) const override { y[0] = v[0] / positive(x[0]); }
+    void second_derivative(const Scalar* x, const Scalar* v, const Scalar* w, Scalar* y) const override
+    {
+        y[0] = -v[0] * w[0] / (positive(x[0]) * x[0]);
+    }
+
+private:
+    static Scalar positive(Scalar x)
+    {
+        if (!(x > 0)) throw std::runtime_error("not positive");
+        return x;
+    }
+};
+
+// CubicRoot, counting its calls.
+class CountedRoot final : public PointFunction {
+public:
+    int num_inputs() const noexcept override { return f_.num_inputs(); }
+    int num_outputs() const noexcept override { return f_.num_outputs(); }
+    std::string name() const override { return f_.name(); }
+    void value(const Scalar* x, Scalar* y) const override
+    {
+        ++calls;
+        f_.value(x, y);
+    }
+    void derivative(const Scalar* x, const Scalar* v, Scalar* y) const override { f_.derivative(x, v, y); }
+    void second_derivative(const Scalar* x, const Scalar* v, const Scalar* w, Scalar* y) const override
+    {
+        f_.second_derivative(x, v, w, y);
+    }
+    mutable std::atomic<PetscInt64> calls{0};
+
+private:
+    CubicRoot f_;
+};
+
+// The two values of CubicRoot as statements (Cardano's formula).
+std::vector<StencilValue> cubic_statements(const StencilValue& x, const StencilValue& b)
+{
+    using namespace stencil_math;
+    const auto h = 0.5 * x, d = sqrt(h * h + 1.0 / 27.0);
+    const auto r = pow(d + h, 1.0 / 3.0) - pow(d - h, 1.0 / 3.0);
+    return {r, r * b};
+}
+
+} // namespace
+
+TEST(StencilOperator, CallsAFunctionAtEachPoint)
+{
+    // A root found by an iteration, as a function that the loops call, against the same root in closed form
+    // as statements: values, derivatives, transposes, assembled Jacobians and second derivatives in both
+    // inputs, by the host evaluator and by generated kernels.
+    const auto f = std::make_shared<const CubicRoot>();
+    for (int n = 1; n <= 3; ++n)
+        for (bool periodic : {true, false}) {
+            const auto M = test::make_manifold(n, 4, periodic);
+            const auto V = M->space(0, Orientation::Straight);
+            const auto def = [&](bool call) {
+                return [&f, call](Stencil& s) {
+                    const auto x = s.read(0, 0, {1, 0, 0}) + 0.5 * s.read(0, 0), b = s.read(1, 0, {-1, 0, 0});
+                    const auto y = call ? s.call(f, {x, b}) : cubic_statements(x, b);
+                    s.assign(0, y[0] * s.read(1, 0) + y[1]);
+                };
+            };
+            const Form u = test::random_form(V), q = test::random_form(V), v = test::random_form(V),
+                       w = test::random_form(V), z = test::random_form(V);
+            for (Evaluation e : evaluations) {
+                const std::string what = std::to_string(n) + (periodic ? "D periodic " : "D bounded ") + evaluation_name(e);
+                SCOPED_TRACE(what);
+                const auto F = StencilOperator::create({V, V}, V, def(true), "call", {}, with(e));
+                const auto S = StencilOperator::create({V, V}, V, def(false), "statements", {}, with(e));
+                EXPECT_EQ(F->evaluation(), e);
+                EXPECT_FALSE(F->is_linear_in(0));
+                EXPECT_TRUE(F->has_exact_derivative(0) && F->has_exact_derivative(1));
+                expect_same_action(*F, *S, {&u, &q}, what);
+                const auto near = [&](const Form& a, const Form& b, const std::string& of) {
+                    EXPECT_LT(test::diff_max(a, b), 1e-11 * std::max<Real>(1, b.norm_max())) << of;
+                };
+                for (int i = 0; i < 2; ++i) {
+                    const OpPtr DF = F->derivative(i, {&u, &q}), DS = S->derivative(i, {&u, &q});
+                    Form a = V->zeros(), b = V->zeros();
+                    DF->apply(v, a);
+                    DS->apply(v, b);
+                    near(a, b, "derivative");
+                    DF->apply_transpose(w, a);
+                    DS->apply_transpose(w, b);
+                    near(a, b, "transpose");
+                    Mat A = DF->assemble(), B = DS->assemble();
+                    EXPECT_LT(test::mat_diff_norm(A, B), 1e-11);
+                    MatDestroy(&A);
+                    MatDestroy(&B);
+                    for (int j = 0; j < 2; ++j) {
+                        F->apply_second_derivative(i, j, {&u, &q}, v, z, a);
+                        S->apply_second_derivative(i, j, {&u, &q}, v, z, b);
+                        near(a, b, "second derivative");
+                        F->apply_second_derivative_transpose(i, j, {&u, &q}, v, w, a);
+                        S->apply_second_derivative_transpose(i, j, {&u, &q}, v, w, b);
+                        near(a, b, "second derivative, transpose");
+                    }
+                }
+            }
+        }
+}
+
+TEST(StencilOperator, FunctionsFailOnEveryRank)
+{
+    // A function that throws at one point of one rank: the application throws its message there and an error
+    // on the other ranks, and the next application, with a value it takes, works.
+    const auto f = std::make_shared<const CubicRoot>();
+    const auto M = test::make_manifold(2, 6, true);
+    const auto V = M->space(0, Orientation::Straight);
+    for (Evaluation e : evaluations) {
+        SCOPED_TRACE(evaluation_name(e));
+        const auto F = StencilOperator::create({V}, V, [&f](Stencil& s) {
+            s.assign(0, s.call(f, {s.read(0, 0), s.constant(1)})[0]);
+        }, "root", {}, with(e));
+        Form x = test::random_form(V), y = V->zeros();
+        F->apply({&x}, y);
+        const Real before = y.norm_max();
+        PetscInt lo = 0;
+        VecGetOwnershipRange(x.global_vec(), &lo, nullptr);
+        const PetscScalar old = 0.25, bad = 1e7;
+        if (lo == 0) VecSetValue(x.global_vec(), 0, bad, INSERT_VALUES);
+        VecAssemblyBegin(x.global_vec());
+        VecAssemblyEnd(x.global_vec());
+        try {
+            F->apply({&x}, y);
+            ADD_FAILURE() << "no exception";
+        } catch (const Error& err) {
+            const std::string what = err.what();
+            EXPECT_NE(what.find(lo == 0 ? "cubic root: no root wanted here" : "failed on another rank"), std::string::npos)
+                << what;
+        }
+        if (lo == 0) VecSetValue(x.global_vec(), 0, old, INSERT_VALUES);
+        VecAssemblyBegin(x.global_vec());
+        VecAssemblyEnd(x.global_vec());
+        F->apply({&x}, y);
+        EXPECT_GT(before, 0);
+        EXPECT_TRUE(std::isfinite(y.norm_max()));
+    }
+}
+
+TEST(StencilOperator, FunctionsAreNotCalledBeyondWalls)
+{
+    // A function that takes positive arguments only, its values read at the neighbours of each vertex: at the
+    // vertices of a wall the neighbour beyond it is zero, and the function is not called there, whether the
+    // kernel recomputes the values where they are read, buffers them or stores them.
+    const auto f = std::make_shared<const PositiveLogarithm>();
+    for (int n = 1; n <= 3; ++n) {
+        const auto M = test::make_manifold(n, 6, false);
+        const auto V = M->space(0, Orientation::Straight);
+        const auto L = StencilOperator::create({V}, V, [&f](Stencil& s) {
+            s.assign(0, s.call(f, {s.read(0, 0) + 0.25 * s.read(0, 0) * s.read(0, 0)})[0]);
+        }, "logarithm");
+        const auto D = StencilOperator::create({V, V}, V, [n](Stencil& s) {
+            auto y = 0.5 * s.read(0, 0) * s.read(1, 0);
+            for (int a = 0; a < n; ++a) {
+                std::array<int, 3> up{}, down{};
+                up[static_cast<std::size_t>(a)] = 1;
+                down[static_cast<std::size_t>(a)] = -1;
+                y = y + (a + 2.0) * s.read(0, 0, up) - (a + 1.5) * s.read(0, 0, down) * s.read(1, 0);
+            }
+            s.assign(0, y);
+        }, "neighbours");
+        const Form r = test::random_form(V), v = test::random_form(V), w = test::random_form(V);
+        Form x = V->zeros();
+        VecCopy(r.global_vec(), x.global_vec());
+        VecAbs(x.global_vec());
+        VecShift(x.global_vec(), 0.5);
+        const Expr X = Expr::argument(V, "x"), l = (*L)({X}), y = (*D)({l, X});
+        const auto graph = [&](ComposedOptions o) { return ComposedOperator::create(y, {X}, "walls", o); };
+        const auto P = graph(with(Evaluation::PerNode));
+        for (const auto how : {Schedule::Auto, Schedule::Inline, Schedule::Buffer, Schedule::Materialize}) {
+            SCOPED_TRACE(std::to_string(n) + "D, schedule " + std::to_string(static_cast<int>(how)));
+            ComposedOptions o = with(Evaluation::Compiled);
+            o.schedule.emplace_back(l, how);
+            const auto C = graph(o);
+            Form a = V->zeros(), b = V->zeros();
+            const auto near = [&](const std::string& of) {
+                EXPECT_GT(b.norm_max(), 0) << of;
+                EXPECT_LT(test::diff_max(a, b), 1e-12 * std::max<Real>(1, b.norm_max())) << of;
+            };
+            C->apply(x, a);
+            P->apply(x, b);
+            near("values");
+            C->apply_jacobian(x, v, a);
+            P->apply_jacobian(x, v, b);
+            near("Jacobian");
+            C->apply_jacobian_transpose(x, w, a);
+            P->apply_jacobian_transpose(x, w, b);
+            near("transpose of the Jacobian");
+        }
+    }
+}
+
+TEST(StencilOperator, OutputsShareTheCallsOfAFunction)
+{
+    // Three outputs of a graph from the two values of one call: a generated kernel makes the call once per
+    // point, also in a loop nest with a rolling buffer.
+    for (int n = 1; n <= 3; ++n)
+        for (bool periodic : {true, false}) {
+            SCOPED_TRACE(std::to_string(n) + (periodic ? "D periodic" : "D bounded"));
+            const auto f = std::make_shared<const CountedRoot>();
+            const auto M = test::make_manifold(n, 6, periodic);
+            const auto V = M->space(0, Orientation::Straight);
+            const auto value = [&](int which) {
+                return StencilOperator::create({V, V}, V, [&f, which](Stencil& s) {
+                    s.assign(0, s.call(f, {s.read(0, 0), s.read(1, 0)})[static_cast<std::size_t>(which)]);
+                }, "value " + std::to_string(which));
+            };
+            const auto shift = StencilOperator::create({V, V}, V, [](Stencil& s) {
+                s.assign(0, s.read(0, 0, {1, 0, 0}) * s.read(1, 0) - s.read(0, 0, {-1, 0, 0}));
+            }, "neighbours");
+            const Expr u = Expr::argument(V, "u"), q = Expr::argument(V, "q");
+            const Expr r = (*value(0))({u, q}), rq = (*value(1))({u, q}), e = pointwise::exp(q);
+            const Expr nb = (*shift)({e, q});
+            const Form uf = test::random_form(V), qf = test::random_form(V);
+            const auto run = [&](Evaluation ev, Schedule how, std::vector<Form>& y) {
+                ComposedOptions o = with(ev);
+                o.schedule.emplace_back(e, how);
+                const auto G = ComposedOperator::create({r, rq, r * nb}, {u, q}, "shared", o);
+                std::vector<Form*> out;
+                for (int k = 0; k < 3; ++k) y.push_back(V->zeros());
+                for (auto& z : y) out.push_back(&z);
+                f->calls = 0;
+                G->apply({&uf, &qf}, out);
+                return f->calls.load();
+            };
+            std::vector<Form> yp;
+            run(Evaluation::PerNode, Schedule::Auto, yp);
+            for (const auto how : {Schedule::Auto, Schedule::Buffer}) {
+                std::vector<Form> yc;
+                const PetscInt64 calls = run(Evaluation::Compiled, how, yc);
+                EXPECT_EQ(calls, static_cast<PetscInt64>(V->local_size()));
+                for (std::size_t k = 0; k < 3; ++k)
+                    EXPECT_LT(test::diff_max(yc[k], yp[k]), 1e-12 * std::max<Real>(1, yp[k].norm_max())) << k;
+            }
+        }
+}
+
+TEST(StencilOperator, DomainsOfDefinitionKeepDerivativesExact)
+{
+    // where_defined(): the value inside the domain, NaN outside, and an exact derivative where the same
+    // select() would make the input piecewise. A function that says it is piecewise makes its inputs so.
+    const auto M = test::make_manifold(1, 6, true);
+    const auto V = M->space(0, Orientation::Straight);
+    for (Evaluation e : evaluations) {
+        SCOPED_TRACE(evaluation_name(e));
+        const auto S = StencilOperator::create({V}, V, [](Stencil& s) {
+            const auto x = s.read(0, 0);
+            s.assign(0, stencil_math::where_defined(x, stencil_math::sqrt(x + 1.0)));
+        }, "root", {}, with(e));
+        EXPECT_TRUE(S->has_exact_derivative(0));
+        Form x = positive(V), y = V->zeros(), v = test::random_form(V), d = V->zeros();
+        S->apply({&x}, y);
+        VecPointwiseMult(y.global_vec(), y.global_vec(), y.global_vec());
+        VecShift(y.global_vec(), -1);
+        EXPECT_LT(test::diff_max(y, x), 1e-13);
+        S->derivative(0, {&x})->apply(v, d);
+        EXPECT_TRUE(std::isfinite(d.norm_max()));
+        x.fill(-0.5);
+        S->apply({&x}, y);
+        PetscScalar sum = 0;
+        VecSum(y.global_vec(), &sum);
+        EXPECT_TRUE(std::isnan(PetscRealPart(sum)));
+    }
+}
+
 TEST(StencilOperator, Refusals)
 {
     const auto M = test::make_manifold(2, 4, false);
@@ -336,6 +658,10 @@ TEST(StencilOperator, Refusals)
     EXPECT_THROW((void)make([](Stencil& s) { s.assign(1, s.read(0, 0, {5, 0, 0})); }), TypeError);
     EXPECT_THROW((void)make([](Stencil& s) { s.assign(1, s.coefficient(0, 0)); }), TypeError);
     EXPECT_THROW((void)make([](Stencil& s) { s.assign(1, StencilValue()); }), TypeError);
+    EXPECT_THROW((void)make([](Stencil& s) { s.assign(1, s.call(nullptr, {s.read(0, 0)})[0]); }), TypeError);
+    EXPECT_THROW((void)make([](Stencil& s) { // two arguments
+                     s.assign(1, s.call(std::make_shared<CubicRoot>(), {s.read(0, 0)})[0]);
+                 }), TypeError);
     // Inputs on another mesh; a missing definition.
     EXPECT_THROW((void)StencilOperator::create({M2->space(0, Orientation::Straight)}, W, d0, "bad", {}, opts),
                  TypeError);

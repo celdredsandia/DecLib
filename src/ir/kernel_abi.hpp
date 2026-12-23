@@ -58,6 +58,16 @@ struct DeclibTable {
     int periodic;
 };
 
+// A function of the program that kernels call at a point (ir::HostCalls):
+// `mode` is an ir::CallMode, x its arguments and y its values. The functions
+// of a program are the array that `v` of one more entry after its tables
+// points to, so that the arguments of the kernels of every other program
+// (and with them their cached code) are the same with and without functions.
+struct DeclibFunction {
+    void (*f)(const void* context, int mode, const Scalar* x, Scalar* y);
+    const void* context;
+};
+
 struct DeclibArgs {
     const DeclibIn* in;    // by field of the program (unread fields: null pointers)
     const DeclibOut* out;  // by output slot of the kernel (the fields it writes, in order)

@@ -786,6 +786,48 @@ The structure (``is_linear_in``, ``is_affine``, ``depends_on``, piecewise
 inputs) comes from a degree analysis of the statements, made once at
 ``create()`` on a throwaway graph.
 
+Calls of point functions
+------------------------
+
+``Stencil::call()`` puts code that is not statements into them
+(:cpp:class:`declib::PointFunction`). In the program a call is one
+``Op::Call`` node (its arguments an ``Op::Pack``, its ``CallSpec`` the
+function and a ``CallMode``) and one ``Op::Entry`` per value of it that is
+used. The modes are what the derivatives need: ``Value``, ``Derivative``
+(:math:`f'(x) v`), ``Jacobian``, ``Second`` (:math:`f''(x)[v, w]`) and
+``Hessian`` (:math:`f''(x)[v, e_i]` for every input). The tangent of a
+``Value`` is a ``Derivative`` and its adjoint multiplies by a ``Jacobian``;
+the tangent and adjoint of a ``Derivative`` add ``Second`` and ``Hessian``.
+A derivative of a ``Second`` or a ``Hessian`` throws, since the functions
+give no third derivatives.
+
+A generated kernel gets the functions as an array of ``DeclibFunction``
+(a plain function pointer with its context), in one more entry behind the
+tables of ``DeclibArgs``. The arguments of the kernels of all other
+programs, and with them their cached code, are therefore the same as
+without functions. ``ir::HostCalls`` (``src/ir/host_calls.hpp``) owns the
+array. Its entry points catch what a function throws, write NaN and keep
+the first message; ``check()`` after the launch throws it on every rank,
+with an ``MPI_Allreduce`` that only programs with functions make. Groups
+that call functions get kernels on host backends only. In the cost model
+(`Groups`_) a call counts as 200 operations, so its values are stored
+rather than computed twice.
+
+Values beyond a wall read as zero. The generated code computes most of them
+anyway and discards the result, since that costs less than a branch. A call
+is an exception: zeros may be outside the function's domain of definition,
+so the call is made only where one of its uses is inside the domain. The
+host evaluator makes no such calls either.
+
+The statements of a kernel normally run in one loop each. Statements of one
+stratum that use values of the same call run in one loop together, so that
+the function is called once per point, whatever the number of outputs (the
+entries of a Jacobian block, the pressure and the temperature of one state).
+
+``stencil_math::where_defined()`` is a select whose other branch is the
+constant NaN. The analysis of the derivatives does not count such a select
+as a branch.
+
 Testing a lowering
 ------------------
 

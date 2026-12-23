@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <functional>
+#include <map>
 #include <memory>
 #include <set>
 
@@ -16,6 +17,7 @@
 #include "detail/petsc.hpp"
 #include "forms/boundary_writer.hpp"
 #include "ir/group.hpp"
+#include "ir/host_calls.hpp"
 #include "operators/composed_impl.hpp"
 #include "operators/pointwise_functions.hpp"
 
@@ -115,6 +117,8 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
     const auto& nodes = p.nodes();
     const auto& accesses = p.accesses();
     std::vector<Scalar> val(nodes.size(), 0);
+    const HostCalls calls(p);
+    std::map<Ref, std::vector<Scalar>> call_values;
     // The run-time scalars, those of reductions written as their steps compute them.
     std::vector<Scalar> scalars = p.scalars();
     for (const auto& s : p.steps()) {
@@ -283,6 +287,22 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                         if (m[q] != Scalar(0)) v += m[q] * eval(pk.list[q]);
                     break;
                 }
+                case Op::Call: {
+                    // Not a scalar: the values its Entry nodes read.
+                    const CallSpec& c = p.calls()[static_cast<std::size_t>(n.index)];
+                    const Node& pk = nodes[static_cast<std::size_t>(n.a)];
+                    std::vector<Scalar> x;
+                    for (int q = 0; q < pk.count; ++q) x.push_back(eval(pk.list[q]));
+                    auto& y = call_values[r];
+                    y.resize(static_cast<std::size_t>(
+                        call_shape(*p.functions()[static_cast<std::size_t>(c.function)], c.mode).values));
+                    calls.call(c.function, c.mode, x.data(), y.data());
+                    break;
+                }
+                case Op::Entry:
+                    eval(n.a);
+                    v = call_values.at(n.a)[static_cast<std::size_t>(n.index)];
+                    break;
                 }
                 stamp[ur] = point;
                 val[ur] = v;
@@ -425,6 +445,7 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
             readers[f].close();
             ext_readers[f].close();
         }
+    if (!outputs.empty()) calls.check(PetscObjectComm(reinterpret_cast<PetscObject>(outputs.front()->space().dm())));
     for (std::size_t o = 0; o < outputs.size(); ++o)
         copy_output(*form[static_cast<std::size_t>(p.outputs()[o])], *outputs[o]);
 }

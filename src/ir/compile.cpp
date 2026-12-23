@@ -597,6 +597,7 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
             stag::detail::fold_outside(fields[static_cast<std::size_t>(outs[o].first)].dm, dvec[o]);
         finish_data_part(fields[static_cast<std::size_t>(outs[o].first)], *outs[o].second, input_of);
     }
+    calls.check(comm);
 }
 
 void CompiledProgram::reduce(int s, const std::vector<std::pair<int, const Form*>>& inputs) const
@@ -980,6 +981,8 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
             memory->push_back(v);
             cp->tables.push_back(DeclibTable{v.data(), t.count, t.width, t.periodic ? 1 : 0});
         }
+        if (!cp->calls.empty()) // DeclibFunction
+            cp->tables.push_back(DeclibTable{reinterpret_cast<const Scalar*>(cp->calls.table()), 0, 0, 0});
         cp->table_memory = memory;
     }
     // Ghosted copies of the coefficients given as global vectors.

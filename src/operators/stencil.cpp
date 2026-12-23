@@ -3,8 +3,10 @@
 #include <petscdmstag.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -128,6 +130,11 @@ StencilValue select(const StencilValue& condition, const StencilValue& a, const 
     (void)common(condition, a);
     return st->wrap(st->builder().program().select(condition.ref(), a.ref(), b.ref()));
 }
+StencilValue where_defined(const StencilValue& condition, const StencilValue& a)
+{
+    Stencil* st = common(condition, a);
+    return select(condition, a, st->constant(std::numeric_limits<Real>::quiet_NaN()));
+}
 
 } // namespace stencil_math
 
@@ -233,6 +240,23 @@ StencilValue Stencil::coefficient(int k, unsigned stratum, std::array<int, 3> of
 }
 
 StencilValue Stencil::constant(Scalar c) { return wrap(b_.program().constant(c)); }
+
+std::vector<StencilValue> Stencil::call(const std::shared_ptr<const PointFunction>& f,
+                                        const std::vector<StencilValue>& args)
+{
+    if (!f) throw TypeError("Stencil: a call of no function");
+    if (static_cast<int>(args.size()) != f->num_inputs())
+        throw TypeError("Stencil: " + f->name() + " takes " + std::to_string(f->num_inputs()) + " values, not " +
+                        std::to_string(args.size()));
+    std::vector<ir::Ref> x;
+    for (const auto& a : args) {
+        check(a, "an argument of a function");
+        x.push_back(a.ref());
+    }
+    std::vector<StencilValue> y;
+    for (ir::Ref r : b_.program().call(f, ir::CallMode::Value, x)) y.push_back(wrap(r));
+    return y;
+}
 
 void Stencil::check(const StencilValue& v, const char* what) const
 {
@@ -477,6 +501,8 @@ public:
                 if (x >= 0) d = join(d, (*this)(x));
             break;
         }
+        case ir::Op::Call:
+        case ir::Op::Entry: d = function_of({(*this)(n.a)}); break;
         }
         memo_[r] = d;
         return d;
@@ -507,7 +533,15 @@ bool piecewise_in(const ir::Program& p, const std::vector<ir::Ref>& roots, const
         if (r < 0 || seen[static_cast<std::size_t>(r)]) continue;
         seen[static_cast<std::size_t>(r)] = 1;
         const ir::Node& n = p.node(r);
-        if (n.op == ir::Op::Select && dep(static_cast<ir::Ref>(n.index))) return true;
+        // A select with an undefined (NaN) branch is a domain of definition (stencil_math::where_defined()), not a branch.
+        const auto undefined = [&](ir::Ref x) {
+            return p.node(x).op == ir::Op::Constant && std::isnan(PetscRealPart(p.node(x).value));
+        };
+        if (n.op == ir::Op::Select && !undefined(n.a) && !undefined(n.b) && dep(static_cast<ir::Ref>(n.index)))
+            return true;
+        if (n.op == ir::Op::Call && dep(n.a) &&
+            p.functions()[static_cast<std::size_t>(p.calls()[static_cast<std::size_t>(n.index)].function)]->piecewise())
+            return true;
         if (n.op == ir::Op::Function) {
             const auto f = static_cast<PointwiseFunction>(n.index);
             if ((f == PointwiseFunction::Abs || f == PointwiseFunction::Sign || f == PointwiseFunction::Step) &&
