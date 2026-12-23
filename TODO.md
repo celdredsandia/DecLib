@@ -1043,9 +1043,14 @@ Other interior product items:
 - Bound-preserving limiters (done: `FaceBound::Positive`, `MixingRatio`
   with `RatioBounds::Local`, `Global`, `Relaxed`, and the fourth-order
   product correction of velocity orders 4 and 6 limited through the face's
-  effective value). Left: a bar-state version (Kuzmin's
-  monolithic convex limiting) paired with a graph viscosity would allow the
-  full upwind CFL number instead of 1/((1 + c) kappa) of it. The limiter
+  effective value). `plans/TODO-local-bounds-limiting.md` (a plan, awaiting
+  review) adds what is left for local bounds: plain densities, 0-forms,
+  wider neighbourhoods, smooth extrema, a flux-sum limiter that takes the
+  time step, cut cells and the TRiSK operators. Its section C.2 shows that
+  the limiter here already is Kuzmin's monolithic convex limiting with the
+  upwind flux, so a bar-state version would not allow the full upwind CFL
+  number instead of 1/((1 + c) kappa) of it; a limiter that knows the time
+  step does (the plan's section G). The limiter
   derivative (and that of a smooth switch with a limiter) is left out of the
   Jacobians. Mixing ratios of forms hosted on the dual complex of an open
   grid (cut cells) are not supported.
