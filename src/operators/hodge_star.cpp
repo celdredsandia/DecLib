@@ -1022,8 +1022,9 @@ bool HodgeStar::lower(ir::NodeBuilder& b) const
     // discrete geometric and metric-averaged stars: the rows of their
     // matrix, with the weights that vary from cell to cell as hoisted
     // coefficient fields, and the wall columns that read natural data read
-    // unguarded. Krylov inverses, collocation and cross-paired stars stay
-    // opaque.
+    // unguarded. The collocation stars are chains of statements
+    // (kernel_chain()); Krylov inverses and the Galerkin cross-paired stars,
+    // which end in a solve, stay opaque.
     if (cross_mode_ || inverse_) return false;
     if (high_) return high_->lower(b, name());
     if (galerkin_ || galerkin_mf_) {
@@ -1044,6 +1045,13 @@ bool HodgeStar::lower(ir::NodeBuilder& b) const
     }
     if (!stencil_ || collocation_) return false;
     return ir::lower_stencil(b, *stencil_, "measure ratio of " + name());
+}
+
+std::shared_ptr<const ComposedOperator> HodgeStar::kernel_chain(bool transpose) const
+{
+    if (inverse_ || options_.scheme != HodgeScheme::Collocation) return nullptr;
+    if (cross_mode_ == 1 || cross_mode_ == 3) return cross_x_inv_->kernel_chain(transpose);
+    return !cross_mode_ && collocation_ ? collocation_->kernel_chain(transpose) : nullptr;
 }
 
 std::string HodgeStar::name() const

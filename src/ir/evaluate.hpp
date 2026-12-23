@@ -28,6 +28,10 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
 // finish_data_part() gives the ghost copies the owners' values.
 stag::detail::Box outside_box(const Field& out);
 
+// Whether the data part that the statements of `out` write is kept: always,
+// or when a field of its triggers carries natural boundary data (DataWrite).
+bool keeps_data_part(const Field& out, const std::function<const Form*(int)>& form_of);
+
 // After the outside statements of the step that writes `out` have written
 // the cells outside the domain of y's ghosted local vector: records the
 // data part as its DataWrite says (gather form: as written; faces: ghost

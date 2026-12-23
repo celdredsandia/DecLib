@@ -8,6 +8,8 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/operators/linear_operator.hpp"
 #include "detail/petsc.hpp"
+#include "ir/builder.hpp"
+#include "ir/matrix.hpp"
 #include "stag/cross_pairing.hpp"
 
 namespace declib::detail {
@@ -42,6 +44,17 @@ public:
         return std::string(transpose_ ? "crossT" : "cross") + std::to_string(p_ + 1) + "_" + std::to_string(k_);
     }
 
+    // The rows of the matrix, when they reach no further than the ghost layers.
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (!rows_tried_) {
+            rows_tried_ = true;
+            rows_ = ir::MatrixStencil::create(mat_, range_->dm(), domain_->dm(), domain_->manifold().dimension(),
+                                              "weights of " + name());
+        }
+        return rows_ && rows_->lower(b);
+    }
+
 private:
     Mat build(MatType type, GalerkinBoundary* boundary) const
     {
@@ -53,6 +66,8 @@ private:
     int k_, p_;
     bool transpose_;
     Mat mat_ = nullptr;
+    mutable bool rows_tried_ = false;
+    mutable std::shared_ptr<const ir::MatrixStencil> rows_; // lower()
 };
 
 } // namespace declib::detail

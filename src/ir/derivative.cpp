@@ -533,6 +533,8 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         std::function<void(Ref)> walk = [&](Ref x) {
             if (!seen.insert(x).second) return;
             const Node& n = p.node(x);
+            if (n.op == Op::Guard && (p.guards()[static_cast<std::size_t>(n.index)].axes & guard_ghosted))
+                throw Error("ir: a statement whose reads are cut off at the ghosted box has no gather-form adjoint");
             if (n.op == Op::Read) {
                 const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
                 if (a.field == wrt) reads.insert(a);
@@ -788,7 +790,8 @@ bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::
                     const std::size_t ua = static_cast<std::size_t>(ax);
                     const int off = a.offset[ua];
                     int need = std::abs(off);
-                    if (!per[ua] && !((guarded >> ax) & 1u)) {
+                    if (guarded & guard_ghosted) need = 0; // the guard cuts the read off at the ghosted box
+                    else if (!per[ua] && !((guarded >> ax) & 1u)) {
                         const int top = (st.stratum >> ax) & 1u ? 1 : 0;
                         need = std::max({need, -off, off - top + 1});
                     }

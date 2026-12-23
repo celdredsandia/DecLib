@@ -372,6 +372,8 @@ private:
     // too: sum the copies and give each the sum (stag::detail::fold_outside());
     // no derived corners. Without `fold`, every copy already holds its sum.
     void mark_covector_data(bool fold = true);
+    // For a writer of every owned value: no data, the (stale) ghosted local vector zeroed.
+    Vec cleared_local();
 
     SpacePtr space_;
     Vec global_ = nullptr;

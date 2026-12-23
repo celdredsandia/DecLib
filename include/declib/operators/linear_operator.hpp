@@ -19,6 +19,7 @@
 
 namespace declib {
 
+class ComposedOperator;
 class LinearOperator;
 class Expr;
 
@@ -293,6 +294,13 @@ public:
     // values, natural boundary data). False by default; the transpose node
     // then tries the gather form.
     [[nodiscard]] virtual bool lower_transpose(ir::NodeBuilder& b) const;
+    // The operator (with `transpose` its transpose) as a graph of its own
+    // whose nodes all have statements, for an operator that is a chain of
+    // stencils with a ghost exchange between them (the collocation Hodge
+    // stars and their Chebyshev sweeps) and so has none of its own: compiled
+    // graphs run the kernels of that graph in place of the operator. Null
+    // when it has none; by default that of the operator forwarded() names.
+    [[nodiscard]] virtual std::shared_ptr<const ComposedOperator> kernel_chain(bool transpose) const;
     /// @endcond
 
 protected:

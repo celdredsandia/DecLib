@@ -4,6 +4,7 @@
 // periodic and bounded axes.
 #pragma once
 
+#include <array>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -28,6 +29,33 @@ namespace declib::detail {
 // order 6). Materials of every kind are accepted (a tensor whose reading
 // does not apply throws in material_proxy()).
 void check_collocation(DM dm, const Geometry& geometry, int order);
+
+// The one-dimensional operators of an axis, in wall units: S (edge
+// integrals to the values at the points), S~ (dual edge integrals to the
+// values at the vertices), the interpolations between vertices and points,
+// the norms and the Chebyshev iteration for S~. On a bounded axis the
+// points are the low wall, the N cell centres and the high wall (point j
+// sits at the extended cell j - 1); on a periodic axis the N cell centres.
+struct CollocationAxis {
+    using Rows = std::vector<std::vector<std::pair<int, Real>>>;
+    int N = 1;
+    bool periodic = true;
+    Real h = 1;
+    int np = 1; // points
+    int nv = 1; // vertices
+    std::vector<Real> xp, xv;
+    std::vector<Real> hc, hn;
+    Rows S;   // per point: (edge, weight)
+    Rows St;  // per vertex: (vertex, weight)
+    Rows Ixc; // per point: (vertex, weight)
+    Rows Icx; // per vertex: (point, weight)
+    Real lo = 1, hi = 1;
+    int terms = 0;
+    Real ilo = 1, ihi = 1; // the Chebyshev iteration for S_int (the rows of S at the cell centres)
+    int iterms = 0;
+    [[nodiscard]] int point_cell(int j) const { return periodic ? j : j - 1; }
+    [[nodiscard]] bool wall(int j) const { return !periodic && (j == 0 || j == np - 1); }
+};
 
 // The pieces of the collocation star between primal k-forms (dofs in the
 // layout of `xdm`) and the dual (n-k)-forms on the dual cells of the same
@@ -171,6 +199,22 @@ public:
     // on the dual side) into d (a global vector).
     void row_signs(Vec d) const;
     [[nodiscard]] Complex side() const noexcept { return side_; }
+
+    // What the generated kernels are written from
+    // (src/operators/collocation_chain.hpp): the one-dimensional operators
+    // of each axis, the strata A of k-cells in the order of the components
+    // of kappa, the fiber components, the metric stencil, and whether T
+    // couples the components.
+    [[nodiscard]] const std::array<CollocationAxis, 3>& axes() const noexcept;
+    [[nodiscard]] const std::vector<unsigned>& strata() const noexcept;
+    [[nodiscard]] int components() const noexcept;
+    [[nodiscard]] MetricStencil stencil() const noexcept;
+    [[nodiscard]] bool cross() const noexcept;
+    // kappa (kappa~ on the dual side; kappa_r for Split with cross terms,
+    // whose s goes to `s`) at the points given by their strata and three
+    // point or vertex numbers each.
+    void point_metric(const std::vector<unsigned>& strata, const std::vector<int>& points, std::vector<Real>& kappa,
+                      std::vector<Real>& s) const;
 
     struct Impl;
 

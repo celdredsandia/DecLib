@@ -797,3 +797,21 @@ All 41 operator rows of `benchmarks/derivative_benchmark` were timed on
 - **Block assembly no longer lags.** The generated Jacobian assembly of
   the block WENO5-Z interior product takes 161 ms against 179 ms node by
   node (5c measured 1.25 times slower).
+
+## Collocation stars as chains of kernels (step 7c)
+
+`results-step7c.txt`: the collocation stars of order 4 on 1-forms, their
+sparse matrices against the chain of generated kernels that a compiled
+graph runs (one thread).
+
+- **The chain wins on periodic grids and in 2D.** The Mass star on a
+  uniform grid takes a third to a fifth of the time; the mapped and the
+  cross-paired stars take 0.6 to 1.1 times that of their matrices.
+- **In 3D with walls the matrices win**, by 1.2 to 2.6 times on 32^3 and
+  64^3 cells. On host backends they stay the default there
+  (`-declib_chains`), and step 8 cannot delete them before the wall rows
+  are faster.
+- **Compiling is the larger cost.** A cold first call takes 1 to 6 s on
+  periodic 2D grids and up to 45 s for the cross-paired star in 3D with
+  walls. Numbers that depend on the grid (powers of h, a constant metric)
+  are run-time scalars, so another resolution reuses the kernels.

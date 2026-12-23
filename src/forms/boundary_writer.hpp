@@ -19,6 +19,10 @@ struct FormBoundaryWriter {
     // outside the domain its full value (the gather-form adjoints of
     // generated kernels): nothing to sum.
     static void mark_gathered(Form& f) { f.mark_covector_data(false); }
+    // As Form::clear_data(), for a writer that then writes all owned values:
+    // the ghosted local vector, zero, its owned and ghost values refreshed
+    // by the next Form::local_vec() after the global vector has changed.
+    static Vec cleared(Form& f) { return f.cleared_local(); }
 };
 
 } // namespace declib::detail

@@ -35,7 +35,8 @@ namespace declib::detail {
 namespace {
 
 using stag::AxisGrid;
-using Rows = std::vector<std::vector<std::pair<int, Real>>>;
+using Axis = CollocationAxis;
+using Rows = Axis::Rows;
 
 // The reference axes of a rectilinear or structured mapped geometry, and
 // the map when there is one.
@@ -60,32 +61,6 @@ Reference reference_of(const Geometry& geometry)
 }
 
 int wrapped(int i, int N) { return ((i % N) + N) % N; }
-
-// The one-dimensional operators of an axis, in wall units: S (edge
-// integrals to the values at the points), S~ (dual edge integrals to the
-// values at the vertices), the interpolations between vertices and points,
-// the norms and the Chebyshev iteration for S~. On a bounded axis the
-// points are the low wall, the N cell centres and the high wall (point j
-// sits at the extended cell j - 1); on a periodic axis the N cell centres.
-struct Axis {
-    int N = 1;
-    bool periodic = true;
-    Real h = 1;
-    int np = 1; // points
-    int nv = 1; // vertices
-    std::vector<Real> xp, xv;
-    std::vector<Real> hc, hn;
-    Rows S;   // per point: (edge, weight)
-    Rows St;  // per vertex: (vertex, weight)
-    Rows Ixc; // per point: (vertex, weight)
-    Rows Icx; // per vertex: (point, weight)
-    Real lo = 1, hi = 1;
-    int terms = 0;
-    Real ilo = 1, ihi = 1; // the Chebyshev iteration for S_int (the rows of S at the cell centres)
-    int iterms = 0;
-    [[nodiscard]] int point_cell(int j) const { return periodic ? j : j - 1; }
-    [[nodiscard]] bool wall(int j) const { return !periodic && (j == 0 || j == np - 1); }
-};
 
 Rows band_rows(const CollocationBand& b, int nr, int nc)
 {
@@ -479,6 +454,149 @@ void chebyshev(Mat S, Vec v, Real lo, Real hi, int terms, bool transpose)
     VecDestroy(&t);
 }
 
+// The metric at points of the construction (CollocationOperators): the
+// matrix kappa of every point, and the split s of its diagonal.
+struct PointMetric {
+    const Geometry* geometry = nullptr;
+    const Material* material = nullptr;
+    GalerkinProxy proxy = GalerkinProxy::None;
+    MetricStencil stencil = MetricStencil::Averaged;
+    int n = 1, k = 0;
+    std::array<Axis, 3> ax;
+    std::vector<unsigned> masks; // the strata of k-cells, the components of kappa
+    bool dual = false;           // kappa~ = kappa^{-1}
+    bool cross = false;          // the components couple
+
+    // kappa (masks x masks, row-major) at the points `pq` (three numbers
+    // each, point or vertex numbers) of the strata `pstrata`; for Split
+    // with cross terms `sdiag` holds s and kappa is kappa_r.
+    void at(const std::vector<unsigned>& pstrata, const std::vector<int>& pq, std::vector<Real>& kappa,
+            std::vector<Real>& sdiag) const;
+};
+
+void PointMetric::at(const std::vector<unsigned>& pstrata, const std::vector<int>& pq, std::vector<Real>& kappa,
+                     std::vector<Real>& sdiag) const
+{
+    const Reference ref = reference_of(*geometry);
+    const int m = static_cast<int>(masks.size());
+    const auto um = static_cast<std::size_t>(m), un = static_cast<std::size_t>(n);
+    const bool tensor = material && material->is_tensor();
+    const bool full = tensor && material->is_full_tensor();
+    const bool pwc = material && material->is_piecewise_constant();
+    // kappa at the points: sqrt(g) times the k-th compound of g^{-1}, with the material inside.
+    const std::size_t np = pstrata.size();
+    std::vector<Real> xi(np * un), J(np * un * un, 0);
+    for (std::size_t p = 0; p < np; ++p)
+        for (int a = 0; a < n; ++a) {
+            const Axis& g = ax[static_cast<std::size_t>(a)];
+            const auto qa = static_cast<std::size_t>(pq[p * 3 + static_cast<std::size_t>(a)]);
+            xi[p * un + static_cast<std::size_t>(a)] = ((pstrata[p] >> a) & 1u) ? g.xp[qa] : g.xv[qa];
+        }
+    if (ref.mapped) {
+        if (np) stag::grid_jacobian(*ref.mapped, xi, J);
+    } else {
+        for (std::size_t p = 0; p < np; ++p)
+            for (std::size_t a = 0; a < un; ++a) J[p * un * un + a * un + a] = 1;
+    }
+    // The material at the points (n x n matrix, or the scalar in its first
+    // entry): a smooth coefficient at the point; a piecewise-constant one as
+    // the mean of the primal n-cells that meet there.
+    const std::size_t nmat = un * un;
+    std::vector<Real> wmat;
+    if (material) {
+        wmat.assign(np * nmat, 0);
+        std::vector<Real> pts, x;
+        std::vector<std::size_t> first(np + 1, 0);
+        for (std::size_t p = 0; p < np; ++p) {
+            if (!pwc) {
+                for (std::size_t a = 0; a < un; ++a) pts.push_back(xi[p * un + a]);
+                first[p + 1] = first[p] + 1;
+                continue;
+            }
+            std::vector<std::vector<int>> cells(un);
+            for (int a = 0; a < n; ++a) {
+                const Axis& g = ax[static_cast<std::size_t>(a)];
+                const int q = pq[p * 3 + static_cast<std::size_t>(a)];
+                auto& c = cells[static_cast<std::size_t>(a)];
+                if ((pstrata[p] >> a) & 1u) { // a point of S: a cell centre or a wall
+                    c.push_back(g.wall(q) ? (q == 0 ? 0 : g.N - 1) : g.point_cell(q));
+                } else if (g.periodic) {
+                    c = {wrapped(q - 1, g.N), q};
+                } else {
+                    if (q > 0) c.push_back(q - 1);
+                    if (q < g.N) c.push_back(q);
+                }
+            }
+            std::size_t total = 1;
+            for (const auto& c : cells) total *= c.size();
+            for (std::size_t s = 0; s < total; ++s) {
+                std::size_t r = s;
+                for (int a = 0; a < n; ++a) {
+                    const auto& c = cells[static_cast<std::size_t>(a)];
+                    pts.push_back(ref.axes[static_cast<std::size_t>(a)].centre(c[r % c.size()]));
+                    r /= c.size();
+                }
+            }
+            first[p + 1] = first[p] + total;
+        }
+        x.assign(pts.size(), 0);
+        if (ref.mapped) {
+            if (!pts.empty()) ref.mapped->map(pts, x);
+        } else {
+            x = pts;
+        }
+        std::vector<Real> K(nmat);
+        const bool frame = ref.mapped && geometry->is_orthogonal() && n > 1 && tensor && !full;
+        for (std::size_t p = 0; p < np; ++p) {
+            Real* wp = &wmat[p * nmat];
+            for (std::size_t s = first[p]; s < first[p + 1]; ++s) {
+                material->matrix_at(std::span<const Real>(&x[s * un], un), K);
+                for (std::size_t e = 0; e < nmat; ++e) wp[e] += K[e];
+            }
+            const auto cnt = static_cast<Real>(first[p + 1] - first[p]);
+            for (std::size_t e = 0; e < nmat; ++e) wp[e] /= cnt;
+            // On an orthogonal map the components of a diagonal tensor act along the grid lines.
+            if (frame) stag::detail::rotate_to_grid_frame(&J[p * nmat], n, wp);
+        }
+    }
+    kappa.assign(np * um * um, 0);
+    for (std::size_t p = 0; p < np; ++p) {
+        const Real* Jp = &J[p * un * un];
+        const Real* wp = material ? &wmat[p * nmat] : nullptr;
+        for (int a = 0; a < m; ++a)
+            for (int b = 0; b < m; ++b)
+                kappa[(p * um + static_cast<std::size_t>(a)) * um + static_cast<std::size_t>(b)] =
+                    metric_kappa(Jp, n, wp, tensor, proxy, masks[static_cast<std::size_t>(a)],
+                                 masks[static_cast<std::size_t>(b)]);
+    }
+    // The dual side: kappa~ = kappa^{-1} at each point.
+    if (dual)
+        for (std::size_t p = 0; p < np; ++p) {
+            Real* kp = &kappa[p * um * um];
+            Real inv[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+            if (!stag::detail::inverse_jacobian(kp, m, inv, false))
+                throw Error("HodgeStar: the metric of the collocation star is singular at a point");
+            std::copy(inv, inv + m * m, kp);
+        }
+    // Split: the diagonal part s_A / m at each component's own point, and
+    // the rest kappa_r = kappa - diag(s)/m collocated.
+    sdiag.clear();
+    if (stencil == MetricStencil::Split && cross) {
+        sdiag.assign(np * um, 0);
+        for (std::size_t p = 0; p < np; ++p) {
+            Real* kp = &kappa[p * um * um];
+            Real inv[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+            if (!stag::detail::inverse_jacobian(kp, m, inv, false))
+                throw Error("HodgeStar: the metric of the collocation star is singular at a point");
+            for (int a = 0; a < m; ++a) {
+                const Real sa = 1 / inv[a * m + a];
+                sdiag[p * um + static_cast<std::size_t>(a)] = sa;
+                kp[a * m + a] -= sa / static_cast<Real>(m);
+            }
+        }
+    }
+}
+
 } // namespace
 
 void check_collocation(DM dm, const Geometry& geometry, int order)
@@ -526,6 +644,7 @@ struct CollocationOperators::Impl {
     std::array<Axis, 3> ax;
     std::vector<unsigned> masks;
     std::unique_ptr<PointIndex> E;
+    PointMetric metric; // the metric at any point, for the generated kernels (point_metric())
     Mat G = nullptr;  // points <- cochains
     Mat T = nullptr;  // the point stencil
     Mat HT = nullptr; // H T (the mass matrix is G^T (H T) G, applied factored)
@@ -603,7 +722,6 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
     const bool full = tensor && material->is_full_tensor();
     const bool averaged = stencil == MetricStencil::Averaged;
     const bool cross = k > 0 && k < n && (!averaged || (ref.mapped && !geometry.is_orthogonal()) || full);
-    const bool pwc = material && material->is_piecewise_constant();
     // The pieces each part needs: the metric (kappa, T) for the mass matrix
     // and the forward star; the cross pairing reads G and the norms only.
     const bool need_mass = parts == MassOnly || (parts & Mass);
@@ -617,7 +735,6 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
     const auto& masks = I.masks;
     const int m = static_cast<int>(masks.size());
     const auto um = static_cast<std::size_t>(m);
-    const auto un = static_cast<std::size_t>(n);
     I.E = std::make_unique<PointIndex>(xdm, n, ncomp, masks, ax);
     const PointIndex& E = *I.E;
     MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(xdm));
@@ -674,117 +791,19 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
         });
 
     // kappa at the points: sqrt(g) times the k-th compound of g^{-1}, with the material inside.
-    const std::size_t np = need_metric ? pstrata.size() : 0;
-    std::vector<Real> xi(np * un), J(np * un * un, 0);
-    for (std::size_t p = 0; p < np; ++p)
-        for (int a = 0; a < n; ++a) {
-            const Axis& g = ax[static_cast<std::size_t>(a)];
-            const auto qa = static_cast<std::size_t>(pq[p * 3 + static_cast<std::size_t>(a)]);
-            xi[p * un + static_cast<std::size_t>(a)] = ((pstrata[p] >> a) & 1u) ? g.xp[qa] : g.xv[qa];
-        }
-    if (ref.mapped) {
-        if (np) stag::grid_jacobian(*ref.mapped, xi, J);
-    } else {
-        for (std::size_t p = 0; p < np; ++p)
-            for (std::size_t a = 0; a < un; ++a) J[p * un * un + a * un + a] = 1;
-    }
-    // The material at the points (n x n matrix, or the scalar in its first
-    // entry): a smooth coefficient at the point; a piecewise-constant one as
-    // the mean of the primal n-cells that meet there.
-    const std::size_t nmat = un * un;
-    std::vector<Real> wmat;
-    if (material) {
-        wmat.assign(np * nmat, 0);
-        std::vector<Real> pts, x;
-        std::vector<std::size_t> first(np + 1, 0);
-        for (std::size_t p = 0; p < np; ++p) {
-            if (!pwc) {
-                for (std::size_t a = 0; a < un; ++a) pts.push_back(xi[p * un + a]);
-                first[p + 1] = first[p] + 1;
-                continue;
-            }
-            std::vector<std::vector<int>> cells(un);
-            for (int a = 0; a < n; ++a) {
-                const Axis& g = ax[static_cast<std::size_t>(a)];
-                const int q = pq[p * 3 + static_cast<std::size_t>(a)];
-                auto& c = cells[static_cast<std::size_t>(a)];
-                if ((pstrata[p] >> a) & 1u) { // a point of S: a cell centre or a wall
-                    c.push_back(g.wall(q) ? (q == 0 ? 0 : g.N - 1) : g.point_cell(q));
-                } else if (g.periodic) {
-                    c = {wrapped(q - 1, g.N), q};
-                } else {
-                    if (q > 0) c.push_back(q - 1);
-                    if (q < g.N) c.push_back(q);
-                }
-            }
-            std::size_t total = 1;
-            for (const auto& c : cells) total *= c.size();
-            for (std::size_t s = 0; s < total; ++s) {
-                std::size_t r = s;
-                for (int a = 0; a < n; ++a) {
-                    const auto& c = cells[static_cast<std::size_t>(a)];
-                    pts.push_back(ref.axes[static_cast<std::size_t>(a)].centre(c[r % c.size()]));
-                    r /= c.size();
-                }
-            }
-            first[p + 1] = first[p] + total;
-        }
-        x.assign(pts.size(), 0);
-        if (ref.mapped) {
-            if (!pts.empty()) ref.mapped->map(pts, x);
-        } else {
-            x = pts;
-        }
-        std::vector<Real> K(nmat);
-        const bool frame = ref.mapped && geometry.is_orthogonal() && n > 1 && tensor && !full;
-        for (std::size_t p = 0; p < np; ++p) {
-            Real* wp = &wmat[p * nmat];
-            for (std::size_t s = first[p]; s < first[p + 1]; ++s) {
-                material->matrix_at(std::span<const Real>(&x[s * un], un), K);
-                for (std::size_t e = 0; e < nmat; ++e) wp[e] += K[e];
-            }
-            const auto cnt = static_cast<Real>(first[p + 1] - first[p]);
-            for (std::size_t e = 0; e < nmat; ++e) wp[e] /= cnt;
-            // On an orthogonal map the components of a diagonal tensor act along the grid lines.
-            if (frame) stag::detail::rotate_to_grid_frame(&J[p * nmat], n, wp);
-        }
-    }
-    std::vector<Real> kappa(np * um * um);
-    for (std::size_t p = 0; p < np; ++p) {
-        const Real* Jp = &J[p * un * un];
-        const Real* wp = material ? &wmat[p * nmat] : nullptr;
-        for (int a = 0; a < m; ++a)
-            for (int b = 0; b < m; ++b)
-                kappa[(p * um + static_cast<std::size_t>(a)) * um + static_cast<std::size_t>(b)] =
-                    metric_kappa(Jp, n, wp, tensor, proxy, masks[static_cast<std::size_t>(a)],
-                                 masks[static_cast<std::size_t>(b)]);
-    }
-    // The dual side: kappa~ = kappa^{-1} at each point.
-    if (dual)
-        for (std::size_t p = 0; p < np; ++p) {
-            Real* kp = &kappa[p * um * um];
-            Real inv[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
-            if (!stag::detail::inverse_jacobian(kp, m, inv, false))
-                throw Error("HodgeStar: the metric of the collocation star is singular at a point");
-            std::copy(inv, inv + m * m, kp);
-        }
-    // Split: the diagonal part s_A / m at each component's own point, and
-    // the rest kappa_r = kappa - diag(s)/m collocated.
-    std::vector<Real> sdiag;
-    if (stencil == MetricStencil::Split && cross) {
-        sdiag.assign(np * um, 0);
-        for (std::size_t p = 0; p < np; ++p) {
-            Real* kp = &kappa[p * um * um];
-            Real inv[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
-            if (!stag::detail::inverse_jacobian(kp, m, inv, false))
-                throw Error("HodgeStar: the metric of the collocation star is singular at a point");
-            for (int a = 0; a < m; ++a) {
-                const Real sa = 1 / inv[a * m + a];
-                sdiag[p * um + static_cast<std::size_t>(a)] = sa;
-                kp[a * m + a] -= sa / static_cast<Real>(m);
-            }
-        }
-    }
+    PointMetric& metric = I.metric;
+    metric.geometry = &geometry;
+    metric.material = material;
+    metric.proxy = proxy;
+    metric.stencil = stencil;
+    metric.k = k;
+    metric.n = n;
+    metric.ax = ax;
+    metric.masks = masks;
+    metric.dual = dual;
+    metric.cross = cross;
+    std::vector<Real> kappa, sdiag;
+    if (need_metric) metric.at(pstrata, pq, kappa, sdiag);
 
     // The quadrature weight H of a point, and its element index along each axis.
     auto norm_weight = [&](unsigned A, const int* q) {
@@ -1296,6 +1315,22 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
 CollocationOperators::~CollocationOperators()
 {
     MatDestroy(&pairing_);
+}
+
+const std::array<CollocationAxis, 3>& CollocationOperators::axes() const noexcept { return impl_->ax; }
+
+const std::vector<unsigned>& CollocationOperators::strata() const noexcept { return impl_->masks; }
+
+int CollocationOperators::components() const noexcept { return impl_->ncomp; }
+
+MetricStencil CollocationOperators::stencil() const noexcept { return impl_->metric.stencil; }
+
+bool CollocationOperators::cross() const noexcept { return impl_->metric.cross; }
+
+void CollocationOperators::point_metric(const std::vector<unsigned>& strata, const std::vector<int>& points,
+                                        std::vector<Real>& kappa, std::vector<Real>& s) const
+{
+    impl_->metric.at(strata, points, kappa, s);
 }
 
 Mat CollocationOperators::mass(MatType type, bool row_signs) const

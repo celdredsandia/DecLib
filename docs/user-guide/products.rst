@@ -4483,12 +4483,16 @@ recomputing a value at each offset it is read at costs more than storing
 it and reading it back (materializing it: :math:`e^u` or a reconstructed
 flux read by d at every neighbour, while :math:`d u` inside a Laplacian
 stays inlined), or at a node that reads one of its values and has no
-lowering (the Krylov inverses of the non-diagonal stars, the collocation
-and cross-paired stars, the TRiSK closures, the
+lowering (the inverses of the non-diagonal stars, the TRiSK closures, the
 extrusion on mapped grids, ...; the list is in
 :doc:`../developer/stencil-representation`), which still runs node by
-node. A node without a lowering that reads none of the kernel's values
-runs before it and does not end it.
+node. The collocation stars, a product of sparse factors with a fixed
+number of Chebyshev sweeps, run as a sequence of kernels of their own,
+also apart from their neighbours; on host backends in 3D with walls, where
+their matrices are faster, those run instead (the PETSc option
+``-declib_chains always`` runs the kernels there too, ``never`` the
+matrices everywhere). A node without a lowering that reads none of the
+kernel's values runs before it and does not end it.
 
 On host backends the cost model has a third choice: a value read at a
 few offsets, such as a reconstructed face value read by the two cells

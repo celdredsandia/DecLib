@@ -889,6 +889,40 @@ Progress (section M):
   Not done: the boundary stars (`BoundaryHodgeStar`) act on boundary
   spaces (a `DMShell`), which have no fields in the stencil
   representation, like `Trace`; they need boundary-space fields first.
+- 7c (the MGD stars were done in 7b): the collocation star is a product
+  of sparse factors, and its cross-paired form ends in a fixed number of
+  Chebyshev sweeps, so it needs several steps with ghost exchanges
+  between them, where a graph node lowers to exactly one. Decided: the
+  operator returns a graph of its own (`LinearOperator::kernel_chain()`,
+  also of the transpose) that a compiled graph runs in place of the node;
+  fusion with the neighbours is given up, and step 8 can run the same
+  chain in the star's own `apply()`. The factors are statements with
+  one-dimensional tables, and kappa is a form held by the program, so no
+  matrix is built (`src/operators/collocation_chain.cpp`). Values at wall
+  points are stored as natural data, one layer beyond the wall. The
+  closure rows are wider than the ghost layers: their terms are masked by
+  their weights and guarded by the ghosted box (`guard_ghosted`), and
+  where a rank has too few cells next to a wall there is no chain. The
+  cross pairings of the MGD bases lower as rows, that of the collocation
+  star is a chain; the MGD cross-paired star ends in a solve and stays
+  opaque, as do the inverse stars (a `LinearSolver` solve with the
+  generated matrix gives the same inverse). For speed, in every kernel at
+  walls: outside statements visit the outside cells only, zero and
+  repeated interior rows of tables are used in the interior box, a step
+  that writes data starts from a cleared local vector without a ghost
+  exchange, n-ary nodes share storage, and kernels with the same code are
+  compiled once. Measured (`results-step7c.txt`, order 4, 1-forms, one
+  thread): on periodic grids and in 2D with walls the chain takes 0.2 to
+  1.1 times the matrices' time; in 3D with walls 1.2 to 2.6 times, so on
+  host backends the matrices stay the default there (`-declib_chains
+  always` runs the chain). A cold first call compiles for 1 to 45 s; a new
+  resolution reuses the kernels. Tests:
+  `IR.CollocationStarsMatchTheirChainsOfStencils`,
+  `IR.CrossPairingsMatchTheirMatrices`,
+  `Kernels.CollocationStarsRunChainsOfKernels`,
+  `Kernels.CollocationStarsKeepTheirMatricesIn3DWithWalls`,
+  `Kernels.InverseStarsAreSolvesOfTheGeneratedMatrices`,
+  `test_compiled_collocation_stars`.
 - Chris, 2026-12-22, on whether to move the other operators to
   `StencilOperator`: not as a rewrite; in step 8 their `apply()`,
   transposes and assembly run their own lowered statements and the
