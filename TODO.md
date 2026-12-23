@@ -45,7 +45,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | [2. Performance](#2-performance) |  | 3 | 12 |  | 15 |
 | [3. Hodge stars](#3-hodge-stars) |  | 6 | 16 | 9 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
-| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 8 | 13 | 9 | 13 |
+| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 8 | 14 | 10 | 13 |
 | [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) | 1 | 6 | 8 | 4 | 11 |
 | [7. Differentiability](#7-differentiability) |  | 6 | 4 | 2 | 8 |
 | [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
@@ -386,11 +386,12 @@ WENO5 measures fifth order for every degree in
 
 - **New: local bounds-preserving limiting.** Plan pull request #210
   (`plans/TODO-local-bounds-limiting.md`, 16 questions awaiting Chris):
-  plain densities, 0-forms, wider neighbourhoods, smooth extrema, a
-  flux-sum limiter that takes the time step (Zalesak), cut cells and the
-  TRiSK operators. Today: `FaceBound::Positive` and `MixingRatio` with
-  local, global and relaxed bounds, not on dual-hosted forms of open grids
-  (cut cells).
+  plain densities, 0-forms, wider neighbourhoods, smooth extrema, cut cells
+  and the TRiSK operators. Today: `FaceBound::Positive` and `MixingRatio`
+  with local, global and relaxed bounds, not on dual-hosted forms of open
+  grids (cut cells); and `FluxLimiter` (Zalesak) for a density moved by
+  given face fluxes inside a time step, with `FaceValue` and
+  `NeighbourExtremum`, on both mappings with walls.
 
 ### Next
 
@@ -496,6 +497,11 @@ WENO5 measures fifth order for every degree in
   (FINDINGS.md section 4.4).
 - **Fix: TENO-A with a fixed epsilon** takes the papers' unscaled xi², so
   it is scale invariant only with the domain-mean epsilon.
+- **New: `FluxLimiter` and `FaceValue` in more places.** Multi-block grids;
+  natural data on open faces (the ratio that flows in through a wall is
+  taken from the cell inside); TENO and slope limiters in `FaceValue`; WENO
+  next to cut cells, which falls back to the mean of the two cells; graphs
+  of 3D WENO faces compile slowly.
 
 ## 6. TRiSK operators and wedge products
 
