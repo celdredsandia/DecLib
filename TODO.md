@@ -273,7 +273,11 @@ generated assembly fills. Left: a chain does not fuse with its
 neighbours; in 3D with walls it is 1.2 to 2.6 times slower than the
 matrices on the host, which run there by default (`-declib_chains`), so
 the matrices cannot go in step 8 before its wall rows are faster; the
-stars' own `apply()` still runs the matrices (step 8).
+stars' own `apply()` still runs the matrices (step 8). 7d, the DecLib part:
+statements can call C++ code at every point (`PointFunction`,
+`Stencil::call()`), for the iterations and adaptive quadratures of
+GEMINA-DEC's cell and face kernels, and `where_defined()` states the domain
+of definition of a value. Left: such functions run on the host only.
 
 The three changes that the baseline found and that need no compiler (row
 loops and a factor computed once in `StencilOp`, owned values written

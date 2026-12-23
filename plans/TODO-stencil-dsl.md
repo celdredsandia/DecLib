@@ -923,6 +923,24 @@ Progress (section M):
   `Kernels.CollocationStarsKeepTheirMatricesIn3DWithWalls`,
   `Kernels.InverseStarsAreSolvesOfTheGeneratedMatrices`,
   `test_compiled_collocation_stars`.
+- 7d, the DecLib part: most of GEMINA-DEC's cell and face formulas are
+  statements, but some iterate (the inversion of a general equation of
+  state) or refine adaptively (the Gibbs–Duhem face quadrature). Those
+  enter as calls: `PointFunction` is C++ code that the generated loops call
+  at every point, with its first and second derivatives along directions,
+  `Stencil::call()` its values in a statement (`Op::Call`, `Op::Entry`).
+  Values, tangents, gather-form adjoints, second derivatives and assembly
+  follow; a function that throws makes the evaluation throw on every rank
+  after the loop; the functions run on the host only. A function is not
+  called at points beyond a wall, and the outputs of one call are computed
+  in one loop.
+  `stencil_math::where_defined()` states a domain of definition without
+  making the derivatives piecewise. Tests:
+  `StencilOperator.CallsAFunctionAtEachPoint`,
+  `StencilOperator.FunctionsFailOnEveryRank`,
+  `StencilOperator.FunctionsAreNotCalledBeyondWalls`,
+  `StencilOperator.OutputsShareTheCallsOfAFunction`,
+  `StencilOperator.DomainsOfDefinitionKeepDerivativesExact`.
 - Chris, 2026-12-22, on whether to move the other operators to
   `StencilOperator`: not as a rewrite; in step 8 their `apply()`,
   transposes and assembly run their own lowered statements and the

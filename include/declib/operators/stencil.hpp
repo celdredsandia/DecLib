@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "declib/operators/composed.hpp"
+#include "declib/operators/point_function.hpp"
 #include "declib/operators/pointwise.hpp"
 
 namespace declib {
@@ -90,6 +91,13 @@ namespace stencil_math {
  * whose condition depends on an input has a piecewise derivative in it.
  */
 [[nodiscard]] StencilValue select(const StencilValue& condition, const StencilValue& a, const StencilValue& b);
+/**
+ * @brief @p a where @p condition is \f$\ge 0\f$, NaN elsewhere: the domain of definition of @p a (a positive
+ *        temperature, a convex entropy).
+ *
+ * @p a is computed only inside the domain. This is not a branch: derivatives stay exact.
+ */
+[[nodiscard]] StencilValue where_defined(const StencilValue& condition, const StencilValue& a);
 } // namespace stencil_math
 
 /**
@@ -147,6 +155,13 @@ public:
                                            int component = 0);
     /// @brief A constant.
     [[nodiscard]] StencilValue constant(Scalar c);
+    /**
+     * @brief The values of the function @p f at the arguments @p args: code that the generated loops call at every
+     *        point, for what statements cannot express (PointFunction).
+     * @throws TypeError when @p args are not PointFunction::num_inputs() values of this Stencil.
+     */
+    [[nodiscard]] std::vector<StencilValue> call(const std::shared_ptr<const PointFunction>& f,
+                                                 const std::vector<StencilValue>& args);
 
     /**
      * @brief The range's value on @p stratum (component @p component) at
@@ -196,7 +211,8 @@ private:
  * statement-level tangents with gather-form transposes, its second
  * derivatives are the tangents of those, and Jacobians assemble through
  * the generated assembly. Derivatives are exact, except in an input that
- * a stencil_math::select() condition, stencil_math::abs(), stencil_math::min() or stencil_math::max() depends on, where they are
+ * a stencil_math::select() condition, stencil_math::abs(), stencil_math::min(), stencil_math::max() or a
+ * PointFunction that says it is piecewise depends on, where they are
  * the derivative of the active branch (Linearization::Piecewise).
  * Linearity in each input is read off the statements.
  *

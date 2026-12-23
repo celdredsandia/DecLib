@@ -243,7 +243,12 @@ public:
     // the domain (both bounds when the point may be anywhere).
     [[nodiscard]] std::string domain_guard(int f, unsigned stratum) const { return inside(f, stratum, Offset{0, 0, 0}); }
 
-    // The names of the values of the roots, their code in code().
+    // The values of the roots are used only where `guard` holds ("": everywhere).
+    void used_where(const std::string& guard) { root_guard_ = guard; }
+
+    // The names of the values of the roots, their code in code(). (Once per
+    // body in programs that call functions: the conditions of the calls are
+    // those of the uses known here.)
     std::vector<std::string> values(const std::vector<Ref>& roots)
     {
         std::vector<int> ids;
@@ -297,6 +302,17 @@ private:
     using Key = std::tuple<Ref, int, int, int>;
     using Path = std::vector<std::pair<int, int>>; // (select, branch) from the outside in
     enum class Kind { Literal, Alias, Load, Value, Select };
+    // Alternatives, each a set of conditions that hold together; none: no use
+    // known yet; an empty alternative: everywhere.
+    using Conditions = std::set<std::set<std::string>>;
+    static void add_condition(Conditions& to, const std::set<std::string>& c)
+    {
+        for (const auto& o : to)
+            if (std::includes(c.begin(), c.end(), o.begin(), o.end())) return; // o holds wherever c does
+        for (auto it = to.begin(); it != to.end();)
+            it = std::includes(it->begin(), it->end(), c.begin(), c.end()) ? to.erase(it) : std::next(it);
+        to.insert(c);
+    }
     struct Item {
         Key key;
         Kind kind = Kind::Value;
@@ -307,6 +323,7 @@ private:
         bool guarded = false;       // some path to it passes such a guard (its loads are clamped)
         bool have_path = false;
         Path path;                  // where it is computed
+        Conditions where;           // where its value is used (only in programs that call functions)
         std::string name;
     };
 
@@ -476,11 +493,13 @@ private:
     // its uses) and whether its loads are clamped, parents before children.
     void analyse(const std::vector<int>& roots)
     {
+        const bool calls = !p_.functions().empty();
         for (int r : roots) {
             Item& it = nodes_[static_cast<std::size_t>(r)];
             if (!it.name.empty() && it.kind != Kind::Literal) continue; // already emitted
             it.path.clear();
             it.have_path = true;
+            if (calls) add_condition(it.where, root_guard_.empty() ? std::set<std::string>{} : std::set{root_guard_});
         }
         // Items are numbered children first, so a reverse sweep visits parents first.
         for (int id = static_cast<int>(nodes_.size()) - 1; id >= first_new_; --id) {
@@ -491,6 +510,11 @@ private:
                 if (it.kind == Kind::Select && c > 0) cand.emplace_back(id, static_cast<int>(c) - 1);
                 Item& ch = nodes_[static_cast<std::size_t>(it.children[c])];
                 ch.guarded = ch.guarded || it.guarded || it.edge_guard[c];
+                if (calls)
+                    for (std::set<std::string> w : it.where) {
+                        if (it.edge_guard[c]) w.insert(it.guard);
+                        add_condition(ch.where, w);
+                    }
                 if (!ch.name.empty()) continue; // emitted by an earlier call: visible everywhere
                 if (!ch.have_path) {
                     ch.path = std::move(cand);
@@ -532,6 +556,34 @@ private:
                     code_ << indent << (side == 0 ? "} else {\n" : "}\n");
                 }
                 it.name = v;
+                continue;
+            }
+            if (n.op == Op::Call) {
+                // The values of the call into a local array, which the Entry nodes read.
+                const CallSpec& c = p_.calls()[static_cast<std::size_t>(n.index)];
+                const PointFunction& f = *p_.functions()[static_cast<std::size_t>(c.function)];
+                const std::string h = "call" + std::to_string(c.function);
+                // Not beyond a wall, where the arguments are no values of the
+                // fields and nothing uses the result.
+                std::string where;
+                for (const auto& all : it.where) {
+                    std::string w;
+                    for (const auto& g : all) w += (w.empty() ? "" : " && ") + g;
+                    if (w.empty()) {
+                        where.clear();
+                        break;
+                    }
+                    where += (where.empty() ? "(" : " || (") + w + ")";
+                }
+                code_ << indent << "Scalar " << v << "[" << call_shape(f, c.mode).values << "]"
+                      << (where.empty() ? "" : " = {}") << ";\n";
+                code_ << indent << (where.empty() ? "" : "if (" + where + ") ") << h << ".f(" << h << ".context, " << static_cast<int>(c.mode) << ", " << name_of(0)
+                      << ", " << v << ");\n";
+                it.name = v;
+                continue;
+            }
+            if (n.op == Op::Entry) {
+                it.name = name_of(0) + "[" + std::to_string(n.index) + "]";
                 continue;
             }
             if (n.op == Op::Pack) {
@@ -709,6 +761,7 @@ private:
     const Values& inlined_;
     unsigned reader_;
     std::string indent_;
+    std::string root_guard_; // used_where()
     bool anywhere_; // the point (i, j, k) itself may be outside the domain: every load clamped, both bounds checked
     const std::map<BufferKey, BufferUse>* buffers_; // inlined values read from buffers (null: none)
     std::vector<Item> nodes_;
@@ -840,6 +893,56 @@ BufferPlan plan_buffers(const Program& p, const std::vector<Ref>& roots, const V
     return plan;
 }
 
+// The owned statements `owned` (indices into statements) of a kernel, in
+// sets that one loop computes together: statements of one stratum that use
+// values of the same call of a PointFunction (computed once per point for all
+// of them), and every other statement alone.
+std::vector<std::vector<std::size_t>> share_calls(const Program& p, const std::vector<const Statement*>& statements,
+                                                  const std::vector<Ref>& roots, const std::vector<std::size_t>& owned,
+                                                  const Values& inlined)
+{
+    std::vector<std::vector<std::size_t>> sets;
+    if (p.functions().empty()) {
+        for (std::size_t t : owned) sets.push_back({t});
+        return sets;
+    }
+    std::map<std::pair<unsigned, Ref>, std::size_t> set_of; // of each stratum and call
+    for (std::size_t t : owned) {
+        const unsigned stratum = statements[t]->stratum;
+        std::set<Ref> calls, seen;
+        std::vector<Ref> stack{roots[t]};
+        while (!stack.empty()) {
+            const Ref r = stack.back();
+            stack.pop_back();
+            if (r < 0 || !seen.insert(r).second) continue;
+            const Node& n = p.node(r);
+            if (n.op == Op::Call) calls.insert(r);
+            if (n.op == Op::Read) {
+                const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
+                if (auto m = inlined.find(a.field); m != inlined.end() && !a.exterior)
+                    stack.push_back(m->second.at({a.stratum, a.component}));
+            }
+            for (Ref c : operands(n)) stack.push_back(c);
+        }
+        const std::size_t mine = sets.size();
+        sets.push_back({t});
+        for (Ref c : calls) {
+            const auto [it, first] = set_of.emplace(std::pair{stratum, c}, mine);
+            if (first || it->second == mine) continue;
+            // Joined with the set of an earlier statement: all of that set moves here.
+            const std::size_t other = it->second;
+            sets[mine].insert(sets[mine].end(), sets[other].begin(), sets[other].end());
+            sets[other].clear();
+            for (auto& [key, set] : set_of)
+                if (set == other) set = mine;
+        }
+    }
+    std::erase_if(sets, [](const auto& x) { return x.empty(); });
+    for (auto& x : sets) std::sort(x.begin(), x.end());
+    std::sort(sets.begin(), sets.end());
+    return sets;
+}
+
 // The owned statements `owned` (indices into statements) of a kernel in
 // one loop nest on a host backend: tiles of rows over the union of their
 // boxes, the buffers of `bp` filled one row (2D) or plane (3D) ahead of the
@@ -966,8 +1069,9 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
         }
         // Zero beyond a wall, as an inlined value; computed anyway from loads clamped to the ghosted box.
         Body fill(p, l, inlined, bstratum, "                        ", true, &uses);
-        const std::vector<std::string> fv = fill.values(roots);
         const std::string guard = fill.domain_guard(bf, bstratum);
+        fill.used_where(guard);
+        const std::vector<std::string> fv = fill.values(roots);
         if (dim == 3) {
             src << "                auto fill_" << n << " = [&](const int k) {\n";
             src << "                    for (int j = " << n << "_j0; j < " << n << "_j0 + " << n << "_nj; ++j)\n";
@@ -1007,11 +1111,31 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
         src << "                for (int j = j0; j < j1; ++j) {\n";
         src << fill_ahead;
     }
-    for (std::size_t q = 0; q < owned.size(); ++q) {
-        const std::size_t t = owned[q];
+    for (const auto& set : share_calls(p, statements, roots, owned, inlined)) {
+        const std::size_t t = set.front();
+        const std::size_t q = static_cast<std::size_t>(std::find(owned.begin(), owned.end(), t) - owned.begin());
         const Statement& st = *statements[t];
         const Field& out = p.field(st.field);
         const std::string qs = std::to_string(q), b = "b" + qs + "x", o = "o" + qs;
+        if (set.size() > 1) {
+            Body row(p, l, inlined, st.stratum, "                    ", false, &uses);
+            std::vector<Ref> values;
+            for (std::size_t s : set) values.push_back(roots[s]);
+            const std::vector<std::string> v = row.values(values);
+            src << "                if (j >= " << b << ".lo[1] && j < " << b << ".hi[1] && k >= " << b << ".lo[2] && k < "
+                << b << ".hi[2])\n";
+            src << "                for (int i = " << b << ".lo[0]; i < " << b << ".hi[0]; ++i) { // " << set.size()
+                << " statements that share calls\n";
+            src << row.code();
+            for (std::size_t s = 0; s < set.size(); ++s) {
+                const std::string n =
+                    std::to_string(std::find(owned.begin(), owned.end(), set[s]) - owned.begin());
+                src << "                    o" << n << ".y[declib_element(o" << n << ", i, j, k) + OS" << n
+                    << "[declib_extra(o" << n << ", i, j, k)]] = " << v[s] << ";\n";
+            }
+            src << "                }\n";
+            continue;
+        }
         // A row of the owned part of the global vector: constant stride,
         // except the element on the extra layer of the first axis.
         Body row(p, l, inlined, st.stratum, "                    ", false, &uses);
@@ -1084,6 +1208,9 @@ void write_partials_kernel(std::ostringstream& src, const Program& p, const Layo
     for (int k : scalars) src << "    const Scalar s" << k << " = a.scalars[" << k << "];\n";
     for (std::size_t t = 0; t < p.tables().size(); ++t)
         src << "    const DeclibTable T" << t << " = a.tables[" << t << "];\n    (void)T" << t << ";\n";
+    for (std::size_t f = 0; f < p.functions().size(); ++f)
+        src << "    const DeclibFunction call" << f << " = reinterpret_cast<const DeclibFunction*>(a.tables["
+            << p.tables().size() << "].v)[" << f << "];\n    (void)call" << f << ";\n";
     // The statements by (stratum, component), in their order.
     std::map<std::pair<unsigned, int>, std::vector<std::size_t>> by;
     for (std::size_t t = 0; t < locals.size(); ++t) by[{locals[t].stratum, locals[t].component}].push_back(t);
@@ -1214,6 +1341,49 @@ std::map<int, std::vector<Scalar>> interior_rows(const Program& p, std::set<int>
     return rows;
 }
 
+// The owned statements `set` (of one stratum, indices into statements) in
+// one loop over the rows of their box, on a host backend: what they share is
+// computed once per point.
+void write_joined_loop(std::ostringstream& src, const Program& p, const Layouts& l,
+                       const std::vector<const Statement*>& statements, const std::vector<Ref>& roots,
+                       const std::vector<std::size_t>& set, const std::map<int, int>& slot_of, const Values& inlined)
+{
+    const int dim = p.dimension();
+    const Statement& first = *statements[set.front()];
+    src << "    { // " << set.size() << " statements that share calls\n";
+    std::vector<Ref> values;
+    for (std::size_t s = 0; s < set.size(); ++s) {
+        const Statement& st = *statements[set[s]];
+        const Field& out = p.field(st.field);
+        const auto os = stag::detail::owned_slots(out.dm, dim, stag::detail::stratum_index(st.stratum, dim));
+        src << "        // " << out.name << "[" << stratum_name(st.stratum);
+        if (out.ncomp > 1) src << ":" << st.component;
+        src << "](p) = " << p.print(st.value, {}, 48) << "\n";
+        src << "        constexpr int OS" << s << "[8] = {";
+        for (int m = 0; m < 8; ++m) src << (m ? ", " : "") << os.s[m][st.component];
+        src << "};\n";
+        src << "        const DeclibOut o" << s << " = a.out[" << slot_of.at(st.field) << "];\n";
+        values.push_back(roots[set[s]]);
+    }
+    Body row(p, l, inlined, first.stratum, "                    ");
+    const std::vector<std::string> v = row.values(values);
+    src << "        const DeclibOut o = o0;\n        (void)o;\n";
+    src << "        const DeclibBox b = a.box[" << set.front() << "];\n";
+    src << "        const int nj = b.hi[1] - b.lo[1], nk = b.hi[2] - b.lo[2];\n";
+    src << "        if (b.hi[0] > b.lo[0] && nj > 0 && nk > 0)\n";
+    src << "            Kokkos::parallel_for(\"declib::generated\", Kokkos::RangePolicy<Exec, "
+           "Kokkos::IndexType<int>>(0, nj * nk), KOKKOS_LAMBDA(int t) {\n";
+    src << "                const int j = b.lo[1] + t % nj, k = b.lo[2] + t / nj;\n";
+    src << "                for (int i = b.lo[0]; i < b.hi[0]; ++i) {\n";
+    src << row.code();
+    for (std::size_t s = 0; s < set.size(); ++s)
+        src << "                    o" << s << ".y[declib_element(o" << s << ", i, j, k) + OS" << s << "[declib_extra(o" << s
+            << ", i, j, k)]] = " << v[s] << ";\n";
+    src << "                }\n";
+    src << "            });\n";
+    src << "    }\n";
+}
+
 bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, const std::string& fn,
                   const std::string& comment, const std::vector<const Statement*>& statements,
                   const std::vector<Ref>& roots, const std::map<int, int>& slot_of, const Values& inlined,
@@ -1251,6 +1421,9 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
     for (int k : scalars) src << "    const Scalar s" << k << " = a.scalars[" << k << "];\n";
     for (std::size_t t = 0; t < p.tables().size(); ++t)
         src << "    const DeclibTable T" << t << " = a.tables[" << t << "];\n    (void)T" << t << ";\n";
+    for (std::size_t f = 0; f < p.functions().size(); ++f)
+        src << "    const DeclibFunction call" << f << " = reinterpret_cast<const DeclibFunction*>(a.tables["
+            << p.tables().size() << "].v)[" << f << "];\n    (void)call" << f << ";\n";
     // With buffers (host backends), the owned statements run in one loop
     // nest that fills the buffers once for all of them.
     std::vector<std::size_t> owned;
@@ -1267,10 +1440,18 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
             used_buffers = true;
         }
     }
+    // Without buffers, the statements that share calls run in one loop per set.
+    std::set<std::size_t> written;
+    if (host && !shared)
+        for (const auto& set : share_calls(p, statements, roots, owned, inlined))
+            if (set.size() > 1) {
+                write_joined_loop(src, p, l, statements, roots, set, slot_of, inlined);
+                written.insert(set.begin(), set.end());
+            }
     for (std::size_t t = 0; t < statements.size(); ++t) {
         const Statement& st = *statements[t];
         const Field& out = p.field(st.field);
-        if (shared && st.region.kind == Region::Kind::Owned) continue;
+        if ((shared && st.region.kind == Region::Kind::Owned) || written.count(t)) continue;
         if (st.region.kind == Region::Kind::Exterior) {
             // The exterior values: every cell of a.box[t] (the ghosted box),
             // written into o.ext (null when they are cleared).
@@ -1715,6 +1896,9 @@ void write_fill_kernel(std::ostringstream& src, const Program& p, const Layouts&
     for (int k : scalars) src << "    const Scalar s" << k << " = a.scalars[" << k << "];\n";
     for (std::size_t t = 0; t < p.tables().size(); ++t)
         src << "    const DeclibTable T" << t << " = a.tables[" << t << "];\n    (void)T" << t << ";\n";
+    for (std::size_t f = 0; f < p.functions().size(); ++f)
+        src << "    const DeclibFunction call" << f << " = reinterpret_cast<const DeclibFunction*>(a.tables["
+            << p.tables().size() << "].v)[" << f << "];\n    (void)call" << f << ";\n";
     src << "    Scalar* const values = fa.v;\n";
     for (std::size_t t = 0; t < p.fill().size(); ++t) {
         const FillRow& r = p.fill()[t];
@@ -1786,6 +1970,9 @@ void write_reduce_kernel(std::ostringstream& src, const Program& p, const Layout
     for (int k : scalars) src << "    const Scalar s" << k << " = a.scalars[" << k << "];\n";
     for (std::size_t t = 0; t < p.tables().size(); ++t)
         src << "    const DeclibTable T" << t << " = a.tables[" << t << "];\n    (void)T" << t << ";\n";
+    for (std::size_t f = 0; f < p.functions().size(); ++f)
+        src << "    const DeclibFunction call" << f << " = reinterpret_cast<const DeclibFunction*>(a.tables["
+            << p.tables().size() << "].v)[" << f << "];\n    (void)call" << f << ";\n";
     src << "    switch (ra.which) {\n";
     for (std::size_t ri = 0; ri < s.reductions.size(); ++ri) {
         const Reduction& r = s.reductions[ri];
@@ -1857,11 +2044,33 @@ void write_reduce_kernel(std::ostringstream& src, const Program& p, const Layout
 
 } // namespace
 
+// Whether a step calls a PointFunction.
+[[maybe_unused]] bool calls_functions(const Program& p, const Step& s)
+{
+    std::vector<char> seen(p.nodes().size(), 0);
+    std::vector<Ref> stack;
+    for (const auto& st : s.statements) stack.push_back(st.value);
+    for (const auto& r : s.reductions)
+        for (const auto& t : r.terms) stack.push_back(t.value);
+    while (!stack.empty()) {
+        const Ref r = stack.back();
+        stack.pop_back();
+        if (r < 0 || seen[static_cast<std::size_t>(r)]) continue;
+        seen[static_cast<std::size_t>(r)] = 1;
+        const Node& n = p.node(r);
+        if (n.op == Op::Call) return true;
+        for (Ref c : operands(n)) stack.push_back(c);
+    }
+    return false;
+}
+
 std::string no_kernel(const Program& p, const Step& s)
 {
     if (!s.lowered) return "opaque";
     const Field& out = p.field(s.output);
     if (!is_stag(out.dm)) return "output not on the grid";
+    if constexpr (!std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>)
+        if (calls_functions(p, s)) return "calls a function, which runs on the host only";
     std::set<std::pair<unsigned, int>> written;
     for (const auto& st : s.statements) written.emplace(st.stratum, st.component);
     for (unsigned axes = 0; axes < 8; ++axes)
@@ -1885,6 +2094,13 @@ Emitted emit(const Program& p, EmitPart part)
     std::string pro = prologue;
     replace_all(pro, "SCALAR_TYPE", sizeof(Scalar) == sizeof(double) ? "double" : "float");
     replace_all(pro, "ABI_VERSION", std::to_string(kernel_abi_version));
+    if (!p.functions().empty()) {
+        // Only in programs that call functions (the text, and the cached
+        // kernels, of the others stays as it was).
+        replace_all(pro, "struct DeclibArgs {\n",
+                    "struct DeclibFunction {\n    void (*f)(const void* context, int mode, const Scalar* x, Scalar* y);\n"
+                    "    const void* context;\n};\n\nstruct DeclibArgs {\n");
+    }
     std::ostringstream src;
     src << pro;
     // The loop of Dot nodes, only in programs with matrix tables (the text,

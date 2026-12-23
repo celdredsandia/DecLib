@@ -36,6 +36,7 @@
 #include "declib/operators/material_star.hpp"
 #include "declib/operators/nonlinear_operator.hpp"
 #include "declib/operators/pairing.hpp"
+#include "declib/operators/point_function.hpp"
 #include "declib/operators/pointwise.hpp"
 #include "declib/operators/composed.hpp"
 #include "declib/operators/stencil.hpp"

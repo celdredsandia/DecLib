@@ -12,6 +12,7 @@
 
 #include "declib/forms/form.hpp"
 #include "ir/group.hpp"
+#include "ir/host_calls.hpp"
 #include "ir/kernel_abi.hpp"
 #include "ir/program.hpp"
 
@@ -31,12 +32,13 @@ const char* to_string(Origin o);
 // A program with the kernels of its steps.
 class CompiledProgram {
 public:
-    explicit CompiledProgram(Program p) : program(std::move(p)) {}
+    explicit CompiledProgram(Program p) : program(std::move(p)), calls(program) {}
     ~CompiledProgram();
     CompiledProgram(const CompiledProgram&) = delete;
     CompiledProgram& operator=(const CompiledProgram&) = delete;
 
     Program program;
+    HostCalls calls;                 // the functions the kernels call
     MPI_Comm comm = MPI_COMM_NULL;   // where the kernels were compiled (collective calls)
     std::vector<bool> lowered;       // by step: it has a kernel (run() needs ensure_step_kernels())
     std::vector<DeclibStep> kernel;  // by step (null: runs node by node, or not compiled yet)

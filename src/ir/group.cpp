@@ -156,6 +156,7 @@ double node_cost(const Program& p, const Node& n)
     case Op::Constant:
     case Op::Scalar:
     case Op::Pack:
+    case Op::Entry:
     case Op::StopGradient: return 0;
     case Op::Divide: return 4;
     case Op::Function: {
@@ -177,6 +178,7 @@ double node_cost(const Program& p, const Node& n)
         return 1;
     }
     case Op::Dot: return 2.0 * p.node(n.a).count;
+    case Op::Call: return 200; // code the model cannot see: assumed to cost several elementary functions
     case Op::Select: return 8; // a branch: the row loop no longer vectorizes
     default: return 1;         // reads, arithmetic, guards, tables
     }

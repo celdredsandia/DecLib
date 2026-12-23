@@ -333,7 +333,8 @@ Implemented and tested on CPU (OpenMP backend):
   derivatives in each input with matrix-free transposes and generated
   assembly, the second derivatives, linearity and derivative quality all
   derived from the statements; they are nodes of composed operators and
-  fuse with the nodes around them.
+  fuse with the nodes around them. Statements can call a C++ function at
+  every point (`PointFunction`: an iteration, a quadrature).
 - Composed functionals (`ScalarExpr`, `ComposedFunctional`): scalar nodes
   (`pair`, `inner`, `integral`, `sum_of`, `max_of`, `min_of`, scalar
   arithmetic and functions) over composed operators, with gradients by
