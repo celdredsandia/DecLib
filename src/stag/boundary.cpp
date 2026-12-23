@@ -468,7 +468,6 @@ static std::vector<CornerTerm> record_corner_fill(DM dm, int k, Vec measure)
 void fill_corner_ghosts(DM dm, Vec local, int k, Vec measure)
 {
     const std::vector<CornerTerm> terms = record_corner_fill(dm, k, measure);
-    if (terms.empty()) return;
     PetscScalar* l;
     DECLIB_PETSC(VecGetArray(local, &l));
     // In recording order: a vertex reads the box-edge cells written before it.
@@ -478,6 +477,7 @@ void fill_corner_ghosts(DM dm, Vec local, int k, Vec measure)
         l[t.dst] = v;
     }
     DECLIB_PETSC(VecRestoreArray(local, &l));
+    // Collective: a rank that owns no corner takes part in the exchange too.
     exchange_layers(dm, local, grid_sides(dm), true);
 }
 

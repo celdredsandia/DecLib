@@ -3153,3 +3153,32 @@ TEST(Kernels, NativeFlagsKeyTheCacheByTheHostCpu)
     EXPECT_EQ(ir::kernel_build().target, native.target);
     EXPECT_NE(native.identity(), plain.compiler + " " + native.flags);
 }
+
+TEST(Kernels, GroupsOpenTheFieldsOnlyTemporariesRead)
+{
+    // The second-order adjoint of a WENO momentum transport frozen at its coefficients (a Lie derivative
+    // with the adjoint fiber term): steps inlined into a later one of their group whose temporaries read a
+    // field that the expanded statements no longer do. The group's kernel reads it all the same.
+    for (int n = 1; n <= 2; ++n) {
+        const auto M = test::make_manifold(n, n == 1 ? 16 : 8, true, GridMapping::straight_on_primal(), 1,
+                                           PETSC_COMM_WORLD, 3);
+        const auto V = M->space(FormType{n, Orientation::Twisted, Bundle::cotangent(n, Orientation::Straight)});
+        const auto U = V->dual_space();
+        Form u0 = U->zeros(), m0 = V->zeros();
+        LieOptions o;
+        o.fiber = LieFiber::Adjoint;
+        const OpPtr A = LieDerivative::create(u0, V, ExtrusionScheme::weno(3), o)->vector_field_jacobian(m0);
+        const Expr m = Expr::argument(V, "m"), w = Expr::argument(U, "w");
+        const std::vector<Expr> y{frozen_apply(A, {{&u0, w}, {&m0, m}}, w, "momentum advection")};
+        const auto C = compiled(y, {m, w}, "adjoint"), P = per_node(y, {m, w}, "adjoint");
+        const Form x0 = test::random_form(V), x1 = test::random_form(U), v0 = test::random_form(V),
+                   v1 = test::random_form(U), c = test::random_form(y[0].space());
+        Form a0 = V->zeros(), a1 = U->zeros(), b0 = V->zeros(), b1 = U->zeros();
+        const std::vector<const Form*> x{&x0, &x1}, v{&v0, &v1}, weights{&c};
+        C->apply_second_derivative_transpose(x, v, weights, std::vector<Form*>{&a0, &a1}, Linearization::Piecewise);
+        P->apply_second_derivative_transpose(x, v, weights, std::vector<Form*>{&b0, &b1}, Linearization::Piecewise);
+        EXPECT_GT(b0.norm_max(), 0);
+        EXPECT_LT(test::diff_max(a0, b0), 1e-11 * b0.norm_max()) << n << "D";
+        EXPECT_LT(test::diff_max(a1, b1), 1e-11 * b1.norm_max()) << n << "D";
+    }
+}

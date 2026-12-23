@@ -265,6 +265,33 @@ std::vector<int> bottom_up(const Program& p, const MemberValues& defs)
     return order;
 }
 
+// The reads of step s's owned statements, by (stratum, component), with the group's members inlined. The
+// kernel computes the statements from the step's temporaries, which may read fields the expanded statements
+// no longer do (a term that cancels in a derivative): those are inputs of the kernel too. Temporaries
+// stored first are fields the statements read.
+std::map<std::pair<unsigned, int>, Reaches> owned_reaches(const Program& p, const Step& s, const MemberReaches& members)
+{
+    const std::vector<Ref> roots = local_roots(s);
+    const MemberValues defs = s.stored ? MemberValues{} : local_definitions(s);
+    MemberReaches with_locals;
+    if (!defs.empty()) {
+        with_locals = members;
+        for (int f : bottom_up(p, defs))
+            for (const auto& [key, v] : defs.at(f)) with_locals[f][key] = reach_of(p, v, key.first, with_locals);
+    }
+    std::map<std::pair<unsigned, int>, Reaches> out;
+    std::size_t r = 0;
+    for (const auto& t : s.statements) {
+        if (t.region.kind != Region::Kind::Owned) continue;
+        const Ref root = roots[r++];
+        Reaches all = reach_of(p, s.stored ? root : t.value, t.stratum, members);
+        if (!defs.empty())
+            for (const auto& [f, x] : reach_of(p, root, t.stratum, with_locals)) merge(all, f, x);
+        out[{t.stratum, t.component}] = std::move(all);
+    }
+    return out;
+}
+
 // The costs of the temporaries of `defs` per point: buffered ones a load,
 // the others their expressions (with the temporaries they read at their own
 // cost and the members at `members`).
@@ -446,7 +473,7 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, boo
                 }
         std::map<std::pair<unsigned, int>, Reaches> mine;
         if (joins)
-            for (const auto& t : st.statements) {
+            for (const auto& t : st.statements)
                 if (t.region.kind == Region::Kind::ExteriorBoundary) {
                     // Reads beside the boundary cells: members inlined there could reach past the ghost layers.
                     bool member = false;
@@ -457,16 +484,15 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, boo
                         why = "it writes exterior values at the boundary from values of the group";
                         break;
                     }
-                    continue;
                 }
-                if (t.region.kind != Region::Kind::Owned) continue; // guarded or pointwise, clamped
-                Reaches r = reach_of(p, t.value, t.stratum, reaches);
-                if (!fits(p, r, why)) {
+        if (joins) {
+            mine = owned_reaches(p, st, reaches); // the other statements are guarded or pointwise, clamped
+            for (const auto& kv : mine)
+                if (!fits(p, kv.second, why)) {
                     joins = false;
                     break;
                 }
-                mine[{t.stratum, t.component}] = std::move(r);
-            }
+        }
         // The schedule: per member it reads, the inlined evaluations (one per
         // distinct read in each statement, each statement its own loop nest)
         // against computing each of its values once and materializing them.
@@ -529,16 +555,8 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, boo
             close(cur.steps.empty()
                       ? ""
                       : "node " + std::to_string(st.node) + " (" + st.name + ") starts a new group: " + why);
-            mine.clear();
             reads.clear();
-            const std::vector<Ref> lr = local_roots(st);
-            std::size_t r = 0;
-            for (const auto& t : st.statements)
-                if (t.region.kind == Region::Kind::Owned) {
-                    const Ref v = st.stored ? lr[r] : t.value;
-                    ++r;
-                    mine[{t.stratum, t.component}] = reach_of(p, v, t.stratum, {});
-                }
+            mine = owned_reaches(p, st, {});
         }
         if (joins)
             for (int f : to_buffer) buffered.insert(f);
@@ -593,18 +611,12 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, boo
         MemberReaches mr;
         for (int s : G.steps) {
             const Step& st = steps[static_cast<std::size_t>(s)];
-            std::map<std::pair<unsigned, int>, Reaches> m;
+            std::map<std::pair<unsigned, int>, Reaches> m = owned_reaches(p, st, mr);
             Reaches data; // the reads of its statements on the data (outside the domain, exterior values)
-            const std::vector<Ref> lr = local_roots(st);
-            std::size_t r = 0;
-            for (const auto& t : st.statements) {
-                if (t.region.kind == Region::Kind::Owned)
-                    m[{t.stratum, t.component}] = reach_of(p, st.stored ? lr[r++] : t.value, t.stratum, mr);
-                else
+            for (const auto& t : st.statements)
+                if (t.region.kind != Region::Kind::Owned)
                     for (const auto& [f, rr] : reach_of(p, t.value, t.stratum, mr)) merge(data, f, rr);
-            }
-            // Stored temporaries: what their kernel reads. Others: every field they read is an input of the
-            // kernel too (the expanded statements read the same fields where the temporaries' values matter).
+            // Stored temporaries: what their kernel reads.
             for (const auto& t : st.locals)
                 for (const auto& [f, rr] : reach_of(p, t.value, t.stratum, {})) merge(data, f, rr);
             const bool written = std::find(G.writes.begin(), G.writes.end(), st.output) != G.writes.end();
