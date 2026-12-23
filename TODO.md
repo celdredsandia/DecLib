@@ -58,7 +58,8 @@ The items marked Now, across the whole file:
   step 8): [1](#1-code-generation).
 - **Fix**: the operators still evaluated node by node, for the step 8
   audit: [1](#1-code-generation).
-- **New**: local bounds-preserving limiting, plan awaiting review:
+- **New**: local bounds-preserving limiting, plan decided, steps on
+  Chris's go:
   [5](#5-transport-interior-product-lie-derivative-reconstructions).
 - **Fix**: the O(1) inconsistent momentum equation next to walls with
   `straight_on_primal`: [6](#6-trisk-operators-and-wedge-products).
@@ -385,7 +386,8 @@ WENO5 measures fifth order for every degree in
 ### Now
 
 - **New: local bounds-preserving limiting.** Plan pull request #210
-  (`plans/TODO-local-bounds-limiting.md`, 16 questions awaiting Chris):
+  (`plans/TODO-local-bounds-limiting.md`; Chris decided its 16 questions
+  on 2026-12-23, all as suggested; seven steps, on his go):
   plain densities, 0-forms, wider neighbourhoods, smooth extrema, a
   flux-sum limiter that takes the time step (Zalesak), cut cells and the
   TRiSK operators. Today: `FaceBound::Positive` and `MixingRatio` with

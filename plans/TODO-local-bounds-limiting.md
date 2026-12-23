@@ -3,8 +3,8 @@
 This file is a plan, not documentation. It says which bounds the limiters
 of DecLib++ keep today, what a local bound means for each kind of form,
 what is missing, the design that adds it, how it is tested and documented,
-the order of work, and the questions for Chris (section N, each with a
-suggested default). No library code is written yet. The matching items of
+the order of work, and the decisions (section N: Chris took every
+suggested default on 2026-12-23). No library code is written yet. The matching items of
 `TODO.md` are removed or narrowed as steps land; the file stays in `plans/`
 as a record when the work is done.
 
@@ -14,7 +14,9 @@ current limiters only positivity or global bounds? Section A answers it:
 for a plain density yes, for a density carried by another (a mixing
 ratio) a local bound exists already, in a restricted form.
 
-**Status: plan, awaiting review.** Steps run one at a time on Chris's go.
+**Status: decided, not started.** Chris answered the 16 questions of
+section N on 2026-12-23, all as suggested. Steps run one at a time on
+Chris's go.
 
 The statements marked "measured" come from a small offline study written
 for this plan (NumPy, not library code). Its scripts and output are in the
@@ -47,7 +49,7 @@ Contents
 - K. Interface
 - L. Tests, study and documentation
 - M. Order of work
-- N. Open questions, with suggested defaults
+- N. Decisions
 - O. Not in this plan
 - P. References
 
@@ -678,7 +680,11 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
    limiter", the cost table, the theory page completed, `TODO.md`
    narrowed to what stays open, this file marked finished and kept.
 
-## N. Open questions, with suggested defaults
+## N. Decisions
+
+Chris decided all 16 questions on 2026-12-23: every one as suggested. The
+questions are kept as asked; the text after *Default* in each is the
+decision.
 
 1. **Scope.** All of: plain densities, neighbourhoods, smooth extrema,
    0-forms, the flux-sum limiter, cut cells, TRiSK? *Default: all, in
