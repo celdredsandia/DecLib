@@ -125,9 +125,11 @@ Form random_pv(const DiscreteManifold& M, const FormFunction& qb)
 }
 
 std::shared_ptr<const TriskQ> make_q(const DiscreteManifold& M, QScheme s, QWallRule r, QEdgeReconstruction e,
-                                     const Form* u, TriskWeights w = TriskWeights::Metric)
+                                     const Form* u, TriskWeights w = TriskWeights::Metric,
+                                     QWenoUpwind up = QWenoUpwind::Sign)
 {
     TriskQOptions o;
+    o.weno_upwind = up;
     o.scheme = s;
     o.wall_rule = r;
     o.edge = e;
@@ -303,40 +305,89 @@ TEST(TriskQ, WenoEdgeValuesConverge)
     // q = cell means of f(y) on a periodic grid (straight_on_primal): the
     // WENO values on the x-edges approach f at the edge, at order 3 / 5;
     // the y-edges reproduce the cell means (constant along x).
-    for (int order : {3, 5}) {
-        std::vector<Real> err;
-        for (PetscInt N : {32, 64, 128}) {
-            const auto M = test::make_box_manifold(2, {N, N, 1}, {1, 1, 1}, {true, true, true},
-                                                   GridMapping::straight_on_primal(), 3);
-            const auto S1 = M->space(1, Orientation::Straight), S2 = M->space(2, Orientation::Straight);
-            const auto T0 = M->space(0, Orientation::Twisted);
-            const Real h = 1.0 / static_cast<Real>(N);
-            const auto f = [](Real y) { return std::sin(2 * M_PI * y) + 0.5 * std::cos(4 * M_PI * y); };
-            Form means = S2->from_function([&](auto x, auto v) { v[0] = f(x[1]); }, Quadrature{10});
-            Form q = T0->zeros();
-            VecCopy(means.global_vec(), q.global_vec());
-            q.scale(1 / (h * h));
-            const Form u = S1->from_vector_field([](auto, auto v) { v[0] = 0.3; v[1] = 1; }, FieldKind::OneForm);
+    for (QWenoUpwind up : {QWenoUpwind::Sign, QWenoUpwind::Smooth})
+        for (int order : {3, 5}) {
+            std::vector<Real> err;
+            for (PetscInt N : {32, 64, 128}) {
+                const auto M = test::make_box_manifold(2, {N, N, 1}, {1, 1, 1}, {true, true, true},
+                                                       GridMapping::straight_on_primal(), 3);
+                const auto S1 = M->space(1, Orientation::Straight), S2 = M->space(2, Orientation::Straight);
+                const auto T0 = M->space(0, Orientation::Twisted);
+                const Real h = 1.0 / static_cast<Real>(N);
+                const auto f = [](Real y) { return std::sin(2 * M_PI * y) + 0.5 * std::cos(4 * M_PI * y); };
+                Form means = S2->from_function([&](auto x, auto v) { v[0] = f(x[1]); }, Quadrature{10});
+                Form q = T0->zeros();
+                VecCopy(means.global_vec(), q.global_vec());
+                q.scale(1 / (h * h));
+                const Form u = S1->from_vector_field([](auto, auto v) { v[0] = 0.3; v[1] = 1; }, FieldKind::OneForm);
+                TriskQOptions o;
+                o.edge = QEdgeReconstruction::Weno;
+                o.velocity = &u;
+                o.weno_order = order;
+                o.weno_epsilon = 1e-40;
+                o.weno_upwind = up;
+                const auto Q = TriskQ::create(M->space(1, Orientation::Twisted), o);
+                Form qe = S1->zeros();
+                Q->edge_values(q, qe);
+                Form exact = S1->from_vector_field([&](auto x, auto v) {
+                    v[0] = f(x[1]) / h;
+                    v[1] = f(x[1]) / h;
+                }, FieldKind::OneForm, Quadrature{10});
+                err.push_back(test::diff_max(qe, exact));
+            }
+            for (std::size_t k = 1; k < err.size(); ++k) {
+                const Real rate = std::log2(err[k - 1] / err[k]);
+                PetscPrintf(PETSC_COMM_WORLD, "WENO%d edge values: error %.3e rate %.2f\n", order, static_cast<double>(err[k]), static_cast<double>(rate));
+                // Jiang-Shu WENO3 is second order in the max norm at extrema.
+                EXPECT_GT(rate, order == 5 ? 4.5 : 1.8) << "WENO" << order;
+            }
+        }
+}
+
+TEST(TriskQ, SmoothUpwindOfWeno)
+{
+    // QWenoUpwind::Smooth in a uniform flow (a, b): the edge value is the
+    // mean of the two one-sided values (the edge values by sign of the flow
+    // and of the opposite flow) with the weights (1 +- cos) / 2, cos the
+    // cosine of the angle between the flow and the direction across the edge.
+    // A flow along an edge with round-off across it: the edge values stay,
+    // while those by the sign jump. The scale of the velocity does not matter.
+    for (const auto& m : mappings) {
+        const auto M = test::make_box_manifold(2, {12, 12, 1}, {1, 1, 1}, {true, true, true}, m, 3);
+        const auto S1 = M->space(1, Orientation::Straight);
+        const Form q = test::random_form(M->space(0, Orientation::Twisted));
+        const auto edge_values = [&](Real a, Real b, QWenoUpwind up) {
+            const Form u = S1->from_vector_field([&](auto, auto v) { v[0] = a; v[1] = b; }, FieldKind::OneForm);
             TriskQOptions o;
             o.edge = QEdgeReconstruction::Weno;
             o.velocity = &u;
-            o.weno_order = order;
-            o.weno_epsilon = 1e-40;
-            const auto Q = TriskQ::create(M->space(1, Orientation::Twisted), o);
+            o.weno_upwind = up;
             Form qe = S1->zeros();
-            Q->edge_values(q, qe);
-            Form exact = S1->from_vector_field([&](auto x, auto v) {
-                v[0] = f(x[1]) / h;
-                v[1] = f(x[1]) / h;
-            }, FieldKind::OneForm, Quadrature{10});
-            err.push_back(test::diff_max(qe, exact));
-        }
-        for (std::size_t k = 1; k < err.size(); ++k) {
-            const Real rate = std::log2(err[k - 1] / err[k]);
-            PetscPrintf(PETSC_COMM_WORLD, "WENO%d edge values: error %.3e rate %.2f\n", order, static_cast<double>(err[k]), static_cast<double>(rate));
-            // Jiang-Shu WENO3 is second order in the max norm at extrema.
-            EXPECT_GT(rate, order == 5 ? 4.5 : 1.8) << "WENO" << order;
-        }
+            TriskQ::create(M->space(1, Orientation::Twisted), o)->edge_values(q, qe);
+            return qe;
+        };
+        const Form plus = edge_values(3, 4, QWenoUpwind::Sign), minus = edge_values(-3, -4, QWenoUpwind::Sign);
+        // The cosines: 4/5 on the x-edges, 3/5 on the y-edges (1-form components of an edge of length 1/12).
+        const Form cosine = S1->from_vector_field([](auto, auto v) { v[0] = 12 * 0.8; v[1] = 12 * 0.6; }, FieldKind::OneForm);
+        Form want = plus.copy(), half = plus.copy();
+        want.axpy(1, minus);
+        half.axpy(-1, minus);
+        VecPointwiseMult(half.global_vec(), half.global_vec(), cosine.global_vec());
+        want.axpy(1, half);
+        want.scale(0.5);
+        const std::string what = test::mapping_name(m);
+        EXPECT_LT(test::diff_max(edge_values(3, 4, QWenoUpwind::Smooth), want), 1e-13) << what;
+        EXPECT_LT(test::diff_max(edge_values(3e-9, 4e-9, QWenoUpwind::Smooth), want), 1e-13) << what << " scaled";
+        const Real tiny = 1e-14;
+        EXPECT_LT(test::diff_max(edge_values(1, tiny, QWenoUpwind::Smooth), edge_values(1, -tiny, QWenoUpwind::Smooth)), 1e-12)
+            << what << " along";
+        EXPECT_GT(test::diff_max(edge_values(1, tiny, QWenoUpwind::Sign), edge_values(1, -tiny, QWenoUpwind::Sign)), 1e-2)
+            << what << " along, by the sign";
+        // At rest: the mean of both sides.
+        Form mean = plus.copy();
+        mean.axpy(1, minus);
+        mean.scale(0.5);
+        EXPECT_LT(test::diff_max(edge_values(0, 0, QWenoUpwind::Smooth), mean), 1e-13) << what << " at rest";
     }
 }
 
@@ -372,28 +423,32 @@ TEST(TriskQ, FixedArgumentsAndLinearization)
         }
 }
 
-TEST(TriskQ, VelocityDerivativeOfApvm)
+TEST(TriskQ, VelocityDerivative)
 {
     for (const auto& m : mappings)
         for (const auto& c : cases(m)) {
             Form u = velocity(*c.M);
-            const auto Q = make_q(*c.M, QScheme::EnergyConserving, QWallRule::LoopMean, QEdgeReconstruction::Apvm, &u);
             const Form q = random_pv(*c.M, [](auto x, auto v) { v[0] = 0.6 + 0.1 * x[1]; });
             const Form F = random_flux(*c.M, c.periodic);
             const Form du = test::random_form(u.space_ptr());
-            const auto D = Q->velocity_derivative(q, F);
-            ASSERT_TRUE(D);
-            Form Ddu = Q->range()->zeros();
-            D->apply(du, Ddu);
-            const Real eps = 1e-6;
-            const Form u0 = u.copy();
-            u.axpy(eps, du);
-            Form fd = (*Q)(q, F);
-            u.axpy(-2 * eps, du);
-            fd.axpy(-1, (*Q)(q, F));
-            fd.scale(1 / (2 * eps));
-            VecCopy(u0.global_vec(), u.global_vec());
-            EXPECT_LT(test::diff_max(fd, Ddu), 1e-6 * (1 + Ddu.norm_max())) << c.label;
+            for (QEdgeReconstruction e : {QEdgeReconstruction::Apvm, QEdgeReconstruction::Weno}) {
+                const auto Q = make_q(*c.M, QScheme::EnergyConserving, QWallRule::LoopMean, e, &u, TriskWeights::Metric,
+                                      QWenoUpwind::Smooth);
+                const auto D = Q->velocity_derivative(q, F);
+                ASSERT_TRUE(D);
+                Form Ddu = Q->range()->zeros();
+                D->apply(du, Ddu);
+                EXPECT_GT(Ddu.norm_max(), 0) << c.label << " " << edge_name(e);
+                const Real eps = 1e-6;
+                const Form u0 = u.copy();
+                u.axpy(eps, du);
+                Form fd = (*Q)(q, F);
+                u.axpy(-2 * eps, du);
+                fd.axpy(-1, (*Q)(q, F));
+                fd.scale(1 / (2 * eps));
+                VecCopy(u0.global_vec(), u.global_vec());
+                EXPECT_LT(test::diff_max(fd, Ddu), 1e-6 * (1 + Ddu.norm_max())) << c.label << " " << edge_name(e);
+            }
             EXPECT_FALSE(make_q(*c.M, QScheme::EnergyConserving, QWallRule::LoopMean, QEdgeReconstruction::Weno, &u)
                              ->velocity_derivative(q, F))
                 << c.label;

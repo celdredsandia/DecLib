@@ -351,7 +351,8 @@ Found while adding `TriskQ`:
 - `TriskQ` is a `BilinearOperator` of (q, F); the velocity that APVM and
   WENO read is held by reference, so composed operators built from it leave
   its derivative out of their Jacobians. `TriskQ::node` (velocity as an
-  input) has it: `velocity_derivative` for APVM, zero for WENO. The nodes
+  input) has it: `velocity_derivative` for APVM and for WENO with
+  `QWenoUpwind::Smooth`, zero for WENO by the sign. The nodes
   read the owned values of the velocity, not its boundary values.
 - The WENO edge values use their own Jiang-Shu WENO3/WENO5 in index space,
   not the reconstruction framework of `src/stag/interior.*` (whose kernels

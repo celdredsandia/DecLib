@@ -213,21 +213,23 @@ const char* edge_name(QEdgeReconstruction e)
 TEST(TriskNodes, QWithTheVelocityAsAnInput)
 {
     // TriskQ::node(): the value of TriskQ with that velocity; the qualities of its derivatives; the derivatives
-    // in q (Centered, Apvm, Weno with its weights differentiated), F and u (Apvm: velocity_derivative(); Weno: zero) against Taylor remainders and
-    // their transposes; the bilinear (q, F) second derivative; and the node in a composed operator.
+    // in q (Centered, Apvm, Weno with its weights differentiated), F and u (Apvm and Weno with the smooth upwinding:
+    // velocity_derivative(); Weno by the sign: zero) against Taylor remainders and their transposes; the bilinear (q, F) second derivative; and the node in a composed operator.
     for (const auto& m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()})
         for (bool periodic : {true, false}) {
             const auto M = test::make_manifold(2, 12, periodic, m, 1, PETSC_COMM_WORLD, 3);
             const auto T1 = M->space(1, Orientation::Twisted), T0 = M->space(0, Orientation::Twisted),
                        S1 = M->space(1, Orientation::Straight);
             const Form q = test::random_form(T0), F = test::random_form(T1), u = test::random_form(S1);
-            for (QEdgeReconstruction e :
-                 {QEdgeReconstruction::Centered, QEdgeReconstruction::Apvm, QEdgeReconstruction::Weno}) {
+            for (const auto& [e, upwind] :
+                 {std::pair{QEdgeReconstruction::Centered, QWenoUpwind::Sign}, {QEdgeReconstruction::Apvm, QWenoUpwind::Sign},
+                  {QEdgeReconstruction::Weno, QWenoUpwind::Sign}, {QEdgeReconstruction::Weno, QWenoUpwind::Smooth}}) {
                 const std::string what = std::string(test::mapping_name(m)) + (periodic ? " periodic " : " bounded ") +
-                                         edge_name(e);
+                                         edge_name(e) + (upwind == QWenoUpwind::Smooth ? " smooth" : "");
                 SCOPED_TRACE(what);
                 TriskQOptions o;
                 o.edge = e;
+                o.weno_upwind = upwind;
                 const auto N = TriskQ::node(T1, o);
                 o.velocity = &u;
                 const auto Qop = TriskQ::create(T1, o);

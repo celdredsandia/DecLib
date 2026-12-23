@@ -687,8 +687,8 @@ TEST(IR, TriskOperatorsMatchTheNodeByNodeEvaluation)
 
 TEST(IR, TriskPvFluxMatchesTheNodeByNodeEvaluation)
 {
-    // Q(q; u) F (TriskQ) with centered, APVM and WENO (orders 3 and 5) edge
-    // values, both coefficient schemes and the wall rules on periodic,
+    // Q(q; u) F (TriskQ) with centered, APVM and WENO (orders 3 and 5, both
+    // upwindings) edge values, both coefficient schemes and the wall rules on periodic,
     // channel and walled 2D grids under both mappings, as a node with the
     // velocity as an input and as the bilinear operator holding it: the edge
     // values' linear parts and Q's coefficients as stencil rows, the WENO
@@ -706,7 +706,9 @@ TEST(IR, TriskPvFluxMatchesTheNodeByNodeEvaluation)
             const Expr q = Expr::argument(T0, "q"), F = Expr::argument(T1, "F"), u = Expr::argument(S1, "u");
             const Form qf = argument_form(T0, 0.3), Ff = argument_form(T1, 0.2), uf = argument_form(S1, 0.1);
             const bool walls = name != "periodic";
-            for (const auto edge : {QEdgeReconstruction::Centered, QEdgeReconstruction::Apvm, QEdgeReconstruction::Weno})
+            for (const auto& [edge, upwind] :
+                 {std::pair{QEdgeReconstruction::Centered, QWenoUpwind::Sign}, {QEdgeReconstruction::Apvm, QWenoUpwind::Sign},
+                  {QEdgeReconstruction::Weno, QWenoUpwind::Sign}, {QEdgeReconstruction::Weno, QWenoUpwind::Smooth}})
                 for (const auto scheme : {QScheme::EnergyConserving, QScheme::Accurate})
                     for (const auto rule : {QWallRule::BoundaryData, QWallRule::Plain, QWallRule::LoopMean})
                         for (const int order : {3, 5}) {
@@ -715,11 +717,13 @@ TEST(IR, TriskPvFluxMatchesTheNodeByNodeEvaluation)
                             if (scheme == QScheme::Accurate && rule != QWallRule::BoundaryData) continue;
                             TriskQOptions o;
                             o.edge = edge;
+                            o.weno_upwind = upwind;
                             o.scheme = scheme;
                             o.wall_rule = rule;
                             o.weno_order = order;
                             const std::string what = name + ", " + test::mapping_name(m) + ", edge " +
-                                                     std::to_string(static_cast<int>(edge)) + ", scheme " +
+                                                     std::to_string(static_cast<int>(edge)) + ", upwind " +
+                                                     std::to_string(static_cast<int>(upwind)) + ", scheme " +
                                                      std::to_string(static_cast<int>(scheme)) + ", rule " +
                                                      std::to_string(static_cast<int>(rule)) + ", order " +
                                                      std::to_string(order);
