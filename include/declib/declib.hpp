@@ -30,6 +30,7 @@
 #include "declib/operators/derived.hpp"
 #include "declib/operators/essential.hpp"
 #include "declib/operators/exterior_derivative.hpp"
+#include "declib/operators/flux_limiter.hpp"
 #include "declib/operators/hodge_star.hpp"
 #include "declib/operators/interior_product.hpp"
 #include "declib/operators/linear_operator.hpp"

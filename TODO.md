@@ -1063,6 +1063,12 @@ Other interior product items:
   derivative (and that of a smooth switch with a limiter) is left out of the
   Jacobians. Mixing ratios of forms hosted on the dual complex of an open
   grid (cut cells) are not supported.
+- `FluxLimiter`, `FaceValue` and `NeighbourExtremum` (stencil operators) bound
+  a density moved by given face fluxes inside a step, on both mappings with
+  walls. Left: multi-block grids; natural data on open faces (the ratio that
+  flows in through a wall is taken from the cell inside); FaceValue
+  has no TENO or slope limiters; next to cut cells WENO falls back to the
+  mean of the two cells; graphs of 3D WENO faces compile slowly.
 
 Done when: WENO5 measures fifth order for every degree in
 `declib_interior_convergence` on grids up to 128 cells (64 in 3D).
