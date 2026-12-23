@@ -1689,6 +1689,128 @@ TEST(IR, BlockMixingRatioExtrusionsMatchTheNodeByNodeEvaluation)
     }
 }
 
+TEST(IR, RatioNeighbourhoodsMatchTheNodeByNodeEvaluation)
+{
+    // The local ratio bounds over the star and the block of a cell (minima and maxima of selections over the
+    // neighbours off the pencil), for a stored carrier and for the volume form (no carrier read: its face value is
+    // 1), on pencils and blocks.
+    struct Case {
+        std::string name;
+        ExtrusionStencil stencil;
+        Reconstruction reconstruction;
+        RatioNeighbourhood near;
+        RatioBounds bounds;
+        bool stored;
+        bool tanh = false;
+        bool reference = false; // a ratio reference
+    };
+    using St = ExtrusionStencil;
+    using Near = RatioNeighbourhood;
+    const std::vector<Case> cases = {
+        {"weno5 axis volume", St::Pencil, Reconstruction::WENO5, Near::Axis, RatioBounds::Local, false},
+        {"weno5 star volume", St::Pencil, Reconstruction::WENO5, Near::Star, RatioBounds::Local, false},
+        {"weno5 block volume", St::Pencil, Reconstruction::WENO5, Near::Block, RatioBounds::Relaxed, false},
+        {"weno5 global volume", St::Pencil, Reconstruction::WENO5, Near::Block, RatioBounds::Global, false},
+        {"upwind star volume", St::Pencil, Reconstruction::Upwind, Near::Star, RatioBounds::Local, false},
+        {"weno5 star", St::Pencil, Reconstruction::WENO5, Near::Star, RatioBounds::Relaxed, true},
+        {"weno5 block tanh", St::Pencil, Reconstruction::WENO5, Near::Block, RatioBounds::Local, true, true},
+        {"block weno5 axis volume", St::Block, Reconstruction::WENO5, Near::Axis, RatioBounds::Local, false},
+        {"block weno5 block volume", St::Block, Reconstruction::WENO5, Near::Block, RatioBounds::Local, false},
+        {"block limited star volume", St::Block, Reconstruction::Limited, Near::Star, RatioBounds::Relaxed, false},
+        {"block limited block", St::Block, Reconstruction::Limited, Near::Block, RatioBounds::Local, true},
+        {"directional weno3 block volume tanh", St::Directional, Reconstruction::WENO3, Near::Block,
+         RatioBounds::Local, false, true},
+        {"weno5 star, ratio reference", St::Pencil, Reconstruction::WENO5, Near::Star, RatioBounds::Local, true, false,
+         true},
+        {"block weno5 block, ratio reference", St::Block, Reconstruction::WENO5, Near::Block, RatioBounds::Local, true,
+         false, true},
+    };
+    for (int n = 1; n <= 3; ++n) {
+        const auto M = extrusion_grid(n);
+        const auto XS = M->space(n - 1, Orientation::Twisted);
+        const auto V = M->space(n, Orientation::Twisted);
+        const Form X = argument_form(XS, 0.4), a = argument_form(V, 0.2), rho = carrier_form(V);
+        const Form rho_p = positive_form(V), rref = positive_form(V);
+        for (const auto& c : cases) {
+            if (n == 3 && c.stencil == St::Directional) continue; // 7 candidates: slow here
+            for (const int vo : {2, 4, 6}) {
+                if (vo == 6 && (c.stencil != St::Pencil || n == 3)) continue;
+                if (vo == 2 && n != 2) continue;
+                ExtrusionOptions o;
+                o.stencil = c.stencil;
+                o.reconstruction = c.reconstruction;
+                o.velocity_order = vo;
+                o.ratio_bounds = c.bounds;
+                o.ratio_neighbourhood = c.near;
+                if (c.tanh) {
+                    o.upwind_switch = UpwindSwitch::Tanh;
+                    o.switch_width = 0.3;
+                }
+                if (c.stored) o.bound = FaceBound::Positive;
+                const auto scheme = ExtrusionScheme::create(o);
+                const auto I = c.reference
+                                   ? InteriorProduct::create(XS, V, scheme, MixingRatio{&rho_p, 0.2, 3.0},
+                                                             ReferenceState{&rref, ReferenceFace::Centered, &rho_p})
+                                   : InteriorProduct::create(XS, V, scheme,
+                                                             c.stored ? MixingRatio{&rho, -2.0, 2.0}
+                                                                      : MixingRatio::volume(-2.0, 2.0));
+                const Expr x = Expr::argument(XS, "X"), y = Expr::argument(V, "a");
+                const auto G = ComposedOperator::create({(*I)(x, y)}, {x, y}, "neighbourhoods");
+                expect_equivalent(G, {&X, &a}, 0,
+                                  std::to_string(n) + "D, " + c.name + ", velocity order " + std::to_string(vo));
+            }
+        }
+    }
+}
+
+TEST(IR, MappedVolumeCarriersMatchTheNodeByNodeEvaluation)
+{
+    // On mapped geometries the volume form as a carrier (and the geometric carrier) moves physical densities with the
+    // physical flux: the statements of a rectilinear grid with the physical cell measures as a coefficient field;
+    // also between the walls of the terrain-following grid, with inflow data.
+    namespace mp = test::mapped;
+    for (int n = 1; n <= 3; ++n) {
+        const PetscInt N = n == 1 ? 24 : 10;
+        const mp::Perturbed P{n, Real(0.1)};
+        const mp::Terrain T{n};
+        std::vector<std::shared_ptr<const DiscreteManifold>> grids;
+        grids.push_back(mp::analytic_manifold(n, {true, true, true}, [&](auto& o) {
+            o.map = P.map();
+            o.jacobian = P.jacobian();
+        }, {N, N, N}, GridMapping::twisted_on_primal(), 5));
+        if (n > 1) {
+            std::array<bool, 3> per{true, true, true};
+            per[static_cast<std::size_t>(n - 1)] = false;
+            grids.push_back(mp::analytic_manifold(n, per, [&](auto& o) {
+                o.map = T.map();
+                o.jacobian = T.jacobian();
+            }, {N, N, N}, GridMapping::twisted_on_primal(), 5));
+        }
+        for (std::size_t i = 0; i < grids.size(); ++i) {
+            const auto XS = grids[i]->space(n - 1, Orientation::Twisted);
+            const auto V = grids[i]->space(n, Orientation::Twisted);
+            const Form X = argument_form(XS, 0.4), a = argument_form(V, 0.2);
+            for (const ExtrusionStencil st : {ExtrusionStencil::Pencil, ExtrusionStencil::Block})
+                for (const Reconstruction r : {Reconstruction::WENO5, Reconstruction::Limited})
+                    for (const bool volume : {true, false}) {
+                        if (st == ExtrusionStencil::Block && i > 0) continue; // blocks at walls are not lowered
+                        ExtrusionOptions o;
+                        o.stencil = st;
+                        o.reconstruction = r;
+                        o.velocity_order = 4;
+                        o.ratio_neighbourhood = RatioNeighbourhood::Block;
+                        o.geometric_carrier = !volume;
+                        const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::create(o),
+                                                               volume ? MixingRatio::volume(-2.0, 2.0) : MixingRatio{});
+                        const Expr x = Expr::argument(XS, "X"), y = Expr::argument(V, "a");
+                        const auto G = ComposedOperator::create({(*I)(x, y)}, {x, y}, "mapped");
+                        expect_equivalent(G, {&X, &a}, 0,
+                                          std::to_string(n) + "D, " + (i ? "terrain, " : "perturbed, ") + I->name());
+                    }
+        }
+    }
+}
+
 TEST(IR, FrozenExtrusionNodesMatchTheNodeByNodeEvaluation)
 {
     // The frozen extrusion node E(s, omega; w, beta) (step 5d) and its two
@@ -1706,6 +1828,7 @@ TEST(IR, FrozenExtrusionNodesMatchTheNodeByNodeEvaluation)
         bool lowered_value = true, lowered_transposes = true;
         bool carrier = false;
         Real lower = -std::numeric_limits<Real>::infinity(), upper = std::numeric_limits<Real>::infinity();
+        bool volume = false; // the volume form as the carrier: no input
     };
     std::vector<Case> cases;
     for (const auto& [name, o] : pencil_extrusions())
@@ -1744,6 +1867,19 @@ TEST(IR, FrozenExtrusionNodesMatchTheNodeByNodeEvaluation)
         cases.push_back({"block limited positive kappa", o});
         o.ratio_bounds = RatioBounds::Relaxed;
         cases.push_back({"mixing block limited positive relaxed", o, true, true, true, -2.0, 2.0});
+        // The bounds over the star and the block of a cell; the volume form as the carrier.
+        o.bound = FaceBound::None;
+        o.ratio_bounds = RatioBounds::Local;
+        o.ratio_neighbourhood = RatioNeighbourhood::Block;
+        cases.push_back({"mixing block limited, block bounds", o, true, true, true});
+        cases.push_back({"volume block limited, block bounds", o, true, true, false, -2.0, 2.0, true});
+        o.reconstruction = Reconstruction::WENO5;
+        cases.push_back({"volume block weno5, block bounds", o, true, false, false, -2.0, 2.0, true});
+        o.stencil = ExtrusionStencil::Pencil;
+        cases.push_back({"volume weno5, block bounds", o, true, true, false, -2.0, 2.0, true});
+        o.ratio_neighbourhood = RatioNeighbourhood::Star;
+        o.ratio_bounds = RatioBounds::Relaxed;
+        cases.push_back({"mixing weno5, star bounds", o, true, true, true, -2.0, 2.0});
     }
     for (int n = 1; n <= 3; ++n)
         for (const auto& c : cases) {
@@ -1758,8 +1894,9 @@ TEST(IR, FrozenExtrusionNodesMatchTheNodeByNodeEvaluation)
             // The node reads its carrier from input 4, not the interior product's.
             const Form rho = carrier_form(V), rho_in = carrier_form(V);
             const auto ip = std::static_pointer_cast<const InteriorProduct>(
-                c.carrier ? InteriorProduct::create(XS, V, scheme, MixingRatio{&rho, c.lower, c.upper})
-                          : InteriorProduct::create(XS, V, scheme));
+                c.carrier  ? InteriorProduct::create(XS, V, scheme, MixingRatio{&rho, c.lower, c.upper})
+                : c.volume ? InteriorProduct::create(XS, V, scheme, MixingRatio::volume(c.lower, c.upper))
+                           : InteriorProduct::create(XS, V, scheme));
             const Form s = argument_form(XS, 0.4), w = argument_form(XS, 0.5), om = argument_form(V, 0.2),
                        be = argument_form(V, 0.3), y = argument_form(ip->range(), 0.6);
             for (const Part part : {Part::Value, Part::TransposeInVelocity, Part::TransposeInForm}) {

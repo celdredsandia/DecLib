@@ -80,7 +80,9 @@ cores, so entries running side by side would share them.
    (positive and mixing-ratio) linearizations, the active-branch derivatives
    of the face bound in both arguments, the frozen extrusion node with a face
    bound at velocity order 4 (its clip reads the side) and with a mixing ratio
-   (the carrier as its fifth input; 1D and 2D), the block-stencil schemes
+   (the carrier as its fifth input; 1D and 2D), the volume form as the
+   carrier with the bounds over the block of a cell (its linearizations,
+   active-branch derivatives, node and Lie derivative), the block-stencil schemes
    (periodic, with walls and on a curved map), the interior products and
    Lie derivatives with a reference state, and the Lie
    derivative for every scheme and limiter, in 1D–3D, both mappings, both orientations,
@@ -617,6 +619,22 @@ cores, so entries running side by side would share them.
    of the blocks, and every stencil keeping face values near the range of
    the upwind values for a square advected diagonally; and the
    ``TypeError`` cases (the face bounds and smooth switches build).
+``test_volume_carrier.cpp``
+   Local bounds of densities: the volume form as the carrier of a mixing
+   ratio (``MixingRatio::volume()``) and the neighbourhoods of the ratio
+   bounds (``RatioNeighbourhood``). Random densities and rough fluxes of
+   both signs, every Euler stage of SSPRK3 at the largest time step of the
+   bound: the density over the transported volume stays in the range of the
+   star or the block of the cell to round-off, on pencils (WENO5, PPM,
+   upwind) and blocks (WENO5, directional and sector WENO3), in 1D to 3D,
+   periodic and with walls and inflow data, on a perturbed periodic map and
+   a terrain-following grid, where the unlimited schemes leave it; the same
+   for a stored carrier, also with a ratio reference; a uniform density
+   steady under a divergence-free flux; the volume form equal to a stored
+   carrier that holds the cell volumes; without bounds the scheme's own
+   reconstruction (mapped: that of the geometric carrier); covariance under
+   scaling and shift, conservation, equal neighbourhoods in 1D, names and
+   the ``TypeError`` cases.
 ``test_block_limiters.cpp``
    Face bounds, mixing ratios and smooth upwind switches on the block and
    directional stencils: SSPRK3 runs of a 2D near-vacuum step keep the
@@ -975,7 +993,11 @@ cores, so entries running side by side would share them.
    degree and orientation, with no opaque step. Mixing ratios: WENO5, MC,
    WENO-Z5 with a tanh switch and upwind, every ``RatioBounds``, with and
    without the positivity bound, at velocity orders 2 and 4, a carrier with
-   a few empty cells, in 1D–3D with no opaque step. Reference states:
+   a few empty cells, in 1D–3D with no opaque step; the volume form as the
+   carrier and every ``RatioNeighbourhood``, on pencils, blocks and
+   directional stencils, with ratio references, and on mapped grids
+   (perturbed, and terrain-following with walls and inflow data).
+   Reference states:
    offset references in one pass (centered faces of orders 2 and 4,
    supplied faces), in two passes, with the positivity bound (WENO5, MC),
    on 1-forms, and ratio references (centered and supplied faces, bounded
@@ -1196,7 +1218,10 @@ cores, so entries running side by side would share them.
    Mixing ratios in 1D and 2D (WENO-Z5 with the bound and local ratio
    bounds, MC with relaxed bounds, WENO5 with global bounds and the
    carrier's domain-mean epsilon): every step a kernel, the tangent and
-   adjoint operators, and the generated Jacobian in the form. Reference
+   adjoint operators, and the generated Jacobian in the form; the same in 2D
+   for the volume form as the carrier with the bounds over the block of a cell
+   (WENO-Z5, the limited block; also on a perturbed periodic map) and for the
+   star with a stored carrier (MC). Reference
    states in 1D and 2D (offset in one and two passes, supplied faces, with
    the bound; ratio, unbounded and bounded): the same checks.
    Block stencils in 1D–3D (Block WENO5, WENO-Z5, TENO5, WENO3 and
@@ -1418,7 +1443,12 @@ cores, so entries running side by side would share them.
    product, the first and second derivatives of each node in every input and
    pair as on pencils, the derivative in the side not zero where the clip
    runs, and the interior product's Jacobians and second derivatives through
-   the node.
+   the node. The ratio bounds over the star and the block of a cell
+   (``RatioNeighbourhood``) and the volume form as the carrier (four
+   inputs): the same checks on pencils (WENO5, the MC limiter), blocks,
+   directional and sector stencils, with local and relaxed bounds, 1D to 3D,
+   periodic, bounded and on a perturbed periodic map, where the neighbours
+   off the axis act.
 ``test_lie_lowering.cpp``
    ``frozen_apply`` of ``LieDerivative::vector_field_jacobian()`` for
    densities with a velocity and a flux, 0- and 1-forms, momentum with each
@@ -2091,7 +2121,10 @@ forms.
 through the Python interface: scheme names and option errors, forward Euler
 steps that keep positivity and the ratio bounds for every ``RatioBounds``,
 exact transport of a uniform ratio, and the contract of the frozen
-linearization and of the mixing-ratio Lie derivative.
+linearization and of the mixing-ratio Lie derivative; with ``volume=True``
+the range of the neighbours kept in 1D and 2D for every
+``RatioNeighbourhood``, a uniform density steady, the derivative of the
+active branch against finite differences, and the option errors.
 
 ``python/tests/test_well_balanced.py`` checks reference states through the
 Python interface: the offset family is exact for upwind, WENO3 and WENO5,

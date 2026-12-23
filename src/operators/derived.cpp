@@ -3008,7 +3008,7 @@ std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpaceP
         if (options.density || options.advected_density)
             throw TypeError("LieDerivative: the adjoint fiber term takes a velocity, not a mass flux with a density");
     }
-    if (options.mixing_ratio.carrier && (options.density || options.advected_density))
+    if (options.mixing_ratio.active() && (options.density || options.advected_density))
         throw TypeError("LieDerivative: a mixing ratio transports by the carrier's mass flux; it cannot be combined "
                         "with a density");
     if (const Form* ref = options.reference.form) {
@@ -3024,6 +3024,9 @@ std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpaceP
             throw TypeError("LieDerivative: a reference state with natural boundary data is not supported");
         if (options.fiber == LieFiber::Adjoint)
             throw TypeError("LieDerivative: the adjoint fiber term with a reference state is not implemented yet");
+        if (options.mixing_ratio.volume_form)
+            throw TypeError("LieDerivative: the volume form as the carrier of a mixing ratio (MixingRatio::volume()) "
+                            "with a reference state is not implemented yet");
         if (options.mixing_ratio.carrier && !options.reference.carrier)
             throw TypeError("LieDerivative: a mixing ratio with an offset reference is not supported; set "
                             "ReferenceState::carrier for a ratio reference");
@@ -3245,6 +3248,7 @@ std::string LieDerivative::name() const
     if ((options_.density || options_.advected_density) && options_.density_order != 2)
         s += ", rho_bar order " + std::to_string(options_.density_order);
     if (options_.mixing_ratio.carrier) s += ", mixing ratio";
+    if (options_.mixing_ratio.volume_form) s += ", volume carrier";
     if (options_.reference.form) s += options_.reference.carrier ? ", ratio reference" : ", reference";
     return s + ")";
 }

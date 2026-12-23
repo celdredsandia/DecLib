@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "operator_contract.hpp"
+#include "mapped_common.hpp"
 #include "recon_spec.hpp"
 
 using namespace declib;
@@ -1022,6 +1023,79 @@ Real pair_scale(const InteriorProduct& ip, const Form& X, const Form& a, const F
     return scale;
 }
 
+// The node E(s, omega; w, beta[; rho]) of a limited product `ip` at the points X, w and a, b: its value; the
+// derivatives of the active branch in every input and every second derivative, for the value and both transposes;
+// and the interior product's Jacobians and second derivatives (its carrier held) through the node. rho: the
+// carrier, an input of the node (null without one). The clips divide by the carrier's face values and flux:
+// round-off grows with the derivatives.
+void check_limited(const Setup& S, const InteriorProduct& ip, const Form* rho, const Form& X, const Form& w,
+                   const Form& a, const Form& b, const std::string& what, Real h0)
+{
+    const Form y = test::random_form(ip.range());
+    const int ni = rho ? 5 : 4;
+    const Part parts[3] = {Part::Value, Part::TransposeInVelocity, Part::TransposeInForm};
+    std::vector<const Form*> pts[3] = {{&X, &a, &w, &b}, {&X, &a, &b, &y}, {&X, &a, &w, &y}}, x0 = {&X, &a, &X, &a};
+    if (rho) {
+        for (auto& p : pts) p.push_back(rho);
+        x0.push_back(rho);
+    }
+    {
+        const auto E = ip.frozen_extrusion();
+        ASSERT_EQ(E->num_inputs(), ni);
+        EXPECT_LT(rel(eval(*E, x0), ip(X, a)), 1e-13) << "value";
+    }
+    for (int p = 0; p < 3; ++p) {
+        const auto E = ip.frozen_extrusion(parts[p]);
+        const std::string wp = what + " part " + std::to_string(p);
+        const auto& x = pts[p];
+        for (int k : {0, 1, 4})
+            if (k < ni) EXPECT_EQ(E->differentiability(k), Q::Piecewise) << wp;
+        EXPECT_EQ(E->differentiability(1, 2), Q::Piecewise) << wp;
+        for (int k = 0; k < ni; ++k) check_first(*E, x, k, wp, false, h0, 1e-9);
+        for (int k = 0; k < ni; ++k)
+            for (int t = 0; t < ni; ++t)
+                if (k != t || (k != 2 && k != 3)) check_second(*E, x, k, t, wp, h0, 1e-9);
+    }
+    EXPECT_EQ(ip.differentiability(0), Q::Piecewise);
+    EXPECT_EQ(ip.differentiability(1), Q::Piecewise);
+    const Form v = test::random_form(S.XS), u = test::random_form(S.V);
+    expect_taylor(
+        [&](Real h) {
+            Form Xp = X.copy();
+            Xp.axpy(h, v);
+            return ip(Xp, a);
+        },
+        (*ip.piecewise_jacobian_left(X, a))(v), "derivative in X", h0, 1e-9);
+    expect_taylor(
+        [&](Real h) {
+            Form ap = a.copy();
+            ap.axpy(h, u);
+            return ip(X, ap);
+        },
+        (*ip.piecewise_jacobian_right(X, a))(u), "derivative in alpha", h0, 1e-9);
+    const SpacePtr spc[2] = {S.XS, S.V};
+    for (int k = 0; k < 2; ++k)
+        for (int t = 0; t < 2; ++t) {
+            SCOPED_TRACE("arguments " + std::to_string(k) + ", " + std::to_string(t));
+            ASSERT_TRUE(ip.has_second_derivative(k, t));
+            const Form vk = test::random_form(spc[k]), ut = test::random_form(spc[t]);
+            const Form wr = test::random_form(ip.range());
+            Form yy = ip.range()->zeros();
+            ip.apply_second_derivative(k, t, X, a, vk, ut, yy);
+            auto first = [&](Real h) {
+                Form Xp = X.copy(), ap = a.copy();
+                (k == 0 ? Xp : ap).axpy(h, vk);
+                const OpPtr J = t == 0 ? ip.piecewise_jacobian_left(Xp, ap) : ip.piecewise_jacobian_right(Xp, ap);
+                return (*J)(ut);
+            };
+            expect_taylor(first, yy, "second derivative", h0, 1e-9);
+            Form z = spc[t]->zeros();
+            ip.apply_second_derivative_transpose(k, t, X, a, vk, wr, z);
+            const Real scale = yy.norm2() * wr.norm2() + z.norm2() + pair_scale(ip, X, a, rho, k, t, vk, ut, wr);
+            EXPECT_NEAR(test::dot(yy, wr), test::dot(z, ut), 1e-9 * std::max<Real>(1, scale)) << "second-order adjoint";
+        }
+}
+
 } // namespace
 
 TEST(FrozenExtrusion, MixingRatios)
@@ -1043,82 +1117,20 @@ TEST(FrozenExtrusion, MixingRatios)
                                          (bound == FaceBound::None ? "" : " bounded");
                 SCOPED_TRACE(what);
                 const Form X = slow_velocity(S.XS), w = slow_velocity(S.XS);
-                const Form a = tracer_form(S.V), b = tracer_form(S.V, 0.37), y = test::random_form(ip->range());
+                const Form a = tracer_form(S.V), b = tracer_form(S.V, 0.37);
                 {
                     const Form fm = (*ip)(X, a), fu = (*mixing_product(S, spec, vo, bound, nullptr))(X, a);
                     EXPECT_GT(rel(fm, fu), 1e-5) << "the mixing ratio does not act";
                 }
-                const Part parts[3] = {Part::Value, Part::TransposeInVelocity, Part::TransposeInForm};
-                const std::vector<const Form*> pts[3] = {
-                    {&X, &a, &w, &b, &rho}, {&X, &a, &b, &y, &rho}, {&X, &a, &w, &y, &rho}};
-                {
-                    const auto E = ip->frozen_extrusion();
-                    ASSERT_EQ(E->num_inputs(), 5);
-                    EXPECT_LT(rel(eval(*E, {&X, &a, &X, &a, &rho}), (*ip)(X, a)), 1e-13) << "value";
-                }
                 // 3D grids hold more kinks (switches of the clips and of the ratio interval) near the point.
                 const Real h0 = S.M->dimension() == 3 ? 1e-8 : 1e-6;
-                for (int p = 0; p < 3; ++p) {
-                    const auto E = ip->frozen_extrusion(parts[p]);
-                    const std::string wp = what + " part " + std::to_string(p);
-                    const auto& x = pts[p];
-                    for (int k : {0, 1, 4}) EXPECT_EQ(E->differentiability(k), Q::Piecewise) << wp;
-                    EXPECT_EQ(E->differentiability(1, 2), Q::Piecewise) << wp;
-                    // The clips divide by the carrier's face values and flux: round-off grows with the derivatives.
-                    for (int k = 0; k < 5; ++k) check_first(*E, x, k, wp, false, h0, 1e-9);
-                    for (int k = 0; k < 5; ++k)
-                        for (int t = 0; t < 5; ++t)
-                            if (k != t || (k != 2 && k != 3)) check_second(*E, x, k, t, wp, h0, 1e-9);
-                }
+                check_limited(S, *ip, &rho, X, w, a, b, what, h0);
                 // The carrier enters: the derivative in it is not zero.
                 {
                     const auto E = ip->frozen_extrusion();
-                    const Form d = (*E->piecewise_derivative(4, pts[0]))(test::random_form(S.V));
+                    const Form d = (*E->piecewise_derivative(4, {&X, &a, &w, &b, &rho}))(test::random_form(S.V));
                     EXPECT_GT(d.norm_max(), 0) << "no derivative in the carrier";
                 }
-                // The interior product (the carrier held): the Jacobians as derivatives of the active branch and
-                // the second derivatives in every pair.
-                EXPECT_EQ(ip->differentiability(0), Q::Piecewise);
-                EXPECT_EQ(ip->differentiability(1), Q::Piecewise);
-                const Form v = test::random_form(S.XS), u = test::random_form(S.V);
-                expect_taylor(
-                    [&](Real h) {
-                        Form Xp = X.copy();
-                        Xp.axpy(h, v);
-                        return (*ip)(Xp, a);
-                    },
-                    (*ip->piecewise_jacobian_left(X, a))(v), "derivative in X", h0, 1e-9);
-                expect_taylor(
-                    [&](Real h) {
-                        Form ap = a.copy();
-                        ap.axpy(h, u);
-                        return (*ip)(X, ap);
-                    },
-                    (*ip->piecewise_jacobian_right(X, a))(u), "derivative in alpha", h0, 1e-9);
-                const SpacePtr spc[2] = {S.XS, S.V};
-                for (int k = 0; k < 2; ++k)
-                    for (int t = 0; t < 2; ++t) {
-                        SCOPED_TRACE("arguments " + std::to_string(k) + ", " + std::to_string(t));
-                        ASSERT_TRUE(ip->has_second_derivative(k, t));
-                        const Form vk = test::random_form(spc[k]), ut = test::random_form(spc[t]);
-                        const Form wr = test::random_form(ip->range());
-                        Form yy = ip->range()->zeros();
-                        ip->apply_second_derivative(k, t, X, a, vk, ut, yy);
-                        auto first = [&](Real h) {
-                            Form Xp = X.copy(), ap = a.copy();
-                            (k == 0 ? Xp : ap).axpy(h, vk);
-                            const OpPtr J =
-                                t == 0 ? ip->piecewise_jacobian_left(Xp, ap) : ip->piecewise_jacobian_right(Xp, ap);
-                            return (*J)(ut);
-                        };
-                        expect_taylor(first, yy, "second derivative", h0, 1e-9);
-                        Form z = spc[t]->zeros();
-                        ip->apply_second_derivative_transpose(k, t, X, a, vk, wr, z);
-                        const Real scale = yy.norm2() * wr.norm2() + z.norm2() +
-                                           pair_scale(*ip, X, a, &rho, k, t, vk, ut, wr);
-                        EXPECT_NEAR(test::dot(yy, wr), test::dot(z, ut), 1e-9 * std::max<Real>(1, scale))
-                            << "second-order adjoint";
-                    }
                 // with_carrier(): i_X alpha with the carrier an argument of the graph.
                 const Expr eX = Expr::argument(S.XS, "X"), ea = Expr::argument(S.V, "alpha"),
                            er = Expr::argument(S.V, "rho");
@@ -1216,7 +1228,6 @@ TEST(FrozenExtrusion, BlockLimiters)
                             const Form X = slow_velocity(S.XS), w = slow_velocity(S.XS);
                             const Form a = mix ? tracer_form(S.V) : step_form(S.V);
                             const Form b = mix ? tracer_form(S.V, 0.37) : step_form(S.V);
-                            const Form y = test::random_form(ip->range());
                             {
                                 ExtrusionScheme::Options ou = o;
                                 ou.bound = FaceBound::None;
@@ -1224,77 +1235,110 @@ TEST(FrozenExtrusion, BlockLimiters)
                                            fu = (*InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(ou)))(X, a);
                                 EXPECT_GT(rel(fl, fu), 1e-5) << "the limiter does not act";
                             }
-                            const int ni = mix ? 5 : 4;
-                            const Part parts[3] = {Part::Value, Part::TransposeInVelocity, Part::TransposeInForm};
-                            std::vector<const Form*> pts[3] = {{&X, &a, &w, &b}, {&X, &a, &b, &y}, {&X, &a, &w, &y}};
-                            if (mix)
-                                for (auto& p : pts) p.push_back(&rho);
-                            {
-                                const auto E = ip->frozen_extrusion();
-                                ASSERT_EQ(E->num_inputs(), ni);
-                                std::vector<const Form*> x0 = {&X, &a, &X, &a};
-                                if (mix) x0.push_back(&rho);
-                                EXPECT_LT(rel(eval(*E, x0), (*ip)(X, a)), 1e-13) << "value";
-                            }
-                            const Real h0 = n == 3 ? 1e-8 : 1e-6;
-                            for (int p = 0; p < 3; ++p) {
-                                const auto E = ip->frozen_extrusion(parts[p]);
-                                const std::string wp = what + " part " + std::to_string(p);
-                                const auto& x = pts[p];
-                                for (int k : {0, 1}) EXPECT_EQ(E->differentiability(k), Q::Piecewise) << wp;
-                                for (int k = 0; k < ni; ++k) check_first(*E, x, k, wp, false, h0, 1e-9);
-                                for (int k = 0; k < ni; ++k)
-                                    for (int t = 0; t < ni; ++t)
-                                        if (k != t || (k != 2 && k != 3)) check_second(*E, x, k, t, wp, h0, 1e-9);
-                            }
+                            check_limited(S, *ip, mix ? &rho : nullptr, X, w, a, b, what, n == 3 ? 1e-8 : 1e-6);
                             // The clips read the side (velocity order 4 beyond 1D).
                             if (vo == 4 && n > 1) {
                                 const auto E = ip->frozen_extrusion();
-                                const Form d = (*E->piecewise_derivative(0, pts[0]))(test::random_form(S.XS));
+                                std::vector<const Form*> x = {&X, &a, &w, &b};
+                                if (mix) x.push_back(&rho);
+                                const Form d = (*E->piecewise_derivative(0, x))(test::random_form(S.XS));
                                 EXPECT_GT(d.norm_max(), 0) << "the clip does not read the side";
                             }
-                            // The interior product: Jacobians and second derivatives in every pair.
-                            EXPECT_EQ(ip->differentiability(0), Q::Piecewise);
-                            EXPECT_EQ(ip->differentiability(1), Q::Piecewise);
-                            const Form v = test::random_form(S.XS), u = test::random_form(S.V);
-                            expect_taylor(
-                                [&](Real h) {
-                                    Form Xp = X.copy();
-                                    Xp.axpy(h, v);
-                                    return (*ip)(Xp, a);
-                                },
-                                (*ip->piecewise_jacobian_left(X, a))(v), "derivative in X", h0, 1e-9);
-                            expect_taylor(
-                                [&](Real h) {
-                                    Form ap = a.copy();
-                                    ap.axpy(h, u);
-                                    return (*ip)(X, ap);
-                                },
-                                (*ip->piecewise_jacobian_right(X, a))(u), "derivative in alpha", h0, 1e-9);
-                            const SpacePtr spc[2] = {S.XS, S.V};
-                            for (int k = 0; k < 2; ++k)
-                                for (int t = 0; t < 2; ++t) {
-                                    SCOPED_TRACE("arguments " + std::to_string(k) + ", " + std::to_string(t));
-                                    ASSERT_TRUE(ip->has_second_derivative(k, t));
-                                    const Form vk = test::random_form(spc[k]), ut = test::random_form(spc[t]);
-                                    const Form wr = test::random_form(ip->range());
-                                    Form yy = ip->range()->zeros();
-                                    ip->apply_second_derivative(k, t, X, a, vk, ut, yy);
-                                    auto first = [&](Real h) {
-                                        Form Xp = X.copy(), ap = a.copy();
-                                        (k == 0 ? Xp : ap).axpy(h, vk);
-                                        const OpPtr J = t == 0 ? ip->piecewise_jacobian_left(Xp, ap)
-                                                               : ip->piecewise_jacobian_right(Xp, ap);
-                                        return (*J)(ut);
-                                    };
-                                    expect_taylor(first, yy, "second derivative", h0, 1e-9);
-                                    Form z = spc[t]->zeros();
-                                    ip->apply_second_derivative_transpose(k, t, X, a, vk, wr, z);
-                                    const Real scale = yy.norm2() * wr.norm2() + z.norm2() +
-                                                       pair_scale(*ip, X, a, mix ? &rho : nullptr, k, t, vk, ut, wr);
-                                    EXPECT_NEAR(test::dot(yy, wr), test::dot(z, ut), 1e-9 * std::max<Real>(1, scale))
-                                        << "second-order adjoint";
-                                }
                         }
+            }
+}
+
+TEST(FrozenExtrusion, RatioNeighbourhoods)
+{
+    // The local bounds over the star and the block of a cell (their minima and maxima over the neighbours off the
+    // pencil), with a stored carrier (an input of the node) and with the volume form as the carrier (no fifth
+    // input): the derivatives of the active branch in every input and every second derivative, on pencils and
+    // blocks, periodic, bounded and mapped grids, with the relaxed bounds too. In 1D the three neighbourhoods are the
+    // same: the volume form alone.
+    struct Case {
+        const char* spec;
+        ExtrusionStencil stencil;
+        RatioNeighbourhood near;
+        RatioBounds bounds = RatioBounds::Local;
+        bool stored = false;
+        int nmax = 2;
+        FaceBound bound = FaceBound::None;
+    };
+    const char* w5 = "weno:5:jiang_shu:eps=1e-2";
+    const char* w3 = "weno:3:jiang_shu:eps=1e-2";
+    using St = ExtrusionStencil;
+    using Near = RatioNeighbourhood;
+    const std::vector<Case> cases = {
+        {w5, St::Pencil, Near::Axis, RatioBounds::Local, false, 3},
+        {w5, St::Pencil, Near::Star, RatioBounds::Relaxed},
+        {w5, St::Pencil, Near::Block, RatioBounds::Local, false, 3},
+        {w5, St::Pencil, Near::Star, RatioBounds::Local, true, 2, FaceBound::Positive},
+        {w5, St::Pencil, Near::Block, RatioBounds::Relaxed, true},
+        {"limited:mc", St::Pencil, Near::Block},
+        {w5, St::Block, Near::Axis},
+        {w5, St::Block, Near::Block, RatioBounds::Local, false, 3},
+        {w3, St::Block, Near::Star, RatioBounds::Relaxed},
+        {w3, St::Block, Near::Block, RatioBounds::Local, true, 2, FaceBound::Positive},
+        {w3, St::Directional, Near::Block},
+        {w3, St::Sector, Near::Star},
+    };
+    enum Kind { Periodic, Bounded, Mapped };
+    const test::mapped::Perturbed P{2, Real(0.1)};
+    for (int n = 1; n <= 3; ++n)
+        for (Kind kind : {Periodic, Bounded, Mapped})
+            for (const auto& c : cases) {
+                const bool periodic = kind != Bounded;
+                if (n > c.nmax || (n == 3 && kind != Periodic)) continue;
+                // Mapped grids: the volume form (physical densities) over the star and the block, in 2D.
+                if (kind == Mapped && (n != 2 || c.stored || c.near == Near::Axis || c.spec[0] == 'l')) continue;
+                // In 1D the slope limiter alone keeps the bounds.
+                if (n == 1 && (c.stored || (c.stencil != St::Pencil && c.stencil != St::Block) || c.spec[0] == 'l'))
+                    continue;
+                ExtrusionScheme::Options o;
+                test::apply_recon_spec(c.spec, o);
+                o.stencil = c.stencil;
+                o.velocity_order = 4;
+                o.ratio_bounds = c.bounds;
+                o.ratio_relaxation = 0.1; // little: the neighbours still act at the jumps
+                o.ratio_neighbourhood = c.near;
+                o.bound = c.bound;
+                o.bound_kappa = 1.2;
+                const auto sch = ExtrusionScheme::create(o);
+                const PetscInt N = n == 1 ? 24 : n == 2 ? 12 : c.stencil == St::Pencil ? 8 : 6;
+                ::Setup S;
+                S.M = kind == Mapped
+                          ? test::mapped::analytic_manifold(2, {true, true, true}, [&](auto& g) {
+                                g.map = P.map();
+                                g.jacobian = P.jacobian();
+                            }, {N, N, N}, GridMapping::twisted_on_primal(), sch->stencil_width())
+                          : test::make_manifold(n, N, periodic, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD,
+                                                sch->stencil_width());
+                S.XS = S.M->space(n - 1, Orientation::Twisted);
+                S.V = S.M->space(n, Orientation::Twisted);
+                const Form rho = carrier_form(S.V);
+                const auto ip = InteriorProduct::create(S.XS, S.V, sch,
+                                                        c.stored ? MixingRatio{&rho, 0, 1} : MixingRatio::volume(0));
+                const std::string what = std::to_string(n) + "D " +
+                                         (kind == Mapped ? "mapped " : periodic ? "periodic " : "bounded ") + sch->name() +
+                                         (c.stored ? ", stored carrier" : ", volume form");
+                SCOPED_TRACE(what);
+                const Form X = slow_velocity(S.XS), w = slow_velocity(S.XS);
+                Form a = tracer_form(S.V), b = tracer_form(S.V, 0.37);
+                // Noise: the square waves repeat some values exactly in 3D, ties of the minima over the block.
+                a.axpy(0.004 * std::pow(Real(1) / N, n), test::random_form(S.V));
+                {
+                    ExtrusionScheme::Options ou = o;
+                    ou.geometric_carrier = kind == Mapped;
+                    const auto iu = InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(ou));
+                    EXPECT_GT(rel((*ip)(X, a), (*iu)(X, a)), 1e-5) << "the limiter does not act";
+                }
+                if (n > 1 && c.near != Near::Axis) {
+                    ExtrusionScheme::Options oa = o;
+                    oa.ratio_neighbourhood = Near::Axis;
+                    const auto ia = InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(oa),
+                                                            c.stored ? MixingRatio{&rho, 0, 1} : MixingRatio::volume(0));
+                    EXPECT_GT(rel((*ip)(X, a), (*ia)(X, a)), 1e-5) << "the neighbours off the axis do not act";
+                }
+                check_limited(S, *ip, c.stored ? &rho : nullptr, X, w, a, b, what, n == 3 || kind == Mapped ? 1e-8 : 1e-6);
             }
 }

@@ -138,7 +138,7 @@ operators:
   (the derivative through the frozen extrusion node with the carrier,
   below), and a face bound on block, directional and sector stencils
   (through the node, without a reference state). Not with a face bound
-  with a reference on blocks, a bounded ratio reference, a mixing ratio with
+  with a reference on blocks, a bounded ratio reference, a stored carrier with
   velocity order 6 and no face bound on pencils, or an epsilon of
   ``EpsilonScale::DomainMean`` where its chain rule does not run (forms of
   degree below :math:`n`, block stencils, the MP clip and THINC-BVD, and the
@@ -562,7 +562,12 @@ None with a smooth switch in :math:`s`, with an epsilon of
 ``EpsilonScale::DomainMean`` in :math:`\omega` and :math:`\rho` (no chain
 rule through it here), or with
 velocity order 6 without a face bound on pencils (the sixth-order product
-correction reaches more targets than the face's dual numbers hold). The interior
+correction reaches more targets than the face's dual numbers hold). With the
+volume form as the carrier (``MixingRatio::volume()``) the node has no fifth
+input: the carrier's densities and face value are the constant 1. The bounds of
+``RatioNeighbourhood::Star`` and ``Block`` read cells beside the pencil: their
+minimum and maximum is one cell each, whose density enters the interval and
+gets the derivative of that branch. The interior
 product itself holds its carrier: its Jacobians and second derivatives are
 those of the node in :math:`X` and :math:`\alpha` with the carrier fixed,
 and ``InteriorProduct::with_carrier(X, alpha, rho)`` puts the node in a

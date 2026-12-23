@@ -73,3 +73,108 @@ def test_bounds_and_contract(ratio):
     check_linear(ip.linearization(X, s2))
     check_nonlinear(Ls, s2)
     assert not Ls.has_exact_jacobian
+
+
+def limited(neighbourhood, **options):
+    return dl.ExtrusionScheme(dl.Reconstruction.WENO5, ratio_neighbourhood=neighbourhood, **options)
+
+
+def test_neighbourhood_names_and_volume_refusals():
+    assert limited(dl.RatioNeighbourhood.AXIS).name == "extrusion-weno5"
+    assert limited(dl.RatioNeighbourhood.STAR).name == "extrusion-weno5-ratio-star"
+    assert limited(dl.RatioNeighbourhood.BLOCK, stencil=dl.ExtrusionStencil.BLOCK).name == (
+        "extrusion-weno5-ratio-block-block")
+    M, V, X = setup()
+    rho = step_form(V, np.ones(V.global_size))
+    s = limited(dl.RatioNeighbourhood.STAR)
+    for make in (lambda **k: dl.InteriorProduct(X.space, V, s, **k), lambda **k: dl.LieDerivative(X, V, s, **k)):
+        assert make(volume=True).volume
+        with pytest.raises(TypeError):
+            make(volume=True, carrier=rho)
+        with pytest.raises(TypeError):
+            make(volume=True, reference=rho)
+    with pytest.raises(TypeError):
+        dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(), volume=True)
+
+
+@pytest.mark.parametrize("near", list(dl.RatioNeighbourhood))
+def test_volume_keeps_the_range_of_the_neighbours(near):
+    # A density with jumps in a constant velocity, at Courant number 1/2: every forward Euler step stays in the
+    # range of the cell and its neighbours, without any global bound.
+    M, V, X = setup()
+    n = V.global_size
+    x = (np.arange(n) + 0.5) / n
+    values = np.where((x > 0.3) & (x < 0.6), 1.0, 0.2) + 0.1 * np.sin(40 * x)
+    out = {}
+    for volume in (True, False):
+        L = dl.LieDerivative(X, V, limited(near), volume=volume)
+        a, k = step_form(V, values), V.zeros()
+        worst = 0.0
+        for _ in range(30):
+            q = gather(a) * n
+            lo = np.minimum(q, np.minimum(np.roll(q, 1), np.roll(q, -1)))
+            hi = np.maximum(q, np.maximum(np.roll(q, 1), np.roll(q, -1)))
+            L.apply(a, k)
+            a.axpy(-0.5 / n, k)
+            q = gather(a) * n
+            worst = max(worst, (q - hi).max(), (lo - q).max())
+        assert np.isclose(gather(a).sum(), values.sum() / n, rtol=1e-13)
+        out[volume] = worst
+    assert out[True] < 1e-13
+    assert out[False] > 1e-4
+
+
+@pytest.mark.parametrize("stencil", [dl.ExtrusionStencil.PENCIL, dl.ExtrusionStencil.BLOCK])
+@pytest.mark.parametrize("near", list(dl.RatioNeighbourhood))
+def test_volume_in_two_dimensions(near, stencil):
+    # The same on a 2D grid with a constant flux: the density stays in its range, a uniform one is steady, and
+    # the operators keep their contracts.
+    M = manifold(2, 12, mapping=dl.GridMapping.twisted_on_primal(), stencil_width=3)
+    V, XS = M.space(2, dl.Orientation.TWISTED), M.space(1, dl.Orientation.TWISTED)
+    X = XS.zeros()
+    X.vec.set(1.0 / 12)  # flux densities of size 1 through faces of size 1/12
+    scheme = limited(near, stencil=stencil, velocity_order=4)
+    L = dl.LieDerivative(X, V, scheme, volume=True)
+    a, k = random_form(V), V.zeros()
+    lo, hi = gather(a).min(), gather(a).max()
+    for _ in range(10):
+        L.apply(a, k)
+        a.axpy(-0.25 / 12, k)
+        assert gather(a).min() >= lo - 1e-13 * hi
+        assert gather(a).max() <= hi + 1e-13 * hi
+    uniform = V.zeros()
+    uniform.vec.set(3.0)
+    L.apply(uniform, k)
+    assert k.norm("max") < 1e-11
+    check_nonlinear(L, a)
+    ip = dl.InteriorProduct(XS, V, scheme, volume=True)
+    check_linear(ip.linearization(X, a))
+
+
+@pytest.mark.parametrize("volume", [True, False])
+def test_derivative_of_the_limited_transport(volume):
+    # The derivative of the active branch in the density, against finite differences (the phases keep the
+    # neighbours' minima and maxima from ties).
+    M, V, X = setup(N=32)
+    n = V.global_size
+    x = (np.arange(n) + 0.5) / n
+    a = step_form(V, 1 + 0.4 * np.sin(2 * np.pi * x + 0.31) + np.where(x > 0.5, 0.5, 0.0))
+    rho = step_form(V, 1 + 0.2 * np.cos(2 * np.pi * x + 0.17))
+    recon = dl.ReconstructionOptions(order=5, epsilon_scale=dl.EpsilonScale.FIXED, fixed_epsilon=1e-2)
+    scheme = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=recon,
+                                ratio_neighbourhood=dl.RatioNeighbourhood.STAR)
+    ip = dl.InteriorProduct(X.space, V, scheme, carrier=None if volume else rho, volume=volume)
+    v = random_form(V)
+    v.vec.scale(1.0 / n)
+    J = ip.derivative_in_form(X, a)
+    jv = J(v)
+    h = 1e-6
+    p, m = a.copy(), a.copy()
+    p.axpy(h, v)
+    m.axpy(-h, v)
+    d = ip(X, p)
+    d.axpy(-1.0, ip(X, m))
+    d.vec.scale(0.5 / h)
+    d.axpy(-1.0, jv)
+    assert d.norm("max") < 1e-6 * jv.norm("max")
+    check_linear(J)

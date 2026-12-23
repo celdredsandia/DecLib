@@ -231,7 +231,8 @@ What is lowered
   MP5, PPM, the MP clip and THINC-BVD, with the sign, tanh and algebraic
   upwind switches and a fixed or domain-mean epsilon, the positivity bound
   (``FaceBound::Positive``), mixing ratios (:cpp:struct:`declib::MixingRatio`,
-  every ``RatioBounds``) and reference states (:cpp:struct:`declib::ReferenceState`,
+  a stored carrier or the volume form, every ``RatioBounds`` and
+  ``RatioNeighbourhood``) and reference states (:cpp:struct:`declib::ReferenceState`,
   offset and ratio, centered or supplied face values, one pass or two),
   see `Extrusions`_.
 
@@ -398,7 +399,15 @@ ratios of the cells that hold carrier, the face ratio is clipped into it,
 and the product correction of the carrier and of the ratio is clipped as
 the kernel clips it (``mix_face``). The cells without carrier, and a face
 without carrier, are branches too. The carrier's domain-mean epsilon is a
-second reduction. With a limiter the derivative of a smooth upwind switch
+second reduction. The neighbours off the pencil that
+``RatioNeighbourhood::Star`` and ``Block`` add are further minima and
+maxima of selects over the cells beside the face's two. With the volume
+form as the carrier (``MixingRatio::volume()``) no carrier is read: its
+densities and face value are the constant 1, which folds away. On a mapped
+geometry the volume form and the geometric carrier
+(``ExtrusionOptions::geometric_carrier``) of a flux velocity have the
+statements of a rectilinear grid, with the physical cell measures as the
+coefficient field; the other mapped extrusions stay opaque. With a limiter the derivative of a smooth upwind switch
 is left out (``stop_gradient``), as the node leaves it out.
 
 With a reference state the kernel reconstructs the deviation, the form less
