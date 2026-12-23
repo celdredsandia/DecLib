@@ -549,6 +549,43 @@ TEST(BoundaryExteriorDerivative, Validation)
     EXPECT_EQ((*D)(D->domain()->zeros()).norm_max(), 0);
 }
 
+// ---------------------------------------------------------------- the mean
+
+TEST(BoundaryMean, KeepsConstantsAndGivesTheProductRule)
+{
+    // A(1) = 1 although the values of a dual-hosted 0-form carry the orientation of the boundary, and
+    // d(ab) = A(a) d(b) + A(b) d(a) cell by cell, corners included.
+    const FormFunction ones = [](std::span<const Real>, std::span<Scalar> v) { std::fill(v.begin(), v.end(), Scalar(1)); };
+    for (int n : {2, 3})
+        for (const auto& m : mappings)
+            for (Orientation o : {Orientation::Straight, Orientation::Twisted}) {
+                const auto M = box_manifold(n, {5, 4, 3}, {1.0, 1.3, 0.7}, m);
+                const SpacePtr B = M->boundary_space(0, o);
+                const auto A = BoundaryMean::create(M->space(0, o));
+                const auto D = BoundaryExteriorDerivative::create(B);
+                SCOPED_TRACE(label(n, 0, m) + (o == Orientation::Twisted ? " twisted" : " straight"));
+                EXPECT_TRUE(A->domain()->same_type_as(*B));
+                EXPECT_TRUE(A->range()->same_type_as(*D->range()));
+                const Form one = B->from_function(ones);
+                Form want = A->range()->zeros();
+                want.fill(1);
+                EXPECT_LT(test::diff_max((*A)(one), want), 1e-15);
+                const Form a = test::random_form(B), b = test::random_form(B);
+                Form ab = B->zeros();
+                VecPointwiseMult(ab.global_vec(), a.global_vec(), b.global_vec());
+                VecPointwiseMult(ab.global_vec(), ab.global_vec(), one.global_vec());
+                Form p = D->range()->zeros(), q = D->range()->zeros();
+                VecPointwiseMult(p.global_vec(), (*A)(a).global_vec(), (*D)(b).global_vec());
+                VecPointwiseMult(q.global_vec(), (*A)(b).global_vec(), (*D)(a).global_vec());
+                p.axpy(1, q);
+                EXPECT_LT(test::diff_max((*D)(ab), p), 1e-13);
+                EXPECT_GT(p.norm_max(), 1e-3);
+            }
+    const auto M = box_manifold(2, {4, 4, 1}, {1, 1, 1});
+    EXPECT_THROW((void)BoundaryMean::create(M->boundary_space(1, Orientation::Straight)), TypeError);
+    EXPECT_THROW((void)BoundaryMean::create(box_manifold(1, {4, 1, 1}, {1, 1, 1})->space(0, Orientation::Straight)), TypeError);
+}
+
 // -------------------------------------------------- essential boundary forms
 
 TEST(EssentialCondition, BoundaryFormMatchesFunction)

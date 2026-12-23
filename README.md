@@ -393,7 +393,8 @@ Implemented and tested on CPU (OpenMP backend):
   (`examples/inverse_coefficient`).
 - Boundary data in graphs: nodes that put exterior values, natural data
   and essential values on a form (`with_exterior_values`,
-  `with_boundary_values`, `with_natural_values`, `with_essential_values`),
+  `with_boundary_values`, `with_natural_values`, `with_essential_values`)
+  and read them back (`boundary_values`),
   strong inflow (`impose_inflow`), and boundary pairings as scalar nodes
   (`boundary_pair`, `boundary_inner`), so data that change in time are
   parameters of the graph.
@@ -451,7 +452,8 @@ Implemented and tested on CPU (OpenMP backend):
   star, second order on curved faces), and the boundary pairing makes
   summation by parts exact with its boundary term. The boundary exterior
   derivative (`BoundaryExteriorDerivative`) acts on boundary spaces of both
-  complexes (d∘d = 0, tr d = d tr, Stokes on the boundary cells), and
+  complexes (d∘d = 0, tr d = d tr, Stokes on the boundary cells), with the
+  mean over the ends of a boundary edge as a coefficient (`BoundaryMean`), and
   essential conditions can be given as boundary forms.
 - Connections and the covariant exterior derivative d∇ for tangent-,
   cotangent- and R^r-valued forms. Forms use the global Cartesian frame, so

@@ -525,14 +525,36 @@ the twisted edge across :math:`e`:
   derivative in :math:`u`.
 - ``QEdgeReconstruction::Weno``: Jiang-Shu WENO of order 3 or 5
   (``weno_order``, ``weno_epsilon``) along the line of values through the two
-  ends, upwinded by the sign of :math:`v_e`; with ``straight_on_primal`` the
+  ends, upwinded by :math:`v_e` (``weno_upwind``, below); with ``straight_on_primal`` the
   boundary data at a wall-edge midpoint are the last point of a line. A line
   that is too short drops to order 3, then to the centred value. It needs a
   topology stencil width of 2 (order 3) or 3 (order 5). Not linear in
   :math:`\tilde q`: ``TriskQ::linearization`` freezes the weights and the
-  upwind side (Picard). Measured on cell means of a smooth profile (max
+  velocity (Picard). Measured on cell means of a smooth profile (max
   norm, 32 to 128 cells): WENO5 4.7 to 5.3, WENO3 2.0 (the Jiang-Shu
-  weights lose an order at extrema).
+  weights lose an order at extrema), with either upwinding.
+
+``QWenoUpwind`` weighs the two one-sided WENO values :math:`q^-_e` (upwind
+for :math:`v_e > 0`) and :math:`q^+_e`. ``Sign`` (the default) takes the one
+upwind of the edge, so the edge value jumps where :math:`v_e` changes sign.
+``Smooth`` takes
+
+.. math::
+
+   \hat q_e = \frac{1 + c_e}{2}\, q^-_e + \frac{1 - c_e}{2}\, q^+_e, \qquad
+   c_e = \frac{v_e}{\sqrt{v_e^2 + w_e^2}},
+
+upwind for a flow across the edge and the mean of both sides for a flow along
+it, with ``TriskQ::velocity_derivative`` as its derivative in :math:`u`. The
+difference matters with ``QScheme::EnergyConserving`` where the flow follows
+the grid: there :math:`v_e` is round-off or a small perturbation on the edges
+along the flow, their edge values multiply the large flux beside them, and
+the jumps of ``Sign`` act as a forcing of finite size. In a zonal shallow
+water jet on 192 x 144 cells (GEMINA's Galewsky case with a height
+perturbation of 1 mm) they grow within a day to vorticity waves of
+:math:`8 \cdot 10^{-8}\,\mathrm{s}^{-1}`, against
+:math:`5 \cdot 10^{-12}\,\mathrm{s}^{-1}` with ``Smooth``, and break up the jet
+days too early.
 
 All three keep constants, so :math:`\tilde q = 1` (with boundary data 1)
 gives :math:`Q = W` and PV compatibility carries over.
@@ -4889,6 +4911,10 @@ so data that change in time are a parameter that the caller refills:
   product and :cpp:class:`declib::LieDerivative` read on the upwind side);
 - :cpp:func:`declib::with_boundary_values` ``(x, g)``: a dual-hosted ``x``
   with the natural data ``g``, a form of its boundary space;
+- :cpp:func:`declib::boundary_values` ``(x)``: ``x`` read on the boundary, a
+  form of its boundary space: the trace of a primal-hosted form, the natural
+  data of a dual-hosted one (the inverse of ``with_boundary_values``), so a
+  graph can go on with wall values that an operator wrote into its result;
 - :cpp:func:`declib::with_natural_values` ``(x)``: the data that the space
   of ``x`` declares (:cpp:func:`declib::FormSpace::with_natural`);
 - :cpp:func:`declib::with_essential_values` ``(x, g)``: :math:`P x + (I - P) g`
@@ -4915,8 +4941,8 @@ are owned values: ``with_essential_values`` is linear in ``x`` and ``g``.
 :cpp:func:`declib::boundary_pair` and :cpp:func:`declib::boundary_inner` are
 the boundary pairing and boundary inner product as scalar nodes, on forms of
 a boundary space or on primal-hosted forms through their trace (a
-:cpp:class:`declib::Trace` node); natural data of dual-hosted forms are not
-values of a graph, so those enter as forms of the boundary space.
+:cpp:class:`declib::Trace` node); natural data of dual-hosted forms enter
+as forms of the boundary space (``boundary_values``).
 
 A :cpp:class:`declib::NaryOperator` that is linear in all its inputs together
 (``is_linear``) joins the structure analysis as a sum, its tangent is the node

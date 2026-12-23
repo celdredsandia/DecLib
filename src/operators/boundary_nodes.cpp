@@ -5,6 +5,7 @@
 
 #include "declib/core/error.hpp"
 #include "declib/operators/essential.hpp"
+#include "declib/operators/trace.hpp"
 #include "detail/petsc.hpp"
 #include "forms/boundary_space_data.hpp"
 #include "ir/builder.hpp"
@@ -132,6 +133,26 @@ public:
     bool has_data_transpose() const noexcept override { return true; }
     Mat assemble(MatType type) const override { return zero_matrix(*V_, *B_, type); }
     std::string name() const override { return "natural data lift"; }
+
+private:
+    SpacePtr V_, B_;
+};
+
+// x (hosted on the dual complex) -> its natural data as a form of the boundary space (Form::boundary_values()).
+class NaturalValues final : public LinearOperator {
+public:
+    explicit NaturalValues(SpacePtr V) : V_(std::move(V)), B_(V_->boundary_space()) {}
+    const SpacePtr& domain() const noexcept override { return V_; }
+    const SpacePtr& range() const noexcept override { return B_; }
+    void apply(const Form& x, Form& g) const override
+    {
+        DECLIB_PETSC(VecCopy(x.boundary_values().global_vec(), g.global_vec()));
+    }
+    void apply_transpose(const Form& g, Form& x) const override { detail::natural_values_transpose(g, x); }
+    bool reads_boundary_data() const noexcept override { return true; }
+    bool has_data_transpose() const noexcept override { return true; }
+    Mat assemble(MatType type) const override { return zero_matrix(*B_, *V_, type); }
+    std::string name() const override { return "natural data"; }
 
 private:
     SpacePtr V_, B_;
@@ -492,6 +513,15 @@ Expr with_boundary_values(const Expr& x, const Expr& g)
         throw TypeError("with_boundary_values: " + g.name() + " is a " + to_string(g.space()->type()) +
                         ", not a form of the boundary space of " + x.name());
     return (*std::make_shared<const WithData>(V, g.space(), WithData::What::Natural))({x, g});
+}
+
+Expr boundary_values(const Expr& x)
+{
+    const SpacePtr& V = x.space();
+    if (V->is_boundary()) throw TypeError("boundary_values: the form is already on the boundary");
+    if (V->is_global()) throw TypeError("boundary_values: a form of a global space has no boundary");
+    if (V->cells().complex == Complex::Primal) return (*Trace::create(V))(x);
+    return (*std::make_shared<const NaturalValues>(V))(x);
 }
 
 Expr with_natural_values(const Expr& x)

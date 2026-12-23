@@ -2136,7 +2136,7 @@ PYBIND11_MODULE(_core, m)
         "TriskQ",
         [trisk_weights](const PySpace& s, const std::string& scheme, const std::string& rule, const std::string& edge,
                         const std::string& w, const PyForm* velocity, const PyOp* star, Real apvm_c, int weno_order,
-                        Real weno_epsilon, const std::vector<BoundaryRegion>& open) {
+                        Real weno_epsilon, const std::vector<BoundaryRegion>& open, const std::string& upwind) {
             TriskQOptions o;
             if (scheme == "energy-conserving")
                 o.scheme = QScheme::EnergyConserving;
@@ -2160,6 +2160,12 @@ PYBIND11_MODULE(_core, m)
                 o.edge = QEdgeReconstruction::Weno;
             else
                 throw TypeError("unknown Q edge reconstruction '" + edge + "'");
+            if (upwind == "sign")
+                o.weno_upwind = QWenoUpwind::Sign;
+            else if (upwind == "smooth")
+                o.weno_upwind = QWenoUpwind::Smooth;
+            else
+                throw TypeError("unknown Q WENO upwinding '" + upwind + "'");
             o.weights = trisk_weights(w);
             o.velocity = velocity ? velocity->p.get() : nullptr;
             o.star = star ? star->p : nullptr;
@@ -2171,7 +2177,8 @@ PYBIND11_MODULE(_core, m)
         },
         py::arg("space"), py::arg("scheme"), py::arg("wall_rule"), py::arg("edge"), py::arg("weights"),
         py::arg("velocity") = nullptr, py::arg("star") = nullptr, py::arg("apvm_c") = 0.5, py::arg("weno_order") = 5,
-        py::arg("weno_epsilon") = 1e-6, py::arg("open") = std::vector<BoundaryRegion>{});
+        py::arg("weno_epsilon") = 1e-6, py::arg("open") = std::vector<BoundaryRegion>{},
+        py::arg("weno_upwind") = "sign");
     auto as_trisk_q = [](const PyBilinear& B) -> const TriskQ& {
         const auto* q = dynamic_cast<const TriskQ*>(B.p.get());
         if (!q) throw TypeError(B.p->name() + " is not a TriskQ");
@@ -2910,6 +2917,7 @@ PYBIND11_MODULE(_core, m)
     // Boundary data as nodes.
     m.def("expr_with_exterior_values", [](const PyExpr& x, const PyExpr& d) { return PyExpr{with_exterior_values(x.e, d.e)}; });
     m.def("expr_with_boundary_values", [](const PyExpr& x, const PyExpr& g) { return PyExpr{with_boundary_values(x.e, g.e)}; });
+    m.def("expr_boundary_values", [](const PyExpr& x) { return PyExpr{boundary_values(x.e)}; });
     m.def("expr_impose_inflow", [](const PySkew& L, const PyExpr& a) { return PyExpr{impose_inflow(L.p, a.e)}; });
     // T applied to w, with the coefficient forms T holds by reference set from expressions before every use.
     m.def("expr_frozen_apply", [](const py::object& T, const std::vector<std::pair<PyForm, PyExpr>>& coefficients,
@@ -3353,6 +3361,7 @@ PYBIND11_MODULE(_core, m)
     });
     m.def("Trace", [](const PySpace& s) { return PyOp{Trace::create(s.p)}; });
     m.def("BoundaryExteriorDerivative", [](const PySpace& s) { return PyOp{BoundaryExteriorDerivative::create(s.p)}; });
+    m.def("BoundaryMean", [](const PySpace& s) { return PyOp{BoundaryMean::create(s.p)}; });
 
     m.def(
         "ProxyReconstruction",

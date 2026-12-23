@@ -16,6 +16,7 @@
 #include "declib/stag/detail/layout.hpp"
 #include "detail/petsc.hpp"
 #include "forms/boundary_space_data.hpp"
+#include "forms/boundary_writer.hpp"
 #include "stag/boundary.hpp"
 #include "stag/hodge_high_order.hpp"
 #include "stag/hodge_sbp_tables.hpp"
@@ -394,6 +395,31 @@ void natural_data_transpose(const Form& w, Form* xbar, Form* gbar)
     // Pooled local vectors go back with zero cells outside the domain (homogeneous natural data).
     DECLIB_PETSC(VecSet(t, 0));
     DECLIB_PETSC(DMRestoreLocalVector(dm, &t));
+}
+
+void natural_values_transpose(const Form& g, Form& x)
+{
+    const auto& d = boundary_data(g.space());
+    x.fill(0);
+    x.clear_data();
+    Vec l = x.local_vec();
+    DM dm = x.space().dm();
+    const auto lay = sd::local_layout(dm);
+    const auto s = sd::slots_of(dm, d.n);
+    PetscScalar* a;
+    const PetscScalar* v;
+    DECLIB_PETSC(VecGetArray(l, &a));
+    DECLIB_PETSC(VecGetArrayRead(g.global_vec(), &v));
+    for (std::size_t i = 0; i < d.pairs.size(); ++i) {
+        const auto& b = d.pairs[i];
+        const auto c = static_cast<std::size_t>(d.pair_cell[i]);
+        for (int j = 0; j < d.r; ++j)
+            a[local_index(lay, s, b.q, dual_axes(b), j, d.n)] +=
+                b.sign * v[c * static_cast<std::size_t>(d.r) + static_cast<std::size_t>(j)];
+    }
+    DECLIB_PETSC(VecRestoreArrayRead(g.global_vec(), &v));
+    DECLIB_PETSC(VecRestoreArray(l, &a));
+    FormBoundaryWriter::mark_covector(x);
 }
 
 } // namespace detail

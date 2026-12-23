@@ -173,7 +173,7 @@ derivatives: `with_exterior_values`, `with_natural_values`,
 `with_boundary_values` with constant data, `impose_inflow` and its
 Jacobian, the data sums of derivative graphs, the generated assembly of
 graphs through them. Kept node by node: `with_boundary_values` whose data
-are an argument or a parameter (a form of the boundary space, off the grid),
+are an argument or a parameter and `boundary_values` (forms of the boundary space, off the grid),
 the transposes of natural data whose corners are derived (where two walls
 meet: `natural_data_transpose()`), the SAT forcing of `SkewLieDerivative`.
 5d, third part: the extrusion at walls lowers for the pencil schemes on
@@ -386,7 +386,8 @@ Found while adding `TriskQ`:
 - `TriskQ` is a `BilinearOperator` of (q, F); the velocity that APVM and
   WENO read is held by reference, so composed operators built from it leave
   its derivative out of their Jacobians. `TriskQ::node` (velocity as an
-  input) has it: `velocity_derivative` for APVM, zero for WENO. The nodes
+  input) has it: `velocity_derivative` for APVM and for WENO with
+  `QWenoUpwind::Smooth`, zero for WENO by the sign. The nodes
   read the owned values of the velocity, not its boundary values.
 - The WENO edge values use their own Jiang-Shu WENO3/WENO5 in index space,
   not the reconstruction framework of `src/stag/interior.*` (whose kernels

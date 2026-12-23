@@ -623,6 +623,24 @@ and corners of the box.
    B0 = M.boundary_space(0, dl.Orientation.STRAIGHT)
    dg = dl.BoundaryExteriorDerivative(B0)(B0.from_function(f))
 
+:cpp:class:`declib::BoundaryMean` averages a boundary 0-form over the two ends
+of every boundary 1-cell, which makes it a coefficient for boundary 1-forms,
+:math:`a\, db = (A_\partial a)\,(d_\partial b)` cell by cell. The values of a
+0-form hosted on the dual complex carry the orientation of the boundary (the
+de Rham map of the constant 1 is :math:`-1` on some faces of a box), which a
+plain mean would cancel at the corners; :math:`A_\partial` takes it out, so
+the mean of the constant 1 is 1 on every cell, and
+:math:`d_\partial(ab) = A_\partial a\, d_\partial b + A_\partial b\, d_\partial a`
+holds exactly for the product :math:`ab` of the functions.
+
+.. code-block:: cpp
+
+   auto A = BoundaryMean::create(B0);                      // boundary 0-forms -> coefficients on boundary 1-cells
+
+.. code-block:: python
+
+   a_mean = dl.BoundaryMean(B0)(a)
+
 The domain operators (the exterior derivative, the Hodge star of the
 domain, interior products) do not accept boundary spaces. Boundary spaces
 on unstructured grids are not implemented yet.

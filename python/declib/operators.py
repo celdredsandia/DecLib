@@ -1101,6 +1101,24 @@ class BoundaryExteriorDerivative(LinearOperator):
         self.range = domain.manifold.boundary_space(t.degree + 1, t.orientation, t.bundle)
 
 
+class BoundaryMean(LinearOperator):
+    r"""The mean of a boundary 0-form over the two ends of every boundary 1-cell.
+
+    Mirror of :cpp:class:`declib::BoundaryMean`. A coefficient for boundary
+    1-forms: it takes out the orientation that the values of a 0-form hosted
+    on the dual complex carry, so the mean of the constant 1 is 1, and
+    ``BoundaryMean(B)(a)`` times ``BoundaryExteriorDerivative(B)(b)`` is the
+    boundary 1-form :math:`a\, db`. Takes a boundary space of 0-forms on
+    either complex (or a domain space, for its boundary space).
+    """
+
+    def __init__(self, domain: FormSpace):
+        self._impl = _core.BoundaryMean(domain._impl)  # validates the degree and the dimension
+        self.domain = _on_boundary(domain)
+        t = self.domain.type
+        self.range = domain.manifold.boundary_space(1, t.orientation, t.bundle)
+
+
 class BoundaryInnerProduct:
     """The :math:`L^2` inner product on the boundary, :math:`\\langle a, \\star_\\partial b \\rangle_\\partial`.
 
@@ -3156,7 +3174,19 @@ class QEdgeReconstruction(enum.Enum):
     APVM = "apvm"
     """Anticipated potential vorticity, ``q_e - tau (u . grad q)_e`` with ``tau = c |e| / |u|``."""
     WENO = "weno"
-    """Jiang-Shu WENO (order 3 or 5) across the edge, upwinded by the TRiSK velocity."""
+    """Jiang-Shu WENO (order 3 or 5) across the edge, upwinded by the TRiSK velocity (:class:`QWenoUpwind`)."""
+
+
+class QWenoUpwind(enum.Enum):
+    """How the WENO edge values weigh their two one-sided values. Mirror of :cpp:enum:`declib::QWenoUpwind`."""
+
+    SIGN = "sign"
+    """The value of the upwind side, by the sign of the velocity ``v`` across the edge (the default)."""
+    SMOOTH = "smooth"
+    """The weights ``(1 +- v / sqrt(v^2 + w^2)) / 2``, with ``w`` the velocity along the edge.
+
+    Continuous in the velocity: upwind for a flow across the edge, the mean of both sides for a flow along it.
+    """
 
 
 class TriskQ(BilinearOperator):
@@ -3195,6 +3225,8 @@ class TriskQ(BilinearOperator):
         3 or 5.
     weno_epsilon : float, default 1e-6
         The epsilon of the WENO smoothness weights.
+    weno_upwind : QWenoUpwind, default QWenoUpwind.SIGN
+        The weights of the two one-sided WENO values.
     open : list of declib.forms.BoundaryRegion, optional
         The open faces: ``Q`` is built on the :class:`TriskW` with these
         faces. With ``GridMapping.straight_on_primal`` the action reads the
@@ -3207,19 +3239,21 @@ class TriskQ(BilinearOperator):
                  edge: QEdgeReconstruction = QEdgeReconstruction.CENTERED,
                  weights: TriskWeights = TriskWeights.METRIC, velocity: Form | None = None,
                  star: LinearOperator | None = None, apvm_c: float = 0.5, weno_order: int = 5,
-                 weno_epsilon: float = 1e-6, open: list[BoundaryRegion] | None = None):
+                 weno_epsilon: float = 1e-6, open: list[BoundaryRegion] | None = None,
+                 weno_upwind: QWenoUpwind = QWenoUpwind.SIGN):
         self.left = fluxes.manifold.space(0, Orientation.TWISTED)
         self.right = fluxes
         self.range = fluxes.manifold.space(1, Orientation.STRAIGHT)
         self.scheme = scheme
         self.wall_rule = wall_rule
         self.edge = edge
+        self.weno_upwind = weno_upwind
         self._velocity = velocity
         self._star = star
         self._impl = _core.TriskQ(fluxes._impl, scheme.value, wall_rule.value, edge.value, weights.value,
                                   velocity._impl if velocity is not None else None,
                                   star._impl if star is not None else None, apvm_c, weno_order, weno_epsilon,
-                                  [r._impl for r in (open or [])])
+                                  [r._impl for r in (open or [])], weno_upwind.value)
 
     def edge_values(self, q: Form) -> Form:
         """The edge values of ``q``, one per edge, in the layout of the straight 1-forms."""
@@ -3235,13 +3269,15 @@ class TriskQ(BilinearOperator):
         """``p -> d/dq (Q(q) F) p``, the exact derivative in ``q``.
 
         Mirror of :cpp:func:`declib::TriskQ::exact_jacobian_left`. For the WENO edge values the
-        nonlinear weights are differentiated (the upwind side, fixed by the sign of the velocity, is
-        held); for the centered and APVM edge values it is :meth:`linearization`.
+        nonlinear weights are differentiated (the velocity is held); for the centered and APVM edge values it is :meth:`linearization`.
         """
         return _Wrapped(self.left, self.range, _core.trisk_q_exact_jacobian_left(self._impl, q._impl, F._impl))
 
     def velocity_derivative(self, q: Form, F: Form) -> LinearOperator | None:
-        """The derivative of ``Q(q) F`` in the velocity (APVM), or ``None`` where it is zero."""
+        """The derivative of ``Q(q) F`` in the velocity, or ``None`` where it is zero.
+
+        For the APVM edge values and WENO with :attr:`QWenoUpwind.SMOOTH`.
+        """
         impl = _core.trisk_q_velocity_derivative(self._impl, q._impl, F._impl)
         return None if impl is None else _Wrapped(self.range, self.range, impl)
 
@@ -3251,8 +3287,9 @@ class TriskQ(BilinearOperator):
         Mirror of :cpp:func:`declib::TriskQ::node` with this operator's options (its ``velocity`` is not
         read). ``q``, ``F`` and ``u`` are :class:`~declib.composed.Expr` nodes of the twisted 0-forms,
         ``right`` and the straight 1-forms. Derivatives: exact in ``F`` and in ``q`` (for WENO the weights
-        are differentiated, :meth:`exact_jacobian_left`); in ``u`` the APVM derivative
-        :meth:`velocity_derivative` and zero for WENO (derivatives of the active branch). With the compiled
+        are differentiated, :meth:`exact_jacobian_left`); in ``u``
+        :meth:`velocity_derivative` for APVM and WENO with :attr:`QWenoUpwind.SMOOTH`, zero for WENO with
+        :attr:`QWenoUpwind.SIGN` (derivatives of the active branch). With the compiled
         evaluation the node runs as a generated kernel.
         """
         from declib.composed import Expr

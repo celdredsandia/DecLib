@@ -532,6 +532,21 @@ def test_trisk_q(mapping, boundary):
         assert (Q.linearization(q, F)(q) - Q(q, F)).norm("max") < 1e-13
         d = Q.velocity_derivative(q, F)
         assert (d is None) == (edge != dl.QEdgeReconstruction.APVM)
+    # WENO with weights that are continuous in the velocity: a velocity derivative, checked by differences.
+    Q = dl.TriskQ(T1, wall_rule=dl.QWallRule.LOOP_MEAN, edge=dl.QEdgeReconstruction.WENO, velocity=u,
+                  weno_upwind=dl.QWenoUpwind.SMOOTH)
+    diff = Q(one, F)
+    diff -= W(F)
+    assert diff.norm("max") < 1e-12
+    du, eps = random_form(S1, 5), 1e-6
+    want = Q.velocity_derivative(q, F)(du)
+    u.vec.axpy(eps, du.vec)
+    fd = Q(q, F)
+    u.vec.axpy(-2 * eps, du.vec)
+    fd -= Q(q, F)
+    fd.vec.scale(1 / (2 * eps))
+    u.vec.axpy(eps, du.vec)
+    assert (fd - want).norm("max") < 1e-5 * (1 + want.norm("max"))
     with pytest.raises(TypeError):
         dl.TriskQ(T1, edge=dl.QEdgeReconstruction.APVM)
     with pytest.raises(TypeError):
@@ -1587,6 +1602,32 @@ def test_boundary_exterior_derivative(mapping):
     assert lhs.norm("max") < 1e-12
     with pytest.raises(TypeError):
         dl.BoundaryExteriorDerivative(M.boundary_space(2, primal))
+
+
+@pytest.mark.parametrize("mapping", MAPPINGS)
+def test_boundary_mean_and_boundary_values_node(mapping):
+    M = manifold(2, 6, boundary=dl.Boundary.GHOSTED, mapping=mapping)
+    for o in (dl.Orientation.STRAIGHT, dl.Orientation.TWISTED):
+        V = M.space(0, o)
+        B = V.boundary_space()
+        mean = dl.BoundaryMean(V)
+        assert mean.range.is_boundary and mean.range.type.degree == 1
+        one = mean(B.from_function(lambda x, y: 1.0))
+        assert abs(one.norm("max") - 1) < 1e-14 and abs(one.norm() ** 2 - mean.range.global_size) < 1e-10
+        # The values on the boundary as a node: the trace, or the natural data put there.
+        x, g = dl.Expr.argument(V, "x"), random_form(B, 7)
+        u = random_form(V, 8)
+        dual = mapping == MAPPINGS[0] if o == dl.Orientation.TWISTED else mapping != MAPPINGS[0]
+        if dual:
+            G = dl.ComposedOperator(dl.boundary_values(dl.with_boundary_values(x, dl.Expr.parameter(g, "g"))), [x])
+            diff = G(u)
+            diff -= g
+        else:
+            diff = dl.ComposedOperator(dl.boundary_values(x), [x])(u)
+            diff -= dl.Trace(V)(u)
+        assert diff.norm("max") < 1e-14
+    with pytest.raises(TypeError):
+        dl.BoundaryMean(M.boundary_space(1, dl.Orientation.STRAIGHT))
 
 
 def test_essential_condition_from_boundary_form():

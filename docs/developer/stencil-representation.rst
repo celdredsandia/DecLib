@@ -727,8 +727,8 @@ derived), ``impose_inflow`` (a select on the inflow cells between the
 value and its exterior values) and its Jacobian, the linear pieces of their
 derivatives and their transposes
 (``LinearOperator::lower_transpose()``). Still node by node:
-``with_boundary_values`` whose data are an argument or a parameter (a form
-of the boundary space, off the grid), the transposes of natural data with
+``with_boundary_values`` whose data are an argument or a parameter and
+``boundary_values`` (forms of the boundary space, off the grid), the transposes of natural data with
 corners derived from the faces, and the SAT forcing of
 :cpp:class:`declib::SkewLieDerivative`.
 

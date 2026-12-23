@@ -75,6 +75,27 @@ namespace declib {
 [[nodiscard]] Expr with_boundary_values(const Expr& x, const Expr& g);
 
 /**
+ * @brief @p x read on the boundary, as Form::boundary_values() reads it: a
+ *        form of `x.space()->boundary_space()`.
+ *
+ * For @p x hosted on the primal complex the trace (a Trace node); hosted on
+ * the dual complex its natural boundary data, the inverse of
+ * with_boundary_values(): `boundary_values(with_boundary_values(x, g))` is
+ * @p g. Linear in @p x and its data together, with the derivative the
+ * operator itself. The owned values of a dual-hosted @p x do not enter, so
+ * the assembled matrix is zero and the transpose has only a data part,
+ * \f$\beta_{\sigma'_F} = s_{\sigma,F}\, g_\sigma\f$ on the faces and zero on
+ * the cells beyond two or more walls.
+ *
+ * It lets a graph use wall values that an operator wrote into the data of
+ * its result, for example \f$-d_\partial B_w\f$ with \f$B_w\f$ from
+ * TriskWallClosure::wall_bernoulli_node().
+ *
+ * @throws TypeError for \f$n\f$-forms and forms already on the boundary.
+ */
+[[nodiscard]] Expr boundary_values(const Expr& x);
+
+/**
  * @brief @p x with the natural boundary data its space declares
  *        (FormSpace::with_natural(), written as set_natural_values() does).
  *

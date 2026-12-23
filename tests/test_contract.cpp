@@ -92,6 +92,7 @@ TEST(Contract, BoundaryOperators)
                     const auto B = M->boundary_space(k, o);
                     check_linear_contract(BoundaryHodgeStar::create(B), L("boundary star"));
                     if (k <= n - 2) check_linear_contract(BoundaryExteriorDerivative::create(B), L("boundary d"));
+                    if (k == 0 && n >= 2) check_linear_contract(BoundaryMean::create(B), L("boundary mean"));
                 }
             }
         }
@@ -276,9 +277,12 @@ TEST(Contract, TriskOperators)
                     const auto Q = TriskQ::create(T1q, o);
                     test::check_bilinear_contract(Q, q, Fq, label(2, m, periodic, "trisk Q" + what));
                     check_linear_contract(Q->linearization(q, Fq), label(2, m, periodic, "trisk Q linearization" + what));
-                    if (e == QEdgeReconstruction::Apvm)
-                        check_linear_contract(Q->velocity_derivative(q, Fq),
+                    if (e != QEdgeReconstruction::Centered) {
+                        TriskQOptions os = o;
+                        os.weno_upwind = QWenoUpwind::Smooth;
+                        check_linear_contract(TriskQ::create(T1q, os)->velocity_derivative(q, Fq),
                                               label(2, m, periodic, "trisk Q velocity derivative" + what));
+                    }
                     if (e == QEdgeReconstruction::Weno)
                         check_linear_contract(Q->exact_jacobian_left(q, Fq),
                                               label(2, m, periodic, "trisk Q exact Jacobian in q" + what));

@@ -741,8 +741,9 @@ make them inputs of graph nodes, with the derivatives the operators have:
      - exact in :math:`\tilde F` and in :math:`\tilde q` (for WENO
        ``exact_jacobian_left()``, the weights differentiated; ``Approximate``
        freezes them, ``linearization()``); in :math:`u` none for centered, ``velocity_derivative()``
-       for APVM (piecewise: exact away from edges with :math:`v_e = w_e = 0`),
-       zero for WENO, which reads only the signs (piecewise)
+       for APVM and for WENO with ``QWenoUpwind::Smooth`` (piecewise: exact
+       away from edges with :math:`v_e = w_e = 0`), zero for WENO with
+       ``QWenoUpwind::Sign``, which reads only the signs (piecewise)
    * - :math:`r(\tilde h, \tilde F) \odot G`
      - exact in :math:`G`; in :math:`\tilde h` ``exact_mass_derivative()``
        (for WENO the weights differentiated; ``mass_derivative()`` freezes
@@ -796,6 +797,8 @@ derivatives hold the lift :math:`L_A` too:
   data together. Their tangent takes the data of the direction of the data
   input; their adjoint returns the data part of the covector to the data
   input, for natural data as a form of the boundary space.
+- :cpp:func:`declib::boundary_values` reads the data back as a form of the
+  boundary space; its adjoint gives a covector with a data part only.
 - A linear operator applied to a tangent with data computes
   :math:`A \dot x + L_A \dot g` with its ordinary ``apply``. Its
   ``apply_transpose`` returns :math:`A^T w` with the data part
