@@ -16,7 +16,10 @@ library does and `docs/developer/architecture.rst` for how it is put together.
   the feature.
 - `TODO.md` lists the remaining work. Read it before starting a feature,
   and update it in the same pull request when you finish, start or discover
-  an item.
+  an item. Items are grouped by category and urgency (Now, Next, Later),
+  each tagged New (unlocks a capability) or Fix (improves an existing
+  one); the top of the file defines them and keeps a count table, which
+  you update with the item.
 - Implementation plans live in `plans/` as `plans/TODO-<topic>.md`, one
   file per plan. Put every new plan there, never at the repository root or
   under `docs/`; the docs build does not read `plans/`, so a plan never
