@@ -73,6 +73,27 @@ TEST(NaturalBoundary, StokesHoldsWithBoundaryData)
             }
 }
 
+TEST(NaturalBoundary, StokesHoldsWhereARankOwnsNoCorner)
+{
+    // A long box: on 4 ranks each has a slice of it, and the middle ones touch no corner of the domain.
+    stag::Topology<2>::Options o;
+    o.cells = {4, 40};
+    o.boundary.fill(stag::Boundary::Ghosted);
+    const auto topo = stag::Topology<2>::create(PETSC_COMM_WORLD, o);
+    for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()}) {
+        const auto M = DiscreteManifold::create(topo, stag::RectilinearGeometry<2>::create(topo, {}), m);
+        for (int k = 0; k < 2; ++k) {
+            const auto V = M->space(k, dual_hosted(m));
+            const PolyForm w{2, k};
+            Form a = test::from_components(V, w.value(), {8});
+            a.set_boundary_values(BoundaryRegion::all(), w.value(), test::components_kind(*V), {8});
+            const OpPtr d = ExteriorDerivative::create(V);
+            const Form want = test::from_components(d->range(), w.derivative(), {8});
+            EXPECT_LT(test::diff_max((*d)(a), want), 1e-12) << "k=" << k << " " << test::mapping_name(m);
+        }
+    }
+}
+
 TEST(NaturalBoundary, FacesAreIndependent)
 {
     const auto M = test::make_manifold(2, 6, false);
