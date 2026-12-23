@@ -545,6 +545,9 @@ public:
     // ---- steps and outputs
     void add_step(Step s);
     [[nodiscard]] const std::vector<Step>& steps() const noexcept { return steps_; }
+    // The steps in another order: `order` lists their indices, each once, every
+    // step after those whose values it reads.
+    void order_steps(const std::vector<int>& order);
     void add_output(int field) { outputs_.push_back(field); }
     [[nodiscard]] const std::vector<int>& outputs() const noexcept { return outputs_; }
 

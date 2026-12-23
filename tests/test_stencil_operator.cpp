@@ -655,6 +655,56 @@ TEST(StencilOperator, OutputsShareTheCallsOfAFunction)
         }
 }
 
+TEST(StencilOperator, OutputsReadAtSeveralPointsShareTheirCalls)
+{
+    // What reads an output of a call at two points ends the group that computes it. The step of the other output
+    // comes later in the graph, and moves in front of that reader: the call is still made once per point.
+    for (int n = 1; n <= 3; ++n)
+        for (bool periodic : {true, false}) {
+            SCOPED_TRACE(std::to_string(n) + (periodic ? "D periodic" : "D bounded"));
+            const auto f = std::make_shared<const CountedRoot>();
+            const auto M = test::make_manifold(n, 6, periodic);
+            const auto V = M->space(0, Orientation::Straight);
+            const auto value = [&](int which) {
+                return StencilOperator::create({V, V}, V, [&f, which](Stencil& s) {
+                    s.assign(0, s.call(f, {s.read(0, 0), s.read(1, 0)})[static_cast<std::size_t>(which)]);
+                }, "value " + std::to_string(which));
+            };
+            const auto jump = StencilOperator::create({V}, V, [](Stencil& s) {
+                s.assign(0, s.read(0, 0, {1, 0, 0}) - s.read(0, 0));
+            }, "jump");
+            const Expr u = Expr::argument(V, "u"), q = Expr::argument(V, "q");
+            const Expr r = (*value(0))({u, q}), jr = (*jump)({r});
+            const Expr held = jr * jr;
+            const Expr rq = (*value(1))({u, q}), jrq = (*jump)({rq});
+            // Both outputs of a second call, of a value of the first one. (A call with one output in use may go into
+            // a rolling buffer, which a rank also fills at the neighbour's points that it reads.)
+            const Expr rr = (*value(0))({r, held}), rrq = (*value(1))({r, held});
+            const Expr last = (*jump)({rr}) + rrq * rq;
+            const Form uf = test::random_form(V), qf = test::random_form(V);
+            const auto graph = [&](Evaluation ev) {
+                return ComposedOperator::create({jr, held, jrq, last}, {u, q}, "read at two points", with(ev));
+            };
+            const auto P = graph(Evaluation::PerNode), C = graph(Evaluation::Compiled);
+            const auto run = [&](const ComposedPtr& G, std::vector<Form>& y) {
+                std::vector<Form*> out;
+                for (int k = 0; k < 4; ++k) y.push_back(V->zeros());
+                for (auto& z : y) out.push_back(&z);
+                f->calls = 0;
+                G->apply({&uf, &qf}, out);
+                return f->calls.load();
+            };
+            std::vector<Form> yp;
+            run(P, yp);
+            for (int repeat = 0; repeat < 2; ++repeat) { // the second time with the storage of the first
+                std::vector<Form> yc;
+                EXPECT_EQ(run(C, yc), 2 * static_cast<PetscInt64>(V->local_size()));
+                for (std::size_t k = 0; k < 4; ++k)
+                    EXPECT_LT(test::diff_max(yc[k], yp[k]), 1e-12 * std::max<Real>(1, yp[k].norm_max())) << k;
+            }
+        }
+}
+
 TEST(StencilOperator, DomainsOfDefinitionKeepDerivativesExact)
 {
     // where_defined(): the value inside the domain, NaN outside, and an exact derivative where the same

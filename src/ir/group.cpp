@@ -359,6 +359,69 @@ std::vector<int> buffered_locals(const Program& p, const Step& s, bool buffers, 
     return out;
 }
 
+namespace {
+
+// The calls of PointFunctions in the statements of each step (hash-consed: the same function of the same
+// values is the same node), and the steps that use each call.
+struct StepCalls {
+    std::vector<std::set<Ref>> calls;
+    std::map<Ref, std::vector<std::size_t>> users;
+};
+
+StepCalls calls_of_steps(const Program& p)
+{
+    const auto& steps = p.steps();
+    StepCalls out;
+    out.calls.resize(steps.size());
+    if (p.functions().empty()) return out;
+    for (std::size_t s = 0; s < steps.size(); ++s) {
+        std::set<Ref> seen;
+        std::vector<Ref> stack;
+        for (const auto& t : steps[s].statements) stack.push_back(t.value);
+        while (!stack.empty()) {
+            const Ref r = stack.back();
+            stack.pop_back();
+            if (r < 0 || !seen.insert(r).second) continue;
+            const Node& n = p.node(r);
+            if (n.op == Op::Call) out.calls[s].insert(r);
+            for (Ref c : operands(n)) stack.push_back(c);
+        }
+        for (Ref c : out.calls[s]) out.users[c].push_back(s);
+    }
+    return out;
+}
+
+} // namespace
+
+bool gather_calls(Program& p)
+{
+    if (p.functions().empty()) return false;
+    const auto& steps = p.steps();
+    const std::size_t N = steps.size();
+    const StepCalls C = calls_of_steps(p);
+    std::set<int> unwritten; // the values of the steps not placed yet
+    for (const auto& s : steps) unwritten.insert(s.output);
+    std::vector<int> order;
+    std::vector<bool> placed(N, false);
+    const std::function<void(std::size_t)> place = [&](std::size_t s) {
+        placed[s] = true;
+        order.push_back(static_cast<int>(s));
+        unwritten.erase(steps[s].output);
+        for (Ref c : C.calls[s])
+            for (std::size_t t : C.users.at(c)) {
+                if (placed[t]) continue;
+                bool ready = true;
+                for (int f : steps[t].inputs) ready = ready && !unwritten.count(f);
+                if (ready) place(t);
+            }
+    };
+    for (std::size_t s = 0; s < N; ++s)
+        if (!placed[s]) place(s);
+    if (std::is_sorted(order.begin(), order.end())) return false;
+    p.order_steps(order);
+    return true;
+}
+
 GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, bool buffers)
 {
     GroupPlan plan;
@@ -367,6 +430,12 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, boo
     // The step that writes each field.
     std::map<int, int> writer;
     for (std::size_t s = 0; s < steps.size(); ++s) writer[steps[s].output] = static_cast<int>(s);
+    // The values whose call another step uses too: a buffer of one of them would make the call for it alone.
+    const StepCalls calls = calls_of_steps(p);
+    std::set<int> shares_call;
+    for (const auto& [c, users] : calls.users)
+        if (users.size() > 1)
+            for (std::size_t s : users) shares_call.insert(steps[s].output);
 
     Group cur;
     MemberValues values;
@@ -508,7 +577,7 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, boo
                 const double vr = static_cast<double>(values_read[f].size());
                 const double mc = once_cost[f] + materialize_cost * vr;
                 const double bc = buffer_overhead * once_cost[f] + buffer_cost * vr + reads[f];
-                if (buffers && bc < ic && bc <= mc) {
+                if (buffers && !shares_call.count(f) && bc < ic && bc <= mc) {
                     to_buffer.push_back(f);
                     continue;
                 }

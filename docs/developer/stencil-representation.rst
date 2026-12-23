@@ -824,6 +824,16 @@ The statements of a kernel normally run in one loop each. Statements of one
 stratum that use values of the same call run in one loop together, so that
 the function is called once per point, whatever the number of outputs (the
 entries of a Jacobian block, the pressure and the temperature of one state).
+Each output is a step of its own, though, and what reads one at several
+points (a face mean) ends its group. In the order of the graph the step of
+the next output would follow in another group and make the call again.
+``ir::gather_calls`` (``src/ir/group.hpp``) therefore moves every step that
+uses a call directly behind the first step that uses it, if the values it
+reads are there, before the steps are grouped. Evaluation with group kernels
+then visits the nodes in that order (``CompiledProgram::node_order``). For
+the same reason the cost model stores a value whose call another step uses
+too rather than giving it a rolling buffer, which would make the call for
+that value alone.
 
 ``stencil_math::where_defined()`` is a select whose other branch is the
 constant NaN. The analysis of the derivatives does not count such a select
@@ -995,7 +1005,8 @@ and why a group was split, for instance::
 for :math:`\Delta\Delta u + u^3` with :math:`\Delta = \star d \star d` on 0-forms
 with one ghost layer and the inner :math:`\Delta` inlined on request (see
 `The schedule`_; with two layers it is one group). Groups are consecutive
-in the order of the graph. An opaque step between two lowered ones that
+in the order of the graph (of the reordered steps in programs that call
+functions, see `Calls of point functions`_). An opaque step between two lowered ones that
 reads none of the group's values does not end it: it runs at its own node,
 before the group's kernel runs at the group's last node (``Group::skipped``,
 printed as ``after nodes ...``); an opaque step that reads one of them
