@@ -1,7 +1,7 @@
 // StencilOperator: operators written as statements on the grid. The exterior derivative written as a
 // stencil against ExteriorDerivative, the generated kernels against the host evaluator of the statements,
 // the derivatives, transposes and second derivatives derived from the statements (contract, Taylor and
-// adjoint tests), the structure read off the statements (linearity, dependence, piecewise inputs), reads
+// adjoint tests), their matrices against the matrix-free action on every column, the structure read off the statements (linearity, dependence, piecewise inputs), reads
 // beyond walls, the operator as a node of composed graphs, functions called at each point against the same
 // operator written as statements, domains of definition, and refusals.
 #include <atomic>
@@ -13,6 +13,7 @@
 
 #include "declib/operators/exterior_derivative.hpp"
 #include "declib/operators/stencil.hpp"
+#include "ir/assemble.hpp"
 
 using namespace declib;
 
@@ -188,6 +189,53 @@ TEST(StencilOperator, GeneratedKernelsMatchTheHostEvaluator)
             K->apply(x, y1);
             EXPECT_GT(test::diff_max(y0, y1), 1e-3);
             expect_same_action(*H, *K, x, "action after the coefficient changed");
+        }
+}
+
+TEST(StencilOperator, DerivativesAssembleFromTheStatements)
+{
+    // The matrix of a derivative and of its transpose comes from the statements, by a generated kernel or by the
+    // host evaluator, not column by column: they agree with the matrix-free action on every column, at walls and
+    // on a periodic grid so short that several reads of a row fall on one column; a change of the arguments and
+    // of the coefficient is followed. The second operator has rows on two strata and four components.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& [periodic, cells] : {std::pair{true, 4}, std::pair{false, 4}, std::pair{true, 2}}) {
+            int ranks = 1;
+            MPI_Comm_size(PETSC_COMM_WORLD, &ranks);
+            if (cells == 2 && ranks > 1) continue; // fewer cells than the ghost layers allow
+            const auto M = test::make_manifold(n, cells, periodic);
+            const auto V = M->space(0, Orientation::Straight), E1 = M->space(1, Orientation::Straight);
+            auto c = std::make_shared<Form>(positive(V));
+            const auto edges = [](Stencil& s) {
+                for (int a = 0; a < s.dimension(); ++a) {
+                    const auto m = s.read(0, 0) * s.read(1, 0, unit(a));
+                    s.assign(1u << a, s.coefficient(0, 0) * m * m + stencil_math::exp(s.read(0, 0, unit(a))));
+                }
+            };
+            for (Evaluation e : evaluations)
+                for (const bool two : {false, true}) {
+                    const auto S = StencilOperator::create({V, V}, two ? E1 : V, two ? edges : nonlinear_def,
+                                                           two ? "edges" : "nl", {c}, with(e));
+                    SCOPED_TRACE(std::to_string(n) + "D " + std::to_string(cells) + (periodic ? " periodic " : " bounded ") +
+                                 S->name() + " " + evaluation_name(e));
+                    for (int s = 0; s < 2; ++s)
+                        for (int change = 0; change < 2; ++change) {
+                            if (change) VecScale(c->global_vec(), 1.5);
+                            const Form u = test::random_form(V), q = test::random_form(V);
+                            const OpPtr D = S->derivative(s, {&u, &q});
+                            const long before = ir::generated_assemblies();
+                            Mat A = D->assemble(), At = D->assemble_transpose();
+                            EXPECT_EQ(ir::generated_assemblies() - before, 2);
+                            Mat B = D->LinearOperator::assemble(), Bt;
+                            MatTranspose(B, MAT_INITIAL_MATRIX, &Bt);
+                            PetscReal size = 0;
+                            MatNorm(B, NORM_FROBENIUS, &size);
+                            EXPECT_GT(size, 0);
+                            EXPECT_LT(test::mat_diff_norm(A, B), 1e-13 * size);
+                            EXPECT_LT(test::mat_diff_norm(At, Bt), 1e-13 * size);
+                            for (Mat* m : {&A, &At, &B, &Bt}) MatDestroy(m);
+                        }
+                }
         }
 }
 

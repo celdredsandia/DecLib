@@ -1537,7 +1537,142 @@ public:
         return d ? d : std::make_shared<const Zero>(g_.domains[static_cast<std::size_t>(j)], g_.nodes[o]->space);
     }
 
+    // How many times the products of assemble() the matrix of symbolic(oi, j) takes: the derivative of a value that
+    // several nodes read is built once per path there. 1 when no part is shared.
+    [[nodiscard]] double repeated_products(std::size_t oi, int j) const
+    {
+        const std::uint64_t bit = std::uint64_t(1) << j;
+        std::vector<double> paths(g_.nodes.size(), 0);
+        const auto o = static_cast<std::size_t>(g_.outs[oi]);
+        const auto needed = needed_for(o, bit);
+        double edges = 0;
+        for (std::size_t i = 0; i <= o; ++i) {
+            if (!needed[i]) continue;
+            const auto& in = g_.inputs[i];
+            for (std::size_t s = 0; s < in.size(); ++s) {
+                const auto c = static_cast<std::size_t>(in[s]);
+                if (!needed[c] || !edge_[i][s]) continue;
+                paths[i] += 1 + paths[c];
+                edges += 1;
+            }
+        }
+        return edges > 0 ? paths[o] / edges : 1;
+    }
+
+    // The matrix of d out_i / d x_j by forward accumulation at the current point: the matrix of the derivative of
+    // every value on the way is built once, however many nodes read the value.
+    [[nodiscard]] Mat assemble(std::size_t oi, int j, MatType type) const
+    {
+        const std::uint64_t bit = std::uint64_t(1) << j;
+        const auto o = static_cast<std::size_t>(g_.outs[oi]);
+        const auto needed = needed_for(o, bit);
+        if (!needed[o]) return Zero(g_.domains[static_cast<std::size_t>(j)], g_.nodes[o]->space).assemble(type);
+        // Uses left of every matrix, so that it is dropped (or changed in place) at the last one.
+        std::vector<int> uses(g_.nodes.size(), 0);
+        uses[o] = 1;
+        for (std::size_t i = 0; i <= o; ++i)
+            for (std::size_t s = 0; needed[i] && s < g_.inputs[i].size(); ++s)
+                if (needed[static_cast<std::size_t>(g_.inputs[i][s])] && edge_[i][s]) ++uses[static_cast<std::size_t>(g_.inputs[i][s])];
+        struct Part {
+            Mat m = nullptr; // null: the identity
+            bool diagonal = false;
+        };
+        struct Parts {
+            std::vector<Part> p;
+            ~Parts()
+            {
+                for (auto& q : p) MatDestroy(&q.m);
+            }
+        } D{std::vector<Part>(g_.nodes.size())};
+        const auto take = [&](std::size_t c) {
+            Mat m = nullptr;
+            if (--uses[c] == 0)
+                m = std::exchange(D.p[c].m, nullptr);
+            else
+                DECLIB_PETSC(MatDuplicate(D.p[c].m, MAT_COPY_VALUES, &m));
+            return m;
+        };
+        const auto scale_by = [](Mat m, Mat diagonal, bool left) {
+            Vec d;
+            DECLIB_PETSC(MatCreateVecs(diagonal, nullptr, &d));
+            DECLIB_PETSC(MatGetDiagonal(diagonal, d));
+            DECLIB_PETSC(MatDiagonalScale(m, left ? d : nullptr, left ? nullptr : d));
+            DECLIB_PETSC(VecDestroy(&d));
+        };
+        for (std::size_t i = 0; i <= o; ++i) {
+            if (!needed[i]) continue;
+            const ExprNode& n = *g_.nodes[i];
+            if (n.kind == NodeKind::Argument) {
+                D.p[i].diagonal = true;
+                continue;
+            }
+            Part& sum = D.p[i];
+            sum.diagonal = true;
+            for (std::size_t s = 0; s < g_.inputs[i].size(); ++s) {
+                const auto c = static_cast<std::size_t>(g_.inputs[i][s]);
+                if (!needed[c] || !edge_[i][s]) continue;
+                const bool ident = g_.nodes[c]->kind == NodeKind::Argument;
+                Mat term = nullptr;
+                bool diagonal = D.p[c].diagonal;
+                if (n.kind == NodeKind::Combination) {
+                    term = ident ? identity(n.space)->assemble(type) : take(c);
+                    if (n.coeffs[s] != Scalar(1)) DECLIB_PETSC(MatScale(term, n.coeffs[s]));
+                } else {
+                    const LinearOperator& L = n.kind == NodeKind::Linear ? *n.linear : *slot_[i][s]->op;
+                    Mat l = L.assemble(type);
+                    if (ident) {
+                        term = l;
+                    } else if (L.is_diagonal()) {
+                        term = take(c);
+                        scale_by(term, l, true);
+                        DECLIB_PETSC(MatDestroy(&l));
+                    } else if (D.p[c].diagonal) {
+                        scale_by(l, D.p[c].m, false);
+                        term = l;
+                        if (--uses[c] == 0) DECLIB_PETSC(MatDestroy(&D.p[c].m));
+                    } else {
+                        DECLIB_PETSC(MatMatMult(l, D.p[c].m, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &term));
+                        DECLIB_PETSC(MatDestroy(&l));
+                        if (--uses[c] == 0) DECLIB_PETSC(MatDestroy(&D.p[c].m));
+                        PetscBool same;
+                        DECLIB_PETSC(PetscObjectTypeCompare(reinterpret_cast<PetscObject>(term), type, &same));
+                        if (!same) {
+                            Mat t;
+                            DECLIB_PETSC(MatConvert(term, type, MAT_INITIAL_MATRIX, &t));
+                            DECLIB_PETSC(MatDestroy(&term));
+                            term = t;
+                        }
+                    }
+                    diagonal = diagonal && L.is_diagonal();
+                }
+                sum.diagonal = sum.diagonal && diagonal;
+                if (!sum.m) {
+                    sum.m = term;
+                } else {
+                    DECLIB_PETSC(MatAXPY(sum.m, 1, term, DIFFERENT_NONZERO_PATTERN));
+                    DECLIB_PETSC(MatDestroy(&term));
+                }
+            }
+        }
+        return D.p[o].m ? std::exchange(D.p[o].m, nullptr) : identity(g_.nodes[o]->space)->assemble(type);
+    }
+
 private:
+    // The nodes on a path from the argument (its bit in act_) to node o.
+    [[nodiscard]] std::vector<bool> needed_for(std::size_t o, std::uint64_t bit) const
+    {
+        std::vector<bool> needed(g_.nodes.size(), false);
+        needed[o] = (act_[o] & bit) != 0;
+        for (std::size_t i = o + 1; i-- > 0;) {
+            if (!needed[i]) continue;
+            for (std::size_t s = 0; s < g_.inputs[i].size(); ++s) {
+                const auto c = static_cast<std::size_t>(g_.inputs[i][s]);
+                if (edge_[i][s] && (act_[c] & bit)) needed[c] = true;
+            }
+        }
+        return needed;
+    }
+
     Linearization rule(std::size_t i) const
     {
         if (kind_ == Linearization::Exact) return Linearization::Exact;
@@ -1664,16 +1799,21 @@ public:
     Mat assemble(MatType type) const override
     {
         if (const auto* J = generated()) return J->assemble(P_->x, type, false);
-        return op()->assemble(type);
+        if (repeated() <= 1) return op()->assemble(type);
+        P_->refresh();
+        return P_->lin.assemble(i_, j_, type);
     }
     void assemble_into(Mat A) const override
     {
         if (const auto* J = generated(); J && J->refill(P_->x, A)) return;
+        // (The operator keeps the symbolic phases of its products, which outweighs a few repeated ones.)
+        if (repeated() > 4) return LinearOperator::assemble_into(A);
         op()->assemble_into(A);
     }
     Mat assemble_transpose(MatType type) const override
     {
         if (const auto* J = generated()) return J->assemble(P_->x, type, true);
+        if (repeated() > 1) return LinearOperator::assemble_transpose(type);
         return op()->assemble_transpose(type);
     }
     std::size_t symbolic_products() const noexcept override { return sym_ ? sym_->symbolic_products() : 0; }
@@ -1711,6 +1851,12 @@ private:
         return sym_;
     }
 
+    double repeated() const
+    {
+        if (!repeated_) repeated_ = P_->lin.repeated_products(i_, j_);
+        return *repeated_;
+    }
+
     const GraphData& data() const
     {
         if (!data_) data_ = graph_data(P_->G->impl());
@@ -1745,6 +1891,7 @@ private:
     mutable std::string gen_why_;
     mutable OpPtr sym_;
     mutable std::optional<GraphData> data_;
+    mutable std::optional<double> repeated_;
 };
 
 OpPtr jacobian_block(ComposedPtr G, std::vector<const Form*> x, std::size_t i, int j, Linearization kind,

@@ -594,19 +594,18 @@ public:
     std::string name() const override { return "derivative[" + std::to_string(s_) + "](" + op_->name() + ")"; }
 
 private:
-    // The generated assembly of the Jacobian block where the graphs are
-    // compiled, else the probe of the matrix-free action.
+    // The Jacobian block from the statements: by a generated kernel where the graphs are compiled, else by the
+    // host evaluator. Where the statements reach beyond the ghost layers, the probe of the matrix-free action.
     Mat assembled(MatType type, bool transpose) const
     {
         const auto& g = op_->graphs();
-        if (g.compiled) {
-            if (!g.jacobian_tried[s_]) {
-                g.jacobian_tried[s_] = true;
-                std::string why;
-                g.jacobians[s_] = ir::GeneratedJacobian::build(*g.G, 0, s_, why);
-            }
-            if (const auto& J = g.jacobians[s_]) return J->assemble(x_, type, transpose);
+        if (!g.jacobian_tried[s_]) {
+            g.jacobian_tried[s_] = true;
+            std::string why;
+            if (g.compiled) g.jacobians[s_] = ir::GeneratedJacobian::build(*g.G, 0, s_, why);
+            if (!g.jacobians[s_]) g.jacobians[s_] = ir::GeneratedJacobian::build(*g.G, 0, s_, why, false);
         }
+        if (const auto& J = g.jacobians[s_]) return J->assemble(x_, type, transpose);
         return transpose ? LinearOperator::assemble_transpose(type) : LinearOperator::assemble(type);
     }
 

@@ -2,6 +2,7 @@
 
 #include "ir/assemble.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <functional>
 #include <map>
@@ -16,6 +17,7 @@
 #include "detail/petsc.hpp"
 #include "ir/compile.hpp"
 #include "ir/derivative.hpp"
+#include "ir/evaluate.hpp"
 #include "ir/group.hpp"
 #include "ir/lower.hpp"
 #include "operators/composed_impl.hpp"
@@ -72,6 +74,47 @@ PetscInt owned_size(DM dm)
     return n;
 }
 
+// The fill of p as steps for the host evaluator: step q writes the entry
+// number q of every row that has one into an output of its own.
+void add_entry_steps(Program& p)
+{
+    const std::vector<FillRow> rows = p.fill();
+    const SpacePtr space = p.field(p.fill_field()).space;
+    std::size_t width = 0;
+    for (const auto& r : rows) width = std::max(width, r.terms.size());
+    for (std::size_t q = 0; q < width; ++q) {
+        Step s;
+        s.name = "entry " + std::to_string(q);
+        s.lowered = true;
+        s.output = p.add_form_field(Role::Value, space, -1, 0, "matrix entries");
+        std::set<int> inputs;
+        std::set<Ref> seen;
+        std::function<void(Ref)> walk = [&](Ref x) {
+            if (!seen.insert(x).second) return;
+            const Node& n = p.node(x);
+            int f = -1;
+            if (n.op == Op::Read) f = p.accesses()[static_cast<std::size_t>(n.index)].field;
+            if (n.op == Op::Scalar)
+                for (const auto& [i, g] : p.exterior_flags())
+                    if (i == n.index) f = g;
+            // (The evaluator opens the coefficients and the held forms itself.)
+            if (f >= 0 && (p.field(f).role == Role::Argument || (p.field(f).role == Role::Parameter && p.field(f).node >= 0)))
+                inputs.insert(f);
+            for (Ref c : operands(n))
+                if (c >= 0) walk(c);
+        };
+        for (const auto& r : rows) {
+            if (q >= r.terms.size()) continue;
+            walk(r.terms[q].coef);
+            s.statements.push_back(Statement{s.output, r.stratum, r.component, Region{}, r.terms[q].coef});
+        }
+        s.inputs.assign(inputs.begin(), inputs.end());
+        const int y = s.output;
+        p.add_step(std::move(s));
+        p.add_output(y);
+    }
+}
+
 } // namespace
 
 long generated_assemblies() { return assemblies.load(); }
@@ -80,7 +123,7 @@ GeneratedJacobian::GeneratedJacobian() : serial_(++serials) {}
 GeneratedJacobian::~GeneratedJacobian() = default;
 
 std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build(const ComposedOperator& G, std::size_t out, int arg,
-                                                                  std::string& why)
+                                                                  std::string& why, bool kernels)
 {
     const auto& g = G.impl();
     Program p = lower(G, false);
@@ -164,17 +207,23 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build(const Composed
     p.set_fill(yf, rows);
     DM ydm = Y.dm, xdm = X.dm;
     const MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(ydm));
-    auto cp = compile(std::move(p), comm);
-    if (!cp->fill_kernel) {
-        why = cp->message;
-        return nullptr;
-    }
     std::shared_ptr<GeneratedJacobian> J(new GeneratedJacobian());
+    if (kernels) {
+        J->cp_ = compile(std::move(p), comm);
+        if (!J->cp_->fill_kernel) {
+            why = J->cp_->message;
+            return nullptr;
+        }
+    } else {
+        add_entry_steps(p);
+        J->host_ = std::make_shared<const Program>(std::move(p));
+    }
+    const Program& fill = kernels ? J->cp_->program : *J->host_;
     J->comm_ = comm;
     J->nrows_ = owned_size(ydm);
     J->ncols_ = owned_size(xdm);
-    for (std::size_t f = 0; f < cp->program.fields().size(); ++f) {
-        const Field& fd = cp->program.fields()[f];
+    for (std::size_t f = 0; f < fill.fields().size(); ++f) {
+        const Field& fd = fill.fields()[f];
         if (fd.role == Role::Argument) J->args_.emplace_back(static_cast<int>(f), fd.argument);
     }
     // The pattern: rows and columns as global indices, in the order the kernel writes the values.
@@ -183,7 +232,7 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build(const Composed
     DECLIB_PETSC(DMStagGetGlobalSizes(xdm, &N[0], &N[1], &N[2]));
     const auto per = periodic_axes(xdm);
     long count = 0;
-    for (const auto& r : cp->program.fill()) {
+    for (const auto& r : fill.fill()) {
         J->base_.push_back(count);
         const auto b = stag::detail::owned_cells(ydm, r.stratum);
         for (int k = b.lo[2]; k < b.hi[2]; ++k)
@@ -209,12 +258,39 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build(const Composed
                     }
                 }
     }
-    J->cp_ = std::move(cp);
     return J;
+}
+
+Kokkos::View<PetscScalar*, Kokkos::HostSpace> GeneratedJacobian::host_values(const std::vector<const Form*>& x) const
+{
+    std::vector<Form> y;
+    std::vector<Form*> out;
+    y.reserve(host_->outputs().size());
+    for (int f : host_->outputs()) y.emplace_back(host_->field(f).space);
+    for (auto& f : y) out.push_back(&f);
+    evaluate(*host_, x, out);
+    Kokkos::View<PetscScalar*, Kokkos::HostSpace> v("declib::fill", rows_.size());
+    std::vector<const PetscScalar*> a(y.size());
+    PetscInt first = 0;
+    for (std::size_t q = 0; q < y.size(); ++q) {
+        DECLIB_PETSC(VecGetOwnershipRange(y[q].global_vec(), &first, nullptr));
+        DECLIB_PETSC(VecGetArrayRead(y[q].global_vec(), &a[q]));
+    }
+    // The entries of a point follow one another, the rows one block each.
+    const auto& rows = host_->fill();
+    for (std::size_t r = 0; r < rows.size(); ++r) {
+        const auto n = rows[r].terms.size();
+        const auto end = r + 1 < rows.size() ? static_cast<std::size_t>(base_[r + 1]) : rows_.size();
+        for (auto e = static_cast<std::size_t>(base_[r]); e < end; e += n)
+            for (std::size_t q = 0; q < n; ++q) v(e + q) = a[q][rows_[e + q] - first];
+    }
+    for (std::size_t q = 0; q < y.size(); ++q) DECLIB_PETSC(VecRestoreArrayRead(y[q].global_vec(), &a[q]));
+    return v;
 }
 
 Kokkos::View<PetscScalar*, Kokkos::HostSpace> GeneratedJacobian::values(const std::vector<const Form*>& x) const
 {
+    if (host_) return host_values(x);
     std::vector<std::pair<int, const Form*>> inputs;
     for (const auto& [f, a] : args_) inputs.emplace_back(f, x.at(static_cast<std::size_t>(a)));
     for (std::size_t f = 0; f < cp_->program.fields().size(); ++f) {
