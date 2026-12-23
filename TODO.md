@@ -79,8 +79,9 @@ lowering those operators (the plan's section F.1).
 ### Now
 
 - **New: finish the plan.** Step 7d: DecLib's part (C++ point functions in
-  statements, `PointFunction`, `Stencil::call()`, `where_defined()`) is
-  in; GEMINA-DEC's host-loop nodes follow as four GEMINA-DEC pull
+  statements, `PointFunction`, `Stencil::call()`, `where_defined()`, and
+  the derivatives of a `StencilOperator` assembled from its statements
+  without compiled kernels) is in; GEMINA-DEC's host-loop nodes follow as four GEMINA-DEC pull
   requests. Step 8, the audit (Chris, 2026-12-22): every existing operator
   runs its own lowered statements for `apply()`, its transposes,
   derivatives and assembly (compiled, the host evaluator as the fallback),
