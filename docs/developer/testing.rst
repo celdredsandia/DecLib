@@ -895,7 +895,9 @@ cores, so entries running side by side would share them.
    two arguments, one reverse sweep for both, zero partials and Jacobians
    following the point; the Lie derivative's Jacobian against its terms and
    :math:`d L_X = L_X d`; fused chains of linear combinations of 0- and
-   2-forms on an annulus against the sums one vector at a time; and the type errors.
+   2-forms on an annulus against the sums one vector at a time; the assembled
+   Jacobian of a graph whose every value is read several times, sixteen
+   levels deep, against the matrix-free one; and the type errors.
 ``test_composed_functional.cpp``
    Scalar expressions and composed functionals: ``pair``, ``inner``,
    ``integral`` (of 0- and :math:`n`-forms), ``sum_of``, ``max_of`` and
@@ -1264,6 +1266,10 @@ cores, so entries running side by side would share them.
    a nonlinear operator of two inputs and a coefficient, generated kernels
    against the host evaluator for the action, both derivatives and their
    transposes and every second derivative, a changed coefficient followed;
+   the matrices of both derivatives and of their transposes, assembled from
+   the statements by a generated kernel and by the host evaluator (counted),
+   against the matrix-free action on every column (walls, several reads of a
+   row on one column, rows on edges);
    the nonlinear contract (Taylor tests, second derivatives) of its graphs
    in each input; linearity, affinity, dependence and piecewise inputs read
    off the statements, and the active-branch Jacobian of an upwind flux in

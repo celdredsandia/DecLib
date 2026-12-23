@@ -780,7 +780,8 @@ derivatives are the ``tangent_operator()`` and ``adjoint_operator()`` of
 that graph in one argument (``Linearization::Piecewise``, which is the exact
 rule where the statements are smooth), the second derivatives their
 tangents and adjoints, and the assembly ``ir::GeneratedJacobian`` of the
-graph. A derivative whose statements did not lower would come back to the
+graph, whose entries the host evaluator computes where nothing is compiled
+(`Generated assembly`_). A derivative whose statements did not lower would come back to the
 operator; a guard on the graphs being evaluated turns that into an error.
 The structure (``is_linear_in``, ``is_affine``, ``depends_on``, piecewise
 inputs) comes from a degree analysis of the statements, made once at
@@ -1315,7 +1316,9 @@ a linear graph (``as_linear()``), a bilinear operator with one argument
 frozen (``fix_left()``, ``fix_right()``), the Jacobian at a point, the
 blocks of ``as_multi_linear()``, and the Jacobians of the derivative graphs.
 Node by node, a block is a chain of sparse matrix products over the
-assembled matrices of its nodes. With compiled evaluation it is assembled
+assembled matrices of its nodes, by forward accumulation where several nodes
+read a value: the matrix of the value's derivative is built once and dropped
+after its last use. With compiled evaluation it is assembled
 from the statements instead (``ir::GeneratedJacobian`` in
 ``src/ir/assemble.hpp``):
 
@@ -1352,6 +1355,13 @@ from the statements instead (``ir::GeneratedJacobian`` in
    general refill, and so does one whose nonzero state changed since it was
    built: a sum adds the entries of its second term into the first term's
    matrix).
+
+Built without kernels (``GeneratedJacobian::build(..., kernels = false)``),
+a block has the same rows and entries, and ``ir::evaluate`` computes them:
+the entry number :math:`q` of every row is an output of a program of its own
+steps. The derivatives of a ``StencilOperator`` assemble this way with
+node-by-node evaluation, and where a kernel cannot be built (function calls
+on device backends).
 
 The blocks of the exact and active-branch linearizations take this path,
 and the approximate one where every node's derivative is exact and none is
