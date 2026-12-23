@@ -1,8 +1,8 @@
 # TODO
 
 Remaining work on DecLib++, grouped by category and, within each category,
-by urgency. What the library already does is in the status list of
-`README.md`; how each piece was built and measured is in the plans under
+by urgency. What the library already does is in the user guide (summed up
+in `README.md`); how each piece was built and measured is in the plans under
 `plans/` and the studies under `tools/studies/`.
 
 ## How to read and update this file
@@ -25,8 +25,8 @@ Urgency, within each category:
 
 Each item says what is missing and, where there is a clear test, when it
 is done. When you finish, start or discover an item, update this file in
-the same pull request, and move finished capabilities into the status list
-of `README.md` (see `AGENTS.md`). Put a new item in its category under the
+the same pull request, and document finished capabilities in the user
+guide (see `AGENTS.md`). Put a new item in its category under the
 urgency that fits, with its tag.
 
 Interfaces that are declared but not implemented throw when they are
