@@ -14,7 +14,7 @@ current limiters only positivity or global bounds? Section A answers it:
 for a plain density yes, for a density carried by another (a mixing
 ratio) a local bound exists already, in a restricted form.
 
-**Status: decided; steps 1 (pull request #219) and 2 (pull request #PRNUM)
+**Status: decided; steps 1 (pull request #219) and 2 (pull request #220)
 done, step 3 next.** Chris answered the 16 questions
 of section N on 2026-12-23, all as suggested, and gave the go for step 1
 the same day. Steps run one at a time on Chris's go.
@@ -698,7 +698,7 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
 2. **Smooth extrema, and the study with the library.** The study driver
    gains the limiter tokens; the three relaxations of F.2 are measured
    and one is added; `FINDINGS.md` sections 1 and 2. *Done in pull request
-   #PRNUM*, with these notes:
+   #220*, with these notes:
    - the new value reads five cells along the axis, so the stencil width of
      its schemes is at least 3; next to walls without exterior values and
      next to cells without carrier the bounds stay strict;
