@@ -780,7 +780,7 @@ The boundary closures of the shallow water equations are nodes too
 (:cpp:func:`declib::TriskWallClosure::wall_bernoulli_node`,
 ``radiation_bernoulli_node``, ``circulation_tendency_node``,
 :cpp:func:`declib::TriskOpenBoundary::open_pv_node`,
-``radiation_flux_node``; see :doc:`products`). They write natural data
+``radiation_flux_node``, ``slot_flux_node``; see :doc:`products`). They write natural data
 (wall Bernoulli values, the wall circulation tendency, open-edge PV values,
 slot fluxes) and read the data of their inputs, so their derivatives and
 transposes carry data parts. They are exact in every input except the flux

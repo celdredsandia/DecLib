@@ -68,7 +68,8 @@ public:
         if (!g.mapping2())
             throw TypeError(std::string(who) + ": needs GridMapping::straight_on_primal(); with "
                                                "twisted_on_primal() use TriskWallClosure");
-        const OpenFaces faces(g, open_, who);
+        faces_ = OpenFaces(g, open_, who);
+        const OpenFaces& faces = faces_;
         const DiscreteManifold& M = t1_->manifold();
         s1_ = M.space(1, Orientation::Straight);
         t0_ = M.space(0, Orientation::Twisted);
@@ -94,6 +95,12 @@ public:
             if (slots_.empty() || slots_.back().flux != f) {
                 Slot s;
                 s.flux = f;
+                s.face = 0;
+                for (int k = 0; k < 2 * e.axis + e.side; ++k) s.face += faces.face(k / 2, k % 2);
+                // The extended boundary dual edges of the vertex: one per face it lies on.
+                const TwistedCell t = twisted_cell(g, e.vertex);
+                for (int k = 0; k < 4; ++k)
+                    if (!g.present(t.spokes[k])) s.around.push_back({tslot(t.spokes[k]), t.dt[k]});
                 s.outward = e.outward;
                 s.vertex = blay.index(e.vertex.i, e.vertex.j, 0, bslot);
                 slots_.push_back(s);
@@ -101,12 +108,13 @@ public:
             Slot& s = slots_.back();
             Row r;
             r.flux = tslot(e.row);
-            const Cell b = datum(g, e.row);
+            const Cell b = datum(g, e.face_edge);
             r.datum = qlay.index(b.i, b.j, 0, qslot);
             r.r = e.r;
             r.inc = e.inc;
             r.sign = stag::complement_sign(e.row.axes, 2);
             s.rows.push_back(r);
+            if (!g.same(e.row, e.face_edge)) continue; // the edge of the other face at a corner
             const int idx[3] = {e.row.i, e.row.j, 0};
             s.length += 0.5 * lengths(e.row.axes, idx);
         }
@@ -279,11 +287,40 @@ public:
         return spec;
     }
 
+    // (F, one flux per open face) -> F whose slot (v, f) holds all of what the
+    // flux of face f takes out of the cell of v; no other natural data.
+    std::shared_ptr<const DataSiteSpec> slot_flux_spec() const
+    {
+        auto spec = std::make_shared<DataSiteSpec>();
+        spec->name = "TriskOpenBoundary slot flux";
+        spec->range = t1_;
+        spec->inputs = {t1_};
+        spec->base = 0;
+        spec->keep_data = false;
+        spec->reads_data = {false};
+        for (int a = 0; a < 2; ++a)
+            for (int side = 0; side < 2; ++side)
+                if (faces_.face(a, side)) {
+                    spec->inputs.push_back(t1_);
+                    spec->reads_data.push_back(true);
+                }
+        for (const Slot& sl : slots_) {
+            DataSite site;
+            site.index = sl.flux;
+            SitePart part;
+            for (const auto& [index, outward] : sl.around)
+                part.terms.push_back(SiteTerm{static_cast<Real>(sl.outward * outward), SiteRead{1 + sl.face, index}, {}});
+            site.parts.push_back(std::move(part));
+            spec->sites.push_back(std::move(site));
+        }
+        return spec;
+    }
+
 private:
     struct Row {
         int flux = 0;  // the wall edge, twisted 1-form local index
         int datum = 0; // the boundary datum of q at its midpoint
-        Real r = 0;    // R[c(e), v]
+        Real r = 0;    // R[c(e), v], shared by the two wall edges at a corner
         int inc = 1;   // D_S[c(e), e]
         int sign = 1;  // the sign of the topological pairing on e
     };
@@ -293,6 +330,8 @@ private:
         int vertex = 0;  // the vertex, straight 0-form local index
         Real length = 0; // |b|
         std::vector<Row> rows;
+        int face = 0;                            // the place of its face among the open ones
+        std::vector<std::pair<int, int>> around; // the slots of the vertex in all its faces, D_T
     };
     struct Edge {
         int cell = 0, datum = 0;  // q local indices: the cell next to it, its boundary datum
@@ -326,6 +365,7 @@ private:
 
     SpacePtr t1_, s1_, t0_, s0_;
     std::vector<BoundaryRegion> open_;
+    OpenFaces faces_;
     std::vector<Slot> slots_;
     std::vector<Edge> edges_;
 };
@@ -380,6 +420,8 @@ NaryPtr TriskOpenBoundary::radiation_flux_node(Real gravity, Real depth) const
         throw TypeError("TriskOpenBoundary::radiation_flux_node: needs a positive gravity and external depth");
     return detail::data_site_node(core_->radiation_spec(gravity, depth));
 }
+
+NaryPtr TriskOpenBoundary::slot_flux_node() const { return detail::data_site_node(core_->slot_flux_spec()); }
 
 Real TriskOpenBoundary::outward_flux(const Form& F) const
 {

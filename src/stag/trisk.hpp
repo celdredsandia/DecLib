@@ -45,14 +45,19 @@ std::vector<TriskWEntry> trisk_w_entries(const FormSpace& t1, const FormSpace& s
 // are the owned wall edges e of f at v, with W_{e, slot} = D_T[v, slot]
 // R[c(e), v] / D_S[c(e), e] for the cell c(e) next to e: the unique local
 // weights that keep PV compatibility (d_S W = R d_T with the slot fluxes).
+// At a corner of the box the two wall edges of c(e), one of them in the other
+// face, take half of that each. Compatibility fixes only their sum; the equal
+// shares are exact for a uniform flow across f.
 // With `by_vertex`, the entries of every slot of the owned boundary vertices
 // instead (rows possibly in the ghost region), grouped by slot.
 struct TriskSlotEntry {
     trisk::Cell row, slot, vertex;
+    trisk::Cell face_edge;  // the wall edge of f whose boundary datum of q is the coefficient (the row but for
+                            // the edge of the other face at a corner)
     int axis = 0, side = 0; // the open face of the slot
     int outward = 1;        // D_T[v, slot]: the outward flux is outward * data
     int inc = 1;            // D_S[c(e), e]
-    Real r = 0;             // R[c(e), v]
+    Real r = 0;             // R[c(e), v], or half of it at a corner
     Real v = 0;             // the weight
 };
 std::vector<TriskSlotEntry> trisk_w_slot_entries(const FormSpace& t1, const FormSpace& s1, bool metric,
@@ -82,6 +87,12 @@ void add_slot_lift(const FormSpace& s1, const std::vector<int>& row, const std::
 // 1-forms. Collective, as add_slot_lift().
 void slot_lift_transpose(const std::vector<int>& row, const std::vector<int>& col, const std::vector<Real>& w,
                          const Form& y, Form& x, const std::vector<PetscScalar>* coef = nullptr);
+
+// TriskHalfCellFlux: twisted 2-forms (columns, `t2`) to twisted 1-forms
+// (rows, `t1`), straight_on_primal. The rows of the first three edges of a
+// line inward from a boundary vertex v have the weights -1, 2, -1 (uniform
+// grid) times the incidence of the first edge in the cell of v.
+TriskCoo trisk_half_cell_coo(const FormSpace& t2, const FormSpace& t1);
 
 // W: twisted 1-forms (columns, `t1`) to straight 1-forms (rows, `s1`), from
 // the R of the same weights by the rule of Thuburn et al. (2009) applied cell
