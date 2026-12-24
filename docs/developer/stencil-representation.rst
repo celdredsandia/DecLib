@@ -814,9 +814,12 @@ users (see :doc:`../user-guide/products`). Its definition is the body of
 an internal ``lower()``: a :cpp:class:`declib::Stencil` wraps the
 ``NodeBuilder``, ``read()`` is ``Program::read`` wrapped in a guard of the
 read's own stratum and offset (skipped only for a vertex at offset zero,
-always in the domain), ``coefficient()`` reads a held form
-(``Program::add_held_form``), and the strata left unassigned get zero
-statements. The definition runs again on every lowering.
+always in the domain) or left unguarded for ``Beyond::NaturalData``,
+``exterior()`` is ``Program::read_exterior``, ``coefficient()`` reads a
+held form (``Program::add_held_form``), ``table()`` and ``combine()`` are
+``Table`` and ``Dot`` nodes, the ``grid_`` functions are entries of
+``Step::reductions``, and the strata left unassigned get zero statements.
+The definition runs again on every lowering.
 
 The operator keeps one graph of its own, a single node whose operator
 forwards to it (a reference from the graph to the operator itself would be
@@ -831,8 +834,13 @@ tangents and adjoints, and the assembly ``ir::GeneratedJacobian`` of the
 graph, whose entries the host evaluator computes where nothing is compiled
 (`Generated assembly`_). A derivative whose statements did not lower would come back to the
 operator; a guard on the graphs being evaluated turns that into an error.
+A reduction may read the scalars of those before it: the
+tangent takes their tangents along in order, and the adjoint gathers the
+scalars' covectors from the last to the first, each from the statements and
+the terms of the later reductions that read it.
 The structure (``is_linear_in``, ``is_affine``, ``depends_on``, piecewise
-inputs) comes from a degree analysis of the statements, made once at
+inputs, inputs whose data are read, inputs that enter through reductions)
+comes from a degree analysis of the statements, made once at
 ``create()`` on a throwaway graph.
 
 Calls of point functions

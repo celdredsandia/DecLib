@@ -169,7 +169,8 @@ class Stencil:
     is an axis mask (bit :math:`a` set when its cells extend along axis :math:`a`: in 2D 0 the vertices, 1 the
     edges along :math:`x`, 2 those along :math:`y`, 3 the faces). An offset moves by whole elements along the
     axes: the vertex at offset ``(0, 0)`` of an :math:`x`-edge is its low end, the one at ``(1, 0)`` its high
-    end. Reads beyond a wall are zero; periodic axes wrap. A stratum (or component) of the range the
+    end. Reads beyond a wall are zero, or the form's natural boundary data with ``beyond="natural"``;
+    :meth:`~declib.stencil.Stencil.exterior` reads its exterior values; periodic axes wrap. A stratum (or component) of the range the
     definition does not assign is zero.
     """
 
@@ -220,20 +221,76 @@ class Stencil:
             raise TypeError("Stencil: an offset has at most three entries")
         return o + [0] * (3 - len(o))
 
-    def read(self, s: int, stratum: int, offset: Sequence[int] = (0, 0, 0), component: int = 0) -> StencilValue:
+    @staticmethod
+    def _natural(beyond: str) -> bool:
+        if beyond not in ("zero", "natural"):
+            raise ValueError(f"Stencil: beyond must be 'zero' or 'natural', not {beyond!r}")
+        return beyond == "natural"
+
+    def read(self, s: int, stratum: int, offset: Sequence[int] = (0, 0, 0), component: int = 0,
+             beyond: str = "zero") -> StencilValue:
         """The value of input ``s`` on ``stratum`` at the element at ``offset`` from the point (one entry per
-        axis, missing ones zero); zero beyond a wall. Raises ``TypeError`` for an input, stratum or component
+        axis, missing ones zero). Beyond a wall it is zero, or with ``beyond="natural"`` the natural boundary
+        data of the form (the derivatives then carry them). Raises ``TypeError`` for an input, stratum or component
         the input does not have, or an offset beyond the ghost layers."""
-        return StencilValue(self._impl.read(s, stratum, self._offset(offset), component))
+        return StencilValue(self._impl.read(s, stratum, self._offset(offset), component, self._natural(beyond)))
 
     def coefficient(self, k: int, stratum: int, offset: Sequence[int] = (0, 0, 0),
-                    component: int = 0) -> StencilValue:
+                    component: int = 0, beyond: str = "zero") -> StencilValue:
         """The value of coefficient ``k``, as :meth:`read`."""
-        return StencilValue(self._impl.coefficient(k, stratum, self._offset(offset), component))
+        return StencilValue(
+            self._impl.coefficient(k, stratum, self._offset(offset), component, self._natural(beyond)))
+
+    def exterior(self, s: int, stratum: int, offset: Sequence[int] = (0, 0, 0), component: int = 0) -> StencilValue:
+        """The exterior value of input ``s`` there: meaningful beyond a wall and on the elements in a boundary
+        plane, zero where the form has none."""
+        return StencilValue(self._impl.exterior(s, stratum, self._offset(offset), component))
+
+    def has_exterior(self, s: int) -> StencilValue:
+        """1 when input ``s`` carries exterior values, else 0 (for a :func:`~declib.stencil.select` condition,
+        subtract a half)."""
+        return StencilValue(self._impl.has_exterior(s))
 
     def constant(self, c: float) -> StencilValue:
         """A constant."""
         return StencilValue(self._impl.constant(float(c)))
+
+    def table(self, axis: int, values: Sequence[float], shift: int = 0) -> StencilValue:
+        """The entry of ``values`` at the point's global element index along ``axis`` plus ``shift``.
+
+        One entry per element of the axis, or, at walls, one more for the last vertex plane; every rank gives
+        all of them. Indices wrap on a periodic axis; beyond the entries the value is zero. Raises
+        ``TypeError`` for a missing axis or another number of entries."""
+        return StencilValue(self._impl.table(axis, [float(v) for v in values], shift))
+
+    def combine(self, matrix: Sequence[Sequence[float]], values: Sequence[StencilValue]) -> list[StencilValue]:
+        """The linear combinations of ``values`` with the rows of ``matrix`` as coefficients, one per row.
+
+        The generated code holds them as a loop over a table, so a wide combination stays short to compile.
+        Raises ``TypeError`` for a row that does not have one entry per value."""
+        rows = [[float(c) for c in row] for row in matrix]
+        return [StencilValue(v) for v in self._impl.combine(rows, [v._impl for v in values])]
+
+    def _terms(self, terms: Sequence[tuple[int, StencilValue | float]]):
+        return [(int(m), (v if isinstance(v, StencilValue) else self.constant(v))._impl) for m, v in terms]
+
+    def grid_sum(self, *terms: tuple[int, StencilValue | float]) -> StencilValue:
+        """The sum over the whole grid of the values of ``terms``, pairs ``(stratum, value)``, each at every
+        element of its stratum: a number that the statements, and later sums, use like a constant.
+
+        Derivatives are exact; a value that depends on an input through a sum has a dense Jacobian in it, applied
+        matrix-free like the others. Raises ``TypeError`` for a stratum on which no input, coefficient or range
+        has values, or a term that reads natural boundary data or exterior values."""
+        return StencilValue(self._impl.grid_sum(self._terms(terms)))
+
+    def grid_max(self, *terms: tuple[int, StencilValue | float]) -> StencilValue:
+        """The maximum over the whole grid, as :meth:`grid_sum`. The operator has no derivative in an input that
+        ``terms`` depend on."""
+        return StencilValue(self._impl.grid_max(self._terms(terms)))
+
+    def grid_min(self, *terms: tuple[int, StencilValue | float]) -> StencilValue:
+        """The minimum over the whole grid, as :meth:`grid_max`."""
+        return StencilValue(self._impl.grid_min(self._terms(terms)))
 
     def assign(self, stratum: int, value: StencilValue | float, component: int = 0) -> None:
         """The range's value on ``stratum`` (component ``component``) at every element. Raises ``TypeError``
@@ -328,6 +385,14 @@ class StencilOperator:
     def has_exact_derivative(self, s: int) -> bool:
         """Whether the derivative in input ``s`` is exact (else it is the derivative of the active branch)."""
         return self._impl.has_exact_derivative(s)
+
+    def has_dense_derivative(self, s: int) -> bool:
+        """Whether input ``s`` enters through a sum over the grid, so that its Jacobian is dense."""
+        return self._impl.has_dense_derivative(s)
+
+    def reads_data(self, s: int) -> bool:
+        """Whether the statements read the natural boundary data or the exterior values of input ``s``."""
+        return self._impl.reads_data(s)
 
     def apply(self, *x: Form) -> Form:
         r""":math:`G(x_0, \dots)`, a new form of ``range``."""

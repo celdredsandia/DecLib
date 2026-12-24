@@ -4748,9 +4748,14 @@ from them (cells oriented by their sorted axes).
 
 Reads beyond a wall are zero, including a read on a stratum with one plane
 fewer than the stratum it is assigned to (the cell at the index of the last
-vertex); periodic axes wrap. The operator reads no natural boundary data or
-exterior values and writes none. Offsets must stay within the grid's ghost
-layers (``TypeError`` otherwise; raise the stencil width of the manifold).
+vertex); periodic axes wrap. ``read(..., Beyond::NaturalData)`` (Python
+``beyond="natural"``) reads the natural boundary data of the form there
+instead, and ``exterior(s, ...)`` its exterior values, with
+``has_exterior(s)`` 1 where the form carries some and 0 otherwise. The
+derivatives then carry these data: a transpose writes the data part of the
+covector, as that of :math:`d` does. The operator writes no data itself.
+Offsets must stay within the grid's ghost layers (``TypeError`` otherwise;
+raise the stencil width of the manifold).
 The inputs, the range and the coefficients are forms on the same structured
 grid.
 
@@ -4795,6 +4800,32 @@ the stencil of :math:`d` agrees with ``ExteriorDerivative`` exactly
    J = reaction.derivative(0, u, q)
    x = dl.Expr.argument(V0, "u")
    G = dl.ComposedOperator(laplacian(x) + reaction(x, q_expr), [x])
+
+**Tables, combinations and sums over the grid.** ``table(axis, values,
+shift)`` is a coefficient that varies along one axis only, given as one
+number per element of the grid (widths, quadrature weights, closures near a
+wall). ``combine(M, v)`` gives the linear combinations of the values ``v``
+with the rows of ``M`` as coefficients; the generated code loops over them,
+so a wide one stays short to compile. ``grid_sum(terms)`` is the sum over
+the whole grid of values on given strata, a number that the statements and
+later sums use like a constant, and ``grid_max()`` and ``grid_min()`` the
+extrema:
+
+.. code-block:: cpp
+
+   // The deviation from the mean over the standard deviation.
+   auto Z = StencilOperator::create({V0}, V0, [](Stencil& s) {
+       const auto n = s.grid_sum({{0u, s.constant(1)}});
+       const auto r = s.read(0, 0) - s.grid_sum({{0u, s.read(0, 0)}}) / n;
+       s.assign(0, r / stencil_math::sqrt(s.grid_sum({{0u, r * r}}) / n));
+   });
+
+The derivatives through a sum are exact, of both orders. Such a Jacobian is
+dense (``has_dense_derivative()``): applied matrix-free it costs a few more
+sums, but assembled it holds every entry. There is no derivative in an input that
+an extremum depends on (``TypeError``; ``Linearization::Approximate``
+freezes it). A sum reads no natural boundary data
+or exterior values.
 
 **Functions called at each point.** Some computations at a point are not
 statements: an iteration until convergence (the temperature that belongs to

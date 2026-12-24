@@ -1878,9 +1878,22 @@ PYBIND11_MODULE(_core, m)
         .def("coefficient_strata", &Stencil::coefficient_strata)
         .def("components", &Stencil::components)
         .def("range_components", &Stencil::range_components)
-        .def("read", &Stencil::read)
-        .def("coefficient", &Stencil::coefficient)
+        .def("read",
+             [](Stencil& s, int i, unsigned stratum, std::array<int, 3> offset, int component, bool natural) {
+                 return s.read(i, stratum, offset, component, natural ? Beyond::NaturalData : Beyond::Zero);
+             })
+        .def("coefficient",
+             [](Stencil& s, int k, unsigned stratum, std::array<int, 3> offset, int component, bool natural) {
+                 return s.coefficient(k, stratum, offset, component, natural ? Beyond::NaturalData : Beyond::Zero);
+             })
+        .def("exterior", &Stencil::exterior)
+        .def("has_exterior", &Stencil::has_exterior)
         .def("constant", &Stencil::constant)
+        .def("table", &Stencil::table)
+        .def("combine", &Stencil::combine)
+        .def("grid_sum", &Stencil::grid_sum)
+        .def("grid_max", &Stencil::grid_max)
+        .def("grid_min", &Stencil::grid_min)
         .def("assign", &Stencil::assign);
     m.def("stencil_operator", [](const std::vector<PySpace>& inputs, const PySpace& range, py::function definition,
                                  const std::string& name, const std::vector<PyForm>& coefficients,
@@ -1938,6 +1951,8 @@ PYBIND11_MODULE(_core, m)
         .def("is_affine", [](const PyStencilOp& S) { return S.p->is_affine(); })
         .def("depends_on", [](const PyStencilOp& S, int s) { return S.p->depends_on(s); })
         .def("has_exact_derivative", [](const PyStencilOp& S, int s) { return S.p->has_exact_derivative(s); })
+        .def("has_dense_derivative", [](const PyStencilOp& S, int s) { return S.p->has_dense_derivative(s); })
+        .def("reads_data", [](const PyStencilOp& S, int s) { return S.p->reads_data(s); })
         .def("evaluation", [](const PyStencilOp& S) {
             return std::string(S.p->evaluation() == Evaluation::Compiled ? "compiled" : "pernode");
         })

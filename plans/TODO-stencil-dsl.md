@@ -869,7 +869,7 @@ Progress (section M):
   they are guarded the same way now. Tests: `StencilOperator.*`,
   `Contract.StencilOperatorNode`, `test_stencil_operator.py`. Not in the
   user language yet: natural data and exterior values, reductions,
-  tables and the loop node.
+  tables and the loop node (added in step 8).
 - 7b: the sparse Galerkin, discrete geometric and metric-averaged stars
   applied forward lower as the rows of their assembled matrices
   (`ir::MatrixStencil`, the weights that vary as coefficient fields), and
@@ -1002,6 +1002,22 @@ Progress (section M):
   weekly run (`weekly.yml`) starts cold and also runs the suites node by
   node. Tests: `Kernels.OperatorsRunTheirOwnStatements`,
   `Topology.IncidenceIsTransposeOfD`.
+- 8e, first part: the user language. `Stencil::read()` and
+  `coefficient()` take `Beyond::NaturalData` (the natural boundary data
+  beyond a wall instead of zero), `exterior()` and `has_exterior()` read
+  the values of dual forms on the walls, `table()` holds coefficients that
+  vary along one axis, `combine()` is the loop node (a constant matrix
+  times a list of values), and `grid_sum()`, `grid_max()` and
+  `grid_min()` reduce over the grid (over ranks too) and give a value that
+  later statements and reductions read. Derivatives carry the data parts;
+  the exact derivative in an input that a sum reads is dense, and
+  `has_dense_derivative()` says so; an extremum has none in its input,
+  which the approximate rule holds fixed. Found on the way: the adjoint
+  of a reduction whose terms read an earlier reduction was refused
+  (`LocalDerivative::lower` now goes through the scalars from the last to
+  the first). Left out: statements that write data parts (`TODO.md`), and
+  sums of natural data or exterior values, which are refused. Tests:
+  `StencilOperator.*` and `test_boundary_data_tables_and_sums`.
 - For 8f, the operators that GEMINA-DEC's curl form still runs node by node
   (found 2026-12-23 with `explain()`): on periodic grids the transposes of
   `TriskPhi` in its left and right arguments and the pairing signs around
