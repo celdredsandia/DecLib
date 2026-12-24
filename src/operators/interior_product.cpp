@@ -1925,7 +1925,7 @@ bool InteriorProduct::lower(ir::NodeBuilder& b) const
 {
     if (!kernel_) return false;
     std::string why;
-    if (!reference_.form) return kernel_->lower(b, why);
+    if (!reference_.form) return kernel_->lower(b, why) || b.refuse(why);
     // With a reference state, the passes of apply(): the kernel on the deviation (which reads the reference
     // and its face values in one pass), plus the reference's part where the kernel does not add it.
     detail::IxLowering L;
@@ -1961,7 +1961,7 @@ bool InteriorProduct::lower(ir::NodeBuilder& b) const
                 detail::IxLowerPass{reference_kernel_.get(), detail::IxLowerDensity{reference_.form}, false});
         }
     }
-    return detail::InteriorKernel::lower_passes(b, L, why);
+    return detail::InteriorKernel::lower_passes(b, L, why) || b.refuse(why);
 }
 
 std::string InteriorProduct::name() const

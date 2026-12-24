@@ -376,6 +376,7 @@ struct Step {
     int node = 0;            // the graph node
     std::string name;        // the node's name
     bool lowered = false;    // statements, or an opaque call of the node's operator
+    std::string why;         // of an opaque step: why the operator has no statements, where it says so
     int output = 0;          // the field written
     std::vector<int> inputs; // the fields of the node's inputs
     std::vector<Statement> statements;

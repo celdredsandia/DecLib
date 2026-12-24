@@ -822,6 +822,7 @@ std::string Program::print() const
         o << "  node " << s.node << " (" << s.name << "): " << field(s.output).name << " = ";
         o << (s.lowered ? "statements" : "opaque") << " of";
         for (int f : s.inputs) o << " " << field(f).name;
+        if (!s.why.empty()) o << " (" << s.why << ")";
         o << "\n";
         if (!s.lowered) continue;
         // Nodes used more than once in the step (not leaves) are bound to names.

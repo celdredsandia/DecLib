@@ -2289,7 +2289,7 @@ TEST(IR, ReferencesAndCarriersAtWallsMatchTheNodeByNodeEvaluation)
             auto add = [&](const std::string& name, auto&& make) {
                 try {
                     cases.push_back({name, make()});
-                } catch (const TypeError&) { // not on this grid
+                } catch (const Error&) { // not on this grid (a mixing ratio of cut cells)
                 }
             };
             for (const auto& mc : mixing_extrusions()) {
@@ -2344,8 +2344,13 @@ TEST(IR, ReferencesAndCarriersAtWallsMatchTheNodeByNodeEvaluation)
                 if (name == "mc") o.reconstruction = Reconstruction::Limited;
                 if (name == "weno5 positive u4" || name == "mixing") o.bound = FaceBound::Positive;
                 const auto scheme = ExtrusionScheme::create(o);
-                const auto I = name == "mixing" ? InteriorProduct::create(XS, V, scheme, MixingRatio{&rho})
-                                                : InteriorProduct::create(XS, V, scheme);
+                std::shared_ptr<const InteriorProduct> I;
+                try {
+                    I = name == "mixing" ? InteriorProduct::create(XS, V, scheme, MixingRatio{&rho})
+                                         : InteriorProduct::create(XS, V, scheme);
+                } catch (const Error&) { // a mixing ratio of cut cells
+                    continue;
+                }
                 const auto E = I->frozen_extrusion(FrozenExtrusionPart::Value);
                 std::vector<Expr> args;
                 for (int i = 0; i < E->num_inputs(); ++i)

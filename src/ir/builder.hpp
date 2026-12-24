@@ -103,6 +103,14 @@ public:
     void set_data_write(DataWrite w) { data_write_ = std::move(w); }
     [[nodiscard]] const DataWrite& data_write() const noexcept { return data_write_; }
 
+    // Why the operator has no statements here (Step::why); returns false, what lower() then returns.
+    bool refuse(std::string why)
+    {
+        why_ = std::move(why);
+        return false;
+    }
+    [[nodiscard]] const std::string& why() const noexcept { return why_; }
+
 private:
     Program& program_;
     std::vector<int> inputs_;
@@ -113,6 +121,7 @@ private:
     std::vector<Statement> locals_;
     std::map<std::size_t, Ref> local_values_;
     bool stored_ = false;
+    std::string why_;
 };
 
 // The rows of a stencil engine operator (d, the diagonal Hodge star):

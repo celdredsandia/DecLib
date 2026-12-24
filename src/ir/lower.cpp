@@ -747,6 +747,7 @@ Program lower(const ComposedOperator& op, bool keep_alive)
                 if (!constants_off_grid) throw;
             }
             if (lowered) take_statements(p, s, b);
+            else s.why = b.why();
         }
         // An opaque node's value is whatever its operator stores, data included.
         if (!s.lowered) p.set_exterior(f, Exterior::Data);

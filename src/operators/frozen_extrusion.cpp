@@ -39,8 +39,9 @@ bool lower_frozen_part(const InteriorKernel& k, FrozenExtrusionPart part, ir::No
     IxLowering L;
     L.passes.push_back(IxLowerPass{&k, {}, false});
     L.inputs = IxLowerInputs{0, 2, 1, 3, carrier ? 4 : -1};
-    if (part == FrozenExtrusionPart::Value) return InteriorKernel::lower_passes(b, L, why);
-    if (k.weighted_blocks() || !k.periodic()) return false;
+    if (part == FrozenExtrusionPart::Value) return InteriorKernel::lower_passes(b, L, why) || b.refuse(why);
+    if (k.weighted_blocks()) return b.refuse("the adjoints of nonlinear block weights are too large");
+    if (!k.periodic()) return b.refuse("the transposes at walls are not lowered yet");
     ir::Program& p = b.program();
     const int x = b.output(), y = b.input(3);
     // TransposeInVelocity: inputs (s, omega, beta, y), the vector field w in the output's place;
@@ -49,9 +50,10 @@ bool lower_frozen_part(const InteriorKernel& k, FrozenExtrusionPart part, ir::No
     std::vector<int> in = {b.input(0), b.input(1), velocity ? x : b.input(2), velocity ? b.input(2) : x};
     if (carrier) in.push_back(b.input(4));
     ir::NodeBuilder fb(p, in, y);
-    if (!InteriorKernel::lower_passes(fb, L, why)) return false;
+    if (!InteriorKernel::lower_passes(fb, L, why)) return b.refuse(why);
     const auto st = ir::adjoint_statements(p, fb.statements(), x, y, x);
-    if (ir::size(p, st) > ir::max_derivative_nodes || !ir::reads_fit(p, st, why)) return false;
+    if (ir::size(p, st) > ir::max_derivative_nodes) return b.refuse("the adjoint has too many nodes");
+    if (!ir::reads_fit(p, st, why)) return b.refuse(why);
     for (const auto& r : fb.reductions()) b.reduce(r);
     for (const auto& t : st) b.add(t);
     return true;
