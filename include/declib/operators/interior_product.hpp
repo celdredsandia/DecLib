@@ -5,6 +5,7 @@
 #pragma once
 
 #include <limits>
+#include <array>
 #include <memory>
 #include <string>
 
@@ -33,7 +34,9 @@ enum class FrozenExtrusionPart {
 namespace detail {
 class ExtrusionStatements;
 class InteriorKernel;
+class OwnStatements;
 class ReferenceFaces;
+struct IxLowerFaces;
 } // namespace detail
 
 /// @brief How the advecting vector field \f$X\f$ of an interior product is held.
@@ -1564,10 +1567,17 @@ private:
     [[nodiscard]] bool block_bound() const noexcept;
     // True if the bounds of a mixing ratio limit the face values.
     [[nodiscard]] bool limits_ratio() const noexcept;
-    // True if the derivatives in the form carry the chain rule through an epsilon scaled by the domain mean of the
-    // form (smooth weights on pencils, every output reading one epsilon: n-forms; no mixing ratio, reference state
-    // or face bound).
+    // True if the weights are smooth in the form through an epsilon scaled by the domain mean of the form, whose
+    // chain rule the derivatives carry (no limiter; where the kernel runs them, pencils with every output reading
+    // one epsilon only: n-forms).
     [[nodiscard]] bool epsilon_chain() const noexcept;
+    // True if the reconstruction reads an epsilon scaled by the domain mean of the form.
+    [[nodiscard]] bool reads_domain_mean() const noexcept;
+    // The derivative in argument t along u, or its transpose of the covector u, of that in argument s along v.
+    void run_second_derivative(int s, int t, bool transpose, const Form& X, const Form& alpha, const Form& v,
+                               const Form& u, Form& y) const;
+    // The face values of the reference state as the statements read them.
+    [[nodiscard]] detail::IxLowerFaces lowered_faces() const;
     // fix_right(alpha), at the vector field X when it has exterior values (the velocity stencils that read them).
     [[nodiscard]] OpPtr fix_right_at(const Form& alpha, const Form* X) const;
     InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
@@ -1585,6 +1595,7 @@ private:
     std::shared_ptr<const detail::InteriorKernel> reference_kernel_;
     mutable std::shared_ptr<const detail::ExtrusionStatements> statements_;
     mutable bool statements_known_ = false;
+    mutable std::array<std::shared_ptr<detail::OwnStatements>, 2> tangent_statements_; // by argument
     mutable std::unique_ptr<Form> deviation_, shift_;
     // With a ratio reference, supplied faces or a limiter with a reference: the reference's face values (one
     // number per face), and the unit density whose transport the supplied offset multiplies.
@@ -1603,7 +1614,12 @@ public:
     [[nodiscard]] const std::shared_ptr<const detail::InteriorKernel>& kernel() const noexcept { return kernel_; }
     // The statements of the frozen extrusion and its derivatives (null where the kernel runs them: block stencils
     // at walls).
-    [[nodiscard]] const std::shared_ptr<const detail::ExtrusionStatements>& statements() const;
+    [[nodiscard]] const std::shared_ptr<const detail::ExtrusionStatements>& statements() const noexcept;
+    // With statements(): the derivative of i_X alpha in argument s (0: X, 1: alpha) at (X, alpha) along v, or its
+    // transpose of the covector v, by the product's own statements; an argument that they do not read may be null.
+    void run_derivative(int s, bool transpose, const Form* X, const Form* alpha, const Form& v, Form& y) const;
+    // Its matrix; null where it is dense.
+    [[nodiscard]] Mat assemble_derivative(int s, const Form* X, const Form* alpha, MatType type) const;
     /// @endcond
 };
 

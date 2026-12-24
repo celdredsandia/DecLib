@@ -12,10 +12,9 @@
 
 #include "declib/operators/interior_product.hpp"
 #include "operators/own_statements.hpp"
+#include "stag/interior.hpp"
 
 namespace declib::detail {
-
-class InteriorKernel;
 
 // The scalar
 //   Psi(y, w, beta; s, omega, rho) = <y, E(s, omega; w, beta; rho)>,
@@ -36,16 +35,19 @@ public:
     using Point = std::array<const Form*, 6>; // by slot; null where nothing reads it
     using Direction = std::pair<int, const Form*>; // the slot and the form
 
-    // `carrier`: rho is an input (else the kernel's own carrier, if any, is held).
-    ExtrusionStatements(const InteriorProduct& ip, std::shared_ptr<const InteriorKernel> kernel, bool carrier);
+    // `carrier`: rho is an input (else the kernel's own carrier, if any, is
+    // held). `faces`: the face values of the reference state that the kernel
+    // reads, if any; omega and beta are then deviations from it, and E and
+    // Psi are affine in beta.
+    ExtrusionStatements(const InteriorProduct& ip, std::shared_ptr<const InteriorKernel> kernel, bool carrier,
+                        IxLowerFaces faces);
 
     // Whether E has statements; `why` says why not.
-    [[nodiscard]] static bool lowers(const InteriorProduct& ip, const std::shared_ptr<const InteriorKernel>& kernel,
-                                     std::string& why);
+    [[nodiscard]] bool lowers(std::string& why) const;
 
     // z = the gradient in slot `out` of the derivative of Psi at x along
     // the directions `along` (at most two, in any slots but `out` Y). A
-    // direction in a linear slot takes that slot's place in x.
+    // direction in a slot that E is linear in takes that slot's place in x.
     void run(int out, Point x, const std::vector<Direction>& along, Form& z) const;
     // The matrix of the derivative of that gradient in slot `in`. Null when
     // its statements give none (GeneratedJacobian): a dense derivative, a
@@ -66,8 +68,11 @@ private:
     // The inputs of the map's node at x.
     std::vector<const Form*> inputs(int out, const Point& x, const std::vector<Direction>& along) const;
 
+    // The directions in the slots that E is linear in into x; the slots of the others.
+    std::vector<int> place(Point& x, std::vector<Direction>& along) const;
+
     std::shared_ptr<const NaryOperator> value_; // E(s, omega, w, beta[, rho])
-    bool carrier_;
+    bool carrier_, affine_;
     mutable std::map<Key, std::unique_ptr<Map>> maps_;
 };
 

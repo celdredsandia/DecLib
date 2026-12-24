@@ -5,7 +5,6 @@
 #include "ir/builder.hpp"
 #include "ir/lower.hpp"
 #include "operators/composed_impl.hpp"
-#include "stag/interior.hpp"
 
 namespace declib::detail {
 
@@ -15,9 +14,10 @@ namespace {
 // derivatives come from them.
 class ExtrusionValue final : public NaryOperator {
 public:
-    ExtrusionValue(const InteriorProduct& ip, std::shared_ptr<const InteriorKernel> kernel, bool carrier)
+    ExtrusionValue(const InteriorProduct& ip, std::shared_ptr<const InteriorKernel> kernel, bool carrier,
+                   IxLowerFaces faces, bool affine)
         : in_{ip.left(), ip.right(), ip.left(), ip.right()}, range_(ip.range()), kernel_(std::move(kernel)),
-          carrier_(carrier)
+          faces_(faces), carrier_(carrier), affine_(affine)
     {
         if (carrier_) in_.push_back(ip.right());
     }
@@ -32,7 +32,7 @@ public:
     {
         throw Error(name() + ": differentiated by its statements only");
     }
-    bool is_linear_in(int s) const noexcept override { return s == 2 || s == 3; }
+    bool is_linear_in(int s) const noexcept override { return s == 2 || (s == 3 && !affine_); }
     bool has_exact_derivative(int s) const noexcept override { return is_linear_in(s); }
     bool has_piecewise_derivative(int) const noexcept override { return true; }
     // The exterior values of every input, at walls.
@@ -44,6 +44,7 @@ public:
         if (b.inputs() != num_inputs()) return false;
         IxLowering L;
         L.passes.push_back(IxLowerPass{kernel_.get(), {}, false});
+        L.faces = faces_;
         L.inputs = IxLowerInputs{0, 2, 1, 3, carrier_ ? 4 : -1};
         std::string why;
         return InteriorKernel::lower_passes(b, L, why) || b.refuse(why);
@@ -53,7 +54,8 @@ private:
     std::vector<SpacePtr> in_;
     SpacePtr range_;
     std::shared_ptr<const InteriorKernel> kernel_;
-    bool carrier_;
+    IxLowerFaces faces_;
+    bool carrier_, affine_;
 };
 
 // The inputs of ExtrusionValue by slot (Y: none).
@@ -66,17 +68,16 @@ int input_of(int slot)
 } // namespace
 
 ExtrusionStatements::ExtrusionStatements(const InteriorProduct& ip, std::shared_ptr<const InteriorKernel> kernel,
-                                         bool carrier)
-    : value_(std::make_shared<const ExtrusionValue>(ip, std::move(kernel), carrier)), carrier_(carrier)
+                                         bool carrier, IxLowerFaces faces)
+    : carrier_(carrier), affine_(kernel->reads_reference())
 {
+    value_ = std::make_shared<const ExtrusionValue>(ip, std::move(kernel), carrier, faces, affine_);
 }
 
-bool ExtrusionStatements::lowers(const InteriorProduct& ip, const std::shared_ptr<const InteriorKernel>& kernel,
-                                 std::string& why)
+bool ExtrusionStatements::lowers(std::string& why) const
 {
-    const ExtrusionValue E(ip, kernel, false);
-    const auto n = own_node(E);
-    ir::Program p(E.name(), ip.range()->manifold().dimension());
+    const NaryOperator& E = *value_;
+    ir::Program p(E.name(), E.range()->manifold().dimension());
     std::vector<int> in;
     for (int s = 0; s < E.num_inputs(); ++s) in.push_back(p.add_form_field(ir::Role::Argument, E.input(s), s, s, ""));
     ir::NodeBuilder b(p, in, p.add_form_field(ir::Role::Value, E.range(), -1, E.num_inputs(), ""));
@@ -109,15 +110,12 @@ std::vector<const Form*> ExtrusionStatements::inputs(int out, const Point& x, co
     return in;
 }
 
-namespace {
-
-// The directions in the linear slots into x, the slots of the others.
-std::vector<int> place(ExtrusionStatements::Point& x, std::vector<ExtrusionStatements::Direction>& along)
+std::vector<int> ExtrusionStatements::place(Point& x, std::vector<Direction>& along) const
 {
-    std::vector<ExtrusionStatements::Direction> rest;
+    std::vector<Direction> rest;
     std::vector<int> slots;
     for (const auto& [slot, form] : along) {
-        if (slot <= ExtrusionStatements::Beta) {
+        if (slot < Beta || (slot == Beta && !affine_)) {
             x[static_cast<std::size_t>(slot)] = form;
             continue;
         }
@@ -127,8 +125,6 @@ std::vector<int> place(ExtrusionStatements::Point& x, std::vector<ExtrusionState
     along = std::move(rest);
     return slots;
 }
-
-} // namespace
 
 void ExtrusionStatements::run(int out, Point x, const std::vector<Direction>& along, Form& z) const
 {

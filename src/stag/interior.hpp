@@ -830,6 +830,8 @@ public:
     }
     // True if the indicators read physical densities.
     [[nodiscard]] bool physical_indicators() const noexcept { return grid_.ind_phys != 0; }
+    // True if the kernel reads a reference state.
+    [[nodiscard]] bool reads_reference() const noexcept { return reference_.kind != RefNone; }
     // Sets the reference state the limiter reads (before first use; pencils only).
     void set_reference(IxReference ref);
 };

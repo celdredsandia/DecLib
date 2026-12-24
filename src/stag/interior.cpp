@@ -9498,8 +9498,9 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         b.field(out).dm != tdm_)
         return refuse("the fields are not on the kernel's grids");
     const bool frozen = in.frozen();
-    if (frozen && (reference_.kind != RefNone || scaled || density.held || density.minus || density.ratio_num))
-        return refuse("reference states in the frozen extrusion node are not lowered");
+    // Its omega and beta are the deviations where the kernel reads a reference state.
+    if (frozen && (scaled || density.held || density.minus || density.ratio_num))
+        return refuse("the frozen extrusion node is one pass on its own forms");
     DM mxdm = mxdm_, madm = madm_, mtdm = nullptr;
     DECLIB_PETSC(VecGetDM(mt_, &mtdm));
     if (!mxdm || !madm || !mtdm) return refuse("the measures have no grid");
@@ -10036,8 +10037,6 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             const LNum r = u * u + LNum(delta * delta);
             th = LNum(0.5) * (LNum(1) + u / LNum::of(p.function(PointwiseFunction::Sqrt, r.r)));
         }
-        // With a limiter the node leaves the switch's derivative out (limited()).
-        if (limited(g)) th = LNum::of(p.stop_gradient(th.r));
         for (int m = 0; m < ix_slots; ++m) lam[0][m] = lam[1][m] = th * ll[m] + (LNum(1) - th) * lr[m];
     };
     auto recon_both = [&](const Pencil& cell, const LNum& eps, const LNum& u, LNum (*lam)[ix_slots]) {
@@ -10831,8 +10830,6 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                 const LNum r = us0 * us0 + LNum(delta * delta);
                 th = LNum(0.5) * (LNum(1) + us0 / LNum::of(p.function(PointwiseFunction::Sqrt, r.r)));
             }
-            // With a limiter the node leaves the switch's derivative out (limited()).
-            if (limited(g)) th = LNum::of(p.stop_gradient(th.r));
         }
         auto combine = [&](const BlockFace& L, const BlockFace& R, BlockFace& S) {
             if (sign) {
@@ -11027,17 +11024,21 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         if (offset_ref) {
             // bound_positive_ref on the block's weights: the upwind total
             // a = w_u + r_u, the face value blended toward r_f + w_u clamped
-            // into [0, kappa a]; nothing but u_0 a where a <= 0.
-            const LNum ru = ad::select(u[0], cell_value(fref, jl), cell_value(fref, jr));
+            // into [0, kappa a]; nothing but u_0 a where a <= 0. In the frozen node the coefficients are
+            // those of omega (Fw, wu), the values those of beta.
+            const LNum ru = ad::select(us0, cell_value(fref, jl), cell_value(fref, jr));
             a = wu + ru;
             const LNum top = kap * a, x = rf0 + wu;
             const LNum aL = ad::select(x, ad::select(top - x, x, top), LNum(0));
-            const LNum th = clip_theta(aL, F.a0 + rf0, LNum(0), top);
-            const LNum free = th * F.a0 + (LNum(1) - th) * wu + rf0;
-            const LNum low = th * (F.a0 + rf0);
-            const LNum high = low + (LNum(1) - th) * top;
-            face = ad::select(x, ad::select(top - x, free, high), low);
-            b0 = face;
+            const LNum th = clip_theta(aL, Fw.a0 + rf0, LNum(0), top);
+            auto blended = [&](const LNum& at_face, const LNum& up) {
+                const LNum low = th * (at_face + rf0);
+                return ad::select(x, ad::select(top - x, th * at_face + (LNum(1) - th) * up + rf0,
+                                                low + (LNum(1) - th) * top),
+                                  low);
+            };
+            b0 = blended(Fw.a0, wu);
+            face = frozen ? blended(F.a0, wd) : b0;
         } else {
             const LNum th = block_positive(g.kappa, Fw.a0, a);
             const LNum fw = th * Fw.a0 + (LNum(1) - th) * a;
@@ -11052,7 +11053,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             // the data.
             LNum corr = 0, corrd = 0;
             for (int t = 0; t < B->nax; ++t) corr += dus(t) * (Fw.at[t] + rfd[t]);
-            for (int t = 0; t < B->nax && frozen; ++t) corrd += du(t) * F.at[t];
+            for (int t = 0; t < B->nax && frozen; ++t) corrd += du(t) * (F.at[t] + rfd[t]);
             const LNum tc = ad::select(-ad::abs(us0), ad::select(-ad::abs(corr), LNum(1), LNum(0)),
                                        clip_theta(b0, b0 + corr / us0, LNum(0), kap * ad::max(a, LNum(0))));
             flux += tc * (frozen ? corrd : corr);

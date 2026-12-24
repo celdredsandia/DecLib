@@ -785,8 +785,10 @@ void CompiledProgram::run_group(int g, const std::vector<const Form*>& val, cons
         if (!st.reductions.empty()) {
             // Only the first step of a group computes reductions (plan_groups).
             std::vector<std::pair<int, const Form*>> rin;
+            // An argument that nothing reads may be null (OwnStatements).
             for (int f : st.inputs)
-                rin.emplace_back(f, val[static_cast<std::size_t>(fields[static_cast<std::size_t>(f)].node)]);
+                if (const Form* x = val[static_cast<std::size_t>(fields[static_cast<std::size_t>(f)].node)])
+                    rin.emplace_back(f, x);
             reduce(s, rin);
         }
         store_temporaries(s, inputs);

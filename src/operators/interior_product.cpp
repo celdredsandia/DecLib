@@ -10,6 +10,7 @@
 #include "detail/petsc.hpp"
 #include "operators/frozen_extrusion.hpp"
 #include "ir/builder.hpp"
+#include "operators/composed_impl.hpp"
 #include "operators/extrusion_statements.hpp"
 #include "stag/interior.hpp"
 #include "detail/spaces.hpp"
@@ -168,14 +169,28 @@ void ratio_offset(const Form& ref, const Form& ref_carrier, const Form& carrier,
     DECLIB_PETSC(VecPointwiseMult(o, o, carrier.global_vec()));
 }
 
+// How many of the forms of a deviation from a reference state (deviation_into()) have exterior values. Throws where
+// a ratio reference has some of the four and not all, and for a reference with natural data.
+int check_exterior_values(const Form& alpha, const Form& ref, const Form* ref_carrier, const Form* carrier)
+{
+    if (ref.has_boundary_values())
+        throw Error("InteriorProduct: a reference state with natural boundary data is not supported");
+    int set = int(alpha.has_exterior_values()) + int(ref.has_exterior_values());
+    if (!ref_carrier) return set;
+    set += int(ref_carrier->has_exterior_values()) + int(carrier->has_exterior_values());
+    if (set != 0 && set != 4)
+        throw Error("InteriorProduct: with a ratio reference, exterior values (inflow data) are read when the "
+                    "form, its carrier, the reference and the reference's carrier all have them");
+    return set;
+}
+
 // w = alpha - alpha_ref (the deviation from a reference state), or with a ratio reference (ref_carrier and
 // carrier set) w = alpha - (alpha_ref / rho_ref) rho: owned values, exterior values (those of alpha minus
 // those of the offset) and the natural boundary data of alpha.
 void deviation_into(const Form& alpha, const Form& ref, Form& w, const Form* ref_carrier = nullptr,
                     const Form* carrier = nullptr)
 {
-    if (ref.has_boundary_values())
-        throw Error("InteriorProduct: a reference state with natural boundary data is not supported");
+    const int set = check_exterior_values(alpha, ref, ref_carrier, carrier);
     if (!ref_carrier) {
         DECLIB_PETSC(VecWAXPY(w.global_vec(), -1, ref.global_vec(), alpha.global_vec()));
         if (alpha.has_exterior_values() || ref.has_exterior_values()) {
@@ -191,13 +206,8 @@ void deviation_into(const Form& alpha, const Form& ref, Form& w, const Form* ref
     } else {
         ratio_offset(ref, *ref_carrier, *carrier, w.global_vec());
         DECLIB_PETSC(VecAYPX(w.global_vec(), -1, alpha.global_vec()));
-        const int set = int(alpha.has_exterior_values()) + int(ref.has_exterior_values()) +
-                        int(ref_carrier->has_exterior_values()) + int(carrier->has_exterior_values());
         if (set == 0) {
             w.clear_exterior_values();
-        } else if (set < 4) {
-            throw Error("InteriorProduct: with a ratio reference, exterior values (inflow data) are read when the "
-                        "form, its carrier, the reference and the reference's carrier all have them");
         } else {
             // Exterior values are laid out like the ghosted local vector; cells inside the domain hold zeros
             // there, so guard the quotient.
@@ -247,6 +257,8 @@ public:
     }
     // The form that holds it (not refreshed).
     const Form& form() const noexcept { return w_; }
+    // The form it is the deviation of.
+    const Form& source() const noexcept { return *alpha_; }
 
 private:
     const Form* alpha_;
@@ -455,6 +467,15 @@ public:
     void apply(const Form& x, Form& y) const override
     {
         sync();
+        if (const auto& E = ip_->statements()) {
+            if (exact()) {
+                ip_->run_derivative(1, false, X_, at(), x, y);
+            } else {
+                E->run(Psi::Y, point(nullptr), {{Psi::Beta, &x}}, y);
+            }
+            y.clear_data();
+            return;
+        }
         // In the exterior layout the exterior values of x are data, read as alpha's are.
         if (!ref_)
             kernel_->apply(*X_, x, y, true, exterior_layout(), exterior_layout());
@@ -465,6 +486,12 @@ public:
     void apply_transpose(const Form& y, Form& x) const override
     {
         sync();
+        if (const auto& E = ip_->statements()) {
+            if (exact()) ip_->run_derivative(1, true, X_, at(), y, x);
+            else E->run(Psi::Beta, point(&y), {}, x);
+            x.clear_boundary_values();
+            return;
+        }
         // The covector's exterior part in the exterior layout (pencil stencils); no natural data.
         kernel_->apply_transpose_in_form(*X_, ref_, y, x, exterior_layout(), nullptr, weights());
         x.clear_boundary_values();
@@ -472,10 +499,15 @@ public:
     Mat assemble(MatType type) const override
     {
         sync();
+        if (const auto& E = ip_->statements()) {
+            Mat A = exact() ? ip_->assemble_derivative(1, X_, at(), type)
+                            : E->assemble(Psi::Y, Psi::Beta, point(nullptr), {}, type);
+            return A ? A : LinearOperator::assemble(type);
+        }
         return kernel_->assemble_in_form(*X_, ref_, type, exterior_layout(), weights());
     }
     bool reads_exterior_values() const noexcept override { return true; }
-    // Pencil stencils without a mixing ratio, reference state or face bound (InteriorProduct::has_data_derivative()).
+    // InteriorProduct::has_data_derivative().
     bool has_data_transpose() const noexcept override { return ip_->has_data_derivative(1); }
     std::string name() const override
     {
@@ -500,6 +532,16 @@ protected:
     }
 
 private:
+    using Psi = detail::ExtrusionStatements;
+    // Whether this is the derivative of i_X alpha in alpha (not a frozen reconstruction of a nonlinear one), and the
+    // form that it is taken at.
+    bool exact() const noexcept { return derivative_ || !ref_; }
+    const Form* at() const noexcept { return dev_ ? &dev_->source() : ref_ ? ref_ : layout_; }
+    // The point of the frozen extrusion E(X, alpha_ref; X, .), with a covector in the slot of its values.
+    Psi::Point point(const Form* y) const
+    {
+        return {y, X_, nullptr, X_, ref_, ip_->mixing_ratio().carrier};
+    }
     void sync() const
     {
         if (dev_) (void)dev_->get();
@@ -555,6 +597,11 @@ public:
     const SpacePtr& range() const noexcept override { return ip_->range(); }
     void apply(const Form& x, Form& y) const override
     {
+        if (ip_->statements()) {
+            ip_->run_derivative(0, false, Xdir_, &at(), x, y);
+            y.clear_data();
+            return;
+        }
         sync();
         if (Xdir_) kernel_->apply_in_vector(*alpha_, x, y, Xdir_);
         else kernel_->apply(x, *alpha_, y, false, true);
@@ -562,11 +609,13 @@ public:
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
+        if (ip_->statements()) return ip_->run_derivative(0, true, Xdir_, &at(), y, x);
         sync();
         kernel_->apply_transpose_in_vector(*alpha_, y, x, Xdir_);
     }
     Mat assemble(MatType type) const override
     {
+        if (ip_->statements()) return ip_->assemble_derivative(0, Xdir_, &at(), type);
         sync();
         return kernel_->assemble_in_vector(*alpha_, type, Xdir_);
     }
@@ -595,6 +644,7 @@ protected:
     }
 
 private:
+    const Form& at() const noexcept { return dev_ ? dev_->source() : *alpha_; }
     void sync() const
     {
         if (dev_) (void)dev_->get();
@@ -632,9 +682,11 @@ private:
     const Form* Xdir_;
 };
 
-// X -> i_X alpha with the upwind side and the WENO weights frozen at
-// (Xdir, alpha), plus the derivative of a smooth upwind switch: matrix-free,
-// assembled on request; follows Xdir and alpha.
+// The derivative of i_X alpha in X at Xdir, of the active branch: the upwind
+// side of the sign switch held, the derivative of a smooth one and those of
+// the limiters' clips included; matrix-free, assembled on request, follows
+// Xdir and alpha. (Where the kernel runs it, the smooth switch only as
+// InteriorKernel::assemble_in_vector() says.)
 class FrozenInVectorOp final : public LinearOperator, public detail::Lowerable {
 public:
     // With `dev` (a reference state), alpha is its deviation form, refreshed before use.
@@ -648,6 +700,11 @@ public:
     void apply(const Form& x, Form& y) const override
     {
         check_args(x, y);
+        if (ip_->statements()) {
+            ip_->run_derivative(0, false, Xdir_, &at(), x, y);
+            y.clear_data();
+            return;
+        }
         if (dev_) (void)dev_->get();
         kernel_->apply_in_vector(*alpha_, x, y, Xdir_);
         y.clear_data();
@@ -655,6 +712,7 @@ public:
     void apply_transpose(const Form& y, Form& x) const override
     {
         check_args(x, y);
+        if (ip_->statements()) return ip_->run_derivative(0, true, Xdir_, &at(), y, x);
         if (dev_) (void)dev_->get();
         kernel_->apply_transpose_in_vector(*alpha_, y, x, Xdir_);
     }
@@ -662,6 +720,7 @@ public:
     // versions cannot multiply a matrix converted to a Kokkos type.
     Mat assemble(MatType type) const override
     {
+        if (ip_->statements()) return ip_->assemble_derivative(0, Xdir_, &at(), type);
         if (dev_) (void)dev_->get();
         return kernel_->assemble_in_vector(*alpha_, type, Xdir_);
     }
@@ -691,6 +750,7 @@ protected:
     }
 
 private:
+    const Form& at() const noexcept { return dev_ ? dev_->source() : *alpha_; }
     std::optional<Expr> lowered(const Coefficients& c, const Expr& x, FrozenExtrusionPart part) const
     {
         if (dev_) return std::nullopt;
@@ -1428,7 +1488,10 @@ bool InteriorProduct::has_exact_jacobian_right() const noexcept
            epsilon_chain();
 }
 
-bool InteriorProduct::has_dense_jacobian_right() const noexcept { return epsilon_chain(); }
+bool InteriorProduct::has_dense_jacobian_right() const noexcept
+{
+    return epsilon_chain() || (statements() && reads_domain_mean());
+}
 
 namespace {
 
@@ -1452,12 +1515,19 @@ bool smooth_with_fixed_epsilon(const ExtrusionOptions& o)
 bool InteriorProduct::epsilon_chain() const noexcept
 {
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
-    if (!e || scheme_->is_linear_in_form() || reference_.form || limits_ratio() || limited_reference_)
-        return false;
+    if (!e || !smooth_with_fixed_epsilon(e->options()) || !reads_domain_mean()) return false;
+    if (statements()) return !limited_reference_ && (!limits_ratio() || reference_.carrier);
+    return !reference_.form && !limits_ratio() && e->options().stencil == ExtrusionStencil::Pencil && kernel_ &&
+           kernel_->epsilon_chain();
+}
+
+bool InteriorProduct::reads_domain_mean() const noexcept
+{
+    const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+    if (!e || scheme_->is_linear_in_form()) return false;
     const auto& o = e->options();
-    if (o.stencil != ExtrusionStencil::Pencil || !smooth_with_fixed_epsilon(o)) return false;
-    if (resolved_epsilon_scale(o.reconstruction, o.recon, o.stencil) != EpsilonScale::DomainMean) return false;
-    return kernel_ && kernel_->epsilon_chain();
+    return (kernel_ ? kernel_->reads_epsilon() : o.reconstruction != Reconstruction::Limited) &&
+           resolved_epsilon_scale(o.reconstruction, o.recon, o.stencil) == EpsilonScale::DomainMean;
 }
 
 OpPtr InteriorProduct::exact_jacobian_right(const Form& X, const Form& alpha) const
@@ -1477,11 +1547,12 @@ OpPtr InteriorProduct::derivative_in_form(const Form& X, const Form& alpha) cons
     if (scheme_->is_linear_in_form()) return linearization(X, alpha);
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     if (!e) throw TypeError(name() + "::derivative_in_form: needs an extrusion scheme");
+    auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
+    if (statements()) return std::make_shared<const InFormOp>(self, kernel_, X, &alpha, &alpha, nullptr, true);
     if (block_bound() && reference_.form)
         throw TypeError(name() + "::derivative_in_form: face bounds on block stencils need no reference state");
     if (limited_reference_ && reference_.carrier)
         throw TypeError(name() + "::derivative_in_form: limited ratio references are not supported");
-    auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
     if ((limits_ratio() && !reference_.carrier) || block_bound()) {
         // The frozen extrusion node of the limiter (with the carrier of a mixing ratio): the derivatives in the
         // weights and in the form.
@@ -1523,8 +1594,9 @@ NaryPtr InteriorProduct::frozen_extrusion(FrozenExtrusionPart part) const
         const bool sixth =
             pencil && o.velocity_order == 6 && o.bound == FaceBound::None && !mixing_ratio_.volume_form;
         detail::FrozenExtrusionTraits t;
-        t.side_piecewise = o.upwind_switch == UpwindSwitch::Sign && !sixth;
-        t.weights_piecewise = !domain_mean && !sixth;
+        t.side_piecewise = statements() || (o.upwind_switch == UpwindSwitch::Sign && !sixth);
+        t.weights_piecewise = statements() || (!domain_mean && !sixth);
+        t.epsilon_chain = statements() && domain_mean;
         return detail::make_limited_extrusion(std::static_pointer_cast<const InteriorProduct>(shared_from_this()),
                                               kernel_, part, t, mixing_ratio_.carrier != nullptr);
     }
@@ -1534,12 +1606,13 @@ NaryPtr InteriorProduct::frozen_extrusion(FrozenExtrusionPart part) const
     // The sign switch picks a side (zero is the active-branch derivative) on every stencil; the derivative of
     // a smooth switch runs on pencils without a face bound. A face bound's clip of the product correction
     // reads the side velocities: under the sign switch its derivative in s is that of the active branch.
-    t.side_piecewise = o.upwind_switch == UpwindSwitch::Sign;
-    t.side_exact = o.upwind_switch != UpwindSwitch::Sign && pencil && !bound;
+    t.side_piecewise = o.upwind_switch == UpwindSwitch::Sign || statements();
+    t.side_exact = o.upwind_switch != UpwindSwitch::Sign && (pencil || statements()) && !bound;
     t.side_clip = bound && t.side_piecewise;
-    // With the chain rule through a domain-mean epsilon, the weights as they are with the epsilon held fixed.
-    t.epsilon_chain = domain_mean && epsilon_chain();
-    t.weights_exact = scheme_->is_differentiable_in_form() || t.epsilon_chain;
+    // The chain rule through a domain-mean epsilon (dense): with the kernel's, the weights as they are with the
+    // epsilon held fixed.
+    t.epsilon_chain = domain_mean && (statements() || epsilon_chain());
+    t.weights_exact = scheme_->is_differentiable_in_form() || epsilon_chain();
     t.weights_piecewise = !domain_mean || t.epsilon_chain;
     return detail::make_frozen_extrusion(std::static_pointer_cast<const InteriorProduct>(shared_from_this()), kernel_,
                                          part, t);
@@ -1682,6 +1755,7 @@ bool InteriorProduct::has_second_derivative(int s, int t) const noexcept
 {
     if (s < 0 || s > 1 || t < 0 || t > 1) return false;
     if (scheme_->is_bilinear() && !reference_.form) return BilinearOperator::has_second_derivative(s, t);
+    if (statements()) return true;
     try {
         const NaryPtr E = frozen_extrusion();
         for (int i : filled_inputs[s])
@@ -1701,6 +1775,11 @@ void InteriorProduct::apply_second_derivative(int s, int t, const Form& X, const
                         " and " + std::to_string(t));
     if (scheme_->is_bilinear() && !reference_.form) {
         BilinearOperator::apply_second_derivative(s, t, X, alpha, v, u, y);
+        return;
+    }
+    if (statements()) {
+        run_second_derivative(s, t, false, X, alpha, v, u, y);
+        y.clear_data();
         return;
     }
     if (s == 1 && t == 1 && !limits_ratio() && !block_bound()) {
@@ -1731,6 +1810,10 @@ void InteriorProduct::apply_second_derivative_transpose(int s, int t, const Form
                         std::to_string(s) + " and " + std::to_string(t));
     if (scheme_->is_bilinear() && !reference_.form) {
         BilinearOperator::apply_second_derivative_transpose(s, t, X, alpha, v, w, z);
+        return;
+    }
+    if (statements()) {
+        run_second_derivative(s, t, true, X, alpha, v, w, z);
         return;
     }
     if (s == 1 && t == 1 && !limits_ratio() && !block_bound()) {
@@ -1780,7 +1863,7 @@ bool InteriorProduct::limited_derivative(int s) const noexcept
 
 bool InteriorProduct::has_piecewise_jacobian_right() const noexcept
 {
-    if (has_exact_jacobian_right()) return true;
+    if (has_exact_jacobian_right() || statements()) return true;
     if ((limits_ratio() && !reference_.carrier) || block_bound()) return limited_derivative(1);
     if (limited_reference_ && reference_.carrier) return false;
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
@@ -1790,9 +1873,7 @@ bool InteriorProduct::has_piecewise_jacobian_right() const noexcept
     // derivative_in_form() holds an epsilon scaled by the domain mean of the data fixed: not the derivative of
     // any branch (MP5 and PPM read it only in their WENO5 fallback next to walls and irregular cells, which
     // periodic axes of regular cells never reach).
-    const auto& o = e->options();
-    const bool reads_epsilon = kernel_ ? kernel_->reads_epsilon() : o.reconstruction != Reconstruction::Limited;
-    return !(reads_epsilon && resolved_epsilon_scale(o.reconstruction, o.recon, o.stencil) == EpsilonScale::DomainMean);
+    return !reads_domain_mean();
 }
 
 OpPtr InteriorProduct::piecewise_jacobian_right(const Form& X, const Form& alpha) const
@@ -1809,10 +1890,12 @@ OpPtr InteriorProduct::piecewise_jacobian_right(const Form& X, const Form& alpha
 bool InteriorProduct::has_exact_jacobian_left() const noexcept
 {
     if (scheme_->is_bilinear()) return true;
-    if (reference_.form || limits_ratio()) return false;
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     if (!e) return false;
     const auto& o = e->options();
+    if (statements())
+        return o.upwind_switch != UpwindSwitch::Sign && o.bound == FaceBound::None && !limits_ratio();
+    if (reference_.form || limits_ratio()) return false;
     // A smooth switch is differentiable in the side velocities; the frozen derivative holds its derivative at
     // every target of the product correction on pencil stencils.
     return o.upwind_switch != UpwindSwitch::Sign && o.bound == FaceBound::None &&
@@ -1832,7 +1915,7 @@ OpPtr InteriorProduct::exact_jacobian_left(const Form& X, const Form& alpha) con
 
 bool InteriorProduct::has_piecewise_jacobian_left() const noexcept
 {
-    if (has_exact_jacobian_left()) return true;
+    if (has_exact_jacobian_left() || statements()) return true;
     // A mixing ratio: the frozen extrusion node's derivatives in s (the clips of the product correction under the
     // sign switch) and w.
     if (limits_ratio() || block_bound()) return limited_derivative(0);
@@ -1855,7 +1938,7 @@ OpPtr InteriorProduct::piecewise_jacobian_left(const Form& X, const Form& alpha)
                                  "block stencil with a reference state, reference without a limiter, or mixing ratio "
                                  "with a reference state or with the sixth-order product correction without a face "
                                  "bound)");
-    if (limits_ratio() || block_bound()) {
+    if (!statements() && (limits_ratio() || block_bound())) {
         const NaryPtr E = frozen_extrusion();
         const auto x = node_point(X, alpha, mixing_ratio_.carrier);
         return E->piecewise_derivative(0, x) + E->derivative(2, x);
@@ -1869,7 +1952,7 @@ OpPtr InteriorProduct::approximate_jacobian_left(const Form& X, const Form& alph
     require(X, vector_space_, name(), "vector field");
     require(alpha, form_space_, name(), "form");
     auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
-    if (!reference_.form) return std::make_shared<const FrozenInVectorOp>(self, kernel_, X, alpha);
+    if (!reference_.form || statements()) return std::make_shared<const FrozenInVectorOp>(self, kernel_, X, alpha);
     // The frozen reconstruction of the deviation plus the reference's part: the centered transport of the
     // reference, the supplied face values times that of the unit density, or the face ratio times the
     // carrier's frozen transport. With a limiter that reads the reference the frozen face values hold both.
@@ -1898,6 +1981,13 @@ void InteriorProduct::apply(const Form& X, const Form& alpha, Form& out) const
     require(X, vector_space_, name(), "vector field");
     require(alpha, form_space_, name(), "form");
     require(out, range_, name(), "output");
+    if (statements()) {
+        if (reference_.form)
+            check_exterior_values(alpha, *reference_.form, reference_.carrier, mixing_ratio_.carrier);
+        apply_statements(X, alpha, out);
+        out.clear_data();
+        return;
+    }
     if (!reference_.form) {
         kernel_->apply(X, alpha, out);
         return;
@@ -1917,21 +2007,70 @@ void InteriorProduct::apply(const Form& X, const Form& alpha, Form& out) const
     out.axpy(1, *shift_);
 }
 
-const std::shared_ptr<const detail::ExtrusionStatements>& InteriorProduct::statements() const
+const std::shared_ptr<const detail::ExtrusionStatements>& InteriorProduct::statements() const noexcept
 {
     if (!statements_known_) {
-        std::string why;
-        if (kernel_ && detail::ExtrusionStatements::lowers(*this, kernel_, why))
-            statements_ = std::make_shared<const detail::ExtrusionStatements>(*this, kernel_, limits_ratio() && mixing_ratio_.carrier != nullptr);
         statements_known_ = true;
+        try {
+            std::string why;
+            auto E = std::make_shared<const detail::ExtrusionStatements>(
+                *this, kernel_, limits_ratio() && mixing_ratio_.carrier != nullptr, lowered_faces());
+            if (E->lowers(why)) statements_ = std::move(E);
+        } catch (...) {
+            statements_ = nullptr; // the kernel runs it
+        }
     }
     return statements_;
+}
+
+void InteriorProduct::run_derivative(int s, bool transpose, const Form* X, const Form* alpha, const Form& v,
+                                     Form& y) const
+{
+    using Part = detail::OwnStatements::Part;
+    if (transpose && !reads_data(s)) y.clear_data();
+    own_statements().run([this] { return detail::own_node(*this); }, transpose ? Part::Adjoint : Part::Tangent, s,
+                         Linearization::Piecewise, {X, alpha, &v}, y);
+}
+
+Mat InteriorProduct::assemble_derivative(int s, const Form* X, const Form* alpha, MatType type) const
+{
+    const auto node = [this] { return detail::own_node(*this); };
+    std::string why;
+    if (!own_statements().has_matrix(node, s, Linearization::Piecewise, why)) return nullptr;
+    return own_statements().assemble(node, s, Linearization::Piecewise, {X, alpha}, type);
+}
+
+void InteriorProduct::run_second_derivative(int s, int t, bool transpose, const Form& X, const Form& alpha,
+                                            const Form& v, const Form& u, Form& y) const
+{
+    using Part = detail::OwnStatements::Part;
+    if (transpose && !reads_data(t)) y.clear_data();
+    auto& own = tangent_statements_[static_cast<std::size_t>(s)];
+    if (!own) own = std::make_shared<detail::OwnStatements>();
+    own->run([this, s] { return detail::derivative_node(detail::own_node(*this), s, Linearization::Piecewise, false); },
+             transpose ? Part::Adjoint : Part::Tangent, t, Linearization::Piecewise, {&X, &alpha, &v, &u}, y);
 }
 
 bool InteriorProduct::stores_adjoint_partials(int s) const
 {
     (void)s;
     return kernel_->weighted_blocks();
+}
+
+// The face values of ReferenceFaces: supplied, or the centered ones of the reference over those of its carrier (a
+// ratio reference) or of the unit density (an offset one), computed in the statements.
+detail::IxLowerFaces InteriorProduct::lowered_faces() const
+{
+    detail::IxLowerFaces f;
+    if (!reference_.form) return f;
+    if (reference_.face == ReferenceFace::Supplied) {
+        f.supplied = reference_.face_values;
+        return f;
+    }
+    f.num = reference_.form;
+    f.den = reference_.carrier ? reference_.carrier : (faces_ ? faces_->unit() : nullptr);
+    f.order = reference_.face_order;
+    return f;
 }
 
 bool InteriorProduct::lower(ir::NodeBuilder& b) const
@@ -1950,15 +2089,7 @@ bool InteriorProduct::lower(ir::NodeBuilder& b) const
     } else {
         dev.minus = reference_.form;
     }
-    // The face values of ReferenceFaces: supplied, or the centered ones of the reference over those of its
-    // carrier (a ratio reference) or of the unit density (an offset one), computed in the statements.
-    if (reference_.face == ReferenceFace::Supplied) {
-        L.faces.supplied = reference_.face_values;
-    } else {
-        L.faces.num = reference_.form;
-        L.faces.den = reference_.carrier ? reference_.carrier : (faces_ ? faces_->unit() : nullptr);
-        L.faces.order = reference_.face_order;
-    }
+    L.faces = lowered_faces();
     L.passes.push_back(detail::IxLowerPass{kernel_.get(), dev, false});
     if (!kernel_reference_) {
         if (reference_.carrier) {
@@ -2009,6 +2140,7 @@ OpPtr InteriorProduct::fix_right_at(const Form& alpha, const Form* X) const
     // direction are data), as apply() samples it.
     const Form* at = X && X->has_exterior_values() ? X : nullptr;
     auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
+    if (statements()) return std::make_shared<const InVectorOp>(self, kernel_, alpha, nullptr, at);
     if (kernel_reference_) {
         // The kernel adds the reference's face values to those of the deviation.
         auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
@@ -2039,6 +2171,7 @@ bool InteriorProduct::has_data_derivative(int) const noexcept
     // term reads owned values).
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     if (!e) return false;
+    if (statements()) return true;
     const auto& o = e->options();
     return o.stencil == ExtrusionStencil::Pencil && !limits_ratio() && !reference_.form &&
            o.bound == FaceBound::None;
