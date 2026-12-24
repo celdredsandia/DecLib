@@ -880,6 +880,8 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     o.geometric_carrier = geometric;
     if (bound == "none") o.bound = FaceBound::None;
     else if (bound == "positive") o.bound = FaceBound::Positive;
+    else if (bound == "monotone") o.bound = FaceBound::Monotone;
+    else if (bound == "monotone-smooth") o.bound = FaceBound::SmoothExtrema;
     else throw py::value_error("unknown face bound " + bound);
     o.bound_kappa = kappa;
     // "<bounds>[/<neighbourhood>]".

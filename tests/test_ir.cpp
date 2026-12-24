@@ -2381,4 +2381,128 @@ TEST(IR, GuardsAndStopGradientsPrintAndEvaluate)
     EXPECT_LE(err, 1e-14);
 }
 
+TEST(IR, BoundedZeroFormsMatchTheNodeByNodeEvaluation)
+{
+    // L_X f = i_X df with the bounds of a 0-form (FaceBound::Monotone and FaceBound::SmoothExtrema: the interval of
+    // the face value of either sign, and its widening at resolved extrema), on pencils and blocks of periodic boxes;
+    // i_X of 1-forms at walls with and without exterior values; and Monotone with the clip of the product correction
+    // on densities of both signs.
+    struct Case {
+        std::string name;
+        ExtrusionOptions o;
+    };
+    std::vector<Case> cases;
+    for (FaceBound b : {FaceBound::Monotone, FaceBound::SmoothExtrema}) {
+        const std::string n = b == FaceBound::Monotone ? " monotone" : " smooth extrema";
+        ExtrusionOptions o;
+        o.bound = b;
+        o.velocity_order = 4;
+        o.ratio_relaxation = 0.3; // the widened bounds clip too
+        o.reconstruction = Reconstruction::WENO5;
+        cases.push_back({"weno5" + n, o});
+        o.stencil = ExtrusionStencil::Block;
+        cases.push_back({"block weno5" + n, o});
+        o.stencil = ExtrusionStencil::Directional;
+        o.reconstruction = Reconstruction::WENO3;
+        cases.push_back({"directional weno3" + n, o});
+        o.stencil = ExtrusionStencil::Pencil;
+        o.upwind_switch = UpwindSwitch::Tanh;
+        o.switch_width = 0.3;
+        o.bound_kappa = 1.5;
+        cases.push_back({"weno3 tanh kappa" + n, o});
+    }
+    for (int n = 1; n <= 3; ++n) {
+        const PetscInt N = n == 1 ? 24 : n == 2 ? 10 : 8;
+        std::vector<std::array<bool, 3>> boxes{{true, true, true}, {false, true, true}};
+        if (n == 2) boxes.push_back({false, false, true});
+        for (const auto& per : boxes) {
+            const bool walls = !per[0];
+            const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, per, GridMapping::straight_on_primal(), 4);
+            const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(0, Orientation::Straight),
+                       D = M->space(n, Orientation::Twisted);
+            const Form X = argument_form(XS, 0.4), a = argument_form(D, 0.2);
+            // A wave that the grid resolves with a little noise, whose extrema are widened, and rough data.
+            Form wave = test::from_components(V, [&](std::span<const Real> x, std::span<Scalar> v) {
+                v[0] = 0;
+                for (int q = 0; q < n; ++q) v[0] += std::sin(2 * test::pi * (x[q] / std::array{1.0, 0.7, 1.3}[q] + 0.03));
+            });
+            wave.axpy(0.002, test::random_form(V));
+            const Form rough = argument_form(V, 0.7);
+            for (const auto& c : cases) {
+                if (c.o.stencil != ExtrusionStencil::Pencil && (walls || n == 1)) continue;
+                if (c.o.stencil == ExtrusionStencil::Directional && n == 3) continue; // nine candidates: slow here
+                const std::string what = std::to_string(n) + "D " + (walls ? "walls " : "") + c.name;
+                const auto scheme = ExtrusionScheme::create(c.o);
+                const Expr f = Expr::argument(V, "f"), e = Expr::argument(D, "a"), x = Expr::argument(XS, "X");
+                const auto L = LieDerivative::create(X, V, scheme);
+                const auto E1 = M->space(1, Orientation::Straight);
+                const Expr g = Expr::argument(E1, "g");
+                const auto G = walls ? ComposedOperator::create({(*InteriorProduct::create(XS, E1, scheme))(x, g)}, {x, g},
+                                                                "bounded 1-form")
+                                     : ComposedOperator::create({(*L)(f)}, {f}, "bounded 0-form");
+                for (const Form* d : {static_cast<const Form*>(&wave), &rough}) {
+                    if (!walls) {
+                        expect_equivalent(G, {d}, 0, what);
+                        continue;
+                    }
+                    Form dd = (*ExteriorDerivative::create(V))(*d);
+                    expect_equivalent(G, {&X, &dd}, 0, what);
+                    dd.set_exterior_values([](std::span<const Real> y, std::span<Scalar> v) {
+                        for (std::size_t q = 0; q < v.size(); ++q) v[q] = std::sin(7 * y[0] + Real(q));
+                    }, test::components_kind(*E1));
+                    expect_equivalent(G, {&X, &dd}, 0, what + ", exterior values");
+                }
+                if (c.o.bound != FaceBound::Monotone || walls) continue;
+                const auto I = InteriorProduct::create(XS, D, scheme);
+                expect_equivalent(ComposedOperator::create({(*I)(x, e)}, {x, e}, "monotone density"), {&X, &a}, 0,
+                                  what + ", density");
+            }
+        }
+    }
+}
 
+TEST(IR, MappedFluxTransportMatchesTheNodeByNodeEvaluation)
+{
+    // i_X alpha and L_X f with a flux on periodic mapped grids: the reference densities of a rectilinear grid, moved
+    // by the flux over |f^| det J, for forms of every degree and orientation, with and without a bound of a 0-form.
+    // A vector field in Cartesian components stays with the kernel.
+    namespace mp = test::mapped;
+    for (int n = 1; n <= 2; ++n)
+        for (const auto map : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()}) {
+            const mp::Perturbed P{n, Real(0.1)};
+            const PetscInt N = n == 1 ? 24 : 10;
+            const auto M = mp::analytic_manifold(n, {true, true, true}, [&](auto& o) {
+                o.map = P.map();
+                o.jacobian = P.jacobian();
+            }, {N, N, N}, map, 4);
+            const auto XS = M->space(n - 1, Orientation::Twisted);
+            const Form X = argument_form(XS, 0.4);
+            for (FaceBound bound : {FaceBound::None, FaceBound::Monotone, FaceBound::SmoothExtrema})
+                for (ExtrusionStencil st : {ExtrusionStencil::Pencil, ExtrusionStencil::Block}) {
+                    if (n == 1 && st != ExtrusionStencil::Pencil) continue;
+                    ExtrusionOptions o;
+                    o.reconstruction = Reconstruction::WENO5;
+                    o.stencil = st;
+                    o.velocity_order = 4;
+                    o.bound = bound;
+                    const auto scheme = ExtrusionScheme::create(o);
+                    for (const Orientation or_ : orientations) {
+                        const std::string what = std::to_string(n) + "D " + test::mapping_name(map) + " " + scheme->name() +
+                                                 (or_ == Orientation::Straight ? " straight" : " twisted");
+                        const auto V0 = M->space(0, or_);
+                        const Form f = argument_form(V0, 0.7);
+                        const Expr x = Expr::argument(XS, "X"), e = Expr::argument(V0, "f");
+                        const auto L = LieDerivative::create(X, V0, scheme);
+                        expect_equivalent(ComposedOperator::create({(*L)(e)}, {e}, "mapped 0-form"), {&f}, 0, what);
+                        for (int k = 1; k <= (bound == FaceBound::SmoothExtrema ? 1 : n); ++k) {
+                            const auto V = M->space(k, or_);
+                            const Form a = argument_form(V, 0.2);
+                            const Expr y = Expr::argument(V, "a");
+                            const auto I = InteriorProduct::create(XS, V, scheme);
+                            expect_equivalent(ComposedOperator::create({(*I)(x, y)}, {x, y}, "mapped"), {&X, &a}, 0,
+                                              what + " degree " + std::to_string(k));
+                        }
+                    }
+                }
+        }
+}

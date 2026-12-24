@@ -752,6 +752,51 @@ private:
     OpPtr inflow_;
 };
 
+// DualDerivative's Jacobian at a form with inflow data, d and the outflow traces (`d`), with the part that reads the
+// exterior values of the input: d's, and the traces on inflow pieces and in the outer parts of the cut cells. Its
+// matrix holds the part linear in the owned values. Holds X by reference.
+class DerivativeWithTraces final : public LinearOperator {
+public:
+    DerivativeWithTraces(const Form& X, std::shared_ptr<const detail::InteriorKernel> kernel, OpPtr d, OpPtr traced)
+        : X_(&X), kernel_(std::move(kernel)), d_(std::move(d)), traced_(std::move(traced))
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return d_->domain(); }
+    const SpacePtr& range() const noexcept override { return d_->range(); }
+    void apply(const Form& x, Form& y) const override
+    {
+        if (!x.has_exterior_values()) {
+            traced_->apply(x, y);
+            y.clear_exterior_values();
+            return;
+        }
+        d_->apply(x, y);
+        DECLIB_PETSC(VecSet(y.exterior_vec_mut(), 0));
+        derive_exterior(x, y);
+        kernel_->add_boundary_traces(*X_, x, y);
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        traced_->apply_transpose(y, x);
+        if (y.has_exterior_values()) derive_exterior_transpose(y, x);
+        else DECLIB_PETSC(VecSet(x.exterior_vec_mut(), 0));
+        kernel_->add_trace_data_transpose(*X_, y, x);
+    }
+    Mat assemble(MatType type) const override { return traced_->assemble(type); }
+    Mat assemble_transpose(MatType type) const override { return traced_->assemble_transpose(type); }
+    bool reads_boundary_data() const noexcept override { return traced_->reads_boundary_data(); }
+    bool writes_boundary_data() const noexcept override { return traced_->writes_boundary_data(); }
+    bool reads_exterior_values() const noexcept override { return true; }
+    bool writes_exterior_values() const noexcept override { return true; }
+    bool has_data_transpose() const noexcept override { return traced_->has_data_transpose(); }
+    std::string name() const override { return traced_->name(); }
+
+private:
+    const Form* X_;
+    std::shared_ptr<const detail::InteriorKernel> kernel_;
+    OpPtr d_, traced_;
+};
+
 // alpha -> d alpha with its exterior values (DerivativeWithExterior), plus
 // the trace of alpha on the pieces of the cut cells in the boundary (see
 // detail::InteriorKernel::add_boundary_traces, from the kernel of
@@ -774,11 +819,11 @@ public:
         derive_exterior(alpha, y);
         if (needs_boundary_fluxes(alpha)) kernel_->add_boundary_traces(*X_, alpha, y);
     }
-    // d (+ the outflow traces), as a DerivativeWithExterior: the tangents it
-    // maps carry no stale exterior values into i_X.
+    // d with the exterior values it derives, and with inflow data on alpha the traces.
     OpPtr jacobian(const Form& alpha) const override
     {
-        return std::make_shared<const DerivativeWithExterior>(needs_boundary_fluxes(alpha) ? d_ + trace_ : d_);
+        if (!needs_boundary_fluxes(alpha)) return std::make_shared<const DerivativeWithExterior>(d_);
+        return std::make_shared<const DerivativeWithTraces>(*X_, kernel_, d_, d_ + trace_);
     }
     DECLIB_ZERO_SECOND_DERIVATIVE(true)
     std::string name() const override { return d_->name() + " (cut cells)"; }
@@ -827,6 +872,9 @@ public:
         refresh();
         return op_->assemble_transpose(type);
     }
+    bool reads_boundary_data() const noexcept override { return op_->reads_boundary_data(); }
+    bool reads_exterior_values() const noexcept override { return op_->reads_exterior_values(); }
+    bool has_data_transpose() const noexcept override { return op_->has_data_transpose(); }
     std::string name() const override { return "linearized i_X d (cut cells)"; }
 
 private:
@@ -916,6 +964,8 @@ public:
     using NonlinearOperator::apply_second_derivative;
     using NonlinearOperator::apply_second_derivative_transpose;
     bool reads_data() const noexcept override { return true; }
+    // The exterior values of alpha enter i_X through those of d alpha and the traces (DerivativeWithTraces).
+    bool has_data_derivative() const noexcept override { return ik1_->has_data_derivative(1); }
     std::string name() const override { return "i_X d (cut cells)"; }
 
 private:

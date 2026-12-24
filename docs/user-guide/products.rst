@@ -1603,7 +1603,8 @@ bounds the update: MP5, PPM and the clipped schemes undershoot by up to
 cost. A density carried by another (``MixingRatio``) is bounded only with
 the mixing ratio, the TVD limiters included. For 0-forms
 (:math:`L_X f = i_X\, df`) the limiters act on :math:`df` and do not bound
-:math:`f`.
+:math:`f`; ``FaceBound::Monotone`` and ``FaceBound::SmoothExtrema`` do
+(`Bound-preserving limiters`_).
 
 .. code-block:: cpp
 
@@ -1898,7 +1899,8 @@ Bound-preserving limiters
 WENO face values of a positive density can be negative, and a forward Euler
 step of :math:`\partial_t \alpha + d\, i_X \alpha = 0` with them can leave a
 cell with a negative density. Two limiters keep linear bounds of twisted
-:math:`n`-forms (densities). Both blend the face value with the upwind
+:math:`n`-forms (densities), and a third the range of a 0-form (`Local
+bounds of a 0-form <local-bounds-of-a-0-form_>`_, below). All blend the face value with the upwind
 density :math:`\alpha_u` (the cell the sign of :math:`u^b` picks, whatever
 the upwind switch),
 
@@ -2075,6 +2077,115 @@ grids: every Euler stage of SSPRK3 keeps the range of the neighbourhood to
 round-off with each choice, for the volume form and for a stored carrier, on
 pencils and blocks, and the unlimited schemes leave it.
 
+.. _local-bounds-of-a-0-form:
+
+**Local bounds of a 0-form.** A 0-form is transported by
+:math:`L_X f = i_X\, df`, with no density to bound: the reconstruction acts on
+the slopes :math:`g_e = (df)_e / |e|` of the edges. ``FaceBound::Monotone``
+keeps the value :math:`\hat g_b` that the axis :math:`b` takes at a vertex
+between 0 and :math:`\kappa\, g_u`, with :math:`g_u` the slope of the upwind
+edge, whatever its sign. A forward Euler step is then
+
+.. math::
+
+   f_v' = f_v - \Delta t \sum_b |u^b|\, r_b\, \frac{f_v - f_{w_b}}{h_b},
+   \qquad r_b \in [0, \kappa],
+
+with :math:`w_b` the upwind neighbour along :math:`b`: a convex combination of
+the value at the vertex and those of its upwind neighbours if
+
+.. math::
+
+   \kappa\, \Delta t \sum_b \frac{|u^b|}{h_b} \le 1 ,
+
+so :math:`f` keeps a local minimum and maximum principle, for every velocity,
+divergence-free or not, given as a flux or as a vector field, on either
+complex, with pencils and blocks, and on mapped grids (:math:`u^b` and
+:math:`h_b` in the grid's coordinates). :math:`d\, L_X f = L_X\, df` still
+holds: both sides use the same interior product. ``Monotone`` is accepted on
+every degree. On a density of one sign it is ``Positive``; elsewhere it keeps
+the sign of the upwind value and bounds no range.
+
+``Monotone`` clips smooth extrema of :math:`f`, and its order falls to that of
+the strict bounds of a density. ``FaceBound::SmoothExtrema`` widens the
+interval on both sides by :math:`\kappa w` at extrema that the grid resolves,
+with the measure of ``RatioBounds::SmoothExtrema``: with :math:`d_{\min}` and
+:math:`d_{\max}` the smallest and largest of the three differences between the
+four edge slopes around the vertex along the axis (times :math:`h`, the second
+differences of :math:`f`), and :math:`s` the smaller of the largest rise and
+the largest fall of :math:`f` along those edges,
+
+.. math::
+
+   w = r \min\bigl(s,\ (2 d_{\min} - d_{\max})^+ + (d_{\min} - 2 d_{\max})^+\bigr)
+
+in the units of the slopes, and :math:`r` = ``ratio_relaxation``, which must be
+at least :math:`1/(2\kappa)` or the peak of a parabola is clipped all the same.
+It has the order of the reconstruction on smooth data, and the bound of
+``Monotone`` where the four slopes have one sign or their differences are not
+steady, and where one of the four edges has no value. It needs the 1-forms of
+:math:`L_X f` (or an interior product of 1-forms); other degrees, and a mixing
+ratio, throw ``TypeError``. Neither bound works with a reference state. The
+names get ``-monotone`` and ``-monotone-smooth``.
+
+Next to a wall the inflow data count among the neighbours, and the edges they
+sit on in the time step. There is one gap, for 0-forms on the dual complex of a
+bounded grid: where the normal velocity changes sign between a wall and the
+first vertex inside, the edge cut by an *outflow* wall is an upwind edge, its
+value on the wall is extrapolated from inside, and :math:`f` can leave its
+range there. The plain upwind scheme does the same.
+
+Measured (``tools/studies/local-bounds/FINDINGS.md``, section 3; WENO5 at
+velocity order 2, 0-forms with the shapes of the table below on
+:math:`100^2` vertices at CFL 0.3, the Jiang-Shu combination on 200):
+
+.. list-table:: 0-forms: L1 errors, the range in the rotation (exact: 0 to 1), and the order on smooth data
+   :header-rows: 1
+
+   * - Bound
+     - Rotation
+     - Range
+     - Deformation
+     - Jiang-Shu
+     - Order (L1, max)
+   * - None
+     - 0.264
+     - -0.008 to 1.004
+     - 0.284
+     - 0.0353
+     - 5.0, 5.0
+   * - ``Monotone``
+     - 0.358
+     - 0 to 0.951
+     - 0.376
+     - 0.0509
+     - 2.4, 1.6
+   * - ``SmoothExtrema``
+     - 0.310
+     - 0 to 0.962
+     - 0.335
+     - 0.0374
+     - 5.0, 5.0
+
+On smooth data the errors of ``SmoothExtrema`` are those of the unlimited
+scheme from 20 cells per wavelength on. One Euler stage left the strict range
+of the neighbours by up to 0.03 in these runs, at extrema that look resolved;
+``Monotone`` keeps it to round-off. Both cost at most 1.6 times the unlimited
+scheme. Where a density is at hand, carrying :math:`f` as a mixing ratio is
+more accurate for shapes with jumps, with or without a bound.
+
+.. code-block:: cpp
+
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::WENO5;
+   o.bound          = FaceBound::SmoothExtrema;      // or Monotone
+   auto L = LieDerivative::create(X, V0, ExtrusionScheme::create(o)); // V0 straight or twisted 0-forms
+
+.. code-block:: python
+
+   s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound=dl.FaceBound.SMOOTH_EXTREMA)
+   L = dl.LieDerivative(X, V0, s)
+
 .. _choosing-local-bounds:
 
 **Choosing the bounds.** WENO5 at velocity order 2, the volume form as the
@@ -2141,8 +2252,8 @@ it gives the results of ``Global``. ``SmoothExtrema`` costs about 1.4 times
 
 **Derivatives.** ``jacobian()`` of an operator with a limiter is the Picard
 linearization, with the limiter's factors frozen like the WENO weights. The
-derivative of the active branch (of the clips, and of the minima and maxima
-over the neighbours) comes from ``derivative_in_form``,
+derivative of the active branch (of the clips, of the minima and maxima
+over the neighbours, and of the widening at extrema) comes from ``derivative_in_form``,
 ``piecewise_jacobian_left`` and ``piecewise_jacobian_right``, from the
 composed operators with ``Linearization::Piecewise``, and with every second
 derivative from the frozen extrusion node; see :ref:`differentiation`. They
@@ -3603,8 +3714,14 @@ default, see `Defaults`_):
      - The face bounds keep every scheme in range under the SSP CFL
        condition at a few per cent in L1 (MP5 0.116 to 0.127). PPM has the
        smallest real mixing without overshooting (:math:`l_r` 7.2e-5,
-       :math:`l_o` 0). 0-forms are not bounded by any limiter: carry them
-       as mixing ratios of a density.
+       :math:`l_o` 0).
+   * - Bounded 0-forms
+     - ``FaceBound::SmoothExtrema``, or ``FaceBound::Monotone`` for a strict
+       local minimum and maximum principle; a mixing ratio of a density
+       where there is one
+     - :ref:`Local bounds of a 0-form <local-bounds-of-a-0-form>`: rotation
+       L1 0.310 and 0.358 against 0.264 without a bound, no value outside
+       the initial range.
    * - Implicit time stepping
      - A differentiable rule (``is_differentiable_in_form()``): WENO5-Z or
        WENO7-Z with the fixed :math:`\epsilon` on pencils, the Z weights on
@@ -4124,7 +4241,9 @@ error, which no longer cancels against the boundary piece, so relative to
 the values of :math:`k`-forms, :math:`k \ge 1`, the error on the cut cells is
 first order (zeroth for upwind, whose cut-cell average sits a quarter cell
 from the face; that is bounded, and first order once integrated in time).
-0-forms have no cut cells and keep the order of the outflow closure. The
+0-forms have no cut cells and keep the order of the outflow closure (their
+face bounds and the outflow trace: :ref:`Local bounds of a 0-form
+<local-bounds-of-a-0-form>`). The
 extrapolations read three cells beyond the boundary, so dual-hosted forms
 need a ``stencil_width`` of at least 3.
 

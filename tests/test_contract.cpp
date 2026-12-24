@@ -575,6 +575,36 @@ TEST(Contract, NonlinearOperators)
             }
 }
 
+TEST(Contract, BoundedZeroForms)
+{
+    // The face bounds of 0-forms: L_X f = i_X d f on both complexes, and the frozen linearization and the
+    // derivatives of the active branch of i_X on the 1-forms d f.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& [periodic, layout] : test::grid_kinds)
+            for (const auto& mapping : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()}) {
+                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, mapping, 1, PETSC_COMM_WORLD, 3, layout);
+                const auto XS = M->space(n - 1, Orientation::Twisted);
+                const auto V = M->space(0, Orientation::Straight);
+                const Form X = test::random_form(XS), f = test::random_form(V);
+                const Form a = ExteriorDerivative::create(V)->operator()(f);
+                for (const FaceBound bound : {FaceBound::Monotone, FaceBound::SmoothExtrema}) {
+                    ExtrusionScheme::Options o;
+                    test::apply_recon_spec("weno:5:jiang_shu:eps=1e-2", o);
+                    o.velocity_order = n == 1 ? 2 : 4;
+                    o.bound = bound;
+                    const auto scheme = ExtrusionScheme::create(o);
+                    const std::string base = label(n, mapping, periodic, scheme->name());
+                    const auto ip = InteriorProduct::create(XS, a.space_ptr(), scheme);
+                    check_linear_contract(ip->linearization(X, a), base + " linearization");
+                    if (n < 3) {
+                        check_linear_contract(ip->piecewise_jacobian_right(X, a), base + " derivative in the 1-form");
+                        check_linear_contract(ip->piecewise_jacobian_left(X, a), base + " derivative in X");
+                    }
+                    test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme), f, base + " Lie derivative");
+                }
+            }
+}
+
 TEST(Contract, LimitedTransport)
 {
     // FaceBound and MixingRatio limiters: the frozen linearizations and the
