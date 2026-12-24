@@ -1,6 +1,3 @@
-// petscvec_kokkos.hpp must precede every other PETSc header.
-#include <petscvec_kokkos.hpp>
-
 #include "stag/cup.hpp"
 
 #include <algorithm>
@@ -11,10 +8,6 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/stag/orientation.hpp"
 #include "detail/petsc.hpp"
-#include "stag/stencil.hpp"
-#include "forms/boundary_writer.hpp"
-#include "stag/boundary.hpp"
-#include "forms/boundary_space_data.hpp"
 #include "ir/builder.hpp"
 
 namespace declib::detail {
@@ -34,22 +27,11 @@ unsigned storage_of(unsigned F, Complex complex, int n) { return complex == Comp
 
 } // namespace
 
-CupKernel::CupKernel(int ncomp_out, std::vector<CupRow> rows, DM adm, DM bdm, DM cdm, std::vector<CupRow> boundary_rows,
+CupStencil::CupStencil(int ncomp_out, std::vector<CupRow> rows, DM adm, DM bdm, DM cdm, std::vector<CupRow> boundary_rows,
                      bool boundary_reads_a, bool boundary_reads_b, bool boundary_always)
     : ncomp_(ncomp_out), rows_(std::move(rows)), brows_(std::move(boundary_rows)), adm_(adm), bdm_(bdm), cdm_(cdm),
-      al_(stag::detail::local_layout(adm)), bl_(stag::detail::local_layout(bdm)), cl_(stag::detail::local_layout(cdm)),
       breads_a_(boundary_reads_a), breads_b_(boundary_reads_b), balways_(boundary_always)
 {
-    // Kokkos starts with the first PETSc Kokkos object; make sure it is up.
-    DECLIB_PETSC(PetscKokkosInitializeCheck());
-    for (auto* rs : {&rows_, &brows_})
-        for (auto& r : *rs) {
-            r.dterms = Kokkos::View<CupTerm*, MemSpace>("declib::cup_terms", r.terms.size());
-            auto h = Kokkos::create_mirror_view(r.dterms);
-            for (std::size_t t = 0; t < r.terms.size(); ++t) h(t) = r.terms[t];
-            Kokkos::deep_copy(r.dterms, h);
-        }
-
     // Which arguments the terms read outside the domain: per axis, the cells
     // a term reads from a row's box (within its bounds) form an interval;
     // it leaves the domain on a non-periodic axis past the last index of
@@ -104,188 +86,11 @@ CupKernel::CupKernel(int ncomp_out, std::vector<CupRow> rows, DM adm, DM bdm, DM
     outside_b_ = out[1] != 0;
 }
 
-void CupKernel::run(const std::vector<CupRow>& rows, Vec aloc, Vec bloc, Vec cloc) const
+bool CupStencil::writes_boundary(const Form& fixed, bool fixed_is_a) const
 {
-    using ConstView = Kokkos::View<const PetscScalar*, MemSpace>;
-    using View = Kokkos::View<PetscScalar*, MemSpace>;
-    ConstView av, bv;
-    View cv;
-    DECLIB_PETSC(VecGetKokkosView(aloc, &av));
-    DECLIB_PETSC(VecGetKokkosView(bloc, &bv));
-    DECLIB_PETSC(VecGetKokkosView(cloc, &cv));
-    const auto al = al_, bl = bl_, cl = cl_;
-    const int nc = ncomp_;
-    for (const auto& r : rows) {
-        const auto& box = r.box;
-        if (box.size() == 0) continue;
-        // Rows on extended boundary cells start at index -1; some Kokkos
-        // versions reject negative bounds, so iterate from zero and shift.
-        Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy(
-            {0, 0, 0}, {box.hi[0] - box.lo[0], box.hi[1] - box.lo[1], box.hi[2] - box.lo[2]});
-        const int s0 = box.lo[0], s1 = box.lo[1], s2 = box.lo[2];
-        const auto terms = r.dterms;
-        const int nt = static_cast<int>(r.terms.size());
-        struct Slots {
-            int s[stag::detail::max_components];
-        } os;
-        for (int q = 0; q < stag::detail::max_components; ++q) os.s[q] = r.out_slot[q];
-        Kokkos::parallel_for(
-            "declib::cup", policy, KOKKOS_LAMBDA(int i0, int j0, int k0) {
-                const int i = i0 + s0, j = j0 + s1, k = k0 + s2;
-                Scalar acc[stag::detail::max_components] = {};
-                for (int t = 0; t < nt; ++t) {
-                    const CupTerm& T = terms(t);
-                    if (!T.active(i, j, k)) continue;
-                    acc[T.out] += T.coef * av(al.index(i + T.a_off[0], j + T.a_off[1], k + T.a_off[2], T.a_slot)) *
-                                  bv(bl.index(i + T.b_off[0], j + T.b_off[1], k + T.b_off[2], T.b_slot));
-                }
-                for (int q = 0; q < nc; ++q) cv(cl.index(i, j, k, os.s[q])) = acc[q];
-            });
-    }
-    Kokkos::fence();
-    DECLIB_PETSC(VecRestoreKokkosView(aloc, &av));
-    DECLIB_PETSC(VecRestoreKokkosView(bloc, &bv));
-    DECLIB_PETSC(VecRestoreKokkosView(cloc, &cv));
-}
-
-void CupKernel::apply(const Form& a, const Form& b, Form& c) const
-{
-    Vec aloc = a.local_vec();
-    Vec bloc = b.local_vec();
-    // Both passes read the arguments before anything is written to c, which
-    // may be one of them.
-    Vec cloc, bnd = nullptr;
-    DECLIB_PETSC(DMGetLocalVector(cdm_, &cloc));
-    DECLIB_PETSC(VecSet(cloc, 0));
-    run(rows_, aloc, bloc, cloc);
-    const bool boundary = !brows_.empty() && (balways_ || (breads_a_ && a.has_boundary_values()) ||
-                                              (breads_b_ && b.has_boundary_values()));
-    if (boundary) {
-        DECLIB_PETSC(DMGetLocalVector(cdm_, &bnd));
-        DECLIB_PETSC(VecSet(bnd, 0));
-        run(brows_, aloc, bloc, bnd);
-    }
-    DECLIB_PETSC(DMLocalToGlobal(cdm_, cloc, INSERT_VALUES, c.global_vec()));
-    DECLIB_PETSC(DMRestoreLocalVector(cdm_, &cloc));
-    if (brows_.empty()) return;
-    c.clear_boundary_values();
-    if (!boundary) return;
-    // bnd is zero except on the extended boundary cells, where c is now zero.
-    DECLIB_PETSC(VecAXPY(c.local_vec(), 1, bnd));
-    DECLIB_PETSC(DMRestoreLocalVector(cdm_, &bnd));
-    FormBoundaryWriter::mark(c);
-}
-
-Mat CupKernel::assemble(const Form& fixed, bool fixed_is_a, MatType type) const
-{
-    Vec floc = fixed.local_vec();
-    const PetscScalar* f;
-    DECLIB_PETSC(VecGetArrayRead(floc, &f));
-    std::vector<PetscInt> ri, ci;
-    std::vector<PetscScalar> v;
-    for (const auto& r : rows_) {
-        const auto& box = r.box;
-        for (int k = box.lo[2]; k < box.hi[2]; ++k)
-            for (int j = box.lo[1]; j < box.hi[1]; ++j)
-                for (int i = box.lo[0]; i < box.hi[0]; ++i)
-                    for (const auto& T : r.terms) {
-                        if (!T.active(i, j, k)) continue;
-                        const int ia = al_.index(i + T.a_off[0], j + T.a_off[1], k + T.a_off[2], T.a_slot);
-                        const int ib = bl_.index(i + T.b_off[0], j + T.b_off[1], k + T.b_off[2], T.b_slot);
-                        ri.push_back(cl_.index(i, j, k, r.out_slot[T.out]));
-                        ci.push_back(fixed_is_a ? ib : ia);
-                        v.push_back(T.coef * f[fixed_is_a ? ia : ib]);
-                    }
-    }
-    DECLIB_PETSC(VecRestoreArrayRead(floc, &f));
-    return assemble_coo_local(cdm_, fixed_is_a ? bdm_ : adm_, ri, ci, v, type);
-}
-
-void CupKernel::run_transpose(const std::vector<CupRow>& rows, Vec floc, bool fixed_is_a, Vec yloc, Vec xloc) const
-{
-    using ConstView = Kokkos::View<const PetscScalar*, MemSpace>;
-    using View = Kokkos::View<PetscScalar*, MemSpace>;
-    ConstView fv, yv;
-    View xv;
-    DECLIB_PETSC(VecGetKokkosView(floc, &fv));
-    DECLIB_PETSC(VecGetKokkosView(yloc, &yv));
-    DECLIB_PETSC(VecGetKokkosView(xloc, &xv));
-    const auto al = al_, bl = bl_, cl = cl_;
-    const bool fa = fixed_is_a;
-    for (const auto& r : rows) {
-        const auto& box = r.box;
-        if (box.size() == 0) continue;
-        // Rows on extended boundary cells start at index -1; some Kokkos
-        // versions reject negative bounds, so iterate from zero and shift.
-        Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy(
-            {0, 0, 0}, {box.hi[0] - box.lo[0], box.hi[1] - box.lo[1], box.hi[2] - box.lo[2]});
-        const int s0 = box.lo[0], s1 = box.lo[1], s2 = box.lo[2];
-        const auto terms = r.dterms;
-        const int nt = static_cast<int>(r.terms.size());
-        struct Slots {
-            int s[stag::detail::max_components];
-        } os;
-        for (int q = 0; q < stag::detail::max_components; ++q) os.s[q] = r.out_slot[q];
-        Kokkos::parallel_for(
-            "declib::cup_transpose", policy, KOKKOS_LAMBDA(int i0, int j0, int k0) {
-                const int i = i0 + s0, j = j0 + s1, k = k0 + s2;
-                for (int t = 0; t < nt; ++t) {
-                    const CupTerm& T = terms(t);
-                    if (!T.active(i, j, k)) continue;
-                    const int ia = al.index(i + T.a_off[0], j + T.a_off[1], k + T.a_off[2], T.a_slot);
-                    const int ib = bl.index(i + T.b_off[0], j + T.b_off[1], k + T.b_off[2], T.b_slot);
-                    const Scalar yc = yv(cl.index(i, j, k, os.s[T.out]));
-                    if (fa)
-                        Kokkos::atomic_add(&xv(ib), T.coef * fv(ia) * yc);
-                    else
-                        Kokkos::atomic_add(&xv(ia), T.coef * fv(ib) * yc);
-                }
-            });
-    }
-    Kokkos::fence();
-    DECLIB_PETSC(VecRestoreKokkosView(floc, &fv));
-    DECLIB_PETSC(VecRestoreKokkosView(yloc, &yv));
-    DECLIB_PETSC(VecRestoreKokkosView(xloc, &xv));
-}
-
-void CupKernel::apply_transpose(const Form& fixed, bool fixed_is_a, const Form& y, Form& x) const
-{
-    DM xdm = fixed_is_a ? bdm_ : adm_;
-    Vec floc = fixed.local_vec();
-    Vec xloc;
-    DECLIB_PETSC(DMGetLocalVector(xdm, &xloc));
-    DECLIB_PETSC(VecSet(xloc, 0));
-    // apply() writes natural data of the result when the boundary rows run:
-    // always, or for data of the free argument (the transpose is that of the
-    // map on arguments with data), or of the fixed one. It derives the
-    // corner cells from the faces and owned values (FormBoundaryWriter::mark()),
-    // so the covector reaches the rows through the transpose of that fill.
-    const bool reads_free = fixed_is_a ? breads_b_ : breads_a_;
-    const bool reads_fixed = fixed_is_a ? breads_a_ : breads_b_;
-    const bool writes = !brows_.empty() && (balways_ || reads_free || (reads_fixed && fixed.has_boundary_values()));
-    if (writes && y.has_boundary_values()) {
-        Vec yloc;
-        DECLIB_PETSC(DMGetLocalVector(cdm_, &yloc));
-        written_data_covector(y, yloc);
-        run_transpose(rows_, floc, fixed_is_a, yloc, xloc);
-        run_transpose(brows_, floc, fixed_is_a, yloc, xloc);
-        DECLIB_PETSC(DMRestoreLocalVector(cdm_, &yloc));
-    } else {
-        run_transpose(rows_, floc, fixed_is_a, y.local_vec(), xloc);
-    }
-    DECLIB_PETSC(VecSet(x.global_vec(), 0));
-    DECLIB_PETSC(DMLocalToGlobal(xdm, xloc, ADD_VALUES, x.global_vec()));
-    if (reads_outside(!fixed_is_a)) {
-        // What the cells outside the domain of x received: the data part.
-        x.clear_exterior_values();
-        Vec xl = x.local_vec();
-        stag::detail::outside_scale(xdm, xl, 0);
-        stag::detail::outside_axpy(xdm, xl, 1, xloc);
-        FormBoundaryWriter::mark_covector(x);
-    } else {
-        x.clear_data();
-    }
-    DECLIB_PETSC(DMRestoreLocalVector(xdm, &xloc));
+    if (brows_.empty()) return false;
+    const bool reads_free = fixed_is_a ? breads_b_ : breads_a_, reads_fixed = fixed_is_a ? breads_a_ : breads_b_;
+    return balways_ || reads_free || (reads_fixed && fixed.has_boundary_values());
 }
 
 namespace {
@@ -460,7 +265,7 @@ std::vector<WhitneyTerm> whitney_terms(unsigned C, int k, unsigned axes, int n, 
 
 } // namespace
 
-CupKernel make_cup_kernel(const FormSpace& a, const FormSpace& b, const FormSpace& c, bool symmetrized,
+CupStencil make_cup(const FormSpace& a, const FormSpace& b, const FormSpace& c, bool symmetrized,
                           const std::vector<FiberTerm>& fiber, bool trace)
 {
     const int n = a.manifold().dimension();
@@ -511,10 +316,10 @@ CupKernel make_cup_kernel(const FormSpace& a, const FormSpace& b, const FormSpac
             }
         rows.push_back(std::move(row));
     }
-    return CupKernel(c.type().bundle.rank(), std::move(rows), a.dm(), b.dm(), c.dm(), std::move(brows), true, true);
+    return CupStencil(c.type().bundle.rank(), std::move(rows), a.dm(), b.dm(), c.dm(), std::move(brows), true, true);
 }
 
-CupKernel make_adjoint_cup_kernel(const FormSpace& left, const FormSpace& right, const FormSpace& c,
+CupStencil make_adjoint_cup(const FormSpace& left, const FormSpace& right, const FormSpace& c,
                                   bool symmetrized, const std::vector<FiberTerm>& fiber, bool trace)
 {
     const int n = left.manifold().dimension();
@@ -640,11 +445,11 @@ CupKernel make_adjoint_cup_kernel(const FormSpace& left, const FormSpace& right,
                     brows.push_back(std::move(row));
                 }
         }
-    return CupKernel(c.type().bundle.rank(), std::move(rows), left.dm(), right.dm(), c.dm(), std::move(brows), swap,
+    return CupStencil(c.type().bundle.rank(), std::move(rows), left.dm(), right.dm(), c.dm(), std::move(brows), swap,
                      !swap);
 }
 
-CupKernel make_whitney_cup_kernel(const FormSpace& a, const FormSpace& b, const FormSpace& c,
+CupStencil make_whitney_cup(const FormSpace& a, const FormSpace& b, const FormSpace& c,
                                   const std::vector<FiberTerm>& fiber, bool trace)
 {
     const int n = a.manifold().dimension();
@@ -725,11 +530,11 @@ CupKernel make_whitney_cup_kernel(const FormSpace& a, const FormSpace& b, const 
         }
     }
     const bool boundary = !brows.empty();
-    return CupKernel(c.type().bundle.rank(), std::move(rows), a.dm(), b.dm(), c.dm(), std::move(brows), false, false,
+    return CupStencil(c.type().bundle.rank(), std::move(rows), a.dm(), b.dm(), c.dm(), std::move(brows), false, false,
                      boundary);
 }
 
-bool CupKernel::lower(ir::NodeBuilder& b) const
+bool CupStencil::lower(ir::NodeBuilder& b) const
 {
     if (b.inputs() != 2) return false;
     ir::Program& p = b.program();
@@ -774,7 +579,7 @@ bool CupKernel::lower(ir::NodeBuilder& b) const
         g = axes ? p.guard(e, out, stratum, off, axes) : e;
         return true;
     };
-    // The sum of a row's terms on component q (-1 if none), as run() sums them.
+    // The sum of a row's terms on component q (-1 if none).
     auto row_value = [&](const CupRow& r, int q, ir::Ref& acc) {
         acc = -1;
         for (const auto& T : r.terms) {

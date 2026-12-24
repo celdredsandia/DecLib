@@ -426,11 +426,11 @@ Ref Program::power(Ref a, Scalar exponent) { return intern(Node{Op::Power, a, -1
 Ref Program::guard(Ref a, int field, unsigned stratum, Offset offset, unsigned axes)
 {
     // Only the axes of the grid count (ownership and the ghosted box are checked along every axis).
-    const unsigned owned = axes & guard_owned, ghosted = axes & guard_ghosted;
+    const unsigned owned = axes & guard_owned, ghosted = axes & guard_ghosted, outside = axes & guard_outside;
     axes &= (1u << dim_) - 1u;
-    if (axes == 0 && !owned && !ghosted) return a;
-    if (owned) axes = (1u << dim_) - 1u;
-    const GuardSpec g{field, stratum, offset, (axes == (1u << dim_) - 1u ? 7u : axes) | owned | ghosted};
+    if (axes == 0 && !owned && !ghosted && !outside) return a;
+    if (owned || outside) axes = (1u << dim_) - 1u;
+    const GuardSpec g{field, stratum, offset, (axes == (1u << dim_) - 1u ? 7u : axes) | owned | ghosted | outside};
     auto it = guard_index_.find(g);
     if (it == guard_index_.end()) {
         guards_.push_back(g);
@@ -715,7 +715,8 @@ std::string Program::print(Ref r, const std::map<Ref, std::string>& lets, std::s
             if ((g.axes & 7u) != 7u && (g.axes & 7u) != 0u)
                 for (int ax = 0; ax < 3; ++ax)
                     if ((g.axes >> ax) & 1u) which += "xyz"[ax];
-            s = std::string((g.axes & guard_owned)     ? "owned"
+            s = std::string((g.axes & guard_outside) ? ((g.axes & guard_owned) ? "outside_owned" : "outside")
+                            : (g.axes & guard_owned)     ? "owned"
                             : !(g.axes & guard_ghosted) ? "inside"
                             : (g.axes & 7u)             ? "inside_ghosted"
                                                         : "ghosted") + (which.empty() ? std::string() : "_" + which) +

@@ -159,12 +159,17 @@ inline constexpr unsigned guard_owned = 8u;
 // the box (the wide closure rows at walls, whose columns the lowering checked against the ranks' boxes),
 // and for reads of statements outside the domain. Such a statement has no gather-form adjoint.
 inline constexpr unsigned guard_ghosted = 16u;
+// GuardSpec::axes bit: the opposite, the point must lie outside the domain (beyond the wall of some
+// non-periodic axis), where a statement on Region::Kind::Outside writes. With guard_owned, next to the cells
+// that the rank owns and in its ghosted box: the nearest point of the domain is owned, so one rank counts
+// every such point. In the gather form of those statements.
+inline constexpr unsigned guard_outside = 32u;
 
 struct GuardSpec {
     int field = 0;
     unsigned stratum = 0;
     Offset offset{0, 0, 0};
-    unsigned axes = 7; // the axes checked (bit a); the others are left free; or guard_owned, guard_ghosted
+    unsigned axes = 7; // the axes checked (bit a); the others are left free; or guard_owned, guard_ghosted, guard_outside
     bool operator<(const GuardSpec& o) const
     {
         return std::tie(field, stratum, offset, axes) < std::tie(o.field, o.stratum, o.offset, o.axes);

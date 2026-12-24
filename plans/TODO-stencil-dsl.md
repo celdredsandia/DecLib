@@ -1002,6 +1002,23 @@ Progress (section M):
   weekly run (`weekly.yml`) starts cold and also runs the suites node by
   node. Tests: `Kernels.OperatorsRunTheirOwnStatements`,
   `Topology.IncidenceIsTransposeOfD`.
+- 8b: `BilinearOperator::apply_statements()`, its transposes and
+  `assemble_statements()` run the program of one product
+  (`ir::lower_call()`), its derivative nodes (tangent, gather-form
+  adjoint) and a generated fill kernel; `with_fixed_argument()` makes the
+  partial applications. `OwnStatements` takes operators of any number of
+  arguments. `Wedge`, `AdjointCup` and `WhitneyCup` use it, and the Kokkos
+  loops of `src/stag/cup.cpp` (value, both transposes, their data parts,
+  assembly) are deleted. The adjoint cup writes natural data on the cells
+  beyond the walls from reads beside them, whose adjoint the
+  representation could not gather: new is the guard of a point outside the
+  domain (`guard_outside`), and the adjoint of statements outside the
+  domain at any offset. Over the deleted loops on one core (Release):
+  values 0.05-0.3, transposes 0.05-0.5 (the adjoint cup of a 1-form and a
+  0-form in 3D up to 2.5), assembly 0.1-0.8 for most products and 1.0-2.8
+  for the smallest. Values, transposes and matrices of old and new agree
+  to round-off in 2D and 3D, with walls and on 2 ranks. Test:
+  `Kernels.ProductsRunTheirOwnStatements`.
 - 8e, first part: the user language. `Stencil::read()` and
   `coefficient()` take `Beyond::NaturalData` (the natural boundary data
   beyond a wall instead of zero), `exterior()` and `has_exterior()` read

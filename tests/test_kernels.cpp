@@ -23,6 +23,7 @@
 #include "declib/operators/essential.hpp"
 #include "declib/operators/skew.hpp"
 #include "declib/solvers/linear_solver.hpp"
+#include "forms/boundary_space_data.hpp"
 #include "ir/compile.hpp"
 #include "ir/assemble.hpp"
 #include "ir/lower.hpp"
@@ -405,6 +406,75 @@ TEST(Kernels, OperatorsRunTheirOwnStatements)
     detail::OwnStatements none;
     Form a = G->domain()->zeros(), b = G->range()->zeros();
     EXPECT_THROW(none.run(*G, false, a, b), Error);
+}
+
+TEST(Kernels, ProductsRunTheirOwnStatements)
+{
+    // As OperatorsRunTheirOwnStatements, for operators of two arguments: the
+    // product, its transposes and its matrices, with natural data on dual
+    // forms at walls. The adjoint cup also writes natural data, whose
+    // transposes read the covector on the cells beyond the walls.
+    for (const bool periodic : {true, false}) {
+        const auto M = test::make_manifold(2, 6, periodic, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 2);
+        const auto s = [&](int k) { return M->space(k, Orientation::Straight); };
+        const auto t = [&](int k) { return M->space(k, Orientation::Twisted); };
+        const std::vector<BilinearPtr> ops{
+            Wedge::create(s(0), s(1), CupProduct::create()), Wedge::create(s(0), t(1), AdjointCup::create()),
+            Wedge::create(s(1), t(0), AdjointCup::create()), Wedge::create(t(0), t(1), WhitneyCup::create())};
+        for (const BilinearPtr& B : ops) {
+            const std::string what = B->name() + (periodic ? " periodic" : " bounded");
+            const Form a = argument_form(B->left(), 0.3), b = argument_form(B->right(), 0.5);
+            using Part = detail::OwnStatements::Part;
+            const auto node = [&] { return detail::own_node(*B); };
+            // The covector as BilinearOperator::apply_statements_transpose() hands it to the statements.
+            Form w = argument_form(B->range(), 0.7);
+            if (B->writes_data())
+                w = detail::written_data_form(w);
+            else
+                w.clear_data();
+            const auto run = [&](detail::OwnStatements& own, bool compiled) {
+                std::vector<Form> out;
+                out.push_back(B->range()->zeros());
+                own.run(node, Part::Value, 0, Linearization::Exact, {&a, &b}, out[0]);
+                EXPECT_EQ(own.compiled(Part::Value), compiled) << what;
+                for (int slot = 0; slot < 2; ++slot) {
+                    out.push_back((slot ? B->right() : B->left())->zeros());
+                    own.run(node, Part::Adjoint, slot, Linearization::Exact, {&a, &b, &w}, out.back());
+                    EXPECT_EQ(own.compiled(Part::Adjoint, slot), compiled) << what;
+                }
+                return out;
+            };
+            detail::OwnStatements own;
+            const auto x = run(own, true);
+            EXPECT_LE(test::detail::full_norm(test::detail::full_diff((*B)(a, b), x[0])), 0) << what;
+
+            const std::string dir = fresh_cache("own_products");
+            {
+                ScopedEnv cache("DECLIB_KERNEL_CACHE", dir);
+                ScopedEnv cxx("DECLIB_KERNEL_CXX", "false");
+                detail::OwnStatements host;
+                const auto y = run(host, false);
+                for (std::size_t q = 0; q < x.size(); ++q)
+                    EXPECT_LE(test::detail::full_norm(test::detail::full_diff(x[q], y[q])), 1e-13 * test::detail::full_norm(x[q]))
+                        << what << ", output " << q;
+            }
+            int rank = 0;
+            MPI_Comm_rank(PETSC_COMM_WORLD, &rank);
+            MPI_Barrier(PETSC_COMM_WORLD);
+            if (rank == 0) std::filesystem::remove_all(dir);
+
+            for (int slot = 0; slot < 2; ++slot) {
+                const OpPtr A = slot ? B->fix_left(a) : B->fix_right(b);
+                test::check_linear_contract(A, what);
+                Mat m = A->assemble(MATAIJ);
+                Form x0 = (slot ? b : a).copy(), y = B->range()->zeros();
+                x0.clear_data(); // natural data are not columns of the matrix
+                MatMult(m, x0.global_vec(), y.global_vec());
+                EXPECT_LE(test::diff_max((*A)(x0), y), 1e-13 * (1 + y.norm_max())) << what << ", matrix " << slot;
+                MatDestroy(&m);
+            }
+        }
+    }
 }
 
 TEST(Kernels, CollectedKernelsAreFoundLinked)

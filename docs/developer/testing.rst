@@ -1286,7 +1286,10 @@ cores, so entries running side by side would share them.
    (``Kernels.OperatorsRunTheirOwnStatements``): d, the covariant d, the
    diagonal and the fourth-order star by their generated kernels, by the
    host evaluator (a compiler that fails) and by their matrix, with the
-   transposes and natural data; an operator without statements throws. The
+   transposes and natural data; an operator without statements throws.
+   ``Kernels.ProductsRunTheirOwnStatements``: the same for the three cup
+   products in 1D and 2D with walls, with the transposes in both arguments
+   and the matrices. The
    examples run with the default.
 ``test_stencil_operator.cpp``
    ``StencilOperator``: d written as statements against

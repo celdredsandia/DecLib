@@ -24,6 +24,7 @@
 
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
+#include "forms/boundary_space_data.hpp"
 #include "ir/assemble.hpp"
 #include "ir/builder.hpp"
 #include "ir/compile.hpp"
@@ -3223,8 +3224,8 @@ private:
 // kept while they are the same objects: it follows their values.
 class LocalDerivative final : public NaryOperator {
 public:
-    LocalDerivative(NodePtr node, int s, Linearization rule, bool transpose)
-        : node_(std::move(node)), s_(s), rule_(rule), transpose_(transpose),
+    LocalDerivative(NodePtr node, int s, Linearization rule, bool transpose, bool data_covector = false)
+        : node_(std::move(node)), s_(s), rule_(rule), transpose_(transpose), data_covector_(data_covector),
           k_(static_cast<int>(node_->inputs.size())),
           bil_(rule != Linearization::Approximate && exactly_bilinear(*node_)),
           lin_(node_->kind == NodeKind::Nary && node_->nary->is_linear()), multi_(bil_)
@@ -3388,12 +3389,16 @@ public:
         // (the tangent's output, or the covector, which have its space).
         ir::NodeBuilder fb(p, inputs, transpose_ ? v : b.output());
         if (!ir::lower_node(fb, *node_)) return false;
-        // Natural data written on the faces have corners derived from them, whose transpose is not lowered.
+        // Natural data written on the faces have corners derived from them, whose transpose is not lowered
+        // (written_data_covector() applies it to the covector).
         bool outside = false;
         for (const auto& t : fb.statements())
             if (t.region.kind == ir::Region::Kind::Outside) outside = true;
-        if (outside && transpose_ && fb.data_write().faces) return false;
-        if (transpose_ && !ir::adjoint_fits(p, fb.statements(), xs)) return false;
+        if (outside && transpose_ && fb.data_write().faces && !data_covector_ && detail::has_derived_corners(*node_->space))
+            return false;
+        const ir::DataWrite& dw = fb.data_write();
+        if (transpose_ && !ir::adjoint_fits(p, fb.statements(), xs, !dw.fold && !dw.owned && dw.layers == 0))
+            return false;
         const auto dot = [&](const ir::Access& a) {
             return a.field == xs ? p.read_like(a, v) : ir::Ref(-1);
         };
@@ -3813,6 +3818,7 @@ private:
     int s_;
     Linearization rule_;
     bool transpose_;
+    bool data_covector_; // the covector is that of written_data_covector()
     int k_;
     bool bil_, lin_, multi_;
     std::vector<bool> dep_;
@@ -4117,6 +4123,23 @@ bool is_leaf(const ExprNode& n) { return n.kind == NodeKind::Argument || n.kind 
 } // namespace
 
 namespace detail {
+
+std::shared_ptr<const ExprNode> derivative_node(std::shared_ptr<const ExprNode> n, int s, Linearization rule,
+                                                bool transpose, bool data_covector)
+{
+    ExprNode d;
+    d.kind = NodeKind::Nary;
+    d.nary = std::make_shared<const LocalDerivative>(n, s, rule, transpose, data_covector);
+    d.space = d.nary->range();
+    d.name = d.nary->name();
+    d.inputs = n->inputs;
+    ExprNode v;
+    v.kind = NodeKind::Argument;
+    v.space = d.nary->input(d.nary->num_inputs() - 1);
+    v.name = transpose ? "w" : "v";
+    d.inputs.push_back(std::make_shared<const ExprNode>(std::move(v)));
+    return std::make_shared<const ExprNode>(std::move(d));
+}
 
 Expr combination_with_data(std::vector<Scalar> a, std::vector<Expr> terms)
 {

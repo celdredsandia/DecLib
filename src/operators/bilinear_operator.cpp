@@ -8,6 +8,9 @@
 #include "declib/forms/multi_form.hpp"
 #include "declib/operators/multi_operator.hpp"
 #include "detail/coloring.hpp"
+#include "forms/boundary_space_data.hpp"
+#include "operators/composed_impl.hpp"
+#include "operators/own_statements.hpp"
 #include "detail/petsc.hpp"
 
 namespace declib {
@@ -52,6 +55,37 @@ private:
 };
 
 } // namespace
+
+detail::OwnStatements& BilinearOperator::own_statements() const
+{
+    if (!own_statements_) own_statements_ = std::make_shared<detail::OwnStatements>();
+    return *own_statements_;
+}
+
+void BilinearOperator::apply_statements(const Form& a, const Form& b, Form& c) const
+{
+    using Part = detail::OwnStatements::Part;
+    own_statements().run([this] { return detail::own_node(*this); }, Part::Value, 0, Linearization::Exact, {&a, &b}, c);
+}
+
+void BilinearOperator::apply_statements_transpose(int s, const Form* a, const Form* b, const Form& w, Form& x,
+                                                  bool data, Linearization rule) const
+{
+    using Part = detail::OwnStatements::Part;
+    if (!reads_data(s)) x.clear_data();
+    const auto run = [&](const Form& v) {
+        own_statements().run([this] { return detail::own_node(*this); }, Part::Adjoint, s, rule, {a, b, &v}, x);
+    };
+    if (writes_data() && w.has_boundary_values())
+        run(data ? detail::written_data_form(w) : detail::without_data(w));
+    else
+        run(w);
+}
+
+Mat BilinearOperator::assemble_statements(int s, const Form* a, const Form* b, MatType type, Linearization rule) const
+{
+    return own_statements().assemble([this] { return detail::own_node(*this); }, s, rule, {a, b}, type);
+}
 
 void BilinearOperator::apply_add(const Form& a, const Form& b, Form& c, Scalar s) const
 {

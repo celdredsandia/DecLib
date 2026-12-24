@@ -81,9 +81,9 @@ lowering those operators (the plan's section F.1).
 - **New: finish the plan.** Step 8, the audit (Chris, 2026-12-22): every
   existing operator runs its own lowered statements for `apply()`, its
   transposes, derivatives and assembly (compiled, the host evaluator as
-  the fallback), by family, each measured before its kernels go. d and
-  the diagonal and high-order stars do; next are the cup products, the
-  TRiSK operators and boundary data, then the transport operators, then
+  the fallback), by family, each measured before its kernels go. d, the
+  diagonal and high-order stars and the cup products do; next are the
+  TRiSK operators, then the transport operators, then
   the mass-matrix and collocation stars and the pointwise maps. The
   hand-written kernels are deleted where the lowering covers them; a
   lint fails on operator kernels outside `src/ir/` and an allowlist with
