@@ -1969,9 +1969,32 @@ and with positive densities forward Euler keeps
   :math:`|\sigma_{k-1} - 2\sigma_k + \sigma_{k+1}|` nearby, of order
   :math:`h^2` on smooth data, then cut to the global bounds: the local
   principle up to :math:`O(h^2)`, full order on smooth data, the global
-  bounds everywhere.
+  bounds everywhere. At a jump the second difference is the jump itself, so
+  there only the global bounds hold;
+- ``SmoothExtrema``: the local bounds, widened only at extrema that the grid
+  resolves, then cut to the global bounds: full order on smooth data, and the
+  strict local bounds at fronts. With the second differences
+  :math:`d_k = \sigma_{k-1} - 2\sigma_k + \sigma_{k+1}` of the cell and its two
+  neighbours along the axis (:math:`d_{\min}` and :math:`d_{\max}` their smallest
+  and largest) and :math:`s` the smaller of the largest rise and the largest
+  fall between neighbours among the five cells they read,
 
-The neighbours of ``Local`` and ``Relaxed`` are chosen by
+  .. math::
+
+     m_i \to m_i - r \min\bigl(s,\ (2 d_{\min} - d_{\max})^+\bigr), \qquad
+     M_i \to M_i + r \min\bigl(s,\ (d_{\min} - 2 d_{\max})^+\bigr),
+
+  with :math:`r` = ``ratio_relaxation``. At a smooth extremum the widening is
+  :math:`r` times the second difference. It is zero where the five values are
+  monotone, and where one second difference is twice another: the curvature
+  is not steady, which is what a grid shows of a feature narrower than 6 to 9
+  cells. ``ratio_relaxation`` must be at least :math:`1/(3c)`; below that
+  the band of an exported ratio clips the peak of a parabola. The bounds stay
+  strict in a cell where one of the five values is missing (next to a wall
+  without exterior values, next to a cell without carrier). The scheme has a
+  stencil width of at least 3.
+
+The neighbours of all but ``Global`` are chosen by
 ``ExtrusionOptions::ratio_neighbourhood``
 (:cpp:enum:`declib::RatioNeighbourhood`):
 
@@ -1983,13 +2006,14 @@ The neighbours of ``Local`` and ``Relaxed`` are chosen by
 
 The guarantee and its time step are the same for every choice: after a forward
 Euler step the ratio of a cell lies in the range of its neighbourhood (with
-``Axis``, whose bounds differ from axis to axis, in that of ``Star``). The
+``Axis``, whose bounds differ from axis to axis, in that of ``Star``), widened
+by the amount above with ``Relaxed`` and ``SmoothExtrema``. The
 proof needs only that the face ratio lies in the interval above, whatever
 cells :math:`m` and :math:`M` come from: what a cell imports lies in its
 range, and what it exports leaves behind a ratio inside it. A larger
 neighbourhood clips less and admits more, so ``Axis`` is the strictest and
-the most dissipative. In 1D the three are the same, and ``Relaxed`` takes its
-second differences along the axis in each. With exterior values the cells
+the most dissipative. In 1D the three are the same. ``Relaxed`` and
+``SmoothExtrema`` take their second differences along the axis in each. With exterior values the cells
 beyond an inflow boundary count as neighbours.
 
 For compressible Euler in the variables :math:`(\rho, m, s)` the invariant
@@ -2000,8 +2024,8 @@ entropy density carried by the mass density it becomes positivity of
 cells the stencils read; cells where it is not are left out of the ratio
 stencils. Twisted scalar :math:`n`-forms only (not hosted on the dual
 complex of a grid with a non-periodic axis), with an upwind or WENO scheme.
-The scheme name gets ``-positive``, ``-ratio-global`` or
-``-ratio-relaxed``, and ``-ratio-star`` or ``-ratio-block``.
+The scheme name gets ``-positive``, ``-ratio-global``, ``-ratio-relaxed`` or
+``-ratio-smooth``, and ``-ratio-star`` or ``-ratio-block``.
 
 **Local bounds of a density.** A density with no mass density to carry it
 (the mass density itself, a tracer density in a divergence-free flow) is
@@ -2041,14 +2065,79 @@ Measured (``tests/test_limiter.cpp``): advecting a density with a jump from
 SSPRK3 at a quarter of the upwind CFL number keeps :math:`\rho \ge 0` and
 :math:`0.2 \le \sigma \le 5` to round-off in 1D and 2D with every choice of
 bounds, while plain WENO5 undershoots. On smooth data the ratio limiter with
-``Global`` bounds outside the data's range, or ``Relaxed`` bounds, changes
-nothing; ``Local`` bounds change :math:`L_X \alpha` by about 1% at 80 cells.
+``Global`` bounds outside the data's range, or ``Relaxed`` or
+``SmoothExtrema`` bounds, changes nothing; ``Local`` bounds change
+:math:`L_X \alpha` by about 1% at 80 cells.
 ``tests/test_volume_carrier.cpp`` takes random densities between 0.1 and 3 and
 rough fluxes of both signs at the largest time step of the lemma, in 1D to 3D,
 periodic and between walls with inflow data, on perturbed and terrain-following
 grids: every Euler stage of SSPRK3 keeps the range of the neighbourhood to
 round-off with each choice, for the volume form and for a stored carrier, on
 pencils and blocks, and the unlimited schemes leave it.
+
+.. _choosing-local-bounds:
+
+**Choosing the bounds.** WENO5 at velocity order 2, the volume form as the
+carrier and no global bounds (``tools/studies/local-bounds/FINDINGS.md``):
+LeVeque's slotted cylinder, cone and hump on :math:`100^2` cells after one
+rotation, and in the time-reversing deformation, at CFL 0.4; the 1D
+Jiang-Shu combination on 200 cells after one period; and
+:math:`1 + \sin(2\pi x)/2` on 20 to 320 cells.
+
+.. list-table:: L1 errors, the range in the rotation (exact: 0 to 1), and the order on smooth data
+   :header-rows: 1
+
+   * - Bounds and neighbourhood
+     - Rotation
+     - Range
+     - Deformation
+     - Jiang-Shu
+     - Order (L1, max)
+   * - No limiter
+     - 0.177
+     - -0.011 to 1.028
+     - 0.208
+     - 0.0292
+     - 5.0, 5.0
+   * - ``Local``, ``Axis``
+     - 0.229
+     - 0 to 0.988
+     - 0.271
+     - 0.0371
+     - 2.4, 1.6
+   * - ``Local``, ``Star``
+     - 0.204
+     - 0 to 0.991
+     - 0.246
+     - 0.0371
+     - 2.4, 1.6
+   * - ``SmoothExtrema``, ``Star``
+     - 0.187
+     - 0 to 0.993
+     - 0.235
+     - 0.0288
+     - 5.0, 5.0
+   * - ``SmoothExtrema``, ``Block``
+     - 0.183
+     - -0.0006 to 0.995
+     - 0.229
+     - 0.0288
+     - 5.0, 5.0
+   * - ``Relaxed``, ``Star``
+     - 0.177
+     - -0.011 to 1.028
+     - 0.208
+     - 0.0292
+     - 5.0, 5.0
+
+``SmoothExtrema`` with ``Star`` suits a density or a tracer with both smooth
+extrema and fronts, with ``lower = 0`` where it must stay nonnegative.
+``Local`` is the choice where the local minimum and maximum principle must
+hold strictly in every step: ``SmoothExtrema`` let one Euler stage leave the
+strict range by up to 0.04 in these runs, at extrema that look resolved over
+five cells. ``Relaxed`` without global bounds hardly limits, and with them
+it gives the results of ``Global``. ``SmoothExtrema`` costs about 1.4 times
+``Local`` per application (compiled, 2D and 3D).
 
 **Derivatives.** ``jacobian()`` of an operator with a limiter is the Picard
 linearization, with the limiter's factors frozen like the WENO weights. The
@@ -2093,7 +2182,7 @@ weights. Measured: velocity orders 4 and 6 keep the bounds to round-off in
 
    // A density bounded by the cells around it, and nonnegative.
    o.bound               = FaceBound::None;
-   o.ratio_bounds        = RatioBounds::Local;
+   o.ratio_bounds        = RatioBounds::SmoothExtrema;
    o.ratio_neighbourhood = RatioNeighbourhood::Star;
    lo.mixing_ratio       = MixingRatio::volume(0);
    auto La = LieDerivative::create(u, V, ExtrusionScheme::create(o), lo);
@@ -2106,6 +2195,7 @@ weights. Measured: velocity orders 4 and 6 keep the bounds to round-off in
 
    # A density bounded by the cells around it, and nonnegative.
    t = dl.ExtrusionScheme(dl.Reconstruction.WENO5,
+                          ratio_bounds=dl.RatioBounds.SMOOTH_EXTREMA,
                           ratio_neighbourhood=dl.RatioNeighbourhood.STAR)
    La = dl.LieDerivative(u, V, t, volume=True, lower=0)
 
@@ -3184,7 +3274,8 @@ epsilon are named as such. Recommendations by situation:
        blocks go negative too.
    * - Bounded ratio over a reference (tracer, entropy)
      - A ratio reference with finite ``RatioBounds``: ``Local`` near a
-       vacuum edge of the carrier, ``Relaxed`` or ``Global`` elsewhere;
+       vacuum edge of the carrier, ``SmoothExtrema``, ``Relaxed`` or
+       ``Global`` elsewhere;
        a time step within the bounds' condition
        :math:`(1 + c)\, \kappa\, \Delta t \sum u^+ |f| \le |c|`
      - Bounds kept to round-off on every stencil (the unbounded reference

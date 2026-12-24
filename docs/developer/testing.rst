@@ -629,7 +629,12 @@ cores, so entries running side by side would share them.
    upwind) and blocks (WENO5, directional and sector WENO3), in 1D to 3D,
    periodic and with walls and inflow data, on a perturbed periodic map and
    a terrain-following grid, where the unlimited schemes leave it; the same
-   for a stored carrier, also with a ratio reference; a uniform density
+   for a stored carrier, also with a ratio reference; with
+   ``RatioBounds::SmoothExtrema`` the range widened by the second
+   differences that the test computes itself, the strict range on monotone
+   data and where the grid does not resolve the data, nothing clipped at
+   resolved extrema (and something with ``Local``), and the assembled
+   Jacobian with the wider stencil; a uniform density
    steady under a divergence-free flux; the volume form equal to a stored
    carrier that holds the cell volumes; without bounds the scheme's own
    reconstruction (mapped: that of the geometric carrier); covariance under
@@ -1447,7 +1452,8 @@ cores, so entries running side by side would share them.
    the node. The ratio bounds over the star and the block of a cell
    (``RatioNeighbourhood``) and the volume form as the carrier (four
    inputs): the same checks on pencils (WENO5, the MC limiter), blocks,
-   directional and sector stencils, with local and relaxed bounds, 1D to 3D,
+   directional and sector stencils, with local, relaxed and smooth-extrema
+   bounds (on data whose extrema are widened), 1D to 3D,
    periodic, bounded and on a perturbed periodic map, where the neighbours
    off the axis act.
 ``test_lie_lowering.cpp``
@@ -1690,8 +1696,8 @@ cores, so entries running side by side would share them.
    exact transport of a uniform ratio; the frozen linearizations in the
    form and the vector field against ``apply``, their assembled matrices and
    their adjoints (1D–3D, velocity order 4 in 2D and 3D); on smooth data,
-   that global or relaxed ratio bounds leave the reconstruction unchanged
-   while local bounds clip it, and that an unclipped mixing ratio gives the
+   that global, relaxed or smooth-extrema ratio bounds leave the
+   reconstruction unchanged while local bounds clip it, and that an unclipped mixing ratio gives the
    form's own reconstruction (velocity orders 2, 4, 6); and the bounds with
    the limited product correction of velocity orders 4 and 6 in 2D and 3D.
 
@@ -1939,7 +1945,10 @@ cores, so entries running side by side would share them.
    implicit time stepping, and the cost of one application and of the
    Jacobians (mode ``cost``). ``tools/studies/extrusion-reconstructions/``
    holds the scripts that run it with ``declib_interior_convergence`` on an
-   optimized build, the results, the figures and ``FINDINGS.md``.
+   optimized build, the results, the figures and ``FINDINGS.md``;
+   ``tools/studies/local-bounds/`` the same for the bounds of a density or a
+   ratio (spec tokens ``vol``, ``star``, ``smooth`` and others, listed at the
+   top of the file; mode ``smooth`` for the rates on smooth data).
 
 ``well_balanced_study.cpp``
    Not a test: ``build/tests/declib_well_balanced_study`` runs shallow water
@@ -2124,7 +2133,9 @@ steps that keep positivity and the ratio bounds for every ``RatioBounds``,
 exact transport of a uniform ratio, and the contract of the frozen
 linearization and of the mixing-ratio Lie derivative; with ``volume=True``
 the range of the neighbours kept in 1D and 2D for every
-``RatioNeighbourhood``, a uniform density steady, the derivative of the
+``RatioNeighbourhood``, smooth extrema left alone by
+``RatioBounds.SMOOTH_EXTREMA`` and clipped by the strict bounds, a uniform
+density steady, the derivative of the
 active branch against finite differences, and the option errors.
 
 ``python/tests/test_well_balanced.py`` checks reference states through the

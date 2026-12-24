@@ -1958,11 +1958,15 @@ class RatioBounds(enum.Enum):
     RELAXED = "relaxed"
     """The local bounds widened by ``ratio_relaxation`` times the largest second difference of the
     ratio nearby, within the global bounds."""
+    SMOOTH_EXTREMA = "smooth"
+    """The local bounds, widened by ``ratio_relaxation`` times the second difference of the ratio at the
+    extrema that the grid resolves and nowhere else, within the global bounds: full order on smooth
+    data, the strict local bounds at fronts. Needs a stencil width of 3."""
 
 
 class RatioNeighbourhood(enum.Enum):
-    """The cells whose ratios bound that of a cell in :attr:`RatioBounds.LOCAL` and
-    :attr:`RatioBounds.RELAXED`. The bounds hold for each choice under the same time step; a larger
+    """The cells whose ratios bound that of a cell in every :class:`RatioBounds` but
+    :attr:`RatioBounds.GLOBAL`. The bounds hold for each choice under the same time step; a larger
     one clips less. Mirror of :cpp:enum:`declib::RatioNeighbourhood`."""
 
     AXIS = "axis"
@@ -2018,7 +2022,8 @@ class ExtrusionScheme:
     ratio_band : float
         :math:`c > 0`: how far an exported ratio may lie from its upwind cell's.
     ratio_relaxation : float
-        Factor of the second differences in :attr:`RatioBounds.RELAXED`.
+        Factor of the second differences in :attr:`RatioBounds.RELAXED` and
+        :attr:`RatioBounds.SMOOTH_EXTREMA` (there at least ``1 / (3 ratio_band)``, or smooth extrema are clipped).
     stencil : ExtrusionStencil
         The cells the reconstruction reads. See
         :cpp:member:`declib::ExtrusionOptions::stencil`.
@@ -2040,7 +2045,7 @@ class ExtrusionScheme:
         rectilinear geometries or for lower degrees. See
         :cpp:member:`declib::ExtrusionOptions::geometric_carrier`.
     ratio_neighbourhood : RatioNeighbourhood
-        The neighbours that :attr:`RatioBounds.LOCAL` and :attr:`RatioBounds.RELAXED` read. See
+        The neighbours that the bounds (all but :attr:`RatioBounds.GLOBAL`) read. See
         :cpp:enum:`declib::RatioNeighbourhood`.
     """
 
@@ -2137,7 +2142,7 @@ class ExtrusionScheme:
         ``extrusion-ppm``, with the suffixes of :cpp:func:`declib::ExtrusionScheme::name`),
         with ``-u4`` or ``-u6`` for a higher velocity order, ``-tanh`` or ``-algebraic`` for a smooth
         upwind switch (not for centered), ``-positive`` for :attr:`FaceBound.POSITIVE`, ``-ratio-global`` or
-        ``-ratio-relaxed`` for those ratio bounds, ``-ratio-star`` or ``-ratio-block`` for those
+        ``-ratio-relaxed`` or ``-ratio-smooth`` for those ratio bounds, ``-ratio-star`` or ``-ratio-block`` for those
         neighbourhoods, ``-block``, ``-directional`` or ``-sector`` for block stencils,
         ``-reference-indicators`` or ``-physical-indicators`` for an explicit :class:`IndicatorSpace` and
         ``-geometric`` for the geometric carrier."""
@@ -2223,6 +2228,8 @@ class ExtrusionScheme:
                 recon = 3 if level == 2 else 2
             else:
                 recon = {2: 5, 1: 3}.get(level, 2)
+        if self.ratio_bounds == RatioBounds.SMOOTH_EXTREMA:
+            recon = max(recon, 3)
         velocity = self.velocity_order // 2 + (1 if self.velocity_order > 2 else 0)
         return max(recon, velocity)
 

@@ -391,11 +391,12 @@ WENO5 measures fifth order for every degree in
   (`plans/TODO-local-bounds-limiting.md`, decided on 2026-12-23; its steps
   run on Chris's go). In: local bounds of plain densities
   (`MixingRatio::volume()`), wider neighbourhoods (`RatioNeighbourhood`),
-  and `FluxLimiter` (Zalesak) for a density moved by given face fluxes
+  bounds that keep smooth extrema (`RatioBounds::SmoothExtrema`), and
+  `FluxLimiter` (Zalesak) for a density moved by given face fluxes
   inside a time step, with `FaceValue` and `NeighbourExtremum`. Left:
-  bounds that keep smooth extrema, 0-forms, the differentiable blend of the
-  flux limiter, cut cells and the TRiSK operators. Every operator is written
-  in the stencil representation and differentiable (Chris, 2026-12-23).
+  0-forms, the differentiable blend of the flux limiter, cut cells and the
+  TRiSK operators. Every operator is written in the stencil representation
+  and differentiable (Chris, 2026-12-23).
 
 ### Next
 

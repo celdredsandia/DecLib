@@ -888,6 +888,7 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     if (bounds == "local") o.ratio_bounds = RatioBounds::Local;
     else if (bounds == "global") o.ratio_bounds = RatioBounds::Global;
     else if (bounds == "relaxed") o.ratio_bounds = RatioBounds::Relaxed;
+    else if (bounds == "smooth") o.ratio_bounds = RatioBounds::SmoothExtrema;
     else throw py::value_error("unknown ratio bounds " + bounds);
     if (near == "axis") o.ratio_neighbourhood = RatioNeighbourhood::Axis;
     else if (near == "star") o.ratio_neighbourhood = RatioNeighbourhood::Star;

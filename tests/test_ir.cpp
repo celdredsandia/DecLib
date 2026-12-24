@@ -1724,6 +1724,13 @@ TEST(IR, RatioNeighbourhoodsMatchTheNodeByNodeEvaluation)
          true},
         {"block weno5 block, ratio reference", St::Block, Reconstruction::WENO5, Near::Block, RatioBounds::Local, true,
          false, true},
+        {"weno5 star volume, smooth extrema", St::Pencil, Reconstruction::WENO5, Near::Star, RatioBounds::SmoothExtrema,
+         false},
+        {"weno3 axis, smooth extrema", St::Pencil, Reconstruction::WENO3, Near::Axis, RatioBounds::SmoothExtrema, true},
+        {"block weno5 block volume, smooth extrema", St::Block, Reconstruction::WENO5, Near::Block,
+         RatioBounds::SmoothExtrema, false},
+        {"weno5 star, smooth extrema, ratio reference", St::Pencil, Reconstruction::WENO5, Near::Star,
+         RatioBounds::SmoothExtrema, true, false, true},
     };
     for (int n = 1; n <= 3; ++n) {
         const auto M = extrusion_grid(n);
@@ -1731,8 +1738,15 @@ TEST(IR, RatioNeighbourhoodsMatchTheNodeByNodeEvaluation)
         const auto V = M->space(n, Orientation::Twisted);
         const Form X = argument_form(XS, 0.4), a = argument_form(V, 0.2), rho = carrier_form(V);
         const Form rho_p = positive_form(V), rref = positive_form(V);
+        // Smooth densities, whose extrema the bounds of RatioBounds::SmoothExtrema widen (with a stored carrier too).
+        const Form wave = test::from_components(V, [](std::span<const Real> x, std::span<Scalar> v) {
+            v[0] = 1;
+            for (const Real y : x) v[0] += 0.3 * std::sin(2 * test::pi * (y + 0.05));
+        });
+        const Form slow = test::from_components(V, [](std::span<const Real>, std::span<Scalar> v) { v[0] = 1.3; });
         for (const auto& c : cases) {
             if (n == 3 && c.stencil == St::Directional) continue; // 7 candidates: slow here
+            const bool smooth = c.bounds == RatioBounds::SmoothExtrema;
             for (const int vo : {2, 4, 6}) {
                 if (vo == 6 && (c.stencil != St::Pencil || n == 3)) continue;
                 if (vo == 2 && n != 2) continue;
@@ -1747,17 +1761,30 @@ TEST(IR, RatioNeighbourhoodsMatchTheNodeByNodeEvaluation)
                     o.switch_width = 0.3;
                 }
                 if (c.stored) o.bound = FaceBound::Positive;
+                if (smooth) o.ratio_relaxation = 0.2; // the widened bounds clip too
                 const auto scheme = ExtrusionScheme::create(o);
+                const Form& car = smooth ? slow : rho;
                 const auto I = c.reference
                                    ? InteriorProduct::create(XS, V, scheme, MixingRatio{&rho_p, 0.2, 3.0},
                                                              ReferenceState{&rref, ReferenceFace::Centered, &rho_p})
                                    : InteriorProduct::create(XS, V, scheme,
-                                                             c.stored ? MixingRatio{&rho, -2.0, 2.0}
+                                                             c.stored ? MixingRatio{&car, -2.0, 2.0}
                                                                       : MixingRatio::volume(-2.0, 2.0));
                 const Expr x = Expr::argument(XS, "X"), y = Expr::argument(V, "a");
                 const auto G = ComposedOperator::create({(*I)(x, y)}, {x, y}, "neighbourhoods");
-                expect_equivalent(G, {&X, &a}, 0,
-                                  std::to_string(n) + "D, " + c.name + ", velocity order " + std::to_string(vo));
+                const std::string what = std::to_string(n) + "D, " + c.name + ", velocity order " + std::to_string(vo);
+                expect_equivalent(G, {&X, &a}, 0, what);
+                if (smooth) {
+                    expect_equivalent(G, {&X, &wave}, 0, what + ", smooth data");
+                    if (c.reference) continue;
+                    // The widening acts on them.
+                    o.ratio_bounds = RatioBounds::Local;
+                    const auto L = InteriorProduct::create(XS, V, ExtrusionScheme::create(o),
+                                                           c.stored ? MixingRatio{&car, -2.0, 2.0}
+                                                                    : MixingRatio::volume(-2.0, 2.0));
+                    const Form f = (*I)(X, wave);
+                    EXPECT_GT(test::diff_max((*L)(X, wave), f), 1e-6 * f.norm_max()) << what;
+                }
             }
         }
     }

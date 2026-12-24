@@ -1041,6 +1041,7 @@ std::string ExtrusionScheme::name() const
     if (options_.bound == FaceBound::Positive) s += "-positive";
     if (options_.ratio_bounds == RatioBounds::Global) s += "-ratio-global";
     if (options_.ratio_bounds == RatioBounds::Relaxed) s += "-ratio-relaxed";
+    if (options_.ratio_bounds == RatioBounds::SmoothExtrema) s += "-ratio-smooth";
     if (options_.ratio_neighbourhood == RatioNeighbourhood::Star) s += "-ratio-star";
     if (options_.ratio_neighbourhood == RatioNeighbourhood::Block) s += "-ratio-block";
     if (options_.stencil == ExtrusionStencil::Block) s += "-block";
@@ -1105,6 +1106,7 @@ int ExtrusionScheme::stencil_width() const noexcept
         if (options_.stencil == ExtrusionStencil::Block) recon = L == 2 ? 3 : 2;
         else recon = L == 2 ? 5 : L == 1 ? 3 : 2;
     }
+    if (options_.ratio_bounds == RatioBounds::SmoothExtrema) recon = std::max(recon, 3); // two cells beyond the face's
     // The velocity stencils reach order / 2 cells; above order 2 the product
     // correction also reads them at the neighbouring targets.
     const int velocity = options_.velocity_order / 2 + (options_.velocity_order > 2 ? 1 : 0);
@@ -1177,6 +1179,7 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
         case RatioBounds::Local: lim.ratio = detail::RatioLocal; break;
         case RatioBounds::Global: lim.ratio = detail::RatioGlobal; break;
         case RatioBounds::Relaxed: lim.ratio = detail::RatioRelaxed; break;
+        case RatioBounds::SmoothExtrema: lim.ratio = detail::RatioSmooth; break;
         }
         lim.lo = mixing_ratio_.lower;
         lim.hi = mixing_ratio_.upper;

@@ -29,6 +29,10 @@ def test_scheme_names_and_options():
     s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound=dl.FaceBound.POSITIVE,
                            ratio_bounds=dl.RatioBounds.RELAXED)
     assert s.name == "extrusion-weno5-positive-ratio-relaxed"
+    s = dl.ExtrusionScheme(dl.Reconstruction.WENO3, ratio_bounds=dl.RatioBounds.SMOOTH_EXTREMA)
+    assert s.name == "extrusion-weno3-ratio-smooth"
+    assert s.stencil_width == 3
+    assert dl.ExtrusionScheme(dl.Reconstruction.WENO3).stencil_width == 2
     with pytest.raises(TypeError):
         dl.ExtrusionScheme(dl.Reconstruction.CENTERED, bound=dl.FaceBound.POSITIVE)
     with pytest.raises(ValueError):
@@ -149,6 +153,34 @@ def test_volume_in_two_dimensions(near, stencil):
     check_nonlinear(L, a)
     ip = dl.InteriorProduct(XS, V, scheme, volume=True)
     check_linear(ip.linearization(X, a))
+
+
+@pytest.mark.parametrize("volume", [True, False])
+def test_smooth_extrema_are_not_clipped(volume):
+    # Bounds widened at resolved extrema leave a wave to the scheme, where the strict local ones clip it; a front
+    # stays in the range of its neighbours.
+    M, V, X = setup()
+    n = V.global_size
+    x = (np.arange(n) + 0.5) / n
+    one = step_form(V, np.ones(n))
+    wave = step_form(V, 1 + 0.4 * np.sin(2 * np.pi * x + 0.31))
+
+    def transport(bounds):
+        scheme = dl.ExtrusionScheme(dl.Reconstruction.WENO5, ratio_bounds=bounds)
+        return dl.LieDerivative(X, V, scheme, carrier=None if volume else one, volume=volume)
+
+    free = transport(dl.RatioBounds.GLOBAL)(wave)
+    for bounds, least, most in ((dl.RatioBounds.SMOOTH_EXTREMA, 0.0, 1e-13), (dl.RatioBounds.LOCAL, 1e-3, 1.0)):
+        d = transport(bounds)(wave)
+        d.axpy(-1.0, free)
+        assert least <= d.norm("max") / free.norm("max") <= most
+    L = transport(dl.RatioBounds.SMOOTH_EXTREMA)
+    a, k = step_form(V, np.where((x > 0.3) & (x < 0.6), 1.0, 0.0)), V.zeros()
+    for _ in range(30):
+        L.apply(a, k)
+        a.axpy(-0.25 / n, k)
+        assert gather(a).min() > -1e-15
+        assert gather(a).max() * n < 1 + 1e-13
 
 
 @pytest.mark.parametrize("volume", [True, False])

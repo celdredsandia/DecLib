@@ -114,7 +114,7 @@ enum IndicatorSpaceKind : int { IndicatorAuto = 0, IndicatorReference = 1, Indic
 enum VelocityKind : int { VelocityFlux = 0, VelocityVector = 1 };
 enum UpwindSwitchKind : int { UpwindSign = 0, UpwindTanh = 1, UpwindAlgebraic = 2 };
 enum BoundKind : int { BoundNone = 0, BoundPositive = 1 };
-enum RatioKind : int { RatioNone = 0, RatioLocal = 1, RatioGlobal = 2, RatioRelaxed = 3 };
+enum RatioKind : int { RatioNone = 0, RatioLocal = 1, RatioGlobal = 2, RatioRelaxed = 3, RatioSmooth = 4 };
 enum NeighbourKind : int { NeighboursAxis = 0, NeighboursStar = 1, NeighboursBlock = 2 };
 
 // The limiter of an InteriorKernel: the bound of the face values and, with

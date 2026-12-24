@@ -5,7 +5,8 @@
 // at the stated time step, on pencil and block stencils, with walls and inflow
 // data and on mapped grids; the same for a stored carrier; uniform densities
 // are steady; without clipping the operator is the form's own reconstruction;
-// and it is affine covariant and conservative.
+// and it is affine covariant and conservative. RatioBounds::SmoothExtrema:
+// the range widened at resolved extrema only, which it does not clip.
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -124,8 +125,9 @@ Form rough_flux(const Grid& g)
 }
 
 // The smallest and largest value of q over the neighbourhood of every cell (one value per cell, the cells of the
-// grid in each direction), `beyond` in the cells outside the domain.
-void neighbour_range(const Grid& g, const Form& q, bool corners, Real beyond, Form& lo, Form& hi)
+// grid in each direction), `beyond` in the cells outside the domain. With `widening` = r > 0 the range that
+// RatioBounds::SmoothExtrema states: widened by the largest amount over the axes, from the five cells of each.
+void neighbour_range(const Grid& g, const Form& q, bool corners, Real beyond, Form& lo, Form& hi, Real widening = 0)
 {
     const int n = g.M->dimension();
     const DM dm = g.V->dm();
@@ -147,6 +149,11 @@ void neighbour_range(const Grid& g, const Form& q, bool corners, Real beyond, Fo
     VecGetArray(lo.global_vec(), &l);
     VecGetArray(hi.global_vec(), &h);
     PetscInt at = 0;
+    const auto value = [&](const PetscInt* c) {
+        for (int a = 0; a < n; ++a)
+            if (bt[a] != DM_BOUNDARY_PERIODIC && (c[a] < 0 || c[a] >= N[a])) return beyond;
+        return PetscRealPart(p[((c[2] - gx[2]) * gm[1] + c[1] - gx[1]) * gm[0] + c[0] - gx[0]]);
+    };
     for (PetscInt k = x[2]; k < x[2] + m[2]; ++k)
         for (PetscInt j = x[1]; j < x[1] + m[1]; ++j)
             for (PetscInt i = x[0]; i < x[0] + m[0]; ++i, ++at) {
@@ -157,15 +164,29 @@ void neighbour_range(const Grid& g, const Form& q, bool corners, Real beyond, Fo
                         for (int di = -1; di <= 1; ++di) {
                             if (!corners && std::abs(di) + std::abs(dj) + std::abs(dk) > 1) continue;
                             const PetscInt c[3] = {i + di, j + dj, k + dk};
-                            bool out = false;
-                            for (int a = 0; a < n; ++a)
-                                out = out || (bt[a] != DM_BOUNDARY_PERIODIC && (c[a] < 0 || c[a] >= N[a]));
-                            const Real v = out ? beyond
-                                               : PetscRealPart(p[((c[2] - gx[2]) * gm[1] + c[1] - gx[1]) * gm[0] +
-                                                                 c[0] - gx[0]]);
+                            const Real v = value(c);
                             l[at] = std::min(PetscRealPart(l[at]), v);
                             h[at] = std::max(PetscRealPart(h[at]), v);
                         }
+                Real down = 0, up = 0;
+                for (int a = 0; a < n && widening > 0; ++a) {
+                    Real v[5], rise = 0, fall = 0;
+                    for (int e = 0; e < 5; ++e) {
+                        PetscInt c[3] = {i, j, k};
+                        c[a] += e - 2;
+                        v[e] = value(c);
+                        if (e > 0) {
+                            rise = std::max(rise, v[e] - v[e - 1]);
+                            fall = std::max(fall, v[e - 1] - v[e]);
+                        }
+                    }
+                    const Real d[3] = {v[0] - 2 * v[1] + v[2], v[1] - 2 * v[2] + v[3], v[2] - 2 * v[3] + v[4]};
+                    const Real mn = std::min({d[0], d[1], d[2]}), mx = std::max({d[0], d[1], d[2]});
+                    down = std::max(down, widening * std::min(2 * mn - mx, std::min(rise, fall)));
+                    up = std::max(up, widening * std::min(mn - 2 * mx, std::min(rise, fall)));
+                }
+                l[at] -= down;
+                h[at] += up;
             }
     VecRestoreArray(hi.global_vec(), &h);
     VecRestoreArray(lo.global_vec(), &l);
@@ -218,8 +239,13 @@ Form euler(const Form& a, const Form& f, Real dt)
 // it), at Courant number `courant` (relative to the largest one, computed per step from the carrier's flux).
 // `reference`: a ratio reference (its ratio smooth), whose bounds are those of the full ratio.
 Real violation(const Grid& g, const std::shared_ptr<const ExtrusionScheme>& scheme, const Form& X, Form alpha,
-               bool stored, bool limited, int steps, Real courant, Real inflow, bool reference = false)
+               bool stored, bool limited, int steps, Real courant, Real inflow, bool reference = false,
+               bool strict = false)
 {
+    // The range of RatioBounds::SmoothExtrema is the widened one, unless the strict one is asked for.
+    const Real widening = scheme->options().ratio_bounds == RatioBounds::SmoothExtrema && !strict
+                              ? scheme->options().ratio_relaxation
+                              : 0;
     const bool corners = scheme->options().ratio_neighbourhood == Near::Block;
     const Form one = g.mu.copy();
     Form unit = g.mu.copy();
@@ -250,7 +276,7 @@ Real violation(const Grid& g, const std::shared_ptr<const ExtrusionScheme>& sche
         const Form fa = (*ip)(X, ca), fr = stored ? (*plain)(X, cr) : vol.copy();
         // (1 + c) kappa C <= 1 with the outflow of the volume.
         if (dt == 0) dt = courant * courant_step(g, vol, one);
-        neighbour_range(g, over(ca, cr), corners, inflow, lo, hi);
+        neighbour_range(g, over(ca, cr), corners, inflow, lo, hi, widening);
         // The carrier: rho, or the volume, which a run moves from the grid's volumes in every stage.
         const Form a1 = euler(ca, fa, dt), r1 = euler(stored ? cr : one, fr, dt);
         const Form q = over(a1, r1);
@@ -307,7 +333,12 @@ TEST(VolumeCarrier, NamesAndOptions)
     EXPECT_EQ(name(Near::Axis).find("ratio"), std::string::npos); // the default is not named
     EXPECT_NE(name(Near::Star).find("-ratio-star"), std::string::npos);
     EXPECT_NE(name(Near::Block).find("-ratio-block"), std::string::npos);
+    EXPECT_NE(name(Near::Star, RatioBounds::SmoothExtrema).find("-ratio-smooth-ratio-star"), std::string::npos);
     EXPECT_EQ(ExtrusionOptions{}.ratio_neighbourhood, Near::Axis);
+    // The widening reads two cells beyond those of the face.
+    EXPECT_EQ(ExtrusionScheme::create(options(St::Pencil, Reconstruction::WENO3, Near::Axis, 2))->stencil_width(), 2);
+    EXPECT_EQ(ExtrusionScheme::create(options(St::Pencil, Reconstruction::WENO3, Near::Axis, 2,
+                                              RatioBounds::SmoothExtrema))->stencil_width(), 3);
     const auto sc = ExtrusionScheme::weno(5);
     const auto ip = InteriorProduct::create(g.XS, g.V, sc, MixingRatio::volume(0, 2));
     EXPECT_NE(ip->name().find("volume carrier"), std::string::npos) << ip->name();
@@ -418,6 +449,136 @@ TEST(VolumeCarrier, StoredCarriersKeepTheBoundsOfEveryNeighbourhood)
         }
 }
 
+TEST(VolumeCarrier, SmoothExtremaKeepTheWidenedRange)
+{
+    // RatioBounds::SmoothExtrema at the largest time step: the range of the neighbours, widened where the density has
+    // a resolved extremum along an axis. Waves with noise and jumps, so that some cells widen and others do not; the
+    // strict range is left there.
+    for (int n = 1; n <= 3; ++n)
+        for (bool periodic : {true, false}) {
+            const auto g = box(n, n == 1 ? 40 : n == 2 ? 20 : 12, periodic, n == 3 ? 4 : 5);
+            const Form X = rough_flux(g);
+            Form a = test::from_components(g.V, [](std::span<const Real> x, std::span<Scalar> v) {
+                v[0] = 2;
+                for (const Real y : x) v[0] += 0.5 * std::sin(4 * test::pi * y) + (y > 0.7 ? 0.3 : 0);
+            });
+            Form noise = test::random_form(g.V);
+            VecPointwiseMult(noise.global_vec(), noise.global_vec(), g.mu.global_vec());
+            a.axpy(0.02, noise);
+            if (!periodic) a.set_exterior_values(constant(2), FieldKind::Components);
+            for (bool stored : {false, true})
+                for (St st : {St::Pencil, St::Block})
+                    for (Near near : all_near) {
+                        if (n == 1 && st == St::Block) continue;
+                        auto o = options(st, st == St::Pencil && near == Near::Star ? Reconstruction::WENO3
+                                                                                    : Reconstruction::WENO5,
+                                         near, 4, RatioBounds::SmoothExtrema);
+                        if (stored) o.bound = FaceBound::Positive;
+                        const auto sc = ExtrusionScheme::create(o);
+                        const std::string what = g.name + " " + sc->name() + (stored ? ", stored" : "");
+                        const Real courant = stored ? 0.25 : 0.5;
+                        EXPECT_LT(violation(g, sc, X, a.copy(), stored, true, 3, courant, 2), 1e-12) << what;
+                        if (n > 1 && !stored && st == St::Pencil && near == Near::Block)
+                            EXPECT_GT(violation(g, sc, X, a.copy(), false, true, 3, courant, 2, false, true), 1e-5)
+                                << what << ": nothing widened";
+                    }
+        }
+}
+
+TEST(VolumeCarrier, SmoothExtremaAreStrictOnMonotoneData)
+{
+    // Fronts that are monotone over the five cells of every bound, sharp and smeared, between long plateaus, in a
+    // constant velocity: no cell leaves the range of its neighbours, and no new extremum appears, for as many steps
+    // as the fronts stay apart.
+    const auto g = box(1, 120, true, 4);
+    Form X = g.XS->zeros();
+    X.fill(1);
+    for (Reconstruction r : {Reconstruction::WENO5, Reconstruction::PPM, Reconstruction::Limited})
+        for (Real width : {0.0, 0.004, 0.02}) {
+            Form a = test::from_components(g.V, [width](std::span<const Real> x, std::span<Scalar> v) {
+                const auto front = [width](Real s) {
+                    return width > 0 ? 0.5 * (1 + std::tanh(s / width)) : s > 0 ? Real(1) : Real(0);
+                };
+                v[0] = 0.5 + front(x[0] - 0.25) - front(x[0] - 0.75);
+            });
+            // The plateaus exactly flat.
+            PetscScalar* p;
+            PetscInt m;
+            VecGetLocalSize(a.global_vec(), &m);
+            VecGetArray(a.global_vec(), &p);
+            const Real h = Real(1) / 120;
+            for (PetscInt i = 0; i < m; ++i) p[i] = h * std::round(PetscRealPart(p[i]) / h * 1e6) / 1e6;
+            VecRestoreArray(a.global_vec(), &p);
+            const auto sc = ExtrusionScheme::create(options(St::Pencil, r, Near::Axis, 2, RatioBounds::SmoothExtrema));
+            EXPECT_LT(violation(g, sc, X, a.copy(), false, true, 20, 0.4, 0, false, true), 1e-13)
+                << sc->name() << ", front of width " << width;
+        }
+}
+
+TEST(VolumeCarrier, SmoothExtremaAreNotClippedWhereTheGridResolvesThem)
+{
+    // Waves with 16 cells per wavelength or more: with RatioBounds::SmoothExtrema the scheme's own reconstruction to
+    // round-off, extrema included, where RatioBounds::Local clips them; on pencils and blocks, for the volume form and
+    // a stored carrier, and with walls (their inflow data continue the wave: every cell has its five).
+    const auto wave = [](std::span<const Real> x, std::span<Scalar> v) {
+        v[0] = 2;
+        for (std::size_t q = 0; q < x.size(); ++q) v[0] += 0.4 * std::sin(2 * test::pi * (x[q] + 0.13 * Real(q + 1)));
+    };
+    for (int n = 1; n <= 3; ++n) {
+        const auto g = box(n, n == 3 ? 16 : 24, true, 4);
+        const Form X = rough_flux(g), a = test::from_components(g.V, wave, {4});
+        const Form rho = test::from_components(g.V, [](std::span<const Real> x, std::span<Scalar> v) {
+            v[0] = 1 + 0.1 * std::cos(2 * test::pi * x[0]);
+        });
+        const auto free = [](const Form* c) {
+            constexpr Real inf = std::numeric_limits<Real>::infinity();
+            return c ? MixingRatio{c, -inf, inf} : MixingRatio::volume();
+        };
+        for (const Form* c : {static_cast<const Form*>(nullptr), &rho})
+            for (St st : {St::Pencil, St::Block}) {
+                if (n == 1 && st == St::Block) continue;
+                const auto apply = [&](RatioBounds rb) {
+                    const auto sc = ExtrusionScheme::create(options(st, Reconstruction::WENO5, Near::Axis, 2, rb));
+                    return (*InteriorProduct::create(g.XS, g.V, sc, free(c)))(X, a);
+                };
+                const Form want = apply(RatioBounds::Global);
+                const std::string what = g.name + (st == St::Block ? " block" : " pencil") + (c ? ", stored" : "");
+                EXPECT_LT(test::diff_max(apply(RatioBounds::SmoothExtrema), want), 1e-13 * want.norm_max()) << what;
+                EXPECT_GT(test::diff_max(apply(RatioBounds::Local), want), 1e-4 * want.norm_max()) << what;
+            }
+    }
+}
+
+TEST(VolumeCarrier, SmoothExtremaJacobiansAssembleWithTheirWholeStencil)
+{
+    // The widening reads cells that a WENO3 reconstruction does not: the assembled derivative of the active branch
+    // against its action.
+    for (int n = 1; n <= 2; ++n) {
+        const auto g = box(n, n == 1 ? 24 : 12, true, 3);
+        const Form X = rough_flux(g);
+        Form a = test::from_components(g.V, [](std::span<const Real> x, std::span<Scalar> v) {
+            v[0] = 2;
+            for (const Real y : x) v[0] += 0.5 * std::sin(2 * test::pi * (y + 0.07));
+        });
+        for (RatioBounds rb : {RatioBounds::Relaxed, RatioBounds::SmoothExtrema}) {
+            auto o = options(St::Pencil, Reconstruction::WENO, Near::Star, 2, rb);
+            o.recon.order = 3;
+            o.recon.epsilon_scale = EpsilonScale::Fixed;
+            o.recon.fixed_epsilon = 1e-2;
+            o.ratio_relaxation = 0.05; // little: the bounds clip, and read the widening
+            const auto ip = InteriorProduct::create(g.XS, g.V, ExtrusionScheme::create(o), MixingRatio::volume());
+            const OpPtr J = ip->piecewise_jacobian_right(X, a);
+            const Form v = test::random_form(g.V);
+            const Form want = (*J)(v);
+            Mat A = J->assemble(MATAIJ);
+            Form got = ip->range()->zeros();
+            MatMult(A, v.global_vec(), got.global_vec());
+            MatDestroy(&A);
+            EXPECT_LT(test::diff_max(got, want), 1e-12 * want.norm_max()) << ip->name();
+        }
+    }
+}
+
 TEST(VolumeCarrier, MappedGridsKeepTheBounds)
 {
     // Physical densities on the perturbed and on the terrain-following grid; a uniform density under a
@@ -432,7 +593,9 @@ TEST(VolumeCarrier, MappedGridsKeepTheBounds)
             for (St st : {St::Pencil, St::Block})
                 for (Near near : all_near) {
                     if (n == 1 && st == St::Block) continue;
-                    const auto sc = ExtrusionScheme::create(options(st, Reconstruction::WENO5, near));
+                    const auto sc = ExtrusionScheme::create(options(
+                        st, Reconstruction::WENO5, near, 4,
+                        near == Near::Star ? RatioBounds::SmoothExtrema : RatioBounds::Local));
                     const std::string what = g.name + " " + sc->name();
                     EXPECT_LT(violation(g, sc, X, a.copy(), false, true, 2, 0.5, 5), 1e-12) << what;
                     const auto ip = InteriorProduct::create(g.XS, g.V, sc, MixingRatio::volume());
@@ -452,7 +615,7 @@ TEST(VolumeCarrier, AffineCovarianceAndConservation)
         Form b = a.copy();
         b.scale(-2.5).axpy(0.7, g.mu);
         for (Near near : all_near)
-            for (RatioBounds rb : {RatioBounds::Local, RatioBounds::Relaxed})
+            for (RatioBounds rb : {RatioBounds::Local, RatioBounds::Relaxed, RatioBounds::SmoothExtrema})
                 for (St st : {St::Pencil, St::Block}) {
                     if (n == 1 && st == St::Block) continue;
                     const auto sc = ExtrusionScheme::create(options(st, Reconstruction::Limited, near, 4, rb));
@@ -508,7 +671,7 @@ TEST(VolumeCarrier, NeighbourhoodsAreTheSameInOneDimension)
     const auto g = box(1, 40, false, 5);
     const Form X = rough_flux(g), a = rough_density(g, 0.1, 3, 5), rho = rough_density(g, 0.2, 2, 1);
     for (bool stored : {false, true})
-        for (RatioBounds rb : {RatioBounds::Local, RatioBounds::Relaxed}) {
+        for (RatioBounds rb : {RatioBounds::Local, RatioBounds::Relaxed, RatioBounds::SmoothExtrema}) {
             auto apply = [&](Near near) {
                 const auto sc = ExtrusionScheme::create(options(St::Pencil, Reconstruction::WENO5, near, 4, rb));
                 return (*InteriorProduct::create(g.XS, g.V, sc, stored ? MixingRatio{&rho} : MixingRatio::volume()))(X, a);
@@ -531,7 +694,8 @@ TEST(VolumeCarrier, AStoredVolumeFormIsTheVolumeCarrier)
             if (!periodic) mu.set_exterior_values(constant(1), FieldKind::Components);
             for (St st : {St::Pencil, St::Block})
                 for (Near near : all_near)
-                    for (RatioBounds rb : {RatioBounds::Local, RatioBounds::Global, RatioBounds::Relaxed}) {
+                    for (RatioBounds rb : {RatioBounds::Local, RatioBounds::Global, RatioBounds::Relaxed,
+                                           RatioBounds::SmoothExtrema}) {
                         if (n == 1 && st == St::Block) continue;
                         const auto sc = ExtrusionScheme::create(options(st, Reconstruction::WENO5, near, 4, rb));
                         const Form want = (*InteriorProduct::create(g.XS, g.V, sc, {&mu, 0.3, 2.5}))(X, a);

@@ -2843,6 +2843,11 @@ TEST(Kernels, LocalDensityBoundsRunGeneratedKernels)
         b.velocity_order = 4;
         b.ratio_neighbourhood = RatioNeighbourhood::Block;
         cases.push_back({"block limited volume, block bounds", b});
+        ExtrusionOptions s = w;
+        s.ratio_bounds = RatioBounds::SmoothExtrema;
+        s.ratio_relaxation = 0.2; // the widened bounds clip too
+        s.ratio_neighbourhood = RatioNeighbourhood::Star;
+        cases.push_back({"weno-z5 volume, smooth extrema", s});
     }
     namespace mp = test::mapped;
     const mp::Perturbed P{2, Real(0.1)};
@@ -2856,12 +2861,18 @@ TEST(Kernels, LocalDensityBoundsRunGeneratedKernels)
                                                         GridMapping::straight_on_primal(), 5);
         const auto XS = M->space(1, Orientation::Twisted);
         const auto V = M->space(2, Orientation::Twisted);
-        const Form X = argument_form(XS, 0.4), a = argument_form(V, 0.2);
+        const Form X = argument_form(XS, 0.4), rough = argument_form(V, 0.2);
         const Form rho = mapped ? V->zeros() : positive_form(V);
+        // A wave with a little noise, whose extrema RatioBounds::SmoothExtrema widens.
+        Form wave = test::from_components(V, [](std::span<const Real> x, std::span<Scalar> v) {
+            v[0] = 0.5 + 0.3 * std::sin(2 * test::pi * (x[0] + 0.03)) + 0.2 * std::sin(2 * test::pi * x[1] / 0.7);
+        });
+        wave.axpy(0.004 / Real(N * N), test::random_form(V));
         const Form dX = test::random_form(XS), da = test::random_form(V);
         for (const auto& c : cases) {
             if (mapped && c.stored) continue; // reference densities there: not lowered
             const std::string what = (mapped ? "mapped, " : "box, ") + c.name;
+            const Form& a = c.o.ratio_bounds == RatioBounds::SmoothExtrema ? wave : rough;
             const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::create(c.o),
                                                    c.stored ? MixingRatio{&rho, -2.0, 2.0} : MixingRatio::volume(-2, 2));
             const Expr x = Expr::argument(XS, "X"), e = Expr::argument(V, "a");

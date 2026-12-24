@@ -679,11 +679,30 @@ enum class RatioBounds {
     /// \f$|\sigma_{k-1} - 2\sigma_k + \sigma_{k+1}|\f$ over the cell and its two neighbours along the axis
     /// (of order \f$h^2\f$ on smooth data), then intersected with the global bounds: full order on
     /// smooth data, the global bounds everywhere.
-    Relaxed
+    Relaxed,
+    /**
+     * The local bounds, widened only at extrema that the grid resolves, then intersected with the global
+     * bounds: full order on smooth data, the strict local bounds at fronts.
+     *
+     * With \f$d_k = \sigma_{k-1} - 2\sigma_k + \sigma_{k+1}\f$ over the cell and its two neighbours along the
+     * axis, \f$d_{\min}\f$ and \f$d_{\max}\f$ the smallest and largest of the three, and \f$s\f$ the smaller of the
+     * largest rise and the largest fall between neighbours among the five cells they read,
+     * \f[
+     *   m_i \to m_i - r \min\bigl(s, (2 d_{\min} - d_{\max})^+\bigr), \qquad
+     *   M_i \to M_i + r \min\bigl(s, (d_{\min} - 2 d_{\max})^+\bigr),
+     * \f]
+     * with \f$r\f$ = ExtrusionOptions::ratio_relaxation. At a smooth minimum (maximum) this is \f$r\f$ times the
+     * second difference; it is zero where the five values are monotone, and where one second difference is
+     * twice another (fewer than about 6 to 9 cells per wavelength). The bounds are strict in cells where one of
+     * the five has no value: next to a wall without exterior values, next to a cell without carrier. They are
+     * continuous in the data and follow it when it is scaled or shifted. The scheme's stencil width is
+     * at least 3.
+     */
+    SmoothExtrema
 };
 
 /**
- * @brief The cells whose ratios bound that of a cell in RatioBounds::Local and RatioBounds::Relaxed.
+ * @brief The cells whose ratios bound that of a cell in every RatioBounds but RatioBounds::Global.
  *
  * The bounds hold for any choice, under the same time step: after a forward
  * Euler step the ratio of a cell lies in the range of its neighbourhood (for
@@ -762,12 +781,18 @@ struct ExtrusionOptions {
     Real bound_kappa = 2;
     /// @brief The bounds of a mixing-ratio reconstruction (used with a MixingRatio only).
     RatioBounds ratio_bounds = RatioBounds::Local;
-    /// @brief The neighbours that RatioBounds::Local and RatioBounds::Relaxed read (used with a MixingRatio only).
+    /// @brief The neighbours that every RatioBounds but RatioBounds::Global reads (used with a MixingRatio only).
     RatioNeighbourhood ratio_neighbourhood = RatioNeighbourhood::Axis;
     /// @brief \f$c > 0\f$ of RatioBounds: how far an exported ratio may lie from its upwind cell's, relative to
     ///        that cell's distance to its bounds.
     Real ratio_band = 1;
-    /// @brief The factor of the second differences that widens the local bounds in RatioBounds::Relaxed.
+    /**
+     * @brief The factor of the second differences that widens the local bounds in RatioBounds::Relaxed and
+     *        RatioBounds::SmoothExtrema.
+     *
+     * With RatioBounds::SmoothExtrema at least \f$1 / (3 c)\f$, \f$c\f$ = ratio_band: the band of an exported
+     * ratio then admits the face values of a parabola at its peak. Below that smooth extrema are clipped.
+     */
     Real ratio_relaxation = 0.5;
     /// @brief The cells the reconstruction reads: one-dimensional rows or multi-dimensional blocks.
     ExtrusionStencil stencil = ExtrusionStencil::Pencil;
@@ -954,7 +979,8 @@ enum class ReferenceFace {
  *   upwind ratio \f$\sigma_u\f$ otherwise; the interval always holds \f$\sigma_u\f$, so the proof of the
  *   mixing ratio stands. Local bounds keep a rest state where the reference ratio is monotone along the axis
  *   and its face value lies between its neighbours (true for centered faces of order 2 and for the secant);
- *   at an extremum of the reference use RatioBounds::Relaxed or RatioBounds::Global. FaceBound::Positive then
+ *   at an extremum of the reference use RatioBounds::SmoothExtrema (if the grid resolves it),
+ *   RatioBounds::Relaxed or RatioBounds::Global. FaceBound::Positive then
  *   bounds the carrier's face values, as without a reference.
  *
  * A limited face value is written as weights over the deviation plus a constant per face, both frozen
