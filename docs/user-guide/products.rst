@@ -2058,7 +2058,7 @@ as with a face bound. The upwind reconstruction gets no limiter and keeps the
 bounds at velocity order 2. Not with a reference state (``TypeError``).
 
 The bounds act inside the operator and need no time step, at the price of the
-factor :math:`1 + c`; :cpp:class:`declib::FluxLimiter` (`Bounds inside a time
+factor :math:`1 + c`; :cpp:class:`declib::LimitedFlux` (`Bounds inside a time
 step`_) knows the time step and keeps bounds up to the full upwind CFL
 number.
 
@@ -5337,4 +5337,78 @@ every :math:`\sigma`, so limiting it costs no energy (the ratio
 :math:`r` of ``MassFluxRatio`` above enters the same way). The operators are
 stencils (``StencilOperator``): ``FaceValue`` and ``NeighbourExtremum`` are
 nodes of expression graphs, with the derivative of the active branch
-(exact for ``FaceValue`` in the cell values). Tests: ``FluxLimiter.*``.
+(exact for ``FaceValue`` in the cell values), and ``FluxLimiter::factors()`` on
+expressions is such a node too. Tests: ``FluxLimiter.*``.
+
+**A limited flux in one operator.** :cpp:class:`declib::LimitedFlux` puts the
+pieces together for a plain density :math:`\tilde\alpha` and two fluxes of it, a
+low-order one that keeps bounds and an accurate one:
+
+.. math::
+
+   F = F^L + \theta \odot (F^H - F^L), \qquad
+   m_c \le \frac{(\tilde\alpha - \Delta t\, \tilde d F)_c}{|c|} \le M_c ,
+
+with :math:`\theta` the factors of ``FluxLimiter`` for the state
+:math:`\tilde\alpha - \Delta t\, \tilde d F^L` and the fluxes
+:math:`\Delta t\, (F^H - F^L)`, and :math:`[m_c, M_c]` the range of
+:math:`\tilde\alpha / |c|` before the step over the cell and its neighbours. The two
+fluxes can come from anything: extrusions with an upwind and a WENO scheme,
+block stencils, the sixth-order product, a centered flux.
+
+.. code-block:: cpp
+
+   const auto limited = LimitedFlux::create(density);          // LimitedFluxOptions: the bounds
+   limited->apply(alpha, low, high, dt, F);                    // on forms
+   // in a graph: X the velocity, a the density, dt a number of a GlobalSpace or a ScalarExpr
+   const Expr step = a - component(dt, 0) * (*d)((*limited)(a, (*upwind)(X, a), (*weno)(X, a), dt));
+
+.. code-block:: python
+
+   limited = dl.LimitedFlux(V)
+   F = limited(alpha, low, high, dt)
+   step = a - dt * d(limited(a, upwind(X, a), weno(X, a), dt))
+
+*What it guarantees.* The step keeps the range wherever the low-order step
+does. With the donor-cell flux of a velocity without divergence that is the
+case as long as no cell loses more than its volume,
+
+.. math::
+
+   \Delta t \sum_{f\ \text{out}} u_f^+ |f| \le |c| ,
+
+the full upwind CFL number, where the interval limiters above need half of it
+(:math:`c = 1`). It holds for forward Euler steps of the given size and their
+convex combinations: in an SSP Runge-Kutta method every stage calls the
+operator with the size of its Euler step. With other steps the result is still a
+conservative blend of the two fluxes. Close to the full CFL number the range
+leaves little room for the accurate flux (on a line at 1 the donor-cell step is a shift, and
+monotone data get no correction at all).
+
+*Which bounds.* ``LimitedFluxOptions`` takes the rules of the mixing ratios:
+``RatioBounds::Local``, ``Relaxed`` and ``SmoothExtrema`` (widened
+by second differences along the axes, a cell by the largest of its axes) and
+``Global``, over ``RatioNeighbourhood::Star`` (default) or ``Block``; ``lower``
+and ``upper`` bound all values and cut the local range. ``low_order_range = true`` adds the
+values after the low-order step to the range, the bounds of Zalesak's paper.
+
+*Flows that compress.* The plain range is not kept there: a density rightly
+grows beyond its neighbours. A cell whose low-order step leaves the range gets
+no flux that moves it further out, which can clip more than wanted.
+``low_order_range`` widens the bounds by what the low-order flux does. The interval limiter with
+the volume carrier (``MixingRatio::volume``) bounds the density relative to the
+transported volume instead.
+
+*Walls.* A cell at a wall has fewer neighbours, and the value of inflow data is
+not one of them: where an inflow brings a new extremum the low-order flux still
+carries it in, without a correction. On dual cells the exterior derivative
+closes the walls; ``apply()`` refuses forms with boundary data.
+
+*Derivatives.* The operator expands into stencil statements, so it compiles with
+the graph around it, and it is differentiable in all four arguments, to
+second order, on the active branch (``Linearization::Piecewise``).
+``Linearization::Approximate`` holds :math:`\theta` fixed: the linearization is
+the blend of those of the two fluxes and its pairing adjoint the blend of their
+adjoints, so a bracket built with it stays antisymmetric. ``blend()`` returns
+:math:`\theta`, one number per face, to use the same face values elsewhere.
+Tests: ``LimitedFlux.*``.

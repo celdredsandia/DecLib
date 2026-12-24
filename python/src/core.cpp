@@ -237,6 +237,10 @@ struct PyFluxLimiter {
     std::shared_ptr<const FluxLimiter> p;
 };
 
+struct PyLimitedFlux {
+    std::shared_ptr<const LimitedFlux> p;
+};
+
 struct PyLie {
     std::shared_ptr<const LieDerivative> p;
     std::shared_ptr<Form> X;
@@ -869,6 +873,23 @@ private:
     bool custom_second_;
 };
 
+RatioBounds ratio_bounds(const std::string& bounds)
+{
+    if (bounds == "local") return RatioBounds::Local;
+    if (bounds == "global") return RatioBounds::Global;
+    if (bounds == "relaxed") return RatioBounds::Relaxed;
+    if (bounds == "smooth") return RatioBounds::SmoothExtrema;
+    throw py::value_error("unknown ratio bounds " + bounds);
+}
+
+RatioNeighbourhood ratio_neighbourhood(const std::string& near)
+{
+    if (near == "axis") return RatioNeighbourhood::Axis;
+    if (near == "star") return RatioNeighbourhood::Star;
+    if (near == "block") return RatioNeighbourhood::Block;
+    throw py::value_error("unknown ratio neighbourhood " + near);
+}
+
 std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real eps, int velocity_order,
                                                       const std::string& sw = "sign", Real width = 0,
                                                       const std::string& bound = "none", Real kappa = 2,
@@ -887,15 +908,8 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     // "<bounds>[/<neighbourhood>]".
     const auto cut = ratio.find('/');
     const std::string bounds = ratio.substr(0, cut), near = cut == std::string::npos ? "axis" : ratio.substr(cut + 1);
-    if (bounds == "local") o.ratio_bounds = RatioBounds::Local;
-    else if (bounds == "global") o.ratio_bounds = RatioBounds::Global;
-    else if (bounds == "relaxed") o.ratio_bounds = RatioBounds::Relaxed;
-    else if (bounds == "smooth") o.ratio_bounds = RatioBounds::SmoothExtrema;
-    else throw py::value_error("unknown ratio bounds " + bounds);
-    if (near == "axis") o.ratio_neighbourhood = RatioNeighbourhood::Axis;
-    else if (near == "star") o.ratio_neighbourhood = RatioNeighbourhood::Star;
-    else if (near == "block") o.ratio_neighbourhood = RatioNeighbourhood::Block;
-    else throw py::value_error("unknown ratio neighbourhood " + near);
+    o.ratio_bounds = ratio_bounds(bounds);
+    o.ratio_neighbourhood = ratio_neighbourhood(near);
     o.ratio_band = band;
     o.ratio_relaxation = relaxation;
     o.weno_epsilon = eps;
@@ -1970,7 +1984,32 @@ PYBIND11_MODULE(_core, m)
                            const std::optional<PyForm>& upper, const PyForm& A, PyForm& theta) {
             L.p->factors(*state.p, lower ? lower->p.get() : nullptr, upper ? upper->p.get() : nullptr, *A.p, *theta.p);
         })
+        .def("factors_node", [](const PyFluxLimiter& L, const PyExpr& state, const std::optional<PyExpr>& lower,
+                                const std::optional<PyExpr>& upper, const PyExpr& A, const std::optional<PyExpr>& largest) {
+            return PyExpr{L.p->factors(state.e, lower ? lower->e : Expr(), upper ? upper->e : Expr(), A.e,
+                                       largest ? largest->e : Expr())};
+        })
         .def("outflow", [](const PyFluxLimiter& L, const PyForm& F, PyForm& out) { L.p->outflow(*F.p, *out.p); });
+    py::class_<PyLimitedFlux>(m, "LimitedFlux")
+        .def(py::init([](const PySpace& density, const std::string& bounds, const std::string& near, double relaxation,
+                         double lower, double upper, bool low_order_range, const std::string& evaluation) {
+            LimitedFluxOptions o;
+            o.bounds = ratio_bounds(bounds);
+            o.neighbourhood = ratio_neighbourhood(near);
+            o.relaxation = relaxation;
+            o.lower = lower;
+            o.upper = upper;
+            o.low_order_range = low_order_range;
+            return PyLimitedFlux{LimitedFlux::create(density.p, o, composed_options(evaluation))};
+        }))
+        .def("node", [](const PyLimitedFlux& L, const PyExpr& alpha, const PyExpr& low, const PyExpr& high,
+                        const PyScalarExpr& dt) { return PyExpr{(*L.p)(alpha.e, low.e, high.e, dt.s)}; })
+        .def("blend_node", [](const PyLimitedFlux& L, const PyExpr& alpha, const PyExpr& low, const PyExpr& high,
+                              const PyScalarExpr& dt) { return PyExpr{L.p->blend(alpha.e, low.e, high.e, dt.s)}; })
+        .def("apply", [](const PyLimitedFlux& L, const PyForm& alpha, const PyForm& low, const PyForm& high, double dt,
+                         PyForm& flux) { L.p->apply(*alpha.p, *low.p, *high.p, dt, *flux.p); })
+        .def("blend", [](const PyLimitedFlux& L, const PyForm& alpha, const PyForm& low, const PyForm& high, double dt,
+                         PyForm& theta) { L.p->blend(*alpha.p, *low.p, *high.p, dt, *theta.p); });
     m.def("apply_essential", [](const PySpace& s, const py::object& A, PyForm& x, PyForm& b) {
         apply_essential(*s.p, as_mat(A), *x.p, *b.p);
     });

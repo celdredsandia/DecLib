@@ -182,7 +182,7 @@ try:
     from declib.pointwise import PointwiseBinaryMap, PointwiseMap
     from declib import stencil
     from declib.stencil import Stencil, StencilOperator, StencilValue, stencil_operator
-    from declib.limiters import Extremum, FaceReconstruction, FaceValue, FluxLimiter, NeighbourExtremum
+    from declib.limiters import Extremum, FaceReconstruction, FaceValue, FluxLimiter, LimitedFlux, NeighbourExtremum
     from declib.solvers import (
         AndersonOptions,
         EigenProblem,
@@ -225,6 +225,7 @@ __all__ = [
     "FaceReconstruction",
     "FaceValue",
     "FluxLimiter",
+    "LimitedFlux",
     "NeighbourExtremum",
     "BilinearOperator",
     "Boundary",
