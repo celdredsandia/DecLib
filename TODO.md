@@ -41,7 +41,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 
 | Category | Now | Next | Later | New | Fix |
 |---|---|---|---|---|---|
-| [1. Code generation](#1-code-generation) | 2 | 1 | 3 | 4 | 2 |
+| [1. Code generation](#1-code-generation) |  | 3 | 5 | 4 | 4 |
 | [2. Performance](#2-performance) |  | 3 | 11 |  | 14 |
 | [3. Hodge stars](#3-hodge-stars) |  | 6 | 16 | 9 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
@@ -54,10 +54,6 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 
 The items marked Now, across the whole file:
 
-- **New**: finish the stencil DSL plan (step 8, its last):
-  [1](#1-code-generation).
-- **Fix**: the operators still evaluated node by node, for the step 8
-  audit: [1](#1-code-generation).
 - **New**: local bounds-preserving limiting, the steps after the first:
   [5](#5-transport-interior-product-lie-derivative-reconstructions).
 - **Fix**: the O(1) inconsistent momentum equation next to walls with
@@ -68,61 +64,15 @@ The items marked Now, across the whole file:
 ## 1. Code generation
 
 The stencil representation and kernel compiler (`src/ir/`,
-`docs/developer/stencil-representation.rst`) run steps 1 to 7 of
-`plans/TODO-stencil-dsl.md`, which records what each step built and
-measured. Its end state (Chris, 2026-12-17): every operator of DecLib++ and
-GEMINA-DEC is written through this machinery, with no hand-written operator
-kernels, and so is fully differentiable; the derivative gaps in
-[7](#7-differentiability) and in the transport and TRiSK sections close by
-lowering those operators (the plan's section F.1).
-
-### Now
-
-- **New: finish the plan.** Step 8, the audit (Chris, 2026-12-22): every
-  existing operator runs its own lowered statements for `apply()`, its
-  transposes, derivatives and assembly (compiled, the host evaluator as
-  the fallback), by family, each measured before its kernels go. d, the
-  diagonal and high-order stars, the cup products, the TRiSK operators and
-  the transport operators do; next are the mass-matrix and collocation
-  stars and the pointwise maps. The hand-written
-  kernels are deleted where the lowering covers them; a
-  lint fails on operator kernels outside `src/ir/` and an allowlist with
-  reasons. The user stencil language (`StencilOperator`) reads natural
-  boundary data, exterior values, tables and sums over the grid; it cannot
-  write data parts yet (the internal statements can). Done when:
-  the steps are merged and the plan is marked finished (it is kept).
-- **Fix: operators still evaluated node by node.** Step 8 lowers these or
-  lists each with its reason:
-  - walls and boundary data: the derivatives of cup products that read or
-    write natural data (dual forms at walls); `with_boundary_values` whose
-    data are an argument or a parameter, and `boundary_values` (forms of
-    the boundary space, which the representation has no fields for); the
-    transposes of natural data whose corners are derived where two walls
-    meet (`natural_data_transpose()`); the SAT forcing of
-    `SkewLieDerivative`; the boundary stars (`BoundaryHodgeStar`); the
-    TRiSK closures (`TriskWallClosure`, `TriskOpenBoundary` nodes: one site
-    per wall, a few reads each);
-  - transport: block stencils at walls (`InteriorKernel`, the one
-    hand-written transport kernel left: a wall class per axis times the
-    cells of the block make too many statements to generate), and with them
-    the Lie derivatives on those grids; the inflow and outflow closures of
-    the Lie derivative on cut cells (one layer of boundary pieces); a
-    density-weighted velocity and the reference of a k-form, k < n (forms
-    `apply()` refreshes); the transposes in the skew form and
-    the adjoint fiber term where the grid has fewer ghost layers than twice
-    the extrusion's reach;
-  - TRiSK: the Jacobians of the adjoint graphs of `TriskQ` and
-    `MassFluxRatio`;
-  - stars: frozen-argument wedges as linear nodes (`fix_left`,
-    `fix_right`); the `Sbp` star and the material star on mapped
-    geometries; the stars' own `apply()`, which still runs their matrices:
-    the collocation kernel chains do not fuse with their neighbours and in
-    3D with walls run 1.2 to 2.6 times slower than the matrices on the host
-    (the default there, `-declib_chains`), so their wall rows must get
-    faster first;
-  - reductions: the derivatives of a maximum or minimum in the form it
-    reads, of a node whose scaled form its scalar also reads, and the
-    composed functionals' own values (scalars, not forms).
+`docs/developer/stencil-representation.rst`) are finished
+(`plans/TODO-stencil-dsl.md`, which records what each step built, measured
+and left): operators are written as statements, from which their action,
+transposes, derivatives and matrices are generated, alone and fused in
+graphs. Three tests keep it so (label `lint`, and the contract checks of
+`tests/operator_contract.hpp`): no hand-written loops outside
+`cmake/host-loop-allowlist.txt`, a contract test for every public operator,
+and a generated kernel behind every operator but the solves and the forms
+on the boundary. The items below are what the audit found left.
 
 ### Next
 
@@ -130,8 +80,48 @@ lowering those operators (the plan's section F.1).
   (`PointFunction`) run on the host only, which keeps GEMINA-DEC's cell and
   face kernels off GPUs.
 
+- **Fix: operators that do not fuse in compiled graphs.** They run
+  generated kernels of their own, one after the other
+  (`ComposedOperator::explain()` names them and why); each costs a pass
+  over the grid and a ghost exchange:
+  - transposes of operators that write natural boundary data: the cup
+    products, `TriskQ` and its derivatives at walls, and
+    `natural_data_transpose()` where two walls meet;
+  - derivatives that read beyond the ghost layers: the kinetic energies and
+    `MassFlux` with the Hollingsworth average, the derivatives of
+    `TriskQ` and `MassFluxRatio` with WENO weights at walls, and the
+    transposes in the skew form and the adjoint fiber term where the grid
+    has fewer ghost layers than twice the extrusion's reach;
+  - `MassFlux` and the kinetic energies with a star that is solved
+    (inverse Galerkin), the tangent of a mass-flux ratio with frozen
+    weights, and derivatives that hold a sum over the grid;
+  - the collocation stars in 3D with walls on the host, where the chain of
+    kernels runs 1.2 to 2.6 times slower than the matrices (the default
+    there, `-declib_chains`): their wall rows must get faster first;
+  - `VelocityGradient` on curved 3D grids with walls, a matrix with rows of
+    hundreds of weights: a kernel of that length takes minutes to compile;
+  - the derivatives of a maximum or minimum in the form it reads, of a node
+    whose scaled form its scalar also reads, and the values of composed
+    functionals (scalars, not forms).
+- **Fix: forms on the boundary in the representation.** Boundary spaces
+  have no fields there, so traces, d and the stars on the boundary, the
+  boundary mean, `with_boundary_values` with an argument as data and the
+  sites of `TriskWallClosure` and `TriskOpenBoundary` run node by node.
+  Done when `explain()` of GEMINA-DEC's curl form with walls shows no
+  node-by-node step but the solves.
+
 ### Later
 
+- **Fix: the operator kernels still written by hand**
+  (`cmake/host-loop-allowlist.txt`, category `kernel`): block, directional
+  and sector stencils next to walls and cut cells (a statement per class of
+  a face times every cell of its block is too large to generate; tables of
+  weights per class would do), the closures of dual-hosted forms at walls,
+  the opt-in matrix-free Galerkin mass matrix, and the penalties, inflow
+  data and boundary sites of `SkewLieDerivative` and the TRiSK closures.
+- **New: data parts in the user stencil language.** `StencilOperator` reads
+  natural boundary data, exterior values, tables and sums over the grid; it
+  cannot write natural data yet (the internal statements can).
 - **New: MLIR and XLA.** The xDSL `stencil` dialect as an exchange format
   or backend, LAPIS as an emitter of Kokkos source, a JAX export as an
   independent oracle for derivatives. Left out of the plan by Chris; its
