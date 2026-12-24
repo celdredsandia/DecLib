@@ -228,16 +228,14 @@ What is lowered
   see `Regions at walls`_.
 
 - :cpp:class:`declib::InteriorProduct` with an
-  :cpp:class:`declib::ExtrusionScheme` on periodic rectilinear axes, with
-  the pencil reconstructions: centered, upwind, the WENO family (JS, Z and
-  Z+ weights at orders 3, 5 and 7, WENO-CU6), TENO of orders 5, 6 and 8,
-  the adaptive-order schemes, the TVD limiters (MC, Koren, Superbee),
-  MP5, PPM, the MP clip and THINC-BVD, with the sign, tanh and algebraic
-  upwind switches and a fixed or domain-mean epsilon, the positivity bound
-  (``FaceBound::Positive``), mixing ratios (:cpp:struct:`declib::MixingRatio`,
-  a stored carrier or the volume form, every ``RatioBounds`` and
-  ``RatioNeighbourhood``) and reference states (:cpp:struct:`declib::ReferenceState`,
-  offset and ratio, centered or supplied face values, one pass or two),
+  :cpp:class:`declib::ExtrusionScheme`, its Jacobians, second derivatives and
+  frozen extrusion node: every reconstruction (centered, upwind, the WENO
+  family, TENO, the adaptive-order schemes, the TVD limiters, MP5, PPM, the
+  MP clip and THINC-BVD, blocks), upwind switch and epsilon, the positivity
+  bound (``FaceBound::Positive``), mixing ratios
+  (:cpp:struct:`declib::MixingRatio`) and reference states
+  (:cpp:struct:`declib::ReferenceState`), at walls and on curvilinear grids,
+  except the block, directional and sector stencils on grids with walls;
   see `Extrusions`_.
 
 - A form scaled by a scalar of forms (``ScalarExpr * Expr``): pairs, inner
@@ -413,8 +411,10 @@ densities and face value are the constant 1, which folds away. On a mapped
 geometry the volume form and the geometric carrier
 (``ExtrusionOptions::geometric_carrier``) of a flux velocity have the
 statements of a rectilinear grid, with the physical cell measures as the
-coefficient field; the other mapped extrusions stay opaque. With a limiter the derivative of a smooth upwind switch
-is left out (``stop_gradient``), as the node leaves it out.
+coefficient field. The other mapped extrusions take the velocity's
+components through the inverse Jacobian at the face and, with
+physical indicators, scale the floor of the epsilon with the physical
+measures, all coefficient fields.
 
 With a reference state the kernel reconstructs the deviation, the form less
 the reference (or less the reference's ratio times the carrier), whose
@@ -428,9 +428,7 @@ them (the offset bound, ``bound_positive_ref``; the ratio reference's clip
 from the balanced base); otherwise a second pass adds the reference's own
 transport, or the face values times the transport of the carrier or of the
 unit density (``InteriorKernel::lower_passes``), all in one statement per
-face. The nodes' derivatives with a reference state are approximate in the
-vector field (and in the form with a bounded ratio reference), so those
-derivative graphs stay node by node; the derivatives in the form compile.
+face.
 
 The domain-mean epsilon of the WENO weights, :math:`\varepsilon\, \overline{(v_q
 - v_p)^2}` over neighbouring pairs of cells, is a reduction (see `Scalings by
@@ -442,16 +440,21 @@ is part of the derivative statements. A fixed epsilon is a constant.
 Generated kernels emit a select as a branch, ``if (c >= 0) { ... } else {
 ... }``, each value computed in the innermost branch that all its uses share,
 so a value that both sides read is computed once before the branch and a
-value of one side only when that side is taken. The gather-form adjoint of
-an extrusion reads up to twice the forward reach: with WENO-Z5 and
-sixth-order velocities, or TENO6, five cells, so on grids with four ghost
-layers the adjoint step stays node by node (``reads_fit``). The gather form
-also recomputes the forward expression at every point that reads a value:
-in 3D with sixth-order velocities (whose product corrections widen the
-stencil across the face) the adjoint in the velocity is over half a million
-nodes, a kernel that takes over ten minutes to compile. A derivative step
-of more than ``ir::max_derivative_nodes`` (150,000) stays the node's own,
-until values are buffered between kernels.
+value of one side only when that side is taken.
+
+The gather form of an extrusion's adjoint recomputes the forward expression
+at every point that reads a value, and reads up to twice the forward reach:
+with WENO-Z5 and sixth-order velocities five cells, one more than the ghost
+layers hold. Two things keep it small. The velocity samples, the face values
+and the limiters' values at the targets of a product correction are
+temporaries of the step (``Step::locals``), so a target that several faces
+share is one expression, buffered or not (see `Generated kernels`_), and the adjoint
+gathers through them level by level (``LocalDerivative::lower()``): the
+covector is gathered onto the faces' temporaries, those onto the targets',
+those onto the cells. And where the reads still go beyond the ghost layers
+(``ir::reads_fit()``), or an expression passes ``ir::max_derivative_nodes``
+(150,000 operations), the step stores its partial derivatives first
+(``Step::stored``), whose ghost exchange replaces the longer reach.
 
 Block stencils (``ExtrusionStencil::Block``, ``Directional`` and
 ``Sector``) lower on periodic axes, where the shifts of their blocks are
@@ -502,15 +505,21 @@ coefficients come from :math:`s`, :math:`\omega` and the carrier
 face bound's blend and clip on pencils and blocks (the clip reads the
 correction of the side velocities and the face values of :math:`\omega`),
 a mixing ratio's weights, ratio interval and clips with the carrier as the
-node's fifth input. Its transposes in :math:`w` and in :math:`\beta` are
-the gather-form adjoints of the value in that input. Kept the node's own
-(too large to compile until values are buffered): the transposes of
-weighted blocks, the adjoints of a mixing ratio's value in :math:`s`,
-:math:`\omega` and :math:`\rho`, and the derivatives of the transposes
-of limiters at the faces (``NaryOperator::lowers_derivative()``). On
-periodic grids the node reads and writes no exterior values, so its
-derivatives lower like the interior product's; the layout identity and
-the diagonal of the pairing adjoint's signs lower too.
+node's fifth input.
+
+The interior product, its Jacobians, the frozen extrusion node, its two
+transposes and all their first and second derivatives come from one
+expression (``src/operators/extrusion_statements.hpp``),
+
+.. math::
+
+   \Psi(y, w, \beta; s, \omega, \rho) = \langle y, E(s, \omega; w, \beta; \rho) \rangle :
+
+each is the gradient of :math:`\Psi`, or of a derivative of :math:`\Psi`
+along given directions, in one of the slots, written by the general rules
+of `Derivatives`_. ``InteriorProduct::statements()`` says whether the
+product has this expression; its operators then run their own compiled
+statements (see `Operators run by their statements`_).
 
 Operators whose action is a graph of other nodes lower as that graph
 inlined into one step (``ir::lower_subgraph()``): every node of the graph
@@ -575,14 +584,30 @@ points the rank owns (``guard_owned``), and the copies of each cell are
 summed over the ranks afterwards (``fold_exterior``), as the kernel's
 transposes do with their scattered terms.
 
-Still opaque: mapped and irregular grids, forms hosted on the dual complex
-at walls (cut cells), block stencils, the frozen extrusion node, mixing
-ratios, reference states and the Lie derivatives at walls, and TENO with
-an adaptive cutoff. MP5 and PPM read the epsilon only in their WENO5
-fallback next to walls and irregular cells, so on periodic axes of regular
-cells their nodes' derivatives are piecewise and their derivative graphs
-compile too; at walls their values compile and their derivatives, which
-hold that epsilon fixed, stay the node's.
+Irregular grids and forms hosted on the dual complex, whose cells the walls
+cut, have more such facts: a cut cell's weights, a cell of other width and
+the measures that go with them. The classes then keep every distinct set of
+them apart (faces of equal facts share one), and the kernel's code
+runs at each representative face on a grid made of its facts
+(``InteriorKernel::wall_axes()``). The product corrections multiply the
+branches: along each axis the targets of a face have classes of their own, so
+the values at the targets are temporaries whose statements branch on the
+target's class only, which keeps a 3D wall face at tens of thousands of
+operations instead of hundreds of thousands.
+
+A branch away from the walls reads as far as the scheme, one at a wall only
+what is there. ``reads_fit()`` sees the union, which can pass the ghost
+layers where no branch does at a rank's edge; the statements are then marked
+(``ir::clamped_at_walls()``, a guard ``guard_clamped`` without a condition):
+the loads below it clamp their index to the local array, and the value of a
+clamped load is never used.
+
+One family keeps its hand-written kernel: block, directional and sector
+stencils on grids with walls or cut cells. Every class of a face has a
+least-squares fit of its own, over up to hundreds of cells, and the classes
+multiply over the axes, so the statement would be the size of the tables the
+kernel looks up. :cpp:class:`declib::InteriorProduct` runs the kernel there,
+with the derivatives listed in :doc:`../user-guide/differentiation`.
 
 Regions at walls
 ----------------
@@ -1396,7 +1421,9 @@ Adjoints in gather form
    partials of a statement recompute every temporary it reads: TriskQ's
    WENO5 edge values about ten times per point, where chained they are
    taken once per edge (PV flux adjoint 38 to 7 evaluations, tangent 12 to
-   3 at 128 x 128).
+   3 at 128 x 128). Temporaries that read other temporaries (an extrusion's
+   face values read those at the targets) add a gather per level, from the
+   last level to the first.
 
 For :math:`\Delta u + u^3 + e^u u` with :math:`\Delta = \star^{-1} d \star d`
 on 0-forms of a periodic 2D grid, the adjoint operator lowers to::

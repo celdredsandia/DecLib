@@ -3490,8 +3490,8 @@ public:
                 if (values[k].region.kind != ir::Region::Kind::Owned) return false;
                 if (k < lv.size() && lv[k] >= 0) values[k].value = lv[k];
             }
-            // The adjoint of each temporary at a point, by its stratum and component (expanded: a temporary's
-            // partials read the inputs only).
+            // The adjoint of each temporary at a point, by its stratum and component (in terms of the
+            // temporaries).
             std::map<int, std::map<Key, ir::Ref>> bar;
             const auto cotangent = [&](int u) {
                 return [&p, at = bar[u]](const ir::Statement& t, const ir::Offset& m) {
@@ -3504,9 +3504,8 @@ public:
                 const auto add = [&](const std::vector<ir::Statement>& part) {
                     for (const auto& t : part) {
                         if (t.region.kind != ir::Region::Kind::Owned) return false;
-                        const ir::Ref e = expanded(t.value);
                         ir::Ref& acc = at.try_emplace({t.stratum, t.component}, -1).first->second;
-                        acc = acc < 0 ? e : p.add(acc, e);
+                        acc = acc < 0 ? t.value : p.add(acc, t.value);
                     }
                     return true;
                 };

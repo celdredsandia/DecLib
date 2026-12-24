@@ -1,5 +1,7 @@
 #include "operators/own_statements.hpp"
 
+#include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -70,6 +72,7 @@ std::vector<const Form*> filled(const ir::Program& p, const std::vector<const Fo
 struct OwnStatements::Run {
     std::shared_ptr<const ir::CompiledProgram> kernels; // null: the host evaluator runs `host`
     std::optional<ir::Program> host;
+    std::map<int, std::unique_ptr<Form>> zeros; // by node: arguments given as null that the kernel opens
 };
 
 OwnStatements::OwnStatements() = default;
@@ -91,7 +94,15 @@ void OwnStatements::run(const Key& k, const MakeProgram& program, const std::vec
         // By node: the arguments, the operator.
         std::vector<Form*> own(x.size() + 1, nullptr);
         own.back() = &y;
-        r->kernels->run_group(0, x, own);
+        std::vector<const Form*> in = x;
+        for (const auto& [f, reach] : r->kernels->plan.groups.front().reads) {
+            const ir::Field& fd = r->kernels->program.field(f);
+            if (fd.role != ir::Role::Argument || in.at(static_cast<std::size_t>(fd.node))) continue;
+            auto& zero = r->zeros[fd.node];
+            if (!zero) zero = std::make_unique<Form>(fd.space->zeros());
+            in[static_cast<std::size_t>(fd.node)] = zero.get();
+        }
+        r->kernels->run_group(0, in, own);
         return;
     }
     std::vector<std::unique_ptr<Form>> zeros;

@@ -250,7 +250,7 @@ TEST(FrozenExtrusion, Qualities)
     for (const char* spec : {"teno:5:eps=1e-6", "limited:mc"}) EXPECT_EQ(quality(spec, 1), Q::Piecewise) << spec;
     // An epsilon scaled by the domain mean: the chain rule through it (n-forms; see DomainMeanEpsilonChainRule).
     EXPECT_EQ(quality("weno5", 1), Q::Exact);
-    // A smooth switch: the exact derivative in the side, on every stencil; second derivatives in every pair.
+    // A smooth switch: the exact derivative in the side; second derivatives in every pair.
     ExtrusionScheme::Options so;
     so.reconstruction = Reconstruction::Upwind;
     so.upwind_switch = UpwindSwitch::Tanh;
@@ -261,9 +261,13 @@ TEST(FrozenExtrusion, Qualities)
     EXPECT_TRUE(smooth->has_second_derivative(3, 0));
     EXPECT_TRUE(smooth->has_second_derivative(0, 0));
     EXPECT_TRUE(smooth->has_second_derivative(0, 1));
+    // On blocks where they have statements (away from walls).
+    const auto P = setups(2)[4];
     so.stencil = ExtrusionStencil::Block;
-    EXPECT_EQ(InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(so))->frozen_extrusion()->differentiability(0),
+    EXPECT_EQ(InteriorProduct::create(P.XS, P.V, ExtrusionScheme::create(so))->frozen_extrusion()->differentiability(0),
               Q::Exact);
+    EXPECT_EQ(InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(so))->frozen_extrusion()->differentiability(0),
+              Q::Approximate);
     // Second order: every pair, with the second derivative of the weights in (omega, omega).
     const auto up = InteriorProduct::create(S.XS, S.V, scheme("upwind"))->frozen_extrusion();
     for (int s = 0; s < 4; ++s)
@@ -285,14 +289,16 @@ TEST(FrozenExtrusion, Qualities)
     EXPECT_EQ(bounded->differentiability(1), Q::Piecewise);
     for (int s = 0; s < 4; ++s)
         for (int t = 0; t < 4; ++t) EXPECT_TRUE(bounded->has_second_derivative(s, t)) << s << t;
-    // With a smooth switch too, on pencils and on blocks (the limiter's node, with four inputs).
+    // With a smooth switch too, on pencils and on blocks away from walls (the limiter's node, with four inputs).
     bo.upwind_switch = UpwindSwitch::Tanh;
     bo.switch_width = 0.3;
     EXPECT_EQ(InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(bo))->frozen_extrusion()->differentiability(0),
               Q::Piecewise);
     bo.stencil = ExtrusionStencil::Block;
-    EXPECT_EQ(InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(bo))->frozen_extrusion()->differentiability(0),
+    EXPECT_EQ(InteriorProduct::create(P.XS, P.V, ExtrusionScheme::create(bo))->frozen_extrusion()->differentiability(0),
               Q::Piecewise);
+    EXPECT_EQ(InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(bo))->frozen_extrusion()->differentiability(0),
+              Q::Approximate);
     bo.upwind_switch = UpwindSwitch::Sign;
     const auto block = InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(bo))->frozen_extrusion();
     EXPECT_EQ(block->num_inputs(), 4);

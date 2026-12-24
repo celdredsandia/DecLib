@@ -98,7 +98,7 @@ TEST(InteriorProduct, MatchesTheWrittenOutReconstructions)
     namespace sd = stag::detail;
     for (int n = 1; n <= 2; ++n)
         for (bool periodic : {true, false}) {
-            const auto M = test::make_manifold(n, 14, periodic, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 4);
+            const auto M = test::make_manifold(n, 14, periodic, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 4);
             const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(n, Orientation::Twisted);
             const Form X = test::random_form(XS), alpha = test::random_form(V);
             const Form vol = V->from_function([](std::span<const Real>, std::span<Scalar> o) { o[0] = 1; },
