@@ -65,8 +65,8 @@ TEST(DensityVelocityNode, ValuesAndExactDerivatives)
                                                            PETSC_COMM_WORLD, 3, layout);
                         const auto FS = M->space(n - 1, Orientation::Twisted);
                         const auto RS = M->space(n, Orientation::Twisted);
-                        // Exterior values and the fourth order on open grids need a density on whole cells.
-                        if (!periodic && RS->cells().complex != Complex::Primal && (ext || order == 4)) continue;
+                        // The fourth order on open grids needs a density on whole cells.
+                        if (!periodic && RS->cells().complex != Complex::Primal && order == 4) continue;
                         const std::string what = std::to_string(n) + "D " + test::mapping_name(mapping) + " " +
                                                  (periodic ? "periodic" : "bounded " + test::layout_label(layout)) +
                                                  " order " + std::to_string(order) +
@@ -141,12 +141,12 @@ TEST(DensityVelocityNode, ExactForPolynomialDensities)
                     o[0] = poly(x[static_cast<std::size_t>(a)]);
                 };
                 const auto along = [&](bool divided) {
-                    return test::flux_of([&, divided](std::span<const Real> x, Real* v) {
+                    return test::vector_of([&, divided](std::span<const Real> x, Real* v) {
                         for (int c = 0; c < n; ++c)
                             v[c] = c != a ? 0 : divided ? 1 / poly(x[static_cast<std::size_t>(a)]) : 1;
                     }, n);
                 };
-                const int N = n == 3 ? 6 : 8;
+                const int N = n == 1 ? 12 : n == 3 ? 6 : 8;
                 const auto M = test::make_manifold(n, N, false, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 3);
                 const auto FS = M->space(n - 1, Orientation::Twisted);
                 const auto RS = M->space(n, Orientation::Twisted);
@@ -181,7 +181,9 @@ TEST(DensityVelocityNode, ExactForPolynomialDensities)
                     for (int j = l.g0[1]; j < l.g0[1] + l.gn[1]; ++j)
                         for (int i = l.g0[0]; i < l.g0[0] + l.gn[0]; ++i) {
                             const int at[3] = {i, j, k};
-                            if (at[a] < -1 || at[a] > N + 1) continue;
+                            bool outside = at[a] < 0 || at[a] > N;
+                            for (int c = 0; c < n; ++c) outside = outside || (c != a && (at[c] < 0 || at[c] >= N));
+                            if (!outside || at[a] < -1 || at[a] > N + 1) continue;
                             const int q = l.index(i, j, k, slot);
                             err = std::max(err, std::abs(got[q] - ref[q]));
                             diff = std::max(diff, std::abs(got[q] - host[q]));
