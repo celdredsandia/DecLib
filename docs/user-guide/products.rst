@@ -5382,8 +5382,14 @@ the full upwind CFL number, where the interval limiters above need half of it
 convex combinations: in an SSP Runge-Kutta method every stage calls the
 operator with the size of its Euler step. With other steps the result is still a
 conservative blend of the two fluxes. Close to the full CFL number the range
-leaves little room for the accurate flux (on a line at 1 the donor-cell step is a shift, and
-monotone data get no correction at all).
+leaves little room for the accurate flux (on a line at 1 the donor-cell step is a
+shift, and monotone data get no correction at all).
+
+On a mapped grid an upwind extrusion takes the densities of the reference grid,
+whose step does not keep the range of :math:`\tilde\alpha / |c|`. Build
+:math:`F^L` there from the donor cells, ``FaceValue`` of
+:math:`\tilde\alpha / |c|` times the volume flux of the velocity; the accurate
+flux can be any.
 
 *Which bounds.* ``LimitedFluxOptions`` takes the rules of the mixing ratios:
 ``RatioBounds::Local``, ``Relaxed`` and ``SmoothExtrema`` (widened

@@ -221,7 +221,9 @@ struct LimitedFluxOptions {
  * without divergence that is so up to the full Courant number, where the volume that leaves a cell
  * during the step is at most \f$|c|\f$; the bounds of ExtrusionOptions::mixing_ratio need a smaller
  * step. A cell whose low-order update lies outside a bound, as in a flow that compresses it, gets
- * no flux that moves it further out.
+ * no flux that moves it further out. On a mapped grid take \f$F^L\f$ from FaceValue of
+ * \f$\alpha / |c|\f$, times the volume flux: an upwind extrusion reads the densities of the reference
+ * grid there.
  *
  * The bounds hold for a forward Euler step of the given size and for convex combinations of such
  * steps: in each stage of a strong stability preserving Runge-Kutta method, pass the step of the
