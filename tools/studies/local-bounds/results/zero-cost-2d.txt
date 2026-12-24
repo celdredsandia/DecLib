@@ -1,0 +1,5 @@
+# cost, 2D periodic, N = 256 (65536 cells), best of repeated runs; ratio to the first apply
+recon                              apply[ms]  ratio   picard[ms]   ratio   exact[ms]    ratio  
+weno:5:z:eps=1e-40/zero            2.991      1.00    117.199      39.19   65.097       21.77  
+weno:5:z:eps=1e-40/zero/mono       4.678      1.56    109.337      36.56   -            -      
+weno:5:z:eps=1e-40/zero/peaks      4.455      1.49    164.161      54.89   -            -      

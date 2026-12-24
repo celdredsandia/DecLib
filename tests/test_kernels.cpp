@@ -1939,7 +1939,8 @@ TEST(Kernels, WallExtrusionsRunGeneratedKernels)
                 if (R->derivative_quality(1) != DerivativeQuality::Exact &&
                     R->derivative_quality(1) != DerivativeQuality::Piecewise)
                     continue;
-                if (c.o.bound != FaceBound::None) continue; // no derivative in the data (the clip reads owned values)
+                // No derivative in the data where the clip of the product correction reads owned values.
+                if (c.o.bound != FaceBound::None && twisted) continue;
                 const Form w = test::random_form(I->range());
                 const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
                     {C->tangent_operator({}, Linearization::Piecewise), R->tangent_operator({}, Linearization::Piecewise)},
@@ -3191,5 +3192,95 @@ TEST(Kernels, GroupsOpenTheFieldsOnlyTemporariesRead)
         EXPECT_GT(b0.norm_max(), 0);
         EXPECT_LT(test::diff_max(a0, b0), 1e-11 * b0.norm_max()) << n << "D";
         EXPECT_LT(test::diff_max(a1, b1), 1e-11 * b1.norm_max()) << n << "D";
+    }
+}
+
+TEST(Kernels, BoundedZeroFormsRunGeneratedKernels)
+{
+    // f - dt L_X f with the bounds of a 0-form as generated kernels: the values, the tangent and adjoint operators
+    // against the node's derivatives of the active branch and the generated assembly of the Jacobian; on pencils and
+    // blocks and on a mapped grid. At walls i_X of a 1-form with exterior values, in the point and
+    // in the direction.
+    struct Case {
+        std::string name;
+        ExtrusionOptions o;
+        enum { Box, Mapped, Walls } grid = Box;
+    };
+    std::vector<Case> cases;
+    {
+        ExtrusionOptions w;
+        w.reconstruction = Reconstruction::WENO;
+        w.recon.order = 5;
+        w.recon.weights = WenoWeights::Z;
+        w.recon.epsilon_scale = EpsilonScale::Fixed;
+        w.velocity_order = 4;
+        w.bound = FaceBound::Monotone;
+        w.ratio_relaxation = 0.3; // the widened bounds clip too
+        cases.push_back({"weno-z5 monotone", w});
+        w.bound = FaceBound::SmoothExtrema;
+        cases.push_back({"weno-z5 smooth extrema", w});
+        cases.push_back({"weno-z5 smooth extrema, mapped", w, Case::Mapped});
+        cases.push_back({"weno-z5 smooth extrema, walls", w, Case::Walls});
+        w.stencil = ExtrusionStencil::Block;
+        cases.push_back({"block weno-z5 smooth extrema", w});
+    }
+    namespace mp = test::mapped;
+    const mp::Perturbed P{2, Real(0.1)};
+    const PetscInt N = 12;
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.name);
+        const bool walls = c.grid == Case::Walls;
+        const auto M = c.grid == Case::Mapped ? mp::analytic_manifold(2, {true, true, true}, [&](auto& o) {
+            o.map = P.map();
+            o.jacobian = P.jacobian();
+        }, {N, N, N}, GridMapping::straight_on_primal(), 6)
+                                              : test::make_box_manifold(2, {N, N, N}, {1.0, 0.7, 1.3}, {!walls, true, true},
+                                                                        GridMapping::straight_on_primal(), 6);
+        const auto XS = M->space(1, Orientation::Twisted), V = M->space(0, Orientation::Straight);
+        const Form X = argument_form(XS, 0.4);
+        const Real Ly = c.grid == Case::Mapped ? 1.0 : 0.7;
+        Form f = test::from_components(V, [Ly](std::span<const Real> x, std::span<Scalar> v) {
+            v[0] = 0.3 * std::sin(2 * test::pi * (x[0] + 0.03)) + 0.2 * std::sin(2 * test::pi * x[1] / Ly);
+        });
+        f.axpy(c.o.bound == FaceBound::Monotone ? 0.3 : 0.002, test::random_form(V));
+        const auto E1 = M->space(1, Orientation::Straight), S = walls ? E1 : V;
+        const auto outside = [&](Form& a1, Real phase) {
+            a1.set_exterior_values([phase](std::span<const Real> x, std::span<Scalar> v) {
+                for (std::size_t q = 0; q < v.size(); ++q) v[q] = std::sin(7 * x[0] + 4 * x[1] + phase + Real(q));
+            }, test::components_kind(*E1));
+        };
+        if (walls) {
+            f = (*ExteriorDerivative::create(V))(f);
+            outside(f, 0.7);
+        }
+        const auto L = LieDerivative::create(X, V, ExtrusionScheme::create(c.o));
+        const auto I = InteriorProduct::create(XS, E1, ExtrusionScheme::create(c.o));
+        const Expr a = Expr::argument(S, "f");
+        const std::vector<Expr> ys{walls ? (*I)(Expr::constant(X.copy(), "X"), a) : a - 0.01 * (*L)(a)};
+        const auto C = compiled(ys, {a}, "bounded 0-form"), R = per_node(ys, {a}, "bounded 0-form");
+        const ir::Program pc = ir::lower(*C, false);
+        EXPECT_EQ(pc.opaque_steps(), 0) << C->explain();
+        expect_same(C, R, {&f}, static_cast<int>(pc.steps().size()), c.name);
+        EXPECT_EQ(R->derivative_quality(1), DerivativeQuality::Piecewise);
+        Form df = test::random_form(S);
+        const Form w = test::random_form(V);
+        if (walls) outside(df, 0.2);
+        const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
+            {C->tangent_operator({}, Linearization::Piecewise), R->tangent_operator({}, Linearization::Piecewise)},
+            {C->adjoint_operator({}, Linearization::Piecewise), R->adjoint_operator({}, Linearization::Piecewise)}};
+        for (std::size_t i = 0; i < pairs.size(); ++i) {
+            const auto& [Cd, Rd] = pairs[i];
+            const ir::Program pd = ir::lower(*Cd, false);
+            const std::string wd = c.name + (i ? ", adjoint" : ", tangent");
+            EXPECT_EQ(pd.opaque_steps(), 0) << wd << "\n" << Cd->explain();
+            expect_same(Cd, Rd, {&f, i ? &w : &df}, static_cast<int>(pd.steps().size()), wd);
+        }
+        const long before = ir::generated_assemblies();
+        Mat A = C->jacobian(f, Linearization::Piecewise)->assemble(MATAIJ);
+        EXPECT_EQ(ir::generated_assemblies() - before, 1) << "Jacobian";
+        Mat B = R->jacobian(f, Linearization::Piecewise)->assemble(MATAIJ);
+        expect_same_matrix(A, B, c.name + ", Jacobian");
+        MatDestroy(&A);
+        MatDestroy(&B);
     }
 }

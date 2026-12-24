@@ -3,7 +3,8 @@
 Study of the local bounds of transported densities and ratios
 (`MixingRatio`, `RatioBounds`, `RatioNeighbourhood`). Driver:
 `tests/extrusion_study.cpp` (`build/tests/declib_extrusion_study`, one rank,
-Release build). Script: `run_extrema.sh`, results in `results/`. Spec tokens:
+Release build). Scripts: `run_extrema.sh` (sections 1 and 2) and
+`run_zero_forms.sh` (section 3), results in `results/`. Spec tokens:
 `vol` is the volume form as the carrier (no global bounds unless `01` gives
 `[0, 1]`), `axis`, `star`, `cube` the neighbourhood, and `local` (the
 default), `global`, `relaxed`, `smooth` the bounds.
@@ -170,3 +171,108 @@ each side where the reconstruction reads two or fewer (stencil width 3).
 that has smooth extrema and fronts; `Local` where the strict local minimum
 and maximum principle must hold in every step; `Global` where only the
 invariant domain matters and small ripples inside it do not.
+
+## 3. The bounds of 0-forms
+
+A 0-form `f` is transported by `L_X f = i_X d f`: the reconstruction acts on
+the 1-form `d f`, and there is no density to bound. The bounds
+(`FaceBound::Monotone`, token `mono`, and `FaceBound::SmoothExtrema`, token
+`peaks`) limit the slope of `f` that an axis takes at a vertex to the
+interval between 0 and `kappa` times the slope of the upwind edge. Then
+`dt L_X f` moves `f` towards its upwind neighbour and not past it while
+`kappa dt sum_b |u^b| / h_b <= 1`. All runs have `kappa = bound_kappa = 2`.
+The token `zero` puts a straight 0-form in the 1D and cost runs.
+
+### 3.1 A widening for smooth extrema
+
+`Monotone` clips smooth extrema: at the vertex nearest a peak the upwind
+slope and the slope of the high-order scheme can have opposite signs. The
+question was what to add to the interval that restores the order and keeps
+the limiter where it is needed. In offline trials, a widening by first
+differences of the edge slopes restored the order and removed nearly all of
+the limiter in 2D; second differences of the edge slopes (the measure
+`SmoothExtrema` of section 2 applied to `d f`) did not restore the order,
+since the slope changes sign at first order in `h` there.
+
+What works is the steady curvature of section 2 applied to `f` itself, that
+is to the first differences `d_k` of the four edge slopes around the vertex:
+the interval is widened on both sides by `kappa w` with
+
+    w = r min(s, max(0, 2 d_min - d_max) + max(0, d_min - 2 d_max))
+
+with `s` the smaller of the largest rise and the largest fall among the four
+slopes (zero on monotone data) and `r` = `ratio_relaxation`. The bracket is
+positive only where the three `d_k` share a sign and lie within a factor of
+two of each other.
+
+### 3.2 Results
+
+Smooth data (`zero-smooth-1d.txt`, `zero-smooth-2d.txt`; L1 / max error and
+the rates from the last refinement):
+
+| | 1D, 320 cells | rates | 2D, 80 x 80 | rates |
+|---|---|---|---|---|
+| no bound | 5.65e-10 / 1.01e-9 | 5.0 / 5.0 | 6.84e-7 / 2.07e-6 | 5.0 / 5.0 |
+| `Monotone` | 4.29e-5 / 1.13e-3 | 2.4 / 1.6 | 1.46e-3 / 2.08e-2 | 2.3 / 1.4 |
+| `SmoothExtrema` | 5.65e-10 / 1.01e-9 | 5.0 / 5.0 | 6.84e-7 / 2.07e-6 | 5.0 / 5.0 |
+
+`SmoothExtrema` has the errors of the unlimited scheme from 20 cells per
+wavelength on, to all printed digits.
+
+Shapes (`zero-rotation.txt`, `zero-deform.txt`, 100 x 100 cells, CFL 0.3;
+`zero-jiangshu-*.txt`, 200 cells, CFL 0.4). `excursion` is that of a vertex
+and its four neighbours:
+
+| | Rotation L1 | min | max | excursion | Deformation L1 | min | max | l_o | excursion |
+|---|---|---|---|---|---|---|---|---|---|
+| no bound | 0.2644 | -8.1e-3 | 1.004 | 1.4e-2 | 0.2838 | -7.3e-3 | 1.008 | 3.3e-5 | 4.6e-2 |
+| `Monotone` | 0.3580 | 0 | 0.951 | 1e-18 | 0.3758 | 0 | 0.953 | 0 | 3e-18 |
+| `SmoothExtrema` | 0.3096 | 0 | 0.962 | 1.2e-2 | 0.3351 | 0 | 0.957 | 0 | 2.6e-2 |
+
+| | 1 period L1 | overshoot | undershoot | 10 periods L1 | overshoot | undershoot |
+|---|---|---|---|---|---|---|
+| no bound | 0.0353 | 1.9e-2 | 1.8e-2 | 0.0616 | 3.1e-2 | 2.5e-2 |
+| `Monotone` | 0.0509 | none | none | 0.1015 | none | none |
+| `SmoothExtrema` | 0.0374 | none | none | 0.0765 | none | none |
+
+- `Monotone` keeps every vertex in the range of itself and its neighbours in
+  every stage, to rounding. It costs 32 to 65% of the L1 error.
+- `SmoothExtrema` recovers part of that (17 and 18% above the unlimited
+  error in 2D, 6 and 24% in 1D) and leaves `[0, 1]` in none of these runs.
+  It is no strict bound: one stage can leave the strict range by 0.01 to 0.03
+  at extrema that look resolved over five vertices.
+- Block stencils (`zero-deform-blocks.txt`, 64 x 64): undershoot `6.3e-2`
+  without a bound, none with `Monotone`, `7e-7` with `SmoothExtrema`.
+- A 0-form has larger errors than a density of the same shapes, with and
+  without a bound (0.264 against 0.177 for the rotation): its advective form
+  reconstructs a derivative of data with jumps. Carrying `f` as a mixing
+  ratio (section 2) is the more accurate choice where a density is at hand.
+
+**The factor** (`zero-smooth-relaxation.txt`). For a parabola the interval
+has to reach a slope of half the second difference, so `ratio_relaxation`
+must be at least `1 / (2 kappa)`, that is 0.25. Measured: at 0.2 the order is
+lost, at 0.26 it is there from 80 cells on, at 0.5 and 1 from the coarsest
+grid. The default 0.5 stays.
+
+**Cost** (`zero-cost-2d.txt`, `zero-cost-3d.txt`; WENO5-Z with a fixed
+epsilon, compiled kernels, one core, milliseconds per application):
+
+| | 2D, 256^2 | 3D, 48^3 |
+|---|---|---|
+| no bound | 3.0 | 7.8 |
+| `Monotone` | 4.7 | 8.2 |
+| `SmoothExtrema` | 4.5 | 11.5 |
+
+Both cost at most 1.6 times the unlimited scheme, and neither reads more
+points than WENO5 does.
+
+**Walls.** The bound holds next to a wall too, with the inflow data among the
+neighbours and the cut cells in the time step, with one exception on the dual
+grid. If the normal velocity changes sign between a wall and the first
+vertex inside, the edge cut by an outflow wall is an upwind edge, and its
+value on the wall is extrapolated from inside: the result can leave the range
+there, as it does for the plain upwind scheme.
+
+**Recommendation.** `SmoothExtrema` for a 0-form with smooth extrema and
+fronts; `Monotone` where the strict local minimum and maximum principle must
+hold in every step.

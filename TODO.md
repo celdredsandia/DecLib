@@ -45,7 +45,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | [2. Performance](#2-performance) |  | 3 | 12 |  | 15 |
 | [3. Hodge stars](#3-hodge-stars) |  | 6 | 16 | 9 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
-| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 8 | 16 | 11 | 14 |
+| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 8 | 18 | 12 | 15 |
 | [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) | 1 | 6 | 8 | 4 | 11 |
 | [7. Differentiability](#7-differentiability) |  | 6 | 4 | 2 | 8 |
 | [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
@@ -111,8 +111,9 @@ lowering those operators (the plan's section F.1).
     irregular axes, and the derivatives of MP5 and PPM (their WENO5
     fallback holds the domain-mean epsilon fixed); the WENO-Z5 adjoint in
     the density at walls with three ghost layers;
-  - transport elsewhere: mapped geometries, except physical densities
-    moved by a flux (`MixingRatio::volume()`, `geometric_carrier`);
+  - transport elsewhere: mapped geometries, except a flux velocity on
+    periodic grids and physical densities moved by a flux
+    (`MixingRatio::volume()`, `geometric_carrier`);
     adaptive TENO cutoffs; in the frozen extrusion
     node, the transposes of weighted blocks, the adjoints of a mixing
     ratio in its nonlinear inputs and the derivatives of the limiters'
@@ -391,10 +392,11 @@ WENO5 measures fifth order for every degree in
   (`plans/TODO-local-bounds-limiting.md`, decided on 2026-12-23; its steps
   run on Chris's go). In: local bounds of plain densities
   (`MixingRatio::volume()`), wider neighbourhoods (`RatioNeighbourhood`),
-  bounds that keep smooth extrema (`RatioBounds::SmoothExtrema`), and
+  bounds that keep smooth extrema (`RatioBounds::SmoothExtrema`), the local
+  bounds of 0-forms (`FaceBound::Monotone` and `SmoothExtrema`), and
   `FluxLimiter` (Zalesak) for a density moved by given face fluxes
   inside a time step, with `FaceValue` and `NeighbourExtremum`. Left:
-  0-forms, the differentiable blend of the flux limiter, cut cells and the
+  the differentiable blend of the flux limiter, cut cells and the
   TRiSK operators. Every operator is written in the stencil representation
   and differentiable (Chris, 2026-12-23).
 
@@ -478,6 +480,18 @@ WENO5 measures fifth order for every degree in
   total density whose deviation is reconstructed (a lake at rest over
   topography). Done when: it keeps the bounds and the rest state, with the
   derivatives of the active branch.
+- **New: a wider neighbourhood for the bounds of 0-forms.** The bound of
+  `FaceBound::Monotone` works axis by axis and admits only the upwind
+  neighbour of each, which costs a third of the L1 error of WENO5 on shapes
+  in 2D. A limiter of the whole of `i_X df` at a vertex could use the range
+  of all its neighbours, as `RatioNeighbourhood` does for densities. Done
+  when: it is measured against `SmoothExtrema`.
+- **Fix: bounded 0-forms on the dual complex next to an outflow wall.** Where
+  the normal velocity changes sign between the wall and the first vertex
+  inside, the edge cut by the wall is upwind and its value on the wall is
+  extrapolated from inside (quadratic), so `f` can leave its range, with the
+  face bounds and with plain upwind. Done when: the trace is limited to the
+  range of the values it reads where that edge is upwind.
 - **Fix: the upwind reconstruction above velocity order 2 with a limiter.**
   No limiter runs for it and its fourth-order product correction is not
   clipped, so `FaceBound` and `MixingRatio` do not bound it there (they do
@@ -615,9 +629,8 @@ items below close as the stencil DSL lowers the operators
   differentiated exactly.
 - **Fix: data parts kept out of transport derivatives.** Exterior values on
   block stencils, with mixing ratios, reference states and face bounds
-  (these refuse an exact derivative in data that depend on a leaf); in the
-  cut-cell interior derivative of k < n forms and the adjoint interior
-  product; in the second derivatives of the interior product in pairs with
+  above degree 1 (these refuse an exact derivative in data that depend on a
+  leaf); in the adjoint interior product; in the second derivatives of the interior product in pairs with
   the vector field; and in the lowering of linearizations to the frozen
   extrusion node.
 - **Fix: the derivative of a domain-mean epsilon** where its chain rule

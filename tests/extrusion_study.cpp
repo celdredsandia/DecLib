@@ -58,17 +58,19 @@
 //   straight 0-form, L_X f = i_X d f) or "oneform" (a straight 1-form, the
 //   Lie advection i_X d a + d i_X a of the smooth hump times dx + 0.5 dy).
 //   A spec may end in "/<token>..." with the tokens block, directional, sector (the
-//   extrusion stencil), pos (FaceBound::Positive), mr (the mixing ratio,
-//   form ratio, bounds [0, 1]), vol (MixingRatio::volume(), densities, without
+//   extrusion stencil), pos, mono, peaks (FaceBound::Positive, Monotone,
+//   SmoothExtrema; the last two bound the "scalar" form), mr (the mixing
+//   ratio, form ratio, bounds [0, 1]), vol (MixingRatio::volume(), densities, without
 //   global bounds), 01 (global bounds [0, 1], after vol), local, global, relaxed, smooth
 //   (RatioBounds), axis, star, cube (RatioNeighbourhood), r=<x>
-//   (ratio_relaxation), u4, u6 (the velocity order) and ref, phys
+//   (ratio_relaxation), zero (jiangshu, smooth and cost: transport a
+//   straight 0-form, L_X f = i_X d f, in place of the density), u4, u6 (the velocity order) and ref, phys
 //   (IndicatorSpace::Reference or Physical). Reports L1,
 //   L2, Linf errors relative to the norms of the initial data, the minimum
-//   and the maximum (of q for the ratio form) and, for "density" in the
-//   deformational flow, l_r, l_u, l_o; for density and ratio the largest
-//   excursion of a cell in one Euler stage beyond the range of itself and its
-//   four neighbours before the stage. With a profile prefix, writes
+//   and the maximum (of q for the ratio form) and, for "density" and
+//   "scalar" in the deformational flow, l_r, l_u, l_o; for all but "oneform"
+//   the largest excursion of a cell or vertex in one Euler stage beyond the
+//   range of itself and its four neighbours before the stage. With a profile prefix, writes
 //   "<profile>-<spec>.txt" (x, y, final value) for the density, ratio and
 //   scalar forms.
 //
@@ -267,6 +269,7 @@ struct Spec2 {
     ExtrusionScheme::Options o;
     bool mr = false;                                 // the carrier of the ratio form
     bool volume = false;                             // MixingRatio::volume()
+    bool zero = false; // transport a straight 0-form in place of the density
     Real lower = -std::numeric_limits<Real>::infinity(), upper = std::numeric_limits<Real>::infinity();
 };
 
@@ -287,12 +290,15 @@ Spec2 parse2(const std::string& spec)
         else if (t == "directional") r.o.stencil = ExtrusionStencil::Directional;
         else if (t == "sector") r.o.stencil = ExtrusionStencil::Sector;
         else if (t == "pos") r.o.bound = FaceBound::Positive;
+        else if (t == "mono") r.o.bound = FaceBound::Monotone;
+        else if (t == "peaks") r.o.bound = FaceBound::SmoothExtrema;
         else if (t == "mr") {
             r.mr = true;
             r.lower = 0;
             r.upper = 1;
         }
         else if (t == "vol") r.volume = true;
+        else if (t == "zero") r.zero = true;
         else if (t == "01") {
             r.lower = 0;
             r.upper = 1;
@@ -330,15 +336,17 @@ void jiangshu(const std::vector<std::string>& specs, PetscInt N, int periods, Re
         const Setup S = setup(N, s->stencil_width() + 1);
         LieOptions lo;
         if (sp.volume) lo.mixing_ratio = MixingRatio::volume(sp.lower, sp.upper);
-        const auto L = LieDerivative::create(S.X, S.V, s, lo);
-        const Form a0 = S.V->from_function(shifted(jiang_shu), {16});
-        Form a = a0.copy(), r = S.V->zeros();
+        const SpacePtr V = sp.zero ? S.V->manifold().space(0, Orientation::Straight) : S.V;
+        const Real w = sp.zero ? 1 : 1 / h; // values of the density, or of the 0-form
+        const auto L = LieDerivative::create(S.X, V, s, lo);
+        const Form a0 = V->from_function(shifted(jiang_shu), {16});
+        Form a = a0.copy(), r = V->zeros();
         auto stage = [&](Form& y, const Form& x) { // y = x - dt L(x)
             L->apply(x, r);
             y = x.copy();
             y.axpy(-dt, r);
         };
-        Form a1 = S.V->zeros(), a2 = S.V->zeros(), t = S.V->zeros();
+        Form a1 = V->zeros(), a2 = V->zeros(), t = V->zeros();
         for (int n = 0; n < steps; ++n) {
             stage(a1, a);
             stage(t, a1);
@@ -351,13 +359,13 @@ void jiangshu(const std::vector<std::string>& specs, PetscInt N, int periods, Re
         Real l1 = 0, linf = 0, mx = -1e300, mn = 1e300, tv = 0, tv0 = 0;
         const std::size_t n = v.size();
         for (std::size_t j = 0; j < n; ++j) {
-            const Real u = v[j] / h, u0 = v0[j] / h;
+            const Real u = v[j] * w, u0 = v0[j] * w;
             l1 += h * std::abs(u - u0) / domain_length;
             linf = std::max(linf, std::abs(u - u0));
             mx = std::max(mx, u);
             mn = std::min(mn, u);
-            tv += std::abs(v[(j + 1) % n] - v[j]) / h;
-            tv0 += std::abs(v0[(j + 1) % n] - v0[j]) / h;
+            tv += std::abs(v[(j + 1) % n] - v[j]) * w;
+            tv0 += std::abs(v0[(j + 1) % n] - v0[j]) * w;
         }
         PetscPrintf(PETSC_COMM_WORLD, "%-16s %-10.3e %-10.3e %-10.3e %-10.3e %-10.3e\n", spec.c_str(), l1, linf, mx - 1,
                     -mn, tv - tv0);
@@ -367,7 +375,7 @@ void jiangshu(const std::vector<std::string>& specs, PetscInt N, int periods, Re
                 if (c == ':' || c == '/') c = '-';
             std::ofstream f(profile + "-" + tag + ".txt");
             f << "# x final initial\n";
-            for (std::size_t j = 0; j < n; ++j) f << -1 + (Real(j) + 0.5) * h << " " << v[j] / h << " " << v0[j] / h << "\n";
+            for (std::size_t j = 0; j < n; ++j) f << -1 + (Real(j) + 0.5) * h << " " << v[j] * w << " " << v0[j] * w << "\n";
         }
     }
 }
@@ -617,7 +625,7 @@ void transport2d(const std::string& kase, const std::string& form, const std::ve
     const bool density = form == "density", ratio = form == "ratio", scalar = form == "scalar",
                oneform = form == "oneform";
     if (!(density || ratio || scalar || oneform)) throw std::invalid_argument("unknown form " + form);
-    const bool mix = density && !flow.rotation;
+    const bool mix = (density || scalar) && !flow.rotation;
     const Real h = Real(1) / Real(N);
     const Real T = flow.period();
     const int steps = int(std::ceil(T * flow.umax() / (cfl * h) - 1e-9));
@@ -626,7 +634,7 @@ void transport2d(const std::string& kase, const std::string& form, const std::ve
                 kase.c_str(), form.c_str(), int(N), dt * flow.umax() / h, steps, "recon", "L1", "L2", "Linf", "min",
                 "max");
     if (mix) PetscPrintf(PETSC_COMM_WORLD, " %-10s %-10s %-10s", "l_r", "l_u", "l_o");
-    if (density || ratio) PetscPrintf(PETSC_COMM_WORLD, " %-10s", "excursion");
+    if (!oneform) PetscPrintf(PETSC_COMM_WORLD, " %-10s", "excursion");
     PetscPrintf(PETSC_COMM_WORLD, "\n");
     const GridMapping mapping = density || ratio ? GridMapping::twisted_on_primal() : GridMapping::straight_on_primal();
     const int k = density || ratio ? 2 : scalar ? 0 : 1;
@@ -710,7 +718,8 @@ void transport2d(const std::string& kase, const std::string& form, const std::ve
                 VecCopy(x[i].global_vec(), y[i].global_vec());
                 y[i].axpy(-dt, r);
             }
-            if (density) excursion = std::max(excursion, beyond_star(values(x[0]), values(y[0]), int(N), 1 / (h * h)));
+            if (density || scalar)
+                excursion = std::max(excursion, beyond_star(values(x[0]), values(y[0]), int(N), density ? 1 / (h * h) : 1));
             if (ratio)
                 excursion = std::max(excursion, beyond_star(quotient(values(x[0]), values(x[1])),
                                                             quotient(values(y[0]), values(y[1])), int(N), 1));
@@ -759,7 +768,7 @@ void transport2d(const std::string& kase, const std::string& form, const std::ve
             const auto l = mixing(b1, b2);
             PetscPrintf(PETSC_COMM_WORLD, " %-10.3e %-10.3e %-10.3e", l[0], l[1], l[2]);
         }
-        if (density || ratio) PetscPrintf(PETSC_COMM_WORLD, " %-10.3e", excursion);
+        if (!oneform) PetscPrintf(PETSC_COMM_WORLD, " %-10.3e", excursion);
         PetscPrintf(PETSC_COMM_WORLD, "\n");
         if (!profile.empty() && !oneform) {
             std::string tag = spec;
@@ -793,7 +802,8 @@ void smooth(const std::vector<std::string>& specs, PetscInt N0, int dim, int lev
             const Real dt = Real(1) / steps;
             const auto M = test::make_box_manifold(dim, {N, dim > 1 ? N : 1, 1}, {1, 1, 1}, {true, true, true},
                                                    GridMapping::twisted_on_primal(), s->stencil_width() + 1);
-            const SpacePtr XS = M->space(dim - 1, Orientation::Twisted), V = M->space(dim, Orientation::Twisted);
+            const SpacePtr XS = M->space(dim - 1, Orientation::Twisted),
+                           V = sp.zero ? M->space(0, Orientation::Straight) : M->space(dim, Orientation::Twisted);
             const Form X = XS->from_vector_field(
                 [dim](std::span<const Real>, std::span<Scalar> v) { for (int a = 0; a < dim; ++a) v[a] = 1; },
                 FieldKind::NMinusOneForm);
@@ -818,10 +828,10 @@ void smooth(const std::vector<std::string>& specs, PetscInt N0, int dim, int lev
                 a.scale(Real(1) / 3).axpy(Real(2) / 3, stage(t));
             }
             const std::vector<Real> v = values(a), v0 = values(a0);
-            const Real w = Real(1) / std::pow(h, dim);
+            const Real cell = std::pow(h, dim), w = sp.zero ? 1 : 1 / cell;
             Real l1 = 0, li = 0;
             for (std::size_t j = 0; j < v.size(); ++j) {
-                l1 += std::abs(v[j] - v0[j]);
+                l1 += cell * w * std::abs(v[j] - v0[j]);
                 li = std::max(li, w * std::abs(v[j] - v0[j]));
             }
             PetscPrintf(PETSC_COMM_WORLD, "%-28s %-6d %-10.3e %-6.2f %-10.3e %-6.2f\n", spec.c_str(), int(N), l1,
@@ -1166,7 +1176,8 @@ void cost(const std::vector<std::string>& specs, PetscInt N, int dim)
         const auto s = ExtrusionScheme::create(sp.o);
         const auto M = test::make_box_manifold(dim, {N, N, dim == 3 ? N : 1}, {1, 1, 1}, {true, true, true},
                                                GridMapping::twisted_on_primal(), s->stencil_width() + 1);
-        const SpacePtr XS = M->space(dim - 1, Orientation::Twisted), V = M->space(dim, Orientation::Twisted);
+        const SpacePtr XS = M->space(dim - 1, Orientation::Twisted),
+                       V = sp.zero ? M->space(0, Orientation::Straight) : M->space(dim, Orientation::Twisted);
         const Form X = XS->from_vector_field(
             [dim](std::span<const Real> x, std::span<Scalar> v) {
                 for (int i = 0; i < dim; ++i) v[i] = 1 + 0.5 * std::sin(2 * test::pi * x[(i + 1) % dim]);
