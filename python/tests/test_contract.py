@@ -111,6 +111,17 @@ def test_trisk_operators(mapping, boundary):
             check_linear(dl.TriskW(T1, w, open=[dl.BoundaryRegion.all()]))
             q = random_form(M.space(0, dl.Orientation.TWISTED), 7)
             check_linear(dl.TriskQ(T1, weights=w, open=[dl.BoundaryRegion.all()]).fix_left(q))
+    if mapping == dl.GridMapping.straight_on_primal():
+        check_linear(dl.TriskHalfCellFlux(T2))
+        P = dl.TriskHalfCellFlux.correction(T1)
+        check_linear(P)
+        # P^+ W P does no work.
+        F = random_form(T1, 8)
+        y = P.pairing_adjoint()(dl.TriskW(T1)(P(F)))
+        assert abs(dl.TopologicalPairing(S1)(y, F)) < 1e-12
+    else:
+        with pytest.raises(TypeError):
+            dl.TriskHalfCellFlux(T2)
     u, y, h = random_form(S1, 4), random_form(T1, 5), random_form(T2, 6)
     terms = [(0.5, None), (0.25, dl.TriskW(T1) @ dl.HodgeStar(S1))]
     for p in dl.PhiScheme:

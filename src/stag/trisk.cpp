@@ -234,6 +234,41 @@ TriskCoo trisk_scheme_phi_coo(const FormSpace& t2, const FormSpace& edges, const
     }
 }
 
+TriskCoo trisk_half_cell_coo(const FormSpace& t2, const FormSpace& t1)
+{
+    const char* who = "TriskHalfCellFlux";
+    require_scalar(t1, who);
+    const TriskGrid g(t1, false, who);
+    if (!g.mapping2())
+        throw TypeError(std::string(who) + ": needs GridMapping::straight_on_primal(); the twisted cells of "
+                                           "twisted_on_primal() are not cut by the boundary");
+    const stag::detail::GlobalIndex ri(t1.dm()), ci(t2.dm());
+    TriskCoo out;
+    for (unsigned A = 1; A <= 2; ++A) {
+        const int a = A == 1u ? 0 : 1;
+        const auto box = stag::detail::owned_cells(t1.dm(), A);
+        for (int j = box.lo[1]; j < box.hi[1]; ++j)
+            for (int i = box.lo[0]; i < box.hi[0]; ++i) {
+                const Cell e{A, i, j};
+                for (const Cell& v : edge_vertices(e)) {
+                    const int x = a == 0 ? v.i : v.j;
+                    const bool cut = !g.periodic(a) && (x == 0 || x == g.N(a));
+                    Real w = 0;
+                    if (cut) {
+                        const TwistedCell t = twisted_cell(g, v);
+                        for (int k = 0; k < 4; ++k)
+                            if (g.present(t.spokes[k]) && g.same(t.spokes[k], e)) w = t.dt[k];
+                        if (w == 0) throw Error(std::string(who) + ": edge not found (internal error)");
+                    }
+                    out.ri.push_back(global(ri, g, e));
+                    out.ci.push_back(global(ci, g, v));
+                    out.v.push_back(w);
+                }
+            }
+    }
+    return out;
+}
+
 TriskCoo trisk_cross_average_coo(const FormSpace& s1)
 {
     require_scalar(s1, "Hollingsworth");
@@ -307,33 +342,45 @@ std::vector<TriskSlotEntry> trisk_w_slot_entries(const FormSpace& t1, const Form
     if (!g.mapping2() || !open.any()) return out;
     // The outward spoke of a vertex on face (axis, side) (spokes: +x, +y, -x, -y).
     const auto outward_spoke = [](int axis, int side) { return axis == 0 ? (side == 1 ? 0 : 2) : (side == 1 ? 1 : 3); };
-    // The entry of wall edge a (spoke ka of the twisted cell t of vertex v)
-    // in the slot of spoke b.
-    const auto entry = [&](const Cell& a, const TwistedCell& t, int ka, int b, int axis, int side) {
-        int corner = -1, inc = 0;
-        if (ka == (b + 1) % 4) {
-            corner = (b + 1) % 4;
-            inc = t.ds[corner][0];
-        } else if (ka == (b + 3) % 4) {
-            corner = (b + 2) % 4;
-            inc = t.ds[corner][1];
-        } else {
-            throw Error("TriskW: wall edge is not next to the outward spoke (internal error)");
+    // The entries of the slot of spoke b of the twisted cell t (the vertex
+    // t.cell on open face (axis, side)): the wall edges next to b, one per
+    // inner cell between them. At a corner of the box the one inner cell has
+    // the wall edges of both faces around it, and they share its weight
+    // equally: any share keeps PV compatibility there, and this one makes W of
+    // a uniform flow across the open face exact on both.
+    const auto entries_of_slot = [&](const TwistedCell& t, int b, int axis, int side, const auto& take) {
+        const bool corner = !g.present(t.spokes[(b + 1) % 4]) || !g.present(t.spokes[(b + 3) % 4]);
+        for (int d : {1, 3}) {
+            const int ka = (b + d) % 4; // the wall edge of the face
+            if (!g.present(t.spokes[ka])) continue;
+            const int c = d == 1 ? ka : (b + 2) % 4; // the inner cell between ka and the spoke opposite to b
+            if (!g.present(t.corners[c])) throw Error("TriskW: wall edge without an inner cell (internal error)");
+            const Real r = r_weight(g, t, c);
+            const auto add = [&](int k, Real share) {
+                TriskSlotEntry e;
+                e.row = t.spokes[k];
+                e.face_edge = t.spokes[ka];
+                e.slot = t.spokes[b];
+                e.vertex = t.cell;
+                e.axis = axis;
+                e.side = side;
+                e.outward = t.dt[b];
+                e.inc = t.ds[c][k == c ? 0 : 1];
+                if (e.inc == 0) throw Error("TriskW: wall edge without an inner cell (internal error)");
+                e.r = share * r;
+                e.v = e.outward * e.r / e.inc;
+                if (take(e)) out.push_back(e);
+            };
+            add(ka, corner ? 0.5 : 1);
+            if (corner) add((b + 2) % 4, 0.5);
         }
-        if (!g.present(t.corners[corner]) || inc == 0)
-            throw Error("TriskW: wall edge without an inner cell (internal error)");
-        const Real r = r_weight(g, t, corner);
-        TriskSlotEntry e;
-        e.row = a;
-        e.slot = t.spokes[b];
-        e.vertex = t.cell;
-        e.axis = axis;
-        e.side = side;
-        e.outward = t.dt[b];
-        e.inc = inc;
-        e.r = r;
-        e.v = t.dt[b] * r / inc;
-        out.push_back(e);
+    };
+    const auto slots_of_vertex = [&](const Cell& v, const auto& take) {
+        const TwistedCell t = twisted_cell(g, v);
+        for (int axis = 0; axis < 2; ++axis)
+            for (int side = 0; side < 2; ++side)
+                if (open.face(axis, side) && (axis == 0 ? v.i : v.j) == (side == 1 ? g.N(axis) : 0))
+                    entries_of_slot(t, outward_spoke(axis, side), axis, side, take);
     };
     if (!by_vertex) {
         for (unsigned A = 1; A <= 2; ++A) {
@@ -341,18 +388,9 @@ std::vector<TriskSlotEntry> trisk_w_slot_entries(const FormSpace& t1, const Form
             for (int j = box.lo[1]; j < box.hi[1]; ++j)
                 for (int i = box.lo[0]; i < box.hi[0]; ++i) {
                     const Cell a{A, i, j};
-                    if (!open.edge(g, a)) continue;
-                    const int axis = A == 1u ? 1 : 0;
-                    const int side = (A == 1u ? j : i) == 0 ? 0 : 1;
-                    const int b = outward_spoke(axis, side);
-                    for (const Cell& v : edge_vertices(a)) {
-                        const TwistedCell t = twisted_cell(g, v);
-                        int ka = -1;
-                        for (int k = 0; k < 4; ++k)
-                            if (g.same(t.spokes[k], a)) ka = k;
-                        if (ka < 0) throw Error("TriskW: spoke not found (internal error)");
-                        entry(a, t, ka, b, axis, side);
-                    }
+                    if (!g.wall_edge(a)) continue;
+                    for (const Cell& v : edge_vertices(a))
+                        slots_of_vertex(v, [&](const TriskSlotEntry& e) { return g.same(e.row, a); });
                 }
         }
         return out;
@@ -360,18 +398,8 @@ std::vector<TriskSlotEntry> trisk_w_slot_entries(const FormSpace& t1, const Form
     // By owned boundary vertex: every slot of the vertex with all its rows.
     const auto box = stag::detail::owned_cells(t1.dm(), 0u);
     for (int j = box.lo[1]; j < box.hi[1]; ++j)
-        for (int i = box.lo[0]; i < box.hi[0]; ++i) {
-            const Cell v{0u, i, j};
-            const TwistedCell t = twisted_cell(g, v);
-            for (int axis = 0; axis < 2; ++axis)
-                for (int side = 0; side < 2; ++side) {
-                    if (!open.face(axis, side)) continue;
-                    if ((axis == 0 ? i : j) != (side == 1 ? g.N(axis) : 0)) continue;
-                    const int b = outward_spoke(axis, side);
-                    for (int ka : {(b + 1) % 4, (b + 3) % 4})
-                        if (g.present(t.spokes[ka])) entry(t.spokes[ka], t, ka, b, axis, side);
-                }
-        }
+        for (int i = box.lo[0]; i < box.hi[0]; ++i)
+            slots_of_vertex(Cell{0u, i, j}, [](const TriskSlotEntry&) { return true; });
     return out;
 }
 

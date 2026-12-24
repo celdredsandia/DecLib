@@ -209,13 +209,13 @@ public:
         build_entries(g);
         // straight_on_primal with open faces: the boundary flux slots, read
         // from the natural data of F with the boundary data of q at the
-        // row's wall-edge midpoint as the coefficient.
+        // midpoint of the open wall edge as the coefficient.
         const auto slots = trisk_w_slot_entries(*t1_, *s1_, opt_.weights == TriskWeights::Metric, opt_.open);
         const auto lift = trisk_slot_lift(*t1_, *s1_, slots);
         srow_ = lift.row;
         scol_ = lift.col;
         sw_ = lift.w;
-        for (const TriskSlotEntry& e : slots) sqb_.push_back(q_local(boundary_cell(g, e.row)));
+        for (const TriskSlotEntry& e : slots) sqb_.push_back(q_local(boundary_cell(g, e.face_edge)));
         slots_ = trisk_has_slots(*t1_, opt_.open);
         reads_q_data_ = find_q_data_reads();
     }

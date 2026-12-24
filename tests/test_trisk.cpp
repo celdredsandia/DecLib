@@ -203,6 +203,58 @@ TEST(TriskW, CombinatorialWeightsAreTheWhitneyProductWithOne)
         }
 }
 
+TEST(TriskHalfCellFlux, CorrectsUniformFlowAlongWalls)
+{
+    // W of a uniform flow along a wall is right in every row but those of the
+    // edges normal to the wall that leave its half cells: they get half.
+    // P^+ W P is right there too (straight_on_primal).
+    const auto M = test::make_box_manifold(2, {8, 8, 1}, {1.6, 1, 1}, {false, true, true},
+                                           GridMapping::straight_on_primal(), 1);
+    const auto T1 = M->space(1, Orientation::Twisted);
+    const auto S1 = M->space(1, Orientation::Straight);
+    const Form F = T1->from_function([](auto, auto v) { v[0] = 0, v[1] = 0.7; }, FieldKind::NMinusOneForm);
+    const Form want = S1->from_function([](auto, auto v) { v[0] = -0.7, v[1] = 0; }, FieldKind::OneForm);
+    const auto W = TriskW::create(T1);
+    const OpPtr P = TriskHalfCellFlux::correction(T1);
+    EXPECT_NEAR(test::diff_max((*W)(F), want), 0.5 * 0.7 * 0.2, 1e-14);
+    EXPECT_LT(test::diff_max((*P)(F), F), 1e-15); // no divergence
+    EXPECT_LT(test::diff_max((*P->pairing_adjoint())((*W)((*P)(F))), want), 1e-14);
+}
+
+TEST(TriskHalfCellFlux, KeepsTheIdentitiesOfW)
+{
+    const GridMapping m = GridMapping::straight_on_primal();
+    for (const auto& c : cases(m))
+        for (TriskWeights w : all_weights) {
+            const std::string what = c.label + " " + weights_name(w);
+            const auto T1 = c.M->space(1, Orientation::Twisted);
+            const auto T2 = c.M->space(2, Orientation::Twisted);
+            const auto W = TriskW::create(T1, w);
+            const OpPtr P = TriskHalfCellFlux::correction(T1), Pt = P->pairing_adjoint();
+            const auto dS = ExteriorDerivative::create(W->range());
+            const Form F = test::random_form(T1), G = test::random_form(T1);
+            const Form PF = (*P)(F), y = (*W)(PF);
+            // Antisymmetric, and the adjoint adds a gradient: the vorticity tendency is that of W P F.
+            const Real a = pair((*Pt)(y), G), b = pair((*Pt)((*W)((*P)(G))), F);
+            EXPECT_NEAR(a, -b, 1e-12 * (1 + std::abs(a))) << what;
+            EXPECT_LT(test::diff_max((*dS)((*Pt)(y)), (*dS)(y)), 1e-12) << what;
+            // P adds one outflow per axis across which a cell is cut.
+            const auto dT = ExteriorDerivative::create(T1);
+            const Form D = (*dT)(F);
+            if (c.periodic) {
+                EXPECT_LT(test::diff_max(PF, F), 1e-15) << what;
+                continue;
+            }
+            EXPECT_GT(test::diff_max(PF, F), 1e-3) << what;
+            // Mass is not made: the sum of the outflows stays zero without flux data.
+            EXPECT_NEAR(vsum((*dT)(PF)), 0, 1e-12) << what;
+            // A flux without outflow from the boundary cells is not changed (the curl of a stream function).
+            const Form psi = test::random_form(c.M->space(0, Orientation::Twisted));
+            const Form curl = (*ExteriorDerivative::create(psi.space_ptr()))(psi);
+            EXPECT_LT(test::diff_max((*P)(curl), curl), 1e-12) << what;
+        }
+}
+
 TEST(TriskPhi, IntegratesToThePairing)
 {
     for (const auto& m : mappings)
@@ -340,6 +392,12 @@ TEST(Trisk, Validation)
     const auto M = test::make_manifold(2, 4, true, m);
     EXPECT_THROW((void)TriskR::create(M->space(2, Orientation::Straight)), TypeError);
     EXPECT_THROW((void)TriskW::create(M->space(1, Orientation::Straight)), TypeError);
+    EXPECT_THROW((void)TriskHalfCellFlux::create(M->space(2, Orientation::Straight)), TypeError);
+    EXPECT_THROW((void)TriskHalfCellFlux::create(M->space(1, Orientation::Twisted)), TypeError);
+    EXPECT_THROW((void)TriskHalfCellFlux::correction(M->space(2, Orientation::Twisted)), TypeError);
+    // Under twisted_on_primal() no twisted cell is cut.
+    const auto M1 = test::make_box_manifold(2, {8, 8, 1}, {1, 1, 1}, {false, false, true}, GridMapping::twisted_on_primal(), 1);
+    EXPECT_THROW((void)TriskHalfCellFlux::create(M1->space(2, Orientation::Twisted)), TypeError);
     EXPECT_THROW((void)TriskPhi::create(M->space(1, Orientation::Twisted)), TypeError);
     EXPECT_THROW((void)MassFlux::create(M->space(FormType{1, Orientation::Straight, Bundle::trivial(2)})), TypeError);
     // A Hodge star between the wrong spaces.

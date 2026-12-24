@@ -3056,6 +3056,42 @@ class TriskW(LinearOperator):
         self._impl = _core.TriskW(domain._impl, weights.value, [r._impl for r in self.open])
 
 
+class TriskHalfCellFlux(LinearOperator):
+    """The outflow of the half twisted cells at a boundary, through the edge that leaves them inward.
+
+    Mirror of :cpp:class:`declib::TriskHalfCellFlux`, for
+    ``GridMapping.straight_on_primal``: ``N``, twisted 2-forms to twisted
+    1-forms. ``W`` and ``Q`` give the edge normal to a boundary that leaves a
+    half cell half of what a uniform flow along the boundary needs.
+    ``P† Q P`` with ``P = 1 + N d`` (:meth:`correction`) is exact for that
+    flow, does no work and has the vorticity balance of ``Q``; ``P F = F``
+    where the boundary cells have no divergence. A uniform ``q`` stays
+    uniform but for the cells next to the boundary in a flow that converges
+    there.
+
+    Parameters
+    ----------
+    domain : FormSpace
+        Scalar twisted 2-forms on a 2D structured grid with
+        ``GridMapping.straight_on_primal``.
+    """
+
+    def __init__(self, domain: FormSpace):
+        self.domain = domain
+        self.range = domain.manifold.space(1, Orientation.TWISTED)
+        self._impl = _core.TriskHalfCellFlux(domain._impl)
+
+    @staticmethod
+    def correction(fluxes: FormSpace) -> LinearOperator:
+        """``P = 1 + N d`` on the twisted 1-forms ``fluxes``; ``pairing_adjoint()`` gives ``P†``.
+
+        Mirror of :cpp:func:`declib::TriskHalfCellFlux::correction`. ``d``
+        reads the slot fluxes of open faces (natural data); the result has
+        no natural data.
+        """
+        return _Wrapped(fluxes, fluxes, _core.TriskHalfCellFlux_correction(fluxes._impl))
+
+
 class TriskPhi(BilinearOperator):
     """The TRiSK kinetic energy product of a straight and a twisted 1-form, a twisted 2-form.
 
@@ -3691,6 +3727,20 @@ class TriskOpenBoundary:
 
         return Expr._make(self._impl.radiation_flux_node(B._impl, q._impl, F._impl, gravity, depth),
                           self.flux_space, (self,) + B._refs + q._refs + F._refs)
+
+    def slot_flux_node(self, F, *face_fluxes):
+        """``F`` with the slot fluxes of one flux per open face, a node of expression graphs.
+
+        Mirror of :cpp:func:`declib::TriskOpenBoundary::slot_flux_node`. The slot of a boundary vertex in
+        the ``k``-th open face (in the order of the axes, low before high) takes all of what the natural
+        data of ``face_fluxes[k]`` carry out of the cell of that vertex. Use it for data that come from
+        boundary forms, whose cells bend around the corners of the box. Linear.
+        """
+        from declib.composed import Expr
+
+        x = (F,) + face_fluxes
+        return Expr._make(self._impl.slot_flux_node([e._impl for e in x]), self.flux_space,
+                          (self,) + tuple(r for e in x for r in e._refs))
 
 
 class Functional:

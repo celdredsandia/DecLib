@@ -792,7 +792,10 @@ them through the slot columns
 
 on the wall edges :math:`e` of :math:`f` at :math:`v`, with :math:`c(e)`
 the cell next to :math:`e`: the unique local weights that keep PV
-compatibility with the slot fluxes. The interior weights do not change.
+compatibility with the slot fluxes. At a corner of the box that cell has two
+wall edges at :math:`v`, one of them in the other face, and each takes half
+of the weight, which makes W of a uniform flow through :math:`f` exact on
+both. The interior weights do not change.
 The slot columns act on natural data, so they are part of the action (an
 affine lift) and not of assembled matrices. In Q the slot column of row
 :math:`e` takes the boundary data :math:`q_e` of :math:`\tilde q` at the
@@ -824,11 +827,11 @@ flux of the previous stage, or a first ``set_radiation_flux`` with
 outflow data); any data keep the balance laws exact. In the study a Kelvin
 wave leaving a channel leaves :math:`8 \cdot 10^{-5}` of its energy behind
 at 32 cells per unit length, and an obliquely incident hump reflects
-:math:`2 \cdot 10^{-3}`. These local weights are first order at the open
-faces for a steady geostrophic flow, and next to any wall the
-``straight_on_primal`` momentum equation is O(1) inconsistent for a depth
-gradient normal to the wall (see ``TODO.md``); ``twisted_on_primal`` is
-the more accurate choice for open boundaries. The tests in
+:math:`2 \cdot 10^{-3}`. A flow along an open face or a wall needs the
+correction of the half cells below. Boundary data that come as boundary forms
+go through ``slot_flux_node()``: the cells of a boundary space bend around
+the corners of the box, and ``set_boundary_values`` spreads their values over
+both faces, a closed wall included. The tests in
 ``tests/test_trisk_open.cpp`` (``TriskOpenStraight``) check PV
 compatibility of W with the slot fluxes, the three budgets, :math:`\tilde
 q = 1` and the radiation identity on the same grids.
@@ -856,6 +859,57 @@ q = 1` and the radiation identity on the same grids.
    ob.set_radiation_flux(B, q, g, H, F)
    ht = -dT1(F)
    ut = -(Q(q, F) + d0(B))
+
+**Half cells at boundaries with** ``straight_on_primal``. The boundary runs
+through the points where :math:`\tilde h` lives and cuts their dual cells in
+half. Two things make the momentum equation inconsistent there, by
+:math:`fU/4` to :math:`fU/2` at every resolution in a steady geostrophic
+flow :math:`U` along the boundary:
+
+- :math:`\tilde h/|\tilde c|` as the mean over a half cell sits a quarter
+  cell inside, but the difference :math:`dB` reads it as the value on the
+  boundary. Take it as that value: set :math:`\tilde h_v = |\tilde c|\,
+  h(x_v)` in the boundary cells (initial data, exterior states, errors).
+  The mass balance is second order for these values as well.
+- W and Q give the edge that leaves a half cell inward only half of the
+  Coriolis term, because the other half cell is missing. No other weights on
+  this stencil are PV compatible, antisymmetric and exact for steady flows.
+
+:cpp:class:`declib::TriskHalfCellFlux` cures the second one with a map of
+the fluxes, :math:`P = 1 + N d`, which passes the outflow of each boundary
+cell on through the edge that leaves it inward. With
+:math:`P^\dagger Q P` in place of Q
+
+- the energy is exact, for every :math:`\tilde q`;
+- :math:`P^\dagger` adds a gradient, so the vorticity and the circulation of
+  the walls have the balances of Q;
+- a uniform flow along the boundary is exact, corners included, and
+  :math:`P\tilde F = \tilde F` in every flow without divergence in the
+  boundary cells, so steady flows stay steady;
+- the price is PV compatibility in the straight cells next to the boundary,
+  where a uniform :math:`\tilde q` changes in proportion to the
+  divergence of the boundary cells.
+
+In the shallow water studies of GEMINA steady flows along walls and open
+boundaries become second order, with errors 10 to 60 times smaller at 64
+cells. A Kelvin wave, whose flow converges at the wall, keeps order 1.5 in the
+velocity, with an error 1.5 times larger.
+
+.. code-block:: cpp
+
+   auto P = TriskHalfCellFlux::correction(T1);
+   auto Pt = P->pairing_adjoint();                     // straight 1-forms
+   Form ut = (*Pt)((*Q)(q, (*P)(F)));                  // closed walls; then + dB, times -1
+
+.. code-block:: python
+
+   P = dl.TriskHalfCellFlux.correction(T1)
+   ut = -(P.pairing_adjoint()(Q(q, P(F))) + d0(B))
+
+With open faces :math:`P` reads the slot fluxes of :math:`\tilde F` in
+:math:`d`, and its result needs them again before Q reads it:
+``slot_flux_node()`` puts them on. The boundary Bernoulli value then has the
+term :math:`N^\dagger Q P\tilde F` at :math:`v`.
 
 **The closures as graph nodes.** Each closure function that writes natural
 data has a node form for composed operators, so a model whose tendency
@@ -886,6 +940,9 @@ reads take derivatives in those data too.
    * - ``TriskOpenBoundary::radiation_flux_node(g, H)``
      - :math:`B`, :math:`\tilde q`, :math:`\tilde F`
      - :math:`\tilde F` with the radiation slot fluxes
+   * - ``TriskOpenBoundary::slot_flux_node()``
+     - :math:`\tilde F` and one flux per open face
+     - :math:`\tilde F` with the slot fluxes of each face, all of what its flux takes out at a corner
 
 The circulation tendency node takes the velocity tendency
 :math:`u_t = -(Q\tilde F + dB)` as its first input and puts
@@ -913,6 +970,7 @@ outside cells).
    ut = closure.circulation_tendency_node(-(d0(Br) + eQF), Br, eq, eF, ein)
    qd = ob.open_pv_node(eF, ein, eq)
    Fr = ob.radiation_flux_node(eB, qd, eF, g, H)
+   Fs = ob.slot_flux_node(P(Fr), Fr)              # one open face
 
 **The shallow water equations.**
 :download:`examples/trisk_shallow_water.cpp <../../examples/trisk_shallow_water.cpp>`

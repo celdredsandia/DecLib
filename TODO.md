@@ -60,8 +60,6 @@ The items marked Now, across the whole file:
   audit: [1](#1-code-generation).
 - **New**: local bounds-preserving limiting, the steps after the first:
   [5](#5-transport-interior-product-lie-derivative-reconstructions).
-- **Fix**: the O(1) inconsistent momentum equation next to walls with
-  `straight_on_primal`: [6](#6-trisk-operators-and-wedge-products).
 
 ---
 
@@ -539,19 +537,15 @@ R, W, Phi, the kinetic energies (incl. Hollingsworth variants), `TriskQ`,
 the three cup products (straight, `AdjointCup`, `WhitneyCup`) exist
 (`plans/TODO-trisk-cup-products.md`, finished).
 
-### Now
-
-- **Fix: momentum next to walls with `straight_on_primal`.** O(1)
-  inconsistent for a depth gradient normal to the wall: a steady
-  geostrophic channel flow has |u_t| = f U / 4 on the edges leaving the
-  wall at every resolution, closed or open. The half dual cell's mean
-  depth sits a quarter cell inside the wall, so `d B` sees 3/4 of the depth
-  difference (`twisted_on_primal` is first order there). A fix must keep
-  the energy identity (B is the derivative of the energy in h); not
-  designed.
-
 ### Next
 
+- **New: second order for waves along `straight_on_primal` walls.** With
+  `TriskHalfCellFlux` steady flows along a wall are second order, but the
+  rows of the edges along a wall next to its half cells keep a residual of
+  f dx / 4 times the divergence of the half cells: a Kelvin wave has order
+  1.5 in the velocity, and a uniform potential vorticity changes there. An
+  antisymmetric, PV compatible and consistent W does not exist on this
+  stencil; a wider one is open.
 - **Fix: `WhitneyCup` next to walls with `straight_on_primal`.** Rows are
   not consistent: the half dual cells count as whole cubes (`1 ∧ x` gives
   3/4 of a constant 2-form there, 9/16 in box corners). Merging the hats
