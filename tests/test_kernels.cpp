@@ -3305,14 +3305,15 @@ int opaque_field_steps(const ComposedOperator& G)
 
 TEST(Kernels, LimitedFluxesRunGeneratedKernels)
 {
-    // The limited flux as generated kernels in all four arguments, the time step included: the values, the tangent and
+    // The limited flux as generated kernels in all its arguments, the time step included: the values, the tangent and
     // adjoint operators of the active branch and with the factors held; periodic and between walls, on both
-    // grid mappings and a mapped grid.
+    // grid mappings and a mapped grid, with and without a carrier.
     struct Case {
         std::string name;
         LimitedFluxOptions o;
         GridMapping mapping;
         enum { Box, Mapped, Walls } grid = Box;
+        FluxCarrierKind carrier = FluxCarrierKind::None;
     };
     std::vector<Case> cases;
     {
@@ -3328,6 +3329,9 @@ TEST(Kernels, LimitedFluxesRunGeneratedKernels)
         o.lower = 0.4;
         o.low_order_range = true;
         cases.push_back({"relaxed with the low-order range, mapped", o, GridMapping::twisted_on_primal(), Case::Mapped});
+        cases.push_back({"tracer, relaxed with the low-order range, walls", o, GridMapping::twisted_on_primal(), Case::Walls,
+                         FluxCarrierKind::Density});
+        cases.push_back({"moving volume, local star", {}, GridMapping::straight_on_primal(), Case::Walls, FluxCarrierKind::Volume});
     }
     namespace mp = test::mapped;
     const mp::Perturbed P{2, Real(0.1)};
@@ -3343,7 +3347,7 @@ TEST(Kernels, LimitedFluxesRunGeneratedKernels)
         const auto W = M->space(1, Orientation::Twisted), V = M->space(2, Orientation::Twisted);
         const auto L = LimitedFlux::create(V, c.o, ComposedOptions{Evaluation::Compiled});
         const auto LR = LimitedFlux::create(V, c.o, ComposedOptions{Evaluation::PerNode});
-        const ComposedPtr C = L->flux_operator(), R = LR->flux_operator();
+        const ComposedPtr C = L->flux_operator(c.carrier), R = LR->flux_operator(c.carrier);
         // Densities around 1, fluxes that move a tenth of a cell and differ by as much.
         Form alpha = V->from_function([](std::span<const Real> x, std::span<Scalar> v) {
             v[0] = 1 + 0.4 * std::sin(2 * test::pi * (x[0] + 0.03)) * std::sin(2 * test::pi * x[1] + 0.5);
@@ -3357,9 +3361,21 @@ TEST(Kernels, LimitedFluxesRunGeneratedKernels)
         const Form dt = L->steps()->form(std::vector<Scalar>{0.02});
         const ir::Program pc = ir::lower(*C, false);
         EXPECT_EQ(pc.opaque_steps(), 0) << C->explain();
-        expect_same(C, R, {&alpha, &low, &high, &dt}, static_cast<int>(pc.steps().size()), c.name);
+        // The carrier: a flux that changes the volumes by a twentieth, and a mass around them.
+        Form flux = test::random_form(W), mass = V->from_function([](std::span<const Real> x, std::span<Scalar> v) {
+            v[0] = 1 + 0.3 * std::cos(2 * test::pi * (x[0] + x[1]));
+        }, FieldKind::Components);
+        flux.scale(2.5 * cell);
+        std::vector<const Form*> x{&alpha, &low, &high, &dt};
+        if (c.carrier != FluxCarrierKind::None) x.push_back(&flux);
+        if (c.carrier == FluxCarrierKind::Density) x.push_back(&mass);
+        const auto with = [](std::vector<const Form*> a, const std::vector<const Form*>& b) {
+            a.insert(a.end(), b.begin(), b.end());
+            return a;
+        };
+        expect_same(C, R, x, static_cast<int>(pc.steps().size()), c.name);
         Form theta = W->zeros();
-        LR->blend(alpha, low, high, 0.02, theta);
+        LR->blend_operator(c.carrier)->apply(x, theta);
         PetscReal least = 1, most = 0;
         VecMin(theta.global_vec(), nullptr, &least);
         VecMax(theta.global_vec(), nullptr, &most);
@@ -3368,15 +3384,19 @@ TEST(Kernels, LimitedFluxesRunGeneratedKernels)
         Form da = test::random_form(V);
         da.scale(cell);
         const Form dl = test::random_form(W), dh = test::random_form(W), one = L->steps()->form(std::vector<Scalar>{0.7});
-        const Form u = test::random_form(W);
+        const Form u = test::random_form(W), df = test::random_form(W);
+        Form dm = test::random_form(V);
+        dm.scale(cell);
+        std::vector<const Form*> dx{&da, &dl, &dh, &one, &df, &dm};
+        dx.resize(x.size());
         for (Linearization kind : {Linearization::Piecewise, Linearization::Approximate}) {
             const std::string what = c.name + " " + to_string(kind);
             const auto Ct = C->tangent_operator({}, kind), Rt = R->tangent_operator({}, kind);
             const auto Ca = C->adjoint_operator({}, kind), Ra = R->adjoint_operator({}, kind);
             const ir::Program pt = ir::lower(*Ct, false), pa = ir::lower(*Ca, false);
             EXPECT_EQ(pt.opaque_steps(), 0) << what << "\n" << Ct->explain();
-            expect_same(Ct, Rt, {&alpha, &low, &high, &dt, &da, &dl, &dh, &one}, static_cast<int>(pt.steps().size()), what + " tangent");
-            expect_same(Ca, Ra, {&alpha, &low, &high, &dt, &u}, static_cast<int>(pa.steps().size()) - pa.opaque_steps(), what + " adjoint");
+            expect_same(Ct, Rt, with(x, dx), static_cast<int>(pt.steps().size()), what + " tangent");
+            expect_same(Ca, Ra, with(x, {&u}), static_cast<int>(pa.steps().size()) - pa.opaque_steps(), what + " adjoint");
             EXPECT_EQ(opaque_field_steps(*Ca), 0) << what << "\n" << Ca->explain();
         }
     }

@@ -23,6 +23,7 @@
  * density's potential the limited step conserves energy as the unlimited one does.
  */
 
+#include <array>
 #include <limits>
 #include <memory>
 #include <string>
@@ -207,6 +208,26 @@ struct LimitedFluxOptions {
 };
 
 /**
+ * @brief What LimitedFlux measures a density by, in an expression graph: a carrier \f$\mu\f$ that
+ *        its flux \f$G\f$ moves in the same step, \f$\mu_1 = \mu - \Delta t\, d G\f$.
+ *
+ * Without a flux the volumes of the cells, which do not change.
+ */
+struct FluxCarrier {
+    /// The flux of the carrier: the mass flux, or the volume flux of the velocity.
+    Expr flux;
+    /// The carrier before the step, a density such as the mass; empty for the volume \f$|c|\f$.
+    Expr density;
+};
+
+/// @brief The carriers of LimitedFlux::flux_operator().
+enum class FluxCarrierKind {
+    None,   ///< The volumes of the cells at rest: no FluxCarrier.
+    Volume, ///< The volume moved by its flux: FluxCarrier::flux.
+    Density ///< A density moved by its flux: FluxCarrier::flux and FluxCarrier::density.
+};
+
+/**
  * @brief \f$(\alpha, F^L, F^H, \Delta t) \mapsto F^L + \theta \odot (F^H - F^L)\f$: a high-order flux
  *        limited so that a step of size \f$\Delta t\f$ keeps a density within local bounds.
  *
@@ -229,6 +250,22 @@ struct LimitedFluxOptions {
  * steps: in each stage of a strong stability preserving Runge-Kutta method, pass the step of the
  * stage's Euler step. With any other step the result is still a conservative blend of the two
  * fluxes.
+ *
+ * **Carriers.** With a FluxCarrier \f$(\mu, G)\f$ the bounds are those of the ratio
+ * \f$\sigma = \alpha / \mu\f$ to a density that moves in the same step,
+ * \f[ m_c \le \frac{(\alpha - \Delta t\, d F)_c}{\mu_{1,c}} \le M_c, \qquad
+ *      \mu_1 = \mu - \Delta t\, d G , \f]
+ * with \f$[m_c, M_c]\f$ the range of \f$\sigma\f$ before the step:
+ * - a tracer with the mass \f$\mu\f$ and the mass flux \f$G\f$ that the model uses, limited or not. A
+ *   uniform mixing ratio stays uniform whatever \f$F^H\f$ is;
+ * - a plain density with the volume, \f$\mu = |c|\f$ and \f$G\f$ the volume flux of the velocity, in a flow
+ *   that compresses it: the density may grow as the volume shrinks, and no more.
+ *
+ * The low-order flux \f$F^L = \sigma_{up} \odot G\f$ of the donor cells (FaceValue of \f$\sigma\f$ and
+ * \f$G\f$) keeps the bounds while no cell loses more of the carrier than it holds,
+ * FluxLimiter::outflow() of \f$\Delta t\, G\f$ at most \f$\mu\f$; no condition on the divergence of
+ * \f$G\f$ is needed. Cells without a positive carrier have no ratio and bound nothing. The operator
+ * is differentiable in the carrier and its flux too.
  *
  * **Graphs and derivatives.** The operator is a graph of stencil statements, so inside a composed
  * operator it compiles with the rest. It is differentiable in the density, both fluxes and the step
@@ -274,10 +311,15 @@ public:
     /// @brief The options.
     [[nodiscard]] const LimitedFluxOptions& options() const noexcept { return options_; }
 
-    /// @brief The limited flux as a node of an expression graph. @throws TypeError for forms of other spaces.
-    [[nodiscard]] Expr operator()(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt) const;
+    /**
+     * @brief The limited flux as a node of an expression graph.
+     * @throws TypeError for forms of other spaces, and for a carrier with a density but no flux.
+     */
+    [[nodiscard]] Expr operator()(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt,
+                                  const FluxCarrier& carrier = {}) const;
     /// @brief The limited flux, with the time step a form of a GlobalSpace of one number.
-    [[nodiscard]] Expr operator()(const Expr& alpha, const Expr& low, const Expr& high, const Expr& dt) const;
+    [[nodiscard]] Expr operator()(const Expr& alpha, const Expr& low, const Expr& high, const Expr& dt,
+                                  const FluxCarrier& carrier = {}) const;
     /**
      * @brief The factors \f$\theta\f$ as a node of an expression graph: one number per face, without a
      *        sign, in the layout of the fluxes.
@@ -285,36 +327,59 @@ public:
      * A graph that needs the factors and the flux calls blend() once and takes
      * `low + valuewise::multiply(theta, high - low)`.
      */
-    [[nodiscard]] Expr blend(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt) const;
+    [[nodiscard]] Expr blend(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt,
+                             const FluxCarrier& carrier = {}) const;
     /// @brief The factors, with the time step a form of a GlobalSpace of one number.
-    [[nodiscard]] Expr blend(const Expr& alpha, const Expr& low, const Expr& high, const Expr& dt) const;
+    [[nodiscard]] Expr blend(const Expr& alpha, const Expr& low, const Expr& high, const Expr& dt,
+                             const FluxCarrier& carrier = {}) const;
 
-    /// @brief The limited flux as an operator of the arguments `alpha`, `low`, `high` and `dt` (in steps()).
-    [[nodiscard]] const ComposedPtr& flux_operator() const noexcept { return flux_; }
+    /**
+     * @brief The limited flux as an operator of the arguments `alpha`, `low`, `high` and `dt` (in
+     *        steps()), then `carrier_flux` (FluxCarrierKind::Volume and FluxCarrierKind::Density) and
+     *        `carrier` (FluxCarrierKind::Density).
+     */
+    [[nodiscard]] const ComposedPtr& flux_operator(FluxCarrierKind kind = FluxCarrierKind::None) const noexcept
+    {
+        return flux_[static_cast<std::size_t>(kind)];
+    }
     /// @brief The factors as an operator of the same arguments.
-    [[nodiscard]] const ComposedPtr& blend_operator() const noexcept { return blend_; }
+    [[nodiscard]] const ComposedPtr& blend_operator(FluxCarrierKind kind = FluxCarrierKind::None) const noexcept
+    {
+        return blend_[static_cast<std::size_t>(kind)];
+    }
 
     /**
      * @brief The limited flux of a step @p dt.
      * @throws TypeError for forms of other spaces, and for forms that hold boundary data.
      */
     void apply(const Form& alpha, const Form& low, const Form& high, Real dt, Form& flux) const;
+    /**
+     * @brief The limited flux of a step @p dt with a carrier, see FluxCarrier.
+     * @param carrier_flux The flux of the carrier.
+     * @param carrier      The carrier before the step, null for the volume.
+     * @throws TypeError as the overload without a carrier.
+     */
+    void apply(const Form& alpha, const Form& low, const Form& high, Real dt, const Form& carrier_flux, const Form* carrier,
+               Form& flux) const;
     /// @brief The factors of a step @p dt. @throws TypeError as apply().
     void blend(const Form& alpha, const Form& low, const Form& high, Real dt, Form& theta) const;
+    /// @brief The factors of a step @p dt with a carrier. @throws TypeError as apply().
+    void blend(const Form& alpha, const Form& low, const Form& high, Real dt, const Form& carrier_flux, const Form* carrier,
+               Form& theta) const;
 
 private:
     LimitedFlux(const SpacePtr& density, const LimitedFluxOptions& options, ComposedOptions evaluation);
-    // The bound of one side as a density, empty for none.
-    [[nodiscard]] Expr bound(Extremum side, const Expr& alpha, const Expr& low_order) const;
-    void run(const ComposedOperator& op, const Form& alpha, const Form& low, const Form& high, Real dt, Form& y) const;
+    void run(const std::array<ComposedPtr, 3>& ops, const Form& alpha, const Form& low, const Form& high, Real dt,
+             const Form* carrier_flux, const Form* carrier, Form& y) const;
 
     LimitedFluxOptions options_;
     std::shared_ptr<const FluxLimiter> limiter_;
     std::shared_ptr<const GlobalSpace> steps_;
-    std::shared_ptr<const Form> volume_;                   // the cells' volumes, the density 1
-    std::shared_ptr<const StencilOperator> lower_, upper_; // the local bounds
+    std::shared_ptr<const Form> volume_; // the cells' volumes, the density 1
+    // The local bounds as densities, null with RatioBounds::Global: without a carrier and with one.
+    std::array<std::shared_ptr<const StencilOperator>, 2> lower_, upper_;
     OpPtr d_;
-    ComposedPtr flux_, blend_;
+    std::array<ComposedPtr, 3> flux_, blend_; // by FluxCarrierKind
 };
 
 } // namespace declib

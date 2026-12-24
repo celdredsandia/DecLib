@@ -396,9 +396,9 @@ WENO5 measures fifth order for every degree in
   bounds of 0-forms (`FaceBound::Monotone` and `SmoothExtrema`), and
   `FluxLimiter` (Zalesak) for a density moved by given face fluxes
   inside a time step, with `FaceValue` and `NeighbourExtremum`, and
-  `LimitedFlux`, the differentiable blend of two fluxes of a plain density.
-  Left: `LimitedFlux` with a carrier (tracers, and the volume in flows that
-  compress) and with inflow data in its bounds, a `LieOptions` switch for it
+  `LimitedFlux`, the differentiable blend of two fluxes of a density, plain or
+  carried by another (tracers, and the volume in flows that compress).
+  Left: inflow data in the bounds of `LimitedFlux`, a `LieOptions` switch for it
   with the options of the plan's section G measured, cut cells and the
   TRiSK operators. Every operator is written in the stencil representation
   and differentiable (Chris, 2026-12-23).

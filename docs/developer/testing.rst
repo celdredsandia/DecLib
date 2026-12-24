@@ -1358,7 +1358,12 @@ cores, so entries running side by side would share them.
    extrema that only the strict bounds clip; the factors as a graph node
    against ``FluxLimiter::factors()``; Taylor, dot-product and second-derivative
    tests in the density, both fluxes and the time step; the linearization with
-   the factors held; refusals. ``test_contract.cpp``
+   the factors held; refusals. With a carrier: mixing ratios within the range of their
+   neighbours at the full Courant number of random mass fluxes that compress, for a
+   mass and for the volume, uniform ratios, a flow without divergence against the operator
+   without a carrier, cells without mass, a run of mass and tracer in one graph
+   down to a millionth of the mass, the derivatives in the carrier and
+   its flux. ``test_contract.cpp``
    (``Contract.LimitedFluxNode``) holds the contract of its Jacobians,
    ``test_kernels.cpp`` (``Kernels.LimitedFluxesRunGeneratedKernels``) compares its
    generated kernels, tangents and adjoints with the node-by-node evaluation.
@@ -2269,7 +2274,8 @@ an exception of the definition passed through.
 ``python/tests/test_limiters.py`` checks ``FluxLimiter``, ``LimitedFlux``,
 ``FaceValue`` and ``NeighbourExtremum`` from Python: a limited step within the
 values of its neighbours, face values, factors and limited fluxes as functions
-and as nodes of graphs, the derivative in the time step, refusals.
+and as nodes of graphs, a tracer limited with its mass flux, the derivative in
+the time step, refusals.
 
 ``python/tests/test_post.py`` covers :mod:`declib.post`. It writes files
 with the compiled extension and reads them back with h5py in 1D–3D, on both

@@ -201,6 +201,10 @@ class LimitedFlux:
     for the step :math:`\Delta t`. The values :math:`\alpha / |c|` of :math:`\alpha - \Delta t\, d F` then stay in the
     range that each cell and its neighbours had before the step, up to the full Courant number of the upwind flux.
 
+    With a carrier the bounds are those of the ratio to a density :math:`\mu` that its flux :math:`G` moves in the
+    same step, :math:`(\alpha - \Delta t\, d F) / (\mu - \Delta t\, d G)`: a tracer with the mass and the mass
+    flux, or a plain density with the volume (leave ``carrier`` out) in a flow that compresses it.
+
     Parameters
     ----------
     density : FormSpace
@@ -238,19 +242,22 @@ class LimitedFlux:
         self.bounds = bounds
         self.neighbourhood = neighbourhood
 
-    def _call(self, on_forms, on_expressions, alpha, low, high, dt):
+    def _call(self, on_forms, on_expressions, alpha, low, high, dt, carrier_flux, carrier):
         from declib.composed import Expr, ScalarExpr, component
 
+        if carrier is not None and carrier_flux is None:
+            raise TypeError("LimitedFlux: a carrier needs its flux (carrier_flux)")
+        moving = [None if e is None else e._impl for e in (carrier_flux, carrier)]
         if isinstance(alpha, Form):
             out = self.fluxes.zeros()
-            on_forms(alpha._impl, low._impl, high._impl, float(dt), out._impl)
+            on_forms(alpha._impl, low._impl, high._impl, float(dt), *moving, out._impl)
             return out
         step = component(dt, 0) if isinstance(dt, Expr) else ScalarExpr._of(dt)
-        node = on_expressions(alpha._impl, low._impl, high._impl, step._impl)
-        return _node(node, self.fluxes, (self,), (alpha, low, high, step))
+        node = on_expressions(alpha._impl, low._impl, high._impl, step._impl, *moving)
+        return _node(node, self.fluxes, (self,), [e for e in (alpha, low, high, step, carrier_flux, carrier) if e is not None])
 
-    def __call__(self, alpha, low, high, dt):
-        """The limited flux.
+    def __call__(self, alpha, low, high, dt, carrier_flux=None, carrier=None):
+        r"""The limited flux.
 
         Parameters
         ----------
@@ -260,13 +267,18 @@ class LimitedFlux:
         dt : float, ~declib.composed.ScalarExpr or ~declib.composed.Expr
             The time step. In a graph it may be a scalar expression, or an expression of :attr:`steps`, and the
             node is differentiable in it.
+        carrier_flux : Form or ~declib.composed.Expr, optional
+            The flux :math:`G` of the carrier: the mass flux, or the volume flux of the velocity. Left out, the
+            volumes of the cells do not change.
+        carrier : Form or ~declib.composed.Expr, optional
+            The carrier :math:`\mu` before the step, a density such as the mass; the volume where left out.
         """
-        return self._call(self._impl.apply, self._impl.node, alpha, low, high, dt)
+        return self._call(self._impl.apply, self._impl.node, alpha, low, high, dt, carrier_flux, carrier)
 
-    def blend(self, alpha, low, high, dt):
+    def blend(self, alpha, low, high, dt, carrier_flux=None, carrier=None):
         r"""The factors :math:`\theta`, one number per face, for the arguments of a call.
 
         A graph that needs the factors and the flux calls this once and takes
         ``low + valuewise.multiply(theta, high - low)``.
         """
-        return self._call(self._impl.blend, self._impl.blend_node, alpha, low, high, dt)
+        return self._call(self._impl.blend, self._impl.blend_node, alpha, low, high, dt, carrier_flux, carrier)

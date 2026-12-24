@@ -2003,13 +2003,23 @@ PYBIND11_MODULE(_core, m)
             return PyLimitedFlux{LimitedFlux::create(density.p, o, composed_options(evaluation))};
         }))
         .def("node", [](const PyLimitedFlux& L, const PyExpr& alpha, const PyExpr& low, const PyExpr& high,
-                        const PyScalarExpr& dt) { return PyExpr{(*L.p)(alpha.e, low.e, high.e, dt.s)}; })
+                        const PyScalarExpr& dt, const std::optional<PyExpr>& flux, const std::optional<PyExpr>& carrier) {
+            return PyExpr{(*L.p)(alpha.e, low.e, high.e, dt.s, {flux ? flux->e : Expr(), carrier ? carrier->e : Expr()})};
+        })
         .def("blend_node", [](const PyLimitedFlux& L, const PyExpr& alpha, const PyExpr& low, const PyExpr& high,
-                              const PyScalarExpr& dt) { return PyExpr{L.p->blend(alpha.e, low.e, high.e, dt.s)}; })
+                              const PyScalarExpr& dt, const std::optional<PyExpr>& flux, const std::optional<PyExpr>& carrier) {
+            return PyExpr{L.p->blend(alpha.e, low.e, high.e, dt.s, {flux ? flux->e : Expr(), carrier ? carrier->e : Expr()})};
+        })
         .def("apply", [](const PyLimitedFlux& L, const PyForm& alpha, const PyForm& low, const PyForm& high, double dt,
-                         PyForm& flux) { L.p->apply(*alpha.p, *low.p, *high.p, dt, *flux.p); })
+                         const std::optional<PyForm>& flux, const std::optional<PyForm>& carrier, PyForm& out) {
+            if (flux) L.p->apply(*alpha.p, *low.p, *high.p, dt, *flux->p, carrier ? carrier->p.get() : nullptr, *out.p);
+            else L.p->apply(*alpha.p, *low.p, *high.p, dt, *out.p);
+        })
         .def("blend", [](const PyLimitedFlux& L, const PyForm& alpha, const PyForm& low, const PyForm& high, double dt,
-                         PyForm& theta) { L.p->blend(*alpha.p, *low.p, *high.p, dt, *theta.p); });
+                         const std::optional<PyForm>& flux, const std::optional<PyForm>& carrier, PyForm& theta) {
+            if (flux) L.p->blend(*alpha.p, *low.p, *high.p, dt, *flux->p, carrier ? carrier->p.get() : nullptr, *theta.p);
+            else L.p->blend(*alpha.p, *low.p, *high.p, dt, *theta.p);
+        });
     m.def("apply_essential", [](const PySpace& s, const py::object& A, PyForm& x, PyForm& b) {
         apply_essential(*s.p, as_mat(A), *x.p, *b.p);
     });

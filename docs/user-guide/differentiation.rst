@@ -126,8 +126,8 @@ exact Jacobian where there is one). The library's piecewise-smooth
 operators:
 
 - **The limited flux** (:cpp:class:`declib::LimitedFlux`): in the density, both
-  fluxes and the time step (a number of a ``GlobalSpace``), through the bounds and
-  the factors; ``Linearization::Approximate`` holds the factors fixed.
+  fluxes, the time step (a number of a ``GlobalSpace``) and the carrier with its flux,
+  through the bounds and the factors; ``Linearization::Approximate`` holds the factors fixed.
 - **Interior products in the form**
   (:cpp:func:`declib::InteriorProduct::piecewise_jacobian_right`): the
   derivative of the reconstruction through

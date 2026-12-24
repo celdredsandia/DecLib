@@ -5398,12 +5398,46 @@ by second differences along the axes, a cell by the largest of its axes) and
 and ``upper`` bound all values and cut the local range. ``low_order_range = true`` adds the
 values after the low-order step to the range, the bounds of Zalesak's paper.
 
-*Flows that compress.* The plain range is not kept there: a density rightly
-grows beyond its neighbours. A cell whose low-order step leaves the range gets
-no flux that moves it further out, which can clip more than wanted.
-``low_order_range`` widens the bounds by what the low-order flux does. The interval limiter with
-the volume carrier (``MixingRatio::volume``) bounds the density relative to the
-transported volume instead.
+*Tracers and flows that compress.* A density that a compressive flow squeezes
+rightly grows beyond its neighbours, and what a tracer has to keep is the range of its
+mixing ratio, not of its density. Give the operator a carrier for both: a density
+:math:`\tilde\mu` and its flux :math:`G` in the same step. The bounds are then those
+of the ratio,
+
+.. math::
+
+   m_c \le \frac{(\tilde\alpha - \Delta t\, \tilde d F)_c}{(\tilde\mu - \Delta t\, \tilde d G)_c}
+   \le M_c , \qquad [m_c, M_c] \text{ the range of } \sigma = \tilde\alpha / \tilde\mu
+   \text{ before the step.}
+
+- For a *tracer*, :math:`\tilde\mu` is the mass and :math:`G` the mass flux that the model uses,
+  limited or not. A uniform mixing ratio stays uniform.
+- For a *plain density* leave the carrier out and give the volume flux of the velocity as :math:`G`:
+  the density may then grow as the volume that carries it shrinks, and no more.
+
+.. code-block:: cpp
+
+   // mass h with its flux G, tracer q; face = FaceValue::create(density), weno the same with WENO
+   const Expr sigma = valuewise::divide(q, h);
+   const Expr low = valuewise::multiply((*face)({sigma, G}), G), high = valuewise::multiply((*weno)({sigma, G}), G);
+   const Expr Q = (*limited)(q, low, high, dt, {G, h});        // {U} alone: the volume, moved by the flux U
+
+.. code-block:: python
+
+   flux = limited(q, low, high, dt, carrier_flux=G, carrier=h)
+   flux = limited(alpha, low, high, dt, carrier_flux=U)        # the volume
+
+The low-order flux of the donor cells, :math:`\sigma_{\mathrm{up}} \odot G`, keeps the bounds as long as no
+cell gives away more of the carrier than it holds,
+:math:`\Delta t \sum_{f\ \text{out}} G_f^+ \le \tilde\mu_c`, whatever the divergence of :math:`G`. A mass flux
+limited to a positive mass does not meet that by itself, because a cell may pass on what it receives in the same step:
+scale it by the factors of ``FluxLimiter`` for the lower bound zero and a part of the mass before the step, as
+``LimitedFlux.TracersFollowALimitedMassFlux`` does. Where the condition fails, the step may leave the range,
+and a mass that a step empties leaves no ratio to bound. Cells without a positive carrier bound nothing.
+
+Without a carrier, in a flow that compresses, a cell whose low-order step leaves the
+range gets no flux that moves it further out, which can clip more than wanted;
+``low_order_range`` widens the bounds by what the low-order flux does.
 
 *Walls.* A cell at a wall has fewer neighbours, and the value of inflow data is
 not one of them: where an inflow brings a new extremum the low-order flux still
@@ -5411,8 +5445,8 @@ carries it in, without a correction. On dual cells the exterior derivative
 closes the walls; ``apply()`` refuses forms with boundary data.
 
 *Derivatives.* The operator expands into stencil statements, so it compiles with
-the graph around it, and it is differentiable in all four arguments, to
-second order, on the active branch (``Linearization::Piecewise``).
+the graph around it, and it is differentiable in all its arguments, the carrier and its
+flux included, to second order, on the active branch (``Linearization::Piecewise``).
 ``Linearization::Approximate`` holds :math:`\theta` fixed: the linearization is
 the blend of those of the two fluxes and its pairing adjoint the blend of their
 adjoints, so a bracket built with it stays antisymmetric. ``blend()`` returns
