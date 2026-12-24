@@ -1118,11 +1118,11 @@ public:
      *
      * The absolute values in the global indicators \f$\tau\f$ of the Z-type rules are differentiable away from
      * a set of measure zero, like the upwind side in \f$X\f$. Not differentiable: the WENO3 and WENO5
-     * presets and EpsilonScale::DomainMean (the epsilon depends on the densities of the whole axis; its
-     * derivative, a dense rank-one term, is left out), the sharp and adaptive TENO cutoffs, the limiters
+     * presets and EpsilonScale::DomainMean by themselves (the epsilon depends on the densities of the whole
+     * axis: InteriorProduct::has_dense_jacobian_right() carries that dependence), the sharp and adaptive TENO cutoffs, the limiters
      * (Reconstruction::Limited on pencils and blocks with every BlockLimiter, MP5, PPM, the MP clip), THINC-BVD
      * (a selection) and face bounds. InteriorProduct::derivative_in_form() still gives the derivative of the
-     * branch the data select for all of them (face bounds on pencil stencils).
+     * branch the data select for all of them.
      */
     [[nodiscard]] bool is_differentiable_in_form() const noexcept override;
     [[nodiscard]] int stencil_width() const noexcept override;
@@ -1236,64 +1236,49 @@ public:
      *
      * Derivatives: exact in \f$w\f$, \f$\beta\f$ (and the weight
      * \f$y\f$ of the transposes); in \f$\omega\f$ the derivative of the
-     * weights (forward-mode, on pencil, block, directional and sector
-     * stencils), exact for the differentiable rules and of the active
-     * branch for the piecewise-smooth ones, none with an epsilon of
-     * EpsilonScale::DomainMean; in \f$s\f$ zero, the derivative of the
-     * active branch, with the sign switch, and with a smooth switch on
-     * pencils the exact derivative
+     * weights, exact for the differentiable rules and of the active
+     * branch for the piecewise-smooth ones, with the chain rule through an
+     * epsilon of EpsilonScale::DomainMean (then dense); in \f$s\f$ zero,
+     * the derivative of the active branch, with the sign switch, and with a
+     * smooth switch the exact derivative
      * \f$\sum_r c_r(w)\, \theta'(u_r)\, (\lambda^L_r - \lambda^R_r)\cdot\beta_r\,
      * \partial_s u_r\f$ over the targets \f$r\f$ of the product correction
      * (\f$c_r\f$ the velocity coefficient of target \f$r\f$, \f$u_r\f$ its
-     * side velocity, \f$\lambda^{L,R}_r\f$ the weights of the two sides), none
-     * with a smooth switch on block stencils. With a face bound (pencils) the
-     * weights are those of the bounded face values, and the clip
-     * \f$\theta\f$ of the product correction reads the side velocities:
-     * with the sign switch the derivative in \f$s\f$ is that of the active
-     * branch of the clip, none with a smooth switch.
+     * side velocity, \f$\lambda^{L,R}_r\f$ the weights of the two sides).
+     * With a face bound the weights are those of the bounded face values, and
+     * the clip \f$\theta\f$ of the product correction reads the side
+     * velocities: the derivative in \f$s\f$ is that of the active branch of
+     * the clip.
      * Linearization::Approximate drops
      * the derivatives in \f$s\f$ and \f$\omega\f$ (Picard). Second
-     * derivatives: every pair whose first derivatives exist (the second
-     * derivative of the weights in \f$(\omega, \omega)\f$; with a face bound
-     * the Hessian of the clip in \f$(s, s)\f$ and its mixed derivative in
-     * \f$(s, \omega)\f$).
+     * derivatives: every pair. Values, transposes and derivatives are all
+     * gradients of derivatives of the one scalar \f$\langle y, E \rangle\f$,
+     * whose statements the generated kernels run.
+     *
+     * Block, directional and sector stencils on a grid with a non-periodic
+     * axis are the exception: a hand-written kernel evaluates them, with no
+     * derivative in \f$s\f$ of a smooth switch, none in \f$\omega\f$ with an
+     * epsilon of EpsilonScale::DomainMean, and the second derivatives of the
+     * inputs whose first derivatives exist.
      *
      * frozen_apply() of linearization(), of approximate_jacobian_left() with
      * the sign switch and of their pairing adjoints lowers to these nodes, so
      * that their coefficients are differentiable.
      *
-     * With a face bound on block, directional and sector stencils the node
-     * is that of the limiter (InteriorKernel::apply_limited_derivative()):
-     * every derivative and second derivative of the active branch (the
-     * positivity limiter of the face value, the clip of the product
-     * correction, which reads the side velocities), the same way as a
-     * mixing ratio's below, without the carrier.
-     *
-     * With a mixing ratio (on pencil, block, directional and sector stencils) the node has a fifth input,
+     * With a mixing ratio the node has a fifth input,
      * the carrier \f$\rho\f$: \f$E(s, \omega; w, \beta; \rho)\f$ extrudes
      * \f$\beta\f$ with the face ratios of \f$\omega\f$ over
      * \f$\rho\f$ (their weights, the carrier's face values, the clips of
      * the product correction all read from \f$s\f$, \f$\omega\f$ and
      * \f$\rho\f$), so that \f$i_X \alpha = E(X, \alpha; X, \alpha; \rho)\f$
-     * with \f$\rho\f$ the carrier. Its derivatives in \f$s\f$ (with the
-     * sign switch: the clips of the product correction read the side
-     * velocities), \f$\omega\f$ and \f$\rho\f$ and every second
-     * derivative are those of the active branch (the upwind sides, the
-     * carrier's face bound, the clip of the face ratio into its interval and
-     * the interval's minima and maxima, the clips of the product
-     * correction), by forward mode over forward mode through the face's
-     * reconstructions (InteriorKernel::apply_limited_derivative()); none
-     * with an epsilon of EpsilonScale::DomainMean, in \f$s\f$ none with a
-     * smooth switch, and none in the nonlinear inputs with velocity order 6
-     * without a face bound on pencils (the sixth-order product correction).
-     * On block stencils the limiters read the face value, the product
-     * derivatives and the upwind density of the unlimited reconstructions
-     * (and the pencil cells of the ratio interval): their derivatives in
-     * \f$\omega\f$ and \f$\rho\f$ come from the weight derivatives of the
-     * block reconstructions, chained through the limiters by forward mode.
+     * with \f$\rho\f$ the carrier. Its derivatives in \f$s\f$ (the clips of
+     * the product correction read the side velocities), \f$\omega\f$ and
+     * \f$\rho\f$ and every second derivative are those of the active branch
+     * (the upwind sides, the carrier's face bound, the clip of the face
+     * ratio into its interval and the interval's minima and maxima, the
+     * clips of the product correction).
      * With the volume form as the carrier (MixingRatio::volume()) there is no fifth
-     * input, and velocity order 6 has the derivatives too (its product
-     * correction is then of fourth order).
+     * input.
      *
      * @throws TypeError with a reference state.
      */
@@ -1369,8 +1354,8 @@ public:
      * `apply(X, alpha)` minus linearization_lift(). It follows later changes of
      * \f$\alpha\f$ and of the reference.
      *
-     * Where \f$\alpha\f$ has exterior values, those of its input are data, read with the same weights (on
-     * pencil stencils, see has_data_derivative()); its matrix holds the part linear in the owned values.
+     * Where \f$\alpha\f$ has exterior values, those of its input are data, read with the same weights
+     * (see has_data_derivative()); its matrix holds the part linear in the owned values.
      */
     [[nodiscard]] OpPtr linearization(const Form& X, const Form& alpha) const;
 
@@ -1391,28 +1376,26 @@ public:
      *
      * Each face density \f$\hat\alpha_f = \sum_m \lambda_m(a)\, a_m\f$ (cell densities \f$a\f$)
      * contributes \f$\sum_m (\lambda_m + \sum_j a_j\, \partial \lambda_j / \partial a_m)\, \beta_m\f$:
-     * the weights of linearization() plus the derivative of the weights, computed by forward-mode
-     * differentiation of the reconstruction (on block stencils, of the nonlinear weights in their few inputs,
-     * the indicators of the candidates and the slopes of Zhu and Shu's \f$\beta_1\f$, chained to the cell
-     * densities through the gradients of the indicators). The epsilon of the nonlinear weights is held fixed. For a
+     * the weights of linearization() plus the derivative of the weights. For a
      * scheme with InteriorScheme::is_differentiable_in_form() this is the exact Jacobian (it is
      * exact_jacobian_right()); for the piecewise-smooth rules (sharp or adaptive TENO cutoff, limiters
      * including the block limiters, MP clip, THINC-BVD) it is the derivative of the
-     * branch the data select (a generalized Jacobian). An epsilon of EpsilonScale::DomainMean is held fixed,
-     * which leaves out the derivative of the domain mean (has_piecewise_jacobian_right() is then false). For schemes linear in the form it equals linearization(). Assembled,
-     * matrix-free and transposed like linearization() (the transpose by the same scatter kernels). With a
+     * branch the data select (a generalized Jacobian). An epsilon of EpsilonScale::DomainMean is differentiated
+     * too: its chain rule couples every degree of freedom (has_dense_jacobian_right()), so that the matrix is
+     * formed by applications. For schemes linear in the form it equals linearization(). With a
      * reference state it is the derivative at the deviation \f$\alpha - \alpha_{\mathrm{ref}}\f$ (of an
-     * offset reference) or \f$\alpha - \sigma_{\mathrm{ref}}\rho\f$ (of a ratio reference with an unbounded
-     * MixingRatio, the carrier held fixed); the reference's own part does not depend on \f$\alpha\f$. With a
-     * face bound (FaceBound::Positive, pencil stencils, also with an offset reference that it reads) it is the
+     * offset reference) or \f$\alpha - \sigma_{\mathrm{ref}}\rho\f$ (of a ratio reference, the carrier held
+     * fixed); the reference's own part does not depend on \f$\alpha\f$. With a
+     * face bound (FaceBound::Positive) it is the
      * derivative of the active branch of the positivity limiter of every face value and of the clip of the
-     * product correction. With a MixingRatio without a reference, and with a face bound on block stencils, it
-     * is the sum of the frozen extrusion node's derivatives in \f$\omega\f$ and \f$\beta\f$ at \f$(X,
-     * \alpha; X, \alpha; \rho)\f$, the carrier \f$\rho\f$ held fixed (frozen_extrusion()). Holds both forms
+     * product correction, with a MixingRatio that of the clips of the face ratios, the carrier \f$\rho\f$ held
+     * fixed (with_carrier() differentiates in it). Holds both forms
      * by reference and follows their changes.
-     * @throws TypeError for a face bound on block stencils with a reference state, a stored carrier with velocity
-     *         order 6 and no face bound on pencils, a limiter with an epsilon of EpsilonScale::DomainMean, and
-     *         bounded ratio references (not implemented yet).
+     *
+     * On block stencils of a grid with a non-periodic axis an epsilon of EpsilonScale::DomainMean is held fixed,
+     * which leaves out the derivative of the domain mean (has_piecewise_jacobian_right() is then false).
+     * @throws TypeError on block stencils of a grid with a non-periodic axis for a face bound with a reference
+     *         state, a bounded ratio reference, and a limiter with an epsilon of EpsilonScale::DomainMean.
      */
     [[nodiscard]] OpPtr derivative_in_form(const Form& X, const Form& alpha) const;
 
@@ -1428,39 +1411,34 @@ public:
     [[nodiscard]] OpPtr exact_jacobian_right(const Form& X, const Form& alpha) const override;
     /**
      * @brief True when derivative_in_form() is the exact derivative of the smooth schemes or the derivative
-     *        of the active branch of the piecewise-smooth ones (Linearization::Piecewise): no face bound with
-     *        a reference state on a block stencil, no bounded ratio reference, no mixing ratio with velocity
-     *        order 6 and no face bound on pencils, and no epsilon of EpsilonScale::DomainMean (the WENO3 and WENO5 presets, and MP5 and PPM on grids with walls or
-     *        irregular cells, whose WENO5 fallback there reads it, unless ReconstructionOptions::epsilon_scale is
-     *        Fixed). On periodic axes of regular cells MP5 and PPM never read the epsilon.
+     *        of the active branch of the piecewise-smooth ones (Linearization::Piecewise): for every scheme, but
+     *        for block stencils on a grid with a non-periodic axis with an epsilon of EpsilonScale::DomainMean
+     *        or a limiter that reads a reference state.
      */
     [[nodiscard]] bool has_piecewise_jacobian_right() const noexcept override;
     /// @brief exact_jacobian_right() where there is one, else derivative_in_form(X, alpha).
     ///        @throws TypeError if has_piecewise_jacobian_right() is false.
     [[nodiscard]] OpPtr piecewise_jacobian_right(const Form& X, const Form& alpha) const override;
     /**
-     * @brief True for bilinear schemes, and for upwind-biased extrusion schemes on pencil stencils with a
-     *        smooth upwind switch (UpwindSwitch::Tanh, UpwindSwitch::Algebraic), without a face bound,
-     *        reference state or mixing ratio: approximate_jacobian_left() then holds the derivative of the
+     * @brief True for bilinear schemes, and for upwind-biased extrusion schemes with a
+     *        smooth upwind switch (UpwindSwitch::Tanh, UpwindSwitch::Algebraic), without a face bound or
+     *        mixing ratio: approximate_jacobian_left() then holds the derivative of the
      *        switch at every target of the product correction, and is the exact derivative in \f$X\f$
-     *        (the reconstruction weights depend on the form only).
+     *        (the reconstruction weights depend on the form only). Not on block stencils of a grid with a
+     *        non-periodic axis.
      */
     [[nodiscard]] bool has_exact_jacobian_left() const noexcept override;
     /// @brief fix_right(alpha) for bilinear schemes, else approximate_jacobian_left(X, alpha).
     ///        @throws TypeError if has_exact_jacobian_left() is false.
     [[nodiscard]] OpPtr exact_jacobian_left(const Form& X, const Form& alpha) const override;
     /**
-     * @brief True where has_exact_jacobian_left() is, and for upwind-biased extrusion schemes on any
-     *        stencil with the UpwindSwitch::Sign switch, without a face bound, reference state or mixing
-     *        ratio: the upwind side is then constant away from \f$u = 0\f$ on each face, the reconstructed
-     *        face values do not depend on \f$X\f$ there, and approximate_jacobian_left() is the derivative of
-     *        the active branch. Also with the sign switch and a face bound on pencils (with an offset
-     *        reference too): approximate_jacobian_left() then holds the derivative of the active branch of
-     *        the clip of the product correction in the velocities. And with the sign switch and a mixing ratio
-     *        without a reference (not with velocity order 6 without a face bound on pencils), or a face bound
-     *        without a reference on block stencils: piecewise_jacobian_left() is then the sum of the frozen
-     *        extrusion node's derivatives in \f$s\f$ (the clips of the product correction) and \f$w\f$, the
-     *        carrier held fixed.
+     * @brief True where has_exact_jacobian_left() is, and for every upwind-biased extrusion scheme:
+     *        with the UpwindSwitch::Sign switch the upwind side is constant away from \f$u = 0\f$ on each
+     *        face, the reconstructed face values do not depend on \f$X\f$ there, and
+     *        approximate_jacobian_left() is the derivative of the active branch; with a face bound or a mixing
+     *        ratio it holds the derivative of the active branch of the clips of the product correction in the
+     *        velocities. On block stencils of a grid with a non-periodic axis only with the sign switch and
+     *        without a reference state.
      */
     [[nodiscard]] bool has_piecewise_jacobian_left() const noexcept override;
     /// @brief exact_jacobian_left() where there is one, else approximate_jacobian_left().
@@ -1468,15 +1446,12 @@ public:
     [[nodiscard]] OpPtr piecewise_jacobian_left(const Form& X, const Form& alpha) const override;
 
     /**
-     * @brief True for bilinear schemes, and where the frozen extrusion node has the second derivatives the pair
-     *        needs: \f$i_X \alpha = E(X, \alpha; X, \alpha)\f$ (frozen_extrusion()), so the second
-     *        derivatives of the interior product are sums of those of \f$E\f$.
+     * @brief True for every scheme (of the active branch where the first derivative is), but for block stencils
+     *        on a grid with a non-periodic axis: there where the frozen extrusion node has the second
+     *        derivatives the pair needs (no reference state, no epsilon of EpsilonScale::DomainMean in
+     *        \f$(\alpha, \alpha)\f$, the sign switch in pairs with \f$X\f$).
      *
-     * In \f$(\alpha, \alpha)\f$ they need the second derivative of the weights (a rule
-     * differentiable in the form or piecewise smooth, no epsilon of EpsilonScale::DomainMean); in pairs with
-     * \f$X\f$, the derivative in the upwind side (the sign switch, piecewise constant, or a smooth switch on
-     * pencils, or the sign switch with a face bound or a mixing ratio). With a mixing ratio the node has the
-     * carrier as its fifth input, held fixed here. Never with a reference state.
+     * A mixing ratio's carrier is held fixed.
      */
     [[nodiscard]] bool has_second_derivative(int s, int t) const noexcept override;
     /**
@@ -1509,14 +1484,13 @@ public:
      *
      * For an upwind-biased reconstruction with a smooth upwind switch it
      * includes the derivative of the switch, at every target of the product
-     * correction of velocity interpolation of order 4 or 6 on pencil
-     * stencils (at the face only on block stencils and with a mixing ratio;
-     * none with a face bound or a mixing ratio's limiter). With a face bound
-     * on pencils it holds the derivative of the clip of the product
-     * correction in the velocities (the active branch). On pencils without
-     * a face bound, reference state or mixing ratio it is then the exact
-     * derivative (exact_jacobian_left()), since the weights depend on
-     * \f$\alpha\f$ only. With the sign switch it is the derivative of the
+     * correction of velocity interpolation of order 4 or 6, and is then the
+     * exact derivative (exact_jacobian_left()), since the weights depend on
+     * \f$\alpha\f$ only. With a face bound or a mixing ratio it holds the
+     * derivative of the clips of the product correction in the velocities
+     * (the active branch). On block stencils of a grid with a non-periodic
+     * axis the derivative of the switch is that at the face only, none with a
+     * limiter. With the sign switch it is the derivative of the
      * active branch. The derivative is in the owned values of \f$X\f$: where
      * @p X has exterior values the velocity is sampled on the stencils that
      * read them, as in apply(), and they are held fixed. Holds both forms by
@@ -1539,8 +1513,8 @@ public:
     ///        False when every axis is periodic (no cells outside the domain).
     [[nodiscard]] bool reads_data(int) const noexcept override { return walls_; }
     /**
-     * @brief True if the derivatives in either argument carry the exterior values: on pencil stencils without a
-     *        mixing ratio, a reference state or a face bound.
+     * @brief True if the derivatives in either argument carry the exterior values: for every extrusion scheme, but
+     *        for block stencils on a grid with a non-periodic axis.
      *
      * The derivatives read the exterior values of a direction as data where the point has them (those of
      * \f$\alpha\f$ in the reconstruction, those of \f$X\f$ on the velocity stencils that read them), and
@@ -1551,7 +1525,7 @@ public:
     [[nodiscard]] bool has_data_derivative(int s) const noexcept override;
     [[nodiscard]] std::string name() const override;
     /// @cond INTERNAL
-    // The extrusion as statements (detail::InteriorKernel::lower()), without a mixing ratio or reference state.
+    // The extrusion as statements (detail::InteriorKernel::lower_passes()).
     [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
     // True on block stencils with nonlinear weights: the gather form of
     // their adjoints would recompute the blocks of every face that reads a
@@ -1568,8 +1542,7 @@ private:
     // True if the bounds of a mixing ratio limit the face values.
     [[nodiscard]] bool limits_ratio() const noexcept;
     // True if the weights are smooth in the form through an epsilon scaled by the domain mean of the form, whose
-    // chain rule the derivatives carry (no limiter; where the kernel runs them, pencils with every output reading
-    // one epsilon only: n-forms).
+    // chain rule the derivatives carry (no limiter; not where the kernel runs them, block stencils at walls).
     [[nodiscard]] bool epsilon_chain() const noexcept;
     // True if the reconstruction reads an epsilon scaled by the domain mean of the form.
     [[nodiscard]] bool reads_domain_mean() const noexcept;

@@ -1416,7 +1416,7 @@ cores, so entries running side by side would share them.
    Taylor remainders and their transposes, and the interior product's exact
    Jacobian in the form and second derivatives in :math:`(X, \alpha)` and
    :math:`(\alpha, \alpha)` (these checks fail with the epsilon held fixed),
-   and the forms of lower degree and the MP clip that keep it fixed; the same on block, directional and sector stencils
+   and the block stencils next to walls that keep it fixed; the same on block, directional and sector stencils
    (WENO3 and WENO5 with Jiang-Shu weights on every stencil; on the
    multi-resolution blocks also the smooth and sharp TENO cutoffs and the
    Barth-Jespersen block limiter; not the Z weights, whose

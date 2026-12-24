@@ -787,11 +787,10 @@ their data as inputs too:
   its reconstruction (densities and weights next to the walls, whole cut
   dual cells) and those of the vector field on the velocity stencils beside
   the walls, and the natural data of the vector field (the velocity at wall
-  faces). On pencil stencils without a mixing ratio, a reference state or a
-  face bound (:cpp:func:`declib::InteriorProduct::has_data_derivative`)
-  its derivatives in both arguments carry them: inflow data and the
-  velocity outside the domain are differentiable inputs, to second order in
-  the form. The layout (which cells a sample reads) follows the point: a
+  faces). Its derivatives in both arguments carry them
+  (:cpp:func:`declib::InteriorProduct::has_data_derivative`; not on block
+  stencils next to walls): inflow data and the velocity outside the domain
+  are differentiable inputs, to second order. The layout (which cells a sample reads) follows the point: a
   derivative at a form with exterior values reads those of the direction as
   data, one at a form without reads none;
 - the Lie derivatives (:cpp:class:`declib::LieDerivative`, the cut-cell
