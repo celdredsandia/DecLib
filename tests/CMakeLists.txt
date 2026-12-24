@@ -56,6 +56,7 @@ add_executable(declib_tests
   test_interior.cpp
   test_limiter.cpp
   test_volume_carrier.cpp
+  test_zero_form_bounds.cpp
   test_lie_bundles.cpp
   test_inflow.cpp
   test_wedge.cpp

@@ -1,0 +1,5 @@
+# 2D deform, scalar, N = 64, CFL 0.300 (320 SSP-RK3 steps)
+recon                        L1         L2         Linf       min        max        l_r        l_u        l_o        excursion 
+weno5/block                  3.873e-01  4.069e-01  8.488e-01  -6.342e-02 1.083e+00  8.756e-04  3.789e-04  9.826e-04  8.114e-02 
+weno5/block/mono             5.248e-01  4.830e-01  7.845e-01  -9.878e-38 8.113e-01  1.131e-03  1.251e-04  0.000e+00  8.255e-18 
+weno5/block/peaks            4.730e-01  4.639e-01  7.957e-01  -7.288e-07 8.665e-01  8.830e-04  4.498e-04  0.000e+00  1.724e-02 

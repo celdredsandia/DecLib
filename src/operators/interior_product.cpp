@@ -1048,8 +1048,11 @@ std::string ExtrusionScheme::name() const
         if (options_.upwind_switch == UpwindSwitch::Algebraic) s += "-algebraic";
     }
     if (options_.bound == FaceBound::Positive) s += "-positive";
+    if (options_.bound == FaceBound::Monotone) s += "-monotone";
+    if (options_.bound == FaceBound::SmoothExtrema) s += "-monotone-smooth";
     if (options_.ratio_bounds == RatioBounds::Global) s += "-ratio-global";
     if (options_.ratio_bounds == RatioBounds::Relaxed) s += "-ratio-relaxed";
+    if (options_.ratio_bounds == RatioBounds::SmoothExtrema) s += "-ratio-smooth";
     if (options_.ratio_neighbourhood == RatioNeighbourhood::Star) s += "-ratio-star";
     if (options_.ratio_neighbourhood == RatioNeighbourhood::Block) s += "-ratio-block";
     if (options_.stencil == ExtrusionStencil::Block) s += "-block";
@@ -1114,6 +1117,8 @@ int ExtrusionScheme::stencil_width() const noexcept
         if (options_.stencil == ExtrusionStencil::Block) recon = L == 2 ? 3 : 2;
         else recon = L == 2 ? 5 : L == 1 ? 3 : 2;
     }
+    if (options_.bound == FaceBound::SmoothExtrema) recon = std::max(recon, 2);          // the edges beyond the face's
+    if (options_.ratio_bounds == RatioBounds::SmoothExtrema) recon = std::max(recon, 3); // two cells beyond the face's
     // The velocity stencils reach order / 2 cells; above order 2 the product
     // correction also reads them at the neighbouring targets.
     const int velocity = options_.velocity_order / 2 + (options_.velocity_order > 2 ? 1 : 0);
@@ -1144,6 +1149,14 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
                         std::to_string(scheme_->stencil_width()) + "; create the topology with a wider stencil_width");
     range_ = M.space(FormType{t.degree - 1, t.orientation, t.bundle});
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+    if (e && (e->options().bound == FaceBound::Monotone || e->options().bound == FaceBound::SmoothExtrema)) {
+        if (reference_.form && !reference_.carrier)
+            throw TypeError("InteriorProduct: FaceBound::Monotone and FaceBound::SmoothExtrema with an offset reference "
+                            "are not implemented; FaceBound::Positive bounds the total density");
+        if (e->options().bound == FaceBound::SmoothExtrema && (t.degree != 1 || mixing_ratio_.active()))
+            throw TypeError("InteriorProduct: FaceBound::SmoothExtrema keeps the smooth extrema of a 0-form f in L_X f = "
+                            "i_X df: it needs a 1-form without a mixing ratio, not " + to_string(t));
+    }
     // The volume form as the carrier of a mixing ratio takes the path of the geometric carrier.
     const bool geometric = (e && e->options().geometric_carrier) || mixing_ratio_.volume_form;
     if (geometric && t.degree == n && stag::reference_geometry(M.geometry()) &&
@@ -1180,12 +1193,20 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
     if (e) {
         const ExtrusionOptions& o = e->options();
         detail::IxLimiter lim;
-        lim.bound = o.bound == FaceBound::Positive ? detail::BoundPositive : detail::BoundNone;
+        // The carrier of a mixing ratio is a density: the bounds of either sign are that of a density there.
+        const bool carried = mixing_ratio_.carrier || mixing_ratio_.volume_form;
+        switch (o.bound) {
+        case FaceBound::None: lim.bound = detail::BoundNone; break;
+        case FaceBound::Positive: lim.bound = detail::BoundPositive; break;
+        case FaceBound::Monotone: lim.bound = carried ? detail::BoundPositive : detail::BoundMonotone; break;
+        case FaceBound::SmoothExtrema: lim.bound = detail::BoundSmooth; break;
+        }
         lim.kappa = o.bound_kappa;
         switch (o.ratio_bounds) {
         case RatioBounds::Local: lim.ratio = detail::RatioLocal; break;
         case RatioBounds::Global: lim.ratio = detail::RatioGlobal; break;
         case RatioBounds::Relaxed: lim.ratio = detail::RatioRelaxed; break;
+        case RatioBounds::SmoothExtrema: lim.ratio = detail::RatioSmooth; break;
         }
         lim.lo = mixing_ratio_.lower;
         lim.hi = mixing_ratio_.upper;

@@ -17,7 +17,7 @@
 
 # --- Operator kernels -----------------------------------------------------------------------------
 src/stag/interior.cpp 42 kernel block, directional and sector stencils at walls and cut cells: a statement per class of a face times every cell of its block is too large to generate
-src/stag/interior.cpp 9 kernel fluxes and traces through the walls of dual-hosted forms, a closure on the entries outside
+src/stag/interior.cpp 12 kernel fluxes and traces through the walls of dual-hosted forms, a closure on the entries outside
 src/stag/galerkin.cpp 3 kernel matrix-free Galerkin mass matrix, opt-in; the default star runs generated rows
 src/operators/hodge_star.cpp 3 kernel the operator around that matrix-free kernel
 src/stag/galerkin.cpp 4 kernel natural boundary data of the Galerkin star and its transpose

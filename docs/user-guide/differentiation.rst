@@ -131,10 +131,12 @@ operators:
   :cpp:func:`declib::InteriorProduct::derivative_in_form`, exact for the
   differentiable rules, of the active branch for the sharp and adaptive TENO
   cutoffs, the slope limiters, MP5, PPM, the MP clip, THINC-BVD, the face
-  bound ``FaceBound::Positive`` and mixing ratios (with the carrier fixed),
-  on every stencil and with reference states. It carries the chain rule
-  through an epsilon of ``EpsilonScale::DomainMean`` (see `Epsilon scaled by
-  the domain mean`_), so the presets ``WENO3`` and ``WENO5`` are exact.
+  bounds (``FaceBound::Positive``, and those of 0-forms ``Monotone`` and
+  ``SmoothExtrema``, its widening included) and mixing ratios (with the
+  carrier fixed), on every stencil and with reference states. It carries the
+  chain rule through an epsilon of ``EpsilonScale::DomainMean`` (see `Epsilon
+  scaled by the domain mean`_), so the presets ``WENO3`` and ``WENO5`` are
+  exact.
 - **Interior products in the velocity**
   (:cpp:func:`declib::InteriorProduct::piecewise_jacobian_left`): with the
   ``UpwindSwitch::Sign`` switch the upwind side is constant away from
@@ -457,8 +459,9 @@ linearizations of an interior product lowers to these nodes (see
 approximate linearization of ``frozen_apply``, the operand only. Reference
 states are refused (``TypeError``).
 
-A face bound (``FaceBound::Positive``; written here for pencils) makes the
-weights of the node the bounded ones: the positivity limiter of every target's face value
+A face bound (``FaceBound::Positive``, ``Monotone`` or ``SmoothExtrema``;
+the formulas are those of ``Positive`` on pencils) makes the weights of the
+node the bounded ones: the positivity limiter of every target's face value
 and the clip :math:`\theta` of the product correction,
 
 .. math::
@@ -792,16 +795,17 @@ their data as inputs too:
   are differentiable inputs, to second order. The layout (which cells a sample reads) follows the point: a
   derivative at a form with exterior values reads those of the direction as
   data, one at a form without reads none;
-- the Lie derivatives (:cpp:class:`declib::LieDerivative`, the cut-cell
+- the Lie derivatives (:cpp:class:`declib::LieDerivative`: the cut-cell
   flux divergence of densities on the dual complex, whose inflow pieces of
-  the boundary fluxes are linear in the inflow data) and the skew-symmetric
+  the boundary fluxes are linear in the inflow data, and :math:`i_X d` of
+  the other forms, where :math:`d` on a cut cell reads the trace of the
+  form extrapolated from the inflow data) and the skew-symmetric
   Lie derivative, whose SAT term and strong inflow condition
   (:cpp:func:`declib::impose_inflow`) are linear in the exterior values on
   the cells of the boundary planes.
 
-Elsewhere (block stencils, mixing ratios, reference states, face bounds,
-the cut-cell interior derivative of :math:`k < n` forms, the adjoint
-interior product, and the pairs with the vector field of the second
+Elsewhere (block stencils, mixing ratios, reference states, face bounds
+above degree 1, the adjoint interior product, and the pairs with the vector field of the second
 derivatives) data that depend on a leaf throw ``TypeError`` naming the
 node in ``tangent``, ``adjoint`` and the exact and piecewise Jacobians, and
 ``Linearization::Approximate`` freezes them (no derivative through the
