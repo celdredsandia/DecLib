@@ -347,6 +347,8 @@ public:
     Mat assemble_transpose(MatType type) const override { return assemble(type); }
     bool is_diagonal() const noexcept override { return d_->same_type_as(*r_); }
     std::string name() const override { return "pairing signs"; }
+    bool lower(ir::NodeBuilder& b) const override { return ir::lower_diagonal(b, s_.v, name()); }
+    bool lower_transpose(ir::NodeBuilder& b) const override { return ir::lower_diagonal(b, s_.v, name()); }
 
 private:
     SpacePtr d_, r_;
@@ -362,6 +364,8 @@ public:
     void apply(const Form&, Form& y) const override { y.fill(0); }
     void apply_transpose(const Form&, Form& x) const override { x.fill(0); }
     std::string name() const override { return "zero"; }
+    bool lower(ir::NodeBuilder& b) const override { return ir::lower_zero(b); }
+    bool lower_transpose(ir::NodeBuilder& b) const override { return ir::lower_zero(b); }
 
 private:
     SpacePtr d_, r_;

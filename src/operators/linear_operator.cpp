@@ -729,17 +729,13 @@ public:
                 return true;
             }
         }
-        // Periodic grids have no such data.
         DM dm = range()->is_boundary() ? nullptr : range()->dm();
         if (!ir::is_stag(dm)) return false;
-        DMBoundaryType along[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
-        const int n = range()->manifold().dimension();
-        DECLIB_PETSC(DMStagGetBoundaryTypes(dm, &along[0], n > 1 ? &along[1] : nullptr, n > 2 ? &along[2] : nullptr));
-        if (std::any_of(along, along + 3, [](DMBoundaryType t) { return t != DM_BOUNDARY_PERIODIC; })) {
-            if (A_->reads_exterior_values() || A_->writes_boundary_data() || A_->writes_exterior_values() ||
-                (A_->reads_boundary_data() && !A_->has_data_transpose()))
-                return b.refuse("the transpose of data at walls");
-        }
+        // Periodic grids have no data beside the domain.
+        if (!ir::is_periodic(dm) && (A_->writes_boundary_data() || A_->writes_exterior_values() ||
+                                     ((A_->reads_boundary_data() || A_->reads_exterior_values()) &&
+                                      !A_->has_data_transpose())))
+            return b.refuse("the transpose of data at walls");
         ir::Program& p = b.program();
         const int x = b.output(), w = b.input(0);
         ir::NodeBuilder fb(p, {x}, w);

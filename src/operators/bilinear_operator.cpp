@@ -9,6 +9,8 @@
 #include "declib/operators/multi_operator.hpp"
 #include "detail/coloring.hpp"
 #include "forms/boundary_space_data.hpp"
+#include "ir/builder.hpp"
+#include "ir/derivative.hpp"
 #include "operators/composed_impl.hpp"
 #include "operators/own_statements.hpp"
 #include "detail/petsc.hpp"
@@ -287,6 +289,29 @@ public:
     }
     bool is_linear_in_right() const noexcept override { return true; }
     std::string name() const override { return B_->name() + (first_ ? "^T(left)" : "^T(right)"); }
+    // The statements of B transposed in gather form in the argument that this operator returns
+    // (ir::adjoint_statements()): B lowered with this operator's output in the place of that argument and w
+    // as its output. A product that touches data at walls has a transpose that does too: not lowered there.
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        const int s = first_ ? 0 : 1;
+        if (b.inputs() != 2 || !B_->lowers_adjoint(s) || B_->stores_adjoint_partials(s)) return false;
+        DM dm = range()->is_boundary() ? nullptr : range()->dm();
+        if (!ir::is_stag(dm)) return false;
+        if (touches() && !ir::is_periodic(dm)) return b.refuse("the transpose of data at walls");
+        ir::Program& p = b.program();
+        const int z = b.output(), other = b.input(0), w = b.input(1);
+        ir::NodeBuilder fb(p, first_ ? std::vector<int>{z, other} : std::vector<int>{other, z}, w);
+        if (!B_->lower(fb)) return b.refuse(fb.why());
+        if (!fb.reductions().empty()) return b.refuse("reductions over the grid");
+        for (const auto& t : fb.statements())
+            if (t.region.kind != ir::Region::Kind::Owned) return b.refuse("writes boundary data");
+        const auto st = ir::adjoint_statements(p, fb.statements(), z, w, z);
+        std::string why;
+        if (!ir::reads_fit(p, st, why)) return b.refuse(why);
+        for (const auto& t : st) b.add(t);
+        return true;
+    }
 
     // The operator whose transpose T(p, .) is.
     OpPtr fixed(const Form& p) const { return first_ ? B_->fix_right(p) : B_->fix_left(p); }
