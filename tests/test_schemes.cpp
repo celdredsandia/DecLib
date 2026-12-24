@@ -490,7 +490,8 @@ TEST(AdjointFiber, KeepsTheNonlinearContract)
             const Form u = V->dual_space()->from_function(test::vector_of(test::smooth_velocity(), n),
                                                           FieldKind::Components);
             const auto L = LieDerivative::create(u, V, s, adjoint_fiber());
-            EXPECT_EQ(L->has_exact_jacobian(), s->is_linear_in_form());
+            // The WENO weights and their epsilon are differentiated in the transport and in the fiber term.
+            EXPECT_TRUE(L->has_exact_jacobian()) << L->name();
             test::check_nonlinear_contract(*L, test::random_form(V), std::to_string(n) + "D " + L->name());
             // J(m) m = L_u m: the term is homogeneous of degree one in m.
             const Form m = test::random_form(V);

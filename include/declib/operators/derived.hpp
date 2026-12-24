@@ -501,8 +501,11 @@ struct LieOptions {
  * \f$-K_m^\dagger u = m_c\, \nabla u^c\f$ is the velocity-gradient term. For
  * the centered reconstruction \f$w \mapsto \langle L_u m, w \rangle\f$ is
  * moreover antisymmetric in \f$(u, w)\f$ at fixed \f$m\f$. The term is linear
- * in \f$m\f$ for the centered and upwind reconstructions; its Jacobian
- * freezes the WENO weights, as for the transport term. Periodic grids only.
+ * in \f$m\f$ for the centered and upwind reconstructions; for the others
+ * jacobian() differentiates its weights as those of the transport term, and
+ * approximate_jacobian() freezes them. On a grid with a non-periodic axis it
+ * needs the form on the primal complex and second-order velocity
+ * interpolation.
  *
  * **Density-weighted velocity.** With LieOptions::density = \f$\rho\f$ (a
  * twisted scalar \f$n\f$-form), @p X is a mass flux \f$F\f$ (a twisted
@@ -600,7 +603,7 @@ public:
     /// @brief The exact Jacobian, or the Picard linearization, at @p alpha, see above. Holds @p alpha by reference.
     [[nodiscard]] OpPtr jacobian(const Form& alpha) const override;
     /// @brief True when the scheme is differentiable in the form (InteriorScheme::is_differentiable_in_form()) and
-    ///        no mixing ratio is set (a ratio reference with an unbounded one is fine), without the adjoint fiber term for nonlinear schemes (jacobian() is otherwise
+    ///        no mixing ratio is set (a ratio reference with an unbounded one is fine; jacobian() is otherwise
     ///        Picard); with an advected density true for the centered reconstruction only. A reference state does
     ///        not change it, unless a limiter reads it (FaceBound with an offset reference, bounds of a ratio
     ///        reference): false.

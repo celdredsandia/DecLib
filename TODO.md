@@ -98,6 +98,9 @@ on the boundary. The items below are what the audit found left.
   - the collocation stars in 3D with walls on the host, where the chain of
     kernels runs 1.2 to 2.6 times slower than the matrices (the default
     there, `-declib_chains`): their wall rows must get faster first;
+  - `LieDerivative` as a node, on grids with walls, with a reference state
+    or with the velocity of a density: its own graph runs compiled, but is
+    not inlined in the graph around it;
   - `VelocityGradient` on curved 3D grids with walls, a matrix with rows of
     hundreds of weights: a kernel of that length takes minutes to compile;
   - the derivatives of a maximum or minimum in the form it reads, of a node
@@ -593,8 +596,7 @@ items below close as the stencil DSL lowers the operators
   the hand-written kernel runs them: in the side of a smooth upwind switch,
   through an epsilon scaled by the domain mean, in the exterior values, of
   reference states in the vector field, and of a bounded ratio reference or
-  a face bound with an offset reference. Still Picard everywhere: the
-  adjoint fiber term of `LieDerivative` with a nonlinear scheme.
+  a face bound with an offset reference.
 - **Fix: data parts kept out of transport derivatives.** In the cut-cell
   interior derivative of k < n forms and the adjoint interior product, and
   in the lowering of linearizations to the frozen extrusion node.

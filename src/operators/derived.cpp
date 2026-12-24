@@ -1149,171 +1149,31 @@ private:
     std::vector<Real> signs_;
 };
 
-// What the adjoint fiber term and its Jacobian share. With V the space of m,
-// W = V* that of u, T that of t = i_w m, D = d : T -> V and A_m the matrix
-// of w -> i_w m with the reconstruction frozen (upwind side from u, WENO
-// weights from m_ref),
+// The fiber term of L_u on covector-valued volume forms that makes L_u skew-adjoint (see LieDerivative),
+// -K_m^dagger u. With V the space of m, W = V* that of u, T that of t = i_w m, D = d : T -> V and A_m the
+// matrix of w -> i_w m with the reconstruction frozen (upwind side from u, WENO weights from m),
 //
 //   <K_m w, u>_V = (S_V D A_m w) . u = w . A_m^T c,   c = D^T (S_V u),
 //
-// so K_m^dagger u = S_W A_m^T c and the fiber term is -S_W A_m^T c. The
-// kernel's mixed operator gives m -> A_m^T c, bilinear in (m, c). Holds u
-// by reference and recomputes c when it changes.
-struct AdjointFiberData {
-    AdjointFiberData(const Form& u, SpacePtr space, std::shared_ptr<const InteriorProduct> ik, OpPtr d)
-        : u_(&u), space_(std::move(space)), ik_(std::move(ik)), d_(std::move(d)), sv_(pairing_signs(space_)),
-          sw_(pairing_signs(u.space_ptr())), su_(space_->zeros()), c_(ik_->range()->zeros()),
-          z_(u.space_ptr()->zeros())
-    {
-    }
-    const detail::InteriorKernel& kernel() const { return *ik_->kernel(); }
-    const Form& c() const
-    {
-        const PetscObjectState s = u_->state();
-        if (s != seen_) {
-            DECLIB_PETSC(VecPointwiseMult(su_.global_vec(), sv_.global_vec(), u_->global_vec()));
-            d_->apply_transpose(su_, c_);
-            // c on the owned cells; the cells beyond the boundary come from the exterior values of u below.
-            c_.clear_data();
-            if (u_->has_exterior_values()) {
-                if (!outer_) outer_ = std::make_shared<const OuterCells>(u_->space_ptr(), sv_, ik_->range());
-                Form t = ik_->range()->zeros();
-                outer_->apply(*u_, t);
-                c_.axpy(1, t);
-            }
-            seen_ = s;
-        }
-        return c_;
-    }
-    // The point of A_m^T c with the reconstruction frozen at (u, mref): the gradient in the velocity.
-    detail::ExtrusionStatements::Point point(const Form& mref, const Form& m) const
-    {
-        return {&c(), nullptr, &m, u_, &mref, ik_->mixing_ratio().carrier};
-    }
-    // y = -S_W z_, with y in V (V and W share the layout).
-    void finish(Form& y) const
-    {
-        DECLIB_PETSC(VecPointwiseMult(y.global_vec(), sw_.global_vec(), z_.global_vec()));
-        DECLIB_PETSC(VecScale(y.global_vec(), -1));
-    }
-
-    const Form* u_;
-    SpacePtr space_;
-    std::shared_ptr<const InteriorProduct> ik_;
-    OpPtr d_;
-    Form sv_, sw_;
-    mutable Form su_, c_, z_;
-    mutable OpPtr outer_;
-    mutable PetscObjectState seen_ = -1;
-};
-
-// The Jacobian of AdjointFiber at m_ref: v -> -S_W A_v^T c with the
-// reconstruction frozen at (u, m_ref). Holds m_ref by reference.
-class AdjointFiberLinear final : public LinearOperator {
-public:
-    AdjointFiberLinear(std::shared_ptr<const AdjointFiberData> data, const Form& mref)
-        : data_(std::move(data)), mref_(&mref)
-    {
-    }
-    const SpacePtr& domain() const noexcept override { return data_->space_; }
-    const SpacePtr& range() const noexcept override { return data_->space_; }
-    void apply(const Form& x, Form& y) const override
-    {
-        check_args(x, y);
-        if (const auto& E = data_->ik_->statements())
-            E->run(Psi::W, data_->point(*mref_, x), {}, data_->z_);
-        else data_->kernel().apply_mixed(*data_->u_, *mref_, x, data_->c(), data_->z_);
-        data_->finish(y);
-    }
-    void apply_transpose(const Form& y, Form& x) const override
-    {
-        check_args(x, y);
-        // (-S_W M)^T y = M^T (-S_W y): the kernel's transpose in the form,
-        // with -S_W y as the velocity values and the upwind side from u.
-        Form t = data_->u_->space_ptr()->zeros();
-        DECLIB_PETSC(VecPointwiseMult(t.global_vec(), data_->sw_.global_vec(), y.global_vec()));
-        DECLIB_PETSC(VecScale(t.global_vec(), -1));
-        if (const auto& E = data_->ik_->statements()) {
-            Psi::Point at = data_->point(*mref_, x);
-            at[Psi::W] = &t;
-            E->run(Psi::Beta, at, {}, x);
-            x.clear_data();
-            return;
-        }
-        data_->kernel().apply_transpose_in_form(t, mref_, data_->c(), x, false, data_->u_);
-    }
-    Mat assemble(MatType type) const override
-    {
-        const auto& E = data_->ik_->statements();
-        Mat A = E ? E->assemble(Psi::W, Psi::Beta, data_->point(*mref_, *mref_), {}, type)
-                  : data_->kernel().assemble_mixed(*data_->u_, *mref_, data_->c(), type);
-        if (!A) return LinearOperator::assemble(type);
-        Vec s = nullptr;
-        PetscErrorCode ierr = VecDuplicate(data_->sw_.global_vec(), &s);
-        if (!ierr) ierr = VecAXPY(s, -1, data_->sw_.global_vec());
-        if (!ierr) ierr = MatDiagonalScale(A, s, nullptr);
-        VecDestroy(&s);
-        if (ierr) {
-            MatDestroy(&A);
-            detail::throw_petsc(ierr, "MatDiagonalScale", __FILE__, __LINE__);
-        }
-        return A;
-    }
-    std::string name() const override { return "-K_m^dagger u (frozen)"; }
-
-private:
-    using Psi = detail::ExtrusionStatements;
-    std::shared_ptr<const AdjointFiberData> data_;
-    const Form* mref_;
-};
-
-// m -> -K_m^dagger u, the fiber term of L_u on covector-valued volume forms
-// that makes L_u skew-adjoint (see LieDerivative).
-class AdjointFiber final : public NonlinearOperator {
-public:
-    explicit AdjointFiber(std::shared_ptr<const AdjointFiberData> data) : data_(std::move(data)) {}
-    const SpacePtr& domain() const noexcept override { return data_->space_; }
-    const SpacePtr& range() const noexcept override { return data_->space_; }
-    void apply(const Form& m, Form& y) const override
-    {
-        // The exterior values of m (inflow data) enter as in the transport term.
-        if (const auto& E = data_->ik_->statements())
-            E->run(detail::ExtrusionStatements::W, data_->point(m, m), {}, data_->z_);
-        else data_->kernel().apply_mixed(*data_->u_, m, m, data_->c(), data_->z_, true);
-        data_->finish(y);
-    }
-    OpPtr jacobian(const Form& m) const override { return std::make_shared<const AdjointFiberLinear>(data_, m); }
-    bool has_exact_jacobian() const noexcept override { return data_->ik_->scheme().is_linear_in_form(); }
-    DECLIB_ZERO_SECOND_DERIVATIVE(data_->ik_->scheme().is_linear_in_form())
-    std::string name() const override { return "-K_m^dagger u"; }
-    // On a periodic grid: -S_W A_m^T c as the transpose in the velocity of the frozen extrusion
-    // E(u, m; ., m) applied to c = D^T (S_V u), with u a held form (a coefficient field), as a graph in m
-    // inlined into one step.
-    bool lower(ir::NodeBuilder& b) const override
-    {
-        const AdjointFiberData& a = *data_;
-        if (has_open_axis(*a.space_)) return false;
-        NaryPtr E;
-        try {
-            E = a.ik_->frozen_extrusion(FrozenExtrusionPart::TransposeInVelocity);
-        } catch (const TypeError&) {
-            return false;
-        }
-        const SpacePtr& U = a.u_->space_ptr();
-        const Expr m = Expr::argument(a.space_, "m");
-        const Expr u = Expr::parameter(*a.u_, "u");
-        const Expr su = (*diagonal(a.sv_.copy()))((*layout_identity(U, a.space_))(u));
-        const Expr c = (*transpose(a.d_))(su);
-        const Expr z = (*E)({u, m, m, c});
-        Form msw = a.sw_.copy();
-        msw.scale(-1);
-        const Expr y = (*layout_identity(U, a.space_))((*diagonal(std::move(msw)))(z));
-        return ir::lower_subgraph(b, *ComposedOperator::create(y, {m}, name()));
-    }
-
-private:
-    std::shared_ptr<const AdjointFiberData> data_;
-};
+// so K_m^dagger u = S_W A_m^T c: A_m^T is the transpose in the velocity of the frozen extrusion E(u, m; ., m).
+// Its derivatives in m are those of E, the weights included; `rule` marks the node that Picard linearizations
+// freeze.
+Expr adjoint_fiber(const Expr& u, const Expr& m, const SpacePtr& V, const InteriorProduct& ik, const OpPtr& d,
+                   const std::function<Expr(const Expr&)>& rule)
+{
+    const SpacePtr& U = u.space();
+    const Form sv = pairing_signs(V);
+    Form sw = pairing_signs(U);
+    sw.scale(-1);
+    Expr c = (*transpose(d))((*diagonal(sv.copy()))((*layout_identity(U, V))(u)));
+    // The cells beyond the boundary come from the exterior values of u.
+    if (has_open_axis(*V)) c = c + (*std::make_shared<const OuterCells>(U, sv, ik.range()))(u);
+    // The approximation keeps the part linear in the form.
+    const NaryPtr E = detail::with_approximate_linear(ik.frozen_extrusion(FrozenExtrusionPart::TransposeInVelocity), 1u);
+    std::vector<Expr> in{u, m, m, c};
+    if (ik.mixing_ratio().carrier) in.push_back(Expr::parameter(*ik.mixing_ratio().carrier, "carrier"));
+    return (*layout_identity(U, V))((*diagonal(std::move(sw)))(rule((*E)(in))));
+}
 
 } // namespace
 
@@ -1556,7 +1416,7 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     const bool picard = !scheme_->is_linear_in_form();
     auto rule = [picard](const Expr& e) { return picard ? e.linearized(Linearization::Approximate) : e; };
     Expr L;
-    std::shared_ptr<const AdjointFiberData> adjoint;
+    Expr adjoint;
     if (k >= 1) {
         const auto ik = InteriorProduct::create(U.space_ptr(), space_, scheme_, options_.mixing_ratio,
                                                 options_.reference);
@@ -1565,7 +1425,7 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
             L = rule((*std::make_shared<const DualFluxDivergence>(U, space_, ik, d))(alpha));
         else
             L = (*d)(rule((*ik)(x, alpha)));
-        if (options_.fiber == LieFiber::Adjoint) adjoint = std::make_shared<const AdjointFiberData>(U, space_, ik, d);
+        if (options_.fiber == LieFiber::Adjoint) adjoint = adjoint_fiber(x, alpha, space_, *ik, d, rule);
     }
     if (k < n) {
         const OpPtr d = derivative(space_);
@@ -1582,7 +1442,7 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
         needs_derivative_ = true;
     }
     if (adjoint)
-        L = L + (*std::make_shared<const AdjointFiber>(adjoint))(alpha);
+        L = L + adjoint;
     else if (const OpPtr fiber = fiber_term(U, space_, "LieDerivative"))
         L = L + (*fiber)(alpha);
     G_ = ComposedOperator::create(L, {alpha}, name());
