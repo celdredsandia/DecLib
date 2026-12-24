@@ -9454,9 +9454,24 @@ bool InteriorKernel::lower_passes(ir::NodeBuilder& b, const IxLowering& L, std::
             for (std::size_t i = 0; i < sum.size(); ++i) sum[i] = (LNum::of(sum[i]) + LNum::of(t[i])).r;
         }
     }
+    // The statements in terms of the inputs, and of the temporaries where there are some.
+    std::map<std::tuple<int, unsigned, int>, ir::Ref> value_of;
+    for (const auto& t : b.locals()) value_of[{t.field, t.stratum, t.component}] = t.value;
     for (std::size_t i = 0; i < k0.groups_.size(); ++i)
-        for (int c = 0; c < ncomp; ++c)
-            b.assign(k0.groups_[i].dst_axes, c, sum[i * static_cast<std::size_t>(ncomp) + static_cast<std::size_t>(c)]);
+        for (int c = 0; c < ncomp; ++c) {
+            const unsigned axes = k0.groups_[i].dst_axes;
+            const ir::Ref v = ir::clamped_at_walls(
+                p, sum[i * static_cast<std::size_t>(ncomp) + static_cast<std::size_t>(c)], axes);
+            if (value_of.empty()) {
+                b.assign(axes, c, v);
+                continue;
+            }
+            const ir::Ref e = ir::substituted(p, v, [&](const ir::Access& a) -> ir::Ref {
+                const auto it = value_of.find({a.field, a.stratum, a.component});
+                return it == value_of.end() ? ir::Ref(-1) : ir::shifted(p, it->second, a.offset);
+            });
+            b.add(ir::Statement{b.output(), axes, c, ir::Region{}, e}, v);
+        }
     return ir::reads_fit(p, b.statements(), why);
 }
 
@@ -9487,7 +9502,6 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     static const Scalar bound_carrier = 0;
     g.car = carrier_ && g.ratio != RatioNone && limit_kind(g) ? &bound_carrier : nullptr;
     g.care = nullptr;
-    if (g.block && ind_) return refuse("block stencils with physical indicators are not lowered yet");
     if (g.block && !blocks_) return refuse("block stencils without their tables");
     ir::Program& p = b.program();
     // The frozen extrusion node reads the side and the velocity samples from two vector fields, the weights and
@@ -10398,17 +10412,14 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     // the face bound, over the face ratios sigma_r = mu_r . v_r.
     // With a ratio reference sf holds its face ratios at the targets: the
     // ratio's part is that of the deviation sigma - sf (make_plan()).
-    // us: the side velocities (the frozen node's s), which the clips read; u the samples the flux holds.
-    auto mixing_flux = [&](const IxDir& d, int c, const IxPlan& P, const IxTerms& T, bool split, const LNum* u,
-                           const LNum* us, const LNum* sf) {
+    // us: the side velocities (the frozen node's s), which the clips read; u the samples the flux holds; R and
+    // fr what mixing_face() gives at the targets.
+    auto mixing_flux = [&](const IxPlan& P, const IxTerms& T, bool split, const LNum* u, const LNum* us,
+                           const LNum* sf, const Mix* R, const LNum* fr) {
         auto ucor = [split](int r) { return split ? r + 1 : r; };
         const int nt = P.n;
-        Mix R[ix_plan_max];
-        LNum fr[ix_plan_max], sig[ix_plan_max], rho[ix_plan_max], rs[ix_plan_max], rr[ix_plan_max];
+        LNum sig[ix_plan_max], rho[ix_plan_max], rs[ix_plan_max], rr[ix_plan_max];
         for (int r = 0; r < nt; ++r) {
-            auto mf = mixing_face(d, c, P.q[r], r == 0 ? us[0] : us[ucor(r)], sf[r]);
-            R[r] = mf.first;
-            fr[r] = mf.second;
             sig[r] = R[r].sig;
             rho[r] = R[r].rho_f;
             rs[r] = rho[r] * (sig[r] - sf[r]);
@@ -10506,9 +10517,15 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         if (it == m.end()) m.emplace(key, std::make_pair(w, v));
         else it->second.first += w;
     };
-    // The coefficients M v of the polynomial of level L on the block shifted by sh around jC (null: untabulated).
+    // The densities the indicators read: the physical ones with IndicatorSpace::Physical (as recon_side() does
+    // for the pencils).
+    auto indicated = [&](const IxDir& d, int c, const ir::Offset& o, const LNum& v) {
+        return cind >= 0 ? v * LNum::of(p.read(cind, d.a_mask, c, o)) : v;
+    };
+    // The coefficients M v of the polynomial of level L on the block shifted by sh around jC (null: untabulated),
+    // of the densities the indicators read or (`plain`) of the reference ones.
     auto block_coefs = [&](const IxDir& d, int c, const int* jC, int L, const int* sh, std::vector<LNum>& coef,
-                           int* table = nullptr) {
+                           int* table = nullptr, bool plain = false) {
         const unsigned emask = d.alpha_dual ? (~d.a_mask & ((1u << g.n) - 1u)) : d.a_mask;
         const int o = g.blk_off[(emask * 3 + L) * ix_block_codes + block_code_dev(sh, g.n)];
         if (o < 0) {
@@ -10525,7 +10542,8 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                 rest /= w;
             }
             const LNum inv = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jdx)));
-            vals.push_back((block_read(d.a_mask, c, off(jdx)) * inv).r);
+            const LNum v = block_read(d.a_mask, c, off(jdx)) * inv;
+            vals.push_back((plain ? v : indicated(d, c, off(jdx), v)).r);
         }
         const int t = block_table(g.blk + o, nc, ncell, "least-squares map of a block");
         const ir::Ref pk = p.pack(vals);
@@ -10577,17 +10595,16 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             block_cell_add(F.cells, jdx, w * LNum(r), v);
         }
     };
-    // block_side() of the cell jC at its face sigma / 2 (no limiter).
-    // block_coefs() of the densities the weights are applied to (dof), where they differ from block_read's.
+    // block_coefs() of the densities the weights are applied to, where they differ from those of the indicators.
     auto block_data_coefs = [&](const IxDir& d, int c, const int* jC, int L, const int* sh,
                                 const std::vector<LNum>& wcoef, std::vector<LNum>& coef) {
-        if (!block_split) {
+        if (!block_split && cind < 0) {
             coef = wcoef;
             return true;
         }
         auto keep = block_read;
-        block_read = dof;
-        const bool ok = block_coefs(d, c, jC, L, sh, coef);
+        if (block_split) block_read = dof;
+        const bool ok = block_coefs(d, c, jC, L, sh, coef, nullptr, true);
         block_read = keep;
         return ok;
     };
@@ -10595,7 +10612,8 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         return (block_split ? dof : block_read)(d.a_mask, c, off(j)) *
                (LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(j))));
     };
-    auto block_side_lowered = [&](const IxDir& d, int c, const int* jC, int sigma, int mode, const LNum& eps, int nax,
+    // block_side() of the cell jC at its face sigma / 2 (no limiter).
+    auto block_side_lowered = [&](const IxDir& d, int c, const int* jC, int sigma, int mode, const LNum& eps0, int nax,
                                   const int* pax, BlockFace& F) {
         const int zero[3] = {0, 0, 0};
         std::vector<LNum> c2, c3, c2d, c3d;
@@ -10613,6 +10631,8 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         } else if (mode == BlockLinear) {
             W[1] = Wd[1] = 1;
         } else {
+            const LNum vi = indicated(d, c, off(jC), vc);
+            const LNum eps = cind >= 0 ? indicator_floor(eps0, ad::abs(vi)) : eps0;
             LNum sl[3][2];
             int ns[3] = {1, 1, 1};
             for (int a = 0; a < 3; ++a)
@@ -10621,9 +10641,10 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                 for (int k = 0; k < 2; ++k) {
                     int jdx[3] = {jC[0], jC[1], jC[2]};
                     jdx[a] += k == 0 ? -1 : 1;
-                    const LNum v =
-                        block_read(d.a_mask, c, off(jdx)) * (LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jdx))));
-                    sl[a][k] = k == 0 ? -(v - vc) : v - vc;
+                    const LNum v = indicated(
+                        d, c, off(jdx),
+                        block_read(d.a_mask, c, off(jdx)) * (LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jdx)))));
+                    sl[a][k] = k == 0 ? -(v - vi) : v - vi;
                 }
                 ns[a] = 2;
             }
@@ -10647,8 +10668,13 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         return true;
     };
     // block_side_directional(): the central block and the one-sided ones (sectors).
-    auto block_side_dir = [&](const IxDir& d, int c, const int* jC, int sigma, int L, const LNum& eps, int nax,
+    auto block_side_dir = [&](const IxDir& d, int c, const int* jC, int sigma, int L, const LNum& eps0, int nax,
                               const int* pax, BlockFace& F) {
+        LNum eps = eps0;
+        if (cind >= 0) {
+            const LNum v = block_read(d.a_mask, c, off(jC)) * (LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jC))));
+            eps = indicator_floor(eps0, ad::abs(indicated(d, c, off(jC), v)));
+        }
         const bool sectors = g.blk_dir == 2;
         const int ns = 1 + (sectors ? (1 << g.n) : 2 * g.n);
         std::vector<LNum> coef[15];
@@ -11077,10 +11103,44 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         int table = -1;
         std::vector<int> rep; // a face of each class
     };
-    // The facts of the face q, as numbers: offsets from it, factors and tables.
-    auto face_facts = [&](const IxGroup& gr, const IxDir& d, const int* q, std::vector<Real>& v) {
+    // The facts of a face, as numbers: offsets from it, factors and tables.
+    using Facts = std::function<void(const int*, std::vector<Real>&)>;
+    // Those of the pencil of target t, seen from the face q.
+    auto pencil_facts = [&](const IxGrid& gk, const IxDir& d, const int* q, const int* t, const Slots* only,
+                            std::vector<Real>& v) {
+        const IxGrid ae = around_face(gk, t);
+        for (int a = 0; a < 3; ++a) v.push_back(t[a] - q[a]);
+        for (int x = 0; x < 2; ++x) {
+            const WallCell W = wall_cell(ae, d, t, x == 1, only);
+            v.push_back(W.meta.valid);
+            v.push_back(W.meta.ext);
+            v.push_back(W.meta.irregular ? W.meta.tab : -2);
+            for (int m = 0; m < ix_slots; ++m) {
+                v.push_back(W.meta.ainv[m]);
+                for (int a = 0; a < 3 && W.meta.aidx[m] >= 0; ++a)
+                    v.push_back(W.own[m][static_cast<std::size_t>(a)] - q[a]);
+                v.push_back(static_cast<Real>(W.out[m].size()));
+                for (const auto& [o, w] : W.out[m]) {
+                    for (int a = 0; a < 3; ++a) v.push_back(o[static_cast<std::size_t>(a)] - q[a]);
+                    v.push_back(w);
+                }
+            }
+        }
+    };
+    // Every pencil that the values at the target t read.
+    auto target_facts = [&](const IxDir& d, const int* q, const int* t, std::vector<Real>& v) {
+        pencil_facts(g, d, q, t, nullptr, v);
+        if (reads_faces && fsup < 0) pencil_facts(gf, d, q, t, nullptr, v);
+        for (int row = 0; mix && row < near_rows(g); ++row) {
+            int o[3];
+            near_offset(g, d.b, row, o);
+            const int near[3] = {t[0] + o[0], t[1] + o[1], t[2] + o[2]};
+            pencil_facts(g, d, q, near, &beside, v);
+        }
+    };
+    // The product corrections of the face q.
+    auto plan_facts = [&](const IxGroup& gr, const int* q, IxPlan& P, std::vector<Real>& v) {
         const IxGrid at = around_face(g, q);
-        IxPlan P;
         IxTerms T;
         bool split = false;
         plan_layout(at, gr, q, P, T, split);
@@ -11088,36 +11148,8 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         v.push_back(P.nu);
         v.push_back(T.nt);
         for (int t = 0; t < T.nt; ++t) v.push_back(T.c[t]);
-        auto pencil_facts = [&](const IxGrid& gk, const int* t, const Slots* only) {
-            const IxGrid ae = around_face(gk, t);
-            for (int a = 0; a < 3; ++a) v.push_back(t[a] - q[a]);
-            for (int x = 0; x < 2; ++x) {
-                const WallCell W = wall_cell(ae, d, t, x == 1, only);
-                v.push_back(W.meta.valid);
-                v.push_back(W.meta.ext);
-                v.push_back(W.meta.irregular ? W.meta.tab : -2);
-                for (int m = 0; m < ix_slots; ++m) {
-                    v.push_back(W.meta.ainv[m]);
-                    for (int a = 0; a < 3 && W.meta.aidx[m] >= 0; ++a)
-                        v.push_back(W.own[m][static_cast<std::size_t>(a)] - q[a]);
-                    v.push_back(static_cast<Real>(W.out[m].size()));
-                    for (const auto& [o, w] : W.out[m]) {
-                        for (int a = 0; a < 3; ++a) v.push_back(o[static_cast<std::size_t>(a)] - q[a]);
-                        v.push_back(w);
-                    }
-                }
-            }
-        };
-        for (int r = 0; r < P.n; ++r) {
-            pencil_facts(g, P.q[r], nullptr);
-            if (reads_faces && fsup < 0) pencil_facts(gf, P.q[r], nullptr);
-            for (int row = 0; mix && row < near_rows(g); ++row) {
-                int o[3];
-                near_offset(g, d.b, row, o);
-                const int t[3] = {P.q[r][0] + o[0], P.q[r][1] + o[1], P.q[r][2] + o[2]};
-                pencil_facts(g, t, &beside);
-            }
-        }
+        for (int r = 0; r < P.n; ++r)
+            for (int a = 0; a < 3; ++a) v.push_back(P.q[r][a] - q[a]);
     };
     // The faces along a whose facts can differ from those in the middle:
     // those within `reach` of a wall, and the middle one.
@@ -11128,7 +11160,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             if (i < reach || i >= cnt - reach || i == cnt / 2) out.push_back(i);
         return out;
     };
-    auto wall_axes = [&](const IxGroup& gr, const IxDir& d) {
+    auto wall_axes = [&](const IxDir& d, const Facts& facts) {
         std::vector<WallAxis> out;
         for (int a = 0; a < n; ++a) {
             if (g.periodic[a]) continue;
@@ -11150,7 +11182,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             for (int i : mine)
                 for (auto q : others) {
                     q[static_cast<std::size_t>(a)] = i;
-                    face_facts(gr, d, q.data(), sig[static_cast<std::size_t>(i)]);
+                    facts(q.data(), sig[static_cast<std::size_t>(i)]);
                 }
             for (int i = 0; i < cnt; ++i)
                 if (sig[static_cast<std::size_t>(i)].empty()) sig[static_cast<std::size_t>(i)] = sig[static_cast<std::size_t>(cnt / 2)];
@@ -11178,28 +11210,133 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         }
         return out;
     };
-    auto at_walls = [&](const IxGroup& gr, const IxDir& d, const std::function<LNum()>& flux) -> LNum {
+    // The values that `make` builds at the face prep, by the wall classes of `facts`.
+    auto at_walls = [&](const IxDir& d, const Facts& facts,
+                        const std::function<std::vector<LNum>()>& make) -> std::vector<LNum> {
+        const std::array<int, 3> outer{prep[0], prep[1], prep[2]};
         for (int a = 0; a < 3; ++a) prep[a] = 0;
-        if (!walls) return flux();
-        const std::vector<WallAxis> axes = wall_axes(gr, d);
-        std::function<LNum(std::size_t)> build = [&](std::size_t k) -> LNum {
-            if (k == axes.size()) return flux();
-            const WallAxis& W = axes[k];
-            std::vector<LNum> v;
-            for (int r : W.rep) {
-                prep[W.axis] = r;
-                v.push_back(build(k + 1));
+        std::vector<LNum> values;
+        if (!walls) {
+            values = make();
+        } else {
+            const std::vector<WallAxis> axes = wall_axes(d, facts);
+            std::function<std::vector<LNum>(std::size_t)> build = [&](std::size_t k) -> std::vector<LNum> {
+                if (k == axes.size()) return make();
+                const WallAxis& W = axes[k];
+                std::vector<std::vector<LNum>> v;
+                for (int r : W.rep) {
+                    prep[W.axis] = r;
+                    v.push_back(build(k + 1));
+                }
+                prep[W.axis] = W.rep.front();
+                const LNum cls = LNum::of(p.table(W.table, 0));
+                std::vector<LNum> chain = v.back();
+                for (std::size_t c = v.size() - 1; c-- > 0;)
+                    for (std::size_t i = 0; i < chain.size(); ++i)
+                        chain[i] = ad::select(LNum(Scalar(static_cast<Real>(c) + 0.5)) - cls, v[c][i], chain[i]);
+                return chain;
+            };
+            values = build(0);
+        }
+        for (int a = 0; a < 3; ++a) prep[a] = outer[static_cast<std::size_t>(a)];
+        return values;
+    };
+
+    // ---- The values at one target t of a face of direction d on pencils: the velocity samples of order
+    // `order`, the face value with what the limiters read of it, and the reference's face value.
+    struct Target {
+        LNum u, us;       // the velocity sample, and that of the side
+        LNum fv, aup, fw; // face_value()
+        LNum rf;          // face_at()
+        Mix mix;          // mixing_face(), with its face ratio fr
+        LNum fr;
+        // The values as a list (in the order of names()), without those the scheme does not read.
+        void visit(bool mixes, bool frozen, bool refs, const std::function<void(LNum&, const char*)>& f)
+        {
+            f(u, "the velocity");
+            if (frozen) f(us, "the side velocity");
+            else us = u;
+            if (refs) f(rf, "the reference's face value");
+            if (!mixes) {
+                f(fv, "the face value");
+                f(aup, "the upwind density");
+                if (frozen) f(fw, "the face value of the weights' form");
+                else fw = fv;
+                return;
             }
-            prep[W.axis] = W.rep.front();
-            const LNum cls = LNum::of(p.table(W.table, 0));
-            LNum chain = v.back();
-            for (std::size_t c = v.size() - 1; c-- > 0;)
-                chain = ad::select(LNum(Scalar(static_cast<Real>(c) + 0.5)) - cls, v[c], chain);
-            return chain;
-        };
-        const LNum f = build(0);
-        for (int a = 0; a < 3; ++a) prep[a] = 0;
-        return f;
+            f(fr, "the face ratio");
+            f(mix.sig, "the face ratio of the clips");
+            f(mix.rho_f, "the carrier's face value");
+            f(mix.rho_up, "the upwind carrier");
+            f(mix.lo, "the lower bound of the ratio");
+            f(mix.hi, "the upper bound of the ratio");
+        }
+    };
+    auto target_at = [&](const IxGroup& gr, const IxDir& d, int c, const int* t, int order) {
+        Target V;
+        V.u = velocity_at(d, t, order);
+        V.us = frozen ? velocity_at(d, t, order, fs) : V.u;
+        V.rf = reads_faces ? face_at(d, gr, c, t) : LNum(0);
+        const LNum k = reference_.kind != RefNone ? V.rf : LNum(0);
+        if (mix) std::tie(V.mix, V.fr) = mixing_face(d, c, t, V.us, k);
+        else V.fv = face_value(d, c, t, V.us, k, V.aup, &V.fw);
+        return V;
+    };
+    // The product correction reads the values at the face and at its neighbours along the product axes: they are
+    // temporaries (Step::locals), computed once per target (into buffers, on the host) instead of once per face
+    // that reads them. With one target per face there is nothing to share.
+    std::map<std::tuple<int, int, int>, int> target_fields; // by direction, order and value
+    std::map<std::tuple<const IxDir*, int, int>, std::vector<LNum>> target_values; // constants, or reads at the target
+    const SpacePtr target_space = p.field(out).space;
+    auto target_read = [&](const IxGroup& gr, int dd, int c, const int* t, int order) {
+        const IxDir& d = gr.dirs[dd];
+        const bool refs = reads_faces;
+        const auto key = std::make_tuple(&d, c, order);
+        auto it = target_values.find(key);
+        if (it == target_values.end()) {
+            std::vector<LNum> v = at_walls(
+                d, [&](const int* q, std::vector<Real>& f) { target_facts(d, q, q, f); },
+                [&] {
+                    std::vector<LNum> w;
+                    target_at(gr, d, c, prep, order).visit(mix, frozen, refs, [&](LNum& x, const char*) { w.push_back(x); });
+                    return w;
+                });
+            std::vector<const char*> what;
+            Target().visit(mix, frozen, refs, [&](LNum&, const char* s) { what.push_back(s); });
+            int group = -1;
+            for (std::size_t j = 0; j < v.size(); ++j) {
+                if (v[j].constant()) continue;
+                const auto fkey = std::make_tuple(dd, order, static_cast<int>(j));
+                auto at = target_fields.find(fkey);
+                if (at == target_fields.end()) {
+                    if (group < 0) {
+                        // One group per direction and order.
+                        for (const auto& [k, f] : target_fields)
+                            if (std::get<0>(k) == dd && std::get<1>(k) == order) group = p.field(f).local_group;
+                        if (group < 0) group = p.new_local_group();
+                    }
+                    at = target_fields.emplace(fkey, p.add_temporary(target_space, std::string(what[j]) +
+                                                                                       " at the targets of direction " +
+                                                                                       std::to_string(dd), group)).first;
+                }
+                b.define_local(ir::Statement{at->second, gr.dst_axes, c, ir::Region{},
+                                             ir::clamped_at_walls(p, v[j].r, gr.dst_axes)});
+                v[j] = LNum::of(p.read(at->second, gr.dst_axes, c));
+            }
+            it = target_values.emplace(key, std::move(v)).first;
+        }
+        // The reads at t: those of a target beyond a wall, in the classes that do not read it, are zero.
+        const ir::Offset o = off(t);
+        std::size_t j = 0;
+        Target V;
+        V.visit(mix, frozen, refs, [&](LNum& x, const char*) {
+            x = it->second[j++];
+            if (x.constant() || o == ir::Offset{0, 0, 0}) return;
+            const ir::Access a = p.accesses()[static_cast<std::size_t>(p.node(x.r).index)];
+            x = LNum::of(p.read(a.field, a.stratum, a.component, o));
+            if (walls) x = LNum::of(p.guard(x.r, out, a.stratum, o));
+        });
+        return V;
     };
 
     for (const auto& gr : groups_) {
@@ -11218,35 +11355,37 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                 }
                 // The plan of make_plan() at the face prep: its layout and the
                 // coefficients C of the velocity samples (no limiter).
+                bool corrected = false; // some face has a product correction
                 auto flux = [&]() -> LNum {
                 IxPlan P;
                 IxTerms T;
                 bool split = false;
                 plan_layout(g, gr, prep, P, T, split);
                 auto ucor = [split](int r) { return split ? r + 1 : r; };
-                LNum u[ix_plan_max];
-                for (int qv = 0; qv < P.nu; ++qv) u[qv] = velocity_at(d, P.uq[qv], P.uo[qv]);
-                // The side velocities (the frozen node's s; else the samples themselves).
-                LNum us[ix_plan_max];
-                for (int qv = 0; qv < P.nu; ++qv) us[qv] = frozen ? velocity_at(d, P.uq[qv], P.uo[qv], fs) : u[qv];
-                // The reference's face values at the targets.
-                LNum rf[ix_plan_max];
-                for (int r = 0; r < P.n; ++r)
-                    rf[r] = reference_.kind != RefNone ? face_at(d, gr, c, P.q[r]) : LNum(0);
-                if (mix)
-                    return LNum(d.sign) * LNum::of(p.read(cmt, gr.dst_axes, 0)) *
-                           mixing_flux(d, c, P, T, split, u, us, rf);
-                // The face values of the targets (lam . v + k) and their upwind
-                // densities; fw the values on omega in the frozen node.
+                // The values at the targets: of the face at the full order, of the corrections at theirs.
+                LNum u[ix_plan_max], us[ix_plan_max], rf[ix_plan_max], fr[ix_plan_max];
                 LNum fv[ix_plan_max], aup[ix_plan_max], fw[ix_plan_max];
-                const bool clip = bounded && T.nt > 0;
-                for (int r = 0; r < P.n; ++r) {
-                    fv[r] = face_value(d, c, P.q[r], r == 0 ? us[0] : us[ucor(r)], rf[r], aup[r],
-                                       clip && frozen ? &fw[r] : nullptr);
-                    if (!(clip && frozen)) fw[r] = fv[r];
+                Mix R[ix_plan_max];
+                for (int qv = 0; qv < P.nu; ++qv) {
+                    const Target V = corrected ? target_read(gr, dd, c, P.uq[qv], P.uo[qv])
+                                               : target_at(gr, d, c, P.uq[qv], P.uo[qv]);
+                    u[qv] = V.u;
+                    us[qv] = V.us;
+                    if (split && qv == 1) continue; // the face's own values are those of the full order
+                    const int at = split && qv > 0 ? qv - 1 : qv;
+                    rf[at] = V.rf;
+                    fv[at] = V.fv;
+                    aup[at] = V.aup;
+                    fw[at] = V.fw;
+                    fr[at] = V.fr;
+                    R[at] = V.mix;
                 }
+                const LNum scale = scaled ? rf[0] : LNum(1);
+                const LNum tm = LNum::of(p.read(cmt, gr.dst_axes, 0));
+                if (mix) return scale * (LNum(d.sign) * tm * mixing_flux(P, T, split, u, us, rf, R, fr));
                 // The face bound's clip theta of the product correction (make_plan(): from the side velocities
                 // and the values of the weights' densities).
+                const bool clip = bounded && T.nt > 0;
                 LNum th = 1;
                 if (clip) {
                     LNum a[ix_plan_max];
@@ -11294,15 +11433,26 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                     if (coef.is(0)) continue;
                     val += coef * fv[r];
                 }
-                const LNum tm = LNum::of(p.read(cmt, gr.dst_axes, 0));
-                return LNum(d.sign) * tm * val;
+                return scale * (LNum(d.sign) * tm * val);
                 };
-                // A pass scaled by the reference's face values (FaceScaledOp): one direction per group.
-                if (scaled) {
-                    acc += at_walls(gr, d, [&] { return flux() * face_at(d, gr, c, prep); });
-                    continue;
+                // Whether a face in the middle of the domain has a product correction.
+                {
+                    int mid[3];
+                    for (int a = 0; a < 3; ++a) mid[a] = target_count[a] / 2;
+                    IxPlan P;
+                    std::vector<Real> none_of;
+                    plan_facts(gr, mid, P, none_of);
+                    corrected = P.nu > 1;
                 }
-                acc += at_walls(gr, d, flux);
+                acc += at_walls(
+                    d,
+                    [&](const int* q, std::vector<Real>& f) {
+                        IxPlan P;
+                        plan_facts(gr, q, P, f);
+                        if (corrected) return; // the targets have their own classes
+                        for (int r = 0; r < P.n; ++r) target_facts(d, q, P.q[r], f);
+                    },
+                    [&] { return std::vector<LNum>{flux()}; })[0];
             }
             if (scaled && g.block) acc *= face_at(gr.dirs[0], gr, c, origin);
             terms.push_back(acc.r);

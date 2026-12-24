@@ -60,9 +60,9 @@ Reaches reach_of(const Program& p, Ref root, unsigned stratum, const MemberReach
     // of the input it differentiates in, and the values of its direction).
     std::map<int, int> flag_field;
     for (const auto& [i, f] : p.exterior_flags()) flag_field[i] = f;
-    std::map<Ref, Reaches> memo;
-    std::function<const Reaches&(Ref)> walk = [&](Ref r) -> const Reaches& {
-        if (auto it = memo.find(r); it != memo.end()) return it->second;
+    std::map<std::pair<Ref, bool>, Reaches> memo; // by node, and whether its loads are clamped (guard_clamped)
+    std::function<const Reaches&(Ref, bool)> walk = [&](Ref r, bool clamped) -> const Reaches& {
+        if (auto it = memo.find({r, clamped}); it != memo.end()) return it->second;
         Reaches out;
         const Node& n = p.node(r);
         if (n.op == Op::Scalar)
@@ -98,16 +98,20 @@ Reaches reach_of(const Program& p, Ref root, unsigned stratum, const MemberReach
                     const int top = (stratum >> ax) & 1u ? 1 : 0;
                     s.lo[ax] = s.hi[ax] = s.wlo[ax] = a.offset[ax];
                     s.whi[ax] = a.offset[ax] - top;
+                    if (clamped) s.whi[ax] = std::min(s.whi[ax], stencil_width(p.field(a.field)) - 1);
                 }
                 merge(out, a.field, s);
             }
         }
         for (Ref c : operands(n))
             if (c >= 0)
-                for (const auto& [f, rr] : walk(c)) merge(out, f, rr);
-        return memo.emplace(r, std::move(out)).first->second;
+                for (const auto& [f, rr] : walk(c, clamped || (n.op == Op::Guard &&
+                                                               p.guards()[static_cast<std::size_t>(n.index)].axes ==
+                                                                   guard_clamped)))
+                    merge(out, f, rr);
+        return memo.emplace(std::make_pair(r, clamped), std::move(out)).first->second;
     };
-    return walk(root);
+    return walk(root, false);
 }
 
 // Whether the reads stay within the ghost layers of the fields read: w

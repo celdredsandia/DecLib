@@ -1113,7 +1113,9 @@ public:
                 at[static_cast<std::size_t>(out)] = &c;
                 self->psi_->run(sl, at, {}, z);
             },
-            [self, sl, out](const Inputs& p, MatType type) { return self->matrix(out, sl, p, type); },
+            [self, sl, out](const Inputs& p, MatType type) {
+                return self->psi_->assemble(out, sl, self->point(p), {}, type);
+            },
             AtPoint::Assemble{}, "d " + name() + " / d input " + std::to_string(s));
     }
     OpPtr piecewise_derivative(int s, const Inputs& x) const override { return derivative(s, x); }
@@ -1174,19 +1176,6 @@ private:
         Psi::Point p{};
         for (std::size_t s = 0; s < slots_.size(); ++s) p[static_cast<std::size_t>(slots_[s])] = x[s];
         return p;
-    }
-    // The matrix of the gradient in slot `out` differentiated in slot `in`, or that of the reverse transposed
-    // where a gather form gives none; null without either.
-    Mat matrix(int out, int in, const Inputs& x, MatType type) const
-    {
-        Psi::Point at = point(x);
-        if (Mat A = psi_->assemble(out, in, at, {}, type)) return A;
-        if (in > Psi::Beta) return nullptr;
-        Mat t = psi_->assemble(in, out, at, {}, type), A = nullptr;
-        if (!t) return nullptr;
-        DECLIB_PETSC(MatTranspose(t, MAT_INITIAL_MATRIX, &A));
-        MatDestroy(&t);
-        return A;
     }
     void check_second(int s, int t, const char* what) const
     {

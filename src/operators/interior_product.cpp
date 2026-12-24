@@ -2011,6 +2011,7 @@ const std::shared_ptr<const detail::ExtrusionStatements>& InteriorProduct::state
 {
     if (!statements_known_) {
         statements_known_ = true;
+        if (std::getenv("DECLIB_TMP_KERNELS")) return statements_; // TMPKERNEL
         try {
             std::string why;
             auto E = std::make_shared<const detail::ExtrusionStatements>(

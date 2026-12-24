@@ -501,6 +501,12 @@ private:
             // Zero where p + offset is beyond a wall; computed anyway (no
             // branch), from loads clamped to the ghosted box.
             const GuardSpec& g = p_.guards()[static_cast<std::size_t>(n.index)];
+            if (g.axes & guard_clamped) {
+                if (deep_) loads_below(n.a, shift);
+                it.kind = Kind::Alias;
+                child(n.a, shift, true);
+                break;
+            }
             Offset t;
             for (std::size_t ax = 0; ax < 3; ++ax) t[ax] = shift[ax] + g.offset[ax];
             it.guard = inside(g.field, g.stratum, t, g.axes);
@@ -717,6 +723,25 @@ private:
             code_ << indent << "const Scalar " << v << " = " << e << ";\n";
             it.name = v;
         }
+    }
+
+    // The distances from the walls (wall_) at which the loads of x, shifted by t, need no clamping.
+    void loads_below(Ref x, const Offset& t) const
+    {
+        const Node& n = p_.node(x);
+        if (n.op == Op::Read) {
+            const Access& a = p_.accesses()[static_cast<std::size_t>(n.index)];
+            const auto f = static_cast<std::size_t>(a.field);
+            for (std::size_t ax = 0; ax < static_cast<std::size_t>(p_.dimension()); ++ax) {
+                if (l_.periodic[f][ax]) continue;
+                const int off = t[ax] + a.offset[ax], w = l_.width[f];
+                wall_.low[ax] = std::max(wall_.low[ax], -off - w);
+                wall_.high[ax] = std::max(wall_.high[ax], off + 1 - w);
+                wall_.any = wall_.any || -off > w || off + 1 > w;
+            }
+        }
+        for (Ref c : operands(n))
+            if (c >= 0) loads_below(c, t);
     }
 
     std::string load(const Access& a, const Offset& t, bool clamp) const

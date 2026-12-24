@@ -2,6 +2,7 @@
 
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
+#include "detail/petsc.hpp"
 #include "ir/builder.hpp"
 #include "ir/lower.hpp"
 #include "operators/composed_impl.hpp"
@@ -38,6 +39,8 @@ public:
     // The exterior values of every input, at walls.
     bool reads_data(int) const noexcept override { return !kernel_->periodic(); }
     bool has_data_derivative(int) const noexcept override { return true; }
+    // As InteriorProduct::stores_adjoint_partials().
+    bool stores_adjoint_partials(int) const override { return kernel_->weighted_blocks(); }
     std::string name() const override { return "frozen extrusion"; }
     bool lower(ir::NodeBuilder& b) const override
     {
@@ -133,13 +136,28 @@ void ExtrusionStatements::run(int out, Point x, const std::vector<Direction>& al
     m.own.run(m.node, OwnStatements::Part::Value, 0, Linearization::Exact, inputs(out, x, dirs), z);
 }
 
-Mat ExtrusionStatements::assemble(int out, int in, Point x, const std::vector<Direction>& along, MatType type) const
+Mat ExtrusionStatements::assemble(int out, int in, const Point& x, const std::vector<Direction>& along,
+                                  MatType type) const
+{
+    return matrix(out, in, x, along, type, false);
+}
+
+Mat ExtrusionStatements::matrix(int out, int in, Point x, const std::vector<Direction>& along, MatType type,
+                                bool reversed) const
 {
     std::vector<Direction> dirs = along;
     Map& m = map(out, place(x, dirs));
     const int s = in == Y ? value_->num_inputs() + static_cast<int>(dirs.size()) : input_of(in);
     std::string why;
-    if (!m.own.has_matrix(m.node, s, Linearization::Piecewise, why)) return nullptr;
+    if (!m.own.has_matrix(m.node, s, Linearization::Piecewise, why)) {
+        // The same entries, by the gradient in slot `in` differentiated in slot `out`.
+        if (reversed || in > Beta) return nullptr;
+        Mat t = matrix(in, out, x, along, type, true), A = nullptr;
+        if (!t) return nullptr;
+        DECLIB_PETSC(MatTranspose(t, MAT_INITIAL_MATRIX, &A));
+        MatDestroy(&t);
+        return A;
+    }
     return m.own.assemble(m.node, s, Linearization::Piecewise, inputs(out, x, dirs), type);
 }
 

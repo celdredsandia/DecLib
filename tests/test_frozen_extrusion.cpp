@@ -250,8 +250,7 @@ TEST(FrozenExtrusion, Qualities)
     for (const char* spec : {"teno:5:eps=1e-6", "limited:mc"}) EXPECT_EQ(quality(spec, 1), Q::Piecewise) << spec;
     // An epsilon scaled by the domain mean: the chain rule through it (n-forms; see DomainMeanEpsilonChainRule).
     EXPECT_EQ(quality("weno5", 1), Q::Exact);
-    // A smooth switch: the exact derivative in the side on pencils, none on blocks; second derivatives in
-    // every pair.
+    // A smooth switch: the exact derivative in the side, on every stencil; second derivatives in every pair.
     ExtrusionScheme::Options so;
     so.reconstruction = Reconstruction::Upwind;
     so.upwind_switch = UpwindSwitch::Tanh;
@@ -264,7 +263,7 @@ TEST(FrozenExtrusion, Qualities)
     EXPECT_TRUE(smooth->has_second_derivative(0, 1));
     so.stencil = ExtrusionStencil::Block;
     EXPECT_EQ(InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(so))->frozen_extrusion()->differentiability(0),
-              Q::Approximate);
+              Q::Exact);
     // Second order: every pair, with the second derivative of the weights in (omega, omega).
     const auto up = InteriorProduct::create(S.XS, S.V, scheme("upwind"))->frozen_extrusion();
     for (int s = 0; s < 4; ++s)
@@ -286,14 +285,14 @@ TEST(FrozenExtrusion, Qualities)
     EXPECT_EQ(bounded->differentiability(1), Q::Piecewise);
     for (int s = 0; s < 4; ++s)
         for (int t = 0; t < 4; ++t) EXPECT_TRUE(bounded->has_second_derivative(s, t)) << s << t;
-    // Refused: face bounds with a smooth switch in s. On blocks the limiter's node, with four inputs.
+    // With a smooth switch too, on pencils and on blocks (the limiter's node, with four inputs).
     bo.upwind_switch = UpwindSwitch::Tanh;
     bo.switch_width = 0.3;
     EXPECT_EQ(InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(bo))->frozen_extrusion()->differentiability(0),
-              Q::Approximate);
+              Q::Piecewise);
     bo.stencil = ExtrusionStencil::Block;
     EXPECT_EQ(InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(bo))->frozen_extrusion()->differentiability(0),
-              Q::Approximate);
+              Q::Piecewise);
     bo.upwind_switch = UpwindSwitch::Sign;
     const auto block = InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(bo))->frozen_extrusion();
     EXPECT_EQ(block->num_inputs(), 4);
@@ -498,6 +497,7 @@ TEST(FrozenExtrusion, FaceBounds)
                     EXPECT_LT(rel(sum, jl), 1e-12) << "node and interior product";
                 }
                 const SpacePtr spc[2] = {S.XS, S.V};
+                const auto second = [&](const std::shared_ptr<const InteriorProduct>& ip, const Form& a) {
                 for (int k = 0; k < 2; ++k)
                     for (int t = 0; t < 2; ++t) {
                         SCOPED_TRACE("arguments " + std::to_string(k) + ", " + std::to_string(t));
@@ -520,7 +520,9 @@ TEST(FrozenExtrusion, FaceBounds)
                                     1e-11 * std::max<Real>(1, yy.norm2() * wr.norm2() + z.norm2()))
                             << "second-order adjoint";
                     }
-                // An offset reference that the bound reads: first derivatives of the active branch in both
+                };
+                second(ip, a);
+                // An offset reference that the bound reads: the derivatives of the active branch in both
                 // arguments (the reference is constant). No limiter reads a reference on cut cells.
                 if (S.where.find("bounded") != std::string::npos && S.V->cells().complex != Complex::Primal) continue;
                 const Form ref = step_form(S.V);
@@ -534,7 +536,7 @@ TEST(FrozenExtrusion, FaceBounds)
                 }();
                 EXPECT_EQ(ipr->differentiability(0), Q::Piecewise);
                 EXPECT_EQ(ipr->differentiability(1), Q::Piecewise);
-                EXPECT_FALSE(ipr->has_second_derivative(0, 1));
+                second(ipr, at);
                 const Form rl = (*ipr->piecewise_jacobian_left(X, at))(v);
                 expect_taylor(
                     [&](Real h) {

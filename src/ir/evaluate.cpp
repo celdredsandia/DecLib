@@ -198,6 +198,7 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
         }
         // The value of expression `root` at the point (i, j, k).
         int i = 0, j = 0, k = 0;
+        bool clamp = false; // below a guard_clamped
         auto at_point = [&](Ref root, int pi, int pj, int pk) -> Scalar {
             i = pi;
             j = pj;
@@ -218,8 +219,16 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                     const Reader& rd = (acc.exterior ? ext_readers : readers)[static_cast<std::size_t>(acc.field)];
                     if (!rd.a)
                         throw Error("ir::evaluate: step " + s.name + " reads a field it does not take");
-                    const int pi = i + acc.offset[0], pj = j + acc.offset[1], pk = k + acc.offset[2];
+                    int pi = i + acc.offset[0], pj = j + acc.offset[1], pk = k + acc.offset[2];
                     const auto& l = rd.layout;
+                    if (clamp) {
+                        const auto into = [&](int q, std::size_t a) {
+                            return std::min(std::max(q, static_cast<int>(l.g0[a])), static_cast<int>(l.g0[a] + l.gn[a]) - 1);
+                        };
+                        pi = into(pi, 0);
+                        pj = into(pj, 1);
+                        pk = into(pk, 2);
+                    }
                     if (pi < l.g0[0] || pi >= l.g0[0] + l.gn[0] || pj < l.g0[1] ||
                         pj >= l.g0[1] + l.gn[1] || pk < l.g0[2] || pk >= l.g0[2] + l.gn[2])
                         throw Error("ir::evaluate: step " + s.name + " reads beyond the ghost layers of " +
@@ -252,6 +261,13 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                 }
                 case Op::Guard: {
                     const GuardSpec& g = p.guards()[static_cast<std::size_t>(n.index)];
+                    if (g.axes & guard_clamped) {
+                        const bool before = clamp;
+                        clamp = true;
+                        v = a();
+                        clamp = before;
+                        break;
+                    }
                     const auto f = static_cast<std::size_t>(g.field);
                     const int q[3] = {i + g.offset[0], j + g.offset[1], k + g.offset[2]};
                     bool in = true;

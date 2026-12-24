@@ -45,6 +45,129 @@ Form interior_1d(const std::shared_ptr<const DiscreteManifold>& M, const std::sh
 
 } // namespace
 
+namespace {
+
+// The value at a face of the reconstruction `kind` from the densities v[0..5] of the cells -2..3 across it (v[2]
+// and v[3] next to it) for a flux of the sign of u, written out from the published formulas.
+Real written_out(const std::string& kind, const std::array<Real, 6>& v, Real u, Real eps)
+{
+    if (kind == "centered") return (v[2] + v[3]) / 2;
+    if (kind == "centered4") return (-v[1] + 7 * v[2] + 7 * v[3] - v[4]) / 12;
+    // The cells from upwind to downwind; a the cell just upwind of the face.
+    std::array<Real, 5> w{};
+    for (int m = 0; m < 5; ++m) w[m] = u >= 0 ? v[m] : v[5 - m];
+    const Real a = w[2];
+    if (kind == "upwind") return a;
+    if (kind == "limited") {
+        // The monotonized central slope.
+        const Real l = a - w[1], r = w[3] - a;
+        if (l * r <= 0) return a;
+        const Real m = std::min({2 * std::abs(l), 2 * std::abs(r), std::abs(l + r) / 2});
+        return a + (l > 0 ? m : -m) / 2;
+    }
+    if (kind == "weno3") {
+        const Real q0 = (3 * a - w[1]) / 2, q1 = (a + w[3]) / 2;
+        const Real a0 = (1.0 / 3) / std::pow(eps + std::pow(a - w[1], 2), 2);
+        const Real a1 = (2.0 / 3) / std::pow(eps + std::pow(w[3] - a, 2), 2);
+        return (a0 * q0 + a1 * q1) / (a0 + a1);
+    }
+    const Real q[3] = {(2 * w[0] - 7 * w[1] + 11 * a) / 6, (-w[1] + 5 * a + 2 * w[3]) / 6, (2 * a + 5 * w[3] - w[4]) / 6};
+    const Real is[3] = {
+        13.0 / 12 * std::pow(w[0] - 2 * w[1] + a, 2) + std::pow(w[0] - 4 * w[1] + 3 * a, 2) / 4,
+        13.0 / 12 * std::pow(w[1] - 2 * a + w[3], 2) + std::pow(w[1] - w[3], 2) / 4,
+        13.0 / 12 * std::pow(a - 2 * w[3] + w[4], 2) + std::pow(3 * a - 4 * w[3] + w[4], 2) / 4,
+    };
+    const Real gamma[3] = {0.1, 0.6, 0.3}, tau = std::abs(is[0] - is[2]);
+    Real num = 0, den = 0;
+    for (int k = 0; k < 3; ++k) {
+        const Real al = kind == "weno5" ? gamma[k] / std::pow(eps + is[k], 2)
+                                        : gamma[k] * (1 + std::pow(tau / (eps + is[k]), 2));
+        num += al * q[k];
+        den += al;
+    }
+    return num / den;
+}
+
+} // namespace
+
+TEST(InteriorProduct, MatchesTheWrittenOutReconstructions)
+{
+    // i_X alpha of volume forms by its definition, X_f times the density reconstructed at the face f, against
+    // formulas written here: every face of periodic grids, those three cells or more from the walls of bounded
+    // ones.
+    namespace sd = stag::detail;
+    for (int n = 1; n <= 2; ++n)
+        for (bool periodic : {true, false}) {
+            const auto M = test::make_manifold(n, 14, periodic, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 4);
+            const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(n, Orientation::Twisted);
+            const Form X = test::random_form(XS), alpha = test::random_form(V);
+            const Form vol = V->from_function([](std::span<const Real>, std::span<Scalar> o) { o[0] = 1; },
+                                              FieldKind::Components);
+            Form ones = XS->zeros();
+            ones.fill(1);
+            for (const char* kind : {"centered", "centered4", "upwind", "limited", "weno3", "weno5", "weno5z"}) {
+                SCOPED_TRACE(std::string(kind) + " n=" + std::to_string(n) + (periodic ? " periodic" : " walls"));
+                const std::string k = kind;
+                ExtrusionOptions o;
+                o.reconstruction = k.rfind("centered", 0) == 0 ? Reconstruction::Centered
+                                   : k == "upwind"             ? Reconstruction::Upwind
+                                   : k == "limited"            ? Reconstruction::Limited
+                                                               : Reconstruction::WENO;
+                if (k == "centered4") o.centered_order = 4;
+                o.weno_epsilon = 1e-3;
+                o.recon.order = k == "weno3" ? 3 : 5;
+                if (o.reconstruction == Reconstruction::WENO) {
+                    o.recon.weights = k == "weno5z" ? WenoWeights::Z : WenoWeights::JiangShu;
+                    o.recon.epsilon_scale = EpsilonScale::Fixed;
+                }
+                const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
+                const Form got = (*ip)(X, alpha);
+                // The sign of each direction's term: a unit density under a unit flux.
+                const Form sign = (*InteriorProduct::create(XS, V, ExtrusionScheme::centered()))(ones, vol);
+                DM adm = V->dm(), xdm = XS->dm(), tdm = got.space().dm();
+                const auto al = sd::local_layout(adm), xl = sd::local_layout(xdm), tl = sd::local_layout(tdm);
+                const auto as = sd::slots_of(adm, n), xs = sd::slots_of(xdm, n), ts = sd::slots_of(tdm, n);
+                const unsigned cells = (1u << n) - 1u;
+                const int ac = as.s[sd::stratum_index(cells, n)][0];
+                const PetscScalar *a = nullptr, *ve = nullptr, *x = nullptr, *g = nullptr, *sg = nullptr;
+                VecGetArrayRead(alpha.local_vec(), &a);
+                VecGetArrayRead(vol.local_vec(), &ve);
+                VecGetArrayRead(X.local_vec(), &x);
+                VecGetArrayRead(got.local_vec(), &g);
+                VecGetArrayRead(sign.local_vec(), &sg);
+                Real worst = 0;
+                long faces = 0;
+                for (int b = 0; b < n; ++b) {
+                    const unsigned face = cells & ~(1u << b);
+                    const int fx = xs.s[sd::stratum_index(face, n)][0], ft = ts.s[sd::stratum_index(face, n)][0];
+                    const auto box = sd::owned_cells(tdm, face);
+                    for (int j = box.lo[1]; j < box.hi[1]; ++j)
+                        for (int i = box.lo[0]; i < box.hi[0]; ++i) {
+                            const int at = b == 0 ? i : j;
+                            if (!periodic && (at < 3 || at > 14 - 3)) continue;
+                            std::array<Real, 6> v{};
+                            for (int m = 0; m < 6; ++m) {
+                                const int q[2] = {i + (b == 0 ? m - 3 : 0), j + (b == 1 ? m - 3 : 0)};
+                                const auto at_cell = al.index(q[0], q[1], 0, ac);
+                                v[static_cast<std::size_t>(m)] = a[at_cell] / ve[at_cell];
+                            }
+                            const Real u = x[xl.index(i, j, 0, fx)], s = sg[tl.index(i, j, 0, ft)] > 0 ? 1 : -1;
+                            const Real want = s * u * written_out(k, v, u, 1e-3);
+                            worst = std::max(worst, std::abs(Real(g[tl.index(i, j, 0, ft)]) - want));
+                            ++faces;
+                        }
+                }
+                VecRestoreArrayRead(alpha.local_vec(), &a);
+                VecRestoreArrayRead(vol.local_vec(), &ve);
+                VecRestoreArrayRead(X.local_vec(), &x);
+                VecRestoreArrayRead(got.local_vec(), &g);
+                VecRestoreArrayRead(sign.local_vec(), &sg);
+                EXPECT_LT(worst, 1e-10);
+                EXPECT_TRUE(faces > 0 || PetscGlobalRank > 0);
+            }
+        }
+}
+
 TEST(UpwindSwitch, SmoothSwitchesKeepTheOrder)
 {
     // A velocity that changes sign: the blended reconstructions are as

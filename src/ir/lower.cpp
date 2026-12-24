@@ -654,7 +654,7 @@ void take_statements(Program& p, Step& s, const NodeBuilder& b)
 
 } // namespace
 
-std::optional<Program> lower_call(const detail::ExprNode& n)
+std::optional<Program> lower_call(const detail::ExprNode& n, std::string* why)
 {
     Program p(n.name, n.space->manifold().dimension());
     if (!on_grid(p, n.space)) return std::nullopt;
@@ -669,15 +669,18 @@ std::optional<Program> lower_call(const detail::ExprNode& n)
     }
     s.output = p.add_form_field(Role::Value, n.space, -1, s.node, describe(n.space));
     NodeBuilder b(p, s.inputs, s.output);
-    if (!lower_node(b, n)) return std::nullopt;
-    take_statements(p, s, b);
-    if (!s.lowered) return std::nullopt;
+    const bool ok = lower_node(b, n);
+    if (ok) take_statements(p, s, b);
+    if (!s.lowered) {
+        if (why) *why = b.why();
+        return std::nullopt;
+    }
     p.add_output(s.output);
     p.add_step(std::move(s));
     return p;
 }
 
-std::optional<Program> lower_operator(const LinearOperator& op, bool transpose)
+std::optional<Program> lower_operator(const LinearOperator& op, bool transpose, std::string* why)
 {
     // A pointer that does not own op: op holds what is built from the program.
     const OpPtr A = transpose ? declib::transpose(OpPtr(OpPtr(), &op)) : OpPtr(OpPtr(), &op);
@@ -691,7 +694,7 @@ std::optional<Program> lower_operator(const LinearOperator& op, bool transpose)
     n.space = A->range();
     n.inputs = {std::move(x)};
     n.name = A->name();
-    return lower_call(n);
+    return lower_call(n, why);
 }
 
 Program lower(const ComposedOperator& op, bool keep_alive)

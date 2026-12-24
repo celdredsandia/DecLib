@@ -2,6 +2,7 @@
 #pragma once
 
 #include <optional>
+#include <string>
 
 #include "ir/program.hpp"
 
@@ -26,13 +27,13 @@ Program lower(const ComposedOperator& op, bool keep_alive = true);
 
 // The program of one linear operator, or with `transpose` of its transpose
 // (its gather form, Transposed::lower()), applied to one argument: a single
-// step. Nothing when the operator has no statements. The program does not
-// hold the operator.
-std::optional<Program> lower_operator(const LinearOperator& op, bool transpose);
+// step. Nothing when the operator has no statements (`why` says why, where
+// the operator does). The program does not hold the operator.
+std::optional<Program> lower_operator(const LinearOperator& op, bool transpose, std::string* why = nullptr);
 
 // The program of one graph node applied to arguments in place of its
 // inputs: a single step. Nothing when the node has no statements.
-std::optional<Program> lower_call(const detail::ExprNode& n);
+std::optional<Program> lower_call(const detail::ExprNode& n, std::string* why = nullptr);
 
 class NodeBuilder;
 

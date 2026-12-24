@@ -165,6 +165,11 @@ inline constexpr unsigned guard_ghosted = 16u;
 // every such point. In the gather form of those statements.
 inline constexpr unsigned guard_outside = 32u;
 
+// GuardSpec::axes bit, alone: no condition, but the loads below are clamped to the ghosted box. For reads that a
+// select picks only where they are in it (the statements of the wall classes of an extrusion, whose branches are
+// all computed at every point): their values elsewhere do not count.
+inline constexpr unsigned guard_clamped = 64u;
+
 struct GuardSpec {
     int field = 0;
     unsigned stratum = 0;

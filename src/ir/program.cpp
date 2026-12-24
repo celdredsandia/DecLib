@@ -427,10 +427,11 @@ Ref Program::guard(Ref a, int field, unsigned stratum, Offset offset, unsigned a
 {
     // Only the axes of the grid count (ownership and the ghosted box are checked along every axis).
     const unsigned owned = axes & guard_owned, ghosted = axes & guard_ghosted, outside = axes & guard_outside;
+    const unsigned clamped = axes & guard_clamped;
     axes &= (1u << dim_) - 1u;
-    if (axes == 0 && !owned && !ghosted && !outside) return a;
+    if (axes == 0 && !owned && !ghosted && !outside && !clamped) return a;
     if (owned || outside) axes = (1u << dim_) - 1u;
-    const GuardSpec g{field, stratum, offset, (axes == (1u << dim_) - 1u ? 7u : axes) | owned | ghosted | outside};
+    const GuardSpec g{field, stratum, offset, (axes == (1u << dim_) - 1u ? 7u : axes) | owned | ghosted | outside | clamped};
     auto it = guard_index_.find(g);
     if (it == guard_index_.end()) {
         guards_.push_back(g);
@@ -711,6 +712,10 @@ std::string Program::print(Ref r, const std::map<Ref, std::string>& lets, std::s
         case Op::Binary: s = std::string(binary_text(n.index)) + "(" + text(n.a, 0) + ", " + text(n.b, 0) + ")"; break;
         case Op::Guard: {
             const GuardSpec& g = guards_[static_cast<std::size_t>(n.index)];
+            if (g.axes & guard_clamped) {
+                s = "clamped(" + text(n.a, 0) + ")";
+                break;
+            }
             std::string which;
             if ((g.axes & 7u) != 7u && (g.axes & 7u) != 0u)
                 for (int ax = 0; ax < 3; ++ax)

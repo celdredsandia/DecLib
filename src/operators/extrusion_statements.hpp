@@ -52,7 +52,8 @@ public:
     // The matrix of the derivative of that gradient in slot `in`. Null when
     // its statements give none (GeneratedJacobian): a dense derivative, a
     // gather form that reaches too far.
-    [[nodiscard]] Mat assemble(int out, int in, Point x, const std::vector<Direction>& along, MatType type) const;
+    [[nodiscard]] Mat assemble(int out, int in, const Point& x, const std::vector<Direction>& along,
+                               MatType type) const;
     // The statements of the gradient of Psi in slot `out` (0 to 2), for a
     // node whose inputs are the fields side, weights, the two linear slots
     // but `out` in the order Y last, and the carrier.
@@ -65,6 +66,8 @@ private:
         OwnStatements::MakeNode node;
     };
     Map& map(int out, const std::vector<int>& slots) const;
+    // assemble(); `reversed` when it is asked for the transpose of another call's matrix.
+    Mat matrix(int out, int in, Point x, const std::vector<Direction>& along, MatType type, bool reversed) const;
     // The inputs of the map's node at x.
     std::vector<const Form*> inputs(int out, const Point& x, const std::vector<Direction>& along) const;
 

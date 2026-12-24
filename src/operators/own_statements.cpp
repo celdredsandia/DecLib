@@ -20,24 +20,26 @@ namespace {
 
 ir::Program program_of(const LinearOperator& op, bool transpose)
 {
-    std::optional<ir::Program> p = ir::lower_operator(op, transpose);
+    std::string why;
+    std::optional<ir::Program> p = ir::lower_operator(op, transpose, &why);
     if (!p)
         throw Error(op.name() + ": " + (transpose ? "its transpose" : "it") +
-                    " has no statements in the stencil representation");
+                    " has no statements in the stencil representation" + (why.empty() ? why : " (" + why + ")"));
     return std::move(*p);
 }
 
 ir::Program program_of(const std::shared_ptr<const ExprNode>& n, OwnStatements::Part part, int s, Linearization rule)
 {
     using Part = OwnStatements::Part;
+    std::string why;
     std::optional<ir::Program> p =
-        ir::lower_call(part == Part::Value ? *n : *derivative_node(n, s, rule, part == Part::Adjoint, true));
+        ir::lower_call(part == Part::Value ? *n : *derivative_node(n, s, rule, part == Part::Adjoint, true), &why);
     if (!p)
         throw Error(n->name + ": " +
                     (part == Part::Value ? std::string("it")
                                          : std::string(part == Part::Tangent ? "the derivative" : "the adjoint") +
                                                " in argument " + std::to_string(s)) +
-                    " has no statements in the stencil representation");
+                    " has no statements in the stencil representation" + (why.empty() ? why : " (" + why + ")"));
     return std::move(*p);
 }
 

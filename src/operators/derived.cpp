@@ -22,6 +22,7 @@
 #include "stag/interior.hpp"
 #include "stag/boundary.hpp"
 #include "stag/stencil.hpp"
+#include "operators/extrusion_statements.hpp"
 #include "operators/frozen_extrusion.hpp"
 #include "operators/node_helpers.hpp"
 #include "ir/builder.hpp"
@@ -1031,6 +1032,11 @@ struct AdjointFiberData {
         DECLIB_PETSC(DMLocalToGlobal(tdm, cloc, ADD_VALUES, c.global_vec()));
         DECLIB_PETSC(DMRestoreLocalVector(tdm, &cloc));
     }
+    // The point of A_m^T c with the reconstruction frozen at (u, mref): the gradient in the velocity.
+    detail::ExtrusionStatements::Point point(const Form& mref, const Form& m) const
+    {
+        return {&c(), nullptr, &m, u_, &mref, ik_->mixing_ratio().carrier};
+    }
     // y = -S_W z_, with y in V (V and W share the layout).
     void finish(Form& y) const
     {
@@ -1060,7 +1066,9 @@ public:
     void apply(const Form& x, Form& y) const override
     {
         check_args(x, y);
-        data_->kernel().apply_mixed(*data_->u_, *mref_, x, data_->c(), data_->z_);
+        if (const auto& E = data_->ik_->statements())
+            E->run(Psi::W, data_->point(*mref_, x), {}, data_->z_);
+        else data_->kernel().apply_mixed(*data_->u_, *mref_, x, data_->c(), data_->z_);
         data_->finish(y);
     }
     void apply_transpose(const Form& y, Form& x) const override
@@ -1071,11 +1079,21 @@ public:
         Form t = data_->u_->space_ptr()->zeros();
         DECLIB_PETSC(VecPointwiseMult(t.global_vec(), data_->sw_.global_vec(), y.global_vec()));
         DECLIB_PETSC(VecScale(t.global_vec(), -1));
+        if (const auto& E = data_->ik_->statements()) {
+            Psi::Point at = data_->point(*mref_, x);
+            at[Psi::W] = &t;
+            E->run(Psi::Beta, at, {}, x);
+            x.clear_data();
+            return;
+        }
         data_->kernel().apply_transpose_in_form(t, mref_, data_->c(), x, false, data_->u_);
     }
     Mat assemble(MatType type) const override
     {
-        Mat A = data_->kernel().assemble_mixed(*data_->u_, *mref_, data_->c(), type);
+        const auto& E = data_->ik_->statements();
+        Mat A = E ? E->assemble(Psi::W, Psi::Beta, data_->point(*mref_, *mref_), {}, type)
+                  : data_->kernel().assemble_mixed(*data_->u_, *mref_, data_->c(), type);
+        if (!A) return LinearOperator::assemble(type);
         Vec s = nullptr;
         PetscErrorCode ierr = VecDuplicate(data_->sw_.global_vec(), &s);
         if (!ierr) ierr = VecAXPY(s, -1, data_->sw_.global_vec());
@@ -1090,6 +1108,7 @@ public:
     std::string name() const override { return "-K_m^dagger u (frozen)"; }
 
 private:
+    using Psi = detail::ExtrusionStatements;
     std::shared_ptr<const AdjointFiberData> data_;
     const Form* mref_;
 };
@@ -1104,7 +1123,9 @@ public:
     void apply(const Form& m, Form& y) const override
     {
         // The exterior values of m (inflow data) enter as in the transport term.
-        data_->kernel().apply_mixed(*data_->u_, m, m, data_->c(), data_->z_, true);
+        if (const auto& E = data_->ik_->statements())
+            E->run(detail::ExtrusionStatements::W, data_->point(m, m), {}, data_->z_);
+        else data_->kernel().apply_mixed(*data_->u_, m, m, data_->c(), data_->z_, true);
         data_->finish(y);
     }
     OpPtr jacobian(const Form& m) const override { return std::make_shared<const AdjointFiberLinear>(data_, m); }

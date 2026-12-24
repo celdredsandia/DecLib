@@ -1816,13 +1816,11 @@ TEST(IR, FrozenExtrusionNodesMatchTheNodeByNodeEvaluation)
     // dotted with the cells of beta; the limiters' coefficients (face
     // bounds, mixing ratios with the carrier rho as input 4) from s, omega
     // and rho; the transposes as the gather adjoints of the value in w and
-    // in beta. The transposes of weighted blocks stay opaque (their gather
-    // adjoints are too large).
+    // in beta (those of weighted blocks with their partials stored first).
     using Part = FrozenExtrusionPart;
     struct Case {
         std::string name;
         ExtrusionOptions o;
-        bool lowered_value = true, lowered_transposes = true;
         bool carrier = false;
         Real lower = -std::numeric_limits<Real>::infinity(), upper = std::numeric_limits<Real>::infinity();
         bool volume = false; // the volume form as the carrier: no input
@@ -1834,7 +1832,7 @@ TEST(IR, FrozenExtrusionNodesMatchTheNodeByNodeEvaluation)
             cases.push_back({name, o});
     for (const auto& [name, o] : block_extrusions())
         if (name == "block centered" || name == "block weno5" || name == "directional weno3" || name == "sector weno5")
-            cases.push_back({name, o, true, name == "block centered"});
+            cases.push_back({name, o});
     {
         ExtrusionOptions o;
         o.stencil = ExtrusionStencil::Block;
@@ -1849,7 +1847,7 @@ TEST(IR, FrozenExtrusionNodesMatchTheNodeByNodeEvaluation)
         else if (name == "weno5 positive u4" || name == "mc positive kappa u2" || name == "weno5 positive tanh")
             cases.push_back({name, o});
     for (const auto& mc : mixing_extrusions())
-        cases.push_back({"mixing " + mc.name, mc.o, true, true, true, mc.lower, mc.upper});
+        cases.push_back({"mixing " + mc.name, mc.o, true, mc.lower, mc.upper});
     {
         // Face bounds and mixing ratios on blocks.
         ExtrusionOptions o;
@@ -1857,26 +1855,26 @@ TEST(IR, FrozenExtrusionNodesMatchTheNodeByNodeEvaluation)
         o.reconstruction = Reconstruction::WENO5;
         o.velocity_order = 4;
         o.bound = FaceBound::Positive;
-        cases.push_back({"block weno5 positive", o, true, false});
-        cases.push_back({"mixing block weno5 positive", o, true, false, true});
+        cases.push_back({"block weno5 positive", o});
+        cases.push_back({"mixing block weno5 positive", o, true});
         o.reconstruction = Reconstruction::Limited;
         o.bound_kappa = 1.5;
         cases.push_back({"block limited positive kappa", o});
         o.ratio_bounds = RatioBounds::Relaxed;
-        cases.push_back({"mixing block limited positive relaxed", o, true, true, true, -2.0, 2.0});
+        cases.push_back({"mixing block limited positive relaxed", o, true, -2.0, 2.0});
         // The bounds over the star and the block of a cell; the volume form as the carrier.
         o.bound = FaceBound::None;
         o.ratio_bounds = RatioBounds::Local;
         o.ratio_neighbourhood = RatioNeighbourhood::Block;
-        cases.push_back({"mixing block limited, block bounds", o, true, true, true});
-        cases.push_back({"volume block limited, block bounds", o, true, true, false, -2.0, 2.0, true});
+        cases.push_back({"mixing block limited, block bounds", o, true});
+        cases.push_back({"volume block limited, block bounds", o, false, -2.0, 2.0, true});
         o.reconstruction = Reconstruction::WENO5;
-        cases.push_back({"volume block weno5, block bounds", o, true, false, false, -2.0, 2.0, true});
+        cases.push_back({"volume block weno5, block bounds", o, false, -2.0, 2.0, true});
         o.stencil = ExtrusionStencil::Pencil;
-        cases.push_back({"volume weno5, block bounds", o, true, true, false, -2.0, 2.0, true});
+        cases.push_back({"volume weno5, block bounds", o, false, -2.0, 2.0, true});
         o.ratio_neighbourhood = RatioNeighbourhood::Star;
         o.ratio_bounds = RatioBounds::Relaxed;
-        cases.push_back({"mixing weno5, star bounds", o, true, true, true, -2.0, 2.0});
+        cases.push_back({"mixing weno5, star bounds", o, true, -2.0, 2.0});
     }
     for (int n = 1; n <= 3; ++n)
         for (const auto& c : cases) {
@@ -1903,7 +1901,6 @@ TEST(IR, FrozenExtrusionNodesMatchTheNodeByNodeEvaluation)
                 for (int i = 0; i < E->num_inputs(); ++i)
                     args.push_back(Expr::argument(E->input(i), "e" + std::to_string(i)));
                 const auto G = ComposedOperator::create({(*E)(args)}, args, "frozen");
-                const bool lowered = part == Part::Value ? c.lowered_value : c.lowered_transposes;
                 using Fs = std::vector<const Form*>;
                 Fs x = part == Part::Value                 ? Fs{&s, &om, &w, &be}
                        : part == Part::TransposeInVelocity ? Fs{&s, &om, &be, &y}
@@ -1912,7 +1909,7 @@ TEST(IR, FrozenExtrusionNodesMatchTheNodeByNodeEvaluation)
                 const char* pname = part == Part::Value                 ? "value"
                                     : part == Part::TransposeInVelocity ? "transpose in w"
                                                                         : "transpose in beta";
-                expect_equivalent(G, x, lowered ? 0 : 1, std::to_string(n) + "D, " + c.name + ", " + pname);
+                expect_equivalent(G, x, 0, std::to_string(n) + "D, " + c.name + ", " + pname);
             }
         }
 }
@@ -2219,15 +2216,21 @@ TEST(IR, MappedExtrusionsMatchTheNodeByNodeEvaluation)
                 for (const auto& [velocity, XS] : velocities) {
                     if (n == 1 && velocity == "1-form") continue; // the same readings as the flux of the other complex
                     const Form X = argument_form(XS, 0.4), Xe = with_exterior(X, 0.3);
-                    for (const std::string name : {"centered 4", "weno5", "weno5 physical", "teno5 physical", "mc", "weno5 positive"}) {
+                    for (const std::string name : {"centered 4", "weno5", "weno5 physical", "teno5 physical", "mc", "weno5 positive",
+                                                   "block weno5 physical", "directional weno3 physical"}) {
                         if (n == 3 && name != "weno5" && name != "weno5 physical") continue;
+                        const bool block = name.starts_with("block"), directional = name.starts_with("directional");
+                        if ((block || directional) && !per) continue; // blocks at walls are not lowered
                         ExtrusionOptions o;
                         o.velocity_order = 4;
                         o.reconstruction = name == "centered 4"       ? Reconstruction::Centered
                                            : name == "mc"             ? Reconstruction::Limited
                                            : name == "teno5 physical" ? Reconstruction::TENO
+                                           : directional              ? Reconstruction::WENO3
                                                                       : Reconstruction::WENO5;
                         if (name == "teno5 physical") o.recon.order = 5;
+                        if (block) o.stencil = ExtrusionStencil::Block;
+                        if (directional) o.stencil = ExtrusionStencil::Directional;
                         o.indicators = name.ends_with("physical") ? IndicatorSpace::Physical : IndicatorSpace::Reference;
                         if (name.ends_with("positive")) o.bound = FaceBound::Positive;
                         const auto scheme = ExtrusionScheme::create(o);
