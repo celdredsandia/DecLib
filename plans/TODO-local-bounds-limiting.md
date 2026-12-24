@@ -15,7 +15,7 @@ for a plain density yes, for a density carried by another (a mixing
 ratio) a local bound exists already, in a restricted form.
 
 **Status: decided; steps 1 (pull request #219), 2 (pull request #220) and 3
-(pull request #NNN) done, step 4 next.** Chris answered the 16 questions
+(pull request #221) done, step 4 next.** Chris answered the 16 questions
 of section N on 2026-12-23, all as suggested, and gave the go for step 1
 the same day. Steps run one at a time on Chris's go.
 
@@ -716,7 +716,7 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
      practice, which the user guide now says.
 3. **0-forms.** `FaceBound::Monotone`, the local extremum diminishing
    `L_X f` on both complexes with inflow data, and the study of its
-   relaxation. *Done in pull request #NNN*, with these notes:
+   relaxation. *Done in pull request #221*, with these notes:
    - the study found a relaxation that keeps the order and the limiter (F.2),
      added as a second value, `FaceBound::SmoothExtrema` (Python
      `SMOOTH_EXTREMA`, names `-monotone` and `-monotone-smooth`); it needs
