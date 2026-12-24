@@ -320,10 +320,12 @@ bool lower_subgraph(NodeBuilder& b, const ComposedOperator& G, std::string* why)
         if (!on_grid(p, n.space)) return refuse("node " + std::to_string(i) + " is not on the grid");
         if (n.kind == NodeKind::Parameter) {
             if (!n.form) return refuse("parameter " + std::to_string(i) + " holds no form");
-            // A coefficient field holds the owned values only.
-            if (n.form->has_exterior_values()) return refuse("parameter " + std::to_string(i) + " has exterior values");
-            field_of[i] = p.add_coefficient(n.form->global_vec(), n.space->dm(), false,
-                                            describe(n.space) + (n.name.empty() ? "" : " \"" + n.name + "\""));
+            const std::string what = describe(n.space) + (n.name.empty() ? "" : " \"" + n.name + "\"");
+            // A coefficient field holds the owned values only, not the natural data or the exterior values.
+            if (n.form->has_boundary_values() || n.form->has_exterior_values())
+                field_of[i] = p.add_held_form(n.owned ? n.owned : std::shared_ptr<const Form>(n.owned, n.form), what);
+            else
+                field_of[i] = p.add_coefficient(n.form->global_vec(), n.space->dm(), false, what);
             continue;
         }
         Step s;
@@ -446,6 +448,14 @@ bool lower_diagonal(NodeBuilder& b, Vec diagonal, const std::string& what)
     for_each_value(b, [&](unsigned axes, int comp) {
         b.assign(axes, comp, p.multiply(p.read(d, axes, comp), p.read(b.input(0), axes, comp)));
     });
+    return true;
+}
+
+bool lower_zero(NodeBuilder& b)
+{
+    const Field& out = b.field(b.output());
+    if (!is_stag(out.dm) || out.strata == 0) return false;
+    for_each_value(b, [&](unsigned axes, int comp) { b.assign(axes, comp, b.program().constant(0)); });
     return true;
 }
 

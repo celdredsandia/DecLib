@@ -1,12 +1,55 @@
 #include "operators/statement_node.hpp"
 
+#include <functional>
+#include <map>
 #include <utility>
 
 #include "declib/core/error.hpp"
+#include "ir/builder.hpp"
 #include "operators/composed_impl.hpp"
 #include "operators/node_helpers.hpp"
 
 namespace declib::detail {
+
+namespace {
+
+// e with the arguments `from` (their nodes) replaced by the expressions `to`.
+Expr with_arguments(const Expr& e, const std::vector<Expr>& from, const std::vector<Expr>& to)
+{
+    std::map<const ExprNode*, std::shared_ptr<const ExprNode>> done;
+    for (std::size_t q = 0; q < from.size(); ++q) done[from[q].node().get()] = to[q].node();
+    const std::function<std::shared_ptr<const ExprNode>(const std::shared_ptr<const ExprNode>&)> copy =
+        [&](const std::shared_ptr<const ExprNode>& n) {
+            if (const auto it = done.find(n.get()); it != done.end()) return it->second;
+            std::shared_ptr<const ExprNode> r = n;
+            std::vector<std::shared_ptr<const ExprNode>> in;
+            for (const auto& i : n->inputs) in.push_back(copy(i));
+            if (in != n->inputs) {
+                auto m = std::make_shared<ExprNode>(*n);
+                m->inputs = std::move(in);
+                r = std::move(m);
+            }
+            return done[n.get()] = r;
+        };
+    return Expr(copy(e.node()));
+}
+
+// The map x -> D_s G(point) x, or with `derivative` false x -> G(point with x in argument s), as a graph in x that
+// reads the forms of the point as they change.
+ComposedPtr at_point(const ComposedOperator& G, int s, const std::vector<const Form*>& point, bool derivative,
+                     Linearization rule, const std::string& name)
+{
+    std::vector<Expr> to;
+    const Expr x = Expr::argument(G.domain(s), "x");
+    for (int q = 0; q < static_cast<int>(point.size()); ++q)
+        to.push_back(q == s && !derivative ? x : Expr::parameter(*point[static_cast<std::size_t>(q)]));
+    const auto& impl = G.impl();
+    Expr e = impl.out_exprs.front();
+    if (derivative) e = tangent(e, {{impl.arg_exprs[static_cast<std::size_t>(s)], x}}, rule);
+    return ComposedOperator::create(with_arguments(e, impl.arg_exprs, to), {x}, name);
+}
+
+} // namespace
 
 // The derivative of a StatementNode in input s at the forms x (by reference).
 class StatementDerivative final : public LinearOperator {
@@ -40,6 +83,24 @@ public:
     bool reads_boundary_data() const noexcept override { return node_->reads_data(s_); }
     bool has_data_transpose() const noexcept override { return true; }
     std::string name() const override { return "d(" + node_->name() + ")"; }
+    // In a graph: the derivative of the node with the forms of the point as parameters.
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (!at_) {
+            std::vector<Expr> args;
+            for (int q = 0; q < node_->num_inputs(); ++q)
+                args.push_back(Expr::argument(node_->input(q), "x" + std::to_string(q)));
+            std::vector<const Form*> x = x_;
+            for (std::size_t q = 0; q < x.size(); ++q)
+                if (!x[q]) {
+                    zeros_.push_back(std::make_unique<Form>(node_->input(static_cast<int>(q))->zeros()));
+                    x[q] = zeros_.back().get();
+                }
+            at_ = at_point(*ComposedOperator::create((*node_)(args), args), s_, x, true, rule_, name());
+        }
+        std::string why;
+        return b.inputs() == 1 && (ir::lower_subgraph(b, *at_, &why) || b.refuse(why));
+    }
 
 protected:
     PetscObjectState cache_key() const override
@@ -62,6 +123,8 @@ private:
     int s_;
     std::vector<const Form*> x_;
     Linearization rule_;
+    mutable ComposedPtr at_; // the derivative as a graph, for lower()
+    mutable std::vector<std::unique_ptr<Form>> zeros_;
 };
 
 StatementNode::StatementNode(std::vector<Input> inputs, SpacePtr range, std::string name)
@@ -165,6 +228,12 @@ public:
     bool reads_exterior_values() const noexcept override { return J_->reads_exterior_values(); }
     bool has_data_transpose() const noexcept override { return J_->has_data_transpose(); }
     std::string name() const override { return name_; }
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (!at_) at_ = at_point(*G_, s_, point_, derivative_, rule_, name_);
+        std::string why;
+        return b.inputs() == 1 && (ir::lower_subgraph(b, *at_, &why) || b.refuse(why));
+    }
 
 protected:
     PetscObjectState cache_key() const override
@@ -185,6 +254,7 @@ private:
     std::vector<const Form*> given_;
     std::vector<std::unique_ptr<Form>> zeros_;
     OpPtr J_;
+    mutable ComposedPtr at_; // the map as a graph, for lower()
 };
 
 } // namespace

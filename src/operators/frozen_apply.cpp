@@ -124,21 +124,22 @@ std::optional<Expr> lower_operator_transpose(const OpPtr& A, const Lowerable::Co
     return std::nullopt;
 }
 
-bool lower_lowerable(const LinearOperator& A, const Lowerable& L, ir::NodeBuilder& b)
+bool lower_lowerable(const LinearOperator& A, const Lowerable& L, ir::NodeBuilder& b, bool transpose)
 {
-    const Expr x = Expr::argument(A.domain(), "x");
+    const Expr x = Expr::argument(transpose ? A.range() : A.domain(), "x");
     std::optional<Expr> e;
     {
         const LeafScope leaves;
         try {
-            e = L.lower({}, x);
+            e = transpose ? L.lower_transpose({}, x) : L.lower({}, x);
         } catch (const TypeError&) {
             return false;
         }
     }
     if (!e) return false;
     const ComposedPtr G = ComposedOperator::create(*e, {x}, A.name());
-    return ir::lower_subgraph(b, *G);
+    std::string why;
+    return ir::lower_subgraph(b, *G, &why) || b.refuse(why);
 }
 
 } // namespace detail

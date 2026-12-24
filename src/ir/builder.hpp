@@ -157,6 +157,8 @@ bool lower_diagonal(NodeBuilder& b, Vec diagonal, const std::string& what);
 // y = x between two spaces of the same layout (the same DMStag): every value of the output read from the input
 // at the same stratum and component.
 bool lower_layout_identity(NodeBuilder& b);
+// y = 0.
+bool lower_zero(NodeBuilder& b);
 
 // The statements of an operator that evaluates the graph G (one output, its
 // arguments the node's inputs in order) as one step: every node of G lowered

@@ -1,6 +1,7 @@
 #include "declib/operators/linear_operator.hpp"
 #include "declib/solvers/linear_solver.hpp"
 
+#include <algorithm>
 #include <functional>
 #include <cstdint>
 #include <memory>
@@ -545,6 +546,7 @@ public:
     bool is_diagonal() const noexcept override { return true; }
     bool is_identity() const noexcept override { return true; }
     std::string name() const override { return "I"; }
+    bool lower(ir::NodeBuilder& b) const override { return ir::lower_layout_identity(b); }
 
 private:
     SpacePtr space_;
@@ -727,20 +729,30 @@ public:
                 return true;
             }
         }
-        if (A_->reads_exterior_values() || A_->writes_boundary_data() || A_->writes_exterior_values()) return false;
-        if (A_->reads_boundary_data() && !A_->has_data_transpose()) return false;
+        // Periodic grids have no such data.
+        DM dm = range()->is_boundary() ? nullptr : range()->dm();
+        if (!ir::is_stag(dm)) return false;
+        DMBoundaryType along[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+        const int n = range()->manifold().dimension();
+        DECLIB_PETSC(DMStagGetBoundaryTypes(dm, &along[0], n > 1 ? &along[1] : nullptr, n > 2 ? &along[2] : nullptr));
+        if (std::any_of(along, along + 3, [](DMBoundaryType t) { return t != DM_BOUNDARY_PERIODIC; })) {
+            if (A_->reads_exterior_values() || A_->writes_boundary_data() || A_->writes_exterior_values() ||
+                (A_->reads_boundary_data() && !A_->has_data_transpose()))
+                return b.refuse("the transpose of data at walls");
+        }
         ir::Program& p = b.program();
         const int x = b.output(), w = b.input(0);
         ir::NodeBuilder fb(p, {x}, w);
-        if (!A_->lower(fb) || !fb.reductions().empty()) return false;
+        if (!A_->lower(fb)) return b.refuse(fb.why());
+        if (!fb.reductions().empty()) return b.refuse("reductions over the grid");
         for (const auto& t : fb.statements())
-            if (t.region.kind != ir::Region::Kind::Owned) return false;
+            if (t.region.kind != ir::Region::Kind::Owned) return b.refuse("writes boundary data");
         bool folded = false;
         const auto st =
             ir::adjoint_statements(p, fb.statements(), x, w, x, A_->reads_boundary_data(), nullptr, &folded);
         // A linear A has derivatives that do not read its input.
         std::string why;
-        if (!ir::reads_fit(p, st, why)) return false;
+        if (!ir::reads_fit(p, st, why)) return b.refuse(why);
         for (const auto& t : st) {
             bool reads_x = false;
             std::set<ir::Ref> seen;
@@ -752,7 +764,7 @@ public:
                     if (c >= 0) walk(c);
             };
             walk(t.value);
-            if (reads_x) return false;
+            if (reads_x) return b.refuse("its derivative reads its argument");
         }
         for (const auto& t : st) b.add(t);
         if (folded) {
@@ -1354,6 +1366,7 @@ std::shared_ptr<const ComposedOperator> LinearOperator::kernel_chain(bool transp
 bool LinearOperator::lower_transpose(ir::NodeBuilder& b) const
 {
     if (const OpPtr f = forwarded()) return f->lower_transpose(b);
+    if (const auto* L = dynamic_cast<const detail::Lowerable*>(this)) return detail::lower_lowerable(*this, *L, b, true);
     return false;
 }
 

@@ -18,7 +18,7 @@ namespace declib {
 namespace {
 
 // b -> B(a, b) or a -> B(a, b), with the other argument held by reference.
-class FixedArgument final : public LinearOperator {
+class FixedArgument final : public LinearOperator, public detail::Lowerable {
 public:
     FixedArgument(BilinearPtr B, const Form& fixed, bool left) : B_(std::move(B)), fixed_(&fixed), left_(left)
     {
@@ -43,6 +43,19 @@ public:
     std::string name() const override
     {
         return left_ ? B_->name() + "(fixed, .)" : B_->name() + "(., fixed)";
+    }
+    using LinearOperator::lower_transpose;
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        return detail::lower_fixed(*B_, left_ ? 0 : 1, *fixed_, b);
+    }
+    std::optional<Expr> lower(const Coefficients& c, const Expr& x) const override
+    {
+        return detail::lower_fixed(B_, left_ ? 0 : 1, *fixed_, c, x);
+    }
+    std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
+    {
+        return detail::lower_fixed_transpose(B_, left_ ? 0 : 1, *fixed_, c, y);
     }
 
 protected:

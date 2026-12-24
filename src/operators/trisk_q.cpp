@@ -675,6 +675,13 @@ public:
     bool reads_boundary_data() const noexcept override { return G_->core->flux_reads_flux_data(); }
     bool has_data_transpose() const noexcept override { return true; }
     std::string name() const override { return "trisk-q(fixed, .)"; }
+    // In a graph the edge values are computed from q and u.
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (!whole_) whole_ = graph_argument(G_->value, 1, G_->at(q_, nullptr, u_), false, name(),
+                                              Linearization::Piecewise);
+        return whole_->lower(b);
+    }
 
 protected:
     PetscObjectState cache_key() const override { return q_->state() + (u_ ? u_->state() : 0); }
@@ -695,6 +702,7 @@ private:
     const Form* u_;
     mutable Form edges_;
     OpPtr map_;
+    mutable OpPtr whole_; // the same with the edge values computed from q and u, for lower()
     mutable bool have_ = false;
     mutable PetscObjectState key_ = 0;
 };

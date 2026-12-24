@@ -51,6 +51,50 @@ bool has_open_axis(const FormSpace& space)
     return false;
 }
 
+// The fiber term's derivative in the vector field contracts the velocity gradient g = grad w (VelocityGradient's
+// range) with the form alpha cell by cell: y_c = sum_b sign g_(comp(b, c)) alpha_b, with comp = b n + c and sign +1
+// for covectors ((grad w)^T omega), comp = c n + b and sign -1 for vectors (-(grad w) T). A bilinear node:
+// (alpha, g) -> C(alpha) g, or with `transpose` (alpha, y) -> C(alpha)^T y.
+class FiberContraction final : public detail::StatementNode {
+public:
+    FiberContraction(const SpacePtr& form, const SpacePtr& gradient, bool transpose)
+        : StatementNode({{form, true}, {transpose ? form : gradient, true}}, transpose ? gradient : form,
+                        transpose ? "fiber contraction^T" : "fiber contraction"),
+          cotangent_(form->type().bundle.kind() == BundleKind::Cotangent), transpose_(transpose)
+    {
+    }
+    // Cell by cell: y_c = sign sum_b g_comp(b, c) alpha_b, or g_comp(b, c) = sign alpha_b y_c.
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (b.inputs() != 2) return false;
+        ir::Program& p = b.program();
+        const int n = range()->manifold().dimension();
+        const int a = b.input(0), x = b.input(1);
+        const ir::Field& out = b.field(b.output());
+        const ir::Ref sign = p.constant(cotangent_ ? 1 : -1);
+        for (unsigned T = 0; T < 8; ++T) {
+            if (!((out.strata >> T) & 1u)) continue;
+            for (int c = 0; c < n; ++c) {
+                ir::Ref y = -1;
+                for (int bb = 0; bb < n; ++bb) {
+                    const int comp = cotangent_ ? bb * n + c : c * n + bb;
+                    if (transpose_) {
+                        b.assign(T, comp, p.multiply(sign, p.multiply(p.read(a, T, bb), p.read(x, T, c))));
+                        continue;
+                    }
+                    const ir::Ref t = p.multiply(p.read(x, T, comp), p.read(a, T, bb));
+                    y = y < 0 ? t : p.add(y, t);
+                }
+                if (!transpose_) b.assign(T, c, p.multiply(sign, y));
+            }
+        }
+        return true;
+    }
+
+private:
+    bool cotangent_, transpose_;
+};
+
 // The fiber term of L_X on forms valued in the tangent or cotangent bundle,
 // in the global Cartesian frame: y_sigma = -G_sigma x_sigma for vectors and
 // y_sigma = G_sigma^T x_sigma for covectors, with G_sigma = grad X at the
@@ -61,20 +105,34 @@ public:
         : X_(&X), space_(std::move(space)), grad_(VelocityGradient::create(X.space_ptr(), space_))
     {
         cotangent_ = space_->type().bundle.kind() == BundleKind::Cotangent;
+        if (!grad_->stencil()) {
+            G_.emplace(grad_->range()->zeros());
+            C_ = std::make_shared<const FiberContraction>(space_, grad_->range(), false)
+                     ->derivative(0, {nullptr, &*G_});
+        }
     }
     const SpacePtr& domain() const noexcept override { return space_; }
     const SpacePtr& range() const noexcept override { return space_; }
     void apply(const Form& x, Form& y) const override
     {
         check_args(x, y);
-        apply_statements(x, y);
+        if (C_)
+            contraction().apply(x, y);
+        else
+            apply_statements(x, y);
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
         check_args(x, y);
-        apply_statements_transpose(y, x);
+        if (C_)
+            contraction().apply_transpose(y, x);
+        else
+            apply_statements_transpose(y, x);
     }
-    Mat assemble(MatType type) const override { return assemble_statements(type); }
+    Mat assemble(MatType type) const override
+    {
+        return C_ ? contraction().assemble(type) : assemble_statements(type);
+    }
     std::string name() const override { return cotangent_ ? "-(grad X)^T" : "grad X"; }
     // y[s, a] = sum_b (+-) G[s, comp](p) x[s, b](p), with the rows of G = grad X computed from the values of X
     // (a coefficient field, followed as X changes) by the velocity gradient's stencil rows.
@@ -117,10 +175,25 @@ protected:
     PetscObjectState cache_key() const override { return X_->state(); }
 
 private:
+    // C_ with grad X brought up to date.
+    const LinearOperator& contraction() const
+    {
+        if (X_->state() != seen_) {
+            grad_->apply(*X_, *G_);
+            seen_ = X_->state();
+        }
+        return *C_;
+    }
+
     const Form* X_;
     SpacePtr space_;
     std::shared_ptr<const VelocityGradient> grad_;
     bool cotangent_ = false;
+    // Where the gradient's rows have no statements (one-sided differences at walls of a curved grid that reach
+    // beyond a narrow ghost layer): grad X as a form, and its contraction with the argument.
+    mutable std::optional<Form> G_;
+    OpPtr C_;
+    mutable PetscObjectState seen_ = -1;
 };
 
 // The fiber term for @p space, or null when L_X acts componentwise.
@@ -1230,50 +1303,6 @@ private:
 // ----------------------------------------------------------------- LieDerivative
 
 namespace {
-
-// The fiber term's derivative in the vector field contracts the velocity gradient g = grad w (VelocityGradient's
-// range) with the form alpha cell by cell: y_c = sum_b sign g_(comp(b, c)) alpha_b, with comp = b n + c and sign +1
-// for covectors ((grad w)^T omega), comp = c n + b and sign -1 for vectors (-(grad w) T). A bilinear node:
-// (alpha, g) -> C(alpha) g, or with `transpose` (alpha, y) -> C(alpha)^T y.
-class FiberContraction final : public detail::StatementNode {
-public:
-    FiberContraction(const SpacePtr& form, const SpacePtr& gradient, bool transpose)
-        : StatementNode({{form, true}, {transpose ? form : gradient, true}}, transpose ? gradient : form,
-                        transpose ? "fiber contraction^T" : "fiber contraction"),
-          cotangent_(form->type().bundle.kind() == BundleKind::Cotangent), transpose_(transpose)
-    {
-    }
-    // Cell by cell: y_c = sign sum_b g_comp(b, c) alpha_b, or g_comp(b, c) = sign alpha_b y_c.
-    bool lower(ir::NodeBuilder& b) const override
-    {
-        if (b.inputs() != 2) return false;
-        ir::Program& p = b.program();
-        const int n = range()->manifold().dimension();
-        const int a = b.input(0), x = b.input(1);
-        const ir::Field& out = b.field(b.output());
-        const ir::Ref sign = p.constant(cotangent_ ? 1 : -1);
-        for (unsigned T = 0; T < 8; ++T) {
-            if (!((out.strata >> T) & 1u)) continue;
-            for (int c = 0; c < n; ++c) {
-                ir::Ref y = -1;
-                for (int bb = 0; bb < n; ++bb) {
-                    const int comp = cotangent_ ? bb * n + c : c * n + bb;
-                    if (transpose_) {
-                        b.assign(T, comp, p.multiply(sign, p.multiply(p.read(a, T, bb), p.read(x, T, c))));
-                        continue;
-                    }
-                    const ir::Ref t = p.multiply(p.read(x, T, comp), p.read(a, T, bb));
-                    y = y < 0 ? t : p.add(y, t);
-                }
-                if (!transpose_) b.assign(T, c, p.multiply(sign, y));
-            }
-        }
-        return true;
-    }
-
-private:
-    bool cotangent_, transpose_;
-};
 
 // w -> (grad w)^T omega for covectors and -(grad w) T for vectors: the derivative in the vector field of the fiber
 // term, C(alpha) G w with the velocity gradient G at the cell centers. Holds the form by reference; frozen_apply()

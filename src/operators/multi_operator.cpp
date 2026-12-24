@@ -5,6 +5,7 @@
 #include "declib/core/error.hpp"
 #include "declib/forms/form_type.hpp"
 #include "detail/petsc.hpp"
+#include "ir/builder.hpp"
 
 // PETSc's error macros call PetscError unqualified; the callbacks live
 // outside namespace declib so that nothing there can shadow it.
@@ -111,6 +112,7 @@ public:
     }
     Mat assemble_transpose(MatType type) const override { return ZeroOp(r_, d_).assemble(type); }
     std::string name() const override { return "0"; }
+    bool lower(ir::NodeBuilder& b) const override { return ir::lower_zero(b); }
 
 private:
     SpacePtr d_, r_;

@@ -108,7 +108,9 @@ inline const Expr* coefficient_expr(const Lowerable::Coefficients& c, const Form
 }
 
 // The statements of a Lowerable linear operator A (LinearOperator::lower()'s default): its expansion in leaf
-// mode, as a graph in its argument, inlined into one step (ir::lower_subgraph()). False when it has none.
-[[nodiscard]] bool lower_lowerable(const LinearOperator& A, const Lowerable& L, ir::NodeBuilder& b);
+// mode, as a graph in its argument, inlined into one step (ir::lower_subgraph()); with `transpose` those of A^T.
+// False when it has none.
+[[nodiscard]] bool lower_lowerable(const LinearOperator& A, const Lowerable& L, ir::NodeBuilder& b,
+                                   bool transpose = false);
 
 } // namespace declib::detail

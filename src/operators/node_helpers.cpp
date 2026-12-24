@@ -8,6 +8,7 @@
 #include <petscvec.h>
 
 #include "detail/petsc.hpp"
+#include "ir/builder.hpp"
 
 namespace declib::detail {
 
@@ -51,6 +52,8 @@ void HeldForms::refresh(const std::vector<const Form*>& x) const
         copies()[forms[i]] = {ids[i], x[i]->state(), forms[i]->state()};
     }
 }
+
+bool ZeroMap::lower(ir::NodeBuilder& b) const { return ir::lower_zero(b); }
 
 Mat ZeroMap::assemble(MatType type) const
 {

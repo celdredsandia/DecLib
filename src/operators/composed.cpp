@@ -1159,6 +1159,7 @@ public:
     }
     Mat assemble_transpose(MatType type) const override { return Zero(r_, d_).assemble(type); }
     std::string name() const override { return "0"; }
+    bool lower(ir::NodeBuilder& b) const override { return ir::lower_zero(b); }
 
 private:
     SpacePtr d_, r_;
