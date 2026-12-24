@@ -1,0 +1,11 @@
+# smooth density, 2D, SSP-RK3, dt ~ h^(5/3): L1 and max errors and rates
+recon                        N      L1         rate   Linf       rate  
+weno5/zero                   20     6.469e-04  0.00   2.101e-03  0.00  
+weno5/zero                   40     2.145e-05  4.91   6.607e-05  4.99  
+weno5/zero                   80     6.837e-07  4.97   2.069e-06  5.00  
+weno5/zero/mono              20     3.033e-02  0.00   1.397e-01  0.00  
+weno5/zero/mono              40     6.985e-03  2.12   5.660e-02  1.30  
+weno5/zero/mono              80     1.464e-03  2.25   2.082e-02  1.44  
+weno5/zero/peaks             20     6.469e-04  0.00   2.101e-03  0.00  
+weno5/zero/peaks             40     2.145e-05  4.91   6.607e-05  4.99  
+weno5/zero/peaks             80     6.837e-07  4.97   2.069e-06  5.00  

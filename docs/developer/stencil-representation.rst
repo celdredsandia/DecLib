@@ -237,8 +237,8 @@ What is lowered
   :cpp:class:`declib::ExtrusionScheme`, its Jacobians, second derivatives and
   frozen extrusion node: every reconstruction (centered, upwind, the WENO
   family, TENO, the adaptive-order schemes, the TVD limiters, MP5, PPM, the
-  MP clip and THINC-BVD, blocks), upwind switch and epsilon, the positivity
-  bound (``FaceBound::Positive``), mixing ratios
+  MP clip and THINC-BVD, blocks), upwind switch and epsilon, the face
+  bounds (:cpp:enum:`declib::FaceBound`), mixing ratios
   (:cpp:struct:`declib::MixingRatio`) and reference states
   (:cpp:struct:`declib::ReferenceState`), at walls and on curvilinear grids,
   except the block, directional and sector stencils on grids with walls;
@@ -402,7 +402,10 @@ The positivity bound blends each target's face value toward its upwind
 cell (``positive_theta``, ``blend_upwind``) and clips the product
 correction of velocity orders 4 and 6 into the bound: the clips are
 selects, and a value within round-off of a bound is that bound, as in the
-kernel. With a mixing ratio the carrier is a coefficient field of the
+kernel. The bounds of 0-forms (``FaceBound::Monotone`` and ``SmoothExtrema``)
+do the same with an interval of either sign (``face_interval``), whose
+widening at smooth extrema (``face_widening``) is made of minima, maxima and
+positive parts of the slopes of four edges. With a mixing ratio the carrier is a coefficient field of the
 step (held data, not differentiated): its face value is bounded like the
 form's would be, the ratio interval of the ``RatioBounds`` reads the
 ratios of the cells that hold carrier, the face ratio is clipped into it,
