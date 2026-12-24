@@ -16,7 +16,7 @@ ratio) a local bound exists already, in a restricted form.
 
 **Status: decided; steps 1 (pull request #219), 2 (pull request #220) and 3
 (pull request #221) done, step 4 under way: part (a) done (pull request
-#PRNUM), (b) and (c) left.** Chris answered the 16 questions
+#227), (b) and (c) left.** Chris answered the 16 questions
 of section N on 2026-12-23, all as suggested, and gave the go for step 1
 the same day. Steps run one at a time on Chris's go.
 
@@ -741,7 +741,7 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
    that tracers are limited consistently with a mass flux; (c)
    `LieOptions::flux_limiter`, the options of section G measured, the
    benchmarks up to the full CFL number, the sixth-order product with
-   bounds, the example. *Part (a) done in pull request #PRNUM*, with
+   bounds, the example. *Part (a) done in pull request #227*, with
    these notes:
    - the operator is a class of its own, `LimitedFlux` (`FluxLimiter` keeps its
      interface and gains `factors()` on expressions); it expands into a graph of
