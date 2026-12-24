@@ -15,8 +15,8 @@ for a plain density yes, for a density carried by another (a mixing
 ratio) a local bound exists already, in a restricted form.
 
 **Status: decided; steps 1 (pull request #219), 2 (pull request #220) and 3
-(pull request #221) done, step 4 under way: parts (a) (pull request
-#227) and (b) (pull request #PRNUMB) done, (c) left.** Chris answered the 16 questions
+(pull request #221) and 4 (pull requests #227, #PRNUMB and #PRNUMC) done, steps 5
+to 7 left.** Chris answered the 16 questions
 of section N on 2026-12-23, all as suggested, and gave the go for step 1
 the same day. Steps run one at a time on Chris's go.
 
