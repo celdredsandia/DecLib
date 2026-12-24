@@ -45,7 +45,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | [2. Performance](#2-performance) |  | 3 | 12 |  | 15 |
 | [3. Hodge stars](#3-hodge-stars) |  | 6 | 16 | 9 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
-| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 8 | 18 | 12 | 15 |
+| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 9 | 18 | 13 | 15 |
 | [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) | 1 | 6 | 8 | 4 | 11 |
 | [7. Differentiability](#7-differentiability) |  | 6 | 4 | 2 | 8 |
 | [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
@@ -400,6 +400,16 @@ WENO5 measures fifth order for every degree in
 
 ### Next
 
+- **New: transport of tensor-valued forms.** Plan
+  `plans/TODO-tensor-valued-transport.md` (proposed on 2026-12-24, its 20
+  questions not decided yet): tensor bundles with tangent, cotangent and
+  label legs, the covariant and the ordinary Lie derivative on them,
+  reconstruction weights shared by the fiber components (frame
+  indifference, linear constraints), limiters that keep a tensor in a
+  convex set (positive definite, eigenvalue ranges, a yield surface), the
+  fiber term as a group action, and the representations of the
+  deformation gradient. Today a fiber has one leg, each component has its
+  own weights, and no limiter bounds a bundle-valued form.
 - **Fix: full WENO order for every degree.** The Lie derivative of a
   top-degree form, d i_X α, converges more slowly than i_X α on coarse
   grids, because it differences the WENO error (try another splitting).
