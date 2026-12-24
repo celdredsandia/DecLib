@@ -49,7 +49,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) | 1 | 6 | 8 | 4 | 11 |
 | [7. Differentiability](#7-differentiability) |  | 6 | 4 | 2 | 8 |
 | [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
-| [9. Operators, solvers and graphs](#9-operators-solvers-and-graphs) |  | 1 | 9 | 5 | 5 |
+| [9. Operators, solvers and graphs](#9-operators-solvers-and-graphs) |  | 2 | 9 | 6 | 5 |
 | [10. Output](#10-output-checkpoints-and-plots) |  | 2 |  |  | 2 |
 
 The items marked Now, across the whole file:
@@ -719,6 +719,19 @@ for now (Chris, curvilinear plan).
 - **Fix: `layout_identity` and `fiber_map` check sizes, not geometry.** Two
   spaces of equal sizes whose cells are numbered differently pass. A check
   that the cells correspond needs the stag layouts of both spaces.
+- **New: geometric multigrid.** Plan pull request #224
+  (`plans/TODO-geometric-multigrid.md`, proposed; its 20 questions are
+  open). There is no grid hierarchy and no multigrid: preconditioners are
+  PETSc's point and algebraic ones. Planned: coarsened manifolds
+  (`Hierarchy`), prolongations and restrictions that commute with `d` on
+  both complexes, cycles through `PCMG` in `LinearSolver`, Chebyshev,
+  Hiptmair and patch (vertex-star) smoothers, low-order multigrid for
+  high-order stars, monolithic cycles for saddle point systems of
+  implicit steps (Newton in GEMINA-DEC's energy-conserving integrators),
+  the nonlinear cycle (FAS), and multigrid in `EigenSolver`. The offline
+  study behind the plan is in `tools/studies/multigrid/`. The plan covers
+  the preconditioner items of sections 2 and 9 (mass inverses on maps, the
+  eigen factorizations, the stage-diagonal helper).
 
 ### Later
 
