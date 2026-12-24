@@ -52,13 +52,18 @@ public:
 
     // The exterior values of the output: output[stratum, component](p) =
     // value on every cell of the ghosted box (Region::Kind::Exterior; reads
-    // at offset 0 only). They are kept when the value is nonzero with the
+    // at offset 0, or under a guard_ghosted guard). They are kept when the value is nonzero with the
     // exterior values it reads zero, or one of the fields it reads them
     // from has some (ir::exterior_write()).
     void assign_exterior(unsigned stratum, int component, Ref value)
     {
         statements_.push_back(Statement{output_, stratum, component, Region{Region::Kind::Exterior}, value});
     }
+
+    // The output has exterior values exactly when `field` does, whatever
+    // else the statements that write them read.
+    void keep_exterior_with(int field) { exterior_with_ = field; }
+    [[nodiscard]] int exterior_with() const noexcept { return exterior_with_; }
 
     // A statement as it is (its region included).
     void add(const Statement& s)
@@ -110,6 +115,7 @@ public:
         for (const auto& r : from.reductions()) reduce(r);
         set_stored(from.stored());
         set_data_write(from.data_write());
+        keep_exterior_with(from.exterior_with());
     }
 
     // How the outside statements write the data part (DataWrite; gather
@@ -127,6 +133,7 @@ public:
 
 private:
     Program& program_;
+    int exterior_with_ = -1;
     std::vector<int> inputs_;
     int output_;
     std::vector<Statement> statements_;
@@ -173,11 +180,13 @@ bool lower_data_sum(NodeBuilder& b, const std::vector<Scalar>& a);
 void pass_data(NodeBuilder& b, int x, bool natural, bool exterior);
 
 // Whether the statements on Region::Kind::Exterior of a step are pointwise
-// (every read, guard and table access at offset 0), with `always` set when
+// (every read and guard at offset 0) or cut off at the ghosted box
+// (guard_ghosted; `beside` is set then), with `always` set when
 // one of them is nonzero with the exterior values it reads zero, and
 // `triggers` the fields it reads exterior values of: the output keeps its
 // exterior values when `always` or a trigger has some.
-bool exterior_write(Program& p, const std::vector<Statement>& statements, bool& always, std::vector<int>& triggers);
+bool exterior_write(Program& p, const std::vector<Statement>& statements, bool& always, std::vector<int>& triggers,
+                    bool& beside);
 
 // output = m f(input0 / m) on every value, with f the built-in function
 // `builtin` (a PointwiseFunction, or -2 for the power with `exponent`) and

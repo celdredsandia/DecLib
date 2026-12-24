@@ -119,6 +119,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/bilinear_operator.cpp
     src/operators/boundary.cpp
     src/operators/boundary_exterior_derivative.cpp
+    src/operators/density_velocity.cpp
     src/operators/derived.cpp
     src/operators/skew.cpp
     src/operators/essential.cpp

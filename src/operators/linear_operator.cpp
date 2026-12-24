@@ -700,14 +700,7 @@ public:
         {
             ir::NodeBuilder tb(b.program(), {b.input(0)}, b.output());
             if (A_->lower_transpose(tb)) {
-                for (const auto& t : tb.locals()) b.define_local(t);
-                const auto local = tb.local_values();
-                for (std::size_t i = 0; i < tb.statements().size(); ++i) {
-                    if (!local.empty() && local[i] >= 0) b.add(tb.statements()[i], local[i]);
-                    else b.add(tb.statements()[i]);
-                }
-                for (const auto& r : tb.reductions()) b.reduce(r);
-                b.set_data_write(tb.data_write());
+                b.take(tb);
                 return true;
             }
         }

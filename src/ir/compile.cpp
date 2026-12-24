@@ -624,6 +624,8 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
         }
         if (evec[o]) {
             DECLIB_PETSC(VecRestoreKokkosView(evec[o], &ev[o]));
+            if (fields[static_cast<std::size_t>(outs[o].first)].exterior_beside)
+                stag::detail::share_exterior(fields[static_cast<std::size_t>(outs[o].first)].dm, evec[o]);
             // Exterior values at the boundary in gather form over the owned points: the copies summed.
             for (const Statement* st : statements)
                 if (st->field == outs[o].first && st->region.kind == Region::Kind::ExteriorBoundary) {

@@ -84,4 +84,7 @@ void outside_scale(DM dm, Vec y, Scalar alpha, bool plane = false);
 // exterior part of a covector. Collective.
 void fold_exterior(DM dm, Vec local);
 
+// Gives every copy of an exterior cell the value of the rank that owns it. Collective.
+void share_exterior(DM dm, Vec local);
+
 } // namespace declib::stag::detail
