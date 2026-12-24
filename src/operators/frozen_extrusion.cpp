@@ -27,39 +27,6 @@ namespace {
 
 using Inputs = std::vector<const Form*>;
 
-// The statements of a part of the frozen extrusion node E(s, omega; w, beta; rho) (InteriorKernel::lower_passes()
-// with the inputs (s, w, omega, beta) apart, and a mixing ratio's carrier rho as input 4 if `carrier`). The
-// transposes are the gather-form adjoints of the value in its linear input, as Transposed::lower() forms them: the
-// value lowered with the transpose's output field in the place of that input and its covector input as output.
-// Not the transposes of nonlinear block weights, whose gather form recomputes the blocks of every face that
-// reads a cell (megabytes of code).
-bool lower_frozen_part(const InteriorKernel& k, FrozenExtrusionPart part, ir::NodeBuilder& b, bool carrier = false)
-{
-    if (b.inputs() != (carrier ? 5 : 4)) return false;
-    std::string why;
-    IxLowering L;
-    L.passes.push_back(IxLowerPass{&k, {}, false});
-    L.inputs = IxLowerInputs{0, 2, 1, 3, carrier ? 4 : -1};
-    if (part == FrozenExtrusionPart::Value) return InteriorKernel::lower_passes(b, L, why) || b.refuse(why);
-    if (k.weighted_blocks()) return b.refuse("the adjoints of nonlinear block weights are too large");
-    if (!k.periodic()) return b.refuse("the transposes at walls are not lowered yet");
-    ir::Program& p = b.program();
-    const int x = b.output(), y = b.input(3);
-    // TransposeInVelocity: inputs (s, omega, beta, y), the vector field w in the output's place;
-    // TransposeInForm: inputs (s, omega, w, y), the form beta in the output's place.
-    const bool velocity = part == FrozenExtrusionPart::TransposeInVelocity;
-    std::vector<int> in = {b.input(0), b.input(1), velocity ? x : b.input(2), velocity ? b.input(2) : x};
-    if (carrier) in.push_back(b.input(4));
-    ir::NodeBuilder fb(p, in, y);
-    if (!InteriorKernel::lower_passes(fb, L, why)) return b.refuse(why);
-    const auto st = ir::adjoint_statements(p, fb.statements(), x, y, x);
-    if (ir::size(p, st) > ir::max_derivative_nodes) return b.refuse("the adjoint has too many nodes");
-    if (!ir::reads_fit(p, st, why)) return b.refuse(why);
-    for (const auto& r : fb.reductions()) b.reduce(r);
-    for (const auto& t : st) b.add(t);
-    return true;
-}
-
 // A derivative of the node at a point it holds by reference: its action, transpose and (where the kernel has
 // one) assembled matrix as functions of the point.
 class AtPoint final : public LinearOperator {
@@ -297,21 +264,12 @@ public:
         return !depends_on(s);
     }
 
-    // The statements of the part (lower_frozen_part()).
-    bool lower(ir::NodeBuilder& b) const override { return lower_frozen_part(*k_, part_, b); }
-    bool lowers_adjoint(int) const override { return !k_->weighted_blocks(); }
-    // The derivatives of the transposes of a face bound are too large to compile: they stay the node's.
-    bool lowers_derivative(int) const override
-    {
-        return part_ == FrozenExtrusionPart::Value || !k_->limits_faces();
-    }
     OpPtr derivative(int s, const Inputs& x) const override
     {
         if (s == 0) {
-            if (t_.reads_side && side_active()) return side_derivative(x);
             if (t_.reads_side && !t_.side_piecewise)
-                throw TypeError(name() + ": no derivative in the upwind side (a smooth switch on a block stencil or "
-                                         "with a face bound)");
+                throw TypeError(name() + ": no derivative in the upwind side (a smooth switch on a block stencil "
+                                         "next to walls)");
             return std::make_shared<const ZeroMap>(in_[0], out_);
         }
         if (s == 1) {
@@ -342,10 +300,8 @@ public:
         if (s > t) std::swap(s, t);
         if (!depends_on(s) || !depends_on(t)) return true;
         const bool weights = t_.weights_exact || t_.weights_piecewise;
-        // Zero with the sign switch (the side is piecewise constant) unless a face bound's clip reads s; with a
-        // smooth switch or the clip the second derivative of the switch or the clip in (s, s), the derivative of
-        // the weights in (s, omega), and bilinear in the linear inputs.
-        if (s == 0) return (t_.side_piecewise && !t_.side_clip) || (side_active() && (t != 1 || weights));
+        // Zero with the sign switch (the side is piecewise constant).
+        if (s == 0) return t_.side_piecewise;
         // (omega, omega): the second derivative of the weights; (omega, linear input): the first.
         if (s == 1) return weights;
         return true; // (2, 3): bilinear; (2, 2), (3, 3): zero
@@ -355,7 +311,7 @@ public:
                                  Form& y) const override
     {
         check_second(s, t, "apply_second_derivative");
-        if (!depends_on(s) || !depends_on(t) || (s == t && s >= 2) || (s == 0 && t == 0 && !side_active())) {
+        if (!depends_on(s) || !depends_on(t) || (s == t && s >= 2) || s == 0 || t == 0) {
             y.fill(0);
             return;
         }
@@ -367,47 +323,6 @@ public:
             case FrozenExtrusionPart::Value: F(x, a, b, m, y); break;
             case FrozenExtrusionPart::TransposeInVelocity: Tw(x, a, b, m, y); break;
             case FrozenExtrusionPart::TransposeInForm: Tb(x, a, b, m, y); break;
-            }
-            return;
-        }
-        if (s == 0 && t == 0) {
-            // theta'' Du[v] Du[u] (lam_left - lam_right).
-            second_side(x, a, b, v, {SideSecond::InSide, &u, nullptr}, y);
-            return;
-        }
-        if ((s == 0 && t == 1) || (s == 1 && t == 0)) {
-            if (!side_active()) {
-                y.fill(0);
-                return;
-            }
-            // theta' Du[sd] (dlam_left - dlam_right)[o].
-            const Form& sd = s == 0 ? v : u;
-            const Form& o = s == 0 ? u : v;
-            second_side(x, a, b, sd, {SideSecond::AlongWeights, nullptr, &o}, y);
-            return;
-        }
-        if (s == 0 || t == 0) {
-            if (!side_active()) {
-                y.fill(0);
-                return;
-            }
-            // sd the direction in s, l in the linear input r.
-            const Form& sd = s == 0 ? v : u;
-            const Form& l = s == 0 ? u : v;
-            const int r = s == 0 ? t : s;
-            switch (part_) {
-            case FrozenExtrusionPart::Value:
-                if (r == 2) side(x, Side::Forward, &l, &b, nullptr, &sd, y);
-                else side(x, Side::Forward, &a, &l, nullptr, &sd, y);
-                break;
-            case FrozenExtrusionPart::TransposeInVelocity:
-                if (r == 2) side(x, Side::TransposeVelocity, nullptr, &l, &b, &sd, y);
-                else side(x, Side::TransposeVelocity, nullptr, &a, &l, &sd, y);
-                break;
-            case FrozenExtrusionPart::TransposeInForm:
-                if (r == 2) side(x, Side::TransposeForm, &l, nullptr, &b, &sd, y);
-                else side(x, Side::TransposeForm, &a, nullptr, &l, &sd, y);
-                break;
             }
             return;
         }
@@ -443,7 +358,7 @@ public:
                                            Form& z) const override
     {
         check_second(s, t, "apply_second_derivative_transpose");
-        if (!depends_on(s) || !depends_on(t) || (s == t && s >= 2) || (s == 0 && t == 0 && !side_active())) {
+        if (!depends_on(s) || !depends_on(t) || (s == t && s >= 2) || s == 0 || t == 0) {
             z.fill(0);
             return;
         }
@@ -454,71 +369,6 @@ public:
             case FrozenExtrusionPart::Value: Tb(x, a, w, {4, &b, &v}, z); break;       // F(a, d; M4(b, v))
             case FrozenExtrusionPart::TransposeInVelocity: Tb(x, w, b, {4, &a, &v}, z); break; // <w, Tw(a, b; M5(d, v))>
             case FrozenExtrusionPart::TransposeInForm: Tb(x, a, b, {4, &w, &v}, z); break;     // <w, Tb(a, b; M5(d, v))>
-            }
-            return;
-        }
-        if (s == 0 && t == 0) {
-            // The transpose into s of theta'' Du[v] Du[.]: the side transpose with Du[v] as a further factor.
-            sides_transpose(x, w, {SideSecond::InSide, &v, nullptr}, z);
-            return;
-        }
-        if (s == 1 && t == 0) {
-            if (!side_active()) {
-                z.fill(0);
-                return;
-            }
-            // v in omega, z in s.
-            sides_transpose(x, w, {SideSecond::AlongWeights, nullptr, &v}, z);
-            return;
-        }
-        if (s == 0 && t == 1) {
-            if (!side_active()) {
-                z.fill(0);
-                return;
-            }
-            // v in s, z in omega: the transpose into the form space with the weight derivative contracted with
-            // the form the weights act on.
-            const Form &a = *x[2], &b = *x[3];
-            switch (part_) {
-            case FrozenExtrusionPart::Value:
-                side(x, Side::TransposeForm, &a, nullptr, &w, &v, z, {SideSecond::ContractedWeights, nullptr, &b});
-                break;
-            case FrozenExtrusionPart::TransposeInVelocity: // <w, Tw(a, b)> = <b, F(w, a)>
-                side(x, Side::TransposeForm, &w, nullptr, &b, &v, z, {SideSecond::ContractedWeights, nullptr, &a});
-                break;
-            case FrozenExtrusionPart::TransposeInForm: // <w, Tb(a, b)> = <b, F(a, w)>
-                side(x, Side::TransposeForm, &a, nullptr, &b, &v, z, {SideSecond::ContractedWeights, nullptr, &w});
-                break;
-            }
-            return;
-        }
-        if (s == 0 || t == 0) {
-            if (!side_active()) {
-                z.fill(0);
-                return;
-            }
-            // Fwd(w, beta, sd), S(w, beta, y), W(beta, y, sd) and B(w, y, sd) the four modes of the kernel: v is
-            // the direction in input s, z the transpose in input t.
-            const Form &a = *x[2], &b = *x[3];
-            switch (part_) {
-            case FrozenExtrusionPart::Value: // Fwd(w, beta, sd)
-                if (s == 0 && t == 2) side(x, Side::TransposeVelocity, nullptr, &b, &w, &v, z);
-                else if (s == 2 && t == 0) side(x, Side::TransposeSide, &v, &b, &w, nullptr, z);
-                else if (s == 0 && t == 3) side(x, Side::TransposeForm, &a, nullptr, &w, &v, z);
-                else side(x, Side::TransposeSide, &a, &v, &w, nullptr, z);
-                break;
-            case FrozenExtrusionPart::TransposeInVelocity: // W(beta, y, sd)
-                if (s == 0 && t == 2) side(x, Side::TransposeForm, &w, nullptr, &b, &v, z);
-                else if (s == 2 && t == 0) side(x, Side::TransposeSide, &w, &v, &b, nullptr, z);
-                else if (s == 0 && t == 3) side(x, Side::Forward, &w, &a, nullptr, &v, z);
-                else side(x, Side::TransposeSide, &w, &a, &v, nullptr, z);
-                break;
-            case FrozenExtrusionPart::TransposeInForm: // B(w, y, sd)
-                if (s == 0 && t == 2) side(x, Side::TransposeVelocity, nullptr, &w, &b, &v, z);
-                else if (s == 2 && t == 0) side(x, Side::TransposeSide, &v, &w, &b, nullptr, z);
-                else if (s == 0 && t == 3) side(x, Side::Forward, &a, &w, nullptr, &v, z);
-                else side(x, Side::TransposeSide, &a, &w, &v, nullptr, z);
-                break;
             }
             return;
         }
@@ -550,45 +400,6 @@ public:
     }
 
 private:
-    // The kernel's derivative in s runs: a smooth switch, or the clip of a face bound under the sign switch.
-    bool side_active() const noexcept { return t_.side_exact || t_.side_clip; }
-    using Side = InteriorKernel::Side;
-    using SideSecond = InteriorKernel::SideSecond;
-    // The derivative in s of the kernel operations at the point x (InteriorKernel::apply_side_derivative()).
-    void side(const Inputs& x, Side mode, const Form* w, const Form* beta, const Form* y, const Form* sdot,
-              Form& out, SideSecond second = {}) const
-    {
-        k_->apply_side_derivative(mode, *x[0], *x[1], w, beta, y, sdot, out, second);
-    }
-    // A second derivative with one direction sd in s (the other in `second`), of the part at x with its linear
-    // inputs (a, b).
-    void second_side(const Inputs& x, const Form& a, const Form& b, const Form& sd, SideSecond second,
-                     Form& y) const
-    {
-        switch (part_) {
-        case FrozenExtrusionPart::Value: side(x, Side::Forward, &a, &b, nullptr, &sd, y, second); break;
-        case FrozenExtrusionPart::TransposeInVelocity:
-            side(x, Side::TransposeVelocity, nullptr, &a, &b, &sd, y, second);
-            break;
-        case FrozenExtrusionPart::TransposeInForm: side(x, Side::TransposeForm, &a, nullptr, &b, &sd, y, second); break;
-        }
-    }
-    // The transpose into s of a second derivative whose other direction is in `second`, for the covector w of
-    // the part's output: <w, part(a, b)> = <y, F(w', beta')> rewritten as the value's side transpose.
-    void sides_transpose(const Inputs& x, const Form& w, SideSecond second, Form& z) const
-    {
-        const Form &a = *x[2], &b = *x[3];
-        switch (part_) {
-        case FrozenExtrusionPart::Value: side(x, Side::TransposeSide, &a, &b, &w, nullptr, z, second); break;
-        case FrozenExtrusionPart::TransposeInVelocity: // <w, Tw(a, b)> = <b, F(w, a)>
-            side(x, Side::TransposeSide, &w, &a, &b, nullptr, z, second);
-            break;
-        case FrozenExtrusionPart::TransposeInForm: // <w, Tb(a, b)> = <b, F(a, w)>
-            side(x, Side::TransposeSide, &a, &w, &b, nullptr, z, second);
-            break;
-        }
-    }
-
     // The kernel operations at the point x (s = x[0], omega = x[1]).
     void F(const Inputs& x, const Form& w, const Form& beta, IxWeights m, Form& y) const
     {
@@ -659,44 +470,6 @@ private:
                 [self](const Inputs& p, const Form& c, Form& z) { self->F(p, *p[2], c, {}, z); }, {},
                 [self](const Inputs& p, MatType type) {
                     return self->k_->assemble_in_form(*p[2], p[1], type, false, {}, p[0]);
-                });
-        }
-        throw Error(name() + ": unknown part");
-    }
-
-    // The derivative in the side s under a smooth switch or a face bound's clip: Fwd(w, beta, d) for the value,
-    // W(beta, y, d) and B(w, y, d) for the transposes, with transposes S(w, beta, c), S(c, beta, y) and
-    // S(w, c, y).
-    OpPtr side_derivative(const Inputs& x) const
-    {
-        auto self = std::static_pointer_cast<const FrozenExtrusion>(shared_from_this());
-        switch (part_) {
-        case FrozenExtrusionPart::Value:
-            return make(
-                0, x,
-                [self](const Inputs& p, const Form& d, Form& y) {
-                    self->side(p, Side::Forward, p[2], p[3], nullptr, &d, y);
-                },
-                [self](const Inputs& p, const Form& c, Form& z) {
-                    self->side(p, Side::TransposeSide, p[2], p[3], &c, nullptr, z);
-                });
-        case FrozenExtrusionPart::TransposeInVelocity:
-            return make(
-                0, x,
-                [self](const Inputs& p, const Form& d, Form& y) {
-                    self->side(p, Side::TransposeVelocity, nullptr, p[2], p[3], &d, y);
-                },
-                [self](const Inputs& p, const Form& c, Form& z) {
-                    self->side(p, Side::TransposeSide, &c, p[2], p[3], nullptr, z);
-                });
-        case FrozenExtrusionPart::TransposeInForm:
-            return make(
-                0, x,
-                [self](const Inputs& p, const Form& d, Form& y) {
-                    self->side(p, Side::TransposeForm, p[2], nullptr, p[3], &d, y);
-                },
-                [self](const Inputs& p, const Form& c, Form& z) {
-                    self->side(p, Side::TransposeSide, p[2], &c, p[3], nullptr, z);
                 });
         }
         throw Error(name() + ": unknown part");
@@ -819,19 +592,6 @@ public:
     bool writes_data() const noexcept override { return !k_->periodic() && part_ != FrozenExtrusionPart::Value; }
     bool has_exact_derivative(int s) const noexcept override { return s == 2 || s == 3; }
     bool has_piecewise_derivative(int s) const noexcept override { return available(s); }
-    // The statements of the part (lower_frozen_part()): the limiters' coefficients from s, omega and the carrier,
-    // applied to w and beta.
-    bool lower(ir::NodeBuilder& b) const override { return lower_frozen_part(*k_, part_, b, carrier_); }
-    // The gather adjoints of a mixing ratio in s, omega and a stored carrier (its clips) are too large to compile
-    // (60 MB of code in 2D): they stay the node's; those in the linear inputs are lowered. With the volume form
-    // as the carrier there is no second reconstruction, and those in s and omega are lowered too.
-    bool lowers_adjoint(int s) const override
-    {
-        return !k_->weighted_blocks() && (!carrier_ || is_linear_in(s));
-    }
-    // The derivatives of the transposes (gather adjoints of the limiters) are too large to compile: they stay
-    // the node's.
-    bool lowers_derivative(int) const override { return part_ == FrozenExtrusionPart::Value; }
     // The approximation freezes the side, the weights and the carrier (a Picard linearization).
     bool has_approximate_derivative(int s) const noexcept override
     {
@@ -1195,342 +955,12 @@ private:
     int out_slot_ = Psi::Y;
 };
 
-// The Euclidean pairing of the owned values.
-Scalar owned_dot(const Form& a, const Form& b)
-{
-    Scalar d = 0;
-    DECLIB_PETSC(VecDot(a.global_vec(), b.global_vec(), &d));
-    return d;
-}
-
-// y <- W y (entrywise, owned values).
-void mask_in_place(const Form& W, Form& y) { DECLIB_PETSC(VecPointwiseMult(y.global_vec(), y.global_vec(), W.global_vec())); }
-
-// The frozen extrusion E with the chain rule through an epsilon scaled by the domain mean of omega (input 1),
-// around the node `inner` whose derivatives hold the epsilon fixed (EpsilonChain). Each E_k, the part of E that
-// reads eps_k, is E with the mask M_k on the output (the value) or on what fills input 3 (the transposes, linear
-// in it); sums over k with coefficients c_k are one evaluation with the mask sum_k c_k M_k.
-class EpsilonChainExtrusion final : public NaryOperator {
-public:
-    EpsilonChainExtrusion(NaryPtr inner, std::shared_ptr<const EpsilonChain> chain, FrozenExtrusionPart part)
-        : inner_(std::move(inner)), chain_(std::move(chain)), part_(part)
-    {
-    }
-    const NaryPtr& inner() const noexcept { return inner_; }
-    const std::shared_ptr<const EpsilonChain>& chain() const noexcept { return chain_; }
-    FrozenExtrusionPart part() const noexcept { return part_; }
-
-    int num_inputs() const noexcept override { return inner_->num_inputs(); }
-    const SpacePtr& input(int s) const override { return inner_->input(s); }
-    const SpacePtr& range() const noexcept override { return inner_->range(); }
-    std::string name() const override { return inner_->name(); }
-    void apply(const Inputs& x, Form& y) const override { inner_->apply(x, y); }
-    bool is_linear_in(int s) const noexcept override { return inner_->is_linear_in(s); }
-    // The statements of the inner node: the reduction of the domain-mean epsilon is part of them, so their
-    // derivatives carry its chain rule.
-    bool lower(ir::NodeBuilder& b) const override { return inner_->lower(b); }
-    bool lowers_adjoint(int s) const override { return inner_->lowers_adjoint(s); }
-    bool lowers_derivative(int s) const override { return inner_->lowers_derivative(s); }
-    bool depends_on(int s) const noexcept override { return inner_->depends_on(s); }
-    bool reads_data(int s) const noexcept override { return inner_->reads_data(s); }
-    bool writes_data() const noexcept override { return inner_->writes_data(); }
-    bool has_data_derivative(int s) const noexcept override { return inner_->has_data_derivative(s); }
-    bool has_exact_derivative(int s) const noexcept override { return inner_->has_exact_derivative(s); }
-    bool has_piecewise_derivative(int s) const noexcept override { return inner_->has_piecewise_derivative(s); }
-    bool has_approximate_derivative(int s) const noexcept override { return inner_->has_approximate_derivative(s); }
-    // The chain term sum_k A_k eps_k' couples every degree of freedom.
-    bool has_dense_derivative(int s) const noexcept override { return s == 1 && depends_on(1); }
-    bool has_second_derivative(int s, int t) const noexcept override { return inner_->has_second_derivative(s, t); }
-
-    OpPtr derivative(int s, const Inputs& x) const override
-    {
-        const OpPtr base = inner_->derivative(s, x);
-        if (s != 1) return base;
-        auto self = std::static_pointer_cast<const EpsilonChainExtrusion>(shared_from_this());
-        // sum_k A_k eps_k'[o], A_k = -E_k,omega[omega] / (2 eps_k), and its transpose sum_k <A_k, c> grad eps_k.
-        auto chain_op = std::make_shared<const AtPoint>(
-            input(1), range(), x,
-            [self](const Inputs& p, const Form& o, Form& y) {
-                const std::vector<Real> e = self->chain_->values(*p[1]), d = self->chain_->pairs(*p[1], o);
-                std::vector<Real> c(e.size());
-                for (std::size_t k = 0; k < e.size(); ++k) c[k] = -d[k] / (2 * e[k]);
-                self->first(c, p, *p[1], y);
-            },
-            [self](const Inputs& p, const Form& cov, Form& z) {
-                const std::vector<Real> e = self->chain_->values(*p[1]);
-                z.fill(0);
-                Form t = self->range()->zeros(), g = self->input(1)->zeros();
-                for (std::size_t k = 0; k < e.size(); ++k) {
-                    self->first(unit(e.size(), k), p, *p[1], t);
-                    self->chain_->gradient(*p[1], k, g);
-                    z.axpy(-owned_dot(t, cov) / (2 * e[k]), g);
-                }
-            },
-            AtPoint::Assemble{}, AtPoint::Assemble{}, "d " + name() + " / d epsilon(omega)");
-        return base + OpPtr(chain_op);
-    }
-    OpPtr piecewise_derivative(int s, const Inputs& x) const override
-    {
-        if (s == 1 && !has_exact_derivative(1) && !has_piecewise_derivative(1))
-            throw TypeError(name() + ": no derivative of the active branch in input 1");
-        return s == 1 ? derivative(1, x) : inner_->piecewise_derivative(s, x);
-    }
-    OpPtr approximate_derivative(int s, const Inputs& x) const override { return inner_->approximate_derivative(s, x); }
-
-    void apply_second_derivative(int s, int t, const Inputs& x, const Form& v, const Form& u, Form& y) const override
-    {
-        inner_->apply_second_derivative(s, t, x, v, u, y);
-        if ((s != 1 && t != 1) || !depends_on(1)) return;
-        const Form& w = *x[1];
-        const std::vector<Real> e = chain_->values(w);
-        const std::size_t K = e.size();
-        Form t1 = range()->zeros();
-        std::vector<Real> c(K);
-        if (s == 1 && t == 1) {
-            const std::vector<Real> dv = chain_->pairs(w, v), du = chain_->pairs(w, u), dd = chain_->pairs(v, u);
-            // sum_k d_k(u) C_k[v] + d_k(v) C_k[u], C_k[o] = -(E_k,w[o] + E_k,ww[w, o]) / (2 e_k).
-            for (std::size_t k = 0; k < K; ++k) c[k] = -du[k] / (2 * e[k]);
-            first(c, x, v, t1), y.axpy(1, t1);
-            second(c, 1, 1, x, w, v, t1), y.axpy(1, t1);
-            for (std::size_t k = 0; k < K; ++k) c[k] = -dv[k] / (2 * e[k]);
-            first(c, x, u, t1), y.axpy(1, t1);
-            second(c, 1, 1, x, w, u, t1), y.axpy(1, t1);
-            // sum_k d_k(v) d_k(u) D_k + A_k eps_k''[v, u], D_k = (3 E_k,w[w] + E_k,ww[w, w]) / (4 e_k^2),
-            // A_k = -E_k,w[w] / (2 e_k).
-            for (std::size_t k = 0; k < K; ++k) c[k] = 3 * dv[k] * du[k] / (4 * e[k] * e[k]) - dd[k] / (2 * e[k]);
-            first(c, x, w, t1), y.axpy(1, t1);
-            for (std::size_t k = 0; k < K; ++k) c[k] = dv[k] * du[k] / (4 * e[k] * e[k]);
-            second(c, 1, 1, x, w, w, t1), y.axpy(1, t1);
-            return;
-        }
-        // One direction o in omega, l in input r: sum_k B_k[l] d_k(o), B_k[l] = -E_k,wr[w, l] / (2 e_k).
-        const Form& o = s == 1 ? v : u;
-        const Form& l = s == 1 ? u : v;
-        const int r = s == 1 ? t : s;
-        if (!depends_on(r)) return;
-        const std::vector<Real> d = chain_->pairs(w, o);
-        for (std::size_t k = 0; k < K; ++k) c[k] = -d[k] / (2 * e[k]);
-        second(c, 1, r, x, w, l, t1);
-        y.axpy(1, t1);
-    }
-
-    void apply_second_derivative_transpose(int s, int t, const Inputs& x, const Form& v, const Form& w,
-                                           Form& z) const override
-    {
-        inner_->apply_second_derivative_transpose(s, t, x, v, w, z);
-        if ((s != 1 && t != 1) || !depends_on(1)) return;
-        const Form& om = *x[1];
-        const std::vector<Real> e = chain_->values(om);
-        const std::size_t K = e.size();
-        Form t1 = range()->zeros(), g = input(1)->zeros();
-        std::vector<Real> c(K);
-        if (s == 1 && t == 1) {
-            const std::vector<Real> dv = chain_->pairs(om, v);
-            // sum_k d_k(v) C_k^T w.
-            for (std::size_t k = 0; k < K; ++k) c[k] = -dv[k] / (2 * e[k]);
-            Form zt = input(1)->zeros();
-            first_transpose(c, x, w, zt), z.axpy(1, zt);
-            second_transpose(c, 1, 1, x, om, w, zt), z.axpy(1, zt);
-            // sum_k (<C_k[v], w> + <D_k, w> d_k(v)) grad eps_k + <A_k, w> grad_u eps_k''[v, u].
-            for (std::size_t k = 0; k < K; ++k) {
-                const std::vector<Real> uk = unit(K, k);
-                first(uk, x, om, t1);
-                const Scalar p = owned_dot(t1, w);
-                second(uk, 1, 1, x, om, om, t1);
-                const Scalar q = owned_dot(t1, w);
-                first(uk, x, v, t1);
-                const Scalar rr = owned_dot(t1, w);
-                second(uk, 1, 1, x, om, v, t1);
-                const Scalar ss = owned_dot(t1, w);
-                chain_->gradient(om, k, g);
-                z.axpy(-(rr + ss) / (2 * e[k]) + (3 * p + q) * dv[k] / (4 * e[k] * e[k]), g);
-                chain_->gradient(v, k, g);
-                z.axpy(-p / (2 * e[k]), g);
-            }
-            return;
-        }
-        if (s == 1) {
-            // v in omega, z in input t: sum_k d_k(v) B_k^T w.
-            if (!depends_on(t)) return;
-            const std::vector<Real> dv = chain_->pairs(om, v);
-            for (std::size_t k = 0; k < K; ++k) c[k] = -dv[k] / (2 * e[k]);
-            Form zt = input(t)->zeros();
-            second_transpose(c, 1, t, x, om, w, zt);
-            z.axpy(1, zt);
-            return;
-        }
-        // v in input s, z in omega: sum_k <B_k[v], w> grad eps_k.
-        if (!depends_on(s)) return;
-        for (std::size_t k = 0; k < K; ++k) {
-            second(unit(K, k), 1, s, x, om, v, t1);
-            chain_->gradient(om, k, g);
-            z.axpy(-owned_dot(t1, w) / (2 * e[k]), g);
-        }
-    }
-
-    std::shared_ptr<const EpsilonChainExtrusion> with_inner(NaryPtr inner) const
-    {
-        return std::make_shared<const EpsilonChainExtrusion>(std::move(inner), chain_, part_);
-    }
-
-private:
-    static std::vector<Real> unit(std::size_t n, std::size_t k)
-    {
-        std::vector<Real> u(n, Real(0));
-        u[k] = 1;
-        return u;
-    }
-    bool value() const noexcept { return part_ == FrozenExtrusionPart::Value; }
-    // x with input 3 masked by W (the transposes).
-    static Inputs masked_point(const Form& W, const Inputs& x, Form& tmp)
-    {
-        tmp = x[3]->copy();
-        tmp.clear_data();
-        mask_in_place(W, tmp);
-        Inputs m = x;
-        m[3] = &tmp;
-        return m;
-    }
-    // sum_k c_k E_k,omega[o].
-    void first(const std::vector<Real>& c, const Inputs& x, const Form& o, Form& y) const
-    {
-        Form W = chain_->space()->zeros();
-        chain_->combine(c, W);
-        if (value()) {
-            inner_->derivative(1, x)->apply(o, y);
-            y.clear_data();
-            mask_in_place(W, y);
-            return;
-        }
-        Form tmp = chain_->space()->zeros();
-        inner_->derivative(1, masked_point(W, x, tmp))->apply(o, y);
-    }
-    // Its transpose: the covector cov of the output, into omega.
-    void first_transpose(const std::vector<Real>& c, const Inputs& x, const Form& cov, Form& z) const
-    {
-        Form W = chain_->space()->zeros();
-        chain_->combine(c, W);
-        if (value()) {
-            Form cm = cov.copy();
-            cm.clear_data();
-            mask_in_place(W, cm);
-            inner_->derivative(1, x)->apply_transpose(cm, z);
-            return;
-        }
-        Form tmp = chain_->space()->zeros();
-        inner_->derivative(1, masked_point(W, x, tmp))->apply_transpose(cov, z);
-    }
-    // sum_k c_k (E_k)_st[a, b].
-    void second(const std::vector<Real>& c, int s, int t, const Inputs& x, const Form& a, const Form& b,
-                Form& y) const
-    {
-        Form W = chain_->space()->zeros();
-        chain_->combine(c, W);
-        if (value()) {
-            inner_->apply_second_derivative(s, t, x, a, b, y);
-            y.clear_data();
-            mask_in_place(W, y);
-            return;
-        }
-        Form tmp = chain_->space()->zeros();
-        if (s == 3 || t == 3) {
-            tmp = (s == 3 ? a : b).copy();
-            tmp.clear_data();
-            mask_in_place(W, tmp);
-            inner_->apply_second_derivative(s, t, x, s == 3 ? tmp : a, t == 3 ? tmp : b, y);
-            return;
-        }
-        inner_->apply_second_derivative(s, t, masked_point(W, x, tmp), a, b, y);
-    }
-    // sum_k c_k of the transposed second derivative: a in input s, the covector cov, z in input t.
-    void second_transpose(const std::vector<Real>& c, int s, int t, const Inputs& x, const Form& a,
-                          const Form& cov, Form& z) const
-    {
-        Form W = chain_->space()->zeros();
-        chain_->combine(c, W);
-        if (value()) {
-            Form cm = cov.copy();
-            cm.clear_data();
-            mask_in_place(W, cm);
-            inner_->apply_second_derivative_transpose(s, t, x, a, cm, z);
-            return;
-        }
-        Form tmp = chain_->space()->zeros();
-        if (s == 3) {
-            tmp = a.copy();
-            tmp.clear_data();
-            mask_in_place(W, tmp);
-            inner_->apply_second_derivative_transpose(s, t, x, tmp, cov, z);
-            return;
-        }
-        if (t == 3) {
-            inner_->apply_second_derivative_transpose(s, t, x, a, cov, z);
-            z.clear_data();
-            mask_in_place(W, z);
-            return;
-        }
-        inner_->apply_second_derivative_transpose(s, t, masked_point(W, x, tmp), a, cov, z);
-    }
-
-    NaryPtr inner_;
-    std::shared_ptr<const EpsilonChain> chain_;
-    FrozenExtrusionPart part_;
-};
-
 } // namespace
-
-EpsilonChain::EpsilonChain(std::shared_ptr<const InteriorKernel> kernel, const SpacePtr& range)
-    : kernel_(std::move(kernel)), space_(range)
-{
-    const int nc = kernel_->components();
-    for (int b = 0; b < 3; ++b)
-        for (int c = 0; c < nc; ++c) {
-            Form m = range->zeros();
-            kernel_->epsilon_mask(b, c, m);
-            PetscReal mx = 0;
-            DECLIB_PETSC(VecNorm(m.global_vec(), NORM_INFINITY, &mx));
-            if (mx == 0) continue;
-            keys_.emplace_back(b, c);
-            masks_.push_back(std::move(m));
-        }
-}
-
-std::vector<Real> EpsilonChain::values(const Form& omega) const
-{
-    InteriorKernel::EpsilonTable t{};
-    kernel_->epsilon_values(omega, t);
-    std::vector<Real> e;
-    for (const auto& [b, c] : keys_) e.push_back(t[b][c]);
-    return e;
-}
-
-std::vector<Real> EpsilonChain::pairs(const Form& a, const Form& v) const
-{
-    InteriorKernel::EpsilonTable t{};
-    kernel_->epsilon_pairs(a, v, t);
-    std::vector<Real> d;
-    for (const auto& [b, c] : keys_) d.push_back(t[b][c]);
-    return d;
-}
-
-void EpsilonChain::gradient(const Form& a, std::size_t k, Form& out) const
-{
-    kernel_->epsilon_gradient(a, keys_.at(k).first, keys_.at(k).second, out);
-}
-
-void EpsilonChain::combine(const std::vector<Real>& c, Form& out) const
-{
-    out.fill(0);
-    for (std::size_t k = 0; k < keys_.size(); ++k)
-        if (c[k] != 0) out.axpy(c[k], masks_[k]);
-}
 
 NaryPtr with_approximate_linear(const NaryPtr& E, unsigned mask)
 {
     if (const auto* e = dynamic_cast<const StatementExtrusion*>(E.get())) return e->with_mask(mask);
     if (const auto* m = dynamic_cast<const MixingExtrusion*>(E.get())) return m->with_mask(mask);
-    if (const auto* c = dynamic_cast<const EpsilonChainExtrusion*>(E.get()))
-        return c->with_inner(with_approximate_linear(c->inner(), mask));
     const auto* f = dynamic_cast<const FrozenExtrusion*>(E.get());
     if (!f) throw Error("with_approximate_linear: not a frozen extrusion node");
     return f->with_mask(mask);
@@ -1554,11 +984,7 @@ NaryPtr make_frozen_extrusion(std::shared_ptr<const InteriorProduct> ip, std::sh
 {
     if (const auto& psi = ip->statements())
         return std::make_shared<const StatementExtrusion>(*ip, psi, part, traits, false, kernel->periodic(), "");
-    if (!traits.epsilon_chain)
-        return std::make_shared<const FrozenExtrusion>(std::move(ip), std::move(kernel), part, traits);
-    auto chain = std::make_shared<const EpsilonChain>(kernel, ip->range());
-    NaryPtr inner = std::make_shared<const FrozenExtrusion>(std::move(ip), std::move(kernel), part, traits);
-    return std::make_shared<const EpsilonChainExtrusion>(std::move(inner), std::move(chain), part);
+    return std::make_shared<const FrozenExtrusion>(std::move(ip), std::move(kernel), part, traits);
 }
 
 } // namespace declib::detail

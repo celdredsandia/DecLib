@@ -1591,10 +1591,11 @@ private:
     std::shared_ptr<const detail::InteriorKernel> kernel_;
     MixingRatio mixing_ratio_;
     ReferenceState reference_;
-    // With a reference: the centered pencil kernel of its face values, and scratch forms for apply().
-    std::shared_ptr<const detail::InteriorKernel> reference_kernel_;
+    // With a reference: the centered transport of its face values, and scratch forms for apply().
+    std::shared_ptr<const InteriorProduct> reference_product_;
     mutable std::shared_ptr<const detail::ExtrusionStatements> statements_;
     mutable bool statements_known_ = false;
+    mutable std::string no_statements_; // why there are none
     mutable std::array<std::shared_ptr<detail::OwnStatements>, 2> tangent_statements_; // by argument
     mutable std::unique_ptr<Form> deviation_, shift_;
     // With a ratio reference, supplied faces or a limiter with a reference: the reference's face values (one
