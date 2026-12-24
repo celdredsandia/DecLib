@@ -105,6 +105,12 @@ TEST(InteriorProduct, MatchesTheWrittenOutReconstructions)
                                               FieldKind::Components);
             Form ones = XS->zeros();
             ones.fill(1);
+            // The sign of each face's flux of a velocity along the axes: the upwind side follows the velocity.
+            const Form along = XS->from_vector_field(
+                [](std::span<const Real>, std::span<Scalar> o) {
+                    for (Scalar& c : o) c = 1;
+                },
+                FieldKind::NMinusOneForm);
             for (const char* kind : {"centered", "centered4", "upwind", "limited", "weno3", "weno5", "weno5z"}) {
                 SCOPED_TRACE(std::string(kind) + " n=" + std::to_string(n) + (periodic ? " periodic" : " walls"));
                 const std::string k = kind;
@@ -114,11 +120,11 @@ TEST(InteriorProduct, MatchesTheWrittenOutReconstructions)
                                    : k == "limited"            ? Reconstruction::Limited
                                                                : Reconstruction::WENO;
                 if (k == "centered4") o.centered_order = 4;
-                o.weno_epsilon = 1e-3;
                 o.recon.order = k == "weno3" ? 3 : 5;
                 if (o.reconstruction == Reconstruction::WENO) {
                     o.recon.weights = k == "weno5z" ? WenoWeights::Z : WenoWeights::JiangShu;
                     o.recon.epsilon_scale = EpsilonScale::Fixed;
+                    o.recon.fixed_epsilon = 1e-3;
                 }
                 const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
                 const Form got = (*ip)(X, alpha);
@@ -129,12 +135,13 @@ TEST(InteriorProduct, MatchesTheWrittenOutReconstructions)
                 const auto as = sd::slots_of(adm, n), xs = sd::slots_of(xdm, n), ts = sd::slots_of(tdm, n);
                 const unsigned cells = (1u << n) - 1u;
                 const int ac = as.s[sd::stratum_index(cells, n)][0];
-                const PetscScalar *a = nullptr, *ve = nullptr, *x = nullptr, *g = nullptr, *sg = nullptr;
+                const PetscScalar *a = nullptr, *ve = nullptr, *x = nullptr, *g = nullptr, *sg = nullptr, *av = nullptr;
                 VecGetArrayRead(alpha.local_vec(), &a);
                 VecGetArrayRead(vol.local_vec(), &ve);
                 VecGetArrayRead(X.local_vec(), &x);
                 VecGetArrayRead(got.local_vec(), &g);
                 VecGetArrayRead(sign.local_vec(), &sg);
+                VecGetArrayRead(along.local_vec(), &av);
                 Real worst = 0;
                 long faces = 0;
                 for (int b = 0; b < n; ++b) {
@@ -152,7 +159,8 @@ TEST(InteriorProduct, MatchesTheWrittenOutReconstructions)
                                 v[static_cast<std::size_t>(m)] = a[at_cell] / ve[at_cell];
                             }
                             const Real u = x[xl.index(i, j, 0, fx)], s = sg[tl.index(i, j, 0, ft)] > 0 ? 1 : -1;
-                            const Real want = s * u * written_out(k, v, u, 1e-3);
+                            const Real speed = Real(av[xl.index(i, j, 0, fx)]) * u;
+                            const Real want = s * u * written_out(k, v, speed, 1e-3);
                             worst = std::max(worst, std::abs(Real(g[tl.index(i, j, 0, ft)]) - want));
                             ++faces;
                         }
@@ -162,6 +170,7 @@ TEST(InteriorProduct, MatchesTheWrittenOutReconstructions)
                 VecRestoreArrayRead(X.local_vec(), &x);
                 VecRestoreArrayRead(got.local_vec(), &g);
                 VecRestoreArrayRead(sign.local_vec(), &sg);
+                VecRestoreArrayRead(along.local_vec(), &av);
                 EXPECT_LT(worst, 1e-10);
                 EXPECT_TRUE(faces > 0 || PetscGlobalRank > 0);
             }

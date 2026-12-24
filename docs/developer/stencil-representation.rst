@@ -401,7 +401,7 @@ step (held data, not differentiated): its face value is bounded like the
 form's would be, the ratio interval of the ``RatioBounds`` reads the
 ratios of the cells that hold carrier, the face ratio is clipped into it,
 and the product correction of the carrier and of the ratio is clipped as
-the kernel clips it (``mix_face``). The cells without carrier, and a face
+the block kernel does. The cells without carrier, and a face
 without carrier, are branches too. The carrier's domain-mean epsilon is a
 second reduction. The neighbours off the pencil that
 ``RatioNeighbourhood::Star`` and ``Block`` add are further minima and

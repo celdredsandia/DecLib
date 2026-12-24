@@ -557,7 +557,8 @@ cores, so entries running side by side would share them.
    in one and two passes, supplied faces, ratio references with an
    unbounded mixing ratio, mapped grids), the Lie derivative's Taylor test
    with offset references of degree 1 and 2 and a ratio reference, and the
-   limiters that read a reference keeping the Picard Jacobian.
+   limiters that read a reference: no exact Jacobian, and the derivative of
+   the active branch against central differences.
 ``test_centered_orders.cpp``
    Centered reconstructions of order 4 and 6
    (``ExtrusionOptions::centered_order``): the face weights
@@ -1369,7 +1370,7 @@ cores, so entries running side by side would share them.
    pointwise maps, of linear, multilinear, smooth and kinked graphs to orders
    1–3 (only paths from the leaves count) and of functionals; the qualities
    of interior products in each argument (upwind side, smooth switches, block
-   stencils, face bounds, domain-mean epsilon); the active-branch Jacobians
+   stencils with and without walls, face bounds, domain-mean epsilon); the active-branch Jacobians
    of sharp TENO, the MC limiter, MP5 and PPM in the form and of the upwind
    side in the velocity (velocity orders 2 and 4) against Taylor tests at
    smooth data, in 1D–3D, periodic and bounded, and as graph nodes
@@ -1406,16 +1407,18 @@ cores, so entries running side by side would share them.
    second derivatives of the interior product in every pair of arguments
    through the node (sign and smooth switches, velocity orders 2 and 4,
    against Taylor remainders of its first derivatives, their transposes, the
-   declared qualities, the refusal of pairs with the vector field for forms
-   with exterior values, the Hessian in the form with them, and a graph of
-   both arguments); with an epsilon scaled by the domain mean (the WENO3
+   declared qualities, the pairs with the form at forms with exterior values,
+   and a graph of both arguments); with an epsilon scaled by the domain mean (the WENO3
    and WENO5 presets, Jiang-Shu and Z weights of orders 3 and 5, the smooth
    TENO5 cutoff; 1D-3D, periodic and bounded, both mappings), the chain rule
    through it: the qualities, the first derivative in :math:`\omega` and the
    second derivatives of every pair with :math:`\omega` of each part against
    Taylor remainders and their transposes, and the interior product's exact
    Jacobian in the form and second derivatives in :math:`(X, \alpha)` and
-   :math:`(\alpha, \alpha)` (these checks fail with the epsilon held fixed),
+   :math:`(\alpha, \alpha)` (these checks fail with the epsilon held fixed);
+   the same derivatives in :math:`\omega` where an output reads several such
+   epsilons (1-forms in 2D) and where the rule branches (the MP clip, and MP5
+   and PPM next to walls, whose fallback reads the epsilon),
    and the block stencils next to walls that keep it fixed; the same on block, directional and sector stencils
    (WENO3 and WENO5 with Jiang-Shu weights on every stencil; on the
    multi-resolution blocks also the smooth and sharp TENO cutoffs and the
@@ -1544,7 +1547,7 @@ cores, so entries running side by side would share them.
    natural data summed over two paths; ``with_exterior_values`` with the
    data as a leaf; ``with_natural_values`` as an affine node; the
    ``TypeError`` (exact) and frozen data (approximate) when an interior
-   product on block stencils reads data that depend on a leaf; and ``constrained_residual``
+   product on block stencils next to walls reads data that depend on a leaf; and ``constrained_residual``
    against the residual of ``NonlinearSolver`` (zero at its solution, equal
    at constrained iterates, ``x - g`` off the constraint, adjoint in the
    essential data) with ``essential_data``. Every degree hosted on the dual
@@ -1567,8 +1570,9 @@ cores, so entries running side by side would share them.
    input and its data a leaf (value and both transposes, smooth switch),
    the SAT and strong inflow of the skew-symmetric Lie derivative and
    ``impose_inflow``, the Hessian of the interior product in the inflow
-   data (second-order Taylor), and the ``TypeError`` with a reference
-   state, a mixing ratio or a face bound.
+   data (second-order Taylor), a reference state, a mixing ratio and a face
+   bound (the active branch), and the ``TypeError`` of block stencils next to
+   walls.
 ``test_multi.cpp``
    Multi-form spaces and block operators: components as zero-copy views of
    the monolithic vector (writes in both directions, cached norms and ghost
@@ -1682,7 +1686,8 @@ cores, so entries running side by side would share them.
    steps of WENO5-Z and limited advection in 1D and 2D (the Picard solution,
    fewer steps than Picard for WENO5-Z, a direct solve whose Jacobian
    changes its sparsity between steps taking the GMRES steps, the refusal of
-   WENO-JS with a domain-mean epsilon); and refills that change a matrix's
+   WENO-JS with the MP clip on blocks next to walls, whose domain-mean
+   epsilon is held fixed); and refills that change a matrix's
    sparsity (flipped upwind sides): products equal to fresh assemblies, for
    AIJ and Kokkos matrices, and repeated direct linear solves (redundant LU)
    that stay exact.

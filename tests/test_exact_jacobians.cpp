@@ -226,14 +226,14 @@ TEST(ExactJacobians, LieDerivativeContracts)
                 }
             }
         }
-    // Piecewise-smooth schemes keep the Picard linearization, and so does an epsilon scaled by the domain mean
-    // where an output reads several (forms of degree below n); on n-forms its chain rule is exact.
+    // Piecewise-smooth schemes keep the Picard linearization; the chain rule through an epsilon scaled by the
+    // domain mean is exact, on forms of every degree (an output of a form of degree below n reads several).
     const auto M = test::make_manifold(2, 8, true, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
     const auto XS = M->space(1, Orientation::Twisted);
     const Form X = test::random_form(XS);
     EXPECT_FALSE(LieDerivative::create(X, M->space(2, Orientation::Twisted), spec_scheme("weno:5:jiang_shu:mp"))
                      ->has_exact_jacobian());
-    EXPECT_FALSE(LieDerivative::create(X, M->space(1, Orientation::Straight), spec_scheme("weno5"))->has_exact_jacobian());
+    EXPECT_TRUE(LieDerivative::create(X, M->space(1, Orientation::Straight), spec_scheme("weno5"))->has_exact_jacobian());
     EXPECT_TRUE(LieDerivative::create(X, M->space(2, Orientation::Twisted), spec_scheme("weno5"))->has_exact_jacobian());
     // Its chain term couples every cell: the exact Jacobian is dense once assembled, so a graph's approximate
     // linearization keeps the frozen weights (Picard) for that node, and Linearization::Exact (or
@@ -242,7 +242,7 @@ TEST(ExactJacobians, LieDerivativeContracts)
     const auto L = LieDerivative::create(X, V2, spec_scheme("weno5"));
     EXPECT_TRUE(L->has_dense_jacobian());
     EXPECT_FALSE(LieDerivative::create(X, V2, spec_scheme("weno:5:jiang_shu:eps=1e-6"))->has_dense_jacobian());
-    EXPECT_FALSE(LieDerivative::create(X, M->space(1, Orientation::Straight), spec_scheme("weno5"))->has_dense_jacobian());
+    EXPECT_TRUE(LieDerivative::create(X, M->space(1, Orientation::Straight), spec_scheme("weno5"))->has_dense_jacobian());
     const auto ip = InteriorProduct::create(XS, V2, spec_scheme("weno5"));
     EXPECT_TRUE(ip->has_dense_jacobian_right());
     EXPECT_FALSE(ip->has_dense_jacobian_left());

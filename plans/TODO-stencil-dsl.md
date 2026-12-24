@@ -1040,6 +1040,36 @@ Progress (section M):
   Tests: `Kernels.TriskOperatorsRunTheirOwnStatements`, whose reference for
   the centered Q is a loop in the test; `Contract.TriskOperators` and the
   `Trisk*` suites as before.
+- 8d: the transport operators run their own statements: `InteriorProduct`,
+  its derivatives, transposes and matrices, the frozen extrusion node, and
+  the Lie derivatives through them. All of them are derivatives of one
+  scalar, Psi = <y, E(s, omega; w, beta; rho)> (the extrusion E of
+  velocity w and form beta, with the upwind side from s, the weights from
+  omega and the carrier rho): the value is its gradient in y, a transpose
+  its gradient in w or beta, a derivative the chain through s, omega or rho
+  (`src/operators/extrusion_statements.*`). So a derivative that the
+  hand-written kernel lacked follows from the statements of the value, and
+  these are new: the derivatives through an epsilon scaled by the domain
+  mean for forms of every degree and with the MP clip, MP5 and PPM; those
+  in the inflow data with reference states, mixing ratios and face bounds;
+  second derivatives with exterior values; and on periodic blocks all that
+  pencils have.
+  At walls the statements of a face depend on its distance to the walls:
+  faces with the same facts (which cells exist, whole or cut, and which
+  weights) form a class, each built once at a representative face, and
+  tables along the axes pick the class. Metric factors are coefficients.
+  The hand-written kernel stays for block, directional and sector stencils
+  on grids with walls or cut cells: a block has classes along every axis at
+  once, and in 3D their product with the cells of a block gives statements
+  too large to compile. It is on the audit's list with this reason. Its
+  pencil half is deleted (about 2,800 lines).
+  BENCH8D
+  Tests: `InteriorProduct.MatchesTheWrittenOutReconstructions` (formulas
+  written out in the test), the contract and Taylor tests of every
+  transport suite as before, and
+  `FrozenExtrusion.DomainMeanEpsilonOfEveryRuleAndDegree`,
+  `DataParts.LimitedAndReferencedTransportTakesInflowData` for the new
+  derivatives.
 - For 8f, the operators that GEMINA-DEC's curl form still runs node by node
   (found 2026-12-23 with `explain()`): on periodic grids the transposes of
   `TriskPhi` in its left and right arguments and the pairing signs around

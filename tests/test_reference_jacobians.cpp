@@ -332,19 +332,24 @@ TEST(ReferenceJacobians, LieDerivativeContracts)
     }
 }
 
-TEST(ReferenceJacobians, LimitersThatReadTheReferenceStayPicard)
+TEST(ReferenceJacobians, LimitersThatReadTheReferenceTakeTheActiveBranch)
 {
+    // Limiters that clip against the reference pick branches: no exact Jacobian, and the derivative of the active
+    // branch against central differences at small steps, which keep the branch.
     const auto M = test::make_manifold(2, 8, true, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 3);
     const auto XS = M->space(1, Orientation::Twisted);
     const auto V = M->space(2, Orientation::Twisted);
     const Form X = test::random_form(XS);
     const Form ref = smooth_form(V), a = smooth_form(V, 0.2), rho = smooth_form(V, 0.5), rho_ref = smooth_form(V, 0.7);
+    const Form v = test::random_form(V);
     // FaceBound with an offset reference (the upwind rule is limited too).
     for (const char* spec : {"upwind", "weno:5:z:eps=1e-6"}) {
         const auto ip = InteriorProduct::create(XS, V, spec_scheme(spec, 2, false, FaceBound::Positive),
                                                 ReferenceState{&ref});
         EXPECT_FALSE(ip->has_exact_jacobian_right()) << spec;
         EXPECT_THROW((void)ip->exact_jacobian_right(X, a), TypeError) << spec;
+        ASSERT_TRUE(ip->has_piecewise_jacobian_right()) << spec;
+        EXPECT_LT(fd_error(*ip, X, a, ip->piecewise_jacobian_right(X, a), v, 1e-6), 1e-7) << spec;
         LieOptions lo;
         lo.reference.form = &ref;
         EXPECT_FALSE(LieDerivative::create(X, V, spec_scheme(spec, 2, false, FaceBound::Positive), lo)
@@ -357,7 +362,7 @@ TEST(ReferenceJacobians, LimitersThatReadTheReferenceStayPicard)
     const auto s = spec_scheme("weno:5:z:eps=1e-6");
     const auto ipb = InteriorProduct::create(XS, V, s, MixingRatio{&rho, 0, 10}, rr);
     EXPECT_FALSE(ipb->has_exact_jacobian_right());
-    EXPECT_THROW((void)ipb->derivative_in_form(X, a), TypeError);
+    EXPECT_LT(fd_error(*ipb, X, a, ipb->derivative_in_form(X, a), v, 1e-6), 1e-7);
     // A mixing ratio without a reference has the derivative of the active branch (no exact one).
     const auto ipm = InteriorProduct::create(XS, V, s, MixingRatio{&rho});
     EXPECT_FALSE(ipm->has_exact_jacobian_right());
