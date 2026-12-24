@@ -930,8 +930,7 @@ bool adjoint_fits(const Program& p, const std::vector<Statement>& forward, int w
             if (n.op == Op::Read) {
                 const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
                 if (a.field == wrt && out_st && !beside && a.offset != Offset{0, 0, 0}) ok = false;
-                if (a.field == wrt && a.exterior && a.offset != Offset{0, 0, 0} &&
-                    st.region.kind == Region::Kind::Exterior)
+                if (a.field == wrt && a.offset != Offset{0, 0, 0} && st.region.kind == Region::Kind::Exterior)
                     ok = false;
                 if (a.field == wrt && a.exterior && out_st) ok = false;
             }
@@ -1050,7 +1049,7 @@ Ref clamped_at_walls(Program& p, Ref r, unsigned stratum)
         bool beyond = false;
         for (int ax = 0; ax < p.dimension(); ++ax) {
             const int off = a.offset[static_cast<std::size_t>(ax)], top = (stratum >> ax) & 1u ? 1 : 0;
-            if (!per[static_cast<std::size_t>(ax)] && off - top + 1 > w) beyond = true;
+            if (!per[static_cast<std::size_t>(ax)] && (off - top + 1 > w || -off > w)) beyond = true;
         }
         return beyond ? p.guard(p.read_like(a, a.field), a.field, a.stratum, {0, 0, 0}, guard_clamped) : Ref(-1);
     });

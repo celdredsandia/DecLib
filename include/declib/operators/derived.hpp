@@ -353,21 +353,11 @@ public:
 
 private:
     DensityWeightedVelocity(SpacePtr flux_space, SpacePtr density_space, int order);
-    void exterior(const Form& F, const Form& rho, Form& X) const;
-    void apply4(const Form& F, const Form& rho, Form& X) const;
-    void sync_one(const Form& rho) const;
-    friend class DensityJacobian;
-    friend class DensityVelocityTerms;
-    friend class DensityVelocityLowering;
-    [[nodiscard]] Mat assemble_jacobian(const Form& F, const Form& rho, MatType type) const;
-
     SpacePtr flux_, density_;
     int order_ = 2;
-    std::shared_ptr<const InteriorProduct> ip_; // centered i_E on densities
-    Form E_;                                    // de Rham map of the vector (1, ..., 1)
-    mutable Form one_, num_, den_;              // the density 1; i_E rho; i_E 1
-    mutable std::shared_ptr<const ir::MatrixStencil> num_rows_; // rows of i_E for the stencil representation
-    mutable bool lowered_ = false;
+    // X = node(F, rho[, last(r)[, r]]) with r = rho or averages(rho), and that graph.
+    NaryPtr averages_, last_, node_;
+    ComposedPtr graph_;
 };
 
 /**
@@ -729,6 +719,7 @@ private:
     std::shared_ptr<const ComposedOperator> G_;
     bool needs_derivative_ = false; // k < n: the i_X d term
     std::shared_ptr<Form> dref_;    // d alpha_ref, with a reference state and k < n
+    OpPtr dref_from_;               // d with the exterior values of its result
     mutable PetscObjectState dref_seen_ = -1;
 };
 

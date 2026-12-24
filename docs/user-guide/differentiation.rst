@@ -639,9 +639,8 @@ curl-form or flux-form model). It is linear in :math:`F`; the face density
 product correction :math:`C_f = \sum_c \Delta_c \bar\rho\, \Delta_c (F /
 \bar\rho) / \mathrm{div}_c` (order 4), a rational function of the face
 densities of a few neighbouring faces. Its first and second derivatives in
-both arguments are exact (``DerivativeQuality::Exact`` at every order),
-computed face by face with a number that carries two directions and their
-product, on rectilinear and structured mapped geometries. The stencils are
+both arguments are exact (``DerivativeQuality::Exact`` at every order), on
+rectilinear and structured mapped geometries. The stencils are
 those of the point; natural data and exterior values of :math:`F` and
 :math:`\rho` are data that the derivatives hold fixed.
 

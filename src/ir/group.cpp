@@ -570,7 +570,8 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, boo
         std::map<std::pair<unsigned, int>, Reaches> mine;
         if (joins)
             for (const auto& t : st.statements)
-                if (t.region.kind == Region::Kind::ExteriorBoundary) {
+                if (t.region.kind == Region::Kind::ExteriorBoundary ||
+                    (t.region.kind == Region::Kind::Exterior && p.field(st.output).exterior_beside)) {
                     // Reads beside the boundary cells: members inlined there could reach past the ghost layers.
                     bool member = false;
                     for (const auto& kv : reaches)

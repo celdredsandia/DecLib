@@ -17,6 +17,7 @@
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
 #include "stag/stencil.hpp"
+#include "ir/builder.hpp"
 #include "ir/matrix.hpp"
 
 namespace declib {
@@ -197,6 +198,15 @@ const ir::MatrixStencil* VelocityGradient::stencil() const
         stencil_ = ir::MatrixStencil::create(A, range_->dm(), domain_->dm(), range_->manifold().dimension(),
                                              "velocity gradient weights");
         DECLIB_PETSC(MatDestroy(&A));
+        // On curved grids in 3D with walls a row has hundreds of weights, each a field of its own: a kernel of
+        // megabytes that takes minutes to compile and reads as much memory as the matrix. Graphs keep the matrix.
+        constexpr std::size_t longest = 128;
+        if (stencil_)
+            for (const auto& r : stencil_->rows())
+                if (r.terms.size() > longest) {
+                    stencil_.reset();
+                    break;
+                }
     });
     return stencil_.get();
 }
@@ -204,7 +214,7 @@ const ir::MatrixStencil* VelocityGradient::stencil() const
 bool VelocityGradient::lower(ir::NodeBuilder& b) const
 {
     const ir::MatrixStencil* S = stencil();
-    return S && S->lower(b);
+    return S ? S->lower(b) : b.refuse(name() + ": rows of hundreds of weights, kept as a matrix");
 }
 
 Mat VelocityGradient::assemble(MatType type) const
