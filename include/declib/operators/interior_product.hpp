@@ -31,6 +31,7 @@ enum class FrozenExtrusionPart {
 };
 
 namespace detail {
+class ExtrusionStatements;
 class InteriorKernel;
 class ReferenceFaces;
 } // namespace detail
@@ -1582,6 +1583,8 @@ private:
     ReferenceState reference_;
     // With a reference: the centered pencil kernel of its face values, and scratch forms for apply().
     std::shared_ptr<const detail::InteriorKernel> reference_kernel_;
+    mutable std::shared_ptr<const detail::ExtrusionStatements> statements_;
+    mutable bool statements_known_ = false;
     mutable std::unique_ptr<Form> deviation_, shift_;
     // With a ratio reference, supplied faces or a limiter with a reference: the reference's face values (one
     // number per face), and the unit density whose transport the supplied offset multiplies.
@@ -1598,6 +1601,9 @@ public:
     /// @cond INTERNAL
     // The structured-grid kernel (used by LieDerivative's boundary closure).
     [[nodiscard]] const std::shared_ptr<const detail::InteriorKernel>& kernel() const noexcept { return kernel_; }
+    // The statements of the frozen extrusion and its derivatives (null where the kernel runs them: block stencils
+    // at walls).
+    [[nodiscard]] const std::shared_ptr<const detail::ExtrusionStatements>& statements() const;
     /// @endcond
 };
 

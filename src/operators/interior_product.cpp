@@ -9,6 +9,8 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "detail/petsc.hpp"
 #include "operators/frozen_extrusion.hpp"
+#include "ir/builder.hpp"
+#include "operators/extrusion_statements.hpp"
 #include "stag/interior.hpp"
 #include "detail/spaces.hpp"
 #include "declib/stag/grid_mapped_geometry.hpp"
@@ -1913,6 +1915,17 @@ void InteriorProduct::apply(const Form& X, const Form& alpha, Form& out) const
         reference_kernel_->apply(X, faces_ ? *faces_->unit() : *reference_.form, *shift_);
     if (faces_) DECLIB_PETSC(VecPointwiseMult(shift_->global_vec(), shift_->global_vec(), faces_->get().global_vec()));
     out.axpy(1, *shift_);
+}
+
+const std::shared_ptr<const detail::ExtrusionStatements>& InteriorProduct::statements() const
+{
+    if (!statements_known_) {
+        std::string why;
+        if (kernel_ && detail::ExtrusionStatements::lowers(*this, kernel_, why))
+            statements_ = std::make_shared<const detail::ExtrusionStatements>(*this, kernel_, limits_ratio() && mixing_ratio_.carrier != nullptr);
+        statements_known_ = true;
+    }
+    return statements_;
 }
 
 bool InteriorProduct::stores_adjoint_partials(int s) const

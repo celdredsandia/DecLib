@@ -9563,10 +9563,12 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     auto field_dof = [&](int f) {
         return DofRead([&p, f](int mask, int c, ir::Offset o) { return LNum::of(p.read(f, mask, c, o)); });
     };
-    auto field_density = [&](int f) {
+    // With `layout`, the exterior values count where that field has some (the frozen node's beta in the layout
+    // of omega).
+    auto field_density = [&](int f, int layout = -1) {
         Density D;
         D.in = field_dof(f);
-        D.flag = LNum::of(p.exterior_flag(f));
+        D.flag = LNum::of(p.exterior_flag(layout < 0 ? f : layout));
         const LNum flag = D.flag;
         D.ex = [&p, f, flag](int mask, int c, ir::Offset o) {
             return flag.is(0) ? LNum(0) : flag * LNum::of(p.read_exterior(f, mask, c, o));
@@ -9575,7 +9577,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     };
     // The density of the pass (dof()), its exterior values those of deviation_into().
     const Density data = [&] {
-        Density D = field_density(fsrc);
+        Density D = field_density(fsrc, frozen ? fom : -1);
         D.in = dof;
         if (fminus < 0 && fnum < 0) return D;
         const DofRead source = D.ex;

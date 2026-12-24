@@ -98,6 +98,20 @@ public:
     void reduce(Reduction r) { reductions_.push_back(std::move(r)); }
     [[nodiscard]] const std::vector<Reduction>& reductions() const noexcept { return reductions_; }
 
+    // All that `from` collected for the same output.
+    void take(const NodeBuilder& from)
+    {
+        const std::vector<Ref> values = from.local_values();
+        for (std::size_t k = 0; k < from.statements().size(); ++k) {
+            if (k < values.size() && values[k] >= 0) add(from.statements()[k], values[k]);
+            else add(from.statements()[k]);
+        }
+        for (const auto& t : from.locals()) define_local(t);
+        for (const auto& r : from.reductions()) reduce(r);
+        set_stored(from.stored());
+        set_data_write(from.data_write());
+    }
+
     // How the outside statements write the data part (DataWrite; gather
     // form unless set).
     void set_data_write(DataWrite w) { data_write_ = std::move(w); }

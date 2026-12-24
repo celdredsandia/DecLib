@@ -131,6 +131,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/pairing.cpp
     src/operators/proxy.cpp
     src/operators/own_statements.cpp
+    src/operators/extrusion_statements.cpp
     src/operators/statement_node.cpp
     src/operators/stencil.cpp
     src/operators/flux_limiter.cpp
