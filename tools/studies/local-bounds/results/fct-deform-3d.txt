@@ -1,0 +1,7 @@
+# 3D deform, density, N = 32, CFL 0.300 (320 SSP-RK3 steps)
+recon                        L1         L2         Linf       min        max        seconds 
+weno5                        5.078e-01  3.626e-01  5.222e-01  -1.047e-02 1.010e+00  13.2    
+weno5/vol/star               5.349e-01  3.777e-01  5.241e-01  -1.198e-41 9.497e-01  24.4    
+weno5/fct                    5.074e-01  3.655e-01  5.175e-01  -1.197e-24 9.744e-01  35.9    
+weno5/fct/smooth             5.058e-01  3.640e-01  5.174e-01  -6.096e-03 9.977e-01  45.8    
+weno5/fct/classic            5.074e-01  3.654e-01  5.175e-01  -1.438e-24 9.744e-01  37.5    

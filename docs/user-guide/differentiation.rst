@@ -127,7 +127,7 @@ operators:
 
 - **The limited flux** (:cpp:class:`declib::LimitedFlux`): in the density, both
   fluxes, the time step (a number of a ``GlobalSpace``) and the carrier with its flux,
-  through the bounds and the factors; ``Linearization::Approximate`` holds the factors fixed.
+  through the bounds and the factors, and as ``LieOptions::flux_limiter`` in the density; ``Linearization::Approximate`` holds the factors fixed.
 - **Interior products in the form**
   (:cpp:func:`declib::InteriorProduct::piecewise_jacobian_right`): the
   derivative of the reconstruction through

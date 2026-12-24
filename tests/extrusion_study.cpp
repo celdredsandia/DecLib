@@ -62,7 +62,9 @@
 //   SmoothExtrema; the last two bound the "scalar" form), mr (the mixing
 //   ratio, form ratio, bounds [0, 1]), vol (MixingRatio::volume(), densities, without
 //   global bounds), 01 (global bounds [0, 1], after vol), local, global, relaxed, smooth
-//   (RatioBounds), axis, star, cube (RatioNeighbourhood), r=<x>
+//   (RatioBounds), axis, star, cube (RatioNeighbourhood), fct (LieOptions::flux_limiter, densities: the
+//   bounds of these tokens inside the time step of each stage, star by default), classic, pass2, pass3, pre
+//   (its low_order_range, passes and prelimit), r=<x>
 //   (ratio_relaxation), zero (jiangshu, smooth and cost: transport a
 //   straight 0-form, L_X f = i_X d f, in place of the density), u4, u6 (the velocity order) and ref, phys
 //   (IndicatorSpace::Reference or Physical). Reports L1,
@@ -139,6 +141,8 @@
 
 #include "mapped_common.hpp"
 #include "recon_spec.hpp"
+
+#include "declib/operators/flux_limiter.hpp"
 
 using namespace declib;
 
@@ -269,6 +273,8 @@ struct Spec2 {
     ExtrusionScheme::Options o;
     bool mr = false;                                 // the carrier of the ratio form
     bool volume = false;                             // MixingRatio::volume()
+    bool fct = false;                                // LieOptions::flux_limiter
+    LimitedFluxOptions limits;                       // its passes, prelimit and low_order_range
     bool zero = false; // transport a straight 0-form in place of the density
     Real lower = -std::numeric_limits<Real>::infinity(), upper = std::numeric_limits<Real>::infinity();
 };
@@ -298,6 +304,11 @@ Spec2 parse2(const std::string& spec)
             r.upper = 1;
         }
         else if (t == "vol") r.volume = true;
+        else if (t == "fct") r.fct = true;
+        else if (t == "classic") r.limits.low_order_range = true;
+        else if (t == "pass2") r.limits.passes = 2;
+        else if (t == "pass3") r.limits.passes = 3;
+        else if (t == "pre") r.limits.prelimit = true;
         else if (t == "zero") r.zero = true;
         else if (t == "01") {
             r.lower = 0;
@@ -320,6 +331,41 @@ Spec2 parse2(const std::string& spec)
     return r;
 }
 
+// The options of L_X on the densities V for steps of size dt, and what they hold by reference.
+struct Limits {
+    LieOptions o;
+    std::shared_ptr<const Form> dt;
+};
+
+Limits limits(const Spec2& sp, const SpacePtr& V, Real dt)
+{
+    Limits l;
+    if (sp.volume) l.o.mixing_ratio = MixingRatio::volume(sp.lower, sp.upper);
+    if (sp.fct && !sp.zero) {
+        LimitedFluxOptions f = sp.limits;
+        f.bounds = sp.o.ratio_bounds;
+        f.neighbourhood = sp.o.ratio_neighbourhood == RatioNeighbourhood::Block ? RatioNeighbourhood::Block : RatioNeighbourhood::Star;
+        f.relaxation = sp.o.ratio_relaxation;
+        f.lower = sp.lower;
+        f.upper = sp.upper;
+        l.o.flux_limiter = LimitedFlux::create(V, f);
+        l.dt = std::make_shared<const Form>(l.o.flux_limiter->steps()->form(std::vector<Scalar>{dt}));
+        l.o.time_step = l.dt.get();
+    }
+    return l;
+}
+
+// The volume that the most emptied cell loses in a step dt, over its own: the upwind Courant number.
+Real emptied(const Form& X, const SpacePtr& V, Real dt)
+{
+    Form out = V->zeros();
+    FluxLimiter::create(V)->outflow(X, out);
+    out = valuewise::divide(out, V->from_function([](std::span<const Real>, std::span<Scalar> v) { v[0] = 1; }, FieldKind::Components));
+    PetscReal most = 0;
+    VecMax(out.global_vec(), nullptr, &most);
+    return dt * most;
+}
+
 void jiangshu(const std::vector<std::string>& specs, PetscInt N, int periods, Real cfl, const std::string& profile)
 {
     const Real h = domain_length / Real(N);
@@ -334,11 +380,10 @@ void jiangshu(const std::vector<std::string>& specs, PetscInt N, int periods, Re
         const Spec2 sp = parse2(spec);
         const auto s = ExtrusionScheme::create(sp.o);
         const Setup S = setup(N, s->stencil_width() + 1);
-        LieOptions lo;
-        if (sp.volume) lo.mixing_ratio = MixingRatio::volume(sp.lower, sp.upper);
         const SpacePtr V = sp.zero ? S.V->manifold().space(0, Orientation::Straight) : S.V;
         const Real w = sp.zero ? 1 : 1 / h; // values of the density, or of the 0-form
-        const auto L = LieDerivative::create(S.X, V, s, lo);
+        const Limits lo = limits(sp, V, dt);
+        const auto L = LieDerivative::create(S.X, V, s, lo.o);
         const Form a0 = V->from_function(shifted(jiang_shu), {16});
         Form a = a0.copy(), r = V->zeros();
         auto stage = [&](Form& y, const Form& x) { // y = x - dt L(x)
@@ -695,13 +740,14 @@ void transport2d(const std::string& kase, const std::string& form, const std::ve
         Form carrier = ratio ? q[1].copy() : V->zeros();
         // The rates of every form at time t from the stage x.
         Form X = vfield(0);
+        const Limits lv = limits(sp, V, dt);
+        if (&spec == &specs.front() && k == 2)
+            PetscPrintf(PETSC_COMM_WORLD, "# upwind Courant number (volume leaving a cell in a step): %.3f\n", emptied(X, V, dt));
         std::shared_ptr<const LieDerivative> L, Lmr;
         auto build = [&](Real t) {
             if (!flow.rotation || !L) {
                 X = vfield(t);
-                LieOptions lv;
-                if (sp.volume) lv.mixing_ratio = MixingRatio::volume(sp.lower, sp.upper);
-                L = LieDerivative::create(X, V, s, lv);
+                L = LieDerivative::create(X, V, s, lv.o);
                 if (ratio && sp.mr) {
                     LieOptions lo;
                     lo.mixing_ratio = MixingRatio{&carrier, sp.lower, sp.upper};
@@ -807,9 +853,8 @@ void smooth(const std::vector<std::string>& specs, PetscInt N0, int dim, int lev
             const Form X = XS->from_vector_field(
                 [dim](std::span<const Real>, std::span<Scalar> v) { for (int a = 0; a < dim; ++a) v[a] = 1; },
                 FieldKind::NMinusOneForm);
-            LieOptions lo;
-            if (sp.volume) lo.mixing_ratio = MixingRatio::volume(sp.lower, sp.upper);
-            const auto L = LieDerivative::create(X, V, s, lo);
+            const Limits lo = limits(sp, V, dt);
+            const auto L = LieDerivative::create(X, V, s, lo.o);
             const Form a0 = V->from_function(
                 [dim](std::span<const Real> x, std::span<Scalar> v) {
                     v[0] = 1 + 0.5 * std::sin(2 * test::pi * x[0]) * (dim > 1 ? std::sin(2 * test::pi * x[1]) : 1);
@@ -879,8 +924,7 @@ void transport3d(const std::vector<std::string>& specs, PetscInt N, Real cfl)
                 v[2] = -s2x * s2y * sz * sz;
             },
             FieldKind::NMinusOneForm, {4});
-        LieOptions lo;
-        if (sp.volume) lo.mixing_ratio = MixingRatio::volume(sp.lower, sp.upper);
+        const Limits lo = limits(sp, V, dt);
         Form q = V->from_function(init, {6});
         const Form q0 = q.copy();
         Form a1 = q.copy(), a2 = q.copy();
@@ -888,7 +932,7 @@ void transport3d(const std::vector<std::string>& specs, PetscInt N, Real cfl)
         auto euler = [&](Real t, const Form& x, Form& y) {
             Form X = X0.copy();
             X.scale(std::cos(test::pi * t / T));
-            const Form r = (*LieDerivative::create(X, V, s, lo))(x);
+            const Form r = (*LieDerivative::create(X, V, s, lo.o))(x);
             VecCopy(x.global_vec(), y.global_vec());
             y.axpy(-dt, r);
         };
@@ -1183,9 +1227,8 @@ void cost(const std::vector<std::string>& specs, PetscInt N, int dim)
                 for (int i = 0; i < dim; ++i) v[i] = 1 + 0.5 * std::sin(2 * test::pi * x[(i + 1) % dim]);
             },
             FieldKind::NMinusOneForm, {6});
-        LieOptions lo;
-        if (sp.volume) lo.mixing_ratio = MixingRatio::volume(sp.lower, sp.upper);
-        const auto L = LieDerivative::create(X, V, s, lo);
+        const Limits lo = limits(sp, V, 0.8 / emptied(X, X.space().manifold().space(dim, Orientation::Twisted), 1));
+        const auto L = LieDerivative::create(X, V, s, lo.o);
         const Form a = V->from_function(
             [dim](std::span<const Real> x, std::span<Scalar> v) {
                 if (dim == 2) {

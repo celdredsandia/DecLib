@@ -1,0 +1,7 @@
+# 2D rotation, density, N = 100, CFL 0.710 (626 SSP-RK3 steps)
+recon                        L1         L2         Linf       min        max        excursion 
+# upwind Courant number (volume leaving a cell in a step): 0.994
+weno5/fct/classic/pass2      1.844e-01  2.430e-01  6.268e-01  3.781e-13  9.975e-01  1.043e-02 
+weno5/fct/classic/smooth     1.763e-01  2.342e-01  6.355e-01  -2.187e-03 1.004e+00  3.123e-02 
+weno5/fct/classic/cube       1.800e-01  2.375e-01  6.306e-01  3.263e-13  9.964e-01  2.022e-02 
+weno5/fct/classic/smooth/01  1.769e-01  2.347e-01  6.384e-01  1.653e-13  9.996e-01  3.217e-02 

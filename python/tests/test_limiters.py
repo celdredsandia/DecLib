@@ -26,6 +26,12 @@ def product(a, b):
     return c
 
 
+def ratio_to(a, b):
+    c = a.copy()
+    c.vec.pointwiseDivide(a.vec, b.vec)
+    return c
+
+
 def minus(a, b):
     c = a.copy()
     c.vec.axpy(-1.0, b.vec)
@@ -210,3 +216,42 @@ def test_a_tracer_is_limited_with_its_mass_flux():
             assert minus(node(q), y).norm("max") < 1e-14
     with pytest.raises(TypeError, match="its flux"):
         limited(q, up, high, dt, carrier=mu)
+
+
+def test_the_lie_derivative_with_a_flux_limiter():
+    V = manifold(periodic=True, stencil_width=4).space(2, dl.Orientation.TWISTED)
+    W = V.manifold.space(1, dl.Orientation.TWISTED)
+    volume = V.from_function(lambda *x: 1.0)
+    X = random(W, 21, -1, 1)
+    alpha = product(random(V, 22, 1, 2), volume)
+    d, weno = dl.ExteriorDerivative(W), dl.ExtrusionScheme(dl.Reconstruction.WENO5)
+    out = dl.FluxLimiter(V).outflow(X)
+    out.vec.pointwiseDivide(out.vec, volume.vec)
+    dt = 0.9 / out.vec.max()[1]
+    lo, hi = (dl.NeighbourExtremum(V, w)(ratio_to(alpha, volume)) for w in dl.Extremum)
+    after = minus(volume, d(X) * dt)
+
+    def violation(L):
+        c = ratio_to(minus(alpha, L(alpha) * dt), after)
+        return -min(minus(c, lo).vec.min()[1], minus(hi, c).vec.min()[1])
+
+    limited = dl.LimitedFlux(V, passes=2)
+    L = dl.LieDerivative(X, V, weno, flux_limiter=limited, time_step=dt)
+    assert violation(dl.LieDerivative(X, V, weno)) > 1e-2
+    assert violation(L) < 1e-12
+    y, step = L(alpha), L.time_step
+    assert limited.steps.values(step) == [dt]
+    # Held by reference: a smaller step leaves more room.
+    step.fill(0.1 * dt)
+    assert minus(L(alpha), y).norm("max") > 1e-6
+    step.fill(dt)
+    assert minus(L(alpha), y).norm("max") < 1e-13
+    # The derivative in the vector field gives the value back at X.
+    assert minus(L.vector_field_jacobian(alpha)(X), y).norm("max") < 1e-10 * y.norm("max")
+    assert not L.has_exact_jacobian and L.differentiability() is dl.DerivativeQuality.PIECEWISE
+    with pytest.raises(TypeError, match="time_step"):
+        dl.LieDerivative(X, V, weno, flux_limiter=limited)
+    with pytest.raises(TypeError, match="flux_limiter"):
+        dl.LieDerivative(X, V, weno, time_step=step)
+    with pytest.raises(TypeError, match="prelimiter|pass"):
+        dl.LimitedFlux(V, passes=0)
