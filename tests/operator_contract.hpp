@@ -15,6 +15,7 @@
 #include <string>
 
 #include "common.hpp"
+#include "ir/compile.hpp"
 #include "ir/evaluate.hpp"
 #include "ir/lower.hpp"
 #include "operators/composed_impl.hpp"
@@ -198,55 +199,58 @@ inline void check_data_contract(const OpPtr& A, const Form& x, const Form& w, Re
         << "transpose with the data parts";
 }
 
-// The operators that a compiled graph evaluates as they are, by the name of their node (and, where only some grids
-// or arguments are concerned, by the label of the check), each with the reason. Every other operator has statements
-// (LinearOperator::lower() and its transpose) or a chain of kernels.
-inline const char* reason_without_statements(const std::string& node, const std::string& what)
+// The operators whose action is no generated kernel, by name, each with the reason. Every other operator runs its
+// own statements or has them in a compiled graph (check_statements()).
+inline const char* reason_without_kernel(const std::string& name)
 {
     struct Known {
-        const char* node;
-        const char* what;
+        const char* name;
         const char* reason;
     };
     static const Known known[] = {
-        {"_inv|_cross|inverse\\(", "", "a solve"},
-        {"_boundary\\d|^tr\\d|boundary mean", "", "forms on the boundary have no grid to write statements on"},
-        {"Trisk(WallClosure|OpenBoundary)", "", "a list of boundary sites"},
-        {"_mf", "", "the opt-in matrix-free Galerkin mass matrix"},
+        {"_inv|_cross|inverse\\(", "a solve"},
+        {"_boundary\\d|^tr\\d|boundary mean", "forms on the boundary have no grid to write statements on"},
+        {"Trisk(WallClosure|OpenBoundary)", "a list of boundary sites"},
+        {"_mf", "the opt-in matrix-free Galerkin mass matrix"},
     };
     for (const Known& k : known)
-        if (std::regex_search(node, std::regex(k.node)) && std::regex_search(what, std::regex(k.what))) return k.reason;
+        if (std::regex_search(name, std::regex(k.name))) return k.reason;
     return nullptr;
 }
 
-// A and its transpose as nodes of compiled graphs: they have statements, which give the values and the data parts of
-// apply() and apply_transpose() (in the host evaluator), or are among the operators above.
-inline void check_statements(const OpPtr& A, const std::string& what, Real tol)
+// A and its transpose run generated kernels: on their own, or as nodes of a compiled graph, where their statements
+// give the values and the data parts of apply() and apply_transpose() (compared through the host evaluator).
+// Otherwise they are among the operators above.
+inline void check_statements(const OpPtr& A, Real tol)
 {
     for (const bool transposed : {false, true}) {
-        if (A->kernel_chain(transposed)) continue;
         const OpPtr op = transposed ? transpose(A) : A;
-        const Expr x = Expr::argument(op->domain(), "x");
-        const ir::Program p = ir::lower(*ComposedOperator::create((*op)(x), {x}), false);
-        bool all = true;
-        for (const auto& s : p.steps()) {
-            if (s.lowered) continue;
-            all = false;
-            if (s.source && s.source->linear && s.source->linear->kernel_chain(false)) continue;
-            if (std::getenv("STMT") && !reason_without_statements(s.name, what)) std::printf("NOSTMT|%s|%s|%s|%s\n", what.c_str(), A->name().c_str(), s.name.c_str(), s.why.c_str()); else
-            EXPECT_NE(reason_without_statements(s.name, what), nullptr)
-                << (transposed ? "transpose: " : "") << s.name << " has no statements" << (s.why.empty() ? "" : ": ")
-                << s.why;
-        }
-        if (!all) continue;
-        Form v = random_form(op->domain());
+        const char* const side = transposed ? "the transpose" : "the operator";
+        Form v = op->domain()->zeros();
+        fill_pattern(v, 0.6);
         if (op->reads_boundary_data()) give_natural_data(v, 0.3);
         if (op->reads_exterior_values()) give_exterior_values(v, 0.9);
         const Form y = (*op)(v);
         Form z = op->range()->zeros();
+        // The second time: what the first one assembled or computed ahead does not count.
+        const long before = ir::kernel_launches();
+        op->apply(v, z);
+        const bool own = ir::kernel_launches() > before;
+        if (A->kernel_chain(transposed)) continue;
+        const Expr x = Expr::argument(op->domain(), "x");
+        const ir::Program p = ir::lower(*ComposedOperator::create((*op)(x), {x}), false);
+        std::string why;
+        for (const auto& s : p.steps())
+            if (!s.lowered && !(s.source && s.source->linear && s.source->linear->kernel_chain(false)))
+                why += " " + s.name + (s.why.empty() ? "" : " (" + s.why + ")");
+        if (!why.empty()) {
+            EXPECT_TRUE(own || reason_without_kernel(A->name()))
+                << side << " runs no generated kernel, and a graph has no statements for" << why;
+            continue;
+        }
+        z = op->range()->zeros();
         ir::evaluate(p, {&v}, {&z});
-        EXPECT_LE(full_norm(full_diff(y, z)), tol * std::max<Real>(1, full_norm(y)))
-            << (transposed ? "statements of the transpose" : "statements");
+        EXPECT_LE(full_norm(full_diff(y, z)), tol * std::max<Real>(1, full_norm(y))) << "the statements of " << side;
     }
 }
 
@@ -255,9 +259,7 @@ inline void check_statements(const OpPtr& A, const std::string& what, Real tol)
 inline void check_linear_contract(const OpPtr& A, const std::string& what, ContractOptions o = {})
 {
     SCOPED_TRACE(what + " (" + A->name() + ")");
-    if (std::getenv("LBL")) std::fprintf(stderr, "LBL %s %s\n", what.c_str(), A->name().c_str());
-    detail::check_statements(A, what, o.tol);
-    if (std::getenv("STMT")) return;
+    detail::check_statements(A, o.tol);
     const Form x = random_form(A->domain());
     const Form w = random_form(A->range());
     const Form y = (*A)(x);
@@ -357,7 +359,6 @@ inline void check_nonlinear_contract(const NonlinearOperator& F, const Form& x, 
     const OpPtr J = F.jacobian(x);
     check_linear_contract(J, what + " Jacobian", o);
     check_linear_contract(F.approximate_jacobian(x), what + " approximate Jacobian", o);
-    if (std::getenv("STMT")) return;
 
     const Form v = random_form(F.domain());
     const Form w = random_form(F.range());
@@ -430,7 +431,6 @@ inline void check_bilinear_contract(const BilinearPtr& B, const Form& a, const F
                                     ContractOptions o = {})
 {
     SCOPED_TRACE(what + " (" + B->name() + ")");
-    if (std::getenv("LBL")) std::fprintf(stderr, "LBL %s %s\n", what.c_str(), B->name().c_str());
     const Form c = (*B)(a, b);
     const Real cs = std::max<Real>(1, c.norm_max());
     const Form w = random_form(B->range());
@@ -573,7 +573,6 @@ inline Real mat_action_diff(Mat M, const MultiForm& x, const MultiForm& y, bool 
 inline void check_multi_contract(const MultiOpPtr& A, const std::string& what, ContractOptions o = {})
 {
     SCOPED_TRACE(what + " (" + A->name() + ")");
-    if (std::getenv("LBL")) std::fprintf(stderr, "LBL %s %s\n", what.c_str(), A->name().c_str());
     const MultiForm x = random_multi(A->domains());
     const MultiForm w = random_multi(A->ranges());
     const MultiForm y = (*A)(x);

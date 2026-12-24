@@ -99,6 +99,12 @@ public:
     void set_stored(bool s) { stored_ = s; }
     [[nodiscard]] bool stored() const noexcept { return stored_; }
 
+    // The reads beyond the ghost layers at a wall are in branches that are not taken there, since the lowering
+    // picks its stencil by the distance to the walls: they may be clamped (clamped_at_walls()), in the node's
+    // derivatives too.
+    void set_clamps_at_walls() { clamps_ = true; }
+    [[nodiscard]] bool clamps_at_walls() const noexcept { return clamps_; }
+
     // A reduction computed before the statements (Reduction).
     void reduce(Reduction r) { reductions_.push_back(std::move(r)); }
     [[nodiscard]] const std::vector<Reduction>& reductions() const noexcept { return reductions_; }
@@ -114,6 +120,7 @@ public:
         for (const auto& t : from.locals()) define_local(t);
         for (const auto& r : from.reductions()) reduce(r);
         set_stored(from.stored());
+        clamps_ = clamps_ || from.clamps_;
         set_data_write(from.data_write());
         keep_exterior_with(from.exterior_with());
     }
@@ -142,6 +149,7 @@ private:
     std::vector<Statement> locals_;
     std::map<std::size_t, Ref> local_values_;
     bool stored_ = false;
+    bool clamps_ = false;
     std::string why_;
 };
 

@@ -548,7 +548,7 @@ preconditioned with the approximate Jacobian, which keeps Newton's
 convergence for WENO advection without differentiating the WENO weights.
 ``Approximate`` is a Picard iteration there (a graph still linearizes
 exactly every node that has an exact derivative, unless that derivative is
-dense once assembled). The WENO5 preset on densities has the exact
+dense once assembled). The WENO5 preset has the exact
 Jacobian (the chain rule through its domain-mean epsilon), but that
 Jacobian couples every cell (``has_dense_jacobian``): ``Auto`` resolves to
 ``ExactMatrixFree`` there, Newton with the exact Jacobian applied
@@ -560,9 +560,9 @@ is only affordable on small grids.
 ``Piecewise`` is Newton's method for residuals that are smooth between
 kinks (WENO-Z, limiters, upwind sides): the derivative of the branch
 active at the iterate, assembled, so that it can be factored. It refuses
-graphs with a node that has no such derivative (a domain-mean epsilon
-with the MP clip, or on forms of degree below :math:`n`; MP5) with a
-``TypeError``. In a backward Euler step of WENO5-Z
+graphs with a node that has no such derivative (block stencils on grids
+with walls, with an epsilon scaled by the domain mean or a limiter that
+reads a reference state) with a ``TypeError``. In a backward Euler step of WENO5-Z
 advection at a CFL number of 2 (``benchmarks/derivative_benchmark -part
 newton``, see :ref:`cost-of-derivatives`), it takes about half the steps of
 Picard and less time than Picard or Jacobian-free Newton–Krylov; for a

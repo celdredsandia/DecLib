@@ -269,6 +269,29 @@ std::vector<int> bottom_up(const Program& p, const MemberValues& defs)
     return order;
 }
 
+} // namespace
+
+std::vector<std::vector<Statement>> stored_passes(const Program& p, const Step& s)
+{
+    const MemberValues defs = local_definitions(s);
+    std::map<int, std::size_t> pass;
+    std::size_t passes = 0;
+    for (int f : bottom_up(p, defs)) {
+        std::size_t n = 0;
+        for (const auto& kv : defs.at(f))
+            for (const auto& [g, refs] : direct_reads(p, kv.second))
+                if (g != f && defs.count(g)) n = std::max(n, pass.at(g) + 1);
+        pass[f] = n;
+        passes = std::max(passes, n + 1);
+    }
+    std::vector<std::vector<Statement>> out(passes);
+    for (const auto& t : s.locals)
+        if (const auto it = pass.find(t.field); it != pass.end()) out[it->second].push_back(t);
+    return out;
+}
+
+namespace {
+
 // The reads of step s's owned statements, by (stratum, component), with the group's members inlined. The
 // kernel computes the statements from the step's temporaries, which may read fields the expanded statements
 // no longer do (a term that cancels in a derivative): those are inputs of the kernel too. Temporaries

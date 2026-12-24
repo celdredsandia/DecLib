@@ -351,6 +351,7 @@ bool lower_subgraph(NodeBuilder& b, const ComposedOperator& G, std::string* why)
             if (lv[k] >= 0) mine[k].value = lv[k];
         local_steps.push_back(std::move(mine));
         for (const auto& l : nb.locals()) inner_locals.push_back(l);
+        if (nb.clamps_at_walls()) b.set_clamps_at_walls();
         field_of[i] = s.output;
         steps.push_back(std::move(s));
     }

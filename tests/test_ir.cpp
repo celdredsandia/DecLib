@@ -16,6 +16,7 @@
 #include "declib/operators/skew.hpp"
 #include "ir/derivative.hpp"
 #include "ir/evaluate.hpp"
+#include "ir/group.hpp"
 #include "ir/lower.hpp"
 #include "operators/composed_impl.hpp"
 #include "stag/collocation_tables.hpp"
@@ -1299,6 +1300,43 @@ TEST(IR, StoredPartialsMatchTheNodeByNodeAdjoint)
         EXPECT_TRUE(stored) << what << "\n" << p.print();
         expect_equivalent(A, {&X, &hf, &w}, 0, what);
     }
+}
+
+TEST(IR, WideStencilsAtWallsFitTheGhostLayers)
+{
+    // Where the first dual cell is a full cell (UniformDual, ShiftedDual,
+    // ShiftedBoth) the one-sided velocity samples next to a wall read a face
+    // or two past the scheme's own stencil width. The flux reads them within
+    // the wall's rank (reads_fit()), and its adjoint in X gathers the partials
+    // through copies shifted towards the reader (relay_wide_reads()), which are
+    // stored in a pass of their own (stored_passes()).
+    for (int n = 1; n <= 2; ++n)
+        for (const auto layout :
+             {stag::AxisLayout::UniformDual, stag::AxisLayout::ShiftedDual, stag::AxisLayout::ShiftedBoth})
+            for (const int order : {2, 4}) {
+                if (n == 2 && order == 4) continue; // large kernels in 2D, nothing new
+                ExtrusionScheme::Options o;
+                o.velocity_order = order;
+                const auto scheme = ExtrusionScheme::create(o);
+                const auto M = test::make_manifold(n, n == 1 ? 16 : 12, false, GridMapping::straight_on_primal(), 1,
+                                                   PETSC_COMM_WORLD, scheme->stencil_width(), layout);
+                const auto XS = M->space(n - 1, Orientation::Twisted);
+                const auto V = M->space(n, Orientation::Straight);
+                const auto I = InteriorProduct::create(XS, V, scheme);
+                const Expr x = Expr::argument(XS, "X"), h = Expr::argument(V, "h");
+                const auto G = ComposedOperator::create({(*I)(x, h)}, {x, h}, "wide flux");
+                const auto A = G->adjoint_operator({}, Linearization::Piecewise);
+                const Form X = argument_form(XS, 0.4), hf = positive_form(V), w = test::random_form(I->range());
+                const std::string what = std::to_string(n) + "D, layout " + std::to_string(static_cast<int>(layout)) +
+                                         ", velocity order " + std::to_string(order);
+                const ir::Program p = ir::lower(*A);
+                std::size_t passes = 0;
+                for (const auto& s : p.steps())
+                    if (s.stored) passes = std::max(passes, ir::stored_passes(p, s).size());
+                EXPECT_EQ(passes, 2u) << what << "\n" << p.print();
+                expect_equivalent(G, {&X, &hf}, 0, what);
+                expect_equivalent(A, {&X, &hf, &w}, 0, what + ", adjoint");
+            }
 }
 
 TEST(IR, WallExtrusionsMatchTheNodeByNodeEvaluation)

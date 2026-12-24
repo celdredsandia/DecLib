@@ -67,7 +67,7 @@ public:
     std::array<int, 2> tile{1, 1};        // host row loops: rows and planes per tile (ComposedOptions::row_tile)
     DeclibStep fill_kernel = nullptr;     // the program's fill (null if it has none, or on fallback)
     std::vector<DeclibStep> reduce_kernel; // by step: its reduce kernel (null if none)
-    std::vector<DeclibStep> partials_kernel; // by step: the kernel of its stored temporaries (Step::stored)
+    std::vector<std::vector<DeclibStep>> partials_kernel; // by step: those of its stored temporaries (stored_passes())
     // By step and reduction: an earlier step's reduction of the same terms
     // over the same points ({step, reduction}; {-1, -1} if none), whose
     // value it takes instead of computing it again (the derivative nodes
@@ -124,6 +124,7 @@ private:
     // evaluation to the next) to `inputs`. Nothing for other steps.
     void store_temporaries(int s, std::vector<std::pair<int, const Form*>>& inputs) const;
     mutable std::map<int, std::unique_ptr<Form>> stored_;
+    mutable std::map<int, std::vector<std::vector<Statement>>> stored_statements_; // by step: stored_passes()
 
     // Computes the reductions of step s (its inputs: the forms `inputs`, by
     // field) into `scalars`: the reduce kernel on each rank, then a
@@ -135,6 +136,10 @@ private:
                 Scalar* fill_values = nullptr, const long* fill_base = nullptr, Scalar* reduce_result = nullptr,
                 int reduce_which = 0) const;
 };
+
+// How many times this process has started a generated kernel (the tests
+// check with it that operators run generated code, not something else).
+long kernel_launches() noexcept;
 
 // The build used for run-time compilation: the compiler, its flags and the
 // libraries linked after the source (DECLIB_KERNEL_CXX, DECLIB_KERNEL_FLAGS

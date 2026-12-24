@@ -1063,13 +1063,41 @@ Progress (section M):
   once, and in 3D their product with the cells of a block gives statements
   too large to compile. It is on the audit's list with this reason. Its
   pencil half is deleted (about 2,800 lines).
+  Where the first dual cell is a full cell, the one-sided velocity samples
+  at a wall are longer than the stencil width. A read under
+  `guard_clamped` may go past the ghost layers as far as the wall's rank
+  has cells (`ir::reads_fit()`), and an adjoint gathers its stored partials
+  from there through copies shifted towards the reader, stored in a second
+  pass (`ir::relay_wide_reads()`, `ir::stored_passes()`). Many stored
+  partials take several loops instead of one, since the compile time grows
+  faster than the length of a loop (158 of them: 15 s instead of 45).
+  The transport tests run hundreds of schemes, forms and grids, a kernel
+  each, so the tests now compile with `-O0`, in a third of the time of
+  `-O1`; the weekly cold run keeps `-O3`.
   BENCH8D
   Tests: `InteriorProduct.MatchesTheWrittenOutReconstructions` (formulas
   written out in the test), the contract and Taylor tests of every
-  transport suite as before, and
+  transport suite as before, `IR.WideStencilsAtWallsFitTheGhostLayers`, and
   `FrozenExtrusion.DomainMeanEpsilonOfEveryRuleAndDegree`,
   `DataParts.LimitedAndReferencedTransportTakesInflowData` for the new
   derivatives.
+- 8e, second part: the operators built from others run their own
+  statements: the contractions of Lie derivatives of bundle-valued forms
+  with the gradient of the vector field (`FiberContraction`,
+  `src/operators/derived.cpp`), value-wise maps of the fibre (`FiberMap`),
+  the density-weighted velocity (`src/operators/density_velocity.cpp`, a
+  graph of the face densities and the quotient), and the terms that a
+  derivative adds from exterior values. The representation needed exterior
+  statements that read beside their point; the owner of a boundary entry
+  now gives its value to the copies on other ranks, so exterior values no
+  longer depend on how the grid is divided. Checked against the deleted
+  loops in 1D to 3D: equal to round-off, except the derivative of the
+  density-weighted velocity in a density with exterior values on cut
+  cells, which the old code had wrong; the new one passes finite
+  differences (`DensityVelocityNode.*`). The Galerkin and collocation
+  stars keep the paths of steps 7b and 7c: on their own they multiply by
+  their assembled matrices, and compiled graphs run the generated rows or
+  chains.
 - For 8f, the operators that GEMINA-DEC's curl form still runs node by node
   (found 2026-12-23 with `explain()`): on periodic grids the transposes of
   `TriskPhi` in its left and right arguments and the pairing signs around

@@ -474,6 +474,16 @@ public:
         }
         return *v.r;
     }
+    // G -> r G with the statements of r at the current h and F.
+    const OpPtr& map(bool straight) const
+    {
+        OpPtr& m = maps_[straight];
+        if (!m) {
+            ones_[straight].emplace(nodes_->ratio[straight]->range()->zeros());
+            m = nodes_->ratio[straight]->derivative(2, {h_, F_, &*ones_[straight]});
+        }
+        return m;
+    }
 
 private:
     struct Values {
@@ -484,6 +494,8 @@ private:
     const Form* h_;
     const Form* F_;
     mutable Values values_[2];
+    mutable std::optional<Form> ones_[2]; // where map() takes its derivative (r G is linear in G)
+    mutable OpPtr maps_[2];
 };
 
 namespace {
@@ -505,6 +517,8 @@ public:
     void apply_transpose(const Form& y, Form& x) const override { apply(y, x); }
     bool is_diagonal() const noexcept override { return true; }
     std::string name() const override { return "mass-flux-ratio (straight)"; }
+    bool lower(ir::NodeBuilder& b) const override { return cache_->map(true)->lower(b); }
+    bool lower_transpose(ir::NodeBuilder& b) const override { return lower(b); }
 
 protected:
     PetscObjectState cache_key() const override { return cache_->key(); }

@@ -511,9 +511,12 @@ TEST(Contract, BlockInteriorProducts)
                     if (flux)
                         for (int k = 0; k <= n; ++k) {
                             const auto V = M->space(k, primal_of(m));
+                            // Small steps for the Taylor tests: the block rule's tau has kinks where two of its
+                            // indicators cross.
                             test::check_nonlinear_contract(
                                 *LieDerivative::create(X, V, with_block(Reconstruction::WENO5, 2)), test::random_form(V),
-                                "block " + label(n, m, periodic, "Lie derivative k=" + std::to_string(k)));
+                                "block " + label(n, m, periodic, "Lie derivative k=" + std::to_string(k)),
+                                {.taylor_step = 1e-4});
                         }
                 }
             }
@@ -567,10 +570,8 @@ TEST(Contract, NonlinearOperators)
                         const auto L = LieDerivative::create(X, V, scheme);
                         const Form a = test::random_form(V);
                         test::check_nonlinear_contract(*L, a, label(n, m, periodic, "Lie derivative k=" + std::to_string(k) + " " + scheme->name()));
-                        // WENO5 (the preset): exact through the chain rule of its domain-mean epsilon where every
-                        // interior product acts on an n-form (k = n, and 0-forms in 1D: L_X a = i_X d a).
-                        EXPECT_EQ(L->has_exact_jacobian(), scheme->is_linear_in_form() || k == n || (n == 1 && k == 0))
-                            << "n=" << n << " k=" << k;
+                        // WENO5 (the preset): exact through the chain rule of its domain-mean epsilon.
+                        EXPECT_TRUE(L->has_exact_jacobian()) << "n=" << n << " k=" << k;
                     }
             }
 }
@@ -2021,4 +2022,28 @@ TEST(Forms, CopyBoundaryValuesFrom)
         EXPECT_FALSE(dst.has_boundary_values());
         EXPECT_THROW(dst.copy_boundary_values_from(M->space(0, Orientation::Straight)->zeros()), TypeError);
     }
+}
+
+TEST(Contract, SkewAndAdjointTransport)
+{
+    // The skew-symmetric Lie derivative (its linear part, affine with inflow
+    // data) and the pairing adjoint of the interior product.
+    for (int n = 1; n <= 2; ++n)
+        for (const auto& m : mappings)
+            for (const bool periodic : {true, false}) {
+                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3);
+                const auto XS = M->space(n - 1, Orientation::Twisted);
+                const Form X = test::random_form(XS);
+                const auto V = M->space(0, primal_of(m));
+                for (const SkewInflow inflow : {SkewInflow::Sat, SkewInflow::Strong}) {
+                    const auto L = SkewLieDerivative::create(X, V, ExtrusionScheme::centered(), inflow);
+                    test::check_nonlinear_contract(*L, test::random_form(V), label(n, m, periodic, L->name()));
+                }
+                for (int k = 1; k <= n; ++k)
+                    for (const Orientation o : orientations) {
+                        const auto ip = InteriorProduct::create(XS, M->space(k, o), ExtrusionScheme::centered(4));
+                        check_linear_contract(ip->adjoint()->fix_left(X),
+                                              label(n, m, periodic, kname("i_X adjoint on ", k, o)));
+                    }
+            }
 }

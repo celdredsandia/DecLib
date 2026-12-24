@@ -7501,6 +7501,7 @@ bool InteriorKernel::lower_passes(ir::NodeBuilder& b, const IxLowering& L, std::
             for (std::size_t i = 0; i < sum.size(); ++i) sum[i] = (LNum::of(sum[i]) + LNum::of(t[i])).r;
         }
     }
+    b.set_clamps_at_walls();
     // The statements in terms of the inputs, and of the temporaries where there are some.
     std::map<std::tuple<int, unsigned, int>, ir::Ref> value_of;
     for (const auto& t : b.locals()) value_of[{t.field, t.stratum, t.component}] = t.value;
@@ -7517,7 +7518,8 @@ bool InteriorKernel::lower_passes(ir::NodeBuilder& b, const IxLowering& L, std::
                 const auto it = value_of.find({a.field, a.stratum, a.component});
                 return it == value_of.end() ? ir::Ref(-1) : ir::shifted(p, it->second, a.offset);
             });
-            b.add(ir::Statement{b.output(), axes, c, ir::Region{}, e}, v);
+            // (Clamped again: a temporary read beside the point reads further than the point's own statement.)
+            b.add(ir::Statement{b.output(), axes, c, ir::Region{}, ir::clamped_at_walls(p, e, axes)}, v);
         }
     return ir::reads_fit(p, b.statements(), why);
 }

@@ -55,6 +55,25 @@ std::string loop_begin(const std::string& count, const std::string& index)
            ">>(0, " + count + "), KOKKOS_LAMBDA(" + index + ") {\n";
 }
 
+// The kernel source `src` for the host with its loops capturing by reference if it declares many inputs and outputs
+// (the stored partials of a wide stencil: over a hundred). declib_for() copies what a loop captures so that the
+// compiler sees through it; with so many of them it spends most of its time on the copies (12 s against 4 s for 160).
+std::string few_captures(std::string src)
+{
+    if (!host_kernels) return src;
+    const auto count = [&](const std::string& s) {
+        std::size_t n = 0;
+        for (std::size_t at = src.find(s); at != std::string::npos; at = src.find(s, at + s.size())) ++n;
+        return n;
+    };
+    constexpr std::size_t most = 32;
+    if (count("const DeclibIn f") + count("const DeclibOut o") <= most) return src;
+    const std::string copies = ", [=](", refers = ", [&](";
+    for (std::size_t at = src.find(copies); at != std::string::npos; at = src.find(copies, at))
+        src.replace(at, copies.size(), refers);
+    return src;
+}
+
 // The start of a call of the function `name` of <cmath>.
 std::string math(const std::string& name)
 {
@@ -1566,7 +1585,8 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
 // statements `locals`, each written to output slot slot_of[field]; the
 // statements of one stratum and component (temporaries of one group: one
 // grid, one box) in one loop over the cells, their values computed together
-// so the work they share is done once per point.
+// so the work they share is done once per point (in several loops where
+// there are many of them).
 void write_partials_kernel(std::ostringstream& src, const Program& p, const Layouts& l, const std::string& fn,
                            const std::string& comment, const std::vector<Statement>& locals,
                            const std::map<int, int>& slot_of)
@@ -1603,7 +1623,18 @@ void write_partials_kernel(std::ostringstream& src, const Program& p, const Layo
     // The statements by (stratum, component), in their order.
     std::map<std::pair<unsigned, int>, std::vector<std::size_t>> by;
     for (std::size_t t = 0; t < locals.size(); ++t) by[{locals[t].stratum, locals[t].component}].push_back(t);
+    // One loop for each, but several where there are many: the compile time grows faster than the code of a loop
+    // (158 temporaries of a one-sided stencil at walls: 45 s in one loop, 15 s in five).
+    constexpr std::size_t most = 48, split = 32;
+    std::vector<std::pair<std::pair<unsigned, int>, std::vector<std::size_t>>> loops;
     for (const auto& [key, ts] : by) {
+        const std::size_t n = ts.size() <= most ? 1 : (ts.size() + split - 1) / split;
+        for (std::size_t q = 0; q < n; ++q)
+            loops.emplace_back(key, std::vector<std::size_t>(
+                                        ts.begin() + static_cast<std::ptrdiff_t>(q * ts.size() / n),
+                                        ts.begin() + static_cast<std::ptrdiff_t>((q + 1) * ts.size() / n)));
+    }
+    for (const auto& [key, ts] : loops) {
         const Field& first = p.field(locals[ts.front()].field);
         const auto os = stag::detail::owned_slots(first.dm, dim, stag::detail::stratum_index(key.first, dim));
         src << "    { //";
@@ -2372,7 +2403,7 @@ Emitted emit(const Program& p, EmitPart part)
     std::ostringstream ksrc;
     std::vector<std::string> pieces; // the kernels of steps and groups, for share_kernels()
     auto end_piece = [&] {
-        pieces.push_back(ksrc.str());
+        pieces.push_back(few_captures(ksrc.str()));
         ksrc.str({});
     };
     bool buffers = false, runs = false;
@@ -2388,12 +2419,16 @@ Emitted emit(const Program& p, EmitPart part)
     // The kernel of a step's stored temporaries (Step::stored), before the step's.
     auto write_partials = [&](std::size_t si) {
         const Step& s = p.steps()[si];
-        std::map<int, int> slot_of;
-        for (const auto& t : s.locals) slot_of.emplace(t.field, static_cast<int>(slot_of.size()));
-        e.kernels.push_back("declib_partials_" + std::to_string(si));
-        write_partials_kernel(ksrc, p, l, e.kernels.back(),
-                              "node " + std::to_string(s.node) + " (" + s.name + "): values stored first", s.locals,
-                              slot_of);
+        const auto passes = stored_passes(p, s);
+        for (std::size_t q = 0; q < passes.size(); ++q) {
+            std::map<int, int> slot_of;
+            for (const auto& t : passes[q]) slot_of.emplace(t.field, static_cast<int>(slot_of.size()));
+            e.kernels.push_back("declib_partials_" + std::to_string(si) + (q ? "_" + std::to_string(q) : ""));
+            write_partials_kernel(ksrc, p, l, e.kernels.back(),
+                                  "node " + std::to_string(s.node) + " (" + s.name + "): values stored " +
+                                      (q ? "after these" : "first"),
+                                  passes[q], slot_of);
+        }
     };
     // One kernel per step: for evaluations that keep every node's value
     // (the linearizations read them).

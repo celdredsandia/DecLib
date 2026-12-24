@@ -136,7 +136,7 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/MpiGTestSuites.cmake)
 # -DDECLIB_TEST_KERNELS=compiled runs them compiled (the weekly CI run); the
 # 2- and 4-rank entries of a suite then wait for the 1-rank one, whose kernels
 # they reuse from the kernel cache. The kernels are compiled with
-# DECLIB_TEST_KERNEL_OPTIMIZATION (-O1) to keep that short.
+# DECLIB_TEST_KERNEL_OPTIMIZATION (-O0) to keep that short.
 set(_declib_rank_order "")
 if(DECLIB_TEST_KERNELS STREQUAL "compiled")
   set(_declib_rank_order DEPEND_ON_FIRST_RANK)
@@ -152,7 +152,11 @@ add_mpi_gtest_suites(declib_tests PREFIX declib_tests RANKS 1 2 4 PREFLAGS ${_de
 add_test(NAME no-host-loops
          COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
                  -P ${PROJECT_SOURCE_DIR}/cmake/check_host_loops.cmake)
-set_tests_properties(no-host-loops PROPERTIES LABELS lint)
+# Every public operator class has a contract test (cmake/operator-tests.txt).
+add_test(NAME operators-have-contract-tests
+         COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+                 -P ${PROJECT_SOURCE_DIR}/cmake/check_operator_tests.cmake)
+set_tests_properties(no-host-loops operators-have-contract-tests PROPERTIES LABELS lint)
 
 # find_package(DecLib) from a separate project, against an install prefix and
 # against this build tree. Each builds and runs examples/quickstart.cpp.

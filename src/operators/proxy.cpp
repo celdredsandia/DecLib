@@ -16,6 +16,8 @@
 #include "stag/mgd_basis.hpp"
 #include "stag/moments.hpp"
 #include "detail/petsc.hpp"
+#include "ir/builder.hpp"
+#include "ir/matrix.hpp"
 #include "detail/spaces.hpp"
 #include "stag/small_matrix.hpp"
 #include "stag/stencil.hpp"
@@ -459,6 +461,16 @@ Mat ProxyReconstruction::assemble(MatType type) const
     Mat B;
     DECLIB_PETSC(MatConvert(A_, type, MAT_INITIAL_MATRIX, &B));
     return B;
+}
+
+bool ProxyReconstruction::lower(ir::NodeBuilder& b) const
+{
+    if (!rows_tried_) {
+        rows_tried_ = true;
+        rows_ = ir::MatrixStencil::create(A_, range_->dm(), domain_->dm(), domain_->manifold().dimension(),
+                                          "weights of " + name());
+    }
+    return rows_ && rows_->lower(b);
 }
 
 std::string ProxyReconstruction::name() const

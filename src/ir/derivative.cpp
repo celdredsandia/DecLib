@@ -1,11 +1,13 @@
 #include "ir/derivative.hpp"
 
+#include <petscdmstag.h>
 #include <algorithm>
 #include <map>
 #include <set>
 #include <vector>
 
 #include "declib/core/error.hpp"
+#include "detail/petsc.hpp"
 #include "ir/group.hpp"
 
 namespace declib::ir {
@@ -882,6 +884,40 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
         cot, locals, folded);
 }
 
+void relay_wide_reads(Program& p, std::vector<int>& fields, std::vector<Statement>& locals,
+                      std::vector<Statement>& gathered)
+{
+    const std::set<int> stored(fields.begin(), fields.end());
+    std::map<int, std::vector<std::pair<unsigned, int>>> of; // the strata and components of each temporary
+    for (const auto& t : locals) of[t.field].emplace_back(t.stratum, t.component);
+    std::map<std::pair<int, Offset>, int> relay; // by temporary and shift
+    int group = -1;
+    for (auto& st : gathered)
+        st.value = substituted(p, st.value, [&](const Access& a) -> Ref {
+            if (!stored.count(a.field)) return -1;
+            const int w = stencil_width(p.field(a.field));
+            Offset beyond{0, 0, 0}, rest = a.offset;
+            for (std::size_t ax = 0; ax < 3; ++ax) {
+                rest[ax] = std::clamp(a.offset[ax], -w, w);
+                beyond[ax] = a.offset[ax] - rest[ax];
+            }
+            if (beyond == Offset{0, 0, 0}) return -1;
+            const auto [it, fresh] = relay.try_emplace({a.field, beyond}, -1);
+            if (fresh) {
+                if (group < 0) group = p.new_local_group();
+                const SpacePtr space = p.field(a.field).space;
+                const std::string what = p.field(a.field).what + ", " + std::to_string(relay.size()) + ". shift";
+                it->second = p.add_temporary(space, what, group);
+                fields.push_back(it->second);
+                for (const auto& [stratum, component] : of[a.field])
+                    locals.push_back(Statement{it->second, stratum, component, Region{},
+                                               p.guard(p.read(a.field, stratum, component, beyond), a.field, stratum,
+                                                       beyond)});
+            }
+            return p.read(it->second, a.stratum, a.component, rest);
+        });
+}
+
 bool adjoint_fits(const Program& p, const std::vector<Statement>& forward, int wrt, bool beside)
 {
     for (const auto& st : forward) {
@@ -938,6 +974,22 @@ std::size_t size(const Program& p, const std::vector<Statement>& statements)
     return n;
 }
 
+namespace {
+
+// The cells along an axis of the ranks at its two ends, the fewer of them.
+int wall_cells(DM dm, int axis)
+{
+    const PetscInt* l[3] = {nullptr, nullptr, nullptr};
+    PetscInt ranks[3] = {1, 1, 1}, dim = 0;
+    DECLIB_PETSC(DMGetDimension(dm, &dim));
+    DECLIB_PETSC(DMStagGetNumRanks(dm, &ranks[0], dim > 1 ? &ranks[1] : nullptr, dim > 2 ? &ranks[2] : nullptr));
+    DECLIB_PETSC(DMStagGetOwnershipRanges(dm, &l[0], dim > 1 ? &l[1] : nullptr, dim > 2 ? &l[2] : nullptr));
+    const auto a = static_cast<std::size_t>(axis);
+    return static_cast<int>(std::min(l[a][0], l[a][ranks[a] - 1]));
+}
+
+} // namespace
+
 bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::string& why)
 {
     for (const auto& st : statements) {
@@ -959,6 +1011,8 @@ bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::
                     int need = std::abs(off);
                     if (guarded & guard_owned) need = std::abs(off - owned[ua]);
                     if (guarded & guard_ghosted) need = 0; // the guard cuts the read off at the ghosted box
+                    // Beyond the ghost layers only next to a wall (clamped_at_walls()): on the wall's own rank.
+                    else if (!per[ua] && (guarded & guard_clamped)) need -= std::min(need, wall_cells(fd.dm, ax) - 2);
                     else if (!per[ua] && !((guarded >> ax) & 1u) && !(guarded & guard_clamped)) {
                         const int top = (st.stratum >> ax) & 1u ? 1 : 0;
                         need = std::max({need, -off, off - top + 1});
