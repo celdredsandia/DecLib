@@ -541,9 +541,9 @@ the three cup products (straight, `AdjointCup`, `WhitneyCup`) exist
 
 - **New: second order for waves along `straight_on_primal` walls.** With
   `TriskHalfCellFlux` steady flows along a wall are second order, but the
-  rows of the edges along a wall next to its half cells keep a residual of
-  f dx / 4 times the divergence of the half cells: a Kelvin wave has order
-  1.5 in the velocity, and a uniform potential vorticity changes there. An
+  first rows of the edges along a wall keep a residual of about f dx / 4
+  times the divergence of the half cells: a Kelvin wave has order 1.5 in the
+  velocity, and a uniform potential vorticity changes there. An
   antisymmetric, PV compatible and consistent W does not exist on this
   stencil; a wider one is open.
 - **Fix: `WhitneyCup` next to walls with `straight_on_primal`.** Rows are
