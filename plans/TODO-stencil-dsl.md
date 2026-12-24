@@ -1063,10 +1063,21 @@ Progress (section M):
   once, and in 3D their product with the cells of a block gives statements
   too large to compile. It is on the audit's list with this reason. Its
   pencil half is deleted (about 2,800 lines).
+  Where the first dual cell is a full cell, the one-sided velocity samples
+  at a wall are longer than the stencil width. A read under
+  `guard_clamped` may go past the ghost layers as far as the wall's rank
+  has cells (`ir::reads_fit()`), and an adjoint gathers its stored partials
+  from there through copies shifted towards the reader, stored in a second
+  pass (`ir::relay_wide_reads()`, `ir::stored_passes()`). Many stored
+  partials take several loops instead of one, since the compile time grows
+  faster than the length of a loop (158 of them: 15 s instead of 45).
+  The transport tests run hundreds of schemes, forms and grids, a kernel
+  each, so the tests now compile with `-O0`, in a third of the time of
+  `-O1`; the weekly cold run keeps `-O3`.
   BENCH8D
   Tests: `InteriorProduct.MatchesTheWrittenOutReconstructions` (formulas
   written out in the test), the contract and Taylor tests of every
-  transport suite as before, and
+  transport suite as before, `IR.WideStencilsAtWallsFitTheGhostLayers`, and
   `FrozenExtrusion.DomainMeanEpsilonOfEveryRuleAndDegree`,
   `DataParts.LimitedAndReferencedTransportTakesInflowData` for the new
   derivatives.

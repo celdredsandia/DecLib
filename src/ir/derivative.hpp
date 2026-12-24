@@ -132,6 +132,13 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
                                           int guard_field, GatherLocals* locals, bool outside = false,
                                           bool* folded = nullptr);
 
+// For a step that stores its temporaries (Step::stored): the reads in `gathered` of the temporaries `fields` beyond
+// the ghost layers (one-sided stencils at walls are longer than those of the interior) made of further temporaries,
+// copies of these shifted towards the reader (stored after them, stored_passes()). `locals`: the statements of the
+// temporaries.
+void relay_wide_reads(Program& p, std::vector<int>& fields, std::vector<Statement>& locals,
+                      std::vector<Statement>& gathered);
+
 // Whether adjoint_statements() can transpose `forward` in `wrt`: every read
 // of the exterior values of `wrt` is at offset 0 (the covector's exterior
 // values are written on the whole ghosted box, from the cotangent there),

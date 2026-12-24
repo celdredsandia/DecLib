@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -232,8 +233,14 @@ bool assign_kernel(CompiledProgram& cp, const std::string& name, DeclibStep f)
         cp.group_kernel[n] = f;
     else if (number("declib_reduce_", n) && n < cp.reduce_kernel.size())
         cp.reduce_kernel[n] = f;
-    else if (number("declib_partials_", n) && n < cp.partials_kernel.size())
-        cp.partials_kernel[n] = f;
+    else if (number("declib_partials_", n) && n < cp.partials_kernel.size()) {
+        // declib_partials_<step>, declib_partials_<step>_<pass>
+        const std::size_t at = name.find('_', std::string("declib_partials_").size());
+        const std::size_t q = at == std::string::npos ? 0 : static_cast<std::size_t>(std::stoul(name.substr(at + 1)));
+        auto& passes = cp.partials_kernel[n];
+        if (passes.size() <= q) passes.resize(q + 1, nullptr);
+        passes[q] = f;
+    }
     else if (name == "declib_fill")
         cp.fill_kernel = f;
     else
@@ -407,11 +414,18 @@ using View = Kokkos::View<PetscScalar*, MemSpace>;
 
 } // namespace
 
+namespace {
+std::atomic<long> launches{0};
+} // namespace
+
+long kernel_launches() noexcept { return launches; }
+
 void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, const Form*>>& inputs,
                              const std::vector<std::pair<int, Form*>>& outs,
                              const std::vector<const Statement*>& statements, Scalar* fill_values,
                              const long* fill_base, Scalar* reduce_result, int reduce_which) const
 {
+    ++launches;
     const auto& fields = program.fields();
     std::vector<DeclibIn> in(fields.size(), DeclibIn{nullptr, {0, 0, 0}, {1, 1, 1}, nullptr});
     std::vector<std::pair<Vec, ConstView>> views;
@@ -729,22 +743,27 @@ void CompiledProgram::store_temporaries(int s, std::vector<std::pair<int, const 
 {
     const Step& st = program.steps()[static_cast<std::size_t>(s)];
     if (!st.stored) return;
-    const DeclibStep fn = partials_kernel[static_cast<std::size_t>(s)];
-    if (!fn) throw Error("ir::CompiledProgram: no kernel for the values node " + std::to_string(st.node) + " (" +
-                         st.name + ") stores first");
-    // In the order of the kernel's output slots (emit()).
-    std::vector<std::pair<int, Form*>> outs;
-    std::vector<const Statement*> sts;
-    for (const auto& t : st.locals) {
-        sts.push_back(&t);
-        if (std::find_if(outs.begin(), outs.end(), [&](const auto& o) { return o.first == t.field; }) != outs.end())
-            continue;
-        auto& form = stored_[t.field];
-        if (!form) form = std::make_unique<Form>(program.field(t.field).space);
-        outs.emplace_back(t.field, form.get());
+    auto& passes = stored_statements_[s];
+    if (passes.empty()) passes = stored_passes(program, st);
+    const auto& kernels = partials_kernel[static_cast<std::size_t>(s)];
+    for (std::size_t q = 0; q < passes.size(); ++q) {
+        const DeclibStep fn = q < kernels.size() ? kernels[q] : nullptr;
+        if (!fn) throw Error("ir::CompiledProgram: no kernel for the values node " + std::to_string(st.node) + " (" +
+                             st.name + ") stores first");
+        // In the order of the kernel's output slots (emit()).
+        std::vector<std::pair<int, Form*>> outs;
+        std::vector<const Statement*> sts;
+        for (const auto& t : passes[q]) {
+            sts.push_back(&t);
+            if (std::find_if(outs.begin(), outs.end(), [&](const auto& o) { return o.first == t.field; }) != outs.end())
+                continue;
+            auto& form = stored_[t.field];
+            if (!form) form = std::make_unique<Form>(program.field(t.field).space);
+            outs.emplace_back(t.field, form.get());
+        }
+        launch(fn, inputs, outs, sts);
+        for (const auto& [f, form] : outs) inputs.emplace_back(f, form);
     }
-    launch(fn, inputs, outs, sts);
-    for (const auto& [f, form] : outs) inputs.emplace_back(f, form);
 }
 
 bool CompiledProgram::run(int node, const std::vector<const Form*>& x, Form& y) const
@@ -989,7 +1008,7 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
     cp->comm = comm;
     cp->kernel.assign(nsteps, nullptr);
     cp->reduce_kernel.assign(nsteps, nullptr);
-    cp->partials_kernel.assign(nsteps, nullptr);
+    cp->partials_kernel.assign(nsteps, {});
     cp->scalars = prog.scalars();
     cp->uniform_state.assign(prog.fields().size(), -1);
     for (const auto& [k, i] : prog.uniforms()) {

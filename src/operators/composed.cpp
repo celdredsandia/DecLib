@@ -3840,7 +3840,10 @@ public:
                 // In terms of the inputs, without the node's own temporaries.
                 std::erase_if(gl.fields, [&](int f) { return forward_fields.count(f) > 0; });
                 std::erase_if(gl.locals, [&](const ir::Statement& t) { return forward_fields.count(t.field) > 0; });
-                for (auto& t : gl.locals) t.value = expand_temporaries(t.value);
+                for (auto& t : gl.locals) {
+                    t.value = expand_temporaries(t.value);
+                    if (fb.clamps_at_walls()) t.value = ir::clamped_at_walls(p, t.value, t.stratum);
+                }
                 for (auto* values : {&gl.values, &gl.stored_values})
                     for (ir::Ref& r : *values)
                         if (r >= 0) r = expand_temporaries(r);
@@ -3865,6 +3868,11 @@ public:
             std::vector<ir::Statement> gathered = st;
             for (std::size_t k = 0; k < st.size(); ++k)
                 if (k < gl.values.size() && gl.values[k] >= 0) gathered[k].value = gl.values[k];
+            if (!gl.fields.empty()) {
+                ir::relay_wide_reads(p, gl.fields, gl.locals, gathered);
+                for (std::size_t k = 0; k < st.size(); ++k)
+                    if (k < gl.values.size() && gl.values[k] >= 0) gl.values[k] = gathered[k].value;
+            }
             if (!ir::reads_fit(p, gl.locals, why) || !ir::reads_fit(p, gathered, why))
                 return b.refuse(name() + ": " + why);
             const std::size_t size = ir::size(p, gl.locals) + ir::size(p, gathered);

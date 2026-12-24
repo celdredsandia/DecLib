@@ -511,9 +511,12 @@ TEST(Contract, BlockInteriorProducts)
                     if (flux)
                         for (int k = 0; k <= n; ++k) {
                             const auto V = M->space(k, primal_of(m));
+                            // Small steps for the Taylor tests: the block rule's tau has kinks where two of its
+                            // indicators cross.
                             test::check_nonlinear_contract(
                                 *LieDerivative::create(X, V, with_block(Reconstruction::WENO5, 2)), test::random_form(V),
-                                "block " + label(n, m, periodic, "Lie derivative k=" + std::to_string(k)));
+                                "block " + label(n, m, periodic, "Lie derivative k=" + std::to_string(k)),
+                                {.taylor_step = 1e-4});
                         }
                 }
             }
@@ -567,10 +570,8 @@ TEST(Contract, NonlinearOperators)
                         const auto L = LieDerivative::create(X, V, scheme);
                         const Form a = test::random_form(V);
                         test::check_nonlinear_contract(*L, a, label(n, m, periodic, "Lie derivative k=" + std::to_string(k) + " " + scheme->name()));
-                        // WENO5 (the preset): exact through the chain rule of its domain-mean epsilon where every
-                        // interior product acts on an n-form (k = n, and 0-forms in 1D: L_X a = i_X d a).
-                        EXPECT_EQ(L->has_exact_jacobian(), scheme->is_linear_in_form() || k == n || (n == 1 && k == 0))
-                            << "n=" << n << " k=" << k;
+                        // WENO5 (the preset): exact through the chain rule of its domain-mean epsilon.
+                        EXPECT_TRUE(L->has_exact_jacobian()) << "n=" << n << " k=" << k;
                     }
             }
 }

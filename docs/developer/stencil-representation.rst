@@ -1377,8 +1377,14 @@ Adjoints in gather form
    their own (``declib_partials_<step>``) computes every temporary at its
    owned points into a form of its space, their ghost layers are
    exchanged, and the step's kernel gathers them from there, reading no
-   further than the node does. A stored step runs alone in its group, and
-   ``explain()`` lists the temporaries::
+   further than the node does. One-sided stencils at walls are longer than
+   those of the interior: a forward statement reads their far values past
+   the ghost layers (never past those it has, since such a read is made next
+   to a wall only, ``ir::reads_fit()``), and a gather would need the
+   temporaries from as far away. ``ir::relay_wide_reads()`` then adds copies
+   of these temporaries shifted towards the reader, stored in a second pass
+   (``declib_partials_<step>_1``) after another exchange. A stored step runs
+   alone in its group, and ``explain()`` lists the temporaries::
 
       stores u0 u1 u2 u3 u4 u5 first (kernel declib_partials_1)
 

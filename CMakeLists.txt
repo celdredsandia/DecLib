@@ -22,8 +22,8 @@ if(NOT DECLIB_TEST_KERNELS MATCHES "^(pernode|compiled)$")
   message(FATAL_ERROR "DECLIB_TEST_KERNELS must be pernode or compiled, not '${DECLIB_TEST_KERNELS}'")
 endif()
 
-set(DECLIB_TEST_KERNEL_OPTIMIZATION "-O1" CACHE STRING
-    "Optimization of the kernels the tests compile at run time, in place of the library's -O3 (which compiles three times longer)")
+set(DECLIB_TEST_KERNEL_OPTIMIZATION "-O0" CACHE STRING
+    "Optimization of the kernels the tests compile at run time, in place of the library's -O3 (which compiles up to ten times longer)")
 
 if(DECLIB_BUILD_LIBRARY)
   set(CMAKE_CXX_STANDARD 20)

@@ -1109,7 +1109,10 @@ cores, so entries running side by side would share them.
    node-by-node one, its partials stored first with three ghost layers
    (``explain()`` lists ``stores``) and buffered together on host backends
    with six; ``IR.StoredPartialsMatchTheNodeByNodeAdjoint`` checks the
-   host evaluation of a stored step, and
+   host evaluation of a stored step,
+   ``IR.WideStencilsAtWallsFitTheGhostLayers`` the one-sided stencils that
+   are longer than the ghost layers (their adjoints store the partials in
+   two passes; 1D and 2D, velocity orders 2 and 4), and
    ``Kernels.AdjointsOfUntakenBranchesStayFinite`` the compiled adjoint of the TRiSK PV
    flux with APVM edge values in a walled box, where the branch not taken
    divides by a zero velocity norm. Interior boxes at walls
@@ -2306,9 +2309,9 @@ Eight jobs share them, each on its own runner: each builds DecLib++ and runs
 the 1-, 2- and 4-rank entries of the same suites (``tools/ctest-part.py``,
 ``ctest -j 4``; the runners have four cores), and the 2- and 4-rank entries
 of a suite wait for its 1-rank entry (``DEPENDS``) and find the kernels it
-compiled in the build's kernel cache. The tests compile kernels with ``-O1``
-(``DECLIB_TEST_KERNEL_OPTIMIZATION``), a third of the time of the library's
-``-O3``. With the kernels of the last run
+compiled in the build's kernel cache. The tests compile kernels with ``-O0``
+(``DECLIB_TEST_KERNEL_OPTIMIZATION``): their grids are small, and it takes a
+third of the time of ``-O1`` and up to a tenth of the library's ``-O3``. With the kernels of the last run
 restored the tests take about 100 minutes in all; with none, several times that. That
 happens in the first run after a change to what every kernel contains
 (``src/ir/emit.cpp``, the compiler).

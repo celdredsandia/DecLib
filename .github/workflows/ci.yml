@@ -24,7 +24,7 @@ on:
       optimization:
         description: "Optimization of the kernels the tests compile (DECLIB_TEST_KERNEL_OPTIMIZATION)"
         type: string
-        default: "-O1"
+        default: "-O0"
 
 permissions:
   contents: read
@@ -59,7 +59,7 @@ jobs:
       OMP_PROC_BIND: "false"
       TEST_KERNELS: ${{ inputs.kernels || 'compiled' }}
       TEST_PARTS: ${{ inputs.parts || 8 }}
-      TEST_KERNEL_OPTIMIZATION: ${{ inputs.optimization || '-O1' }}
+      TEST_KERNEL_OPTIMIZATION: ${{ inputs.optimization || '-O0' }}
       # Keeps the CTest timings of runs that take different times apart.
       COSTS_KEY: ctest-costs-${{ inputs.kernels || 'compiled' }}${{ inputs.cold && '-cold' || '' }}-of-${{ inputs.parts || 8 }}
     steps:
