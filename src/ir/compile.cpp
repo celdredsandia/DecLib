@@ -588,6 +588,12 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
     for (const auto& [s, f] : program.exterior_flags())
         for (const auto& [g, x] : inputs)
             if (g == f) scalars[static_cast<std::size_t>(s)] = x->has_exterior_values() ? Scalar(1) : Scalar(0);
+    // Those of the forms the lowerings hold.
+    for (const auto& [s, f] : program.exterior_flags()) {
+        const Field& fd = fields[static_cast<std::size_t>(f)];
+        if (fd.role == Role::Parameter && fd.node == -1 && fd.form)
+            scalars[static_cast<std::size_t>(s)] = fd.form->has_exterior_values() ? Scalar(1) : Scalar(0);
+    }
     a.scalars = scalars.data();
     a.tables = tables.data();
     a.tile[0] = tile[0];

@@ -302,8 +302,19 @@ struct IxCellMeta {
     int tab = -1;    // entry of the face in the reconstruction tables (IxGrid::rt), when irregular
     int axis = 0;    // the axis b of the reconstruction
 };
+// What the indicators read besides the densities (IndicatorSpace::Physical):
+// nothing for the kernels, which read IxGrid::ind; the lowering gives the
+// ratios of indicator_ratio() as numbers, -1 where a slot has none.
 template <class Num>
-struct IxCellT : IxCellMeta {
+struct IxIndicators {
+};
+template <>
+struct IxIndicators<LNum> {
+    bool physical = false;
+    LNum ratio[ix_slots];
+};
+template <class Num>
+struct IxCellT : IxCellMeta, IxIndicators<Num> {
     Num v[ix_slots] = {}; // densities alpha / |T + b|
 };
 using IxCell = IxCellT<Scalar>;
@@ -344,6 +355,66 @@ KOKKOS_INLINE_FUNCTION bool full_index(const IxGrid& g, int a, int i, bool along
     return dual ? (i >= 1 && i <= N - 1) : (i >= 0 && i <= N);
 }
 
+// The stencil of velocity_points() along axis a for the target index i: cnt
+// points from i + lo with weights w. The uniform one of the highest order
+// index up to `top` whose points are usable (inside the ghosted box, and
+// without exterior values full cells inside the domain), or next to the
+// boundary of an irregular axis (uniform dual cells, shifted layouts) one of
+// 2, 4 or 6 points (the highest order whose points are usable, centred on
+// the target if it can be, else shifted inward) with weights from the
+// positions of the points.
+KOKKOS_INLINE_FUNCTION void velocity_axis(const IxGrid& g, const IxDir& d, int a, int i, bool ext, int top, int& slo,
+                                          int& scnt, Scalar* wa)
+{
+    const IxAxis& s = d.vel[a];
+    const bool src_dual = d.x_dual != 0, src_along = ((d.x_mask >> a) & 1u) != 0;
+    auto usable = [&](int j) {
+        return j >= g.xl.g0[a] && j < g.xl.g0[a] + g.xl.gn[a] && (ext || full_index(g, a, j, src_along, src_dual));
+    };
+    int ord = 0;
+    if (a < g.n)
+        for (int o = top; o > 0; --o) {
+            bool ok = true;
+            for (int q = 0; q < s.cnt[o] && ok; ++q) ok = usable(i + s.lo[o] + q);
+            if (ok) {
+                ord = o;
+                break;
+            }
+        }
+    slo = s.lo[ord];
+    scnt = s.cnt[ord];
+    for (int q = 0; q < scnt; ++q) wa[q] = s.w[ord][q];
+    if (a >= g.n || !g.ax[a].irregular()) return;
+    const int N = g.N[a];
+    const int margin = g.ax[a].dual_uniform() ? 4 : 6;
+    if (i > margin && i < N - margin) return;
+    const stag::AxisGrid& G = g.ax[a];
+    const bool src_ext = src_dual ? !src_along : src_along;
+    Real tlo, thi;
+    stag::detail::cell_extent(G, i, ((d.t_span >> a) & 1u) != 0, d.t_dual != 0, false, tlo, thi);
+    const Real tc = Real(0.5) * (tlo + thi);
+    const int inward = 2 * i < N ? 1 : -1;
+    for (int o = top; o >= 0; --o) {
+        const int cnt = 2 * (o + 1);
+        Real lo0, hi0;
+        stag::detail::cell_extent(G, i, src_ext, src_dual, true, lo0, hi0);
+        const int base = -cnt / 2 + (Real(0.5) * (lo0 + hi0) <= tc ? 1 : 0);
+        for (int sh = 0; sh <= cnt; ++sh) {
+            const int l = base + inward * sh;
+            bool ok = true;
+            for (int q = 0; q < cnt && ok; ++q) ok = usable(i + l + q);
+            if (!ok) continue;
+            Real lo[ix_vel_pts], hi[ix_vel_pts], w[ix_vel_pts];
+            for (int q = 0; q < cnt; ++q) stag::detail::cell_extent(G, i + l + q, src_ext, src_dual, true, lo[q], hi[q]);
+            if (!stag::detail::moment_weights(cnt, lo, hi, tlo, thi, 0, w)) continue;
+            slo = l;
+            scnt = cnt;
+            for (int q = 0; q < cnt; ++q) wa[q] = w[q];
+            return;
+        }
+    }
+}
+
 // Calls f(index, cx, ce) for each point of the interpolation of u^b to the
 // target at p, so that u^b = sum cx * X[index] + ce * E[index], E the
 // exterior values of X. Without them (ext false) only full cells inside
@@ -359,69 +430,10 @@ KOKKOS_INLINE_FUNCTION void velocity_points(const IxGrid& g, const IxDir& d, con
                                             F&& f, int top = -1)
 {
     if (top < 0 || top > g.vel_order) top = g.vel_order;
-    int ord[3] = {0, 0, 0};
     const bool along_dual = d.x_dual != 0;
-    for (int a = 0; a < g.n; ++a)
-        for (int o = top; o > 0; --o) {
-            const IxAxis& s = d.vel[a];
-            bool ok = true;
-            for (int q = 0; q < s.cnt[o] && ok; ++q) {
-                const int i = p[a] + s.lo[o] + q;
-                ok = i >= g.xl.g0[a] && i < g.xl.g0[a] + g.xl.gn[a] &&
-                     (ext || full_index(g, a, i, (d.x_mask >> a) & 1u, along_dual));
-            }
-            if (ok) {
-                ord[a] = o;
-                break;
-            }
-        }
-    // The stencil along each axis: the uniform one, or next to the boundary
-    // of an irregular axis (uniform dual cells, shifted layouts) one of 2, 4 or 6 points (the highest
-    // order whose points are usable, centred on the target if it can be,
-    // else shifted inward) with weights from the positions of the points.
     int slo[3], scnt[3];
     Scalar wa[3][ix_vel_pts];
-    for (int a = 0; a < 3; ++a) {
-        const IxAxis& s = d.vel[a];
-        slo[a] = s.lo[ord[a]];
-        scnt[a] = s.cnt[ord[a]];
-        for (int q = 0; q < scnt[a]; ++q) wa[a][q] = s.w[ord[a]][q];
-        if (a >= g.n || !g.ax[a].irregular()) continue;
-        const int N = g.N[a];
-        const int margin = g.ax[a].dual_uniform() ? 4 : 6;
-        if (p[a] > margin && p[a] < N - margin) continue;
-        const stag::AxisGrid& G = g.ax[a];
-        const bool src_dual = d.x_dual != 0, src_along = ((d.x_mask >> a) & 1u) != 0;
-        const bool src_ext = src_dual ? !src_along : src_along;
-        Real tlo, thi;
-        stag::detail::cell_extent(G, p[a], ((d.t_span >> a) & 1u) != 0, d.t_dual != 0, false, tlo, thi);
-        const Real tc = Real(0.5) * (tlo + thi);
-        const int inward = 2 * p[a] < N ? 1 : -1;
-        auto usable = [&](int j) {
-            return j >= g.xl.g0[a] && j < g.xl.g0[a] + g.xl.gn[a] && (ext || full_index(g, a, j, src_along, src_dual));
-        };
-        bool done = false;
-        for (int o = top; o >= 0 && !done; --o) {
-            const int cnt = 2 * (o + 1);
-            Real lo0, hi0;
-            stag::detail::cell_extent(G, p[a], src_ext, src_dual, true, lo0, hi0);
-            const int base = -cnt / 2 + (Real(0.5) * (lo0 + hi0) <= tc ? 1 : 0);
-            for (int sh = 0; sh <= cnt && !done; ++sh) {
-                const int l = base + inward * sh;
-                bool ok = true;
-                for (int q = 0; q < cnt && ok; ++q) ok = usable(p[a] + l + q);
-                if (!ok) continue;
-                Real lo[ix_vel_pts], hi[ix_vel_pts], w[ix_vel_pts];
-                for (int q = 0; q < cnt; ++q)
-                    stag::detail::cell_extent(G, p[a] + l + q, src_ext, src_dual, true, lo[q], hi[q]);
-                if (!stag::detail::moment_weights(cnt, lo, hi, tlo, thi, 0, w)) continue;
-                slo[a] = l;
-                scnt[a] = cnt;
-                for (int q = 0; q < cnt; ++q) wa[a][q] = w[q];
-                done = true;
-            }
-        }
-    }
+    for (int a = 0; a < 3; ++a) velocity_axis(g, d, a, p[a], ext, top, slo[a], scnt[a], wa[a]);
     for (int q2 = 0; q2 < scnt[2]; ++q2)
         for (int q1 = 0; q1 < scnt[1]; ++q1)
             for (int q0 = 0; q0 < scnt[0]; ++q0) {
@@ -1056,6 +1068,12 @@ KOKKOS_INLINE_FUNCTION Num teno_adaptive_ct(const IxGrid& g, Num eps, const IxCe
     const Num gm = om * om * om * om * (Num(1) + 4 * m);
     const Num beta = Num(10.5) - Num(3.5) * (Num(1) - gm);
     // Piecewise constant in the densities (the floor): no derivative.
+    if constexpr (std::is_same_v<Num, LNum>) {
+        // beta lies in [7, 10.5].
+        auto power = [](int k) { return Num(Kokkos::pow(Scalar(10), Scalar(-k))); };
+        return ad::select(beta - Num(10), power(10),
+                          ad::select(beta - Num(9), power(9), ad::select(beta - Num(8), power(8), power(7))));
+    } else
     return Num(Kokkos::pow(Scalar(10), -Kokkos::floor(ad::value(beta))));
 }
 
@@ -1704,6 +1722,14 @@ KOKKOS_INLINE_FUNCTION void recon_side_presets(int kind, Num eps, const IxCellT<
 // measures of the cell behind alpha's local index `idx` (IndicatorSpace::Physical).
 KOKKOS_INLINE_FUNCTION Scalar indicator_ratio(const IxGrid& g, int idx) { return g.ind[idx]; }
 
+// Whether the indicators of the cell read physical densities.
+template <class Num>
+KOKKOS_INLINE_FUNCTION bool physical_indicators(const IxGrid& g, const IxCellT<Num>& cell)
+{
+    if constexpr (std::is_same_v<Num, LNum>) return cell.physical;
+    else return g.ind != nullptr;
+}
+
 // The densities of `cell` as physical densities (reference density times
 // indicator_ratio()): slots without a local index (exterior data) take the
 // ratio of the nearest slot toward the face that has one.
@@ -1711,15 +1737,26 @@ template <class Num>
 KOKKOS_INLINE_FUNCTION void indicator_cell(const IxGrid& g, const IxCellT<Num>& cell, IxCellT<Num>& out)
 {
     out = cell;
-    Scalar r[ix_slots];
-    for (int m = 0; m < ix_slots; ++m) r[m] = cell.aidx[m] >= 0 ? indicator_ratio(g, cell.aidx[m]) : Scalar(-1);
-    for (int m = ix_left - 1; m >= 0; --m)
-        if (r[m] < Scalar(0)) r[m] = r[m + 1];
-    for (int m = ix_right + 1; m < ix_slots; ++m)
-        if (r[m] < Scalar(0)) r[m] = r[m - 1];
-    if (r[ix_left] < Scalar(0)) r[ix_left] = r[ix_right];
-    if (r[ix_right] < Scalar(0)) r[ix_right] = r[ix_left];
-    for (int m = 0; m < ix_slots; ++m) out.v[m] = cell.v[m] * (r[m] < Scalar(0) ? Scalar(1) : r[m]);
+    using Ratio = std::conditional_t<std::is_same_v<Num, LNum>, Num, Scalar>;
+    Ratio r[ix_slots];
+    bool has[ix_slots];
+    for (int m = 0; m < ix_slots; ++m) {
+        has[m] = cell.aidx[m] >= 0;
+        r[m] = Ratio(1);
+        if (!has[m]) continue;
+        if constexpr (std::is_same_v<Num, LNum>) r[m] = cell.ratio[m];
+        else r[m] = indicator_ratio(g, cell.aidx[m]);
+    }
+    auto take = [&](int m, int from) {
+        if (has[m]) return;
+        r[m] = r[from];
+        has[m] = has[from];
+    };
+    for (int m = ix_left - 1; m >= 0; --m) take(m, m + 1);
+    for (int m = ix_right + 1; m < ix_slots; ++m) take(m, m - 1);
+    take(ix_left, ix_right);
+    take(ix_right, ix_left);
+    for (int m = 0; m < ix_slots; ++m) out.v[m] = cell.v[m] * r[m];
 }
 
 // IndicatorSpace::Physical: an epsilon floor (1e-10 scale)^2, with `scale`
@@ -1742,7 +1779,7 @@ KOKKOS_INLINE_FUNCTION Num indicator_floor(Num eps, Num scale)
 template <class Num>
 KOKKOS_INLINE_FUNCTION void recon_side_base(const IxGrid& g, Num eps, const IxCellT<Num>& cell, bool right, Num* lam)
 {
-    if (!g.ind || g.kind == ReconUpwind || g.kind == ReconLimited || g.kind == ReconMP5 || g.kind == ReconPPM) {
+    if (!physical_indicators(g, cell) || g.kind == ReconUpwind || g.kind == ReconLimited || g.kind == ReconMP5 || g.kind == ReconPPM) {
         recon_side_values(g, eps, cell, right, lam);
         return;
     }
@@ -1974,6 +2011,36 @@ KOKKOS_INLINE_FUNCTION bool recon_centered_high(const IxGrid& g, const IxCellMet
     return false;
 }
 
+// The centered reconstruction (ReconCentered): independent of u, so that it
+// stays bilinear: it reads exterior data on both sides of a boundary face.
+// The average of the two cells, or next to irregular cells the linear
+// function through their averages; of order 4 or 6 where the cells around
+// the face are all inside (recon_centered_high()).
+template <class Num>
+KOKKOS_INLINE_FUNCTION void recon_centered(const IxGrid& g, const IxCellMeta& cell, Num* lam)
+{
+    for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
+    if (g.order >= 4 && recon_centered_high(g, cell, lam)) return;
+    lam[ix_left] = lam[ix_right] = Num(0.5);
+    if (cell.irregular) {
+        // On uniform cells the average of the two cells is the value at
+        // the face plus h^2/6 times the second derivative; next to
+        // irregular cells three cells (the third on the inner side) give
+        // the same, so that differences of neighbouring faces stay
+        // second order.
+        const int s3 = cell.inward > 0 ? ix_right + 1 : ix_left - 1;
+        const RtEntry& E = g.rt[cell.tab];
+        if ((cell.aidx[s3] >= 0 || ((cell.ext >> s3) & 1u)) && E.c3ok) {
+            lam[ix_left] = E.cw3[0];
+            lam[ix_right] = E.cw3[1];
+            lam[s3] = E.cw3[2];
+        } else if (E.c2ok) {
+            lam[ix_left] = E.cw2[0];
+            lam[ix_right] = E.cw2[1];
+        }
+    }
+}
+
 // The WENO epsilon along b (eps here) is IxGrid::eps times the mean over the
 // domain of the squared difference of neighbouring densities along b, for
 // each fiber component on its own (so the components of a trivial bundle
@@ -1985,31 +2052,7 @@ template <class Num>
 KOKKOS_INLINE_FUNCTION void recon(const IxGrid& g, Num eps, const IxCellT<Num>& cell, Scalar u, Num* lam)
 {
     if (g.kind == ReconCentered) {
-        // Independent of u, so that the reconstruction stays bilinear: it
-        // reads exterior data on both sides of a boundary face. The average
-        // of the two cells, or next to irregular cells the linear function
-        // through their averages; of order 4 or 6 where the cells around the
-        // face are all inside (recon_centered_high()).
-        for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
-        if (g.order >= 4 && recon_centered_high(g, cell, lam)) return;
-        lam[ix_left] = lam[ix_right] = Num(0.5);
-        if (cell.irregular) {
-            // On uniform cells the average of the two cells is the value at
-            // the face plus h^2/6 times the second derivative; next to
-            // irregular cells three cells (the third on the inner side) give
-            // the same, so that differences of neighbouring faces stay
-            // second order.
-            const int s3 = cell.inward > 0 ? ix_right + 1 : ix_left - 1;
-            const RtEntry& E = g.rt[cell.tab];
-            if ((cell.aidx[s3] >= 0 || ((cell.ext >> s3) & 1u)) && E.c3ok) {
-                lam[ix_left] = E.cw3[0];
-                lam[ix_right] = E.cw3[1];
-                lam[s3] = E.cw3[2];
-            } else if (E.c2ok) {
-                lam[ix_left] = E.cw2[0];
-                lam[ix_right] = E.cw2[1];
-            }
-        }
+        recon_centered(g, cell, lam);
         return;
     }
     const Scalar th = upwind_weight(g.upwind_switch, g.switch_width, u);
@@ -6394,6 +6437,26 @@ void InteriorKernel::set_indicator_table(std::shared_ptr<_p_Vec> table)
     grid_.ind_phys = ind_ ? 1 : 0;
 }
 
+Vec InteriorKernel::inverse_jacobian(int b, bool exterior) const
+{
+    auto& v = jinv_axes_[static_cast<std::size_t>(b + (exterior ? 3 : 0))];
+    if (v) return v.get();
+    Vec x;
+    DECLIB_PETSC(DMCreateLocalVector(xdm_, &x));
+    v = std::shared_ptr<_p_Vec>(x, [](Vec y) { VecDestroy(&y); });
+    PetscInt size = 0;
+    DECLIB_PETSC(VecGetLocalSize(x, &size));
+    PetscScalar* to = nullptr;
+    const PetscScalar* from = nullptr;
+    DECLIB_PETSC(VecGetArray(x, &to));
+    DECLIB_PETSC(VecGetArrayRead(jinv_.get(), &from));
+    const PetscInt base = exterior ? 3 * size : 0;
+    for (PetscInt i = 0; i < size; ++i) to[i] = from[base + 3 * i + b];
+    DECLIB_PETSC(VecRestoreArrayRead(jinv_.get(), &from));
+    DECLIB_PETSC(VecRestoreArray(x, &to));
+    return x;
+}
+
 void InteriorKernel::bind_tables(IxGrid& g, bool host) const
 {
     if (recon_) g.rt = host ? recon_->host.data() : recon_->data.data();
@@ -9319,6 +9382,7 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
                           std::move(jinv), std::move(flux_measures), tables.get(), std::move(recon_tables),
                           std::move(physical_ma));
     if (indicator_table) kernel.set_indicator_table(std::move(indicator_table));
+    kernel.set_measure_grids(fx.dm(), fa.dm());
     return kernel;
 }
 
@@ -9406,26 +9470,12 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     };
     const IxGrid& g0 = grid_;
     const int n = g0.n;
-    // On a mapped geometry the geometric carrier (or the volume form as a carrier) moves physical densities with the
-    // flux itself: the kernel of a rectilinear grid, with the physical measures of the form's cells.
-    if (g0.convert != 0 || owned_mx_ || jinv_ || ind_ || g0.ind_phys)
-        return refuse("mapped geometries are not lowered yet");
-    if (g0.irregular) return refuse("axes with irregular boundary cells are not lowered yet");
     bool walls = false;
     for (int a = 0; a < n; ++a)
         if (!g0.periodic[a]) walls = true;
     if (walls) {
         if (g0.block) return refuse("block stencils at walls are not lowered yet");
-        if (in.frozen()) return refuse("the frozen extrusion node at walls is not lowered yet");
-        if (reference_.kind != RefNone || scaled || density.held || density.minus || density.ratio_num)
-            return refuse("reference states at walls are not lowered yet");
-        if (limit_kind(g0) && g0.ratio != RatioNone && carrier_)
-            return refuse("mixing ratios at walls are not lowered yet");
-        for (const auto& gr : groups_)
-            for (int dd = 0; dd < gr.ndir; ++dd)
-                if (gr.dirs[dd].alpha_dual) return refuse("forms hosted on the dual complex at walls are not lowered yet");
     }
-    if (g0.teno_adaptive) return refuse("the adaptive TENO cutoff is not lowered yet");
     if (reference_.kind == RefRatio && !(carrier_ && g0.ratio != RatioNone && limit_kind(g0)))
         return refuse("a ratio reference without a mixing ratio");
     if (g0.derivative) return refuse("derivative modes are not lowered");
@@ -9437,7 +9487,8 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     static const Scalar bound_carrier = 0;
     g.car = carrier_ && g.ratio != RatioNone && limit_kind(g) ? &bound_carrier : nullptr;
     g.care = nullptr;
-    if (g.block && (g.ind || !blocks_)) return refuse("block stencils without their tables");
+    if (g.block && ind_) return refuse("block stencils with physical indicators are not lowered yet");
+    if (g.block && !blocks_) return refuse("block stencils without their tables");
     ir::Program& p = b.program();
     // The frozen extrusion node reads the side and the velocity samples from two vector fields, the weights and
     // the densities they are applied to from two forms (IxLowerInputs).
@@ -9449,14 +9500,29 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     const bool frozen = in.frozen();
     if (frozen && (reference_.kind != RefNone || scaled || density.held || density.minus || density.ratio_num))
         return refuse("reference states in the frozen extrusion node are not lowered");
-    DM mxdm = nullptr, madm = nullptr, mtdm = nullptr;
-    DECLIB_PETSC(VecGetDM(mx_, &mxdm));
-    DECLIB_PETSC(VecGetDM(ma_, &madm));
+    DM mxdm = mxdm_, madm = madm_, mtdm = nullptr;
     DECLIB_PETSC(VecGetDM(mt_, &mtdm));
     if (!mxdm || !madm || !mtdm) return refuse("the measures have no grid");
     const int cmx = p.add_coefficient(mx_, mxdm, true, "measures of the cells of the vector field");
     const int cma = p.add_coefficient(ma_, madm, true, "measures of the cells of the form");
     const int cmt = p.add_coefficient(mt_, mtdm, true, "measures of the cells of the result");
+    // On a mapped geometry: the measures of a flux beyond the walls (IxGrid::mxe), the inverse Jacobians that take a
+    // vector 0-form to its component along b (IxGrid::jinv), and the ratios of the reference and the physical
+    // measures that the indicators read (IxGrid::ind).
+    const int cmxe = g.convert == 2 && walls
+                         ? p.add_coefficient(jinv_.get(), mxdm, true, "measures of the flux beyond the walls")
+                         : -1;
+    std::map<std::pair<int, bool>, int> cjinv;
+    auto jacobian = [&](int bb, bool exterior) {
+        const auto key = std::make_pair(bb, exterior);
+        if (auto it = cjinv.find(key); it != cjinv.end()) return it->second;
+        const int f = p.add_coefficient(inverse_jacobian(bb, exterior), xdm_, true,
+                                        std::string("the inverse Jacobian of the map along ") + "xyz"[bb] +
+                                            (exterior ? " (at exterior values)" : ""));
+        cjinv.emplace(key, f);
+        return f;
+    };
+    const int cind = ind_ ? p.add_coefficient(ind_.get(), adm_, true, "reference over physical measures") : -1;
     // At walls the statements of a face are built at a representative face
     // prep of its wall class (see below): `off` turns the indices of the
     // cells read there into offsets from the face, `roff` takes offsets as
@@ -9466,9 +9532,12 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     auto roff = [](const int* o) { return ir::Offset{o[0], o[1], o[2]}; };
 
     // The density the pass reconstructs (IxLowerDensity): the form argument or a held form, less an offset
-    // reference or less a ratio reference times the carrier, as deviation_into() forms it (global values).
+    // reference or less a ratio reference times the carrier, as deviation_into() forms it. At walls a held
+    // form is read with its exterior values, which may come and go.
     auto held = [&](const Form* f, const char* what) {
-        return f ? p.add_coefficient(f->global_vec(), adm_, false, what) : -1;
+        if (!f) return -1;
+        if (!walls) return p.add_coefficient(f->global_vec(), adm_, false, what);
+        return p.add_held_form(std::shared_ptr<const Form>(std::shared_ptr<const Form>(), f), what, false);
     };
     const int fsrc = density.held ? held(density.held, "the form of a reference pass") : fa;
     const int fminus = held(density.minus, "the offset reference state");
@@ -9483,10 +9552,50 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                  LNum::of(p.read(fmul, mask, 0, o));
         return v;
     };
-    auto field_dof = [&](int f) { return [&p, f](int mask, int c, ir::Offset o) { return LNum::of(p.read(f, mask, c, o)); }; };
-    // The densities the reconstruction weights are computed from: the form itself, or the frozen node's omega.
+    // The densities of a pencil: the owned values, the exterior ones (times the flag of the field, so that a
+    // direction's stay out of the derivative of a form without) and whether the cells are laid out with
+    // exterior values.
     using DofRead = std::function<LNum(int, int, ir::Offset)>;
-    const DofRead wdof = frozen ? DofRead(field_dof(fom)) : DofRead(dof);
+    struct Density {
+        DofRead in, ex;
+        LNum flag;
+    };
+    auto field_dof = [&](int f) {
+        return DofRead([&p, f](int mask, int c, ir::Offset o) { return LNum::of(p.read(f, mask, c, o)); });
+    };
+    auto field_density = [&](int f) {
+        Density D;
+        D.in = field_dof(f);
+        D.flag = LNum::of(p.exterior_flag(f));
+        const LNum flag = D.flag;
+        D.ex = [&p, f, flag](int mask, int c, ir::Offset o) {
+            return flag.is(0) ? LNum(0) : flag * LNum::of(p.read_exterior(f, mask, c, o));
+        };
+        return D;
+    };
+    // The density of the pass (dof()), its exterior values those of deviation_into().
+    const Density data = [&] {
+        Density D = field_density(fsrc);
+        D.in = dof;
+        if (fminus < 0 && fnum < 0) return D;
+        const DofRead source = D.ex;
+        if (fminus >= 0) {
+            const Density m = field_density(fminus);
+            D.flag = ad::max(D.flag, m.flag);
+            D.ex = [source, m](int mask, int c, ir::Offset o) { return source(mask, c, o) - m.ex(mask, c, o); };
+            return D;
+        }
+        const Density a = field_density(fnum), r = field_density(fden), m = field_density(fmul);
+        D.ex = [source, a, r, m](int mask, int c, ir::Offset o) {
+            const LNum den = r.ex(mask, 0, o);
+            const LNum none = -ad::abs(den); // >= 0: no carrier there
+            return source(mask, c, o) - ad::select(none, LNum(0), a.ex(mask, c, o) / den * m.ex(mask, 0, o));
+        };
+        return D;
+    }();
+    // The densities the reconstruction weights are computed from: the form itself, or the frozen node's omega.
+    const Density weigh = frozen ? field_density(fom) : data;
+    const DofRead wdof = weigh.in;
 
     // A term of the domain mean of the squared differences of neighbouring
     // densities along d.b (pair_sums()): only where both cells are full
@@ -9510,7 +9619,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             std::vector<Scalar> ok(static_cast<std::size_t>(cnt), Scalar(0));
             Real pairs = 0;
             for (int j = 0; j < cnt; ++j)
-                if (full_index(g, a, j, along, false) && full_index(g, a, j + 1, along, false)) {
+                if (full_index(g, a, j, along, d.alpha_dual != 0) && full_index(g, a, j + 1, along, d.alpha_dual != 0)) {
                     ok[static_cast<std::size_t>(j)] = 1;
                     pairs += 1;
                 }
@@ -9547,8 +9656,12 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                     int q[3] = {0, 0, 0};
                     ++q[bb];
                     const LNum ap = wdof(d.a_mask, c, {}), aq = wdof(d.a_mask, c, roff(q));
-                    const LNum ip = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0));
-                    const LNum iq = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, roff(q)));
+                    LNum ip = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0));
+                    LNum iq = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, roff(q)));
+                    if (cind >= 0) {
+                        ip *= LNum::of(p.read(cind, d.a_mask, c));
+                        iq *= LNum::of(p.read(cind, d.a_mask, c, roff(q)));
+                    }
                     const LNum diff = aq * iq - ap * ip;
                     Real cells = 1;
                     const LNum term = full_pairs(d, diff * diff, cells);
@@ -9563,49 +9676,157 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         return e;
     };
 
+    // At walls the statement of a face follows the facts of the kernel's own functions (density(),
+    // plan_layout(), velocity_axis()) at a face of its class. They read no values: `at` is the kernel's grid
+    // around the face p with the ghosted boxes of a grid on one rank, measures of one and no exterior values,
+    // so that a factor they return is what multiplies the reciprocal measure of the cell.
+    constexpr int around = 12; // cells kept on each side of a face
+    const int a_epe = std::max(g.al.epe, g.mal.epe);
+    std::vector<Scalar> ones, none;
+    if (walls) {
+        std::size_t size = static_cast<std::size_t>(a_epe);
+        for (int a = 0; a < n; ++a) size *= static_cast<std::size_t>(2 * around + 1);
+        ones.assign(size, Scalar(1));
+        none.assign(size, Scalar(0));
+    }
+    PetscInt a_width = 0, x_width = 0;
+    DECLIB_PETSC(DMStagGetStencilWidth(adm_, &a_width));
+    DECLIB_PETSC(DMStagGetStencilWidth(xdm_, &x_width));
+    auto around_face = [&](IxGrid at, const int* q) {
+        auto place = [&](stag::detail::LocalLayout& l, int width) {
+            for (int a = 0; a < 3; ++a) {
+                l.g0[a] = a < n ? q[a] - around : 0;
+                int hi = a < n ? q[a] + around + 1 : 1;
+                if (a < n && !at.periodic[a]) {
+                    l.g0[a] = std::max(l.g0[a], -width);
+                    hi = std::min(hi, at.N[a] + width);
+                }
+                l.gn[a] = hi - l.g0[a];
+            }
+        };
+        place(at.al, static_cast<int>(a_width));
+        place(at.mal, static_cast<int>(a_width));
+        place(at.xl, static_cast<int>(x_width));
+        return at;
+    };
+    struct Slots {
+        int lo = 0, hi = 0;
+    };
+    // The cells T + b of the target t as density() lays them out with (ext) or without exterior values, or
+    // those of the slots `only` as beside_density() does:
+    // the cell and the factor of the owned value of each slot, and the exterior values it adds.
+    struct WallCell {
+        IxCellMeta meta;
+        std::array<int, 3> own[ix_slots] = {};
+        std::vector<std::pair<std::array<int, 3>, Scalar>> out[ix_slots];
+        // Whether both place the slots alike.
+        [[nodiscard]] bool alike(const WallCell& o) const
+        {
+            if (meta.valid != o.meta.valid || meta.ext != o.meta.ext || meta.irregular != o.meta.irregular) return false;
+            for (int m = 0; m < ix_slots; ++m)
+                if ((meta.aidx[m] < 0) != (o.meta.aidx[m] < 0) || meta.ainv[m] != o.meta.ainv[m] || own[m] != o.own[m] ||
+                    meta.lo[m] != o.meta.lo[m] || meta.hi[m] != o.meta.hi[m])
+                    return false;
+            return true;
+        }
+    };
+    auto wall_cell = [&](const IxGrid& at, const IxDir& d, const int* t, bool ext, const Slots* only = nullptr) {
+        auto cell_of = [&](int idx) {
+            const stag::detail::LocalLayout& l = at.al;
+            int e = idx / l.epe;
+            std::array<int, 3> q{};
+            q[0] = l.g0[0] + e % l.gn[0];
+            e /= l.gn[0];
+            q[1] = l.g0[1] + e % l.gn[1];
+            q[2] = l.g0[2] + e / l.gn[1];
+            return q;
+        };
+        WallCell W;
+        IxCell cell;
+        const Slots slots = only ? *only : Slots{at.slot_lo, at.slot_hi};
+        const Scalar* AE = ext ? none.data() : nullptr;
+        if (only) beside_density(at, d, 0, t, nullptr, AE, ones.data(), slots.lo, slots.hi, cell);
+        else detail::density(at, d, 0, t, nullptr, AE, ones.data(), cell);
+        W.meta = cell;
+        for (int m = 0; m < ix_slots; ++m)
+            if (cell.aidx[m] >= 0) W.own[m] = cell_of(cell.aidx[m]);
+        if (ext)
+            for (int m = slots.lo; m <= slots.hi; ++m)
+                slot_exterior_terms(at, d, 0, t, m, ones.data(),
+                                    [&](int idx, Scalar w) { W.out[m].emplace_back(cell_of(idx), w); });
+        return W;
+    };
+
     // u^b at the target t of the velocity interpolation of order index `top`
     // (velocity_points() away from walls): sum of w / |cell| X over the
     // tensor product of the axes' stencils.
-    // At walls (velocity_points()): along each wall axis a the stencil of
-    // the highest order whose points are full cells of X, which a table of
-    // weights by target index gives (without exterior values); with them
-    // the stencil of the configured order everywhere, each point read
-    // inside (X) and outside (its exterior values) as it lies: tables of the
-    // full cells along a (1 inside the domain, read beyond it as 0) and of
-    // the cut cells (1/2). Which of the two the kernel uses depends on
-    // whether the side field has exterior values: an exterior flag.
+    // At walls (velocity_axis()): along each wall axis tables by target
+    // index of the weights of the stencil without exterior values (on full
+    // cells of X) and with them, each point then read inside (X) and
+    // outside (its exterior values) as it lies: tables of the full cells
+    // along a (1 inside the domain, read beyond it as 0) and of the cut
+    // cells (1/2). Which of the two the kernel uses depends on whether the
+    // side field has exterior values: an exterior flag.
+    struct VelWeights {
+        int table = -1, lo = 0, cnt = 0; // the weights by target index, the lowest offset and the number of their slots
+    };
     struct VelTables {
-        int plain = -1, lo = 0;  // the weights by target index and the lowest offset of their slots
+        VelWeights plain, ext;
         int inside = -1, cut = -1; // the full and the cut cells of X
+    };
+    // u^b at the point o of X: its value over the measure of the cell, or on
+    // a mapped geometry the component along b of the vector there; with
+    // `beyond` that of the exterior values.
+    auto sample = [&](const IxDir& d, int field, ir::Offset o, bool beyond, const LNum& w) -> LNum {
+        auto value = [&](int comp) {
+            return LNum::of(beyond ? p.read_exterior(field, d.x_mask, comp, o) : p.read(field, d.x_mask, comp, o));
+        };
+        if (g.convert != 1)
+            return w / LNum::of(p.read(cmx, d.x_mask, 0, o)) * value(component_of_slot(xdm_, n, d.x_mask, d.x_slot));
+        LNum u = 0;
+        for (int c = 0; c < n; ++c) {
+            const int comp = component_of_slot(xdm_, n, d.x_mask, d.x_slots[c]);
+            u += LNum::of(p.read(jacobian(d.b, beyond), d.x_mask, comp, o)) * value(comp);
+        }
+        return w / LNum::of(p.read(cmx, d.x_mask, 0, o)) * u;
     };
     std::map<std::tuple<const IxDir*, int, int, int>, VelTables> vel_tables;
     auto vel_tables_of = [&](const IxDir& d, int a, int top, int count) -> const VelTables& {
         const auto key = std::make_tuple(&d, a, top, count);
         if (auto it = vel_tables.find(key); it != vel_tables.end()) return it->second;
         VelTables vt;
-        const IxAxis& s = d.vel[a];
         const bool xalong = ((d.x_mask >> a) & 1u) != 0, xdual = d.x_dual != 0;
-        int lo = s.lo[0], hi = s.lo[0] + s.cnt[0];
-        for (int o = 1; o <= top; ++o) {
-            lo = std::min(lo, s.lo[o]);
-            hi = std::max(hi, s.lo[o] + s.cnt[o]);
-        }
-        const int width = hi - lo;
-        std::vector<Scalar> w(static_cast<std::size_t>(count * width), Scalar(0));
-        for (int i = 0; i < count; ++i) {
-            int ord = 0;
-            for (int o = top; o > 0 && ord == 0; --o) {
-                bool ok = true;
-                for (int q = 0; q < s.cnt[o] && ok; ++q) ok = full_index(g, a, i + s.lo[o] + q, xalong, xdual);
-                if (ok) ord = o;
+        auto weights = [&](bool ext) {
+            struct Row {
+                int lo = 0, cnt = 0;
+                Scalar w[ix_vel_pts] = {};
+            };
+            std::vector<Row> rows(static_cast<std::size_t>(count));
+            VelWeights W;
+            int hi = 0;
+            for (int i = 0; i < count; ++i) {
+                Row& r = rows[static_cast<std::size_t>(i)];
+                int q[3] = {0, 0, 0};
+                q[a] = i;
+                velocity_axis(around_face(g, q), d, a, i, ext, top, r.lo, r.cnt, r.w);
+                W.lo = i == 0 ? r.lo : std::min(W.lo, r.lo);
+                hi = i == 0 ? r.lo + r.cnt : std::max(hi, r.lo + r.cnt);
             }
-            for (int q = 0; q < s.cnt[ord]; ++q)
-                w[static_cast<std::size_t>(i * width + s.lo[ord] + q - lo)] = s.w[ord][q];
-        }
+            W.cnt = hi - W.lo;
+            std::vector<Scalar> w(static_cast<std::size_t>(count * W.cnt), Scalar(0));
+            for (int i = 0; i < count; ++i) {
+                const Row& r = rows[static_cast<std::size_t>(i)];
+                for (int q = 0; q < r.cnt; ++q) w[static_cast<std::size_t>(i * W.cnt + r.lo - W.lo + q)] = r.w[q];
+            }
+            static const char* names = "xyz";
+            W.table = p.add_table(a, W.cnt, false, std::move(w),
+                                  std::string("the weights of the velocity samples along ") + names[a] + " at walls" +
+                                      (ext ? " (with exterior values)" : ""));
+            return W;
+        };
+        vt.plain = weights(false);
+        if (g.ax[a].irregular()) vt.ext = weights(true);
         static const char* names = "xyz";
-        vt.plain = p.add_table(a, width, false, std::move(w),
-                               std::string("the weights of the velocity samples along ") + names[a] + " at walls");
-        vt.lo = lo;
         const int xcount = xalong ? g.N[a] : g.N[a] + 1;
         vt.inside = p.add_table(a, 1, false, std::vector<Scalar>(static_cast<std::size_t>(xcount), Scalar(1)),
                                 std::string("the cells of the vector field inside the domain along ") + names[a]);
@@ -9618,7 +9839,6 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         return vel_tables.emplace(key, vt).first->second;
     };
     auto velocity_walls = [&](const IxDir& d, const int* t, int top, int field, int count_of_axis[3]) {
-        const int comp = component_of_slot(xdm_, n, d.x_mask, d.x_slot);
         int rel[3];
         for (int a = 0; a < 3; ++a) rel[a] = t[a] - prep[a];
         auto at = [&](const int* o) { return ir::Offset{o[0], o[1], o[2]}; };
@@ -9633,16 +9853,16 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                 continue;
             }
             vt[a] = &vel_tables_of(d, a, top, count_of_axis[a]);
-            int hi = s.lo[0] + s.cnt[0];
-            for (int o = 1; o <= top; ++o) hi = std::max(hi, s.lo[o] + s.cnt[o]);
-            slo[a] = vt[a]->lo;
-            scnt[a] = hi - vt[a]->lo;
+            slo[a] = vt[a]->plain.lo;
+            scnt[a] = vt[a]->plain.cnt;
         }
         auto weight = [&](int a, int q, bool plain) -> LNum {
             if (a >= n) return LNum(1);
             const IxAxis& s = d.vel[a];
-            if (!plain || g.periodic[a]) return LNum(s.w[top][q]);
-            return LNum::of(p.table(vt[a]->plain, q, rel[a]));
+            if (g.periodic[a]) return LNum(s.w[top][q]);
+            const int table = plain ? vt[a]->plain.table : vt[a]->ext.table;
+            if (table < 0) return LNum(s.w[top][q]);
+            return LNum::of(p.table(table, q, rel[a]));
         };
         LNum up = 0;
         for (int q2 = 0; q2 < scnt[2]; ++q2)
@@ -9652,15 +9872,16 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                     const int o[3] = {rel[0] + slo[0] + q0, rel[1] + slo[1] + q1, rel[2] + slo[2] + q2};
                     LNum w = LNum(d.rep_sign);
                     for (int a = 0; a < n; ++a) w *= weight(a, q[a], true);
-                    up += w / LNum::of(p.read(cmx, d.x_mask, 0, at(o))) * LNum::of(p.read(field, d.x_mask, comp, at(o)));
+                    up += sample(d, field, at(o), false, w);
                 }
         const LNum flag = LNum::of(p.exterior_flag(fs));
         if (flag.is(0)) return up;
         // With exterior values: the configured order, inside and outside parts.
         LNum ue = 0;
         for (int a = 0; a < n; ++a) {
-            slo[a] = d.vel[a].lo[top];
-            scnt[a] = d.vel[a].cnt[top];
+            const bool own = !g.periodic[a] && vt[a]->ext.table >= 0;
+            slo[a] = own ? vt[a]->ext.lo : d.vel[a].lo[top];
+            scnt[a] = own ? vt[a]->ext.cnt : d.vel[a].cnt[top];
         }
         for (int q2 = 0; q2 < scnt[2]; ++q2)
             for (int q1 = 0; q1 < scnt[1]; ++q1)
@@ -9680,10 +9901,13 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                             whole *= LNum(1) - LNum(2) * h;
                         }
                     }
-                    const LNum im = LNum(1) / LNum::of(p.read(cmx, d.x_mask, 0, at(o)));
-                    const LNum cx = w * in * half, ce = w * half * (LNum(1) - in * whole);
-                    ue += cx * im * LNum::of(p.read(field, d.x_mask, comp, at(o))) +
-                          ce * im * LNum::of(p.read_exterior(field, d.x_mask, comp, at(o)));
+                    // Inside: the part of the whole cell; beyond the wall the
+                    // exterior values over their own measure.
+                    LNum ce = w * half * (LNum(1) - in * whole);
+                    if (cmxe >= 0)
+                        ce *= ad::select(in - LNum(0.5), LNum(1),
+                                         LNum::of(p.read(cmx, d.x_mask, 0, at(o))) / LNum::of(p.read(cmxe, d.x_mask, 0, at(o))));
+                    ue += sample(d, field, at(o), false, w * in * half) + sample(d, field, at(o), true, ce);
                 }
         if (flag.is(1)) return ue;
         return ad::select(flag - LNum(0.5), ue, up);
@@ -9694,7 +9918,6 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         if (field < 0) field = fx;
         if (top < 0 || top > g.vel_order) top = g.vel_order;
         if (walls) return velocity_walls(d, t, top, field, target_count);
-        const int comp = component_of_slot(xdm_, n, d.x_mask, d.x_slot);
         int slo[3], scnt[3];
         Scalar wa[3][ix_vel_pts];
         for (int a = 0; a < 3; ++a) {
@@ -9711,54 +9934,85 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                     const int jdx[3] = {t[0] + slo[0] + q0, t[1] + slo[1] + q1, t[2] + slo[2] + q2};
                     const Scalar w = d.rep_sign * wa[0][q0] * wa[1][q1] * wa[2][q2];
                     if (w == Scalar(0)) continue;
-                    const LNum cx = LNum(w) / LNum::of(p.read(cmx, d.x_mask, 0, off(jdx)));
-                    u += cx * LNum::of(p.read(field, d.x_mask, comp, off(jdx)));
+                    u += sample(d, field, off(jdx), false, LNum(w));
                 }
         return u;
     };
 
     // The densities of component c of a field (alpha, or the carrier) in the
-    // pencil of target t along d.
-    // At a wall (density() for forms hosted on the primal complex) a slot
-    // beyond it holds the exterior values of the field `ext_field` (zero
-    // without them) and counts as exterior data; t is then a target of the
-    // representative face prep, so that its slots are classified as those
-    // of every face of its wall class.
-    auto pencil = [&](auto&& read, int c, const IxDir& d, const int* t, int ext_field = -2) {
-        if (ext_field == -2) ext_field = fsrc;
-        IxCellT<LNum> cell;
-        cell.axis = d.b;
-        cell.valid = 0;
-        cell.ext = 0;
-        cell.irregular = 0;
-        const bool along = ((d.a_mask >> d.b) & 1u) != 0;
-        for (int m = g.slot_lo; m <= g.slot_hi; ++m) {
-            int jdx[3] = {t[0], t[1], t[2]};
-            jdx[d.b] += d.left_off + m - ix_left;
-            const LNum inv = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jdx)));
-            if (classify(g, d.b, jdx[d.b], along, false) == IxBeyond) {
-                // The kernels differentiate exterior values only where the form has them (the exterior layout):
-                // the flag keeps a direction's out of the derivative of a form without.
-                cell.v[m] = ext_field >= 0 ? LNum::of(p.exterior_flag(ext_field)) *
-                                                 LNum::of(p.read_exterior(ext_field, d.a_mask, c, off(jdx))) * inv
-                                           : LNum(0);
-                cell.ext |= 1u << m;
-                continue;
+    // pencil of target t along d on the grid gk (the kernel's, or that of a
+    // reference's face values). At walls t is a target of the representative
+    // face prep, whose slots density() lays out as those of every face of
+    // its wall class. The layout can depend on whether the field has
+    // exterior values (dual cells cut by the wall): then both are formed and
+    // the flag picks one (`layout`: the flag of the frozen node's weights
+    // for the densities they are applied to). `only`: these slots of a pencil
+    // beside a target's (beside_density()).
+    struct Pencil {
+        IxCellT<LNum> plain, with; // without and with exterior values
+        bool two = false;          // whether they differ
+        LNum flag;
+        LNum v[ix_slots]; // the densities
+    };
+    auto pencil_on = [&](const IxGrid& gk, const Density& D, int c, const IxDir& d, const int* t,
+                         const LNum* layout = nullptr, const Slots* only = nullptr) {
+        Pencil P;
+        const Slots slots = only ? *only : Slots{gk.slot_lo, gk.slot_hi};
+        if (!walls) {
+            IxCellT<LNum>& cell = P.plain;
+            cell.axis = d.b;
+            for (int m = slots.lo; m <= slots.hi; ++m) {
+                int jdx[3] = {t[0], t[1], t[2]};
+                jdx[d.b] += d.left_off + m - ix_left;
+                const LNum inv = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jdx)));
+                P.v[m] = cell.v[m] = D.in(d.a_mask, c, off(jdx)) * inv;
+                cell.valid |= 1u << m;
+                cell.aidx[m] = 0;
+                cell.physical = cind >= 0;
+                if (cell.physical) cell.ratio[m] = LNum::of(p.read(cind, d.a_mask, c, off(jdx)));
             }
-            cell.v[m] = read(d.a_mask, c, off(jdx)) * inv;
-            cell.valid |= 1u << m;
+            return P;
         }
-        return cell;
+        const IxGrid at = around_face(gk, t);
+        const WallCell W[2] = {wall_cell(at, d, t, false, only), wall_cell(at, d, t, true, only)};
+        auto fill = [&](const WallCell& own, const WallCell& out, bool ext, IxCellT<LNum>& cell) {
+            static_cast<IxCellMeta&>(cell) = own.meta;
+            cell.physical = cind >= 0;
+            for (int m = slots.lo; m <= slots.hi; ++m) {
+                if (own.meta.aidx[m] >= 0) {
+                    const ir::Offset o = off(own.own[m].data());
+                    cell.v[m] = D.in(d.a_mask, c, o) *
+                                (LNum(own.meta.ainv[m]) / LNum::of(p.read(cma, d.a_mask, 0, o)));
+                    if (cell.physical) cell.ratio[m] = LNum::of(p.read(cind, d.a_mask, c, o));
+                }
+                if (!ext) continue;
+                for (const auto& [q, w] : out.out[m]) {
+                    const ir::Offset o = off(q.data());
+                    cell.v[m] += D.ex(d.a_mask, c, o) * (LNum(w) / LNum::of(p.read(cma, d.a_mask, 0, o)));
+                }
+            }
+        };
+        P.flag = layout ? *layout : D.flag;
+        P.two = !P.flag.constant() && !W[0].alike(W[1]);
+        if (P.two) {
+            fill(W[0], W[0], false, P.plain);
+            fill(W[1], W[1], true, P.with);
+            for (int m = 0; m < ix_slots; ++m) P.v[m] = ad::select(P.flag - LNum(0.5), P.with.v[m], P.plain.v[m]);
+        } else {
+            fill(P.flag.is(1) ? W[1] : W[0], W[1], !P.flag.is(0), P.plain);
+            for (int m = 0; m < ix_slots; ++m) P.v[m] = P.plain.v[m];
+        }
+        return P;
+    };
+    auto pencil = [&](const Density& D, int c, const IxDir& d, const int* t, const LNum* layout = nullptr) {
+        return pencil_on(g, D, c, d, t, layout);
     };
     // The weights of recon() for the upwind slot of either sign of u
     // (lam[0]: u >= 0, the left cell upwind; lam[1]: u < 0): the side's rule
     // with the sign switch, the blend of both sides with a smooth one.
-    auto recon_both = [&](const IxCellT<LNum>& cell, const LNum& eps, const LNum& u, LNum (*lam)[ix_slots]) {
+    auto recon_layout = [&](const IxCellT<LNum>& cell, const LNum& eps, const LNum& u, LNum (*lam)[ix_slots]) {
         if (g.kind == ReconCentered) {
-            if (!(g.order >= 4 && recon_centered_high(g, cell, lam[0]))) {
-                for (auto& l : lam[0]) l = 0;
-                lam[0][ix_left] = lam[0][ix_right] = LNum(0.5);
-            }
+            recon_centered(g, cell, lam[0]);
             for (int m = 0; m < ix_slots; ++m) lam[1][m] = lam[0][m];
             return;
         }
@@ -9784,11 +10038,20 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         if (limited(g)) th = LNum::of(p.stop_gradient(th.r));
         for (int m = 0; m < ix_slots; ++m) lam[0][m] = lam[1][m] = th * ll[m] + (LNum(1) - th) * lr[m];
     };
-    auto dot = [](const LNum* lam, const IxCellT<LNum>& cell) {
+    auto recon_both = [&](const Pencil& cell, const LNum& eps, const LNum& u, LNum (*lam)[ix_slots]) {
+        recon_layout(cell.plain, eps, u, lam);
+        if (!cell.two) return;
+        LNum le[2][ix_slots];
+        recon_layout(cell.with, eps, u, le);
+        for (int s = 0; s < 2; ++s)
+            for (int m = 0; m < ix_slots; ++m) lam[s][m] = ad::select(cell.flag - LNum(0.5), le[s][m], lam[s][m]);
+    };
+    auto dot_of = [](const LNum* lam, const LNum* v) {
         LNum s = 0;
-        for (int m = 0; m < ix_slots; ++m) s += lam[m] * cell.v[m];
+        for (int m = 0; m < ix_slots; ++m) s += lam[m] * v[m];
         return s;
     };
+    auto dot = [&](const LNum* lam, const Pencil& cell) { return dot_of(lam, cell.v); };
     const int ups[2] = {ix_left, ix_right};
 
     // A reference state read by the kernel (single pass): its densities and
@@ -9811,28 +10074,36 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     // supplied, or the centered reconstruction of order faces.order of num's
     // densities over den's (the kernel of ReferenceFaces up to the factor
     // that the quotient cancels).
+    IxGrid gf = g;
+    std::vector<RtEntry> face_tables;
+    if (reads_faces && fsup < 0) {
+        const int r = faces.order / 2;
+        gf.kind = ReconCentered;
+        gf.order = faces.order;
+        gf.slot_lo = ix_left - std::max(r - 1, 1);
+        gf.slot_hi = ix_right + std::max(r - 1, 1);
+        gf.cset = CandNone;
+        gf.ao = AoNone;
+        if (gf.irregular) {
+            const IxDir& d0 = groups_.front().dirs[0];
+            face_tables = make_recon_tables(gf, d0.alpha_dual, d0.left_off);
+            gf.rt = face_tables.data();
+        }
+    }
     auto face_at = [&](const IxDir& d, const IxGroup& gr, int c, const int* t) -> LNum {
         if (fsup >= 0) return LNum::of(p.read(fsup, gr.dst_axes, c, off(t)));
-        const int r = faces.order / 2;
-        Scalar w[ix_slots] = {};
-        if (faces.order == 6) {
-            const Scalar w6[6] = {1, -8, 37, 37, -8, 1};
-            for (int q = 0; q < 6; ++q) w[ix_left - 2 + q] = w6[q] / Scalar(60);
-        } else if (faces.order == 4) {
-            const Scalar w4[4] = {-1, 7, 7, -1};
-            for (int q = 0; q < 4; ++q) w[ix_left - 1 + q] = w4[q] / Scalar(12);
-        } else {
-            w[ix_left] = w[ix_right] = Scalar(0.5);
-        }
-        LNum sn = 0, sd = 0;
-        for (int m = ix_left - (r - 1); m <= ix_right + (r - 1); ++m) {
-            int jdx[3] = {t[0], t[1], t[2]};
-            jdx[d.b] += d.left_off + m - ix_left;
-            const LNum inv = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jdx)));
-            sn += LNum(w[m]) * (LNum::of(p.read(ffn, d.a_mask, c, off(jdx))) * inv);
-            sd += LNum(w[m]) * (LNum::of(p.read(ffd, d.a_mask, c, off(jdx))) * inv);
-        }
-        return sn / sd;
+        auto centered = [&](int f) {
+            const Pencil cell = pencil_on(gf, field_density(f), c, d, t);
+            LNum lam[ix_slots];
+            recon_centered(gf, cell.plain, lam);
+            LNum s = dot_of(lam, cell.plain.v);
+            if (cell.two) {
+                recon_centered(gf, cell.with, lam);
+                s = ad::select(cell.flag - LNum(0.5), dot_of(lam, cell.with.v), s);
+            }
+            return s;
+        };
+        return centered(ffn) / centered(ffd);
     };
 
     // The face value at target t along d of component c, upwind for u, and
@@ -9845,11 +10116,11 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     // correction reads.
     auto face_value = [&](const IxDir& d, int c, const int* t, const LNum& u, const LNum& rf, LNum& aup,
                           LNum* fw = nullptr) {
-        const IxCellT<LNum> cell = pencil(dof, c, d, t);
-        const IxCellT<LNum> wc = frozen ? pencil(wdof, c, d, t) : cell;
+        const Pencil cell = pencil(data, c, d, t, frozen ? &weigh.flag : nullptr);
+        const Pencil wc = frozen ? pencil(weigh, c, d, t) : cell;
         LNum ru[2] = {0, 0};
         if (offset_ref) {
-            const IxCellT<LNum> rc = pencil(field_dof(fref), c, d, t);
+            const Pencil rc = pencil(field_density(fref), c, d, t);
             for (int s = 0; s < 2; ++s) ru[s] = rc.v[ups[s]];
         }
         aup = ad::select(u, wc.v[ix_left] + ru[0], wc.v[ix_right] + ru[1]);
@@ -9866,82 +10137,12 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                 if (offset_ref) bound_positive_ref(g.kappa, wc.v, ups[s], ru[s], rf, lam[s], k[s]);
                 else bound_positive(g.kappa, wc.v, ups[s], lam[s]);
             }
-        auto value = [&](const IxCellT<LNum>& x) {
+        auto value = [&](const Pencil& x) {
             if (g.kind == ReconCentered || (g.upwind_switch != UpwindSign && !bounded)) return dot(lam[0], x) + k[0];
             return ad::select(u, dot(lam[0], x) + k[0], dot(lam[1], x) + k[1]);
         };
         if (fw) *fw = value(wc);
         return value(cell);
-    };
-
-    // The carrier's densities in the pencil of target t (carrier_density()): those of its form, or 1 in every
-    // cell for the volume form, whose exterior slots count where alpha (cell) has a nonzero exterior value.
-    auto exterior_unit = [](const LNum& v) { return ad::select(-ad::abs(v), LNum(0), LNum(1)); };
-    auto unit_pencil = [&](const IxCellT<LNum>& cell) {
-        IxCellT<LNum> rc;
-        static_cast<IxCellMeta&>(rc) = cell;
-        for (int m = g.slot_lo; m <= g.slot_hi; ++m)
-            rc.v[m] = (cell.ext >> m) & 1u ? exterior_unit(cell.v[m]) : LNum(1);
-        return rc;
-    };
-    // The neighbours off the pencil of target t that bound the ratios of the cells at ix_left (cells[0]) and
-    // ix_right (cells[1]): their ratios and carrier densities (near_pencils()). Along a wall axis other than b
-    // a table says whether a cell lies in the domain: beyond it the exterior values are read.
-    struct NearCells {
-        std::vector<std::pair<LNum, LNum>> cells[2];
-    };
-    std::map<int, int> inside_tables;
-    auto inside_table = [&](int a, bool along) {
-        if (auto it = inside_tables.find(a); it != inside_tables.end()) return it->second;
-        static const char* names = "xyz";
-        const int cnt = along ? g.N[a] : g.N[a] + 1;
-        const int t = p.add_table(a, 1, false, std::vector<Scalar>(static_cast<std::size_t>(cnt), Scalar(1)),
-                                  std::string("the cells of the form inside the domain along ") + names[a]);
-        inside_tables.emplace(a, t);
-        return t;
-    };
-    auto near_lowered = [&](const DofRead& read, int fcarrier, int c, const IxDir& d, const int* t) {
-        NearCells N;
-        const int reach = near_reach(g);
-        for (int row = 0; row < near_rows(g); ++row) {
-            int o[3];
-            near_offset(g, d.b, row, o);
-            for (int m = ix_left - reach; m <= ix_right + reach; ++m) {
-                int jdx[3] = {t[0] + o[0], t[1] + o[1], t[2] + o[2]};
-                jdx[d.b] += d.left_off + m - ix_left;
-                const LNum inv = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jdx)));
-                auto density_of = [&](int field, int comp) {
-                    return LNum::of(p.read(field, d.a_mask, comp, off(jdx))) * inv;
-                };
-                LNum v = read(d.a_mask, c, off(jdx)) * inv, rc = 1, sref = 0;
-                if (fcarrier >= 0) rc = density_of(fcarrier, 0);
-                if (walls) {
-                    // The volume form only (lower_terms() refuses stored carriers at walls).
-                    const LNum e = LNum::of(p.exterior_flag(fsrc)) *
-                                   LNum::of(p.read_exterior(fsrc, d.a_mask, c, off(jdx))) * inv;
-                    if (classify(g, d.b, jdx[d.b], ((d.a_mask >> d.b) & 1u) != 0, false) == IxBeyond) {
-                        v = e;
-                        rc = exterior_unit(e);
-                    } else {
-                        for (int a = 0; a < n; ++a) {
-                            if (a == d.b || g.periodic[a] || o[a] == 0) continue;
-                            const int tab = inside_table(a, ((d.a_mask >> a) & 1u) != 0);
-                            const LNum in_a = LNum::of(p.table(tab, 0, jdx[a] - prep[a])) - LNum(0.5);
-                            v = ad::select(in_a, v, e);
-                            rc = ad::select(in_a, rc, exterior_unit(e));
-                        }
-                    }
-                }
-                if (ratio_ref) {
-                    const LNum qc = density_of(frcar, 0);
-                    sref = ad::select(-qc, LNum(0), density_of(fref, 0) / qc);
-                }
-                const LNum r = ad::select(-rc, LNum(0), v / rc + sref);
-                for (int s = 0; s < 2; ++s)
-                    if (std::abs(m - ix_left - s) <= reach) N.cells[s].emplace_back(r, rc);
-            }
-        }
-        return N;
     };
 
     // MixingRatio (mixing_ratio_cells() without a reference): per target the
@@ -9957,7 +10158,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     if (mix && !g.car_unit)
         fcar = in.carrier >= 0
                    ? b.input(in.carrier)
-                   : p.add_coefficient(carrier_->global_vec(), adm_, false, "the carrier of the mixing ratio");
+                   : held(carrier_, "the carrier of the mixing ratio");
     // The carrier's epsilon along b (cscale: the domain mean of its squared differences).
     std::map<int, LNum> ceps_of;
     auto carrier_epsilon = [&](int bb) -> LNum {
@@ -9979,10 +10180,12 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                     ++q[bb];
                     const ir::Ref rp = p.read(fcar, d.a_mask, 0), rq = p.read(fcar, d.a_mask, 0, roff(q));
                     const LNum mp = LNum::of(p.read(cma, d.a_mask, 0)), mq = LNum::of(p.read(cma, d.a_mask, 0, roff(q)));
-                    const LNum dr = LNum::of(rq) / mq - LNum::of(rp) / mp;
-                    red.terms.push_back(ir::Statement{fcar, d.a_mask, 0, {}, (dr * dr).r});
+                    const LNum ip = cind >= 0 ? LNum::of(p.read(cind, d.a_mask, 0)) : LNum(1),
+                               iq = cind >= 0 ? LNum::of(p.read(cind, d.a_mask, 0, roff(q))) : LNum(1);
+                    const LNum dr = LNum::of(rq) * iq / mq - LNum::of(rp) * ip / mp;
                     Real cells = 1;
-                    for (int a = 0; a < n; ++a) cells *= Real(g.N[a]);
+                    const LNum term = full_pairs(d, dr * dr, cells);
+                    red.terms.push_back(ir::Statement{fcar, d.a_mask, 0, {}, term.r});
                     cnt += cells;
                 }
             b.reduce(std::move(red));
@@ -9992,16 +10195,64 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         ceps_of.emplace(bb, e);
         return e;
     };
+    // The volume form as the carrier in the slots of alpha's pencil (unit_density()): 1 in the cells of the
+    // domain, an exterior slot counts where alpha has a nonzero exterior value.
+    auto unit_pencil = [&](const Pencil& cell) {
+        Pencil rc = cell;
+        auto unit = [](IxCellT<LNum>& at) {
+            for (int m = 0; m < ix_slots; ++m)
+                at.v[m] = (at.valid >> m) & 1u ? LNum(1)
+                          : (at.ext >> m) & 1u ? ad::select(-ad::abs(at.v[m]), LNum(0), LNum(1))
+                                               : LNum(0);
+        };
+        unit(rc.plain);
+        if (rc.two) unit(rc.with);
+        for (int m = 0; m < ix_slots; ++m)
+            rc.v[m] = rc.two ? ad::select(rc.flag - LNum(0.5), rc.with.v[m], rc.plain.v[m]) : rc.plain.v[m];
+        return rc;
+    };
+    // The neighbours off the pencil of target t that bound the ratios of the cells at ix_left (cells[0]) and
+    // ix_right (cells[1]): their ratios and carrier densities (near_pencils()).
+    struct NearCells {
+        std::vector<std::pair<LNum, LNum>> cells[2];
+    };
+    const Slots beside{ix_left - near_reach(g), ix_right + near_reach(g)};
+    auto near_lowered = [&](int c, const IxDir& d, const int* t) {
+        NearCells N;
+        for (int row = 0; row < near_rows(g); ++row) {
+            int o[3];
+            near_offset(g, d.b, row, o);
+            const int q[3] = {t[0] + o[0], t[1] + o[1], t[2] + o[2]};
+            const Pencil cell = pencil_on(g, weigh, c, d, q, nullptr, &beside);
+            const Pencil rc =
+                g.car_unit ? unit_pencil(cell) : pencil_on(g, field_density(fcar), 0, d, q, nullptr, &beside);
+            LNum sref[ix_slots];
+            if (ratio_ref) {
+                const Pencil qa = pencil_on(g, field_density(fref), 0, d, q, nullptr, &beside),
+                             qc = pencil_on(g, field_density(frcar), 0, d, q, nullptr, &beside);
+                for (int m = beside.lo; m <= beside.hi; ++m)
+                    sref[m] = ad::select(-qc.v[m], LNum(0), qa.v[m] / qc.v[m]);
+            }
+            for (int m = beside.lo; m <= beside.hi; ++m) {
+                const LNum r = ad::select(-rc.v[m], LNum(0), cell.v[m] / rc.v[m] + sref[m]);
+                for (int s = 0; s < 2; ++s)
+                    if (std::abs(m - ix_left - s) <= near_reach(g)) N.cells[s].emplace_back(r, rc.v[m]);
+            }
+        }
+        return N;
+    };
     // ratio_interval() of the sign-upwind slot up over the pencil cells of
     // alpha (cell) and the carrier (rc) and the neighbours off the pencil (near), with the reference's ratios
     // sref.
-    auto ratio_interval_lowered = [&](const IxCellT<LNum>& cell, const IxCellT<LNum>& rc, const NearCells& near,
-                                      int up, const LNum* sref, LNum& lo, LNum& hi) {
+    auto ratio_interval_of = [&](const Pencil& cell, const Pencil& rc, const IxCellMeta& layout, const NearCells& near,
+                                 int up, const LNum* sref, LNum& lo, LNum& hi) {
         const int dn = up == ix_left ? ix_right : ix_left;
         // Whether slot m holds a positive carrier: f(yes) where it does.
+        const unsigned usable = layout.valid | layout.ext;
         auto when = [&](int m, const LNum& yes, const LNum& no) {
             if (m < g.slot_lo || m > g.slot_hi) return no;
             if (m == up) return yes;
+            if (!((usable >> m) & 1u)) return no;
             return ad::select(-rc.v[m], no, yes);
         };
         LNum sc[ix_slots];
@@ -10046,18 +10297,27 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         lo = ad::min(l, su);
         hi = ad::max(h, su);
     };
+    auto ratio_interval_lowered = [&](const Pencil& cell, const Pencil& rc, const NearCells& near, int up,
+                                      const LNum* sref, LNum& lo, LNum& hi) {
+        ratio_interval_of(cell, rc, rc.plain, near, up, sref, lo, hi);
+        if (!rc.two || (rc.plain.valid | rc.plain.ext) == (rc.with.valid | rc.with.ext)) return;
+        LNum le, he;
+        ratio_interval_of(cell, rc, rc.with, near, up, sref, le, he);
+        lo = ad::select(rc.flag - LNum(0.5), le, lo);
+        hi = ad::select(rc.flag - LNum(0.5), he, hi);
+    };
     // The frozen node computes the weights, the ratio interval and the face ratio the clips read from omega
     // (cell), and applies the weights mu to beta (dcell).
     auto mixing_face = [&](const IxDir& d, int c, const int* t, const LNum& u, const LNum& sf) {
-        const IxCellT<LNum> cell = pencil(wdof, c, d, t);
-        const IxCellT<LNum> rc = g.car_unit ? unit_pencil(cell) : pencil(field_dof(fcar), 0, d, t);
-        const NearCells near = near_lowered(wdof, fcar, c, d, t);
-        const IxCellT<LNum> dcell = frozen ? pencil(dof, c, d, t) : cell;
+        const Pencil cell = pencil(weigh, c, d, t);
+        const Pencil rc = g.car_unit ? unit_pencil(cell) : pencil(field_density(fcar), 0, d, t);
+        const NearCells near = near_lowered(c, d, t);
+        const Pencil dcell = frozen ? pencil(data, c, d, t, &weigh.flag) : cell;
         // A ratio reference: its ratios sigma_ref (zero where its carrier is
         // not positive) and its face ratio sf.
         LNum sref[ix_slots];
         if (ratio_ref) {
-            const IxCellT<LNum> qa = pencil(field_dof(fref), 0, d, t), qc = pencil(field_dof(frcar), 0, d, t);
+            const Pencil qa = pencil(field_density(fref), 0, d, t), qc = pencil(field_density(frcar), 0, d, t);
             for (int m = g.slot_lo; m <= g.slot_hi; ++m) sref[m] = ad::select(-qc.v[m], LNum(0), qa.v[m] / qc.v[m]);
         }
         const LNum eps = reads_eps ? epsilon(d.b, c) : LNum(0);
@@ -10690,13 +10950,13 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             };
             const LNum amp = g.car_unit ? zero : ad::select(us0, amp_of(true), amp_of(false));
             // The ratio interval of the sign-upwind slot over the pencil cells.
-            const IxCellT<LNum> acell = pencil(wdof, c, d, origin);
-            const IxCellT<LNum> rcell = g.car_unit ? unit_pencil(acell) : pencil(field_dof(fcar), 0, d, origin);
-            const NearCells near = near_lowered(wdof, fcar, c, d, origin);
+            const Pencil acell = pencil(weigh, c, d, origin);
+            const Pencil rcell = g.car_unit ? unit_pencil(acell) : pencil(field_density(fcar), 0, d, origin);
+            const NearCells near = near_lowered(c, d, origin);
             LNum sref[ix_slots];
             if (ratio_ref) {
-                const IxCellT<LNum> qa = pencil(field_dof(fref), 0, d, origin),
-                                    qc = pencil(field_dof(frcar), 0, d, origin);
+                const Pencil qa = pencil(field_density(fref), 0, d, origin),
+                             qc = pencil(field_density(frcar), 0, d, origin);
                 for (int m = g.slot_lo; m <= g.slot_hi; ++m)
                     sref[m] = ad::select(-qc.v[m], LNum(0), qa.v[m] / qc.v[m]);
             }
@@ -10800,40 +11060,100 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     };
 
     // ---- Walls. What the kernel does at a face of direction d depends on
-    // where the face lies along each wall axis a only through a few facts:
-    // along b which slots of its pencils lie beyond the wall, along the
-    // other axes whether the product correction (of fourth or sixth order)
-    // applies there (plan_layout()). The faces along a fall into classes of
-    // equal facts (class 0 that of the faces away from the walls); the
-    // statement of a face is a chain of selects on a table of its class
-    // along each wall axis, each branch built at a representative face of
-    // its classes (prep). The velocity samples read their own tables
-    // (velocity_walls()), so that the classes do not depend on them.
+    // where the face lies along each wall axis only through a few facts:
+    // how density() lays out the pencils of its targets, and which product
+    // corrections plan_layout() applies there. The faces along an axis fall
+    // into classes of equal facts whatever their place along the other axes
+    // (class 0 that of the faces away from the walls); the statement of a
+    // face is a chain of selects on a table of its class along each wall
+    // axis, each branch built at a representative face of its classes
+    // (prep). The velocity samples read their own tables (velocity_walls()),
+    // so that the classes do not depend on them.
     struct WallAxis {
         int axis = 0;
         int table = -1;
         std::vector<int> rep; // a face of each class
     };
+    // The facts of the face q, as numbers: offsets from it, factors and tables.
+    auto face_facts = [&](const IxGroup& gr, const IxDir& d, const int* q, std::vector<Real>& v) {
+        const IxGrid at = around_face(g, q);
+        IxPlan P;
+        IxTerms T;
+        bool split = false;
+        plan_layout(at, gr, q, P, T, split);
+        v.push_back(P.n);
+        v.push_back(P.nu);
+        v.push_back(T.nt);
+        for (int t = 0; t < T.nt; ++t) v.push_back(T.c[t]);
+        auto pencil_facts = [&](const IxGrid& gk, const int* t, const Slots* only) {
+            const IxGrid ae = around_face(gk, t);
+            for (int a = 0; a < 3; ++a) v.push_back(t[a] - q[a]);
+            for (int x = 0; x < 2; ++x) {
+                const WallCell W = wall_cell(ae, d, t, x == 1, only);
+                v.push_back(W.meta.valid);
+                v.push_back(W.meta.ext);
+                v.push_back(W.meta.irregular ? W.meta.tab : -2);
+                for (int m = 0; m < ix_slots; ++m) {
+                    v.push_back(W.meta.ainv[m]);
+                    for (int a = 0; a < 3 && W.meta.aidx[m] >= 0; ++a)
+                        v.push_back(W.own[m][static_cast<std::size_t>(a)] - q[a]);
+                    v.push_back(static_cast<Real>(W.out[m].size()));
+                    for (const auto& [o, w] : W.out[m]) {
+                        for (int a = 0; a < 3; ++a) v.push_back(o[static_cast<std::size_t>(a)] - q[a]);
+                        v.push_back(w);
+                    }
+                }
+            }
+        };
+        for (int r = 0; r < P.n; ++r) {
+            pencil_facts(g, P.q[r], nullptr);
+            if (reads_faces && fsup < 0) pencil_facts(gf, P.q[r], nullptr);
+            for (int row = 0; mix && row < near_rows(g); ++row) {
+                int o[3];
+                near_offset(g, d.b, row, o);
+                const int t[3] = {P.q[r][0] + o[0], P.q[r][1] + o[1], P.q[r][2] + o[2]};
+                pencil_facts(g, t, &beside);
+            }
+        }
+    };
+    // The faces along a whose facts can differ from those in the middle:
+    // those within `reach` of a wall, and the middle one.
+    auto near_walls = [&](int a, int reach) {
+        const int cnt = target_count[a];
+        std::vector<int> out;
+        for (int i = 0; i < cnt; ++i)
+            if (i < reach || i >= cnt - reach || i == cnt / 2) out.push_back(i);
+        return out;
+    };
     auto wall_axes = [&](const IxGroup& gr, const IxDir& d) {
         std::vector<WallAxis> out;
-        const bool aalong = ((d.a_mask >> d.b) & 1u) != 0;
         for (int a = 0; a < n; ++a) {
             if (g.periodic[a]) continue;
             const int cnt = target_count[a];
-            std::vector<std::vector<int>> sig(static_cast<std::size_t>(cnt));
-            for (int i = 0; i < cnt; ++i) {
-                std::vector<int>& v = sig[static_cast<std::size_t>(i)];
-                if (a == d.b)
-                    for (int m = g.slot_lo; m <= g.slot_hi; ++m)
-                        v.push_back(classify(g, a, i + d.left_off + m - ix_left, aalong, false));
-                int pp[3] = {0, 0, 0};
-                pp[a] = i;
-                v.push_back(product_axis(g, gr, pp, a) ? 1 : 0);
-                v.push_back(product6_axis(g, gr, pp, a) ? 1 : 0);
+            std::vector<std::vector<Real>> sig(static_cast<std::size_t>(cnt));
+            // The places along the other wall axes that change what a face's place along a decides.
+            std::vector<std::array<int, 3>> others{{0, 0, 0}};
+            for (int e = 0; e < n; ++e) {
+                if (e == a || g.periodic[e]) continue;
+                std::vector<std::array<int, 3>> more;
+                for (const auto& q : others)
+                    for (int i : near_walls(e, e == d.b ? 5 : mix && near_rows(g) > 0 ? 3 : 2)) {
+                        more.push_back(q);
+                        more.back()[static_cast<std::size_t>(e)] = i;
+                    }
+                others = std::move(more);
             }
+            const std::vector<int> mine = near_walls(a, a == d.b || g.ax[a].irregular() ? 8 : 4);
+            for (int i : mine)
+                for (auto q : others) {
+                    q[static_cast<std::size_t>(a)] = i;
+                    face_facts(gr, d, q.data(), sig[static_cast<std::size_t>(i)]);
+                }
+            for (int i = 0; i < cnt; ++i)
+                if (sig[static_cast<std::size_t>(i)].empty()) sig[static_cast<std::size_t>(i)] = sig[static_cast<std::size_t>(cnt / 2)];
             WallAxis W;
             W.axis = a;
-            std::vector<std::vector<int>> classes{sig[static_cast<std::size_t>(cnt / 2)]};
+            std::vector<std::vector<Real>> classes{sig[static_cast<std::size_t>(cnt / 2)]};
             W.rep.push_back(cnt / 2);
             std::vector<Scalar> id(static_cast<std::size_t>(cnt), Scalar(0));
             for (int i = 0; i < cnt; ++i) {
@@ -10974,10 +11294,14 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                 const LNum tm = LNum::of(p.read(cmt, gr.dst_axes, 0));
                 return LNum(d.sign) * tm * val;
                 };
+                // A pass scaled by the reference's face values (FaceScaledOp): one direction per group.
+                if (scaled) {
+                    acc += at_walls(gr, d, [&] { return flux() * face_at(d, gr, c, prep); });
+                    continue;
+                }
                 acc += at_walls(gr, d, flux);
             }
-            // A pass scaled by the reference's face values (FaceScaledOp): one direction per group.
-            if (scaled) acc *= face_at(gr.dirs[0], gr, c, origin);
+            if (scaled && g.block) acc *= face_at(gr.dirs[0], gr, c, origin);
             terms.push_back(acc.r);
         }
     }

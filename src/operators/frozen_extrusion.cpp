@@ -40,7 +40,7 @@ bool lower_frozen_part(const InteriorKernel& k, FrozenExtrusionPart part, ir::No
     L.passes.push_back(IxLowerPass{&k, {}, false});
     L.inputs = IxLowerInputs{0, 2, 1, 3, carrier ? 4 : -1};
     if (part == FrozenExtrusionPart::Value) return InteriorKernel::lower_passes(b, L, why);
-    if (k.weighted_blocks()) return false;
+    if (k.weighted_blocks() || !k.periodic()) return false;
     ir::Program& p = b.program();
     const int x = b.output(), y = b.input(3);
     // TransposeInVelocity: inputs (s, omega, beta, y), the vector field w in the output's place;

@@ -23,6 +23,7 @@
 // make_plan()).
 #pragma once
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <string>
@@ -789,6 +790,11 @@ private:
     std::vector<IxGroup> groups_;
     DM xdm_, adm_, tdm_;
     Vec mx_, ma_, mt_;
+    // The entries (J^{-1})_{bc} of IxGrid::jinv (or jinve with `exterior`) as a ghosted local vector on the grid of
+    // X, the row b at the component c of X: the coefficients that the statements read.
+    Vec inverse_jacobian(int b, bool exterior) const;
+    mutable std::array<std::shared_ptr<_p_Vec>, 6> jinv_axes_;
+    DM mxdm_ = nullptr, madm_ = nullptr; // the grids of mx_ and ma_
     std::shared_ptr<_p_Vec> jinv_; // the tables of IxGrid::jinv and jinve, or of mxe, or null
     std::shared_ptr<_p_Vec> owned_mx_; // mx_ when the kernel made it (fluxes on mapped geometries)
     std::shared_ptr<_p_Vec> ind_;      // the table of IxGrid::ind (local layout of alpha), or null
@@ -816,6 +822,12 @@ public:
     // Sets the table of IxGrid::ind (IndicatorSpace::Physical), a local
     // vector of alpha's DM.
     void set_indicator_table(std::shared_ptr<_p_Vec> table);
+    // The grids whose ghosted local layouts the measures have.
+    void set_measure_grids(DM mx, DM ma)
+    {
+        mxdm_ = mx;
+        madm_ = ma;
+    }
     // True if the indicators read physical densities.
     [[nodiscard]] bool physical_indicators() const noexcept { return grid_.ind_phys != 0; }
     // Sets the reference state the limiter reads (before first use; pencils only).

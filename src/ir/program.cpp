@@ -252,13 +252,13 @@ int Program::add_temporary(const SpacePtr& space, std::string what, int group)
     return f;
 }
 
-int Program::add_held_form(std::shared_ptr<const Form> form, std::string what)
+int Program::add_held_form(std::shared_ptr<const Form> form, std::string what, bool fixed)
 {
     for (std::size_t i = 0; i < fields_.size(); ++i)
         if (fields_[i].role == Role::Parameter && fields_[i].node == -1 && fields_[i].form == form.get())
             return static_cast<int>(i);
     const int f = add_form_field(Role::Parameter, form->space_ptr(), -1, -1, std::move(what));
-    set_parameter_form(f, form.get(), true);
+    set_parameter_form(f, form.get(), fixed);
     hold(std::move(form));
     return f;
 }

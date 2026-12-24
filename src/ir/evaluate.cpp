@@ -121,6 +121,12 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
     std::map<Ref, std::vector<Scalar>> call_values;
     // The run-time scalars, those of reductions written as their steps compute them.
     std::vector<Scalar> scalars = p.scalars();
+    // The exterior flags of the forms the lowerings hold (those of the inputs below).
+    for (const auto& [i, f] : p.exterior_flags()) {
+        const Field& fd = fields[static_cast<std::size_t>(f)];
+        if (fd.role == Role::Parameter && fd.node == -1 && fd.form)
+            scalars[static_cast<std::size_t>(i)] = fd.form->has_exterior_values() ? Scalar(1) : Scalar(0);
+    }
     for (const auto& s : p.steps()) {
         std::vector<const Form*> in;
         for (int f : s.inputs) in.push_back(form[static_cast<std::size_t>(f)]);

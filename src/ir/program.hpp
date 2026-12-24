@@ -425,8 +425,10 @@ public:
     // A form a node's lowering holds (a Parameter field with node -1, fixed):
     // its values, natural boundary data and exterior values read like those
     // of a parameter of the graph (natural data the lowering computed once,
-    // with_natural_values()). The program keeps the form alive.
-    int add_held_form(std::shared_ptr<const Form> form, std::string what);
+    // with_natural_values()). The program keeps the form alive. With `fixed`
+    // false its exterior values may come and go between evaluations: the
+    // lowering reads them and their flag (exterior_flag()).
+    int add_held_form(std::shared_ptr<const Form> form, std::string what, bool fixed = true);
     // A coefficient field: `v` (a global or ghosted local vector on `dm`),
     // one per vector: the same vector gives the same field.
     int add_coefficient(Vec v, DM dm, bool local, std::string what);
