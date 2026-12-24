@@ -617,10 +617,9 @@ public:
                                  IxWeights weights = {}) const;
     void apply_transpose_in_vector(const Form& alpha, const Form& y, Form& x, const Form* Xdir = nullptr) const;
 
-    // The derivatives of the frozen application with a limiter (a mixing ratio whose carrier is the form rho, in
-    // place of the kernel's carrier, or null when it is the volume form; a face bound,
-    // on block stencils, rho null),
-    // without a reference state; pencils take the fourth-order product correction at most. With
+    // The derivatives of the frozen application with a limiter: a mixing ratio whose carrier is the form rho, in
+    // place of the kernel's carrier, or null when it is the volume form; or a face bound, rho null. Without a
+    // reference state. With
     // E(s, omega, rho; w, beta) = apply_frozen(w, &omega, beta, ., false, {}, &s), the carrier being rho, the
     // scalar
     //   Psi(y, w, beta; s, omega, rho) = <y, E(s, omega, rho; w, beta)>
