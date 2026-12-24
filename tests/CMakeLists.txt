@@ -147,6 +147,13 @@ add_mpi_gtest_suites(declib_tests PREFIX declib_tests RANKS 1 2 4 PREFLAGS ${_de
                                  "DECLIB_KERNEL_FLAGS=${DECLIB_TEST_KERNEL_FLAGS}" LABELS unit
                      SHARDS Contract=8 FrozenExtrusion=3 ${_declib_rank_order})
 
+# Operators are written as statements that run generated kernels: no source loops over field entries
+# by hand outside the allowlist cmake/host-loop-allowlist.txt, which states a reason for each file.
+add_test(NAME no-host-loops
+         COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+                 -P ${PROJECT_SOURCE_DIR}/cmake/check_host_loops.cmake)
+set_tests_properties(no-host-loops PROPERTIES LABELS lint)
+
 # find_package(DecLib) from a separate project, against an install prefix and
 # against this build tree. Each builds and runs examples/quickstart.cpp.
 foreach(mode install build)
