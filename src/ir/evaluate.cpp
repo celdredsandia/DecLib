@@ -392,7 +392,7 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
         }
         for (std::size_t sk = 0; sk < s.statements.size(); ++sk) {
             const Statement& st = s.statements[sk];
-            const Ref root = s.stored && st.region.kind == Region::Kind::Owned && sk < s.local_values.size() &&
+            const Ref root = s.stored && sk < s.local_values.size() &&
                                      s.local_values[sk] >= 0
                                  ? s.local_values[sk]
                                  : st.value;

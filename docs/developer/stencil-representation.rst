@@ -181,10 +181,11 @@ What is lowered
   kinetic energy as :math:`\tfrac12 \mathrm{Phi}(s\,u\,\star u)` with
   the star's rows inlined at each edge, the mass flux as
   :math:`h_e \star u` with the edge depth :math:`h_e` as the rows of
-  :math:`\mathrm{Phi}^T (h / |c|)` (a diagonal star; other stars need the
-  star's transpose and stay opaque). The schemes that sum energies of
-  mapped velocities (``Hollingsworth``, ``Custom``) and W's slot columns on
-  open faces (natural data) stay opaque.
+  :math:`\mathrm{Phi}^T (h / |c|)`. Both are graphs of the star and nodes
+  for Phi's rows, inlined by ``ir::lower_subgraph``; the schemes that sum
+  energies of mapped velocities (``Hollingsworth``, ``Custom``) are sums of
+  such graphs. W's slot columns on open faces are rows that read the
+  natural data of the flux.
 - :cpp:class:`declib::TriskQ` (and ``TriskQ::node()``, with the velocity as
   an input) and :cpp:class:`declib::MassFluxRatio` (and
   ``MassFluxRatio::node()``, both parts), on the same grids. Q's
@@ -202,10 +203,13 @@ What is lowered
   side, the side chosen by the incidence and the sign of the flux. The
   pencil and line rows come from the operators' own index lists
   (``MatrixStencil::create_local``: columns already in the ghosted local
-  layout). The ``LoopMean`` wall rule (a mean over a wall loop) and Q's
-  slot columns on open faces stay opaque, and so do the closure nodes of
+  layout; a column beyond a wall reads natural data). The ``LoopMean`` wall
+  rule is one reduction per wall loop, the mean of the edge values along
+  it, and Q's slot columns on open faces read the natural data of the flux.
+  Q runs as two nodes, the edge values and the flux with those edge values
+  (`Operators run by their statements`_). The closure nodes of
   :cpp:class:`declib::TriskWallClosure` and
-  :cpp:class:`declib::TriskOpenBoundary` (each wall site writes the data
+  :cpp:class:`declib::TriskOpenBoundary` stay opaque (each wall site writes the data
   of one outside cell from a few reads; lowered they would be statements
   on the outside cells).
 - :cpp:class:`declib::DensityWeightedVelocity` with the face density of
@@ -345,8 +349,10 @@ scalar::
 A generated program gets a reduce kernel per such step
 (``declib_reduce_<step>``, a Kokkos parallel reduction per term), run before
 the step's kernel or its group's, and an ``MPI_Allreduce``; a step with
-reductions starts a group, and a program with reductions has no generated
-assembly (a scaled value is not a fixed stencil of the argument).
+reductions starts a group. A program has a generated matrix in an argument
+only if no reduction depends on that argument (a value scaled by a
+reduction of it is not a fixed stencil); the other reductions are numbers
+to the matrix, reduced again at every fill (`Generated assembly`_).
 
 The derivatives follow the reductions. The tangent of a sum is the sum of
 the tangents of its terms, a new reduction that the tangent statements read
@@ -814,8 +820,21 @@ adjoint. The matrices follow the fixed argument, so a generated kernel fills
 them. ``detail::with_fixed_argument()`` makes the partial applications
 (``fix_left()``, ``fix_right()``) from the three.
 
-The exterior derivatives, the diagonal and high-order Hodge stars and the cup
-products (``Wedge``, ``AdjointCup``, ``WhitneyCup``) work this way. What stays around the statements is what they cannot say: the
+An operator with more inputs, or with an intermediate value, is a small graph
+of ``detail::StatementNode`` (``src/operators/statement_node.hpp``): a node
+given by its input spaces, its range and a function that writes its
+statements. Its values, tangents, adjoints and matrices are those of
+``detail::OwnStatements``, and ``detail::graph_argument()`` turns the
+derivative of the graph in one input at given values of the others into the
+linear operator that ``fix_left()``, ``fix_right()`` and ``linearization()``
+return. ``TriskQ`` is the edge values followed by the flux with them, so that
+the reconstruction runs once per edge and the kernels buffer it; the kinetic
+energy and the mass flux are graphs of the Hodge star and Phi's rows. The
+operator's own ``lower()`` is ``ir::lower_subgraph()`` of the same graph.
+
+The exterior derivatives, the diagonal and high-order Hodge stars, the cup
+products (``Wedge``, ``AdjointCup``, ``WhitneyCup``) and the TRiSK operators
+work this way. What stays around the statements is what they cannot say: the
 argument checks, ``is_diagonal()``, the flags for boundary data, the
 inverses. The high-order stars are tensor products, and their statements
 hold the sums over the first axes in temporaries (``Step::locals``), which the
@@ -1212,7 +1231,12 @@ which the launch reads once into constants of the loop. The box is found at laun
 come from the offsets the body read, ``Body::wall_distance()``), so one
 kernel still serves every grid and rank. Statements that read guards of
 ownership (the adjoint's exterior parts) keep their conditions in the
-interior body. The WENO5-Z interior product with walls on both axes went
+interior body. In a loop nest with rolling buffers each buffer has its own
+interior box, found the same way, and so has each statement that reads
+them (``interior_box()``, ``write_interior_bounds()``); a buffer is also
+filled on points beside those of the rank, so its box stops where its loads
+would leave the ghost layers. Bodies of more than 200 kB of code are not
+doubled, because they would take minutes to compile. The WENO5-Z interior product with walls on both axes went
 from 1.9 to 1.15 times its periodic time (``results-step6d.txt`` in
 ``tools/studies/stencil-dsl``).
 
@@ -1454,6 +1478,12 @@ from the statements instead (``ir::GeneratedJacobian`` in
    general refill, and so does one whose nonzero state changed since it was
    built: a sum adds the entries of its second term into the first term's
    matrix).
+
+Reductions that do not depend on the argument (the weights of a frozen WENO
+scheme scaled by the domain's mean, the mean of the potential vorticity
+over a wall loop) move to a first step of the matrix program, which every
+fill reduces before its kernel runs. A block whose statements reduce the
+argument itself has no fill kernel.
 
 Built without kernels (``GeneratedJacobian::build(..., kernels = false)``),
 a block has the same rows and entries, and ``ir::evaluate`` computes them:

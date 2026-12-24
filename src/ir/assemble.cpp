@@ -74,6 +74,55 @@ PetscInt owned_size(DM dm)
     return n;
 }
 
+// The argument and parameter fields that the expressions under `roots` read,
+// in values or in exterior flags (the evaluator opens the coefficients and
+// the held forms itself).
+std::vector<int> inputs_of(const Program& p, const std::vector<Ref>& roots)
+{
+    std::set<int> inputs;
+    std::set<Ref> seen;
+    std::function<void(Ref)> walk = [&](Ref x) {
+        if (!seen.insert(x).second) return;
+        const Node& n = p.node(x);
+        int f = -1;
+        if (n.op == Op::Read) f = p.accesses()[static_cast<std::size_t>(n.index)].field;
+        if (n.op == Op::Scalar)
+            for (const auto& [i, g] : p.exterior_flags())
+                if (i == n.index) f = g;
+        if (f >= 0 && (p.field(f).role == Role::Argument || (p.field(f).role == Role::Parameter && p.field(f).node >= 0)))
+            inputs.insert(f);
+        for (Ref c : operands(n))
+            if (c >= 0) walk(c);
+    };
+    for (Ref r : roots) walk(r);
+    return {inputs.begin(), inputs.end()};
+}
+
+// Whether the matrix with respect to xf can hold the reductions fixed: none
+// reads xf, or a value that a step computes (which may depend on it). Such
+// reductions are scalars that a step of their own computes before the fill.
+bool independent_of(const Program& p, const std::vector<Reduction>& reductions, int xf)
+{
+    std::set<Ref> seen;
+    std::function<bool(Ref)> free = [&](Ref x) {
+        if (!seen.insert(x).second) return true;
+        const Node& n = p.node(x);
+        if (n.op == Op::Read) {
+            const int f = p.accesses()[static_cast<std::size_t>(n.index)].field;
+            if (f == xf || p.field(f).role == Role::Value) return false;
+        }
+        for (Ref c : operands(n))
+            if (c >= 0 && !free(c)) return false;
+        return true;
+    };
+    for (const auto& r : reductions) {
+        if (r.op == Reduce::Component && (r.field == xf || p.field(r.field).role == Role::Value)) return false;
+        for (const auto& t : r.terms)
+            if (!free(t.value)) return false;
+    }
+    return true;
+}
+
 // The fill of p as steps for the host evaluator: step q writes the entry
 // number q of every row that has one into an output of its own.
 void add_entry_steps(Program& p)
@@ -87,28 +136,13 @@ void add_entry_steps(Program& p)
         s.name = "entry " + std::to_string(q);
         s.lowered = true;
         s.output = p.add_form_field(Role::Value, space, -1, 0, "matrix entries");
-        std::set<int> inputs;
-        std::set<Ref> seen;
-        std::function<void(Ref)> walk = [&](Ref x) {
-            if (!seen.insert(x).second) return;
-            const Node& n = p.node(x);
-            int f = -1;
-            if (n.op == Op::Read) f = p.accesses()[static_cast<std::size_t>(n.index)].field;
-            if (n.op == Op::Scalar)
-                for (const auto& [i, g] : p.exterior_flags())
-                    if (i == n.index) f = g;
-            // (The evaluator opens the coefficients and the held forms itself.)
-            if (f >= 0 && (p.field(f).role == Role::Argument || (p.field(f).role == Role::Parameter && p.field(f).node >= 0)))
-                inputs.insert(f);
-            for (Ref c : operands(n))
-                if (c >= 0) walk(c);
-        };
+        std::vector<Ref> roots;
         for (const auto& r : rows) {
             if (q >= r.terms.size()) continue;
-            walk(r.terms[q].coef);
+            roots.push_back(r.terms[q].coef);
             s.statements.push_back(Statement{s.output, r.stratum, r.component, Region{}, r.terms[q].coef});
         }
-        s.inputs.assign(inputs.begin(), inputs.end());
+        s.inputs = inputs_of(p, roots);
         const int y = s.output;
         p.add_step(std::move(s));
         p.add_output(y);
@@ -159,17 +193,19 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program
     const Field& X = p.field(xf);
     // The statements of the output, inlined: one expression per value.
     std::map<std::pair<unsigned, int>, Ref> value;
+    std::vector<Reduction> reductions;
     if (Y.role == Role::Value) {
         for (const auto& s : p.steps()) {
             if (s.output == yf && !s.lowered) {
                 why = "node " + std::to_string(s.node) + " (" + s.name + ") is opaque";
                 return nullptr;
             }
-            // A value scaled by a reduction is not a fixed stencil of the argument.
-            if (!s.reductions.empty()) {
+            // A reduction of the argument couples every value to all of it.
+            if (!independent_of(p, s.reductions, xf)) {
                 why = "node " + std::to_string(s.node) + " (" + s.name + ") computes reductions";
                 return nullptr;
             }
+            reductions.insert(reductions.end(), s.reductions.begin(), s.reductions.end());
         }
         for (const auto& s : p.steps())
             if (s.output == yf)
@@ -217,9 +253,28 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program
         rows.push_back(std::move(r));
     }
     if (!reads_fit(p, coefs, why)) return nullptr;
-    p.clear_steps();
-    p.set_fill(yf, rows);
     DM ydm = Y.dm, xdm = X.dm;
+    const SpacePtr yspace = Y.space; // (adding a field moves Y and X)
+    p.clear_steps();
+    if (!reductions.empty()) {
+        // Its output is not read: a step has one.
+        Step s;
+        s.name = "reductions";
+        s.lowered = true;
+        s.output = p.add_form_field(Role::Value, yspace, -1, 0, "unused");
+        std::vector<Ref> roots;
+        std::set<int> inputs;
+        for (const auto& r : reductions) {
+            if (r.op == Reduce::Component) inputs.insert(r.field);
+            for (const auto& t : r.terms) roots.push_back(t.value);
+        }
+        for (int f : inputs_of(p, roots)) inputs.insert(f);
+        s.inputs.assign(inputs.begin(), inputs.end());
+        s.reductions = std::move(reductions);
+        for (const auto& r : rows) s.statements.push_back(Statement{s.output, r.stratum, r.component, Region{}, p.constant(0)});
+        p.add_step(std::move(s));
+    }
+    p.set_fill(yf, rows);
     const MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(ydm));
     std::shared_ptr<GeneratedJacobian> J(new GeneratedJacobian());
     if (kernels) {

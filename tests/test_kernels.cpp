@@ -477,6 +477,104 @@ TEST(Kernels, ProductsRunTheirOwnStatements)
     }
 }
 
+TEST(Kernels, TriskOperatorsRunTheirOwnStatements)
+{
+    // The bilinear TRiSK operators and the kinetic energy, which are graphs
+    // of their statements: values and the contract of the fixed-argument
+    // operators and Jacobians, with the matrices they assemble; and the PV
+    // flux with centered edge values against its formula from the matrices
+    // of |d| and W: Q(q) F = (qe W F + W (qe F)) / 2, qe the mean of q at the
+    // ends of each edge.
+    for (const bool periodic : {true, false})
+        for (const auto& m : mappings) {
+            const auto M = test::make_box_manifold(2, {6, 8, 1}, {1.0, 0.7, 1}, {periodic, periodic, true}, m, 3);
+            const std::string what = std::string(periodic ? "periodic" : "box") + ", " + test::mapping_name(m);
+            const auto S1 = M->space(1, Orientation::Straight), T1 = M->space(1, Orientation::Twisted);
+            const auto T0 = M->space(0, Orientation::Twisted), T2 = M->space(2, Orientation::Twisted);
+            const Form u = argument_form(S1, 0.1), F = argument_form(T1, 0.2), q = argument_form(T0, 0.3);
+            const Form h = positive_form(T2);
+            HodgeOptions galerkin;
+            galerkin.scheme = HodgeScheme::Galerkin;
+            const auto check = [&](const OpPtr& A, const std::string& name) {
+                test::check_linear_contract(A, what + ", " + name);
+                Form x = argument_form(A->domain(), 0.9);
+                x.clear_data(); // natural data are not columns of the matrix
+                Mat B = A->assemble(MATAIJ);
+                Form y = A->range()->zeros(), y0 = A->range()->zeros();
+                MatMult(B, x.global_vec(), y.global_vec());
+                Form z = A->domain()->zeros();
+                A->apply(z, y0); // the lift of the data that the operator holds
+                y.axpy(1, y0);
+                EXPECT_LE(test::diff_max((*A)(x), y), 1e-12 * (1 + y.norm_max())) << what << ", " << name << ", matrix";
+                MatDestroy(&B);
+            };
+            for (const PhiScheme scheme : {PhiScheme::Metric, PhiScheme::Hollingsworth}) {
+                const std::string n = scheme == PhiScheme::Metric ? "metric" : "hollingsworth";
+                const auto K = KineticEnergy::create(S1, scheme);
+                const auto MF = MassFlux::create(S1, scheme);
+                check(K->jacobian(u), "K " + n);
+                check(MF->fix_left(h), "mass flux of the velocity " + n);
+                check(MF->fix_right(u), "mass flux of the depth " + n);
+            }
+            const auto Phi = TriskPhi::create(S1, PhiScheme::Metric);
+            check(Phi->fix_left(u), "Phi(u, .)");
+            check(Phi->fix_right(F), "Phi(., F)");
+            // The energy of a Galerkin star, whose transpose the mass flux
+            // needs (on the other mapping this star is a solve).
+            if (m == GridMapping::straight_on_primal()) {
+                const auto MG = MassFlux::create(S1, PhiScheme::Metric, HodgeStar::create(S1, galerkin));
+                check(MG->fix_left(h), "mass flux with the Galerkin star");
+            }
+            for (const bool weno : {false, true}) {
+                TriskQOptions o;
+                o.edge = weno ? QEdgeReconstruction::Weno : QEdgeReconstruction::Centered;
+                if (weno) o.velocity = &u;
+                const auto Q = TriskQ::create(T1, o);
+                const std::string n = weno ? "Q with WENO" : "Q";
+                check(Q->fix_left(q), n + "(q, .)");
+                check(Q->exact_jacobian_left(q, F), n + ", exact Jacobian in q");
+                check(Q->linearization(q, F), n + ", linearization in q");
+            }
+            if (!periodic) continue;
+            Mat W = TriskW::create(T1, TriskWeights::Metric)->assemble(MATAIJ);
+            Mat D = ExteriorDerivative::create(T0)->assemble(MATAIJ);
+            MatScale(D, 0.5);
+            Vec one, qe, a, b, x;
+            MatCreateVecs(D, &one, &qe);
+            VecSet(one, 1);
+            // |d| q / 2 by the entries' absolute values.
+            PetscInt lo, hi;
+            MatGetOwnershipRange(D, &lo, &hi);
+            Mat E;
+            MatDuplicate(D, MAT_DO_NOT_COPY_VALUES, &E);
+            for (PetscInt i = lo; i < hi; ++i) {
+                PetscInt n;
+                const PetscInt* c;
+                const PetscScalar* v;
+                MatGetRow(D, i, &n, &c, &v);
+                for (PetscInt k = 0; k < n; ++k) MatSetValue(E, i, c[k], std::abs(v[k]), INSERT_VALUES);
+                MatRestoreRow(D, i, &n, &c, &v);
+            }
+            MatAssemblyBegin(E, MAT_FINAL_ASSEMBLY);
+            MatAssemblyEnd(E, MAT_FINAL_ASSEMBLY);
+            MatMult(E, q.global_vec(), qe);
+            MatCreateVecs(W, &x, &a);
+            VecDuplicate(a, &b);
+            // An edge has the same number as a straight and as a twisted 1-cell.
+            VecPointwiseMult(x, qe, F.global_vec());
+            MatMult(W, x, a);
+            MatMult(W, F.global_vec(), b);
+            VecPointwiseMult(b, qe, b);
+            VecAXPY(a, 1, b);
+            Form y = S1->zeros();
+            VecAXPY(y.global_vec(), 0.5, a);
+            const Form z = (*TriskQ::create(T1))(q, F);
+            EXPECT_LE(test::diff_max(y, z), 1e-13 * (1 + z.norm_max())) << what << ", formula of Q";
+            for (Vec* v : {&one, &qe, &a, &b, &x}) VecDestroy(v);
+            for (Mat* v : {&W, &D, &E}) MatDestroy(v);
+        }
+}
+
 TEST(Kernels, CollectedKernelsAreFoundLinked)
 {
     // An operator writes the source of its kernels for linking ahead of

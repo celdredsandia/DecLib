@@ -91,13 +91,16 @@ std::vector<Statement> tangent_statements(Program& p, const std::vector<Statemen
 // can compute them once per point into buffers (ir::buffered_locals())
 // instead of once per value that reads them, and a step whose reads
 // reach beyond the ghost layers can compute them into storage first
-// (Step::stored). Only for forward statements in the domain (the
-// covector's exterior values and data part keep their expanded values),
-// and when some read is at an offset; else locals->fields stays empty.
+// (Step::stored). Only for forward statements in the domain, and when some
+// read is at an offset; else locals->fields stays empty. The covector's
+// exterior values keep their expanded values; so does its data part, but
+// for a step that stores the temporaries `stored_values` has it in terms
+// of them.
 struct GatherLocals {
     std::vector<int> fields;       // the temporaries
     std::vector<Statement> locals; // their statements
     std::vector<Ref> values;       // by returned statement: its value in terms of them (-1: none)
+    std::vector<Ref> stored_values; // the same for those that read them only from storage (the data part)
 };
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out,
                                           bool outside = false, GatherLocals* locals = nullptr,
