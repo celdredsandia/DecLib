@@ -631,12 +631,31 @@ cores, so entries running side by side would share them.
    upwind) and blocks (WENO5, directional and sector WENO3), in 1D to 3D,
    periodic and with walls and inflow data, on a perturbed periodic map and
    a terrain-following grid, where the unlimited schemes leave it; the same
-   for a stored carrier, also with a ratio reference; a uniform density
+   for a stored carrier, also with a ratio reference; with
+   ``RatioBounds::SmoothExtrema`` the range widened by the second
+   differences that the test computes itself, the strict range on monotone
+   data and where the grid does not resolve the data, nothing clipped at
+   resolved extrema (and something with ``Local``), and the assembled
+   Jacobian with the wider stencil; a uniform density
    steady under a divergence-free flux; the volume form equal to a stored
    carrier that holds the cell volumes; without bounds the scheme's own
    reconstruction (mapped: that of the geometric carrier); covariance under
    scaling and shift, conservation, equal neighbourhoods in 1D, names and
    the ``TypeError`` cases.
+``test_zero_form_bounds.cpp``
+   Local bounds of 0-forms in :math:`L_X f = i_X df`
+   (``FaceBound::Monotone`` and ``SmoothExtrema``): random 0-forms and
+   velocities (fluxes and vector fields), every Euler stage at the largest
+   time step of the bound: each value stays in the range of the vertex and
+   its neighbours to round-off, on pencils and blocks, both complexes, in
+   1D to 3D, periodic and with walls and inflow data (whose edges count in
+   the time step; on the dual complex the normal velocity keeps its sign
+   next to the walls), and on perturbed and terrain-following grids, where
+   the unlimited schemes leave it. ``SmoothExtrema``: the range widened at
+   resolved extrema only, nothing clipped there (and something with
+   ``Monotone``). Covariance under scaling and shifts, :math:`d L_X f = L_X
+   df`, ``Monotone`` equal to ``Positive`` on densities of one sign, names
+   and the ``TypeError`` cases.
 ``test_block_limiters.cpp``
    Face bounds, mixing ratios and smooth upwind switches on the block and
    directional stencils: SSPRK3 runs of a 2D near-vacuum step keep the
@@ -999,6 +1018,10 @@ cores, so entries running side by side would share them.
    carrier and every ``RatioNeighbourhood``, on pencils, blocks and
    directional stencils, with ratio references, and on mapped grids
    (perturbed, and terrain-following with walls and inflow data).
+   The bounds of 0-forms: ``FaceBound::Monotone`` and ``SmoothExtrema`` on
+   pencils, blocks, mapped grids and next to walls, with their tangents and
+   adjoints; and the Lie derivatives of every scheme by a flux on a
+   perturbed periodic map, with no opaque step.
    Reference states:
    offset references in one pass (centered faces of orders 2 and 4,
    supplied faces), in two passes, with the positivity bound (WENO5, MC),
@@ -1464,7 +1487,12 @@ cores, so entries running side by side would share them.
    Taylor test in 1D and 2D, against the node's derivatives in 3D,
    ``check_adjoint``). A carrier much closer to zero turns small steps of the
    form into large steps of the ratio, which cross the kinks of the ratio
-   interval at every step size. The face bound, the mixing ratio and both
+   interval at every step size. The bounds of 0-forms
+   (``FrozenExtrusion.LocalBoundsOfZeroForms``: ``Monotone`` and
+   ``SmoothExtrema`` on :math:`i_X df`, ``Monotone`` on densities of both
+   signs; pencils, blocks and directional stencils, 1D to 3D, both
+   complexes, periodic, bounded and mapped): the same derivatives in every
+   input and pair. The face bound, the mixing ratio and both
    together on block stencils (WENO3 and WENO5 with Jiang-Shu weights, 1D
    to 3D; directional and sector stencils with WENO3 in 2D; periodic and
    bounded, forms on the primal complex; velocity orders 2 and 4, 3D at
@@ -1476,7 +1504,8 @@ cores, so entries running side by side would share them.
    the node. The ratio bounds over the star and the block of a cell
    (``RatioNeighbourhood``) and the volume form as the carrier (four
    inputs): the same checks on pencils (WENO5, the MC limiter), blocks,
-   directional and sector stencils, with local and relaxed bounds, 1D to 3D,
+   directional and sector stencils, with local, relaxed and smooth-extrema
+   bounds (on data whose extrema are widened), 1D to 3D,
    periodic, bounded and on a perturbed periodic map, where the neighbours
    off the axis act.
 ``test_lie_lowering.cpp``
@@ -1574,8 +1603,10 @@ cores, so entries running side by side would share them.
    the SAT and strong inflow of the skew-symmetric Lie derivative and
    ``impose_inflow``, the Hessian of the interior product in the inflow
    data (second-order Taylor), a reference state, a mixing ratio and a face
-   bound (the active branch), and the ``TypeError`` of block stencils next to
-   walls.
+   bound (the active branch), the Lie derivatives of the forms of lower
+   degree on both complexes (:math:`i_X d` with the trace of the inflow
+   data on the cut cells; upwind, WENO5), the bounds of 0-forms with their
+   inflow data, and the ``TypeError`` of block stencils next to walls.
 ``test_multi.cpp``
    Multi-form spaces and block operators: components as zero-copy views of
    the monolithic vector (writes in both directions, cached norms and ghost
@@ -1721,8 +1752,8 @@ cores, so entries running side by side would share them.
    exact transport of a uniform ratio; the frozen linearizations in the
    form and the vector field against ``apply``, their assembled matrices and
    their adjoints (1D–3D, velocity order 4 in 2D and 3D); on smooth data,
-   that global or relaxed ratio bounds leave the reconstruction unchanged
-   while local bounds clip it, and that an unclipped mixing ratio gives the
+   that global, relaxed or smooth-extrema ratio bounds leave the
+   reconstruction unchanged while local bounds clip it, and that an unclipped mixing ratio gives the
    form's own reconstruction (velocity orders 2, 4, 6); and the bounds with
    the limited product correction of velocity orders 4 and 6 in 2D and 3D.
 
@@ -1970,7 +2001,11 @@ cores, so entries running side by side would share them.
    implicit time stepping, and the cost of one application and of the
    Jacobians (mode ``cost``). ``tools/studies/extrusion-reconstructions/``
    holds the scripts that run it with ``declib_interior_convergence`` on an
-   optimized build, the results, the figures and ``FINDINGS.md``.
+   optimized build, the results, the figures and ``FINDINGS.md``;
+   ``tools/studies/local-bounds/`` the same for the bounds of a density or a
+   ratio, and of a 0-form (spec tokens ``vol``, ``star``, ``smooth``,
+   ``zero``, ``mono``, ``peaks`` and others, listed at the top of the file;
+   mode ``smooth`` for the rates on smooth data).
 
 ``well_balanced_study.cpp``
    Not a test: ``build/tests/declib_well_balanced_study`` runs shallow water
@@ -2156,8 +2191,13 @@ steps that keep positivity and the ratio bounds for every ``RatioBounds``,
 exact transport of a uniform ratio, and the contract of the frozen
 linearization and of the mixing-ratio Lie derivative; with ``volume=True``
 the range of the neighbours kept in 1D and 2D for every
-``RatioNeighbourhood``, a uniform density steady, the derivative of the
-active branch against finite differences, and the option errors.
+``RatioNeighbourhood``, smooth extrema left alone by
+``RatioBounds.SMOOTH_EXTREMA`` and clipped by the strict bounds, a uniform
+density steady, the derivative of the
+active branch against finite differences, and the option errors; and for
+0-forms with ``FaceBound.MONOTONE`` and ``FaceBound.SMOOTH_EXTREMA`` the
+range kept, extrema clipped by the first only, the derivatives in the form
+and the flux, and a graph with no opaque step.
 
 ``python/tests/test_well_balanced.py`` checks reference states through the
 Python interface: the offset family is exact for upwind, WENO3 and WENO5,

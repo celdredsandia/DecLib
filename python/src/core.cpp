@@ -880,6 +880,8 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     o.geometric_carrier = geometric;
     if (bound == "none") o.bound = FaceBound::None;
     else if (bound == "positive") o.bound = FaceBound::Positive;
+    else if (bound == "monotone") o.bound = FaceBound::Monotone;
+    else if (bound == "monotone-smooth") o.bound = FaceBound::SmoothExtrema;
     else throw py::value_error("unknown face bound " + bound);
     o.bound_kappa = kappa;
     // "<bounds>[/<neighbourhood>]".
@@ -888,6 +890,7 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     if (bounds == "local") o.ratio_bounds = RatioBounds::Local;
     else if (bounds == "global") o.ratio_bounds = RatioBounds::Global;
     else if (bounds == "relaxed") o.ratio_bounds = RatioBounds::Relaxed;
+    else if (bounds == "smooth") o.ratio_bounds = RatioBounds::SmoothExtrema;
     else throw py::value_error("unknown ratio bounds " + bounds);
     if (near == "axis") o.ratio_neighbourhood = RatioNeighbourhood::Axis;
     else if (near == "star") o.ratio_neighbourhood = RatioNeighbourhood::Star;

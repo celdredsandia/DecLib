@@ -752,9 +752,11 @@ Form with_exterior(const SpacePtr& V, Real p)
 
 // y of the leaves at the point p along the directions v: the tangent and adjoint graphs (kind) are dual with the
 // data parts, the output depends on the data of the leaves (unless !reads_data), and the Taylor remainders of
-// y along v fall as h^2 (at round-off where y is linear). Returns the squared data part of the covectors.
+// y along v from the step h0 on fall as h^2 (at round-off where y is linear; h0 small where v crosses kinks).
+// Returns the squared data part of the covectors.
 Real check_leaves(const Expr& y, const std::vector<Expr>& leaves, const std::vector<const Form*>& p,
-                  const std::vector<const Form*>& v, Linearization kind, bool linear, bool reads_data = true)
+                  const std::vector<const Form*>& v, Linearization kind, bool linear, bool reads_data = true,
+                  Real h0 = 1e-3)
 {
     const SpacePtr R = y.space();
     std::vector<std::pair<Expr, Expr>> dirs;
@@ -798,7 +800,7 @@ Real check_leaves(const Expr& y, const std::vector<Expr>& leaves, const std::vec
     G->apply(p, y0);
     const Real scale = std::max<Real>(1, full_norm(y0));
     std::vector<Real> r;
-    for (Real h : {1e-3, 1e-4}) {
+    for (Real h : {h0, h0 / 10}) {
         std::vector<Form> ph;
         for (std::size_t i = 0; i < p.size(); ++i) {
             ph.push_back(p[i]->copy());
@@ -1030,6 +1032,61 @@ TEST(DataParts, LimitedAndReferencedTransportTakesInflowData)
                 check_leaves(y, {x, e}, {&px, &pe}, {&vx, &ve}, Linearization::Piecewise, false);
             }
         }
+}
+
+TEST(DataParts, LieDerivativeOfOtherFormsTakesInflowData)
+{
+    // L_X of 0-forms and 1-forms: on cut dual cells d alpha and its exterior values read the trace of alpha on the
+    // boundary, from the inflow data on inflow pieces and in the outer parts, from inside on outflow pieces.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& [mapping, mname] : open_mappings)
+            for (int k = 0; k <= std::min(n - 1, 1); ++k)
+                for (const char* spec : {"upwind", "weno:5:jiang_shu:eps=1e-6"}) {
+                    if (n == 3 && std::string(spec) != "upwind") continue;
+                    const auto M = open_grid(n, mapping);
+                    const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(k, Orientation::Straight);
+                    SCOPED_TRACE(std::to_string(n) + "D " + mname + " degree " + std::to_string(k) + " " + spec);
+                    const Form X = positive(XS, 0.1, false);
+                    const auto L = LieDerivative::create(X, V, extrusion(spec));
+                    ASSERT_TRUE(L->has_data_derivative());
+                    const Expr x = Expr::argument(V, "x"), e = Expr::argument(V, "e");
+                    const Expr y = (*L)(with_exterior_values(x, e));
+                    const Form px = positive(V, 0.4, false), pe = positive(V, 0.7);
+                    const Form vx = test::random_form(V), ve = with_exterior(V, 0.2);
+                    check_leaves(y, {x, e}, {&px, &pe}, {&vx, &ve}, Linearization::Exact, std::string(spec) == "upwind");
+                }
+}
+
+TEST(DataParts, BoundedZeroFormsTakeInflowData)
+{
+    // L_X f = i_X df with a face bound: the bounds and the reconstruction read the inflow data of f, and so do the
+    // first derivatives and their transposes, and the Hessian in the data (the tangent of the adjoint graph).
+    for (int n = 1; n <= 2; ++n)
+        for (const auto& [mapping, mname] : open_mappings)
+            for (FaceBound bound : {FaceBound::Positive, FaceBound::Monotone, FaceBound::SmoothExtrema}) {
+                const auto M = open_grid(n, mapping);
+                const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(0, Orientation::Straight);
+                ExtrusionScheme::Options o;
+                test::apply_recon_spec("weno:5:jiang_shu:eps=1e-2", o);
+                o.bound = bound;
+                o.bound_kappa = 1.2;
+                o.velocity_order = 4;
+                o.ratio_relaxation = 0.3;
+                SCOPED_TRACE(std::to_string(n) + "D " + mname + " " + ExtrusionScheme::create(o)->name());
+                const Form X = positive(XS, 0.1, false);
+                const auto L = LieDerivative::create(X, V, ExtrusionScheme::create(o));
+                ASSERT_TRUE(L->has_data_derivative());
+                const Expr x = Expr::argument(V, "x"), e = Expr::argument(V, "e"), w = Expr::argument(V, "w");
+                const Expr y = (*L)(with_exterior_values(x, e));
+                const Form px = positive(V, 0.4, false), pe = positive(V, 0.7);
+                const Form vx = test::random_form(V), ve = with_exterior(V, 0.2);
+                check_leaves(y, {x, e}, {&px, &pe}, {&vx, &ve}, Linearization::Piecewise, false, true, 1e-5);
+                const auto z = adjoint(y, w, {x, e}, Linearization::Piecewise);
+                const Form pw = test::random_form(V), vw = test::random_form(V);
+                for (const Expr& zi : z)
+                    check_leaves(zi, {x, e, w}, {&px, &pe, &pw}, {&vx, &ve, &vw}, Linearization::Piecewise, false, false,
+                                 1e-6);
+            }
 }
 
 TEST(DataParts, TransportWithoutDataDerivativesIsRefused)

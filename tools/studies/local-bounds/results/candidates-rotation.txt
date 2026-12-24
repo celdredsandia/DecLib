@@ -1,0 +1,18 @@
+# Candidates of section 2.2, run with kernels that were not kept: curv, curv1 (curvature test, two-sided and one-sided),
+# cap (capped relaxation), ext (extremum switch), st2 (steady curvature, limit 2: RatioBounds::SmoothExtrema), st4 (limit 4); r=1: twice the factor.
+# 2D rotation, density, N = 64, CFL 0.300 (948 SSP-RK3 steps)
+recon                        L1         L2         Linf       min        max        excursion 
+weno5                        2.518e-01  2.908e-01  6.204e-01  -1.253e-02 1.064e+00  3.699e-02 
+weno5/vol/star               3.056e-01  3.295e-01  6.506e-01  2.020e-11  8.689e-01  1.110e-16 
+weno5/vol/star/relaxed       2.518e-01  2.908e-01  6.204e-01  -1.253e-02 1.064e+00  3.699e-02 
+weno5/vol/star/curv          2.497e-01  2.907e-01  6.291e-01  -6.947e-03 1.060e+00  2.551e-02 
+weno5/vol/star/curv1         2.497e-01  2.907e-01  6.291e-01  -6.947e-03 1.060e+00  2.551e-02 
+weno5/vol/star/cap           2.906e-01  3.202e-01  6.429e-01  1.480e-11  9.153e-01  6.782e-04 
+weno5/vol/star/ext           2.526e-01  2.922e-01  6.322e-01  -4.398e-03 1.056e+00  2.551e-02 
+weno5/vol/star/ext/r=1       2.516e-01  2.920e-01  6.314e-01  -5.475e-03 1.061e+00  2.823e-02 
+weno5/vol/star/ext           2.526e-01  2.922e-01  6.322e-01  -4.398e-03 1.056e+00  2.551e-02 
+weno5/vol/star/st2           2.864e-01  3.148e-01  6.448e-01  3.426e-11  9.106e-01  2.294e-02 
+weno5/vol/star/st4           2.603e-01  2.990e-01  6.319e-01  -1.253e-05 1.034e+00  2.551e-02 
+weno5/vol/star/st2/r=1       2.822e-01  3.119e-01  6.443e-01  2.905e-11  9.574e-01  2.551e-02 
+weno5/vol/star/ext/01        2.603e-01  2.969e-01  6.299e-01  1.680e-12  9.910e-01  1.786e-02 
+weno5/vol/star/st2/01        2.867e-01  3.152e-01  6.452e-01  3.587e-11  9.093e-01  1.193e-02 
