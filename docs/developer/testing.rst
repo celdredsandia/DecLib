@@ -1806,9 +1806,11 @@ cores, so entries running side by side would share them.
    diagonal and Galerkin stars, constant depths, the PV helper and
    validation, for the combinatorial, metric and blended Phi.
    ``TriskHalfCellFlux``: with P the correction in the half cells, P\ :sup:`†` W P is exact
-   for a uniform flow along a wall (W is off by half in the rows beside
-   it), antisymmetric, has the vorticity tendency of W P, and P keeps
-   fluxes without divergence and the total mass.
+   for flows along a wall that are uniform or, on uniform cells, linear in
+   the distance from it (W is off by half in the rows beside it),
+   antisymmetric, has the vorticity tendency of W P (that of W but for four
+   cells at the wall), and P keeps fluxes without divergence and the total
+   mass.
 ``test_trisk_q.cpp``
    The TRiSK PV flux Q on the same grids (stencil width 3): every scheme,
    wall rule and edge reconstruction gives :math:`Q(1) = W` and keeps

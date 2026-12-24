@@ -877,23 +877,25 @@ flow :math:`U` along the boundary:
 
 :cpp:class:`declib::TriskHalfCellFlux` cures the second one with a map of
 the fluxes, :math:`P = 1 + N d`, which passes the outflow of each boundary
-cell on through the edge that leaves it inward. With
+cell on through the first three edges of the line that leaves it inward, with
+weights -1, 2, -1. Its adjoint replaces the value on the first of these edges
+by the linear extrapolation from the other two. With
 :math:`P^\dagger Q P` in place of Q
 
 - the energy is exact, for every :math:`\tilde q`;
 - :math:`P^\dagger` adds a gradient, so the vorticity and the circulation of
   the walls have the balances of Q;
-- a uniform flow along the boundary is exact, corners included, and
-  :math:`P\tilde F = \tilde F` in every flow without divergence in the
+- flows along the boundary are second order and uniform ones exact, corners
+  included, and :math:`P\tilde F = \tilde F` in every flow without divergence in the
   boundary cells, so steady flows stay steady;
-- the price is PV compatibility in the straight cells next to the boundary,
-  where a uniform :math:`\tilde q` changes in proportion to the
+- the price is PV compatibility in the four straight cells next to the
+  boundary, where a uniform :math:`\tilde q` changes in proportion to the
   divergence of the boundary cells.
 
 In the shallow water studies of GEMINA steady flows along walls and open
-boundaries become second order, with errors 10 to 60 times smaller at 64
-cells. A Kelvin wave, whose flow converges at the wall, keeps order 1.5 in the
-velocity, with an error 1.5 times larger.
+boundaries become second order, with errors in the velocity 20 to 90 times
+smaller at 64 cells. A Kelvin wave, whose flow converges at the wall, keeps
+order 1.5 in the velocity, with an error twice as large.
 
 .. code-block:: cpp
 

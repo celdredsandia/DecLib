@@ -70,6 +70,8 @@ public:
     // Cells along axis a, and whether it is periodic.
     [[nodiscard]] int N(int a) const noexcept { return N_[a]; }
     [[nodiscard]] bool periodic(int a) const noexcept { return periodic_[a]; }
+    // Length of the primal edge i along axis a (reference lengths on mapped grids).
+    [[nodiscard]] Real edge_length(int a, int i) const { return G_[a].vertex(i + 1) - G_[a].vertex(i); }
 
     // The wall loop of a primal wall edge: 0 when both axes are bounded (one
     // loop around the box), else 0 / 1 for the low / high wall of the bounded axis.

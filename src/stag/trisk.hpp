@@ -89,8 +89,9 @@ void slot_lift_transpose(const std::vector<int>& row, const std::vector<int>& co
                          const Form& y, Form& x, const std::vector<PetscScalar>* coef = nullptr);
 
 // TriskHalfCellFlux: twisted 2-forms (columns, `t2`) to twisted 1-forms
-// (rows, `t1`), straight_on_primal. The row of an edge along axis a has
-// D_T[v, e] for each of its ends v on a boundary across a, zero otherwise.
+// (rows, `t1`), straight_on_primal. The rows of the first three edges of a
+// line inward from a boundary vertex v have the weights -1, 2, -1 (uniform
+// grid) times the incidence of the first edge in the cell of v.
 TriskCoo trisk_half_cell_coo(const FormSpace& t2, const FormSpace& t1);
 
 // W: twisted 1-forms (columns, `t1`) to straight 1-forms (rows, `s1`), from

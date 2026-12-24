@@ -203,22 +203,56 @@ TEST(TriskW, CombinatorialWeightsAreTheWhitneyProductWithOne)
         }
 }
 
-TEST(TriskHalfCellFlux, CorrectsUniformFlowAlongWalls)
+TEST(TriskHalfCellFlux, CorrectsFlowAlongWalls)
 {
-    // W of a uniform flow along a wall is right in every row but those of the
-    // edges normal to the wall that leave its half cells: they get half.
-    // P^+ W P is right there too (straight_on_primal).
-    const auto M = test::make_box_manifold(2, {8, 8, 1}, {1.6, 1, 1}, {false, true, true},
+    // W of a flow along a wall misses half of its value on the edges normal to
+    // the wall that leave its half cells. P^+ W P is exact there for a uniform
+    // flow, and on uniform cells for a flow that varies linearly with the
+    // distance from the wall. (With the shifted layouts W itself is not exact
+    // on the next edges, from which P^+ extrapolates.)
+    for (AxisLayout l : {AxisLayout::UniformPrimal, AxisLayout::UniformDual})
+        for (Real shear : {0.0, 0.9}) {
+            if (shear != 0 && l != AxisLayout::UniformPrimal) continue;
+            const std::string what = test::layout_label(l) + " shear " + std::to_string(shear);
+            const auto M = test::make_box_manifold(2, {8, 8, 1}, {1.6, 1, 1}, {false, true, true},
+                                                   GridMapping::straight_on_primal(), 1, {l, l, l});
+            const auto T1 = M->space(1, Orientation::Twisted);
+            const auto S1 = M->space(1, Orientation::Straight);
+            const Form F = T1->from_function([=](auto x, auto v) { v[0] = 0, v[1] = 0.7 + shear * x[0]; },
+                                             FieldKind::NMinusOneForm);
+            const Form want = S1->from_function([=](auto x, auto v) { v[0] = -0.7 - shear * x[0], v[1] = 0; },
+                                                FieldKind::OneForm);
+            const auto W = TriskW::create(T1);
+            const OpPtr P = TriskHalfCellFlux::correction(T1);
+            EXPECT_GT(test::diff_max((*W)(F), want), 0.02) << what;
+            EXPECT_LT(test::diff_max((*P)(F), F), 1e-15) << what; // no divergence
+            EXPECT_LT(test::diff_max((*P->pairing_adjoint())((*W)((*P)(F))), want), 1e-14) << what;
+        }
+}
+
+TEST(TriskHalfCellFlux, KeepsUniformPotentialVorticityAwayFromTheWall)
+{
+    // d W P F = R d F but for the four straight cells next to each wall.
+    const auto M = test::make_box_manifold(2, {12, 8, 1}, {1.2, 1, 1}, {false, true, true},
                                            GridMapping::straight_on_primal(), 1);
     const auto T1 = M->space(1, Orientation::Twisted);
-    const auto S1 = M->space(1, Orientation::Straight);
-    const Form F = T1->from_function([](auto, auto v) { v[0] = 0, v[1] = 0.7; }, FieldKind::NMinusOneForm);
-    const Form want = S1->from_function([](auto, auto v) { v[0] = -0.7, v[1] = 0; }, FieldKind::OneForm);
+    const auto T2 = M->space(2, Orientation::Twisted);
     const auto W = TriskW::create(T1);
     const OpPtr P = TriskHalfCellFlux::correction(T1);
-    EXPECT_NEAR(test::diff_max((*W)(F), want), 0.5 * 0.7 * 0.2, 1e-14);
-    EXPECT_LT(test::diff_max((*P)(F), F), 1e-15); // no divergence
-    EXPECT_LT(test::diff_max((*P->pairing_adjoint())((*W)((*P)(F))), want), 1e-14);
+    const Form F = test::random_form(T1);
+    Form r = (*ExteriorDerivative::create(W->range()))((*W)((*P)(F)));
+    const Form want = (*TriskR::create(T2))((*ExteriorDerivative::create(T1))(F));
+    r.axpy(-1, want);
+    EXPECT_GT(r.norm_max(), 1e-3);
+    const Form inside = r.space().from_function([](auto x, auto v) { v[0] = x[0] > 0.4 && x[0] < 0.8 ? 1 : 0; });
+    Vec prod;
+    DECLIB_PETSC(VecDuplicate(r.global_vec(), &prod));
+    DECLIB_PETSC(VecPointwiseMult(prod, r.global_vec(), inside.global_vec()));
+    PetscReal m = 0;
+    DECLIB_PETSC(VecNorm(prod, NORM_INFINITY, &m));
+    DECLIB_PETSC(VecDestroy(&prod));
+    EXPECT_GT(inside.norm_max(), 1e-3);
+    EXPECT_LT(m, 1e-14);
 }
 
 TEST(TriskHalfCellFlux, KeepsTheIdentitiesOfW)
@@ -238,7 +272,6 @@ TEST(TriskHalfCellFlux, KeepsTheIdentitiesOfW)
             const Real a = pair((*Pt)(y), G), b = pair((*Pt)((*W)((*P)(G))), F);
             EXPECT_NEAR(a, -b, 1e-12 * (1 + std::abs(a))) << what;
             EXPECT_LT(test::diff_max((*dS)((*Pt)(y)), (*dS)(y)), 1e-12) << what;
-            // P adds one outflow per axis across which a cell is cut.
             const auto dT = ExteriorDerivative::create(T1);
             const Form D = (*dT)(F);
             if (c.periodic) {
@@ -395,6 +428,9 @@ TEST(Trisk, Validation)
     EXPECT_THROW((void)TriskHalfCellFlux::create(M->space(2, Orientation::Straight)), TypeError);
     EXPECT_THROW((void)TriskHalfCellFlux::create(M->space(1, Orientation::Twisted)), TypeError);
     EXPECT_THROW((void)TriskHalfCellFlux::correction(M->space(2, Orientation::Twisted)), TypeError);
+    // Three edges inward from a boundary.
+    const auto thin = test::make_box_manifold(2, {2, 8, 1}, {1, 1, 1}, {false, true, true});
+    EXPECT_THROW((void)TriskHalfCellFlux::create(thin->space(2, Orientation::Twisted)), TypeError);
     // Under twisted_on_primal() no twisted cell is cut.
     const auto M1 = test::make_box_manifold(2, {8, 8, 1}, {1, 1, 1}, {false, false, true}, GridMapping::twisted_on_primal(), 1);
     EXPECT_THROW((void)TriskHalfCellFlux::create(M1->space(2, Orientation::Twisted)), TypeError);

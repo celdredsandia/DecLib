@@ -242,6 +242,20 @@ TriskCoo trisk_half_cell_coo(const FormSpace& t2, const FormSpace& t1)
     if (!g.mapping2())
         throw TypeError(std::string(who) + ": needs GridMapping::straight_on_primal(); the twisted cells of "
                                            "twisted_on_primal() are not cut by the boundary");
+    constexpr int depth = 3; // edges on the line inward that a boundary cell reaches
+    for (int a = 0; a < 2; ++a)
+        if (!g.periodic(a) && g.N(a) < depth)
+            throw TypeError(std::string(who) + ": needs at least " + std::to_string(depth) +
+                            " cells along an axis with boundaries, got " + std::to_string(g.N(a)));
+    // With the lengths l_n of these edges, the pairing adjoint replaces the
+    // value of the first one by l_1 times the linear extrapolation of the
+    // densities of the next two: -1, (1 + r) l_1 / l_2, -r l_1 / l_3.
+    const auto weight = [&](int a, bool high, int n) {
+        const auto len = [&](int m) { return g.edge_length(a, high ? g.N(a) - 1 - m : m); };
+        if (n == 0) return Real(-1);
+        const Real r = (len(0) + len(1)) / (len(1) + len(2));
+        return n == 1 ? (1 + r) * len(0) / len(1) : -r * len(0) / len(2);
+    };
     const stag::detail::GlobalIndex ri(t1.dm()), ci(t2.dm());
     TriskCoo out;
     for (unsigned A = 1; A <= 2; ++A) {
@@ -250,15 +264,22 @@ TriskCoo trisk_half_cell_coo(const FormSpace& t2, const FormSpace& t1)
         for (int j = box.lo[1]; j < box.hi[1]; ++j)
             for (int i = box.lo[0]; i < box.hi[0]; ++i) {
                 const Cell e{A, i, j};
-                for (const Cell& v : edge_vertices(e)) {
-                    const int x = a == 0 ? v.i : v.j;
-                    const bool cut = !g.periodic(a) && (x == 0 || x == g.N(a));
+                const int x = a == 0 ? i : j;
+                for (bool high : {false, true}) {
+                    // The boundary cell v at this end of the line of e, and the number of edges between them.
+                    const int n = high ? g.N(a) - 1 - x : x;
+                    const bool near = !g.periodic(a) && n < depth;
+                    Cell v{0u, i, j};
+                    (a == 0 ? v.i : v.j) = near ? (high ? g.N(a) : 0) : x;
                     Real w = 0;
-                    if (cut) {
+                    if (near) {
+                        // D_T[first edge of the line, v]
                         const TwistedCell t = twisted_cell(g, v);
+                        int dt = 0;
                         for (int k = 0; k < 4; ++k)
-                            if (g.present(t.spokes[k]) && g.same(t.spokes[k], e)) w = t.dt[k];
-                        if (w == 0) throw Error(std::string(who) + ": edge not found (internal error)");
+                            if (t.spokes[k].axes == A && g.present(t.spokes[k])) dt = t.dt[k];
+                        if (dt == 0) throw Error(std::string(who) + ": edge not found (internal error)");
+                        w = weight(a, high, n) * dt;
                     }
                     out.ri.push_back(global(ri, g, e));
                     out.ci.push_back(global(ci, g, v));

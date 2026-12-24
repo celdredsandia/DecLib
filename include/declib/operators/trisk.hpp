@@ -312,36 +312,41 @@ private:
 
 /**
  * @brief The outflow of the half twisted cells at a boundary, passed on
- *        through the edge that leaves them inward
+ *        through the edges on the lines that leave them inward
  *        (GridMapping::straight_on_primal()).
  *
  * With that mapping the boundary runs through the centres of the outer
  * twisted cells and cuts them in half (in quarters at corners). W and Q give
- * the edge \f$e\f$ that leaves such a cell inward half of what a uniform flow
- * along the boundary needs, because their other half would come from outside
- * the domain. No change of the weights on a local stencil cures that and
- * keeps W antisymmetric, PV compatible and exact for the steady flows. This
- * operator \f$N\f$ (twisted 2-forms to twisted 1-forms) gives the cure,
- * a map of the fluxes that W and Q read:
- * \f[ P = 1 + N d, \qquad (P \tilde F)_e = \tilde F_e
- *      + \sum_v D_T[v, e]\, (d \tilde F)_v \f]
- * over the ends \f$v\f$ of \f$e\f$ on a boundary across the axis of
- * \f$e\f$ (correction()). At a corner of the box the outflow leaves
- * through the edges of both axes. Use \f$P^\dagger Q P\f$ in place of Q:
+ * the edge that leaves such a cell inward half of what a uniform flow along
+ * the boundary needs, because their other half would come from outside the
+ * domain. No change of the weights on a local stencil cures that and keeps W
+ * antisymmetric, PV compatible and exact for the steady flows. This operator
+ * \f$N\f$ (twisted 2-forms to twisted 1-forms) gives the cure, a map of the
+ * fluxes that W and Q read:
+ * \f[ P = 1 + N d, \qquad (P \tilde F)_{e_n} = \tilde F_{e_n}
+ *      + \sum_v c_n\, D_T[v, e_1]\, (d \tilde F)_v, \quad c = (-1, 2, -1) \f]
+ * with \f$e_1, e_2, e_3\f$ the first three edges on the line that leaves the
+ * boundary cell \f$v\f$ inward across the boundary (correction()). At a
+ * corner of the box \f$v\f$ has a line along each axis. On cells of
+ * different lengths \f$l_n\f$ (reference lengths on a mapped grid)
+ * \f$c = (-1, (1 + r)\, l_1 / l_2, -r\, l_1 / l_3)\f$ with
+ * \f$r = (l_1 + l_2) / (l_2 + l_3)\f$. Use \f$P^\dagger Q P\f$ in place of Q:
  * - it does no work, \f$\langle P^\dagger Q P \tilde F, \tilde F\rangle = 0\f$
  *   for every \f$\tilde q\f$ (QScheme::EnergyConserving);
- * - \f$P^\dagger = 1 + d^\dagger N^\dagger\f$ with \f$d^\dagger = \pm d\f$
- *   on straight 0-forms: it adds the gradient of a function that lives on the
- *   boundary vertices, so the vorticity tendency
- *   \f$d_S P^\dagger Q P \tilde F = d_S Q P \tilde F\f$, and with it the
- *   circulation of every wall, has the balance of Q;
- * - the row of \f$e\f$ is exact for a uniform flow along the boundary;
+ * - \f$P^\dagger = 1 + d^\dagger N^\dagger\f$ replaces the value on
+ *   \f$e_1\f$ by the linear extrapolation from \f$e_2\f$ and \f$e_3\f$,
+ *   where W and Q miss nothing: second order for flows along the boundary,
+ *   and exact for uniform ones where W is;
+ * - \f$d^\dagger = \pm d\f$ on straight 0-forms, so \f$P^\dagger\f$ adds the
+ *   gradient of a function that lives on the boundary vertices. The vorticity
+ *   tendency \f$d_S P^\dagger Q P \tilde F = d_S Q P \tilde F\f$, and with it
+ *   the circulation of every wall, has the balance of Q;
  * - \f$P \tilde F = \tilde F\f$ for a flux without divergence in the
  *   boundary cells, so steady flows of Q in balance with a gradient stay
  *   steady with another boundary value of the Bernoulli function;
  * - the price: \f$d_S W P \tilde F = R\, d_T P \tilde F\f$ is
  *   \f$R\, d_T \tilde F\f$ only where the boundary cells have no
- *   divergence. A uniform \f$\tilde q\f$ stays uniform but for the
+ *   divergence. A uniform \f$\tilde q\f$ stays uniform but for the four
  *   straight cells next to the boundary, in a flow that converges there.
  *
  * All of this holds for values of the mass \f$\tilde h / |\tilde c|\f$ in
@@ -354,7 +359,8 @@ public:
      * @brief \f$N\f$ on the twisted 2-forms of @p domain.
      * @throws TypeError unless @p domain holds scalar twisted 2-forms of a
      *         two-dimensional structured grid with
-     *         GridMapping::straight_on_primal().
+     *         GridMapping::straight_on_primal() and at least three cells
+     *         along every axis with boundaries.
      */
     [[nodiscard]] static std::shared_ptr<const TriskHalfCellFlux> create(SpacePtr domain);
     /**

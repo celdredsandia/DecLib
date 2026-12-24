@@ -3057,23 +3057,24 @@ class TriskW(LinearOperator):
 
 
 class TriskHalfCellFlux(LinearOperator):
-    """The outflow of the half twisted cells at a boundary, through the edge that leaves them inward.
+    """The outflow of the half twisted cells at a boundary, through the edges on the lines inward.
 
     Mirror of :cpp:class:`declib::TriskHalfCellFlux`, for
     ``GridMapping.straight_on_primal``: ``N``, twisted 2-forms to twisted
     1-forms. ``W`` and ``Q`` give the edge normal to a boundary that leaves a
     half cell half of what a uniform flow along the boundary needs.
-    ``P† Q P`` with ``P = 1 + N d`` (:meth:`correction`) is exact for that
-    flow, does no work and has the vorticity balance of ``Q``; ``P F = F``
-    where the boundary cells have no divergence. A uniform ``q`` stays
-    uniform but for the cells next to the boundary in a flow that converges
-    there.
+    ``P† Q P`` with ``P = 1 + N d`` (:meth:`correction`) extrapolates the
+    value there from the next two edges. It is exact for that flow, does no
+    work and has the vorticity balance of ``Q``; ``P F = F`` where the
+    boundary cells have no divergence. A uniform ``q`` stays uniform but for
+    the four cells next to the boundary in a flow that converges there.
 
     Parameters
     ----------
     domain : FormSpace
         Scalar twisted 2-forms on a 2D structured grid with
-        ``GridMapping.straight_on_primal``.
+        ``GridMapping.straight_on_primal`` and at least three cells along
+        every axis with boundaries.
     """
 
     def __init__(self, domain: FormSpace):
