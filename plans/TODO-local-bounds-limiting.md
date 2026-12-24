@@ -14,7 +14,8 @@ current limiters only positivity or global bounds? Section A answers it:
 for a plain density yes, for a density carried by another (a mixing
 ratio) a local bound exists already, in a restricted form.
 
-**Status: decided; step 1 done (pull request #219), step 2 next.** Chris answered the 16 questions
+**Status: decided; steps 1 (pull request #219) and 2 (pull request #220)
+done, step 3 next.** Chris answered the 16 questions
 of section N on 2026-12-23, all as suggested, and gave the go for step 1
 the same day. Steps run one at a time on Chris's go.
 
@@ -408,6 +409,17 @@ apart:
 The outcome is one new `RatioBounds` value (or a change of what `Relaxed`
 means, question N.7), with the measured trade recorded.
 
+**Outcome (step 2): `RatioBounds::SmoothExtrema`**, candidates 1 and 3
+together, with a stricter curvature test: zero on monotone data (the smaller
+of the largest rise and the largest fall among five cells caps the widening)
+and zero where one second difference is twice another. Asking only that the
+second differences share a sign overshoots in 2D, because features two or
+three cells wide have a curvature of one sign too. Candidate 2 as written
+above cannot work: the local range is `O(h^2)` at an extremum, so a fraction
+of it clips the extremum. With Guermond's cap, relative to the size of the
+data, it reached full order only on fine grids. The numbers are in
+`tools/studies/local-bounds/FINDINGS.md`, section 2.
+
 For the signed bound of 0-forms the analogous relaxation is open (C.7);
 step 3 studies it with the same diagnostics.
 
@@ -685,7 +697,18 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
      correction is not clipped (`TODO.md`).
 2. **Smooth extrema, and the study with the library.** The study driver
    gains the limiter tokens; the three relaxations of F.2 are measured
-   and one is added; `FINDINGS.md` sections 1 and 2.
+   and one is added; `FINDINGS.md` sections 1 and 2. *Done in pull request
+   #220*, with these notes:
+   - the new value reads five cells along the axis, so the stencil width of
+     its schemes is at least 3; next to walls without exterior values and
+     next to cells without carrier the bounds stay strict;
+   - `ratio_relaxation` must be at least `1 / (3 c)`, `c` the band, or smooth
+     extrema are clipped all the same (measured: the order is lost at 0.25);
+     the default 0.5 stays;
+   - the kernel and its lowering share one function, so values, both
+     derivatives and the compiled statements agree;
+   - `Relaxed` without global bounds turned out to be the unlimited scheme in
+     practice, which the user guide now says.
 3. **0-forms.** `FaceBound::Monotone`, the local extremum diminishing
    `L_X f` on both complexes with inflow data, and the study of its
    relaxation.

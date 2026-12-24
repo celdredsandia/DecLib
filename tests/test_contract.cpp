@@ -633,9 +633,17 @@ TEST(Contract, LimitedTransport)
                 for (const Real y : x) v[0] += 0.3 * std::sin(2 * test::pi * y);
             });
             s.axpy(1e-2 * std::pow(Real(1) / (n == 1 ? 12 : 6), n), test::random_form(V));
-            for (const ExtrusionStencil st : {ExtrusionStencil::Pencil, ExtrusionStencil::Block}) {
+            struct Limit {
+                ExtrusionStencil st;
+                RatioBounds rb;
+            };
+            for (const auto& [st, rb] : {Limit{ExtrusionStencil::Pencil, RatioBounds::Local},
+                                         Limit{ExtrusionStencil::Block, RatioBounds::Local},
+                                         Limit{ExtrusionStencil::Pencil, RatioBounds::SmoothExtrema}}) {
                 if (st == ExtrusionStencil::Block && layout != stag::AxisLayout::UniformPrimal) continue;
                 o.stencil = st;
+                o.ratio_bounds = rb;
+                o.ratio_relaxation = rb == RatioBounds::SmoothExtrema ? 0.2 : 0.5; // little: the widened bounds clip
                 const auto scheme = ExtrusionScheme::create(o);
                 const std::string base = label(n, GridMapping::twisted_on_primal(), periodic, scheme->name());
                 const auto iv = InteriorProduct::create(XS, V, scheme, MixingRatio::volume(0));

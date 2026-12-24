@@ -2198,6 +2198,34 @@ struct IxNearT : IxNearMeta {
 };
 using IxNear = IxNearT<Scalar>;
 
+// The widening of the local bounds of a cell at a smooth extremum (RatioSmooth), from the ratios v of the five
+// cells around it along the axis: the lower bound by `down`, the upper one by `up`. With mn and mx the smallest
+// and the largest of the three second differences, the data are convex where mn > 0 and concave where mx < 0:
+//
+//   down = r min(max(0, 2 mn - mx), least),   up = r min(max(0, mn - 2 mx), least),
+//
+// r times the second difference where the three are equal, and zero from where one of them is twice another (data
+// that the grid does not resolve). `least` is the smaller of the largest rise and the largest fall between two of
+// the five cells: zero where they are monotone. Continuous, and covariant under v -> a v + b.
+template <class Num>
+KOKKOS_INLINE_FUNCTION void smooth_widening(Real r, const Num* v, Num& down, Num& up)
+{
+    Num mn(0), mx(0), rise(0), fall(0);
+    for (int k = 1; k <= 3; ++k) {
+        const Num d = v[k - 1] - Num(2) * v[k] + v[k + 1];
+        mn = k == 1 ? d : ad::min(mn, d);
+        mx = k == 1 ? d : ad::max(mx, d);
+    }
+    for (int k = 0; k < 4; ++k) {
+        const Num s = v[k + 1] - v[k];
+        rise = ad::max(rise, s);
+        fall = ad::max(fall, -s);
+    }
+    const Num least = ad::min(rise, fall);
+    down = Num(r) * ad::min(ad::max(Num(0), Num(2) * mn - mx), least);
+    up = Num(r) * ad::min(ad::max(Num(0), mn - Num(2) * mx), least);
+}
+
 // Bounds [lo, hi] of the ratio in the cell at slot j (ix_left or ix_right) of a ratio
 // cell r (usable slots: valid or exterior data), for the RatioKind of g, over the cell, its neighbours on the
 // pencil and those off it (near).
@@ -2237,6 +2265,12 @@ KOKKOS_INLINE_FUNCTION void ratio_bounds(const IxGrid& g, const IxCellT<Num>& r,
                 dd = ad::max(dd, ad::abs(r.v[k - 1] - Num(2) * r.v[k] + r.v[k + 1]));
         mn -= Num(g.ratio_relax) * dd;
         mx += Num(g.ratio_relax) * dd;
+    }
+    if (g.ratio == RatioSmooth && usable(j - 2) && usable(j - 1) && usable(j + 1) && usable(j + 2)) {
+        Num down, up;
+        smooth_widening(g.ratio_relax, &r.v[j - 2], down, up);
+        mn -= down;
+        mx += up;
     }
     lo = ad::max(mn, Num(g.ratio_lo));
     hi = ad::min(mx, Num(g.ratio_hi));
@@ -6345,6 +6379,10 @@ void InteriorKernel::set_limiter(const IxLimiter& lim)
     grid_.ratio_hi = lim.hi;
     grid_.ratio_c = lim.c;
     grid_.ratio_relax = lim.relax;
+    if (lim.ratio == RatioSmooth) { // the widening reads two cells beyond the face's
+        grid_.slot_lo = std::min(grid_.slot_lo, ix_left - 2);
+        grid_.slot_hi = std::max(grid_.slot_hi, ix_right + 2);
+    }
     carrier_ = lim.unit ? nullptr : lim.carrier;
 }
 
@@ -10033,6 +10071,16 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                 }
                 mn -= LNum(g.ratio_relax) * dd;
                 mx += LNum(g.ratio_relax) * dd;
+            }
+            if (g.ratio == RatioSmooth) {
+                LNum down, up;
+                smooth_widening(g.ratio_relax, &sc[j - 2], down, up);
+                auto inside = [&](LNum w) {
+                    for (int m = j - 2; m <= j + 2; ++m) w = when(m, w, LNum(0));
+                    return w;
+                };
+                mn -= inside(down);
+                mx += inside(up);
             }
             blo = when(j, ad::max(mn, LNum(g.ratio_lo)), LNum(-big));
             bhi = when(j, ad::min(mx, LNum(g.ratio_hi)), LNum(big));
