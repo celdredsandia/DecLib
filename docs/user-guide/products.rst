@@ -1925,9 +1925,10 @@ imports is not negative and what it exports is at most :math:`\kappa` times
 its density, so a forward Euler step keeps nonnegative densities
 nonnegative if :math:`\kappa\, \Delta t \sum_{f\ \text{out}} u_f^+ |f| \le
 |c|` in every cell, and strong-stability-preserving Runge–Kutta methods
-inherit the bound. The upwind reconstruction keeps it already (the limiter
-does nothing there); the centered reconstruction is not upwind-biased and
-throws ``TypeError``.
+inherit the bound. The upwind reconstruction keeps it already at velocity
+order 2 and gets no limiter (the product correction of the higher velocity
+orders, below, is then not limited either); the centered reconstruction is
+not upwind-biased and throws ``TypeError``.
 
 **Mixing ratio** (:cpp:struct:`declib::MixingRatio`, passed to
 ``InteriorProduct::create`` or as ``LieOptions::mixing_ratio``): a density
@@ -1958,10 +1959,9 @@ and with positive densities forward Euler keeps
 \sum_{f\ \text{out}} u_f^+ |f| \le |c_i|`. The bounds
 (``ExtrusionOptions::ratio_bounds``, :cpp:enum:`declib::RatioBounds`) are
 
-- ``Local``: the smallest and largest :math:`\sigma` of the cell and its two
-  neighbours along the reconstruction axis (within the global bounds), a
-  local minimum and maximum principle; it clips smooth extrema of
-  :math:`\sigma` to first order;
+- ``Local``: the smallest and largest :math:`\sigma` of the cell and its
+  neighbours (within the global bounds), a local minimum and maximum
+  principle; it clips smooth extrema of :math:`\sigma`;
 - ``Global``: ``MixingRatio::lower`` and ``upper``; inactive on smooth data
   whose range lies inside them;
 - ``Relaxed``: the local bounds widened by ``ratio_relaxation`` (default
@@ -1971,6 +1971,27 @@ and with positive densities forward Euler keeps
   principle up to :math:`O(h^2)`, full order on smooth data, the global
   bounds everywhere.
 
+The neighbours of ``Local`` and ``Relaxed`` are chosen by
+``ExtrusionOptions::ratio_neighbourhood``
+(:cpp:enum:`declib::RatioNeighbourhood`):
+
+- ``Axis`` (the default): the cell and its two neighbours along the
+  reconstruction axis;
+- ``Star``: the :math:`2n + 1` cells that share a face with the cell, and
+  the cell;
+- ``Block``: the :math:`3^n` cells that share a vertex with it, and the cell.
+
+The guarantee and its time step are the same for every choice: after a forward
+Euler step the ratio of a cell lies in the range of its neighbourhood (with
+``Axis``, whose bounds differ from axis to axis, in that of ``Star``). The
+proof needs only that the face ratio lies in the interval above, whatever
+cells :math:`m` and :math:`M` come from: what a cell imports lies in its
+range, and what it exports leaves behind a ratio inside it. A larger
+neighbourhood clips less and admits more, so ``Axis`` is the strictest and
+the most dissipative. In 1D the three are the same, and ``Relaxed`` takes its
+second differences along the axis in each. With exterior values the cells
+beyond an inflow boundary count as neighbours.
+
 For compressible Euler in the variables :math:`(\rho, m, s)` the invariant
 domain :math:`\rho > 0`, :math:`s \ge \sigma_{\min}\rho` is linear; with the
 entropy density carried by the mass density it becomes positivity of
@@ -1979,8 +2000,41 @@ entropy density carried by the mass density it becomes positivity of
 cells the stencils read; cells where it is not are left out of the ratio
 stencils. Twisted scalar :math:`n`-forms only (not hosted on the dual
 complex of a grid with a non-periodic axis), with an upwind or WENO scheme.
-The scheme name gets ``-positive``, and ``-ratio-global`` or
-``-ratio-relaxed``.
+The scheme name gets ``-positive``, ``-ratio-global`` or
+``-ratio-relaxed``, and ``-ratio-star`` or ``-ratio-block``.
+
+**Local bounds of a density.** A density with no mass density to carry it
+(the mass density itself, a tracer density in a divergence-free flow) is
+bounded by its neighbours with the volume form as the carrier,
+``MixingRatio::volume()``. The ratio is then the density
+:math:`\sigma_c = \alpha_c / |c|`, the carrier's face value is 1 (nothing is
+stored, reconstructed or bounded for it), and its flux is the flux :math:`F`
+of :math:`X` itself. The lemma for the ratio reads, for a forward Euler step,
+
+.. math::
+
+   m_i \le \frac{\alpha_i'}{\mu_i'} \le M_i, \qquad
+   \mu_i' = |c_i| - \Delta t\, (dF)_i, \qquad
+   \text{if}\quad (1 + c)\, \Delta t \sum_{f\ \text{out}} u_f^+ |f| \le |c_i| .
+
+The time step has no :math:`\kappa`: half the upwind CFL number with
+:math:`c = 1`. Under a discretely divergence-free flux
+:math:`\mu_i' = |c_i|` and the density itself keeps a local minimum and
+maximum principle; in a compressive flow a density rightly grows beyond its
+neighbours, and the bound says that nothing but the compression did it. A
+uniform density under a divergence-free flux is steady for every
+reconstruction. ``lower`` and ``upper`` add global bounds of
+:math:`\alpha / \mu`; ``lower = 0`` keeps the density nonnegative, so no
+``FaceBound`` is needed. On a mapped geometry the operator takes the path of
+``ExtrusionOptions::geometric_carrier``: physical densities moved by the
+physical flux. At velocity order 6 the product correction is that of order 4,
+as with a face bound. The upwind reconstruction gets no limiter and keeps the
+bounds at velocity order 2. Not with a reference state (``TypeError``).
+
+The bounds act inside the operator and need no time step, at the price of the
+factor :math:`1 + c`; :cpp:class:`declib::FluxLimiter` (`Bounds inside a time
+step`_) knows the time step and keeps bounds up to the full upwind CFL
+number.
 
 Measured (``tests/test_limiter.cpp``): advecting a density with a jump from
 1 to :math:`10^{-10}` and a ratio in three pieces by a compressive velocity,
@@ -1989,9 +2043,22 @@ SSPRK3 at a quarter of the upwind CFL number keeps :math:`\rho \ge 0` and
 bounds, while plain WENO5 undershoots. On smooth data the ratio limiter with
 ``Global`` bounds outside the data's range, or ``Relaxed`` bounds, changes
 nothing; ``Local`` bounds change :math:`L_X \alpha` by about 1% at 80 cells.
-The limiter's derivative is left out of the Jacobians (Picard, like the WENO
-weights), and so is the derivative of a smooth upwind switch when a limiter
-is set.
+``tests/test_volume_carrier.cpp`` takes random densities between 0.1 and 3 and
+rough fluxes of both signs at the largest time step of the lemma, in 1D to 3D,
+periodic and between walls with inflow data, on perturbed and terrain-following
+grids: every Euler stage of SSPRK3 keeps the range of the neighbourhood to
+round-off with each choice, for the volume form and for a stored carrier, on
+pencils and blocks, and the unlimited schemes leave it.
+
+**Derivatives.** ``jacobian()`` of an operator with a limiter is the Picard
+linearization, with the limiter's factors frozen like the WENO weights. The
+derivative of the active branch (of the clips, and of the minima and maxima
+over the neighbours) comes from ``derivative_in_form``,
+``piecewise_jacobian_left`` and ``piecewise_jacobian_right``, from the
+composed operators with ``Linearization::Piecewise``, and with every second
+derivative from the frozen extrusion node; see :ref:`differentiation`. They
+need the sign switch for the derivative in :math:`X` and an epsilon that is
+not the domain mean.
 
 **Velocity orders 4 and 6.** For top-degree forms in 2D and 3D the flux
 through a face adds the fourth-order product correction
@@ -2024,11 +2091,23 @@ weights. Measured: velocity orders 4 and 6 keep the bounds to round-off in
    lo.mixing_ratio = {&rho, sigma_min, sigma_max};
    auto Ls = LieDerivative::create(u, V, s, lo); // s carried by rho
 
+   // A density bounded by the cells around it, and nonnegative.
+   o.bound               = FaceBound::None;
+   o.ratio_bounds        = RatioBounds::Local;
+   o.ratio_neighbourhood = RatioNeighbourhood::Star;
+   lo.mixing_ratio       = MixingRatio::volume(0);
+   auto La = LieDerivative::create(u, V, ExtrusionScheme::create(o), lo);
+
 .. code-block:: python
 
    s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound=dl.FaceBound.POSITIVE,
                           ratio_bounds=dl.RatioBounds.RELAXED)
    Ls = dl.LieDerivative(u, V, s, carrier=rho, lower=sigma_min, upper=sigma_max)
+
+   # A density bounded by the cells around it, and nonnegative.
+   t = dl.ExtrusionScheme(dl.Reconstruction.WENO5,
+                          ratio_neighbourhood=dl.RatioNeighbourhood.STAR)
+   La = dl.LieDerivative(u, V, t, volume=True, lower=0)
 
 Convergence
 ~~~~~~~~~~~
@@ -2221,7 +2300,9 @@ the face value and the product correction written over the block's cells:
 * ``MixingRatio`` reconstructs the carrier on the same block first
   (bounded likewise), then the form; its face ratio is clipped toward the
   upwind ratio into the ratio interval, which reads the pencil cells
-  along :math:`b` (``RatioBounds``), and the ratio's part of the product
+  along :math:`b` (``RatioBounds``) and with ``RatioNeighbourhood::Star`` or
+  ``Block`` those beside them (``Block`` matches the cells the blocks
+  reconstruct from), and the ratio's part of the product
   correction is scaled to keep the effective ratio inside it. Where the
   face carrier is a small difference of large terms (beside a near-vacuum
   cell whose block reaches dense cells, amplification
@@ -3224,9 +3305,10 @@ Picard Jacobian: the sharp or adaptive TENO cutoffs, the TVD
 limiters, MP5, PPM, the MP clip, THINC-BVD and the block limiter (branch
 selections), and the face bound on pencils (the positivity limiter and the
 clip of the product correction, also with an offset reference that the
-limiter reads; see :doc:`differentiation`); a face bound on blocks, a
-mixing ratio (other than that of an unbounded ratio reference) or a bounded
-ratio reference throws ``TypeError`` in ``derivative_in_form``. The epsilon is a constant, and the absolute
+limiter reads; see :doc:`differentiation`), the face bound on blocks and the
+mixing ratios with a stored carrier or the volume form (without a reference
+state); a bounded ratio reference throws ``TypeError`` in
+``derivative_in_form``. The epsilon is a constant, and the absolute
 values in the Z rules' :math:`\tau` (and in the global indicator of every
 block rule, including :math:`\beta_1`) have kinks where two indicators
 cross, where the derivative is that of one side.

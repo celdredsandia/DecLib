@@ -692,8 +692,9 @@ KOKKOS_INLINE_FUNCTION void slot_exterior_terms(const IxGrid& g, const IxDir& d,
     }
 }
 
-KOKKOS_INLINE_FUNCTION void density(const IxGrid& g, const IxDir& d, int c, const int* p, const Scalar* A,
-                                    const Scalar* AE, const Scalar* ma, IxCell& cell)
+// The slots m0..m1 only (density() reads those of the reconstruction).
+KOKKOS_INLINE_FUNCTION void density_slots(const IxGrid& g, const IxDir& d, int c, const int* p, const Scalar* A,
+                                          const Scalar* AE, const Scalar* ma, int m0, int m1, IxCell& cell)
 {
     cell.valid = 0;
     cell.ext = 0;
@@ -727,7 +728,7 @@ KOKKOS_INLINE_FUNCTION void density(const IxGrid& g, const IxDir& d, int c, cons
         cell.v[m] = 0;
         cell.lo[m] = cell.hi[m] = 0;
     }
-    for (int m = g.slot_lo; m <= g.slot_hi; ++m) {
+    for (int m = m0; m <= m1; ++m) {
         int jdx[3] = {p[0], p[1], p[2]};
         jdx[d.b] += d.left_off + m - ix_left;
         if (shift_out && (jdx[d.b] < 0 || jdx[d.b] > g.N[d.b])) {
@@ -792,8 +793,14 @@ KOKKOS_INLINE_FUNCTION void density(const IxGrid& g, const IxDir& d, int c, cons
         }
     }
     if (AE)
-        for (int m = g.slot_lo; m <= g.slot_hi; ++m)
+        for (int m = m0; m <= m1; ++m)
             slot_exterior_terms(g, d, c, p, m, ma, [&](int idx, Scalar w) { cell.v[m] += w * AE[idx]; });
+}
+
+KOKKOS_INLINE_FUNCTION void density(const IxGrid& g, const IxDir& d, int c, const int* p, const Scalar* A,
+                                    const Scalar* AE, const Scalar* ma, IxCell& cell)
+{
+    density_slots(g, d, c, p, A, AE, ma, g.slot_lo, g.slot_hi, cell);
 }
 
 // The exterior part of the densities of a cell: sum_m coef[m] times the exterior values that slot m reads, from
@@ -2172,11 +2179,32 @@ KOKKOS_INLINE_FUNCTION void bound_positive(Real kappa, const Num* v, int up, Num
     blend_upwind(positive_theta(kappa, v, up, lam), up, lam);
 }
 
+// The cells off the pencil that the bounds of a ratio read (NeighboursStar and NeighboursBlock): of the
+// neighbours of the cells at ix_left and ix_right that lie off the pencil, those with the smallest and with the
+// largest ratio (near_ratios()). A bound is a minimum or a maximum, so these four cells carry both its value and
+// the derivative of the active branch. Entry 2 s + e belongs to the cell at ix_left + s, with the smallest
+// ratio for e = 0 and the largest for e = 1.
+inline constexpr int ix_near = 4;
+struct IxNearMeta {
+    int n = 0;                                  // ix_near, or 0 without such cells (NeighboursAxis)
+    bool on[ix_near] = {};                      // false: the cell has no usable neighbour off the pencil
+    int aidx[ix_near] = {}, cidx[ix_near] = {}; // local indices of the cells in alpha and the carrier (-1: data)
+    Scalar ainv[ix_near] = {}, cinv[ix_near] = {};
+    Scalar sref[ix_near] = {};                  // the reference's ratios there (zero without a ratio reference)
+};
+template <class Num>
+struct IxNearT : IxNearMeta {
+    Num a[ix_near] = {}, c[ix_near] = {};       // the densities of alpha and of the carrier there
+};
+using IxNear = IxNearT<Scalar>;
+
 // Bounds [lo, hi] of the ratio in the cell at slot j (ix_left or ix_right) of a ratio
-// cell r (usable slots: valid or exterior data), for the RatioKind of g.
+// cell r (usable slots: valid or exterior data), for the RatioKind of g, over the cell, its neighbours on the
+// pencil and those off it (near).
 // A cell that is not usable (beyond an outflow boundary) gets no bounds.
 template <class Num>
-KOKKOS_INLINE_FUNCTION void ratio_bounds(const IxGrid& g, const IxCellT<Num>& r, int j, Num& lo, Num& hi)
+KOKKOS_INLINE_FUNCTION void ratio_bounds(const IxGrid& g, const IxCellT<Num>& r, const IxNearT<Num>& near, int j,
+                                         Num& lo, Num& hi)
 {
     constexpr Real big = 1e300;
     auto usable = [&](int m) { return m >= 0 && m < ix_slots && (((r.valid | r.ext) >> m) & 1u) != 0; };
@@ -2195,6 +2223,12 @@ KOKKOS_INLINE_FUNCTION void ratio_bounds(const IxGrid& g, const IxCellT<Num>& r,
         if (usable(m)) {
             mn = ad::min(mn, r.v[m]);
             mx = ad::max(mx, r.v[m]);
+        }
+    for (int e = 2 * (j - ix_left); near.n > 0 && e < 2 * (j - ix_left) + 2; ++e)
+        if (near.on[e]) {
+            const Num sn = near.a[e] / near.c[e] + Num(near.sref[e]);
+            mn = ad::min(mn, sn);
+            mx = ad::max(mx, sn);
         }
     if (g.ratio == RatioRelaxed) {
         Num dd(0);
@@ -2298,15 +2332,150 @@ KOKKOS_INLINE_FUNCTION void bound_positive_ref(Real kappa, const Num* v, int up,
     }
 }
 
+// True if g transports alpha as a mixing ratio.
+KOKKOS_INLINE_FUNCTION bool mixing(const IxGrid& g)
+{
+    return limit_kind(g) && g.ratio != RatioNone && (g.car || g.car_unit);
+}
+
+// The densities of the volume form as the carrier (IxGrid::car_unit), on the slots of the cell of alpha: 1 in
+// the cells of the domain. An exterior slot counts where alpha has an exterior value there: a zero one is the
+// same as none (an outflow boundary), and leaves the cell out of the ratio bounds. The slots have no index:
+// nothing depends on the carrier.
+KOKKOS_INLINE_FUNCTION void unit_density(const IxCell& cell, IxCell& rc)
+{
+    static_cast<IxCellMeta&>(rc) = cell;
+    for (int m = 0; m < ix_slots; ++m) {
+        rc.aidx[m] = -1;
+        rc.ainv[m] = 0;
+        const bool in = (cell.valid >> m) & 1u, ex = (cell.ext >> m) & 1u;
+        rc.v[m] = in || (ex && cell.v[m] != Scalar(0)) ? Scalar(1) : Scalar(0);
+    }
+}
+
+// The densities of the carrier of a mixing ratio in the slots of density(), cell those of alpha at the target p.
+KOKKOS_INLINE_FUNCTION void carrier_density(const IxGrid& g, const IxDir& d, const int* p, const Scalar* ma,
+                                            const IxCell& cell, IxCell& rc)
+{
+    if (g.car_unit) unit_density(cell, rc);
+    else density(g, d, 0, p, g.car, g.care, ma, rc);
+}
+
+// The pencils beside the one of a target along b that hold the neighbours off it, as offsets o along the other
+// axes: `row` in 0..near_rows() - 1 (2 per axis for the cells that share a face, 3^(n-1) - 1 for those that share
+// a vertex).
+KOKKOS_INLINE_FUNCTION int near_rows(const IxGrid& g)
+{
+    if (g.near == NeighboursAxis || g.ratio == RatioNone || g.ratio == RatioGlobal || g.n < 2) return 0;
+    return g.n == 2 ? 2 : (g.near == NeighboursStar ? 4 : 8);
+}
+KOKKOS_INLINE_FUNCTION void near_offset(const IxGrid& g, int b, int row, int* o)
+{
+    o[0] = o[1] = o[2] = 0;
+    if (g.n == 2) {
+        o[1 - b] = 2 * row - 1;
+        return;
+    }
+    const int a1 = b == 0 ? 1 : 0, a2 = b == 2 ? 1 : 2;
+    if (g.near == NeighboursStar) {
+        o[row / 2 == 0 ? a1 : a2] = 2 * (row % 2) - 1;
+        return;
+    }
+    const int q = row < 4 ? row : row + 1; // the centre is the pencil itself
+    o[a1] = q % 3 - 1;
+    o[a2] = q / 3 - 1;
+}
+// The slots of such a pencil that neighbour the cell at slot j.
+KOKKOS_INLINE_FUNCTION int near_reach(const IxGrid& g) { return g.near == NeighboursBlock ? 1 : 0; }
+
+// The densities of a form (exterior values AE, or null) in the slots m0..m1 of the pencil of the target t, which
+// lies beside the pencil of a target p of the plan and may lie beyond the boundary along another axis than b:
+// its cells are then exterior data, zero without exterior values.
+KOKKOS_INLINE_FUNCTION void beside_density(const IxGrid& g, const IxDir& d, int c, const int* t, const Scalar* A,
+                                           const Scalar* AE, const Scalar* ma, int m0, int m1, IxCell& cell)
+{
+    density_slots(g, d, c, t, A, AE, ma, m0, m1, cell);
+    if (AE) return;
+    bool beyond = false;
+    for (int a = 0; a < g.n; ++a)
+        if (a != d.b && classify(g, a, t[a], ((d.a_mask >> a) & 1u) != 0, d.alpha_dual != 0) == IxBeyond) beyond = true;
+    if (!beyond) return;
+    cell.valid = 0;
+    for (int m = m0; m <= m1; ++m) {
+        cell.ext |= 1u << m;
+        cell.aidx[m] = -1;
+        cell.v[m] = cell.ainv[m] = 0;
+    }
+}
+
+// Calls f(row, cell, rc, sref) with the densities of alpha (component c, values A, AE), of the carrier and the
+// ratios of a ratio reference (zeros without) in the slots ix_left - near_reach() .. ix_right + near_reach() of
+// every pencil beside that of the target p.
+template <class F>
+KOKKOS_INLINE_FUNCTION void near_pencils(const IxGrid& g, const IxDir& d, int c, const int* p, const Scalar* A,
+                                         const Scalar* AE, const Scalar* ma, const F& f)
+{
+    const int rows = near_rows(g), m0 = ix_left - near_reach(g), m1 = ix_right + near_reach(g);
+    for (int row = 0; row < rows; ++row) {
+        int o[3];
+        near_offset(g, d.b, row, o);
+        const int t[3] = {p[0] + o[0], p[1] + o[1], p[2] + o[2]};
+        IxCell cell, rc;
+        beside_density(g, d, c, t, A, AE, ma, m0, m1, cell);
+        if (g.car_unit) unit_density(cell, rc);
+        else beside_density(g, d, 0, t, g.car, g.care, ma, m0, m1, rc);
+        Scalar sref[ix_slots] = {};
+        if (g.refkind == RefRatio) {
+            IxCell qa, qc;
+            beside_density(g, d, 0, t, g.rref, g.rrefe, ma, m0, m1, qa);
+            beside_density(g, d, 0, t, g.rcar, g.rcare, ma, m0, m1, qc);
+            for (int m = m0; m <= m1; ++m) sref[m] = qc.v[m] > Scalar(0) ? qa.v[m] / qc.v[m] : Scalar(0);
+        }
+        f(cell, rc, sref);
+    }
+}
+
+// The neighbours off the pencil that bound the ratios at the target p (IxNearMeta).
+KOKKOS_INLINE_FUNCTION void near_ratios(const IxGrid& g, const IxDir& d, int c, const int* p, const Scalar* A,
+                                        const Scalar* AE, const Scalar* ma, IxNear& near)
+{
+    near = IxNear{};
+    if (near_rows(g) == 0) return;
+    near.n = ix_near;
+    Scalar best[ix_near] = {};
+    const int reach = near_reach(g);
+    near_pencils(g, d, c, p, A, AE, ma, [&](const IxCell& cell, const IxCell& rc, const Scalar* sref) {
+        for (int s = 0; s < 2; ++s)
+            for (int m = ix_left + s - reach; m <= ix_left + s + reach; ++m) {
+                if (!(((rc.valid | rc.ext) >> m) & 1u) || !(rc.v[m] > Scalar(0))) continue;
+                const Scalar r = cell.v[m] / rc.v[m] + sref[m];
+                for (int e = 0; e < 2; ++e) {
+                    const int k = 2 * s + e;
+                    if (near.on[k] && !(e == 0 ? r < best[k] : r > best[k])) continue;
+                    near.on[k] = true;
+                    best[k] = r;
+                    near.a[k] = cell.v[m];
+                    near.c[k] = rc.v[m];
+                    near.aidx[k] = cell.aidx[m];
+                    near.ainv[k] = cell.ainv[m];
+                    near.cidx[k] = rc.aidx[m];
+                    near.cinv[k] = rc.ainv[m];
+                    near.sref[k] = sref[m];
+                }
+            }
+    });
+}
+
 // The ratio interval [lo, hi] of a face (MixingRatio): from the ratios of
 // the pencil cells of alpha (cell) and its carrier (rc, positive at the
-// sign-upwind slot up) along b; slots where the carrier is not positive are
-// left out. It contains the upwind ratio. With sref (a ratio reference) the
+// sign-upwind slot up) along b, and of the neighbours off the pencil (near); slots where the carrier is not
+// positive are left out. It contains the upwind ratio. With sref (a ratio reference) the
 // densities of cell are those of the deviation and a cell's ratio is
 // cell / rc + sref.
 template <class Num, class Lo>
-KOKKOS_INLINE_FUNCTION void ratio_interval(const IxGrid& g, const IxCellT<Num>& cell, const IxCellT<Num>& rc, int up,
-                                           Lo& lo, Lo& hi, const Scalar* sref = nullptr)
+KOKKOS_INLINE_FUNCTION void ratio_interval(const IxGrid& g, const IxCellT<Num>& cell, const IxCellT<Num>& rc,
+                                           const IxNearT<Num>& near, int up, Lo& lo, Lo& hi,
+                                           const Scalar* sref = nullptr)
 {
     IxCellT<Num> sc = rc;
     for (int m = 0; m < ix_slots; ++m) {
@@ -2321,8 +2490,8 @@ KOKKOS_INLINE_FUNCTION void ratio_interval(const IxGrid& g, const IxCellT<Num>& 
     sc.valid |= 1u << up; // the upwind cell is always read
     const int dn = up == ix_left ? ix_right : ix_left;
     Num lo_d, hi_d, lo_u, hi_u;
-    ratio_bounds(g, sc, dn, lo_d, hi_d);
-    ratio_bounds(g, sc, up, lo_u, hi_u);
+    ratio_bounds(g, sc, near, dn, lo_d, hi_d);
+    ratio_bounds(g, sc, near, up, lo_u, hi_u);
     const Num su = sc.v[up];
     Num l = ad::max(lo_d, su - Num(g.ratio_c) * (hi_u - su));
     Num h = ad::min(hi_d, su + Num(g.ratio_c) * (su - lo_u));
@@ -2383,7 +2552,8 @@ KOKKOS_INLINE_FUNCTION Num dot6n(const Num* a, const Num* b)
 template <class Num>
 KOKKOS_INLINE_FUNCTION void mixing_ratio_cells(const IxGrid& g, const IxDir& d, const int* p, const Scalar* ma,
                                                Scalar u, int up, const IxCellT<Num>& cell, const IxCellT<Num>& rc,
-                                               const Num* lam, Scalar sf, IxRatioT<Num>& R)
+                                               const IxNearT<Num>& near, const Num* lam, Scalar sf,
+                                               IxRatioT<Num>& R)
 {
     for (int m = 0; m < ix_slots; ++m) R.mu[m] = Num(0);
     R.ks = Num(0);
@@ -2392,15 +2562,21 @@ KOKKOS_INLINE_FUNCTION void mixing_ratio_cells(const IxGrid& g, const IxDir& d, 
     R.lo = R.hi = Num(0);
     R.clip = 0;
     if (!(rc.v[up] > Num(0))) return;
-    Num lr[ix_slots];
-    recon(g, Num(g.eps * g.cscale[d.b] + eps_floor), rc, u, lr);
-    const Num thr = g.bound == BoundPositive ? positive_theta(g.kappa, rc.v, up, lr) : Num(1);
-    const Num f0 = dot6n(lr, rc.v);
-    blend_upwind(thr, up, lr);
-    R.rho_f = dot6n(lr, rc.v);
-    // Held at a bound by the carrier's face bound: the bound itself (0 or kappa rho_up), so that round-off in
-    // rho_f (which the face ratio divides by) and in its derivatives does not reach the ratio.
-    if (thr < Num(1)) R.rho_f = f0 < Num(0) ? Num(0) : Num(Scalar(g.kappa)) * rc.v[up];
+    // The volume form's face value is 1: no reconstruction and no face bound.
+    Num thr(1);
+    if (g.car_unit) {
+        R.rho_f = Num(1);
+    } else {
+        Num lr[ix_slots];
+        recon(g, Num(g.eps * g.cscale[d.b] + eps_floor), rc, u, lr);
+        if (g.bound == BoundPositive) thr = positive_theta(g.kappa, rc.v, up, lr);
+        const Num f0 = dot6n(lr, rc.v);
+        blend_upwind(thr, up, lr);
+        R.rho_f = dot6n(lr, rc.v);
+        // Held at a bound by the carrier's face bound: the bound itself (0 or kappa rho_up), so that round-off
+        // in rho_f (which the face ratio divides by) and in its derivatives does not reach the ratio.
+        if (thr < Num(1)) R.rho_f = f0 < Num(0) ? Num(0) : Num(Scalar(g.kappa)) * rc.v[up];
+    }
     // The reference's ratios (zero without a ratio reference).
     Scalar sref[ix_slots] = {};
     const bool ref = g.refkind == RefRatio;
@@ -2413,7 +2589,7 @@ KOKKOS_INLINE_FUNCTION void mixing_ratio_cells(const IxGrid& g, const IxDir& d, 
         sf = 0;
     }
     Num lo, hi;
-    ratio_interval(g, cell, rc, up, lo, hi, sref);
+    ratio_interval(g, cell, rc, near, up, lo, hi, sref);
     const Num su = cell.v[up] / rc.v[up] + Num(sref[up]);
     R.lo = lo;
     R.hi = hi;
@@ -2438,21 +2614,21 @@ KOKKOS_INLINE_FUNCTION void mixing_ratio_cells(const IxGrid& g, const IxDir& d, 
     R.ks = balanced ? Num(sf) : (Num(1) - th) * Num(sref[up]) + th * Num(sf);
 }
 
-KOKKOS_INLINE_FUNCTION void mixing_ratio(const IxGrid& g, const IxDir& d, const int* p, const Scalar* ma, Scalar u,
-                                         int up, const IxCell& cell, const Scalar* lam, Scalar sf, IxRatio& R)
+KOKKOS_INLINE_FUNCTION void mixing_ratio(const IxGrid& g, const IxDir& d, int c, const int* p, const Scalar* A,
+                                         const Scalar* AE, const Scalar* ma, Scalar u, int up, const IxCell& cell,
+                                         const Scalar* lam, Scalar sf, IxRatio& R)
 {
     IxCell rc;
-    density(g, d, 0, p, g.car, g.care, ma, rc);
-    mixing_ratio_cells(g, d, p, ma, u, up, cell, rc, lam, sf, R);
+    carrier_density(g, d, p, ma, cell, rc);
+    IxNear near;
+    near_ratios(g, d, c, p, A, AE, ma, near);
+    mixing_ratio_cells(g, d, p, ma, u, up, cell, rc, near, lam, sf, R);
 }
 
-// True if g transports alpha as a mixing ratio.
-KOKKOS_INLINE_FUNCTION bool mixing(const IxGrid& g) { return limit_kind(g) && g.ratio != RatioNone && g.car; }
-
-// The limiter of upwind-biased reconstructions (FaceBound, MixingRatio),
-// applied to the weights lam of the face value: nothing for the centered and
+// The face bound of upwind-biased reconstructions (FaceBound, without a mixing ratio: make_plan() calls
+// mixing_ratio() for those), applied to the weights lam of the face value: nothing for the centered and
 // upwind reconstructions, which need none (with a reference state the
-// upwind one is limited too). With a mixing ratio lam becomes rho_f mu.
+// upwind one is limited too).
 // The face value is lam . cell.v + k; k is zero without a reference state.
 // With one, rf is the reference's face value (r_f, or sigma_ref,f of a
 // ratio reference) at the face; aup returns the upwind total density
@@ -2466,12 +2642,7 @@ KOKKOS_INLINE_FUNCTION void limit_face(const IxGrid& g, const IxDir& d, int c, c
     k = g.refkind == RefOffset ? rf : Scalar(0);
     aup = cell.v[up];
     if (!limit_kind(g)) return;
-    if (mixing(g)) {
-        IxRatio R;
-        mixing_ratio(g, d, p, ma, u, up, cell, lam, rf, R);
-        for (int m = 0; m < ix_slots; ++m) lam[m] = R.rho_f * R.mu[m];
-        k = R.rho_f * R.ks;
-    } else if (g.bound == BoundPositive) {
+    if (g.bound == BoundPositive) {
         if (g.refkind == RefOffset) {
             IxCell rc;
             density(g, d, c, p, g.rref, g.rrefe, ma, rc);
@@ -2487,7 +2658,7 @@ KOKKOS_INLINE_FUNCTION void limit_face(const IxGrid& g, const IxDir& d, int c, c
 // (a limiter is set): the derivative of a smooth upwind switch is then left out.
 KOKKOS_INLINE_FUNCTION bool limited(const IxGrid& g)
 {
-    return limit_kind(g) && (g.bound != BoundNone || (g.ratio != RatioNone && g.car));
+    return (limit_kind(g) && g.bound != BoundNone) || mixing(g);
 }
 
 
@@ -2637,7 +2808,7 @@ KOKKOS_INLINE_FUNCTION bool product6_axis(const IxGrid& g, const IxGroup& gr, co
 // ratio's correction drove the outflow ratios of nearly empty cells to the
 // ends of the ratio interval, which broke the cell bounds. The choice
 // depends on the scheme only, so a carrier and its ratio keep the same
-// fluxes.
+// fluxes. The same with the volume form as the carrier (IxGrid::car_unit).
 //
 // With FaceBound::Positive the correction is scaled by the largest theta
 // that keeps the effective face value a_0 + theta P / u_0 within [0, kappa
@@ -2890,7 +3061,7 @@ KOKKOS_INLINE_FUNCTION void plan_layout(const IxGrid& g, const IxGroup& gr, cons
         axl[nax] = ax;
         ip[nax] = add_target(ax, 1, -1, 0);
         im[nax] = add_target(ax, -1, -1, 0);
-        six[nax] = g.bound == BoundNone && product6_axis(g, gr, p, ax);
+        six[nax] = g.bound == BoundNone && !g.car_unit && product6_axis(g, gr, p, ax);
         ++nax;
     }
     for (int s2 = 0; s2 < nax; ++s2) {
@@ -3028,7 +3199,8 @@ KOKKOS_INLINE_FUNCTION void make_plan(const IxGrid& g, const IxGroup& gr, const 
         const Scalar rf = g.rface ? g.rface[g.tl.index(t[0], t[1], t[2], gr.out_slot[c])] : Scalar(0);
         rfs[r] = rf;
         if (mix) {
-            mixing_ratio(g, d, t, ma, ur, ur < Scalar(0) ? ix_right : ix_left, P.cell[r], P.lam[r], rf, R[r]);
+            mixing_ratio(g, d, c, t, A, AE, ma, ur, ur < Scalar(0) ? ix_right : ix_left, P.cell[r], P.lam[r], rf,
+                         R[r]);
             for (int m = 0; m < ix_slots; ++m) P.lam[r][m] = R[r].mu[m];
             P.k[r] = R[r].ks;
         } else {
@@ -3167,14 +3339,15 @@ inline constexpr int ix_mix_grad = ix_slots * ix_bound_max;
 // The plan of a face with a mixing ratio (make_plan(), no reference state) for any number type: from the layout P
 // (plan_layout(), and the cells of alpha at the targets for their metadata), the side velocities ud of the velocity
 // samples (the side of each target is read from their values), and the densities oc of alpha (omega) and rc of the
-// carrier at the targets, the coefficients C[q][r] of the velocity samples and the weights mu[r] of the face ratio:
+// carrier at the targets with their neighbours off the pencils (near), the coefficients C[q][r] of the velocity samples and the weights mu[r] of the face ratio:
 // the flux is sum_q u_q sum_r C[q][r] (mu_r . beta_r). With a Dual the derivatives are those of the branch the
 // values select (the upwind sides, the clips, the ratio interval's min and max). At most ix_bound_max targets and
 // samples.
 template <class Num>
 KOKKOS_INLINE_FUNCTION void mix_face(const IxGrid& g, const IxDir& d, int c, const IxPlan& P, const IxTerms& T,
                                      bool split, const Scalar* ma, const Num* ud, const IxCellT<Num>* oc,
-                                     const IxCellT<Num>* rc, Num (*C)[ix_bound_max], Num (*mu)[ix_slots])
+                                     const IxCellT<Num>* rc, const IxNearT<Num>* near, Num (*C)[ix_bound_max],
+                                     Num (*mu)[ix_slots])
 {
     auto ucor = [split](int r) { return split ? r + 1 : r; };
     const int n = P.n;
@@ -3185,7 +3358,7 @@ KOKKOS_INLINE_FUNCTION void mix_face(const IxGrid& g, const IxDir& d, int c, con
         const int up = ur < Scalar(0) ? ix_right : ix_left;
         Num lam[ix_slots];
         recon(g, Num(g.eps * g.scale[d.b][c] + eps_floor), oc[r], ur, lam);
-        mixing_ratio_cells(g, d, P.q[r], ma, ur, up, oc[r], rc[r], lam, Scalar(0), R[r]);
+        mixing_ratio_cells(g, d, P.q[r], ma, ur, up, oc[r], rc[r], near[r], lam, Scalar(0), R[r]);
         for (int m = 0; m < ix_slots; ++m) mu[r][m] = R[r].mu[m];
         sig[r] = R[r].clip > 0 ? R[r].hi : R[r].clip < 0 ? R[r].lo : dot6n(mu[r], oc[r].v) + R[r].ks;
         rho[r] = R[r].rho_f;
@@ -3257,31 +3430,34 @@ struct IxMixFace {
     Scalar b[ix_bound_max][ix_slots] = {};
     Scalar dS[2][ix_bound_max] = {};
     Scalar dC[2][ix_bound_max][ix_slots] = {};
+    IxNear near[ix_bound_max];                       // the neighbours off the pencils (near_ratios())
+    Scalar dN[2][ix_bound_max][ix_near] = {};        // their densities in the directions
 };
 
 // The face's part of apply_limited_derivative() in the number type Num: Dual<1, Dual<1>> for an output in a linear
 // slot (the directions in the outer and the inner part), Dual<ix_mix_grad, Dual<1>> for the gradient in a nonlinear
 // slot (the direction in the inner part). wt is the factor of the face (sign, measure, covector); `emit(i, v)`
 // receives entry i of the output's slot (the velocity sample q, or the slot r * ix_slots + m of target r), or i = -1
-// for the face's value.
+// for the face's value. With `off_pencil` the gradient in omega or the carrier is that in the neighbours off the
+// pencils instead: i = r * ix_near + e for the neighbour e of target r (IxNearMeta).
 template <class Num, class Emit>
 KOKKOS_INLINE_FUNCTION void mix_face_derivative(const IxGrid& g, const IxDir& d, int c, const Scalar* ma,
                                                 const IxMixFace& M, int out, int ndir, const int* dslot, Scalar wt,
-                                                const Emit& emit)
+                                                bool off_pencil, const Emit& emit)
 {
     const IxPlan& P = M.P;
     const int n = P.n, nu = P.nu;
     const bool grad = out >= MixS;
     // Input k of the face along the directions, and seeded for the gradient at entry gi (-1: none).
-    auto make = [&](Scalar v, int slot, int r, int m, int gi) {
+    auto make = [&](Scalar v, int slot, int r, int m, int gi, bool beside = false) {
         Num x(v);
         auto dir = [&](int k) {
             if (dslot[k] == MixS) return slot == MixS ? M.dS[k][r] : Scalar(0);
-            return slot == dslot[k] ? M.dC[k][r][m] : Scalar(0);
+            return slot == dslot[k] ? (beside ? M.dN[k][r][m] : M.dC[k][r][m]) : Scalar(0);
         };
         if (grad) {
             if (ndir > 0) x.v.d[0] = dir(0);
-            if (gi >= 0) x.d[gi].v = Scalar(1);
+            if (gi >= 0 && gi < static_cast<int>(std::extent_v<decltype(x.d)>)) x.d[gi].v = Scalar(1);
         } else {
             if (ndir > 0) x.d[0].v = dir(0);
             if (ndir > 1) x.v.d[0] = dir(1);
@@ -3295,12 +3471,21 @@ KOKKOS_INLINE_FUNCTION void mix_face_derivative(const IxGrid& g, const IxDir& d,
         static_cast<IxCellMeta&>(oc[r]) = P.cell[r];
         static_cast<IxCellMeta&>(rc[r]) = M.rcell[r];
         for (int m = 0; m < ix_slots; ++m) {
-            oc[r].v[m] = make(P.cell[r].v[m], MixOmega, r, m, out == MixOmega ? r * ix_slots + m : -1);
-            rc[r].v[m] = make(M.rcell[r].v[m], MixRho, r, m, out == MixRho ? r * ix_slots + m : -1);
+            oc[r].v[m] = make(P.cell[r].v[m], MixOmega, r, m, out == MixOmega && !off_pencil ? r * ix_slots + m : -1);
+            rc[r].v[m] = make(M.rcell[r].v[m], MixRho, r, m, out == MixRho && !off_pencil ? r * ix_slots + m : -1);
+        }
+    }
+    IxNearT<Num> near[ix_bound_max];
+    for (int r = 0; r < n; ++r) {
+        static_cast<IxNearMeta&>(near[r]) = M.near[r];
+        for (int e = 0; e < M.near[r].n; ++e) {
+            const int gi = off_pencil ? r * ix_near + e : -1;
+            near[r].a[e] = make(M.near[r].a[e], MixOmega, r, e, out == MixOmega ? gi : -1, true);
+            near[r].c[e] = make(M.near[r].c[e], MixRho, r, e, out == MixRho ? gi : -1, true);
         }
     }
     Num C[ix_bound_max][ix_bound_max], mu[ix_bound_max][ix_slots];
-    mix_face(g, d, c, P, M.T, M.split, ma, ud, oc, rc, C, mu);
+    mix_face(g, d, c, P, M.T, M.split, ma, ud, oc, rc, near, C, mu);
     // The part of the number the output reads.
     auto part = [&](const Num& x, int i) {
         if (grad) return ndir > 0 ? x.d[i].d[0] : x.d[i].v;
@@ -3341,7 +3526,7 @@ KOKKOS_INLINE_FUNCTION void mix_face_derivative(const IxGrid& g, const IxDir& d,
         emit(-1, wt * part(psi, 0));
         return;
     }
-    const int ne = out == MixS ? nu : n * ix_slots;
+    const int ne = out == MixS ? nu : n * (off_pencil ? ix_near : ix_slots);
     for (int i = 0; i < ne; ++i) emit(i, wt * part(psi, i));
 }
 
@@ -5055,6 +5240,7 @@ struct BlockLimIn {
     Num a0, at[2], vmc, ud[5];
     Num r0, rt[2], rmc;
     IxCellT<Num> ac, rc;
+    IxNearT<Num> near; // the neighbours off the pencil that the ratio interval reads
     Scalar amp = 0, lmc = 0;
 };
 
@@ -5137,7 +5323,7 @@ KOKKOS_INLINE_FUNCTION void block_limit(const IxGrid& g, int nax, const Scalar* 
     }
     if (!(rup > zero)) return; // nothing leaves a cell without carrier
     Num lo, hi;
-    ratio_interval(g, in.ac, in.rc, up, lo, hi);
+    ratio_interval(g, in.ac, in.rc, in.near, up, lo, hi);
     const Num su = in.vmc / rup;
     const Num ab = thr * in.a0 + (one - thr) * in.vmc; // alpha's face value, blended by thr
     const Scalar tv = ad::value(thr);
@@ -5183,23 +5369,30 @@ KOKKOS_INLINE_FUNCTION void block_limited_plan(const IxGrid& g, const IxDir& d, 
         for (int m = 0; m < P.ncell; ++m) r += w[m] * P.v[m];
         return r;
     };
+    const int up = P.ud[0] >= Scalar(0) ? ix_left : ix_right;
     if (mixing(g)) {
-        block_reconstruct(g, d, 0, p, g.car, g.care, g.eps * g.cscale[d.b] + eps_floor, ma, P);
-        in.r0 = dot(P.lam);
-        for (int t = 0; t < P.nax; ++t) in.rt[t] = dot(P.dlam[t]);
-        in.rmc = P.v[P.mc];
-        for (int m = 0; m < P.ncell; ++m)
-            if (m != P.mc) in.amp += Kokkos::abs(P.lam[m] * P.v[m]);
-        in.lmc = P.lam[P.mc];
         density(g, d, c, p, A, AE, ma, in.ac);
-        density(g, d, 0, p, g.car, g.care, ma, in.rc);
+        carrier_density(g, d, p, ma, in.ac, in.rc);
+        near_ratios(g, d, c, p, A, AE, ma, in.near);
+        if (g.car_unit) {
+            // The volume form: 1 at the face, without a correction.
+            in.r0 = in.rmc = in.rc.v[up];
+        } else {
+            block_reconstruct(g, d, 0, p, g.car, g.care, g.eps * g.cscale[d.b] + eps_floor, ma, P);
+            in.r0 = dot(P.lam);
+            for (int t = 0; t < P.nax; ++t) in.rt[t] = dot(P.dlam[t]);
+            in.rmc = P.v[P.mc];
+            for (int m = 0; m < P.ncell; ++m)
+                if (m != P.mc) in.amp += Kokkos::abs(P.lam[m] * P.v[m]);
+            in.lmc = P.lam[P.mc];
+        }
     }
     block_reconstruct(g, d, c, p, A, AE, eps, ma, P);
     in.a0 = dot(P.lam);
     for (int t = 0; t < P.nax; ++t) in.at[t] = dot(P.dlam[t]);
     in.vmc = P.v[P.mc];
     Scalar C[3][4];
-    block_limit(g, P.nax, P.k, in, P.ud[0] >= Scalar(0) ? ix_left : ix_right, C);
+    block_limit(g, P.nax, P.k, in, up, C);
     for (int m = 0; m < P.ncell; ++m) {
         const Scalar e[4] = {P.lam[m], P.dlam[0][m], P.dlam[1][m], m == P.mc ? Scalar(1) : Scalar(0)};
         Scalar f = 0, dt[2] = {0, 0};
@@ -5375,7 +5568,9 @@ KOKKOS_INLINE_FUNCTION void make_block_plan(const IxGrid& g, const IxGroup& gr, 
             for (int m = 0; m < ix_slots; ++m) sref[m] = qc.v[m] > Scalar(0) ? qa.v[m] / qc.v[m] : Scalar(0);
             sref_up = sref[left ? ix_left : ix_right];
         }
-        ratio_interval(g, ac, rc, left ? ix_left : ix_right, lo, hi, sref);
+        IxNear near;
+        near_ratios(g, d, c, p, A, AE, ma, near);
+        ratio_interval(g, ac, rc, near, left ? ix_left : ix_right, lo, hi, sref);
     }
     reconstruct(c, A, AE, eps);
     if (!(rho_up > Scalar(0))) {
@@ -5436,7 +5631,8 @@ KOKKOS_INLINE_FUNCTION void make_block_plan(const IxGrid& g, const IxGroup& gr, 
 // ---------------------------------------------------------------- derivatives of limited block faces
 
 // The inputs of block_limit() in the gradient of block_face_derivative(): a0, at (2), vmc, ud (5), r0, rt (2),
-// rmc, ac (ix_slots), rc (ix_slots), then the values B of the form beta (4).
+// rmc, ac (ix_slots), rc (ix_slots), the values B of the form beta (4), then the neighbours off the pencil
+// (ix_near), of alpha or of the carrier.
 enum BlockGrad : int {
     BgA0 = 0,
     BgAt = 1,
@@ -5448,9 +5644,10 @@ enum BlockGrad : int {
     BgAc = 13,
     BgRc = BgAc + ix_slots,
     BgB = BgRc + ix_slots,
-    BgCount = BgB + 4
+    BgNear = BgB + 4,
+    BgCount = BgNear + ix_near
 };
-static_assert(BgCount <= ix_mix_grad, "block_face_derivative: too many inputs");
+inline constexpr int ix_block_grad = BgCount;
 
 // The local arrays one face of block_face_derivative() reads: s (with its exterior values se), omega (oe), w,
 // beta and the directions (in the space of their slot: the vector space for s, the form space otherwise).
@@ -5472,7 +5669,7 @@ struct BlockFaceFields {
 //   beta sums the vectors of lam_j and its derivatives;
 // - the gradient in a nonlinear slot Z of the derivative D_0 along at most one direction is
 //   sum_i (D_0 dPsi/dx_i) grad_Z x_i + (dPsi/dx_i) grad_Z (D_0 x_i), the first factors from the gradient over x
-//   and B (Num = Dual<ix_mix_grad, Dual<1>> with D_0 inner), the second the mode vectors.
+//   and B (Num = Dual<ix_block_grad, Dual<1>> with D_0 inner), the second the mode vectors.
 // scatter(i, v) adds v at local index i of the output's form; svel(q, v) adds v times the velocity sample of
 // target q. Returns the face's value of Psi for an output in y (wt included), else zero.
 template <class Num, class Scatter, class ScatterVel>
@@ -5549,14 +5746,26 @@ KOKKOS_INLINE_FUNCTION Scalar block_face_derivative(const IxGrid& g, const IxGro
     Scalar xr[3] = {0, 0, 0}, rmc = 0, amp = 0, lmc = 0, drmc[2] = {0, 0};
     int rmci = -1;
     Scalar rmcinv = 0;
+    IxNear near;
+    Scalar dna[2][ix_near] = {}, dnc[2][ix_near] = {};
     if (mix) {
         density(g, d, c, p, f.omega, f.oe, f.ma, ac);
-        density(g, d, 0, p, g.car, g.care, f.ma, rc);
-        for (int k = 0; k < ndir; ++k)
+        carrier_density(g, d, p, f.ma, ac, rc);
+        near_ratios(g, d, c, p, f.omega, f.oe, f.ma, near);
+        for (int k = 0; k < ndir; ++k) {
             for (int m = 0; m < ix_slots; ++m) {
                 if (isO[k] && ac.aidx[m] >= 0) dac[k][m] = ac.ainv[m] * f.dir[k][ac.aidx[m]];
                 if (isR[k] && rc.aidx[m] >= 0) drc[k][m] = rc.ainv[m] * f.dir[k][rc.aidx[m]];
             }
+            for (int e = 0; e < near.n; ++e) {
+                if (isO[k] && near.on[e] && near.aidx[e] >= 0) dna[k][e] = near.ainv[e] * f.dir[k][near.aidx[e]];
+                if (isR[k] && near.on[e] && near.cidx[e] >= 0) dnc[k][e] = near.cinv[e] * f.dir[k][near.cidx[e]];
+            }
+        }
+    }
+    if (mix && g.car_unit) {
+        xr[0] = rmc = rc.v[up];
+    } else if (mix) {
         raw(true, 0, nullptr, nullptr);
         for (int j = 0; j < 1 + nax; ++j) xr[j] = dotv(j, nullptr);
         rmc = Q.v[Q.mc];
@@ -5600,12 +5809,12 @@ KOKKOS_INLINE_FUNCTION Scalar block_face_derivative(const IxGrid& g, const IxGro
                 raw(false, 3, f.dir[k], nullptr);
                 for (int j = 0; j < 1 + nax; ++j) dB[k][j] = dotv(j, f.beta);
             }
-    // The limiter in Num.
+    // The limiter in Num (gi: the entry of the gradient, -1 for none).
     auto jet = [&](Scalar v, Scalar d0, Scalar d1, Scalar d01, int gi) {
         Num x(v);
         if (grad) {
             if (ndir > 0) x.v.d[0] = d0;
-            x.d[gi].v = Scalar(1);
+            if (gi >= 0 && gi < static_cast<int>(std::extent_v<decltype(x.d)>)) x.d[gi].v = Scalar(1);
         } else {
             if (ndir > 0) x.d[0].v = d0;
             if (ndir > 1) {
@@ -5630,6 +5839,12 @@ KOKKOS_INLINE_FUNCTION Scalar block_face_derivative(const IxGrid& g, const IxGro
     for (int m = 0; m < ix_slots; ++m) {
         in.ac.v[m] = jet(ac.v[m], dac[0][m], dac[1][m], 0, BgAc + m);
         in.rc.v[m] = jet(rc.v[m], drc[0][m], drc[1][m], 0, BgRc + m);
+    }
+    // The gradient has entries for the neighbours off the pencil in the slot of the output only.
+    static_cast<IxNearMeta&>(in.near) = near;
+    for (int e = 0; e < near.n; ++e) {
+        in.near.a[e] = jet(near.a[e], dna[0][e], dna[1][e], 0, out == MixOmega ? BgNear + e : -1);
+        in.near.c[e] = jet(near.c[e], dnc[0][e], dnc[1][e], 0, out == MixRho ? BgNear + e : -1);
     }
     in.amp = amp;
     in.lmc = lmc;
@@ -5728,6 +5943,8 @@ KOKKOS_INLINE_FUNCTION Scalar block_face_derivative(const IxGrid& g, const IxGro
         at_cell(amc, amci, cx[BgVmc]);
         if (mix)
             for (int m = 0; m < ix_slots; ++m) at_cell(ac.aidx[m], ac.ainv[m], cx[BgAc + m]);
+        for (int e = 0; e < near.n; ++e)
+            if (near.on[e]) at_cell(near.aidx[e], near.ainv[e], cx[BgNear + e]);
         raw(false, 2, f.beta, nullptr);
         emit_vec(cx + BgB);
         if (second) {
@@ -5743,6 +5960,8 @@ KOKKOS_INLINE_FUNCTION Scalar block_face_derivative(const IxGrid& g, const IxGro
     emit_vec(cx + BgR0);
     at_cell(rmci, rmcinv, cx[BgRmc]);
     for (int m = 0; m < ix_slots; ++m) at_cell(rc.aidx[m], rc.ainv[m], cx[BgRc + m]);
+    for (int e = 0; e < near.n; ++e)
+        if (near.on[e]) at_cell(near.cidx[e], near.cinv[e], cx[BgNear + e]);
     if (second) {
         raw(true, 6, nullptr, f.dir[0]);
         emit_vec(gx + BgR0);
@@ -6119,12 +6338,14 @@ void InteriorKernel::set_limiter(const IxLimiter& lim)
 {
     grid_.bound = lim.bound;
     grid_.kappa = lim.kappa;
-    grid_.ratio = lim.carrier ? lim.ratio : RatioNone;
+    grid_.car_unit = lim.unit ? 1 : 0;
+    grid_.ratio = lim.carrier || lim.unit ? lim.ratio : RatioNone;
+    grid_.near = lim.near;
     grid_.ratio_lo = lim.lo;
     grid_.ratio_hi = lim.hi;
     grid_.ratio_c = lim.c;
     grid_.ratio_relax = lim.relax;
-    carrier_ = lim.carrier;
+    carrier_ = lim.unit ? nullptr : lim.carrier;
 }
 
 struct InteriorKernel::BlockStore {
@@ -6294,7 +6515,8 @@ bool InteriorKernel::epsilon_chain() const noexcept
 
 bool InteriorKernel::limits_faces() const noexcept
 {
-    return limit_kind(grid_) && (grid_.bound != BoundNone || (grid_.ratio != RatioNone && carrier_ != nullptr));
+    return limit_kind(grid_) &&
+           (grid_.bound != BoundNone || (grid_.ratio != RatioNone && (carrier_ != nullptr || grid_.car_unit)));
 }
 
 bool InteriorKernel::reads_epsilon() const noexcept
@@ -7138,6 +7360,47 @@ Mat InteriorKernel::assemble_in_form(const Form& X, const Form* alpha_ref, MatTy
     return assemble_coo_local(tdm_, adm_, ri, ci, v, type);
 }
 
+Mat InteriorKernel::neighbour_pattern(MatType type) const
+{
+    if (near_rows(grid_) == 0 || !limits_faces()) return nullptr;
+    const IxGrid& g = grid_;
+    const int reach = near_reach(g);
+    HostArrays h(nullptr, nullptr, mx_, ma_, mt_, nullptr, nullptr);
+    std::vector<PetscInt> ri, ci;
+    for (const auto& grp : groups_) {
+        const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
+        for (int k = box.lo[2]; k < box.hi[2]; ++k)
+            for (int j = box.lo[1]; j < box.hi[1]; ++j)
+                for (int i = box.lo[0]; i < box.hi[0]; ++i) {
+                    const int p[3] = {i, j, k};
+                    IxPlan P;
+                    IxTerms T;
+                    bool split = false;
+                    plan_layout(g, grp, p, P, T, split);
+                    for (int c = 0; c < g.ncomp; ++c)
+                        for (int dd = 0; dd < grp.ndir; ++dd) {
+                            const IxDir& d = grp.dirs[dd];
+                            for (int r = 0; r < P.n; ++r)
+                                for (int row = 0; row < near_rows(g); ++row) {
+                                    int o[3];
+                                    near_offset(g, d.b, row, o);
+                                    const int t[3] = {P.q[r][0] + o[0], P.q[r][1] + o[1], P.q[r][2] + o[2]};
+                                    IxCell cell;
+                                    beside_density(g, d, c, t, nullptr, nullptr, h.ma, ix_left - reach,
+                                                   ix_right + reach, cell);
+                                    for (int m = 0; m < ix_slots; ++m)
+                                        if (cell.aidx[m] >= 0) {
+                                            ri.push_back(g.tl.index(i, j, k, grp.out_slot[c]));
+                                            ci.push_back(cell.aidx[m]);
+                                        }
+                                }
+                        }
+                }
+    }
+    std::vector<PetscScalar> v(ri.size(), PetscScalar(1));
+    return assemble_coo_local(tdm_, adm_, ri, ci, v, type);
+}
+
 Mat InteriorKernel::assemble_in_vector(const Form& alpha, MatType type, const Form* Xdir) const
 {
     if (grid_.kind != ReconCentered && !Xdir)
@@ -7679,7 +7942,7 @@ void InteriorKernel::apply_side_derivative(Side mode, const Form& s, const Form&
                                            SideSecond second) const
 {
     if (grid_.block) throw TypeError("interior product: the derivative in the upwind side needs pencil stencils");
-    if (reference_.kind != RefNone || carrier_)
+    if (reference_.kind != RefNone || carrier_ || grid_.car_unit)
         throw TypeError("interior product: the derivative in the upwind side needs no mixing ratio or reference "
                         "state");
     if (grid_.bound != BoundNone && limit_kind(grid_) && grid_.upwind_switch != UpwindSign)
@@ -7856,15 +8119,17 @@ void InteriorKernel::apply_limited_derivative(const Form& s, const Form& omega, 
         with_carrier(rho).apply_limited_derivative(s, omega, rho, sp, out);
         return;
     }
-    const bool mix = rho && grid_.ratio != RatioNone && limit_kind(grid_);
+    const bool mix = (rho || grid_.car_unit) && grid_.ratio != RatioNone && limit_kind(grid_);
     if (!mix && !(grid_.block && grid_.bound != BoundNone && limit_kind(grid_)))
         throw TypeError("interior product: apply_limited_derivative needs a mixing ratio with its carrier, or a face "
                         "bound on block stencils");
-    if (!rho && grid_.ratio != RatioNone)
+    if (rho && grid_.car_unit)
+        throw TypeError("interior product: apply_limited_derivative: the volume form is the carrier, not a form");
+    if (!rho && !grid_.car_unit && grid_.ratio != RatioNone)
         throw TypeError("interior product: apply_limited_derivative: a mixing ratio needs its carrier");
     if (reference_.kind != RefNone)
         throw TypeError("interior product: the derivatives of a limiter need no reference state");
-    if (!grid_.block && grid_.product == 2 && grid_.bound == BoundNone)
+    if (!grid_.block && grid_.product == 2 && grid_.bound == BoundNone && !grid_.car_unit)
         throw TypeError("interior product: the derivatives of a mixing ratio need the fourth-order product correction "
                         "(velocity order 2 or 4, or a face bound)");
     const int out_slot = sp.out;
@@ -7876,10 +8141,10 @@ void InteriorKernel::apply_limited_derivative(const Form& s, const Form& omega, 
         if (sp.dslot[k] < MixS || sp.dslot[k] > MixRho || !sp.dir[k])
             throw Error("interior product: apply_limited_derivative: a direction needs a nonlinear slot and a form");
         side = side || sp.dslot[k] == MixS;
-        if (sp.dslot[k] == MixRho && !mix)
+        if (sp.dslot[k] == MixRho && !(mix && rho))
             throw Error("interior product: apply_limited_derivative: a direction in the carrier needs a mixing ratio");
     }
-    if (out_slot == MixRho && !mix)
+    if (out_slot == MixRho && !(mix && rho))
         throw Error("interior product: apply_limited_derivative: the gradient in the carrier needs a mixing ratio");
     if (side && grid_.upwind_switch != UpwindSign)
         throw TypeError("interior product: the derivative of a limiter in the upwind side needs the sign switch");
@@ -7951,7 +8216,7 @@ void InteriorKernel::apply_limited_derivative(const Form& s, const Form& omega, 
                                                 });
                             };
                             if (grad)
-                                acc += block_face_derivative<Dual<ix_mix_grad, Dual<1>>>(
+                                acc += block_face_derivative<Dual<ix_block_grad, Dual<1>>>(
                                     g, gr, d, c, p, f, out_slot, ndir, dslot, wt, Q, scatter, svel);
                             else
                                 acc += block_face_derivative<Dual<1, Dual<1>>>(g, gr, d, c, p, f, out_slot, ndir,
@@ -7986,7 +8251,15 @@ void InteriorKernel::apply_limited_derivative(const Form& s, const Form& omega, 
                         }
                         for (int r = 0; r < P.n; ++r) {
                             density(g, d, c, P.q[r], od, oe, ma, P.cell[r]);
-                            density(g, d, 0, P.q[r], g.car, g.care, ma, M.rcell[r]);
+                            carrier_density(g, d, P.q[r], ma, P.cell[r], M.rcell[r]);
+                            near_ratios(g, d, c, P.q[r], od, oe, ma, M.near[r]);
+                            for (int kd = 0; kd < ndir; ++kd)
+                                for (int e = 0; e < M.near[r].n; ++e) {
+                                    const IxNear& N = M.near[r];
+                                    const int idx = dslot[kd] == MixOmega ? N.aidx[e] : N.cidx[e];
+                                    if (dslot[kd] == MixS || !N.on[e] || idx < 0) continue;
+                                    M.dN[kd][r][e] = (dslot[kd] == MixOmega ? N.ainv[e] : N.cinv[e]) * dd_[kd][idx];
+                                }
                             const IxCell& cell = P.cell[r];
                             for (int m = 0; m < ix_slots; ++m) {
                                 if (cell.aidx[m] < 0) continue;
@@ -8012,9 +8285,20 @@ void InteriorKernel::apply_limited_derivative(const Form& s, const Form& omega, 
                         };
                         if (grad)
                             mix_face_derivative<Dual<ix_mix_grad, Dual<1>>>(g, d, c, ma, M, out_slot, ndir, dslot,
-                                                                            wt, emit);
+                                                                            wt, false, emit);
                         else
-                            mix_face_derivative<Dual<1, Dual<1>>>(g, d, c, ma, M, out_slot, ndir, dslot, wt, emit);
+                            mix_face_derivative<Dual<1, Dual<1>>>(g, d, c, ma, M, out_slot, ndir, dslot, wt, false,
+                                                                  emit);
+                        // The gradient in the neighbours off the pencils, which the ratio bounds read.
+                        if (near_rows(g) > 0 && (out_slot == MixOmega || out_slot == MixRho))
+                            mix_face_derivative<Dual<ix_near * ix_bound_max, Dual<1>>>(
+                                g, d, c, ma, M, out_slot, ndir, dslot, wt, true, [&](int e, Scalar v) {
+                                    const IxNear& N = M.near[e / ix_near];
+                                    const int k = e % ix_near;
+                                    const int idx = out_slot == MixOmega ? N.aidx[k] : N.cidx[k];
+                                    if (v == Scalar(0) || !N.on[k] || idx < 0) return;
+                                    Kokkos::atomic_add(&to(idx), v * (out_slot == MixOmega ? N.ainv[k] : N.cinv[k]));
+                                });
                     }
                     if (out_slot == MixY) fo(t) = acc;
                 }
@@ -9122,7 +9406,9 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     };
     const IxGrid& g0 = grid_;
     const int n = g0.n;
-    if (g0.convert != 0 || owned_mx_ || owned_ma_ || jinv_ || ind_ || g0.ind_phys)
+    // On a mapped geometry the geometric carrier (or the volume form as a carrier) moves physical densities with the
+    // flux itself: the kernel of a rectilinear grid, with the physical measures of the form's cells.
+    if (g0.convert != 0 || owned_mx_ || jinv_ || ind_ || g0.ind_phys)
         return refuse("mapped geometries are not lowered yet");
     if (g0.irregular) return refuse("axes with irregular boundary cells are not lowered yet");
     bool walls = false;
@@ -9588,6 +9874,76 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         return value(cell);
     };
 
+    // The carrier's densities in the pencil of target t (carrier_density()): those of its form, or 1 in every
+    // cell for the volume form, whose exterior slots count where alpha (cell) has a nonzero exterior value.
+    auto exterior_unit = [](const LNum& v) { return ad::select(-ad::abs(v), LNum(0), LNum(1)); };
+    auto unit_pencil = [&](const IxCellT<LNum>& cell) {
+        IxCellT<LNum> rc;
+        static_cast<IxCellMeta&>(rc) = cell;
+        for (int m = g.slot_lo; m <= g.slot_hi; ++m)
+            rc.v[m] = (cell.ext >> m) & 1u ? exterior_unit(cell.v[m]) : LNum(1);
+        return rc;
+    };
+    // The neighbours off the pencil of target t that bound the ratios of the cells at ix_left (cells[0]) and
+    // ix_right (cells[1]): their ratios and carrier densities (near_pencils()). Along a wall axis other than b
+    // a table says whether a cell lies in the domain: beyond it the exterior values are read.
+    struct NearCells {
+        std::vector<std::pair<LNum, LNum>> cells[2];
+    };
+    std::map<int, int> inside_tables;
+    auto inside_table = [&](int a, bool along) {
+        if (auto it = inside_tables.find(a); it != inside_tables.end()) return it->second;
+        static const char* names = "xyz";
+        const int cnt = along ? g.N[a] : g.N[a] + 1;
+        const int t = p.add_table(a, 1, false, std::vector<Scalar>(static_cast<std::size_t>(cnt), Scalar(1)),
+                                  std::string("the cells of the form inside the domain along ") + names[a]);
+        inside_tables.emplace(a, t);
+        return t;
+    };
+    auto near_lowered = [&](const DofRead& read, int fcarrier, int c, const IxDir& d, const int* t) {
+        NearCells N;
+        const int reach = near_reach(g);
+        for (int row = 0; row < near_rows(g); ++row) {
+            int o[3];
+            near_offset(g, d.b, row, o);
+            for (int m = ix_left - reach; m <= ix_right + reach; ++m) {
+                int jdx[3] = {t[0] + o[0], t[1] + o[1], t[2] + o[2]};
+                jdx[d.b] += d.left_off + m - ix_left;
+                const LNum inv = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(jdx)));
+                auto density_of = [&](int field, int comp) {
+                    return LNum::of(p.read(field, d.a_mask, comp, off(jdx))) * inv;
+                };
+                LNum v = read(d.a_mask, c, off(jdx)) * inv, rc = 1, sref = 0;
+                if (fcarrier >= 0) rc = density_of(fcarrier, 0);
+                if (walls) {
+                    // The volume form only (lower_terms() refuses stored carriers at walls).
+                    const LNum e = LNum::of(p.exterior_flag(fsrc)) *
+                                   LNum::of(p.read_exterior(fsrc, d.a_mask, c, off(jdx))) * inv;
+                    if (classify(g, d.b, jdx[d.b], ((d.a_mask >> d.b) & 1u) != 0, false) == IxBeyond) {
+                        v = e;
+                        rc = exterior_unit(e);
+                    } else {
+                        for (int a = 0; a < n; ++a) {
+                            if (a == d.b || g.periodic[a] || o[a] == 0) continue;
+                            const int tab = inside_table(a, ((d.a_mask >> a) & 1u) != 0);
+                            const LNum in_a = LNum::of(p.table(tab, 0, jdx[a] - prep[a])) - LNum(0.5);
+                            v = ad::select(in_a, v, e);
+                            rc = ad::select(in_a, rc, exterior_unit(e));
+                        }
+                    }
+                }
+                if (ratio_ref) {
+                    const LNum qc = density_of(frcar, 0);
+                    sref = ad::select(-qc, LNum(0), density_of(fref, 0) / qc);
+                }
+                const LNum r = ad::select(-rc, LNum(0), v / rc + sref);
+                for (int s = 0; s < 2; ++s)
+                    if (std::abs(m - ix_left - s) <= reach) N.cells[s].emplace_back(r, rc);
+            }
+        }
+        return N;
+    };
+
     // MixingRatio (mixing_ratio_cells() without a reference): per target the
     // weights mu of the face ratio, the carrier's face value rho_f, the
     // carrier upwind, the ratio interval and the face ratio sigma that the
@@ -9597,8 +9953,8 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         LNum ks, rho_f, rho_up, lo, hi, sig;
     };
     const bool mix = mixing(g);
-    int fcar = -1;
-    if (mix)
+    int fcar = -1; // none for the volume form
+    if (mix && !g.car_unit)
         fcar = in.carrier >= 0
                    ? b.input(in.carrier)
                    : p.add_coefficient(carrier_->global_vec(), adm_, false, "the carrier of the mixing ratio");
@@ -9637,9 +9993,10 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         return e;
     };
     // ratio_interval() of the sign-upwind slot up over the pencil cells of
-    // alpha (cell) and the carrier (rc), with the reference's ratios sref.
-    auto ratio_interval_lowered = [&](const IxCellT<LNum>& cell, const IxCellT<LNum>& rc, int up, const LNum* sref,
-                                      LNum& lo, LNum& hi) {
+    // alpha (cell) and the carrier (rc) and the neighbours off the pencil (near), with the reference's ratios
+    // sref.
+    auto ratio_interval_lowered = [&](const IxCellT<LNum>& cell, const IxCellT<LNum>& rc, const NearCells& near,
+                                      int up, const LNum* sref, LNum& lo, LNum& hi) {
         const int dn = up == ix_left ? ix_right : ix_left;
         // Whether slot m holds a positive carrier: f(yes) where it does.
         auto when = [&](int m, const LNum& yes, const LNum& no) {
@@ -9663,6 +10020,10 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             for (int m = j - 1; m <= j + 1; m += 2) {
                 mn = when(m, ad::min(mn, sc[m]), mn);
                 mx = when(m, ad::max(mx, sc[m]), mx);
+            }
+            for (const auto& [r, c] : near.cells[j - ix_left]) {
+                mn = ad::select(-c, mn, ad::min(mn, r));
+                mx = ad::select(-c, mx, ad::max(mx, r));
             }
             if (g.ratio == RatioRelaxed) {
                 LNum dd(0);
@@ -9688,7 +10049,9 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     // The frozen node computes the weights, the ratio interval and the face ratio the clips read from omega
     // (cell), and applies the weights mu to beta (dcell).
     auto mixing_face = [&](const IxDir& d, int c, const int* t, const LNum& u, const LNum& sf) {
-        const IxCellT<LNum> cell = pencil(wdof, c, d, t), rc = pencil(field_dof(fcar), 0, d, t);
+        const IxCellT<LNum> cell = pencil(wdof, c, d, t);
+        const IxCellT<LNum> rc = g.car_unit ? unit_pencil(cell) : pencil(field_dof(fcar), 0, d, t);
+        const NearCells near = near_lowered(wdof, fcar, c, d, t);
         const IxCellT<LNum> dcell = frozen ? pencil(dof, c, d, t) : cell;
         // A ratio reference: its ratios sigma_ref (zero where its carrier is
         // not positive) and its face ratio sf.
@@ -9698,27 +10061,29 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             for (int m = g.slot_lo; m <= g.slot_hi; ++m) sref[m] = ad::select(-qc.v[m], LNum(0), qa.v[m] / qc.v[m]);
         }
         const LNum eps = reads_eps ? epsilon(d.b, c) : LNum(0);
-        const LNum ceps = reads_eps ? carrier_epsilon(d.b) : LNum(0);
         LNum lam[2][ix_slots], lrc[2][ix_slots];
         recon_both(cell, eps, u, lam);
-        recon_both(rc, ceps, u, lrc);
+        // The volume form's face value is 1: no reconstruction and no face bound.
+        if (!g.car_unit) recon_both(rc, reads_eps ? carrier_epsilon(d.b) : LNum(0), u, lrc);
         Mix M[2];
         for (int s = 0; s < 2; ++s) {
             const int up = ups[s];
             Mix& R = M[s];
             const LNum rup = rc.v[up];
             LNum lo, hi;
-            ratio_interval_lowered(cell, rc, up, sref, lo, hi);
+            ratio_interval_lowered(cell, rc, near, up, sref, lo, hi);
             const LNum su = cell.v[up] / rup + sref[up];
             // The carrier's face value, bounded like alpha's would be.
-            LNum lr[ix_slots];
-            for (int m = 0; m < ix_slots; ++m) lr[m] = lrc[s][m];
-            const LNum thr = g.bound == BoundPositive ? positive_theta(g.kappa, rc.v, up, lr) : LNum(1);
-            const LNum f0 = dot(lr, rc);
-            blend_upwind(thr, up, lr);
-            const LNum rho_b = dot(lr, rc);
-            const LNum rho_f = ad::select(thr - LNum(1), rho_b,
-                                          ad::select(f0, LNum(Scalar(g.kappa)) * rup, LNum(0)));
+            LNum thr = 1, rho_f = 1;
+            if (!g.car_unit) {
+                LNum lr[ix_slots];
+                for (int m = 0; m < ix_slots; ++m) lr[m] = lrc[s][m];
+                if (g.bound == BoundPositive) thr = positive_theta(g.kappa, rc.v, up, lr);
+                const LNum f0 = dot(lr, rc);
+                blend_upwind(thr, up, lr);
+                const LNum rho_b = dot(lr, rc);
+                rho_f = ad::select(thr - LNum(1), rho_b, ad::select(f0, LNum(Scalar(g.kappa)) * rup, LNum(0)));
+            }
             // The target ratio, clipped toward the upwind ratio into [lo, hi].
             LNum ls[ix_slots];
             for (int m = 0; m < ix_slots; ++m) ls[m] = lam[s][m];
@@ -10247,24 +10612,29 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             // (bounded like alpha's would be), the face ratio clipped into the
             // ratio interval of the pencil cells, the clips of the product
             // correction. Nothing leaves a cell without carrier.
-            const LNum ceps = g.kind >= ReconWeno3 && mode != BlockLimited ? carrier_epsilon(d.b) : LNum(0);
-            block_read = field_dof(fcar);
-            block_cells = true;
-            block_split = false;
+            // The volume form is 1 at the face, without a correction.
             BlockFace Lr, Rr, Fr;
-            const bool ok = side(true, 0, ceps, Lr) && side(false, 0, ceps, Rr);
-            block_read = wdof;
-            block_cells = false;
-            block_split = frozen;
-            if (!ok) return false;
-            combine(Lr, Rr, Fr);
+            Fr.a0 = 1;
+            for (int t = 0; t < 2; ++t) Fr.at[t] = 0;
+            if (!g.car_unit) {
+                const LNum ceps = g.kind >= ReconWeno3 && mode != BlockLimited ? carrier_epsilon(d.b) : LNum(0);
+                block_read = field_dof(fcar);
+                block_cells = true;
+                block_split = false;
+                const bool ok = side(true, 0, ceps, Lr) && side(false, 0, ceps, Rr);
+                block_read = wdof;
+                block_cells = false;
+                block_split = frozen;
+                if (!ok) return false;
+                combine(Lr, Rr, Fr);
+            }
             const bool bounded_c = g.bound == BoundPositive;
             const LNum kap(Scalar(g.kappa)), one(1), zero(0);
             auto at_cell = [&](int fld, int cc, const int* j) {
                 const LNum inv = LNum(1) / LNum::of(p.read(cma, d.a_mask, 0, off(j)));
                 return (fld < 0 ? dof(d.a_mask, cc, off(j)) : LNum::of(p.read(fld, d.a_mask, cc, off(j)))) * inv;
             };
-            const LNum rup = ad::select(us0, at_cell(fcar, 0, jl), at_cell(fcar, 0, jr));
+            const LNum rup = g.car_unit ? one : ad::select(us0, at_cell(fcar, 0, jl), at_cell(fcar, 0, jr));
             // The sign-upwind density of the weights' densities (vmc) and of the data (vmd, the frozen node's beta).
             const LNum vmd = ad::select(us0, at_cell(-1, c, jl), at_cell(-1, c, jr));
             const LNum vmc = frozen ? ad::select(us0, at_cell(fom, c, jl), at_cell(fom, c, jr)) : vmd;
@@ -10318,9 +10688,11 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                 }
                 return a;
             };
-            const LNum amp = ad::select(us0, amp_of(true), amp_of(false));
+            const LNum amp = g.car_unit ? zero : ad::select(us0, amp_of(true), amp_of(false));
             // The ratio interval of the sign-upwind slot over the pencil cells.
-            const IxCellT<LNum> acell = pencil(wdof, c, d, origin), rcell = pencil(field_dof(fcar), 0, d, origin);
+            const IxCellT<LNum> acell = pencil(wdof, c, d, origin);
+            const IxCellT<LNum> rcell = g.car_unit ? unit_pencil(acell) : pencil(field_dof(fcar), 0, d, origin);
+            const NearCells near = near_lowered(wdof, fcar, c, d, origin);
             LNum sref[ix_slots];
             if (ratio_ref) {
                 const IxCellT<LNum> qa = pencil(field_dof(fref), 0, d, origin),
@@ -10329,8 +10701,8 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                     sref[m] = ad::select(-qc.v[m], LNum(0), qa.v[m] / qc.v[m]);
             }
             LNum lo_l, hi_l, lo_r, hi_r;
-            ratio_interval_lowered(acell, rcell, ix_left, sref, lo_l, hi_l);
-            ratio_interval_lowered(acell, rcell, ix_right, sref, lo_r, hi_r);
+            ratio_interval_lowered(acell, rcell, near, ix_left, sref, lo_l, hi_l);
+            ratio_interval_lowered(acell, rcell, near, ix_right, sref, lo_r, hi_r);
             const LNum lo = ad::select(us0, lo_l, lo_r), hi = ad::select(us0, hi_l, hi_r);
             const LNum sref_up = ratio_ref ? ad::select(us0, sref[ix_left], sref[ix_right]) : zero;
             const LNum sf0 = ratio_ref ? face_at(d, gr, c, origin) : zero;

@@ -14,7 +14,7 @@ current limiters only positivity or global bounds? Section A answers it:
 for a plain density yes, for a density carried by another (a mixing
 ratio) a local bound exists already, in a restricted form.
 
-**Status: decided; step 1 in progress.** Chris answered the 16 questions
+**Status: decided; step 1 done (pull request #219), step 2 next.** Chris answered the 16 questions
 of section N on 2026-12-23, all as suggested, and gave the go for step 1
 the same day. Steps run one at a time on Chris's go.
 
@@ -672,7 +672,17 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
    `Block`) for stored and volume carriers, on pencils and blocks,
    rectilinear and mapped (through the geometric carrier), with the
    piecewise derivative, the lowering, tests and docs. Defaults
-   unchanged.
+   unchanged. *Done in pull request #219.* As planned, with these notes:
+   - the spelling in Python is `volume=True` on `InteriorProduct` and
+     `LieDerivative` and `ratio_neighbourhood=` on `ExtrusionScheme`;
+     the scheme names get `-ratio-star` and `-ratio-block`;
+   - the volume carrier takes the path of `geometric_carrier` on mapped
+     grids, and that path of a flux velocity now lowers to the stencil
+     representation (both for the volume form and for plain schemes);
+   - the volume carrier with a reference state is left out (`TODO.md`);
+   - `Reconstruction::Upwind` gets no limiter in the library, so every
+     bound holds for it at velocity order 2 only: its higher-order product
+     correction is not clipped (`TODO.md`).
 2. **Smooth extrema, and the study with the library.** The study driver
    gains the limiter tokens; the three relaxations of F.2 are measured
    and one is added; `FINDINGS.md` sections 1 and 2.

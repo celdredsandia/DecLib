@@ -402,7 +402,9 @@ struct LieOptions {
      * @brief Mixing-ratio reconstruction of the transported density by a
      *        carrier \f$\rho\f$ (see MixingRatio): \f$L_X \alpha = d(\hat\sigma\, i_X \rho)\f$
      *        face by face, with the limited ratio \f$\hat\sigma\f$ of
-     *        \f$\alpha / \rho\f$. Twisted scalar \f$n\f$-forms only; not with a density.
+     *        \f$\alpha / \rho\f$. With MixingRatio::volume() the carrier is the volume
+     *        form: local bounds of the density itself (not with a reference).
+     *        Twisted scalar \f$n\f$-forms only; not with a density.
      */
     MixingRatio mixing_ratio;
     /**

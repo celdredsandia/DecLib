@@ -2811,6 +2811,93 @@ TEST(Kernels, MixingRatioExtrusionsRunGeneratedKernels)
     }
 }
 
+TEST(Kernels, LocalDensityBoundsRunGeneratedKernels)
+{
+    // The volume form as the carrier of a mixing ratio (no carrier read), and the ratio bounds over the star and
+    // the block of a cell, as generated kernels: the values, the tangent and adjoint operators against the node's
+    // derivatives of the active branch, and the generated assembly of the Jacobian in alpha; on pencils and blocks,
+    // and on a mapped grid (physical densities).
+    struct Case {
+        std::string name;
+        ExtrusionOptions o;
+        bool stored = false;
+    };
+    std::vector<Case> cases;
+    {
+        ExtrusionOptions w;
+        w.reconstruction = Reconstruction::WENO;
+        w.recon.order = 5;
+        w.recon.weights = WenoWeights::Z;
+        w.recon.epsilon_scale = EpsilonScale::Fixed;
+        w.velocity_order = 4;
+        w.ratio_neighbourhood = RatioNeighbourhood::Block;
+        cases.push_back({"weno-z5 volume, block bounds", w});
+        ExtrusionOptions l;
+        l.reconstruction = Reconstruction::Limited;
+        l.ratio_bounds = RatioBounds::Relaxed;
+        l.ratio_neighbourhood = RatioNeighbourhood::Star;
+        cases.push_back({"mc stored carrier, star bounds", l, true});
+        ExtrusionOptions b;
+        b.stencil = ExtrusionStencil::Block;
+        b.reconstruction = Reconstruction::Limited;
+        b.velocity_order = 4;
+        b.ratio_neighbourhood = RatioNeighbourhood::Block;
+        cases.push_back({"block limited volume, block bounds", b});
+    }
+    namespace mp = test::mapped;
+    const mp::Perturbed P{2, Real(0.1)};
+    for (const bool mapped : {false, true}) {
+        const PetscInt N = 12;
+        const auto M = mapped ? mp::analytic_manifold(2, {true, true, true}, [&](auto& o) {
+            o.map = P.map();
+            o.jacobian = P.jacobian();
+        }, {N, N, N}, GridMapping::twisted_on_primal(), 5)
+                              : test::make_box_manifold(2, {N, N, N}, {1.0, 0.7, 1.3}, {true, true, true},
+                                                        GridMapping::straight_on_primal(), 5);
+        const auto XS = M->space(1, Orientation::Twisted);
+        const auto V = M->space(2, Orientation::Twisted);
+        const Form X = argument_form(XS, 0.4), a = argument_form(V, 0.2);
+        const Form rho = mapped ? V->zeros() : positive_form(V);
+        const Form dX = test::random_form(XS), da = test::random_form(V);
+        for (const auto& c : cases) {
+            if (mapped && c.stored) continue; // reference densities there: not lowered
+            const std::string what = (mapped ? "mapped, " : "box, ") + c.name;
+            const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::create(c.o),
+                                                   c.stored ? MixingRatio{&rho, -2.0, 2.0} : MixingRatio::volume(-2, 2));
+            const Expr x = Expr::argument(XS, "X"), e = Expr::argument(V, "a");
+            const std::vector<Expr> ys{(*I)(x, e)};
+            const auto C = compiled(ys, {x, e}, "density bounds");
+            const auto R = per_node(ys, {x, e}, "density bounds");
+            const ir::Program pc = ir::lower(*C, false);
+            EXPECT_EQ(pc.opaque_steps(), 0) << what << "\n" << C->explain();
+            expect_same(C, R, {&X, &a}, static_cast<int>(pc.steps().size()), what);
+            EXPECT_EQ(R->derivative_quality(1), DerivativeQuality::Piecewise) << what;
+            const Form w = test::random_form(I->range());
+            const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
+                {C->tangent_operator({}, Linearization::Piecewise), R->tangent_operator({}, Linearization::Piecewise)},
+                {C->adjoint_operator({}, Linearization::Piecewise), R->adjoint_operator({}, Linearization::Piecewise)}};
+            const std::vector<std::vector<const Form*>> dargs{{&X, &a, &dX, &da}, {&X, &a, &w}};
+            for (std::size_t i = 0; i < pairs.size(); ++i) {
+                const auto& [Cd, Rd] = pairs[i];
+                const ir::Program pd = ir::lower(*Cd, false);
+                const std::string wd = what + (i ? ", adjoint" : ", tangent");
+                EXPECT_EQ(pd.opaque_steps(), 0) << wd << "\n" << Cd->explain();
+                expect_same(Cd, Rd, dargs[i], static_cast<int>(pd.steps().size()), wd);
+            }
+            const Expr xc = Expr::constant(X.copy(), "X0");
+            const auto CJ = compiled({(*I)(xc, e)}, {e}, "density bounds in the form");
+            const auto RJ = per_node({(*I)(xc, e)}, {e}, "density bounds in the form");
+            const long before = ir::generated_assemblies();
+            Mat A = CJ->jacobian(a, Linearization::Piecewise)->assemble(MATAIJ);
+            EXPECT_EQ(ir::generated_assemblies() - before, 1) << what << ", Jacobian";
+            Mat B = RJ->jacobian(a, Linearization::Piecewise)->assemble(MATAIJ);
+            expect_same_matrix(A, B, what + ", Jacobian");
+            MatDestroy(&A);
+            MatDestroy(&B);
+        }
+    }
+}
+
 TEST(Kernels, ReferenceExtrusionsRunGeneratedKernels)
 {
     // i_X alpha with offset and ratio references as generated kernels: the

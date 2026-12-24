@@ -115,15 +115,19 @@ enum VelocityKind : int { VelocityFlux = 0, VelocityVector = 1 };
 enum UpwindSwitchKind : int { UpwindSign = 0, UpwindTanh = 1, UpwindAlgebraic = 2 };
 enum BoundKind : int { BoundNone = 0, BoundPositive = 1 };
 enum RatioKind : int { RatioNone = 0, RatioLocal = 1, RatioGlobal = 2, RatioRelaxed = 3 };
+enum NeighbourKind : int { NeighboursAxis = 0, NeighboursStar = 1, NeighboursBlock = 2 };
 
 // The limiter of an InteriorKernel: the bound of the face values and, with
-// a carrier, the mixing-ratio reconstruction (see FaceBound, MixingRatio).
+// a carrier (a form, or with `unit` the volume form), the mixing-ratio reconstruction (see FaceBound,
+// MixingRatio) with its neighbourhood (a NeighbourKind).
 struct IxLimiter {
     int bound = BoundNone;
     Real kappa = 2;
     int ratio = RatioNone;
     Real lo = 0, hi = 0, c = 1, relax = 0.5;
+    int near = NeighboursAxis;
     const Form* carrier = nullptr;
+    bool unit = false;
 };
 
 // A reference state that the limiters of an InteriorKernel read (see
@@ -365,6 +369,8 @@ struct IxGrid {
     Real kappa = 2;         // face value <= kappa times the upwind density
     int ratio = RatioNone;  // a RatioKind: no carrier, or the bounds of the ratio alpha / carrier
     Real ratio_lo = 0, ratio_hi = 0, ratio_c = 1, ratio_relax = 0.5;
+    int near = NeighboursAxis; // the cells the local bounds of the ratio read, a NeighbourKind
+    int car_unit = 0;       // 1: the carrier is the volume form, of density 1 (no values, car stays null)
     Scalar cscale[3] = {};                 // WENO scale of the carrier, set per call
     const Scalar* car = nullptr;           // carrier values (ghosted local layout of alpha), bound per call
     const Scalar* care = nullptr;          // its exterior values, or null
@@ -557,6 +563,11 @@ public:
     Mat assemble_in_form(const Form& X, const Form* alpha_ref, MatType type, bool exterior_layout = false,
                          IxWeights weights = {}, const Form* Xdir = nullptr) const;
 
+    // A matrix (faces x cells of alpha) whose entries are the cells off the pencils that the bounds of a mixing
+    // ratio read (RatioNeighbourhood::Star and Block), or null without such cells: what the derivatives in the
+    // form add to the pattern of assemble_in_form().
+    [[nodiscard]] Mat neighbour_pattern(MatType type) const;
+
     // Matrix of X -> i_X alpha (centered reconstruction only), with the
     // exterior values of alpha and without those of X. With Xdir, any
     // reconstruction: the derivative in the owned values of X at Xdir of
@@ -659,7 +670,8 @@ public:
                                const Form* y, const Form* sdot, Form& out, SideSecond second = {}) const;
 
     // The derivatives of the frozen application with a limiter (a mixing ratio whose carrier is the form rho, in
-    // place of the kernel's carrier, on pencil or block stencils; a face bound on block stencils, rho null),
+    // place of the kernel's carrier, or null when it is the volume form, on pencil or block stencils; a face bound
+    // on block stencils, rho null),
     // without a reference state; pencils take the fourth-order product correction at most. With
     // E(s, omega, rho; w, beta) = apply_frozen(w, &omega, beta, ., false, {}, &s), the carrier being rho, the
     // scalar
@@ -797,6 +809,8 @@ private:
 public:
     // The carrier of a mixing-ratio reconstruction, or null.
     [[nodiscard]] const Form* carrier() const noexcept { return carrier_; }
+    // True if the carrier is the volume form (MixingRatio::volume()).
+    [[nodiscard]] bool volume_carrier() const noexcept { return grid_.car_unit != 0; }
     // Sets the limiter (before first use).
     void set_limiter(const IxLimiter& lim);
     // Sets the table of IxGrid::ind (IndicatorSpace::Physical), a local

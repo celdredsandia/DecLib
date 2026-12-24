@@ -183,8 +183,14 @@ private:
             A = k_->assemble_in_form(xp, &a, MATAIJ, false, {}, &xp);
             B = k_->assemble_in_form(xp, &a, MATAIJ, false, {}, &xm);
         }
-        const PetscErrorCode ierr = MatAXPY(A, 2, B, DIFFERENT_NONZERO_PATTERN);
+        PetscErrorCode ierr = MatAXPY(A, 2, B, DIFFERENT_NONZERO_PATTERN);
         MatDestroy(&B);
+        // The cells off the pencils that the bounds of a mixing ratio read.
+        if (!ierr && k == Kind::Form)
+            if (Mat N = k_->neighbour_pattern(MATAIJ)) {
+                ierr = MatAXPY(A, 1, N, DIFFERENT_NONZERO_PATTERN);
+                MatDestroy(&N);
+            }
         if (ierr) {
             MatDestroy(&A);
             DECLIB_PETSC(ierr);
@@ -752,8 +758,8 @@ private:
 };
 
 // The frozen extrusion E(s, omega; w, beta; rho) of an interior product with a limiter whose derivatives the kernel
-// gives through InteriorKernel::apply_limited_derivative(): a mixing ratio, with the carrier rho as input 4, or a
-// face bound on block stencils (four inputs, no carrier). Every derivative is a gradient of a derivative of the scalar Psi(y, w, beta; s, omega, rho) = <y, E>
+// gives through InteriorKernel::apply_limited_derivative(): a mixing ratio, with the carrier rho as input 4, or
+// with four inputs one whose carrier is the volume form, or a face bound on block stencils. Every derivative is a gradient of a derivative of the scalar Psi(y, w, beta; s, omega, rho) = <y, E>
 // (InteriorKernel::apply_limited_derivative()): the part's output is the gradient in its slot (y for the value, w
 // for the transpose in the velocity, beta for the transpose in the form), its linear inputs fill the other two
 // linear slots. The value and the derivatives in the linear inputs run the kernel's own applications, with the
@@ -812,8 +818,9 @@ public:
     // The statements of the part (lower_frozen_part()): the limiters' coefficients from s, omega and the carrier,
     // applied to w and beta.
     bool lower(ir::NodeBuilder& b) const override { return lower_frozen_part(*k_, part_, b, carrier_); }
-    // The gather adjoints of a mixing ratio in s, omega and the carrier (its clips) are too large to compile
-    // (60 MB of code in 2D): they stay the node's; those in the linear inputs are lowered.
+    // The gather adjoints of a mixing ratio in s, omega and a stored carrier (its clips) are too large to compile
+    // (60 MB of code in 2D): they stay the node's; those in the linear inputs are lowered. With the volume form
+    // as the carrier there is no second reconstruction, and those in s and omega are lowered too.
     bool lowers_adjoint(int s) const override
     {
         return !k_->weighted_blocks() && (!carrier_ || is_linear_in(s));
@@ -924,7 +931,10 @@ private:
         const Form* f;
     };
 
-    const char* what() const noexcept { return carrier_ ? "mixing ratio" : "face bound"; }
+    const char* what() const noexcept
+    {
+        return carrier_ ? "mixing ratio" : k_->volume_carrier() ? "volume carrier" : "face bound";
+    }
 
     // Input s has a derivative (exact in the linear inputs, of the active branch in the others).
     bool available(int s) const noexcept

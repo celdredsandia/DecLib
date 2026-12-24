@@ -45,7 +45,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | [2. Performance](#2-performance) |  | 3 | 12 |  | 15 |
 | [3. Hodge stars](#3-hodge-stars) |  | 6 | 16 | 9 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
-| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 8 | 14 | 10 | 13 |
+| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 8 | 16 | 11 | 14 |
 | [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) | 1 | 6 | 8 | 4 | 11 |
 | [7. Differentiability](#7-differentiability) |  | 6 | 4 | 2 | 8 |
 | [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
@@ -58,8 +58,7 @@ The items marked Now, across the whole file:
   step 8): [1](#1-code-generation).
 - **Fix**: the operators still evaluated node by node, for the step 8
   audit: [1](#1-code-generation).
-- **New**: local bounds-preserving limiting, plan decided, step 1
-  in progress:
+- **New**: local bounds-preserving limiting, the steps after the first:
   [5](#5-transport-interior-product-lie-derivative-reconstructions).
 - **Fix**: the O(1) inconsistent momentum equation next to walls with
   `straight_on_primal`: [6](#6-trisk-operators-and-wedge-products).
@@ -106,12 +105,15 @@ lowering those operators (the plan's section F.1).
     TRiSK closures (`TriskWallClosure`, `TriskOpenBoundary` nodes: one site
     per wall, a few reads each);
   - transport at walls: forms hosted on the dual complex (cut cells),
-    block stencils, the frozen extrusion node, mixing ratios, reference
-    states, scaled or held densities, the Lie derivatives, mapped and
+    block stencils, the frozen extrusion node, mixing ratios with a stored
+    carrier, reference states, scaled or held densities, the Lie
+    derivatives, mapped (but the volume form and the geometric carrier) and
     irregular axes, and the derivatives of MP5 and PPM (their WENO5
     fallback holds the domain-mean epsilon fixed); the WENO-Z5 adjoint in
     the density at walls with three ghost layers;
-  - transport elsewhere: adaptive TENO cutoffs; in the frozen extrusion
+  - transport elsewhere: mapped geometries, except physical densities
+    moved by a flux (`MixingRatio::volume()`, `geometric_carrier`);
+    adaptive TENO cutoffs; in the frozen extrusion
     node, the transposes of weighted blocks, the adjoints of a mixing
     ratio in its nonlinear inputs and the derivatives of the limiters'
     transposes; the generated assembly of a node with a domain-mean
@@ -386,14 +388,14 @@ WENO5 measures fifth order for every degree in
 ### Now
 
 - **New: local bounds-preserving limiting.** Plan pull request #210
-  (`plans/TODO-local-bounds-limiting.md`; Chris decided its 16 questions
-  on 2026-12-23, all as suggested; seven steps, the first in progress):
-  plain densities, 0-forms, wider neighbourhoods, smooth extrema, cut cells
-  and the TRiSK operators. Today: `FaceBound::Positive` and `MixingRatio`
-  with local, global and relaxed bounds, not on dual-hosted forms of open
-  grids (cut cells); and `FluxLimiter` (Zalesak) for a density moved by
-  given face fluxes inside a time step, with `FaceValue` and
-  `NeighbourExtremum`, on both mappings with walls.
+  (`plans/TODO-local-bounds-limiting.md`, decided on 2026-12-23; its steps
+  run on Chris's go). In: local bounds of plain densities
+  (`MixingRatio::volume()`), wider neighbourhoods (`RatioNeighbourhood`),
+  and `FluxLimiter` (Zalesak) for a density moved by given face fluxes
+  inside a time step, with `FaceValue` and `NeighbourExtremum`. Left:
+  bounds that keep smooth extrema, 0-forms, the differentiable blend of the
+  flux limiter, cut cells and the TRiSK operators. Every operator is written
+  in the stencil representation and differentiable (Chris, 2026-12-23).
 
 ### Next
 
@@ -470,6 +472,16 @@ WENO5 measures fifth order for every degree in
   falls back to fourth order), and with face bounds (off: clipping its
   terms near vacuum broke the mixing-ratio cell bounds; a bound-preserving
   way to limit terms two cells away is open).
+- **New: the volume form as a carrier with a reference state.**
+  `MixingRatio::volume()` with a `ReferenceState` throws: local bounds of a
+  total density whose deviation is reconstructed (a lake at rest over
+  topography). Done when: it keeps the bounds and the rest state, with the
+  derivatives of the active branch.
+- **Fix: the upwind reconstruction above velocity order 2 with a limiter.**
+  No limiter runs for it and its fourth-order product correction is not
+  clipped, so `FaceBound` and `MixingRatio` do not bound it there (they do
+  at order 2). Done when: the correction is clipped, or the combination
+  throws.
 - **Fix: ratio references and their bounds.** A ratio reference with
   infinite bounds is not limited (unlike a plain mixing ratio); local ratio
   bounds see one neighbour at a wall, so a monotone reference ratio counts

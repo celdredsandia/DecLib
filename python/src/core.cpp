@@ -882,10 +882,17 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     else if (bound == "positive") o.bound = FaceBound::Positive;
     else throw py::value_error("unknown face bound " + bound);
     o.bound_kappa = kappa;
-    if (ratio == "local") o.ratio_bounds = RatioBounds::Local;
-    else if (ratio == "global") o.ratio_bounds = RatioBounds::Global;
-    else if (ratio == "relaxed") o.ratio_bounds = RatioBounds::Relaxed;
-    else throw py::value_error("unknown ratio bounds " + ratio);
+    // "<bounds>[/<neighbourhood>]".
+    const auto cut = ratio.find('/');
+    const std::string bounds = ratio.substr(0, cut), near = cut == std::string::npos ? "axis" : ratio.substr(cut + 1);
+    if (bounds == "local") o.ratio_bounds = RatioBounds::Local;
+    else if (bounds == "global") o.ratio_bounds = RatioBounds::Global;
+    else if (bounds == "relaxed") o.ratio_bounds = RatioBounds::Relaxed;
+    else throw py::value_error("unknown ratio bounds " + bounds);
+    if (near == "axis") o.ratio_neighbourhood = RatioNeighbourhood::Axis;
+    else if (near == "star") o.ratio_neighbourhood = RatioNeighbourhood::Star;
+    else if (near == "block") o.ratio_neighbourhood = RatioNeighbourhood::Block;
+    else throw py::value_error("unknown ratio neighbourhood " + near);
     o.ratio_band = band;
     o.ratio_relaxation = relaxation;
     o.weno_epsilon = eps;
@@ -2043,7 +2050,7 @@ PYBIND11_MODULE(_core, m)
         "InteriorProduct",
         [](const PySpace& X, const PySpace& V, const std::string& recon, Real eps, int vorder, const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax,
            const std::string& stencil, bool geometric, const PyForm* carrier, Real lower, Real upper, const PyForm* reference,
-           const PyForm* reference_carrier, const PyForm* face_values, int face_order, bool single_pass) {
+           const PyForm* reference_carrier, const PyForm* face_values, int face_order, bool single_pass, bool volume) {
             const auto scheme = interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil, geometric);
             const auto ptr = [](const PyForm* f) { return f ? f->p : std::shared_ptr<Form>(); };
             ReferenceState rs;
@@ -2055,7 +2062,7 @@ PYBIND11_MODULE(_core, m)
             rs.single_pass = single_pass;
             if (!reference && (reference_carrier || face_values || face_order != 2))
                 throw TypeError("InteriorProduct: reference_carrier, reference_face_values and reference_face_order need a reference");
-            const MixingRatio mr{carrier ? carrier->p.get() : nullptr, lower, upper};
+            const MixingRatio mr{carrier ? carrier->p.get() : nullptr, lower, upper, volume};
             return PyBilinear{InteriorProduct::create(X.p, V.p, scheme, mr, rs), ptr(carrier), ptr(reference),
                               ptr(reference_carrier), ptr(face_values)};
         },
@@ -2064,7 +2071,7 @@ PYBIND11_MODULE(_core, m)
         py::arg("stencil"), py::arg("geometric"), py::arg("carrier") = nullptr, py::arg("lower") = -std::numeric_limits<Real>::infinity(),
         py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr,
         py::arg("reference_carrier") = nullptr, py::arg("face_values") = nullptr, py::arg("face_order") = 2,
-        py::arg("single_pass") = true);
+        py::arg("single_pass") = true, py::arg("volume") = false);
     m.def("interior_representation", [](const PyBilinear& B) {
         return as_interior(B).representation() == VectorRepresentation::Flux ? "flux" : "vector";
     });
@@ -2380,7 +2387,7 @@ PYBIND11_MODULE(_core, m)
                          bool geometric, const std::string& fiber,
                          const PyForm* density, bool advected, int order, const PyForm* carrier, Real lower,
                          Real upper, const PyForm* reference, const PyForm* reference_carrier,
-                         const PyForm* face_values, int face_order, bool single_pass) {
+                         const PyForm* face_values, int face_order, bool single_pass, bool volume) {
             LieOptions o;
             o.fiber = lie_fiber(fiber);
             std::shared_ptr<Form> rho = density ? density->p : nullptr;
@@ -2388,7 +2395,7 @@ PYBIND11_MODULE(_core, m)
             o.advected_density = advected;
             o.density_order = order;
             std::shared_ptr<Form> car = carrier ? carrier->p : nullptr;
-            o.mixing_ratio = MixingRatio{car.get(), lower, upper};
+            o.mixing_ratio = MixingRatio{car.get(), lower, upper, volume};
             std::shared_ptr<Form> ref = reference ? reference->p : nullptr;
             o.reference.form = ref.get();
             std::shared_ptr<Form> rcar = reference_carrier ? reference_carrier->p : nullptr;
@@ -2410,7 +2417,7 @@ PYBIND11_MODULE(_core, m)
              py::arg("lower") = -std::numeric_limits<Real>::infinity(),
              py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr,
              py::arg("reference_carrier") = nullptr, py::arg("face_values") = nullptr, py::arg("face_order") = 2,
-             py::arg("single_pass") = true)
+             py::arg("single_pass") = true, py::arg("volume") = false)
         .def("velocity", [](const PyLie& L) { return new_form(L.p->velocity().copy()); })
         .def("apply", [](const PyLie& L, const PyForm& a, PyForm& y) { L.p->apply(*a.p, *y.p); })
         .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values}); })

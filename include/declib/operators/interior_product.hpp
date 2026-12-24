@@ -668,18 +668,39 @@ enum class FaceBound {
  * The bounds \f$[m_i, M_i]\f$ are:
  */
 enum class RatioBounds {
-    /// The smallest and largest \f$\sigma\f$ of the cell and its two neighbours along the
-    /// reconstruction axis, intersected with the global bounds: a local minimum and maximum principle,
-    /// at the cost of clipping smooth extrema to first order.
+    /// The smallest and largest \f$\sigma\f$ of the cell and its neighbours (RatioNeighbourhood),
+    /// intersected with the global bounds: a local minimum and maximum principle,
+    /// at the cost of clipping smooth extrema.
     Local,
     /// MixingRatio::lower and MixingRatio::upper: the invariant domain only, without clipping smooth
     /// extrema if the bounds lie a little outside the range of the data.
     Global,
     /// The local bounds widened by ExtrusionOptions::ratio_relaxation times the largest
-    /// \f$|\sigma_{k-1} - 2\sigma_k + \sigma_{k+1}|\f$ over the cell and its neighbours along the axis
+    /// \f$|\sigma_{k-1} - 2\sigma_k + \sigma_{k+1}|\f$ over the cell and its two neighbours along the axis
     /// (of order \f$h^2\f$ on smooth data), then intersected with the global bounds: full order on
     /// smooth data, the global bounds everywhere.
     Relaxed
+};
+
+/**
+ * @brief The cells whose ratios bound that of a cell in RatioBounds::Local and RatioBounds::Relaxed.
+ *
+ * The bounds hold for any choice, under the same time step: after a forward
+ * Euler step the ratio of a cell lies in the range of its neighbourhood (for
+ * Axis, in that of Star, since every axis has its own). A larger one clips
+ * less and allows more: Axis is the strictest and the most dissipative, and
+ * Block the natural choice with ExtrusionStencil::Block, Directional and
+ * Sector, whose reconstructions read those cells. Cells without a positive
+ * carrier and cells beyond an outflow boundary are left out; the exterior
+ * values of inflow data count, on every side of the cell.
+ *
+ * On one-dimensional grids the three are the same. RatioBounds::Global reads
+ * no neighbours.
+ */
+enum class RatioNeighbourhood {
+    Axis,  ///< The cell and its two neighbours along the reconstruction axis.
+    Star,  ///< The \f$2n + 1\f$ cells: the cell and those that share a face with it.
+    Block  ///< The \f$3^n\f$ cells: the cell and those that share a vertex with it.
 };
 
 /// @brief Construction options of an ExtrusionScheme.
@@ -711,7 +732,7 @@ struct ExtrusionOptions {
      * pencil stencils to sixth order (from the targets two away along the
      * cell's axes and, for cells spanning two axes, the diagonal ones;
      * fourth order near walls and next to irregular cells, on block
-     * stencils, and with a face bound). Near a non-periodic boundary the interpolation falls back
+     * stencils, with a face bound, and with MixingRatio::volume()). Near a non-periodic boundary the interpolation falls back
      * to lower orders.
      */
     int velocity_order = 2;
@@ -735,12 +756,14 @@ struct ExtrusionOptions {
     UpwindSwitch upwind_switch = UpwindSwitch::Sign;
     /// @brief The width \f$\delta > 0\f$ of a smooth upwind switch, in units of velocity.
     Real switch_width = 0;
-    /// @brief The bound the face values keep (WENO reconstructions only; a no-op for the upwind one).
+    /// @brief The bound the face values keep (upwind-biased reconstructions; a no-op for the upwind one).
     FaceBound bound = FaceBound::None;
     /// @brief \f$\kappa \ge 1\f$ of FaceBound::Positive: the largest ratio of a face value to its upwind density.
     Real bound_kappa = 2;
-    /// @brief The bounds of a mixing-ratio reconstruction (used with MixingRatio::carrier only).
+    /// @brief The bounds of a mixing-ratio reconstruction (used with a MixingRatio only).
     RatioBounds ratio_bounds = RatioBounds::Local;
+    /// @brief The neighbours that RatioBounds::Local and RatioBounds::Relaxed read (used with a MixingRatio only).
+    RatioNeighbourhood ratio_neighbourhood = RatioNeighbourhood::Axis;
     /// @brief \f$c > 0\f$ of RatioBounds: how far an exported ratio may lie from its upwind cell's, relative to
     ///        that cell's distance to its bounds.
     Real ratio_band = 1;
@@ -771,7 +794,8 @@ struct ExtrusionOptions {
      * (\f$d F = 0\f$) is steady to round-off for every rule, and limiters and bounds act on the physical
      * density. The formal order is that of the rule on a smooth map, as without it.
      *
-     * Changes nothing on rectilinear geometries or for forms of degree below \f$n\f$ (they keep the reference
+     * MixingRatio::volume() takes this path whether it is set or not. Changes nothing on rectilinear geometries or
+     * for forms of degree below \f$n\f$ (they keep the reference
      * path). On forms hosted on the dual complex of a grid with a non-periodic axis (cut cells) it is not
      * implemented yet (InteriorProduct::create throws TypeError). Supplied face values of an offset reference
      * and limiters with an offset reference on a mapped geometry need it (they are physical face densities).
@@ -803,11 +827,48 @@ struct ExtrusionOptions {
  * reference of a linearization too, at its current value), positive on
  * the cells the stencils read; cells where it is not are left out of the
  * ratio stencils.
+ *
+ * **The volume form as the carrier** (volume()) bounds a plain density by its
+ * neighbours. The ratio is the physical density \f$\sigma_c = \alpha_c / |c|\f$
+ * and the carrier's face value is 1: nothing is stored, reconstructed or
+ * bounded for it. The flux of the carrier is that of the volume, so with
+ * \f$F\f$ the flux of \f$X\f$ a forward Euler step keeps
+ * \f[
+ *   m_i \le \frac{\alpha_i'}{\mu_i'} \le M_i, \qquad \mu_i' = |c_i| - \Delta t\, (dF)_i,
+ * \f]
+ * under \f$(1 + c)\, \Delta t \sum_{f\ \text{out}} u_f^+ |f| \le |c_i|\f$ (\f$c\f$ =
+ * ExtrusionOptions::ratio_band, RatioBounds). Under a discretely
+ * divergence-free flux \f$\mu_i' = |c_i|\f$ and this is a local minimum and
+ * maximum principle for the density itself; elsewhere the density still grows
+ * and falls by compression and expansion, which no bound may remove, and
+ * nothing else changes it out of its neighbours' range. A uniform density
+ * under a divergence-free flux is steady for every reconstruction. On a
+ * mapped geometry the operator runs on the path of
+ * ExtrusionOptions::geometric_carrier, whether it is set or not: the density
+ * is the physical one and the flux the physical flux, with the restrictions of
+ * that path. A FaceBound has nothing to act on (lower = 0 keeps the
+ * density nonnegative), and with velocity order 6 the product correction is of
+ * fourth order, as with a face bound. Reconstruction::Upwind has no limiter: it
+ * keeps the bounds at velocity order 2, without the product correction.
  */
 struct MixingRatio {
     const Form* carrier = nullptr;                               ///< The density \f$\rho\f$, or null (no mixing ratio).
     Real lower = -std::numeric_limits<Real>::infinity();         ///< Global lower bound of \f$\sigma\f$.
     Real upper = std::numeric_limits<Real>::infinity();          ///< Global upper bound of \f$\sigma\f$.
+    bool volume_form = false;                                    ///< The volume form is the carrier (volume()).
+
+    /**
+     * @brief A mixing ratio whose carrier is the volume form: bounds of the density \f$\alpha_c / |c|\f$ itself.
+     * @param lower Global lower bound of the density, on top of the local bounds (0 for a nonnegative one).
+     * @param upper Global upper bound.
+     */
+    [[nodiscard]] static MixingRatio volume(Real lower = -std::numeric_limits<Real>::infinity(),
+                                            Real upper = std::numeric_limits<Real>::infinity()) noexcept
+    {
+        return MixingRatio{nullptr, lower, upper, true};
+    }
+    /// @brief True with a carrier, a form or the volume form.
+    [[nodiscard]] bool active() const noexcept { return carrier != nullptr || volume_form; }
 };
 
 /// @brief How the face values of a reference state are obtained (see ReferenceState). Never upwind-biased.
@@ -1106,8 +1167,9 @@ public:
     /**
      * @brief Build \f$i_X\f$ with a mixing-ratio reconstruction of the form (see MixingRatio).
      * @throws TypeError unless @p form_space holds twisted scalar \f$n\f$-forms
-     *         without cut cells, the carrier is in @p form_space, and the
-     *         scheme is an upwind or WENO ExtrusionScheme.
+     *         without cut cells, the carrier is in @p form_space (or is the volume
+     *         form, MixingRatio::volume(); not both), and the scheme is an
+     *         upwind-biased ExtrusionScheme.
      */
     [[nodiscard]] static std::shared_ptr<const InteriorProduct>
     create(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
@@ -1139,7 +1201,8 @@ public:
      * the overload with a mixing ratio only. With both, any ExtrusionScheme (the centered one too) on pencils or
      * blocks; with a finite bound of the ratio (limited, see ReferenceState) an upwind-biased one.
      *
-     * @throws TypeError as the two overloads, and if ReferenceState::carrier is set without a mixing ratio or
+     * @throws TypeError as the two overloads, if the carrier of the mixing ratio is the volume form (not
+     *         implemented yet with a reference), and if ReferenceState::carrier is set without a mixing ratio or
      *         is not in @p form_space, if a mixing ratio comes with an offset reference, if the bounds of the
      *         mixing ratio are finite with the centered reconstruction, on block stencils or with cut cells, if
      *         the scheme has a FaceBound while both bounds are infinite (it bounds the carrier's face values,
@@ -1224,8 +1287,11 @@ public:
      * (and the pencil cells of the ratio interval): their derivatives in
      * \f$\omega\f$ and \f$\rho\f$ come from the weight derivatives of the
      * block reconstructions, chained through the limiters by forward mode.
+     * With the volume form as the carrier (MixingRatio::volume()) there is no fifth
+     * input, and velocity order 6 has the derivatives too (its product
+     * correction is then of fourth order).
      *
-     * @throws TypeError with a reference state, a face bound or a mixing ratio on a block stencil.
+     * @throws TypeError with a reference state.
      */
     [[nodiscard]] NaryPtr frozen_extrusion(FrozenExtrusionPart part = FrozenExtrusionPart::Value) const;
 
@@ -1240,11 +1306,11 @@ public:
      * value is \f$i_X \alpha\f$ with the carrier \f$\rho\f$ without
      * data: it reads no exterior values of the form in the place of
      * \f$\beta\f$ (see frozen_extrusion()).
-     * @throws TypeError without a mixing ratio, with a reference state or on a block stencil.
+     * @throws TypeError without a stored carrier or with a reference state.
      */
     [[nodiscard]] Expr with_carrier(const Expr& X, const Expr& alpha, const Expr& carrier) const;
 
-    /// @brief The mixing-ratio reconstruction (a null carrier without one).
+    /// @brief The mixing-ratio reconstruction (inactive without one, see MixingRatio::active()).
     [[nodiscard]] const MixingRatio& mixing_ratio() const noexcept;
 
     /// @brief The reference state (a null form without one).
@@ -1340,7 +1406,7 @@ public:
      * is the sum of the frozen extrusion node's derivatives in \f$\omega\f$ and \f$\beta\f$ at \f$(X,
      * \alpha; X, \alpha; \rho)\f$, the carrier \f$\rho\f$ held fixed (frozen_extrusion()). Holds both forms
      * by reference and follows their changes.
-     * @throws TypeError for a face bound on block stencils with a reference state, a mixing ratio with velocity
+     * @throws TypeError for a face bound on block stencils with a reference state, a stored carrier with velocity
      *         order 6 and no face bound on pencils, a limiter with an epsilon of EpsilonScale::DomainMean, and
      *         bounded ratio references (not implemented yet).
      */
@@ -1495,6 +1561,8 @@ private:
     [[nodiscard]] bool limited_derivative(int s) const noexcept;
     // True for a face bound on block stencils with a nonlinear scheme.
     [[nodiscard]] bool block_bound() const noexcept;
+    // True if the bounds of a mixing ratio limit the face values.
+    [[nodiscard]] bool limits_ratio() const noexcept;
     // True if the derivatives in the form carry the chain rule through an epsilon scaled by the domain mean of the
     // form (smooth weights on pencils, every output reading one epsilon: n-forms; no mixing ratio, reference state
     // or face bound).

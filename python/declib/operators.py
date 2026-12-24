@@ -1952,12 +1952,25 @@ class RatioBounds(enum.Enum):
     """Bounds of the ratio of a mixing-ratio reconstruction. Mirror of :cpp:enum:`declib::RatioBounds`."""
 
     LOCAL = "local"
-    """Smallest and largest ratio of the cell and its neighbours along the reconstruction axis."""
+    """Smallest and largest ratio of the cell and its neighbours (:class:`RatioNeighbourhood`)."""
     GLOBAL = "global"
     """The bounds given with the carrier (``lower``, ``upper``)."""
     RELAXED = "relaxed"
     """The local bounds widened by ``ratio_relaxation`` times the largest second difference of the
     ratio nearby, within the global bounds."""
+
+
+class RatioNeighbourhood(enum.Enum):
+    """The cells whose ratios bound that of a cell in :attr:`RatioBounds.LOCAL` and
+    :attr:`RatioBounds.RELAXED`. The bounds hold for each choice under the same time step; a larger
+    one clips less. Mirror of :cpp:enum:`declib::RatioNeighbourhood`."""
+
+    AXIS = "axis"
+    """The cell and its two neighbours along the reconstruction axis."""
+    STAR = "star"
+    """The cell and the cells that share a face with it."""
+    BLOCK = "block"
+    """The cell and the cells that share a vertex with it."""
 
 
 # The reconstruction families and their names in ReconstructionOptions.
@@ -2000,7 +2013,7 @@ class ExtrusionScheme:
     bound_kappa : float
         :math:`\\kappa \\ge 1` of :attr:`FaceBound.POSITIVE`.
     ratio_bounds : RatioBounds
-        Bounds of a mixing-ratio reconstruction (with a carrier only). See
+        Bounds of a mixing-ratio reconstruction (with a ``carrier`` or ``volume`` only). See
         :cpp:enum:`declib::RatioBounds`.
     ratio_band : float
         :math:`c > 0`: how far an exported ratio may lie from its upwind cell's.
@@ -2026,6 +2039,9 @@ class ExtrusionScheme:
         discretely divergence-free flux is steady to round-off for every rule. Changes nothing on
         rectilinear geometries or for lower degrees. See
         :cpp:member:`declib::ExtrusionOptions::geometric_carrier`.
+    ratio_neighbourhood : RatioNeighbourhood
+        The neighbours that :attr:`RatioBounds.LOCAL` and :attr:`RatioBounds.RELAXED` read. See
+        :cpp:enum:`declib::RatioNeighbourhood`.
     """
 
     def __init__(self, reconstruction: Reconstruction = Reconstruction.CENTERED,
@@ -2035,7 +2051,8 @@ class ExtrusionScheme:
                  ratio_bounds: RatioBounds = RatioBounds.LOCAL, ratio_band: float = 1.0,
                  ratio_relaxation: float = 0.5, stencil: ExtrusionStencil = ExtrusionStencil.PENCIL,
                  recon: ReconstructionOptions | None = None, indicators: IndicatorSpace = IndicatorSpace.AUTO,
-                 centered_order: int = 2, geometric_carrier: bool = False):
+                 centered_order: int = 2, geometric_carrier: bool = False,
+                 ratio_neighbourhood: RatioNeighbourhood = RatioNeighbourhood.AXIS):
         if velocity_order not in (2, 4, 6):
             raise ValueError("velocity_order must be 2, 4 or 6")
         if centered_order not in (2, 4, 6):
@@ -2107,6 +2124,7 @@ class ExtrusionScheme:
         self.bound = bound
         self.bound_kappa = bound_kappa
         self.ratio_bounds = ratio_bounds
+        self.ratio_neighbourhood = RatioNeighbourhood(ratio_neighbourhood)
         self.ratio_band = ratio_band
         self.ratio_relaxation = ratio_relaxation
 
@@ -2117,11 +2135,12 @@ class ExtrusionScheme:
         ``extrusion-teno<order>`` for TENO, ``extrusion-weno-ao5`` or ``-cweno-z5`` for the adaptive-order
         family, ``extrusion-limited-<limiter>`` (on blocks ``limited-barth-jespersen``), ``extrusion-mp5`` and
         ``extrusion-ppm``, with the suffixes of :cpp:func:`declib::ExtrusionScheme::name`),
-        with ``-u4`` or ``-u6`` for a higher velocity order, ``-tanh`` or ``-algebraic`` for a smooth upwind switch (not for centered), ``-positive``
-        for :attr:`FaceBound.POSITIVE`, ``-ratio-global`` or ``-ratio-relaxed`` for those ratio bounds
-        , ``-block``, ``-directional`` or ``-sector`` for block stencils, ``-reference-indicators`` or
-        ``-physical-indicators`` for an explicit :class:`IndicatorSpace` and ``-geometric`` for the
-        geometric carrier."""
+        with ``-u4`` or ``-u6`` for a higher velocity order, ``-tanh`` or ``-algebraic`` for a smooth
+        upwind switch (not for centered), ``-positive`` for :attr:`FaceBound.POSITIVE`, ``-ratio-global`` or
+        ``-ratio-relaxed`` for those ratio bounds, ``-ratio-star`` or ``-ratio-block`` for those
+        neighbourhoods, ``-block``, ``-directional`` or ``-sector`` for block stencils,
+        ``-reference-indicators`` or ``-physical-indicators`` for an explicit :class:`IndicatorSpace` and
+        ``-geometric`` for the geometric carrier."""
         suffix = "" if self.velocity_order == 2 else f"-u{self.velocity_order}"
         if self.reconstruction != Reconstruction.CENTERED and self.upwind_switch != UpwindSwitch.SIGN:
             suffix += "-" + self.upwind_switch.value
@@ -2129,6 +2148,8 @@ class ExtrusionScheme:
             suffix += "-positive"
         if self.ratio_bounds != RatioBounds.LOCAL:
             suffix += "-ratio-" + self.ratio_bounds.value
+        if self.ratio_neighbourhood != RatioNeighbourhood.AXIS:
+            suffix += "-ratio-" + self.ratio_neighbourhood.value
         if self.stencil != ExtrusionStencil.PENCIL:
             suffix += "-" + self.stencil.value
         if self.indicators != IndicatorSpace.AUTO:
@@ -2169,7 +2190,8 @@ class ExtrusionScheme:
 
     def _args(self) -> tuple:
         return (self._recon_spec(), self.weno_epsilon, self.velocity_order, self.upwind_switch.value,
-                self.switch_width, self.bound.value, self.bound_kappa, self.ratio_bounds.value, self.ratio_band,
+                self.switch_width, self.bound.value, self.bound_kappa,
+                self.ratio_bounds.value + "/" + self.ratio_neighbourhood.value, self.ratio_band,
                 self.ratio_relaxation, self.stencil.value + "/" + self.indicators.value, self.geometric_carrier)
 
     @property
@@ -2273,7 +2295,7 @@ class InteriorProduct(BilinearOperator):
         :math:`\\alpha / \\rho`. Twisted scalar :math:`n`-forms and upwind or WENO schemes only. Held by
         reference.
     lower, upper : float
-        Global bounds of the ratio.
+        Global bounds of the ratio (with ``volume`` of the density).
     reference : Form, optional
         A reference (equilibrium) state :math:`\\alpha_{\\mathrm{ref}}` in ``form_space``
         (:cpp:struct:`declib::ReferenceState`): the reconstruction reads the deviation
@@ -2313,15 +2335,20 @@ class InteriorProduct(BilinearOperator):
         Apply an offset reference on scalar :math:`n`-forms in one pass of the kernel (the default;
         :cpp:member:`declib::ReferenceState::single_pass`), or as two interior products (``False``, for
         comparisons). The two agree to round-off.
+    volume : bool
+        The volume form as the carrier (:cpp:func:`declib::MixingRatio::volume`), instead of a
+        ``carrier``: the ratio is the density of the form itself, which the scheme's
+        :class:`RatioBounds` then keep in the range of its neighbours. Not with a ``reference``.
     """
 
     def __init__(self, vector_space: FormSpace, form_space: FormSpace, scheme: ExtrusionScheme,
                  carrier: Form | None = None, lower: float = -math.inf, upper: float = math.inf,
                  reference: Form | None = None, reference_carrier: Form | None = None,
                  reference_face_values: Form | None = None, reference_face_order: int = 2,
-                 reference_single_pass: bool = True):
+                 reference_single_pass: bool = True, volume: bool = False):
         self.left, self.right, self.scheme = vector_space, form_space, scheme
         self._carrier = carrier
+        self.volume = bool(volume)
         self.reference = reference
         self.reference_carrier = reference_carrier
         self.reference_face_values = reference_face_values
@@ -2331,7 +2358,7 @@ class InteriorProduct(BilinearOperator):
                                            reference._impl if reference is not None else None,
                                            reference_carrier._impl if reference_carrier is not None else None,
                                            reference_face_values._impl if reference_face_values is not None
-                                           else None, reference_face_order, reference_single_pass)
+                                           else None, reference_face_order, reference_single_pass, bool(volume))
         t = form_space.type
         self.range = form_space.manifold.space(t.degree - 1, t.orientation, t.bundle)
 
@@ -2359,8 +2386,8 @@ class InteriorProduct(BilinearOperator):
         differentiation of the reconstruction, on block stencils of the weights in the indicators, the
         epsilon held fixed): the exact Jacobian in the form when :attr:`has_exact_jacobian_right`, the
         derivative of the active branch for the piecewise-smooth rules (also the block limiters, face bounds
-        and a ``carrier`` on pencils). Raises ``TypeError`` for face bounds and a ``carrier`` on block stencils
-        and for bounded ratio references. With a reference it is the derivative at the deviation. Follows later changes to
+        and mixing ratios, with a ``carrier`` or ``volume``). Raises ``TypeError`` for bounded ratio
+        references and face bounds with a reference on block stencils. With a reference it is the derivative at the deviation. Follows later changes to
         ``X`` and ``alpha``. See :cpp:func:`declib::InteriorProduct::derivative_in_form`.
         """
         return _Wrapped(self.right, self.range, self._impl.derivative_in_form(X._impl, alpha._impl))
@@ -2383,9 +2410,9 @@ class InteriorProduct(BilinearOperator):
         all four inputs (the side and the weights as
         :cpp:func:`declib::InteriorProduct::frozen_extrusion` describes). With a mixing ratio (``carrier``
         given to the constructor) the node takes the carrier as a fifth input, ``carrier`` (an
-        :class:`~declib.composed.Expr`), and is differentiable in it too. Raises ``TypeError`` with a
-        ``reference``, a face bound or a mixing ratio on a block stencil, or when ``carrier`` is given without
-        a mixing ratio or missing with one.
+        :class:`~declib.composed.Expr`), and is differentiable in it too; with ``volume`` it has four
+        inputs. Raises ``TypeError`` with a ``reference``, or when ``carrier`` is given without a stored
+        carrier or missing with one.
         """
         from declib.composed import Expr
 
@@ -2408,8 +2435,8 @@ class InteriorProduct(BilinearOperator):
         itself holds its ``carrier`` and has no derivative in it; this node is differentiable in
         :math:`\rho` too (the derivative of the active branch). Its value reads no exterior values of
         ``alpha`` in the place of :math:`\beta`. ``X``, ``alpha`` and ``carrier`` are
-        :class:`~declib.composed.Expr` nodes. Raises ``TypeError`` without a mixing ratio, with a ``reference``
-        or on a block stencil. See :cpp:func:`declib::InteriorProduct::with_carrier`.
+        :class:`~declib.composed.Expr` nodes. Raises ``TypeError`` without a stored ``carrier`` or with a
+        ``reference``. See :cpp:func:`declib::InteriorProduct::with_carrier`.
         """
         from declib.composed import Expr
 
@@ -2421,7 +2448,7 @@ class InteriorProduct(BilinearOperator):
         """Whether the derivative in the vector field is exact.
 
         True for bilinear schemes, and for smooth upwind switches on pencil stencils without a face bound,
-        ``reference`` or ``carrier``: ``piecewise_jacobian_left`` then holds the derivative of the switch at
+        ``reference`` or limited ratio (``carrier``, ``volume``): ``piecewise_jacobian_left`` then holds the derivative of the switch at
         every target of the product correction. See :cpp:func:`declib::InteriorProduct::has_exact_jacobian_left`.
         """
         return self._impl.has_exact_jacobian_left()
@@ -3877,6 +3904,9 @@ class LieDerivative(NonlinearOperator):
         Order of the centered reference face values, 2, 4 or 6, as for :class:`InteriorProduct`.
     reference_single_pass : bool
         One kernel pass for an offset reference on scalar :math:`n`-forms, as for :class:`InteriorProduct`.
+    volume : bool
+        The volume form as the carrier, as for :class:`InteriorProduct`: local bounds of the density
+        :math:`L_X` transports. Not with a ``carrier``, ``density`` or ``reference``.
     """
 
     def __init__(self, X: Form, space: FormSpace, scheme: ExtrusionScheme, fiber: str = "gradient",
@@ -3884,12 +3914,13 @@ class LieDerivative(NonlinearOperator):
                  carrier: Form | None = None, lower: float = -math.inf, upper: float = math.inf,
                  reference: Form | None = None, reference_carrier: Form | None = None,
                  reference_face_values: Form | None = None, reference_face_order: int = 2,
-                 reference_single_pass: bool = True):
+                 reference_single_pass: bool = True, volume: bool = False):
         self.domain = self.range = space
         self.scheme = scheme
         self._X = X
         self._density = density
         self._carrier = carrier
+        self.volume = bool(volume)
         self.reference = reference
         self.reference_carrier = reference_carrier
         self.reference_face_values = reference_face_values
@@ -3900,7 +3931,7 @@ class LieDerivative(NonlinearOperator):
                                          upper, reference._impl if reference is not None else None,
                                          reference_carrier._impl if reference_carrier is not None else None,
                                          reference_face_values._impl if reference_face_values is not None
-                                         else None, reference_face_order, reference_single_pass)
+                                         else None, reference_face_order, reference_single_pass, bool(volume))
 
     def velocity(self) -> Form:
         """A copy of the velocity the operator uses: ``X``, or :math:`F / \\bar\\rho` with a density."""
@@ -3923,7 +3954,7 @@ class LieDerivative(NonlinearOperator):
 
         ``True`` for the centered and upwind schemes and for schemes that are
         differentiable in the form (:attr:`ExtrusionScheme.is_differentiable_in_form`)
-        without a ``carrier`` or ``fiber="adjoint"``; with an advected density only the
+        without a ``carrier``, ``volume`` or ``fiber="adjoint"``; with an advected density only the
         centered scheme has an exact Jacobian. A ``reference`` does not change it.
         """
         return self._impl.has_exact_jacobian()

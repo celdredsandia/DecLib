@@ -1041,6 +1041,8 @@ std::string ExtrusionScheme::name() const
     if (options_.bound == FaceBound::Positive) s += "-positive";
     if (options_.ratio_bounds == RatioBounds::Global) s += "-ratio-global";
     if (options_.ratio_bounds == RatioBounds::Relaxed) s += "-ratio-relaxed";
+    if (options_.ratio_neighbourhood == RatioNeighbourhood::Star) s += "-ratio-star";
+    if (options_.ratio_neighbourhood == RatioNeighbourhood::Block) s += "-ratio-block";
     if (options_.stencil == ExtrusionStencil::Block) s += "-block";
     if (options_.stencil == ExtrusionStencil::Directional) s += "-directional";
     if (options_.stencil == ExtrusionStencil::Sector) s += "-sector";
@@ -1133,7 +1135,9 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
                         std::to_string(scheme_->stencil_width()) + "; create the topology with a wider stencil_width");
     range_ = M.space(FormType{t.degree - 1, t.orientation, t.bundle});
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
-    if (e && e->options().geometric_carrier && t.degree == n && stag::reference_geometry(M.geometry()) &&
+    // The volume form as the carrier of a mixing ratio takes the path of the geometric carrier.
+    const bool geometric = (e && e->options().geometric_carrier) || mixing_ratio_.volume_form;
+    if (geometric && t.degree == n && stag::reference_geometry(M.geometry()) &&
         form_space_->cells().complex != Complex::Primal) {
         DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
         DECLIB_PETSC(DMStagGetBoundaryTypes(form_space_->dm(), &bt[0], &bt[1], &bt[2]));
@@ -1163,8 +1167,7 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
         e ? weight_params(e->options().reconstruction, e->options().recon, e->options().indicators,
                           e->options().stencil)
           : detail::WeightParams{},
-        e && e->options().geometric_carrier));
-    const bool geometric = e && e->options().geometric_carrier;
+        geometric));
     if (e) {
         const ExtrusionOptions& o = e->options();
         detail::IxLimiter lim;
@@ -1177,6 +1180,12 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
         }
         lim.lo = mixing_ratio_.lower;
         lim.hi = mixing_ratio_.upper;
+        switch (o.ratio_neighbourhood) {
+        case RatioNeighbourhood::Axis: lim.near = detail::NeighboursAxis; break;
+        case RatioNeighbourhood::Star: lim.near = detail::NeighboursStar; break;
+        case RatioNeighbourhood::Block: lim.near = detail::NeighboursBlock; break;
+        }
+        lim.unit = mixing_ratio_.volume_form;
         lim.c = o.ratio_band;
         lim.relax = o.ratio_relaxation;
         // Limiters with a reference read it in the kernel: FaceBound with an offset reference, finite bounds of
@@ -1242,7 +1251,10 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
                                                                MixingRatio mixing_ratio)
 {
     if (!vector_space || !form_space || !scheme) throw Error("InteriorProduct: null argument");
-    if (mixing_ratio.carrier) {
+    if (mixing_ratio.carrier && mixing_ratio.volume_form)
+        throw TypeError("InteriorProduct: a mixing ratio has one carrier: a form (MixingRatio::carrier) or the volume "
+                        "form (MixingRatio::volume())");
+    if (mixing_ratio.active()) {
         const FormType& t = form_space->type();
         const int n = form_space->manifold().dimension();
         if (t.degree != n || t.orientation != Orientation::Twisted || t.bundle.kind() != BundleKind::Scalar)
@@ -1257,8 +1269,8 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
         if (form_space->cells().complex != Complex::Primal && open)
             throw TypeError("InteriorProduct: a mixing ratio of forms hosted on the dual complex of a grid with a "
                             "non-periodic axis (cut cells) is not supported");
-        if (!mixing_ratio.carrier->space().same_type_as(*form_space) ||
-            &mixing_ratio.carrier->space().manifold() != &form_space->manifold())
+        if (mixing_ratio.carrier && (!mixing_ratio.carrier->space().same_type_as(*form_space) ||
+                                     &mixing_ratio.carrier->space().manifold() != &form_space->manifold()))
             throw TypeError("InteriorProduct: the carrier of a mixing ratio must be in the space of the form, " +
                             to_string(t));
         const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme.get());
@@ -1288,6 +1300,9 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
     if (!vector_space || !form_space || !scheme) throw Error("InteriorProduct: null argument");
     if (!reference.form)
         return create(std::move(vector_space), std::move(form_space), std::move(scheme), mixing_ratio);
+    if (mixing_ratio.volume_form)
+        throw TypeError("InteriorProduct: the volume form as the carrier of a mixing ratio (MixingRatio::volume()) with "
+                        "a reference state is not implemented yet");
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme.get());
     if (!e) throw TypeError("InteriorProduct: a reference state needs an ExtrusionScheme, not " + scheme->name());
     const auto in_space = [&](const Form& f) {
@@ -1407,7 +1422,7 @@ bool InteriorProduct::has_exact_jacobian_right() const noexcept
     // A mixing ratio limits the face ratio; with an unbounded ratio reference the deviation is reconstructed
     // on its own (the carrier's part does not depend on the form).
     return scheme_->is_linear_in_form() ||
-           (scheme_->is_differentiable_in_form() && (!mixing_ratio_.carrier || reference_.carrier)) ||
+           (scheme_->is_differentiable_in_form() && (!limits_ratio() || reference_.carrier)) ||
            epsilon_chain();
 }
 
@@ -1435,7 +1450,7 @@ bool smooth_with_fixed_epsilon(const ExtrusionOptions& o)
 bool InteriorProduct::epsilon_chain() const noexcept
 {
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
-    if (!e || scheme_->is_linear_in_form() || reference_.form || mixing_ratio_.carrier || limited_reference_)
+    if (!e || scheme_->is_linear_in_form() || reference_.form || limits_ratio() || limited_reference_)
         return false;
     const auto& o = e->options();
     if (o.stencil != ExtrusionStencil::Pencil || !smooth_with_fixed_epsilon(o)) return false;
@@ -1465,7 +1480,7 @@ OpPtr InteriorProduct::derivative_in_form(const Form& X, const Form& alpha) cons
     if (limited_reference_ && reference_.carrier)
         throw TypeError(name() + "::derivative_in_form: limited ratio references are not supported");
     auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
-    if ((mixing_ratio_.carrier && !reference_.carrier) || block_bound()) {
+    if ((limits_ratio() && !reference_.carrier) || block_bound()) {
         // The frozen extrusion node of the limiter (with the carrier of a mixing ratio): the derivatives in the
         // weights and in the form.
         const NaryPtr E = frozen_extrusion();
@@ -1498,12 +1513,13 @@ NaryPtr InteriorProduct::frozen_extrusion(FrozenExtrusionPart part) const
     const bool domain_mean =
         reads_epsilon && resolved_epsilon_scale(o.reconstruction, o.recon, o.stencil) == EpsilonScale::DomainMean;
     const bool bound = o.bound != FaceBound::None && !scheme_->is_bilinear();
-    if (mixing_ratio_.carrier || (bound && !pencil)) {
+    if (limits_ratio() || (bound && !pencil)) {
         // The limiters whose derivatives the kernel gives as derivatives of <y, E> (a mixing ratio, the carrier
         // as input 4; a face bound on block stencils): those in s (the clips of the product correction, under the
         // sign switch), omega and the carrier are those of the active branch. Pencils take the fourth-order
         // product correction at most (blocks have no other).
-        const bool sixth = pencil && o.velocity_order == 6 && o.bound == FaceBound::None;
+        const bool sixth =
+            pencil && o.velocity_order == 6 && o.bound == FaceBound::None && !mixing_ratio_.volume_form;
         detail::FrozenExtrusionTraits t;
         t.side_piecewise = o.upwind_switch == UpwindSwitch::Sign && !sixth;
         t.weights_piecewise = !domain_mean && !sixth;
@@ -1529,7 +1545,7 @@ NaryPtr InteriorProduct::frozen_extrusion(FrozenExtrusionPart part) const
 
 Expr InteriorProduct::with_carrier(const Expr& X, const Expr& alpha, const Expr& carrier) const
 {
-    if (!mixing_ratio_.carrier) throw TypeError(name() + "::with_carrier: needs a mixing ratio");
+    if (!mixing_ratio_.carrier) throw TypeError(name() + "::with_carrier: needs a mixing ratio whose carrier is a form");
     return (*frozen_extrusion())({X, alpha, X, alpha, carrier});
 }
 
@@ -1685,7 +1701,7 @@ void InteriorProduct::apply_second_derivative(int s, int t, const Form& X, const
         BilinearOperator::apply_second_derivative(s, t, X, alpha, v, u, y);
         return;
     }
-    if (s == 1 && t == 1 && !mixing_ratio_.carrier && !block_bound()) {
+    if (s == 1 && t == 1 && !limits_ratio() && !block_bound()) {
         // The Hessian of the face densities in alpha (with its exterior values) applied to v, as weights for u.
         if (is_linear_in_right()) y.fill(0);
         else kernel_->apply_frozen(X, &alpha, u, y, alpha.has_exterior_values(), {6, nullptr, &v});
@@ -1715,7 +1731,7 @@ void InteriorProduct::apply_second_derivative_transpose(int s, int t, const Form
         BilinearOperator::apply_second_derivative_transpose(s, t, X, alpha, v, w, z);
         return;
     }
-    if (s == 1 && t == 1 && !mixing_ratio_.carrier && !block_bound()) {
+    if (s == 1 && t == 1 && !limits_ratio() && !block_bound()) {
         if (is_linear_in_right()) z.fill(0);
         else kernel_->apply_transpose_in_form(X, &alpha, w, z, alpha.has_exterior_values(), nullptr, {6, nullptr, &v});
         if (epsilon_chain()) epsilon_hessian_transpose(kernel_, range(), X, alpha, v, w, z);
@@ -1734,6 +1750,13 @@ void InteriorProduct::apply_second_derivative_transpose(int s, int t, const Form
         }
 }
 
+// True if a mixing ratio limits the face values. With the volume form as the carrier the upwind reconstruction is
+// the plain one (its face ratios need no limiter).
+bool InteriorProduct::limits_ratio() const noexcept
+{
+    return mixing_ratio_.carrier || (mixing_ratio_.volume_form && !scheme_->is_linear_in_form());
+}
+
 bool InteriorProduct::block_bound() const noexcept
 {
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
@@ -1745,7 +1768,7 @@ bool InteriorProduct::block_bound() const noexcept
 // reference state) has the derivative of the active branch in input s.
 bool InteriorProduct::limited_derivative(int s) const noexcept
 {
-    if (reference_.form || !(mixing_ratio_.carrier || block_bound())) return false;
+    if (reference_.form || !(limits_ratio() || block_bound())) return false;
     try {
         return frozen_extrusion()->has_piecewise_derivative(s);
     } catch (...) {
@@ -1756,7 +1779,7 @@ bool InteriorProduct::limited_derivative(int s) const noexcept
 bool InteriorProduct::has_piecewise_jacobian_right() const noexcept
 {
     if (has_exact_jacobian_right()) return true;
-    if ((mixing_ratio_.carrier && !reference_.carrier) || block_bound()) return limited_derivative(1);
+    if ((limits_ratio() && !reference_.carrier) || block_bound()) return limited_derivative(1);
     if (limited_reference_ && reference_.carrier) return false;
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     // Face bounds (also with an offset reference) on pencils.
@@ -1784,7 +1807,7 @@ OpPtr InteriorProduct::piecewise_jacobian_right(const Form& X, const Form& alpha
 bool InteriorProduct::has_exact_jacobian_left() const noexcept
 {
     if (scheme_->is_bilinear()) return true;
-    if (reference_.form || mixing_ratio_.carrier) return false;
+    if (reference_.form || limits_ratio()) return false;
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     if (!e) return false;
     const auto& o = e->options();
@@ -1810,7 +1833,7 @@ bool InteriorProduct::has_piecewise_jacobian_left() const noexcept
     if (has_exact_jacobian_left()) return true;
     // A mixing ratio: the frozen extrusion node's derivatives in s (the clips of the product correction under the
     // sign switch) and w.
-    if (mixing_ratio_.carrier || block_bound()) return limited_derivative(0);
+    if (limits_ratio() || block_bound()) return limited_derivative(0);
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     if (!e) return false;
     const auto& o = e->options();
@@ -1830,7 +1853,7 @@ OpPtr InteriorProduct::piecewise_jacobian_left(const Form& X, const Form& alpha)
                                  "block stencil with a reference state, reference without a limiter, or mixing ratio "
                                  "with a reference state or with the sixth-order product correction without a face "
                                  "bound)");
-    if (mixing_ratio_.carrier || block_bound()) {
+    if (limits_ratio() || block_bound()) {
         const NaryPtr E = frozen_extrusion();
         const auto x = node_point(X, alpha, mixing_ratio_.carrier);
         return E->piecewise_derivative(0, x) + E->derivative(2, x);
@@ -1945,6 +1968,7 @@ std::string InteriorProduct::name() const
 {
     std::string s = "InteriorProduct(" + scheme_->name();
     if (mixing_ratio_.carrier) s += ", mixing ratio";
+    if (mixing_ratio_.volume_form) s += ", volume carrier";
     if (reference_.form) s += reference_.carrier ? ", ratio reference" : ", reference";
     if (reference_.form && reference_.face == ReferenceFace::Supplied) s += " (supplied faces)";
     if (reference_.form && reference_.face_order != 2) s += " (faces of order " + std::to_string(reference_.face_order) + ")";
@@ -2003,7 +2027,7 @@ bool InteriorProduct::has_data_derivative(int) const noexcept
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     if (!e) return false;
     const auto& o = e->options();
-    return o.stencil == ExtrusionStencil::Pencil && !mixing_ratio_.carrier && !reference_.form &&
+    return o.stencil == ExtrusionStencil::Pencil && !limits_ratio() && !reference_.form &&
            o.bound == FaceBound::None;
 }
 

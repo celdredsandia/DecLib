@@ -620,6 +620,38 @@ TEST(Contract, LimitedTransport)
                     test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme, lo), a,
                                                    base + " mixing-ratio Lie derivative");
                 }
+            // The bounds over the block of a cell, with the carrier stored and with the volume form as the carrier
+            // (the derivatives of the active branch too).
+            ExtrusionScheme::Options o;
+            test::apply_recon_spec("weno:5:jiang_shu:eps=1e-2", o);
+            o.velocity_order = n == 1 ? 2 : 4;
+            o.ratio_neighbourhood = RatioNeighbourhood::Block;
+            // A smooth density with a little noise: on rough data every face value is clipped, and the operator
+            // piecewise linear (second derivatives of round-off only).
+            Form s = test::from_components(V, [](std::span<const Real> x, std::span<Scalar> v) {
+                v[0] = 1;
+                for (const Real y : x) v[0] += 0.3 * std::sin(2 * test::pi * y);
+            });
+            s.axpy(1e-2 * std::pow(Real(1) / (n == 1 ? 12 : 6), n), test::random_form(V));
+            for (const ExtrusionStencil st : {ExtrusionStencil::Pencil, ExtrusionStencil::Block}) {
+                if (st == ExtrusionStencil::Block && layout != stag::AxisLayout::UniformPrimal) continue;
+                o.stencil = st;
+                const auto scheme = ExtrusionScheme::create(o);
+                const std::string base = label(n, GridMapping::twisted_on_primal(), periodic, scheme->name());
+                const auto iv = InteriorProduct::create(XS, V, scheme, MixingRatio::volume(0));
+                check_linear_contract(iv->linearization(X, s), base + " volume-carrier linearization");
+                if (n < 3) {
+                    check_linear_contract(iv->piecewise_jacobian_right(X, s), base + " volume-carrier derivative in alpha");
+                    check_linear_contract(iv->piecewise_jacobian_left(X, s), base + " volume-carrier derivative in X");
+                    check_linear_contract(
+                        InteriorProduct::create(XS, V, scheme, MixingRatio{&rho})->linearization(X, s),
+                        base + " mixing-ratio linearization");
+                }
+                LieOptions lo;
+                lo.mixing_ratio = MixingRatio::volume(0);
+                test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme, lo), s,
+                                               base + " volume-carrier Lie derivative");
+            }
         }
 }
 
@@ -1770,11 +1802,13 @@ TEST(Contract, FrozenExtrusionNode)
                 VecShift(rho.global_vec(), 1);
                 for (const char* spec : {"upwind", "weno:5:jiang_shu:eps=1e-2", "weno5", "tanh:weno:5:z:eps=1e-2",
                                          "positive:weno:5:jiang_shu:eps=1e-2", "mixing:weno:5:jiang_shu:eps=1e-2",
+                                         "volume:weno:5:jiang_shu:eps=1e-2",
                                          "block:positive:weno:3:jiang_shu:eps=1e-2"}) {
                     // "weno5": the domain-mean epsilon, with its chain rule in omega; "tanh:": a smooth switch,
                     // with a derivative in the side; "positive:": a face bound at
                     // velocity order 4, whose clip of the product correction reads the side; "mixing:": a
                     // mixing ratio with the carrier's face bound at velocity order 4, the carrier as input 4;
+                    // "volume:": the volume form as the carrier, with the bounds over the block of a cell;
                     // "block:": on block stencils (the limiter's node), 1D and 2D on the primal complex with
                     // uniform primal cells.
                     std::string sp = spec;
@@ -1783,14 +1817,14 @@ TEST(Contract, FrozenExtrusionNode)
                         continue;
                     if (block) sp = sp.substr(6);
                     const bool smooth = sp.rfind("tanh:", 0) == 0, positive = sp.rfind("positive:", 0) == 0;
-                    const bool mixing = sp.rfind("mixing:", 0) == 0;
+                    const bool mixing = sp.rfind("mixing:", 0) == 0, volume = sp.rfind("volume:", 0) == 0;
                     // 3D: FrozenExtrusion.FaceBounds and FrozenExtrusion.MixingRatios (the cost of assembly). No
                     // mixing ratio on cut cells.
-                    if ((positive || mixing) && n == 3) continue;
-                    if (mixing && !periodic && V->cells().complex != Complex::Primal) continue;
+                    if ((positive || mixing || volume) && n == 3) continue;
+                    if ((mixing || volume) && !periodic && V->cells().complex != Complex::Primal) continue;
                     if (smooth) sp = sp.substr(5);
                     if (positive) sp = sp.substr(9);
-                    if (mixing) sp = sp.substr(7);
+                    if (mixing || volume) sp = sp.substr(7);
                     ExtrusionScheme::Options o;
                     test::apply_recon_spec(sp, o);
                     if (smooth) {
@@ -1804,8 +1838,14 @@ TEST(Contract, FrozenExtrusionNode)
                         o.bound_kappa = 1.2;
                         o.velocity_order = 4;
                     }
-                    const auto ip = mixing ? InteriorProduct::create(XS, V, ExtrusionScheme::create(o), MixingRatio{&rho})
-                                           : InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
+                    if (volume) {
+                        o.velocity_order = 4;
+                        o.ratio_neighbourhood = RatioNeighbourhood::Block;
+                    }
+                    const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::create(o),
+                                                            mixing   ? MixingRatio{&rho}
+                                                            : volume ? MixingRatio::volume()
+                                                                     : MixingRatio{});
                     const Form y = test::random_form(ip->range());
                     std::vector<const Form*> at[3] = {{&X, &a, &w, &b}, {&X, &a, &b, &y}, {&X, &a, &w, &y}};
                     if (mixing)
