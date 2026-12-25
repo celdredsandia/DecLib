@@ -24,6 +24,7 @@
 
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
+#include "forms/boundary_space_data.hpp"
 #include "ir/assemble.hpp"
 #include "ir/builder.hpp"
 #include "ir/compile.hpp"
@@ -3223,8 +3224,8 @@ private:
 // kept while they are the same objects: it follows their values.
 class LocalDerivative final : public NaryOperator {
 public:
-    LocalDerivative(NodePtr node, int s, Linearization rule, bool transpose)
-        : node_(std::move(node)), s_(s), rule_(rule), transpose_(transpose),
+    LocalDerivative(NodePtr node, int s, Linearization rule, bool transpose, bool data_covector = false)
+        : node_(std::move(node)), s_(s), rule_(rule), transpose_(transpose), data_covector_(data_covector),
           k_(static_cast<int>(node_->inputs.size())),
           bil_(rule != Linearization::Approximate && exactly_bilinear(*node_)),
           lin_(node_->kind == NodeKind::Nary && node_->nary->is_linear()), multi_(bil_)
@@ -3388,39 +3389,23 @@ public:
         // (the tangent's output, or the covector, which have its space).
         ir::NodeBuilder fb(p, inputs, transpose_ ? v : b.output());
         if (!ir::lower_node(fb, *node_)) return false;
-        // Natural data written on the faces have corners derived from them, whose transpose is not lowered.
+        // Natural data written on the faces have corners derived from them, whose transpose is not lowered
+        // (written_data_covector() applies it to the covector).
         bool outside = false;
         for (const auto& t : fb.statements())
             if (t.region.kind == ir::Region::Kind::Outside) outside = true;
-        if (outside && transpose_ && fb.data_write().faces) return false;
-        if (transpose_ && !ir::adjoint_fits(p, fb.statements(), xs)) return false;
+        if (outside && transpose_ && fb.data_write().faces && !data_covector_ && detail::has_derived_corners(*node_->space))
+            return false;
+        const ir::DataWrite& dw = fb.data_write();
+        if (transpose_ && !ir::adjoint_fits(p, fb.statements(), xs, !dw.fold && !dw.owned && dw.layers == 0))
+            return false;
         const auto dot = [&](const ir::Access& a) {
             return a.field == xs ? p.read_like(a, v) : ir::Ref(-1);
         };
         // The node's reductions (scaling by a scalar of the forms): computed
         // again here, with their tangents or the adjoints of their scalars.
         const auto& red = fb.reductions();
-        std::set<int> reduced;
-        for (const auto& r : red) reduced.insert(r.scalar);
-        // Whether r reads field f, or (f < 0) a scalar of the reductions.
-        const auto reads = [&](ir::Ref root, int f) {
-            std::set<ir::Ref> seen;
-            bool found = false;
-            std::function<void(ir::Ref)> walk = [&](ir::Ref r) {
-                if (found || !seen.insert(r).second) return;
-                const ir::Node& n = p.node(r);
-                if (n.op == ir::Op::Read && f >= 0 && p.accesses()[static_cast<std::size_t>(n.index)].field == f)
-                    found = true;
-                if (n.op == ir::Op::Scalar && f < 0 && reduced.count(n.index)) found = true;
-                for (ir::Ref c : ir::operands(n))
-                    if (c >= 0) walk(c);
-            };
-            walk(root);
-            return found;
-        };
         for (const auto& r : red) {
-            for (const auto& t : r.terms)
-                if (reads(t.value, -1)) return false; // reductions of reductions
             ir::Reduction fr = r;
             fr.terms = fix_all(fr.terms);
             if (shared && fr.field == xs) fr.field = field_s;
@@ -3562,17 +3547,46 @@ public:
                     b.set_data_write(std::move(w));
                 }
             }
-            for (const auto& r : red) {
+            // Which reductions depend on input s, themselves or through an earlier one that their terms read.
+            std::vector<char> active(red.size(), 0);
+            std::set<int> active_scalars;
+            for (std::size_t k = 0; k < red.size(); ++k) {
+                const auto& r = red[k];
                 if (r.op == ir::Reduce::Component) {
                     if (r.field == xs) return false; // the covector of a number is not on the grid
                     continue;
                 }
-                bool depends = false;
-                for (const auto& t : r.terms) depends = depends || reads(t.value, xs);
-                if (!depends) continue;
+                for (const auto& t : r.terms)
+                    active[k] = active[k] || ir::tangent(
+                                                 p, t.value,
+                                                 [&](const ir::Access& a) {
+                                                     return a.field == xs ? p.constant(1) : ir::Ref(-1);
+                                                 },
+                                                 [&](int q) {
+                                                     return active_scalars.count(q) ? p.constant(1) : ir::Ref(-1);
+                                                 }) >= 0;
+                if (!active[k]) continue;
                 if (r.op != ir::Reduce::Sum) return false; // the derivative of a maximum is a point covector
+                active_scalars.insert(r.scalar);
+            }
+            // From the last to the first: the adjoint of a reduction gathers those of the later ones.
+            std::vector<ir::Ref> bars(red.size(), -1);
+            for (std::size_t k = red.size(); k-- > 0;) {
+                const auto& r = red[k];
+                if (!active[k]) continue;
                 // rbar = sum over the values of the cotangent times de/dr ...
                 std::vector<ir::Statement> terms;
+                for (std::size_t j = k + 1; j < red.size(); ++j) {
+                    if (bars[j] < 0) continue;
+                    for (const auto& t : red[j].terms) {
+                        const ir::Ref d = ir::tangent(
+                            p, t.value, [](const ir::Access&) { return ir::Ref(-1); },
+                            [&](int q) { return q == r.scalar ? p.constant(1) : ir::Ref(-1); });
+                        if (d >= 0)
+                            terms.push_back(ir::Statement{t.field, t.stratum, t.component, ir::Region{},
+                                                          p.multiply(bars[j], d)});
+                    }
+                }
                 for (const auto& f : fb.statements()) {
                     const ir::Ref d = ir::tangent(
                         p, f.value, [](const ir::Access&) { return ir::Ref(-1); },
@@ -3583,6 +3597,7 @@ public:
                 }
                 if (terms.empty()) continue;
                 const ir::Ref rbar = p.reduced_scalar();
+                bars[k] = rbar;
                 b.reduce(ir::Reduction{ir::Reduce::Sum, p.node(rbar).index, fix_all(std::move(terms))});
                 // ... times the gather form of the terms' derivatives.
                 const auto g = ir::adjoint_statements(p, r.terms, xs, b.output(),
@@ -3603,6 +3618,10 @@ public:
             }
         } else {
             std::map<int, ir::Ref> dr;
+            const auto scalar_dot = [&](int k) {
+                const auto it = dr.find(k);
+                return it == dr.end() ? ir::Ref(-1) : it->second;
+            };
             for (const auto& r : red) {
                 if (r.op == ir::Reduce::Component) {
                     if (r.field != xs) continue;
@@ -3613,7 +3632,7 @@ public:
                 }
                 std::vector<ir::Statement> terms;
                 for (const auto& t : r.terms) {
-                    const ir::Ref d = ir::tangent(p, t.value, dot);
+                    const ir::Ref d = ir::tangent(p, t.value, dot, scalar_dot);
                     if (d >= 0) terms.push_back(ir::Statement{t.field, t.stratum, t.component, ir::Region{}, d});
                 }
                 if (terms.empty()) continue;
@@ -3622,10 +3641,6 @@ public:
                 b.reduce(ir::Reduction{ir::Reduce::Sum, p.node(d).index, fix_all(std::move(terms))});
                 dr[r.scalar] = d;
             }
-            const auto scalar_dot = [&](int k) {
-                const auto it = dr.find(k);
-                return it == dr.end() ? ir::Ref(-1) : it->second;
-            };
             st = ir::tangent_statements(p, fb.statements(), b.output(), dot, scalar_dot);
             // A lowering with temporaries (Step::locals): their tangents as temporaries too, computed once per
             // point of the temporary, and the statements' tangents in terms of both (forward mode through the
@@ -3803,6 +3818,7 @@ private:
     int s_;
     Linearization rule_;
     bool transpose_;
+    bool data_covector_; // the covector is that of written_data_covector()
     int k_;
     bool bil_, lin_, multi_;
     std::vector<bool> dep_;
@@ -4107,6 +4123,23 @@ bool is_leaf(const ExprNode& n) { return n.kind == NodeKind::Argument || n.kind 
 } // namespace
 
 namespace detail {
+
+std::shared_ptr<const ExprNode> derivative_node(std::shared_ptr<const ExprNode> n, int s, Linearization rule,
+                                                bool transpose, bool data_covector)
+{
+    ExprNode d;
+    d.kind = NodeKind::Nary;
+    d.nary = std::make_shared<const LocalDerivative>(n, s, rule, transpose, data_covector);
+    d.space = d.nary->range();
+    d.name = d.nary->name();
+    d.inputs = n->inputs;
+    ExprNode v;
+    v.kind = NodeKind::Argument;
+    v.space = d.nary->input(d.nary->num_inputs() - 1);
+    v.name = transpose ? "w" : "v";
+    d.inputs.push_back(std::make_shared<const ExprNode>(std::move(v)));
+    return std::make_shared<const ExprNode>(std::move(d));
+}
 
 Expr combination_with_data(std::vector<Scalar> a, std::vector<Expr> terms)
 {

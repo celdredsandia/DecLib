@@ -749,6 +749,39 @@ private:
         const auto& per = l_.periodic[static_cast<std::size_t>(f)];
         std::string g;
         auto add = [&](const std::string& c) { g += (g.empty() ? "" : " && ") + c; };
+        if (axes & guard_outside) {
+            // Beyond a wall (never far from the walls); with guard_owned, next to the cells the rank owns.
+            const bool owned = axes & guard_owned;
+            if (owned) wall_.owned_guard = true;
+            std::string own;
+            for (int ax = 0; ax < p_.dimension(); ++ax) {
+                const std::size_t ua = static_cast<std::size_t>(ax);
+                const int off = t[ua];
+                const int hi = (stratum >> ax) & 1u ? 1 : 0, reader = (reader_ >> ax) & 1u ? 1 : 0;
+                const std::string a = std::to_string(ax), pos = plus(idx[ax], off);
+                const std::string first = "o.lo[" + a + "]", end = first + " + o.n[" + a + "]", N = "a.N[" + a + "]";
+                const std::string below = pos + " < 0", above = pos + " > " + N + (hi ? " - 1" : "");
+                const std::string g0 = "f" + std::to_string(f) + ".g0[" + a + "]";
+                const std::string gn = "f" + std::to_string(f) + ".gn[" + a + "]";
+                std::string mine = "(" + pos + " >= " + first + " && " + pos + " < " + end + ")";
+                if (!per[ua]) {
+                    const bool low = anywhere_ || off < 0, high = anywhere_ || off - reader > -hi;
+                    if (deep_) {
+                        if (low) wall_.low[ua] = std::max(wall_.low[ua], -off);
+                        if (high) wall_.high[ua] = std::max(wall_.high[ua], off + hi);
+                        wall_.any = wall_.any || low || high;
+                    } else {
+                        if (low) g += (g.empty() ? "" : " || ") + below;
+                        if (high) g += (g.empty() ? "" : " || ") + above;
+                    }
+                    mine = "(" + below + " ? " + first + " == 0 && " + pos + " >= " + g0 + " : " + pos + " >= " + N +
+                           " ? " + end + " == " + N + " && " + pos + " < " + g0 + " + " + gn + " : " + mine + ")";
+                }
+                own += " && " + mine;
+            }
+            if (g.empty()) return "false";
+            return owned ? "(" + g + ")" + own : "(" + g + ")";
+        }
         if (axes & guard_owned) {
             wall_.owned_guard = true;
             // Owned by the rank: in its element range [o.lo, o.lo + o.n) of the statement's output (the grids of

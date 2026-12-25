@@ -30,6 +30,10 @@ Program lower(const ComposedOperator& op, bool keep_alive = true);
 // hold the operator.
 std::optional<Program> lower_operator(const LinearOperator& op, bool transpose);
 
+// The program of one graph node applied to arguments in place of its
+// inputs: a single step. Nothing when the node has no statements.
+std::optional<Program> lower_call(const detail::ExprNode& n);
+
 class NodeBuilder;
 
 // The statements of graph node n into b (its operator's lower(), or the

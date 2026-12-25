@@ -869,7 +869,7 @@ Progress (section M):
   they are guarded the same way now. Tests: `StencilOperator.*`,
   `Contract.StencilOperatorNode`, `test_stencil_operator.py`. Not in the
   user language yet: natural data and exterior values, reductions,
-  tables and the loop node.
+  tables and the loop node (added in step 8).
 - 7b: the sparse Galerkin, discrete geometric and metric-averaged stars
   applied forward lower as the rows of their assembled matrices
   (`ir::MatrixStencil`, the weights that vary as coefficient fields), and
@@ -1002,6 +1002,39 @@ Progress (section M):
   weekly run (`weekly.yml`) starts cold and also runs the suites node by
   node. Tests: `Kernels.OperatorsRunTheirOwnStatements`,
   `Topology.IncidenceIsTransposeOfD`.
+- 8b: `BilinearOperator::apply_statements()`, its transposes and
+  `assemble_statements()` run the program of one product
+  (`ir::lower_call()`), its derivative nodes (tangent, gather-form
+  adjoint) and a generated fill kernel; `with_fixed_argument()` makes the
+  partial applications. `OwnStatements` takes operators of any number of
+  arguments. `Wedge`, `AdjointCup` and `WhitneyCup` use it, and the Kokkos
+  loops of `src/stag/cup.cpp` (value, both transposes, their data parts,
+  assembly) are deleted. The adjoint cup writes natural data on the cells
+  beyond the walls from reads beside them, whose adjoint the
+  representation could not gather: new is the guard of a point outside the
+  domain (`guard_outside`), and the adjoint of statements outside the
+  domain at any offset. Over the deleted loops on one core (Release):
+  values 0.05-0.3, transposes 0.05-0.5 (the adjoint cup of a 1-form and a
+  0-form in 3D up to 2.5), assembly 0.1-0.8 for most products and 1.0-2.8
+  for the smallest. Values, transposes and matrices of old and new agree
+  to round-off in 2D and 3D, with walls and on 2 ranks. Test:
+  `Kernels.ProductsRunTheirOwnStatements`.
+- 8e, first part: the user language. `Stencil::read()` and
+  `coefficient()` take `Beyond::NaturalData` (the natural boundary data
+  beyond a wall instead of zero), `exterior()` and `has_exterior()` read
+  the values of dual forms on the walls, `table()` holds coefficients that
+  vary along one axis, `combine()` is the loop node (a constant matrix
+  times a list of values), and `grid_sum()`, `grid_max()` and
+  `grid_min()` reduce over the grid (over ranks too) and give a value that
+  later statements and reductions read. Derivatives carry the data parts;
+  the exact derivative in an input that a sum reads is dense, and
+  `has_dense_derivative()` says so; an extremum has none in its input,
+  which the approximate rule holds fixed. Found on the way: the adjoint
+  of a reduction whose terms read an earlier reduction was refused
+  (`LocalDerivative::lower` now goes through the scalars from the last to
+  the first). Left out: statements that write data parts (`TODO.md`), and
+  sums of natural data or exterior values, which are refused. Tests:
+  `StencilOperator.*` and `test_boundary_data_tables_and_sums`.
 - For 8f, the operators that GEMINA-DEC's curl form still runs node by node
   (found 2026-12-23 with `explain()`): on periodic grids the transposes of
   `TriskPhi` in its left and right arguments and the pairing signs around

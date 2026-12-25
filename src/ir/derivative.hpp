@@ -78,6 +78,9 @@ std::vector<Statement> tangent_statements(Program& p, const std::vector<Statemen
 // over the forward points the rank owns (guard_owned) and `folded` is set,
 // and the copies must be summed over the ranks afterwards (DataWrite::fold).
 //
+// A forward statement outside the domain (natural data that the step writes)
+// adds to both parts from the points p - o beyond a wall (guard_outside).
+//
 // With `locals`, the same sums are also written with temporaries
 // (Program::add_temporary(), on the space of `cot`, one group): temporary j
 // at a point q of a forward statement's stratum and component is the
@@ -124,10 +127,12 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
 // Whether adjoint_statements() can transpose `forward` in `wrt`: every read
 // of the exterior values of `wrt` is at offset 0 (the covector's exterior
 // values are written on the whole ghosted box, from the cotangent there),
-// and so is every read of `wrt` by a statement outside the domain (a data
-// part written from the data part of `wrt`, transposed into the covector's
-// data part, which needs `outside`).
-bool adjoint_fits(const Program& p, const std::vector<Statement>& forward, int wrt);
+// and, unless `beside`, so is every read of `wrt` by a statement outside the
+// domain (a data part written from that of `wrt`). `beside` allows other
+// reads there, for forward steps that write every cell outside the domain
+// of the ghosted box, or the face sites (DataWrite without fold, owned and
+// layers).
+bool adjoint_fits(const Program& p, const std::vector<Statement>& forward, int wrt, bool beside = false);
 
 // Whether the reads of `statements` stay within the ghost layers of the
 // fields they read: |offset| <= the stencil width between ranks and across

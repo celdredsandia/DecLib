@@ -217,7 +217,10 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                     if (pi < l.g0[0] || pi >= l.g0[0] + l.gn[0] || pj < l.g0[1] ||
                         pj >= l.g0[1] + l.gn[1] || pk < l.g0[2] || pk >= l.g0[2] + l.gn[2])
                         throw Error("ir::evaluate: step " + s.name + " reads beyond the ghost layers of " +
-                                    fields[static_cast<std::size_t>(acc.field)].name);
+                                    fields[static_cast<std::size_t>(acc.field)].name + " (" + stratum_name(acc.stratum) +
+                                    " at (" + std::to_string(i) + ", " + std::to_string(j) + ", " + std::to_string(k) +
+                                    ") + (" + std::to_string(acc.offset[0]) + ", " + std::to_string(acc.offset[1]) + ", " +
+                                    std::to_string(acc.offset[2]) + "))");
                     const int slot =
                         rd.slots.s[stag::detail::stratum_index(acc.stratum, dim)][acc.component];
                     v = rd.a[l.index(pi, pj, pk, slot)];
@@ -246,6 +249,23 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                     const auto f = static_cast<std::size_t>(g.field);
                     const int q[3] = {i + g.offset[0], j + g.offset[1], k + g.offset[2]};
                     bool in = true;
+                    if (g.axes & guard_outside) {
+                        // Beyond a wall (guard_outside), next to the rank's own cells (guard_owned).
+                        const auto box = stag::detail::owned_cells(fields[f].dm, g.stratum);
+                        const auto gl = stag::detail::local_layout(fields[f].dm);
+                        bool out = false;
+                        for (int ax = 0; ax < dim; ++ax) {
+                            const auto ua = static_cast<std::size_t>(ax);
+                            const int top = static_cast<int>(gsize[f][ua]) - (((g.stratum >> ax) & 1u) ? 1 : 0);
+                            const int c = gper[f][ua] ? q[ax] : std::min(std::max(q[ax], 0), top);
+                            out = out || c != q[ax];
+                            if (g.axes & guard_owned)
+                                in = in && c >= box.lo[ax] && c < box.hi[ax] && q[ax] >= static_cast<int>(gl.g0[ax]) &&
+                                     q[ax] < static_cast<int>(gl.g0[ax] + gl.gn[ax]);
+                        }
+                        v = in && out ? a() : Scalar(0);
+                        break;
+                    }
                     if (g.axes & guard_owned) {
                         // Owned by the rank (guard_owned).
                         const auto box = stag::detail::owned_cells(fields[f].dm, g.stratum);

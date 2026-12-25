@@ -654,27 +654,44 @@ void take_statements(Program& p, Step& s, const NodeBuilder& b)
 
 } // namespace
 
-std::optional<Program> lower_operator(const LinearOperator& op, bool transpose)
+std::optional<Program> lower_call(const detail::ExprNode& n)
 {
-    // A pointer that does not own op: op holds what is built from the program.
-    const OpPtr A = transpose ? declib::transpose(OpPtr(OpPtr(), &op)) : OpPtr(OpPtr(), &op);
-    const SpacePtr &V = A->domain(), &W = A->range();
-    if (!V || !W) return std::nullopt;
-    Program p(A->name(), W->manifold().dimension());
-    if (!on_grid(p, V) || !on_grid(p, W)) return std::nullopt;
-    const int x = p.add_form_field(Role::Argument, V, 0, 0, describe(V));
+    Program p(n.name, n.space->manifold().dimension());
+    if (!on_grid(p, n.space)) return std::nullopt;
     Step s;
-    s.node = 1;
-    s.name = A->name();
-    s.output = p.add_form_field(Role::Value, W, -1, 1, describe(W));
-    s.inputs = {x};
+    s.node = static_cast<int>(n.inputs.size());
+    s.name = n.name;
+    for (std::size_t i = 0; i < n.inputs.size(); ++i) {
+        const SpacePtr& V = n.inputs[i]->space;
+        if (!V || !on_grid(p, V)) return std::nullopt;
+        const int k = static_cast<int>(i);
+        s.inputs.push_back(p.add_form_field(Role::Argument, V, k, k, describe(V)));
+    }
+    s.output = p.add_form_field(Role::Value, n.space, -1, s.node, describe(n.space));
     NodeBuilder b(p, s.inputs, s.output);
-    if (!A->lower(b)) return std::nullopt;
+    if (!lower_node(b, n)) return std::nullopt;
     take_statements(p, s, b);
     if (!s.lowered) return std::nullopt;
     p.add_output(s.output);
     p.add_step(std::move(s));
     return p;
+}
+
+std::optional<Program> lower_operator(const LinearOperator& op, bool transpose)
+{
+    // A pointer that does not own op: op holds what is built from the program.
+    const OpPtr A = transpose ? declib::transpose(OpPtr(OpPtr(), &op)) : OpPtr(OpPtr(), &op);
+    if (!A->domain() || !A->range()) return std::nullopt;
+    auto x = std::make_shared<detail::ExprNode>();
+    x->kind = detail::NodeKind::Argument;
+    x->space = A->domain();
+    detail::ExprNode n;
+    n.kind = detail::NodeKind::Linear;
+    n.linear = A;
+    n.space = A->range();
+    n.inputs = {std::move(x)};
+    n.name = A->name();
+    return lower_call(n);
 }
 
 Program lower(const ComposedOperator& op, bool keep_alive)

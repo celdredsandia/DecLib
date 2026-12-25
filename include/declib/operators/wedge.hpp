@@ -15,7 +15,7 @@
 namespace declib {
 
 namespace detail {
-class CupKernel;
+class CupStencil;
 } // namespace detail
 
 /**
@@ -370,7 +370,7 @@ public:
     [[nodiscard]] std::string name() const override;
 
     /// @cond INTERNAL
-    // The rows of the cup kernel as statements (src/stag/cup.hpp, CupKernel::lower()).
+    // The rows of the cup product as statements (src/stag/cup.hpp, CupStencil::lower()).
     [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
     /// @endcond
 
@@ -382,7 +382,7 @@ private:
     SpacePtr range_;
     std::shared_ptr<const WedgeScheme> scheme_;
     FiberProduct fiber_;
-    std::shared_ptr<const detail::CupKernel> kernel_;
+    std::shared_ptr<const detail::CupStencil> stencil_;
 };
 
 } // namespace declib

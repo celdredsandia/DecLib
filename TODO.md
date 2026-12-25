@@ -79,15 +79,15 @@ lowering those operators (the plan's section F.1).
 - **New: finish the plan.** Step 8, the audit (Chris, 2026-12-22): every
   existing operator runs its own lowered statements for `apply()`, its
   transposes, derivatives and assembly (compiled, the host evaluator as
-  the fallback), by family, each measured before its kernels go. d and
-  the diagonal and high-order stars do; next are the cup products, the
-  TRiSK operators and boundary data, then the transport operators, then
+  the fallback), by family, each measured before its kernels go. d, the
+  diagonal and high-order stars and the cup products do; next are the
+  TRiSK operators, then the transport operators, then
   the mass-matrix and collocation stars and the pointwise maps. The
   hand-written kernels are deleted where the lowering covers them; a
   lint fails on operator kernels outside `src/ir/` and an allowlist with
-  reasons; and the user stencil language grows (statements that read or
-  write natural boundary data or exterior values, reductions and tables
-  in `StencilOperator`; the internal statements have them). Done when:
+  reasons. The user stencil language (`StencilOperator`) reads natural
+  boundary data, exterior values, tables and sums over the grid; it cannot
+  write data parts yet (the internal statements can). Done when:
   the steps are merged and the plan is marked finished (it is kept).
 - **Fix: operators still evaluated node by node.** Step 8 lowers these or
   lists each with its reason:

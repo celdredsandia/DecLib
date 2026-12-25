@@ -624,7 +624,20 @@ are gathered over the forward points the rank owns (guards of ownership,
 as for `Exterior values`_ at the boundary) and the copies of each outside
 cell are summed over the ranks after the step (``ir::DataWrite::fold``,
 ``stag::detail::fold_outside()``), for the transposes of linear nodes and
-the adjoints of the derivative nodes alike. The sums with data of derivative graphs lower the
+the adjoints of the derivative nodes alike.
+
+A step may also write natural data itself (the cup products do, on the cells
+outside the domain next to a wall). Its adjoint reads the covector's data
+part, and gathers it: a value of the input at :math:`p` collects the terms
+of the outside statements at the points :math:`p - o` beyond a wall, each
+under a guard that the point is outside the domain (``guard_outside``, the
+opposite of the usual one), next to the terms of the owned statements
+inside. A point beyond a wall has a copy on every rank whose ghosted box
+holds it. A sum on the cells outside the domain that is folded over the ranks
+counts each such point on one of them, the owner of the nearest cell of the
+domain.
+
+The sums with data of derivative graphs lower the
 same way: their owned statements are the sums, their outside statements
 the sums of the terms that carry data (values whose steps write data parts,
 constant parameters with natural data, arguments and parameters the caller
@@ -800,8 +813,17 @@ times slower. The matrix is always computed by the host evaluator: the
 coefficients are fixed, so it is assembled once, and a kernel would cost
 more than it saves.
 
-The exterior derivatives and the diagonal and high-order Hodge stars work
-this way. What stays around the statements is what they cannot say: the
+A product of two forms has the same on :cpp:class:`declib::BilinearOperator`:
+``apply_statements(a, b, c)``, ``apply_statements_transpose(s, a, b, w, x)``
+for the transpose in argument :math:`s` at the other one, and
+``assemble_statements(s, a, b, type)``. The derivatives are those that
+compiled graphs use: the statements' tangent and the gather form of their
+adjoint. The matrices follow the fixed argument, so a generated kernel fills
+them. ``detail::with_fixed_argument()`` makes the partial applications
+(``fix_left()``, ``fix_right()``) from the three.
+
+The exterior derivatives, the diagonal and high-order Hodge stars and the cup
+products (``Wedge``, ``AdjointCup``, ``WhitneyCup``) work this way. What stays around the statements is what they cannot say: the
 argument checks, ``is_diagonal()``, the flags for boundary data, the
 inverses. The high-order stars are tensor products, and their statements
 hold the sums over the first axes in temporaries (``Step::locals``), which the
@@ -812,7 +834,8 @@ sum on 24\ :sup:`3` cells at orders 4 and 6. The evaluation of composed operator
 one kernel each; compiled, the statements of several operators fuse.
 Since the operator and the compiled graphs share the statements, the tests
 compare them with something else: the incidence matrices of the topology for
-d, measures and factors written out for the stars.
+d, measures and factors written out for the stars, products of cochains with
+known values for the cups.
 
 The user language
 -----------------
@@ -822,9 +845,12 @@ users (see :doc:`../user-guide/products`). Its definition is the body of
 an internal ``lower()``: a :cpp:class:`declib::Stencil` wraps the
 ``NodeBuilder``, ``read()`` is ``Program::read`` wrapped in a guard of the
 read's own stratum and offset (skipped only for a vertex at offset zero,
-always in the domain), ``coefficient()`` reads a held form
-(``Program::add_held_form``), and the strata left unassigned get zero
-statements. The definition runs again on every lowering.
+always in the domain) or left unguarded for ``Beyond::NaturalData``,
+``exterior()`` is ``Program::read_exterior``, ``coefficient()`` reads a
+held form (``Program::add_held_form``), ``table()`` and ``combine()`` are
+``Table`` and ``Dot`` nodes, the ``grid_`` functions are entries of
+``Step::reductions``, and the strata left unassigned get zero statements.
+The definition runs again on every lowering.
 
 The operator keeps one graph of its own, a single node whose operator
 forwards to it (a reference from the graph to the operator itself would be
@@ -839,8 +865,13 @@ tangents and adjoints, and the assembly ``ir::GeneratedJacobian`` of the
 graph, whose entries the host evaluator computes where nothing is compiled
 (`Generated assembly`_). A derivative whose statements did not lower would come back to the
 operator; a guard on the graphs being evaluated turns that into an error.
+A reduction may read the scalars of those before it: the
+tangent takes their tangents along in order, and the adjoint gathers the
+scalars' covectors from the last to the first, each from the statements and
+the terms of the later reductions that read it.
 The structure (``is_linear_in``, ``is_affine``, ``depends_on``, piecewise
-inputs) comes from a degree analysis of the statements, made once at
+inputs, inputs whose data are read, inputs that enter through reductions)
+comes from a degree analysis of the statements, made once at
 ``create()`` on a throwaway graph.
 
 Calls of point functions

@@ -137,18 +137,18 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build(const Composed
         if ((fd.role == Role::Value || fd.role == Role::Argument || fd.role == Role::Parameter) && fd.node == out_node)
             yf = f;
     }
-    return build(std::move(p), yf, xf, why, kernels);
+    return build_fields(std::move(p), yf, xf, why, kernels);
 }
 
-std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build(Program p, std::string& why, bool kernels)
+std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build(Program p, int arg, std::string& why, bool kernels)
 {
     const Step& s = p.steps().front();
-    const int yf = s.output, xf = s.inputs.front();
-    return build(std::move(p), yf, xf, why, kernels);
+    const int yf = s.output, xf = s.inputs.at(static_cast<std::size_t>(arg));
+    return build_fields(std::move(p), yf, xf, why, kernels);
 }
 
-std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build(Program p, int yf, int xf, std::string& why,
-                                                                  bool kernels)
+std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program p, int yf, int xf, std::string& why,
+                                                                         bool kernels)
 {
     const int dim = p.dimension();
     if (xf < 0 || yf < 0 || p.field(xf).strata == 0 || p.field(yf).strata == 0) {

@@ -1309,7 +1309,10 @@ cores, so entries running side by side would share them.
    (``Kernels.OperatorsRunTheirOwnStatements``): d, the covariant d, the
    diagonal and the fourth-order star by their generated kernels, by the
    host evaluator (a compiler that fails) and by their matrix, with the
-   transposes and natural data; an operator without statements throws. The
+   transposes and natural data; an operator without statements throws.
+   ``Kernels.ProductsRunTheirOwnStatements``: the same for the three cup
+   products in 1D and 2D with walls, with the transposes in both arguments
+   and the matrices. The
    examples run with the default.
 ``test_stencil_operator.cpp``
    ``StencilOperator``: d written as statements against
@@ -1336,6 +1339,14 @@ cores, so entries running side by side would share them.
    one point throws its message on every rank; a function of positive
    arguments is not called beyond a wall when its values are recomputed,
    buffered or stored in a graph (values, Jacobian, transpose);
+   d on the dual complex written with reads of the natural boundary data
+   against ``ExteriorDerivative`` (action and transpose with data, matrix)
+   and the data contract of a nonlinear operator of the same reads;
+   exterior values beyond walls; a table along an axis and linear
+   combinations against values written out by hand; sums over the grid (a
+   deviation scaled by the standard deviation, a sum of a value that holds
+   another sum) with the contract of the first two derivatives, and extrema,
+   which have none;
    three outputs that use one call make it once per point (counted), also
    where each is read at two points, which ends its group;
    ``where_defined()`` keeps the derivatives exact and gives NaN outside the
@@ -2291,8 +2302,9 @@ the decorator ``stencil_operator`` from Python: d as a stencil against
 ``ExteriorDerivative`` (host and compiled), a nonlinear operator with a
 coefficient (derivatives against the contract, adjoint and second
 derivatives in a graph, the node's second derivatives against their
-transposes), selects and piecewise inputs, ``where_defined``, refusals, and
-an exception of the definition passed through.
+transposes), selects and piecewise inputs, ``where_defined``, natural
+boundary data, exterior values, tables, combinations and sums over the grid
+against known values, refusals, and an exception of the definition passed through.
 
 ``python/tests/test_limiters.py`` checks ``FluxLimiter``, ``LimitedFlux``,
 ``FaceValue`` and ``NeighbourExtremum`` from Python: a limited step within the

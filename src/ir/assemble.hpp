@@ -35,8 +35,8 @@ public:
     // entries. Collective on the communicator of G's output space.
     static std::shared_ptr<const GeneratedJacobian> build(const ComposedOperator& G, std::size_t out, int arg,
                                                           std::string& why, bool kernels = true);
-    // The matrix of the program of one linear operator (ir::lower_operator()).
-    static std::shared_ptr<const GeneratedJacobian> build(Program p, std::string& why, bool kernels);
+    // The derivative in argument `arg` of the program of one operator (ir::lower_operator(), ir::lower_call()).
+    static std::shared_ptr<const GeneratedJacobian> build(Program p, int arg, std::string& why, bool kernels);
     ~GeneratedJacobian();
     GeneratedJacobian(const GeneratedJacobian&) = delete;
     GeneratedJacobian& operator=(const GeneratedJacobian&) = delete;
@@ -57,7 +57,8 @@ public:
 private:
     GeneratedJacobian();
     // The derivative of field yf in the argument field xf of p.
-    static std::shared_ptr<const GeneratedJacobian> build(Program p, int yf, int xf, std::string& why, bool kernels);
+    static std::shared_ptr<const GeneratedJacobian> build_fields(Program p, int yf, int xf, std::string& why,
+                                                                 bool kernels);
     // The values of the COO entries at x, on the host.
     [[nodiscard]] Kokkos::View<PetscScalar*, Kokkos::HostSpace> values(const std::vector<const Form*>& x) const;
     [[nodiscard]] Kokkos::View<PetscScalar*, Kokkos::HostSpace> host_values(const std::vector<const Form*>& x) const;
