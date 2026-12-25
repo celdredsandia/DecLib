@@ -2285,7 +2285,7 @@ the 1-, 2- and 4-rank entries of the same suites (``tools/ctest-part.py``,
 of a suite wait for its 1-rank entry (``DEPENDS``) and find the kernels it
 compiled in the build's kernel cache. The tests compile kernels with ``-O1``
 (``DECLIB_TEST_KERNEL_OPTIMIZATION``), a third of the time of the library's
-``-O3``, and run what has a source of more than 4 MB without a kernel
+``-O3``, and run what has a source of more than 12 MB without a kernel
 (``DECLIB_TEST_KERNEL_SOURCE``, the PETSc option
 ``-declib_kernels_max_source``): a few derivatives of limited reconstructions
 in 3D, each minutes of compiling. With the kernels of the last run
