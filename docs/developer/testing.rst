@@ -1960,6 +1960,18 @@ cores, so entries running side by side would share them.
    :math:`\tilde q = 1` (``d u_t = R h_t`` on half and quarter cells); the
    closure's wall Bernoulli values cancel :math:`Q\tilde F + dB` on the
    wall-crossing edges only, and validation.
+``test_trisk_bounds.cpp``
+   The bounds of the edge thickness and the edge potential vorticity, on the
+   grids of ``test_trisk_q.cpp`` with random data and at the largest time step
+   of each bound: the thickness stays nonnegative, dry cells included, and in its
+   local bounds when the volume flux has no divergence; the potential
+   vorticity of ``QScheme::Accurate`` stays in its local bounds for every
+   edge reconstruction. Each test also checks that the step leaves the
+   bounds without the limiter. Smooth data are left alone, Q stays
+   antisymmetric and linear in the flux, constants give W; the derivatives
+   of the active branch pass Taylor and transpose tests, and validation.
+   ``test_trisk_closure.cpp`` checks energy and mass with the bounds,
+   ``test_contract.cpp`` the nodes and ``test_kernels.cpp`` the generated kernels.
 ``test_trisk_open.cpp``
    Open boundaries with ``twisted_on_primal`` on a channel open at both
    ends, a box open on one face, a box with an open corner, a box open

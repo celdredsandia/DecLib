@@ -14,9 +14,9 @@ current limiters only positivity or global bounds? Section A answers it:
 for a plain density yes, for a density carried by another (a mixing
 ratio) a local bound exists already, in a restricted form.
 
-**Status: decided; steps 1 (pull request #219), 2 (pull request #220) and 3
-(pull request #221) and 4 (pull requests #227, #228 and #229) done, steps 5
-to 7 left.** Chris answered the 16 questions
+**Status: decided; steps 1 (pull request #219), 2 (pull request #220), 3
+(pull request #221), 4 (pull requests #227, #228 and #229), 5 (pull request
+#235) and 6 (pull request #238) done, steps 7 and 8 left.** Chris answered the 16 questions
 of section N on 2026-12-23, all as suggested, and gave the go for step 1
 the same day. Steps run one at a time on Chris's go.
 
@@ -822,10 +822,47 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
      cancel at a jump. `Form::set_exterior_values()` now integrates the outer part itself;
    - everything is differentiable in every input, exterior values included.
 6. **TRiSK.** `MassFluxRatioOptions::bound`, `TriskQOptions::bound`, the
-   shallow water example with a thin layer.
+   shallow water example with a thin layer. *Done in pull request #238*,
+   with these notes:
+   - one set of options for both, `EdgeBoundOptions`: `Positive`
+     (`[0, kappa sigma_i]`) and `Local` (the interval of C.1), with the
+     neighbourhoods and ratio bounds of step 1 and 2. The operators are the
+     statement graphs of the stencil step that made them run their own
+     statements, and the rule is written once for both (`edge_bounds.hpp`);
+   - the bound of `q` holds in time steps with `QScheme::Accurate` when
+     `R h` moves with the flux that `Q` gets, so with a depth ratio `Q` takes the
+     limited flux; along `straight_on_primal` walls it needs
+     `QWallRule::Plain`. The other rules and `EnergyConserving` limit the edge
+     values without a bound of `q`;
+   - the upwind side of the bound of `q` is a sign of `W F`. The operator reads it from a flux
+     it holds (`TriskQOptions::flux`), so that it stays linear in `F`; the node
+     reads its input and is piecewise in `F`;
+   - the thickness bound covers the edges next to cut cells, where the ratio
+     was 1. Where it acts there, the total circulation is not exact;
+   - measured on a column falling onto a layer of 1e-3 (16 x 16, WENO5):
+     without bounds every run reaches negative depths; with `Positive` every run without
+     rotation finishes, with depth >= 0, exact mass and an energy
+     change of the time stepper only for `EnergyConserving`; with rotation
+     (`f = 2`) it takes the bound of `q` too, and `EnergyConserving`
+     on `straight_on_primal` still speeds up in the thin layer until the
+     admissible step vanishes (`TODO.md`).
 7. **Conclusions.** Defaults (neighbourhood, relaxation), "Choosing a
    limiter", the cost table, the theory page completed, `TODO.md`
-   narrowed to what stays open, this file marked finished and kept.
+   narrowed to what stays open.
+8. **The gaps the earlier steps left** (Chris, 2026-12-25: "make the gaps
+   part of a separate final step"). Each is a case that throws or
+   falls back today; this file is marked finished and kept when they are closed or
+   moved to `TODO.md` with the reason.
+   - *Open walls on mapped grids.* The limited fluxes of cut cells and the
+     mixing ratios there cover closed walls only.
+   - *Reference states with `FluxLimiter`* and `LimitedFlux`: the
+     deviation is limited, the balanced part passes.
+   - *Inflow data in the bounds of `LimitedFlux`* on whole cells next to walls;
+     cut cells have it since step 5.
+   - *`InteriorProduct` alone with a mixing ratio on cut cells*, which
+     refuses because the wall fluxes are not in its result.
+   - *The outflow trace of a limited 0-form on mapped grids*, closed on
+     rectilinear grids in step 5.
 
 ## N. Decisions
 

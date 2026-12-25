@@ -662,11 +662,114 @@ stays exact too. Potential vorticity compatibility is lost when
 with a straight :math:`G` it is the derivative of the gradient factor.
 ``MassFluxRatio::node`` makes :math:`\tilde h` and :math:`\tilde F` inputs
 of a graph node (see :doc:`differentiation`).
+A bound of :math:`\hat h_e` is an option (below).
 Measured on a smooth density and flux (max norm, 64 to 128 cells, both
 mappings): :math:`r - 1` converges at 1.00 for Upwind and 1.98 to 1.99 for
 WENO3 and WENO5, where the centred :math:`h_e` limits it. Measures:
 :cpp:func:`declib::trisk_cell_measures` returns the :math:`|\tilde c|` that
 MassFlux and MassFluxRatio divide by.
+
+.. _trisk-edge-bounds:
+
+**Bounds of the edge values.** ``MassFluxRatioOptions::bound`` limits the
+edge thickness :math:`\hat h_e` and ``TriskQOptions::bound`` the edge
+potential vorticity :math:`\hat q_e` (:cpp:struct:`declib::EdgeBoundOptions`;
+a bare :cpp:enum:`declib::EdgeBound` takes the defaults). With
+:math:`\sigma_i` the value of the cell upwind of the edge and
+:math:`[m_j, M_j]` the local bounds of the cell downwind of it, the edge
+value is moved toward :math:`\sigma_i` until it lies in
+
+- ``EdgeBound::Positive``: :math:`[0, \kappa\sigma_i]` (``kappa``, default 2);
+- ``EdgeBound::Local``: :math:`[m_j, M_j] \cap [\sigma_i - c\,(M_i - \sigma_i),\;
+  \sigma_i + c\,(\sigma_i - m_i)]` (``band`` :math:`c`, default 1), with the
+  bounds of a cell taken from it and its neighbours as for a mixing ratio
+  (``ratio_bounds``, ``neighbourhood``, ``relaxation``) and the global
+  ``lower`` and ``upper``. The thickness has a lower bound of at least 0.
+
+What this proves holds for a forward Euler step, hence for a step of an SSP
+Runge-Kutta method, under a condition on the volume that leaves a cell, in
+every stage with the velocity of that stage:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 40 34
+
+   * - Bound
+     - After the step
+     - Time step
+   * - thickness, ``Positive``
+     - :math:`\tilde h \ge 0`
+     - :math:`\kappa\,\Delta t \sum_{out} |\tilde F_e| / h_e \le |\tilde c|`
+   * - thickness, ``Local``
+     - :math:`\tilde h/|\tilde c|` in the bounds of its neighbours, where the
+       volume flux :math:`\tilde F_e/h_e` has no divergence;
+       :math:`\tilde h \ge 0` always
+     - :math:`(1 + c)\,\Delta t \sum_{out} |\tilde F_e| / h_e \le |\tilde c|`
+   * - potential vorticity, ``Local``, ``QScheme::Accurate``
+     - :math:`\eta / R\tilde h` in the bounds of its neighbours
+     - :math:`(1 + c)\,\Delta t \sum_{out} |(W\tilde F)_e| \le (R\tilde h)_i`
+
+The conditions are not checked. The one of the potential vorticity is about
+the vorticity :math:`\eta = du + f` that the equation for :math:`u` moves:
+:math:`R\tilde h` has to move with the same flux, so give :math:`Q` the flux
+that the continuity equation uses, :math:`r \odot \tilde F`, and with
+``straight_on_primal`` walls take ``QWallRule::Plain``, because the other
+rules replace the edge values along the walls. With
+``QScheme::EnergyConserving`` the coefficient of an edge is a mean of two
+edge values, so the bound limits what enters but proves nothing about
+:math:`\tilde q`; the term stays antisymmetric and still does no work.
+
+- The ratio :math:`r` with a bound multiplies both terms as before, so energy
+  and mass stay exact. An edge whose upwind cell is empty has :math:`r = 0`
+  and feels no pressure gradient; start from a thin layer instead of a dry
+  bed. With ``straight_on_primal`` the limiter also acts on edges next to
+  the walls, where :math:`r` is 1 without it; where it does, the total
+  circulation is no longer exact.
+- The upwind side of the bound of :math:`\hat q_e` comes from the sign of
+  :math:`(W\tilde F)_e`. ``TriskQ`` reads that sign from
+  ``TriskQOptions::flux``, which it holds by reference and needs with a
+  bound, so that it stays linear in its flux argument. ``TriskQ::node`` takes
+  it from its flux input. Where the flux vanishes nothing is limited.
+- The bounds read cell values, not boundary data, and need a stencil width
+  of 2 (``RatioBounds::Local``) or 3 (``Relaxed``, ``SmoothExtrema``).
+- Derivatives follow the active branch of the limiter
+  (:doc:`differentiation`).
+
+How thin a layer the equations bear is a question of the time step more
+than of the bound: the condition contains :math:`|\tilde F_e|/h_e`, the
+velocity, and in a nearly dry cell with rotation :math:`\tilde q = f/h`
+is large and can accelerate the fluid until the admissible step vanishes. In the
+experiments behind the example (a column of depth 0.5 on a layer of
+:math:`10^{-3}`, 16 x 16 cells, WENO5 depths) every run without bounds
+reached negative depths or stopped there, without rotation as with it. With
+the thickness bound alone every run without rotation stayed nonnegative to
+the end. With rotation the bound of :math:`\hat q_e` was needed as well. With
+``straight_on_primal`` and ``QScheme::EnergyConserving`` even both bounds did
+not keep the velocity, and with it the step, within limits; the only negative
+depth seen there came from a stage at 4.6 times the admissible step.
+``examples/trisk_shallow_water.cpp`` and ``.py`` run the case with and without
+the bounds.
+
+.. code-block:: cpp
+
+   MassFluxRatioOptions ro;
+   ro.reconstruction = DepthReconstruction::Weno;
+   ro.bound = EdgeBound::Positive;
+   TriskQOptions qo;
+   qo.scheme = QScheme::Accurate;
+   qo.bound = EdgeBound::Local;
+   qo.flux = &F;                                     // held by reference
+   auto r = MassFluxRatio::create(h, flux, ro);
+   auto Q = TriskQ::create(T1, qo);
+   F = (*r)(flux);
+   Form vort = (*Q)(q, F);
+
+.. code-block:: python
+
+   r = dl.MassFluxRatio(h, flux, dl.DepthReconstruction.WENO, bound=dl.EdgeBound.POSITIVE)
+   F = r(flux)
+   Q = dl.TriskQ(T1, dl.QScheme.ACCURATE, bound=dl.EdgeBound.LOCAL, flux=F)
+   vort = Q(q, F)
 
 **Wall closure with** ``twisted_on_primal``. The half dual edges that cross
 the walls carry :math:`u = 0` (held, not evolved), and the extended boundary

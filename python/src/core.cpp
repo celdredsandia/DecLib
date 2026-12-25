@@ -917,6 +917,25 @@ RatioNeighbourhood ratio_neighbourhood(const std::string& near)
     throw py::value_error("unknown ratio neighbourhood " + near);
 }
 
+// The options of the bound of a TRiSK edge value: (bound, kappa, ratio bounds, neighbourhood, band, relaxation,
+// lower, upper).
+using PyEdgeBound = std::tuple<std::string, Real, std::string, std::string, Real, Real, Real, Real>;
+EdgeBoundOptions edge_bound(const PyEdgeBound& t)
+{
+    EdgeBoundOptions o;
+    const std::string& b = std::get<0>(t);
+    if (b == "none") o.bound = EdgeBound::None;
+    else if (b == "positive") o.bound = EdgeBound::Positive;
+    else if (b == "local") o.bound = EdgeBound::Local;
+    else throw TypeError("unknown edge bound '" + b + "'");
+    o.kappa = std::get<1>(t);
+    o.ratio_bounds = ratio_bounds(std::get<2>(t));
+    o.neighbourhood = ratio_neighbourhood(std::get<3>(t));
+    std::tie(o.band, o.relaxation, o.lower, o.upper) =
+        std::tuple(std::get<4>(t), std::get<5>(t), std::get<6>(t), std::get<7>(t));
+    return o;
+}
+
 std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real eps, int velocity_order,
                                                       const std::string& sw = "sign", Real width = 0,
                                                       const std::string& bound = "none", Real kappa = 2,
@@ -2344,13 +2363,13 @@ PYBIND11_MODULE(_core, m)
         },
         py::arg("space"), py::arg("scheme"), py::arg("star") = nullptr, py::arg("blend") = 0.75,
         py::arg("terms") = py::none(), py::arg("cross_weight") = 0.25);
-    // TriskQ; keeps the velocity alive (the carrier slot of PyBilinear).
+    // TriskQ; keeps the velocity and the flux of the upwind sides alive (the carrier slot of PyBilinear).
     m.def(
         "TriskQ",
         [trisk_weights](const PySpace& s, const std::string& scheme, const std::string& rule, const std::string& edge,
                         const std::string& w, const PyForm* velocity, const PyOp* star, Real apvm_c, int weno_order,
                         Real weno_epsilon, const std::vector<BoundaryRegion>& open, const std::string& upwind,
-                        int centered_order) {
+                        int centered_order, const PyEdgeBound& bound, const PyForm* flux) {
             TriskQOptions o;
             o.centered_order = centered_order;
             if (scheme == "energy-conserving")
@@ -2388,12 +2407,17 @@ PYBIND11_MODULE(_core, m)
             o.weno_order = weno_order;
             o.weno_epsilon = weno_epsilon;
             o.open = open;
-            return PyBilinear{TriskQ::create(s.p, o), velocity ? velocity->p : nullptr};
+            o.bound = edge_bound(bound);
+            o.flux = flux ? flux->p.get() : nullptr;
+            using Held = std::array<std::shared_ptr<Form>, 2>;
+            const auto held = std::make_shared<Held>(Held{velocity ? velocity->p : nullptr, flux ? flux->p : nullptr});
+            Form* any = velocity ? velocity->p.get() : flux ? flux->p.get() : nullptr;
+            return PyBilinear{TriskQ::create(s.p, o), any ? std::shared_ptr<Form>(held, any) : nullptr};
         },
         py::arg("space"), py::arg("scheme"), py::arg("wall_rule"), py::arg("edge"), py::arg("weights"),
         py::arg("velocity") = nullptr, py::arg("star") = nullptr, py::arg("apvm_c") = 0.5, py::arg("weno_order") = 5,
         py::arg("weno_epsilon") = 1e-6, py::arg("open") = std::vector<BoundaryRegion>{},
-        py::arg("weno_upwind") = "sign", py::arg("centered_order") = 2);
+        py::arg("weno_upwind") = "sign", py::arg("centered_order") = 2, py::arg("bound"), py::arg("flux") = nullptr);
     auto as_trisk_q = [](const PyBilinear& B) -> const TriskQ& {
         const auto* q = dynamic_cast<const TriskQ*>(B.p.get());
         if (!q) throw TypeError(B.p->name() + " is not a TriskQ");
@@ -2407,6 +2431,9 @@ PYBIND11_MODULE(_core, m)
     });
     m.def("trisk_q_exact_jacobian_left", [as_trisk_q](const PyBilinear& B, const PyForm& q, const PyForm& F) {
         return keep(as_trisk_q(B).exact_jacobian_left(*q.p, *F.p), {q.p, F.p, B.carrier});
+    });
+    m.def("trisk_q_piecewise_jacobian_left", [as_trisk_q](const PyBilinear& B, const PyForm& q, const PyForm& F) {
+        return keep(as_trisk_q(B).piecewise_jacobian_left(*q.p, *F.p), {q.p, F.p, B.carrier});
     });
     m.def("trisk_q_velocity_derivative",
           [as_trisk_q](const PyBilinear& B, const PyForm& q, const PyForm& F) -> std::optional<PyOp> {
@@ -2440,7 +2467,7 @@ PYBIND11_MODULE(_core, m)
             return keep(r.p->exact_mass_derivative(*G.p), {r.h, r.F, G.p});
         });
     m.def("MassFluxRatio", [phi_scheme](const PyForm& h, const PyForm& F, const std::string& rec, const std::string& phi,
-                                        int weno_order, Real weno_epsilon, Real blend) {
+                                        int weno_order, Real weno_epsilon, Real blend, const PyEdgeBound& bound) {
         MassFluxRatioOptions o;
         if (rec == "centered")
             o.reconstruction = DepthReconstruction::Centered;
@@ -2453,11 +2480,13 @@ PYBIND11_MODULE(_core, m)
         o.phi = phi_scheme(phi, blend);
         o.weno_order = weno_order;
         o.weno_epsilon = weno_epsilon;
+        o.bound = edge_bound(bound);
         return PyRatio{MassFluxRatio::create(*h.p, *F.p, o), h.p, F.p};
     });
     m.def("mass_flux_ratio_node", [phi_scheme](const PyExpr& h, const PyExpr& F, const PyExpr& G,
                                                const std::string& rec, const std::string& phi, int weno_order,
-                                               Real weno_epsilon, Real blend, const std::string& part) {
+                                               Real weno_epsilon, Real blend, const std::string& part,
+                                               const PyEdgeBound& bound) {
         MassFluxRatioOptions o;
         if (rec == "centered")
             o.reconstruction = DepthReconstruction::Centered;
@@ -2470,6 +2499,7 @@ PYBIND11_MODULE(_core, m)
         o.phi = phi_scheme(phi, blend);
         o.weno_order = weno_order;
         o.weno_epsilon = weno_epsilon;
+        o.bound = edge_bound(bound);
         MassFluxRatioPart p;
         if (part == "flux")
             p = MassFluxRatioPart::Flux;

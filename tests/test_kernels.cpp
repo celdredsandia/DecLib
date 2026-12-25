@@ -1754,6 +1754,53 @@ TEST(Kernels, TriskPvFluxRunsGeneratedKernels)
         }
 }
 
+TEST(Kernels, TriskEdgeBoundsRunGeneratedKernels)
+{
+    // The bounds of MassFluxRatio and TriskQ in graphs, periodic and in a box, both mappings: every step compiled,
+    // the tangent and the adjoint operators included, with the values of the nodes.
+    for (const bool periodic : {true, false})
+        for (const auto& m : mappings) {
+            // Six ghost layers: the gather-form adjoints read twice the forward reach.
+            const auto M = test::make_box_manifold(2, {12, 12, 1}, {1.0, 0.7, 1}, {periodic, periodic, true}, m, 6);
+            const auto S1 = M->space(1, Orientation::Straight), T1 = M->space(1, Orientation::Twisted);
+            const auto T0 = M->space(0, Orientation::Twisted), T2 = M->space(2, Orientation::Twisted);
+            const Expr h = Expr::argument(T2, "h"), F = Expr::argument(T1, "F"), q = Expr::argument(T0, "q"),
+                       u = Expr::argument(S1, "u");
+            const Form fh = positive_form(T2), fF = argument_form(T1, 0.2), fq = argument_form(T0, 0.3),
+                       fu = argument_form(S1, 0.1);
+            const Form dh = test::random_form(T2), dF = test::random_form(T1), dq = test::random_form(T0),
+                       du = test::random_form(S1), w0 = test::random_form(T1), w1 = test::random_form(S1);
+            EdgeBoundOptions b = periodic ? EdgeBound::Positive : EdgeBound::Local;
+            if (!periodic) {
+                b.ratio_bounds = RatioBounds::SmoothExtrema;
+                b.neighbourhood = RatioNeighbourhood::Star;
+            }
+            const std::string what = std::string(periodic ? "periodic" : "box") + ", " + test::mapping_name(m);
+            MassFluxRatioOptions r;
+            r.reconstruction = DepthReconstruction::Upwind;
+            r.bound = b;
+            TriskQOptions o;
+            o.bound = b;
+            const Expr rF = (*MassFluxRatio::node(T1, r))({h, F, F});
+            const std::vector<Expr> outs{rF, (*TriskQ::node(T1, o))({q, F, u})};
+            const auto C = compiled(outs, {h, F, q, u}, "trisk bounds"), R = per_node(outs, {h, F, q, u}, "trisk bounds");
+            const ir::Program pc = ir::lower(*C, false);
+            EXPECT_EQ(pc.opaque_steps(), 0) << what << "\n" << pc.print();
+            expect_same(C, R, {&fh, &fF, &fq, &fu}, static_cast<int>(pc.steps().size()), what);
+            const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
+                {C->tangent_operator({}, Linearization::Piecewise), R->tangent_operator({}, Linearization::Piecewise)},
+                {C->adjoint_operator({}, Linearization::Piecewise), R->adjoint_operator({}, Linearization::Piecewise)}};
+            const std::vector<std::vector<const Form*>> dargs{{&fh, &fF, &fq, &fu, &dh, &dF, &dq, &du},
+                                                              {&fh, &fF, &fq, &fu, &w0, &w1}};
+            for (std::size_t i = 0; i < pairs.size(); ++i) {
+                const auto& [Cd, Rd] = pairs[i];
+                const int k = kernel_count(*Cd);
+                EXPECT_EQ(k, static_cast<int>(ir::lower(*Cd, false).steps().size())) << what << "\n" << Cd->explain();
+                expect_same(Cd, Rd, dargs[i], k, what + (i ? ", adjoint" : ", tangent"));
+            }
+        }
+}
+
 TEST(Kernels, AdjointsOfUntakenBranchesStayFinite)
 {
     // The APVM edge values of TriskQ, and the WENO ones with the smooth
