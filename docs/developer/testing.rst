@@ -1847,8 +1847,9 @@ cores, so entries running side by side would share them.
    circulation with ``straight_on_primal`` walls is exact under the
    boundary-data rule (constant data per wall loop) and the loop mean, and
    not under the plain coefficients; centred and APVM edge values are exact
-   for linear data and a uniform flow, WENO3 / WENO5 edge values converge
-   at order 2 / 5 (max norm) with either upwinding, the smooth upwinding has
+   for linear data and a uniform flow, centred ones of order 4 and 6 have
+   these rates on a periodic grid, stay linear and antisymmetric with walls,
+   WENO3 / WENO5 edge values converge at order 2 / 5 (max norm) with either upwinding, the smooth upwinding has
    its weights (cosine of the flow direction, whatever the scale of the
    velocity) and does not react to round-off across the flow, fix_left, fix_right and linearization agree
    with the action (also after the fixed form changes), the velocity

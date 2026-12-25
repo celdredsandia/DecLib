@@ -532,6 +532,16 @@ def test_trisk_q(mapping, boundary):
         assert (Q.linearization(q, F)(q) - Q(q, F)).norm("max") < 1e-13
         d = Q.velocity_derivative(q, F)
         assert (d is None) == (edge != dl.QEdgeReconstruction.APVM)
+    # Centered edge values on longer lines: antisymmetric, Q(1) = W, not those of order 2.
+    for order in (4, 6):
+        Q = dl.TriskQ(T1, wall_rule=dl.QWallRule.LOOP_MEAN, centered_order=order)
+        diff = Q(one, F)
+        diff -= W(F)
+        assert diff.norm("max") < 1e-12
+        assert abs(pairing(Q(q, F), G) + pairing(Q(q, G), F)) < 1e-12
+        diff = Q(q, F)
+        diff -= dl.TriskQ(T1, wall_rule=dl.QWallRule.LOOP_MEAN)(q, F)
+        assert diff.norm("max") > 1e-6
     # WENO with weights that are continuous in the velocity: a velocity derivative, checked by differences.
     Q = dl.TriskQ(T1, wall_rule=dl.QWallRule.LOOP_MEAN, edge=dl.QEdgeReconstruction.WENO, velocity=u,
                   weno_upwind=dl.QWenoUpwind.SMOOTH)
@@ -549,6 +559,8 @@ def test_trisk_q(mapping, boundary):
     assert (fd - want).norm("max") < 1e-5 * (1 + want.norm("max"))
     with pytest.raises(TypeError):
         dl.TriskQ(T1, edge=dl.QEdgeReconstruction.APVM)
+    with pytest.raises(TypeError):
+        dl.TriskQ(T1, centered_order=3)
     with pytest.raises(TypeError):
         dl.TriskQ(S1)
 
