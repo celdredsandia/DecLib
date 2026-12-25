@@ -3884,11 +3884,13 @@ public:
             // recomputes the node's expression at every point that reads a
             // value: its partials computed into storage first, their ghost
             // layers exchanged, and gathered from there (Step::stored).
-            if (no_partials)
-                return b.refuse(name() + ": " + (why.empty() ? "too large" : why) + ", and no partials to store");
+            // One that has none (an input that the node multiplies its values by) stores the node's temporaries.
+            if (gl.fields.empty())
+                return b.refuse(name() + ": " + (why.empty() ? std::to_string(nodes) + " operations" : why) +
+                                ", and no partials to store");
             gl.fields.insert(gl.fields.end(), gl.stored_fields.begin(), gl.stored_fields.end());
             gl.locals.insert(gl.locals.end(), gl.stored_locals.begin(), gl.stored_locals.end());
-            if (expand_temporaries) {
+            if (expand_temporaries && !no_partials) {
                 // In terms of the inputs, without the node's own temporaries (whose values read the stand-in).
                 std::erase_if(gl.fields, [&](int f) { return forward_fields.count(f) > 0; });
                 std::erase_if(gl.locals, [&](const ir::Statement& t) { return forward_fields.count(t.field) > 0; });
