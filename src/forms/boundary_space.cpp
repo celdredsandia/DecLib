@@ -335,6 +335,29 @@ void written_data_covector(const Form& w, Vec out)
     DECLIB_PETSC(DMRestoreLocalVector(dm, &t));
 }
 
+Form written_data_form(const Form& w)
+{
+    DM dm = w.space().dm();
+    Vec out;
+    DECLIB_PETSC(DMGetLocalVector(dm, &out));
+    written_data_covector(w, out);
+    Form v = w.space_ptr()->zeros();
+    DECLIB_PETSC(DMLocalToGlobal(dm, out, INSERT_VALUES, v.global_vec()));
+    Vec l = v.local_vec();
+    sd::outside_scale(dm, l, 0);
+    sd::outside_axpy(dm, l, 1, out);
+    FormBoundaryWriter::mark_gathered(v);
+    DECLIB_PETSC(DMRestoreLocalVector(dm, &out));
+    return v;
+}
+
+Form without_data(const Form& w)
+{
+    Form v = w.space_ptr()->zeros();
+    DECLIB_PETSC(VecCopy(w.global_vec(), v.global_vec()));
+    return v;
+}
+
 bool has_derived_corners(const FormSpace& V)
 {
     if (V.is_boundary() || V.cells().complex != Complex::Dual) return false;

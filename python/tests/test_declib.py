@@ -532,6 +532,16 @@ def test_trisk_q(mapping, boundary):
         assert (Q.linearization(q, F)(q) - Q(q, F)).norm("max") < 1e-13
         d = Q.velocity_derivative(q, F)
         assert (d is None) == (edge != dl.QEdgeReconstruction.APVM)
+    # Centered edge values on longer lines: antisymmetric, Q(1) = W, not those of order 2.
+    for order in (4, 6):
+        Q = dl.TriskQ(T1, wall_rule=dl.QWallRule.LOOP_MEAN, centered_order=order)
+        diff = Q(one, F)
+        diff -= W(F)
+        assert diff.norm("max") < 1e-12
+        assert abs(pairing(Q(q, F), G) + pairing(Q(q, G), F)) < 1e-12
+        diff = Q(q, F)
+        diff -= dl.TriskQ(T1, wall_rule=dl.QWallRule.LOOP_MEAN)(q, F)
+        assert diff.norm("max") > 1e-6
     # WENO with weights that are continuous in the velocity: a velocity derivative, checked by differences.
     Q = dl.TriskQ(T1, wall_rule=dl.QWallRule.LOOP_MEAN, edge=dl.QEdgeReconstruction.WENO, velocity=u,
                   weno_upwind=dl.QWenoUpwind.SMOOTH)
@@ -549,6 +559,8 @@ def test_trisk_q(mapping, boundary):
     assert (fd - want).norm("max") < 1e-5 * (1 + want.norm("max"))
     with pytest.raises(TypeError):
         dl.TriskQ(T1, edge=dl.QEdgeReconstruction.APVM)
+    with pytest.raises(TypeError):
+        dl.TriskQ(T1, centered_order=3)
     with pytest.raises(TypeError):
         dl.TriskQ(S1)
 
@@ -3041,6 +3053,24 @@ def test_mgd_boundary_hodge_star():
             assert I(a, a) > 0
     with pytest.raises(TypeError):
         dl.BoundaryHodgeStar(M.boundary_space(0, dl.Orientation.STRAIGHT), dl.HodgeOptions.galerkin(order=8))
+
+
+def test_natural_load():
+    # Stokes' theorem: the load of omega = x dy, paired with 1 and with x, gives the
+    # area of the box and the integral of 2 x.
+    M = manifold(2, 8, boundary=dl.Boundary.GHOSTED)
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    omega = lambda x, y: [0.0, x]  # noqa: E731
+    one, x = V.from_function(lambda x, y: 1.0), V.from_function(lambda x, y: x)
+    everywhere = dl.BoundaryRegion.all()
+    for scheme in (dl.HodgeScheme.DIAGONAL, dl.HodgeOptions.mgd(4)):
+        load = dl.natural_load(V, everywhere, omega, scheme, dl.FieldKind.ONE_FORM)
+        assert load.vec.dot(one.vec) == pytest.approx(1.0, rel=1e-12)
+        assert load.vec.dot(x.vec) == pytest.approx(1.0, rel=1e-12)
+    high = dl.natural_load(V, dl.BoundaryRegion.face(0, dl.Side.HIGH), omega, kind=dl.FieldKind.ONE_FORM)
+    assert high.vec.dot(one.vec) == pytest.approx(1.0, rel=1e-12)
+    with pytest.raises(TypeError):
+        dl.natural_load(M.space(0, dl.Orientation.TWISTED), everywhere, omega, kind=dl.FieldKind.ONE_FORM)
 
 
 def test_curved_boundary_hodge_star():

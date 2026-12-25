@@ -25,6 +25,7 @@
 #include "stag/galerkin.hpp"
 #include "stag/mgd_basis.hpp"
 #include "stag/hodge_high_order.hpp"
+#include "stag/pull_back.hpp"
 #include "stag/reference_grid.hpp"
 #include "stag/small_matrix.hpp"
 
@@ -99,7 +100,8 @@ bool boundary_star_is_diagonal(const HodgeOptions& options, int n, int kc)
     return kc == 0 && options.scheme != HodgeScheme::Galerkin;
 }
 
-Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType type, int mgd_degree)
+Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType type, int mgd_degree,
+                  const BoundaryFace* only)
 {
     // Degree of the MGD basis (0: the Whitney construction of order 2).
     const int mgd = mgd_degree > 0                                                            ? mgd_degree
@@ -168,8 +170,20 @@ Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType t
         }
     };
 
-    // The owned face cells (primal boundary (n-1)-cells), with their tangential axes.
-    const auto faces = stag::detail::boundary_pairs(d.domain->dm(), n, m);
+    // The owned face cells (primal boundary (n-1)-cells), with their tangential axes, and the
+    // (cell, piece) pairs with their indices in d.pairs: of every face, or of `only`.
+    auto wanted = [&](const stag::detail::BoundaryPair& b) {
+        return !only || (b.nb == only->axis && b.high == only->high);
+    };
+    auto faces = stag::detail::boundary_pairs(d.domain->dm(), n, m);
+    std::erase_if(faces, [&](const auto& f) { return !wanted(f); });
+    std::vector<stag::detail::BoundaryPair> pairs;
+    std::vector<std::size_t> pair_index;
+    for (std::size_t i = 0; i < d.pairs.size(); ++i)
+        if (wanted(d.pairs[i])) {
+            pairs.push_back(d.pairs[i]);
+            pair_index.push_back(i);
+        }
     auto tangential = [&](int nb, int* t) {
         int j = 0;
         for (int a = 0; a < n; ++a)
@@ -214,7 +228,7 @@ Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType t
         // Per face: the mass matrix of the (n-1)-dimensional collocation
         // construction with the surface metric, rows of the owned cells.
         std::map<std::pair<int, bool>, std::vector<const stag::detail::BoundaryPair*>> by_face;
-        for (const auto& b : d.pairs) by_face[{b.nb, b.high}].push_back(&b);
+        for (const auto& b : pairs) by_face[{b.nb, b.high}].push_back(&b);
         // Every rank builds the faces in the same order (collective-free, but
         // the face matrices are global objects).
         for (int nb = 0; nb < n; ++nb)
@@ -261,7 +275,7 @@ Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType t
                 const int c = static_cast<int>(pm[static_cast<std::size_t>(a)].points.size());
                 return ((q % c) + c) % c;
             };
-            for (const auto& b : d.pairs) {
+            for (const auto& b : pairs) {
                 int t[2] = {0, 0};
                 tangential(b.nb, t);
                 const PetscInt row = index_of(b.axes, b.p);
@@ -344,7 +358,7 @@ Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType t
                 }
             }
         } else
-        for (const auto& b : d.pairs) {
+        for (const auto& b : pairs) {
             int t[2] = {0, 0};
             tangential(b.nb, t);
             const PetscInt row = index_of(b.axes, b.p);
@@ -602,7 +616,7 @@ Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType t
         // Diagonal: one entry per (edge, face piece), at the centre of the
         // reference box of the edge and its piece; cross terms at the face cell centres.
         std::vector<Real> xi;
-        for (const auto& b : d.pairs) {
+        for (const auto& b : pairs) {
             const int p = std::countr_zero(b.axes);
             int t[2] = {0, 0};
             tangential(b.nb, t);
@@ -617,7 +631,7 @@ Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType t
             pt[qa] = 0.5 * (lo + hi);
             for (int a = 0; a < 3; ++a) xi.push_back(pt[a]);
         }
-        const std::size_t np = d.pairs.size();
+        const std::size_t np = pairs.size();
         for (const auto& f : faces) {
             int t[2] = {0, 0};
             tangential(f.nb, t);
@@ -629,7 +643,7 @@ Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType t
         std::vector<Real> J;
         ev.jacobian(xi, J);
         for (std::size_t i = 0; i < np; ++i) {
-            const auto& b = d.pairs[i];
+            const auto& b = pairs[i];
             const int p = std::countr_zero(b.axes);
             int t[2] = {0, 0};
             tangential(b.nb, t);
@@ -638,8 +652,9 @@ Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType t
             surface_metric(&J[i * 9], 3, tt, 2, g);
             const Real det = det_small(g, 2);
             if (!(det > 0)) throw Error("BoundaryHodgeStar: the map is singular on a boundary face");
-            const auto c = static_cast<std::size_t>(d.pair_cell[i]);
-            const Real v = d.piece_measure[i] / d.primal_measure[c] * std::sqrt(g[0] * g[3] / det);
+            const std::size_t pair = pair_index[i];
+            const auto c = static_cast<std::size_t>(d.pair_cell[pair]);
+            const Real v = d.piece_measure[pair] / d.primal_measure[c] * std::sqrt(g[0] * g[3] / det);
             const PetscInt row = d.offset + static_cast<PetscInt>(c) * r;
             add(row, row, v);
         }
@@ -670,6 +685,121 @@ Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType t
     DECLIB_PETSC(MatSetPreallocationCOO(A, static_cast<PetscCount>(ri.size()), ri.data(), ci.data()));
     DECLIB_PETSC(MatSetValuesCOO(A, vals.data(), ADD_VALUES));
     return A;
+}
+
+void add_natural_load(const FormSpace& space, const HodgeOptions& options, const BoundaryFace& face,
+                      const FormFunction& omega, Quadrature quad, Vec load)
+{
+    const auto& d = boundary_data(space);
+    const int n = d.n, j = d.kc, m = n - 1, r = d.r;
+    const Geometry& geometry = space.manifold().geometry();
+    auto grids = stag::axis_grids(geometry);
+    const MappedGeometry* mapped = nullptr;
+    if (!grids) {
+        grids = stag::reference_axis_grids(geometry);
+        mapped = dynamic_cast<const MappedGeometry*>(&geometry);
+        if (!grids || !mapped) throw TypeError("natural_load: needs a rectilinear or structured mapped geometry");
+    }
+    const auto& G = *grids;
+    const FormFunction w = mapped ? stag::detail::pull_back(omega, *mapped, n, m - j, r) : omega;
+
+    // eta = star_F^{-1} omega on the face, F oriented by the outward normal: sigma is the sign of (t0, t1).
+    const int nb = face.axis;
+    int t[2] = {0, 0};
+    for (int a = 0, i = 0; a < n; ++a)
+        if (a != nb) t[i++] = a;
+    const Real sigma = (face.high ? 1 : -1) * (nb % 2 ? -1 : 1);
+
+    // The owned j-cells of the face and their Gauss points.
+    std::vector<double> gx, gw;
+    const int q = std::max(quad.order, 2 * options.effective_order()) / 2 + 1;
+    stag::detail::gauss_legendre(q, gx, gw);
+    int nq = 1;
+    for (int i = 0; i < j; ++i) nq *= q;
+    std::vector<std::size_t> cells;
+    std::vector<Real> xi, weight;
+    for (std::size_t i = 0; i < d.pairs.size(); ++i) {
+        const auto& b = d.pairs[i];
+        if (b.nb != nb || b.high != face.high) continue;
+        cells.push_back(i);
+        for (int k = 0; k < nq; ++k) {
+            Real point_weight = 1;
+            for (int a = 0, rest = k; a < n; ++a) {
+                const Real lo = G[a].vertex(b.p[a]);
+                if (!((b.axes >> a) & 1u)) {
+                    xi.push_back(lo);
+                    continue;
+                }
+                const Real h = G[a].vertex(b.p[a] + 1) - lo;
+                xi.push_back(lo + gx[static_cast<std::size_t>(rest % q)] * h);
+                point_weight *= gw[static_cast<std::size_t>(rest % q)] * h;
+                rest /= q;
+            }
+            weight.push_back(point_weight);
+        }
+    }
+
+    Vec eta, y;
+    DECLIB_PETSC(VecDuplicate(load, &eta));
+    DECLIB_PETSC(VecSet(eta, 0));
+    PetscScalar* e;
+    DECLIB_PETSC(VecGetArray(eta, &e));
+    if (!cells.empty()) {
+        const int nc = stag::detail::num_basis(n, m - j);
+        std::vector<Scalar> v(weight.size() * static_cast<std::size_t>(nc * r));
+        for (std::size_t p = 0; p < weight.size(); ++p) // a FormFunction takes one point at a time
+            w(std::span<const Real>(xi).subspan(p * static_cast<std::size_t>(n), static_cast<std::size_t>(n)),
+              std::span<Scalar>(v).subspan(p * static_cast<std::size_t>(nc * r), static_cast<std::size_t>(nc * r)));
+        std::vector<Real> J;
+        Evaluator{n, mapped}.jacobian(xi, J);
+        for (std::size_t p = 0; p < weight.size(); ++p) {
+            const std::size_t i = cells[p / static_cast<std::size_t>(nq)];
+            const auto cell = static_cast<std::size_t>(d.pair_cell[i]);
+            Real g[4] = {1, 0, 0, 1};
+            surface_metric(&J[p * static_cast<std::size_t>(n * n)], n, t, m, g);
+            const Real det = m == 0 ? 1 : det_small(g, m);
+            if (!(det > 0)) throw Error("natural_load: the map is singular on a boundary face");
+            const Real root = std::sqrt(det);
+            auto component = [&](unsigned axes, int c) {
+                return v[p * static_cast<std::size_t>(nc * r) +
+                         static_cast<std::size_t>(stag::detail::basis_index(axes, n) * r + c)];
+            };
+            for (int c = 0; c < r; ++c) {
+                Scalar value;
+                if (j == m) { // omega = f, eta = f vol_F
+                    value = sigma * root * component(0, c);
+                } else if (j == 0) { // omega = eta vol_F
+                    unsigned tangential = 0;
+                    for (int s = 0; s < m; ++s) tangential |= 1u << t[s];
+                    value = sigma / root * component(tangential, c);
+                } else { // 1-forms on a surface: eta_b = -sigma sqrt(g) eps_ab g^ac omega_c
+                    const Scalar w0 = component(1u << t[0], c), w1 = component(1u << t[1], c);
+                    const bool along0 = (d.pairs[i].axes >> t[0]) & 1u;
+                    value = along0 ? sigma / root * (g[0] * w1 - g[1] * w0) : sigma / root * (g[1] * w1 - g[3] * w0);
+                }
+                e[cell * static_cast<std::size_t>(r) + static_cast<std::size_t>(c)] += weight[p] * value;
+            }
+        }
+    }
+    if (boundary_star_is_diagonal(options, n, j)) {
+        for (const std::size_t i : cells) {
+            const auto cell = static_cast<std::size_t>(d.pair_cell[i]);
+            for (int c = 0; c < r; ++c)
+                e[cell * static_cast<std::size_t>(r) + static_cast<std::size_t>(c)] *=
+                    d.piece_measure[i] / d.primal_measure[cell];
+        }
+        DECLIB_PETSC(VecRestoreArray(eta, &e));
+        DECLIB_PETSC(VecAXPY(load, 1, eta));
+    } else {
+        DECLIB_PETSC(VecRestoreArray(eta, &e));
+        Mat M = boundary_mass(space, options, MATAIJ, 0, &face);
+        DECLIB_PETSC(VecDuplicate(load, &y));
+        DECLIB_PETSC(MatMult(M, eta, y));
+        DECLIB_PETSC(VecAXPY(load, 1, y));
+        DECLIB_PETSC(VecDestroy(&y));
+        DECLIB_PETSC(MatDestroy(&M));
+    }
+    DECLIB_PETSC(VecDestroy(&eta));
 }
 
 } // namespace declib::detail

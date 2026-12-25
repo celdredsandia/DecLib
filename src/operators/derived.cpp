@@ -13,7 +13,9 @@
 #include "declib/operators/exterior_derivative.hpp"
 #include "declib/operators/flux_limiter.hpp"
 #include "declib/operators/pairing.hpp"
+#include "declib/operators/pointwise.hpp"
 #include "declib/operators/velocity_gradient.hpp"
+#include "declib/operators/wall_flux.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "declib/stag/grid_mapped_geometry.hpp"
@@ -24,6 +26,7 @@
 #include "stag/boundary.hpp"
 #include "stag/stencil.hpp"
 #include "operators/frozen_extrusion.hpp"
+#include "operators/limiter_cells.hpp"
 #include "operators/node_helpers.hpp"
 #include "ir/builder.hpp"
 #include "ir/matrix.hpp"
@@ -862,6 +865,10 @@ public:
         return std::make_shared<const DerivativeWithTraces>(*X_, kernel_, d_, d_ + trace_);
     }
     DECLIB_ZERO_SECOND_DERIVATIVE(true)
+    // The exterior values of alpha and those of d alpha.
+    bool reads_data() const noexcept override { return true; }
+    bool writes_data() const noexcept override { return true; }
+    bool has_data_derivative() const noexcept override { return true; }
     std::string name() const override { return d_->name() + " (cut cells)"; }
 
 private:
@@ -1141,6 +1148,78 @@ private:
     std::shared_ptr<const ComposedOperator> ix_; // da -> i_X da, for primal-hosted forms
     mutable Form da_;
 };
+
+// The derivative da of a 0-form f on dual vertices, with the edges cut by outflow walls limited where they are upwind.
+// Between an outflow wall and the first vertex inside the velocity may change sign. The edge between them, whose value on
+// the wall is extrapolated from inside, is then the upwind edge of that vertex, and with a face bound the vertex moves
+// towards f at the other end of it. This node keeps that value between the f of the two vertices nearest to the wall:
+// it adds to the edge what brings its jump, as the extrusion reads it (with its outer part), between zero and the jump
+// to the second vertex. Rectilinear grids only. (da, f, the velocity along each bounded axis at the vertices) -> the 1-form to add.
+Expr limited_outflow_traces(const Expr& x, const Expr& f, const Expr& da, int velocity_order)
+{
+    const DiscreteManifold& M = f.space()->manifold();
+    const int n = M.dimension();
+    const auto grids = stag::axis_grids(M.geometry());
+    const SpacePtr V = f.space(), E = da.space();
+    ExtrusionOptions o;
+    o.reconstruction = Reconstruction::Upwind;
+    o.velocity_order = velocity_order;
+    const auto ik = InteriorProduct::create(x.space(), E, ExtrusionScheme::create(o));
+    const FieldKind kind = n == 1 ? FieldKind::Components : FieldKind::OneForm;
+    std::vector<int> axes;
+    std::vector<Expr> inputs{da, f};
+    for (int b = 0; b < n; ++b) {
+        if ((*grids)[static_cast<std::size_t>(b)].periodic) continue;
+        axes.push_back(b);
+        // u^b = i_X dx^b, with the scheme's interpolation.
+        const FormFunction dx = [b](std::span<const Real>, std::span<Scalar> v) {
+            std::fill(v.begin(), v.end(), Scalar(0));
+            v[static_cast<std::size_t>(b)] = 1;
+        };
+        auto unit = std::make_shared<Form>(E->from_function(dx, kind));
+        unit->set_exterior_values(dx, kind);
+        inputs.push_back((*ik)(x, Expr::parameter(std::shared_ptr<const Form>(std::move(unit)), "dx" + std::to_string(b))));
+    }
+    // The edges' lengths with the sign of their orientation.
+    auto lengths = std::make_shared<Form>(E->from_function(
+        [](std::span<const Real>, std::span<Scalar> v) { std::fill(v.begin(), v.end(), Scalar(1)); }, kind));
+    const auto statements = [n, axes, grids](Stencil& s) {
+        namespace sm = stencil_math;
+        const unsigned cell = (1u << n) - 1u;
+        for (std::size_t k = 0; k < axes.size(); ++k) {
+            const int b = axes[k];
+            const stag::AxisGrid& G = (*grids)[static_cast<std::size_t>(b)];
+            const unsigned edge = cell ^ (1u << b);
+            const auto side = [&](bool low) {
+                const auto vertex = [&](int q) { return detail::Cells::along(b, low ? q : -1 - q); };
+                // The velocity out of the domain at the wall, extrapolated from the two nearest vertices as for the trace.
+                const int first = low ? 0 : G.N - 1, in = low ? 1 : -1;
+                const Real at[2] = {G.centre(first), G.centre(first + in)}, wall = low ? G.origin : G.origin + G.length;
+                Real w[2] = {1, 0};
+                stag::detail::moment_weights(2, at, at, wall, wall, 0, w);
+                const Scalar out = low ? -1 : 1;
+                const int velocity = 2 + static_cast<int>(k);
+                const StencilValue u0 = out * s.read(velocity, cell, vertex(0));
+                const StencilValue leaves = w[0] * u0 + w[1] * (out * s.read(velocity, cell, vertex(1)));
+                // The jump along +b over the edge; with uniform dual cells its part inside is an edge of its own.
+                const StencilValue sign = sm::select(s.coefficient(0, edge), s.constant(1), s.constant(-1));
+                StencilValue jump = s.read(0, edge);
+                if (!G.dual_uniform()) jump += s.exterior(0, edge);
+                const StencilValue next = (-out) * sign * (s.read(1, cell, vertex(0)) - s.read(1, cell, vertex(1)));
+                const StencilValue zero = s.constant(0);
+                const StencilValue kept = sm::min(sm::max(jump, sm::min(zero, next)), sm::max(zero, next));
+                return sm::select(u0, zero, sm::select(-leaves, zero, kept - jump));
+            };
+            std::vector<Scalar> low(static_cast<std::size_t>(G.N) + 1, 0), high = low;
+            low.front() = high.back() = 1;
+            s.assign(edge, sm::select(s.table(b, low) - 0.5, side(true),
+                                      sm::select(s.table(b, high) - 0.5, side(false), s.constant(0))));
+        }
+    };
+    std::vector<SpacePtr> spaces{E};
+    spaces.insert(spaces.end(), inputs.size() - 1, V);
+    return (*StencilOperator::create(spaces, E, statements, "limited outflow traces", {lengths}))(inputs);
+}
 
 // The signs of the topological pairing of @p space, as a form of it.
 Form pairing_signs(const SpacePtr& space)
@@ -3164,11 +3243,14 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     auto rule = [picard](const Expr& e) { return picard ? e.linearized(Linearization::Approximate) : e; };
     Expr L;
     std::shared_ptr<const AdjointFiberData> adjoint;
+    if (limits_cut_cells()) prepare_cut_cells();
     if (k >= 1) {
-        const auto ik = InteriorProduct::create(U.space_ptr(), space_, scheme_, options_.mixing_ratio,
+        const auto ik = InteriorProduct::create(U.space_ptr(), space_, scheme_, cut ? MixingRatio{} : options_.mixing_ratio,
                                                 options_.reference);
         const OpPtr d = derivative(ik->range());
-        if (cut)
+        if (limits_cut_cells())
+            L = limited_divergence(x, alpha, picard);
+        else if (cut)
             L = rule((*std::make_shared<const DualFluxDivergence>(U, space_, ik, d))(alpha));
         else if (options_.flux_limiter)
             L = (*d)(limited_flux(x, alpha, rule((*ik)(x, alpha))));
@@ -3182,10 +3264,17 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
         dref_state.face_order = options_.reference.face_order;
         const auto ik1 = InteriorProduct::create(U.space_ptr(), d->range(), scheme_, dref_state);
         Expr t;
-        NonlinearPtr bounded;
-        if (cut) bounded = std::make_shared<const DualDerivative>(U, ik1->kernel(), d);
-        else if (has_wall_cells(*space_)) bounded = std::make_shared<const WallDerivative>(d);
-        if (bounded) t = rule((*std::make_shared<const BoundedInteriorDerivative>(U, ik1, bounded))(alpha));
+        const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+        const bool bounded_values = k == 0 && e && (e->options().bound == FaceBound::Monotone ||
+                                                    e->options().bound == FaceBound::SmoothExtrema);
+        NonlinearPtr dnode;
+        if (cut) dnode = std::make_shared<const DualDerivative>(U, ik1->kernel(), d);
+        else if (has_wall_cells(*space_)) dnode = std::make_shared<const WallDerivative>(d);
+        if (cut && bounded_values && stag::axis_grids(space_->manifold().geometry())) {
+            const Expr da = (*dnode)(alpha);
+            t = rule((*ik1)(x, da + limited_outflow_traces(x, alpha, da, e->options().velocity_order)));
+        } else if (dnode)
+            t = rule((*std::make_shared<const BoundedInteriorDerivative>(U, ik1, dnode))(alpha));
         else
             t = rule((*ik1)(x, (*std::make_shared<const DerivativeWithExterior>(d))(alpha)));
         L = L ? L + t : t;
@@ -3206,6 +3295,93 @@ Expr LieDerivative::limited_flux(const Expr& x, const Expr& alpha, const Expr& h
     const auto low = InteriorProduct::create(x.space(), space_, ExtrusionScheme::create(upwind));
     return (*options_.flux_limiter)(alpha, (*low)(x, alpha), high, Expr::parameter(*options_.time_step, "dt"),
                                     options_.moving_volume ? FluxCarrier{x, {}} : FluxCarrier{});
+}
+
+bool LieDerivative::limits_cut_cells() const
+{
+    return (options_.mixing_ratio.active() || options_.flux_limiter) && has_cut_cells(*space_);
+}
+
+void LieDerivative::prepare_cut_cells()
+{
+    const DiscreteManifold& M = space_->manifold();
+    // The ratios of the cut cells are their contents over their volumes. On a mapped grid the extrusion divides by the
+    // cells of the reference grid instead, so it takes the density times their volumes over the physical ones.
+    const std::shared_ptr<Form> volume = detail::cell_volumes(space_);
+    inverse_volume_ = std::make_shared<Form>(valuewise::divide(1, *volume));
+    if (const auto axes = stag::reference_axis_grids(M.geometry())) {
+        const int n = M.dimension();
+        const auto widths = StencilOperator::create({space_}, space_, [n, &axes](Stencil& s) {
+            StencilValue v = s.constant(1);
+            for (int a = 0; a < n; ++a) {
+                const stag::AxisGrid& G = (*axes)[static_cast<std::size_t>(a)];
+                std::vector<Scalar> w;
+                for (int i = 0; i < G.N + (G.periodic ? 0 : 1); ++i) {
+                    Real lo = 0, hi = 0;
+                    stag::detail::cell_extent(G, i, true, true, false, lo, hi);
+                    w.push_back(hi - lo);
+                }
+                v *= s.table(a, w);
+            }
+            s.assign(0, v);
+        }, "reference volumes", {}, ComposedOptions{Evaluation::PerNode});
+        Form reference = space_->zeros();
+        widths->apply({volume.get()}, reference);
+        to_reference_ = std::make_shared<Form>(valuewise::multiply(reference, *inverse_volume_));
+        return; // no exterior values on mapped grids: closed walls
+    }
+    const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+    PetscInt N[3] = {1, 1, 1};
+    DECLIB_PETSC(DMStagGetGlobalSizes(space_->dm(), &N[0], &N[1], &N[2]));
+    const auto axes = stag::axis_grids(M.geometry());
+    bool open = axes && M.topology().stencil_width() >= 3;
+    for (int a = 0; open && a < M.dimension(); ++a) open = (*axes)[static_cast<std::size_t>(a)].periodic || N[a] >= 3;
+    // The upwind reconstruction extrapolates to outflow walls linearly, as the closure without limiters does.
+    if (open) walls_ = WallFlux::create(space_, e && e->options().reconstruction == Reconstruction::Upwind ? 2 : 3);
+}
+
+Expr LieDerivative::limited_divergence(const Expr& x, const Expr& alpha, bool picard) const
+{
+    const MixingRatio& mr = options_.mixing_ratio;
+    std::shared_ptr<const InteriorScheme> scheme = scheme_;
+    const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+    if (mr.active() && e && e->options().bound == FaceBound::Monotone) {
+        // With a carrier the ratio bounds the range; the carrier itself stays positive, as in the extrusion.
+        ExtrusionOptions o = e->options();
+        o.bound = FaceBound::Positive;
+        scheme = ExtrusionScheme::create(o);
+    }
+    const auto ik = InteriorProduct::create(x.space(), space_, scheme);
+    const auto flux = [&](const Expr& a) {
+        const Expr F = (*ik)(x, to_reference_ ? valuewise::multiply(a, Expr::parameter(to_reference_, "to reference")) : a);
+        return picard ? F.linearized(Linearization::Approximate) : F;
+    };
+    const Expr high = flux(alpha);
+    LimitedFluxes F;
+    if (mr.active()) {
+        RatioLimitedFluxOptions o;
+        o.bounds = e->options().ratio_bounds;
+        o.neighbourhood = e->options().ratio_neighbourhood;
+        o.band = e->options().ratio_band;
+        o.relaxation = e->options().ratio_relaxation;
+        o.lower = mr.lower;
+        o.upper = mr.upper;
+        const Expr mu = mr.carrier ? Expr::parameter(*mr.carrier, "carrier") : Expr();
+        const FluxCarrier carrier{mu ? flux(mu) : x, mu};
+        const WallFluxes w = !walls_ ? WallFluxes{}
+                             : mu    ? walls_->fluxes(x, alpha, high, mu, carrier.flux)
+                                     : walls_->fluxes(x, alpha, high);
+        F = (*RatioLimitedFlux::create(space_, o))(alpha, high, carrier, w);
+    } else {
+        // The upwind flux of the ratios to the volumes, cut or not.
+        const Expr ratio = valuewise::multiply(alpha, Expr::parameter(inverse_volume_, "1/volume"));
+        const Expr low = valuewise::multiply(x, (*FaceValue::create(space_))({ratio, x}));
+        F = (*options_.flux_limiter)(alpha, low, high, component(Expr::parameter(*options_.time_step, "dt"), 0),
+                                     options_.moving_volume ? FluxCarrier{x, {}} : FluxCarrier{},
+                                     walls_ ? walls_->fluxes(x, alpha, high) : WallFluxes{});
+    }
+    const Expr L = (*derivative(ik->range()))(F.flux);
+    return F.walls ? L + F.walls : L;
 }
 
 std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpacePtr space,
@@ -3298,9 +3474,25 @@ std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpaceP
                             "the mass and its flux as the carrier");
         if (options.reference.form)
             throw TypeError("LieDerivative: a flux limiter with a reference state is not implemented yet");
-        if (has_cut_cells(*space))
-            throw TypeError("LieDerivative: a flux limiter on forms hosted on the dual complex of a grid with a "
-                            "non-periodic axis (cut cells) is not implemented yet");
+    }
+    if (const MixingRatio& mr = options.mixing_ratio; mr.active() && has_cut_cells(*space)) {
+        // The checks of InteriorProduct, which does not take the ratios of cut cells.
+        const FormType& t = space->type();
+        if (mr.carrier && mr.volume_form)
+            throw TypeError("LieDerivative: a mixing ratio has one carrier: a form (MixingRatio::carrier) or the volume "
+                            "form (MixingRatio::volume())");
+        if (t.degree != n || t.orientation != Orientation::Twisted || t.bundle.kind() != BundleKind::Scalar)
+            throw TypeError("LieDerivative: a mixing ratio needs twisted scalar n-forms, not " + to_string(t));
+        if (mr.carrier && (!mr.carrier->space().same_type_as(*space) || &mr.carrier->space().manifold() != &space->manifold()))
+            throw TypeError("LieDerivative: the carrier of a mixing ratio must be in the space of the form, " + to_string(t));
+        const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme.get());
+        if (!e || e->options().reconstruction == Reconstruction::Centered)
+            throw TypeError("LieDerivative: a mixing ratio needs an upwind-biased ExtrusionScheme (any but the centered one)");
+        const FormType flux{n - 1, Orientation::Twisted, Bundle::scalar()};
+        if (X.space().type() != flux)
+            throw TypeError("LieDerivative: a mixing ratio of forms hosted on the dual complex of a grid with a "
+                            "non-periodic axis (cut cells) needs the vector field as a flux, a " +
+                            to_string(flux) + ", not " + to_string(X.space().type()));
     }
     return std::shared_ptr<const LieDerivative>(new LieDerivative(X, std::move(space), std::move(scheme), options));
 }
@@ -3344,6 +3536,9 @@ void LieDerivative::check(const Form& alpha) const
     if (!alpha.space().same_type_as(*space_))
         throw TypeError(name() + ": the form does not match the space " + to_string(space_->type()));
     check_exterior(alpha, *scheme_, needs_derivative_, name());
+    if (inverse_volume_ && !walls_ && alpha.has_exterior_values())
+        throw TypeError(name() + ": exterior values of forms on cells cut by walls need a rectilinear geometry and three "
+                                 "cells along each axis with walls");
 }
 
 void LieDerivative::apply(const Form& alpha, Form& y) const
@@ -3483,6 +3678,11 @@ OpPtr LieDerivative::vector_field_jacobian(const Form& alpha) const
     if (options_.density || options_.advected_density)
         throw TypeError("LieDerivative::vector_field_jacobian: not defined with a density (the vector field is then a "
                         "mass flux divided by the face density)");
+    if (limits_cut_cells()) {
+        const Expr x = Expr::argument(X_->space_ptr(), "X");
+        return ComposedOperator::create(limited_divergence(x, Expr::parameter(alpha, "alpha"), false), {x}, name() + " in X")
+            ->jacobian(*X_, Linearization::Approximate);
+    }
     if (has_cut_cells(*space_))
         throw TypeError("LieDerivative::vector_field_jacobian: forms hosted on the dual complex of a grid with a "
                         "non-periodic axis (cut cells) are not supported");

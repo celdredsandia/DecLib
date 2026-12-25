@@ -54,8 +54,8 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 
 The items marked Now, across the whole file:
 
-- **New**: finish the stencil DSL plan (step 7d's GEMINA-DEC part, then
-  step 8): [1](#1-code-generation).
+- **New**: finish the stencil DSL plan (step 8, its last):
+  [1](#1-code-generation).
 - **Fix**: the operators still evaluated node by node, for the step 8
   audit: [1](#1-code-generation).
 - **New**: local bounds-preserving limiting, the steps after the first:
@@ -66,7 +66,7 @@ The items marked Now, across the whole file:
 ## 1. Code generation
 
 The stencil representation and kernel compiler (`src/ir/`,
-`docs/developer/stencil-representation.rst`) run steps 1 to 7c of
+`docs/developer/stencil-representation.rst`) run steps 1 to 7 of
 `plans/TODO-stencil-dsl.md`, which records what each step built and
 measured. Its end state (Chris, 2026-12-17): every operator of DecLib++ and
 GEMINA-DEC is written through this machinery, with no hand-written operator
@@ -76,21 +76,19 @@ lowering those operators (the plan's section F.1).
 
 ### Now
 
-- **New: finish the plan.** Step 7d: DecLib's part (C++ point functions in
-  statements, `PointFunction`, `Stencil::call()`, `where_defined()`, and
-  the derivatives of a `StencilOperator` assembled from its statements
-  without compiled kernels) is in; GEMINA-DEC's host-loop nodes follow as four GEMINA-DEC pull
-  requests. Step 8, the audit (Chris, 2026-12-22): every existing operator
-  runs its own lowered statements for `apply()`, its transposes,
-  derivatives and assembly (compiled, the host evaluator as the fallback),
-  the simple ones first (d, the diagonal star, pointwise maps), then by
-  family, each measured before its kernels go; the hand-written kernels
-  are deleted where the lowering covers them; a lint fails on operator
-  kernels outside `src/ir/` and an allowlist with reasons; and the user
-  stencil language grows (statements that read or write natural boundary
-  data or exterior values, reductions and tables in `StencilOperator`;
-  the internal statements have them). Done when: the steps are merged and
-  the plan is marked finished (it is kept).
+- **New: finish the plan.** Step 8, the audit (Chris, 2026-12-22): every
+  existing operator runs its own lowered statements for `apply()`, its
+  transposes, derivatives and assembly (compiled, the host evaluator as
+  the fallback), by family, each measured before its kernels go. d, the
+  diagonal and high-order stars and the cup products do; next are the
+  TRiSK operators, then the transport operators, then
+  the mass-matrix and collocation stars and the pointwise maps. The
+  hand-written kernels are deleted where the lowering covers them; a
+  lint fails on operator kernels outside `src/ir/` and an allowlist with
+  reasons. The user stencil language (`StencilOperator`) reads natural
+  boundary data, exterior values, tables and sums over the grid; it cannot
+  write data parts yet (the internal statements can). Done when:
+  the steps are merged and the plan is marked finished (it is kept).
 - **Fix: operators still evaluated node by node.** Step 8 lowers these or
   lists each with its reason:
   - walls and boundary data: the derivatives of cup products that read or
@@ -411,9 +409,10 @@ WENO5 measures fifth order for every degree in
   inside a time step, with `FaceValue` and `NeighbourExtremum`, and
   `LimitedFlux`, the differentiable blend of two fluxes of a density, plain or
   carried by another (tracers, and the volume in flows that compress).
-  `LieOptions::flux_limiter` puts it into the Lie derivative of a density.
-  Left: inflow data in the bounds of `LimitedFlux`, the flux limiter with a reference
-  state, cut cells and the TRiSK operators. Every operator is written in the stencil representation
+  `LieOptions::flux_limiter` puts it into the Lie derivative of a density. Cells cut by
+  walls have all of it, open walls included (`WallFlux`, `RatioLimitedFlux`).
+  Left: inflow data in the bounds of `LimitedFlux` on whole cells at walls, the flux limiter with a
+  reference state, and the TRiSK operators. Every operator is written in the stencil representation
   and differentiable (Chris, 2026-12-23).
 
 ### Next
@@ -460,7 +459,8 @@ WENO5 measures fifth order for every degree in
   fiber term on dual-hosted forms of an open grid, and with velocity
   interpolation of order 4 or 6 there; the fourth-order face density and
   the advected density for densities hosted on the dual complex of an open
-  grid.
+  grid. Local bounds there (`MixingRatio`, `LieOptions::flux_limiter`) with open walls on
+  mapped grids, whose `WallFlux` is rectilinear, and with a reference state.
 
 ### Later
 
@@ -502,12 +502,12 @@ WENO5 measures fifth order for every degree in
   in 2D. A limiter of the whole of `i_X df` at a vertex could use the range
   of all its neighbours, as `RatioNeighbourhood` does for densities. Done
   when: it is measured against `SmoothExtrema`.
-- **Fix: bounded 0-forms on the dual complex next to an outflow wall.** Where
-  the normal velocity changes sign between the wall and the first vertex
-  inside, the edge cut by the wall is upwind and its value on the wall is
-  extrapolated from inside (quadratic), so `f` can leave its range, with the
-  face bounds and with plain upwind. Done when: the trace is limited to the
-  range of the values it reads where that edge is upwind.
+- **Fix: bounded 0-forms on the dual complex next to an outflow wall of a
+  mapped grid.** Where the normal velocity changes sign between the wall and
+  the first vertex inside, the edge cut by the wall is upwind and its value on
+  the wall is extrapolated from inside. On rectilinear grids that value is
+  limited; on mapped grids `f` can leave its range there. Done when:
+  `limited_outflow_traces()` reads the reference grid's layout.
 - **Fix: the upwind reconstruction above velocity order 2 with a limiter.**
   No limiter runs for it and its fourth-order product correction is not
   clipped, so `FaceBound` and `MixingRatio` do not bound it there (they do

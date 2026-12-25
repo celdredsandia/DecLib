@@ -616,6 +616,84 @@ bool exterior_write(Program& p, const std::vector<Statement>& statements, bool& 
     return true;
 }
 
+namespace {
+
+// The statements in b as those of step s, with what its output field needs
+// to know of them (the data part and the exterior values they write). Step
+// s stays opaque when its exterior statements are not pointwise.
+void take_statements(Program& p, Step& s, const NodeBuilder& b)
+{
+    s.lowered = true;
+    s.statements = b.statements();
+    s.reductions = b.reductions();
+    s.local_values = b.local_values();
+    if (!s.local_values.empty()) {
+        s.locals = b.locals();
+        s.stored = b.stored();
+    }
+    bool exterior = false;
+    for (const auto& st : s.statements) {
+        if (st.region.kind == Region::Kind::Outside) p.set_written_outside(s.output, b.data_write());
+        exterior = exterior || st.region.kind == Region::Kind::Exterior ||
+                   st.region.kind == Region::Kind::ExteriorBoundary;
+    }
+    if (!exterior) return;
+    bool always = false;
+    std::vector<int> triggers;
+    if (exterior_write(p, s.statements, always, triggers)) {
+        p.set_written_exterior(s.output, always, std::move(triggers));
+        return;
+    }
+    s.lowered = false;
+    s.statements.clear();
+    s.reductions.clear();
+    s.locals.clear();
+    s.local_values.clear();
+    s.stored = false;
+}
+
+} // namespace
+
+std::optional<Program> lower_call(const detail::ExprNode& n)
+{
+    Program p(n.name, n.space->manifold().dimension());
+    if (!on_grid(p, n.space)) return std::nullopt;
+    Step s;
+    s.node = static_cast<int>(n.inputs.size());
+    s.name = n.name;
+    for (std::size_t i = 0; i < n.inputs.size(); ++i) {
+        const SpacePtr& V = n.inputs[i]->space;
+        if (!V || !on_grid(p, V)) return std::nullopt;
+        const int k = static_cast<int>(i);
+        s.inputs.push_back(p.add_form_field(Role::Argument, V, k, k, describe(V)));
+    }
+    s.output = p.add_form_field(Role::Value, n.space, -1, s.node, describe(n.space));
+    NodeBuilder b(p, s.inputs, s.output);
+    if (!lower_node(b, n)) return std::nullopt;
+    take_statements(p, s, b);
+    if (!s.lowered) return std::nullopt;
+    p.add_output(s.output);
+    p.add_step(std::move(s));
+    return p;
+}
+
+std::optional<Program> lower_operator(const LinearOperator& op, bool transpose)
+{
+    // A pointer that does not own op: op holds what is built from the program.
+    const OpPtr A = transpose ? declib::transpose(OpPtr(OpPtr(), &op)) : OpPtr(OpPtr(), &op);
+    if (!A->domain() || !A->range()) return std::nullopt;
+    auto x = std::make_shared<detail::ExprNode>();
+    x->kind = detail::NodeKind::Argument;
+    x->space = A->domain();
+    detail::ExprNode n;
+    n.kind = detail::NodeKind::Linear;
+    n.linear = A;
+    n.space = A->range();
+    n.inputs = {std::move(x)};
+    n.name = A->name();
+    return lower_call(n);
+}
+
 Program lower(const ComposedOperator& op, bool keep_alive)
 {
     const auto& g = op.impl();
@@ -668,36 +746,7 @@ Program lower(const ComposedOperator& op, bool keep_alive)
                 // A lowering that reads such a constant as a field of the grid.
                 if (!constants_off_grid) throw;
             }
-            if (lowered) {
-                s.lowered = true;
-                s.statements = b.statements();
-                s.reductions = b.reductions();
-                s.local_values = b.local_values();
-                if (!s.local_values.empty()) {
-                    s.locals = b.locals();
-                    s.stored = b.stored();
-                }
-                bool exterior = false;
-                for (const auto& st : s.statements) {
-                    if (st.region.kind == Region::Kind::Outside) p.set_written_outside(f, b.data_write());
-                    exterior = exterior || st.region.kind == Region::Kind::Exterior ||
-                               st.region.kind == Region::Kind::ExteriorBoundary;
-                }
-                if (exterior) {
-                    bool always = false;
-                    std::vector<int> triggers;
-                    if (exterior_write(p, s.statements, always, triggers)) {
-                        p.set_written_exterior(f, always, std::move(triggers));
-                    } else {
-                        s.lowered = false;
-                        s.statements.clear();
-                        s.reductions.clear();
-                        s.locals.clear();
-                        s.local_values.clear();
-                        s.stored = false;
-                    }
-                }
-            }
+            if (lowered) take_statements(p, s, b);
         }
         // An opaque node's value is whatever its operator stores, data included.
         if (!s.lowered) p.set_exterior(f, Exterior::Data);

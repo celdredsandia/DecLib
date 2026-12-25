@@ -114,3 +114,57 @@ def test_selects_and_refusals():
 
     with pytest.raises(ValueError, match="from the definition"):
         dl.StencilOperator([V], V, fails, evaluation="pernode")
+
+
+@pytest.mark.parametrize("evaluation", ["pernode", "compiled"])
+def test_boundary_data_tables_and_sums(evaluation):
+    n = 6
+    M = manifold(1, n, dl.Boundary.GHOSTED)
+    # d of 0-forms on the dual complex, with natural boundary data beyond the walls.
+    T0, T1 = M.space(0, dl.Orientation.TWISTED), M.space(1, dl.Orientation.TWISTED)
+    d = dl.ExteriorDerivative(T0)
+    S = dl.StencilOperator(
+        [T0], T1, lambda s: s.assign(0, s.read(0, 1, beyond="natural") - s.read(0, 1, (-1,), beyond="natural")),
+        "d", evaluation=evaluation)
+    assert S.reads_data(0) and S.is_linear
+    x = random_form(T0, 1)
+    data = T0.boundary_space().zeros()
+    data.vec.set(0.7)
+    x.set_boundary_values(data)
+    assert max_diff(S(x), d(x)) < 1e-13 * (1 + x.norm("max"))
+    with pytest.raises(ValueError):
+        dl.StencilOperator([T0], T1, lambda s: s.assign(0, s.read(0, 1, beyond="wall")))
+
+    # Exterior values: ones inside, threes outside.
+    def neighbour(s):
+        s.assign(1, st.select(s.has_exterior(0) - 0.5, s.read(0, 1, (1,)) + s.exterior(0, 1, (1,)), 2 * s.read(0, 1)))
+
+    E = dl.StencilOperator([T0], T0, neighbour, evaluation=evaluation)
+    u = T0.zeros()
+    u.vec.set(1.0)
+    assert E(u).vec.sum() == pytest.approx(2 * n)
+    u.set_exterior_values(lambda *c: 3.0)
+    assert E(u).vec.sum() == pytest.approx(n - 1 + 3)
+
+    # A table along the axis, combinations, and sums over the grid.
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    weights = [1.0 + i for i in range(n + 1)]
+
+    def statements(s):
+        a, b = s.combine([[2, 1], [0, 1]], [s.read(0, 0), s.table(0, weights)])
+        count = s.grid_sum((0, 1))
+        s.assign(0, a * b - s.grid_sum((0, s.read(0, 0))) / count + s.grid_max((0, s.table(0, weights))))
+
+    G = dl.StencilOperator([V], V, statements, evaluation=evaluation)
+    assert G.has_dense_derivative(0) and G.has_exact_derivative(0) and not G.is_linear_in(0) and G.is_affine
+    v = random_form(V, 4)
+    w = v.vec.getOwnershipRange()
+    index = np.arange(*w)  # one value per vertex, in order (1D)
+    values = v.vec.getArray(readonly=True).copy()
+    want = (2 * values + index + 1) * (index + 1) - v.vec.sum() / (n + 1) + n + 1
+    assert np.allclose(G(v).vec.getArray(readonly=True), want, atol=1e-12)
+    check_linear(G.derivative(0, v))
+    m = dl.StencilOperator([V], V, lambda s: s.assign(0, s.grid_min((0, s.read(0, 0)))), evaluation=evaluation)
+    assert not m.has_exact_derivative(0)
+    with pytest.raises(TypeError):
+        m.derivative(0, v)

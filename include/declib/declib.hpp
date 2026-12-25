@@ -52,6 +52,7 @@
 #include "declib/operators/trace.hpp"
 #include "declib/operators/trisk.hpp"
 #include "declib/operators/wedge.hpp"
+#include "declib/operators/wall_flux.hpp"
 #include "declib/solvers/eigen_solver.hpp"
 #include "declib/solvers/linear_solver.hpp"
 #include "declib/solvers/nonlinear_solver.hpp"

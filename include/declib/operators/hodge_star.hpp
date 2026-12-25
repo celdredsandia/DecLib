@@ -785,6 +785,7 @@ public:
     [[nodiscard]] std::string name() const override;
     /// @cond INTERNAL
     [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
+    [[nodiscard]] bool lower_transpose(ir::NodeBuilder& b) const override;
     [[nodiscard]] std::shared_ptr<const ComposedOperator> kernel_chain(bool transpose) const override;
     /// @endcond
 
@@ -1000,6 +1001,47 @@ private:
     Mat mass_ = nullptr;     // the sparse star from primal-hosted forms (MATAIJKOKKOS)
     OpPtr inverse_;          // the opposite direction: (-1)^{k(n-1-k)} M^{-1}
 };
+
+/**
+ * @brief The boundary term \f$\int_{\Gamma} W_i \wedge \omega\f$ of the basis
+ *        functions \f$W_i\f$ of a star, for natural data in weak forms.
+ *
+ * Integration by parts gives, for a \f$j\f$-form \f$\tau\f$ and a \f$(j+1)\f$-form
+ * \f$u\f$ with the weight \f$w\f$,
+ * \f$\langle d\tau, u\rangle_w = \langle\tau, \delta_w u\rangle +
+ * \int_{\partial M}\tau\wedge\star_w u\f$. A weak or mixed form built from the mass
+ * matrices of @p options, such as \f$D^T M_{j+1} u\f$, needs that integral with the
+ * star's own basis. On each face \f$F\f$ of @p region it is
+ * \f$M_F\, R_F(\star_F^{-1}\omega)\f$, with \f$M_F\f$ the matrix of the
+ * BoundaryHodgeStar of @p options on that face alone, \f$R_F\f$ the de Rham map of the
+ * face and \f$\star_F\f$ its smooth Hodge star for the outward orientation. The faces
+ * are added one by one, so \f$\omega\f$ may jump where two of them meet, as
+ * \f$\mathrm{tr}\star u\f$ does.
+ *
+ * The Hodge Laplacian of a primal-hosted \f$k\f$-form in the mixed form
+ * \f$-M_{k-1}\sigma + D^T M_k u = \ell_0\f$,
+ * \f$M_k D\sigma + D^T M_{k+1} D u = M_k f + \ell_1\f$ takes
+ * \f$\ell_0\f$ from \f$\omega = \star_w u\f$ (on \f$(k-1)\f$-forms) and
+ * \f$\ell_1\f$ from \f$\omega = \star_w du\f$ (on \f$k\f$-forms). hodge_laplacian_terms()
+ * is the pointwise counterpart: its data are integrals of \f$\omega\f$ over dual boundary
+ * cells, which agree with this load to second order for the diagonal star, but are \f$O(1)\f$
+ * wrong in the rows next to a wall for the Galerkin stars of order 4 and 6 and the collocation
+ * stars. The weight is part of \f$\omega\f$, so no Material is needed.
+ *
+ * @param space Domain space of \f$j\f$-forms hosted on the primal complex, \f$j \le n-1\f$.
+ * @param region The faces: all of them, or one.
+ * @param omega An \f$(n-1-j)\f$-form of the opposite orientation, given in Cartesian
+ *        components at physical points, as in NaturalCondition.
+ * @param kind How @p omega is read; degree-1 forms in 2D must say. See FieldKind.
+ * @param options The star, as BoundaryHodgeStar::create() takes it.
+ * @param quad Quadrature of \f$R_F\f$; raised to twice the order of the star.
+ * @return A form on @p space that holds the load as a covector: the \f$i\f$-th value is the
+ *         integral with \f$W_i\f$. Zero away from @p region.
+ * @throws TypeError for a dual-hosted or boundary space, \f$n\f$-forms, a face of a periodic
+ *         axis, a label region, a @p kind that does not fit, and as BoundaryHodgeStar::create().
+ */
+[[nodiscard]] Form natural_load(const SpacePtr& space, const BoundaryRegion& region, const FormFunction& omega,
+                                FieldKind kind, const HodgeOptions& options = {}, Quadrature quad = {});
 
 /**
  * @brief The values of a field on @p space as the Hodge stars of @p options

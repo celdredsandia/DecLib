@@ -27,6 +27,9 @@ class Expr;
 namespace ir {
 class NodeBuilder;
 } // namespace ir
+namespace detail {
+class OwnStatements;
+} // namespace detail
 /// @endcond
 
 /// @brief Shared pointer to an immutable LinearOperator.
@@ -290,8 +293,9 @@ public:
     [[nodiscard]] virtual bool lower(ir::NodeBuilder& b) const;
     // The statements of the transpose (its input b.input(0) in the range, its
     // output in the domain), for operators whose transpose the gather form
-    // of lower() does not give: those that read or write data (exterior
-    // values, natural boundary data). False by default; the transpose node
+    // of lower() does not give, those that read or write data (exterior
+    // values, natural boundary data), or gives with more work than needed
+    // (the high-order stars, summed axis by axis). False by default; the transpose node
     // then tries the gather form.
     [[nodiscard]] virtual bool lower_transpose(ir::NodeBuilder& b) const;
     // The operator (with `transpose` its transpose) as a graph of its own
@@ -314,10 +318,23 @@ protected:
     /// @brief Throw TypeError unless @p x and @p y belong to domain() and range().
     void check_args(const Form& x, const Form& y) const;
 
+    /// @cond INTERNAL
+    // apply(), apply_transpose() and assemble() by the statements that
+    // lower() writes, for the operators that define themselves by them:
+    // their generated kernels, built at the first use, or the host evaluator
+    // of the statements where kernels cannot be built. The transpose writes
+    // (or clears) the data part of x; the matrix is computed on the host.
+    void apply_statements(const Form& x, Form& y) const;
+    void apply_statements_transpose(const Form& y, Form& x) const;
+    [[nodiscard]] Mat assemble_statements(MatType type) const;
+    /// @endcond
+
 private:
+    detail::OwnStatements& own_statements() const;
     mutable MultiSpacePtr domains_, ranges_; // the products of domain() and range(), built on first use
     mutable Mat cached_ = nullptr;
     mutable PetscObjectState cached_key_ = 0;
+    mutable std::shared_ptr<detail::OwnStatements> own_statements_;
     mutable std::unique_ptr<Form> add_tmp_; // the temporary of the default apply_add(), kept between calls
 };
 

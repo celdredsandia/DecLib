@@ -198,9 +198,9 @@ int Stencil::coefficient_field(int k)
 
 namespace {
 
-// field[stratum, component](p + offset), zero beyond a wall.
-ir::Ref guarded_read(ir::NodeBuilder& b, int field, unsigned stratum, std::array<int, 3> offset, int component,
-                     const std::string& what)
+// field[stratum, component](p + offset), beyond a wall what `beyond` says; or its exterior value there.
+ir::Ref checked_read(ir::NodeBuilder& b, int field, unsigned stratum, std::array<int, 3> offset, int component,
+                     Beyond beyond, bool exterior, const std::string& what)
 {
     const ir::Field& f = b.field(field);
     if (stratum > 7 || !(f.strata & (1u << stratum)))
@@ -218,7 +218,9 @@ ir::Ref guarded_read(ir::NodeBuilder& b, int field, unsigned stratum, std::array
                             " ghost layers (raise the stencil width of the manifold)");
     }
     ir::Program& p = b.program();
+    if (exterior) return p.read_exterior(field, stratum, component, offset);
     const ir::Ref r = p.read(field, stratum, component, offset);
+    if (beyond == Beyond::NaturalData) return r;
     // At offset zero a vertex is always in the domain; a stratum that extends along an axis has one plane
     // fewer than the vertices there, so the statement of another stratum may read beyond its last plane.
     if (offset == std::array<int, 3>{0, 0, 0} && stratum == 0) return r;
@@ -227,19 +229,151 @@ ir::Ref guarded_read(ir::NodeBuilder& b, int field, unsigned stratum, std::array
 
 } // namespace
 
-StencilValue Stencil::read(int s, unsigned stratum, std::array<int, 3> offset, int component)
+StencilValue Stencil::read(int s, unsigned stratum, std::array<int, 3> offset, int component, Beyond beyond)
 {
     if (s < 0 || s >= num_inputs()) throw TypeError("Stencil: no input " + std::to_string(s));
-    return wrap(guarded_read(b_, b_.input(s), stratum, offset, component, "input " + std::to_string(s)));
+    return wrap(checked_read(b_, b_.input(s), stratum, offset, component, beyond, false, "input " + std::to_string(s)));
 }
 
-StencilValue Stencil::coefficient(int k, unsigned stratum, std::array<int, 3> offset, int component)
+StencilValue Stencil::coefficient(int k, unsigned stratum, std::array<int, 3> offset, int component, Beyond beyond)
 {
     const int f = coefficient_field(k);
-    return wrap(guarded_read(b_, f, stratum, offset, component, "coefficient " + std::to_string(k)));
+    return wrap(checked_read(b_, f, stratum, offset, component, beyond, false, "coefficient " + std::to_string(k)));
+}
+
+StencilValue Stencil::exterior(int s, unsigned stratum, std::array<int, 3> offset, int component)
+{
+    if (s < 0 || s >= num_inputs()) throw TypeError("Stencil: no input " + std::to_string(s));
+    return wrap(checked_read(b_, b_.input(s), stratum, offset, component, Beyond::Zero, true,
+                             "the exterior values of input " + std::to_string(s)));
+}
+
+StencilValue Stencil::has_exterior(int s)
+{
+    if (s < 0 || s >= num_inputs()) throw TypeError("Stencil: no input " + std::to_string(s));
+    return wrap(b_.program().exterior_flag(b_.input(s)));
 }
 
 StencilValue Stencil::constant(Scalar c) { return wrap(b_.program().constant(c)); }
+
+StencilValue Stencil::table(int axis, const std::vector<Scalar>& values, int shift)
+{
+    if (axis < 0 || axis >= dimension()) throw TypeError("Stencil: table: no axis " + std::to_string(axis));
+    const DM dm = b_.field(b_.output()).dm;
+    PetscInt N[3] = {1, 1, 1};
+    DMBoundaryType bt[3] = {DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE};
+    DECLIB_PETSC(DMStagGetGlobalSizes(dm, &N[0], &N[1], &N[2]));
+    DECLIB_PETSC(DMStagGetBoundaryTypes(dm, &bt[0], &bt[1], &bt[2]));
+    const bool periodic = bt[axis] == DM_BOUNDARY_PERIODIC;
+    const auto n = static_cast<std::size_t>(N[axis]);
+    if (values.size() != n && (periodic || values.size() != n + 1))
+        throw TypeError("Stencil: table: " + std::to_string(values.size()) + " entries for the " + std::to_string(n) +
+                        " elements along axis " + std::to_string(axis) + (periodic ? "" : " (or one more)"));
+    ir::Program& p = b_.program();
+    return wrap(p.table(p.add_table(axis, 1, periodic, values, "stencil table"), 0, shift));
+}
+
+std::vector<StencilValue> Stencil::combine(const std::vector<std::vector<Scalar>>& M,
+                                           const std::vector<StencilValue>& v)
+{
+    std::vector<ir::Ref> x;
+    for (const auto& a : v) {
+        check(a, "combine");
+        x.push_back(a.ref());
+    }
+    std::vector<Scalar> entries;
+    for (const auto& row : M) {
+        if (row.size() != v.size())
+            throw TypeError("Stencil: combine: a row of " + std::to_string(row.size()) + " coefficients for " +
+                            std::to_string(v.size()) + " values");
+        entries.insert(entries.end(), row.begin(), row.end());
+    }
+    std::vector<StencilValue> y;
+    if (M.empty()) return y;
+    if (v.empty()) {
+        for (std::size_t r = 0; r < M.size(); ++r) y.push_back(constant(0));
+        return y;
+    }
+    ir::Program& p = b_.program();
+    const int m = p.add_matrix(static_cast<int>(M.size()), static_cast<int>(v.size()), std::move(entries),
+                               "stencil combinations");
+    const ir::Ref pack = p.pack(x);
+    for (std::size_t r = 0; r < M.size(); ++r) y.push_back(wrap(p.dot(m, static_cast<int>(r), pack)));
+    return y;
+}
+
+namespace {
+
+// Whether the value of r reads natural boundary data (a read outside a guard that may lie beyond a wall) of
+// a field that `of` marks, or (exterior) its exterior values.
+bool reads_data_of(const ir::Program& p, const std::vector<ir::Ref>& roots, const std::function<bool(int)>& of,
+                   bool exterior)
+{
+    std::vector<char> seen(p.nodes().size(), 0);
+    std::vector<ir::Ref> stack(roots.begin(), roots.end());
+    while (!stack.empty()) {
+        const ir::Ref r = stack.back();
+        stack.pop_back();
+        if (r < 0 || seen[static_cast<std::size_t>(r)]) continue;
+        seen[static_cast<std::size_t>(r)] = 1;
+        const ir::Node& n = p.node(r);
+        if (n.op == ir::Op::Read) {
+            const ir::Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
+            const bool inside = a.stratum == 0 && a.offset == ir::Offset{0, 0, 0};
+            if (of(a.field) && a.exterior == exterior && (exterior || !inside)) return true;
+        }
+        if (n.op == ir::Op::Guard && !exterior) continue;
+        for (ir::Ref x : ir::operands(n))
+            if (x >= 0) stack.push_back(x);
+    }
+    return false;
+}
+
+} // namespace
+
+StencilValue Stencil::reduce(int op, const std::vector<Term>& terms)
+{
+    ir::Program& p = b_.program();
+    std::vector<ir::Statement> st;
+    std::vector<ir::Ref> roots;
+    for (const auto& [stratum, value] : terms) {
+        check(value, "a term of a reduction");
+        // A field on that stratum, for the box of its elements.
+        int box = -1;
+        const auto carries = [&](int f) { return stratum <= 7 && ((b_.field(f).strata >> stratum) & 1u); };
+        if (carries(b_.output())) box = b_.output();
+        for (int s = 0; s < num_inputs() && box < 0; ++s)
+            if (carries(b_.input(s))) box = b_.input(s);
+        for (int k = 0; k < num_coefficients() && box < 0; ++k)
+            if (carries(coefficient_field(k))) box = coefficient_field(k);
+        if (box < 0)
+            throw TypeError("Stencil: a reduction over stratum " + std::to_string(stratum) +
+                            ", on which no input, coefficient or range has values");
+        st.push_back(ir::Statement{box, stratum, 0, ir::Region{}, value.ref()});
+        roots.push_back(value.ref());
+    }
+    const auto any = [](int) { return true; };
+    if (reads_data_of(p, roots, any, false) || reads_data_of(p, roots, any, true))
+        throw TypeError("Stencil: a reduction of natural boundary data or exterior values");
+    if (st.empty()) return constant(0);
+    const ir::Ref r = p.reduced_scalar();
+    ir::Reduction red;
+    red.op = static_cast<ir::Reduce>(op);
+    red.scalar = p.node(r).index;
+    red.terms = std::move(st);
+    b_.reduce(std::move(red));
+    return wrap(r);
+}
+
+StencilValue Stencil::grid_sum(const std::vector<Term>& terms) { return reduce(static_cast<int>(ir::Reduce::Sum), terms); }
+StencilValue Stencil::grid_max(const std::vector<Term>& terms)
+{
+    return reduce(static_cast<int>(ir::Reduce::Max), terms);
+}
+StencilValue Stencil::grid_min(const std::vector<Term>& terms)
+{
+    return reduce(static_cast<int>(ir::Reduce::Min), terms);
+}
 
 std::vector<StencilValue> Stencil::call(const std::shared_ptr<const PointFunction>& f,
                                         const std::vector<StencilValue>& args)
@@ -308,6 +442,10 @@ public:
     bool depends_on(int s) const noexcept override { return op_->depends_on(s); }
     bool has_exact_derivative(int s) const noexcept override { return op_->has_exact_derivative(s); }
     bool has_piecewise_derivative(int s) const noexcept override { return op_->has_piecewise_derivative(s); }
+    bool has_approximate_derivative(int s) const noexcept override { return op_->has_approximate_derivative(s); }
+    bool has_dense_derivative(int s) const noexcept override { return op_->has_dense_derivative(s); }
+    bool reads_data(int s) const noexcept override { return op_->reads_data(s); }
+    bool has_data_derivative(int s) const noexcept override { return op_->has_data_derivative(s); }
     OpPtr derivative(int s, const std::vector<const Form*>& x) const override { return op_->derivative(s, x); }
     OpPtr piecewise_derivative(int s, const std::vector<const Form*>& x) const override
     {
@@ -442,8 +580,9 @@ Degree function_of(std::initializer_list<Degree> ds)
 // fields of the other inputs.
 class DegreeOf {
 public:
-    DegreeOf(const ir::Program& p, std::function<bool(int)> var, std::function<bool(int)> other)
-        : p_(p), var_(std::move(var)), other_(std::move(other))
+    DegreeOf(const ir::Program& p, const std::vector<ir::Reduction>& reductions, std::function<bool(int)> var,
+             std::function<bool(int)> other)
+        : p_(p), reductions_(reductions), var_(std::move(var)), other_(std::move(other))
     {
     }
 
@@ -454,7 +593,18 @@ public:
         Degree d;
         switch (n.op) {
         case ir::Op::Constant: d.k = n.value != Scalar(0); break;
-        case ir::Op::Scalar:
+        case ir::Op::Scalar: {
+            d.k = true;
+            for (const auto& red : reductions_) {
+                if (red.scalar != n.index) continue;
+                d = {};
+                for (const auto& t : red.terms) {
+                    const Degree e = (*this)(t.value);
+                    d = join(d, red.op == ir::Reduce::Sum ? e : function_of({e}));
+                }
+            }
+            break;
+        }
         case ir::Op::Table: d.k = true; break;
         case ir::Op::Read: {
             const ir::Access& a = p_.accesses()[static_cast<std::size_t>(n.index)];
@@ -517,9 +667,35 @@ private:
     }
 
     const ir::Program& p_;
+    const std::vector<ir::Reduction>& reductions_;
     std::function<bool(int)> var_, other_;
     std::unordered_map<ir::Ref, Degree> memo_;
 };
+
+// The roots, then the terms of the reductions whose values they use, directly or through other reductions.
+std::vector<ir::Ref> with_reduction_terms(const ir::Program& p, const std::vector<ir::Reduction>& reductions,
+                                          std::vector<ir::Ref> roots)
+{
+    std::vector<char> seen(p.nodes().size(), 0);
+    std::vector<ir::Ref> stack = roots;
+    while (!stack.empty()) {
+        const ir::Ref r = stack.back();
+        stack.pop_back();
+        if (r < 0 || seen[static_cast<std::size_t>(r)]) continue;
+        seen[static_cast<std::size_t>(r)] = 1;
+        const ir::Node& n = p.node(r);
+        if (n.op == ir::Op::Scalar)
+            for (const auto& red : reductions)
+                if (red.scalar == n.index)
+                    for (const auto& t : red.terms) {
+                        roots.push_back(t.value);
+                        stack.push_back(t.value);
+                    }
+        for (ir::Ref x : ir::operands(n))
+            if (x >= 0) stack.push_back(x);
+    }
+    return roots;
+}
 
 // Whether the value of r is piecewise (a select condition, abs, sign, step,
 // min or max) in the fields whose reads dep(x) marks.
@@ -558,6 +734,8 @@ bool piecewise_in(const ir::Program& p, const std::vector<ir::Ref>& roots, const
     return false;
 }
 
+} // namespace
+
 // The derivative of the operator in input s at x, with its transpose: the
 // tangent and adjoint graphs of the operator's statements.
 class StencilDerivative final : public LinearOperator {
@@ -577,10 +755,14 @@ public:
     }
     void apply_transpose(const Form& w, Form& z) const override
     {
+        if (!op_->reads_data(s_)) z.clear_data();
         std::vector<const Form*> a = x_;
         a.push_back(&w);
         op_->graphs().run(Adjoint, s_, -1, name(), a, z);
     }
+    bool reads_boundary_data() const noexcept override { return op_->natural_[static_cast<std::size_t>(s_)]; }
+    bool reads_exterior_values() const noexcept override { return op_->exterior_[static_cast<std::size_t>(s_)]; }
+    bool has_data_transpose() const noexcept override { return true; }
     Mat assemble(MatType type) const override { return assembled(type, false); }
     Mat assemble_transpose(MatType type) const override { return assembled(type, true); }
     PetscObjectState cache_key() const override
@@ -614,8 +796,6 @@ private:
     std::vector<const Form*> x_;
     SpacePtr domain_, range_;
 };
-
-} // namespace
 
 // ---------------------------------------------------------------- the operator
 
@@ -671,6 +851,10 @@ void StencilOperator::analyze(ComposedOptions options)
     depends_.assign(static_cast<std::size_t>(k), 1);
     linear_.assign(static_cast<std::size_t>(k), 0);
     exact_.assign(static_cast<std::size_t>(k), 1);
+    extremum_.assign(static_cast<std::size_t>(k), 0);
+    dense_.assign(static_cast<std::size_t>(k), 0);
+    natural_.assign(static_cast<std::size_t>(k), 0);
+    exterior_.assign(static_cast<std::size_t>(k), 0);
     // The statements, once, on a graph of the operator built for the analysis (the graphs read its structure
     // when they are built).
     const ComposedPtr G0 = ComposedOperator::create((*g->node)(g->args), g->args, name_, options);
@@ -688,6 +872,9 @@ void StencilOperator::analyze(ComposedOptions options)
     }
     std::vector<ir::Ref> roots;
     for (const auto& st : step->statements) roots.push_back(st.value);
+    const std::vector<ir::Reduction>& reductions = step->reductions;
+    const std::vector<ir::Ref> values = with_reduction_terms(p, reductions, roots);
+    const std::vector<ir::Ref> terms(values.begin() + static_cast<std::ptrdiff_t>(roots.size()), values.end());
     // Linear in the marked inputs: no nonlinear part and no part independent of every input (the parts that
     // depend on the other inputs only are allowed, as for a sum of the inputs).
     auto linear_statements = [&](DegreeOf& deg, bool affine) {
@@ -700,14 +887,25 @@ void StencilOperator::analyze(ComposedOptions options)
     auto is_input = [&](int f) { return std::find(field_of.begin(), field_of.end(), f) != field_of.end(); };
     for (int s = 0; s < k; ++s) {
         const int fs = field_of[static_cast<std::size_t>(s)];
-        DegreeOf deg(p, [fs](int f) { return f == fs; }, [&, fs](int f) { return f != fs && is_input(f); });
+        DegreeOf deg(p, reductions, [fs](int f) { return f == fs; }, [&, fs](int f) { return f != fs && is_input(f); });
         bool dep = false;
         for (ir::Ref r : roots) dep = dep || deg(r).depends();
         depends_[static_cast<std::size_t>(s)] = dep;
         linear_[static_cast<std::size_t>(s)] = linear_statements(deg, false);
-        exact_[static_cast<std::size_t>(s)] = !piecewise_in(p, roots, [&](ir::Ref r) { return deg(r).depends(); });
+        for (ir::Ref r : terms) dense_[static_cast<std::size_t>(s)] = dense_[static_cast<std::size_t>(s)] || deg(r).depends();
+        for (const auto& red : reductions)
+            if (red.op != ir::Reduce::Sum)
+                for (const auto& t : red.terms)
+                    if (std::find(terms.begin(), terms.end(), t.value) != terms.end() && deg(t.value).depends())
+                        extremum_[static_cast<std::size_t>(s)] = 1;
+        exact_[static_cast<std::size_t>(s)] =
+            !extremum_[static_cast<std::size_t>(s)] &&
+            !piecewise_in(p, values, [&](ir::Ref r) { return deg(r).depends(); });
+        const auto of = [fs](int f) { return f == fs; };
+        natural_[static_cast<std::size_t>(s)] = reads_data_of(p, roots, of, false);
+        exterior_[static_cast<std::size_t>(s)] = reads_data_of(p, roots, of, true);
     }
-    DegreeOf joint(p, is_input, [](int) { return false; });
+    DegreeOf joint(p, reductions, is_input, [](int) { return false; });
     linear_all_ = linear_statements(joint, false);
     affine_all_ = linear_statements(joint, true);
     g->G = ComposedOperator::create((*g->node)(g->args), g->args, name_, std::move(options));
@@ -750,6 +948,20 @@ bool StencilOperator::has_exact_derivative(int s) const noexcept
 }
 bool StencilOperator::has_piecewise_derivative(int s) const noexcept
 {
+    return s < 0 || s >= num_inputs() || !extremum_[static_cast<std::size_t>(s)];
+}
+bool StencilOperator::has_approximate_derivative(int s) const noexcept { return has_piecewise_derivative(s); }
+bool StencilOperator::has_dense_derivative(int s) const noexcept
+{
+    return s >= 0 && s < num_inputs() && dense_[static_cast<std::size_t>(s)];
+}
+bool StencilOperator::reads_data(int s) const noexcept
+{
+    return s >= 0 && s < num_inputs() &&
+           (natural_[static_cast<std::size_t>(s)] || exterior_[static_cast<std::size_t>(s)]);
+}
+bool StencilOperator::has_data_derivative(int s) const noexcept
+{
     (void)s;
     return true;
 }
@@ -760,6 +972,9 @@ OpPtr StencilOperator::derivative(int s, const std::vector<const Form*>& x) cons
     if (static_cast<int>(x.size()) != num_inputs())
         throw TypeError(name_ + ": derivative: expected " + std::to_string(num_inputs()) + " inputs, got " +
                         std::to_string(x.size()));
+    if (!has_piecewise_derivative(s))
+        throw TypeError(name_ + ": no derivative in input " + std::to_string(s) +
+                        ", which a maximum or minimum over the grid depends on");
     return std::make_shared<const StencilDerivative>(
         std::static_pointer_cast<const StencilOperator>(shared_from_this()), s, x);
 }
@@ -771,7 +986,8 @@ OpPtr StencilOperator::piecewise_derivative(int s, const std::vector<const Form*
 
 bool StencilOperator::has_second_derivative(int s, int t) const noexcept
 {
-    return s >= 0 && t >= 0 && s < num_inputs() && t < num_inputs();
+    return s >= 0 && t >= 0 && s < num_inputs() && t < num_inputs() && has_piecewise_derivative(s) &&
+           has_piecewise_derivative(t);
 }
 
 namespace {

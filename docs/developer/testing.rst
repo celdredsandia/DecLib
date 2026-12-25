@@ -123,7 +123,8 @@ cores, so entries running side by side would share them.
    operator here.
 ``test_topology.cpp``
    Cell counts with and without periodicity, strata order and ``DMStag``
-   locations, incidence matrices as transposes of :math:`d`.
+   locations, incidence matrices against :math:`d` on both complexes: its
+   matrix, its values and its transpose, which run its statements.
 ``test_forms.cpp``
    Vector operations, ghost refresh and ``commit_local``, ``FormView``
    indexing, the de Rham map of constants, boundary indices and the
@@ -647,8 +648,8 @@ cores, so entries running side by side would share them.
    time step of the bound: each value stays in the range of the vertex and
    its neighbours to round-off, on pencils and blocks, both complexes, in
    1D to 3D, periodic and with walls and inflow data (whose edges count in
-   the time step; on the dual complex the normal velocity keeps its sign
-   next to the walls), and on perturbed and terrain-following grids, where
+   the time step), with velocities that turn between an outflow wall and the
+   first vertex inside, and on perturbed and terrain-following grids, where
    the unlimited schemes leave it. ``SmoothExtrema``: the range widened at
    resolved extrema only, nothing clipped there (and something with
    ``Monotone``). Covariance under scaling and shifts, :math:`d L_X f = L_X
@@ -1300,10 +1301,18 @@ cores, so entries running side by side would share them.
    ``tests/kernel-cache`` in the build tree, so later runs and the 2- and
    4-rank runs load them. Composed operators compile by default; CTest sets
    ``PETSC_OPTIONS=-declib_kernels pernode`` for the C++ suites and pytest
-   so that only the graphs that ask for compiled evaluation compile (set
+   so that only the graphs that ask for compiled evaluation, and the single
+   operators that run by their statements, compile (set
    it too when running the suites by hand). Configure with
    ``-DDECLIB_TEST_KERNELS=compiled`` to run the suites with the default
-   instead, as the weekly CI run does (`Continuous integration`_). The
+   instead, as CI does (`Continuous integration`_). ``OwnStatements``
+   (``Kernels.OperatorsRunTheirOwnStatements``): d, the covariant d, the
+   diagonal and the fourth-order star by their generated kernels, by the
+   host evaluator (a compiler that fails) and by their matrix, with the
+   transposes and natural data; an operator without statements throws.
+   ``Kernels.ProductsRunTheirOwnStatements``: the same for the three cup
+   products in 1D and 2D with walls, with the transposes in both arguments
+   and the matrices. The
    examples run with the default.
 ``test_stencil_operator.cpp``
    ``StencilOperator``: d written as statements against
@@ -1330,6 +1339,14 @@ cores, so entries running side by side would share them.
    one point throws its message on every rank; a function of positive
    arguments is not called beyond a wall when its values are recomputed,
    buffered or stored in a graph (values, Jacobian, transpose);
+   d on the dual complex written with reads of the natural boundary data
+   against ``ExteriorDerivative`` (action and transpose with data, matrix)
+   and the data contract of a nonlinear operator of the same reads;
+   exterior values beyond walls; a table along an axis and linear
+   combinations against values written out by hand; sums over the grid (a
+   deviation scaled by the standard deviation, a sum of a value that holds
+   another sum) with the contract of the first two derivatives, and extrema,
+   which have none;
    three outputs that use one call make it once per point (counted), also
    where each is read at two points, which ends its group;
    ``where_defined()`` keeps the derivatives exact and gives NaN outside the
@@ -1375,6 +1392,17 @@ cores, so entries running side by side would share them.
    walls; inflow data; smooth data get the operator of the scheme, unlimited; the graph
    written out with ``LimitedFlux``; the contract of the Jacobians, a Taylor test, the
    derivative in the vector field and its pairing adjoint, all inputs of the graph; refusals.
+``test_wall_flux.cpp``
+   Densities on dual cells cut by walls, in 1D-3D, uniform and irregular layouts, open and
+   closed walls: ``WallFlux`` closes the cells as the unlimited ``LieDerivative`` does;
+   ``RatioLimitedFlux`` without walls against the extrusion with a ``MixingRatio``, for every
+   rule of bounds and every neighbourhood; Euler steps with random fluxes that leave and enter keep the
+   ratios to a mass and to the moving volume in the range of the cell, its neighbours and the
+   exterior values, with the interval limiter and with the time step, as graphs and through
+   ``LieDerivative``; densities that jump, entering and leaving through walls in runs of SSP Runge-Kutta
+   steps; uniform ratios stay uniform; the contract of the Jacobians and Taylor tests
+   in the density with its exterior values, the vector field, the carrier and the time step; the
+   derivatives of the 0-forms whose traces on outflow walls are limited.
 ``test_graph_derivatives.cpp``
    Derivative graphs: the composed operators of ``tangent`` and ``adjoint``
    against ``apply_jacobian`` and ``apply_jacobian_transpose`` for every node
@@ -1642,6 +1670,14 @@ cores, so entries running side by side would share them.
    converge at the expected rates (second order in :math:`L^2` and max norms
    on the primal complex, :math:`3/2` and 1 for the half cells of the dual
    complex), with and without materials.
+``test_natural_load.cpp``
+   ``natural_load`` for eight stars: wall integrals of constant forms, exact on
+   uniform grids, and the area of a domain with curved walls by Stokes' theorem;
+   :math:`(d^T M_{j+1} d + M_j) u = M_j f + \text{load}` for every degree with
+   natural data on all or half of the faces, in 1D and 2D on uniform, stretched,
+   wavy and curved grids and in 3D up to order 4, with the rates of the largest
+   error (first order for 1-forms with the second-order stars in 3D, next to the
+   edges of the box); the sum over the faces, twisted forms and refused arguments.
 ``test_sbp_star.cpp``
    The boundary star, natural data, dual reduction and accuracy of the
    ``Sbp`` variant: boundary :math:`\star\star = \pm 1`, symmetry and
@@ -1702,7 +1738,9 @@ cores, so entries running side by side would share them.
    :math:`[0, G; -G, 0]` with the residual of the complex eigenvector; the
    mixed pencil of 2-forms in 2D (essential flux and periodic) against the
    exact spectrum and the primal pencil, with the flux part of the mixed
-   eigenvectors; a target inside the spectrum; and the errors (non-square
+   eigenvectors; a target inside the spectrum; a symmetric matrix with entries at
+   round-off size on one side of the diagonal only passes the symmetry check, a
+   row scaled by :math:`1 + 10^{-6}` does not; and the errors (non-square
    :math:`A`, :math:`B` on other spaces or all null, more pairs than values).
    Nonlinear problems and solvers: Newton for :math:`-\Delta u + u^3 = f`
    with essential conditions converges quadratically (residual history) in
@@ -1847,8 +1885,9 @@ cores, so entries running side by side would share them.
    circulation with ``straight_on_primal`` walls is exact under the
    boundary-data rule (constant data per wall loop) and the loop mean, and
    not under the plain coefficients; centred and APVM edge values are exact
-   for linear data and a uniform flow, WENO3 / WENO5 edge values converge
-   at order 2 / 5 (max norm) with either upwinding, the smooth upwinding has
+   for linear data and a uniform flow, centred ones of order 4 and 6 have
+   these rates on a periodic grid, stay linear and antisymmetric with walls,
+   WENO3 / WENO5 edge values converge at order 2 / 5 (max norm) with either upwinding, the smooth upwinding has
    its weights (cosine of the flow direction, whatever the scale of the
    velocity) and does not react to round-off across the flow, fix_left, fix_right and linearization agree
    with the action (also after the fixed form changes), the velocity
@@ -2039,10 +2078,11 @@ cores, so entries running side by side would share them.
    ``declib_package_kernels`` runs ``package/kernels/run_kernels.cmake``:
    it builds ``package/kernels`` against the build tree, runs it with a
    compiler that always fails and ``DECLIB_KERNEL_COLLECT`` (the operator
-   evaluates node by node and collects its kernels), adds the collected
-   source with ``declib_add_kernels()``, builds again and runs with the
-   failing compiler and an empty cache: the kernels must come linked and
-   agree with node-by-node evaluation. Run them alone with
+   evaluates node by node and collects its kernels, and so do d and the
+   star, which run statements of their own), adds the collected
+   sources with ``declib_add_kernels()``, builds again and runs with the
+   failing compiler and an empty cache: the kernels must come linked, with
+   nothing compiled, and agree with node-by-node evaluation. Run them alone with
    ``ctest -L package``.
 
 Python tests
@@ -2284,14 +2324,16 @@ the decorator ``stencil_operator`` from Python: d as a stencil against
 ``ExteriorDerivative`` (host and compiled), a nonlinear operator with a
 coefficient (derivatives against the contract, adjoint and second
 derivatives in a graph, the node's second derivatives against their
-transposes), selects and piecewise inputs, ``where_defined``, refusals, and
-an exception of the definition passed through.
+transposes), selects and piecewise inputs, ``where_defined``, natural
+boundary data, exterior values, tables, combinations and sums over the grid
+against known values, refusals, and an exception of the definition passed through.
 
 ``python/tests/test_limiters.py`` checks ``FluxLimiter``, ``LimitedFlux``,
 ``FaceValue`` and ``NeighbourExtremum`` from Python: a limited step within the
 values of its neighbours, face values, factors and limited fluxes as functions
 and as nodes of graphs, a tracer limited with its mass flux, the Lie derivative with a
-flux limiter, the derivative in the time step, refusals.
+flux limiter, the derivative in the time step, ``RatioLimitedFlux`` against the interior product with a
+carrier, cells cut by open walls (``WallFlux``) with both limiters, refusals.
 
 ``python/tests/test_post.py`` covers :mod:`declib.post`. It writes files
 with the compiled extension and reads them back with h5py in 1D–3D, on both
@@ -2348,10 +2390,23 @@ The ``CI`` workflow builds PETSc with Kokkos (OpenMP backend), HDF5 and
 petsc4py, caches the installation, then builds DecLib++ with the bindings
 (``-DDECLIB_ENABLE_HDF5=ON``) and runs CTest. GPU backends are not tested in CI yet.
 
-The tests take about four runner-hours of CPU in all, so the workflow runs
-four jobs, each on its own runner: job ``k`` builds DecLib++ and runs every
-fourth CTest entry from entry ``k`` (``ctest -j 4 -I k,,4``; the runners have
-four cores). A test whose fixture another test requires also runs in that
+The test suites run with compiled evaluation, the library's default
+(``-DDECLIB_TEST_KERNELS=compiled``), so every graph the tests build goes
+through the generated kernels and is checked against the tests' references.
+Eight jobs share them, each on its own runner: each builds DecLib++ and runs
+the 1-, 2- and 4-rank entries of the same suites (``tools/ctest-part.py``,
+``ctest -j 4``; the runners have four cores), and the 2- and 4-rank entries
+of a suite wait for its 1-rank entry (``DEPENDS``) and find the kernels it
+compiled in the build's kernel cache. The tests compile kernels with ``-O1``
+(``DECLIB_TEST_KERNEL_OPTIMIZATION``), a third of the time of the library's
+``-O3``, and run what has a source of more than 12 MB without a kernel
+(``DECLIB_TEST_KERNEL_SOURCE``, the PETSc option
+``-declib_kernels_max_source``): a few derivatives of limited reconstructions
+in 3D, each minutes of compiling. With the kernels of the last run
+restored the tests take about 100 minutes in all; with none, several times that. That
+happens in the first run after a change to what every kernel contains
+(``src/ir/emit.cpp``, the compiler).
+A test whose fixture another test requires also runs in that
 test's job. Each job caches its
 ``build/Testing/Temporary/CTestCostData.txt`` between runs so that CTest
 starts the slowest entries first. Each job also caches the generated kernels
@@ -2361,9 +2416,9 @@ the tests compiled (``build/tests/kernel-cache`` and
 way): it restores the last run's (its branch's, else ``main``'s), marks them
 unused (``tools/prune-kernel-cache.sh mark``), and after the tests, also after
 a failure or a timeout, drops the ones no test loaded (``prune``: loading a
-kernel moves its access time) and saves the rest. The cache key holds the
-kernel mode, the part, and a digest of the Kokkos configuration and the
-compiler version, and a kernel's file name hashes its source with the
+kernel moves its access time), strips the new ones, and saves them when the
+run compiled any. The cache key holds the
+kernel mode, the part, and a digest of the compiler version, and a kernel's file name hashes its source with the
 compiler, flags and libraries, so a restored kernel is the one the tests
 would build. The default kernel flags name no CPU, so kernels built on one
 runner run on any other; flags with ``native`` add the host's instruction set
@@ -2376,19 +2431,10 @@ pytest suite). After CTest, the ``Test summaries`` step runs
 passed, skipped or failed, with the names of skipped tests and pytest's skip
 reasons (``-rs``). Run it locally after ``ctest`` the same way.
 
-The usual run evaluates composed operators node by node in the test suites
-(``DECLIB_TEST_KERNELS=pernode``), so only the tests that ask for compiled
-evaluation compile. The ``CI (compiled kernels)`` workflow
-(``.github/workflows/compiled-kernels.yml``) runs the whole suite on ``main``
-every Sunday with ``-DDECLIB_TEST_KERNELS=compiled``, so every graph the
-tests build goes through the generated kernels and is checked against the
-tests' references. It calls the ``CI`` workflow with ``kernels: compiled``
-and ``parts: 32`` (the kernel cache starts cold, so it uses 32 jobs: with
-eight and with sixteen, some of them ran past the job's 350 minutes) and
-keeps its CTest timings apart. Its jobs are not every 32nd entry: each job
-runs the 1-, 2- and 4-rank entries of the same suites
-(``tools/ctest-part.py``), and with ``-DDECLIB_TEST_KERNELS=compiled`` the
-2- and 4-rank entries of a suite wait for its 1-rank entry (``DEPENDS``) and
-find the kernels it compiled in the build's kernel cache (a suite that
-compiles for minutes on one rank then takes seconds on two and four). It also runs on pull requests that change
-either workflow, and can be started by hand (``workflow_dispatch``).
+The ``CI (weekly)`` workflow (``.github/workflows/weekly.yml``) runs the
+suites on ``main`` every Sunday in the two ways the usual run does not. Its
+``cold`` jobs start with an empty kernel cache, so every kernel is generated
+and compiled again, with the library's own ``-O3`` (``parts: 32``). Its ``pernode`` jobs configure with
+``-DDECLIB_TEST_KERNELS=pernode``: composed operators run node by node, one
+kernel per operator. Both call the ``CI`` workflow and keep their CTest
+timings apart; both can be started by hand (``workflow_dispatch``).

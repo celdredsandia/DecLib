@@ -241,6 +241,14 @@ struct PyLimitedFlux {
     std::shared_ptr<const LimitedFlux> p;
 };
 
+struct PyRatioLimitedFlux {
+    std::shared_ptr<const RatioLimitedFlux> p;
+};
+
+struct PyWallFlux {
+    std::shared_ptr<const WallFlux> p;
+};
+
 struct PyLie {
     std::shared_ptr<const LieDerivative> p;
     std::shared_ptr<Form> X;
@@ -873,6 +881,20 @@ private:
     SpacePtr range_;
     bool custom_second_;
 };
+
+std::vector<PyExpr> expressions(const std::vector<Expr>& es)
+{
+    std::vector<PyExpr> out;
+    for (const Expr& e : es) out.push_back(PyExpr{e});
+    return out;
+}
+
+FluxCarrier flux_carrier(const std::optional<PyExpr>& flux, const std::optional<PyExpr>& density)
+{
+    return {flux ? flux->e : Expr(), density ? density->e : Expr()};
+}
+
+std::pair<PyExpr, PyExpr> fluxes_tuple(const LimitedFluxes& f) { return {PyExpr{f.flux}, PyExpr{f.walls}}; }
 
 RatioBounds ratio_bounds(const std::string& bounds)
 {
@@ -1720,6 +1742,16 @@ PYBIND11_MODULE(_core, m)
                                Quadrature{order}))};
         },
         py::arg("space"), py::arg("omega"), py::arg("kind"), py::arg("scheme"), py::arg("order") = 4);
+    m.def(
+        "natural_load",
+        [](const PySpace& s, const BoundaryRegion& r, py::object omega, const std::string& kind, const py::dict& sch,
+           int order) {
+            return PyForm{std::make_shared<Form>(natural_load(s.p, r, form_function(std::move(omega)),
+                                                              field_kind_or_components(kind), hodge_options(sch),
+                                                              Quadrature{order}))};
+        },
+        py::arg("space"), py::arg("region"), py::arg("omega"), py::arg("kind"), py::arg("scheme"),
+        py::arg("order") = 4);
     m.def("hodge_star_mass", [](const PyOp& s) {
         const auto h = std::dynamic_pointer_cast<const HodgeStar>(s.p);
         if (!h) throw py::type_error("hodge_star_mass: not a HodgeStar");
@@ -1896,9 +1928,22 @@ PYBIND11_MODULE(_core, m)
         .def("coefficient_strata", &Stencil::coefficient_strata)
         .def("components", &Stencil::components)
         .def("range_components", &Stencil::range_components)
-        .def("read", &Stencil::read)
-        .def("coefficient", &Stencil::coefficient)
+        .def("read",
+             [](Stencil& s, int i, unsigned stratum, std::array<int, 3> offset, int component, bool natural) {
+                 return s.read(i, stratum, offset, component, natural ? Beyond::NaturalData : Beyond::Zero);
+             })
+        .def("coefficient",
+             [](Stencil& s, int k, unsigned stratum, std::array<int, 3> offset, int component, bool natural) {
+                 return s.coefficient(k, stratum, offset, component, natural ? Beyond::NaturalData : Beyond::Zero);
+             })
+        .def("exterior", &Stencil::exterior)
+        .def("has_exterior", &Stencil::has_exterior)
         .def("constant", &Stencil::constant)
+        .def("table", &Stencil::table)
+        .def("combine", &Stencil::combine)
+        .def("grid_sum", &Stencil::grid_sum)
+        .def("grid_max", &Stencil::grid_max)
+        .def("grid_min", &Stencil::grid_min)
         .def("assign", &Stencil::assign);
     m.def("stencil_operator", [](const std::vector<PySpace>& inputs, const PySpace& range, py::function definition,
                                  const std::string& name, const std::vector<PyForm>& coefficients,
@@ -1956,6 +2001,8 @@ PYBIND11_MODULE(_core, m)
         .def("is_affine", [](const PyStencilOp& S) { return S.p->is_affine(); })
         .def("depends_on", [](const PyStencilOp& S, int s) { return S.p->depends_on(s); })
         .def("has_exact_derivative", [](const PyStencilOp& S, int s) { return S.p->has_exact_derivative(s); })
+        .def("has_dense_derivative", [](const PyStencilOp& S, int s) { return S.p->has_dense_derivative(s); })
+        .def("reads_data", [](const PyStencilOp& S, int s) { return S.p->reads_data(s); })
         .def("evaluation", [](const PyStencilOp& S) {
             return std::string(S.p->evaluation() == Evaluation::Compiled ? "compiled" : "pernode");
         })
@@ -2023,6 +2070,55 @@ PYBIND11_MODULE(_core, m)
                          const std::optional<PyForm>& flux, const std::optional<PyForm>& carrier, PyForm& theta) {
             if (flux) L.p->blend(*alpha.p, *low.p, *high.p, dt, *flux->p, carrier ? carrier->p.get() : nullptr, *theta.p);
             else L.p->blend(*alpha.p, *low.p, *high.p, dt, *theta.p);
+        })
+        .def("node_walls", [](const PyLimitedFlux& L, const PyExpr& alpha, const PyExpr& low, const PyExpr& high,
+                              const PyScalarExpr& dt, const std::optional<PyExpr>& flux, const std::optional<PyExpr>& carrier,
+                              const WallFluxes& walls) {
+            return fluxes_tuple((*L.p)(alpha.e, low.e, high.e, dt.s, flux_carrier(flux, carrier), walls));
+        })
+        .def("blend_node_walls", [](const PyLimitedFlux& L, const PyExpr& alpha, const PyExpr& low, const PyExpr& high,
+                                    const PyScalarExpr& dt, const std::optional<PyExpr>& flux,
+                                    const std::optional<PyExpr>& carrier, const WallFluxes& walls) {
+            return fluxes_tuple(L.p->blend(alpha.e, low.e, high.e, dt.s, flux_carrier(flux, carrier), walls));
+        });
+    py::class_<PyRatioLimitedFlux>(m, "RatioLimitedFlux")
+        .def(py::init([](const PySpace& density, const std::string& bounds, const std::string& near, double band,
+                         double relaxation, double lower, double upper) {
+            RatioLimitedFluxOptions o;
+            o.bounds = ratio_bounds(bounds);
+            o.neighbourhood = ratio_neighbourhood(near);
+            o.band = band;
+            o.relaxation = relaxation;
+            o.lower = lower;
+            o.upper = upper;
+            return PyRatioLimitedFlux{RatioLimitedFlux::create(density.p, o)};
+        }))
+        .def("node", [](const PyRatioLimitedFlux& L, const PyExpr& alpha, const PyExpr& high,
+                        const std::optional<PyExpr>& flux, const std::optional<PyExpr>& carrier) {
+            return PyExpr{(*L.p)(alpha.e, high.e, flux_carrier(flux, carrier))};
+        })
+        .def("node_walls", [](const PyRatioLimitedFlux& L, const PyExpr& alpha, const PyExpr& high,
+                              const std::optional<PyExpr>& flux, const std::optional<PyExpr>& carrier, const WallFluxes& walls) {
+            return fluxes_tuple((*L.p)(alpha.e, high.e, flux_carrier(flux, carrier), walls));
+        });
+    py::class_<WallFluxes>(m, "WallFluxes")
+        .def("axes", [](const WallFluxes& w) { return w.axes; })
+        .def("high", [](const WallFluxes& w) { return expressions(w.high); })
+        .def("carrier", [](const WallFluxes& w) { return expressions(w.carrier); });
+    py::class_<PyWallFlux>(m, "WallFlux")
+        .def(py::init([](const PySpace& density, int outflow_points) {
+            return PyWallFlux{WallFlux::create(density.p, outflow_points)};
+        }))
+        .def("axes", [](const PyWallFlux& W) { return W.p->axes(); })
+        .def("node", [](const PyWallFlux& W, const PyExpr& X, const PyExpr& alpha, const PyExpr& t) {
+            return expressions((*W.p)(X.e, alpha.e, t.e));
+        })
+        .def("volume", [](const PyWallFlux& W, const PyExpr& X, const PyExpr& alpha) {
+            return expressions(W.p->volume(X.e, alpha.e));
+        })
+        .def("fluxes", [](const PyWallFlux& W, const PyExpr& X, const PyExpr& alpha, const PyExpr& t,
+                          const std::optional<PyExpr>& carrier, const std::optional<PyExpr>& flux) {
+            return carrier ? W.p->fluxes(X.e, alpha.e, t.e, carrier->e, flux->e) : W.p->fluxes(X.e, alpha.e, t.e);
         });
     m.def("apply_essential", [](const PySpace& s, const py::object& A, PyForm& x, PyForm& b) {
         apply_essential(*s.p, as_mat(A), *x.p, *b.p);
@@ -2226,8 +2322,10 @@ PYBIND11_MODULE(_core, m)
         "TriskQ",
         [trisk_weights](const PySpace& s, const std::string& scheme, const std::string& rule, const std::string& edge,
                         const std::string& w, const PyForm* velocity, const PyOp* star, Real apvm_c, int weno_order,
-                        Real weno_epsilon, const std::vector<BoundaryRegion>& open, const std::string& upwind) {
+                        Real weno_epsilon, const std::vector<BoundaryRegion>& open, const std::string& upwind,
+                        int centered_order) {
             TriskQOptions o;
+            o.centered_order = centered_order;
             if (scheme == "energy-conserving")
                 o.scheme = QScheme::EnergyConserving;
             else if (scheme == "accurate")
@@ -2268,7 +2366,7 @@ PYBIND11_MODULE(_core, m)
         py::arg("space"), py::arg("scheme"), py::arg("wall_rule"), py::arg("edge"), py::arg("weights"),
         py::arg("velocity") = nullptr, py::arg("star") = nullptr, py::arg("apvm_c") = 0.5, py::arg("weno_order") = 5,
         py::arg("weno_epsilon") = 1e-6, py::arg("open") = std::vector<BoundaryRegion>{},
-        py::arg("weno_upwind") = "sign");
+        py::arg("weno_upwind") = "sign", py::arg("centered_order") = 2);
     auto as_trisk_q = [](const PyBilinear& B) -> const TriskQ& {
         const auto* q = dynamic_cast<const TriskQ*>(B.p.get());
         if (!q) throw TypeError(B.p->name() + " is not a TriskQ");

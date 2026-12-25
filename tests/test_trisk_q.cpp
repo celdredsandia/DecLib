@@ -344,6 +344,73 @@ TEST(TriskQ, WenoEdgeValuesConverge)
         }
 }
 
+TEST(TriskQ, CenteredEdgeValuesOfHigherOrder)
+{
+    // Orders 4 and 6 on cell means of f(y): the rates on a periodic grid.
+    for (int order : {4, 6}) {
+        std::vector<Real> err;
+        for (PetscInt N : {16, 32, 64}) {
+            const auto M = test::make_box_manifold(2, {N, N, 1}, {1, 1, 1}, {true, true, true},
+                                                   GridMapping::straight_on_primal(), order / 2);
+            const auto S1 = M->space(1, Orientation::Straight), S2 = M->space(2, Orientation::Straight);
+            const Real h = 1.0 / static_cast<Real>(N);
+            const auto f = [](Real y) { return std::sin(2 * M_PI * y); };
+            const Form means = S2->from_function([&](auto x, auto v) { v[0] = f(x[1]); }, Quadrature{10});
+            Form q = M->space(0, Orientation::Twisted)->zeros();
+            VecCopy(means.global_vec(), q.global_vec());
+            q.scale(1 / (h * h));
+            TriskQOptions o;
+            o.centered_order = order;
+            Form qe = S1->zeros();
+            TriskQ::create(M->space(1, Orientation::Twisted), o)->edge_values(q, qe);
+            // The x-edges hold f at the edge; the y-edges keep the cell means, which do not vary along x.
+            const Form exact = S1->from_vector_field([&](auto x, auto v) { v[0] = v[1] = f(x[1]) / h; }, FieldKind::OneForm,
+                                                     Quadrature{10});
+            err.push_back(test::diff_max(qe, exact));
+        }
+        for (std::size_t k = 1; k < err.size(); ++k) EXPECT_GT(std::log2(err[k - 1] / err[k]), order - 0.2) << order;
+    }
+    // With walls: antisymmetric, Q(1) = W and exact for linear data up to the walls, where the order drops.
+    for (const auto& m : mappings)
+        for (const auto& c : cases(m))
+            for (int order : {4, 6}) {
+                const std::string what = c.label + " " + std::to_string(order);
+                TriskQOptions o;
+                o.centered_order = order;
+                const auto T1 = c.M->space(1, Orientation::Twisted);
+                const auto Q = TriskQ::create(T1, o);
+                const Form q = random_pv(*c.M, [](auto, auto v) { v[0] = 0.7; });
+                const Form F = random_flux(*c.M, c.periodic), G = random_flux(*c.M, c.periodic);
+                EXPECT_NEAR(pair((*Q)(q, F), G), -pair((*Q)(q, G), F), 1e-12) << what;
+                Form one = Q->left()->zeros();
+                VecSet(one.global_vec(), 1.0);
+                set_boundary(one, [](auto, auto v) { v[0] = 1; });
+                EXPECT_LT(test::diff_max((*Q)(one, F), (*TriskW::create(T1))(F)), 1e-13) << what;
+                // Linear in q: fix_right and its transpose.
+                const OpPtr R = Q->fix_right(F);
+                EXPECT_LT(test::diff_max((*R)(q), (*Q)(q, F)), 1e-13) << what;
+                EXPECT_GT(test::diff_max((*Q)(q, F), (*TriskQ::create(T1))(q, F)), 1e-6) << what;
+            }
+    for (const auto& m : mappings) {
+        const auto M = test::make_box_manifold(2, {12, 12, 1}, {1, 1, 1}, {false, false, true}, m, 3);
+        const auto S1 = M->space(1, Orientation::Straight);
+        const Real h = 1.0 / 12;
+        const auto lin = [](auto x) { return 0.3 + 2 * x[0] - 1.5 * x[1]; };
+        const Form q = M->space(0, Orientation::Twisted)->from_function([&](auto x, auto v) { v[0] = lin(x); });
+        const Form exact = S1->from_vector_field([&](auto x, auto v) { v[0] = v[1] = lin(x) / h; }, FieldKind::OneForm,
+                                                 Quadrature{6});
+        TriskQOptions o;
+        o.centered_order = 6;
+        Form gap = S1->zeros();
+        TriskQ::create(M->space(1, Orientation::Twisted), o)->edge_values(q, gap);
+        gap.axpy(-1, exact);
+        IS is = primal_edges(*M)->boundary_indices(BoundaryRegion::all());
+        VecISSet(gap.global_vec(), is, 0.0);
+        ISDestroy(&is);
+        EXPECT_LT(gap.norm_max(), 1e-13) << test::mapping_name(m);
+    }
+}
+
 TEST(TriskQ, SmoothUpwindOfWeno)
 {
     // QWenoUpwind::Smooth in a uniform flow (a, b): the edge value is the
@@ -471,6 +538,11 @@ TEST(TriskQ, Validation)
     EXPECT_THROW((void)TriskQ::create(T1, o), TypeError); // stencil width 1
     o.weno_order = 4;
     EXPECT_THROW((void)TriskQ::create(T1, o), TypeError);
+    TriskQOptions c;
+    c.centered_order = 4;
+    EXPECT_THROW((void)TriskQ::create(T1, c), TypeError); // stencil width 1
+    c.centered_order = 3;
+    EXPECT_THROW((void)TriskQ::create(T1, c), TypeError);
     EXPECT_THROW((void)TriskQ::create(M->space(1, Orientation::Straight)), TypeError);
     EXPECT_THROW((void)TriskQ::create(M->space(0, Orientation::Twisted)), TypeError);
     const auto M3 = test::make_box_manifold(3, {4, 4, 4}, {1, 1, 1}, {true, true, true});

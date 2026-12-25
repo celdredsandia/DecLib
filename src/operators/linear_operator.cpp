@@ -22,6 +22,7 @@
 #include "ir/builder.hpp"
 #include "ir/derivative.hpp"
 #include "operators/frozen_extrusion.hpp"
+#include "operators/own_statements.hpp"
 
 // ---------------------------------------------------------------- shell
 // PETSc's error macros call PetscError unqualified; the callbacks live
@@ -699,7 +700,12 @@ public:
         {
             ir::NodeBuilder tb(b.program(), {b.input(0)}, b.output());
             if (A_->lower_transpose(tb)) {
-                for (const auto& t : tb.statements()) b.add(t);
+                for (const auto& t : tb.locals()) b.define_local(t);
+                const auto local = tb.local_values();
+                for (std::size_t i = 0; i < tb.statements().size(); ++i) {
+                    if (!local.empty() && local[i] >= 0) b.add(tb.statements()[i], local[i]);
+                    else b.add(tb.statements()[i]);
+                }
                 for (const auto& r : tb.reductions()) b.reduce(r);
                 b.set_data_write(tb.data_write());
                 return true;
@@ -1151,6 +1157,23 @@ void LinearOperator::check_args(const Form& x, const Form& y) const
         throw TypeError(name() + ": output is a " + to_string(y.type()) + ", expected a " +
                         to_string(range()->type()));
 }
+
+detail::OwnStatements& LinearOperator::own_statements() const
+{
+    if (!own_statements_) own_statements_ = std::make_shared<detail::OwnStatements>();
+    return *own_statements_;
+}
+
+void LinearOperator::apply_statements(const Form& x, Form& y) const { own_statements().run(*this, false, x, y); }
+
+void LinearOperator::apply_statements_transpose(const Form& y, Form& x) const
+{
+    // Statements without a data part leave that of the result as it is.
+    if (!reads_boundary_data()) x.clear_data();
+    own_statements().run(*this, true, y, x);
+}
+
+Mat LinearOperator::assemble_statements(MatType type) const { return own_statements().assemble(*this, type); }
 
 // ---------------------------------------------------------------- algebra
 

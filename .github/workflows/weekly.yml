@@ -1,0 +1,28 @@
+name: CI (weekly)
+
+# The usual CI runs the test suites with compiled evaluation and the kernels
+# it kept from the last run. Once a week this workflow runs them on main in the
+# two ways the usual CI does not: with an empty kernel cache, so every kernel
+# is generated and compiled again, and with composed operators evaluated node
+# by node (-declib_kernels pernode, one kernel per operator).
+on:
+  schedule:
+    - cron: "17 7 * * 0"   # Sundays 07:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cold:
+    uses: ./.github/workflows/ci.yml
+    with:
+      kernels: compiled
+      parts: 32
+      cold: true
+      optimization: "-O3"
+  pernode:
+    uses: ./.github/workflows/ci.yml
+    with:
+      kernels: pernode
+      parts: 4

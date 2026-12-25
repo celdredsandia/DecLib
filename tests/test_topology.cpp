@@ -51,22 +51,37 @@ TEST(Topology, StrataAreOrderedByDimensionThenMask)
     EXPECT_EQ(all[6].location, DMSTAG_LEFT); // yz-face
 }
 
+// The matrix, the values and the transpose of d against the incidence matrix of the topology, which is
+// assembled from the boundaries of the cells and not from the statements of d.
 TEST(Topology, IncidenceIsTransposeOfD)
 {
-    for (int n = 1; n <= 3; ++n) {
-        const auto M = test::make_manifold(n, 4, false);
-        for (int k = 1; k <= n; ++k) {
-            Mat B = M->topology().incidence(CellSet{Complex::Primal, k});
-            const auto d = ExteriorDerivative::create(M->space(k - 1, Orientation::Straight));
-            Mat D = d->assemble(MATAIJ);
-            Mat Dt;
-            MatTranspose(D, MAT_INITIAL_MATRIX, &Dt);
-            EXPECT_LT(test::mat_diff_norm(B, Dt), 1e-14) << "n=" << n << " k=" << k;
-            MatDestroy(&B);
-            MatDestroy(&D);
-            MatDestroy(&Dt);
+    for (int n = 1; n <= 3; ++n)
+        for (const bool periodic : {true, false}) {
+            const auto M = test::make_manifold(n, 4, periodic);
+            for (const auto o : {Orientation::Straight, Orientation::Twisted})
+                for (int k = 1; k <= n; ++k) {
+                    const std::string what = "n=" + std::to_string(n) + " k=" + std::to_string(k) +
+                                             (periodic ? " periodic" : " bounded") +
+                                             (o == Orientation::Straight ? " primal" : " dual");
+                    const auto d = ExteriorDerivative::create(M->space(k - 1, o));
+                    Mat B = M->topology().incidence(CellSet{d->domain()->cells().complex, k});
+                    Mat D = d->assemble(MATAIJ);
+                    Mat Dt;
+                    MatTranspose(D, MAT_INITIAL_MATRIX, &Dt);
+                    EXPECT_LT(test::mat_diff_norm(B, Dt), 1e-14) << what;
+                    const Form x = test::random_form(d->domain()), y = test::random_form(d->range());
+                    Form dx = d->range()->zeros(), dty = d->domain()->zeros();
+                    MatMultTranspose(B, x.global_vec(), dx.global_vec());
+                    MatMult(B, y.global_vec(), dty.global_vec());
+                    EXPECT_LT(test::diff_max((*d)(x), dx), 1e-14) << what;
+                    Form z = d->domain()->zeros();
+                    d->apply_transpose(y, z);
+                    EXPECT_LT(test::diff_max(z, dty), 1e-14) << what;
+                    MatDestroy(&B);
+                    MatDestroy(&D);
+                    MatDestroy(&Dt);
+                }
         }
-    }
 }
 
 TEST(Topology, RejectsBadOptions)

@@ -25,27 +25,6 @@ bool detail::has_data_cells(const FormSpace& V)
     return false;
 }
 
-namespace {
-
-// x = S^T y with the data part of a dual-hosted x on the extended dual cells.
-void stencil_transpose(const detail::StencilOp& S, bool data, const Form& y, Form& x,
-                       Mat cached)
-{
-    DECLIB_PETSC(MatMultTranspose(cached, y.global_vec(), x.global_vec()));
-    if (!data) {
-        x.clear_data();
-        return;
-    }
-
-    x.clear_exterior_values();
-    Vec xl = x.local_vec();
-    stag::detail::outside_scale(x.space().dm(), xl, 0);
-    S.transpose_outside(x.space().dm(), xl, y.space().dm(), y.local_vec());
-    detail::FormBoundaryWriter::mark_covector(x);
-}
-
-} // namespace
-
 ExteriorDerivative::ExteriorDerivative(SpacePtr domain) : domain_(std::move(domain))
 {
     detail::require_domain_space(*domain_, "ExteriorDerivative", "BoundaryExteriorDerivative");
@@ -76,12 +55,12 @@ const SpacePtr& ExteriorDerivative::range() const noexcept { return range_; }
 void ExteriorDerivative::apply(const Form& x, Form& y) const
 {
     check_args(x, y);
-    stencil_->apply(x, y);
+    apply_statements(x, y);
 }
 
 void ExteriorDerivative::apply_transpose(const Form& y, Form& x) const
 {
-    stencil_transpose(*stencil_, reads_data_, y, x, cached_matrix());
+    apply_statements_transpose(y, x);
 }
 
 OpPtr ExteriorDerivative::pairing_adjoint() const
@@ -95,7 +74,7 @@ OpPtr ExteriorDerivative::pairing_adjoint() const
 
 Mat ExteriorDerivative::assemble(MatType type) const
 {
-    return stencil_->assemble(domain_->dm(), range_->dm(), type);
+    return assemble_statements(type);
 }
 
 bool ExteriorDerivative::lower(ir::NodeBuilder& b) const { return ir::lower_stencil(b, *stencil_); }
@@ -138,12 +117,12 @@ const SpacePtr& CovariantExteriorDerivative::range() const noexcept { return ran
 void CovariantExteriorDerivative::apply(const Form& x, Form& y) const
 {
     check_args(x, y);
-    stencil_->apply(x, y);
+    apply_statements(x, y);
 }
 
 void CovariantExteriorDerivative::apply_transpose(const Form& y, Form& x) const
 {
-    stencil_transpose(*stencil_, reads_data_, y, x, cached_matrix());
+    apply_statements_transpose(y, x);
 }
 
 OpPtr CovariantExteriorDerivative::pairing_adjoint() const
@@ -159,7 +138,7 @@ bool CovariantExteriorDerivative::lower(ir::NodeBuilder& b) const { return ir::l
 
 Mat CovariantExteriorDerivative::assemble(MatType type) const
 {
-    return stencil_->assemble(domain_->dm(), range_->dm(), type);
+    return assemble_statements(type);
 }
 
 std::string CovariantExteriorDerivative::name() const

@@ -164,6 +164,34 @@ TEST(Inflow, ExteriorValuesAreTheDeRhamMapOutsideTheDomain)
     EXPECT_THROW(f.set_exterior_values(omega), TypeError);
 }
 
+TEST(Inflow, ExteriorDensitiesStayInTheRangeOfFormsThatJump)
+{
+    // A density of 0 and 1 that jumps between the wall and the nearest vertices, integrated with few points: the parts of
+    // the cut cells outside the domain hold values between 0 and their volumes.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& layout : layouts) {
+            const PetscInt N = 8;
+            const auto M = test::make_manifold(n, N, false, dual_for(Orientation::Twisted), 1, PETSC_COMM_WORLD, 2, layout);
+            const auto V = M->space(n, Orientation::Twisted);
+            Form volume = V->zeros(), f = V->zeros();
+            volume.set_exterior_values([](std::span<const Real>, std::span<Scalar> v) { v[0] = 1; });
+            for (int order : {1, 2, 4})
+                for (Real at : {-0.4, -0.1, 0.05, 0.2, 0.4}) {
+                    f.set_exterior_values([at, N](std::span<const Real> x, std::span<Scalar> v) {
+                        v[0] = 1;
+                        for (Real t : x) v[0] *= t * Real(N) < at || t * Real(N) > Real(N) + at ? 0 : 1;
+                    }, Quadrature{order});
+                    Form above = volume.copy();
+                    above.add_data(-1, f);
+                    for (const Form* e : {&f, &above}) {
+                        PetscReal least = 0;
+                        VecMin(e->exterior_vec(), nullptr, &least);
+                        EXPECT_GE(least, -1e-14 * std::pow(Real(N), -n)) << n << "D " << layout_name(layout) << order << " " << at;
+                    }
+                }
+        }
+}
+
 TEST(Inflow, InteriorProductReadsExteriorValues)
 {
     // i_X alpha on an open box against the de Rham map of the exact interior

@@ -139,6 +139,7 @@ try:
         layout_identity,
         lie_derivative,
         mass,
+        natural_load,
         reconstruct_proxy,
         riesz,
         star_reduction,
@@ -183,7 +184,18 @@ try:
     from declib.pointwise import PointwiseBinaryMap, PointwiseMap
     from declib import stencil
     from declib.stencil import Stencil, StencilOperator, StencilValue, stencil_operator
-    from declib.limiters import Extremum, FaceReconstruction, FaceValue, FluxLimiter, LimitedFlux, NeighbourExtremum
+    from declib.limiters import (
+        Extremum,
+        FaceReconstruction,
+        FaceValue,
+        FluxLimiter,
+        LimitedFlux,
+        LimitedFluxes,
+        NeighbourExtremum,
+        RatioLimitedFlux,
+        WallFlux,
+        WallFluxes,
+    )
     from declib.solvers import (
         AndersonOptions,
         EigenProblem,
@@ -227,7 +239,11 @@ __all__ = [
     "FaceValue",
     "FluxLimiter",
     "LimitedFlux",
+    "LimitedFluxes",
     "NeighbourExtremum",
+    "RatioLimitedFlux",
+    "WallFlux",
+    "WallFluxes",
     "BilinearOperator",
     "Boundary",
     "BoundaryExteriorDerivative",
@@ -397,6 +413,7 @@ __all__ = [
     "layout_identity",
     "lie_derivative",
     "mass",
+    "natural_load",
     "pointwise",
     "reconstruct_proxy",
     "schur_complement",

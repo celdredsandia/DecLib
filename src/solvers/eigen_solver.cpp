@@ -140,13 +140,19 @@ void add_diagonal(Mat M)
     DECLIB_PETSC(VecDestroy(&z));
 }
 
+// ||M - M^T|| <= 1e-10 ||M|| in the Frobenius norm. MatIsSymmetric would also
+// require equal nonzero patterns, which entries at round-off size stored on one
+// side of the diagonal only break.
 bool is_symmetric(Mat M)
 {
-    PetscReal norm;
-    DECLIB_PETSC(MatNorm(M, NORM_INFINITY, &norm));
-    PetscBool flg = PETSC_FALSE;
-    DECLIB_PETSC(MatIsSymmetric(M, 1e-10 * std::max<PetscReal>(norm, 1e-300), &flg));
-    return flg == PETSC_TRUE;
+    PetscReal norm, difference;
+    DECLIB_PETSC(MatNorm(M, NORM_FROBENIUS, &norm));
+    Mat T;
+    DECLIB_PETSC(MatTranspose(M, MAT_INITIAL_MATRIX, &T));
+    DECLIB_PETSC(MatAXPY(T, -1, M, DIFFERENT_NONZERO_PATTERN));
+    DECLIB_PETSC(MatNorm(T, NORM_FROBENIUS, &difference));
+    DECLIB_PETSC(MatDestroy(&T));
+    return difference <= 1e-10 * norm;
 }
 
 // True when M has no off-diagonal entries (relative to its Frobenius norm).
