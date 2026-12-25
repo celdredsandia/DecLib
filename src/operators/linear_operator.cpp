@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -760,7 +761,7 @@ public:
         if (!ir::reads_fit(p, st, why)) return b.refuse(why);
         for (const auto& t : st) {
             bool reads_x = false;
-            std::set<ir::Ref> seen;
+            std::unordered_set<ir::Ref> seen;
             std::function<void(ir::Ref)> walk = [&](ir::Ref r) {
                 if (!seen.insert(r).second) return;
                 const ir::Node& n = p.node(r);

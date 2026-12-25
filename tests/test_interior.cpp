@@ -372,7 +372,7 @@ TEST(LieDerivative, CommutesWithD)
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
             for (const auto& [periodic, layout] : test::grid_kinds) {
-                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
+                const auto M = test::make_manifold(n, n == 1 ? 8 : 4, periodic, m, 1, PETSC_COMM_WORLD, 2, layout);
                 const auto XS = vector_space(M, Rep::Vector);
                 const Form X = test::random_form(XS);
                 for (int k = 0; k < n; ++k) {
@@ -469,7 +469,7 @@ TEST(LieDerivative, EverySchemeCommutesWithD)
             for (const auto& [periodic, layout] : test::grid_kinds)
                 for (const auto& s : all_schemes()) {
                     const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD,
-                                                       s->stencil_width(), layout);
+                                                       std::max(2, s->stencil_width()), layout);
                     const auto XS = vector_space(M, Rep::Flux);
                     const Form X = test::random_form(XS);
                     for (int k = 0; k < n; ++k) {
@@ -498,7 +498,7 @@ TEST(LieDerivative, LinearSchemesMatchTheLinearOperator)
                 for (Rep rep : reps)
                     for (const auto& s : {ExtrusionScheme::centered(), ExtrusionScheme::upwind()}) {
                         const auto M =
-                            test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
+                            test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 2, layout);
                         const auto XS = vector_space(M, rep);
                         const Form X = test::random_form(XS);
                         for (int k = 0; k <= n; ++k) {

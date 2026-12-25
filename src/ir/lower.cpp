@@ -6,6 +6,8 @@
 #include <optional>
 #include <set>
 #include <tuple>
+#include <unordered_map>
+#include <unordered_set>
 
 #include "declib/core/error.hpp"
 #include "declib/forms/global_space.hpp"
@@ -161,7 +163,7 @@ bool plain_temporaries(const Program& p, const std::vector<Ref>& roots)
     std::set<int> flags; // the run-time scalars that are exterior flags of temporaries
     for (const auto& [i, f] : p.exterior_flags())
         if (is_temporary(p, f)) flags.insert(i);
-    std::set<Ref> seen;
+    std::unordered_set<Ref> seen;
     bool ok = true;
     std::function<void(Ref)> walk = [&](Ref x) {
         if (!ok || !seen.insert(x).second) return;
@@ -192,7 +194,7 @@ bool inline_values(Program& p, const std::vector<Step>& steps, Ref r, Ref& out, 
             if (st.region.kind == Region::Kind::ExteriorBoundary) exterior_boundary.insert(st.field);
         }
     }
-    std::map<Ref, Ref> memo;
+    std::unordered_map<Ref, Ref> memo;
     bool ok = true;
     std::function<Ref(Ref)> walk = [&](Ref x) -> Ref {
         if (!ok) return x;
@@ -645,7 +647,7 @@ void check_temporaries(const Program& p, const Step& s)
 {
     std::set<std::tuple<int, unsigned, int>> defined;
     for (const auto& t : s.locals) defined.insert({t.field, t.stratum, t.component});
-    std::set<Ref> seen;
+    std::unordered_set<Ref> seen;
     std::vector<Ref> stack;
     for (std::size_t k = 0; k < s.statements.size(); ++k)
         stack.push_back(k < s.local_values.size() && s.local_values[k] >= 0 ? s.local_values[k] : s.statements[k].value);

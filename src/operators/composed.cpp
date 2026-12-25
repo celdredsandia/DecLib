@@ -3464,7 +3464,7 @@ public:
             // The temporaries that r reads.
             const auto temps_read = [&](ir::Ref root) {
                 std::set<int> found;
-                std::set<ir::Ref> seen;
+                std::unordered_set<ir::Ref> seen;
                 std::function<void(ir::Ref)> walk = [&](ir::Ref r) {
                     if (r < 0 || !seen.insert(r).second) return;
                     const ir::Node& n = p.node(r);
@@ -3813,7 +3813,7 @@ public:
                 std::vector<ir::Ref> stack;
                 for (std::size_t k = 0; k < st.size() && k < lv.size(); ++k)
                     if (lv[k] >= 0) stack.push_back(lt[k].value);
-                std::set<ir::Ref> seen;
+                std::unordered_set<ir::Ref> seen;
                 while (!stack.empty()) {
                     const ir::Ref r = stack.back();
                     stack.pop_back();
@@ -3898,7 +3898,7 @@ public:
             // The partials kernel computes each temporary from the inputs alone.
             const std::set<int> tf(gl.fields.begin(), gl.fields.end());
             for (const auto& t : gl.locals) {
-                std::set<ir::Ref> seen;
+                std::unordered_set<ir::Ref> seen;
                 bool found = false;
                 std::function<void(ir::Ref)> walk = [&](ir::Ref r) {
                     if (found || r < 0 || !seen.insert(r).second) return;

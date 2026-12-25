@@ -9,6 +9,8 @@
 #include <set>
 #include <sstream>
 #include <tuple>
+#include <unordered_map>
+#include <unordered_set>
 
 #include "declib/core/error.hpp"
 #include "declib/forms/form.hpp"
@@ -841,9 +843,9 @@ std::string Program::print() const
         o << "\n";
         if (!s.lowered) continue;
         // Nodes used more than once in the step (not leaves) are bound to names.
-        std::map<Ref, int> uses;
+        std::unordered_map<Ref, int> uses;
         std::vector<Ref> order;
-        std::set<Ref> seen;
+        std::unordered_set<Ref> seen;
         std::function<void(Ref)> walk = [&](Ref k) {
             if (!seen.insert(k).second) return;
             for (Ref c : operands(node(k))) {

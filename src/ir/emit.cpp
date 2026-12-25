@@ -15,6 +15,7 @@
 #include <sstream>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "declib/core/error.hpp"
 #include "declib/stag/detail/layout.hpp"
@@ -901,7 +902,7 @@ private:
     std::set<std::pair<int, int>> table_reads_;
     bool deep_ = false;
     mutable WallDistance wall_;
-    mutable std::set<std::pair<Ref, Offset>> below_; // what loads_below() has visited
+    mutable std::unordered_set<std::pair<Ref, Offset>, KeyHash> below_; // what loads_below() has visited
     const Layouts& l_;
     const Values& inlined_;
     unsigned reader_;
@@ -910,7 +911,7 @@ private:
     bool anywhere_; // the point (i, j, k) itself may be outside the domain: every load clamped, both bounds checked
     const std::map<BufferKey, BufferUse>* buffers_; // inlined values read from buffers (null: none)
     std::vector<Item> nodes_;
-    std::map<Key, int> index_;
+    std::unordered_map<Key, int, KeyHash> index_;
     std::map<Path, std::vector<int>> by_path_;
     int first_new_ = 0;
     int count_ = 0;
@@ -939,7 +940,7 @@ std::map<BufferKey, OffsetBox> buffered_reads(const Program& p, Ref root, const 
                                               const std::set<int>& buffered)
 {
     std::map<BufferKey, OffsetBox> out;
-    std::set<std::tuple<Ref, int, int, int>> seen;
+    std::unordered_set<std::tuple<Ref, int, int, int>, KeyHash> seen;
     std::function<void(Ref, const Offset&)> walk = [&](Ref r, const Offset& s) {
         if (!seen.insert({r, s[0], s[1], s[2]}).second) return;
         const Node& n = p.node(r);
@@ -1054,7 +1055,8 @@ std::vector<std::vector<std::size_t>> share_calls(const Program& p, const std::v
     std::map<std::pair<unsigned, Ref>, std::size_t> set_of; // of each stratum and call
     for (std::size_t t : owned) {
         const unsigned stratum = statements[t]->stratum;
-        std::set<Ref> calls, seen;
+        std::set<Ref> calls;
+        std::unordered_set<Ref> seen;
         std::vector<Ref> stack{roots[t]};
         while (!stack.empty()) {
             const Ref r = stack.back();
@@ -1606,7 +1608,7 @@ void write_partials_kernel(std::ostringstream& src, const Program& p, const Layo
     const std::map<int, std::vector<Scalar>> rows = interior_rows(p, uniform_rows);
     const Values none;
     std::set<int> fields, scalars;
-    std::set<Ref> seen;
+    std::unordered_set<Ref> seen;
     std::function<void(Ref)> walk = [&](Ref r) {
         if (!seen.insert(r).second) return;
         const Node& n = p.node(r);
@@ -1770,7 +1772,7 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
     const int dim = p.dimension();
     // Fields and scalars read.
     std::set<int> fields, scalars;
-    std::set<std::pair<Ref, int>> seen;
+    std::unordered_set<std::pair<Ref, int>, KeyHash> seen;
     std::function<void(Ref)> walk = [&](Ref r) {
         if (!seen.insert({r, 0}).second) return;
         const Node& n = p.node(r);
@@ -2170,7 +2172,7 @@ void write_fill_kernel(std::ostringstream& src, const Program& p, const Layouts&
 {
     const std::map<int, std::map<std::pair<unsigned, int>, Ref>> none;
     std::set<int> fields, scalars;
-    std::set<Ref> seen;
+    std::unordered_set<Ref> seen;
     std::function<void(Ref)> walk = [&](Ref r) {
         if (!seen.insert(r).second) return;
         const Node& n = p.node(r);
@@ -2244,7 +2246,7 @@ void write_reduce_kernel(std::ostringstream& src, const Program& p, const Layout
     constexpr bool host = host_kernels;
     const std::map<int, std::map<std::pair<unsigned, int>, Ref>> none;
     std::set<int> fields, scalars;
-    std::set<Ref> seen;
+    std::unordered_set<Ref> seen;
     std::function<void(Ref)> walk = [&](Ref r) {
         if (!seen.insert(r).second) return;
         const Node& n = p.node(r);

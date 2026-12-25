@@ -17,6 +17,8 @@
 #include <memory>
 #include <string>
 #include <tuple>
+#include <type_traits>
+#include <unordered_map>
 #include <vector>
 
 #include <petscdm.h>
@@ -43,6 +45,28 @@ using Ref = int;
 
 // An element offset along the three (padded) axes.
 using Offset = std::array<int, 3>;
+
+// A hash of a tuple, pair or array of integers, for the tables that every node of an expression goes through.
+struct KeyHash {
+    static void add(std::size_t& h, std::uint64_t v)
+    {
+        h ^= static_cast<std::size_t>(v * 0x9e3779b97f4a7c15u) + 0x9e3779b97f4a7c15u + (h << 6) + (h >> 2);
+    }
+    template <class T>
+    static void add_key(std::size_t& h, const T& t)
+    {
+        if constexpr (std::is_integral_v<T>) add(h, static_cast<std::uint64_t>(t));
+        else std::apply([&](const auto&... x) { (add_key(h, x), ...); }, t);
+    }
+    template <class T>
+    std::size_t operator()(const T& t) const
+    {
+        std::size_t h = 0;
+        if constexpr (requires { t.key(); }) add_key(h, t.key());
+        else add_key(h, t);
+        return h;
+    }
+};
 
 // What a field holds.
 enum class Role {
@@ -113,11 +137,9 @@ struct Access {
     int component = 0;
     Offset offset{0, 0, 0};
     bool exterior = false;
-    bool operator<(const Access& o) const
-    {
-        return std::tie(field, stratum, component, offset, exterior) <
-               std::tie(o.field, o.stratum, o.component, o.offset, o.exterior);
-    }
+    auto key() const { return std::tie(field, stratum, component, offset, exterior); }
+    bool operator<(const Access& o) const { return key() < o.key(); }
+    bool operator==(const Access& o) const { return key() == o.key(); }
 };
 
 enum class Op : std::uint8_t {
@@ -178,10 +200,9 @@ struct GuardSpec {
     unsigned stratum = 0;
     Offset offset{0, 0, 0};
     unsigned axes = 7; // the axes checked (bit a); the others are left free; or guard_owned, guard_ghosted, guard_outside
-    bool operator<(const GuardSpec& o) const
-    {
-        return std::tie(field, stratum, offset, axes) < std::tie(o.field, o.stratum, o.offset, o.axes);
-    }
+    auto key() const { return std::tie(field, stratum, offset, axes); }
+    bool operator<(const GuardSpec& o) const { return key() < o.key(); }
+    bool operator==(const GuardSpec& o) const { return key() == o.key(); }
 };
 
 // A one-dimensional table of coefficients along a grid axis (per-axis
@@ -208,10 +229,9 @@ struct TableAccess {
     int table = 0;
     int slot = 0;
     int shift = 0;
-    bool operator<(const TableAccess& o) const
-    {
-        return std::tie(table, slot, shift) < std::tie(o.table, o.slot, o.shift);
-    }
+    auto key() const { return std::tie(table, slot, shift); }
+    bool operator<(const TableAccess& o) const { return key() < o.key(); }
+    bool operator==(const TableAccess& o) const { return key() == o.key(); }
 };
 
 struct Node {
@@ -623,17 +643,17 @@ private:
     int local_groups_ = 0;
     std::vector<Field> fields_;
     std::vector<Node> nodes_;
-    std::map<std::tuple<int, Ref, Ref, int, std::uint64_t>, Ref> index_;
+    std::unordered_map<std::tuple<int, Ref, Ref, int, std::uint64_t>, Ref, KeyHash> index_;
     std::vector<Access> accesses_;
-    std::map<Access, int> access_index_;
+    std::unordered_map<Access, int, KeyHash> access_index_;
     std::vector<GuardSpec> guards_;
-    std::map<GuardSpec, int> guard_index_;
+    std::unordered_map<GuardSpec, int, KeyHash> guard_index_;
     std::vector<Scalar> scalars_;
     std::vector<std::pair<int, int>> exterior_flags_;
     std::map<UniformKey, int> uniforms_;
     std::vector<Table> tables_;
     std::vector<TableAccess> table_accesses_;
-    std::map<TableAccess, int> table_access_index_;
+    std::unordered_map<TableAccess, int, KeyHash> table_access_index_;
     std::vector<std::vector<Ref>> packs_; // moving the outer vector keeps each pack's values where they are
     std::map<std::vector<Ref>, int> pack_index_;
     std::vector<DotRow> dots_;

@@ -300,7 +300,7 @@ std::map<Access, Ref> gradient(Program& p, Ref r, Ref seed, const std::function<
         return c;
     };
     // The nodes on a path to a wanted read, children before parents.
-    std::map<Ref, bool> active;
+    std::unordered_map<Ref, bool> active;
     std::vector<Ref> order;
     std::function<bool(Ref)> visit = [&](Ref x) -> bool {
         if (auto it = active.find(x); it != active.end()) return it->second;
@@ -316,7 +316,7 @@ std::map<Access, Ref> gradient(Program& p, Ref r, Ref seed, const std::function<
     std::map<Access, Ref> out;
     if (!visit(r)) return out;
     const Terms t{p};
-    std::map<Ref, Ref> adj{{r, seed}};
+    std::unordered_map<Ref, Ref> adj{{r, seed}};
     // The adjoint of a select's branch is zero where the other branch is
     // taken. Products with it keep that zero as a branch, select(c, x, 0) * f
     // = select(c, x * f, 0), so that a factor that is not finite where the
@@ -325,7 +325,7 @@ std::map<Access, Ref> gradient(Program& p, Ref r, Ref seed, const std::function<
     const auto zero = [&](Ref x) { return p.node(x).op == Op::Constant && p.node(x).value == Scalar(0); };
     // Whether x is zero where some select's branch is not taken: such a
     // select, or a sum of them.
-    std::map<Ref, bool> masked_memo;
+    std::unordered_map<Ref, bool> masked_memo;
     std::function<bool(Ref)> masked = [&](Ref x) -> bool {
         if (auto it = masked_memo.find(x); it != masked_memo.end()) return it->second;
         const Node n = p.node(x);
@@ -500,7 +500,7 @@ namespace {
 Ref rebuild(Program& p, Ref r, const Offset& o, const std::function<Ref(const Access&)>& read,
             const std::function<Ref(Ref)>& scalar = nullptr)
 {
-    std::map<Ref, Ref> memo;
+    std::unordered_map<Ref, Ref> memo;
     std::function<Ref(Ref)> walk = [&](Ref x) -> Ref {
         if (auto it = memo.find(x); it != memo.end()) return it->second;
         const Node n = p.node(x);
@@ -804,7 +804,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
     // rank owns, the copies summed afterwards.
     // Whether r reads only at the point (reads, guards and tables at offset 0).
     auto pointwise = [&](Ref r) {
-        std::set<Ref> seen;
+        std::unordered_set<Ref> seen;
         bool ok = true;
         std::function<void(Ref)> walk = [&](Ref x) {
             if (!ok || !seen.insert(x).second) return;
@@ -1001,7 +1001,7 @@ bool adjoint_fits(const Program& p, const std::vector<Statement>& forward, int w
 {
     for (const auto& st : forward) {
         const bool out_st = st.region.kind == Region::Kind::Outside;
-        std::set<Ref> seen;
+        std::unordered_set<Ref> seen;
         bool ok = true;
         std::function<void(Ref)> walk = [&](Ref x) {
             if (!ok || !seen.insert(x).second) return;
@@ -1074,7 +1074,7 @@ bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::
     // The most cells between a wall and a point whose stencil is picked by its distance to the wall.
     constexpr int near_wall = 8;
     for (const auto& st : statements) {
-        std::set<std::tuple<Ref, unsigned, Offset, Offset>> seen;
+        std::unordered_set<std::tuple<Ref, unsigned, Offset, Offset>, KeyHash> seen;
         bool ok = true;
         // guarded: the axes along which a guard around x cuts the reads off at walls; owned: with guard_owned in
         // it, the offset of the point that a guard around x has among those this rank owns; clamped: with

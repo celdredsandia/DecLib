@@ -5,6 +5,7 @@
 #include <sstream>
 #include <functional>
 #include <set>
+#include <unordered_set>
 
 #include <petscdmstag.h>
 
@@ -120,7 +121,7 @@ Reaches reach_of(const Program& p, Ref root, unsigned stratum, const MemberReach
 // Whether expression `root` reads field f.
 bool reads_field(const Program& p, Ref root, int f)
 {
-    std::set<Ref> seen;
+    std::unordered_set<Ref> seen;
     bool found = false;
     std::function<void(Ref)> walk = [&](Ref x) {
         if (found || !seen.insert(x).second) return;
@@ -192,7 +193,7 @@ double node_cost(const Program& p, const Node& n)
 std::map<int, std::vector<Ref>> direct_reads(const Program& p, Ref root)
 {
     std::map<int, std::vector<Ref>> out;
-    std::set<Ref> seen;
+    std::unordered_set<Ref> seen;
     std::function<void(Ref)> walk = [&](Ref x) {
         if (!seen.insert(x).second) return;
         const Node& n = p.node(x);
@@ -213,7 +214,7 @@ double expression_cost(const Program& p, Ref root, const InlinedCosts& inlined)
 
 double expression_cost(const Program& p, const std::vector<Ref>& roots, const InlinedCosts& inlined)
 {
-    std::set<Ref> seen;
+    std::unordered_set<Ref> seen;
     double cost = 0;
     std::function<void(Ref)> walk = [&](Ref x) {
         if (!seen.insert(x).second) return;
@@ -429,7 +430,7 @@ StepCalls calls_of_steps(const Program& p)
     out.calls.resize(steps.size());
     if (p.functions().empty()) return out;
     for (std::size_t s = 0; s < steps.size(); ++s) {
-        std::set<Ref> seen;
+        std::unordered_set<Ref> seen;
         std::vector<Ref> stack;
         for (const auto& t : steps[s].statements) stack.push_back(t.value);
         while (!stack.empty()) {
