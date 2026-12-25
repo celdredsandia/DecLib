@@ -1090,6 +1090,7 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
     cp->reason = e.reasons;
     cp->lowered = e.compiled;
     cp->share_reductions();
+    cp->program.compact();
     cp->plan = e.plan;
     cp->group_kernel.assign(cp->plan.groups.size(), nullptr);
     cp->group_of_node.assign(cp->step_of_node.size(), -1);

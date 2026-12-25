@@ -636,6 +636,10 @@ public:
     }
     [[nodiscard]] const std::map<int, Schedule>& schedules() const noexcept { return schedule_; }
 
+    // Drops the nodes that no step uses (the terms that derivatives and rewrites left behind, most of them) and the
+    // tables that find equal nodes. Refs change; their order does not. For a program that is complete.
+    void compact();
+
     // Keeps `p` alive as long as the program (the operators the steps refer to).
     void hold(std::shared_ptr<const void> p) { held_.push_back(std::move(p)); }
 

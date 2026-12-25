@@ -391,6 +391,54 @@ Ref Program::read(int field, unsigned stratum, int component, Offset offset)
     return access(field, stratum, component, offset, false);
 }
 
+void Program::compact()
+{
+    std::vector<Ref*> roots;
+    const auto add = [&](Ref& r) {
+        if (r >= 0) roots.push_back(&r);
+    };
+    for (auto& s : steps_) {
+        for (auto* statements : {&s.statements, &s.locals})
+            for (auto& t : *statements) add(t.value);
+        for (auto& r : s.reductions)
+            for (auto& t : r.terms) add(t.value);
+        for (auto& r : s.local_values) add(r);
+    }
+    for (auto& row : fill_)
+        for (auto& t : row.terms) add(t.coef);
+    RefSet used;
+    std::vector<Ref> stack;
+    for (const Ref* r : roots)
+        if (used.insert(*r)) stack.push_back(*r);
+    std::vector<Ref> to(nodes_.size(), -1); // 0: used; then the new Ref
+    while (!stack.empty()) {
+        const Ref r = stack.back();
+        stack.pop_back();
+        to[static_cast<std::size_t>(r)] = 0;
+        for (Ref c : operands(nodes_[static_cast<std::size_t>(r)]))
+            if (c >= 0 && used.insert(c)) stack.push_back(c);
+    }
+    std::vector<Node> kept;
+    const auto moved = [&](Ref r) { return r >= 0 ? to[static_cast<std::size_t>(r)] : r; };
+    for (std::size_t r = 0; r < nodes_.size(); ++r) {
+        if (to[r] < 0) continue;
+        // (Operands come before the nodes that use them.)
+        Node n = nodes_[r];
+        n.a = moved(n.a);
+        n.b = moved(n.b);
+        if (n.op == Op::Select) n.index = moved(n.index);
+        if (n.op == Op::Pack)
+            for (Ref& c : packs_[static_cast<std::size_t>(n.index)]) c = moved(c); // where n.list points
+        to[r] = static_cast<Ref>(kept.size());
+        kept.push_back(n);
+    }
+    kept.shrink_to_fit();
+    nodes_ = std::move(kept);
+    for (Ref* r : roots) *r = moved(*r);
+    index_ = {};
+    pack_index_.clear();
+}
+
 Ref Program::negate(Ref a)
 {
     const Node& n = node(a);
