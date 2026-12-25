@@ -2,6 +2,8 @@
 
 #include <petscdmstag.h>
 #include <algorithm>
+#include <bit>
+#include <functional>
 #include <map>
 #include <set>
 #include <unordered_map>
@@ -788,14 +790,29 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
     // The data part. Outside the domain no point p + m is known to be written, so every term is guarded. A
     // cell outside the domain anywhere in the ghosted box reads the forward points p + m: within the ghost
     // layers when m runs along one axis only (beyond a wall along that axis p + m is in the domain only if the
-    // other coordinates of p are), not in general when it runs along two (the wall columns of a tensor-product
-    // basis): then the terms are gathered over the forward points this rank owns and the copies of each cell
-    // are summed over the ranks afterwards (DataWrite::fold, stag::detail::fold_outside()). So are the terms of
-    // forward points outside the domain, unless they are the cell itself.
+    // other coordinates of p are) and so do the partials (velocity samples across that axis reach further), not
+    // in general when it runs along two (the wall columns of a tensor-product basis): then the terms are
+    // gathered over the forward points this rank owns and the copies of each cell are summed over the ranks
+    // afterwards (DataWrite::fold, stag::detail::fold_outside()). So are the terms of forward points outside the
+    // domain, unless they are the cell itself.
+    std::unordered_map<Ref, unsigned> axes_read; // the axes along which an expression reads beside the point
+    const std::function<unsigned(Ref)> reads_along = [&](Ref x) -> unsigned {
+        if (const auto it = axes_read.find(x); it != axes_read.end()) return it->second;
+        const Node& n = p.node(x);
+        unsigned axes = 0;
+        if (n.op == Op::Read)
+            for (std::size_t ax = 0; ax < 3; ++ax)
+                axes |= p.accesses()[static_cast<std::size_t>(n.index)].offset[ax] != 0 ? 1u << ax : 0u;
+        for (Ref c : operands(n))
+            if (c >= 0) axes |= reads_along(c);
+        axes_read.emplace(x, axes);
+        return axes;
+    };
     for (const auto& t : outside_terms) {
-        int along = 0;
-        for (int ax = 0; ax < 3; ++ax) along += t.m[static_cast<std::size_t>(ax)] != 0 ? 1 : 0;
-        fold = fold || along > (t.beyond ? 0 : 1);
+        if (fold) break;
+        unsigned along = 0;
+        for (std::size_t ax = 0; ax < 3; ++ax) along |= t.m[ax] != 0 ? 1u << ax : 0u;
+        fold = std::popcount(along) > (t.beyond ? 0 : 1) || (reads_along(t.raw) & ~along) != 0;
     }
     for (const auto& t : outside_terms) {
         const unsigned owned = fold ? guard_owned : 0u;
