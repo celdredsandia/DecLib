@@ -199,7 +199,7 @@ const ir::MatrixStencil* VelocityGradient::stencil() const
                                              "velocity gradient weights");
         DECLIB_PETSC(MatDestroy(&A));
         // On curved grids in 3D with walls a row has hundreds of weights, each a field of its own: a kernel of
-        // megabytes that takes minutes to compile and reads as much memory as the matrix. Graphs keep the matrix.
+        // megabytes that takes up to hours to compile and reads as much memory as the matrix. Graphs keep the matrix.
         constexpr std::size_t longest = 128;
         if (stencil_)
             for (const auto& r : stencil_->rows())
