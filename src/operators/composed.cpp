@@ -3245,8 +3245,10 @@ private:
 // kept while they are the same objects: it follows their values.
 class LocalDerivative final : public NaryOperator {
 public:
-    LocalDerivative(NodePtr node, int s, Linearization rule, bool transpose, bool data_covector = false)
+    LocalDerivative(NodePtr node, int s, Linearization rule, bool transpose, bool data_covector = false,
+                    bool approximate_holds_point = false)
         : node_(std::move(node)), s_(s), rule_(rule), transpose_(transpose), data_covector_(data_covector),
+          approximate_holds_point_(approximate_holds_point),
           k_(static_cast<int>(node_->inputs.size())),
           bil_(rule != Linearization::Approximate && exactly_bilinear(*node_)),
           lin_(node_->kind == NodeKind::Nary && node_->nary->is_linear()), multi_(bil_)
@@ -3311,7 +3313,10 @@ public:
     {
         return has_exact_derivative(r) || q_[static_cast<std::size_t>(r)] == DerivativeQuality::Piecewise;
     }
-    bool has_approximate_derivative(int r) const noexcept override { return has_piecewise_derivative(r); }
+    bool has_approximate_derivative(int r) const noexcept override
+    {
+        return r == k_ || (!approximate_holds_point_ && has_piecewise_derivative(r));
+    }
     OpPtr derivative(int r, const std::vector<const Form*>& x) const override
     {
         if (r == k_) {
@@ -3973,6 +3978,7 @@ private:
     Linearization rule_;
     bool transpose_;
     bool data_covector_; // the covector is that of written_data_covector()
+    bool approximate_holds_point_; // Linearization::Approximate: the derivative in v only
     int k_;
     bool bil_, lin_, multi_;
     std::vector<bool> dep_;
@@ -4291,11 +4297,11 @@ bool is_leaf(const ExprNode& n) { return n.kind == NodeKind::Argument || n.kind 
 namespace detail {
 
 std::shared_ptr<const ExprNode> derivative_node(std::shared_ptr<const ExprNode> n, int s, Linearization rule,
-                                                bool transpose, bool data_covector)
+                                                bool transpose, bool data_covector, bool approximate_holds_point)
 {
     ExprNode d;
     d.kind = NodeKind::Nary;
-    d.nary = std::make_shared<const LocalDerivative>(n, s, rule, transpose, data_covector);
+    d.nary = std::make_shared<const LocalDerivative>(n, s, rule, transpose, data_covector, approximate_holds_point);
     d.space = d.nary->range();
     d.name = d.nary->name();
     d.inputs = n->inputs;

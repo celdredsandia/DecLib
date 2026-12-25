@@ -1509,7 +1509,11 @@ cores, so entries running side by side would share them.
    active side; and
    ``frozen_apply`` of ``linearization()``, ``approximate_jacobian_left()``
    and a pairing adjoint lowered to the node (the same values, derivatives
-   in the coefficients, ``Approximate`` keeping them frozen); and with the
+   in the coefficients, ``Approximate`` keeping them frozen), and of the
+   derivative in the velocity of limited products of velocity order 4, whose
+   clips read the velocity (face bounds and mixing ratios in 2D: the values
+   of the operator and of its transpose, and their derivatives in the
+   coefficients against the interior product's second derivatives); and with the
    tanh and algebraic switches the derivative in the side of each node at
    velocities that change sign, at velocity orders 2, 4 and 6 (Taylor
    remainders, transposes, the second derivatives in every pair: the second

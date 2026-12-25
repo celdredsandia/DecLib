@@ -1218,6 +1218,66 @@ TEST(FrozenExtrusion, MixingRatios1D) { check_mixing_ratios(1); }
 TEST(FrozenExtrusion, MixingRatios2D) { check_mixing_ratios(2); }
 TEST(FrozenExtrusion, MixingRatios3D) { check_mixing_ratios(3); }
 
+TEST(FrozenExtrusion, FrozenApplyKeepsTheClipsInTheVelocity)
+{
+    // The derivative of a limited product in the velocity holds that of the clips of its product correction (of
+    // velocity order 4) too: frozen_apply() of it and of its transpose computes the operator's values, with the
+    // derivative of the active branch in the coefficients (the interior product's second derivatives), and
+    // Linearization::Approximate holds them.
+    for (const auto& S : setups(2)) {
+        if (S.M->dimension() < 2) continue;
+        // No mixing ratio on cut cells.
+        const bool cut = S.where.find("bounded") != std::string::npos && S.V->cells().complex != Complex::Primal;
+        for (const bool mixing : {false, true}) {
+            if (cut && mixing) continue;
+            SCOPED_TRACE(S.where + (mixing ? " mixing ratio" : " face bound"));
+            Form Xc = slow_velocity(S.XS), ac = mixing ? tracer_form(S.V) : step_form(S.V);
+            const Form rho = carrier_form(S.V);
+            const auto ip = mixing_product(S, "weno:5:jiang_shu:eps=1e-2", 4, FaceBound::Positive,
+                                           mixing ? &rho : nullptr);
+            const OpPtr A = ip->piecewise_jacobian_left(Xc, ac), At = transpose(A);
+            {
+                Form u = test::random_form(S.XS), y = ip->range()->zeros();
+                std::vector<const Form*> at = {&Xc, &ac, &Xc, &ac};
+                if (mixing) at.push_back(&rho);
+                ip->frozen_extrusion()->piecewise_derivative(0, at)->apply(u, y);
+                EXPECT_GT(y.norm_max(), 1e-6 * (*A)(u).norm_max()) << "the clips do not read the velocity";
+            }
+            // At the same point and with the same directions: L w and L^T y, with their derivatives in (X, alpha).
+            const Form w = test::random_form(S.XS), y = test::random_form(ip->range());
+            const Form dX = test::random_form(S.XS), da = test::random_form(S.V);
+            const Expr X = Expr::argument(S.XS, "X"), a = Expr::argument(S.V, "alpha");
+            const std::vector<std::pair<Form*, Expr>> coef = {{&Xc, X}, {&ac, a}};
+            std::vector<Form> d;
+            for (const OpPtr& T : {A, At}) {
+                SCOPED_TRACE(T == A ? "Jacobian" : "transpose");
+                const Expr z = Expr::argument(T->domain(), "z");
+                const auto G = ComposedOperator::create({frozen_apply(T, coef, z)}, {X, a, z}, "lowered");
+                MultiForm x(G->domains()), v(G->domains()), g(G->ranges()), out(G->ranges());
+                x[0] = Xc.copy();
+                x[1] = ac.copy();
+                x[2] = (T == A ? w : y).copy();
+                v[0] = dX.copy();
+                v[1] = da.copy();
+                v[2] = T->domain()->zeros();
+                G->apply(x, g);
+                EXPECT_LT(rel(g[0], (*T)(x[2])), 1e-12) << "values";
+                G->apply_jacobian(x, v, out, Linearization::Piecewise);
+                d.push_back(out[0].copy());
+                G->apply_jacobian(x, v, out, Linearization::Approximate);
+                EXPECT_EQ(out.norm_max(), 0) << "Picard in the coefficients";
+            }
+            Form second = ip->range()->zeros(), part = ip->range()->zeros();
+            ip->apply_second_derivative(0, 0, Xc, ac, dX, w, second);
+            ip->apply_second_derivative(1, 0, Xc, ac, da, w, part);
+            second.axpy(1, part);
+            EXPECT_LT(rel(d[0], second), 1e-9) << "derivative in the coefficients";
+            EXPECT_NEAR(test::dot(y, d[0]), test::dot(d[1], w), 1e-9 * (y.norm2() * d[0].norm2() + d[1].norm2() * w.norm2()))
+                << "derivative of the transpose in the coefficients";
+        }
+    }
+}
+
 TEST(FrozenExtrusion, BlockLimiters)
 {
     // A face bound and a mixing ratio (with and without the carrier's face bound) on block, directional and

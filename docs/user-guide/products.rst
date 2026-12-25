@@ -4600,8 +4600,8 @@ written with them stays skew. The node is linear in :math:`w` with
 derivative :math:`T`; its coefficients have no derivative, so exact
 Jacobians name the node and approximate ones freeze them (a Picard
 linearization). The linearizations of an interior product
-(``linearization()``, ``approximate_jacobian_left()`` with the sign switch,
-and their pairing adjoints), ``LieDerivative::vector_field_jacobian()``, and
+(``linearization()``, ``approximate_jacobian_left()`` with the sign switch and
+the derivative of a limiter's clips, and their pairing adjoints), ``LieDerivative::vector_field_jacobian()``, and
 compositions, sums, scalings, transposes and pairing adjoints of them with
 operators that read no forms (such as :math:`d P K`) are the exception:
 ``frozen_apply`` lowers them to nodes of the coefficient expressions (the

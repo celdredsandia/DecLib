@@ -677,8 +677,8 @@ public:
     bool reads_exterior_values() const noexcept override { return true; }
     bool has_data_transpose() const noexcept override { return ip_->has_data_derivative(0); }
     std::string name() const override { return "i_(.) alpha (frozen)"; }
-    // With the sign switch, E(Xdir, alpha; w, alpha) and its transpose in the velocity (a smooth switch adds the
-    // derivative of the switch, which the node does not hold).
+    // With the sign switch, E(Xdir, alpha; w, alpha) plus the derivative of the limiters' clips in Xdir, and the
+    // transpose in the velocity (a smooth switch adds the derivative of the switch, which the node does not hold).
     std::optional<Expr> lower(const Coefficients& c, const Expr& w) const override
     {
         return lowered(c, w, FrozenExtrusionPart::Value);
@@ -716,7 +716,23 @@ private:
                                                                   : std::vector<Expr>{*eX, *ea, *ea, x};
         if (!add_carrier_of(*ip_, c, in)) return std::nullopt;
         // Linearization::Approximate keeps only the operand, as frozen_apply() does.
-        return (*detail::with_approximate_linear(E, part == FrozenExtrusionPart::Value ? 1u : 2u))(in);
+        const Expr held = (*detail::with_approximate_linear(E, part == FrozenExtrusionPart::Value ? 1u : 2u))(in);
+        if (!clips_read_the_side(e->options())) return held;
+        // The clips of the product correction read the velocity as E's first input: its derivative in it.
+        std::vector<Expr> at = {*eX, *ea, *eX, *ea};
+        at.insert(at.end(), in.begin() + 4, in.end());
+        const NaryPtr V = ip_->frozen_extrusion(FrozenExtrusionPart::Value);
+        const auto D = detail::derivative_node((*V)(at).node(), 0, Linearization::Piecewise,
+                                               part != FrozenExtrusionPart::Value, false, true);
+        at.push_back(x);
+        return detail::combination_with_data({1, 1}, {held, (*D->nary)(at)});
+    }
+    // Whether the frozen extrusion depends on its first input beyond the upwind side.
+    bool clips_read_the_side(const ExtrusionScheme::Options& o) const
+    {
+        const MixingRatio& r = ip_->mixing_ratio();
+        return ip_->statements() && o.velocity_order > 2 &&
+               (o.bound != FaceBound::None || r.carrier || (r.volume_form && !ip_->scheme().is_linear_in_form()));
     }
 
     std::shared_ptr<const InteriorProduct> ip_;
