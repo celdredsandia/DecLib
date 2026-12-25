@@ -3053,10 +3053,10 @@ def test_natural_load():
     everywhere = dl.BoundaryRegion.all()
     for scheme in (dl.HodgeScheme.DIAGONAL, dl.HodgeOptions.mgd(4)):
         load = dl.natural_load(V, everywhere, omega, scheme, dl.FieldKind.ONE_FORM)
-        assert np.vdot(load.vec.getArray(), one.vec.getArray()) == pytest.approx(1.0, rel=1e-12)
-        assert np.vdot(load.vec.getArray(), x.vec.getArray()) == pytest.approx(1.0, rel=1e-12)
+        assert load.vec.dot(one.vec) == pytest.approx(1.0, rel=1e-12)
+        assert load.vec.dot(x.vec) == pytest.approx(1.0, rel=1e-12)
     high = dl.natural_load(V, dl.BoundaryRegion.face(0, dl.Side.HIGH), omega, kind=dl.FieldKind.ONE_FORM)
-    assert np.vdot(high.vec.getArray(), one.vec.getArray()) == pytest.approx(1.0, rel=1e-12)
+    assert high.vec.dot(one.vec) == pytest.approx(1.0, rel=1e-12)
     with pytest.raises(TypeError):
         dl.natural_load(M.space(0, dl.Orientation.TWISTED), everywhere, omega, kind=dl.FieldKind.ONE_FORM)
 
