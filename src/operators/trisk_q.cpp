@@ -163,6 +163,8 @@ public:
         mapping2_ = g.mapping2();
         if (opt_.weno_order != 3 && opt_.weno_order != 5)
             throw TypeError(std::string(who) + ": the WENO order must be 3 or 5");
+        if (opt_.centered_order != 2 && opt_.centered_order != 4 && opt_.centered_order != 6)
+            throw TypeError(std::string(who) + ": the centered order must be 2, 4 or 6");
         if (opt_.apvm_c < 0) throw TypeError(std::string(who) + ": the APVM constant must not be negative");
         if (needs_velocity()) {
             if (!opt_.velocity)
@@ -173,12 +175,14 @@ public:
                 throw TypeError(std::string(who) + ": the Hodge star must map " + to_string(s1_->type()) + "s to " +
                                 to_string(t1_->type()) + "s");
         }
-        if (opt_.edge == QEdgeReconstruction::Weno) {
+        const bool weno = opt_.edge == QEdgeReconstruction::Weno;
+        if (weno || long_centered()) {
             PetscInt sw = 0;
             DECLIB_PETSC(DMStagGetStencilWidth(t0_->dm(), &sw));
-            const PetscInt need = opt_.weno_order == 5 ? 3 : 2;
+            const int order = weno ? opt_.weno_order : opt_.centered_order;
+            const PetscInt need = weno ? (order + 1) / 2 : order / 2;
             if (sw < need)
-                throw TypeError(std::string(who) + ": WENO edge values of order " + std::to_string(opt_.weno_order) +
+                throw TypeError(std::string(who) + (weno ? ": WENO" : ": centered") + " edge values of order " + std::to_string(order) +
                                 " need a topology stencil width of at least " + std::to_string(need) + ", got " +
                                 std::to_string(sw));
         }
@@ -231,6 +235,8 @@ public:
     const SpacePtr& s1() const noexcept { return s1_; }
     const TriskQOptions& options() const noexcept { return opt_; }
     bool needs_velocity() const noexcept { return opt_.edge != QEdgeReconstruction::Centered; }
+    // Centered edge values on lines of four or six points.
+    bool long_centered() const noexcept { return opt_.edge == QEdgeReconstruction::Centered && opt_.centered_order > 2; }
     bool linear_in_q() const noexcept { return opt_.edge != QEdgeReconstruction::Weno; }
     bool smooth_in_velocity() const noexcept { return trisk_q_smooth_in_velocity(opt_); }
 
@@ -275,7 +281,7 @@ public:
             };
             switch (opt_.edge) {
             case QEdgeReconstruction::Centered:
-                centered();
+                for (const auto& [i, c] : e.centre) S.add(i, c);
                 break;
             case QEdgeReconstruction::Apvm: {
                 centered();
@@ -596,6 +602,7 @@ private:
         std::array<std::vector<int>, 2> endavg;           // q averaged at the two ends of e
         std::array<int, 2> cen{-1, -1};
         int ncen = 0;
+        std::vector<std::pair<int, Real>> centre;          // the weights of QEdgeReconstruction::Centered
         int bq = -1; // q local index of its boundary datum (straight_on_primal wall edges)
     };
 
@@ -672,6 +679,30 @@ private:
         return Cell{3u, e.i == 0 ? -1 : g.N(0), e.j};
     }
 
+    // The centered weights of edge e: the point value at e of the polynomial
+    // with the means of the longest line of up to centered_order points in
+    // the domain, as Reconstruction::Centered on uniform cells.
+    void set_centre(Edge& e, const TriskGrid& g, const std::array<Cell, 2>& ends, int axis) const
+    {
+        const auto inside = [&](int m) {
+            Cell c = m < 3 ? ends[0] : ends[1];
+            (axis == 0 ? c.i : c.j) += m < 3 ? m - 2 : m - 3;
+            return g.present(c);
+        };
+        static constexpr Real w4[2] = {Real(7) / 12, Real(-1) / 12};
+        static constexpr Real w6[3] = {Real(37) / 60, Real(-8) / 60, Real(1) / 60};
+        int half = opt_.centered_order / 2;
+        while (half > 1 && !(inside(3 - half) && inside(2 + half))) --half;
+        if (half == 1) {
+            for (int m = 0; m < e.ncen; ++m) e.centre.emplace_back(e.cen[static_cast<std::size_t>(m)], Real(1) / e.ncen);
+            return;
+        }
+        for (int m = 3 - half; m < 3 + half; ++m) {
+            const int k = m < 3 ? 2 - m : m - 3;
+            e.centre.emplace_back(e.pencil[static_cast<std::size_t>(m)], half == 3 ? w6[k] : w4[k]);
+        }
+    }
+
     void build_edges(const TriskGrid& g)
     {
         const int n = 2;
@@ -701,7 +732,7 @@ private:
                         axis = A == 1u ? 0 : 1;
                     // The line of q points through the ends.
                     for (int m = 0; m < 6; ++m) {
-                        if (!weno && m != 2 && m != 3) continue;
+                        if (!weno && !long_centered() && m != 2 && m != 3) continue;
                         const Cell& base = m < 3 ? ends[0] : ends[1];
                         const int off = m < 3 ? m - 2 : m - 3;
                         Cell c = base;
@@ -718,6 +749,7 @@ private:
                     for (const Cell& c : ends)
                         if (g.present(c)) e.cen[static_cast<std::size_t>(e.ncen++)] = q_local(c);
                     if (e.ncen == 0) throw Error("TriskQ: edge without ends (internal error)");
+                    if (opt_.edge == QEdgeReconstruction::Centered) set_centre(e, g, ends, axis);
                     // APVM: q averaged at the two ends of e.
                     if (apvm) {
                         if (mapping2_) {
@@ -808,7 +840,9 @@ private:
         std::array<std::vector<LR>, 6> pen;
         for (const Edge& e : edges_) {
             LR c = row_of(e);
-            for (int m = 0; m < e.ncen; ++m) c.entries.push_back({e.cen[static_cast<std::size_t>(m)], Real(1) / e.ncen});
+            if (e.centre.empty())
+                for (int m = 0; m < e.ncen; ++m) c.entries.push_back({e.cen[static_cast<std::size_t>(m)], Real(1) / e.ncen});
+            for (const auto& [i, w] : e.centre) c.entries.push_back({i, w});
             cen.push_back(std::move(c));
             if (opt_.edge == QEdgeReconstruction::Apvm) {
                 LR a = row_of(e), b = row_of(e);

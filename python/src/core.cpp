@@ -2312,8 +2312,10 @@ PYBIND11_MODULE(_core, m)
         "TriskQ",
         [trisk_weights](const PySpace& s, const std::string& scheme, const std::string& rule, const std::string& edge,
                         const std::string& w, const PyForm* velocity, const PyOp* star, Real apvm_c, int weno_order,
-                        Real weno_epsilon, const std::vector<BoundaryRegion>& open, const std::string& upwind) {
+                        Real weno_epsilon, const std::vector<BoundaryRegion>& open, const std::string& upwind,
+                        int centered_order) {
             TriskQOptions o;
+            o.centered_order = centered_order;
             if (scheme == "energy-conserving")
                 o.scheme = QScheme::EnergyConserving;
             else if (scheme == "accurate")
@@ -2354,7 +2356,7 @@ PYBIND11_MODULE(_core, m)
         py::arg("space"), py::arg("scheme"), py::arg("wall_rule"), py::arg("edge"), py::arg("weights"),
         py::arg("velocity") = nullptr, py::arg("star") = nullptr, py::arg("apvm_c") = 0.5, py::arg("weno_order") = 5,
         py::arg("weno_epsilon") = 1e-6, py::arg("open") = std::vector<BoundaryRegion>{},
-        py::arg("weno_upwind") = "sign");
+        py::arg("weno_upwind") = "sign", py::arg("centered_order") = 2);
     auto as_trisk_q = [](const PyBilinear& B) -> const TriskQ& {
         const auto* q = dynamic_cast<const TriskQ*>(B.p.get());
         if (!q) throw TypeError(B.p->name() + " is not a TriskQ");

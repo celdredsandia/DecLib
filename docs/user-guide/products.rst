@@ -510,6 +510,15 @@ the twisted edge across :math:`e`:
 
 - ``QEdgeReconstruction::Centered`` (the default): their mean; with
   ``straight_on_primal`` a wall edge takes the value of its interior cell.
+  ``centered_order`` 4 and 6 use the line of four and six values through the
+  ends, with the weights :math:`(-1, 7, 7, -1)/12` and
+  :math:`(1, -8, 37, 37, -8, 1)/60` of the centered reconstructions of the
+  same orders (stencil width 2 and 3; the order drops by two where a line
+  leaves the domain). They read no velocity and stay linear in
+  :math:`\tilde q`. Use them for the part of the vorticity that must not be
+  upwinded, such as :math:`f/h` beside a WENO value of :math:`\zeta/h`: Q is
+  linear in the edge values, so the sum of two Q with different edge values
+  conserves energy as well.
 - ``QEdgeReconstruction::Apvm``: the anticipated potential vorticity method,
   :math:`\hat q_e = \bar q_e - \tau (v_e \partial_b \tilde q + w_e \partial_e \tilde q)`
   with the scale-invariant :math:`\tau = c\,|e| / \sqrt{v_e^2 + w_e^2}`

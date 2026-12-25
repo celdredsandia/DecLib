@@ -3252,7 +3252,11 @@ class QEdgeReconstruction(enum.Enum):
     """How :class:`TriskQ` gets the edge values of ``q``. Mirror of :cpp:enum:`declib::QEdgeReconstruction`."""
 
     CENTERED = "centered"
-    """The mean at the two ends of the twisted edge across ``e`` (the default)."""
+    """The mean at the two ends of the twisted edge across ``e`` (the default).
+
+    With ``centered_order`` 4 and 6 the weights are ``(-1, 7, 7, -1) / 12`` and ``(1, -8, 37, 37, -8, 1) / 60``
+    along the line through the ends; the order drops by two where the line leaves the domain.
+    """
     APVM = "apvm"
     """Anticipated potential vorticity, ``q_e - tau (u . grad q)_e`` with ``tau = c |e| / |u|``."""
     WENO = "weno"
@@ -3309,6 +3313,9 @@ class TriskQ(BilinearOperator):
         The epsilon of the WENO smoothness weights.
     weno_upwind : QWenoUpwind, default QWenoUpwind.SIGN
         The weights of the two one-sided WENO values.
+    centered_order : int, default 2
+        2, 4 or 6, the order of the centered edge values. Orders 4 and 6
+        need a topology stencil width of 2 and 3.
     open : list of declib.forms.BoundaryRegion, optional
         The open faces: ``Q`` is built on the :class:`TriskW` with these
         faces. With ``GridMapping.straight_on_primal`` the action reads the
@@ -3322,7 +3329,7 @@ class TriskQ(BilinearOperator):
                  weights: TriskWeights = TriskWeights.METRIC, velocity: Form | None = None,
                  star: LinearOperator | None = None, apvm_c: float = 0.5, weno_order: int = 5,
                  weno_epsilon: float = 1e-6, open: list[BoundaryRegion] | None = None,
-                 weno_upwind: QWenoUpwind = QWenoUpwind.SIGN):
+                 weno_upwind: QWenoUpwind = QWenoUpwind.SIGN, centered_order: int = 2):
         self.left = fluxes.manifold.space(0, Orientation.TWISTED)
         self.right = fluxes
         self.range = fluxes.manifold.space(1, Orientation.STRAIGHT)
@@ -3335,7 +3342,7 @@ class TriskQ(BilinearOperator):
         self._impl = _core.TriskQ(fluxes._impl, scheme.value, wall_rule.value, edge.value, weights.value,
                                   velocity._impl if velocity is not None else None,
                                   star._impl if star is not None else None, apvm_c, weno_order, weno_epsilon,
-                                  [r._impl for r in (open or [])], weno_upwind.value)
+                                  [r._impl for r in (open or [])], weno_upwind.value, centered_order)
 
     def edge_values(self, q: Form) -> Form:
         """The edge values of ``q``, one per edge, in the layout of the straight 1-forms."""
