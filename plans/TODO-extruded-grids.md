@@ -18,8 +18,9 @@ products, Hodge stars, topological pairings, inner products and the rest,
 fully differentiable like the other operators and expressed in the stencil
 language.
 
-**Status: proposed.** Nothing is decided; section M lists 20 questions.
-The steps of section L run one at a time on Chris's go.
+**Status: proposed** (pull request #230). Nothing is decided; section M
+lists 20 questions. The steps of section L run one at a time on Chris's
+go.
 
 **Requirement for every step** (the standing rule of the stencil plan,
 repeated in the request): every new operator and option is written as

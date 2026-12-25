@@ -695,8 +695,8 @@ for now (Chris, curvilinear plan).
   only the horizontal faces in 3D); the operators on whole forms and on
   parts, with separate choices along the base and along the column; all
   in the stencil language and differentiable. Plan:
-  `plans/TODO-extruded-grids.md` (proposed, 20 questions for Chris; a
-  layout prototype and the split identities are in
+  `plans/TODO-extruded-grids.md` (pull request #230; proposed, 20
+  questions for Chris; a layout prototype and the split identities are in
   `tools/studies/extruded-grids/`). Done when: the plan's steps are in.
 
 ### Later
