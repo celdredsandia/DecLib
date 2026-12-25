@@ -15,7 +15,7 @@ for a plain density yes, for a density carried by another (a mixing
 ratio) a local bound exists already, in a restricted form.
 
 **Status: decided; steps 1 (pull request #219), 2 (pull request #220) and 3
-(pull request #221) and 4 (pull requests #227, #PRNUMB and #PRNUMC) done, steps 5
+(pull request #221) and 4 (pull requests #227, #228 and #PRNUMC) done, steps 5
 to 7 left.** Chris answered the 16 questions
 of section N on 2026-12-23, all as suggested, and gave the go for step 1
 the same day. Steps run one at a time on Chris's go.
@@ -760,7 +760,7 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
    - the adjoint in the time step sums over the grid node by node, as for every
      number of a `GlobalSpace`; everything else runs as generated kernels.
 
-   *Part (b) done in pull request #PRNUMB*, with these notes:
+   *Part (b) done in pull request #228*, with these notes:
    - the carrier is a flux with an optional density (`FluxCarrier`): the volume where the
      density is left out, so tracers and plain densities in flows that compress share
      one operator, differentiable in the carrier and its flux too;
