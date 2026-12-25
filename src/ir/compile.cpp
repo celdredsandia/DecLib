@@ -92,6 +92,15 @@ std::string collect_dir()
     return set ? std::string(buf) : std::string();
 }
 
+// The longest source, in bytes, that is compiled at run time: the PETSc option -declib_kernels_max_source (0, the
+// default: any). Longer ones have no kernel, and the host evaluator or the node-by-node evaluation takes their place.
+std::size_t max_source()
+{
+    PetscInt n = 0;
+    DECLIB_PETSC(PetscOptionsGetInt(nullptr, nullptr, "-declib_kernels_max_source", &n, nullptr));
+    return n > 0 ? static_cast<std::size_t>(n) : 0;
+}
+
 // Writes `text` to `path` unless it exists (under a temporary name, then
 // renamed). Returns an empty string on success, else what failed.
 std::string write_once(const fs::path& path, const std::string& text)
@@ -1038,6 +1047,11 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
         if (fd.role != Role::Coefficient || fd.local) continue;
         DECLIB_PETSC(DMCreateLocalVector(fd.dm, &cp->local[f]));
         DECLIB_PETSC(VecSet(cp->local[f], 0));
+    }
+    if (const std::size_t most = max_source(); most > 0 && e.source.size() > most) {
+        cp->origin = Origin::Fallback;
+        cp->message = "a source of " + std::to_string(e.source.size()) + " bytes, over -declib_kernels_max_source";
+        return cp;
     }
     const Obtained o = obtain(e, *cp, comm);
     cp->origin = o.origin;
