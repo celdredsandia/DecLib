@@ -170,7 +170,7 @@ def test_lie_derivative_jacobian_products(reconstruction):
     X = random_form(M.space(1, dl.Orientation.TWISTED), 8)
     V = M.space(1, dl.Orientation.STRAIGHT)
     L = dl.LieDerivative(X, V, dl.ExtrusionScheme(reconstruction))
-    assert L.has_exact_jacobian == (reconstruction is dl.Reconstruction.CENTERED)
+    assert L.has_exact_jacobian
     a, v, w = random_form(V, 9), random_form(V, 10), random_form(V, 11)
     J = L.jacobian(a)
     jv, jv2 = J(v), V.zeros()

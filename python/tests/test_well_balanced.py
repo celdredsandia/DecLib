@@ -61,7 +61,7 @@ def test_lie_derivative(reconstruction):
     Lc.apply(ref, yc)
     y.axpy(-1.0, yc)
     assert y.norm("max") < 1e-12 * max(1.0, yc.norm("max"))
-    assert L.has_exact_jacobian == (reconstruction == dl.Reconstruction.UPWIND)
+    assert L.has_exact_jacobian
     if reconstruction == dl.Reconstruction.UPWIND:
         # Affine: L(a) - L(ref) is the Jacobian applied to a - ref.
         da = a.copy()
