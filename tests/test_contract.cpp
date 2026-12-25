@@ -615,96 +615,103 @@ TEST(Contract, BoundedZeroForms)
             }
 }
 
-TEST(Contract, LimitedTransport)
+// FaceBound and MixingRatio limiters: the frozen linearizations and the
+// Lie derivative of twisted n-forms, on positive data and a carrier, with
+// the limited product correction of velocity order 4 in 2D and 3D. In
+// dimension n, on the grids that `wanted` picks.
+template <class Wanted>
+void check_limited_transport(int n, Wanted wanted)
 {
-    // FaceBound and MixingRatio limiters: the frozen linearizations and the
-    // Lie derivative of twisted n-forms, on positive data and a carrier, with
-    // the limited product correction of velocity order 4 in 2D and 3D.
-    for (int n = 1; n <= 3; ++n)
-        for (const auto& [periodic, layout] : test::grid_kinds) {
-            const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, GridMapping::twisted_on_primal(), 1,
-                                               PETSC_COMM_WORLD, 3, layout);
-            const auto XS = M->space(n - 1, Orientation::Twisted);
-            const auto V = M->space(n, Orientation::Twisted);
-            const Form X = test::random_form(XS);
-            Form rho = test::random_form(V), a = test::random_form(V);
-            VecShift(rho.global_vec(), 2);
-            for (int vo : {2, 4})
-                for (auto rb : {RatioBounds::Local, RatioBounds::Global, RatioBounds::Relaxed}) {
-                    if (n == 1 && vo > 2) continue; // no product correction in 1D
-                    ExtrusionScheme::Options o;
-                    o.reconstruction = Reconstruction::WENO5;
-                    o.bound = FaceBound::Positive;
-                    o.ratio_bounds = rb;
-                    o.velocity_order = vo;
-                    const auto scheme = ExtrusionScheme::create(o);
-                    const std::string base = label(n, GridMapping::twisted_on_primal(), periodic, scheme->name());
-                    const MixingRatio mr{&rho, -0.5, 0.5};
-                    check_linear_contract(InteriorProduct::create(XS, V, scheme)->linearization(X, rho),
-                                          base + " positive linearization");
-                    if (rb == RatioBounds::Local) {
-                        // The derivatives of the active branch of the face bound in both arguments.
-                        ExtrusionScheme::Options ox;
-                        test::apply_recon_spec("weno:5:jiang_shu:eps=1e-2", ox);
-                        ox.bound = FaceBound::Positive;
-                        ox.velocity_order = vo;
-                        const auto ipx = InteriorProduct::create(XS, V, ExtrusionScheme::create(ox));
-                        check_linear_contract(ipx->piecewise_jacobian_right(X, rho), base + " positive derivative in alpha");
-                        check_linear_contract(ipx->piecewise_jacobian_left(X, rho), base + " positive derivative in X");
-                    }
-                    check_linear_contract(InteriorProduct::create(XS, V, scheme, mr)->linearization(X, a),
-                                          base + " mixing-ratio linearization");
-                    test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme), rho, base + " Lie derivative");
-                    LieOptions lo;
-                    lo.mixing_ratio = mr;
-                    test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme, lo), a,
-                                                   base + " mixing-ratio Lie derivative");
-                }
-            // The bounds over the block of a cell, with the carrier stored and with the volume form as the carrier
-            // (the derivatives of the active branch too).
-            ExtrusionScheme::Options o;
-            test::apply_recon_spec("weno:5:jiang_shu:eps=1e-2", o);
-            o.velocity_order = n == 1 ? 2 : 4;
-            o.ratio_neighbourhood = RatioNeighbourhood::Block;
-            // A smooth density with a little noise: on rough data every face value is clipped, and the operator
-            // piecewise linear (second derivatives of round-off only).
-            Form s = test::from_components(V, [](std::span<const Real> x, std::span<Scalar> v) {
-                v[0] = 1;
-                for (const Real y : x) v[0] += 0.3 * std::sin(2 * test::pi * y);
-            });
-            s.axpy(1e-2 * std::pow(Real(1) / (n == 1 ? 12 : 6), n), test::random_form(V));
-            struct Limit {
-                ExtrusionStencil st;
-                RatioBounds rb;
-            };
-            for (const auto& [st, rb] : {Limit{ExtrusionStencil::Pencil, RatioBounds::Local},
-                                         Limit{ExtrusionStencil::Block, RatioBounds::Local},
-                                         Limit{ExtrusionStencil::Pencil, RatioBounds::SmoothExtrema}}) {
-                if (st == ExtrusionStencil::Block && layout != stag::AxisLayout::UniformPrimal) continue;
-                o.stencil = st;
+    for (const auto& [periodic, layout] : test::grid_kinds) {
+        if (!wanted(periodic, layout)) continue;
+        const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, GridMapping::twisted_on_primal(), 1,
+                                           PETSC_COMM_WORLD, 3, layout);
+        const auto XS = M->space(n - 1, Orientation::Twisted);
+        const auto V = M->space(n, Orientation::Twisted);
+        const Form X = test::random_form(XS);
+        Form rho = test::random_form(V), a = test::random_form(V);
+        VecShift(rho.global_vec(), 2);
+        for (int vo : {2, 4})
+            for (auto rb : {RatioBounds::Local, RatioBounds::Global, RatioBounds::Relaxed}) {
+                if (n == 1 && vo > 2) continue; // no product correction in 1D
+                ExtrusionScheme::Options o;
+                o.reconstruction = Reconstruction::WENO5;
+                o.bound = FaceBound::Positive;
                 o.ratio_bounds = rb;
-                o.ratio_relaxation = rb == RatioBounds::SmoothExtrema ? 0.2 : 0.5; // little: the widened bounds clip
-                // Block stencils are hand written next to walls.
-                const test::ContractOptions c{.kernels = periodic || st == ExtrusionStencil::Pencil};
+                o.velocity_order = vo;
                 const auto scheme = ExtrusionScheme::create(o);
                 const std::string base = label(n, GridMapping::twisted_on_primal(), periodic, scheme->name());
-                const auto iv = InteriorProduct::create(XS, V, scheme, MixingRatio::volume(0));
-                check_linear_contract(iv->linearization(X, s), base + " volume-carrier linearization", c);
-                if (n < 3) {
-                    check_linear_contract(iv->piecewise_jacobian_right(X, s),
-                                          base + " volume-carrier derivative in alpha", c);
-                    check_linear_contract(iv->piecewise_jacobian_left(X, s),
-                                          base + " volume-carrier derivative in X", c);
-                    check_linear_contract(
-                        InteriorProduct::create(XS, V, scheme, MixingRatio{&rho})->linearization(X, s),
-                        base + " mixing-ratio linearization", c);
+                const MixingRatio mr{&rho, -0.5, 0.5};
+                check_linear_contract(InteriorProduct::create(XS, V, scheme)->linearization(X, rho),
+                                      base + " positive linearization");
+                if (rb == RatioBounds::Local) {
+                    // The derivatives of the active branch of the face bound in both arguments.
+                    ExtrusionScheme::Options ox;
+                    test::apply_recon_spec("weno:5:jiang_shu:eps=1e-2", ox);
+                    ox.bound = FaceBound::Positive;
+                    ox.velocity_order = vo;
+                    const auto ipx = InteriorProduct::create(XS, V, ExtrusionScheme::create(ox));
+                    check_linear_contract(ipx->piecewise_jacobian_right(X, rho), base + " positive derivative in alpha");
+                    check_linear_contract(ipx->piecewise_jacobian_left(X, rho), base + " positive derivative in X");
                 }
+                check_linear_contract(InteriorProduct::create(XS, V, scheme, mr)->linearization(X, a),
+                                      base + " mixing-ratio linearization");
+                test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme), rho, base + " Lie derivative");
                 LieOptions lo;
-                lo.mixing_ratio = MixingRatio::volume(0);
-                test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme, lo), s,
-                                               base + " volume-carrier Lie derivative", c);
+                lo.mixing_ratio = mr;
+                test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme, lo), a,
+                                               base + " mixing-ratio Lie derivative");
             }
+        // The bounds over the block of a cell, with the carrier stored and with the volume form as the carrier
+        // (the derivatives of the active branch too).
+        ExtrusionScheme::Options o;
+        test::apply_recon_spec("weno:5:jiang_shu:eps=1e-2", o);
+        o.velocity_order = n == 1 ? 2 : 4;
+        o.ratio_neighbourhood = RatioNeighbourhood::Block;
+        // A smooth density with a little noise: on rough data every face value is clipped, and the operator
+        // piecewise linear (second derivatives of round-off only).
+        Form s = test::from_components(V, [](std::span<const Real> x, std::span<Scalar> v) {
+            v[0] = 1;
+            for (const Real y : x) v[0] += 0.3 * std::sin(2 * test::pi * y);
+        });
+        s.axpy(1e-2 * std::pow(Real(1) / (n == 1 ? 12 : 6), n), test::random_form(V));
+        struct Limit {
+            ExtrusionStencil st;
+            RatioBounds rb;
+        };
+        for (const auto& [st, rb] : {Limit{ExtrusionStencil::Pencil, RatioBounds::Local},
+                                     Limit{ExtrusionStencil::Block, RatioBounds::Local},
+                                     Limit{ExtrusionStencil::Pencil, RatioBounds::SmoothExtrema}}) {
+            if (st == ExtrusionStencil::Block && layout != stag::AxisLayout::UniformPrimal) continue;
+            o.stencil = st;
+            o.ratio_bounds = rb;
+            o.ratio_relaxation = rb == RatioBounds::SmoothExtrema ? 0.2 : 0.5; // little: the widened bounds clip
+            // Block stencils are hand written next to walls.
+            const test::ContractOptions c{.kernels = periodic || st == ExtrusionStencil::Pencil};
+            const auto scheme = ExtrusionScheme::create(o);
+            const std::string base = label(n, GridMapping::twisted_on_primal(), periodic, scheme->name());
+            const auto iv = InteriorProduct::create(XS, V, scheme, MixingRatio::volume(0));
+            check_linear_contract(iv->linearization(X, s), base + " volume-carrier linearization", c);
+            if (n < 3) {
+                check_linear_contract(iv->piecewise_jacobian_right(X, s),
+                                      base + " volume-carrier derivative in alpha", c);
+                check_linear_contract(iv->piecewise_jacobian_left(X, s),
+                                      base + " volume-carrier derivative in X", c);
+                check_linear_contract(
+                    InteriorProduct::create(XS, V, scheme, MixingRatio{&rho})->linearization(X, s),
+                    base + " mixing-ratio linearization", c);
+            }
+            LieOptions lo;
+            lo.mixing_ratio = MixingRatio::volume(0);
+            test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme, lo), s,
+                                           base + " volume-carrier Lie derivative", c);
         }
+    }
+}
+
+TEST(Contract, LimitedTransport)
+{
+    for (int n = 1; n <= 2; ++n) check_limited_transport(n, [](bool, stag::AxisLayout) { return true; });
 }
 
 TEST(Contract, ReferenceStates)
@@ -2136,4 +2143,31 @@ TEST(Contract, SkewAndAdjointTransport)
                                               label(n, m, periodic, kname("i_X adjoint on ", k, o)));
                     }
             }
+}
+
+// The largest derivatives of the library (hundreds of thousands of operations): a test per grid, a quarter of an hour
+// each on one rank.
+TEST(Contract, LimitedTransport3DPeriodic)
+{
+    check_limited_transport(3, [](bool periodic, stag::AxisLayout) { return periodic; });
+}
+
+TEST(Contract, LimitedTransport3DBoundedUniformPrimal)
+{
+    check_limited_transport(3, [](bool periodic, stag::AxisLayout l) { return !periodic && l == stag::AxisLayout::UniformPrimal; });
+}
+
+TEST(Contract, LimitedTransport3DBoundedUniformDual)
+{
+    check_limited_transport(3, [](bool periodic, stag::AxisLayout l) { return !periodic && l == stag::AxisLayout::UniformDual; });
+}
+
+TEST(Contract, LimitedTransport3DBoundedShiftedDual)
+{
+    check_limited_transport(3, [](bool periodic, stag::AxisLayout l) { return !periodic && l == stag::AxisLayout::ShiftedDual; });
+}
+
+TEST(Contract, LimitedTransport3DBoundedShiftedBoth)
+{
+    check_limited_transport(3, [](bool periodic, stag::AxisLayout l) { return !periodic && l == stag::AxisLayout::ShiftedBoth; });
 }
