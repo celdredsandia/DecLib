@@ -82,10 +82,10 @@ lowering those operators (the plan's section F.1).
   existing operator runs its own lowered statements for `apply()`, its
   transposes, derivatives and assembly (compiled, the host evaluator as
   the fallback), by family, each measured before its kernels go. d, the
-  diagonal and high-order stars and the cup products do; next are the
-  TRiSK operators, then the transport operators, then
-  the mass-matrix and collocation stars and the pointwise maps. The
-  hand-written kernels are deleted where the lowering covers them; a
+  diagonal and high-order stars, the cup products and the TRiSK operators
+  do; next are the transport operators, then the mass-matrix and
+  collocation stars and the pointwise maps. The hand-written
+  kernels are deleted where the lowering covers them; a
   lint fails on operator kernels outside `src/ir/` and an allowlist with
   reasons. The user stencil language (`StencilOperator`) reads natural
   boundary data, exterior values, tables and sums over the grid; it cannot
@@ -121,11 +121,8 @@ lowering those operators (the plan's section F.1).
     the extrusion's reach; the derivatives in the vector field of the
     reference-state nodes, which are approximate (node derivatives to add,
     the statements already have piecewise derivatives);
-  - TRiSK: the Hollingsworth and Custom kinetic energies, the mass flux
-    with a non-diagonal star, W's and Q's slot columns on open faces, the
-    density-weighted velocity with walls or of order 4, the `LoopMean`
-    wall rule, and the Jacobians of the adjoint graphs of `TriskQ` and
-    `MassFluxRatio`;
+  - TRiSK: the density-weighted velocity with walls or of order 4, and the
+    Jacobians of the adjoint graphs of `TriskQ` and `MassFluxRatio`;
   - stars: frozen-argument wedges as linear nodes (`fix_left`,
     `fix_right`); the `Sbp` star and the material star on mapped
     geometries; the stars' own `apply()`, which still runs their matrices:

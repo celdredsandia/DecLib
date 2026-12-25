@@ -130,19 +130,26 @@ Mat OwnStatements::assemble(const LinearOperator& op, MatType type)
     return matrix->assemble({&x}, type, false);
 }
 
+bool OwnStatements::has_matrix(const MakeNode& node, int s, Linearization rule, std::string& why)
+{
+    const auto [it, fresh] = matrices_.try_emplace({Part::Tangent, s, rule});
+    auto& matrix = it->second;
+    if (fresh) {
+        // The matrix of a node's statements, differentiated in argument s;
+        // the host evaluator where the fill kernel cannot be built.
+        const auto n = node();
+        matrix = ir::GeneratedJacobian::build(program_of(n, Part::Value, s, rule), s, why, true);
+        if (!matrix) matrix = ir::GeneratedJacobian::build(program_of(n, Part::Value, s, rule), s, why, false);
+    }
+    return matrix != nullptr;
+}
+
 Mat OwnStatements::assemble(const MakeNode& node, int s, Linearization rule, const std::vector<const Form*>& x,
                             MatType type)
 {
-    auto& matrix = matrices_[{Part::Tangent, s, rule}];
-    const auto n = matrix ? nullptr : node();
-    if (!matrix) {
-        std::string why;
-        // The matrix of a node's statements, differentiated in argument s;
-        // the host evaluator where the fill kernel cannot be built.
-        matrix = ir::GeneratedJacobian::build(program_of(n, Part::Value, s, rule), s, why, true);
-        if (!matrix) matrix = ir::GeneratedJacobian::build(program_of(n, Part::Value, s, rule), s, why, false);
-        if (!matrix) throw Error(n->name + ": its statements give no matrix: " + why);
-    }
+    std::string why;
+    if (!has_matrix(node, s, rule, why)) throw Error(node()->name + ": its statements give no matrix: " + why);
+    const auto& matrix = matrices_[{Part::Tangent, s, rule}];
     std::vector<const Form*> at = x;
     std::unique_ptr<Form> zero;
     for (std::size_t q = 0; q < at.size(); ++q)

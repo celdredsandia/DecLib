@@ -978,7 +978,7 @@ cores, so entries running side by side would share them.
    mappings, with no opaque step, and the density-weighted velocity
    (lowered on the periodic grids, opaque with walls). The TRiSK PV flux
    (every scheme and edge reconstruction, operator and node, every wall
-   rule; only ``LoopMean`` stays opaque) and the mass flux ratio (every
+   rule) and the mass flux ratio (every
    depth reconstruction, operator and node, both parts) on periodic,
    channel and box grids with both mappings. Forms scaled by
    pairs, inner products, integrals, sums, maxima, minima, the numbers of a
@@ -1289,7 +1289,13 @@ cores, so entries running side by side would share them.
    transposes and natural data; an operator without statements throws.
    ``Kernels.ProductsRunTheirOwnStatements``: the same for the three cup
    products in 1D and 2D with walls, with the transposes in both arguments
-   and the matrices. The
+   and the matrices. ``Kernels.TriskOperatorsRunTheirOwnStatements``: R, W,
+   Phi, the kinetic energies, the mass fluxes, every edge scheme and wall
+   rule of the PV flux Q and the mass flux ratio (with the diagonal and the
+   Galerkin star in the velocity), periodic and with walls: the matrices of
+   the operators and of their partial applications against the action, the
+   transposes against the matrices, and the centered Q against a loop
+   written in the test from the entries of d and W. The
    examples run with the default.
 ``test_stencil_operator.cpp``
    ``StencilOperator``: d written as statements against

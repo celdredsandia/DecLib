@@ -32,6 +32,8 @@ public:
     [[nodiscard]] int dimension() const noexcept { return program_.dimension(); }
     [[nodiscard]] int inputs() const noexcept { return static_cast<int>(inputs_.size()); }
     [[nodiscard]] int input(int s) const { return inputs_.at(static_cast<std::size_t>(s)); }
+    // One more input: a field that the operator holds itself.
+    void add_input(int field) { inputs_.push_back(field); }
     [[nodiscard]] int output() const noexcept { return output_; }
     [[nodiscard]] const Field& field(int f) const { return program_.field(f); }
 

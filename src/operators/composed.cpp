@@ -3749,6 +3749,8 @@ public:
             gl.locals = fix_all(std::move(gl.locals));
             for (ir::Ref& lv : gl.values)
                 if (lv >= 0) lv = fix(lv);
+            for (ir::Ref& lv : gl.stored_values)
+                if (lv >= 0) lv = fix(lv);
         }
         std::string why;
         for (const auto& r : b.reductions())
@@ -3775,6 +3777,8 @@ public:
                 walk(t.value);
                 if (found) return false;
             }
+            for (std::size_t k = 0; k < gl.stored_values.size() && k < gl.values.size(); ++k)
+                if (gl.values[k] < 0) gl.values[k] = gl.stored_values[k];
             std::vector<ir::Statement> gathered = st;
             for (std::size_t k = 0; k < st.size(); ++k)
                 if (k < gl.values.size() && gl.values[k] >= 0) gathered[k].value = gl.values[k];

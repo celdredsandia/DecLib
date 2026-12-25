@@ -964,8 +964,8 @@ TEST(IR, TriskPvFluxMatchesTheNodeByNodeEvaluation)
     // velocity as an input and as the bilinear operator holding it: the edge
     // values' linear parts and Q's coefficients as stencil rows, the WENO
     // weights and the upwind side in the expression, the boundary data of q
-    // read at walls; no opaque step. The loop-mean wall rule (a reduction per
-    // wall loop) stays opaque.
+    // read at walls, the loop-mean wall rule as a reduction per wall loop; no
+    // opaque step.
     for (const auto& m : mappings) {
         std::vector<std::pair<std::string, std::shared_ptr<const DiscreteManifold>>> grids;
         grids.push_back({"periodic", test::make_box_manifold(2, {10, 10, 1}, {1, 1, 1}, {true, true, true}, m, 5)});
@@ -998,16 +998,13 @@ TEST(IR, TriskPvFluxMatchesTheNodeByNodeEvaluation)
                                                      std::to_string(static_cast<int>(scheme)) + ", rule " +
                                                      std::to_string(static_cast<int>(rule)) + ", order " +
                                                      std::to_string(order);
-                            // The loop mean applies with walls on straight_on_primal only.
-                            const bool loop = rule == QWallRule::LoopMean && walls &&
-                                              m == GridMapping::straight_on_primal();
                             const auto node = TriskQ::node(T1, o);
                             const auto G = ComposedOperator::create({(*node)({q, F, u})}, {q, F, u}, "trisk-q");
-                            expect_equivalent(G, {&qf, &Ff, &uf}, loop ? 1 : 0, what);
+                            expect_equivalent(G, {&qf, &Ff, &uf}, 0, what);
                             if (edge != QEdgeReconstruction::Centered) o.velocity = &uf;
                             const auto Q = TriskQ::create(T1, o);
                             const auto H = ComposedOperator::create({(*Q)(q, F)}, {q, F}, "trisk-q");
-                            expect_equivalent(H, {&qf, &Ff}, loop ? 1 : 0, what + ", held velocity");
+                            expect_equivalent(H, {&qf, &Ff}, 0, what + ", held velocity");
                         }
         }
     }

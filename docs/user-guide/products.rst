@@ -572,10 +572,10 @@ evaluation) or ``QWallRule::Plain`` (no rule). All three keep antisymmetry
 and :math:`Q(1) = W`. With ``twisted_on_primal`` and on periodic grids the
 rule plays no part.
 
-``TriskQ::fix_left`` (:math:`\tilde F \mapsto Q(\tilde q)\tilde F`) is an
-assembled matrix, rebuilt when :math:`\tilde q` or the velocity change;
+``TriskQ::fix_left`` (:math:`\tilde F \mapsto Q(\tilde q)\tilde F`),
 ``fix_right`` (Centered and APVM) and ``linearization`` are matrix-free
-with matrix-free transposes. The velocity that APVM and WENO read is held
+with matrix-free transposes, run generated kernels and are assembled on
+request; they follow :math:`\tilde q`, :math:`\tilde F` and the velocity. The velocity that APVM and WENO read is held
 by reference; its derivative is not part of the bilinear structure, so
 composed operators leave it out of their Jacobians (``velocity_derivative``
 gives it for APVM; for WENO it is zero away from :math:`v_e = 0`).

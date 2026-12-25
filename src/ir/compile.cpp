@@ -792,6 +792,8 @@ bool CompiledProgram::run_fill(const std::vector<std::pair<int, const Form*>>& i
                                const std::vector<long>& base) const
 {
     if (!fill_kernel) return false;
+    // The reductions the entries read (GeneratedJacobian::build()).
+    for (std::size_t s = 0; s < program.steps().size(); ++s) reduce(static_cast<int>(s), inputs);
     launch(fill_kernel, inputs, {}, {}, values, base.data());
     return true;
 }

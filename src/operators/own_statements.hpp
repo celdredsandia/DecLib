@@ -64,6 +64,11 @@ public:
     using MakeNode = std::function<std::shared_ptr<const ExprNode>()>;
     void run(const MakeNode& node, Part part, int s, Linearization rule, const std::vector<const Form*>& x, Form& y);
 
+    // Whether the statements give that matrix: not where the derivative goes
+    // through a reduction over the grid (a dense matrix) or reads beyond the
+    // ghost layers; `why` says which.
+    bool has_matrix(const MakeNode& node, int s, Linearization rule, std::string& why);
+
     // The matrix of the derivative in argument s at x (null as above), with
     // a generated fill kernel: its values follow the arguments. Collective.
     [[nodiscard]] Mat assemble(const MakeNode& node, int s, Linearization rule, const std::vector<const Form*>& x,

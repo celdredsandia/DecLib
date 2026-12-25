@@ -610,6 +610,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         unsigned stratum;
         Offset m;
         bool beyond; // of a forward statement outside the domain
+        int local;   // its number in local_terms, or -1
     };
     std::vector<OutsideTerm> outside_terms;
     for (const auto& st : forward) {
@@ -645,10 +646,13 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
             const Offset m{-a.offset[0], -a.offset[1], -a.offset[2]};
             const Ref raw = p.multiply(shifted(p, d, m), cot(st, m));
             // Exterior values go to statements of their own, which keep their expanded values.
+            int local = -1;
             if (use_locals && !a.exterior)
-                if (const auto g = grads.find(a); g != grads.end())
+                if (const auto g = grads.find(a); g != grads.end()) {
+                    local = static_cast<int>(local_terms.size());
                     local_terms.push_back(LocalTerm{st.stratum, st.component, which++, g->second,
                                                     {a.stratum, a.component}, m});
+                }
             if (out_st) {
                 // The cells outside the domain that the forward statement writes: read by the covector's own
                 // cells beside the walls, and by its data part.
@@ -660,7 +664,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                     acc = acc < 0 ? term : p.add(acc, term);
                 }
                 if (outside)
-                    outside_terms.push_back(OutsideTerm{{a.stratum, a.component}, raw, gf, st.stratum, m, true});
+                    outside_terms.push_back(OutsideTerm{{a.stratum, a.component}, raw, gf, st.stratum, m, true, -1});
                 continue;
             }
             if (a.exterior && !ext_st) {
@@ -685,7 +689,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                 term = p.guard(raw, gf, st.stratum, m);
             Ref& acc = sum.try_emplace({a.stratum, a.component}, -1).first->second;
             acc = acc < 0 ? term : p.add(acc, term);
-            if (outside && !ext_st) outside_terms.push_back(OutsideTerm{{a.stratum, a.component}, raw, gf, st.stratum, m, false});
+            if (outside && !ext_st) outside_terms.push_back(OutsideTerm{{a.stratum, a.component}, raw, gf, st.stratum, m, false, local});
         }
     }
     // The data part. Outside the domain no point p + m is known to be written, so every term is guarded. A
@@ -743,7 +747,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
     const Field f = p.field(wrt); // a copy: adding the temporaries may grow the field list
     bool offsets = false;
     for (const auto& t : local_terms) offsets = offsets || t.m != Offset{0, 0, 0};
-    std::map<std::pair<unsigned, int>, Ref> local_sum;
+    std::map<std::pair<unsigned, int>, Ref> local_sum, local_out;
     if (use_locals && offsets) {
         int count = 0;
         for (const auto& t : local_terms) count = std::max(count, t.which + 1);
@@ -766,6 +770,20 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
             Ref& acc = local_sum.try_emplace(t.into, -1).first->second;
             acc = acc < 0 ? r : p.add(acc, r);
         }
+        // The data part, gathered from the same temporaries, guarded as its expanded terms are.
+        std::set<std::pair<unsigned, int>> expanded;
+        for (const auto& t : outside_terms) {
+            if (t.local < 0) {
+                expanded.insert(t.key);
+                continue;
+            }
+            const LocalTerm& l = local_terms[static_cast<std::size_t>(t.local)];
+            const Ref r = p.guard(p.read(locals->fields[static_cast<std::size_t>(l.which)], l.stratum, l.component, l.m),
+                                  guard_field, l.stratum, l.m, 7u | (fold ? guard_owned : 0u));
+            Ref& acc = local_out.try_emplace(t.key, -1).first->second;
+            acc = acc < 0 ? r : p.add(acc, r);
+        }
+        for (const auto& k : expanded) local_out.erase(k);
     }
     for (unsigned axes = 0; axes < 8; ++axes)
         if ((f.strata >> axes) & 1u)
@@ -791,9 +809,18 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                     auto it = sum_out.find({axes, c});
                     s.push_back(Statement{out, axes, c, Region{Region::Kind::Outside},
                                           it == sum_out.end() ? p.constant(0) : it->second});
+                    if (locals && !locals->fields.empty()) {
+                        locals->stored_values.resize(s.size(), Ref(-1));
+                        if (auto lt = local_out.find({axes, c}); lt != local_out.end())
+                            locals->stored_values.back() = lt->second;
+                    }
                 }
-    // The covector's data part and exterior values keep their expanded values.
-    if (locals && !locals->fields.empty()) locals->values.resize(s.size(), Ref(-1));
+    // The covector's exterior values keep their expanded values, and its data part unless the temporaries are
+    // stored.
+    if (locals && !locals->fields.empty()) {
+        locals->values.resize(s.size(), Ref(-1));
+        locals->stored_values.resize(s.size(), Ref(-1));
+    }
     return s;
 }
 

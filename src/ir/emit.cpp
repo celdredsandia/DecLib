@@ -350,6 +350,9 @@ public:
         std::array<int, 3> low{-(1 << 30), -(1 << 30), -(1 << 30)}, high{-(1 << 30), -(1 << 30), -(1 << 30)};
         bool any = false;          // some condition was dropped
         bool owned_guard = false;  // a guard of ownership or of the ghosted box was read (deep_interior() does not apply)
+        // Of a body that may be anywhere: the offsets of its loads along each axis with walls, by field. The
+        // points beside those a rank owns may read past its ghost layers for values that nothing uses.
+        std::map<int, std::array<std::pair<int, int>, 3>> loads;
     };
     [[nodiscard]] const WallDistance& wall_distance() const { return wall_; }
 
@@ -728,8 +731,15 @@ private:
                      : off < 0 ? " - " + std::to_string(-off)
                                : "") +
                     " - " + f + ".g0[" + std::to_string(ax) + "])";
-            if (clamp && !deep_ && ax < p_.dimension() &&
-                !l_.periodic[static_cast<std::size_t>(a.field)][static_cast<std::size_t>(ax)])
+            const bool wall = clamp && ax < p_.dimension() &&
+                              !l_.periodic[static_cast<std::size_t>(a.field)][static_cast<std::size_t>(ax)];
+            if (wall && deep_ && anywhere_) {
+                auto at = wall_.loads.try_emplace(a.field, std::array<std::pair<int, int>, 3>{}).first;
+                auto& [low, high] = at->second[static_cast<std::size_t>(ax)];
+                low = std::min(low, off);
+                high = std::max(high, off);
+            }
+            if (wall && !deep_)
                 c[ax] = "declib_min(declib_max(" + c[ax] + ", 0), " + f + ".gn[" + std::to_string(ax) + "] - 1)";
         }
         const int dim = p_.dimension();
@@ -1032,6 +1042,201 @@ std::vector<std::vector<std::size_t>> share_calls(const Program& p, const std::v
     return sets;
 }
 
+// The interior row of each table that has one: the row of the longest run
+// of equal rows, when its entries are small integers (the classes of the
+// wall faces, unit weights away from walls). Compiled into the interior box
+// of a statement as constants (region splitting, G.6), so they must not
+// depend on the resolution: tables of measures or weights of nonuniform
+// axes keep their reads. Of such a table only the zeros of the interior
+// rows are compiled in (the columns of the wide closure rows at walls; the
+// longest run of rows with the same zeros), which drops their terms: the
+// other entries of its row are NaN, and are read.
+//
+// Tables whose rows are the same over most of a bounded axis (`uniform`: the
+// weights of difference and interpolation stencils) are read there once, at
+// launch, whatever their values.
+std::map<int, std::vector<Scalar>> interior_rows(const Program& p, std::set<int>& uniform)
+{
+    std::map<int, std::vector<Scalar>> rows;
+    for (std::size_t t = 0; t < p.tables().size(); ++t) {
+        const Table& T = p.tables()[t];
+        if (T.matrix || T.count < 1 || T.width < 1) continue;
+        const auto w = static_cast<std::size_t>(T.width);
+        auto same = [&](int a, int b) {
+            return std::equal(T.values.begin() + static_cast<long>(a * w),
+                              T.values.begin() + static_cast<long>((a + 1) * w), T.values.begin() + static_cast<long>(b * w));
+        };
+        int best = 0, best_len = 0;
+        for (int a = 0; a < T.count;) {
+            int b = a + 1;
+            while (b < T.count && same(a, b)) ++b;
+            if (b - a > best_len) {
+                best = a;
+                best_len = b - a;
+            }
+            a = b;
+        }
+        bool small = true;
+        for (std::size_t q = 0; q < w; ++q) {
+            const Scalar v = T.values[static_cast<std::size_t>(best) * w + q];
+            small = small && std::abs(v) <= Scalar(1 << 20) && std::floor(v) == v;
+        }
+        if (small) {
+            rows.emplace(static_cast<int>(t), std::vector<Scalar>(T.values.begin() + static_cast<long>(best * w),
+                                                                 T.values.begin() + static_cast<long>((best + 1) * w)));
+            continue;
+        }
+        const int equal = best, equal_len = best_len;
+        auto zero = [&](int a, std::size_t q) { return T.values[static_cast<std::size_t>(a) * w + q] == Scalar(0); };
+        auto same_zeros = [&](int a, int b) {
+            for (std::size_t q = 0; q < w; ++q)
+                if (zero(a, q) != zero(b, q)) return false;
+            return true;
+        };
+        best = best_len = 0;
+        for (int a = 0; a < T.count;) {
+            int b = a + 1;
+            while (b < T.count && same_zeros(a, b)) ++b;
+            if (b - a > best_len) {
+                best = a;
+                best_len = b - a;
+            }
+            a = b;
+        }
+        if (!T.periodic && 2 * equal_len > T.count) {
+            uniform.insert(static_cast<int>(t));
+            best = equal;
+        }
+        std::vector<Scalar> row(w, std::numeric_limits<Real>::quiet_NaN());
+        bool any = false;
+        for (std::size_t q = 0; q < w; ++q)
+            if (zero(best, q)) {
+                row[q] = 0;
+                any = true;
+            }
+        if (any || uniform.count(static_cast<int>(t))) rows.emplace(static_cast<int>(t), std::move(row));
+    }
+    return rows;
+}
+
+// The interior box of a body on a host backend (region splitting, G.6): where
+// every wall table the body reads holds its interior row and every point it
+// reads is in the domain, a second body has those rows as constants and
+// neither the selects on the wall classes nor clamped loads. The box is found
+// at launch: its bounds are <name>0lo, <name>0hi, <name>1lo, ... (the runs
+// depend on the resolution, the code does not).
+struct InteriorBox {
+    std::string name;
+    std::map<int, std::vector<Scalar>> fixed; // the interior row of each table read that has one
+    std::set<std::pair<int, int>> reads;      // the tables the general body reads, with the shifts of their indices
+    std::unique_ptr<Body> body;               // null: the general body has nothing to gain
+    std::vector<std::string> values;
+};
+
+// That of `general`, the body of `roots` made by make(). `f` >= 0: the values
+// are used only where the point is in the domain of that field's stratum.
+std::unique_ptr<InteriorBox> interior_box(const Body& general, const std::function<std::unique_ptr<Body>()>& make,
+                                          const std::vector<Ref>& roots, const std::string& name,
+                                          const std::map<int, std::vector<Scalar>>& rows,
+                                          const std::set<int>& uniform_rows, int f = -1, unsigned stratum = 0)
+{
+    auto box = std::make_unique<InteriorBox>();
+    box->name = name;
+    box->reads = general.table_reads(); // (the interior body leaves out the terms its fixed rows drop)
+    for (const auto& [tb, off] : box->reads)
+        if (auto r = rows.find(tb); r != rows.end()) box->fixed.emplace(tb, r->second);
+    // Deep in the domain the conditions of the walls hold too, unless the
+    // body reads guards of ownership.
+    for (const bool deep : {true, false}) {
+        if (!deep && f >= 0) return box; // (its own condition would stay)
+        box->body = make();
+        if (!box->fixed.empty()) box->body->fix_tables(&box->fixed, &uniform_rows);
+        if (deep) box->body->deep_interior();
+        if (deep && f >= 0) (void)box->body->domain_guard(f, stratum); // recorded in wall_distance()
+        box->values = box->body->values(roots);
+        if (!deep || !box->body->wall_distance().owned_guard) break;
+        box->body.reset();
+    }
+    if (box->body && box->fixed.empty() && !box->body->wall_distance().any) box->body.reset();
+    return box;
+}
+
+// The bounds of an interior box, and the entries of the uniform tables it
+// reads (C<table>_<slot>, once for all boxes of a scope: `constants`).
+void write_interior_bounds(std::ostringstream& src, const Program& p, const InteriorBox& box,
+                           const std::set<int>& uniform_rows, std::set<int>& constants)
+{
+    const std::string& I = box.name;
+    const Body::WallDistance& wd = box.body->wall_distance();
+    src << "            int ";
+    for (int ax = 0; ax < 3; ++ax)
+        src << (ax ? ", " : "") << I << ax << "lo = -(1 << 30), " << I << ax << "hi = 1 << 30";
+    src << ";\n";
+    for (int ax = 0; ax < p.dimension() && wd.any; ++ax) {
+        const auto ua = static_cast<std::size_t>(ax);
+        const std::string lo = I + std::to_string(ax) + "lo", hi = I + std::to_string(ax) + "hi";
+        if (wd.low[ua] > -(1 << 30))
+            src << "            " << lo << " = declib_max(" << lo << ", " << wd.low[ua] << "); // conditions of the walls\n";
+        if (wd.high[ua] > -(1 << 30))
+            src << "            " << hi << " = declib_min(" << hi << ", a.N[" << ax << "] - (" << wd.high[ua] << ") + 1);\n";
+        for (const auto& [f, reach] : wd.loads) {
+            const auto& [low, high] = reach[ua];
+            const std::string g0 = "f" + std::to_string(f) + ".g0[" + std::to_string(ax) + "]";
+            src << "            " << lo << " = declib_max(" << lo << ", " << g0 << " - (" << low << ")); " << hi
+                << " = declib_min(" << hi << ", " << g0 << " + f" << f << ".gn[" << ax << "] - (" << high << "));\n";
+        }
+    }
+    for (const auto& [tb, r] : box.fixed) {
+        if (!uniform_rows.count(tb) || !constants.insert(tb).second) continue;
+        for (std::size_t q = 0; q < r.size(); ++q)
+            if (std::isnan(PetscRealPart(r[q])))
+                src << "            Scalar C" << tb << "_" << q << " = 0;\n            (void)C" << tb << "_" << q << ";\n";
+    }
+    for (const auto& [tb, off] : box.reads) {
+        if (!box.fixed.count(tb)) continue;
+        const bool same = uniform_rows.count(tb) > 0;
+        const std::string T = "T" + std::to_string(tb);
+        const std::string ax = I + std::to_string(p.tables()[static_cast<std::size_t>(tb)].axis);
+        const std::vector<Scalar>& r = box.fixed.at(tb);
+        src << "            { // interior run of T" << tb << ", read at shift " << off << "\n";
+        src << "                const Scalar R[" << r.size() << "] = {";
+        for (std::size_t q = 0; q < r.size(); ++q) src << (q ? ", " : "") << literal(r[q]);
+        src << "};\n";
+        src << "                int rl = 0, rh = 0;\n";
+        src << "                declib_run(" << T << ", R, " << (same ? "true" : "false") << ", rl, rh);\n";
+        if (same)
+            for (std::size_t q = 0; q < r.size(); ++q)
+                if (std::isnan(PetscRealPart(r[q])))
+                    src << "                if (rh > rl) C" << tb << "_" << q << " = " << T << ".v[declib_max(rl, 0) * "
+                        << r.size() << " + " << q << "];\n";
+        src << "                " << ax << "lo = declib_max(" << ax << "lo, rl - (" << off << ")); " << ax << "hi = declib_min("
+            << ax << "hi, rh - (" << off << "));\n";
+        src << "            }\n";
+    }
+}
+
+// In a row: a0 <= i < a1, the part of begin <= i < end in the interior box
+// (empty: a0 = a1 = end), and copies of the entries of the uniform tables
+// (locals of the row, so that no write through its pointers can change them).
+void write_interior_row(std::ostringstream& src, const std::string& indent, const InteriorBox& box,
+                        const std::set<int>& uniform_rows, const std::string& begin, const std::string& end)
+{
+    const std::string& I = box.name;
+    src << indent << "int a0 = " << end << ", a1 = " << end << ";\n";
+    src << indent << "if (j >= " << I << "1lo && j < " << I << "1hi && k >= " << I << "2lo && k < " << I << "2hi) {\n";
+    src << indent << "    a0 = declib_max(" << begin << ", declib_min(" << I << "0lo, " << end << "));\n";
+    src << indent << "    a1 = declib_max(a0, declib_min(" << I << "0hi, " << end << "));\n";
+    src << indent << "}\n";
+    for (const auto& [tb, r] : box.fixed) {
+        if (!uniform_rows.count(tb)) continue;
+        for (std::size_t q = 0; q < r.size(); ++q) {
+            if (!std::isnan(PetscRealPart(r[q]))) continue;
+            const std::string c = std::to_string(tb) + "_" + std::to_string(q);
+            src << indent << "const Scalar c" << c << " = C" << c << ";\n" << indent << "(void)c" << c << ";\n";
+        }
+    }
+}
+
 // The owned statements `owned` (indices into statements) of a kernel in
 // one loop nest on a host backend: tiles of rows over the union of their
 // boxes, the buffers of `bp` filled one row (2D) or plane (3D) ahead of the
@@ -1041,7 +1246,8 @@ std::vector<std::vector<std::size_t>> share_calls(const Program& p, const std::v
 void write_buffered_nest(std::ostringstream& src, const Program& p, const Layouts& l,
                          const std::vector<const Statement*>& statements, const std::vector<Ref>& roots,
                          const std::vector<std::size_t>& owned, const std::map<int, int>& slot_of,
-                         const Values& inlined, const BufferPlan& bp)
+                         const Values& inlined, const BufferPlan& bp, const std::map<int, std::vector<Scalar>>& rows,
+                         const std::set<int>& uniform_rows, bool* runs)
 {
     const int dim = p.dimension();
     std::map<BufferKey, BufferUse> uses;
@@ -1099,6 +1305,59 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
     }
     src << "        const int ni = hi0 - lo0, nj = hi1 - lo1, nk = hi2 - lo2;\n";
     src << "        if (ni > 0 && nj > 0 && nk > 0) {\n";
+    // The bodies of the buffers and of the rows, each with its interior box.
+    struct Code {
+        std::unique_ptr<Body> body;
+        std::vector<std::string> values;
+        std::unique_ptr<InteriorBox> inner;
+    };
+    std::set<int> constants;
+    // Bodies this long (adjoints of wide WENO faces with wall classes) are
+    // not doubled: they would take minutes to compile.
+    auto fits = [](const Body& b) { return b.code().size() < 200000; };
+    auto bounds = [&](const Code& c) {
+        if (!c.inner || !c.inner->body) return;
+        if (runs && !c.inner->fixed.empty()) *runs = true;
+        write_interior_bounds(src, p, *c.inner, uniform_rows, constants);
+    };
+    std::map<BufferGroup, Code> fills;
+    for (const auto& g : bp.order) {
+        const unsigned bstratum = std::get<2>(g);
+        const std::vector<BufferKey>& ks = bp.members.at(g);
+        const int bf = std::get<0>(ks.front()); // a field of the group: they share their grid
+        std::vector<Ref> values;
+        for (const BufferKey& k : ks) values.push_back(inlined.at(std::get<0>(k)).at({bstratum, std::get<2>(k)}));
+        const auto make = [&] {
+            return std::make_unique<Body>(p, l, inlined, bstratum, "                        ", true, &uses);
+        };
+        Code c;
+        c.body = make();
+        // Zero beyond a wall, as an inlined value; computed anyway from loads clamped to the ghosted box.
+        c.body->used_where(c.body->domain_guard(bf, bstratum));
+        c.values = c.body->values(values);
+        if (fits(*c.body))
+            c.inner = interior_box(*c.body, make, values, "I" + uses.at(ks.front()).name + "_", rows, uniform_rows, bf,
+                                   bstratum);
+        bounds(c);
+        fills.emplace(g, std::move(c));
+    }
+    const auto sets = share_calls(p, statements, roots, owned, inlined);
+    std::vector<Code> row_codes(sets.size());
+    for (std::size_t s = 0; s < sets.size(); ++s) {
+        const unsigned stratum = statements[sets[s].front()]->stratum;
+        std::vector<Ref> values;
+        for (std::size_t t : sets[s]) values.push_back(roots[t]);
+        const auto make = [&] {
+            return std::make_unique<Body>(p, l, inlined, stratum, "                    ", false, &uses);
+        };
+        Code& c = row_codes[s];
+        c.body = make();
+        c.values = c.body->values(values);
+        if (sets[s].size() > 1) continue;
+        if (fits(*c.body))
+            c.inner = interior_box(*c.body, make, values, "I" + std::to_string(s) + "_", rows, uniform_rows);
+        bounds(c);
+    }
     // Tiles of at least 32 rows (2D) or 8 rows times 16 planes (3D): the
     // rows or planes of the ring that lie beyond the tile are computed by
     // both tiles.
@@ -1141,7 +1400,6 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
                 << "_nj = " << plus("j1 - j0", b.hi[1] - b.lo[1]) << ";\n";
             size += " * " + n + "_nj";
         }
-        std::vector<Ref> roots;
         for (const BufferKey& k : ks) {
             const BufferUse& u = uses.at(k);
             if (u.name != n) {
@@ -1153,28 +1411,39 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
             }
             src << "                Scalar* const " << u.name << " = declib_buffer(" << number.at(k) << ", " << size
                 << ");\n";
-            roots.push_back(inlined.at(std::get<0>(k)).at({bstratum, std::get<2>(k)}));
         }
         // One copy of the loop (the compiler would otherwise vectorize one per call).
-        // Zero beyond a wall, as an inlined value; computed anyway from loads clamped to the ghosted box.
-        Body fill(p, l, inlined, bstratum, "                        ", true, &uses);
-        const std::string guard = fill.domain_guard(bf, bstratum);
-        fill.used_where(guard);
-        const std::vector<std::string> fv = fill.values(roots);
+        const Code& fill = fills.at(g);
+        const std::string guard = fill.body->domain_guard(bf, bstratum);
         if (dim == 3) {
             src << "                auto fill_" << n << " = [&](const int k) __attribute__((noinline)) {\n";
-            src << "                    for (int j = " << n << "_j0; j < " << n << "_j0 + " << n << "_nj; ++j)\n";
+            src << "                    for (int j = " << n << "_j0; j < " << n << "_j0 + " << n << "_nj; ++j) {\n";
         } else {
             src << "                auto fill_" << n << " = [&](const int j, const int k) __attribute__((noinline)) {\n";
-            src << "                    (void)j; (void)k;\n";
+            src << "                    (void)j; (void)k;\n                    {\n";
         }
-        src << "                    for (int i = " << n << "_i0; i < " << n << "_i0 + " << n << "_ni; ++i) {\n";
-        src << fill.code();
-        for (std::size_t q = 0; q < ks.size(); ++q) {
-            const std::string entry = buffer_entry(uses.at(ks[q]), dim, Offset{0, 0, 0});
-            const std::string value = guard.empty() ? fv[q] : "(" + guard + ") ? " + fv[q] + " : Scalar(0)";
-            src << "                        " << entry << " = " << value << ";\n";
+        src << "                    const int i0 = " << n << "_i0, i1 = " << n << "_i0 + " << n << "_ni;\n";
+        const auto store = [&](const std::vector<std::string>& v, const std::string& where) {
+            for (std::size_t q = 0; q < ks.size(); ++q) {
+                src << "                        " << buffer_entry(uses.at(ks[q]), dim, Offset{0, 0, 0}) << " = ";
+                if (where.empty())
+                    src << v[q] << ";\n";
+                else
+                    src << "(" << where << ") ? " << v[q] << " : Scalar(0);\n";
+            }
+        };
+        if (fill.inner && fill.inner->body) {
+            write_interior_row(src, "                    ", *fill.inner, uniform_rows, "i0", "i1");
+            src << "                    for (int i = a0; i < a1; ++i) { // interior box\n";
+            src << fill.inner->body->code();
+            store(fill.inner->values, "");
+            src << "                    }\n";
         }
+        src << "                    for (int i = i0; i < i1; ++i) {\n";
+        if (fill.inner && fill.inner->body) src << "                        if (i >= a0 && i < a1) { i = a1 - 1; continue; }\n";
+        src << fill.body->code();
+        store(fill.values, guard);
+        src << "                    }\n";
         src << "                    }\n";
         src << "                };\n";
         if (dim == 3) {
@@ -1200,17 +1469,17 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
         src << "                for (int j = j0; j < j1; ++j) {\n";
         src << fill_ahead;
     }
-    for (const auto& set : share_calls(p, statements, roots, owned, inlined)) {
+    for (std::size_t c = 0; c < sets.size(); ++c) {
+        const std::vector<std::size_t>& set = sets[c];
+        const Body& row = *row_codes[c].body;
+        const std::vector<std::string>& v = row_codes[c].values;
+        const InteriorBox* const inner = row_codes[c].inner.get();
         const std::size_t t = set.front();
         const std::size_t q = static_cast<std::size_t>(std::find(owned.begin(), owned.end(), t) - owned.begin());
         const Statement& st = *statements[t];
         const Field& out = p.field(st.field);
         const std::string qs = std::to_string(q), b = "b" + qs + "x", o = "o" + qs;
         if (set.size() > 1) {
-            Body row(p, l, inlined, st.stratum, "                    ", false, &uses);
-            std::vector<Ref> values;
-            for (std::size_t s : set) values.push_back(roots[s]);
-            const std::vector<std::string> v = row.values(values);
             src << "                if (j >= " << b << ".lo[1] && j < " << b << ".hi[1] && k >= " << b << ".lo[2] && k < "
                 << b << ".hi[2])\n";
             src << "                for (int i = " << b << ".lo[0]; i < " << b << ".hi[0]; ++i) { // " << set.size()
@@ -1227,8 +1496,6 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
         }
         // A row of the owned part of the global vector: constant stride,
         // except the element on the extra layer of the first axis.
-        Body row(p, l, inlined, st.stratum, "                    ", false, &uses);
-        const std::string v = row.value(roots[t], Offset{0, 0, 0});
         const auto ol = stag::detail::owned_layout(out.dm);
         bool uniform = true;
         for (int m = 1; m < 8; ++m) uniform = uniform && ol.dofs[m] == ol.dofs[0];
@@ -1243,15 +1510,23 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
             src << "                const int ys = " << o << ".dofs[m];\n";
         src << "                Scalar* const yr = " << o << ".y + declib_element(" << o << ", l0, j, k) + OS" << qs
             << "[m];\n";
+        if (inner && inner->body) {
+            write_interior_row(src, "                ", *inner, uniform_rows, "l0", "l0 + nreg");
+            src << "                for (int i = a0; i < a1; ++i) { // interior box\n";
+            src << inner->body->code();
+            src << "                    yr[(i - l0) * ys] = " << inner->values.front() << ";\n";
+            src << "                }\n";
+        }
         src << "                for (int i = l0; i < l0 + nreg; ++i) {\n";
+        if (inner && inner->body) src << "                    if (i >= a0 && i < a1) { i = a1 - 1; continue; }\n";
         src << row.code();
-        src << "                    yr[(i - l0) * ys] = " << v << ";\n";
+        src << "                    yr[(i - l0) * ys] = " << v.front() << ";\n";
         src << "                }\n";
         src << "                if (nreg < li) {\n";
         src << "                    const int i = l0 + nreg;\n";
         src << row.code();
-        src << "                    " << o << ".y[declib_element(" << o << ", i, j, k) + OS" << qs << "[m | 1u]] = " << v
-            << ";\n";
+        src << "                    " << o << ".y[declib_element(" << o << ", i, j, k) + OS" << qs << "[m | 1u]] = "
+            << v.front() << ";\n";
         src << "                }\n";
         src << "                }\n";
     }
@@ -1347,88 +1622,6 @@ void write_partials_kernel(std::ostringstream& src, const Program& p, const Layo
     src << "}\n";
 }
 
-// One kernel: the given statements (their values `roots`, in terms of the
-// steps' temporaries where they have them), each written to output slot
-// `slot_of[field]`, in loops over the boxes a.box[0], a.box[1], ...; the
-// values of `buffered` fields (inlined ones) computed into rolling buffers
-// on host backends. Returns whether a loop uses a buffer.
-// The interior row of each table that has one: the row of the longest run
-// of equal rows, when its entries are small integers (the classes of the
-// wall faces, unit weights away from walls). Compiled into the interior box
-// of a statement as constants (region splitting, G.6), so they must not
-// depend on the resolution: tables of measures or weights of nonuniform
-// axes keep their reads. Of such a table only the zeros of the interior
-// rows are compiled in (the columns of the wide closure rows at walls; the
-// longest run of rows with the same zeros), which drops their terms: the
-// other entries of its row are NaN, and are read.
-//
-// Tables whose rows are the same over most of a bounded axis (`uniform`: the
-// weights of difference and interpolation stencils) are read there once, at
-// launch, whatever their values.
-std::map<int, std::vector<Scalar>> interior_rows(const Program& p, std::set<int>& uniform)
-{
-    std::map<int, std::vector<Scalar>> rows;
-    for (std::size_t t = 0; t < p.tables().size(); ++t) {
-        const Table& T = p.tables()[t];
-        if (T.matrix || T.count < 1 || T.width < 1) continue;
-        const auto w = static_cast<std::size_t>(T.width);
-        auto same = [&](int a, int b) {
-            return std::equal(T.values.begin() + static_cast<long>(a * w), T.values.begin() + static_cast<long>((a + 1) * w),
-                              T.values.begin() + static_cast<long>(b * w));
-        };
-        int best = 0, best_len = 0;
-        for (int a = 0; a < T.count;) {
-            int b = a + 1;
-            while (b < T.count && same(a, b)) ++b;
-            if (b - a > best_len) {
-                best = a;
-                best_len = b - a;
-            }
-            a = b;
-        }
-        bool small = true;
-        for (std::size_t q = 0; q < w; ++q) {
-            const Scalar v = T.values[static_cast<std::size_t>(best) * w + q];
-            small = small && std::abs(v) <= Scalar(1 << 20) && std::floor(v) == v;
-        }
-        if (small) {
-            rows.emplace(static_cast<int>(t), std::vector<Scalar>(T.values.begin() + static_cast<long>(best * w),
-                                                                 T.values.begin() + static_cast<long>((best + 1) * w)));
-            continue;
-        }
-        const int equal = best, equal_len = best_len;
-        auto zero = [&](int a, std::size_t q) { return T.values[static_cast<std::size_t>(a) * w + q] == Scalar(0); };
-        auto same_zeros = [&](int a, int b) {
-            for (std::size_t q = 0; q < w; ++q)
-                if (zero(a, q) != zero(b, q)) return false;
-            return true;
-        };
-        best = best_len = 0;
-        for (int a = 0; a < T.count;) {
-            int b = a + 1;
-            while (b < T.count && same_zeros(a, b)) ++b;
-            if (b - a > best_len) {
-                best = a;
-                best_len = b - a;
-            }
-            a = b;
-        }
-        if (!T.periodic && 2 * equal_len > T.count) {
-            uniform.insert(static_cast<int>(t));
-            best = equal;
-        }
-        std::vector<Scalar> row(w, std::numeric_limits<Real>::quiet_NaN());
-        bool any = false;
-        for (std::size_t q = 0; q < w; ++q)
-            if (zero(best, q)) {
-                row[q] = 0;
-                any = true;
-            }
-        if (any || uniform.count(static_cast<int>(t))) rows.emplace(static_cast<int>(t), std::move(row));
-    }
-    return rows;
-}
-
 // The owned statements `set` (of one stratum, indices into statements) in
 // one loop over the rows of their box, on a host backend: what they share is
 // computed once per point.
@@ -1471,6 +1664,11 @@ void write_joined_loop(std::ostringstream& src, const Program& p, const Layouts&
     src << "    }\n";
 }
 
+// One kernel: the given statements (their values `roots`, in terms of the
+// steps' temporaries where they have them), each written to output slot
+// `slot_of[field]`, in loops over the boxes a.box[0], a.box[1], ...; the
+// values of `buffered` fields (inlined ones) computed into rolling buffers
+// on host backends. Returns whether a loop uses a buffer.
 bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, const std::string& fn,
                   const std::string& comment, const std::vector<const Statement*>& statements,
                   const std::vector<Ref>& roots, const std::map<int, int>& slot_of, const Values& inlined,
@@ -1522,7 +1720,7 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
         for (std::size_t t : owned) owned_roots.push_back(roots[t]);
         const BufferPlan bp = plan_buffers(p, owned_roots, inlined, buffered);
         if (!bp.order.empty()) {
-            write_buffered_nest(src, p, l, statements, roots, owned, slot_of, inlined, bp);
+            write_buffered_nest(src, p, l, statements, roots, owned, slot_of, inlined, bp, rows, uniform_rows, runs);
             shared = true;
             used_buffers = true;
         }
@@ -1664,73 +1862,14 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
             bool uniform = true;
             for (int m = 1; m < 8; ++m) uniform = uniform && ol.dofs[m] == ol.dofs[0];
             src << "            const int nreg = lo0 + ni > o.lo[0] + o.n[0] ? ni - 1 : ni;\n";
-            // Region splitting (G.6): where every wall table the statement
-            // reads holds its interior row, a second body with those rows as
-            // constants, without the selects on the wall classes. The box is
-            // found at launch (the runs depend on the resolution, the code
-            // does not).
-            std::map<int, std::vector<Scalar>> fixed;
-            for (const auto& [tb, off] : row.table_reads())
-                if (auto r = rows.find(tb); r != rows.end()) fixed.emplace(tb, r->second);
-            // Deep in the domain the conditions of the walls hold too (and
-            // loads need no clamping), unless the statement reads guards of
-            // ownership.
-            auto make_inner = [&](bool deep) {
-                auto b = std::make_unique<Body>(p, l, inlined, st.stratum, "                    ");
-                if (!fixed.empty()) b->fix_tables(&fixed, &uniform_rows);
-                if (deep) b->deep_interior();
-                return b;
-            };
-            std::unique_ptr<Body> inner = make_inner(true);
-            std::string vi = inner->value(roots[t], Offset{0, 0, 0});
-            if (inner->wall_distance().owned_guard) {
-                inner = make_inner(false);
-                vi = inner->value(roots[t], Offset{0, 0, 0});
-            }
-            const Body::WallDistance wd = inner->wall_distance();
-            const bool split = !fixed.empty() || wd.any;
-            if (!split) fixed.clear();
-            std::set<int> constants; // the uniform tables read
+            const auto inner = interior_box(
+                row, [&] { return std::make_unique<Body>(p, l, inlined, st.stratum, "                    "); },
+                {roots[t]}, "I", rows, uniform_rows);
+            const bool split = inner->body != nullptr;
             if (split) {
-                if (runs && !fixed.empty()) *runs = true;
-                src << "            int I0lo = -(1 << 30), I0hi = 1 << 30, I1lo = -(1 << 30), I1hi = 1 << 30, I2lo = "
-                       "-(1 << 30), I2hi = 1 << 30;\n";
-                for (int ax = 0; ax < dim && wd.any; ++ax) {
-                    const auto ua = static_cast<std::size_t>(ax);
-                    const std::string a = std::to_string(ax);
-                    if (wd.low[ua] > -(1 << 30))
-                        src << "            I" << a << "lo = declib_max(I" << a << "lo, " << wd.low[ua]
-                            << "); // conditions of the walls\n";
-                    if (wd.high[ua] > -(1 << 30))
-                        src << "            I" << a << "hi = declib_min(I" << a << "hi, a.N[" << a << "] - (" << wd.high[ua]
-                            << ") + 1);\n";
-                }
-                for (const auto& [tb, off] : row.table_reads()) {
-                    if (!fixed.count(tb)) continue;
-                    const bool same = uniform_rows.count(tb) > 0;
-                    const std::string T = "T" + std::to_string(tb);
-                    const std::string ax = std::to_string(p.tables()[static_cast<std::size_t>(tb)].axis);
-                    const std::vector<Scalar>& r = fixed.at(tb);
-                    if (same && constants.insert(tb).second)
-                        for (std::size_t q = 0; q < r.size(); ++q)
-                            if (std::isnan(PetscRealPart(r[q])))
-                                src << "            Scalar C" << tb << "_" << q << " = 0;\n            (void)C" << tb << "_" << q
-                                    << ";\n";
-                    src << "            { // interior run of T" << tb << ", read at shift " << off << "\n";
-                    src << "                const Scalar R[" << r.size() << "] = {";
-                    for (std::size_t q = 0; q < r.size(); ++q) src << (q ? ", " : "") << literal(r[q]);
-                    src << "};\n";
-                    src << "                int rl = 0, rh = 0;\n";
-                    src << "                declib_run(" << T << ", R, " << (same ? "true" : "false") << ", rl, rh);\n";
-                    if (same)
-                        for (std::size_t q = 0; q < r.size(); ++q)
-                            if (std::isnan(PetscRealPart(r[q])))
-                                src << "                if (rh > rl) C" << tb << "_" << q << " = " << T << ".v[declib_max(rl, 0) * "
-                                    << r.size() << " + " << q << "];\n";
-                    src << "                I" << ax << "lo = declib_max(I" << ax << "lo, rl - (" << off << ")); I" << ax
-                        << "hi = declib_min(I" << ax << "hi, rh - (" << off << "));\n";
-                    src << "            }\n";
-                }
+                if (runs && !inner->fixed.empty()) *runs = true;
+                std::set<int> constants;
+                write_interior_bounds(src, p, *inner, uniform_rows, constants);
             }
             // Tiles of rows (a.tile[0] rows along the second axis times
             // a.tile[1] planes along the third), one per parallel iteration.
@@ -1763,23 +1902,10 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
                 src << row.code();
                 src << "                    return " << v << ";\n";
                 src << "                };\n";
-                src << "                int a0 = lo0 + nreg, a1 = lo0 + nreg;\n";
-                src << "                if (j >= I1lo && j < I1hi && k >= I2lo && k < I2hi) {\n";
-                src << "                    a0 = declib_max(lo0, declib_min(I0lo, lo0 + nreg));\n";
-                src << "                    a1 = declib_max(a0, declib_min(I0hi, lo0 + nreg));\n";
-                src << "                }\n";
-                // (Locals of the row, so that no write through yr can change them.)
-                for (int tb : constants) {
-                    const std::vector<Scalar>& r = fixed.at(tb);
-                    for (std::size_t q = 0; q < r.size(); ++q) {
-                        if (!std::isnan(PetscRealPart(r[q]))) continue;
-                        const std::string c = std::to_string(tb) + "_" + std::to_string(q);
-                        src << "                const Scalar c" << c << " = C" << c << ";\n                (void)c" << c << ";\n";
-                    }
-                }
+                write_interior_row(src, "                ", *inner, uniform_rows, "lo0", "lo0 + nreg");
                 src << "                for (int i = a0; i < a1; ++i) { // interior box\n";
-                src << inner->code();
-                src << "                    yr[(i - lo0) * ys] = " << vi << ";\n";
+                src << inner->body->code();
+                src << "                    yr[(i - lo0) * ys] = " << inner->values.front() << ";\n";
                 src << "                }\n";
                 src << "                for (int i = lo0; i < lo0 + ni; ++i) {\n";
                 src << "                    if (i >= a0 && i < a1) { i = a1 - 1; continue; }\n";

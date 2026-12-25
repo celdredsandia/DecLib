@@ -869,7 +869,7 @@ Progress (section M):
   they are guarded the same way now. Tests: `StencilOperator.*`,
   `Contract.StencilOperatorNode`, `test_stencil_operator.py`. Not in the
   user language yet: natural data and exterior values, reductions,
-  tables and the loop node (added in step 8).
+  tables and the loop node.
 - 7b: the sparse Galerkin, discrete geometric and metric-averaged stars
   applied forward lower as the rows of their assembled matrices
   (`ir::MatrixStencil`, the weights that vary as coefficient fields), and
@@ -1019,22 +1019,35 @@ Progress (section M):
   for the smallest. Values, transposes and matrices of old and new agree
   to round-off in 2D and 3D, with walls and on 2 ranks. Test:
   `Kernels.ProductsRunTheirOwnStatements`.
-- 8e, first part: the user language. `Stencil::read()` and
-  `coefficient()` take `Beyond::NaturalData` (the natural boundary data
-  beyond a wall instead of zero), `exterior()` and `has_exterior()` read
-  the values of dual forms on the walls, `table()` holds coefficients that
-  vary along one axis, `combine()` is the loop node (a constant matrix
-  times a list of values), and `grid_sum()`, `grid_max()` and
-  `grid_min()` reduce over the grid (over ranks too) and give a value that
-  later statements and reductions read. Derivatives carry the data parts;
-  the exact derivative in an input that a sum reads is dense, and
-  `has_dense_derivative()` says so; an extremum has none in its input,
-  which the approximate rule holds fixed. Found on the way: the adjoint
-  of a reduction whose terms read an earlier reduction was refused
-  (`LocalDerivative::lower` now goes through the scalars from the last to
-  the first). Left out: statements that write data parts (`TODO.md`), and
-  sums of natural data or exterior values, which are refused. Tests:
-  `StencilOperator.*` and `test_boundary_data_tables_and_sums`.
+- 8c: the TRiSK operators run their own statements, and their host loops
+  and hand-written transposes are deleted. `TriskR`, `TriskW` and
+  `TriskPhi` use the plumbing of 8a and 8b. The others are small graphs:
+  `KineticEnergy` and `MassFlux` of Phi, the star and pointwise products;
+  `TriskQ` of two nodes, the edge values (centered, APVM, WENO) and the
+  flux on the stencil of W; `MassFluxRatio` of the reconstruction and the
+  ratio. New for this: `StatementNode`, a node that is nothing but its
+  `lower()` and gets its derivatives and matrices from it, and
+  `graph_argument()`, the map or derivative of a graph in one argument.
+  The representation needed: guards beyond a wall inside gathered
+  adjoints; the natural data part of stored adjoints; matrices of programs
+  with reductions that do not depend on the argument (the mean of q over a
+  wall loop), reduced again at each fill; and a probe
+  (`LinearOperator::assemble()`) where a node on the way is a solve (the
+  inverse Galerkin star in the velocity).
+  Old and new agree to 1e-9 in 201 comparisons of values, transposes and
+  matrices (periodic, with walls, both grid mappings, every edge scheme
+  and wall rule). Measured
+  (one core, Release, medians of new time over old, 2D): on periodic grids
+  values 0.3, actions of the derivatives 0.5, transposes 0.6, matrices
+  0.01; at walls values 0.5, matrices 0.08, but actions 1.5 and transposes
+  4.4, where the old code multiplied by assembled matrices. On 128 x 128
+  cells with walls `TriskQ` takes 1.6 ms for 7.2; with q held its action on
+  the flux takes 0.5 ms for 0.2 and the transpose 1.8 for 0.2; its
+  derivatives in q take 1.6 ms for 2.9 and their transposes 4.8 for 2.2
+  (`TODO.md`, section 2).
+  Tests: `Kernels.TriskOperatorsRunTheirOwnStatements`, whose reference for
+  the centered Q is a loop in the test; `Contract.TriskOperators` and the
+  `Trisk*` suites as before.
 - For 8f, the operators that GEMINA-DEC's curl form still runs node by node
   (found 2026-12-23 with `explain()`): on periodic grids the transposes of
   `TriskPhi` in its left and right arguments and the pairing signs around
