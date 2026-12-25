@@ -1041,7 +1041,11 @@ reconstruction is the only free choice, made with
        5.87 in 2D (16 → 32). Within one or two cells of a wall the order
        drops to 4, then to the average of two cells, so with walls the
        max-norm rate is that of order 2 (2.4 on every bounded layout).
-       Pencil stencils only; ``stencil_width`` ``order / 2``.
+       Pencil stencils only; ``stencil_width`` ``order / 2``. Next to cells
+       of another width (at the walls of the dual-uniform and shifted
+       layouts) the order 2 formula takes a third cell. Where a rank holds
+       so few cells at a wall that this cell lies beyond one ghost layer,
+       the constructor throws: use a ``stencil_width`` of 2 or fewer ranks.
    * - ``Upwind``
      - The upwind cell, the basic scheme of the paper. First order. Linear
        in the form for a fixed velocity (the upwind side follows the sign of

@@ -345,6 +345,28 @@ TEST(InteriorProduct, Validation)
                  TypeError);
 }
 
+// Next to the walls of a shifted layout a centered face reads a third cell. With as many cells per rank that one ghost
+// layer does not hold it, the product refuses instead of computing something else there than on one rank.
+TEST(InteriorProduct, CenteredNeedsItsThirdCellOnEveryRank)
+{
+    int ranks = 1;
+    MPI_Comm_size(PETSC_COMM_WORLD, &ranks);
+    const auto product = [](const std::shared_ptr<const DiscreteManifold>& M) {
+        return InteriorProduct::create(vector_space(M, Rep::Vector), M->space(1, Orientation::Twisted),
+                                       ExtrusionScheme::centered());
+    };
+    const auto make = [](PetscInt N, int width) {
+        return test::make_manifold(1, N, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, width,
+                                   stag::AxisLayout::ShiftedDual);
+    };
+    // 3 or 2 cells per rank on 2 or 4 ranks.
+    const PetscInt N = ranks > 2 ? 2 * ranks : 6;
+    if (ranks == 1) EXPECT_NO_THROW(product(make(N, 1)));
+    else EXPECT_THROW(product(make(N, 1)), Error);
+    EXPECT_NO_THROW(product(make(N, 2)));
+    EXPECT_NO_THROW(product(make(8 * ranks, 1)));
+}
+
 TEST(LieDerivative, CommutesWithD)
 {
     for (int n = 1; n <= 3; ++n)

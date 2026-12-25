@@ -20,6 +20,7 @@ ProxyReconstruction tests/test_contract.cpp ProxyReconstruction::create
 SkewLieDerivative tests/test_contract.cpp SkewLieDerivative::create
 StencilOperator tests/test_contract.cpp StencilOperator::create
 Trace tests/test_contract.cpp Trace::create
+TriskHalfCellFlux tests/test_contract.cpp TriskHalfCellFlux::create
 TriskPhi tests/test_contract.cpp TriskPhi::create
 TriskQ tests/test_contract.cpp TriskQ::create
 TriskR tests/test_contract.cpp TriskR::create
