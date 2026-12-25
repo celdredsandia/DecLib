@@ -14,6 +14,7 @@
 #include "declib/core/error.hpp"
 #include "detail/spaces.hpp"
 #include "declib/forms/form_type.hpp"
+#include "declib/manifold/discrete_manifold.hpp"
 #include "declib/operators/multi_operator.hpp"
 #include "declib/operators/pairing.hpp"
 #include "detail/coloring.hpp"
@@ -586,13 +587,53 @@ public:
     FiberMap(SpacePtr from, SpacePtr to, std::vector<Scalar> m, int rows, int cols)
         : from_(std::move(from)), to_(std::move(to)), m_(std::move(m)), rows_(rows), cols_(cols)
     {
+        const int n = to_->manifold().dimension();
+        // Boundary forms have no grid to write statements on: they go through the matrix.
+        if (from_->is_boundary() || to_->is_boundary() || ir::strata_of(from_->dm(), n) != ir::strata_of(to_->dm(), n))
+            matrix_ = std::shared_ptr<_p_Mat>(matrix(MATAIJ, false), [](Mat A) { MatDestroy(&A); });
     }
     const SpacePtr& domain() const noexcept override { return from_; }
     const SpacePtr& range() const noexcept override { return to_; }
-    void apply(const Form& x, Form& y) const override { map(x.global_vec(), y.global_vec(), false); }
-    void apply_transpose(const Form& y, Form& x) const override { map(y.global_vec(), x.global_vec(), true); }
+    void apply(const Form& x, Form& y) const override
+    {
+        check_args(x, y);
+        if (matrix_)
+            DECLIB_PETSC(MatMult(matrix_.get(), x.global_vec(), y.global_vec()));
+        else
+            apply_statements(x, y);
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        check_args(x, y);
+        if (matrix_)
+            DECLIB_PETSC(MatMultTranspose(matrix_.get(), y.global_vec(), x.global_vec()));
+        else
+            apply_statements_transpose(y, x);
+    }
     Mat assemble(MatType type) const override { return matrix(type, false); }
     Mat assemble_transpose(MatType type) const override { return matrix(type, true); }
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (matrix_ || b.inputs() != 1) return false;
+        ir::Program& p = b.program();
+        const ir::Field& out = b.field(b.output());
+        if (out.ncomp != rows_ || b.field(b.input(0)).ncomp != cols_) return false;
+        for (unsigned axes = 0; axes < 8; ++axes) {
+            if (!((out.strata >> axes) & 1u)) continue;
+            for (int r = 0; r < rows_; ++r) {
+                ir::Ref y = -1;
+                for (int k = 0; k < cols_; ++k) {
+                    const Scalar e = entry(r, k, false);
+                    if (e == Scalar(0)) continue;
+                    const ir::Ref c = e == Scalar(1) || e == Scalar(-1) ? p.constant(e) : p.scalar(e);
+                    const ir::Ref t = p.multiply(c, p.read(b.input(0), axes, k));
+                    y = y < 0 ? t : p.add(y, t);
+                }
+                b.assign(axes, r, y < 0 ? p.constant(0) : y);
+            }
+        }
+        return true;
+    }
     std::string name() const override { return "fiber map"; }
 
 private:
@@ -600,25 +641,6 @@ private:
     Scalar entry(int r, int k, bool transposed) const
     {
         return transposed ? m_[static_cast<std::size_t>(k * cols_ + r)] : m_[static_cast<std::size_t>(r * cols_ + k)];
-    }
-    void map(Vec in, Vec out, bool transposed) const
-    {
-        const int ro = transposed ? cols_ : rows_, ri = transposed ? rows_ : cols_;
-        PetscInt n;
-        DECLIB_PETSC(VecGetLocalSize(out, &n));
-        const PetscScalar* a;
-        PetscScalar* b;
-        DECLIB_PETSC(VecGetArrayRead(in, &a));
-        DECLIB_PETSC(VecGetArrayWrite(out, &b));
-        const PetscInt cells = n / ro;
-        for (PetscInt c = 0; c < cells; ++c)
-            for (int r = 0; r < ro; ++r) {
-                PetscScalar v = 0;
-                for (int k = 0; k < ri; ++k) v += entry(r, k, transposed) * a[c * ri + k];
-                b[c * ro + r] = v;
-            }
-        DECLIB_PETSC(VecRestoreArrayWrite(out, &b));
-        DECLIB_PETSC(VecRestoreArrayRead(in, &a));
     }
     Mat matrix(MatType type, bool transposed) const
     {
@@ -651,6 +673,7 @@ private:
     SpacePtr from_, to_;
     std::vector<Scalar> m_;
     int rows_, cols_;
+    std::shared_ptr<_p_Mat> matrix_;
 };
 
 class Transposed final : public LinearOperator, public detail::Lowerable {
@@ -700,14 +723,7 @@ public:
         {
             ir::NodeBuilder tb(b.program(), {b.input(0)}, b.output());
             if (A_->lower_transpose(tb)) {
-                for (const auto& t : tb.locals()) b.define_local(t);
-                const auto local = tb.local_values();
-                for (std::size_t i = 0; i < tb.statements().size(); ++i) {
-                    if (!local.empty() && local[i] >= 0) b.add(tb.statements()[i], local[i]);
-                    else b.add(tb.statements()[i]);
-                }
-                for (const auto& r : tb.reductions()) b.reduce(r);
-                b.set_data_write(tb.data_write());
+                b.take(tb);
                 return true;
             }
         }

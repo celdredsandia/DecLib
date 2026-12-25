@@ -4,6 +4,7 @@
 // such nodes.
 #pragma once
 
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -43,10 +44,21 @@ public:
     bool has_approximate_derivative(int) const noexcept override { return true; }
     OpPtr derivative(int s, const std::vector<const Form*>& x) const override;
     OpPtr piecewise_derivative(int s, const std::vector<const Form*>& x) const override { return derivative(s, x); }
+    // Those of a node that is smooth in the arguments (twice_differentiable()), from the statements of the
+    // derivative; else those of a multilinear node.
+    bool has_second_derivative(int s, int t) const noexcept override;
+    void apply_second_derivative(int s, int t, const std::vector<const Form*>& x, const Form& v, const Form& u,
+                                 Form& y) const override;
+    void apply_second_derivative_transpose(int s, int t, const std::vector<const Form*>& x, const Form& v,
+                                           const Form& w, Form& z) const override;
     bool reads_data(int s) const noexcept override { return in(s).data; }
     bool has_data_derivative(int) const noexcept override { return true; }
     std::string name() const override { return name_; }
     bool lower(ir::NodeBuilder& b) const override = 0;
+
+protected:
+    // Whether the values are a smooth function of all the arguments.
+    virtual bool twice_differentiable() const noexcept { return false; }
 
 private:
     friend class StatementDerivative;
@@ -54,8 +66,12 @@ private:
 
     std::vector<Input> inputs_;
     SpacePtr range_;
+    void second(int s, int t, const std::vector<const Form*>& x, const Form& v, const Form& u, Form& y,
+                bool transpose) const;
+
     std::string name_;
     mutable OwnStatements own_;
+    mutable std::map<int, std::unique_ptr<OwnStatements>> tangents_; // of the derivative, by input
 };
 
 // The map of argument s of the graph G (one output) with the other arguments

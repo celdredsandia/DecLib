@@ -471,6 +471,7 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                 DECLIB_PETSC(VecCopy(ye, y.exterior_vec_mut()));
                 // Exterior values at the boundary in gather form over the owned points: the copies summed.
                 if (fold) stag::detail::fold_exterior(out.dm, y.exterior_vec_mut());
+                else if (out.exterior_beside) stag::detail::share_exterior(out.dm, y.exterior_vec_mut());
             } else
                 y.clear_exterior_values();
         }

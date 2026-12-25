@@ -232,7 +232,7 @@ bool inline_values(Program& p, const std::vector<Step>& steps, Ref r, Ref& out, 
                 ok = false;
                 return x;
             }
-            if (a.exterior && exterior_boundary.count(a.field)) {
+            if (a.exterior && (exterior_boundary.count(a.field) || p.field(a.field).exterior_beside)) {
                 why = "node " + std::to_string(s->node) + " (" + s->name + ") writes exterior values outside the domain";
                 ok = false;
                 return x;
@@ -574,38 +574,44 @@ bool lower_binary(NodeBuilder& b, PointwiseBinary op, Vec measures)
     return true;
 }
 
-bool exterior_write(Program& p, const std::vector<Statement>& statements, bool& always, std::vector<int>& triggers)
+bool exterior_write(Program& p, const std::vector<Statement>& statements, bool& always, std::vector<int>& triggers,
+                    bool& beside)
 {
-    always = false;
+    always = beside = false;
     std::set<int> read;
     const auto flags = p.exterior_flags();
     for (const auto& st : statements) {
         if (st.region.kind != Region::Kind::Exterior && st.region.kind != Region::Kind::ExteriorBoundary) continue;
-        // Exterior: pointwise reads only (guards and tables at the point), the statement covers the whole
-        // ghosted box. ExteriorBoundary: the cells outside the domain, whose reads reads_fit() checks.
+        // Exterior: the statement covers the whole ghosted box, so its reads and guards are at the point or
+        // under a guard that cuts them off at the box. ExteriorBoundary: the cells outside the domain, whose
+        // reads reads_fit() checks.
         const bool whole = st.region.kind == Region::Kind::Exterior;
-        std::set<Ref> seen;
-        bool pointwise = true;
-        std::function<void(Ref)> walk = [&](Ref x) {
-            if (!seen.insert(x).second) return;
+        std::set<std::pair<Ref, bool>> seen;
+        bool fits = true;
+        std::function<void(Ref, bool)> walk = [&](Ref x, bool cut) {
+            if (!seen.insert({x, cut}).second) return;
             const Node& n = p.node(x);
             if (n.op == Op::Read) {
                 const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
-                if (a.offset != Offset{0, 0, 0}) pointwise = false;
+                if (a.offset != Offset{0, 0, 0}) (cut ? beside : fits) = cut;
                 if (a.exterior) read.insert(a.field);
             }
             // An exterior flag: the values are zero where the form it reads has none.
             if (n.op == Op::Scalar)
                 for (const auto& [i, f] : flags)
                     if (i == n.index) read.insert(f);
-            if (n.op == Op::Guard && p.guards()[static_cast<std::size_t>(n.index)].offset != Offset{0, 0, 0})
-                pointwise = false;
-            if (n.op == Op::Table && p.table_accesses()[static_cast<std::size_t>(n.index)].shift != 0) pointwise = false;
+            if (n.op == Op::Guard) {
+                const GuardSpec& g = p.guards()[static_cast<std::size_t>(n.index)];
+                cut = cut || (g.axes & guard_ghosted);
+                if (g.offset != Offset{0, 0, 0}) (cut ? beside : fits) = cut;
+            }
             for (Ref c : operands(n))
-                if (c >= 0) walk(c);
+                if (c >= 0) walk(c, cut);
         };
-        walk(st.value);
-        if (!pointwise && whole) return false;
+        const bool before = beside;
+        walk(st.value, false);
+        if (!whole) beside = before;
+        if (!fits && whole) return false;
         // Zero when the exterior values it reads are: written only from forms that have them.
         if (!always) {
             const Ref z = without_exterior(p, st.value);
@@ -621,7 +627,7 @@ namespace {
 
 // The statements in b as those of step s, with what its output field needs
 // to know of them (the data part and the exterior values they write). Step
-// s stays opaque when its exterior statements are not pointwise.
+// s stays opaque when its exterior statements read beyond the ghosted box.
 void take_statements(Program& p, Step& s, const NodeBuilder& b)
 {
     s.lowered = true;
@@ -639,10 +645,14 @@ void take_statements(Program& p, Step& s, const NodeBuilder& b)
                    st.region.kind == Region::Kind::ExteriorBoundary;
     }
     if (!exterior) return;
-    bool always = false;
+    bool always = false, beside = false;
     std::vector<int> triggers;
-    if (exterior_write(p, s.statements, always, triggers)) {
-        p.set_written_exterior(s.output, always, std::move(triggers));
+    if (exterior_write(p, s.statements, always, triggers, beside)) {
+        if (b.exterior_with() >= 0) {
+            always = false;
+            triggers = {b.exterior_with()};
+        }
+        p.set_written_exterior(s.output, always, std::move(triggers), beside);
         return;
     }
     s.lowered = false;

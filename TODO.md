@@ -111,8 +111,8 @@ lowering those operators (the plan's section F.1).
     `apply()` refreshes); the transposes in the skew form and
     the adjoint fiber term where the grid has fewer ghost layers than twice
     the extrusion's reach;
-  - TRiSK: the density-weighted velocity with walls or of order 4, and the
-    Jacobians of the adjoint graphs of `TriskQ` and `MassFluxRatio`;
+  - TRiSK: the Jacobians of the adjoint graphs of `TriskQ` and
+    `MassFluxRatio`;
   - stars: frozen-argument wedges as linear nodes (`fix_left`,
     `fix_right`); the `Sbp` star and the material star on mapped
     geometries; the stars' own `apply()`, which still runs their matrices:

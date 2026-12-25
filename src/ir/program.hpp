@@ -88,6 +88,9 @@ struct Field {
     // step) has exterior values (else they are cleared, as the node-by-node
     // kernels copy them only from a form that has them).
     bool written_exterior = false;
+    // Some of those statements read beside their point: the value of the
+    // rank that owns a cell goes to its copies (stag::detail::share_exterior()).
+    bool exterior_beside = false;
     // Temporary (Program::add_temporary()): temporaries with the same group
     // (>= 0) are computed at the same points from shared work, and a host
     // kernel that buffers them fills them together.
@@ -280,7 +283,9 @@ struct Region {
                  // local vector (natural boundary data, or the data part of a covector)
         Exterior, // every cell of the stratum in the rank's ghosted box, written into the value's exterior
                   // values (Form::exterior_vec(): meaningful outside the domain and on the cells in a
-                  // boundary plane); the reads of such a statement are at offset 0 (pointwise)
+                  // boundary plane); the reads of such a statement are at offset 0 (pointwise), or cut off
+                  // at the ghosted box (guard_ghosted): then each copy of a cell gets the value that the
+                  // rank next to it computes (Field::exterior_beside)
         ExteriorBoundary // the cells of the stratum in the rank's ghosted box outside the domain or in a
                          // boundary plane, written into the value's exterior values (zero elsewhere): the
                          // exterior part of a covector whose forward statements read exterior values beside
@@ -456,12 +461,13 @@ public:
         fd.outside_triggers = w.triggers;
     }
     // Marks a Value field whose step writes statements on Region::Kind::Exterior (ExteriorWrite).
-    void set_written_exterior(int f, bool always, std::vector<int> triggers)
+    void set_written_exterior(int f, bool always, std::vector<int> triggers, bool beside = false)
     {
         Field& fd = fields_.at(static_cast<std::size_t>(f));
         fd.written_exterior = true;
         fd.exterior_always = always;
         fd.exterior_triggers = std::move(triggers);
+        fd.exterior_beside = beside;
     }
     void set_parameter_form(int f, const Form* form, bool fixed = false)
     {

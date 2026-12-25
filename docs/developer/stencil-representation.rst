@@ -212,11 +212,17 @@ What is lowered
   :cpp:class:`declib::TriskOpenBoundary` stay opaque (each wall site writes the data
   of one outside cell from a few reads; lowered they would be statements
   on the outside cells).
-- :cpp:class:`declib::DensityWeightedVelocity` with the face density of
-  order 2 on periodic grids: :math:`F\,(i_E 1) / (i_E \rho)` with the rows of
-  the centered interior product. With walls (exterior values of the
-  arguments, the data of the result) and with the face density of order 4
-  it stays opaque.
+- :cpp:class:`declib::DensityWeightedVelocity`: with the face density of
+  order 2 :math:`F\,(i_E 1) / (i_E \rho)`, the statements of the centered
+  interior product and :math:`i_E 1` as a coefficient; with order 4
+  :math:`(F - C) / \bar\rho` with the windows of cells along the normal and
+  the differences along the other axes as tables (at walls one table with
+  and one without exterior values, picked by the exterior flags). The
+  exterior values of the result are statements that read the cells beside
+  a face (`Exterior values`_).
+- The fiber terms of :cpp:class:`declib::LieDerivative` and their
+  derivatives in the vector field: the components of the velocity gradient
+  as matrix rows, contracted in each cell.
 - The transposes of the operators above (their rows in gather form), with
   their data parts at walls, and the local derivative nodes of derivative
   graphs (the tangent or adjoint of the node's statements), see
@@ -751,8 +757,8 @@ kept beside the ghosted local vector, which the interior products read as
 inflow data. They are a part of every field: a read of them prints as
 ``ext a0[x](p)`` (``ir::Access::exterior``, ``Program::read_exterior()``),
 and statements on ``Region::Kind::Exterior`` write those of a step's value
-on every cell of the ghosted box, pointwise (every read at offset 0, so no
-fold or exchange is needed)::
+on every cell of the ghosted box, in most operators pointwise (every read
+at offset 0, so no fold or exchange is needed)::
 
    node 2 (with_exterior_values): t2 = statements of a0 a1
      t2[x](p) = a0[x](p)   for p in owned
@@ -769,7 +775,18 @@ kernels leave a form without them. Generated kernels (interface version 8)
 get the exterior values of every field they read them from in
 ``DeclibIn::e`` (zeros for a form without them) and write those of their
 outputs into ``DeclibOut::ext``; a group of kernels ends at a value whose
-exterior values a later step reads.
+exterior values a later step reads. A lowering whose result has exterior
+values exactly when one of its inputs has says so
+(``NodeBuilder::keep_exterior_with()``).
+
+Such a statement may also read beside its point under a ``guard_ghosted``
+guard, which cuts the read off at the ghosted box of the rank
+(``Field::exterior_beside``): the velocity :math:`F / \bar\rho` divides the
+flux through a face beyond the wall by the densities of the cells beside
+it. In the outermost ghost cells between two ranks the box cuts off cells
+that the rank next to it has, so the value of the rank that owns a cell
+then goes to its copies (``stag::detail::share_exterior()``). Such values
+are not inlined into the steps that read them, and have no gather adjoint.
 
 Derivatives carry them: a tangent reads those of the direction, and the
 gather adjoint turns a read of the exterior values of its input at offset

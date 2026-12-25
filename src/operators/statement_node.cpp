@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "declib/core/error.hpp"
+#include "operators/composed_impl.hpp"
 #include "operators/node_helpers.hpp"
 
 namespace declib::detail {
@@ -44,7 +45,8 @@ protected:
     PetscObjectState cache_key() const override
     {
         PetscObjectState k = 0;
-        for (const Form* f : x_) k += f->state();
+        for (const Form* f : x_)
+            if (f) k += f->state();
         return k;
     }
 
@@ -78,6 +80,41 @@ OpPtr StatementNode::derivative(int s, const std::vector<const Form*>& x) const
     if (!v.read || v.flat) return std::make_shared<const ZeroMap>(v.space, range_);
     return std::make_shared<const StatementDerivative>(
         std::static_pointer_cast<const StatementNode>(shared_from_this()), s, x);
+}
+
+bool StatementNode::has_second_derivative(int s, int t) const noexcept
+{
+    return twice_differentiable() || NaryOperator::has_second_derivative(s, t);
+}
+
+void StatementNode::second(int s, int t, const std::vector<const Form*>& x, const Form& v, const Form& u, Form& y,
+                           bool transpose) const
+{
+    using Part = OwnStatements::Part;
+    auto& own = tangents_[s];
+    if (!own) own = std::make_unique<OwnStatements>();
+    std::vector<const Form*> at = x;
+    at.push_back(&v);
+    at.push_back(&u);
+    if (transpose && !reads_data(t)) y.clear_data();
+    own->run([this, s] { return derivative_node(own_node(*this), s, Linearization::Exact, false); },
+             transpose ? Part::Adjoint : Part::Tangent, t, Linearization::Exact, at, y);
+}
+
+void StatementNode::apply_second_derivative(int s, int t, const std::vector<const Form*>& x, const Form& v,
+                                            const Form& u, Form& y) const
+{
+    if (NaryOperator::has_second_derivative(s, t) || !twice_differentiable())
+        NaryOperator::apply_second_derivative(s, t, x, v, u, y);
+    else second(s, t, x, v, u, y, false);
+}
+
+void StatementNode::apply_second_derivative_transpose(int s, int t, const std::vector<const Form*>& x,
+                                                      const Form& v, const Form& w, Form& z) const
+{
+    if (NaryOperator::has_second_derivative(s, t) || !twice_differentiable())
+        NaryOperator::apply_second_derivative_transpose(s, t, x, v, w, z);
+    else second(s, t, x, v, w, z, true);
 }
 
 namespace {

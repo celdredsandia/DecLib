@@ -4,6 +4,8 @@
 // fold; the program is set for a scope by NumScope.
 #pragma once
 
+#include <cmath>
+
 #include "ir/program.hpp"
 
 namespace declib::ir {
@@ -53,6 +55,16 @@ struct Num {
         return of(prog->divide(a.r, b.r));
     }
     friend Num operator-(const Num& a) { return a.constant() ? Num(-a.value()) : of(prog->negate(a.r)); }
+    // c >= 0 ? a : b.
+    friend Num select(const Num& c, const Num& a, const Num& b)
+    {
+        if (c.constant()) return c.value() >= 0 ? a : b;
+        return a.r == b.r ? a : of(prog->select(c.r, a.r, b.r));
+    }
+    friend Num abs(const Num& a)
+    {
+        return a.constant() ? Num(std::abs(a.value())) : of(prog->function(PointwiseFunction::Abs, a.r));
+    }
 };
 
 // Sets Num::prog for a scope (restoring the previous one).
