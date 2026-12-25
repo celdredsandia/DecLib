@@ -1482,7 +1482,9 @@ Adjoints in gather form
    periodic grid and from 859,000 to 474,000 between walls.
    Its second derivative has 1.1 million in passes. Expanded partials are
    counted before they are written out, and beyond four million operations
-   they are not: the passes are used where they fit.
+   they are not: the passes are used where they fit. Such an adjoint has
+   its values only through what it stores, so a graph runs a derivative of
+   it by itself, and it gives no matrix.
 
 For :math:`\Delta u + u^3 + e^u u` with :math:`\Delta = \star^{-1} d \star d`
 on 0-forms of a periodic 2D grid, the adjoint operator lowers to::

@@ -3419,6 +3419,14 @@ public:
         // (the tangent's output, or the covector, which have its space).
         ir::NodeBuilder fb(p, inputs, transpose_ ? v : b.output());
         if (!ir::lower_node(fb, *node_)) return b.refuse(fb.why());
+        // An adjoint too large to write out in terms of its inputs (below) has no derivatives here.
+        const auto of_the_node = [&](const ir::Access& a) {
+            return ir::is_temporary(p, a.field) && std::find(inputs.begin(), inputs.end(), a.field) == inputs.end();
+        };
+        if (fb.stored())
+            for (const auto& t : fb.statements())
+                if (!ir::ReadSets(p, t.value, of_the_node).reads().empty())
+                    return b.refuse(node_->name + " has values only through stored temporaries");
         // Natural data written on the faces have corners derived from them, whose transpose is not lowered
         // (written_data_covector() applies it to the covector).
         bool outside = false;
