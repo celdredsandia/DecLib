@@ -620,6 +620,62 @@ TEST(TriskOpenStraight, RadiationDissipatesAvailableEnergy)
     }
 }
 
+TEST(TriskOpenStraight, UniformFlowThroughAndAlongTheFacesIsExact)
+{
+    // P^+ W P of a uniform flow is exact on every edge of a uniform box,
+    // corners between walls and open faces and between two open faces
+    // included. The flow of a box with closed walls runs along them.
+    struct Flow {
+        std::vector<BoundaryRegion> open;
+        Real u, v;
+    };
+    const auto low = [](int a) { return BoundaryRegion::face(a, Side::Low); };
+    const auto high = [](int a) { return BoundaryRegion::face(a, Side::High); };
+    for (const Flow& c : {Flow{{low(0), high(0)}, 0.8, 0}, Flow{{low(1), high(1)}, 0, 1.1}, Flow{{BoundaryRegion::all()}, 0.8, 0},
+                          Flow{{BoundaryRegion::all()}, 0.8, -0.5}}) {
+        const std::string what = std::to_string(c.open.size()) + " regions, " + std::to_string(c.u) + " " + std::to_string(c.v);
+        const auto M = test::make_box_manifold(2, {8, 12, 1}, {1, 1.2, 1}, {false, false, true}, m2, 1);
+        const auto T1 = M->space(1, Orientation::Twisted);
+        const auto flow = [&](std::span<const Real>, std::span<Scalar> v) { v[0] = c.u, v[1] = c.v; };
+        const Form F = T1->from_function(flow, FieldKind::NMinusOneForm);
+        const Form want = M->space(1, Orientation::Straight)
+                              ->from_function([&](auto, auto v) { v[0] = -c.v, v[1] = c.u; }, FieldKind::OneForm);
+        // The slots of each face from the boundary form of the flux through that face, which bends around the corners.
+        std::vector<Form> in;
+        in.push_back(F.copy());
+        for (int a = 0; a < 2; ++a)
+            for (Side side : {Side::Low, Side::High}) {
+                const bool open = std::any_of(c.open.begin(), c.open.end(), [&](const BoundaryRegion& r) {
+                    return r.is_all() || (r.axis() && *r.axis() == a && r.side() == side);
+                });
+                if (!open) continue;
+                Form one = T1->zeros(), bent = T1->zeros();
+                one.set_boundary_values(BoundaryRegion::face(a, side), flow, FieldKind::NMinusOneForm);
+                bent.set_boundary_values(one.boundary_values());
+                in.push_back(std::move(bent));
+            }
+        const auto slots = TriskOpenBoundary::create(T1, c.open)->slot_flux_node();
+        ASSERT_EQ(slots->num_inputs(), static_cast<int>(in.size())) << what;
+        const auto with_slots = [&](const Form& owned) {
+            std::vector<const Form*> x{&owned};
+            for (std::size_t k = 1; k < in.size(); ++k) x.push_back(&in[k]);
+            Form out = T1->zeros();
+            slots->apply(x, out);
+            return out;
+        };
+        const Form Fs = with_slots(F);
+        EXPECT_LT((*ExteriorDerivative::create(T1))(Fs).norm_max(), 1e-14) << what;
+        const auto W = TriskW::create(T1, TriskWeights::Metric, c.open);
+        const OpPtr P = TriskHalfCellFlux::correction(T1);
+        const Form y = (*P->pairing_adjoint())((*W)(with_slots((*P)(Fs))));
+        EXPECT_LT(test::diff_max(y, want), 1e-14) << what;
+        // The boundary data of the whole flow, written on the domain, are the same slots.
+        Form G = F.copy();
+        for (const BoundaryRegion& r : c.open) G.set_boundary_values(r, flow, FieldKind::NMinusOneForm);
+        EXPECT_LT(test::diff_max((*W)(G), (*W)(Fs)), 1e-14) << what;
+    }
+}
+
 TEST(TriskOpenStraight, Validation)
 {
     const auto chan = test::make_box_manifold(2, {8, 8, 1}, {1, 1, 1}, {false, true, true}, m2, 1);
@@ -887,6 +943,12 @@ TEST(TriskClosureNodes, OpenBoundaryNodesMatchTheClosure)
         s.ob->set_radiation_flux(B, yp, s.g, 0.8, want);
         EXPECT_LT(full_diff(yf, want), 1e-13) << "radiation flux";
         check_data_node(*Nf, {&B, &yp, &F}, "radiation flux");
+        const auto Ns = s.ob->slot_flux_node();
+        std::vector<Form> fluxes;
+        for (int k = 0; k < Ns->num_inputs(); ++k) fluxes.push_back(with_data(s.T1));
+        std::vector<const Form*> flux_in;
+        for (const Form& f : fluxes) flux_in.push_back(&f);
+        check_data_node(*Ns, flux_in, "slot flux");
         // In a graph: the mass tendency -d F with the radiation slot fluxes, and Q(q) F with the open PV.
         const Expr eB = Expr::argument(s.S0, "B"), eq = Expr::argument(s.T0, "q"), eF = Expr::argument(s.T1, "F"),
                    ein = Expr::argument(s.T0, "q_in");

@@ -229,8 +229,8 @@ What is lowered
   Z+ weights at orders 3, 5 and 7, WENO-CU6), TENO of orders 5, 6 and 8,
   the adaptive-order schemes, the TVD limiters (MC, Koren, Superbee),
   MP5, PPM, the MP clip and THINC-BVD, with the sign, tanh and algebraic
-  upwind switches and a fixed or domain-mean epsilon, the positivity bound
-  (``FaceBound::Positive``), mixing ratios (:cpp:struct:`declib::MixingRatio`,
+  upwind switches and a fixed or domain-mean epsilon, the face bounds
+  (:cpp:enum:`declib::FaceBound`), mixing ratios (:cpp:struct:`declib::MixingRatio`,
   a stored carrier or the volume form, every ``RatioBounds`` and
   ``RatioNeighbourhood``) and reference states (:cpp:struct:`declib::ReferenceState`,
   offset and ratio, centered or supplied face values, one pass or two),
@@ -392,7 +392,10 @@ The positivity bound blends each target's face value toward its upwind
 cell (``positive_theta``, ``blend_upwind``) and clips the product
 correction of velocity orders 4 and 6 into the bound: the clips are
 selects, and a value within round-off of a bound is that bound, as in the
-kernel. With a mixing ratio the carrier is a coefficient field of the
+kernel. The bounds of 0-forms (``FaceBound::Monotone`` and ``SmoothExtrema``)
+do the same with an interval of either sign (``face_interval``), whose
+widening at smooth extrema (``face_widening``) is made of minima, maxima and
+positive parts of the slopes of four edges. With a mixing ratio the carrier is a coefficient field of the
 step (held data, not differentiated): its face value is bounded like the
 form's would be, the ratio interval of the ``RatioBounds`` reads the
 ratios of the cells that hold carrier, the face ratio is clipped into it,
@@ -407,7 +410,10 @@ densities and face value are the constant 1, which folds away. On a mapped
 geometry the volume form and the geometric carrier
 (``ExtrusionOptions::geometric_carrier``) of a flux velocity have the
 statements of a rectilinear grid, with the physical cell measures as the
-coefficient field; the other mapped extrusions stay opaque. With a limiter the derivative of a smooth upwind switch
+coefficient field. So does every extrusion by a flux on a periodic mapped
+grid without physical indicators, whose reconstruction and velocities are
+those of the grid's coordinates; the other mapped extrusions (vector
+velocities, physical indicators, walls) stay opaque. With a limiter the derivative of a smooth upwind switch
 is left out (``stop_gradient``), as the node leaves it out.
 
 With a reference state the kernel reconstructs the deviation, the form less
@@ -569,7 +575,7 @@ points the rank owns (``guard_owned``), and the copies of each cell are
 summed over the ranks afterwards (``fold_exterior``), as the kernel's
 transposes do with their scattered terms.
 
-Still opaque: mapped and irregular grids, forms hosted on the dual complex
+Still opaque at walls: mapped (but physical densities) and irregular grids, forms hosted on the dual complex
 at walls (cut cells), block stencils, the frozen extrusion node, mixing
 ratios, reference states and the Lie derivatives at walls, and TENO with
 an adaptive cutoff. MP5 and PPM read the epsilon only in their WENO5

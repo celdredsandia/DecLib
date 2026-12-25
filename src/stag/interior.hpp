@@ -113,8 +113,8 @@ struct WeightParams {
 enum IndicatorSpaceKind : int { IndicatorAuto = 0, IndicatorReference = 1, IndicatorPhysical = 2 };
 enum VelocityKind : int { VelocityFlux = 0, VelocityVector = 1 };
 enum UpwindSwitchKind : int { UpwindSign = 0, UpwindTanh = 1, UpwindAlgebraic = 2 };
-enum BoundKind : int { BoundNone = 0, BoundPositive = 1 };
-enum RatioKind : int { RatioNone = 0, RatioLocal = 1, RatioGlobal = 2, RatioRelaxed = 3 };
+enum BoundKind : int { BoundNone = 0, BoundPositive = 1, BoundMonotone = 2, BoundSmooth = 3 };
+enum RatioKind : int { RatioNone = 0, RatioLocal = 1, RatioGlobal = 2, RatioRelaxed = 3, RatioSmooth = 4 };
 enum NeighbourKind : int { NeighboursAxis = 0, NeighboursStar = 1, NeighboursBlock = 2 };
 
 // The limiter of an InteriorKernel: the bound of the face values and, with
@@ -366,6 +366,7 @@ struct IxGrid {
     Real switch_width = 0;          // velocity scale delta of a smooth switch
     // Limiter of upwind-biased reconstructions (FaceBound, MixingRatio).
     int bound = BoundNone;  // a BoundKind
+    bool to_points = false; // the contraction is a 0-form: no product correction, so no clip
     Real kappa = 2;         // face value <= kappa times the upwind density
     int ratio = RatioNone;  // a RatioKind: no carrier, or the bounds of the ratio alpha / carrier
     Real ratio_lo = 0, ratio_hi = 0, ratio_c = 1, ratio_relax = 0.5;
@@ -481,11 +482,13 @@ struct IxSideSecond {
     const Form* dir = nullptr;  // AlongWeights, ContractedWeights: the form in the omega space
 };
 
-// A term of the inflow part of the boundary fluxes (InteriorKernel::inflow_fluxes()): y[row] += v ae[col], both
-// local indices in the layout of the transported form.
+// A term of the boundary fluxes or traces that reads the exterior values ae of the transported form
+// (InteriorKernel::inflow_fluxes(), add_trace_data_transpose()): y[row] += v ae[col], in the owned values of y or
+// (`outer`) in its exterior values; local indices in the layouts of the cut cells and of the form.
 struct IxInflowTerm {
     PetscInt row, col;
     PetscScalar v;
+    bool outer = false;
 };
 
 class InteriorKernel;
@@ -620,6 +623,9 @@ public:
     // the covector `in` (a form of alpha's space) into out, whose owned values are zero.
     void inflow_fluxes(const Form& X, const Form& in, Form& out, bool transpose) const;
     void add_boundary_traces(const Form& X, const Form& alpha, Form& da) const;
+    // The transpose of the part of add_boundary_traces() that reads alpha's exterior values: adds the exterior part
+    // of the covector of alpha, from the owned and exterior parts of the covector `da`, to `alpha`.
+    void add_trace_data_transpose(const Form& X, const Form& da, Form& alpha) const;
     [[nodiscard]] Mat assemble_boundary_closure(const Form& X, bool trace, MatType type) const;
 
     // Matrix-free apply of the first matrix: y = A x, with the reconstruction
@@ -780,7 +786,7 @@ private:
     // for traces the outer-part correction to extloc. `data` holds the
     // exterior values read (alpha's for fluxes, the traced form's for
     // traces), or is null.
-    // With `inflow`, the inflow values are recorded there as terms (yloc[row] += v ae[col]) instead.
+    // With `inflow`, what reads the exterior values is recorded there as terms instead.
     void boundary_walk(const Form& X, bool trace, const Form* data, std::vector<PetscInt>& ri,
                        std::vector<PetscInt>& ci, std::vector<PetscScalar>& v, PetscScalar* yloc,
                        PetscScalar* extloc, std::vector<IxInflowTerm>* inflow = nullptr) const;

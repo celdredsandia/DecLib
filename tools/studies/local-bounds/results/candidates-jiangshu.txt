@@ -1,0 +1,18 @@
+# Candidates of section 2.2, run with kernels that were not kept: curv, curv1 (curvature test, two-sided and one-sided),
+# cap (capped relaxation), ext (extremum switch), st2 (steady curvature, limit 2: RatioBounds::SmoothExtrema), st4 (limit 4); r=1: twice the factor.
+# Jiang-Shu combination, N = 200, 1 period(s), CFL 0.400 (500 SSP-RK3 steps)
+recon            L1         Linf       overshoot  undershoot TV-incr   
+weno5            2.919e-02  4.179e-01  2.675e-02  2.622e-02  2.584e-02 
+weno5/vol/star   3.712e-02  4.128e-01  -2.084e-05 6.113e-19  -9.904e-01
+weno5/vol/star/relaxed 2.919e-02  4.178e-01  2.675e-02  2.621e-02  2.590e-02 
+weno5/vol/star/curv 2.759e-02  4.118e-01  1.912e-04  6.230e-05  -3.766e-01
+weno5/vol/star/curv1 2.759e-02  4.118e-01  1.912e-04  6.230e-05  -3.766e-01
+weno5/vol/star/cap 3.600e-02  4.174e-01  7.461e-03  3.469e-19  -8.987e-01
+weno5/vol/star/ext 2.783e-02  4.129e-01  3.621e-05  1.404e-05  -3.789e-01
+weno5/vol/star/ext/r=1 2.785e-02  4.129e-01  5.662e-05  3.161e-05  -3.699e-01
+weno5/vol/star/ext 2.783e-02  4.129e-01  3.621e-05  1.404e-05  -3.789e-01
+weno5/vol/star/st2 2.875e-02  4.129e-01  -1.974e-05 2.697e-19  -4.447e-01
+weno5/vol/star/st4 2.795e-02  4.129e-01  -1.965e-05 3.745e-19  -3.948e-01
+weno5/vol/star/st2/r=1 2.800e-02  4.129e-01  -1.973e-05 4.449e-19  -3.973e-01
+weno5/vol/star/ext/01 2.784e-02  4.129e-01  -2.417e-07 6.597e-21  -3.822e-01
+weno5/vol/star/st2/01 2.875e-02  4.129e-01  -1.974e-05 3.576e-20  -4.450e-01

@@ -125,6 +125,9 @@ Operators give the active-branch derivative through
 exact Jacobian where there is one). The library's piecewise-smooth
 operators:
 
+- **The limited flux** (:cpp:class:`declib::LimitedFlux`): in the density, both
+  fluxes, the time step (a number of a ``GlobalSpace``) and the carrier with its flux,
+  through the bounds and the factors, and as ``LieOptions::flux_limiter`` in the density; ``Linearization::Approximate`` holds the factors fixed.
 - **Interior products in the form**
   (:cpp:func:`declib::InteriorProduct::piecewise_jacobian_right`): the
   derivative of the reconstruction through
@@ -134,7 +137,9 @@ operators:
   THINC-BVD, and the face bound ``FaceBound::Positive`` on pencils (also
   with an offset reference, whose limiter reads it): the derivative of the
   positivity limiter of every face value and of the clip of the product
-  correction, through the bounded values of the targets; a mixing ratio
+  correction, through the bounded values of the targets; the bounds of
+  0-forms ``FaceBound::Monotone`` and ``FaceBound::SmoothExtrema`` (its
+  widening included), on pencils, blocks and mapped grids; a mixing ratio
   (the derivative through the frozen extrusion node with the carrier,
   below), and a face bound on block, directional and sector stencils
   (through the node, without a reference state). Not with a face bound
@@ -505,7 +510,8 @@ linearizations of an interior product lowers to these nodes (see
 approximate linearization of ``frozen_apply``, the operand only. Reference
 states are refused (``TypeError``).
 
-A face bound (``FaceBound::Positive``, pencils) makes the weights of the
+A face bound (``FaceBound::Positive``, ``Monotone`` or ``SmoothExtrema``;
+the formulas are those of ``Positive`` on pencils) makes the weights of the
 node the bounded ones: the positivity limiter of every target's face value
 and the clip :math:`\theta` of the product correction,
 
@@ -777,7 +783,7 @@ The boundary closures of the shallow water equations are nodes too
 (:cpp:func:`declib::TriskWallClosure::wall_bernoulli_node`,
 ``radiation_bernoulli_node``, ``circulation_tendency_node``,
 :cpp:func:`declib::TriskOpenBoundary::open_pv_node`,
-``radiation_flux_node``; see :doc:`products`). They write natural data
+``radiation_flux_node``, ``slot_flux_node``; see :doc:`products`). They write natural data
 (wall Bernoulli values, the wall circulation tendency, open-edge PV values,
 slot fluxes) and read the data of their inputs, so their derivatives and
 transposes carry data parts. They are exact in every input except the flux
@@ -860,23 +866,25 @@ their data as inputs too:
   its reconstruction (densities and weights next to the walls, whole cut
   dual cells) and those of the vector field on the velocity stencils beside
   the walls, and the natural data of the vector field (the velocity at wall
-  faces). On pencil stencils without a mixing ratio, a reference state or a
-  face bound (:cpp:func:`declib::InteriorProduct::has_data_derivative`)
+  faces). On pencil stencils without a mixing ratio, a reference state or,
+  for forms above degree 1, a face bound
+  (:cpp:func:`declib::InteriorProduct::has_data_derivative`)
   its derivatives in both arguments carry them: inflow data and the
   velocity outside the domain are differentiable inputs, to second order in
   the form. The layout (which cells a sample reads) follows the point: a
   derivative at a form with exterior values reads those of the direction as
   data, one at a form without reads none;
-- the Lie derivatives (:cpp:class:`declib::LieDerivative`, the cut-cell
+- the Lie derivatives (:cpp:class:`declib::LieDerivative`: the cut-cell
   flux divergence of densities on the dual complex, whose inflow pieces of
-  the boundary fluxes are linear in the inflow data) and the skew-symmetric
+  the boundary fluxes are linear in the inflow data, and :math:`i_X d` of
+  the other forms, where :math:`d` on a cut cell reads the trace of the
+  form extrapolated from the inflow data) and the skew-symmetric
   Lie derivative, whose SAT term and strong inflow condition
   (:cpp:func:`declib::impose_inflow`) are linear in the exterior values on
   the cells of the boundary planes.
 
-Elsewhere (block stencils, mixing ratios, reference states, face bounds,
-the cut-cell interior derivative of :math:`k < n` forms, the adjoint
-interior product, and the pairs with the vector field of the second
+Elsewhere (block stencils, mixing ratios, reference states, face bounds
+above degree 1, the adjoint interior product, and the pairs with the vector field of the second
 derivatives) data that depend on a leaf throw ``TypeError`` naming the
 node in ``tangent``, ``adjoint`` and the exact and piecewise Jacobians, and
 ``Linearization::Approximate`` freezes them (no derivative through the

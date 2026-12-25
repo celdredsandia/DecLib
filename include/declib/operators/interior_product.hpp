@@ -645,8 +645,44 @@ enum class UpwindSwitch {
  * upwind-biased and cannot take it.
  */
 enum class FaceBound {
-    None,    ///< No limiter.
-    Positive ///< \f$0 \le \hat a_f \le \kappa\, a_u\f$ for every component.
+    None,     ///< No limiter.
+    Positive, ///< \f$0 \le \hat a_f \le \kappa\, a_u\f$ for every component.
+    /**
+     * The interval of either sign, \f$\hat a_f\f$ between 0 and \f$\kappa\, a_u\f$: the local bounds of a 0-form.
+     *
+     * In \f$L_X f = i_X\, df\f$ the densities are the slopes of the 0-form \f$f\f$ along the edges, \f$a_u\f$ that
+     * of the upwind edge at a vertex. With a face value between 0 and \f$\kappa\f$ times it a forward Euler step of
+     * \f$\partial_t f + L_X f = 0\f$ gives a convex combination of the values of \f$f\f$ at the vertex and at its
+     * upwind neighbours, so each new value lies in the range of the vertex and those neighbours, when
+     * \f[ \kappa\, \Delta t \sum_b \frac{|u^b|}{h_b} \le 1 \f]
+     * at every vertex, \f$h_b\f$ the length of its upwind edge along axis \f$b\f$ (a local extremum diminishing
+     * scheme, on either complex, for \f$X\f$ a flux or a vector field, on mapped grids too). The transport does not
+     * depend on the sign or the mean of \f$f\f$: \f$L_X(c f + s) = c\, L_X f\f$. Smooth extrema are clipped, where
+     * the slope changes sign.
+     *
+     * On other forms, too, the bounds are those of the upwind density: on nonnegative densities that of Positive, on
+     * densities of both signs \f$L_X(-\alpha) = -L_X \alpha\f$. With a MixingRatio the bound is that of the
+     * carrier, as with Positive.
+     */
+    Monotone,
+    /**
+     * Monotone, widened at extrema that the grid resolves: full order on smooth 0-forms, the strict bounds at
+     * fronts. For 1-forms in an InteriorProduct (0-forms in a LieDerivative) without a mixing ratio, else TypeError.
+     *
+     * With \f$a_{-2}, \dots, a_1\f$ the slopes of the four edges around the vertex along the axis,
+     * \f$d_k = a_{k+1} - a_k\f$ their three differences (the second differences of \f$f\f$ over the edge length),
+     * \f$d_{\min}\f$ and \f$d_{\max}\f$ the smallest and largest of them, and \f$s\f$ the smaller of the largest
+     * rise and the largest fall along the four edges (zero where \f$f\f$ is monotone), the interval is extended on
+     * both sides by \f$\kappa w\f$,
+     * \f[ w = r \min\bigl(s, (2 d_{\min} - d_{\max})^+ + (d_{\min} - 2 d_{\max})^+\bigr), \f]
+     * \f$r\f$ = ExtrusionOptions::ratio_relaxation. The two parts are the second difference at a smooth minimum and
+     * at a smooth maximum, zero where one of the three is twice another (data that the grid does not resolve). Under
+     * the time step of Monotone a new value then leaves the range of its neighbours by at most the largest
+     * \f$w\, h_b\f$ over the axes, \f$r\f$ times the second difference of \f$f\f$. The bound is strict where one of
+     * the four edges has no value (next to a wall without exterior values), continuous in the data, and commutes with
+     * scaling and shifts as Monotone. The scheme's stencil width is at least 2.
+     */
+    SmoothExtrema
 };
 
 /**
@@ -679,11 +715,30 @@ enum class RatioBounds {
     /// \f$|\sigma_{k-1} - 2\sigma_k + \sigma_{k+1}|\f$ over the cell and its two neighbours along the axis
     /// (of order \f$h^2\f$ on smooth data), then intersected with the global bounds: full order on
     /// smooth data, the global bounds everywhere.
-    Relaxed
+    Relaxed,
+    /**
+     * The local bounds, widened only at extrema that the grid resolves, then intersected with the global
+     * bounds: full order on smooth data, the strict local bounds at fronts.
+     *
+     * With \f$d_k = \sigma_{k-1} - 2\sigma_k + \sigma_{k+1}\f$ over the cell and its two neighbours along the
+     * axis, \f$d_{\min}\f$ and \f$d_{\max}\f$ the smallest and largest of the three, and \f$s\f$ the smaller of the
+     * largest rise and the largest fall between neighbours among the five cells they read,
+     * \f[
+     *   m_i \to m_i - r \min\bigl(s, (2 d_{\min} - d_{\max})^+\bigr), \qquad
+     *   M_i \to M_i + r \min\bigl(s, (d_{\min} - 2 d_{\max})^+\bigr),
+     * \f]
+     * with \f$r\f$ = ExtrusionOptions::ratio_relaxation. At a smooth minimum (maximum) this is \f$r\f$ times the
+     * second difference; it is zero where the five values are monotone, and where one second difference is
+     * twice another (fewer than about 6 to 9 cells per wavelength). The bounds are strict in cells where one of
+     * the five has no value: next to a wall without exterior values, next to a cell without carrier. They are
+     * continuous in the data and follow it when it is scaled or shifted. The scheme's stencil width is
+     * at least 3.
+     */
+    SmoothExtrema
 };
 
 /**
- * @brief The cells whose ratios bound that of a cell in RatioBounds::Local and RatioBounds::Relaxed.
+ * @brief The cells whose ratios bound that of a cell in every RatioBounds but RatioBounds::Global.
  *
  * The bounds hold for any choice, under the same time step: after a forward
  * Euler step the ratio of a cell lies in the range of its neighbourhood (for
@@ -758,16 +813,23 @@ struct ExtrusionOptions {
     Real switch_width = 0;
     /// @brief The bound the face values keep (upwind-biased reconstructions; a no-op for the upwind one).
     FaceBound bound = FaceBound::None;
-    /// @brief \f$\kappa \ge 1\f$ of FaceBound::Positive: the largest ratio of a face value to its upwind density.
+    /// @brief \f$\kappa \ge 1\f$ of a FaceBound: the largest ratio of a face value to its upwind density.
     Real bound_kappa = 2;
     /// @brief The bounds of a mixing-ratio reconstruction (used with a MixingRatio only).
     RatioBounds ratio_bounds = RatioBounds::Local;
-    /// @brief The neighbours that RatioBounds::Local and RatioBounds::Relaxed read (used with a MixingRatio only).
+    /// @brief The neighbours that every RatioBounds but RatioBounds::Global reads (used with a MixingRatio only).
     RatioNeighbourhood ratio_neighbourhood = RatioNeighbourhood::Axis;
     /// @brief \f$c > 0\f$ of RatioBounds: how far an exported ratio may lie from its upwind cell's, relative to
     ///        that cell's distance to its bounds.
     Real ratio_band = 1;
-    /// @brief The factor of the second differences that widens the local bounds in RatioBounds::Relaxed.
+    /**
+     * @brief The factor of the second differences that widens the local bounds in RatioBounds::Relaxed,
+     *        RatioBounds::SmoothExtrema and FaceBound::SmoothExtrema.
+     *
+     * With RatioBounds::SmoothExtrema at least \f$1 / (3 c)\f$, \f$c\f$ = ratio_band: the band of an exported
+     * ratio then admits the face values of a parabola at its peak. With FaceBound::SmoothExtrema at least
+     * \f$1 / (2 \kappa)\f$, \f$\kappa\f$ = bound_kappa, for the same reason. Below that smooth extrema are clipped.
+     */
     Real ratio_relaxation = 0.5;
     /// @brief The cells the reconstruction reads: one-dimensional rows or multi-dimensional blocks.
     ExtrusionStencil stencil = ExtrusionStencil::Pencil;
@@ -954,7 +1016,8 @@ enum class ReferenceFace {
  *   upwind ratio \f$\sigma_u\f$ otherwise; the interval always holds \f$\sigma_u\f$, so the proof of the
  *   mixing ratio stands. Local bounds keep a rest state where the reference ratio is monotone along the axis
  *   and its face value lies between its neighbours (true for centered faces of order 2 and for the secant);
- *   at an extremum of the reference use RatioBounds::Relaxed or RatioBounds::Global. FaceBound::Positive then
+ *   at an extremum of the reference use RatioBounds::SmoothExtrema (if the grid resolves it),
+ *   RatioBounds::Relaxed or RatioBounds::Global. FaceBound::Positive then
  *   bounds the carrier's face values, as without a reference.
  *
  * A limited face value is written as weights over the deviation plus a constant per face, both frozen
@@ -1158,8 +1221,9 @@ public:
      *                     or straight vector-valued 0-forms.
      * @param form_space   Space of \f$k\f$-forms, \f$k \ge 1\f$.
      * @param scheme       Discretization.
-     * @throws TypeError if @p vector_space cannot hold a vector field, or the
-     *         scheme does not support the types.
+     * @throws TypeError if @p vector_space cannot hold a vector field, the
+     *         scheme does not support the types, or it has FaceBound::SmoothExtrema and
+     *         @p form_space does not hold 1-forms.
      */
     [[nodiscard]] static std::shared_ptr<const InteriorProduct>
     create(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme);
@@ -1182,9 +1246,11 @@ public:
      * fix_left() throws, linearization() is its linear part (the weights frozen at the deviation) and
      * linearization_lift() the rest.
      *
-     * @throws TypeError if @p scheme is not an ExtrusionScheme, if it has a FaceBound on forms other than
-     *         \f$n\f$-forms or on forms with cut cells (limiters with a reference, see ReferenceState), if the
-     *         reference is not in @p form_space or has natural boundary data, or if
+     * @throws TypeError if @p scheme is not an ExtrusionScheme, if it has FaceBound::Monotone or
+     *         FaceBound::SmoothExtrema (FaceBound::Positive bounds the total density), if it has a FaceBound on
+     *         forms other than \f$n\f$-forms or on forms with cut cells (limiters with a
+     *         reference, see ReferenceState), if the reference is not in @p form_space or has natural boundary
+     *         data, or if
      *         ReferenceState::carrier is set (a ratio reference needs the overload with a MixingRatio); and for
      *         the face values as the overload with a MixingRatio. A null ReferenceState::form gives the operator
      *         without a reference.
@@ -1536,7 +1602,7 @@ public:
     [[nodiscard]] bool reads_data(int) const noexcept override { return walls_; }
     /**
      * @brief True if the derivatives in either argument carry the exterior values: on pencil stencils without a
-     *        mixing ratio, a reference state or a face bound.
+     *        mixing ratio or a reference state, with a face bound for 1-forms only.
      *
      * The derivatives read the exterior values of a direction as data where the point has them (those of
      * \f$\alpha\f$ in the reconstruction, those of \f$X\f$ on the velocity stencils that read them), and

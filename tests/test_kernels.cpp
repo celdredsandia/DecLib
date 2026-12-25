@@ -21,6 +21,7 @@
 #include "declib/operators/composed_functional.hpp"
 #include "declib/operators/boundary_nodes.hpp"
 #include "declib/operators/essential.hpp"
+#include "declib/operators/flux_limiter.hpp"
 #include "declib/operators/skew.hpp"
 #include "declib/solvers/linear_solver.hpp"
 #include "forms/boundary_space_data.hpp"
@@ -2075,7 +2076,8 @@ TEST(Kernels, WallExtrusionsRunGeneratedKernels)
                 if (R->derivative_quality(1) != DerivativeQuality::Exact &&
                     R->derivative_quality(1) != DerivativeQuality::Piecewise)
                     continue;
-                if (c.o.bound != FaceBound::None) continue; // no derivative in the data (the clip reads owned values)
+                // No derivative in the data where the clip of the product correction reads owned values.
+                if (c.o.bound != FaceBound::None && twisted) continue;
                 const Form w = test::random_form(I->range());
                 const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
                     {C->tangent_operator({}, Linearization::Piecewise), R->tangent_operator({}, Linearization::Piecewise)},
@@ -2979,6 +2981,11 @@ TEST(Kernels, LocalDensityBoundsRunGeneratedKernels)
         b.velocity_order = 4;
         b.ratio_neighbourhood = RatioNeighbourhood::Block;
         cases.push_back({"block limited volume, block bounds", b});
+        ExtrusionOptions s = w;
+        s.ratio_bounds = RatioBounds::SmoothExtrema;
+        s.ratio_relaxation = 0.2; // the widened bounds clip too
+        s.ratio_neighbourhood = RatioNeighbourhood::Star;
+        cases.push_back({"weno-z5 volume, smooth extrema", s});
     }
     namespace mp = test::mapped;
     const mp::Perturbed P{2, Real(0.1)};
@@ -2992,12 +2999,18 @@ TEST(Kernels, LocalDensityBoundsRunGeneratedKernels)
                                                         GridMapping::straight_on_primal(), 5);
         const auto XS = M->space(1, Orientation::Twisted);
         const auto V = M->space(2, Orientation::Twisted);
-        const Form X = argument_form(XS, 0.4), a = argument_form(V, 0.2);
+        const Form X = argument_form(XS, 0.4), rough = argument_form(V, 0.2);
         const Form rho = mapped ? V->zeros() : positive_form(V);
+        // A wave with a little noise, whose extrema RatioBounds::SmoothExtrema widens.
+        Form wave = test::from_components(V, [](std::span<const Real> x, std::span<Scalar> v) {
+            v[0] = 0.5 + 0.3 * std::sin(2 * test::pi * (x[0] + 0.03)) + 0.2 * std::sin(2 * test::pi * x[1] / 0.7);
+        });
+        wave.axpy(0.004 / Real(N * N), test::random_form(V));
         const Form dX = test::random_form(XS), da = test::random_form(V);
         for (const auto& c : cases) {
             if (mapped && c.stored) continue; // reference densities there: not lowered
             const std::string what = (mapped ? "mapped, " : "box, ") + c.name;
+            const Form& a = c.o.ratio_bounds == RatioBounds::SmoothExtrema ? wave : rough;
             const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::create(c.o),
                                                    c.stored ? MixingRatio{&rho, -2.0, 2.0} : MixingRatio::volume(-2, 2));
             const Expr x = Expr::argument(XS, "X"), e = Expr::argument(V, "a");
@@ -3316,5 +3329,215 @@ TEST(Kernels, GroupsOpenTheFieldsOnlyTemporariesRead)
         EXPECT_GT(b0.norm_max(), 0);
         EXPECT_LT(test::diff_max(a0, b0), 1e-11 * b0.norm_max()) << n << "D";
         EXPECT_LT(test::diff_max(a1, b1), 1e-11 * b1.norm_max()) << n << "D";
+    }
+}
+
+TEST(Kernels, BoundedZeroFormsRunGeneratedKernels)
+{
+    // f - dt L_X f with the bounds of a 0-form as generated kernels: the values, the tangent and adjoint operators
+    // against the node's derivatives of the active branch and the generated assembly of the Jacobian; on pencils and
+    // blocks and on a mapped grid. At walls i_X of a 1-form with exterior values, in the point and
+    // in the direction.
+    struct Case {
+        std::string name;
+        ExtrusionOptions o;
+        enum { Box, Mapped, Walls } grid = Box;
+    };
+    std::vector<Case> cases;
+    {
+        ExtrusionOptions w;
+        w.reconstruction = Reconstruction::WENO;
+        w.recon.order = 5;
+        w.recon.weights = WenoWeights::Z;
+        w.recon.epsilon_scale = EpsilonScale::Fixed;
+        w.velocity_order = 4;
+        w.bound = FaceBound::Monotone;
+        w.ratio_relaxation = 0.3; // the widened bounds clip too
+        cases.push_back({"weno-z5 monotone", w});
+        w.bound = FaceBound::SmoothExtrema;
+        cases.push_back({"weno-z5 smooth extrema", w});
+        cases.push_back({"weno-z5 smooth extrema, mapped", w, Case::Mapped});
+        cases.push_back({"weno-z5 smooth extrema, walls", w, Case::Walls});
+        w.stencil = ExtrusionStencil::Block;
+        cases.push_back({"block weno-z5 smooth extrema", w});
+    }
+    namespace mp = test::mapped;
+    const mp::Perturbed P{2, Real(0.1)};
+    const PetscInt N = 12;
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.name);
+        const bool walls = c.grid == Case::Walls;
+        const auto M = c.grid == Case::Mapped ? mp::analytic_manifold(2, {true, true, true}, [&](auto& o) {
+            o.map = P.map();
+            o.jacobian = P.jacobian();
+        }, {N, N, N}, GridMapping::straight_on_primal(), 6)
+                                              : test::make_box_manifold(2, {N, N, N}, {1.0, 0.7, 1.3}, {!walls, true, true},
+                                                                        GridMapping::straight_on_primal(), 6);
+        const auto XS = M->space(1, Orientation::Twisted), V = M->space(0, Orientation::Straight);
+        const Form X = argument_form(XS, 0.4);
+        const Real Ly = c.grid == Case::Mapped ? 1.0 : 0.7;
+        Form f = test::from_components(V, [Ly](std::span<const Real> x, std::span<Scalar> v) {
+            v[0] = 0.3 * std::sin(2 * test::pi * (x[0] + 0.03)) + 0.2 * std::sin(2 * test::pi * x[1] / Ly);
+        });
+        f.axpy(c.o.bound == FaceBound::Monotone ? 0.3 : 0.002, test::random_form(V));
+        const auto E1 = M->space(1, Orientation::Straight), S = walls ? E1 : V;
+        const auto outside = [&](Form& a1, Real phase) {
+            a1.set_exterior_values([phase](std::span<const Real> x, std::span<Scalar> v) {
+                for (std::size_t q = 0; q < v.size(); ++q) v[q] = std::sin(7 * x[0] + 4 * x[1] + phase + Real(q));
+            }, test::components_kind(*E1));
+        };
+        if (walls) {
+            f = (*ExteriorDerivative::create(V))(f);
+            outside(f, 0.7);
+        }
+        const auto L = LieDerivative::create(X, V, ExtrusionScheme::create(c.o));
+        const auto I = InteriorProduct::create(XS, E1, ExtrusionScheme::create(c.o));
+        const Expr a = Expr::argument(S, "f");
+        const std::vector<Expr> ys{walls ? (*I)(Expr::constant(X.copy(), "X"), a) : a - 0.01 * (*L)(a)};
+        const auto C = compiled(ys, {a}, "bounded 0-form"), R = per_node(ys, {a}, "bounded 0-form");
+        const ir::Program pc = ir::lower(*C, false);
+        EXPECT_EQ(pc.opaque_steps(), 0) << C->explain();
+        expect_same(C, R, {&f}, static_cast<int>(pc.steps().size()), c.name);
+        EXPECT_EQ(R->derivative_quality(1), DerivativeQuality::Piecewise);
+        Form df = test::random_form(S);
+        const Form w = test::random_form(V);
+        if (walls) outside(df, 0.2);
+        const std::vector<std::pair<ComposedPtr, ComposedPtr>> pairs{
+            {C->tangent_operator({}, Linearization::Piecewise), R->tangent_operator({}, Linearization::Piecewise)},
+            {C->adjoint_operator({}, Linearization::Piecewise), R->adjoint_operator({}, Linearization::Piecewise)}};
+        for (std::size_t i = 0; i < pairs.size(); ++i) {
+            const auto& [Cd, Rd] = pairs[i];
+            const ir::Program pd = ir::lower(*Cd, false);
+            const std::string wd = c.name + (i ? ", adjoint" : ", tangent");
+            EXPECT_EQ(pd.opaque_steps(), 0) << wd << "\n" << Cd->explain();
+            expect_same(Cd, Rd, {&f, i ? &w : &df}, static_cast<int>(pd.steps().size()), wd);
+        }
+        const long before = ir::generated_assemblies();
+        Mat A = C->jacobian(f, Linearization::Piecewise)->assemble(MATAIJ);
+        EXPECT_EQ(ir::generated_assemblies() - before, 1) << "Jacobian";
+        Mat B = R->jacobian(f, Linearization::Piecewise)->assemble(MATAIJ);
+        expect_same_matrix(A, B, c.name + ", Jacobian");
+        MatDestroy(&A);
+        MatDestroy(&B);
+    }
+}
+
+namespace {
+
+// The steps of a program without a kernel, but those that sum a derivative over the grid into the number of a
+// GlobalSpace (the adjoints in the time step), which run node by node.
+int opaque_field_steps(const ComposedOperator& G)
+{
+    std::istringstream lines(G.explain());
+    int count = 0;
+    for (std::string line; std::getline(lines, line);)
+        if (line.find("node by node (opaque)") != std::string::npos && line.find("adjoint[0]((dt[0]) *)") == std::string::npos &&
+            line.find("(adjoint):") == std::string::npos)
+            ++count;
+    return count;
+}
+
+} // namespace
+
+TEST(Kernels, LimitedFluxesRunGeneratedKernels)
+{
+    // The limited flux as generated kernels in all its arguments, the time step included: the values, the tangent and
+    // adjoint operators of the active branch and with the factors held; periodic and between walls, on both
+    // grid mappings and a mapped grid, with and without a carrier.
+    struct Case {
+        std::string name;
+        LimitedFluxOptions o;
+        GridMapping mapping;
+        enum { Box, Mapped, Walls } grid = Box;
+        FluxCarrierKind carrier = FluxCarrierKind::None;
+    };
+    std::vector<Case> cases;
+    {
+        LimitedFluxOptions o;
+        cases.push_back({"local star", o, GridMapping::twisted_on_primal()});
+        o.bounds = RatioBounds::SmoothExtrema;
+        o.neighbourhood = RatioNeighbourhood::Block;
+        o.relaxation = 0.3;
+        cases.push_back({"smooth extrema block, walls", o, GridMapping::twisted_on_primal(), Case::Walls});
+        cases.push_back({"smooth extrema block, dual walls", o, GridMapping::straight_on_primal(), Case::Walls});
+        o = {};
+        o.bounds = RatioBounds::Relaxed;
+        o.lower = 0.4;
+        o.low_order_range = true;
+        cases.push_back({"relaxed with the low-order range, mapped", o, GridMapping::twisted_on_primal(), Case::Mapped});
+        cases.push_back({"tracer, relaxed with the low-order range, walls", o, GridMapping::twisted_on_primal(), Case::Walls,
+                         FluxCarrierKind::Density});
+        cases.push_back({"moving volume, local star", {}, GridMapping::straight_on_primal(), Case::Walls, FluxCarrierKind::Volume});
+        LimitedFluxOptions two;
+        two.passes = 2;
+        two.prelimit = true;
+        cases.push_back({"two passes, prelimited, walls", two, GridMapping::twisted_on_primal(), Case::Walls});
+    }
+    namespace mp = test::mapped;
+    const mp::Perturbed P{2, Real(0.1)};
+    const PetscInt N = 12;
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.name);
+        const auto M = c.grid == Case::Mapped ? mp::analytic_manifold(2, {true, true, true}, [&](auto& o) {
+            o.map = P.map();
+            o.jacobian = P.jacobian();
+        }, {N, N, N}, c.mapping, 3)
+                                              : test::make_box_manifold(2, {N, N, N}, {1, 1, 1}, {c.grid != Case::Walls, true, true},
+                                                                        c.mapping, 3);
+        const auto W = M->space(1, Orientation::Twisted), V = M->space(2, Orientation::Twisted);
+        const auto L = LimitedFlux::create(V, c.o, ComposedOptions{Evaluation::Compiled});
+        const auto LR = LimitedFlux::create(V, c.o, ComposedOptions{Evaluation::PerNode});
+        const ComposedPtr C = L->flux_operator(c.carrier), R = LR->flux_operator(c.carrier);
+        // Densities around 1, fluxes that move a tenth of a cell and differ by as much.
+        Form alpha = V->from_function([](std::span<const Real> x, std::span<Scalar> v) {
+            v[0] = 1 + 0.4 * std::sin(2 * test::pi * (x[0] + 0.03)) * std::sin(2 * test::pi * x[1] + 0.5);
+        }, FieldKind::Components);
+        const Real cell = alpha.norm_max();
+        alpha.axpy(0.1 * cell, test::random_form(V));
+        Form low = test::random_form(W), high = low.copy();
+        low.scale(5 * cell);
+        high.scale(5 * cell);
+        high.axpy(5 * cell, test::random_form(W));
+        const Form dt = L->steps()->form(std::vector<Scalar>{0.02});
+        const ir::Program pc = ir::lower(*C, false);
+        EXPECT_EQ(pc.opaque_steps(), 0) << C->explain();
+        // The carrier: a flux that changes the volumes by a twentieth, and a mass around them.
+        Form flux = test::random_form(W), mass = V->from_function([](std::span<const Real> x, std::span<Scalar> v) {
+            v[0] = 1 + 0.3 * std::cos(2 * test::pi * (x[0] + x[1]));
+        }, FieldKind::Components);
+        flux.scale(2.5 * cell);
+        std::vector<const Form*> x{&alpha, &low, &high, &dt};
+        if (c.carrier != FluxCarrierKind::None) x.push_back(&flux);
+        if (c.carrier == FluxCarrierKind::Density) x.push_back(&mass);
+        const auto with = [](std::vector<const Form*> a, const std::vector<const Form*>& b) {
+            a.insert(a.end(), b.begin(), b.end());
+            return a;
+        };
+        expect_same(C, R, x, static_cast<int>(pc.steps().size()), c.name);
+        Form theta = W->zeros();
+        LR->blend_operator(c.carrier)->apply(x, theta);
+        PetscReal least = 1, most = 0;
+        VecMin(theta.global_vec(), nullptr, &least);
+        VecMax(theta.global_vec(), nullptr, &most);
+        EXPECT_LT(least, 0.9); // some fluxes are limited
+        EXPECT_GT(most, 0.1);
+        Form da = test::random_form(V);
+        da.scale(cell);
+        const Form dl = test::random_form(W), dh = test::random_form(W), one = L->steps()->form(std::vector<Scalar>{0.7});
+        const Form u = test::random_form(W), df = test::random_form(W);
+        Form dm = test::random_form(V);
+        dm.scale(cell);
+        std::vector<const Form*> dx{&da, &dl, &dh, &one, &df, &dm};
+        dx.resize(x.size());
+        for (Linearization kind : {Linearization::Piecewise, Linearization::Approximate}) {
+            const std::string what = c.name + " " + to_string(kind);
+            const auto Ct = C->tangent_operator({}, kind), Rt = R->tangent_operator({}, kind);
+            const auto Ca = C->adjoint_operator({}, kind), Ra = R->adjoint_operator({}, kind);
+            const ir::Program pt = ir::lower(*Ct, false), pa = ir::lower(*Ca, false);
+            EXPECT_EQ(pt.opaque_steps(), 0) << what << "\n" << Ct->explain();
+            expect_same(Ct, Rt, with(x, dx), static_cast<int>(pt.steps().size()), what + " tangent");
+            expect_same(Ca, Ra, with(x, {&u}), static_cast<int>(pa.steps().size()) - pa.opaque_steps(), what + " adjoint");
+            EXPECT_EQ(opaque_field_steps(*Ca), 0) << what << "\n" << Ca->explain();
+        }
     }
 }

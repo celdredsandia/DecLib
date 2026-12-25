@@ -59,6 +59,8 @@ if(DECLIB_BUILD_TESTS)
            COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/explicit_advection.py)
   add_test(NAME example_hydrostatic_balance_py
            COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/hydrostatic_balance.py)
+  add_test(NAME example_limited_transport_py
+           COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/limited_transport.py)
   add_test(NAME example_trisk_shallow_water_py
            COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/trisk_shallow_water.py)
   add_test(NAME example_checkpoint_py
@@ -71,7 +73,7 @@ if(DECLIB_BUILD_TESTS)
   set_tests_properties(example_checkpoint_py PROPERTIES FIXTURES_SETUP heat_h5)
   set_tests_properties(example_plot_checkpoint_py PROPERTIES FIXTURES_REQUIRED heat_h5)
   set_tests_properties(python_tests example_quickstart_py example_mixed_poisson_py example_nonlinear_poisson_py
-                       example_inverse_coefficient_py example_curvilinear_mixed_poisson_py example_mgd_cross_paired_poisson_py
+                       example_inverse_coefficient_py example_limited_transport_py example_curvilinear_mixed_poisson_py example_mgd_cross_paired_poisson_py
                        example_collocation_maxwell_py
                        example_explicit_advection_py example_hydrostatic_balance_py
                        example_trisk_shallow_water_py

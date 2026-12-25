@@ -203,7 +203,7 @@ TEST(Limiter, MixingRatioKeepsTheEntropyBounds)
         const Real umax = 1.5 + (n > 1 ? 1.0 : 0.0);
         const Real dt = 0.25 * p.h / umax;
         const int steps = n == 1 ? 200 : 40;
-        for (auto rb : {RatioBounds::Local, RatioBounds::Global, RatioBounds::Relaxed}) {
+        for (auto rb : {RatioBounds::Local, RatioBounds::Global, RatioBounds::Relaxed, RatioBounds::SmoothExtrema}) {
             Form rho = test::from_components(p.V, step_density(), {4});
             Form s = test::from_components(p.V, step_entropy(), {4});
             const auto e = run(p, weno5(FaceBound::Positive, rb), true, rho, s, dt, steps, 0.2, 5.0,
@@ -286,15 +286,16 @@ TEST(Limiter, SmoothDataKeepFullOrderWithRelaxedOrGlobalBounds)
     // ratio bounds (global bounds at infinity), on smooth positive data: with
     // global bounds outside the range of the data it is inactive, with relaxed
     // local bounds its effect vanishes faster than the truncation error of
-    // WENO5 (h^5), and local bounds clip the extrema of sigma (no faster than h^3).
+    // WENO5 (h^5), and local bounds clip the extrema of sigma (no faster than h^3). Bounds widened at smooth
+    // extrema are inactive.
     auto rho_f = [](std::span<const Real> x, std::span<Scalar> o) { o[0] = 1 + 0.5 * std::sin(2 * test::pi * x[0]); };
     auto s_f = [](std::span<const Real> x, std::span<Scalar> o) {
         o[0] = (1 + 0.5 * std::sin(2 * test::pi * x[0])) * (2 + std::cos(2 * test::pi * x[0]));
     };
     const Real inf = std::numeric_limits<Real>::infinity();
-    Real diff[3][2];
+    Real diff[4][2];
     int i = 0;
-    for (auto rb : {RatioBounds::Local, RatioBounds::Global, RatioBounds::Relaxed}) {
+    for (auto rb : {RatioBounds::Local, RatioBounds::Global, RatioBounds::Relaxed, RatioBounds::SmoothExtrema}) {
         int j = 0;
         for (PetscInt N : {80, 160}) {
             const auto p = make_problem(1, N);
@@ -316,6 +317,8 @@ TEST(Limiter, SmoothDataKeepFullOrderWithRelaxedOrGlobalBounds)
     EXPECT_LT(diff[1][1], 1e-14);                  // global bounds outside the data: inactive
     EXPECT_LT(diff[2][1], diff[0][1]);             // relaxed clips less than local
     EXPECT_LT(diff[2][1], diff[2][0] / 32 + 1e-14); // and its effect vanishes faster than h^5
+    EXPECT_LT(diff[3][0], 1e-14);
+    EXPECT_LT(diff[3][1], 1e-14);
 }
 
 TEST(Limiter, UnclippedMixingRatioIsTheReconstructionOfTheForm)

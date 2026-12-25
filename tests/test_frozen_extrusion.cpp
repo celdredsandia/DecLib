@@ -1248,40 +1248,28 @@ TEST(FrozenExtrusion, BlockLimiters)
             }
 }
 
-TEST(FrozenExtrusion, RatioNeighbourhoods)
+namespace {
+constexpr const char* w5 = "weno:5:jiang_shu:eps=1e-2";
+constexpr const char* w3 = "weno:3:jiang_shu:eps=1e-2";
+using St = ExtrusionStencil;
+using Near = RatioNeighbourhood;
+
+// A scheme with local bounds of a ratio, and the largest dimension to check it in.
+struct RatioCase {
+    const char* spec;
+    ExtrusionStencil stencil;
+    RatioNeighbourhood near;
+    RatioBounds bounds = RatioBounds::Local;
+    bool stored = false;
+    int nmax = 2;
+    FaceBound bound = FaceBound::None;
+};
+
+// The derivatives of the active branch in every input and every second derivative, with a stored carrier (an
+// input of the node) and with the volume form as the carrier (no fifth input), on pencils and blocks, periodic,
+// bounded and mapped grids. In 1D the three neighbourhoods are the same: the volume form alone.
+void check_ratio_cases(const std::vector<RatioCase>& cases)
 {
-    // The local bounds over the star and the block of a cell (their minima and maxima over the neighbours off the
-    // pencil), with a stored carrier (an input of the node) and with the volume form as the carrier (no fifth
-    // input): the derivatives of the active branch in every input and every second derivative, on pencils and
-    // blocks, periodic, bounded and mapped grids, with the relaxed bounds too. In 1D the three neighbourhoods are the
-    // same: the volume form alone.
-    struct Case {
-        const char* spec;
-        ExtrusionStencil stencil;
-        RatioNeighbourhood near;
-        RatioBounds bounds = RatioBounds::Local;
-        bool stored = false;
-        int nmax = 2;
-        FaceBound bound = FaceBound::None;
-    };
-    const char* w5 = "weno:5:jiang_shu:eps=1e-2";
-    const char* w3 = "weno:3:jiang_shu:eps=1e-2";
-    using St = ExtrusionStencil;
-    using Near = RatioNeighbourhood;
-    const std::vector<Case> cases = {
-        {w5, St::Pencil, Near::Axis, RatioBounds::Local, false, 3},
-        {w5, St::Pencil, Near::Star, RatioBounds::Relaxed},
-        {w5, St::Pencil, Near::Block, RatioBounds::Local, false, 3},
-        {w5, St::Pencil, Near::Star, RatioBounds::Local, true, 2, FaceBound::Positive},
-        {w5, St::Pencil, Near::Block, RatioBounds::Relaxed, true},
-        {"limited:mc", St::Pencil, Near::Block},
-        {w5, St::Block, Near::Axis},
-        {w5, St::Block, Near::Block, RatioBounds::Local, false, 3},
-        {w3, St::Block, Near::Star, RatioBounds::Relaxed},
-        {w3, St::Block, Near::Block, RatioBounds::Local, true, 2, FaceBound::Positive},
-        {w3, St::Directional, Near::Block},
-        {w3, St::Sector, Near::Star},
-    };
     enum Kind { Periodic, Bounded, Mapped };
     const test::mapped::Perturbed P{2, Real(0.1)};
     for (int n = 1; n <= 3; ++n)
@@ -1300,6 +1288,8 @@ TEST(FrozenExtrusion, RatioNeighbourhoods)
                 o.velocity_order = 4;
                 o.ratio_bounds = c.bounds;
                 o.ratio_relaxation = 0.1; // little: the neighbours still act at the jumps
+                const bool smooth = c.bounds == RatioBounds::SmoothExtrema;
+                if (smooth) o.ratio_relaxation = 0.2; // little: the widened bounds clip the extrema
                 o.ratio_neighbourhood = c.near;
                 o.bound = c.bound;
                 o.bound_kappa = 1.2;
@@ -1315,7 +1305,9 @@ TEST(FrozenExtrusion, RatioNeighbourhoods)
                                                 sch->stencil_width());
                 S.XS = S.M->space(n - 1, Orientation::Twisted);
                 S.V = S.M->space(n, Orientation::Twisted);
-                const Form rho = carrier_form(S.V);
+                const Form rho = smooth ? test::from_components(S.V, [](std::span<const Real> x, std::span<Scalar> v) {
+                    v[0] = 1 + 0.2 * std::cos(2 * test::pi * x[0] + 0.4);
+                }) : carrier_form(S.V);
                 const auto ip = InteriorProduct::create(S.XS, S.V, sch,
                                                         c.stored ? MixingRatio{&rho, 0, 1} : MixingRatio::volume(0));
                 const std::string what = std::to_string(n) + "D " +
@@ -1326,11 +1318,31 @@ TEST(FrozenExtrusion, RatioNeighbourhoods)
                 Form a = tracer_form(S.V), b = tracer_form(S.V, 0.37);
                 // Noise: the square waves repeat some values exactly in 3D, ties of the minima over the block.
                 a.axpy(0.004 * std::pow(Real(1) / N, n), test::random_form(S.V));
+                if (smooth) {
+                    // A wave that the grid resolves in place of the jumps (one wavelength of N cells), with noise.
+                    a = test::from_components(S.V, [&](std::span<const Real> x, std::span<Scalar> v) {
+                        v[0] = 0.5;
+                        for (std::size_t q = 0; q < x.size(); ++q)
+                            v[0] += 0.3 / Real(n) * std::sin(2 * test::pi * (x[q] + 0.03 + 0.07 * Real(q)));
+                    });
+                    a.axpy(0.0005 * std::pow(Real(1) / N, n), test::random_form(S.V)); // the curvature stays steady
+                    if (c.stored) { // times the cell averages of the carrier
+                        VecPointwiseMult(a.global_vec(), a.global_vec(), rho.global_vec());
+                        a.scale(std::pow(Real(N), n));
+                    }
+                }
                 {
                     ExtrusionScheme::Options ou = o;
                     ou.geometric_carrier = kind == Mapped;
                     const auto iu = InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(ou));
                     EXPECT_GT(rel((*ip)(X, a), (*iu)(X, a)), 1e-5) << "the limiter does not act";
+                }
+                if (smooth) {
+                    ExtrusionScheme::Options ol = o;
+                    ol.ratio_bounds = RatioBounds::Local;
+                    const auto il = InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(ol),
+                                                            c.stored ? MixingRatio{&rho, 0, 1} : MixingRatio::volume(0));
+                    EXPECT_GT(rel((*ip)(X, a), (*il)(X, a)), 1e-5) << "nothing is widened";
                 }
                 if (n > 1 && c.near != Near::Axis) {
                     ExtrusionScheme::Options oa = o;
@@ -1341,4 +1353,123 @@ TEST(FrozenExtrusion, RatioNeighbourhoods)
                 }
                 check_limited(S, *ip, c.stored ? &rho : nullptr, X, w, a, b, what, n == 3 || kind == Mapped ? 1e-8 : 1e-6);
             }
+}
+} // namespace
+
+TEST(FrozenExtrusion, RatioNeighbourhoods)
+{
+    // The local bounds over the star and the block of a cell (their minima and maxima over the neighbours off the
+    // pencil), strict and relaxed.
+    check_ratio_cases({
+        {w5, St::Pencil, Near::Axis, RatioBounds::Local, false, 3},
+        {w5, St::Pencil, Near::Star, RatioBounds::Relaxed},
+        {w5, St::Pencil, Near::Block, RatioBounds::Local, false, 3},
+        {w5, St::Pencil, Near::Star, RatioBounds::Local, true, 2, FaceBound::Positive},
+        {w5, St::Pencil, Near::Block, RatioBounds::Relaxed, true},
+        {"limited:mc", St::Pencil, Near::Block},
+        {w5, St::Block, Near::Axis},
+        {w5, St::Block, Near::Block, RatioBounds::Local, false, 3},
+        {w3, St::Block, Near::Star, RatioBounds::Relaxed},
+        {w3, St::Block, Near::Block, RatioBounds::Local, true, 2, FaceBound::Positive},
+        {w3, St::Directional, Near::Block},
+        {w3, St::Sector, Near::Star},
+    });
+}
+
+TEST(FrozenExtrusion, RatioSmoothExtrema)
+{
+    // The local bounds widened at smooth extrema, on data that have them.
+    check_ratio_cases({
+        {w5, St::Pencil, Near::Star, RatioBounds::SmoothExtrema, false, 3},
+        {w3, St::Pencil, Near::Axis, RatioBounds::SmoothExtrema, true, 2, FaceBound::Positive},
+        {w5, St::Block, Near::Block, RatioBounds::SmoothExtrema},
+        {w3, St::Block, Near::Star, RatioBounds::SmoothExtrema, true},
+    });
+}
+
+TEST(FrozenExtrusion, LocalBoundsOfZeroForms)
+{
+    // FaceBound::Monotone and FaceBound::SmoothExtrema on i_X df (the bounds of a 0-form f), and Monotone with the
+    // clip of the product correction on densities of both signs: the derivatives of the active branch in every
+    // input, every second derivative and their transposes, on pencils and blocks, both complexes, periodic,
+    // bounded and mapped grids.
+    struct Case {
+        const char* spec;
+        ExtrusionStencil stencil;
+        FaceBound bound;
+        int nmax = 2;
+        bool density = false;
+    };
+    const Case cases[] = {{w5, St::Pencil, FaceBound::Monotone, 3},
+                          {w5, St::Pencil, FaceBound::SmoothExtrema, 3},
+                          {w3, St::Block, FaceBound::Monotone},
+                          {w3, St::Block, FaceBound::SmoothExtrema},
+                          {w3, St::Directional, FaceBound::SmoothExtrema},
+                          {w5, St::Pencil, FaceBound::Monotone, 2, true},
+                          {w3, St::Block, FaceBound::Monotone, 2, true}};
+    enum Kind { Periodic, Bounded, Mapped };
+    const test::mapped::Perturbed P{2, Real(0.1)};
+    for (int n = 1; n <= 3; ++n)
+        for (Kind kind : {Periodic, Bounded, Mapped})
+            for (const bool dual : {false, true})
+                for (const Case& c : cases) {
+                    if (n > c.nmax || (n == 3 && (kind != Periodic || dual))) continue;
+                    if (n == 1 && c.stencil != St::Pencil) continue;
+                    if (kind == Mapped && (n != 2 || c.density || c.stencil == St::Directional)) continue;
+                    // Cut cells (the straight forms on the dual complex, the densities on the other): pencils only.
+                    if (kind == Bounded && dual != c.density && c.stencil != St::Pencil) continue;
+                    ExtrusionScheme::Options o;
+                    test::apply_recon_spec(c.spec, o);
+                    o.stencil = c.stencil;
+                    o.velocity_order = 4;
+                    o.bound = c.bound;
+                    o.bound_kappa = 1.2;
+                    const bool smooth = c.bound == FaceBound::SmoothExtrema;
+                    if (smooth) o.ratio_relaxation = 0.3; // less than the extrema need: the widened bounds clip them
+                    const auto sch = ExtrusionScheme::create(o);
+                    const PetscInt N = n == 1 ? 24 : n == 2 ? 12 : 8;
+                    const auto map = dual ? GridMapping::twisted_on_primal() : GridMapping::straight_on_primal();
+                    ::Setup S;
+                    S.M = kind == Mapped ? test::mapped::analytic_manifold(2, {true, true, true}, [&](auto& g) {
+                        g.map = P.map();
+                        g.jacobian = P.jacobian();
+                    }, {N, N, N}, map, 4)
+                                         : test::make_manifold(n, N, kind == Periodic, map, 1, PETSC_COMM_WORLD, 4);
+                    S.XS = S.M->space(n - 1, Orientation::Twisted);
+                    S.V = c.density ? S.M->space(n, Orientation::Twisted) : S.M->space(1, Orientation::Straight);
+                    const std::string what = std::to_string(n) + "D " +
+                                             (kind == Mapped ? "mapped " : kind == Periodic ? "periodic " : "bounded ") +
+                                             (dual ? "straight on dual " : "straight on primal ") + sch->name() +
+                                             (c.density ? ", densities" : ", 0-forms");
+                    SCOPED_TRACE(what);
+                    // Square waves with noise, or waves that the grid resolves with little noise; df, or a density of
+                    // both signs with cells near zero (where the clip acts).
+                    const auto data = [&](Real phase) {
+                        const auto D = c.density ? S.V : S.M->space(0, Orientation::Straight);
+                        Form f = test::from_components(D, [&](std::span<const Real> x, std::span<Scalar> v) {
+                            v[0] = smooth ? Real(0) : square_wave(x, phase, -1, 0.005);
+                            for (std::size_t q = 0; smooth && q < x.size(); ++q)
+                                v[0] += 0.3 * std::sin(2 * test::pi * (x[q] + phase + 0.07 * Real(q)));
+                        });
+                        f.axpy((smooth ? 0.0005 : 0.01) * (c.density ? std::pow(Real(1) / N, n) : 1), test::random_form(D));
+                        return c.density ? std::move(f) : (*ExteriorDerivative::create(D))(f);
+                    };
+                    const Form a = data(0.03), b = data(0.19);
+                    const Form X = slow_velocity(S.XS), w = slow_velocity(S.XS);
+                    const auto ip = InteriorProduct::create(S.XS, S.V, sch);
+                    for (FaceBound other : {FaceBound::None, FaceBound::Monotone}) {
+                        if (other == c.bound) continue;
+                        ExtrusionScheme::Options ou = o;
+                        ou.bound = other;
+                        const auto iu = InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(ou));
+                        EXPECT_GT(rel((*ip)(X, a), (*iu)(X, a)), 1e-5)
+                            << (other == FaceBound::None ? "the bound does not act" : "nothing is widened");
+                    }
+                    check_limited(S, *ip, nullptr, X, w, a, b, what, n == 3 || kind == Mapped ? 1e-8 : 1e-6);
+                    if (c.density && n > 1) {
+                        const auto E = ip->frozen_extrusion();
+                        const Form d = (*E->piecewise_derivative(0, {&X, &a, &w, &b}))(test::random_form(S.XS));
+                        EXPECT_GT(d.norm_max(), 0) << "the clip does not read the side";
+                    }
+                }
 }

@@ -630,12 +630,31 @@ cores, so entries running side by side would share them.
    upwind) and blocks (WENO5, directional and sector WENO3), in 1D to 3D,
    periodic and with walls and inflow data, on a perturbed periodic map and
    a terrain-following grid, where the unlimited schemes leave it; the same
-   for a stored carrier, also with a ratio reference; a uniform density
+   for a stored carrier, also with a ratio reference; with
+   ``RatioBounds::SmoothExtrema`` the range widened by the second
+   differences that the test computes itself, the strict range on monotone
+   data and where the grid does not resolve the data, nothing clipped at
+   resolved extrema (and something with ``Local``), and the assembled
+   Jacobian with the wider stencil; a uniform density
    steady under a divergence-free flux; the volume form equal to a stored
    carrier that holds the cell volumes; without bounds the scheme's own
    reconstruction (mapped: that of the geometric carrier); covariance under
    scaling and shift, conservation, equal neighbourhoods in 1D, names and
    the ``TypeError`` cases.
+``test_zero_form_bounds.cpp``
+   Local bounds of 0-forms in :math:`L_X f = i_X df`
+   (``FaceBound::Monotone`` and ``SmoothExtrema``): random 0-forms and
+   velocities (fluxes and vector fields), every Euler stage at the largest
+   time step of the bound: each value stays in the range of the vertex and
+   its neighbours to round-off, on pencils and blocks, both complexes, in
+   1D to 3D, periodic and with walls and inflow data (whose edges count in
+   the time step; on the dual complex the normal velocity keeps its sign
+   next to the walls), and on perturbed and terrain-following grids, where
+   the unlimited schemes leave it. ``SmoothExtrema``: the range widened at
+   resolved extrema only, nothing clipped there (and something with
+   ``Monotone``). Covariance under scaling and shifts, :math:`d L_X f = L_X
+   df`, ``Monotone`` equal to ``Positive`` on densities of one sign, names
+   and the ``TypeError`` cases.
 ``test_block_limiters.cpp``
    Face bounds, mixing ratios and smooth upwind switches on the block and
    directional stencils: SSPRK3 runs of a 2D near-vacuum step keep the
@@ -998,6 +1017,10 @@ cores, so entries running side by side would share them.
    carrier and every ``RatioNeighbourhood``, on pencils, blocks and
    directional stencils, with ratio references, and on mapped grids
    (perturbed, and terrain-following with walls and inflow data).
+   The bounds of 0-forms: ``FaceBound::Monotone`` and ``SmoothExtrema`` on
+   pencils, blocks, mapped grids and next to walls, with their tangents and
+   adjoints; and the Lie derivatives of every scheme by a flux on a
+   perturbed periodic map, with no opaque step.
    Reference states:
    offset references in one pass (centered faces of orders 2 and 4,
    supplied faces), in two passes, with the positivity bound (WENO5, MC),
@@ -1341,6 +1364,34 @@ cores, so entries running side by side would share them.
    while the unlimited one does not, factors never above those given, 1
    where nothing needs limiting, conservation; the contract of the
    derivative of ``FaceValue``; refusals.
+``test_limited_flux.cpp``
+   ``LimitedFlux`` in 1D-3D with both mappings, periodic and between walls: at
+   the full Courant number of the upwind flux a step with a random high-order
+   flux stays in the range of each cell's neighbours to round-off, for every rule of
+   bounds, against a range written out over the neighbours; the same on
+   perturbed and terrain-following grids; a run of SSP Runge-Kutta steps with a
+   discontinuity; uniform densities, conservation, fluxes that need no
+   limiting, factors unchanged under shifts and scales of the density, smooth
+   extrema that only the strict bounds clip; the factors as a graph node
+   against ``FluxLimiter::factors()``; Taylor, dot-product and second-derivative
+   tests in the density, both fluxes and the time step; the linearization with
+   the factors held; refusals. With a carrier: mixing ratios within the range of their
+   neighbours at the full Courant number of random mass fluxes that compress, for a
+   mass and for the volume, uniform ratios, a flow without divergence against the operator
+   without a carrier, cells without mass, a run of mass and tracer in one graph
+   down to a millionth of the mass, the derivatives in the carrier and
+   its flux. Further passes against the passes written out, and the prelimiter
+   against Zalesak's rule cell by cell. ``test_contract.cpp``
+   (``Contract.LimitedFluxNode``) holds the contract of its Jacobians,
+   ``test_kernels.cpp`` (``Kernels.LimitedFluxesRunGeneratedKernels``) compares its
+   generated kernels, tangents and adjoints with the node-by-node evaluation.
+``test_lie_flux_limiter.cpp``
+   ``LieOptions::flux_limiter`` in 1D-3D with both mappings: steps at 0.95 of the
+   full Courant number of random flows that compress stay in the range for WENO5, a
+   centered flux, velocity order 6, block and sector stencils; mapped grids with and without
+   walls; inflow data; smooth data get the operator of the scheme, unlimited; the graph
+   written out with ``LimitedFlux``; the contract of the Jacobians, a Taylor test, the
+   derivative in the vector field and its pairing adjoint, all inputs of the graph; refusals.
 ``test_graph_derivatives.cpp``
    Derivative graphs: the composed operators of ``tangent`` and ``adjoint``
    against ``apply_jacobian`` and ``apply_jacobian_transpose`` for every node
@@ -1452,7 +1503,12 @@ cores, so entries running side by side would share them.
    Taylor test in 1D and 2D, against the node's derivatives in 3D,
    ``check_adjoint``). A carrier much closer to zero turns small steps of the
    form into large steps of the ratio, which cross the kinks of the ratio
-   interval at every step size. The face bound, the mixing ratio and both
+   interval at every step size. The bounds of 0-forms
+   (``FrozenExtrusion.LocalBoundsOfZeroForms``: ``Monotone`` and
+   ``SmoothExtrema`` on :math:`i_X df`, ``Monotone`` on densities of both
+   signs; pencils, blocks and directional stencils, 1D to 3D, both
+   complexes, periodic, bounded and mapped): the same derivatives in every
+   input and pair. The face bound, the mixing ratio and both
    together on block stencils (WENO3 and WENO5 with Jiang-Shu weights, 1D
    to 3D; directional and sector stencils with WENO3 in 2D; periodic and
    bounded, forms on the primal complex; velocity orders 2 and 4, 3D at
@@ -1464,7 +1520,8 @@ cores, so entries running side by side would share them.
    the node. The ratio bounds over the star and the block of a cell
    (``RatioNeighbourhood``) and the volume form as the carrier (four
    inputs): the same checks on pencils (WENO5, the MC limiter), blocks,
-   directional and sector stencils, with local and relaxed bounds, 1D to 3D,
+   directional and sector stencils, with local, relaxed and smooth-extrema
+   bounds (on data whose extrema are widened), 1D to 3D,
    periodic, bounded and on a perturbed periodic map, where the neighbours
    off the axis act.
 ``test_lie_lowering.cpp``
@@ -1561,8 +1618,11 @@ cores, so entries running side by side would share them.
    input and its data a leaf (value and both transposes, smooth switch),
    the SAT and strong inflow of the skew-symmetric Lie derivative and
    ``impose_inflow``, the Hessian of the interior product in the inflow
-   data (second-order Taylor), and the ``TypeError`` with a reference
-   state, a mixing ratio or a face bound.
+   data (second-order Taylor), the Lie derivatives of the forms of lower
+   degree on both complexes (:math:`i_X d` with the trace of the inflow
+   data on the cut cells; upwind, WENO5), the bounds of 0-forms with their
+   inflow data, and the ``TypeError`` with a reference state, a mixing
+   ratio or a face bound on densities.
 ``test_multi.cpp``
    Multi-form spaces and block operators: components as zero-copy views of
    the monolithic vector (writes in both directions, cached norms and ghost
@@ -1707,8 +1767,8 @@ cores, so entries running side by side would share them.
    exact transport of a uniform ratio; the frozen linearizations in the
    form and the vector field against ``apply``, their assembled matrices and
    their adjoints (1D–3D, velocity order 4 in 2D and 3D); on smooth data,
-   that global or relaxed ratio bounds leave the reconstruction unchanged
-   while local bounds clip it, and that an unclipped mixing ratio gives the
+   that global, relaxed or smooth-extrema ratio bounds leave the
+   reconstruction unchanged while local bounds clip it, and that an unclipped mixing ratio gives the
    form's own reconstruction (velocity orders 2, 4, 6); and the bounds with
    the limited product correction of velocity orders 4 and 6 in 2D and 3D.
 
@@ -1790,6 +1850,12 @@ cores, so entries running side by side would share them.
    Jacobian), the mass flux as the derivative of the kinetic energy for the
    diagonal and Galerkin stars, constant depths, the PV helper and
    validation, for the combinatorial, metric and blended Phi.
+   ``TriskHalfCellFlux``: with P the correction in the half cells, P\ :sup:`†` W P is exact
+   for flows along a wall that are uniform or, on uniform cells, linear in
+   the distance from it (W is off by half in the rows beside it),
+   antisymmetric, has the vorticity tendency of W P (that of W but for four
+   cells at the wall), and P keeps fluxes without divergence and the total
+   mass.
 ``test_trisk_q.cpp``
    The TRiSK PV flux Q on the same grids (stencil width 3): every scheme,
    wall rule and edge reconstruction gives :math:`Q(1) = W` and keeps
@@ -1839,7 +1905,9 @@ cores, so entries running side by side would share them.
    (loop mean) change exactly by ``outward_flux``, ``energy_flux`` and
    ``pv_flux``, :math:`\tilde q = 1` stays 1, the radiation fluxes
    dissipate the available energy with inflow PV from ``set_open_pv``,
-   and validation. ``TriskClosureNodes`` checks the closures as graph
+   uniform flows through and along the faces are exact on every edge, with
+   ``TriskHalfCellFlux`` and the slots of ``slot_flux_node`` from boundary
+   forms, corners included, and validation. ``TriskClosureNodes`` checks the closures as graph
    nodes on the same grids (closed boxes, open faces and corners, both
    mappings): their values and data match the closure functions, their
    derivatives match central differences in the owned values and the data
@@ -1956,7 +2024,11 @@ cores, so entries running side by side would share them.
    implicit time stepping, and the cost of one application and of the
    Jacobians (mode ``cost``). ``tools/studies/extrusion-reconstructions/``
    holds the scripts that run it with ``declib_interior_convergence`` on an
-   optimized build, the results, the figures and ``FINDINGS.md``.
+   optimized build, the results, the figures and ``FINDINGS.md``;
+   ``tools/studies/local-bounds/`` the same for the bounds of a density or a
+   ratio, and of a 0-form (spec tokens ``vol``, ``star``, ``smooth``,
+   ``zero``, ``mono``, ``peaks`` and others, listed at the top of the file;
+   mode ``smooth`` for the rates on smooth data).
 
 ``well_balanced_study.cpp``
    Not a test: ``build/tests/declib_well_balanced_study`` runs shallow water
@@ -2142,8 +2214,13 @@ steps that keep positivity and the ratio bounds for every ``RatioBounds``,
 exact transport of a uniform ratio, and the contract of the frozen
 linearization and of the mixing-ratio Lie derivative; with ``volume=True``
 the range of the neighbours kept in 1D and 2D for every
-``RatioNeighbourhood``, a uniform density steady, the derivative of the
-active branch against finite differences, and the option errors.
+``RatioNeighbourhood``, smooth extrema left alone by
+``RatioBounds.SMOOTH_EXTREMA`` and clipped by the strict bounds, a uniform
+density steady, the derivative of the
+active branch against finite differences, and the option errors; and for
+0-forms with ``FaceBound.MONOTONE`` and ``FaceBound.SMOOTH_EXTREMA`` the
+range kept, extrema clipped by the first only, the derivatives in the form
+and the flux, and a graph with no opaque step.
 
 ``python/tests/test_well_balanced.py`` checks reference states through the
 Python interface: the offset family is exact for upwind, WENO3 and WENO5,
@@ -2229,9 +2306,11 @@ transposes), selects and piecewise inputs, ``where_defined``, natural
 boundary data, exterior values, tables, combinations and sums over the grid
 against known values, refusals, and an exception of the definition passed through.
 
-``python/tests/test_limiters.py`` checks ``FluxLimiter``, ``FaceValue`` and
-``NeighbourExtremum`` from Python: a limited step within the values of its
-neighbours, face values as functions and as nodes of graphs, refusals.
+``python/tests/test_limiters.py`` checks ``FluxLimiter``, ``LimitedFlux``,
+``FaceValue`` and ``NeighbourExtremum`` from Python: a limited step within the
+values of its neighbours, face values, factors and limited fluxes as functions
+and as nodes of graphs, a tracer limited with its mass flux, the Lie derivative with a
+flux limiter, the derivative in the time step, refusals.
 
 ``python/tests/test_post.py`` covers :mod:`declib.post`. It writes files
 with the compiled extension and reads them back with h5py in 1D–3D, on both

@@ -24,6 +24,8 @@ class MatrixStencil;
 } // namespace ir
 /// @endcond
 
+class LimitedFlux;
+
 /**
  * @brief Material coefficients per form degree, for the weighted operators.
  *
@@ -422,6 +424,23 @@ struct LieOptions {
      *        forms with cut cells (not implemented yet).
      */
     ReferenceState reference;
+    /**
+     * @brief Limit the scheme's flux inside a time step, or null:
+     *        \f$L_X \alpha = d\,\bigl(F^L + \theta \odot (F^H - F^L)\bigr)\f$ with \f$F^H = i_X \alpha\f$ of the
+     *        scheme, \f$F^L\f$ the upwind flux of the physical densities and \f$\theta\f$ the factors of this
+     *        LimitedFlux, whose options are the bounds. Needs time_step. Twisted scalar \f$n\f$-forms without
+     *        cut cells and a flux \f$X\f$; not with a mixing ratio or a reference state.
+     */
+    std::shared_ptr<const LimitedFlux> flux_limiter;
+    /// @brief The size \f$\Delta t\f$ of the Euler step for flux_limiter: a number of LimitedFlux::steps(), held by reference.
+    const Form* time_step = nullptr;
+    /**
+     * @brief With flux_limiter, measure the density by the volume that \f$X\f$ moves (FluxCarrierKind::Volume),
+     *        so that a flow that compresses may raise it beyond its neighbours; false for the volume at rest.
+     *
+     * Without divergence the two are the same.
+     */
+    bool moving_volume = true;
 };
 
 /**
@@ -557,6 +576,13 @@ struct LieOptions {
  * derivative at the deviation for differentiable schemes (exact), else the
  * linear part with the weights frozen at the deviation.
  *
+ * **Bounds inside a time step.** With LieOptions::flux_limiter the flux of the scheme is limited so that an
+ * Euler step \f$\alpha - \Delta t\, L_X \alpha\f$ of the size LieOptions::time_step, and every SSP Runge-Kutta
+ * method made of such steps, keeps the bounds of the LimitedFlux up to the full upwind Courant number, for
+ * any scheme. jacobian() then holds the factors fixed, piecewise_jacobian() differentiates through them,
+ * and vector_field_jacobian() is the blend of those of the two fluxes. The upwind flux reads
+ * inflow data; the bounds do not.
+ *
  * Holds @p X by reference: later changes of @p X are seen by apply() and by
  * Jacobians.
  */
@@ -583,7 +609,8 @@ public:
      *         boundary data, with a scheme that is not an ExtrusionScheme or has
      *         a face bound, with LieFiber::Adjoint, a mixing ratio without a ratio
      *         reference (or a ratio reference without a mixing ratio), supplied face
-     *         values on degrees other than \f$n\f$, or on forms with cut cells; and as
+     *         values on degrees other than \f$n\f$, or on forms with cut cells; for a flux limiter
+     *         without a time step, of another space, or with one of the options it excludes; and as
      *         InteriorProduct::create() with a MixingRatio and a ReferenceState.
      */
     [[nodiscard]] static std::shared_ptr<const LieDerivative> create(const Form& X, SpacePtr space,
@@ -680,6 +707,9 @@ public:
      * Holds @p alpha and \f$X\f$ by reference and follows their changes.
      * Works on periodic and non-periodic grids, for forms without cut cells.
      *
+     * With LieOptions::flux_limiter the factors are held too: the map is \f$d\f$ of the blend of the
+     * derivatives of the two fluxes.
+     *
      * @throws TypeError with a density (LieOptions::density or
      *         LieOptions::advected_density), or for forms hosted on the dual
      *         complex of a grid with a non-periodic axis.
@@ -699,7 +729,7 @@ public:
     [[nodiscard]] bool writes_data() const noexcept override;
     /// @brief Whether the Jacobians carry the data of their direction and the transposes return the data part of
     ///        the covector: where every node of composed() that reads data does (the interior product on pencil
-    ///        stencils without a mixing ratio, reference state or face bound, see
+    ///        stencils without a mixing ratio or reference state, with a face bound for 0-forms only, see
     ///        InteriorProduct::has_data_derivative()).
     [[nodiscard]] bool has_data_derivative() const noexcept override;
     [[nodiscard]] std::string name() const override;
@@ -713,6 +743,8 @@ public:
 private:
     LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<const InteriorScheme> scheme, LieOptions options);
     void check(const Form& alpha) const;
+    // The limited flux of the scheme's flux of @p alpha along @p x, with LieOptions::flux_limiter.
+    [[nodiscard]] Expr limited_flux(const Expr& x, const Expr& alpha, const Expr& high) const;
     void refresh_velocity() const;
     void refresh_reference() const;
     [[nodiscard]] Linearization kind() const noexcept;

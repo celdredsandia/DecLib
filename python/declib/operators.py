@@ -1945,7 +1945,15 @@ class FaceBound(enum.Enum):
     POSITIVE = "positive"
     """:math:`0 \\le \\hat a_f \\le \\kappa\\, a_u`: the face value blended with the upwind density
     :math:`a_u`, so that forward Euler keeps densities nonnegative under
-    :math:`\\kappa\\, \\Delta t \\sum_{\\text{out}} u_f^+ |f| \\le |c|`. WENO reconstructions only."""
+    :math:`\\kappa\\, \\Delta t \\sum_{\\text{out}} u_f^+ |f| \\le |c|`. Every reconstruction but the centered one."""
+    MONOTONE = "monotone"
+    """:math:`\\hat a_f` between 0 and :math:`\\kappa\\, a_u`, for either sign of :math:`a_u`: the local bounds of a
+    0-form in :math:`L_X f = i_X df`. A forward Euler step keeps the value at each vertex in the range of the
+    vertex and its neighbours under :math:`\\kappa\\, \\Delta t \\sum_b |u^b| / h_b \\le 1`. Clips smooth extrema."""
+    SMOOTH_EXTREMA = "monotone-smooth"
+    """:attr:`MONOTONE`, widened by ``ratio_relaxation`` times the second difference of the 0-form at the extrema
+    that the grid resolves and nowhere else: full order on smooth data, the strict bounds at fronts. For 1-forms in
+    :class:`InteriorProduct` and 0-forms in :class:`LieDerivative` only. Needs a stencil width of 2."""
 
 
 class RatioBounds(enum.Enum):
@@ -1958,11 +1966,15 @@ class RatioBounds(enum.Enum):
     RELAXED = "relaxed"
     """The local bounds widened by ``ratio_relaxation`` times the largest second difference of the
     ratio nearby, within the global bounds."""
+    SMOOTH_EXTREMA = "smooth"
+    """The local bounds, widened by ``ratio_relaxation`` times the second difference of the ratio at the
+    extrema that the grid resolves and nowhere else, within the global bounds: full order on smooth
+    data, the strict local bounds at fronts. Needs a stencil width of 3."""
 
 
 class RatioNeighbourhood(enum.Enum):
-    """The cells whose ratios bound that of a cell in :attr:`RatioBounds.LOCAL` and
-    :attr:`RatioBounds.RELAXED`. The bounds hold for each choice under the same time step; a larger
+    """The cells whose ratios bound that of a cell in every :class:`RatioBounds` but
+    :attr:`RatioBounds.GLOBAL`. The bounds hold for each choice under the same time step; a larger
     one clips less. Mirror of :cpp:enum:`declib::RatioNeighbourhood`."""
 
     AXIS = "axis"
@@ -2011,14 +2023,16 @@ class ExtrusionScheme:
         Limiter of the face values (every reconstruction but the centered one). See
         :cpp:enum:`declib::FaceBound`.
     bound_kappa : float
-        :math:`\\kappa \\ge 1` of :attr:`FaceBound.POSITIVE`.
+        :math:`\\kappa \\ge 1` of a :class:`FaceBound`.
     ratio_bounds : RatioBounds
         Bounds of a mixing-ratio reconstruction (with a ``carrier`` or ``volume`` only). See
         :cpp:enum:`declib::RatioBounds`.
     ratio_band : float
         :math:`c > 0`: how far an exported ratio may lie from its upwind cell's.
     ratio_relaxation : float
-        Factor of the second differences in :attr:`RatioBounds.RELAXED`.
+        Factor of the second differences in :attr:`RatioBounds.RELAXED`,
+        :attr:`RatioBounds.SMOOTH_EXTREMA` (there at least ``1 / (3 ratio_band)``, or smooth extrema are clipped)
+        and :attr:`FaceBound.SMOOTH_EXTREMA` (at least ``1 / (2 bound_kappa)``).
     stencil : ExtrusionStencil
         The cells the reconstruction reads. See
         :cpp:member:`declib::ExtrusionOptions::stencil`.
@@ -2040,7 +2054,7 @@ class ExtrusionScheme:
         rectilinear geometries or for lower degrees. See
         :cpp:member:`declib::ExtrusionOptions::geometric_carrier`.
     ratio_neighbourhood : RatioNeighbourhood
-        The neighbours that :attr:`RatioBounds.LOCAL` and :attr:`RatioBounds.RELAXED` read. See
+        The neighbours that the bounds (all but :attr:`RatioBounds.GLOBAL`) read. See
         :cpp:enum:`declib::RatioNeighbourhood`.
     """
 
@@ -2136,16 +2150,16 @@ class ExtrusionScheme:
         family, ``extrusion-limited-<limiter>`` (on blocks ``limited-barth-jespersen``), ``extrusion-mp5`` and
         ``extrusion-ppm``, with the suffixes of :cpp:func:`declib::ExtrusionScheme::name`),
         with ``-u4`` or ``-u6`` for a higher velocity order, ``-tanh`` or ``-algebraic`` for a smooth
-        upwind switch (not for centered), ``-positive`` for :attr:`FaceBound.POSITIVE`, ``-ratio-global`` or
-        ``-ratio-relaxed`` for those ratio bounds, ``-ratio-star`` or ``-ratio-block`` for those
-        neighbourhoods, ``-block``, ``-directional`` or ``-sector`` for block stencils,
+        upwind switch (not for centered), ``-positive``, ``-monotone`` or ``-monotone-smooth`` for a
+        :class:`FaceBound`, ``-ratio-global`` or ``-ratio-relaxed`` or ``-ratio-smooth`` for those
+        ratio bounds, ``-ratio-star`` or ``-ratio-block`` for those neighbourhoods, ``-block``, ``-directional`` or ``-sector`` for block stencils,
         ``-reference-indicators`` or ``-physical-indicators`` for an explicit :class:`IndicatorSpace` and
         ``-geometric`` for the geometric carrier."""
         suffix = "" if self.velocity_order == 2 else f"-u{self.velocity_order}"
         if self.reconstruction != Reconstruction.CENTERED and self.upwind_switch != UpwindSwitch.SIGN:
             suffix += "-" + self.upwind_switch.value
-        if self.bound == FaceBound.POSITIVE:
-            suffix += "-positive"
+        if self.bound != FaceBound.NONE:
+            suffix += "-" + self.bound.value
         if self.ratio_bounds != RatioBounds.LOCAL:
             suffix += "-ratio-" + self.ratio_bounds.value
         if self.ratio_neighbourhood != RatioNeighbourhood.AXIS:
@@ -2223,6 +2237,10 @@ class ExtrusionScheme:
                 recon = 3 if level == 2 else 2
             else:
                 recon = {2: 5, 1: 3}.get(level, 2)
+        if self.bound == FaceBound.SMOOTH_EXTREMA:
+            recon = max(recon, 2)
+        if self.ratio_bounds == RatioBounds.SMOOTH_EXTREMA:
+            recon = max(recon, 3)
         velocity = self.velocity_order // 2 + (1 if self.velocity_order > 2 else 0)
         return max(recon, velocity)
 
@@ -3038,6 +3056,43 @@ class TriskW(LinearOperator):
         self._impl = _core.TriskW(domain._impl, weights.value, [r._impl for r in self.open])
 
 
+class TriskHalfCellFlux(LinearOperator):
+    """The outflow of the half twisted cells at a boundary, through the edges on the lines inward.
+
+    Mirror of :cpp:class:`declib::TriskHalfCellFlux`, for
+    ``GridMapping.straight_on_primal``: ``N``, twisted 2-forms to twisted
+    1-forms. ``W`` and ``Q`` give the edge normal to a boundary that leaves a
+    half cell half of what a uniform flow along the boundary needs.
+    ``P† Q P`` with ``P = 1 + N d`` (:meth:`correction`) extrapolates the
+    value there from the next two edges. It is exact for that flow, does no
+    work and has the vorticity balance of ``Q``; ``P F = F`` where the
+    boundary cells have no divergence. A uniform ``q`` stays uniform but for
+    the four cells next to the boundary in a flow that converges there.
+
+    Parameters
+    ----------
+    domain : FormSpace
+        Scalar twisted 2-forms on a 2D structured grid with
+        ``GridMapping.straight_on_primal`` and at least three cells along
+        every axis with boundaries.
+    """
+
+    def __init__(self, domain: FormSpace):
+        self.domain = domain
+        self.range = domain.manifold.space(1, Orientation.TWISTED)
+        self._impl = _core.TriskHalfCellFlux(domain._impl)
+
+    @staticmethod
+    def correction(fluxes: FormSpace) -> LinearOperator:
+        """``P = 1 + N d`` on the twisted 1-forms ``fluxes``; ``pairing_adjoint()`` gives ``P†``.
+
+        Mirror of :cpp:func:`declib::TriskHalfCellFlux::correction`. ``d``
+        reads the slot fluxes of open faces (natural data); the result has
+        no natural data.
+        """
+        return _Wrapped(fluxes, fluxes, _core.TriskHalfCellFlux_correction(fluxes._impl))
+
+
 class TriskPhi(BilinearOperator):
     """The TRiSK kinetic energy product of a straight and a twisted 1-form, a twisted 2-form.
 
@@ -3674,6 +3729,20 @@ class TriskOpenBoundary:
         return Expr._make(self._impl.radiation_flux_node(B._impl, q._impl, F._impl, gravity, depth),
                           self.flux_space, (self,) + B._refs + q._refs + F._refs)
 
+    def slot_flux_node(self, F, *face_fluxes):
+        """``F`` with the slot fluxes of one flux per open face, a node of expression graphs.
+
+        Mirror of :cpp:func:`declib::TriskOpenBoundary::slot_flux_node`. The slot of a boundary vertex in
+        the ``k``-th open face (in the order of the axes, low before high) takes all of what the natural
+        data of ``face_fluxes[k]`` carry out of the cell of that vertex. Use it for data that come from
+        boundary forms, whose cells bend around the corners of the box. Linear.
+        """
+        from declib.composed import Expr
+
+        x = (F,) + face_fluxes
+        return Expr._make(self._impl.slot_flux_node([e._impl for e in x]), self.flux_space,
+                          (self,) + tuple(r for e in x for r in e._refs))
+
 
 class Functional:
     """A differentiable scalar functional, such as an energy.
@@ -3907,6 +3976,17 @@ class LieDerivative(NonlinearOperator):
     volume : bool
         The volume form as the carrier, as for :class:`InteriorProduct`: local bounds of the density
         :math:`L_X` transports. Not with a ``carrier``, ``density`` or ``reference``.
+    flux_limiter : ~declib.limiters.LimitedFlux, optional
+        Limit the scheme's flux inside a time step (:cpp:member:`declib::LieOptions::flux_limiter`): an Euler
+        step of the size ``time_step``, and every SSP Runge-Kutta method made of such steps, keeps the bounds
+        of the limiter up to the full upwind Courant number, for any scheme. Twisted scalar :math:`n`-forms and
+        ``X`` a flux; not with a ``carrier``, ``volume`` or ``reference``.
+    time_step : float or Form, optional
+        The step for ``flux_limiter``, a number or a form of its ``steps``, held by reference: the attribute
+        ``time_step`` is that form, and ``time_step.fill(dt)`` changes the step.
+    moving_volume : bool
+        With ``flux_limiter``, bound the density relative to the volume that ``X`` moves, so that a flow that
+        compresses may raise it; ``False`` for the volume at rest.
     """
 
     def __init__(self, X: Form, space: FormSpace, scheme: ExtrusionScheme, fiber: str = "gradient",
@@ -3914,11 +3994,16 @@ class LieDerivative(NonlinearOperator):
                  carrier: Form | None = None, lower: float = -math.inf, upper: float = math.inf,
                  reference: Form | None = None, reference_carrier: Form | None = None,
                  reference_face_values: Form | None = None, reference_face_order: int = 2,
-                 reference_single_pass: bool = True, volume: bool = False):
+                 reference_single_pass: bool = True, volume: bool = False, flux_limiter=None,
+                 time_step: float | Form | None = None, moving_volume: bool = True):
         self.domain = self.range = space
         self.scheme = scheme
         self._X = X
         self._density = density
+        self.flux_limiter = flux_limiter
+        if flux_limiter is not None and time_step is not None and not isinstance(time_step, Form):
+            time_step = flux_limiter.steps.form([time_step])
+        self.time_step = time_step
         self._carrier = carrier
         self.volume = bool(volume)
         self.reference = reference
@@ -3931,7 +4016,9 @@ class LieDerivative(NonlinearOperator):
                                          upper, reference._impl if reference is not None else None,
                                          reference_carrier._impl if reference_carrier is not None else None,
                                          reference_face_values._impl if reference_face_values is not None
-                                         else None, reference_face_order, reference_single_pass, bool(volume))
+                                         else None, reference_face_order, reference_single_pass, bool(volume),
+                                         flux_limiter._impl if flux_limiter is not None else None,
+                                         time_step._impl if time_step is not None else None, bool(moving_volume))
 
     def velocity(self) -> Form:
         """A copy of the velocity the operator uses: ``X``, or :math:`F / \\bar\\rho` with a density."""

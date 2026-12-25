@@ -11,6 +11,7 @@
 #include "declib/operators/composed.hpp"
 #include "declib/operators/essential.hpp"
 #include "declib/operators/exterior_derivative.hpp"
+#include "declib/operators/flux_limiter.hpp"
 #include "declib/operators/pairing.hpp"
 #include "declib/operators/velocity_gradient.hpp"
 #include "declib/stag/detail/layout.hpp"
@@ -752,6 +753,51 @@ private:
     OpPtr inflow_;
 };
 
+// DualDerivative's Jacobian at a form with inflow data, d and the outflow traces (`d`), with the part that reads the
+// exterior values of the input: d's, and the traces on inflow pieces and in the outer parts of the cut cells. Its
+// matrix holds the part linear in the owned values. Holds X by reference.
+class DerivativeWithTraces final : public LinearOperator {
+public:
+    DerivativeWithTraces(const Form& X, std::shared_ptr<const detail::InteriorKernel> kernel, OpPtr d, OpPtr traced)
+        : X_(&X), kernel_(std::move(kernel)), d_(std::move(d)), traced_(std::move(traced))
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return d_->domain(); }
+    const SpacePtr& range() const noexcept override { return d_->range(); }
+    void apply(const Form& x, Form& y) const override
+    {
+        if (!x.has_exterior_values()) {
+            traced_->apply(x, y);
+            y.clear_exterior_values();
+            return;
+        }
+        d_->apply(x, y);
+        DECLIB_PETSC(VecSet(y.exterior_vec_mut(), 0));
+        derive_exterior(x, y);
+        kernel_->add_boundary_traces(*X_, x, y);
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        traced_->apply_transpose(y, x);
+        if (y.has_exterior_values()) derive_exterior_transpose(y, x);
+        else DECLIB_PETSC(VecSet(x.exterior_vec_mut(), 0));
+        kernel_->add_trace_data_transpose(*X_, y, x);
+    }
+    Mat assemble(MatType type) const override { return traced_->assemble(type); }
+    Mat assemble_transpose(MatType type) const override { return traced_->assemble_transpose(type); }
+    bool reads_boundary_data() const noexcept override { return traced_->reads_boundary_data(); }
+    bool writes_boundary_data() const noexcept override { return traced_->writes_boundary_data(); }
+    bool reads_exterior_values() const noexcept override { return true; }
+    bool writes_exterior_values() const noexcept override { return true; }
+    bool has_data_transpose() const noexcept override { return traced_->has_data_transpose(); }
+    std::string name() const override { return traced_->name(); }
+
+private:
+    const Form* X_;
+    std::shared_ptr<const detail::InteriorKernel> kernel_;
+    OpPtr d_, traced_;
+};
+
 // alpha -> d alpha with its exterior values (DerivativeWithExterior), plus
 // the trace of alpha on the pieces of the cut cells in the boundary (see
 // detail::InteriorKernel::add_boundary_traces, from the kernel of
@@ -774,11 +820,11 @@ public:
         derive_exterior(alpha, y);
         if (needs_boundary_fluxes(alpha)) kernel_->add_boundary_traces(*X_, alpha, y);
     }
-    // d (+ the outflow traces), as a DerivativeWithExterior: the tangents it
-    // maps carry no stale exterior values into i_X.
+    // d with the exterior values it derives, and with inflow data on alpha the traces.
     OpPtr jacobian(const Form& alpha) const override
     {
-        return std::make_shared<const DerivativeWithExterior>(needs_boundary_fluxes(alpha) ? d_ + trace_ : d_);
+        if (!needs_boundary_fluxes(alpha)) return std::make_shared<const DerivativeWithExterior>(d_);
+        return std::make_shared<const DerivativeWithTraces>(*X_, kernel_, d_, d_ + trace_);
     }
     DECLIB_ZERO_SECOND_DERIVATIVE(true)
     std::string name() const override { return d_->name() + " (cut cells)"; }
@@ -827,6 +873,9 @@ public:
         refresh();
         return op_->assemble_transpose(type);
     }
+    bool reads_boundary_data() const noexcept override { return op_->reads_boundary_data(); }
+    bool reads_exterior_values() const noexcept override { return op_->reads_exterior_values(); }
+    bool has_data_transpose() const noexcept override { return op_->has_data_transpose(); }
     std::string name() const override { return "linearized i_X d (cut cells)"; }
 
 private:
@@ -916,6 +965,8 @@ public:
     using NonlinearOperator::apply_second_derivative;
     using NonlinearOperator::apply_second_derivative_transpose;
     bool reads_data() const noexcept override { return true; }
+    // The exterior values of alpha enter i_X through those of d alpha and the traces (DerivativeWithTraces).
+    bool has_data_derivative() const noexcept override { return ik1_->has_data_derivative(1); }
     std::string name() const override { return "i_X d (cut cells)"; }
 
 private:
@@ -2952,6 +3003,8 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
         const OpPtr d = derivative(ik->range());
         if (cut)
             L = rule((*std::make_shared<const DualFluxDivergence>(U, space_, ik, d))(alpha));
+        else if (options_.flux_limiter)
+            L = (*d)(limited_flux(x, alpha, rule((*ik)(x, alpha))));
         else
             L = (*d)(rule((*ik)(x, alpha)));
         if (options_.fiber == LieFiber::Adjoint) adjoint = std::make_shared<const AdjointFiberData>(U, space_, ik, d);
@@ -2975,6 +3028,16 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     else if (const OpPtr fiber = fiber_term(U, space_, "LieDerivative"))
         L = L + (*fiber)(alpha);
     G_ = ComposedOperator::create(L, {alpha}, name());
+}
+
+Expr LieDerivative::limited_flux(const Expr& x, const Expr& alpha, const Expr& high) const
+{
+    ExtrusionOptions upwind;
+    upwind.reconstruction = Reconstruction::Upwind;
+    upwind.geometric_carrier = true; // physical densities, whose step keeps their range on mapped grids too
+    const auto low = InteriorProduct::create(x.space(), space_, ExtrusionScheme::create(upwind));
+    return (*options_.flux_limiter)(alpha, (*low)(x, alpha), high, Expr::parameter(*options_.time_step, "dt"),
+                                    options_.moving_volume ? FluxCarrier{x, {}} : FluxCarrier{});
 }
 
 std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpacePtr space,
@@ -3048,6 +3111,28 @@ std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpaceP
         if (has_cut_cells(*space))
             throw TypeError("LieDerivative: an advected density hosted on the dual complex of a grid with a "
                             "non-periodic axis (cut cells) is not supported");
+    }
+    if (options.time_step && !options.flux_limiter)
+        throw TypeError("LieDerivative: a time step (LieOptions::time_step) is for LieOptions::flux_limiter only");
+    if (const LimitedFlux* limiter = options.flux_limiter.get()) {
+        const FormType& t = space->type();
+        if (t.degree != n || t.orientation != Orientation::Twisted || t.bundle.kind() != BundleKind::Scalar ||
+            &limiter->densities()->manifold() != &space->manifold() || !limiter->densities()->same_type_as(*space))
+            throw TypeError("LieDerivative: a flux limiter acts on the twisted scalar n-forms it was created for, not " +
+                            to_string(t));
+        if (!X.space().same_type_as(*limiter->fluxes()))
+            throw TypeError("LieDerivative: a flux limiter needs the vector field as a flux, a " +
+                            to_string(limiter->fluxes()->type()) + ", not " + to_string(X.space().type()));
+        if (!options.time_step || !options.time_step->space().same_type_as(*limiter->steps()))
+            throw TypeError("LieDerivative: a flux limiter needs LieOptions::time_step, a number of LimitedFlux::steps()");
+        if (options.mixing_ratio.active())
+            throw TypeError("LieDerivative: a flux limiter with a mixing ratio is not supported; call LimitedFlux with "
+                            "the mass and its flux as the carrier");
+        if (options.reference.form)
+            throw TypeError("LieDerivative: a flux limiter with a reference state is not implemented yet");
+        if (has_cut_cells(*space))
+            throw TypeError("LieDerivative: a flux limiter on forms hosted on the dual complex of a grid with a "
+                            "non-periodic axis (cut cells) is not implemented yet");
     }
     return std::shared_ptr<const LieDerivative>(new LieDerivative(X, std::move(space), std::move(scheme), options));
 }
@@ -3233,6 +3318,13 @@ OpPtr LieDerivative::vector_field_jacobian(const Form& alpha) const
     if (has_cut_cells(*space_))
         throw TypeError("LieDerivative::vector_field_jacobian: forms hosted on the dual complex of a grid with a "
                         "non-periodic axis (cut cells) are not supported");
+    if (options_.flux_limiter) {
+        // The same graph with the vector field as its argument.
+        const Expr x = Expr::argument(X_->space_ptr(), "X"), a = Expr::parameter(alpha, "alpha");
+        const auto ik = InteriorProduct::create(X_->space_ptr(), space_, scheme_);
+        const Expr L = (*derivative(ik->range()))(limited_flux(x, a, (*ik)(x, a)));
+        return ComposedOperator::create(L, {x}, name() + " in X")->jacobian(*X_, Linearization::Approximate);
+    }
     return std::make_shared<const LieVectorFieldJacobian>(*X_, alpha, scheme_, options_.fiber, options_.mixing_ratio,
                                                           options_.reference, dref_.get());
 }
@@ -3249,6 +3341,7 @@ std::string LieDerivative::name() const
         s += ", rho_bar order " + std::to_string(options_.density_order);
     if (options_.mixing_ratio.carrier) s += ", mixing ratio";
     if (options_.mixing_ratio.volume_form) s += ", volume carrier";
+    if (options_.flux_limiter) s += ", limited in dt";
     if (options_.reference.form) s += options_.reference.carrier ? ", ratio reference" : ", reference";
     return s + ")";
 }

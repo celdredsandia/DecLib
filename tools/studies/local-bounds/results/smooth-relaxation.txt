@@ -1,0 +1,14 @@
+# smooth density, 1D, SSP-RK3, dt ~ h^(5/3): L1 and max errors and rates
+recon                        N      L1         rate   Linf       rate  
+weno5/vol/star/smooth/r=0.25 40     3.494e-03  0.00   1.298e-02  0.00  
+weno5/vol/star/smooth/r=0.25 80     7.723e-04  2.18   4.780e-03  1.44  
+weno5/vol/star/smooth/r=0.25 160    1.461e-04  2.40   1.614e-03  1.57  
+weno5/vol/star/smooth/r=0.25 320    2.685e-05  2.44   5.289e-04  1.61  
+weno5/vol/star/smooth/r=0.34 40     4.186e-05  0.00   1.355e-04  0.00  
+weno5/vol/star/smooth/r=0.34 80     1.141e-06  5.20   1.672e-06  6.34  
+weno5/vol/star/smooth/r=0.34 160    3.575e-08  5.00   5.185e-08  5.01  
+weno5/vol/star/smooth/r=0.34 320    1.117e-09  5.00   1.614e-09  5.01  
+weno5/vol/star/smooth/r=1    40     3.662e-05  0.00   5.490e-05  0.00  
+weno5/vol/star/smooth/r=1    80     1.141e-06  5.00   1.672e-06  5.04  
+weno5/vol/star/smooth/r=1    160    3.575e-08  5.00   5.185e-08  5.01  
+weno5/vol/star/smooth/r=1    320    1.117e-09  5.00   1.614e-09  5.01  

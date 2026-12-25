@@ -237,6 +237,10 @@ struct PyFluxLimiter {
     std::shared_ptr<const FluxLimiter> p;
 };
 
+struct PyLimitedFlux {
+    std::shared_ptr<const LimitedFlux> p;
+};
+
 struct PyLie {
     std::shared_ptr<const LieDerivative> p;
     std::shared_ptr<Form> X;
@@ -245,6 +249,7 @@ struct PyLie {
     std::shared_ptr<Form> reference; // the reference state, or null
     std::shared_ptr<Form> reference_carrier; // the carrier of a ratio reference, or null
     std::shared_ptr<Form> face_values;       // supplied reference face values, or null
+    std::shared_ptr<Form> time_step;         // of the flux limiter, or null
 };
 
 struct PyDensityWeight {
@@ -869,6 +874,23 @@ private:
     bool custom_second_;
 };
 
+RatioBounds ratio_bounds(const std::string& bounds)
+{
+    if (bounds == "local") return RatioBounds::Local;
+    if (bounds == "global") return RatioBounds::Global;
+    if (bounds == "relaxed") return RatioBounds::Relaxed;
+    if (bounds == "smooth") return RatioBounds::SmoothExtrema;
+    throw py::value_error("unknown ratio bounds " + bounds);
+}
+
+RatioNeighbourhood ratio_neighbourhood(const std::string& near)
+{
+    if (near == "axis") return RatioNeighbourhood::Axis;
+    if (near == "star") return RatioNeighbourhood::Star;
+    if (near == "block") return RatioNeighbourhood::Block;
+    throw py::value_error("unknown ratio neighbourhood " + near);
+}
+
 std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real eps, int velocity_order,
                                                       const std::string& sw = "sign", Real width = 0,
                                                       const std::string& bound = "none", Real kappa = 2,
@@ -880,19 +902,15 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     o.geometric_carrier = geometric;
     if (bound == "none") o.bound = FaceBound::None;
     else if (bound == "positive") o.bound = FaceBound::Positive;
+    else if (bound == "monotone") o.bound = FaceBound::Monotone;
+    else if (bound == "monotone-smooth") o.bound = FaceBound::SmoothExtrema;
     else throw py::value_error("unknown face bound " + bound);
     o.bound_kappa = kappa;
     // "<bounds>[/<neighbourhood>]".
     const auto cut = ratio.find('/');
     const std::string bounds = ratio.substr(0, cut), near = cut == std::string::npos ? "axis" : ratio.substr(cut + 1);
-    if (bounds == "local") o.ratio_bounds = RatioBounds::Local;
-    else if (bounds == "global") o.ratio_bounds = RatioBounds::Global;
-    else if (bounds == "relaxed") o.ratio_bounds = RatioBounds::Relaxed;
-    else throw py::value_error("unknown ratio bounds " + bounds);
-    if (near == "axis") o.ratio_neighbourhood = RatioNeighbourhood::Axis;
-    else if (near == "star") o.ratio_neighbourhood = RatioNeighbourhood::Star;
-    else if (near == "block") o.ratio_neighbourhood = RatioNeighbourhood::Block;
-    else throw py::value_error("unknown ratio neighbourhood " + near);
+    o.ratio_bounds = ratio_bounds(bounds);
+    o.ratio_neighbourhood = ratio_neighbourhood(near);
     o.ratio_band = band;
     o.ratio_relaxation = relaxation;
     o.weno_epsilon = eps;
@@ -1982,7 +2000,45 @@ PYBIND11_MODULE(_core, m)
                            const std::optional<PyForm>& upper, const PyForm& A, PyForm& theta) {
             L.p->factors(*state.p, lower ? lower->p.get() : nullptr, upper ? upper->p.get() : nullptr, *A.p, *theta.p);
         })
+        .def("factors_node", [](const PyFluxLimiter& L, const PyExpr& state, const std::optional<PyExpr>& lower,
+                                const std::optional<PyExpr>& upper, const PyExpr& A, const std::optional<PyExpr>& largest) {
+            return PyExpr{L.p->factors(state.e, lower ? lower->e : Expr(), upper ? upper->e : Expr(), A.e,
+                                       largest ? largest->e : Expr())};
+        })
         .def("outflow", [](const PyFluxLimiter& L, const PyForm& F, PyForm& out) { L.p->outflow(*F.p, *out.p); });
+    py::class_<PyLimitedFlux>(m, "LimitedFlux")
+        .def(py::init([](const PySpace& density, const std::string& bounds, const std::string& near, double relaxation,
+                         double lower, double upper, bool low_order_range, int passes, bool prelimit,
+                         const std::string& evaluation) {
+            LimitedFluxOptions o;
+            o.passes = passes;
+            o.prelimit = prelimit;
+            o.bounds = ratio_bounds(bounds);
+            o.neighbourhood = ratio_neighbourhood(near);
+            o.relaxation = relaxation;
+            o.lower = lower;
+            o.upper = upper;
+            o.low_order_range = low_order_range;
+            return PyLimitedFlux{LimitedFlux::create(density.p, o, composed_options(evaluation))};
+        }))
+        .def("node", [](const PyLimitedFlux& L, const PyExpr& alpha, const PyExpr& low, const PyExpr& high,
+                        const PyScalarExpr& dt, const std::optional<PyExpr>& flux, const std::optional<PyExpr>& carrier) {
+            return PyExpr{(*L.p)(alpha.e, low.e, high.e, dt.s, {flux ? flux->e : Expr(), carrier ? carrier->e : Expr()})};
+        })
+        .def("blend_node", [](const PyLimitedFlux& L, const PyExpr& alpha, const PyExpr& low, const PyExpr& high,
+                              const PyScalarExpr& dt, const std::optional<PyExpr>& flux, const std::optional<PyExpr>& carrier) {
+            return PyExpr{L.p->blend(alpha.e, low.e, high.e, dt.s, {flux ? flux->e : Expr(), carrier ? carrier->e : Expr()})};
+        })
+        .def("apply", [](const PyLimitedFlux& L, const PyForm& alpha, const PyForm& low, const PyForm& high, double dt,
+                         const std::optional<PyForm>& flux, const std::optional<PyForm>& carrier, PyForm& out) {
+            if (flux) L.p->apply(*alpha.p, *low.p, *high.p, dt, *flux->p, carrier ? carrier->p.get() : nullptr, *out.p);
+            else L.p->apply(*alpha.p, *low.p, *high.p, dt, *out.p);
+        })
+        .def("blend", [](const PyLimitedFlux& L, const PyForm& alpha, const PyForm& low, const PyForm& high, double dt,
+                         const std::optional<PyForm>& flux, const std::optional<PyForm>& carrier, PyForm& theta) {
+            if (flux) L.p->blend(*alpha.p, *low.p, *high.p, dt, *flux->p, carrier ? carrier->p.get() : nullptr, *theta.p);
+            else L.p->blend(*alpha.p, *low.p, *high.p, dt, *theta.p);
+        });
     m.def("apply_essential", [](const PySpace& s, const py::object& A, PyForm& x, PyForm& b) {
         apply_essential(*s.p, as_mat(A), *x.p, *b.p);
     });
@@ -2156,6 +2212,8 @@ PYBIND11_MODULE(_core, m)
             return PyOp{TriskW::create(s.p, trisk_weights(w), open)};
         },
         py::arg("space"), py::arg("weights"), py::arg("open") = std::vector<BoundaryRegion>{});
+    m.def("TriskHalfCellFlux", [](const PySpace& s) { return PyOp{TriskHalfCellFlux::create(s.p)}; });
+    m.def("TriskHalfCellFlux_correction", [](const PySpace& s) { return PyOp{TriskHalfCellFlux::correction(s.p)}; });
     m.def(
         "TriskPhi",
         [phi_scheme](const PySpace& s, const std::string& p, Real blend) {
@@ -2384,6 +2442,11 @@ PYBIND11_MODULE(_core, m)
         .def("radiation_flux_node", [](const PyOpenBoundary& c, const PyExpr& B, const PyExpr& q, const PyExpr& F,
                                        Real g, Real H) {
             return PyExpr{(*c.p->radiation_flux_node(g, H))({B.e, q.e, F.e})};
+        })
+        .def("slot_flux_node", [](const PyOpenBoundary& c, const std::vector<PyExpr>& in) {
+            std::vector<Expr> x;
+            for (const PyExpr& e : in) x.push_back(e.e);
+            return PyExpr{(*c.p->slot_flux_node())(x)};
         });
     m.def("trisk_potential_vorticity", [](const PyForm& eta, const PyForm& h, const PyOp& R, PyForm& q) {
         const auto* r = dynamic_cast<const TriskR*>(R.p.get());
@@ -2402,8 +2465,13 @@ PYBIND11_MODULE(_core, m)
                          bool geometric, const std::string& fiber,
                          const PyForm* density, bool advected, int order, const PyForm* carrier, Real lower,
                          Real upper, const PyForm* reference, const PyForm* reference_carrier,
-                         const PyForm* face_values, int face_order, bool single_pass, bool volume) {
+                         const PyForm* face_values, int face_order, bool single_pass, bool volume,
+                         const PyLimitedFlux* flux_limiter, const PyForm* time_step, bool moving_volume) {
             LieOptions o;
+            if (flux_limiter) o.flux_limiter = flux_limiter->p;
+            std::shared_ptr<Form> dt = time_step ? time_step->p : nullptr;
+            o.time_step = dt.get();
+            o.moving_volume = moving_volume;
             o.fiber = lie_fiber(fiber);
             std::shared_ptr<Form> rho = density ? density->p : nullptr;
             o.density = rho.get();
@@ -2423,7 +2491,7 @@ PYBIND11_MODULE(_core, m)
             o.reference.face_order = face_order;
             o.reference.single_pass = single_pass;
             return PyLie{LieDerivative::create(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil, geometric), o), X.p,
-                         rho, car, ref, rcar, faces};
+                         rho, car, ref, rcar, faces, dt};
         }),
              py::arg("X"), py::arg("V"), py::arg("recon"), py::arg("eps"), py::arg("vorder"), py::arg("sw"),
              py::arg("width"), py::arg("bound"), py::arg("kappa"), py::arg("ratio"), py::arg("band"),
@@ -2432,19 +2500,20 @@ PYBIND11_MODULE(_core, m)
              py::arg("lower") = -std::numeric_limits<Real>::infinity(),
              py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr,
              py::arg("reference_carrier") = nullptr, py::arg("face_values") = nullptr, py::arg("face_order") = 2,
-             py::arg("single_pass") = true, py::arg("volume") = false)
+             py::arg("single_pass") = true, py::arg("volume") = false, py::arg("flux_limiter") = nullptr,
+             py::arg("time_step") = nullptr, py::arg("moving_volume") = true)
         .def("velocity", [](const PyLie& L) { return new_form(L.p->velocity().copy()); })
         .def("apply", [](const PyLie& L, const PyForm& a, PyForm& y) { L.p->apply(*a.p, *y.p); })
-        .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values}); })
+        .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values, L.time_step}); })
         .def("approximate_jacobian",
-             [](const PyLie& L, const PyForm& a) { return keep(L.p->approximate_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values}); })
+             [](const PyLie& L, const PyForm& a) { return keep(L.p->approximate_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values, L.time_step}); })
         .def("vector_field_jacobian",
-             [](const PyLie& L, const PyForm& a) { return keep(L.p->vector_field_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values}); })
+             [](const PyLie& L, const PyForm& a) { return keep(L.p->vector_field_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values, L.time_step}); })
         .def("has_exact_jacobian", [](const PyLie& L) { return L.p->has_exact_jacobian(); })
         .def("has_dense_jacobian", [](const PyLie& L) { return L.p->has_dense_jacobian(); })
         .def("has_piecewise_jacobian", [](const PyLie& L) { return L.p->has_piecewise_jacobian(); })
         .def("piecewise_jacobian", [](const PyLie& L, const PyForm& a) {
-            return keep(L.p->piecewise_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values});
+            return keep(L.p->piecewise_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values, L.time_step});
         })
         .def("differentiability", [](const PyLie& L, int order) { return quality_name(L.p->differentiability(order)); })
         .def("apply_jacobian", [](const PyLie& L, const PyForm& a, const PyForm& v, PyForm& y) {

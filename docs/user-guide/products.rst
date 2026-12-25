@@ -792,7 +792,10 @@ them through the slot columns
 
 on the wall edges :math:`e` of :math:`f` at :math:`v`, with :math:`c(e)`
 the cell next to :math:`e`: the unique local weights that keep PV
-compatibility with the slot fluxes. The interior weights do not change.
+compatibility with the slot fluxes. At a corner of the box that cell has two
+wall edges at :math:`v`, one of them in the other face, and each takes half
+of the weight, which makes W of a uniform flow through :math:`f` exact on
+both. The interior weights do not change.
 The slot columns act on natural data, so they are part of the action (an
 affine lift) and not of assembled matrices. In Q the slot column of row
 :math:`e` takes the boundary data :math:`q_e` of :math:`\tilde q` at the
@@ -824,11 +827,11 @@ flux of the previous stage, or a first ``set_radiation_flux`` with
 outflow data); any data keep the balance laws exact. In the study a Kelvin
 wave leaving a channel leaves :math:`8 \cdot 10^{-5}` of its energy behind
 at 32 cells per unit length, and an obliquely incident hump reflects
-:math:`2 \cdot 10^{-3}`. These local weights are first order at the open
-faces for a steady geostrophic flow, and next to any wall the
-``straight_on_primal`` momentum equation is O(1) inconsistent for a depth
-gradient normal to the wall (see ``TODO.md``); ``twisted_on_primal`` is
-the more accurate choice for open boundaries. The tests in
+:math:`2 \cdot 10^{-3}`. A flow along an open face or a wall needs the
+correction of the half cells below. Boundary data that come as boundary forms
+go through ``slot_flux_node()``: the cells of a boundary space bend around
+the corners of the box, and ``set_boundary_values`` spreads their values over
+both faces, a closed wall included. The tests in
 ``tests/test_trisk_open.cpp`` (``TriskOpenStraight``) check PV
 compatibility of W with the slot fluxes, the three budgets, :math:`\tilde
 q = 1` and the radiation identity on the same grids.
@@ -856,6 +859,59 @@ q = 1` and the radiation identity on the same grids.
    ob.set_radiation_flux(B, q, g, H, F)
    ht = -dT1(F)
    ut = -(Q(q, F) + d0(B))
+
+**Half cells at boundaries with** ``straight_on_primal``. The boundary runs
+through the points where :math:`\tilde h` lives and cuts their dual cells in
+half. Two things make the momentum equation inconsistent there, by
+:math:`fU/4` to :math:`fU/2` at every resolution in a steady geostrophic
+flow :math:`U` along the boundary:
+
+- :math:`\tilde h/|\tilde c|` as the mean over a half cell sits a quarter
+  cell inside, but the difference :math:`dB` reads it as the value on the
+  boundary. Take it as that value: set :math:`\tilde h_v = |\tilde c|\,
+  h(x_v)` in the boundary cells (initial data, exterior states, errors).
+  The mass balance is second order for these values as well.
+- W and Q give the edge that leaves a half cell inward only half of the
+  Coriolis term, because the other half cell is missing. No other weights on
+  this stencil are PV compatible, antisymmetric and exact for steady flows.
+
+:cpp:class:`declib::TriskHalfCellFlux` cures the second one with a map of
+the fluxes, :math:`P = 1 + N d`, which passes the outflow of each boundary
+cell on through the first three edges of the line that leaves it inward, with
+weights -1, 2, -1. Its adjoint replaces the value on the first of these edges
+by the linear extrapolation from the other two. With
+:math:`P^\dagger Q P` in place of Q
+
+- the energy is exact, for every :math:`\tilde q`;
+- :math:`P^\dagger` adds a gradient, so the vorticity and the circulation of
+  the walls have the balances of Q;
+- flows along the boundary are second order and uniform ones exact, corners
+  included, and :math:`P\tilde F = \tilde F` in every flow without divergence in the
+  boundary cells, so steady flows stay steady;
+- the price is PV compatibility in the four straight cells next to the
+  boundary, where a uniform :math:`\tilde q` changes in proportion to the
+  divergence of the boundary cells.
+
+In the shallow water studies of GEMINA steady flows along walls and open
+boundaries become second order, with errors in the velocity 20 to 90 times
+smaller at 64 cells. A Kelvin wave, whose flow converges at the wall, keeps
+order 1.5 in the velocity, with an error twice as large.
+
+.. code-block:: cpp
+
+   auto P = TriskHalfCellFlux::correction(T1);
+   auto Pt = P->pairing_adjoint();                     // straight 1-forms
+   Form ut = (*Pt)((*Q)(q, (*P)(F)));                  // closed walls; then + dB, times -1
+
+.. code-block:: python
+
+   P = dl.TriskHalfCellFlux.correction(T1)
+   ut = -(P.pairing_adjoint()(Q(q, P(F))) + d0(B))
+
+With open faces :math:`P` reads the slot fluxes of :math:`\tilde F` in
+:math:`d`, and its result needs them again before Q reads it:
+``slot_flux_node()`` puts them on. The boundary Bernoulli value then has the
+term :math:`N^\dagger Q P\tilde F` at :math:`v`.
 
 **The closures as graph nodes.** Each closure function that writes natural
 data has a node form for composed operators, so a model whose tendency
@@ -886,6 +942,9 @@ reads take derivatives in those data too.
    * - ``TriskOpenBoundary::radiation_flux_node(g, H)``
      - :math:`B`, :math:`\tilde q`, :math:`\tilde F`
      - :math:`\tilde F` with the radiation slot fluxes
+   * - ``TriskOpenBoundary::slot_flux_node()``
+     - :math:`\tilde F` and one flux per open face
+     - :math:`\tilde F` with the slot fluxes of each face, all of what its flux takes out at a corner
 
 The circulation tendency node takes the velocity tendency
 :math:`u_t = -(Q\tilde F + dB)` as its first input and puts
@@ -913,6 +972,7 @@ outside cells).
    ut = closure.circulation_tendency_node(-(d0(Br) + eQF), Br, eq, eF, ein)
    qd = ob.open_pv_node(eF, ein, eq)
    Fr = ob.radiation_flux_node(eB, qd, eF, g, H)
+   Fs = ob.slot_flux_node(P(Fr), Fr)              # one open face
 
 **The shallow water equations.**
 :download:`examples/trisk_shallow_water.cpp <../../examples/trisk_shallow_water.cpp>`
@@ -1603,7 +1663,8 @@ bounds the update: MP5, PPM and the clipped schemes undershoot by up to
 cost. A density carried by another (``MixingRatio``) is bounded only with
 the mixing ratio, the TVD limiters included. For 0-forms
 (:math:`L_X f = i_X\, df`) the limiters act on :math:`df` and do not bound
-:math:`f`.
+:math:`f`; ``FaceBound::Monotone`` and ``FaceBound::SmoothExtrema`` do
+(`Bound-preserving limiters`_).
 
 .. code-block:: cpp
 
@@ -1898,7 +1959,8 @@ Bound-preserving limiters
 WENO face values of a positive density can be negative, and a forward Euler
 step of :math:`\partial_t \alpha + d\, i_X \alpha = 0` with them can leave a
 cell with a negative density. Two limiters keep linear bounds of twisted
-:math:`n`-forms (densities). Both blend the face value with the upwind
+:math:`n`-forms (densities), and a third the range of a 0-form (`Local
+bounds of a 0-form <local-bounds-of-a-0-form_>`_, below). All blend the face value with the upwind
 density :math:`\alpha_u` (the cell the sign of :math:`u^b` picks, whatever
 the upwind switch),
 
@@ -1969,9 +2031,32 @@ and with positive densities forward Euler keeps
   :math:`|\sigma_{k-1} - 2\sigma_k + \sigma_{k+1}|` nearby, of order
   :math:`h^2` on smooth data, then cut to the global bounds: the local
   principle up to :math:`O(h^2)`, full order on smooth data, the global
-  bounds everywhere.
+  bounds everywhere. At a jump the second difference is the jump itself, so
+  there only the global bounds hold;
+- ``SmoothExtrema``: the local bounds, widened only at extrema that the grid
+  resolves, then cut to the global bounds: full order on smooth data, and the
+  strict local bounds at fronts. With the second differences
+  :math:`d_k = \sigma_{k-1} - 2\sigma_k + \sigma_{k+1}` of the cell and its two
+  neighbours along the axis (:math:`d_{\min}` and :math:`d_{\max}` their smallest
+  and largest) and :math:`s` the smaller of the largest rise and the largest
+  fall between neighbours among the five cells they read,
 
-The neighbours of ``Local`` and ``Relaxed`` are chosen by
+  .. math::
+
+     m_i \to m_i - r \min\bigl(s,\ (2 d_{\min} - d_{\max})^+\bigr), \qquad
+     M_i \to M_i + r \min\bigl(s,\ (d_{\min} - 2 d_{\max})^+\bigr),
+
+  with :math:`r` = ``ratio_relaxation``. At a smooth extremum the widening is
+  :math:`r` times the second difference. It is zero where the five values are
+  monotone, and where one second difference is twice another: the curvature
+  is not steady, which is what a grid shows of a feature narrower than 6 to 9
+  cells. ``ratio_relaxation`` must be at least :math:`1/(3c)`; below that
+  the band of an exported ratio clips the peak of a parabola. The bounds stay
+  strict in a cell where one of the five values is missing (next to a wall
+  without exterior values, next to a cell without carrier). The scheme has a
+  stencil width of at least 3.
+
+The neighbours of all but ``Global`` are chosen by
 ``ExtrusionOptions::ratio_neighbourhood``
 (:cpp:enum:`declib::RatioNeighbourhood`):
 
@@ -1983,13 +2068,14 @@ The neighbours of ``Local`` and ``Relaxed`` are chosen by
 
 The guarantee and its time step are the same for every choice: after a forward
 Euler step the ratio of a cell lies in the range of its neighbourhood (with
-``Axis``, whose bounds differ from axis to axis, in that of ``Star``). The
+``Axis``, whose bounds differ from axis to axis, in that of ``Star``), widened
+by the amount above with ``Relaxed`` and ``SmoothExtrema``. The
 proof needs only that the face ratio lies in the interval above, whatever
 cells :math:`m` and :math:`M` come from: what a cell imports lies in its
 range, and what it exports leaves behind a ratio inside it. A larger
 neighbourhood clips less and admits more, so ``Axis`` is the strictest and
-the most dissipative. In 1D the three are the same, and ``Relaxed`` takes its
-second differences along the axis in each. With exterior values the cells
+the most dissipative. In 1D the three are the same. ``Relaxed`` and
+``SmoothExtrema`` take their second differences along the axis in each. With exterior values the cells
 beyond an inflow boundary count as neighbours.
 
 For compressible Euler in the variables :math:`(\rho, m, s)` the invariant
@@ -2000,8 +2086,8 @@ entropy density carried by the mass density it becomes positivity of
 cells the stencils read; cells where it is not are left out of the ratio
 stencils. Twisted scalar :math:`n`-forms only (not hosted on the dual
 complex of a grid with a non-periodic axis), with an upwind or WENO scheme.
-The scheme name gets ``-positive``, ``-ratio-global`` or
-``-ratio-relaxed``, and ``-ratio-star`` or ``-ratio-block``.
+The scheme name gets ``-positive``, ``-ratio-global``, ``-ratio-relaxed`` or
+``-ratio-smooth``, and ``-ratio-star`` or ``-ratio-block``.
 
 **Local bounds of a density.** A density with no mass density to carry it
 (the mass density itself, a tracer density in a divergence-free flow) is
@@ -2032,7 +2118,7 @@ as with a face bound. The upwind reconstruction gets no limiter and keeps the
 bounds at velocity order 2. Not with a reference state (``TypeError``).
 
 The bounds act inside the operator and need no time step, at the price of the
-factor :math:`1 + c`; :cpp:class:`declib::FluxLimiter` (`Bounds inside a time
+factor :math:`1 + c`; :cpp:class:`declib::LimitedFlux` (`Bounds inside a time
 step`_) knows the time step and keeps bounds up to the full upwind CFL
 number.
 
@@ -2041,8 +2127,9 @@ Measured (``tests/test_limiter.cpp``): advecting a density with a jump from
 SSPRK3 at a quarter of the upwind CFL number keeps :math:`\rho \ge 0` and
 :math:`0.2 \le \sigma \le 5` to round-off in 1D and 2D with every choice of
 bounds, while plain WENO5 undershoots. On smooth data the ratio limiter with
-``Global`` bounds outside the data's range, or ``Relaxed`` bounds, changes
-nothing; ``Local`` bounds change :math:`L_X \alpha` by about 1% at 80 cells.
+``Global`` bounds outside the data's range, or ``Relaxed`` or
+``SmoothExtrema`` bounds, changes nothing; ``Local`` bounds change
+:math:`L_X \alpha` by about 1% at 80 cells.
 ``tests/test_volume_carrier.cpp`` takes random densities between 0.1 and 3 and
 rough fluxes of both signs at the largest time step of the lemma, in 1D to 3D,
 periodic and between walls with inflow data, on perturbed and terrain-following
@@ -2050,10 +2137,183 @@ grids: every Euler stage of SSPRK3 keeps the range of the neighbourhood to
 round-off with each choice, for the volume form and for a stored carrier, on
 pencils and blocks, and the unlimited schemes leave it.
 
+.. _local-bounds-of-a-0-form:
+
+**Local bounds of a 0-form.** A 0-form is transported by
+:math:`L_X f = i_X\, df`, with no density to bound: the reconstruction acts on
+the slopes :math:`g_e = (df)_e / |e|` of the edges. ``FaceBound::Monotone``
+keeps the value :math:`\hat g_b` that the axis :math:`b` takes at a vertex
+between 0 and :math:`\kappa\, g_u`, with :math:`g_u` the slope of the upwind
+edge, whatever its sign. A forward Euler step is then
+
+.. math::
+
+   f_v' = f_v - \Delta t \sum_b |u^b|\, r_b\, \frac{f_v - f_{w_b}}{h_b},
+   \qquad r_b \in [0, \kappa],
+
+with :math:`w_b` the upwind neighbour along :math:`b`: a convex combination of
+the value at the vertex and those of its upwind neighbours if
+
+.. math::
+
+   \kappa\, \Delta t \sum_b \frac{|u^b|}{h_b} \le 1 ,
+
+so :math:`f` keeps a local minimum and maximum principle, for every velocity,
+divergence-free or not, given as a flux or as a vector field, on either
+complex, with pencils and blocks, and on mapped grids (:math:`u^b` and
+:math:`h_b` in the grid's coordinates). :math:`d\, L_X f = L_X\, df` still
+holds: both sides use the same interior product. ``Monotone`` is accepted on
+every degree. On a density of one sign it is ``Positive``; elsewhere it keeps
+the sign of the upwind value and bounds no range.
+
+``Monotone`` clips smooth extrema of :math:`f`, and its order falls to that of
+the strict bounds of a density. ``FaceBound::SmoothExtrema`` widens the
+interval on both sides by :math:`\kappa w` at extrema that the grid resolves,
+with the measure of ``RatioBounds::SmoothExtrema``: with :math:`d_{\min}` and
+:math:`d_{\max}` the smallest and largest of the three differences between the
+four edge slopes around the vertex along the axis (times :math:`h`, the second
+differences of :math:`f`), and :math:`s` the smaller of the largest rise and
+the largest fall of :math:`f` along those edges,
+
+.. math::
+
+   w = r \min\bigl(s,\ (2 d_{\min} - d_{\max})^+ + (d_{\min} - 2 d_{\max})^+\bigr)
+
+in the units of the slopes, and :math:`r` = ``ratio_relaxation``, which must be
+at least :math:`1/(2\kappa)` or the peak of a parabola is clipped all the same.
+It has the order of the reconstruction on smooth data, and the bound of
+``Monotone`` where the four slopes have one sign or their differences are not
+steady, and where one of the four edges has no value. It needs the 1-forms of
+:math:`L_X f` (or an interior product of 1-forms); other degrees, and a mixing
+ratio, throw ``TypeError``. Neither bound works with a reference state. The
+names get ``-monotone`` and ``-monotone-smooth``.
+
+Next to a wall the inflow data count among the neighbours, and the edges they
+sit on in the time step. There is one gap, for 0-forms on the dual complex of a
+bounded grid: where the normal velocity changes sign between a wall and the
+first vertex inside, the edge cut by an *outflow* wall is an upwind edge, its
+value on the wall is extrapolated from inside, and :math:`f` can leave its
+range there. The plain upwind scheme does the same.
+
+Measured (``tools/studies/local-bounds/FINDINGS.md``, section 3; WENO5 at
+velocity order 2, 0-forms with the shapes of the table below on
+:math:`100^2` vertices at CFL 0.3, the Jiang-Shu combination on 200):
+
+.. list-table:: 0-forms: L1 errors, the range in the rotation (exact: 0 to 1), and the order on smooth data
+   :header-rows: 1
+
+   * - Bound
+     - Rotation
+     - Range
+     - Deformation
+     - Jiang-Shu
+     - Order (L1, max)
+   * - None
+     - 0.264
+     - -0.008 to 1.004
+     - 0.284
+     - 0.0353
+     - 5.0, 5.0
+   * - ``Monotone``
+     - 0.358
+     - 0 to 0.951
+     - 0.376
+     - 0.0509
+     - 2.4, 1.6
+   * - ``SmoothExtrema``
+     - 0.310
+     - 0 to 0.962
+     - 0.335
+     - 0.0374
+     - 5.0, 5.0
+
+On smooth data the errors of ``SmoothExtrema`` are those of the unlimited
+scheme from 20 cells per wavelength on. One Euler stage left the strict range
+of the neighbours by up to 0.03 in these runs, at extrema that look resolved;
+``Monotone`` keeps it to round-off. Both cost at most 1.6 times the unlimited
+scheme. Where a density is at hand, carrying :math:`f` as a mixing ratio is
+more accurate for shapes with jumps, with or without a bound.
+
+.. code-block:: cpp
+
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::WENO5;
+   o.bound          = FaceBound::SmoothExtrema;      // or Monotone
+   auto L = LieDerivative::create(X, V0, ExtrusionScheme::create(o)); // V0 straight or twisted 0-forms
+
+.. code-block:: python
+
+   s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound=dl.FaceBound.SMOOTH_EXTREMA)
+   L = dl.LieDerivative(X, V0, s)
+
+.. _choosing-local-bounds:
+
+**Choosing the bounds.** WENO5 at velocity order 2, the volume form as the
+carrier and no global bounds (``tools/studies/local-bounds/FINDINGS.md``):
+LeVeque's slotted cylinder, cone and hump on :math:`100^2` cells after one
+rotation, and in the time-reversing deformation, at CFL 0.4; the 1D
+Jiang-Shu combination on 200 cells after one period; and
+:math:`1 + \sin(2\pi x)/2` on 20 to 320 cells.
+
+.. list-table:: L1 errors, the range in the rotation (exact: 0 to 1), and the order on smooth data
+   :header-rows: 1
+
+   * - Bounds and neighbourhood
+     - Rotation
+     - Range
+     - Deformation
+     - Jiang-Shu
+     - Order (L1, max)
+   * - No limiter
+     - 0.177
+     - -0.011 to 1.028
+     - 0.208
+     - 0.0292
+     - 5.0, 5.0
+   * - ``Local``, ``Axis``
+     - 0.229
+     - 0 to 0.988
+     - 0.271
+     - 0.0371
+     - 2.4, 1.6
+   * - ``Local``, ``Star``
+     - 0.204
+     - 0 to 0.991
+     - 0.246
+     - 0.0371
+     - 2.4, 1.6
+   * - ``SmoothExtrema``, ``Star``
+     - 0.187
+     - 0 to 0.993
+     - 0.235
+     - 0.0288
+     - 5.0, 5.0
+   * - ``SmoothExtrema``, ``Block``
+     - 0.183
+     - -0.0006 to 0.995
+     - 0.229
+     - 0.0288
+     - 5.0, 5.0
+   * - ``Relaxed``, ``Star``
+     - 0.177
+     - -0.011 to 1.028
+     - 0.208
+     - 0.0292
+     - 5.0, 5.0
+
+``SmoothExtrema`` with ``Star`` suits a density or a tracer with both smooth
+extrema and fronts, with ``lower = 0`` where it must stay nonnegative.
+``Local`` is the choice where the local minimum and maximum principle must
+hold strictly in every step: ``SmoothExtrema`` let one Euler stage leave the
+strict range by up to 0.04 in these runs, at extrema that look resolved over
+five cells. ``Relaxed`` without global bounds hardly limits, and with them
+it gives the results of ``Global``. ``SmoothExtrema`` costs about 1.4 times
+``Local`` per application (compiled, 2D and 3D).
+
 **Derivatives.** ``jacobian()`` of an operator with a limiter is the Picard
 linearization, with the limiter's factors frozen like the WENO weights. The
-derivative of the active branch (of the clips, and of the minima and maxima
-over the neighbours) comes from ``derivative_in_form``,
+derivative of the active branch (of the clips, of the minima and maxima
+over the neighbours, and of the widening at extrema) comes from ``derivative_in_form``,
 ``piecewise_jacobian_left`` and ``piecewise_jacobian_right``, from the
 composed operators with ``Linearization::Piecewise``, and with every second
 derivative from the frozen extrusion node; see :ref:`differentiation`. They
@@ -2093,7 +2353,7 @@ weights. Measured: velocity orders 4 and 6 keep the bounds to round-off in
 
    // A density bounded by the cells around it, and nonnegative.
    o.bound               = FaceBound::None;
-   o.ratio_bounds        = RatioBounds::Local;
+   o.ratio_bounds        = RatioBounds::SmoothExtrema;
    o.ratio_neighbourhood = RatioNeighbourhood::Star;
    lo.mixing_ratio       = MixingRatio::volume(0);
    auto La = LieDerivative::create(u, V, ExtrusionScheme::create(o), lo);
@@ -2106,6 +2366,7 @@ weights. Measured: velocity orders 4 and 6 keep the bounds to round-off in
 
    # A density bounded by the cells around it, and nonnegative.
    t = dl.ExtrusionScheme(dl.Reconstruction.WENO5,
+                          ratio_bounds=dl.RatioBounds.SMOOTH_EXTREMA,
                           ratio_neighbourhood=dl.RatioNeighbourhood.STAR)
    La = dl.LieDerivative(u, V, t, volume=True, lower=0)
 
@@ -3184,7 +3445,8 @@ epsilon are named as such. Recommendations by situation:
        blocks go negative too.
    * - Bounded ratio over a reference (tracer, entropy)
      - A ratio reference with finite ``RatioBounds``: ``Local`` near a
-       vacuum edge of the carrier, ``Relaxed`` or ``Global`` elsewhere;
+       vacuum edge of the carrier, ``SmoothExtrema``, ``Relaxed`` or
+       ``Global`` elsewhere;
        a time step within the bounds' condition
        :math:`(1 + c)\, \kappa\, \Delta t \sum u^+ |f| \le |c|`
      - Bounds kept to round-off on every stencil (the unbounded reference
@@ -3512,8 +3774,14 @@ default, see `Defaults`_):
      - The face bounds keep every scheme in range under the SSP CFL
        condition at a few per cent in L1 (MP5 0.116 to 0.127). PPM has the
        smallest real mixing without overshooting (:math:`l_r` 7.2e-5,
-       :math:`l_o` 0). 0-forms are not bounded by any limiter: carry them
-       as mixing ratios of a density.
+       :math:`l_o` 0).
+   * - Bounded 0-forms
+     - ``FaceBound::SmoothExtrema``, or ``FaceBound::Monotone`` for a strict
+       local minimum and maximum principle; a mixing ratio of a density
+       where there is one
+     - :ref:`Local bounds of a 0-form <local-bounds-of-a-0-form>`: rotation
+       L1 0.310 and 0.358 against 0.264 without a bound, no value outside
+       the initial range.
    * - Implicit time stepping
      - A differentiable rule (``is_differentiable_in_form()``): WENO5-Z or
        WENO7-Z with the fixed :math:`\epsilon` on pencils, the Z weights on
@@ -3599,16 +3867,17 @@ costs 1.3 to 1.6 times the frozen one and saves most of the Picard
 iterations. What costs is velocity order 6, BVD, and the block stencils
 (``FINDINGS.md`` section 9.1).
 
-**Combining with a posteriori limiting.** The library has no time
-stepping, so a posteriori limiters such as MOOD or flux-corrected
-transport live in the user's stepper. Both fit the operator: the interior
+**Combining with a posteriori limiting.** Flux-corrected transport, which
+blends the low- and high-order face fluxes with Zalesak's limiter, is
+``LieOptions::flux_limiter`` (`Bounds inside a time step`_). Limiters that
+look at a finished step, such as MOOD, live in the user's stepper, since the
+library has no time stepping: the interior
 product gives the face fluxes :math:`i_X \alpha` and :math:`L_X \alpha =
 d\, i_X \alpha` (plus :math:`i_X d\alpha` for :math:`k < n`), so a stepper
 can evaluate a high-order candidate, flag the cells that break a bound or
 produce a non-finite value, and recompute the fluxes of their faces with a
 low-order :cpp:class:`declib::InteriorProduct` (upwind or a limited
-reconstruction) before applying :math:`d`; for FCT, blend the low- and
-high-order face fluxes with Zalesak's limiter in the same place.
+reconstruction) before applying :math:`d`.
 
 Defaults
 ~~~~~~~~
@@ -4033,7 +4302,9 @@ error, which no longer cancels against the boundary piece, so relative to
 the values of :math:`k`-forms, :math:`k \ge 1`, the error on the cut cells is
 first order (zeroth for upwind, whose cut-cell average sits a quarter cell
 from the face; that is bounded, and first order once integrated in time).
-0-forms have no cut cells and keep the order of the outflow closure. The
+0-forms have no cut cells and keep the order of the outflow closure (their
+face bounds and the outflow trace: :ref:`Local bounds of a 0-form
+<local-bounds-of-a-0-form>`). The
 extrapolations read three cells beyond the boundary, so dual-hosted forms
 need a ``stencil_width`` of at least 3.
 
@@ -5166,4 +5437,164 @@ every :math:`\sigma`, so limiting it costs no energy (the ratio
 :math:`r` of ``MassFluxRatio`` above enters the same way). The operators are
 stencils (``StencilOperator``): ``FaceValue`` and ``NeighbourExtremum`` are
 nodes of expression graphs, with the derivative of the active branch
-(exact for ``FaceValue`` in the cell values). Tests: ``FluxLimiter.*``.
+(exact for ``FaceValue`` in the cell values), and ``FluxLimiter::factors()`` on
+expressions is such a node too. Tests: ``FluxLimiter.*``.
+
+**A limited flux in one operator.** :cpp:class:`declib::LimitedFlux` puts the
+pieces together for a plain density :math:`\tilde\alpha` and two fluxes of it, a
+low-order one that keeps bounds and an accurate one:
+
+.. math::
+
+   F = F^L + \theta \odot (F^H - F^L), \qquad
+   m_c \le \frac{(\tilde\alpha - \Delta t\, \tilde d F)_c}{|c|} \le M_c ,
+
+with :math:`\theta` the factors of ``FluxLimiter`` for the state
+:math:`\tilde\alpha - \Delta t\, \tilde d F^L` and the fluxes
+:math:`\Delta t\, (F^H - F^L)`, and :math:`[m_c, M_c]` the range of
+:math:`\tilde\alpha / |c|` before the step over the cell and its neighbours. The two
+fluxes can come from anything: extrusions with an upwind and a WENO scheme,
+block stencils, the sixth-order product, a centered flux.
+
+.. code-block:: cpp
+
+   const auto limited = LimitedFlux::create(density);          // LimitedFluxOptions: the bounds
+   limited->apply(alpha, low, high, dt, F);                    // on forms
+   // in a graph: X the velocity, a the density, dt a number of a GlobalSpace or a ScalarExpr
+   const Expr step = a - component(dt, 0) * (*d)((*limited)(a, (*upwind)(X, a), (*weno)(X, a), dt));
+
+.. code-block:: python
+
+   limited = dl.LimitedFlux(V)
+   F = limited(alpha, low, high, dt)
+   step = a - dt * d(limited(a, upwind(X, a), weno(X, a), dt))
+
+For the transport of a density by a given flux the Lie derivative does it all:
+``LieOptions::flux_limiter`` takes the ``LimitedFlux`` and ``LieOptions::time_step``
+the step, a number held by reference. The accurate flux is that of the scheme,
+whichever it is, the low-order one the upwind flux of the physical
+densities, and the bounds are relative to the volume that :math:`X` moves (``moving_volume``,
+see below).
+
+.. code-block:: cpp
+
+   Form dt = limited->steps()->form(std::array<Scalar, 1>{0.01});
+   LieOptions o;
+   o.flux_limiter = limited;
+   o.time_step = &dt;
+   const auto L = LieDerivative::create(X, density, ExtrusionScheme::weno(5), o);
+
+.. code-block:: python
+
+   L = dl.LieDerivative(X, V, weno, flux_limiter=limited, time_step=0.01)
+   L.time_step.fill(0.005)                                    # a new step
+
+*What it guarantees.* The step keeps the range wherever the low-order step
+does. With the donor-cell flux of a velocity without divergence that is the
+case as long as no cell loses more than its volume,
+
+.. math::
+
+   \Delta t \sum_{f\ \text{out}} u_f^+ |f| \le |c| ,
+
+the full upwind CFL number, where the interval limiters above need half of it
+(:math:`c = 1`). It holds for forward Euler steps of the given size and their
+convex combinations: in an SSP Runge-Kutta method every stage calls the
+operator with the size of its Euler step. With other steps the result is still a
+conservative blend of the two fluxes.
+
+*Close to the full CFL number* the range before the step leaves little room for the
+accurate flux: on a line at 1 the donor-cell step is a shift, and monotone data
+get no correction at all. ``low_order_range = true`` adds the values after the low-order
+step to the range, as Zalesak's paper does, and the room is back. The bounds are
+then wider in a single step, but values stay between the smallest and
+the largest of the data as long as the low-order steps do. Measured
+(``tools/studies/local-bounds/FINDINGS.md`` section 4, WENO5, SSP-RK3): up to half the full number
+the strict range adds 3 to 5% to the error of WENO5 in rotation and
+deformation, where the limiter without a time step adds 15 to 19%; near the full
+number in the deformation it adds 42% and the wider range 10%, and on a line at 0.8 its
+error is six times that of WENO5, with the wider range 1.35 times. Take ``low_order_range``
+above half the full number.
+
+On a mapped grid an upwind extrusion takes the densities of the reference grid,
+whose step does not keep the range of :math:`\tilde\alpha / |c|`. Build
+:math:`F^L` there with ``ExtrusionOptions::geometric_carrier``, which moves the physical
+densities (``LieOptions::flux_limiter`` does), or from the donor cells, ``FaceValue`` of
+:math:`\tilde\alpha / |c|` times the volume flux of the velocity; the accurate
+flux can be any.
+
+*Which bounds.* ``LimitedFluxOptions`` takes the rules of the mixing ratios:
+``RatioBounds::Local``, ``Relaxed`` and ``SmoothExtrema`` (widened
+by second differences along the axes, a cell by the largest of its axes) and
+``Global``, over ``RatioNeighbourhood::Star`` (default) or ``Block``; ``lower``
+and ``upper`` bound all values and cut the local range. ``SmoothExtrema`` keeps the
+order of the scheme on resolved smooth data; add ``lower`` and ``upper`` where
+values must stay in an interval, as at jumps it lets them leave it a little.
+
+*More passes.* ``passes = 2`` runs the limiter again on what the first pass
+took away, from the state it reached, and the bounds hold after every pass (Schär
+and Smolarkiewicz, 1996). ``prelimit = true`` drops corrections that would flatten the
+low-order update, equation (14) of Zalesak's paper. Up to half the full CFL number each changes the
+errors by about 1%, so both are off by default; near the full number a second pass
+gains 16% with the strict range, less than ``low_order_range``.
+
+*Tracers and flows that compress.* A density that a compressive flow squeezes
+rightly grows beyond its neighbours, and what a tracer has to keep is the range of its
+mixing ratio, not of its density. Give the operator a carrier for both: a density
+:math:`\tilde\mu` and its flux :math:`G` in the same step. The bounds are then those
+of the ratio,
+
+.. math::
+
+   m_c \le \frac{(\tilde\alpha - \Delta t\, \tilde d F)_c}{(\tilde\mu - \Delta t\, \tilde d G)_c}
+   \le M_c , \qquad [m_c, M_c] \text{ the range of } \sigma = \tilde\alpha / \tilde\mu
+   \text{ before the step.}
+
+- For a *tracer*, :math:`\tilde\mu` is the mass and :math:`G` the mass flux that the model uses,
+  limited or not. A uniform mixing ratio stays uniform.
+- For a *plain density* leave the carrier out and give the volume flux of the velocity as :math:`G`:
+  the density may then grow as the volume that carries it shrinks, and no more.
+
+.. code-block:: cpp
+
+   // mass h with its flux G, tracer q; face = FaceValue::create(density), weno the same with WENO
+   const Expr sigma = valuewise::divide(q, h);
+   const Expr low = valuewise::multiply((*face)({sigma, G}), G), high = valuewise::multiply((*weno)({sigma, G}), G);
+   const Expr Q = (*limited)(q, low, high, dt, {G, h});        // {U} alone: the volume, moved by the flux U
+
+.. code-block:: python
+
+   flux = limited(q, low, high, dt, carrier_flux=G, carrier=h)
+   flux = limited(alpha, low, high, dt, carrier_flux=U)        # the volume
+
+The low-order flux of the donor cells, :math:`\sigma_{\mathrm{up}} \odot G`, keeps the bounds as long as no
+cell gives away more of the carrier than it holds,
+:math:`\Delta t \sum_{f\ \text{out}} G_f^+ \le \tilde\mu_c`, whatever the divergence of :math:`G`. A mass flux
+limited to a positive mass does not meet that by itself, because a cell may pass on what it receives in the same step:
+scale it by the factors of ``FluxLimiter`` for the lower bound zero and a part of the mass before the step, as
+``LimitedFlux.TracersFollowALimitedMassFlux`` does. :download:`examples/limited_transport.cpp
+<../../examples/limited_transport.cpp>` and :download:`limited_transport.py
+<../../examples/limited_transport.py>` move a mass and a tracer in one graph and check every bound in
+every stage. Where the condition fails, the step may leave the range,
+and a mass that a step empties leaves no ratio to bound. Cells without a positive carrier bound nothing.
+
+Without a carrier, in a flow that compresses, a cell whose low-order step leaves the
+range gets no flux that moves it further out, which can clip more than wanted;
+``low_order_range`` widens the bounds by what the low-order flux does.
+
+*Walls.* A cell at a wall has fewer neighbours, and the value of inflow data is
+not one of them: where an inflow brings a new extremum the low-order flux still
+carries it in, without a correction. On dual cells the exterior derivative
+closes the walls; ``apply()`` refuses forms with boundary data.
+
+*Derivatives.* The operator expands into stencil statements, so it compiles with
+the graph around it, and it is differentiable in all its arguments, the carrier and its
+flux included, to second order, on the active branch (``Linearization::Piecewise``).
+``Linearization::Approximate`` holds :math:`\theta` fixed: the linearization is
+the blend of those of the two fluxes and its pairing adjoint the blend of their
+adjoints, so a bracket built with it stays antisymmetric. ``blend()`` returns
+:math:`\theta`, one number per face, to use the same face values elsewhere.
+A ``LieDerivative`` with a flux limiter has the same two linearizations,
+``piecewise_jacobian()`` and ``jacobian()``, and ``vector_field_jacobian()`` is the blend of
+those of the two fluxes; for derivatives in the time step, or through the limiter in the vector field, write
+the graph with ``LimitedFlux``. Tests: ``LimitedFlux.*``, ``LieFluxLimiter.*``.
