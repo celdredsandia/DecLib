@@ -1,0 +1,5 @@
+# 2D deform, density, N = 64, CFL 0.400 (240 SSP-RK3 steps)
+recon                        L1         L2         Linf       min        max        l_r        l_u        l_o        excursion 
+weno5/block                  3.073e-01  3.143e-01  6.911e-01  -8.683e-02 1.126e+00  9.169e-04  3.262e-04  1.015e-03  9.506e-02 
+weno5/block/vol/cube         3.396e-01  3.664e-01  7.731e-01  -9.210e-07 9.485e-01  8.203e-04  2.644e-04  2.032e-15  2.663e-02 
+weno5/block/vol/cube/smooth  3.229e-01  3.548e-01  7.637e-01  -3.605e-03 9.702e-01  7.976e-04  3.300e-04  3.060e-06  6.679e-02 

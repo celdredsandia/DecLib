@@ -1,0 +1,8 @@
+# cost, 2D periodic, N = 256 (65536 cells), best of repeated runs; ratio to the first apply
+recon                              apply[ms]  ratio   picard[ms]   ratio   exact[ms]    ratio  
+weno:5:z:eps=1e-40                 3.116      1.00    110.820      35.57   78.845       25.31  
+weno:5:z:eps=1e-40/vol             6.816      2.19    126.171      40.49   -            -      
+weno:5:z:eps=1e-40/vol/star        7.705      2.47    154.588      49.61   -            -      
+weno:5:z:eps=1e-40/vol/star/relaxed 8.961      2.88    154.063      49.45   -            -      
+weno:5:z:eps=1e-40/vol/star/smooth 11.041     3.54    157.137      50.43   -            -      
+weno:5:z:eps=1e-40/vol/cube/smooth 12.914     4.14    169.272      54.33   -            -      

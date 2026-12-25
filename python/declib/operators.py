@@ -1945,7 +1945,15 @@ class FaceBound(enum.Enum):
     POSITIVE = "positive"
     """:math:`0 \\le \\hat a_f \\le \\kappa\\, a_u`: the face value blended with the upwind density
     :math:`a_u`, so that forward Euler keeps densities nonnegative under
-    :math:`\\kappa\\, \\Delta t \\sum_{\\text{out}} u_f^+ |f| \\le |c|`. WENO reconstructions only."""
+    :math:`\\kappa\\, \\Delta t \\sum_{\\text{out}} u_f^+ |f| \\le |c|`. Every reconstruction but the centered one."""
+    MONOTONE = "monotone"
+    """:math:`\\hat a_f` between 0 and :math:`\\kappa\\, a_u`, for either sign of :math:`a_u`: the local bounds of a
+    0-form in :math:`L_X f = i_X df`. A forward Euler step keeps the value at each vertex in the range of the
+    vertex and its neighbours under :math:`\\kappa\\, \\Delta t \\sum_b |u^b| / h_b \\le 1`. Clips smooth extrema."""
+    SMOOTH_EXTREMA = "monotone-smooth"
+    """:attr:`MONOTONE`, widened by ``ratio_relaxation`` times the second difference of the 0-form at the extrema
+    that the grid resolves and nowhere else: full order on smooth data, the strict bounds at fronts. For 1-forms in
+    :class:`InteriorProduct` and 0-forms in :class:`LieDerivative` only. Needs a stencil width of 2."""
 
 
 class RatioBounds(enum.Enum):
@@ -1958,11 +1966,15 @@ class RatioBounds(enum.Enum):
     RELAXED = "relaxed"
     """The local bounds widened by ``ratio_relaxation`` times the largest second difference of the
     ratio nearby, within the global bounds."""
+    SMOOTH_EXTREMA = "smooth"
+    """The local bounds, widened by ``ratio_relaxation`` times the second difference of the ratio at the
+    extrema that the grid resolves and nowhere else, within the global bounds: full order on smooth
+    data, the strict local bounds at fronts. Needs a stencil width of 3."""
 
 
 class RatioNeighbourhood(enum.Enum):
-    """The cells whose ratios bound that of a cell in :attr:`RatioBounds.LOCAL` and
-    :attr:`RatioBounds.RELAXED`. The bounds hold for each choice under the same time step; a larger
+    """The cells whose ratios bound that of a cell in every :class:`RatioBounds` but
+    :attr:`RatioBounds.GLOBAL`. The bounds hold for each choice under the same time step; a larger
     one clips less. Mirror of :cpp:enum:`declib::RatioNeighbourhood`."""
 
     AXIS = "axis"
@@ -2011,14 +2023,16 @@ class ExtrusionScheme:
         Limiter of the face values (every reconstruction but the centered one). See
         :cpp:enum:`declib::FaceBound`.
     bound_kappa : float
-        :math:`\\kappa \\ge 1` of :attr:`FaceBound.POSITIVE`.
+        :math:`\\kappa \\ge 1` of a :class:`FaceBound`.
     ratio_bounds : RatioBounds
         Bounds of a mixing-ratio reconstruction (with a ``carrier`` or ``volume`` only). See
         :cpp:enum:`declib::RatioBounds`.
     ratio_band : float
         :math:`c > 0`: how far an exported ratio may lie from its upwind cell's.
     ratio_relaxation : float
-        Factor of the second differences in :attr:`RatioBounds.RELAXED`.
+        Factor of the second differences in :attr:`RatioBounds.RELAXED`,
+        :attr:`RatioBounds.SMOOTH_EXTREMA` (there at least ``1 / (3 ratio_band)``, or smooth extrema are clipped)
+        and :attr:`FaceBound.SMOOTH_EXTREMA` (at least ``1 / (2 bound_kappa)``).
     stencil : ExtrusionStencil
         The cells the reconstruction reads. See
         :cpp:member:`declib::ExtrusionOptions::stencil`.
@@ -2040,7 +2054,7 @@ class ExtrusionScheme:
         rectilinear geometries or for lower degrees. See
         :cpp:member:`declib::ExtrusionOptions::geometric_carrier`.
     ratio_neighbourhood : RatioNeighbourhood
-        The neighbours that :attr:`RatioBounds.LOCAL` and :attr:`RatioBounds.RELAXED` read. See
+        The neighbours that the bounds (all but :attr:`RatioBounds.GLOBAL`) read. See
         :cpp:enum:`declib::RatioNeighbourhood`.
     """
 
@@ -2136,16 +2150,16 @@ class ExtrusionScheme:
         family, ``extrusion-limited-<limiter>`` (on blocks ``limited-barth-jespersen``), ``extrusion-mp5`` and
         ``extrusion-ppm``, with the suffixes of :cpp:func:`declib::ExtrusionScheme::name`),
         with ``-u4`` or ``-u6`` for a higher velocity order, ``-tanh`` or ``-algebraic`` for a smooth
-        upwind switch (not for centered), ``-positive`` for :attr:`FaceBound.POSITIVE`, ``-ratio-global`` or
-        ``-ratio-relaxed`` for those ratio bounds, ``-ratio-star`` or ``-ratio-block`` for those
-        neighbourhoods, ``-block``, ``-directional`` or ``-sector`` for block stencils,
+        upwind switch (not for centered), ``-positive``, ``-monotone`` or ``-monotone-smooth`` for a
+        :class:`FaceBound`, ``-ratio-global`` or ``-ratio-relaxed`` or ``-ratio-smooth`` for those
+        ratio bounds, ``-ratio-star`` or ``-ratio-block`` for those neighbourhoods, ``-block``, ``-directional`` or ``-sector`` for block stencils,
         ``-reference-indicators`` or ``-physical-indicators`` for an explicit :class:`IndicatorSpace` and
         ``-geometric`` for the geometric carrier."""
         suffix = "" if self.velocity_order == 2 else f"-u{self.velocity_order}"
         if self.reconstruction != Reconstruction.CENTERED and self.upwind_switch != UpwindSwitch.SIGN:
             suffix += "-" + self.upwind_switch.value
-        if self.bound == FaceBound.POSITIVE:
-            suffix += "-positive"
+        if self.bound != FaceBound.NONE:
+            suffix += "-" + self.bound.value
         if self.ratio_bounds != RatioBounds.LOCAL:
             suffix += "-ratio-" + self.ratio_bounds.value
         if self.ratio_neighbourhood != RatioNeighbourhood.AXIS:
@@ -2223,6 +2237,10 @@ class ExtrusionScheme:
                 recon = 3 if level == 2 else 2
             else:
                 recon = {2: 5, 1: 3}.get(level, 2)
+        if self.bound == FaceBound.SMOOTH_EXTREMA:
+            recon = max(recon, 2)
+        if self.ratio_bounds == RatioBounds.SMOOTH_EXTREMA:
+            recon = max(recon, 3)
         velocity = self.velocity_order // 2 + (1 if self.velocity_order > 2 else 0)
         return max(recon, velocity)
 

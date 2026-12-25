@@ -14,7 +14,8 @@ current limiters only positivity or global bounds? Section A answers it:
 for a plain density yes, for a density carried by another (a mixing
 ratio) a local bound exists already, in a restricted form.
 
-**Status: decided; step 1 done (pull request #219), step 2 next.** Chris answered the 16 questions
+**Status: decided; steps 1 (pull request #219), 2 (pull request #220) and 3
+(pull request #221) done, step 4 next.** Chris answered the 16 questions
 of section N on 2026-12-23, all as suggested, and gave the go for step 1
 the same day. Steps run one at a time on Chris's go.
 
@@ -288,7 +289,7 @@ differences of the edge densities does not restore the order (2.4 and
 1.6): the interval's width at an extremum of `f` is a first difference of
 the edge densities. Widening by those restores fifth order but removes
 nearly all of the limiter in 2D (excursions of 0.026 again). A relaxation
-for 0-forms that does both is open (step 3).
+for 0-forms that does both was open here; step 3 found one (F.2).
 
 ## D. What is missing
 
@@ -408,8 +409,24 @@ apart:
 The outcome is one new `RatioBounds` value (or a change of what `Relaxed`
 means, question N.7), with the measured trade recorded.
 
-For the signed bound of 0-forms the analogous relaxation is open (C.7);
-step 3 studies it with the same diagnostics.
+**Outcome (step 2): `RatioBounds::SmoothExtrema`**, candidates 1 and 3
+together, with a stricter curvature test: zero on monotone data (the smaller
+of the largest rise and the largest fall among five cells caps the widening)
+and zero where one second difference is twice another. Asking only that the
+second differences share a sign overshoots in 2D, because features two or
+three cells wide have a curvature of one sign too. Candidate 2 as written
+above cannot work: the local range is `O(h^2)` at an extremum, so a fraction
+of it clips the extremum. With Guermond's cap, relative to the size of the
+data, it reached full order only on fine grids. The numbers are in
+`tools/studies/local-bounds/FINDINGS.md`, section 2.
+
+For the signed bound of 0-forms the analogous relaxation was open (C.7).
+**Outcome of step 3**: it exists. The second differences that matter are
+those of `f`, the first differences of the edge densities, and the test for a
+steady curvature is what keeps the limiter in 2D (the trials of C.7 widened
+without it). `FaceBound::SmoothExtrema` has the errors of the unlimited
+scheme on smooth data and leaves `[0, 1]` in no run of the study
+(`FINDINGS.md`, section 3).
 
 ### F.3 The Courant band
 
@@ -586,7 +603,7 @@ lo.mixing_ratio = MixingRatio::volume();                 // no global bounds
 auto L = LieDerivative::create(u, Tn, s, lo);
 
 // E.3: a locally bounded 0-form.
-o.bound = FaceBound::Monotone;
+o.bound = FaceBound::Monotone;                           // or SmoothExtrema (step 3)
 auto Lf = LieDerivative::create(u, S0, ExtrusionScheme::create(o));
 
 // G: the flux-sum limiter; dt lives in a GlobalSpace and is held by reference.
@@ -685,10 +702,35 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
      correction is not clipped (`TODO.md`).
 2. **Smooth extrema, and the study with the library.** The study driver
    gains the limiter tokens; the three relaxations of F.2 are measured
-   and one is added; `FINDINGS.md` sections 1 and 2.
+   and one is added; `FINDINGS.md` sections 1 and 2. *Done in pull request
+   #220*, with these notes:
+   - the new value reads five cells along the axis, so the stencil width of
+     its schemes is at least 3; next to walls without exterior values and
+     next to cells without carrier the bounds stay strict;
+   - `ratio_relaxation` must be at least `1 / (3 c)`, `c` the band, or smooth
+     extrema are clipped all the same (measured: the order is lost at 0.25);
+     the default 0.5 stays;
+   - the kernel and its lowering share one function, so values, both
+     derivatives and the compiled statements agree;
+   - `Relaxed` without global bounds turned out to be the unlimited scheme in
+     practice, which the user guide now says.
 3. **0-forms.** `FaceBound::Monotone`, the local extremum diminishing
    `L_X f` on both complexes with inflow data, and the study of its
-   relaxation.
+   relaxation. *Done in pull request #221*, with these notes:
+   - the study found a relaxation that keeps the order and the limiter (F.2),
+     added as a second value, `FaceBound::SmoothExtrema` (Python
+     `SMOOTH_EXTREMA`, names `-monotone` and `-monotone-smooth`); it needs
+     `ratio_relaxation >= 1 / (2 kappa)`;
+   - the derivatives reach the inflow data on both complexes, which needed the
+     missing data derivatives of `i_X d` on the dual complex: every scheme
+     has them now, limited or not;
+   - extrusions by a flux on periodic mapped grids lower to the stencil
+     representation for every scheme, so the bounded 0-forms do there too; at
+     walls `i_X` of primal-hosted forms lowers and the Lie derivative stays
+     one node, as for every scheme (`TODO.md`);
+   - on the dual complex the bound has a gap where the normal velocity
+     changes sign between an outflow wall and the first vertex inside
+     (`TODO.md`).
 4. **`FluxLimiter`.** Pull request #214 already has the factors, the
    outflow, the upwind and WENO face values and the extrema over the face
    neighbours. Three pull requests extend it: (a) the limited flux as one
