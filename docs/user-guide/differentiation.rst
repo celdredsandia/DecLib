@@ -687,7 +687,9 @@ make them inputs of graph nodes, with the derivatives the operators have:
 ``MassFluxRatioPart::Gradient`` scales a straight 1-form, the factor of the
 gradient term :math:`r \odot dB` of the shallow water equations, so both
 uses of the ratio share its inputs. ``Linearization::Approximate`` freezes
-the velocity of :math:`Q` and the flux of :math:`r`. The nodes hold their
+the velocity of :math:`Q` and the flux of :math:`r`. Both nodes have second
+derivatives in every pair of inputs, those of the WENO weights included.
+The nodes hold their
 operators on forms of their own and copy the inputs into them when they
 change.
 

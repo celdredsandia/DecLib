@@ -518,6 +518,65 @@ TEST(IR, CupProductsMatchTheNodeByNodeEvaluation)
             }
 }
 
+TEST(IR, TransposedProductsMatchTheNodeByNodeEvaluation)
+{
+    // The transposes of products in either argument (transpose_left(), transpose_right()), the nodes of brackets
+    // B(., x)^T D B(., x): the gather form of the products' rows. At walls those of products that touch natural
+    // boundary data stay opaque.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& g : test::grid_kinds)
+            for (const auto& m : mappings) {
+                if (n == 3 && test::is_shifted(g.layout)) continue;
+                const auto M = grid(n, g, m);
+                const std::string at = label(n, g, m, Orientation::Straight);
+                std::vector<Expr> args, outs;
+                std::vector<Form> forms;
+                int opaque = 0;
+                const auto arg = [&](const SpacePtr& V) {
+                    args.push_back(Expr::argument(V, "a" + std::to_string(args.size())));
+                    forms.push_back(argument_form(V, 0.1 * static_cast<Real>(args.size())));
+                    return args.back();
+                };
+                const auto transposes = [&](const BilinearPtr& B) {
+                    const Expr a = arg(B->left()), b = arg(B->right()), w = arg(B->range());
+                    outs.push_back((*transpose_left(B))(b, w));
+                    outs.push_back((*transpose_right(B))(a, w));
+                    if (!g.periodic && (B->reads_data(0) || B->reads_data(1) || B->writes_data())) opaque += 2;
+                };
+                const auto S = Orientation::Straight, T = Orientation::Twisted;
+                for (int k = 0; k <= n; ++k) {
+                    const int l = n - k;
+                    transposes(Wedge::create(M->space(k, S), M->space(l, S),
+                                             CupProduct::create(CupProduct::Variant::Symmetrized)));
+                    transposes(Wedge::create(M->space(k, S), M->space(l, T), AdjointCup::create()));
+                    transposes(Wedge::create(M->space(k, T), M->space(l, T), WhitneyCup::create()));
+                }
+                if (n == 2 && !test::is_shifted(g.layout)) transposes(TriskPhi::create(M->space(1, S)));
+                const auto G = ComposedOperator::create(outs, args, "transposed products");
+                std::vector<const Form*> x;
+                for (const auto& f : forms) x.push_back(&f);
+                expect_equivalent(G, x, opaque, at);
+            }
+}
+
+TEST(IR, GradientsOfPairingsHaveNoOpaqueSteps)
+{
+    // The gradient of an energy in the dual spaces multiplies by the signs of the pairings; the zero of an
+    // argument that it does not depend on is a constant.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings) {
+            const auto M = grid(n, test::grid_kinds[0], m);
+            for (int k = 0; k <= n; ++k) {
+                const auto V = M->space(k, Orientation::Twisted);
+                const Expr a = Expr::argument(V, "a"), b = Expr::argument(V, "b");
+                const auto E = ComposedFunctional::create(inner(a, a), {a, b}, "energy");
+                const Form fa = argument_form(V, 0.1), fb = argument_form(V, 0.2);
+                const auto G = ComposedOperator::create({E->gradient_expression(0), E->gradient_expression(1)}, {a, b}, "gradient");
+                expect_equivalent(G, {&fa, &fb}, 0, std::to_string(n) + "D, " + std::to_string(k) + "-forms");
+            }
+        }
+}
+
 TEST(IR, HighOrderStarsMatchTheNodeByNodeEvaluation)
 {
     // The high-order stars applied forward (Pam, Full, Sbp; orders 4 and 6;
@@ -911,7 +970,7 @@ TEST(IR, TriskOperatorsMatchTheNodeByNodeEvaluation)
     // constants where they are uniform, else as coefficient fields, the
     // star's rows inlined; no opaque step. The density-weighted velocity
     // F / rho_bar (face density of order 2) as the rows of the centered
-    // interior product, on the periodic grids.
+    // interior product, with the densities outside at walls.
     const test::mapped::Perturbed pm{2};
     for (const auto& m : mappings) {
         std::vector<std::pair<std::string, std::shared_ptr<const DiscreteManifold>>> grids;
@@ -948,11 +1007,9 @@ TEST(IR, TriskOperatorsMatchTheNodeByNodeEvaluation)
                 outs.push_back((*KineticEnergy::create(S1, o))(u));
                 outs.push_back((*MassFlux::create(S1, o))(h, u));
             }
-            // F / rho_bar: lowered on periodic grids; with walls (exterior values) it stays opaque.
-            const bool periodic = name == "periodic" || name == "perturbed map";
             outs.push_back((*DensityWeightedVelocity::create(T1, T2))(F, h));
             const auto G = ComposedOperator::create(outs, {u, F, h}, "trisk");
-            expect_equivalent(G, {&uf, &Ff, &hf}, periodic ? 0 : 1, at);
+            expect_equivalent(G, {&uf, &Ff, &hf}, 0, at);
         }
     }
 }

@@ -526,8 +526,14 @@ Ref shifted(Program& p, Ref r, const Offset& o)
 
 Ref renamed(Program& p, Ref r, int from, int to)
 {
-    return rebuild(p, r, Offset{0, 0, 0},
-                   [&](const Access& a) { return p.read_like(a, a.field == from ? to : a.field); });
+    const auto flags = p.exterior_flags();
+    return rebuild(
+        p, r, Offset{0, 0, 0}, [&](const Access& a) { return p.read_like(a, a.field == from ? to : a.field); },
+        [&](Ref x) {
+            for (const auto& [i, f] : flags)
+                if (f == from && i == p.node(x).index) return p.exterior_flag(to);
+            return x;
+        });
 }
 
 Ref substituted(Program& p, Ref r, const std::function<Ref(const Access&)>& read)

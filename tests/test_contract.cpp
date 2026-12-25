@@ -342,6 +342,7 @@ TEST(Contract, TriskOperators)
                                                     "mass flux ratio node" + what +
                                                         (part == MassFluxRatioPart::Flux ? " flux" : " gradient") +
                                                         " input " + std::to_string(k)));
+                    test::check_second_derivatives(*N, x, label(2, m, periodic, "mass flux ratio node" + what));
                 }
             }
             // The graph node of Q with the velocity as an input: its derivatives in every input (WENO edge
@@ -361,6 +362,7 @@ TEST(Contract, TriskOperators)
                                                      : e == QEdgeReconstruction::Apvm   ? " apvm"
                                                                                         : " weno") +
                                                     " input " + std::to_string(k)));
+                test::check_second_derivatives(*N, x, label(2, m, periodic, "trisk Q node"));
             }
         }
 }
@@ -2060,4 +2062,28 @@ TEST(Forms, CopyBoundaryValuesFrom)
         EXPECT_FALSE(dst.has_boundary_values());
         EXPECT_THROW(dst.copy_boundary_values_from(M->space(0, Orientation::Straight)->zeros()), TypeError);
     }
+}
+
+TEST(Contract, SkewAndAdjointTransport)
+{
+    // The skew-symmetric Lie derivative (its linear part, affine with inflow
+    // data) and the pairing adjoint of the interior product.
+    for (int n = 1; n <= 2; ++n)
+        for (const auto& m : mappings)
+            for (const bool periodic : {true, false}) {
+                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3);
+                const auto XS = M->space(n - 1, Orientation::Twisted);
+                const Form X = test::random_form(XS);
+                const auto V = M->space(0, primal_of(m));
+                for (const SkewInflow inflow : {SkewInflow::Sat, SkewInflow::Strong}) {
+                    const auto L = SkewLieDerivative::create(X, V, ExtrusionScheme::centered(), inflow);
+                    test::check_nonlinear_contract(*L, test::random_form(V), label(n, m, periodic, L->name()));
+                }
+                for (int k = 1; k <= n; ++k)
+                    for (const Orientation o : orientations) {
+                        const auto ip = InteriorProduct::create(XS, M->space(k, o), ExtrusionScheme::centered(4));
+                        check_linear_contract(ip->adjoint()->fix_left(X),
+                                              label(n, m, periodic, kname("i_X adjoint on ", k, o)));
+                    }
+            }
 }

@@ -413,6 +413,8 @@ public:
     }
 
 private:
+    // Rational in h, linear in G, by branch in F.
+    bool twice_differentiable() const noexcept override { return true; }
     static std::vector<Input> inputs(const MassFluxRatioCore& C, bool straight, bool frozen)
     {
         const bool read = !C.centered();
@@ -474,6 +476,16 @@ public:
         }
         return *v.r;
     }
+    // G -> r G with the statements of r at the current h and F.
+    const OpPtr& map(bool straight) const
+    {
+        OpPtr& m = maps_[straight];
+        if (!m) {
+            ones_[straight].emplace(nodes_->ratio[straight]->range()->zeros());
+            m = nodes_->ratio[straight]->derivative(2, {h_, F_, &*ones_[straight]});
+        }
+        return m;
+    }
 
 private:
     struct Values {
@@ -484,6 +496,8 @@ private:
     const Form* h_;
     const Form* F_;
     mutable Values values_[2];
+    mutable std::optional<Form> ones_[2]; // where map() takes its derivative (r G is linear in G)
+    mutable OpPtr maps_[2];
 };
 
 namespace {
@@ -505,6 +519,8 @@ public:
     void apply_transpose(const Form& y, Form& x) const override { apply(y, x); }
     bool is_diagonal() const noexcept override { return true; }
     std::string name() const override { return "mass-flux-ratio (straight)"; }
+    bool lower(ir::NodeBuilder& b) const override { return cache_->map(true)->lower(b); }
+    bool lower_transpose(ir::NodeBuilder& b) const override { return lower(b); }
 
 protected:
     PetscObjectState cache_key() const override { return cache_->key(); }
@@ -531,16 +547,14 @@ public:
         return derivative(s, x);
     }
 
-    // Pairs with F are zero (signs only); (h, G) is the mass derivative with the direction in G; (h, h) is not
-    // implemented here (the statements of graphs have it).
-    bool has_second_derivative(int s, int t) const noexcept override
-    {
-        return s != 0 || t != 0 || !depends_on(0);
-    }
+    // Pairs with F are zero (signs only); (h, G) is the mass derivative with the direction in G; (h, h) by the
+    // statements of the mass derivative.
+    bool has_second_derivative(int, int) const noexcept override { return true; }
     void apply_second_derivative(int s, int t, const std::vector<const Form*>& x, const Form& v, const Form& u,
                                  Form& y) const override
     {
         check_second(s, t, "apply_second_derivative");
+        if (s == 0 && t == 0 && depends_on(0)) return RatioNode::apply_second_derivative(s, t, x, v, u, y);
         if (s + t != 2 || s == t || !depends_on(0)) {
             y.fill(0);
             return;
@@ -554,6 +568,7 @@ public:
                                            const Form& w, Form& z) const override
     {
         check_second(s, t, "apply_second_derivative_transpose");
+        if (s == 0 && t == 0 && depends_on(0)) return RatioNode::apply_second_derivative_transpose(s, t, x, v, w, z);
         if (s + t != 2 || s == t || !depends_on(0)) {
             z.fill(0);
             return;

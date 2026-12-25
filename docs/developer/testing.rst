@@ -29,6 +29,18 @@ fewer cores, and with OpenMPI add ``--bind-to none`` when running
 ``ctest -j``: by default every ``mpiexec`` binds its ranks to the first
 cores, so entries running side by side would share them.
 
+``no-host-loops`` (label ``lint``)
+   ``cmake/check_host_loops.cmake`` counts the lines of the library that
+   loop over the entries of a field by hand (``Kokkos::parallel_*``,
+   ``VecGetArray`` and its variants, ``VecGetKokkosView``) outside
+   ``src/ir/`` and compares them with ``cmake/host-loop-allowlist.txt``,
+   which gives each file's number, category and reason. Write an operator as
+   statements (:doc:`stencil-representation`) rather than add to the
+   ``kernel`` entries; a loop that goes away leaves the list too, since the
+   numbers must match exactly.
+``operators-have-contract-tests`` (label ``lint``)
+   ``cmake/check_operator_tests.cmake``: every public operator class has a
+   line in ``cmake/operator-tests.txt`` with its contract test.
 ``test_contract.cpp`` and ``operator_contract.hpp``
    The capability contract: ``check_linear_contract`` compares the action
    with the ``MATSHELL`` and the assembled matrix, the matrix-free transpose
@@ -38,7 +50,13 @@ cores, so entries running side by side would share them.
    pairing adjoint and its own transpose, and the data contract (an
    operator whose result changes with the natural data or exterior values
    of its argument, or that writes data, says so, and where it has a
-   transpose with the data parts the dot test includes them);
+   transpose with the data parts the dot test includes them), and that the
+   operator and its transpose run generated kernels: either ``apply()``
+   starts one (``ir::kernel_launches()``), or the operator has statements as
+   a node of a graph, whose values (host evaluator) agree with ``apply()``
+   with the data parts. ``reason_without_kernel()`` lists the exceptions
+   with a reason each: solves, forms on the boundary, lists of boundary
+   sites and the opt-in matrix-free mass matrix;
    ``check_nonlinear_contract`` adds
    the Jacobian and approximate Jacobian, ``apply_jacobian``,
    ``apply_jacobian_transpose``, ``check_adjoint``, the declared
@@ -55,7 +73,11 @@ cores, so entries running side by side would share them.
    active-branch and approximate Jacobians and the declared
    differentiability, and where it declares second derivatives their
    symmetry, their second-order adjoints and (with exact first derivatives)
-   a Taylor test of the first derivative. It runs
+   a Taylor test of the first derivative;
+   ``check_second_derivatives`` does the same for every pair of inputs of a
+   graph node (the TRiSK flux in potential vorticity, mass flux and velocity,
+   the mass-flux ratio). A test that asks for the node-by-node evaluation
+   says so (``ContractOptions::kernels``). The contract runs
    over every operator: d, stars, mass, Laplacians, codifferentials, the
    algebra, covariant d, Krylov inverses, the matrix-free Galerkin star,
    the sparse stars from dual forms (``sparse_from`` Dual: Galerkin and MGD,
@@ -995,8 +1017,8 @@ cores, so entries running side by side would share them.
    degree, periodic and with walls. TRiSK operators (R and W with both weights, Phi, the
    kinetic energy and the mass flux with the combinatorial, metric and
    blended schemes) on periodic, walled and mapped 2D grids with both
-   mappings, with no opaque step, and the density-weighted velocity
-   (lowered on the periodic grids, opaque with walls). The TRiSK PV flux
+   mappings, and the density-weighted velocity, with no opaque step. The
+   TRiSK PV flux
    (every scheme and edge reconstruction, operator and node, every wall
    rule) and the mass flux ratio (every
    depth reconstruction, operator and node, both parts) on periodic,
@@ -1339,7 +1361,8 @@ cores, so entries running side by side would share them.
    row on one column, rows on edges);
    the nonlinear contract (Taylor tests, second derivatives) of its graphs
    in each input; linearity, affinity, dependence and piecewise inputs read
-   off the statements, and the active-branch Jacobian of an upwind flux in
+   off the statements (a part without the unknown makes an operator affine,
+   not linear, in a graph too), and the active-branch Jacobian of an upwind flux in
    its velocity; the operator inside a composed graph with d, compiled
    against node by node (value, Jacobian, transpose); refusals. A
    ``PointFunction`` (the real root of a cubic by Newton's method) against

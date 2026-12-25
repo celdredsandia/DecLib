@@ -652,6 +652,9 @@ private:
 // True for a DMStag.
 bool is_stag(DM dm);
 
+// Whether dm is a structured grid that is periodic along every axis.
+bool is_periodic(DM dm);
+
 // Whether element p of `stratum` lies outside the domain: beyond a wall of
 // a non-periodic axis (index below 0 or above N - 1 along the axes the
 // stratum extends along, above N along the others). N: elements per axis.

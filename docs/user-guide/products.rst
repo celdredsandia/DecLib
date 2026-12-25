@@ -4010,7 +4010,8 @@ derivative does no work on :math:`u`, as in the continuum, where
 above. For the centered reconstruction :math:`K_m` does not depend on
 :math:`u`, and :math:`(u, w) \mapsto \langle L_u m, w \rangle` is
 antisymmetric. The term is linear in :math:`m` for the centered and upwind
-reconstructions; the Jacobian freezes the WENO weights. It converges at
+reconstructions; for the others the Jacobian differentiates the WENO weights
+too, and ``approximate_jacobian()`` freezes them. It converges at
 second order for centered and WENO (first for upwind) and needs no uniform
 grid.
 

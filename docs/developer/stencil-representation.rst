@@ -19,6 +19,13 @@ interface. The stencil language sits under it and knows nothing of form
 types: it speaks of values on the strata of a ``DMStag`` and of the offsets
 at which a statement reads them.
 
+Operators of the library are written in the stencil language, not as loops:
+their ``apply()``, transposes, derivatives and matrices run the kernels
+generated from their statements (`Operators run by their statements`_).
+The ``no-host-loops`` test fails on a loop over the entries
+of a field anywhere else in ``src/``; the few that remain are listed with
+their reasons in ``cmake/host-loop-allowlist.txt``.
+
 Programs
 --------
 
@@ -542,6 +549,11 @@ inlined. The step is refused when a node of the graph is opaque or writes
 data, or when the inlined reads go beyond the ghost layers. A single step
 is what the tangents and gather-form adjoints of ``LocalDerivative``
 differentiate, so the derivatives of such a node compile like any other.
+A derivative of a ``StencilOperator``, a block of the Jacobian of a
+composed operator and ``as_linear()`` are nodes of this kind in another
+graph, with the forms of the point as parameters. On a grid with walls a
+parameter that the graph reads by reference keeps its natural data and
+exterior values, which may come and go between evaluations.
 ``LieDerivative`` lowers so on periodic grids: its graph
 :math:`d\, i_X \alpha + i_X\, d\alpha` with the fiber terms (the velocity
 gradient's rows as constants or coefficients, ``ir::MatrixStencil``; the

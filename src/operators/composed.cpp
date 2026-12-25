@@ -32,6 +32,7 @@
 #include "ir/lower.hpp"
 #include "operators/composed_impl.hpp"
 #include "operators/frozen_extrusion.hpp"
+#include "operators/statement_node.hpp"
 
 namespace declib {
 
@@ -1159,6 +1160,7 @@ public:
     }
     Mat assemble_transpose(MatType type) const override { return Zero(r_, d_).assemble(type); }
     std::string name() const override { return "0"; }
+    bool lower(ir::NodeBuilder& b) const override { return ir::lower_zero(b); }
 
 private:
     SpacePtr d_, r_;
@@ -1869,6 +1871,15 @@ public:
         return "D" + std::to_string(j_) + " " + P_->G->name() +
                (P_->G->num_outputs() > 1 ? "[" + std::to_string(i_) + "]" : std::string());
     }
+    // In a graph: the tangent of the graph with the forms of the point as parameters.
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (!of_statements()) return b.refuse(name() + ": an approximate derivative");
+        const auto rule = P_->kind == Linearization::Approximate ? Linearization::Exact : P_->kind;
+        if (!at_) at_ = detail::argument_graph(*P_->G, i_, j_, P_->x, true, rule, name());
+        std::string why;
+        return b.inputs() == 1 && (ir::lower_subgraph(b, *at_, &why) || b.refuse(why));
+    }
 
 protected:
     PetscObjectState cache_key() const override { return P_->key(); }
@@ -1895,6 +1906,17 @@ private:
         return *data_;
     }
 
+    // Whether the block is the derivative of the statements, also by the approximate rule: where no node has an
+    // approximate derivative of its own.
+    bool of_statements() const
+    {
+        if (P_->kind != Linearization::Approximate) return true;
+        const auto& g = P_->G->impl();
+        bool same = g.all_exact && !g.any_dense;
+        for (const auto& n : g.nodes) same = same && !n->rule;
+        return same;
+    }
+
     // Evaluation::Compiled: the block assembled by a generated kernel
     // (ir::GeneratedJacobian), built once; null when every node on its
     // paths does not lower, or the rule is approximate somewhere (a
@@ -1903,14 +1925,7 @@ private:
     {
         if (gen_tried_) return gen_.get();
         gen_tried_ = true;
-        const auto& g = P_->G->impl();
-        if (g.evaluation != Evaluation::Compiled) return nullptr;
-        bool rules = P_->kind == Linearization::Exact || P_->kind == Linearization::Piecewise;
-        if (P_->kind == Linearization::Approximate) {
-            rules = g.all_exact && !g.any_dense;
-            for (const auto& n : g.nodes) rules = rules && !n->rule;
-        }
-        if (!rules) return nullptr;
+        if (P_->G->impl().evaluation != Evaluation::Compiled || !of_statements()) return nullptr;
         gen_ = ir::GeneratedJacobian::build(*P_->G, i_, j_, gen_why_);
         return gen_.get();
     }
@@ -1924,6 +1939,7 @@ private:
     mutable OpPtr sym_;
     mutable std::optional<GraphData> data_;
     mutable std::optional<double> repeated_;
+    mutable ComposedPtr at_; // the block as a graph, for lower()
 };
 
 OpPtr jacobian_block(ComposedPtr G, std::vector<const Form*> x, std::size_t i, int j, Linearization kind,
@@ -2005,6 +2021,11 @@ public:
     Mat assemble(MatType type) const override { return J_->assemble(type); }
     Mat assemble_transpose(MatType type) const override { return J_->assemble_transpose(type); }
     std::string name() const override { return G_->name(); }
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        std::string why;
+        return ir::lower_subgraph(b, *G_, &why) || b.refuse(why);
+    }
 
 protected:
     PetscObjectState cache_key() const override

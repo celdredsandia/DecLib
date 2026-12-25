@@ -1,0 +1,29 @@
+# The contract test of every public operator class (include/declib/operators/), checked by the
+# operators-have-contract-tests test (cmake/check_operator_tests.cmake).
+#
+# <class> <test file> <text that the test makes it with>
+BoundaryExteriorDerivative tests/test_contract.cpp BoundaryExteriorDerivative::create
+BoundaryHodgeStar tests/test_contract.cpp BoundaryHodgeStar::create
+BoundaryMean tests/test_contract.cpp BoundaryMean::create
+CovariantExteriorDerivative tests/test_contract.cpp CovariantExteriorDerivative::create
+ExteriorDerivative tests/test_contract.cpp ExteriorDerivative::create
+HodgeStar tests/test_contract.cpp HodgeStar::create
+InteriorProduct tests/test_contract.cpp InteriorProduct::create
+InteriorProductAdjoint tests/test_contract.cpp ip->adjoint()->fix_left
+KineticEnergy tests/test_contract.cpp KineticEnergy::create
+LieDerivative tests/test_contract.cpp LieDerivative::create
+MassFlux tests/test_contract.cpp MassFlux::create
+MassFluxRatio tests/test_contract.cpp MassFluxRatio::create
+MaterialHodgeStar tests/test_contract.cpp MaterialHodgeStar::create
+PointwiseMap tests/test_contract.cpp PointwiseMap::create
+ProxyReconstruction tests/test_contract.cpp ProxyReconstruction::create
+SkewLieDerivative tests/test_contract.cpp SkewLieDerivative::create
+StencilOperator tests/test_contract.cpp StencilOperator::create
+Trace tests/test_contract.cpp Trace::create
+TriskPhi tests/test_contract.cpp TriskPhi::create
+TriskQ tests/test_contract.cpp TriskQ::create
+TriskR tests/test_contract.cpp TriskR::create
+TriskW tests/test_contract.cpp TriskW::create
+VelocityGradient tests/test_contract.cpp VelocityGradient::create
+Wedge tests/test_contract.cpp Wedge::create
+MultiOperator tests/test_composed.cpp check_multi_contract

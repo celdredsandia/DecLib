@@ -499,8 +499,8 @@ public:
      *   the velocity (DerivativeQuality::Piecewise).
      *   Linearization::Approximate freezes the velocity.
      *
-     * Second derivatives: the pair \f$(\tilde q, \tilde F)\f$ for Centered and
-     * Apvm (bilinear) and every pair with an input the node does not read.
+     * Second derivatives in every pair of inputs: exact in \f$\tilde q\f$ and
+     * \f$\tilde F\f$, of the active branch in \f$u\f$.
      * @throws TypeError as create().
      */
     [[nodiscard]] static NaryPtr node(SpacePtr fluxes, TriskQOptions options = {});
@@ -571,6 +571,15 @@ public:
     [[nodiscard]] bool reads_data(int s) const noexcept override;
     /// @brief True: the partial applications and linearization() transpose with the data parts.
     [[nodiscard]] bool has_data_derivative(int) const noexcept override { return true; }
+    /// @brief True: the second derivatives come from those of the edge values (the WENO weights differentiated).
+    [[nodiscard]] bool has_second_derivative(int s, int t) const noexcept override
+    {
+        return (s == 0 || s == 1) && (t == 0 || t == 1);
+    }
+    void apply_second_derivative(int s, int t, const Form& a, const Form& b, const Form& v, const Form& u,
+                                 Form& y) const override;
+    void apply_second_derivative_transpose(int s, int t, const Form& a, const Form& b, const Form& v, const Form& w,
+                                           Form& z) const override;
     /// @brief `trisk-q`.
     [[nodiscard]] std::string name() const override { return "trisk-q"; }
     /// @cond INTERNAL
@@ -867,9 +876,8 @@ public:
      *   (the ratio reads only the signs of \f$\tilde F\f$), dropped by
      *   Linearization::Approximate.
      *
-     * Second derivatives: pairs with \f$\tilde F\f$ (zero), \f$(G, G)\f$
-     * (zero) and \f$(\tilde h, G)\f$ (exact_mass_derivative() with the
-     * direction in \f$G\f$); not \f$(\tilde h, \tilde h)\f$.
+     * Second derivatives in every pair of inputs: exact in \f$\tilde h\f$ and
+     * \f$G\f$, zero in the pairs with \f$\tilde F\f$.
      * @throws TypeError as create().
      */
     [[nodiscard]] static NaryPtr node(const SpacePtr& fluxes, const MassFluxRatioOptions& options = {},

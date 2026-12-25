@@ -14,6 +14,7 @@
 #include "ir/compile.hpp"
 #include "ir/evaluate.hpp"
 #include "ir/lower.hpp"
+#include "ir/builder.hpp"
 #include "operators/composed_impl.hpp"
 
 namespace declib::detail {
@@ -175,7 +176,7 @@ Mat OwnStatements::assemble(const MakeNode& node, int s, Linearization rule, con
 
 namespace {
 
-class FixedArgument final : public LinearOperator {
+class FixedArgument final : public LinearOperator, public Lowerable {
 public:
     FixedArgument(BilinearPtr B, int s, const Form& fixed, std::string name, std::function<bool(const Form&)> writes)
         : B_(std::move(B)), s_(s), fixed_(&fixed), name_(std::move(name)), writes_(std::move(writes))
@@ -200,6 +201,16 @@ public:
     bool writes_boundary_data() const noexcept override { return B_->writes_data(); }
     bool has_data_transpose() const noexcept override { return true; }
     std::string name() const override { return name_; }
+    using LinearOperator::lower_transpose;
+    bool lower(ir::NodeBuilder& b) const override { return lower_fixed(*B_, s_, *fixed_, b); }
+    std::optional<Expr> lower(const Coefficients& c, const Expr& x) const override
+    {
+        return lower_fixed(B_, s_, *fixed_, c, x);
+    }
+    std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
+    {
+        return lower_fixed_transpose(B_, s_, *fixed_, c, y);
+    }
 
 protected:
     PetscObjectState cache_key() const override { return fixed_->state(); }
@@ -216,6 +227,36 @@ private:
 };
 
 } // namespace
+
+bool lower_fixed(const BilinearOperator& B, int s, const Form& fixed, ir::NodeBuilder& b)
+{
+    if (b.inputs() != 1) return false;
+    const int f = b.program().add_held_form(std::shared_ptr<const Form>(std::shared_ptr<const Form>(), &fixed),
+                                            "the fixed argument", false);
+    ir::NodeBuilder whole(b.program(), s == 0 ? std::vector<int>{f, b.input(0)} : std::vector<int>{b.input(0), f},
+                          b.output());
+    if (!B.lower(whole)) return false;
+    b.take(whole);
+    return true;
+}
+
+std::optional<Expr> lower_fixed(const BilinearPtr& B, int s, const Form& fixed, const Lowerable::Coefficients& c,
+                                const Expr& x)
+{
+    const Expr* f = coefficient_expr(c, &fixed);
+    if (!f) return std::nullopt;
+    return s == 0 ? (*B)(*f, x) : (*B)(x, *f);
+}
+
+std::optional<Expr> lower_fixed_transpose(const BilinearPtr& B, int s, const Form& fixed,
+                                          const Lowerable::Coefficients& c, const Expr& y)
+{
+    // The transposed bilinear operators give no data parts.
+    if (B->reads_data(1 - s) || B->writes_data()) return std::nullopt;
+    const Expr* f = coefficient_expr(c, &fixed);
+    if (!f) return std::nullopt;
+    return (*(s == 0 ? transpose_right(B) : transpose_left(B)))(*f, y);
+}
 
 OpPtr with_fixed_argument(BilinearPtr B, int s, const Form& fixed, std::string name,
                           std::function<bool(const Form&)> writes)

@@ -476,6 +476,8 @@ public:
     }
 
 private:
+    // Rational in q; by branch in the velocity.
+    bool twice_differentiable() const noexcept override { return true; }
     static std::vector<Input> inputs(const TriskQCore& C, bool frozen)
     {
         std::vector<Input> in{{C.t0(), frozen || C.linear_in_q(), true, C.edges_read_data(), true}};
@@ -547,8 +549,10 @@ private:
 class QFlux final : public StatementNode {
 public:
     explicit QFlux(QCorePtr core)
-        : StatementNode({{core->s1(), true, true, false, true},
-                         {core->t0(), true, true, core->flux_reads_q(), core->flux_reads_q()},
+        // Linear in F; in the edge values and the boundary data of q together, so in the edge values alone where
+        // no term reads those data.
+        : StatementNode({{core->s1(), !core->flux_reads_q(), true, false, true},
+                         {core->t0(), false, true, core->flux_reads_q(), core->flux_reads_q()},
                          {core->t1(), true, true, core->flux_reads_flux_data(), true}},
                         core->s1(), "trisk-q flux"),
           core_(std::move(core))
@@ -594,6 +598,7 @@ public:
     }
 
 private:
+    bool twice_differentiable() const noexcept override { return true; }
     QCorePtr core_;
 };
 
@@ -635,6 +640,29 @@ struct TriskQGraphs {
         if (core->needs_velocity()) x.push_back(u);
         return x;
     }
+    // The second derivative of Q(q; u) F in arguments s and t at x (of `value`), along v and u; the transpose
+    // takes w, a form of the range, in the place of u.
+    void second(int s, int t, const std::vector<const Form*>& x, const Form& v, const Form& u, Form& y,
+                bool transpose) const
+    {
+        std::vector<Form> zeros;
+        zeros.reserve(x.size());
+        std::vector<const Form*> dx, dy;
+        for (const Form* f : x) {
+            zeros.push_back(f->space_ptr()->zeros());
+            dx.push_back(&zeros.back());
+        }
+        dy = dx;
+        dx.at(static_cast<std::size_t>(s)) = &v;
+        if (transpose) {
+            std::vector<Form*> z(x.size(), nullptr);
+            z.at(static_cast<std::size_t>(t)) = &y;
+            value->apply_second_derivative_transpose(x, dx, {&u}, z, Linearization::Piecewise);
+        } else {
+            dy.at(static_cast<std::size_t>(t)) = &u;
+            value->apply_second_derivative(x, dx, dy, {&y}, Linearization::Piecewise);
+        }
+    }
 
     QCorePtr core;
     ComposedPtr value; // (q, F[, u]) -> Q(q; u) F
@@ -675,6 +703,13 @@ public:
     bool reads_boundary_data() const noexcept override { return G_->core->flux_reads_flux_data(); }
     bool has_data_transpose() const noexcept override { return true; }
     std::string name() const override { return "trisk-q(fixed, .)"; }
+    // In a graph the edge values are computed from q and u.
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (!whole_) whole_ = graph_argument(G_->value, 1, G_->at(q_, nullptr, u_), false, name(),
+                                              Linearization::Piecewise);
+        return whole_->lower(b);
+    }
 
 protected:
     PetscObjectState cache_key() const override { return q_->state() + (u_ ? u_->state() : 0); }
@@ -695,6 +730,7 @@ private:
     const Form* u_;
     mutable Form edges_;
     OpPtr map_;
+    mutable OpPtr whole_; // the same with the edge values computed from q and u, for lower()
     mutable bool have_ = false;
     mutable PetscObjectState key_ = 0;
 };
@@ -762,6 +798,20 @@ public:
         default: break;
         }
         throw Error(name() + ": no input " + std::to_string(s));
+    }
+    // Those of the graph of its nodes: by branch in the velocity, as the first derivatives.
+    bool has_second_derivative(int, int) const noexcept override { return true; }
+    void apply_second_derivative(int s, int t, const std::vector<const Form*>& x, const Form& v, const Form& u,
+                                 Form& y) const override
+    {
+        if (!depends_on(s) || !depends_on(t)) y.fill(0);
+        else G_->second(s, t, G_->at(x[0], x[1], x[2]), v, u, y, false);
+    }
+    void apply_second_derivative_transpose(int s, int t, const std::vector<const Form*>& x, const Form& v,
+                                           const Form& w, Form& z) const override
+    {
+        if (!depends_on(s) || !depends_on(t)) z.fill(0);
+        else G_->second(s, t, G_->at(x[0], x[1], x[2]), v, w, z, true);
     }
     OpPtr piecewise_derivative(int s, const std::vector<const Form*>& x) const override { return derivative(s, x); }
     OpPtr approximate_derivative(int s, const std::vector<const Form*>& x) const override
@@ -842,6 +892,18 @@ OpPtr TriskQ::exact_jacobian_left(const Form& a, const Form& b) const
     detail::require_form(a, left(), name(), "potential vorticity");
     detail::require_form(b, right(), name(), "flux");
     return detail::in_vorticity(graphs_, a, b, options().velocity, true);
+}
+
+void TriskQ::apply_second_derivative(int s, int t, const Form& a, const Form& b, const Form& v, const Form& u,
+                                     Form& y) const
+{
+    graphs_->second(s, t, graphs_->at(&a, &b, options().velocity), v, u, y, false);
+}
+
+void TriskQ::apply_second_derivative_transpose(int s, int t, const Form& a, const Form& b, const Form& v,
+                                               const Form& w, Form& z) const
+{
+    graphs_->second(s, t, graphs_->at(&a, &b, options().velocity), v, w, z, true);
 }
 
 OpPtr TriskQ::velocity_derivative(const Form& q, const Form& F) const

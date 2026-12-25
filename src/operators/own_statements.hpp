@@ -8,6 +8,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -17,6 +18,7 @@
 #include "declib/forms/form.hpp"
 #include "declib/operators/bilinear_operator.hpp"
 #include "declib/operators/nonlinear_operator.hpp"
+#include "operators/frozen_extrusion.hpp"
 
 namespace declib {
 class BilinearOperator;
@@ -26,6 +28,7 @@ class NaryOperator;
 
 namespace declib::ir {
 class GeneratedJacobian;
+class NodeBuilder;
 class Program;
 } // namespace declib::ir
 
@@ -110,5 +113,18 @@ std::shared_ptr<const ExprNode> own_node(const NaryOperator& op);
 // (null: when B does).
 OpPtr with_fixed_argument(BilinearPtr B, int s, const Form& fixed, std::string name,
                           std::function<bool(const Form&)> writes = {});
+
+// The statements of B(fixed, .) (s = 0) or B(., fixed) (s = 1) into b: those of B with the fixed argument read
+// where it is held (its values and data parts may change between evaluations). False when B has none.
+bool lower_fixed(const BilinearOperator& B, int s, const Form& fixed, ir::NodeBuilder& b);
+
+// B(fixed, x) (s = 0) or B(x, fixed) (s = 1) and the transpose of that map, as nodes of the expressions of the
+// coefficients (Lowerable): so that these maps join compiled graphs, and frozen_apply() gives nodes that are
+// differentiable in the fixed argument too. Nothing when the fixed argument is no coefficient, or when the
+// transpose would carry data parts.
+std::optional<Expr> lower_fixed(const BilinearPtr& B, int s, const Form& fixed, const Lowerable::Coefficients& c,
+                                const Expr& x);
+std::optional<Expr> lower_fixed_transpose(const BilinearPtr& B, int s, const Form& fixed,
+                                          const Lowerable::Coefficients& c, const Expr& y);
 
 } // namespace declib::detail

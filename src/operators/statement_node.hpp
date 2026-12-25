@@ -82,4 +82,9 @@ private:
 OpPtr graph_argument(ComposedPtr G, int s, std::vector<const Form*> point, bool derivative, std::string name,
                      Linearization rule = Linearization::Exact);
 
+// That map of output i of a graph as a graph of its own, one argument, for
+// the lowering of the operators that hold a graph and a point.
+ComposedPtr argument_graph(const ComposedOperator& G, std::size_t i, int s, const std::vector<const Form*>& point,
+                           bool derivative, Linearization rule, const std::string& name);
+
 } // namespace declib::detail

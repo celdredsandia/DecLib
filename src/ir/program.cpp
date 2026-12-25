@@ -151,6 +151,16 @@ bool is_stag(DM dm)
     return stag == PETSC_TRUE;
 }
 
+bool is_periodic(DM dm)
+{
+    if (!is_stag(dm)) return false;
+    DMBoundaryType along[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    PetscInt n = 0;
+    DECLIB_PETSC(DMGetDimension(dm, &n));
+    DECLIB_PETSC(DMStagGetBoundaryTypes(dm, &along[0], n > 1 ? &along[1] : nullptr, n > 2 ? &along[2] : nullptr));
+    return std::all_of(along, along + 3, [](DMBoundaryType t) { return t == DM_BOUNDARY_PERIODIC; });
+}
+
 unsigned strata_of(DM dm, int dim)
 {
     const auto slots = stag::detail::slots_of(dm, dim);
