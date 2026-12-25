@@ -1,3 +1,4 @@
+#include "declib/operators/exterior_derivative.hpp"
 #include "declib/operators/trisk.hpp"
 
 #include <cmath>
@@ -400,6 +401,53 @@ Mat TriskW::assemble(MatType type) const
     return detail::assemble_trisk(range_->dm(), domain_->dm(), coo, type);
 }
 
+// ---------------------------------------------------------------- half cells at boundaries
+
+TriskHalfCellFlux::TriskHalfCellFlux(SpacePtr domain) : domain_(std::move(domain))
+{
+    detail::require_type(*domain_, 2, Orientation::Twisted, "TriskHalfCellFlux");
+    range_ = domain_->manifold().space(1, Orientation::Twisted);
+    mat_ = assemble(MATAIJKOKKOS);
+    stencil_ = ir::MatrixStencil::create(mat_, range_->dm(), domain_->dm(), 2, "half cell weights");
+    if (stencil_) DECLIB_PETSC(MatDestroy(&mat_));
+}
+
+TriskHalfCellFlux::~TriskHalfCellFlux() { MatDestroy(&mat_); }
+
+std::shared_ptr<const TriskHalfCellFlux> TriskHalfCellFlux::create(SpacePtr domain)
+{
+    if (!domain) throw Error("TriskHalfCellFlux: null space");
+    return std::shared_ptr<const TriskHalfCellFlux>(new TriskHalfCellFlux(std::move(domain)));
+}
+
+OpPtr TriskHalfCellFlux::correction(SpacePtr fluxes)
+{
+    if (!fluxes) throw Error("TriskHalfCellFlux: null space");
+    detail::require_type(*fluxes, 1, Orientation::Twisted, "TriskHalfCellFlux");
+    const OpPtr d = ExteriorDerivative::create(fluxes);
+    return identity(fluxes) + create(d->range()) * d;
+}
+
+void TriskHalfCellFlux::apply(const Form& x, Form& y) const
+{
+    check_args(x, y);
+    if (!mat_) return apply_statements(x, y);
+    DECLIB_PETSC(MatMult(mat_, x.global_vec(), y.global_vec()));
+}
+
+void TriskHalfCellFlux::apply_transpose(const Form& y, Form& x) const
+{
+    check_args(x, y);
+    if (!mat_) return apply_statements_transpose(y, x);
+    DECLIB_PETSC(MatMultTranspose(mat_, y.global_vec(), x.global_vec()));
+    x.clear_data();
+}
+
+Mat TriskHalfCellFlux::assemble(MatType type) const
+{
+    return detail::assemble_trisk(range_->dm(), domain_->dm(), detail::trisk_half_cell_coo(*domain_, *range_), type);
+}
+
 // ---------------------------------------------------------------- Phi
 
 TriskPhi::TriskPhi(std::shared_ptr<const detail::TriskPhiCore> core) : core_(std::move(core)) {}
@@ -646,6 +694,11 @@ bool TriskW::lower(ir::NodeBuilder& b) const
         detail::matrix_stencil(*this, stencil_, "W weights", outside);
     }
     return detail::matrix_stencil(*this, stencil_, "W weights")->lower(b);
+}
+
+bool TriskHalfCellFlux::lower(ir::NodeBuilder& b) const
+{
+    return ir::MatrixStencil::lower(stencil_, b);
 }
 
 bool TriskPhi::lower(ir::NodeBuilder& b) const

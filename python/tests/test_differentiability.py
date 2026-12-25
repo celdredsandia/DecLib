@@ -740,7 +740,11 @@ def test_trisk_closure_nodes():
     eB, eq, ein, eF = (dl.Expr.argument(V, n) for V, n in ((S0, "B"), (T0, "q"), (T0, "q_in"), (T1, "F")))
     eqd = ob.open_pv_node(eF, ein, eq)
     eFr = ob.radiation_flux_node(eB, eqd, eF, 1.3, 0.9)
-    G = dl.ComposedOperator([eqd, eFr], [eB, eq, ein, eF], "open")
+    both = dl.TriskOpenBoundary(T1, [dl.BoundaryRegion.face(0, dl.Side.LOW), right])
+    eFs = both.slot_flux_node(eF, eF, eFr)
+    with pytest.raises(Exception):
+        both.slot_flux_node(eF, eF)
+    G = dl.ComposedOperator([eqd, eFr, eFs], [eB, eq, ein, eF], "open")
     x = dl.MultiForm(G.domain_space)
     for i, f in enumerate((B, q, qin, F)):
         x[i] = f

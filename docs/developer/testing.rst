@@ -1858,6 +1858,12 @@ cores, so entries running side by side would share them.
    Jacobian), the mass flux as the derivative of the kinetic energy for the
    diagonal and Galerkin stars, constant depths, the PV helper and
    validation, for the combinatorial, metric and blended Phi.
+   ``TriskHalfCellFlux``: with P the correction in the half cells, P\ :sup:`†` W P is exact
+   for flows along a wall that are uniform or, on uniform cells, linear in
+   the distance from it (W is off by half in the rows beside it),
+   antisymmetric, has the vorticity tendency of W P (that of W but for four
+   cells at the wall), and P keeps fluxes without divergence and the total
+   mass.
 ``test_trisk_q.cpp``
    The TRiSK PV flux Q on the same grids (stencil width 3): every scheme,
    wall rule and edge reconstruction gives :math:`Q(1) = W` and keeps
@@ -1907,7 +1913,9 @@ cores, so entries running side by side would share them.
    (loop mean) change exactly by ``outward_flux``, ``energy_flux`` and
    ``pv_flux``, :math:`\tilde q = 1` stays 1, the radiation fluxes
    dissipate the available energy with inflow PV from ``set_open_pv``,
-   and validation. ``TriskClosureNodes`` checks the closures as graph
+   uniform flows through and along the faces are exact on every edge, with
+   ``TriskHalfCellFlux`` and the slots of ``slot_flux_node`` from boundary
+   forms, corners included, and validation. ``TriskClosureNodes`` checks the closures as graph
    nodes on the same grids (closed boxes, open faces and corners, both
    mappings): their values and data match the closure functions, their
    derivatives match central differences in the owned values and the data
