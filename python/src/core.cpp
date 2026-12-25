@@ -1742,6 +1742,16 @@ PYBIND11_MODULE(_core, m)
                                Quadrature{order}))};
         },
         py::arg("space"), py::arg("omega"), py::arg("kind"), py::arg("scheme"), py::arg("order") = 4);
+    m.def(
+        "natural_load",
+        [](const PySpace& s, const BoundaryRegion& r, py::object omega, const std::string& kind, const py::dict& sch,
+           int order) {
+            return PyForm{std::make_shared<Form>(natural_load(s.p, r, form_function(std::move(omega)),
+                                                              field_kind_or_components(kind), hodge_options(sch),
+                                                              Quadrature{order}))};
+        },
+        py::arg("space"), py::arg("region"), py::arg("omega"), py::arg("kind"), py::arg("scheme"),
+        py::arg("order") = 4);
     m.def("hodge_star_mass", [](const PyOp& s) {
         const auto h = std::dynamic_pointer_cast<const HodgeStar>(s.p);
         if (!h) throw py::type_error("hodge_star_mass: not a HodgeStar");

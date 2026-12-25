@@ -169,6 +169,10 @@ struct HodgeLaplacianTerms {
  * auto G = ComposedOperator::create({-(*W0)(s) + (*W0)(t.codifferential),
  *                                    (*W1)((*d)(s)) + (*W1)(t.codifferential_of_derivative)}, {s, u});
  * @endcode
+ *
+ * The natural data in these terms suit the diagonal star. With the order-4
+ * and order-6 stars, build the weak form from mass matrices and take its
+ * data from natural_load().
  * @throws TypeError as hodge_laplacian(const Expr&, const MaterialSet&, const HodgeOptions&).
  */
 [[nodiscard]] HodgeLaplacianTerms hodge_laplacian_terms(const Expr& u, const MaterialSet& materials = {},
