@@ -42,7 +42,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | Category | Now | Next | Later | New | Fix |
 |---|---|---|---|---|---|
 | [1. Code generation](#1-code-generation) | 2 | 1 | 3 | 4 | 2 |
-| [2. Performance](#2-performance) |  | 3 | 12 |  | 15 |
+| [2. Performance](#2-performance) |  | 4 | 12 |  | 16 |
 | [3. Hodge stars](#3-hodge-stars) |  | 6 | 16 | 9 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
 | [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 8 | 18 | 12 | 15 |
@@ -186,6 +186,21 @@ lowering those operators (the plan's section F.1).
   options: velocity order 6 (3 to 11 times WENO5), BVD (2.3 to 2.5) and the
   block stencils (multi-resolution 23 times in 3D, directional and sector
   14 to 15 times in 2D).
+- **Fix: transport on mapped grids without a generated kernel.** Where the
+  extrusion is not lowered ([1](#1-code-generation)), one application of
+  `LieDerivative` with WENO5 takes 9 to 14 times as long as on a box (2D,
+  64² cells, one core): vector velocities, open or closed walls, and WENO on
+  a `PolynomialGeometry`, whose smoothness indicators read a table of
+  physical measures. A flux on a periodic analytic map is lowered since pull
+  request #221 and costs what the box costs, as do densities with the
+  geometric carrier. The general kernel
+  (`InteriorKernel::apply()`) spends about half of its time setting its
+  per-face scratch to zero: `IxPlan` and `IxTerms` have room for 14 velocity
+  samples, and velocity order 2 uses one. With room for 5 it runs 2.0 to 2.3
+  times faster. Two steps, the small one first: size or clear the scratch by the samples in
+  use; lower the three cases. Done when: WENO5 costs at most twice the
+  box on every mapped grid of `kform_study cost` (GEMINA-DEC,
+  `reports/advection/code`).
 
 ### Later
 

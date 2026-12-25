@@ -1629,10 +1629,6 @@ private:
     [[nodiscard]] bool block_bound() const noexcept;
     // True if the bounds of a mixing ratio limit the face values.
     [[nodiscard]] bool limits_ratio() const noexcept;
-    // True if the derivatives in the form carry the chain rule through an epsilon scaled by the domain mean of the
-    // form (smooth weights on pencils, every output reading one epsilon: n-forms; no mixing ratio, reference state
-    // or face bound).
-    [[nodiscard]] bool epsilon_chain() const noexcept;
     // fix_right(alpha), at the vector field X when it has exterior values (the velocity stencils that read them).
     [[nodiscard]] OpPtr fix_right_at(const Form& alpha, const Form* X) const;
     InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
@@ -1664,6 +1660,10 @@ public:
     /// @cond INTERNAL
     // The structured-grid kernel (used by LieDerivative's boundary closure).
     [[nodiscard]] const std::shared_ptr<const detail::InteriorKernel>& kernel() const noexcept { return kernel_; }
+    // True if the derivatives in the form carry the chain rule through an epsilon scaled by the domain mean of the
+    // form (smooth weights on pencils, every output reading one epsilon: n-forms; no mixing ratio, reference state
+    // or face bound).
+    [[nodiscard]] bool epsilon_chain() const noexcept;
     /// @endcond
 };
 

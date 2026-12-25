@@ -236,7 +236,7 @@ public:
      * ghosted local vector (exterior_vec()). Dual cells cut by the boundary
      * (the half cells) get the integral over their part outside the domain,
      * and primal cells lying in a boundary plane get their full integral
-     * (operators that differentiate the data read them). Owned values,
+     * (LieDerivative reads the form's own values there instead). Owned values,
      * natural boundary data and ghost exchanges are not touched.
      *
      * The extrusion interior product reads exterior values as the densities

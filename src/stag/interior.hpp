@@ -36,6 +36,7 @@
 #include "declib/stag/axis_grid.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "stag/block_tables.hpp"
+#include "stag/stencil.hpp"
 
 namespace declib::ir {
 class NodeBuilder;
@@ -565,6 +566,13 @@ public:
     // that the result is linear in X too; `weights` as IxWeights.
     Mat assemble_in_form(const Form& X, const Form* alpha_ref, MatType type, bool exterior_layout = false,
                          IxWeights weights = {}, const Form* Xdir = nullptr) const;
+
+    // Matrix of beta -> i_X e(beta), where e(beta) holds on the cells outside the domain (exterior values) what the
+    // stencil S (an exterior derivative) gives from the cells of beta inside it, and zero inside: what the exterior
+    // values of d beta contribute through beta's cells in the boundary. The reconstruction is frozen at
+    // (X, alpha_ref) with its exterior values, `weights` as for assemble_in_form(). bdm is the DM of beta.
+    Mat assemble_wall_inflow(const Form& X, const Form& alpha_ref, const StencilOp& S, DM bdm, MatType type,
+                             IxWeights weights = {}) const;
 
     // A matrix (faces x cells of alpha) whose entries are the cells off the pencils that the bounds of a mixing
     // ratio read (RatioNeighbourhood::Star and Block), or null without such cells: what the derivatives in the

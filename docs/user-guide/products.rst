@@ -4296,9 +4296,28 @@ outside the domain, and :math:`X`'s as its values there:
 de Rham map is the de Rham map of :math:`d\omega`), so both Cartan terms get
 inflow data. That needs one ghost layer more than the scheme reads: a
 ``stencil_width`` of ``scheme->stencil_width() + 1``. Applying the Lie
-derivative is then affine in the form; the linear operators
-(``lie_derivative``, ``fix_left``, the Jacobian) are its linear part and
-ignore the form's exterior values.
+derivative is then affine in the form for schemes linear in it, and the
+Jacobian is its linear part. ``lie_derivative`` and ``fix_left`` ignore the
+form's exterior values.
+
+A primal-hosted :math:`k`-form, :math:`k < n`, has cells in the boundary
+itself, such as the wall vertices of a 0-form. They are degrees of freedom,
+so :math:`d\alpha` on the first cells outside reads the form's own values
+there, and the data only beyond the boundary: with upwind in 1D the vertex on
+an inflow wall obeys :math:`\dot f_0 = -u\,(f_0 - g(-h))/h`. Wall values that
+differ from the data are carried away, so a form that starts from another
+state takes the data after a few cells' crossing time. The Jacobian holds this
+dependence, which the linear operator ``lie_derivative`` (no data) leaves
+out.
+
+The cells next to an inflow wall follow the data at the times they are set.
+In a Runge-Kutta method, moving data set at the stage times
+:math:`t + c_i \Delta t` lower the order in time to two at a fixed Courant
+number (measured with SSPRK3, for 0-forms on both complexes and for
+primal-hosted 1-forms). Data that follow the stages of the method keep its
+order: for SSPRK3 :math:`g`, :math:`g + \Delta t\, g'` and
+:math:`g + \tfrac{\Delta t}{2} g' + \tfrac{\Delta t^2}{4} g''` at the start of
+the step.
 
 Forms hosted on the dual complex (straight forms with
 ``twisted_on_primal``, twisted forms with ``straight_on_primal``) have
