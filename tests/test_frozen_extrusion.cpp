@@ -1138,15 +1138,17 @@ void check_limited(const Setup& S, const InteriorProduct& ip, const Form* rho, c
 
 } // namespace
 
-TEST(FrozenExtrusion, MixingRatios)
+// The grids of dimension n (one test each: the second derivatives in 3D compile for a long time).
+static void check_mixing_ratios(int n)
 {
     // A mixing ratio on pencils with the sign switch: the node E(s, omega; w, beta; rho) with the carrier as
     // input 4, its derivatives of the active branch in every input and every second derivative, for the value
     // and both transposes, with and without the carrier's face bound, at velocity orders 2 and 4; the interior
     // product's Jacobians and second derivatives through the node; and with_carrier() as a graph.
-    for (const auto& S : setups())
+    for (const auto& S : setups(n))
         for (int vo : {2, 4})
             for (FaceBound bound : {FaceBound::None, FaceBound::Positive}) {
+                if (S.M->dimension() != n) continue;
                 // No mixing ratio on cut cells. In 3D (slow) velocity order 4 on two grids.
                 if (S.where.find("bounded") != std::string::npos && S.V->cells().complex != Complex::Primal) continue;
                 if (S.M->dimension() == 3 && (vo != 4 || S.where == "3D periodic twisted_on_primal")) continue;
@@ -1211,6 +1213,10 @@ TEST(FrozenExtrusion, MixingRatios)
                 EXPECT_LT(check_adjoint(*G, gx, gv, gw, Linearization::Piecewise), 1e-12);
             }
 }
+
+TEST(FrozenExtrusion, MixingRatios1D) { check_mixing_ratios(1); }
+TEST(FrozenExtrusion, MixingRatios2D) { check_mixing_ratios(2); }
+TEST(FrozenExtrusion, MixingRatios3D) { check_mixing_ratios(3); }
 
 TEST(FrozenExtrusion, BlockLimiters)
 {
