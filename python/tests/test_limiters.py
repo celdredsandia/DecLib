@@ -174,3 +174,39 @@ def test_limited_flux_refusals():
         dl.LimitedFlux(V, bounds=dl.RatioBounds.GLOBAL)
     with pytest.raises(TypeError, match="stencil width"):
         dl.LimitedFlux(V, bounds=dl.RatioBounds.RELAXED)
+
+
+def test_a_tracer_is_limited_with_its_mass_flux():
+    V = manifold(periodic=True).space(2, dl.Orientation.TWISTED)
+    limited, d = dl.LimitedFlux(V), dl.ExteriorDerivative(V.manifold.space(1, dl.Orientation.TWISTED))
+    volume = V.from_function(lambda *x: 1.0)
+    G = random(limited.fluxes, 11, -1, 1)
+    sigma = random(V, 12, 1, 2)
+    up = product(dl.FaceValue(V)(sigma, G), G)
+    high = product(random(limited.fluxes, 13, 0, 3), G)
+    lo, hi = (dl.NeighbourExtremum(V, w)(sigma) for w in dl.Extremum)
+    for mass in (None, product(volume, random(V, 14, 0.5, 1.5))):
+        mu = volume if mass is None else mass
+        out = dl.FluxLimiter(V).outflow(G)
+        out.vec.pointwiseDivide(out.vec, mu.vec)
+        dt = 0.95 / out.vec.max()[1]
+        q = product(sigma, mu)
+
+        def ratio(flux):
+            after = minus(q, d(flux) * dt)
+            after.vec.pointwiseDivide(after.vec, minus(mu, d(G) * dt).vec)
+            return after
+
+        flux = limited(q, up, high, dt, carrier_flux=G, carrier=mass)
+        assert minus(ratio(flux), lo).vec.min()[1] > -1e-12
+        assert minus(hi, ratio(flux)).vec.min()[1] > -1e-12
+        assert min(minus(ratio(high), lo).vec.min()[1], minus(hi, ratio(high)).vec.min()[1]) < -1e-2
+        # The same in a graph, with every form an expression.
+        P = dl.Expr.parameter
+        a = dl.Expr.argument(V, "q")
+        moving = {"carrier_flux": P(G)} | ({} if mass is None else {"carrier": P(mass)})
+        for method, y in ((limited, flux), (limited.blend, limited.blend(q, up, high, dt, G, mass))):
+            node = dl.ComposedOperator(method(a, P(up), P(high), dt, **moving), [a], evaluation="pernode")
+            assert minus(node(q), y).norm("max") < 1e-14
+    with pytest.raises(TypeError, match="its flux"):
+        limited(q, up, high, dt, carrier=mu)

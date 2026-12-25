@@ -594,3 +594,310 @@ TEST(LimitedFlux, Refusals)
                             FieldKind::NMinusOneForm);
     EXPECT_THROW(lb->apply(lb->densities()->zeros(), low, lb->fluxes()->zeros(), 1, out), TypeError);
 }
+
+namespace {
+
+// A step of a tracer: ratios sigma of the tracer to a carrier mu with the flux G (any divergence), the donor-cell flux
+// sigma_up G and a wild one, with the time step at which the most emptied cell loses the fraction `courant` of mu.
+struct CarriedCase {
+    Form mu, sigma, alpha, G, low, high;
+    Real dt = 0;
+};
+
+CarriedCase make_carried(const SpacePtr& V, Form mu, Form sigma, Real courant, Real wild)
+{
+    const auto lim = FluxLimiter::create(V);
+    Form G = test::random_form(lim->fluxes());
+    Form out = V->zeros(), up = lim->fluxes()->zeros();
+    lim->outflow(G, out);
+    const Real dt = courant / maximum(valuewise::divide(out, mu));
+    FaceValue::create(V)->apply({&sigma, &G}, up);
+    Form face = up.copy();
+    face.axpy(wild, test::random_form(lim->fluxes()));
+    Form alpha = valuewise::multiply(sigma, mu), low = valuewise::multiply(up, G), high = valuewise::multiply(face, G);
+    return {std::move(mu), std::move(sigma), std::move(alpha), std::move(G), std::move(low), std::move(high), dt};
+}
+
+Form volumes(const SpacePtr& V)
+{
+    return V->from_function([](std::span<const Real>, std::span<Scalar> v) { v[0] = 1; }, FieldKind::Components);
+}
+
+// x - dt d flux
+Form moved(const Form& x, const Form& flux, Real dt)
+{
+    Form y = x.copy();
+    y.axpy(-dt, (*ExteriorDerivative::create(flux.space_ptr()))(flux));
+    return y;
+}
+
+} // namespace
+
+TEST(LimitedFlux, TracersStayInTheRangeOfTheirRatios)
+{
+    // The ratio to a carrier that a flux of any divergence moves in the same step: a mass, or the volume, which
+    // the flow compresses and expands.
+    for (int n : {1, 2, 3})
+        for (bool periodic : {true, false})
+            for (const GridMapping& m : mappings) {
+                const auto M = test::make_manifold(n, cells(n), periodic, m, 1, PETSC_COMM_WORLD, 2);
+                const auto V = M->space(n, Orientation::Twisted);
+                for (bool mass : {false, true})
+                    for (const Rule& r : rules()) {
+                        SCOPED_TRACE(label(n, periodic, m) + ", " + r.name + (mass ? ", mass" : ", volume"));
+                        Form mu = volumes(V);
+                        if (mass) mu = valuewise::multiply(mu, shifted(test::random_form(V), 1, 0.8));
+                        const CarriedCase s = make_carried(V, std::move(mu), shifted(test::random_form(V), 1, 0.45), 0.99, 2);
+                        const auto lim = LimitedFlux::create(V, r.o);
+                        const Form* carrier = mass ? &s.mu : nullptr;
+                        Form flux = lim->fluxes()->zeros(), theta = lim->fluxes()->zeros();
+                        lim->apply(s.alpha, s.low, s.high, s.dt, s.G, carrier, flux);
+                        lim->blend(s.alpha, s.low, s.high, s.dt, s.G, carrier, theta);
+                        EXPECT_GE(minimum(theta), 0);
+                        EXPECT_LE(maximum(theta), 1);
+                        EXPECT_GT(maximum(theta), 0.1);
+                        EXPECT_LT(minimum(theta), 0.9);
+                        const Form after = moved(s.mu, s.G, s.dt);
+                        ASSERT_GT(minimum(after), 0);
+                        const auto ratio = [&](const Form& f) { return valuewise::divide(moved(s.alpha, f, s.dt), after); };
+                        const Form got = ratio(flux), wild = ratio(s.high);
+                        const Real tol = 1e-12;
+                        EXPECT_GE(minimum(got), r.o.lower - tol);
+                        EXPECT_LE(maximum(got), r.o.upper + tol);
+                        if (r.o.bounds == RatioBounds::Global) continue;
+                        Form lower = range_of(s.sigma, r.o.neighbourhood, true), upper = range_of(s.sigma, r.o.neighbourhood, false);
+                        EXPECT_LT(std::min(minimum(minus(wild, lower)), minimum(minus(upper, wild))), -1e-2);
+                        if (r.o.low_order_range) {
+                            // The low-order step keeps the range of the star: its neighbours' values add the next cells.
+                            const Form low = ratio(s.low);
+                            EXPECT_GE(minimum(minus(low, lower)), -tol);
+                            EXPECT_GE(minimum(minus(upper, low)), -tol);
+                            lower = valuewise::min(lower, range_of(low, r.o.neighbourhood, true));
+                            upper = valuewise::max(upper, range_of(low, r.o.neighbourhood, false));
+                        }
+                        if (r.o.bounds != RatioBounds::Local) {
+                            lower = shifted(lower, -0.5 * 4 * 0.45, 1);
+                            upper = shifted(upper, 0.5 * 4 * 0.45, 1);
+                        }
+                        EXPECT_GE(minimum(minus(got, lower)), -tol);
+                        EXPECT_GE(minimum(minus(upper, got)), -tol);
+                        if (periodic) {
+                            EXPECT_NEAR(total(moved(s.alpha, flux, s.dt)), total(s.alpha), 1e-12);
+                        }
+                    }
+            }
+}
+
+TEST(LimitedFlux, UniformRatiosStayUniformInAnyFlow)
+{
+    for (int n : {1, 2, 3})
+        for (bool mass : {false, true}) {
+            const auto M = test::make_manifold(n, cells(n), false, mappings[1], 1, PETSC_COMM_WORLD, 2);
+            const auto V = M->space(n, Orientation::Twisted);
+            Form mu = volumes(V), sigma = V->zeros();
+            if (mass) mu = valuewise::multiply(mu, shifted(test::random_form(V), 1, 0.8));
+            sigma.fill(1.25);
+            const CarriedCase s = make_carried(V, std::move(mu), std::move(sigma), 0.9, 2);
+            const auto lim = LimitedFlux::create(V);
+            Form flux = lim->fluxes()->zeros();
+            lim->apply(s.alpha, s.low, s.high, s.dt, s.G, mass ? &s.mu : nullptr, flux);
+            EXPECT_LT(test::diff_max(valuewise::divide(moved(s.alpha, flux, s.dt), moved(s.mu, s.G, s.dt)), s.sigma), 1e-12);
+        }
+}
+
+TEST(LimitedFlux, AFlowWithoutDivergenceNeedsNoCarrier)
+{
+    // The volume moved by a flux without divergence is the volume: the same factors as without a carrier.
+    for (int n : {1, 2, 3}) {
+        const auto M = test::make_manifold(n, cells(n), true, mappings[0], 1, PETSC_COMM_WORLD, 2);
+        const auto V = M->space(n, Orientation::Twisted);
+        const Case s = make_case(V, shifted(test::random_form(V), 1, 0.45), 0.8, 1);
+        for (const Rule& r : rules()) {
+            SCOPED_TRACE(std::to_string(n) + "D " + r.name);
+            const auto lim = LimitedFlux::create(V, r.o);
+            Form plain = lim->fluxes()->zeros(), volume = lim->fluxes()->zeros(), mass = lim->fluxes()->zeros();
+            lim->blend(s.alpha, s.low, s.high, s.dt, plain);
+            lim->blend(s.alpha, s.low, s.high, s.dt, s.F, nullptr, volume);
+            lim->blend(s.alpha, s.low, s.high, s.dt, s.F, &s.volume, mass);
+            EXPECT_LT(test::diff_max(plain, volume), 1e-10);
+            EXPECT_LT(test::diff_max(volume, mass), 1e-14);
+        }
+    }
+}
+
+TEST(LimitedFlux, CellsWithoutACarrierBoundNothing)
+{
+    // Empty cells: no ratio of theirs enters a bound, nothing turns into NaN, and what flows in keeps the range of the
+    // cells it comes from.
+    for (int n : {1, 2})
+        for (const GridMapping& m : mappings) {
+            const auto M = test::make_manifold(n, cells(n), true, m, 1, PETSC_COMM_WORLD, 2);
+            const auto V = M->space(n, Orientation::Twisted);
+            const Form where = V->from_function([](std::span<const Real> x, std::span<Scalar> v) { v[0] = x[0] < 0.4 ? 0 : 1; },
+                                                FieldKind::Components);
+            const Form full = shifted(test::random_form(V), 1, 0.5);
+            const Form mu = valuewise::multiply(where, full), sigma = shifted(test::random_form(V), 2, 0.45);
+            const Form alpha = valuewise::multiply(sigma, mu);
+            const auto limiter = FluxLimiter::create(V);
+            // A mass flux that takes at most 0.9 of what each cell holds: none out of the empty ones.
+            Form G = test::random_form(limiter->fluxes()), cap = limiter->fluxes()->zeros(), up = limiter->fluxes()->zeros();
+            G.scale(mu.norm_max());
+            cap.fill(1);
+            const Form zero = V->zeros();
+            limiter->factors(shifted(mu, 0, 0.9), &zero, nullptr, G, cap);
+            G = valuewise::multiply(cap, G);
+            FaceValue::create(V)->apply({&sigma, &G}, up);
+            Form face = up.copy();
+            face.axpy(2, test::random_form(limiter->fluxes()));
+            const Form low = valuewise::multiply(up, G), high = valuewise::multiply(face, G);
+            const Form after = moved(mu, G, 1);
+            ASSERT_GE(minimum(after), -1e-14);
+            for (const Rule& r : rules()) {
+                if (r.o.bounds != RatioBounds::Local || r.o.low_order_range) continue;
+                SCOPED_TRACE(label(n, true, m) + ", " + r.name);
+                const auto lim = LimitedFlux::create(V, r.o);
+                Form flux = lim->fluxes()->zeros();
+                lim->apply(alpha, low, high, 1, G, &mu, flux);
+                ASSERT_TRUE(std::isfinite(flux.norm_max()));
+                const Form got = moved(alpha, flux, 1);
+                EXPECT_GE(minimum(minus(got, shifted(after, 0, minimum(sigma)))), -1e-13);
+                EXPECT_GE(minimum(minus(shifted(after, 0, maximum(sigma)), got)), -1e-13);
+                EXPECT_GT(test::diff_max(flux, low), 1e-3);
+            }
+        }
+}
+
+TEST(LimitedFlux, TracersFollowALimitedMassFlux)
+{
+    // Mass and tracer in one graph, SSP Runge-Kutta steps in a flow that compresses: the mass moves by its own limited
+    // flux G; the tracer by a flux limited against that mass and G, so its mixing ratio stays in [1, 2], also where
+    // the mass nearly vanishes. With the WENO ratio alone it does not.
+    const auto M = test::make_manifold(2, 24, true, mappings[1], 1, PETSC_COMM_WORLD, 4);
+    const auto V = M->space(2, Orientation::Twisted), W = M->space(1, Orientation::Twisted);
+    const Form X = W->from_function([](std::span<const Real> x, std::span<Scalar> v) {
+        v[0] = 1 + 0.5 * std::sin(2 * test::pi * x[0]);
+        v[1] = 0.6 * std::cos(2 * test::pi * x[1]) + 0.3;
+    }, FieldKind::NMinusOneForm);
+    const auto patch = [&](Real inside, Real outside, Real cx) {
+        return V->from_function([=](std::span<const Real> x, std::span<Scalar> v) {
+            v[0] = std::abs(x[0] - cx) < 0.2 && std::abs(x[1] - 0.5) < 0.3 ? inside : outside;
+        }, FieldKind::Components);
+    };
+    const Form volume = volumes(V), h0 = patch(1, 1e-6, 0.5);
+    const Form q0 = valuewise::multiply(valuewise::divide(patch(2, 1, 0.6), volume), h0);
+    const auto face = FaceValue::create(V);
+    FaceValueOptions o;
+    o.reconstruction = FaceReconstruction::Weno;
+    const auto weno = FaceValue::create(V, o);
+    const auto d = ExteriorDerivative::create(W);
+    Form out = V->zeros();
+    FluxLimiter::create(V)->outflow(X, out);
+    const Real dt = 0.8 / maximum(valuewise::divide(out, volume));
+    const Expr h = Expr::argument(V, "h"), q = Expr::argument(V, "q"), U = Expr::parameter(X), vol = Expr::parameter(volume);
+    const auto flux_of = [&](const std::shared_ptr<const StencilOperator>& f, const Expr& ratio, const Expr& carrier) {
+        return valuewise::multiply((*f)({ratio, carrier}), carrier);
+    };
+    // The mass: positive, and then no cell gives more than 0.9 of what it holds before the step, whatever
+    // flows in, so no cell runs empty.
+    LimitedFluxOptions positive;
+    positive.bounds = RatioBounds::Global;
+    positive.lower = 0;
+    const Expr height = valuewise::divide(h, vol);
+    const Expr bounded = (*LimitedFlux::create(V, positive))(h, flux_of(face, height, U), flux_of(weno, height, U), dt);
+    const Expr G = valuewise::multiply(FluxLimiter::create(V)->factors(0.9 * h, 0.0 * h, {}, dt * bounded), bounded);
+    const Expr sigma = valuewise::divide(q, h);
+    const Expr low = flux_of(face, sigma, G), high = flux_of(weno, sigma, G);
+    const auto euler = [&](const Expr& Q) {
+        return ComposedOperator::create({h - dt * (*d)(G), q - dt * (*d)(Q)}, {h, q}, "mass and tracer");
+    };
+    const auto lim = LimitedFlux::create(V);
+    const auto run = [&](const ComposedPtr& E, Real& least, Real& most) {
+        least = most = 1;
+        MultiForm y(E->domains());
+        y[0] = h0.copy();
+        y[1] = q0.copy();
+        for (int k = 0; k < 25; ++k) {
+            const auto stage = [&](const MultiForm& x) {
+                MultiForm z(E->ranges());
+                E->apply(x, z);
+                return z;
+            };
+            MultiForm y1 = stage(y), y2 = stage(y1);
+            y2.scale(0.25);
+            y2.axpy(0.75, y);
+            MultiForm y3 = stage(y2);
+            y3.scale(2.0 / 3);
+            y3.axpy(1.0 / 3, y);
+            y = std::move(y3);
+            ASSERT_GT(minimum(y[0]), 0) << k;
+            ASSERT_TRUE(std::isfinite(y[1].norm2())) << k;
+            const Form c = valuewise::divide(y[1], y[0]);
+            least = std::min(least, minimum(c));
+            most = std::max(most, maximum(c));
+        }
+        EXPECT_NEAR(total(y[1]), total(q0), 1e-12);
+    };
+    Real least = 0, most = 0;
+    run(euler((*lim)(q, low, high, dt, {G, h})), least, most);
+    EXPECT_GE(least, 1 - 1e-9);
+    EXPECT_LE(most, 2 + 1e-9);
+    run(euler(high), least, most);
+    EXPECT_GT(std::max(1 - least, most - 2), 1e-2);
+}
+
+TEST(LimitedFlux, DerivativesInTheCarrier)
+{
+    // As DerivativesInEveryInput, in the carrier and its flux as well.
+    for (int n : {1, 2})
+        for (bool periodic : {true, false})
+            for (const GridMapping& m : mappings) {
+                const auto M = test::make_manifold(n, cells(n), periodic, m, 1, PETSC_COMM_WORLD, 2);
+                const auto V = M->space(n, Orientation::Twisted);
+                for (const FluxCarrierKind kind : {FluxCarrierKind::Volume, FluxCarrierKind::Density})
+                    for (const Rule& r : rules()) {
+                        const bool mass = kind == FluxCarrierKind::Density;
+                        SCOPED_TRACE(label(n, periodic, m) + ", " + r.name + (mass ? ", mass" : ", volume"));
+                        Form mu = volumes(V);
+                        if (mass) mu = valuewise::multiply(mu, shifted(test::random_form(V), 1, 0.6));
+                        const CarriedCase s = make_carried(V, std::move(mu), shifted(test::random_form(V), 1, 0.45), 0.7, 1);
+                        const auto lim = LimitedFlux::create(V, r.o);
+                        const ComposedPtr& G = lim->flux_operator(kind);
+                        MultiForm x(G->domains());
+                        const Form* values[] = {&s.alpha, &s.low, &s.high, nullptr, &s.G, &s.mu};
+                        for (std::size_t i = 0; i < x.size(); ++i)
+                            x[i] = i == 3 ? lim->steps()->form(std::vector<Scalar>{s.dt}) : values[i]->copy();
+                        x[1].axpy(0.01 * x[1].norm_max(), test::random_form(x[1].space_ptr()));
+                        const MultiForm v = direction(x), u = direction(x);
+                        MultiForm w(G->ranges());
+                        w[0] = test::random_form(G->range(0));
+                        test::detail::expect_quadratic(taylor(*G, x, v, 1e-5), 1e-12, "Taylor");
+                        EXPECT_LT(check_adjoint(*G, x, v, w, Linearization::Piecewise), 1e-12);
+                        // Local bounds limit something here, so the carrier and its flux move the result.
+                        for (std::size_t i = 4; r.o.bounds != RatioBounds::Global && i < x.size(); ++i) {
+                            MultiForm e(x.space_ptr()), y(G->ranges());
+                            e[i] = v[i].copy();
+                            G->jacobian(x, Linearization::Piecewise)->apply(e, y);
+                            EXPECT_GT(y.norm_max(), 1e-4) << "input " << i;
+                        }
+                        const auto second = check_second_derivative(*G, x, v, u, w, 1e-5, 6, Linearization::Piecewise);
+                        test::detail::expect_quadratic(second.remainders, 1e-10, "second derivative");
+                        EXPECT_LT(second.symmetry, 1e-11);
+                    }
+            }
+}
+
+TEST(LimitedFlux, CarrierRefusals)
+{
+    const auto M = test::make_manifold(2, 12, true);
+    const auto V = M->space(2, Orientation::Twisted);
+    const auto lim = LimitedFlux::create(V);
+    const auto W = lim->fluxes();
+    const Expr a = Expr::argument(V, "a"), F = Expr::argument(W, "F");
+    EXPECT_THROW((void)(*lim)(a, F, F, 1.0, FluxCarrier{Expr(), a}), TypeError);
+    EXPECT_THROW((void)(*lim)(a, F, F, 1.0, FluxCarrier{a, Expr()}), TypeError);
+    EXPECT_THROW((void)(*lim)(a, F, F, 1.0, FluxCarrier{F, F}), TypeError);
+    const Form alpha = V->zeros(), flux = W->zeros();
+    Form y = W->zeros();
+    EXPECT_THROW(lim->apply(alpha, flux, flux, 1, alpha, nullptr, y), TypeError);
+    EXPECT_THROW(lim->apply(alpha, flux, flux, 1, flux, &flux, y), TypeError);
+}

@@ -265,30 +265,45 @@ void FluxLimiter::outflow(const Form& F, Form& out) const
 
 namespace {
 
-// (alpha[, alpha_L]) -> m |c| or M |c|: the local bound of a cell on one side, as a density. Coefficients: the cells'
-// measures and their inverses, zero where there is no cell.
+// The local bound of a cell on one side, as a density: m |c| or M |c| from (alpha[, alpha_L]) with the cells' measures
+// and their inverses as coefficients, zero where there is no cell; or, `carried`, m mu_1 or M mu_1 from
+// (alpha, mu_0, mu_1[, alpha_L]) with the carrier mu before and after the step. A cell without a positive carrier has
+// no ratio and bounds nothing; a cell that finds no ratio at all gets the bound 0.
 std::shared_ptr<const StencilOperator> local_bound(const Cells& c, const SpacePtr& density,
                                                    const std::shared_ptr<const Form>& volume, Extremum side,
-                                                   const LimitedFluxOptions& o)
+                                                   const LimitedFluxOptions& o, bool carried)
 {
-    const auto definition = [c, side, o](Stencil& s) {
+    const auto definition = [c, side, o, carried](Stencil& s) {
         const bool low = side == Extremum::Minimum;
-        const auto inverse = [&](const std::array<int, 3>& at) { return s.coefficient(1, c.cell(), at); };
-        const auto value = [&](int k, const std::array<int, 3>& at) { return s.read(k, c.cell(), at) * inverse(at); };
-        const auto beyond = [&](const std::array<int, 3>& at) { return -inverse(at); }; // >= 0 where there is no cell
+        // The ratios before the step (k = 0) and of the low-order update (k = 1).
+        const auto missing = [&](int k, const std::array<int, 3>& at) { // >= 0 where there is none
+            return -(carried ? s.read(1 + k, c.cell(), at) : s.coefficient(1, c.cell(), at));
+        };
+        const auto value = [&](int k, const std::array<int, 3>& at) {
+            if (!carried) return s.read(k, c.cell(), at) * s.coefficient(1, c.cell(), at);
+            const StencilValue mu = s.read(1 + k, c.cell(), at);
+            return s.read(k == 0 ? 0 : 3, c.cell(), at) / sm::select(-mu, s.constant(1), mu);
+        };
+        const auto wider_of = [&](const StencilValue& a, const StencilValue& b) { return low ? sm::min(a, b) : sm::max(a, b); };
         const std::array<int, 3> here{0, 0, 0};
         const StencilValue own = value(0, here);
-        StencilValue bound = own;
-        const auto cover = [&](const StencilValue& v) { bound = low ? sm::min(bound, v) : sm::max(bound, v); };
+        StencilValue bound = own, none = missing(0, here); // none >= 0 as long as no ratio was found
+        const auto cover = [&](int k, const std::array<int, 3>& at) {
+            const StencilValue v = value(k, at), gone = missing(k, at);
+            if (!carried) {
+                bound = k == 1 && at == here ? wider_of(bound, v) : wider_of(bound, sm::select(gone, own, v));
+                return;
+            }
+            bound = sm::select(gone, bound, sm::select(none, v, wider_of(bound, v)));
+            none = sm::min(none, gone);
+        };
         std::array<int, 3> at{0, 0, 0};
         for (at[2] = c.n > 2 ? -1 : 0; at[2] <= (c.n > 2 ? 1 : 0); ++at[2])
             for (at[1] = c.n > 1 ? -1 : 0; at[1] <= (c.n > 1 ? 1 : 0); ++at[1])
                 for (at[0] = -1; at[0] <= 1; ++at[0]) {
                     const int distance = std::abs(at[0]) + std::abs(at[1]) + std::abs(at[2]);
                     if (o.neighbourhood == RatioNeighbourhood::Star && distance > 1) continue;
-                    for (int k = 0; k < s.num_inputs(); ++k)
-                        if (distance > 0) cover(sm::select(beyond(at), own, value(k, at)));
-                        else if (k > 0) cover(value(k, at));
+                    for (int k = distance > 0 ? 0 : 1; k < (o.low_order_range ? 2 : 1); ++k) cover(k, at);
                 }
         if (o.bounds == RatioBounds::Relaxed || o.bounds == RatioBounds::SmoothExtrema) {
             const StencilValue zero = s.constant(0);
@@ -300,7 +315,7 @@ std::shared_ptr<const StencilOperator> local_bound(const Cells& c, const SpacePt
                 // `inside` where the cells at the places first to last (0 to 4) exist, else zero.
                 const auto where = [&](int first, int last, StencilValue inside) {
                     for (int k = first; k <= last; ++k)
-                        if (k != 2) inside = sm::select(beyond(Cells::along(b, k - 2)), zero, inside);
+                        if (k != 2 || carried) inside = sm::select(missing(0, Cells::along(b, k - 2)), zero, inside);
                     return inside;
                 };
                 StencilValue w;
@@ -325,11 +340,15 @@ std::shared_ptr<const StencilOperator> local_bound(const Cells& c, const SpacePt
         }
         if (low && std::isfinite(o.lower)) bound = sm::max(bound, s.constant(o.lower));
         if (!low && std::isfinite(o.upper)) bound = sm::min(bound, s.constant(o.upper));
-        s.assign(c.cell(), bound * s.coefficient(0, c.cell()));
+        if (carried) bound = sm::select(none, s.constant(0), bound) * s.read(2, c.cell());
+        else bound = bound * s.coefficient(0, c.cell());
+        s.assign(c.cell(), bound);
     };
-    return StencilOperator::create(std::vector<SpacePtr>(o.low_order_range ? 2 : 1, density), density, definition,
-                                   side == Extremum::Minimum ? "lower-bound" : "upper-bound",
-                                   {volume, std::make_shared<Form>(valuewise::divide(1, *volume))});
+    std::vector<std::shared_ptr<const Form>> coefficients;
+    if (!carried) coefficients = {volume, std::make_shared<Form>(valuewise::divide(1, *volume))};
+    return StencilOperator::create(std::vector<SpacePtr>((carried ? 3 : 1) + (o.low_order_range ? 1 : 0), density), density,
+                                   definition, side == Extremum::Minimum ? "lower-bound" : "upper-bound",
+                                   std::move(coefficients));
 }
 
 } // namespace
@@ -358,15 +377,24 @@ LimitedFlux::LimitedFlux(const SpacePtr& density, const LimitedFluxOptions& opti
                 throw TypeError(who + ": bounds that second differences widen need a topology stencil width of at least 2, got " +
                                 std::to_string(width));
         }
-        lower_ = local_bound(c, density, volume_, Extremum::Minimum, options_);
-        upper_ = local_bound(c, density, volume_, Extremum::Maximum, options_);
+        for (bool carried : {false, true}) {
+            lower_[carried] = local_bound(c, density, volume_, Extremum::Minimum, options_, carried);
+            upper_[carried] = local_bound(c, density, volume_, Extremum::Maximum, options_, carried);
+        }
     }
     steps_ = GlobalSpace::create(density->manifold_ptr(), 1);
     d_ = ExteriorDerivative::create(fluxes());
-    const Expr a = Expr::argument(densities(), "alpha"), L = Expr::argument(fluxes(), "low"),
-               H = Expr::argument(fluxes(), "high"), dt = Expr::argument(steps_, "dt");
-    flux_ = ComposedOperator::create((*this)(a, L, H, dt), {a, L, H, dt}, "limited-flux", evaluation);
-    blend_ = ComposedOperator::create(blend(a, L, H, dt), {a, L, H, dt}, "limited-flux-blend", evaluation);
+    for (const FluxCarrierKind kind : {FluxCarrierKind::None, FluxCarrierKind::Volume, FluxCarrierKind::Density}) {
+        const Expr a = Expr::argument(densities(), "alpha"), L = Expr::argument(fluxes(), "low"),
+                   H = Expr::argument(fluxes(), "high"), dt = Expr::argument(steps_, "dt");
+        std::vector<Expr> arguments{a, L, H, dt};
+        FluxCarrier carrier;
+        if (kind != FluxCarrierKind::None) arguments.push_back(carrier.flux = Expr::argument(fluxes(), "carrier_flux"));
+        if (kind == FluxCarrierKind::Density) arguments.push_back(carrier.density = Expr::argument(densities(), "carrier"));
+        const auto k = static_cast<std::size_t>(kind);
+        flux_[k] = ComposedOperator::create((*this)(a, L, H, dt, carrier), arguments, "limited-flux", evaluation);
+        blend_[k] = ComposedOperator::create(blend(a, L, H, dt, carrier), arguments, "limited-flux-blend", evaluation);
+    }
 }
 
 LimitedFlux::~LimitedFlux() = default;
@@ -377,62 +405,99 @@ std::shared_ptr<const LimitedFlux> LimitedFlux::create(const SpacePtr& density, 
     return std::shared_ptr<const LimitedFlux>(new LimitedFlux(density, options, evaluation));
 }
 
-Expr LimitedFlux::bound(Extremum side, const Expr& alpha, const Expr& low_order) const
-{
-    const bool low = side == Extremum::Minimum;
-    if (const auto& op = low ? lower_ : upper_)
-        return options_.low_order_range ? (*op)({alpha, low_order}) : (*op)({alpha});
-    const Real value = low ? options_.lower : options_.upper;
-    if (!std::isfinite(value)) return {};
-    return value * Expr::parameter(volume_, "volume");
-}
-
-Expr LimitedFlux::blend(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt) const
+Expr LimitedFlux::blend(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt,
+                        const FluxCarrier& carrier) const
 {
     require(*alpha.space(), densities(), "the density");
     require(*low.space(), fluxes(), "the low-order flux");
     require(*high.space(), fluxes(), "the high-order flux");
+    if (carrier.density && !carrier.flux) throw TypeError("LimitedFlux: the density of a carrier needs its flux");
+    const bool carried = static_cast<bool>(carrier.flux);
+    Expr before = Expr::parameter(volume_, "volume");
+    if (carrier.density) {
+        require(*carrier.density.space(), densities(), "the carrier");
+        before = carrier.density;
+    }
+    Expr after = before;
+    if (carried) {
+        require(*carrier.flux.space(), fluxes(), "the carrier's flux");
+        after = before - dt * (*d_)(carrier.flux);
+    }
     const Expr state = alpha - dt * (*d_)(low);
-    return limiter_->factors(state, bound(Extremum::Minimum, alpha, state), bound(Extremum::Maximum, alpha, state),
-                             dt * (high - low))
-        .frozen();
+    // The bound of one side as a density, empty for none.
+    const auto bound = [&](const std::array<std::shared_ptr<const StencilOperator>, 2>& local, Real global) -> Expr {
+        if (const auto& op = local[carried]) {
+            std::vector<Expr> inputs{alpha};
+            if (carried) inputs.insert(inputs.end(), {before, after});
+            if (options_.low_order_range) inputs.push_back(state);
+            return (*op)(inputs);
+        }
+        return std::isfinite(global) ? global * after : Expr();
+    };
+    return limiter_->factors(state, bound(lower_, options_.lower), bound(upper_, options_.upper), dt * (high - low)).frozen();
 }
 
-Expr LimitedFlux::blend(const Expr& alpha, const Expr& low, const Expr& high, const Expr& dt) const
+Expr LimitedFlux::blend(const Expr& alpha, const Expr& low, const Expr& high, const Expr& dt, const FluxCarrier& carrier) const
 {
-    return blend(alpha, low, high, component(dt, 0));
+    return blend(alpha, low, high, component(dt, 0), carrier);
 }
 
-Expr LimitedFlux::operator()(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt) const
+Expr LimitedFlux::operator()(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt,
+                             const FluxCarrier& carrier) const
 {
-    return low + valuewise::multiply(blend(alpha, low, high, dt), high - low);
+    return low + valuewise::multiply(blend(alpha, low, high, dt, carrier), high - low);
 }
 
-Expr LimitedFlux::operator()(const Expr& alpha, const Expr& low, const Expr& high, const Expr& dt) const
+Expr LimitedFlux::operator()(const Expr& alpha, const Expr& low, const Expr& high, const Expr& dt,
+                             const FluxCarrier& carrier) const
 {
-    return (*this)(alpha, low, high, component(dt, 0));
+    return (*this)(alpha, low, high, component(dt, 0), carrier);
 }
 
-void LimitedFlux::run(const ComposedOperator& op, const Form& alpha, const Form& low, const Form& high, Real dt, Form& y) const
+void LimitedFlux::run(const std::array<ComposedPtr, 3>& ops, const Form& alpha, const Form& low, const Form& high, Real dt,
+                      const Form* carrier_flux, const Form* carrier, Form& y) const
 {
     require(alpha, densities(), "the density");
     require(low, fluxes(), "the low-order flux");
     require(high, fluxes(), "the high-order flux");
     require(y, fluxes(), "the result");
-    if (alpha.has_data() || low.has_data() || high.has_data())
-        throw TypeError("LimitedFlux: natural boundary data and exterior values do not enter the limited flux; pass forms without them");
     const Form step = steps_->form(std::vector<Scalar>{dt});
-    op.apply({&alpha, &low, &high, &step}, {&y});
+    std::vector<const Form*> x{&alpha, &low, &high, &step};
+    if (carrier_flux) {
+        require(*carrier_flux, fluxes(), "the carrier's flux");
+        x.push_back(carrier_flux);
+    }
+    if (carrier) {
+        require(*carrier, densities(), "the carrier");
+        x.push_back(carrier);
+    }
+    for (const Form* f : x)
+        if (f->has_data())
+            throw TypeError("LimitedFlux: natural boundary data and exterior values do not enter the limited flux; pass "
+                            "forms without them");
+    ops[x.size() - 4]->apply(x, y);
 }
 
 void LimitedFlux::apply(const Form& alpha, const Form& low, const Form& high, Real dt, Form& flux) const
 {
-    run(*flux_, alpha, low, high, dt, flux);
+    run(flux_, alpha, low, high, dt, nullptr, nullptr, flux);
+}
+
+void LimitedFlux::apply(const Form& alpha, const Form& low, const Form& high, Real dt, const Form& carrier_flux,
+                        const Form* carrier, Form& flux) const
+{
+    run(flux_, alpha, low, high, dt, &carrier_flux, carrier, flux);
 }
 
 void LimitedFlux::blend(const Form& alpha, const Form& low, const Form& high, Real dt, Form& theta) const
 {
-    run(*blend_, alpha, low, high, dt, theta);
+    run(blend_, alpha, low, high, dt, nullptr, nullptr, theta);
+}
+
+void LimitedFlux::blend(const Form& alpha, const Form& low, const Form& high, Real dt, const Form& carrier_flux,
+                        const Form* carrier, Form& theta) const
+{
+    run(blend_, alpha, low, high, dt, &carrier_flux, carrier, theta);
 }
 
 } // namespace declib
