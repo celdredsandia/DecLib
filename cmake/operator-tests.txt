@@ -12,6 +12,7 @@ InteriorProduct tests/test_contract.cpp InteriorProduct::create
 InteriorProductAdjoint tests/test_contract.cpp ip->adjoint()->fix_left
 KineticEnergy tests/test_contract.cpp KineticEnergy::create
 LieDerivative tests/test_contract.cpp LieDerivative::create
+LimitedFlux tests/test_contract.cpp LimitedFlux::create
 MassFlux tests/test_contract.cpp MassFlux::create
 MassFluxRatio tests/test_contract.cpp MassFluxRatio::create
 MaterialHodgeStar tests/test_contract.cpp MaterialHodgeStar::create
