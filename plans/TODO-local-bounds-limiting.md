@@ -786,6 +786,17 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
      untouched on smooth data;
    - derivatives in the vector field through the limiter, and in the time step,
      are those of a graph written with `LimitedFlux`.
+   *Addition: sources in the cells* (asked for by step 3 of GEMINA-DEC's
+   `plans/bounded-transport-with-sources.md`, Chris's go on 2026-12-24). That plan had
+   operators of its own for it, `BoundedFlux` and `BoundedSink`; parts (a) to (c) already have most of them, so
+   the rest extends the classes that are here:
+   - `FluxLimiter::limit()` takes a loss and a gain per cell into Zalesak's sums and returns the limited flux and
+     sources with their factors. The derivatives of the limited amounts stay of the size of the number of faces in cells that are
+     all but empty (tested down to contents of 1e-60 and 0); those of the factors do not;
+   - `DonorCellFlux` is the donor-cell flux over a fixed number of substeps as one graph, for outflow numbers above
+     1, with `substeps_needed()`;
+   - bounds on a sum of tracers need no operator: they follow from these on the faces, value by value.
+
 5. **Cut cells.** Mixing ratios, the volume carrier, `Monotone` and
    `FluxLimiter` on forms hosted on the dual complex of a bounded grid.
 6. **TRiSK.** `MassFluxRatioOptions::bound`, `TriskQOptions::bound`, the

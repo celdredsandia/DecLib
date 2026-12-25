@@ -3295,7 +3295,7 @@ int opaque_field_steps(const ComposedOperator& G)
     std::istringstream lines(G.explain());
     int count = 0;
     for (std::string line; std::getline(lines, line);)
-        if (line.find("node by node (opaque)") != std::string::npos && line.find("adjoint[0]((dt[0]) *)") == std::string::npos &&
+        if (line.find("node by node (opaque)") != std::string::npos && !(line.find("adjoint[0]((") != std::string::npos && line.find("dt[0]") != std::string::npos) &&
             line.find("(adjoint):") == std::string::npos)
             ++count;
     return count;
@@ -3404,4 +3404,48 @@ TEST(Kernels, LimitedFluxesRunGeneratedKernels)
             EXPECT_EQ(opaque_field_steps(*Ca), 0) << what << "\n" << Ca->explain();
         }
     }
+}
+
+TEST(Kernels, SharedBudgetsRunGeneratedKernels)
+{
+    // Donor-cell substeps and a limiter that counts cell sources, in one graph with every input: values, tangent and adjoint,
+    // periodic on dual cells and between walls on primal ones.
+    for (const bool periodic : {true, false})
+        for (const GridMapping& mapping : {periodic ? GridMapping::straight_on_primal() : GridMapping::twisted_on_primal()}) {
+            const std::string what = std::string(periodic ? "periodic " : "walls ") + test::mapping_name(mapping);
+            SCOPED_TRACE(what);
+            const auto M = test::make_box_manifold(2, {12, 12, 12}, {1, 1, 1}, {periodic, true, true}, mapping, 2);
+            const auto V = M->space(2, Orientation::Twisted), W = M->space(1, Orientation::Twisted);
+            const auto steps = GlobalSpace::create(M, 1);
+            const auto d = ExteriorDerivative::create(W);
+            const Expr a = Expr::argument(V, "a"), mu = Expr::argument(V, "mu"), G = Expr::argument(W, "G"), H = Expr::argument(W, "H"),
+                       L = Expr::argument(V, "L"), S = Expr::argument(V, "S"), t = Expr::argument(steps, "dt");
+            const ScalarExpr dt = component(t, 0);
+            const Expr low = (*DonorCellFlux::create(V, 2))(a, dt, {G, mu}), state = a - dt * (*d)(low);
+            const auto r = FluxLimiter::create(V)->limit(state, 0.1 * mu, 1.5 * mu, dt * (H - low), {dt * L, dt * S});
+            const Expr y = state - (*d)(r.flux) - r.losses + r.gains;
+            const auto C = ComposedOperator::create(y, {a, mu, G, H, L, S, t}, "shared budget", ComposedOptions{Evaluation::Compiled});
+            const auto R = ComposedOperator::create(y, {a, mu, G, H, L, S, t}, "shared budget", ComposedOptions{Evaluation::PerNode});
+            Form fa = test::random_form(V), fmu = test::random_form(V);
+            VecShift(fa.global_vec(), 1);
+            VecShift(fmu.global_vec(), 3);
+            const Form fG = test::random_form(W), fH = test::random_form(W), fL = test::random_form(V), fS = test::random_form(V),
+                       one = steps->form(std::vector<Scalar>{0.4});
+            const std::vector<const Form*> x{&fa, &fmu, &fG, &fH, &fL, &fS, &one};
+            const ir::Program pc = ir::lower(*C, false);
+            EXPECT_EQ(pc.opaque_steps(), 0) << C->explain();
+            expect_same(C, R, x, static_cast<int>(pc.steps().size()), what);
+            std::vector<Form> dx;
+            for (const Form* f : x) dx.push_back(test::random_form(f->space_ptr()));
+            std::vector<const Form*> xd = x, xu = x;
+            for (const Form& f : dx) xd.push_back(&f);
+            xu.push_back(&dx[0]);
+            const auto Ct = C->tangent_operator({}, Linearization::Piecewise), Rt = R->tangent_operator({}, Linearization::Piecewise);
+            const auto Ca = C->adjoint_operator({}, Linearization::Piecewise), Ra = R->adjoint_operator({}, Linearization::Piecewise);
+            const ir::Program pt = ir::lower(*Ct, false), pa = ir::lower(*Ca, false);
+            EXPECT_EQ(pt.opaque_steps(), 0) << Ct->explain();
+            expect_same(Ct, Rt, xd, static_cast<int>(pt.steps().size()), what + " tangent");
+            expect_same(Ca, Ra, xu, static_cast<int>(pa.steps().size()) - pa.opaque_steps(), what + " adjoint");
+            EXPECT_EQ(opaque_field_steps(*Ca), 0) << Ca->explain();
+        }
 }

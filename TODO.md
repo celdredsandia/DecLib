@@ -395,7 +395,9 @@ WENO5 measures fifth order for every degree in
   `FluxLimiter` (Zalesak) for a density moved by given face fluxes
   inside a time step, with `FaceValue` and `NeighbourExtremum`, and
   `LimitedFlux`, the differentiable blend of two fluxes of a density, plain or
-  carried by another (tracers, and the volume in flows that compress).
+  carried by another (tracers, and the volume in flows that compress), and
+  `FluxLimiter::limit()`, which counts sources in the cells with the fluxes, with `DonorCellFlux` for steps
+  beyond the full CFL number.
   `LieOptions::flux_limiter` puts it into the Lie derivative of a density.
   Left: inflow data in the bounds of `LimitedFlux`, the flux limiter with a reference
   state, cut cells and the TRiSK operators. Every operator is written in the stencil representation

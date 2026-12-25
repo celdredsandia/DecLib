@@ -3,7 +3,9 @@
  * @file
  * @brief Bounds for densities that move by face fluxes inside a time step:
  *        face values of cell values, their extrema over the neighbours,
- *        FluxLimiter, and LimitedFlux, which blends two fluxes with it.
+ *        FluxLimiter, which also takes sources in the cells into the same
+ *        budget, DonorCellFlux, the low-order flux of long steps, and
+ *        LimitedFlux, which blends two fluxes with the limiter.
  *
  * A density \f$a\f$ carried with the mass \f$h\f$ by one mass flux \f$F\f$
  * (integrated over the step),
@@ -111,6 +113,24 @@ public:
     [[nodiscard]] static std::shared_ptr<const StencilOperator> create(const SpacePtr& density, Extremum which);
 };
 
+/// @brief What the cells give away and take in during a step besides the fluxes through their faces, for FluxLimiter::limit().
+struct CellExchange {
+    /// What each cell loses, a density that is not negative: the cloud that evaporates. Empty for nothing.
+    Expr losses;
+    /// What each cell gains, a density that is not negative. Empty for nothing.
+    Expr gains;
+};
+
+/// @brief The result of FluxLimiter::limit(): what may move, and the factors that make it so.
+struct LimitedExchange {
+    Expr flux;         ///< The limited fluxes \f$\theta \odot A\f$.
+    Expr losses;       ///< The limited losses \f$R^- \odot L\f$; empty without CellExchange::losses.
+    Expr gains;        ///< The limited gains \f$R^+ \odot G\f$; empty without CellExchange::gains.
+    Expr theta;        ///< \f$\theta\f$: one number per face, without a sign, in the layout of the fluxes.
+    Expr loss_factors; ///< \f$R^-\f$: one number per cell, 1 without a lower bound.
+    Expr gain_factors; ///< \f$R^+\f$: one number per cell, 1 without an upper bound.
+};
+
 /**
  * @brief The multidimensional flux limiter of Zalesak (J. Comput. Phys. 31,
  *        1979): factors for face fluxes that keep a density between two
@@ -162,6 +182,28 @@ public:
                                const Expr& largest = {}) const;
 
     /**
+     * @brief Fluxes and cell sources that share what each cell can lose and gain, as nodes of an expression graph.
+     *
+     * With the losses \f$L \ge 0\f$ and the gains \f$G \ge 0\f$ of @p exchange, all for the whole step,
+     * \f[ l \le a - \tilde d (\theta \odot A) - R^- \odot L + R^+ \odot G \le u , \f]
+     * where \f$R^- = \min(1, (a - l) / (P^- + L))\f$ and \f$R^+ = \min(1, (u - a) / (P^+ + G))\f$ count the source of
+     * a cell with the fluxes through its faces, and \f$\theta\f$ follows from them as in factors(). So a loss and
+     * the fluxes out of a cell are cut by the same share where they ask for more than there is, whatever
+     * the step size. A source that turns one density into another is limited once, by the loss of the density it
+     * takes from: add the limited loss to the other density.
+     *
+     * Without a lower bound nothing limits a loss, without an upper one nothing limits a gain.
+     * The derivatives, of first and second order, are those of the active branch (Linearization::Piecewise); those of the
+     * limited amounts stay of the size of the number of faces in cells that are all but empty, because no share of them is
+     * above 1; those of the factors grow like one over the content. Linearization::Approximate holds
+     * \f$\theta\f$, \f$R^-\f$ and \f$R^+\f$ fixed.
+     * The arguments are those of factors(); the time step enters as a ScalarExpr that multiplies @p A and the sources.
+     * @throws TypeError for forms of other spaces.
+     */
+    [[nodiscard]] LimitedExchange limit(const Expr& state, const Expr& lower, const Expr& upper, const Expr& A,
+                                        const CellExchange& exchange, const Expr& largest = {}) const;
+
+    /**
      * @brief The sum of the fluxes of @p F that leave each cell, a density.
      *
      * With \f$F\f$ the mass flux integrated over a step and \f$h_0\f$ the mass, the step
@@ -174,6 +216,7 @@ private:
     explicit FluxLimiter(SpacePtr density);
     SpacePtr density_, flux_;
     std::shared_ptr<const StencilOperator> loss_, gain_, theta_, outflow_;
+    std::shared_ptr<const StencilOperator> shared_loss_, shared_gain_; // the same with the source of the cell
     std::shared_ptr<Form> unit_;             // the ratio of a bound that is not there
     std::shared_ptr<Form> whole_;            // the largest factors where none are given
     std::unique_ptr<Form> minus_, plus_, cap_; // scratch: R^-, R^+ and the largest factors
@@ -239,6 +282,73 @@ enum class FluxCarrierKind {
     None,   ///< The volumes of the cells at rest: no FluxCarrier.
     Volume, ///< The volume moved by its flux: FluxCarrier::flux.
     Density ///< A density moved by its flux: FluxCarrier::flux and FluxCarrier::density.
+};
+
+/**
+ * @brief The donor-cell flux of a density \f$\alpha\f$ that a carrier \f$\mu\f$ moves, over a step of a fixed number
+ *        \f$m\f$ of substeps.
+ *
+ * With the carrier's flux \f$G\f$ and \f$\sigma = \alpha / \mu\f$ the substeps are
+ * \f[ \alpha_{k+1} = \alpha_k - \tfrac{\Delta t}{m}\, d (\hat\sigma_k \odot G), \qquad
+ *      \mu_{k+1} = \mu_k - \tfrac{\Delta t}{m}\, d G , \f]
+ * \f$\hat\sigma_k\f$ the ratio of the cell that \f$G\f$ leaves (FaceValue). The operator returns
+ * \f$F^L = \hat\sigma \odot G\f$ with the mean \f$\hat\sigma\f$ of the \f$\hat\sigma_k\f$, so one step
+ * \f$\alpha - \Delta t\, d F^L\f$ is all of them. It keeps \f$\alpha_1 / \mu_1\f$ between the smallest and the
+ * largest ratio of the cells within \f$m\f$ faces when no substep takes more of the carrier out of a cell than it
+ * holds, for which substeps_needed() counts the substeps. A step with one substep needs the whole step to do so.
+ *
+ * The number of substeps is part of the graph and fixed: the flux is differentiable in the density, the
+ * carrier, its flux and the step for every number, with the active branch at the signs of \f$G\f$. A cell without a
+ * positive carrier has the ratio 0. As the low-order flux of LimitedFlux take
+ * LimitedFluxOptions::low_order_range with more than one substep: values then travel further than one cell.
+ */
+class DonorCellFlux final {
+public:
+    /**
+     * @brief The operator for the densities of @p density.
+     * @throws TypeError as FaceValue::create(), and for less than one substep.
+     */
+    [[nodiscard]] static std::shared_ptr<const DonorCellFlux> create(const SpacePtr& density, int substeps = 1);
+
+    /// @brief The densities, scalar twisted \f$n\f$-forms.
+    [[nodiscard]] const SpacePtr& densities() const noexcept { return density_; }
+    /// @brief The fluxes, scalar twisted \f$(n-1)\f$-forms.
+    [[nodiscard]] const SpacePtr& fluxes() const noexcept { return flux_; }
+    /// @brief The number of substeps.
+    [[nodiscard]] int substeps() const noexcept { return substeps_; }
+
+    /**
+     * @brief The flux \f$F^L\f$ as a node of an expression graph.
+     * @param alpha   The density before the step.
+     * @param dt      The whole step.
+     * @param carrier The carrier; without a FluxCarrier::density the volumes of the cells.
+     * @throws TypeError for forms of other spaces and for a carrier without a flux.
+     */
+    [[nodiscard]] Expr operator()(const Expr& alpha, const ScalarExpr& dt, const FluxCarrier& carrier) const;
+    /// @brief The mean ratio \f$\hat\sigma\f$ on the faces: one number per face, without a sign, as FaceValue returns.
+    [[nodiscard]] Expr face_value(const Expr& alpha, const ScalarExpr& dt, const FluxCarrier& carrier) const;
+
+    /**
+     * @brief The smallest number of substeps in each of which no cell gives away more of the carrier than it holds.
+     *
+     * The carrier moves in a straight line from \f$\mu\f$ to \f$\mu - \Delta t\, d G\f$, so a cell never holds less
+     * than the smaller of the two. Collective.
+     * @param carrier_flux The flux \f$G\f$.
+     * @param dt           The whole step.
+     * @param carrier      The carrier before the step, null for the volume.
+     * @throws TypeError for forms of other spaces.
+     * @throws Error if the step takes all of the carrier out of a cell, which no number of substeps helps.
+     */
+    [[nodiscard]] int substeps_needed(const Form& carrier_flux, Real dt, const Form* carrier = nullptr) const;
+
+private:
+    DonorCellFlux(const SpacePtr& density, int substeps);
+    SpacePtr density_, flux_;
+    int substeps_;
+    std::shared_ptr<const Form> volume_;
+    std::shared_ptr<const StencilOperator> upwind_, ratio_, number_;
+    std::shared_ptr<const FluxLimiter> limiter_;
+    OpPtr d_;
 };
 
 /**

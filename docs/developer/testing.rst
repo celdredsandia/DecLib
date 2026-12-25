@@ -1368,6 +1368,15 @@ cores, so entries running side by side would share them.
    (``Contract.LimitedFluxNode``) holds the contract of its Jacobians,
    ``test_kernels.cpp`` (``Kernels.LimitedFluxesRunGeneratedKernels``) compares its
    generated kernels, tangents and adjoints with the node-by-node evaluation.
+``test_shared_budget.cpp``
+   ``FluxLimiter::limit()`` and ``DonorCellFlux`` in 1D-3D with both mappings, periodic and between walls: steps with cell sources
+   up to a million times what is there stay between two bounds, with empty cells; the shares of a line written out; the factors
+   without sources against ``FluxLimiter::factors()``; cloud and vapour that exchange a limited loss keep their sum; Taylor,
+   dot-product and second-derivative tests in every input; derivatives of the size of the number of faces with
+   contents, fluxes and sources down to 1e-60 and zero; the substeps written out, ratios in their range at 3.4 times the full Courant
+   number where one substep fails, uniform ratios; a long step of substeps, a random high-order
+   flux and a source in one graph; refusals. ``Contract.SharedBudgetNode`` holds the contract of the Jacobians,
+   ``Kernels.SharedBudgetsRunGeneratedKernels`` the generated kernels, tangents and adjoints.
 ``test_lie_flux_limiter.cpp``
    ``LieOptions::flux_limiter`` in 1D-3D with both mappings: steps at 0.95 of the
    full Courant number of random flows that compress stay in the range for WENO5, a
@@ -2291,7 +2300,7 @@ an exception of the definition passed through.
 ``FaceValue`` and ``NeighbourExtremum`` from Python: a limited step within the
 values of its neighbours, face values, factors and limited fluxes as functions
 and as nodes of graphs, a tracer limited with its mass flux, the Lie derivative with a
-flux limiter, the derivative in the time step, refusals.
+flux limiter, a long step of fluxes and a source with one budget, the derivative in the time step, refusals.
 
 ``python/tests/test_post.py`` covers :mod:`declib.post`. It writes files
 with the compiled extension and reads them back with h5py in 1D–3D, on both

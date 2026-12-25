@@ -78,6 +78,47 @@ def test_face_values_are_nodes_and_functions():
     assert abs(dl.FaceValue(V, dl.FaceReconstruction.WENO, weno_order=3)(c, F).vec.min()[1] - 2) < 1e-13
 
 
+@pytest.mark.parametrize("mapping", [dl.GridMapping.straight_on_primal(), dl.GridMapping.twisted_on_primal()])
+def test_fluxes_and_sources_share_what_a_cell_holds(mapping):
+    # Three times the Courant number, and a loss far beyond what is there, in one graph.
+    V = manifold(periodic=True, mapping=mapping).space(2, dl.Orientation.TWISTED)
+    limiter = dl.FluxLimiter(V)
+    W = limiter.fluxes
+    P = V.manifold.space(0, dl.Orientation.TWISTED)
+    mu, sigma, E = random(V, 11, 1.0, 1.4), random(V, 12), random(V, 13, 0, 50)
+    G = dl.ExteriorDerivative(P)(random(P, 14, -1, 1))
+    out = limiter.outflow(G)
+    out.vec.pointwiseDivide(out.vec, mu.vec)
+    dt = 3 / out.vec.max()[1]
+    m = dl.DonorCellFlux(V).substeps_needed(G, dt, mu)
+    assert m == 3 == dl.DonorCellFlux(V, m).substeps
+    d = dl.ExteriorDerivative(W)
+    a, em, eG, eE = (dl.Expr.argument(S, n) for S, n in ((V, "a"), (V, "mu"), (W, "G"), (V, "E")))
+    t = dl.Expr.argument(dl.GlobalSpace(V.manifold, 1), "dt")
+    step = dl.component(t, 0)
+    donor = dl.DonorCellFlux(V, m)
+    state = a - step * d(donor(a, t, eG, em))
+    r = limiter.limit(state, step * eG, lower=dl.Expr.parameter(V.zeros(), "0"), losses=step * eE)
+    assert r.gains is None
+    N = dl.ComposedOperator([state - d(r.flux) - r.losses, r.losses, r.loss_factors, donor.face_value(a, t, eG, em)],
+                            [a, em, eG, eE, t], evaluation="pernode")
+    x = [product(sigma, mu), mu, G, E, t.space.form([dt])]
+    after, lost, share, face = N(*x)
+    assert after.vec.min()[1] > -1e-13
+    assert lost.vec.max()[1] > 0 and 0 <= share.vec.min()[1] and share.vec.max()[1] < 1
+    assert 0 <= face.vec.min()[1] and face.vec.max()[1] <= 1 + 1e-13
+    # The derivative in the time step against a central difference.
+    gentle = random(V, 15, 0, 0.2 / dt)  # some cells are limited, others are not
+    loss = dl.ComposedOperator(limiter.limit(dl.Expr.parameter(sigma), step * dl.Expr.parameter(G), lower=dl.Expr.parameter(V.zeros()),
+                                             losses=step * dl.Expr.parameter(gentle)).losses, [t], evaluation="pernode")
+    slope = loss.jacobian(x[4], kind=dl.Linearization.PIECEWISE)(t.space.form([1.0]))
+    h = 1e-6 * dt
+    diff = minus(loss(t.space.form([dt + h])), loss(t.space.form([dt - h])))
+    diff.vec.scale(1 / (2 * h))
+    assert slope.norm("max") > 1e-3
+    assert minus(diff, slope).norm("max") < 1e-4 * slope.norm("max")
+
+
 def test_refusals():
     M = manifold(stencil_width=1)
     V = M.space(2, dl.Orientation.TWISTED)
@@ -90,6 +131,11 @@ def test_refusals():
     limiter = dl.FluxLimiter(V)
     with pytest.raises(TypeError, match="the flux"):
         limiter.factors(V.zeros(), V.zeros())
+    with pytest.raises(TypeError, match="the loss"):
+        F = dl.Expr.argument(limiter.fluxes, "F")
+        limiter.limit(dl.Expr.argument(V, "a"), F, losses=F)
+    with pytest.raises(TypeError, match="substep"):
+        dl.DonorCellFlux(V, 0)
 
 
 def transport(M, courant=0.9):
