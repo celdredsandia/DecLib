@@ -520,7 +520,9 @@ is what the tangents and gather-form adjoints of ``LocalDerivative``
 differentiate, so the derivatives of such a node compile like any other.
 ``LieDerivative`` lowers so on periodic grids: its graph
 :math:`d\, i_X \alpha + i_X\, d\alpha` with the fiber terms (the velocity
-gradient's rows as constants or coefficients, ``ir::MatrixStencil``; the
+gradient's rows as constants or coefficients, ``ir::MatrixStencil``, or its
+matrix where a row has more than 128 weights, on curved grids in 3D with
+walls: a kernel of megabytes that takes hours to compile; the
 adjoint fiber term as the transpose in the velocity of the frozen
 extrusion), without a density or the reference of a :math:`k`-form,
 :math:`k < n` (forms that ``apply()`` refreshes). Each face value of
