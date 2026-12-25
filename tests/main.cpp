@@ -1,7 +1,9 @@
 // Test driver: PETSc (and with it Kokkos and MPI) wraps the whole run, and
-// only rank 0 prints GoogleTest output.
+// only rank 0 prints GoogleTest output, the other ranks their failures.
 #include <gtest/gtest.h>
 #include <petscsys.h>
+
+#include <cstdio>
 
 #include "ir/compile.hpp"
 
@@ -18,6 +20,23 @@ class KernelsCompile final : public ::testing::EmptyTestEventListener {
     long before_ = 0;
 };
 
+// Prints the failures of a rank other than 0 when they happen: an exception on one rank ends the test there, and the
+// other ranks may then wait for it forever.
+class PrintFailures final : public ::testing::EmptyTestEventListener {
+public:
+    explicit PrintFailures(PetscMPIInt rank) : rank_(rank) {}
+
+private:
+    void OnTestPartResult(const ::testing::TestPartResult& r) override
+    {
+        if (!r.failed()) return;
+        const auto* t = ::testing::UnitTest::GetInstance()->current_test_info();
+        std::fprintf(stderr, "[rank %d] %s.%s: %s:%d: Failure\n%s\n", static_cast<int>(rank_), t ? t->test_suite_name() : "",
+                     t ? t->name() : "", r.file_name() ? r.file_name() : "", r.line_number(), r.message());
+    }
+    PetscMPIInt rank_;
+};
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -29,6 +48,7 @@ int main(int argc, char** argv)
     if (rank != 0) {
         auto& listeners = ::testing::UnitTest::GetInstance()->listeners();
         delete listeners.Release(listeners.default_result_printer());
+        listeners.Append(new PrintFailures(rank));
     }
     ::testing::UnitTest::GetInstance()->listeners().Append(new KernelsCompile);
     int result = RUN_ALL_TESTS();

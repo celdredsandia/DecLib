@@ -791,7 +791,8 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
     // cell outside the domain anywhere in the ghosted box reads the forward points p + m: within the ghost
     // layers when m runs along one axis only (beyond a wall along that axis p + m is in the domain only if the
     // other coordinates of p are) and so do the partials (velocity samples across that axis reach further), not
-    // in general when it runs along two (the wall columns of a tensor-product basis): then the terms are
+    // in general when it runs along two (the wall columns of a tensor-product basis) or along one while the cell
+    // is beyond a wall along another whose plane holds the forward point (index N, a face there): then the terms are
     // gathered over the forward points this rank owns and the copies of each cell are summed over the ranks
     // afterwards (DataWrite::fold, stag::detail::fold_outside()). So are the terms of forward points outside the
     // domain, unless they are the cell itself.
@@ -812,7 +813,10 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         if (fold) break;
         unsigned along = 0;
         for (std::size_t ax = 0; ax < 3; ++ax) along |= t.m[ax] != 0 ? 1u << ax : 0u;
-        fold = std::popcount(along) > (t.beyond ? 0 : 1) || (reads_along(t.raw) & ~along) != 0;
+        // Beyond a high wall along an axis where the cell is an interval and the forward point a vertex.
+        const unsigned plane = t.key.first & ~t.stratum & ~along;
+        fold = std::popcount(along) > (t.beyond ? 0 : 1) || (along != 0 && plane != 0) ||
+               (reads_along(t.raw) & ~along) != 0;
     }
     for (const auto& t : outside_terms) {
         const unsigned owned = fold ? guard_owned : 0u;
