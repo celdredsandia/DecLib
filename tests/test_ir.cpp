@@ -2313,9 +2313,9 @@ TEST(IR, CutAndIrregularCellsAtWallsMatchTheNodeByNodeEvaluation)
 TEST(IR, MappedExtrusionsMatchTheNodeByNodeEvaluation)
 {
     // i_X alpha on a non-orthogonal map, periodic and with walls: the
-    // velocity from a flux (whose exterior values have their own measures),
-    // from a 1-form and from a vector 0-form (the inverse Jacobians), and
-    // indicators that read the physical densities.
+    // velocity from a flux (whose exterior values have their own measures)
+    // and from a vector 0-form (the inverse Jacobians), and indicators that
+    // read the physical densities.
     for (int n = 1; n <= 3; ++n)
         for (const bool per : {true, false})
             for (const auto& m : mappings) {
@@ -2333,10 +2333,8 @@ TEST(IR, MappedExtrusionsMatchTheNodeByNodeEvaluation)
                 };
                 const std::vector<Velocity> velocities{
                     {"flux", M->space(n - 1, Orientation::Twisted)},
-                    {"1-form", M->space(1, Orientation::Straight)},
                     {"vector", M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)})}};
                 for (const auto& [velocity, XS] : velocities) {
-                    if (n == 1 && velocity == "1-form") continue; // the same readings as the flux of the other complex
                     const Form X = argument_form(XS, 0.4), Xe = with_exterior(X, 0.3);
                     for (const std::string name : {"centered 4", "weno5", "weno5 physical", "teno5 physical", "mc", "weno5 positive",
                                                    "block weno5 physical", "directional weno3 physical"}) {

@@ -169,9 +169,15 @@ std::size_t size(const Program& p, const std::vector<Statement>& statements);
 // that reads a value, and for the widest extrusions in 3D (WENO-Z5 with
 // sixth-order velocities) that is over half a million nodes per step,
 // whose kernel takes over ten minutes to compile. Such a step computes its
-// partials into storage first (Step::stored, ir::GatherLocals), where the
-// statements of the partials and the gathers within it count; otherwise it
-// stays the node's own.
+// partials into storage first (Step::stored, ir::GatherLocals).
 inline constexpr std::size_t max_derivative_nodes = 150000;
+
+// The most nodes of the partials that a step stores and of the gathers from
+// them, and of a step without partials to store. The operators whose own
+// statements these are have no other kernel,
+// and the count grows with the components of the fibers (188,000 for WENO5
+// on vector-valued 1-forms on cut cells in 3D, a rare case that compiles in
+// a few minutes), so this limit is wide.
+inline constexpr std::size_t max_stored_nodes = 600000;
 
 } // namespace declib::ir

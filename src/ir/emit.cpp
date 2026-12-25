@@ -1088,6 +1088,15 @@ std::vector<std::vector<std::size_t>> share_calls(const Program& p, const std::v
     return sets;
 }
 
+// The field whose ghosted box a guard compares with, else -1. A kernel declares its box also when it reads no value
+// of the field: the output itself, or a temporary whose expression replaces the read.
+int ghosted_box(const Program& p, const Node& n)
+{
+    if (n.op != Op::Guard) return -1;
+    const GuardSpec& g = p.guards()[static_cast<std::size_t>(n.index)];
+    return g.axes & (guard_ghosted | guard_outside) ? g.field : -1;
+}
+
 // The interior row of each table that has one: the row of the longest run
 // of equal rows, when its entries are small integers (the classes of the
 // wall faces, unit weights away from walls). Compiled into the interior box
@@ -1609,6 +1618,7 @@ void write_partials_kernel(std::ostringstream& src, const Program& p, const Layo
                 fields.insert(a.field);
         }
         if (n.op == Op::Scalar) scalars.insert(n.index);
+        if (const int f = ghosted_box(p, n); f >= 0) fields.insert(f);
         for (Ref c : operands(n))
             if (c >= 0) walk(c);
     };
@@ -1774,6 +1784,7 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
                 fields.insert(a.field);
         }
         if (n.op == Op::Scalar) scalars.insert(n.index);
+        if (const int f = ghosted_box(p, n); f >= 0) fields.insert(f);
         for (Ref c : operands(n))
             if (c >= 0) walk(c);
     };
@@ -2171,6 +2182,7 @@ void write_fill_kernel(std::ostringstream& src, const Program& p, const Layouts&
                 fields.insert(a.field);
         }
         if (n.op == Op::Scalar) scalars.insert(n.index);
+        if (const int f = ghosted_box(p, n); f >= 0) fields.insert(f);
         for (Ref c : operands(n))
             if (c >= 0) walk(c);
     };
@@ -2244,6 +2256,7 @@ void write_reduce_kernel(std::ostringstream& src, const Program& p, const Layout
                 fields.insert(a.field);
         }
         if (n.op == Op::Scalar) scalars.insert(n.index);
+        if (const int f = ghosted_box(p, n); f >= 0) fields.insert(f);
         for (Ref c : operands(n))
             if (c >= 0) walk(c);
     };

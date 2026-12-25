@@ -18,8 +18,8 @@ entry on 1, 2 and 4 MPI ranks, ``declib_tests_np<N>/<Suite>`` (labels
 ``build/tests/suites/``. ``tests/cmake/MpiGTestSuites.cmake`` lists the
 suites after every link of ``declib_tests`` (``--gtest_list_tests``) and
 writes the entries, so a new suite needs no CMake change. The longest
-suites are split into GoogleTest shards (``SHARDS Contract=8
-FrozenExtrusion=3`` in ``tests/CMakeLists.txt``): ``Contract`` becomes
+suites are split into GoogleTest shards (``SHARDS Contract=8 ...`` in
+``tests/CMakeLists.txt``): ``Contract`` becomes
 ``declib_tests_np<N>/Contract/1of8`` to ``8of8``, each running every eighth
 test of the suite (``GTEST_TOTAL_SHARDS``, ``GTEST_SHARD_INDEX``). Shard a
 suite there when one of its entries runs for many minutes. ``ctest -L np4``
@@ -2368,14 +2368,14 @@ petsc4py, caches the installation, then builds DecLib++ with the bindings
 The test suites run with compiled evaluation, the library's default
 (``-DDECLIB_TEST_KERNELS=compiled``), so every graph the tests build goes
 through the generated kernels and is checked against the tests' references.
-Eight jobs share them, each on its own runner: each builds DecLib++ and runs
+Sixteen jobs share them, each on its own runner: each builds DecLib++ and runs
 the 1-, 2- and 4-rank entries of the same suites (``tools/ctest-part.py``,
 ``ctest -j 4``; the runners have four cores), and the 2- and 4-rank entries
 of a suite wait for its 1-rank entry (``DEPENDS``) and find the kernels it
 compiled in the build's kernel cache. The tests compile kernels with ``-O0``
 (``DECLIB_TEST_KERNEL_OPTIMIZATION``): their grids are small, and it takes a
 third of the time of ``-O1`` and up to a tenth of the library's ``-O3``. With the kernels of the last run
-restored the tests take about 100 minutes in all; with none, several times that. That
+restored the tests take about 100 minutes in all; with none, tens of hours. That
 happens in the first run after a change to what every kernel contains
 (``src/ir/emit.cpp``, the compiler).
 A test whose fixture another test requires also runs in that

@@ -199,6 +199,8 @@ std::string long_loop_flags(const std::string& source, const std::string& flags)
     return {};
 }
 
+std::atomic<long> rejected{0}; // rejected_kernels()
+
 // Compiles `source` into the shared object `target` (written under a
 // temporary name and renamed, so that concurrent processes never load a
 // partial file). Returns an empty string on success, else what failed.
@@ -229,6 +231,12 @@ std::string build(const std::string& source, const std::string& dir, const std::
     if (rc != 0) {
         fs::remove(tmp_so, ec);
         fs::rename(tmp_src, src, ec);
+        std::ifstream messages(log);
+        for (std::string line; std::getline(messages, line);)
+            if (line.find("error:") != std::string::npos) {
+                ++rejected;
+                break;
+            }
         return "compilation failed (" + cmd + "); see " + log.string();
     }
     fs::rename(tmp_src, src, ec);
@@ -441,6 +449,8 @@ std::atomic<long> launches{0};
 
 long kernel_launches() noexcept { return launches; }
 
+long rejected_kernels() noexcept { return rejected; }
+
 void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, const Form*>>& inputs,
                              const std::vector<std::pair<int, Form*>>& outs,
                              const std::vector<const Statement*>& statements, Scalar* fill_values,
@@ -469,6 +479,11 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
             d.gn[a] = l.gn[a];
         }
     };
+    for (const auto& [f, l] : guard_boxes) {
+        DeclibIn& d = in[static_cast<std::size_t>(f)];
+        std::copy(l.first.begin(), l.first.end(), d.g0);
+        std::copy(l.second.begin(), l.second.end(), d.gn);
+    }
     for (const auto& [f, x] : inputs) open(f, x->local_vec(), x->exterior_vec());
     // Forms the lowerings hold (Program::add_held_form()).
     for (std::size_t f = 0; f < fields.size(); ++f)
@@ -1034,6 +1049,16 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
     cp->partials_kernel.assign(nsteps, {});
     cp->scalars = prog.scalars();
     cp->uniform_state.assign(prog.fields().size(), -1);
+    for (const GuardSpec& g : prog.guards()) {
+        const Field& f = prog.fields()[static_cast<std::size_t>(g.field)];
+        if (!(g.axes & (guard_ghosted | guard_outside)) || cp->guard_boxes.contains(g.field) || !is_stag(f.dm)) continue;
+        const auto l = stag::detail::local_layout(f.dm);
+        auto& [first, size] = cp->guard_boxes[g.field];
+        for (std::size_t a = 0; a < 3; ++a) {
+            first[a] = static_cast<int>(l.g0[a]);
+            size[a] = static_cast<int>(l.gn[a]);
+        }
+    }
     for (const auto& [k, i] : prog.uniforms()) {
         const Field& fd = prog.fields()[static_cast<std::size_t>(std::get<0>(k))];
         DECLIB_PETSC(PetscObjectStateGet(reinterpret_cast<PetscObject>(fd.vec),

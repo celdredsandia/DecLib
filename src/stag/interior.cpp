@@ -803,10 +803,13 @@ KOKKOS_INLINE_FUNCTION void density(const IxGrid& g, const IxDir& d, int c, cons
 // Jiang and Shu's weights a_k = d_k / (eps + beta_k)^2 (to be normalized) of
 // the candidates k in `use`, times (eps + the least beta_k)^2. The common
 // factor cancels in the normalized weights; it keeps the largest of them of
-// order one, and the derivatives of the smoothest candidate's zero, however
-// small eps is. Where every indicator is zero (data that do not vary) they
-// are the linear weights, whatever eps, with zero derivatives. Without the
-// two, eps at its floor gives derivatives that multiply an overflow by zero.
+// order one, however small eps is, and the smoothest candidate's is d_k
+// itself: as a quotient of equal terms its derivatives would be differences of
+// equal terms of order 1 / beta_k^2, nothing but round-off where neighbouring
+// densities are nearly equal. Where every indicator is zero (data that do not
+// vary) they are the linear weights, whatever eps, with zero derivatives.
+// Without this, eps at its floor gives derivatives that multiply an overflow
+// by zero.
 template <class Num>
 KOKKOS_INLINE_FUNCTION void jiang_shu_weights(int nk, const Real* d, const Num* beta, unsigned use, const Num& eps,
                                               Num* a)
@@ -822,7 +825,14 @@ KOKKOS_INLINE_FUNCTION void jiang_shu_weights(int nk, const Real* d, const Num* 
     const Num m = eps + least;
     for (int k = 0; k < nk; ++k) {
         if ((use >> k) & 1u) {
-            const Num q = ad::positive(total, [&] { return m / (eps + beta[k]); }, Num(1));
+            const Num r = ad::positive(total, [&] { return m / (eps + beta[k]); }, Num(1));
+            // 1 for the smoothest candidate, the first of them at a tie.
+            Num q = 1;
+            for (int j = 0; j < nk; ++j) {
+                if (j == k || !((use >> j) & 1u)) continue;
+                q = j < k ? ad::positive(beta[j] - beta[k], [&] { return q; }, r)
+                          : ad::positive(beta[k] - beta[j], [&] { return r; }, q);
+            }
             a[k] = d[k] * (q * q);
         } else {
             a[k] = Num(0);
@@ -6035,6 +6045,9 @@ void InteriorKernel::add_boundary_traces(const Form& X, const Form& alpha, Form&
     DECLIB_PETSC(VecGetArray(ext, &ea));
     boundary_walk(X, true, alpha.has_exterior_values() ? &alpha : nullptr, ri, ci, v, ya, ea);
     DECLIB_PETSC(VecRestoreArray(ext, &ea));
+    // The walk ran on the ranks at the walls: the other ranks' copies of the cut cells get their traces too (an adjoint
+    // reads them for the outputs of a neighbour).
+    stag::detail::share_exterior(adm_, ext);
     const PetscScalar* ta;
     Vec tl = alpha.local_vec();
     DECLIB_PETSC(VecGetArrayRead(tl, &ta));
@@ -6074,9 +6087,10 @@ void InteriorKernel::add_trace_data_transpose(const Form& X, const Form& da, For
 
 void InteriorKernel::require_blocks(const char* what) const
 {
-    if (!grid_.block)
-        throw Error(std::string("interior product: InteriorKernel::") + what +
-                    " runs block stencils; pencils run by their statements (InteriorKernel::lower_passes())");
+    if (grid_.block) return;
+    if (!no_statements_.empty()) throw Error(no_statements_);
+    throw Error(std::string("interior product: InteriorKernel::") + what +
+                " runs block stencils; pencils run by their statements (InteriorKernel::lower_passes())");
 }
 
 Mat InteriorKernel::assemble_in_form(const Form& X, const Form* alpha_ref, MatType type, bool exterior_layout,

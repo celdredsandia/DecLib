@@ -57,6 +57,8 @@ public:
     // The state of each coefficient with uniform strata (Program::uniforms())
     // when their scalars were last set (-1: none).
     mutable std::vector<PetscObjectState> uniform_state;
+    // The ghosted boxes (first point and size) of the fields that guards compare with, read by a kernel or not.
+    std::map<int, std::pair<std::array<int, 3>, std::array<int, 3>>> guard_boxes;
     std::vector<DeclibTable> tables;             // the program's tables, their values in table_memory
     std::shared_ptr<const void> table_memory;    // the tables' values in the default execution space's memory
 
@@ -140,6 +142,11 @@ private:
 // How many times this process has started a generated kernel (the tests
 // check with it that operators run generated code, not something else).
 long kernel_launches() noexcept;
+
+// How many generated sources the compiler of this process has refused as
+// wrong code (not a missing compiler). The operators then still work, on the
+// host evaluator, so the test driver fails the test that such a kernel is of.
+long rejected_kernels() noexcept;
 
 // The build used for run-time compilation: the compiler, its flags and the
 // libraries linked after the source (DECLIB_KERNEL_CXX, DECLIB_KERNEL_FLAGS

@@ -523,8 +523,9 @@ MassFlux::MassFlux(std::shared_ptr<const detail::TriskPhiCore> core, OpPtr star,
       depth_(std::make_shared<const detail::EdgeDepth>(core))
 {
     // F = sum_k w_k A_k^dagger F_0(h, A_k u) with
-    // F_0(h, v) = 1/2 (he star v + star^dagger (he v)), star^dagger = S star^T S
-    // the pairing adjoint; for a diagonal star F_0 = he star v.
+    // F_0(h, v) = 1/2 (he star v + S star^T S (he v)), S the signs of <v, .>;
+    // <star u, v> = -<v, star u> for 1-forms in 2D, so S star^T S is minus the
+    // pairing adjoint. For a diagonal star F_0 = he star v.
     const Expr h = Expr::argument(left_, "h"), u = Expr::argument(right_, "u");
     const auto times = std::make_shared<const detail::DepthTimes>(core, range_);
     const auto inside = star_->is_diagonal() ? nullptr : std::make_shared<const detail::DepthTimes>(core, right_);
@@ -533,7 +534,7 @@ MassFlux::MassFlux(std::shared_ptr<const detail::TriskPhiCore> core, OpPtr star,
     for (const auto& t : terms) {
         const Expr v = t.map ? (*t.map)(u) : u;
         Expr f = (*times)(h, (*star_)(v));
-        if (adjoint) f = Scalar(0.5) * (f + (*adjoint)((*inside)(h, v)));
+        if (adjoint) f = Scalar(0.5) * (f - (*adjoint)((*inside)(h, v)));
         if (t.adjoint) f = (*t.adjoint)(f);
         parts.push_back(t.weight == 1 ? f : Scalar(t.weight) * f);
     }

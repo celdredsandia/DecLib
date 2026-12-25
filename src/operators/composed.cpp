@@ -3700,6 +3700,8 @@ public:
                     const ir::Ref d = ir::tangent(
                         p, f.value, [](const ir::Access&) { return ir::Ref(-1); },
                         [&](int k) { return k == r.scalar ? p.constant(1) : ir::Ref(-1); });
+                    if (d >= 0 && f.region.kind != ir::Region::Kind::Owned)
+                        return b.refuse(name() + ": data outside the domain that depend on a sum over it");
                     if (d >= 0)
                         terms.push_back(ir::Statement{f.field, f.stratum, f.component, ir::Region{},
                                                       p.multiply(p.read(v, f.stratum, f.component), d)});
@@ -3866,13 +3868,18 @@ public:
         for (const auto& r : b.reductions())
             if (!ir::reads_fit(p, r.terms, why)) return b.refuse(name() + ": " + why);
         bool stored = false;
-        const bool fits = ir::reads_fit(p, st, why) && ir::size(p, st) <= ir::max_derivative_nodes;
+        const bool reach = ir::reads_fit(p, st, why);
+        const std::size_t nodes = reach ? ir::size(p, st) : 0;
+        const bool no_partials = std::all_of(gl.fields.begin(), gl.fields.end(),
+                                             [&](int f) { return forward_fields.count(f) > 0; });
+        // Without partials to store, one large kernel.
+        const bool fits = reach && nodes <= (no_partials ? ir::max_stored_nodes : ir::max_derivative_nodes);
         if (!fits || (must_store && !gl.fields.empty())) {
             // A gather-form adjoint reads further than the node, and
             // recomputes the node's expression at every point that reads a
             // value: its partials computed into storage first, their ghost
             // layers exchanged, and gathered from there (Step::stored).
-            if (std::all_of(gl.fields.begin(), gl.fields.end(), [&](int f) { return forward_fields.count(f) > 0; }))
+            if (no_partials)
                 return b.refuse(name() + ": " + (why.empty() ? "too large" : why) + ", and no partials to store");
             gl.fields.insert(gl.fields.end(), gl.stored_fields.begin(), gl.stored_fields.end());
             gl.locals.insert(gl.locals.end(), gl.stored_locals.begin(), gl.stored_locals.end());
@@ -3916,7 +3923,7 @@ public:
             if (!ir::reads_fit(p, gl.locals, why) || !ir::reads_fit(p, gathered, why))
                 return b.refuse(name() + ": " + why);
             const std::size_t size = ir::size(p, gl.locals) + ir::size(p, gathered);
-            if (size > ir::max_derivative_nodes)
+            if (size > ir::max_stored_nodes)
                 return b.refuse(name() + ": " + std::to_string(size) + " operations, too many for one kernel");
             stored = true;
         }
@@ -4208,6 +4215,16 @@ bool input_piecewise(const ExprNode& n, int s)
     }
 }
 
+bool input_dense(const ExprNode& n, int s)
+{
+    switch (n.kind) {
+    case NodeKind::Bilinear: return s == 0 ? n.bilinear->has_dense_jacobian_left() : n.bilinear->has_dense_jacobian_right();
+    case NodeKind::Nonlinear: return n.nonlinear->has_dense_jacobian();
+    case NodeKind::Nary: return n.nary->has_dense_derivative(s);
+    default: return false;
+    }
+}
+
 bool input_approximable(const ExprNode& n, int s)
 {
     switch (n.kind) {
@@ -4227,9 +4244,10 @@ bool reads(const ExprNode& n, int s) { return n.kind != NodeKind::Nary || n.nary
 std::optional<Linearization> node_rule(const ExprNode& n, const std::vector<bool>& active_in, Linearization kind,
                                        const char* who)
 {
-    bool exact = true, piecewise = true;
+    bool exact = true, piecewise = true, dense = false;
     for (std::size_t s = 0; s < active_in.size(); ++s) {
         if (!active_in[s] || !reads(n, static_cast<int>(s))) continue;
+        if (input_dense(n, static_cast<int>(s))) dense = true;
         if (!input_exact(n, static_cast<int>(s))) exact = false;
         if (!input_piecewise(n, static_cast<int>(s))) piecewise = false;
     }
@@ -4250,7 +4268,8 @@ std::optional<Linearization> node_rule(const ExprNode& n, const std::vector<bool
         if (!piecewise) throw no_piecewise();
         return Linearization::Piecewise;
     }
-    const Linearization r = n.rule ? *n.rule : (exact ? Linearization::Exact : Linearization::Approximate);
+    // A dense exact derivative is approximated, as in ComposedOperator::jacobian().
+    const Linearization r = n.rule ? *n.rule : (exact && !dense ? Linearization::Exact : Linearization::Approximate);
     if (r == Linearization::Frozen) return std::nullopt;
     if (r == Linearization::Piecewise && !piecewise) throw no_piecewise();
     return r;

@@ -3,6 +3,23 @@
 #include <gtest/gtest.h>
 #include <petscsys.h>
 
+#include "ir/compile.hpp"
+
+namespace {
+
+// Fails a test whose generated kernels do not compile: the operators fall back to the host evaluator, so nothing
+// else would show it.
+class KernelsCompile final : public ::testing::EmptyTestEventListener {
+    void OnTestStart(const ::testing::TestInfo&) override { before_ = declib::ir::rejected_kernels(); }
+    void OnTestEnd(const ::testing::TestInfo&) override
+    {
+        EXPECT_EQ(declib::ir::rejected_kernels(), before_) << "generated kernels that the compiler refuses";
+    }
+    long before_ = 0;
+};
+
+} // namespace
+
 int main(int argc, char** argv)
 {
     ::testing::InitGoogleTest(&argc, argv);
@@ -13,6 +30,7 @@ int main(int argc, char** argv)
         auto& listeners = ::testing::UnitTest::GetInstance()->listeners();
         delete listeners.Release(listeners.default_result_printer());
     }
+    ::testing::UnitTest::GetInstance()->listeners().Append(new KernelsCompile);
     int result = RUN_ALL_TESTS();
     // A failure on any rank fails the run.
     MPI_Allreduce(MPI_IN_PLACE, &result, 1, MPI_INT, MPI_MAX, PETSC_COMM_WORLD);

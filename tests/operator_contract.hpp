@@ -32,6 +32,9 @@ struct ContractOptions {
     /// that are smooth only between kinks (the |.| in the tau of the Z-type WENO weights), which larger
     /// random steps straddle.
     Real taylor_step = 1e-2;
+    /// First step of the Taylor test of the second derivative; 0 for a tenth of taylor_step. At a kink the first
+    /// derivative jumps, so this test needs steps that stay on one side of it.
+    Real second_taylor_step = 0;
 };
 
 namespace detail {
@@ -219,6 +222,15 @@ inline const char* reason_without_kernel(const std::string& name)
         if (std::regex_search(name, std::regex(k.name))) return k.reason;
     return nullptr;
 }
+// The same for an operator, by what it is or by the reason its nodes give: a diagonal operator is one product of
+// vectors, and a kernel cannot read cells beyond the ghost layers.
+inline const char* reason_without_kernel(const LinearOperator& A, const std::string& why)
+{
+    if (A.is_diagonal()) return "a product of two vectors";
+    if (why.find("reaches beyond the ghost layers") != std::string::npos) return "a matrix with wide rows";
+    if (why.find("the output is an argument or a parameter") != std::string::npos) return "nothing to compute";
+    return reason_without_kernel(A.name());
+}
 
 // A and its transpose run generated kernels: on their own, or as nodes of a compiled graph, where their statements
 // give the values and the data parts of apply() and apply_transpose() (compared through the host evaluator).
@@ -247,7 +259,7 @@ inline void check_statements(const OpPtr& A, const ContractOptions& o)
             if (!s.lowered && !(s.source && s.source->linear && s.source->linear->kernel_chain(false)))
                 why += " " + s.name + (s.why.empty() ? "" : " (" + s.why + ")");
         if (!why.empty()) {
-            EXPECT_TRUE(own || !o.kernels || reason_without_kernel(A->name()))
+            EXPECT_TRUE(own || !o.kernels || reason_without_kernel(*A, why))
                 << side << " runs no generated kernel, and a graph has no statements for" << why;
             continue;
         }
@@ -402,8 +414,9 @@ inline void check_nonlinear_contract(const NonlinearOperator& F, const Form& x, 
         const Form u = random_form(F.domain());
         // Steps a tenth of those of the first order: the remainders of the second order hold third derivatives
         // (of the reconstruction weights: large for small epsilons and random data).
-        const auto r = check_second_derivative(F, x, v, u, w, o.taylor_step / 10, 6,
-                                               F.has_exact_jacobian() ? Linearization::Exact : Linearization::Piecewise);
+        const Real step = o.second_taylor_step > 0 ? o.second_taylor_step : o.taylor_step / 10;
+        const auto kind = F.has_exact_jacobian() ? Linearization::Exact : Linearization::Piecewise;
+        const auto r = check_second_derivative(F, x, v, u, w, step, 6, kind);
         if (q2 == DerivativeQuality::Exact)
             detail::expect_quadratic(r.remainders, 1e-11 * std::max<Real>(1, jt.norm_max()),
                                      "second-derivative Taylor test");

@@ -514,6 +514,11 @@ Ref MatrixStencil::sum(Program& p, const Row& r, int guard_field, const std::fun
     return acc;
 }
 
+bool MatrixStencil::lower(const std::shared_ptr<const MatrixStencil>& rows, NodeBuilder& b)
+{
+    return rows ? rows->lower(b) : b.refuse("a row of its matrix reaches beyond the ghost layers");
+}
+
 bool MatrixStencil::lower(NodeBuilder& b) const
 {
     if (b.inputs() != 1) return false;

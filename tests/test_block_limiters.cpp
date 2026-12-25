@@ -425,8 +425,12 @@ TEST(BlockLimiters, SmoothSwitchesKeepTheContracts)
         for (int k = 0; k <= 2; ++k) {
             const auto V = M->space(k, Orientation::Straight);
             const Form a = test::random_form(V);
+            // The first derivative has jumps where two of the indicators in tau are equal (|beta_i - beta_j|); with
+            // k = 0 one is less than 1e-5 from this random state.
+            test::ContractOptions o;
+            o.second_taylor_step = 1e-7;
             test::check_nonlinear_contract(*LieDerivative::create(X, V, sc), a,
-                                           "k=" + std::to_string(k) + " Lie " + sc->name());
+                                           "k=" + std::to_string(k) + " Lie " + sc->name(), o);
         }
     }
 }

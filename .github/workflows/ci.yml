@@ -14,9 +14,9 @@ on:
         type: string
         default: compiled
       parts:
-        description: "Number of jobs the CTest entries are split into (4, 8 or 32)"
+        description: "Number of jobs the CTest entries are split into (4, 16 or 32)"
         type: number
-        default: 8
+        default: 16
       cold:
         description: "Start with an empty kernel cache and do not save it"
         type: boolean
@@ -43,25 +43,25 @@ jobs:
   build-and-test:
     # The tests run with compiled evaluation, the library's default. With the
     # kernels of the last run restored they take about 100 minutes in all;
-    # with none, several times that (the first run after a change to what every
-    # generated kernel contains). Eight jobs keep that within the 350 minutes
+    # with none, tens of hours (the first run after a change to what every
+    # generated kernel contains). Sixteen jobs keep that within the 350 minutes
     # of a job; each runs the entries of a suite for every rank count
     # (tools/ctest-part.py). The weekly cold run uses 32.
-    name: Build and test (OpenMP, ${{ inputs.kernels || 'compiled' }}, part ${{ matrix.part }} of ${{ inputs.parts || 8 }})
+    name: Build and test (OpenMP, ${{ inputs.kernels || 'compiled' }}, part ${{ matrix.part }} of ${{ inputs.parts || 16 }})
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(inputs.parts == 32 && '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]' || inputs.parts == 4 && '[1, 2, 3, 4]' || '[1, 2, 3, 4, 5, 6, 7, 8]') }}
+        part: ${{ fromJSON(inputs.parts == 32 && '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]' || inputs.parts == 4 && '[1, 2, 3, 4]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]') }}
     env:
       OMP_NUM_THREADS: "1"
       OMP_PROC_BIND: "false"
       TEST_KERNELS: ${{ inputs.kernels || 'compiled' }}
-      TEST_PARTS: ${{ inputs.parts || 8 }}
+      TEST_PARTS: ${{ inputs.parts || 16 }}
       TEST_KERNEL_OPTIMIZATION: ${{ inputs.optimization || '-O0' }}
       # Keeps the CTest timings of runs that take different times apart.
-      COSTS_KEY: ctest-costs-${{ inputs.kernels || 'compiled' }}${{ inputs.cold && '-cold' || '' }}-of-${{ inputs.parts || 8 }}
+      COSTS_KEY: ctest-costs-${{ inputs.kernels || 'compiled' }}${{ inputs.cold && '-cold' || '' }}-of-${{ inputs.parts || 16 }}
     steps:
       - uses: actions/checkout@v4
 

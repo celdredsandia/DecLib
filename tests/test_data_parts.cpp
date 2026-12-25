@@ -1018,10 +1018,12 @@ TEST(DataParts, LimitedAndReferencedTransportTakesInflowData)
             test::apply_recon_spec("weno:5:jiang_shu:eps=1e-6", o);
             ExtrusionScheme::Options ob = o;
             ob.bound = FaceBound::Positive;
-            const std::shared_ptr<const InteriorProduct> ips[] = {
+            std::vector<std::shared_ptr<const InteriorProduct>> ips = {
                 InteriorProduct::create(XS, V, ExtrusionScheme::create(o), ReferenceState{&ref}),
-                InteriorProduct::create(XS, V, ExtrusionScheme::create(o), MixingRatio{&rho}),
                 InteriorProduct::create(XS, V, ExtrusionScheme::create(ob))};
+            // (A mixing ratio on cut cells is refused.)
+            if (V->cells().complex == Complex::Primal)
+                ips.push_back(InteriorProduct::create(XS, V, ExtrusionScheme::create(o), MixingRatio{&rho}));
             for (const auto& ip : ips) {
                 SCOPED_TRACE(std::to_string(n) + "D " + mname + " " + ip->name());
                 ASSERT_TRUE(ip->has_data_derivative(1));

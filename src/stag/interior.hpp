@@ -706,9 +706,13 @@ public:
     // the reference's part (InteriorProduct::apply()), every pass on the same groups of faces.
     static bool lower_passes(ir::NodeBuilder& b, const IxLowering& L, std::string& why);
 
+    // The error of the members below on pencils, when their statements cannot run here.
+    void explain_missing_statements(std::string why) const { no_statements_ = std::move(why); }
+
 private:
     // Throws unless the kernel is on block stencils: the pencils' statements have no kernel.
     void require_blocks(const char* what) const;
+    mutable std::string no_statements_; // explain_missing_statements()
     // The grid with `range` set from alpha (WENO reconstructions only), and
     // the WENO scales of the carrier and the ratio with a carrier.
     IxGrid grid_for(const Form* alpha) const;

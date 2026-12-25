@@ -187,7 +187,9 @@ TEST(IndicatorSpace, FrozenLinearizationsAndContracts)
                 const Form got = (*ip->linearization(X, a))(a);
                 const std::string what = s->name() + (periodic ? " periodic" : " walls") + " k=" + std::to_string(k);
                 EXPECT_LT(test::diff_max(got, want), 1e-11 * (1 + want.norm_max())) << what;
-                test::check_linear_contract(ip->linearization(X, a), what);
+                // The kernels of the block stencils at walls are written by hand.
+                test::check_linear_contract(ip->linearization(X, a), what,
+                                            {.kernels = periodic || s->options().stencil == ExtrusionStencil::Pencil});
             }
     }
     const auto M = vertex_grid(jittered(2, 12, Real(0.25)), 12, 5);

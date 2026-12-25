@@ -1847,6 +1847,7 @@ const std::shared_ptr<const detail::ExtrusionStatements>& InteriorProduct::state
         } catch (const std::exception& err) {
             no_statements_ = err.what();
         }
+        if (!statements_) kernel_->explain_missing_statements(name() + ": no statements: " + no_statements_);
     }
     return statements_;
 }

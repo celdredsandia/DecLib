@@ -481,6 +481,8 @@ TEST(Contract, BlockInteriorProducts)
             for (int geom = 0; geom < 3; ++geom) {
                 if (geom > 0 && n == 1) continue;
                 const bool periodic = geom != 1;
+                // Next to walls the block kernel is still hand written.
+                const test::ContractOptions c0{.kernels = periodic};
                 std::shared_ptr<const DiscreteManifold> M;
                 if (geom < 2)
                     M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3);
@@ -503,12 +505,12 @@ TEST(Contract, BlockInteriorProducts)
                                                      label(n, m, periodic, (flux ? "flux " : "vector ") +
                                                                                kname("i_X on ", k, o));
                             const auto c = InteriorProduct::create(XS, V, with_block(Reconstruction::Centered, 4));
-                            test::check_bilinear_contract(c, X, a, base + " centered");
+                            test::check_bilinear_contract(c, X, a, base + " centered", c0);
                             test::check_bilinear_contract(InteriorProduct::create(XS, V, with_block(Reconstruction::Upwind, 2)),
-                                                          X, a, base + " upwind");
+                                                          X, a, base + " upwind", c0);
                             for (Reconstruction r : {Reconstruction::WENO3, Reconstruction::WENO5})
                                 check_linear_contract(InteriorProduct::create(XS, V, with_block(r, 4))->linearization(X, a),
-                                                      base + " weno linearization");
+                                                      base + " weno linearization", c0);
                         }
                     if (flux)
                         for (int k = 0; k <= n; ++k) {
@@ -518,7 +520,7 @@ TEST(Contract, BlockInteriorProducts)
                             test::check_nonlinear_contract(
                                 *LieDerivative::create(X, V, with_block(Reconstruction::WENO5, 2)), test::random_form(V),
                                 "block " + label(n, m, periodic, "Lie derivative k=" + std::to_string(k)),
-                                {.taylor_step = 1e-4});
+                                {.kernels = periodic, .taylor_step = 1e-4});
                         }
                 }
             }
@@ -549,12 +551,13 @@ TEST(Contract, DirectionalInteriorProducts)
                     for (Reconstruction r : {Reconstruction::WENO3, Reconstruction::WENO5})
                         check_linear_contract(InteriorProduct::create(XS, V, with_dir(r))->linearization(X, a),
                                               "directional " + label(n, m, periodic, kname("i_X on ", k, o)) + " " +
-                                                  with_dir(r)->name());
+                                                  with_dir(r)->name(),
+                                              {.kernels = periodic}); // hand written next to walls
                 }
             const auto V = M->space(1, primal_of(m));
             test::check_nonlinear_contract(*LieDerivative::create(X, V, with_dir(Reconstruction::WENO5)),
                                            test::random_form(V),
-                                           "directional " + label(n, m, periodic, "Lie derivative k=1"));
+                                           "directional " + label(n, m, periodic, "Lie derivative k=1"), {.kernels = periodic});
         }
 }
 
@@ -1145,6 +1148,9 @@ void check_cell_scheme_contract(const HodgeOptions& h, const std::string& name, 
                 }
                 const auto w = Material::from_function(M->geometry_ptr(), coef, 1, {});
                 const std::string where = mapped ? " mapped" : "";
+                // The rows of the higher orders reach further than the one ghost layer of these grids (so that every
+                // rank count fits): their stars multiply by the matrix.
+                const bool kernels = h.effective_order() <= 2;
                 for (int k = 0; k <= n; ++k)
                     for (Orientation o : orientations) {
                         const auto V = M->space(k, o);
@@ -1154,6 +1160,7 @@ void check_cell_scheme_contract(const HodgeOptions& h, const std::string& name, 
                             test::ContractOptions c;
                             c.assembled = S->is_sparse();
                             c.tol = S->is_sparse() ? 1e-11 : 1e-8;
+                            c.kernels = kernels;
                             check_linear_contract(S, L((name + (mat ? " material star" : " star")).c_str()), c);
                         }
                         test::ContractOptions solve;
@@ -1166,6 +1173,7 @@ void check_cell_scheme_contract(const HodgeOptions& h, const std::string& name, 
                 const auto S = HodgeStar::create(T, h);
                 test::ContractOptions c;
                 c.assembled = S->is_sparse();
+                c.kernels = kernels;
                 check_linear_contract(S, label(n, m, periodic, "tangent-valued " + name + " star" + where), c);
             }
 }

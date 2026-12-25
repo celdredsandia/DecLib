@@ -470,7 +470,7 @@ bool ProxyReconstruction::lower(ir::NodeBuilder& b) const
         rows_ = ir::MatrixStencil::create(A_, range_->dm(), domain_->dm(), domain_->manifold().dimension(),
                                           "weights of " + name());
     }
-    return rows_ && rows_->lower(b);
+    return ir::MatrixStencil::lower(rows_, b);
 }
 
 std::string ProxyReconstruction::name() const

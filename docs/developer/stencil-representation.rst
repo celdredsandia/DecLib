@@ -470,7 +470,9 @@ covector is gathered onto the faces' temporaries, those onto the targets',
 those onto the cells. And where the reads still go beyond the ghost layers
 (``ir::reads_fit()``), or an expression passes ``ir::max_derivative_nodes``
 (150,000 operations), the step stores its partial derivatives first
-(``Step::stored``), whose ghost exchange replaces the longer reach.
+(``Step::stored``), whose ghost exchange replaces the longer reach. Stored
+partials have a wider limit (``ir::max_stored_nodes``), because the operators
+whose own statements they are have no other kernel.
 
 Block stencils (``ExtrusionStencil::Block``, ``Directional`` and
 ``Sector``) lower on periodic axes, where the shifts of their blocks are

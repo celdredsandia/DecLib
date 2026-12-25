@@ -171,7 +171,11 @@ TEST(Differentiability, InteriorProducts)
     const auto Mw = grid(n, false, 4);
     const auto XSw = Mw->space(n - 1, Orientation::Twisted);
     const auto Vw = Mw->space(n, Orientation::Twisted);
-    EXPECT_EQ(InteriorProduct::create(XSw, Vw, ExtrusionScheme::create(so))->differentiability(0), Q::Approximate);
+    // (With walls, blocks carry forms on the primal complex.)
+    const auto Mb = test::make_manifold(n, 8, false, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 4);
+    const auto XSb = Mb->space(n - 1, Orientation::Twisted);
+    const auto Vb = Mb->space(n, Orientation::Twisted);
+    EXPECT_EQ(InteriorProduct::create(XSb, Vb, ExtrusionScheme::create(so))->differentiability(0), Q::Approximate);
     // Block stencils with the sign switch: the side is piecewise constant, as on pencils.
     ExtrusionScheme::Options bo;
     bo.reconstruction = Reconstruction::Upwind;
@@ -208,7 +212,7 @@ TEST(Differentiability, InteriorProducts)
     bounded.upwind_switch = UpwindSwitch::Tanh;
     bounded.switch_width = 0.3;
     EXPECT_EQ(InteriorProduct::create(XS, V, ExtrusionScheme::create(bounded))->differentiability(0), Q::Piecewise);
-    EXPECT_EQ(InteriorProduct::create(XSw, Vw, ExtrusionScheme::create(bounded))->differentiability(0), Q::Approximate)
+    EXPECT_EQ(InteriorProduct::create(XSb, Vb, ExtrusionScheme::create(bounded))->differentiability(0), Q::Approximate)
         << "blocks next to walls";
 }
 

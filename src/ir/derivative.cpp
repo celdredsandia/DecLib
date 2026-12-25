@@ -609,7 +609,9 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         int gf;
         unsigned stratum;
         Offset m;
-        int local; // its number in exterior_terms, or -1
+        int local;       // its number in exterior_terms, or -1
+        unsigned region; // the guard of the forward point: in the domain, or outside it (guard_outside)
+        bool written;    // of a forward statement that writes exterior values at the boundary
     };
     std::map<std::pair<unsigned, int>, std::vector<OwnedExterior>> owned_ext;
     // The terms of the data part (the cells outside the domain), summed below.
@@ -627,6 +629,9 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         const int gf = guard_field >= 0 ? guard_field : st.field;
         const bool ext_st = st.region.kind == Region::Kind::Exterior;
         const bool out_st = st.region.kind == Region::Kind::Outside;
+        // Exterior values written at the boundary from the owned points beside it (this function's own output,
+        // differentiated again).
+        const bool bd_st = st.region.kind == Region::Kind::ExteriorBoundary;
         if (st.region.kind != Region::Kind::Owned) use_locals = false;
         // The reads of wrt in the statement, in a fixed order.
         std::set<Access> reads;
@@ -678,6 +683,19 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                     outside_terms.push_back(OutsideTerm{{a.stratum, a.component}, raw, gf, st.stratum, m, true, -1});
                 continue;
             }
+            if (bd_st) {
+                // The covector there is read as exterior values, which are zero at the cells the forward statement
+                // does not write.
+                if (a.exterior) {
+                    for (const unsigned region : {7u, guard_outside})
+                        owned_ext[{a.stratum, a.component}].push_back(
+                            OwnedExterior{raw, gf, st.stratum, m, -1, region, true});
+                } else {
+                    Ref& acc = sum.try_emplace({a.stratum, a.component}, -1).first->second;
+                    acc = acc < 0 ? raw : p.add(acc, raw);
+                }
+                continue;
+            }
             if (a.exterior && !ext_st) {
                 // Decided below: pointwise, or at the boundary.
                 int at = -1;
@@ -687,7 +705,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                         exterior_terms.push_back(LocalTerm{st.stratum, st.component, which_exterior++, g->second,
                                                            {a.stratum, a.component}, m});
                     }
-                owned_ext[{a.stratum, a.component}].push_back(OwnedExterior{raw, gf, st.stratum, m, at});
+                owned_ext[{a.stratum, a.component}].push_back(OwnedExterior{raw, gf, st.stratum, m, at, 7u, false});
                 continue;
             }
             if (a.exterior || ext_st) {
@@ -754,13 +772,13 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
     for (const auto& [key, terms] : owned_ext) {
         bool beside = false, stored = true;
         for (const auto& t : terms) {
-            beside = beside || t.m != Offset{0, 0, 0} || !pointwise(t.raw);
+            beside = beside || t.written || t.m != Offset{0, 0, 0} || !pointwise(t.raw);
             stored = stored && t.local >= 0;
         }
         if (beside && stored)
             for (const auto& t : terms) extbd_locals[key].push_back(t.local);
         for (const auto& t : terms) {
-            const Ref term = beside ? p.guard(t.raw, t.gf, t.stratum, t.m, 7u | guard_owned)
+            const Ref term = beside ? p.guard(t.raw, t.gf, t.stratum, t.m, t.region | guard_owned)
                                     : p.guard(t.raw, t.gf, t.stratum, t.m);
             Ref& ae = (beside ? sum_extbd : sum_ext).try_emplace(key, -1).first->second;
             ae = ae < 0 ? term : p.add(ae, term);
@@ -875,6 +893,11 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
     return s;
 }
 
+bool writes_exterior(const Statement& st)
+{
+    return st.region.kind == Region::Kind::Exterior || st.region.kind == Region::Kind::ExteriorBoundary;
+}
+
 } // namespace
 
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out,
@@ -884,8 +907,8 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
     return gather(
         p, forward, wrt, out, outside,
         [&](const Statement& st, const Offset& m) {
-            return st.region.kind == Region::Kind::Exterior ? p.read_exterior(cot, st.stratum, st.component, m)
-                                                            : p.read(cot, st.stratum, st.component, m);
+            return writes_exterior(st) ? p.read_exterior(cot, st.stratum, st.component, m)
+                                       : p.read(cot, st.stratum, st.component, m);
         },
         cot, locals, folded);
 }
@@ -998,13 +1021,17 @@ int wall_cells(DM dm, int axis)
 
 bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::string& why)
 {
+    // The most cells between a wall and a point whose stencil is picked by its distance to the wall.
+    constexpr int near_wall = 8;
     for (const auto& st : statements) {
-        std::set<std::tuple<Ref, unsigned, Offset>> seen;
+        std::set<std::tuple<Ref, unsigned, Offset, Offset>> seen;
         bool ok = true;
         // guarded: the axes along which a guard around x cuts the reads off at walls; owned: with guard_owned in
-        // it, the offset of the point that a guard around x has among those this rank owns.
-        std::function<void(Ref, unsigned, const Offset&)> walk = [&](Ref x, unsigned guarded, const Offset& owned) {
-            if (!ok || !seen.insert({x, guarded, owned}).second) return;
+        // it, the offset of the point that a guard around x has among those this rank owns; clamped: with
+        // guard_clamped in it, the offset of the point whose distance to the walls picks the read.
+        using Walk = std::function<void(Ref, unsigned, const Offset&, const Offset&)>;
+        const Walk walk = [&](Ref x, unsigned guarded, const Offset& owned, const Offset& clamped) {
+            if (!ok || !seen.insert({x, guarded, owned, clamped}).second) return;
             const Node& n = p.node(x);
             if (n.op == Op::Read) {
                 const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
@@ -1017,8 +1044,13 @@ bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::
                     int need = std::abs(off);
                     if (guarded & guard_owned) need = std::abs(off - owned[ua]);
                     if (guarded & guard_ghosted) need = 0; // the guard cuts the read off at the ghosted box
-                    // Beyond the ghost layers only next to a wall (clamped_at_walls()): on the wall's own rank.
-                    else if (!per[ua] && (guarded & guard_clamped)) need -= std::min(need, wall_cells(fd.dm, ax) - 2);
+                    // Beyond the ghost layers only next to a wall (clamped_at_walls()): on the wall's own rank. The
+                    // gather form reads for a point beside it, which must be on that rank too.
+                    else if (!per[ua] && (guarded & guard_clamped)) {
+                        const int beside = std::abs(clamped[ua] - (guarded & guard_owned ? owned[ua] : 0));
+                        const int cells = wall_cells(fd.dm, ax);
+                        if (beside == 0 || cells >= near_wall + beside) need -= std::min(need, cells - 1);
+                    }
                     else if (!per[ua] && !((guarded >> ax) & 1u) && !(guarded & guard_clamped)) {
                         const int top = (st.stratum >> ax) & 1u ? 1 : 0;
                         need = std::max({need, -off, off - top + 1});
@@ -1031,16 +1063,17 @@ bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::
                 }
             }
             unsigned g = guarded;
-            Offset at = owned;
+            Offset at = owned, picked = clamped;
             if (n.op == Op::Guard) {
                 const GuardSpec& spec = p.guards()[static_cast<std::size_t>(n.index)];
                 g |= spec.axes;
                 if (spec.axes & guard_owned) at = spec.offset;
+                if (spec.axes & guard_clamped) picked = spec.offset;
             }
             for (Ref c : operands(n))
-                if (c >= 0) walk(c, g, at);
+                if (c >= 0) walk(c, g, at, picked);
         };
-        walk(st.value, 0u, Offset{0, 0, 0});
+        walk(st.value, 0u, Offset{0, 0, 0}, Offset{0, 0, 0});
         if (!ok) return false;
     }
     return true;

@@ -303,8 +303,11 @@ TEST(BlockWeights, FrozenLinearizationsAndContracts)
                         for (int k = 0; k <= 2; ++k) {
                             const auto V = M->space(k, Orientation::Straight);
                             const Form a = test::random_form(V);
+                            // The kinks of tau (|beta_i - beta_j|) lie close to these random states.
+                            test::ContractOptions o;
+                            o.second_taylor_step = 1e-7;
                             test::check_nonlinear_contract(*LieDerivative::create(X, V, s), a,
-                                                           "k=" + std::to_string(k) + " Lie " + s->name());
+                                                           "k=" + std::to_string(k) + " Lie " + s->name(), o);
                         }
                 }
 }

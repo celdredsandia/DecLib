@@ -219,15 +219,20 @@ TriskCoo trisk_blended_phi_coo(const FormSpace& t2, const FormSpace& edges, Real
     return out;
 }
 
+void require_phi_blend(const PhiOptions& o, const char* who)
+{
+    if (o.scheme == PhiScheme::Blended && !(o.blend >= 0 && o.blend <= 1))
+        throw TypeError(std::string(who) + ": the blend of PhiScheme::Blended must lie in [0, 1], got " +
+                        std::to_string(o.blend));
+}
+
 TriskCoo trisk_scheme_phi_coo(const FormSpace& t2, const FormSpace& edges, const PhiOptions& o, const char* who)
 {
     switch (o.scheme) {
     case PhiScheme::Metric:
         return trisk_phi_coo(t2, edges, true);
     case PhiScheme::Blended:
-        if (!(o.blend >= 0 && o.blend <= 1))
-            throw TypeError(std::string(who) + ": the blend of PhiScheme::Blended must lie in [0, 1], got " +
-                            std::to_string(o.blend));
+        require_phi_blend(o, who);
         return trisk_blended_phi_coo(t2, edges, o.blend);
     default:
         return trisk_phi_coo(t2, edges, false);

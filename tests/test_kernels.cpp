@@ -2596,7 +2596,9 @@ TEST(Kernels, LimitedBlockExtrusionsRunGeneratedKernels)
             const auto RJ = per_node({(*I)(xc, e)}, {e}, "limited blocks in the form");
             const long before = ir::generated_assemblies();
             Mat A = CJ->jacobian(alpha, Linearization::Piecewise)->assemble(MATAIJ);
-            EXPECT_EQ(ir::generated_assemblies() - before, 1) << what << ", Jacobian";
+            // Dense through a domain-mean epsilon of the form's own densities: not a fixed stencil.
+            EXPECT_EQ(CJ->has_dense_jacobian(), c.name == "directional weno3 mixing global") << what;
+            EXPECT_EQ(ir::generated_assemblies() - before, CJ->has_dense_jacobian() ? 0 : 1) << what << ", Jacobian";
             Mat B = RJ->jacobian(alpha, Linearization::Piecewise)->assemble(MATAIJ);
             expect_same_matrix(A, B, what + ", Jacobian");
             MatDestroy(&A);
@@ -2743,8 +2745,8 @@ TEST(Kernels, FrozenExtrusionsRunGeneratedKernels)
             const auto RJ = per_node({vb}, {eb}, "frozen extrusion in beta");
             const long before = ir::generated_assemblies();
             Mat A = CJ->jacobian(be, Linearization::Piecewise)->assemble(MATAIJ);
-            // Not with a domain-mean epsilon: a step with reductions is not a fixed stencil (assembled node by node).
-            EXPECT_EQ(ir::generated_assemblies() - before, c.name == "weno5" ? 0 : 1) << what << ", assembly";
+            // Also with a domain-mean epsilon: its reduction reads the frozen omega, not beta.
+            EXPECT_EQ(ir::generated_assemblies() - before, 1) << what << ", assembly";
             Mat B = RJ->jacobian(be, Linearization::Piecewise)->assemble(MATAIJ);
             expect_same_matrix(A, B, what + ", assembly");
             MatDestroy(&A);

@@ -186,6 +186,7 @@ public:
         s1_ = M.space(1, Orientation::Straight);
         const TriskGrid g(*t1_, opt_.phi.scheme == PhiScheme::Metric || opt_.phi.scheme == PhiScheme::Blended, who);
         mapping2_ = g.mapping2();
+        detail::require_phi_blend(opt_.phi, who);
         if (opt_.weno_order != 3 && opt_.weno_order != 5)
             throw TypeError(std::string(who) + ": the WENO order must be 3 or 5");
         if (opt_.reconstruction == DepthReconstruction::Weno) {

@@ -52,7 +52,7 @@ public:
             rows_ = ir::MatrixStencil::create(mat_, range_->dm(), domain_->dm(), domain_->manifold().dimension(),
                                               "weights of " + name());
         }
-        return rows_ && rows_->lower(b);
+        return ir::MatrixStencil::lower(rows_, b);
     }
 
 private:
