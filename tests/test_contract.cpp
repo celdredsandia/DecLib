@@ -684,21 +684,25 @@ TEST(Contract, LimitedTransport)
                 o.stencil = st;
                 o.ratio_bounds = rb;
                 o.ratio_relaxation = rb == RatioBounds::SmoothExtrema ? 0.2 : 0.5; // little: the widened bounds clip
+                // Block stencils are hand written next to walls.
+                const test::ContractOptions c{.kernels = periodic || st == ExtrusionStencil::Pencil};
                 const auto scheme = ExtrusionScheme::create(o);
                 const std::string base = label(n, GridMapping::twisted_on_primal(), periodic, scheme->name());
                 const auto iv = InteriorProduct::create(XS, V, scheme, MixingRatio::volume(0));
-                check_linear_contract(iv->linearization(X, s), base + " volume-carrier linearization");
+                check_linear_contract(iv->linearization(X, s), base + " volume-carrier linearization", c);
                 if (n < 3) {
-                    check_linear_contract(iv->piecewise_jacobian_right(X, s), base + " volume-carrier derivative in alpha");
-                    check_linear_contract(iv->piecewise_jacobian_left(X, s), base + " volume-carrier derivative in X");
+                    check_linear_contract(iv->piecewise_jacobian_right(X, s),
+                                          base + " volume-carrier derivative in alpha", c);
+                    check_linear_contract(iv->piecewise_jacobian_left(X, s),
+                                          base + " volume-carrier derivative in X", c);
                     check_linear_contract(
                         InteriorProduct::create(XS, V, scheme, MixingRatio{&rho})->linearization(X, s),
-                        base + " mixing-ratio linearization");
+                        base + " mixing-ratio linearization", c);
                 }
                 LieOptions lo;
                 lo.mixing_ratio = MixingRatio::volume(0);
                 test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme, lo), s,
-                                               base + " volume-carrier Lie derivative");
+                                               base + " volume-carrier Lie derivative", c);
             }
         }
 }
