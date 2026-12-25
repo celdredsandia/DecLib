@@ -93,11 +93,12 @@ std::string collect_dir()
     return set ? std::string(buf) : std::string();
 }
 
-// The longest source, in bytes, that is compiled at run time: the PETSc option -declib_kernels_max_source (0, the
-// default: any). Longer ones have no kernel, and the host evaluator or the node-by-node evaluation takes their place.
+// The longest source, in bytes, that is compiled at run time: the PETSc option -declib_kernels_max_source (0: any; by
+// default 100 MB, beyond which a compiler takes tens of gigabytes). Longer ones have no kernel, and the host evaluator
+// or the node-by-node evaluation takes their place.
 std::size_t max_source()
 {
-    PetscInt n = 0;
+    PetscInt n = 100000000;
     DECLIB_PETSC(PetscOptionsGetInt(nullptr, nullptr, "-declib_kernels_max_source", &n, nullptr));
     return n > 0 ? static_cast<std::size_t>(n) : 0;
 }
@@ -1086,11 +1087,13 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
         cp->step_of_node[static_cast<std::size_t>(prog.steps()[s].node)] = static_cast<int>(s);
     if (moved)
         for (const auto& s : prog.steps()) cp->node_order.push_back(s.node);
-    const Emitted e = emit(prog, EmitPart::Evaluation);
+    // Before emit(), which takes as much memory again: a second derivative leaves gigabytes behind.
+    cp->program.compact();
+    const std::size_t most = max_source();
+    const Emitted e = emit(prog, EmitPart::Evaluation, most);
     cp->reason = e.reasons;
     cp->lowered = e.compiled;
     cp->share_reductions();
-    cp->program.compact();
     cp->plan = e.plan;
     cp->group_kernel.assign(cp->plan.groups.size(), nullptr);
     cp->group_of_node.assign(cp->step_of_node.size(), -1);
@@ -1131,10 +1134,10 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
         DECLIB_PETSC(DMCreateLocalVector(fd.dm, &cp->local[f]));
         DECLIB_PETSC(VecSet(cp->local[f], 0));
     }
-    if (const std::size_t most = max_source(); most > 0 && e.source.size() > most) {
+    if (e.too_long || (most > 0 && e.source.size() > most)) {
         cp->origin = Origin::Fallback;
         cp->too_long = true;
-        cp->message = "a source of " + std::to_string(e.source.size()) + " bytes, over -declib_kernels_max_source";
+        cp->message = "a source of more than " + std::to_string(most) + " bytes (-declib_kernels_max_source)";
         return cp;
     }
     const Obtained o = obtain(e, *cp, comm);
@@ -1154,7 +1157,14 @@ void CompiledProgram::ensure_step_kernels()
     bool any = false;
     for (bool c : lowered) any = any || c;
     if (!any) return;
-    const Obtained o = obtain(emit(program, EmitPart::Steps), *this, comm);
+    const std::size_t most = max_source();
+    const Emitted e = emit(program, EmitPart::Steps, most);
+    if (e.too_long || (most > 0 && e.source.size() > most)) {
+        step_origin = Origin::Fallback;
+        step_message = "a source of more than " + std::to_string(most) + " bytes (-declib_kernels_max_source)";
+        return;
+    }
+    const Obtained o = obtain(e, *this, comm);
     step_origin = o.origin;
     step_message = o.message;
     step_seconds = o.seconds;

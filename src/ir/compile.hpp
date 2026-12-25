@@ -50,7 +50,7 @@ public:
     Origin origin = Origin::Fallback;
     std::string key;                             // the cache key (hash of the source and the build)
     std::string message;                         // why there are no kernels (Fallback), or where they are
-    bool too_long = false;                       // there are none because of -declib_kernels_max_source
+    bool too_long = false;                       // there are none: longer than -declib_kernels_max_source
     std::string collected;                       // where the source was collected for linking ("" if not)
     double seconds = 0;                          // time spent compiling (rank 0)
     std::vector<Vec> local;                      // ghosted local values of global coefficient fields (by field)

@@ -261,7 +261,16 @@ struct Layouts {
     std::vector<stag::detail::Slots> slots;    // slots, by field
     std::vector<std::array<bool, 3>> periodic; // by field
     std::vector<int> width;                    // ghost layers, by field
+    std::size_t most = 0;                      // the longest kernel, in bytes (0: any)
 };
+
+// Thrown when a kernel grows longer than Layouts::most.
+struct TooLong {};
+
+void check_length(std::ostringstream& src, const Layouts& l)
+{
+    if (l.most > 0 && static_cast<std::size_t>(src.tellp()) > l.most) throw TooLong{};
+}
 
 // The values recomputed where they are read, by field and (stratum, component).
 using Values = std::map<int, std::map<std::pair<unsigned, int>, Ref>>;
@@ -1652,6 +1661,7 @@ void write_partials_kernel(std::ostringstream& src, const Program& p, const Layo
                                         ts.begin() + static_cast<std::ptrdiff_t>((q + 1) * ts.size() / n)));
     }
     for (const auto& [key, ts] : loops) {
+        check_length(src, l);
         const Field& first = p.field(locals[ts.front()].field);
         const auto os = stag::detail::owned_slots(first.dm, dim, stag::detail::stratum_index(key.first, dim));
         src << "    { //";
@@ -1828,6 +1838,7 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
                 written.insert(set.begin(), set.end());
             }
     for (std::size_t t = 0; t < statements.size(); ++t) {
+        check_length(src, l);
         const Statement& st = *statements[t];
         const Field& out = p.field(st.field);
         if ((shared && st.region.kind == Region::Kind::Owned) || written.count(t)) continue;
@@ -2033,6 +2044,7 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
 // `pieces`: the text of each kernel. The text of the others stays as it is.
 std::string share_kernels(const std::vector<std::string>& pieces)
 {
+    if (pieces.size() == 1) return pieces.front(); // cutting a text takes ten times its memory
     // The text cut at the numbers of the fields and at the constants, comments left out.
     struct Cut {
         std::string name;                // of the kernel
@@ -2387,9 +2399,10 @@ std::string no_kernel(const Program& p, const Step& s)
     return {};
 }
 
-Emitted emit(const Program& p, EmitPart part)
+namespace {
+
+void emit(Emitted& e, const Program& p, EmitPart part, std::size_t most)
 {
-    Emitted e;
     for (const auto& s : p.steps()) {
         const std::string why = no_kernel(p, s);
         e.compiled.push_back(why.empty());
@@ -2425,6 +2438,7 @@ Emitted emit(const Program& p, EmitPart part)
             << "__attribute__((noinline)) Scalar declib_dot(const Scalar* m, const Scalar* x, "
                "int n)\n{\n    Scalar s = 0;\n    for (int q = 0; q < n; ++q) s += m[q] * x[q];\n    return s;\n}\n";
     Layouts l;
+    l.most = most;
     l.epe.assign(p.fields().size(), 0);
     l.slots.resize(p.fields().size());
     l.periodic.assign(p.fields().size(), {true, true, true});
@@ -2443,6 +2457,7 @@ Emitted emit(const Program& p, EmitPart part)
     std::ostringstream ksrc;
     std::vector<std::string> pieces; // the kernels of steps and groups, for share_kernels()
     auto end_piece = [&] {
+        check_length(ksrc, l);
         pieces.push_back(few_captures(ksrc.str()));
         ksrc.str({});
     };
@@ -2605,6 +2620,19 @@ Emitted emit(const Program& p, EmitPart part)
     ln << "};\n\n[[maybe_unused]] const bool registered = declib::register_linked_kernels(\"" << e.linked_key << "\", "
        << kernel_abi_version << ", kernels, " << e.kernels.size() << ");\n\n} // namespace " << e.linked_key << "\n";
     e.linked_source = ln.str();
+}
+
+} // namespace
+
+Emitted emit(const Program& p, EmitPart part, std::size_t most)
+{
+    Emitted e;
+    try {
+        emit(e, p, part, most);
+    } catch (const TooLong&) {
+        e.too_long = true;
+        e.kernels.clear();
+    }
     return e;
 }
 
