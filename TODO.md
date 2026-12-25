@@ -44,12 +44,12 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | [1. Code generation](#1-code-generation) | 2 | 1 | 3 | 4 | 2 |
 | [2. Performance](#2-performance) |  | 3 | 12 |  | 15 |
 | [3. Hodge stars](#3-hodge-stars) |  | 6 | 16 | 9 | 13 |
-| [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
+| [4. Boundary conditions](#4-boundary-conditions) |  | 2 | 1 | 2 | 1 |
 | [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 8 | 18 | 12 | 15 |
 | [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) | 1 | 6 | 8 | 4 | 11 |
 | [7. Differentiability](#7-differentiability) |  | 6 | 4 | 2 | 8 |
 | [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
-| [9. Operators, solvers and graphs](#9-operators-solvers-and-graphs) |  | 1 | 9 | 5 | 5 |
+| [9. Operators, solvers and graphs](#9-operators-solvers-and-graphs) |  | 2 | 9 | 5 | 6 |
 | [10. Output](#10-output-checkpoints-and-plots) |  | 2 |  |  | 2 |
 
 The items marked Now, across the whole file:
@@ -368,6 +368,22 @@ and `plans/TODO-dual-collocation-star.md` record Chris's decisions.
   `with_natural` accepts `star_value` and `star_derivative_value` on
   dual-hosted spaces, with the tests of `test_natural_conditions.cpp`
   extended to them.
+- **New: the wall term of natural data for every Hodge star.** Weak and
+  mixed forms on primal-hosted forms need the load `∫_F W_i ∧ ω` with
+  `ω = tr ⋆u` or `tr ⋆du` and `W_i` the basis of the star. The data terms of
+  `hodge_laplacian_terms` hold `ω` integrated over dual boundary cells:
+  right to second order for the diagonal star, but with the MGD and
+  collocation stars of order 4 and 6 the largest error of a mixed 1-form
+  problem on the unit square stays at 20 to 56% from 16 to 32 cells. With
+  the star's mass matrix on each wall applied to `⋆_F⁻¹ω` the errors equal
+  those with essential data (orders 2.6 and 3.8 for collocation, 3.6 and
+  5.7 for MGD). `BoundaryHodgeStar` sums that matrix over the walls, so it
+  cannot take data that jump at an edge or corner; it is needed wall by
+  wall. GEMINA-DEC's Hodge Laplacian study waits for this
+  (`plans/hodge-laplacian-prerequisites.md` there, sections B and C.2).
+  Done when: a function returns the load for a `BoundaryRegion` and
+  `HodgeOptions` in 1D to 3D on rectilinear and mapped grids, and that
+  problem converges as with essential data.
 
 ### Later
 
@@ -722,6 +738,15 @@ for now (Chris, curvilinear plan).
 - **Fix: `layout_identity` and `fiber_map` check sizes, not geometry.** Two
   spaces of equal sizes whose cells are numbered differently pass. A check
   that the cells correspond needs the stag layouts of both spaces.
+- **Fix: `EigenSolver` refuses some symmetric matrices.** `is_symmetric`
+  uses PETSc's `MatIsSymmetric`, which also requires equal nonzero
+  patterns, so round-off entries stored on one side only are refused: the
+  1-form mass matrix of the order-6 collocation star with
+  `MetricStencil::Split` (walls with the uniform-dual layout, or a
+  stretched grid) has such entries of at most 4e-16 and is symmetric to
+  3e-16. Workaround: `check_symmetry = false`. Done when: the check
+  compares the norm of `A - Aᵀ` with that of `A`, that star passes, and a
+  matrix with a real asymmetry is still refused.
 
 ### Later
 
