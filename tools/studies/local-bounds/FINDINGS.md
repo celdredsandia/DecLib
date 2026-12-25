@@ -4,7 +4,8 @@ Study of the local bounds of transported densities and ratios
 (`MixingRatio`, `RatioBounds`, `RatioNeighbourhood`). Driver:
 `tests/extrusion_study.cpp` (`build/tests/declib_extrusion_study`, one rank,
 Release build). Scripts: `run_extrema.sh` (sections 1 and 2) and
-`run_zero_forms.sh` (section 3), results in `results/`. Spec tokens:
+`run_zero_forms.sh` (section 3) and `run_flux_limiter.sh` (section 4),
+results in `results/`. Spec tokens:
 `vol` is the volume form as the carrier (no global bounds unless `01` gives
 `[0, 1]`), `axis`, `star`, `cube` the neighbourhood, and `local` (the
 default), `global`, `relaxed`, `smooth` the bounds.
@@ -276,3 +277,98 @@ there, as it does for the plain upwind scheme.
 **Recommendation.** `SmoothExtrema` for a 0-form with smooth extrema and
 fronts; `Monotone` where the strict local minimum and maximum principle must
 hold in every step.
+
+## 4. The flux limiter with the time step
+
+`LieOptions::flux_limiter` (`LimitedFlux`) blends the upwind flux and the flux
+of the scheme so that a forward Euler step of the given size keeps the density
+in the range of a cell and its neighbours, up to the full CFL number (all of a
+cell's volume leaves it in a step). `fct` in the files; `fct/classic` is
+`low_order_range` (the values after the low-order step count for the range too),
+`pass2` and `pass3` are `passes`, `pre` is `prelimit`. "Part of the full CFL
+number" is the largest part of a cell's volume that leaves it in a step.
+
+**Shapes** (100 x 100 cells, L1 error; `fct-rotation-*.txt`, `fct-deform-*.txt`):
+
+| | Rotation 0.50 | 0.80 | 0.99 | Deformation 0.52 | 0.78 | 1.00 |
+|---|---|---|---|---|---|---|
+| WENO5, no limiter | 0.1766 | 0.1770 | 0.1773 | 0.2076 | 0.2086 | 0.2104 |
+| interval limiter (section 1) | 0.2038 | 0.2038 | 0.2039 | 0.2464 | 0.2467 | 0.2471 |
+| `fct` | 0.1827 | 0.1840 | 0.1852 | 0.2185 | 0.2298 | 0.2998 |
+| `fct`, block neighbourhood | 0.1777 | 0.1789 | 0.1800 | 0.2122 | 0.2174 | 0.2343 |
+| `fct`, `SmoothExtrema` | 0.1750 | 0.1756 | 0.1763 | 0.2115 | 0.2194 | 0.2908 |
+| `fct`, `low_order_range` | 0.1827 | 0.1838 | 0.1848 | 0.2180 | 0.2227 | 0.2314 |
+| `fct`, two passes | 0.1822 | 0.1835 | 0.1847 | 0.2178 | 0.2234 | 0.2514 |
+| `fct`, three passes | 0.1821 | 0.1835 | 0.1846 | 0.2178 | 0.2232 | 0.2422 |
+| `fct`, prelimited | 0.1819 | 0.1828 | 0.1839 | 0.2156 | 0.2277 | 0.2976 |
+| `fct`, `low_order_range`, `SmoothExtrema` | | | 0.1763 | | | 0.2231 |
+| `fct`, `low_order_range`, two passes | | | 0.1844 | | | 0.2273 |
+
+- **Bounds.** The strict limiter leaves the range of a cell and its neighbours
+  by at most 1.2e-14 in any stage of these runs. The interval limiter knows no time
+  step: it leaves that range by 2.7e-4 in the rotation at 0.99, and in the deformation
+  by 2.2e-3 already at 0.52 and by 0.12 and 0.25 above.
+- **Up to about half the full number** the strict limiter adds 3 to 5% to the
+  error of WENO5, the interval limiter 15 to 19%.
+- **Near the full number** the strict range leaves the accurate flux little
+  room: in the deformation the error grows by 42%. `low_order_range` brings that
+  down to 10%, a second pass to 19%, a block neighbourhood to 11%. All values
+  stay in `[0, 1]` with each of them, but the range of the data before the step no
+  longer holds with `low_order_range` and the star is left with the block.
+- **`SmoothExtrema`** has errors at the level of WENO5 (within 6%) up to 0.8. It leaves
+  `[0, 1]` by up to 2.4e-3 below and 2.7e-2 above; with `lower = 0`,
+  `upper = 1` it does not, at the same error.
+- **More passes and prelimiting** change the error by at most 1.4% at half the full
+  number. A second pass is worth 16% near the full number with the strict range,
+  2% with `low_order_range`. Prelimiting never gains more than 1.4%.
+
+**On a line** (`fct-jiangshu-*.txt`, 200 cells, one period, L1 error):
+
+| CFL number | 0.4 | 0.5 | 0.8 | 1.0 |
+|---|---|---|---|---|
+| WENO5 | 0.0292 | 0.0301 | 0.0359 | 0.0429 |
+| interval limiter | 0.0371 | 0.0370 | 0.0372 | 0.0422 |
+| `fct` | 0.0348 | 0.0373 | 0.2183 | 0.2693 |
+| `fct`, `SmoothExtrema` | 0.0276 | 0.0286 | 0.2183 | 0.2693 |
+| `fct`, two passes | 0.0346 | 0.0363 | 0.1252 | 0.2693 |
+| `fct`, `low_order_range` | 0.0348 | 0.0366 | 0.0485 | 0.0678 |
+| `fct`, `low_order_range`, two passes | 0.0346 | 0.0363 | 0.0447 | 0.0530 |
+
+At 1 the upwind step is a shift by one cell, so each cell already holds the value of
+its neighbour and monotone data cannot take any correction within the range before the step. The
+strict limiter then returns the upwind scheme in every stage of the
+Runge-Kutta method, and the method is no longer a shift: the error is 6 times that of WENO5. Beyond half
+the full number `low_order_range` is needed on a line.
+
+**Smooth data** (`fct-smooth-1d.txt`, `fct-smooth-2d.txt`): `SmoothExtrema` and
+`Relaxed` have the errors of WENO5 to all printed digits from 20 cells per
+wavelength on, order 5. The strict range clips the extrema: order about 2.5 in
+1D and 3.5 in 2D in L1, 1.7 to 1.9 in the max norm.
+
+**3D** (`fct-deform-3d.txt`, 32^3 cells, CFL number 0.3): 0.5078 without a limiter, 0.5349 with the interval
+limiter, 0.5074 with `fct`.
+
+**Cost** (`fct-cost-2d.txt`, `fct-cost-3d.txt`; WENO5-Z with a fixed epsilon,
+compiled kernels, one core, milliseconds per application, on a machine that ran other jobs, so
+good to about 20%):
+
+| | 2D, 256^2 | 3D, 48^3 |
+|---|---|---|
+| no limiter | 2.9 | 10.7 |
+| interval limiter | 7.2 | 22.5 |
+| `fct` | 14.7 | 43.0 |
+| `fct`, `SmoothExtrema` | 14.9 | 46.2 |
+| `fct`, `low_order_range` | 17.5 | |
+| `fct`, two passes | 16.2 | |
+| `fct`, prelimited | 17.6 | |
+
+The flux limiter evaluates two fluxes and four more loops, and costs 4 to 5
+times the unlimited scheme, twice the interval limiter.
+
+**Recommendation.** Where the time step is known and is a forward Euler step or
+a stage of an SSP method, `fct` is the more accurate limiter and the only one whose local bounds
+hold up to the full CFL number. Keep the strict range for steps up to half the full number,
+and set `low_order_range` above. `SmoothExtrema` with
+`lower` and `upper` keeps the order on smooth data. `passes` and `prelimit` stay
+off by default. The interval limiter costs half as much and works without a time step
+(steady states, implicit methods).

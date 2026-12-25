@@ -12,6 +12,7 @@
 #include "declib/operators/composed.hpp"
 #include "declib/operators/essential.hpp"
 #include "declib/operators/exterior_derivative.hpp"
+#include "declib/operators/flux_limiter.hpp"
 #include "declib/operators/pairing.hpp"
 #include "declib/operators/velocity_gradient.hpp"
 #include "declib/stag/detail/layout.hpp"
@@ -1423,6 +1424,8 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
         const OpPtr d = derivative(ik->range());
         if (cut)
             L = rule((*std::make_shared<const DualFluxDivergence>(U, space_, ik, d))(alpha));
+        else if (options_.flux_limiter)
+            L = (*d)(limited_flux(x, alpha, rule((*ik)(x, alpha))));
         else
             L = (*d)(rule((*ik)(x, alpha)));
         if (options_.fiber == LieFiber::Adjoint) adjoint = adjoint_fiber(x, alpha, space_, *ik, d, rule);
@@ -1446,6 +1449,16 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     else if (const OpPtr fiber = fiber_term(U, space_, "LieDerivative"))
         L = L + (*fiber)(alpha);
     G_ = ComposedOperator::create(L, {alpha}, name());
+}
+
+Expr LieDerivative::limited_flux(const Expr& x, const Expr& alpha, const Expr& high) const
+{
+    ExtrusionOptions upwind;
+    upwind.reconstruction = Reconstruction::Upwind;
+    upwind.geometric_carrier = true; // physical densities, whose step keeps their range on mapped grids too
+    const auto low = InteriorProduct::create(x.space(), space_, ExtrusionScheme::create(upwind));
+    return (*options_.flux_limiter)(alpha, (*low)(x, alpha), high, Expr::parameter(*options_.time_step, "dt"),
+                                    options_.moving_volume ? FluxCarrier{x, {}} : FluxCarrier{});
 }
 
 std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpacePtr space,
@@ -1519,6 +1532,28 @@ std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpaceP
         if (has_cut_cells(*space))
             throw TypeError("LieDerivative: an advected density hosted on the dual complex of a grid with a "
                             "non-periodic axis (cut cells) is not supported");
+    }
+    if (options.time_step && !options.flux_limiter)
+        throw TypeError("LieDerivative: a time step (LieOptions::time_step) is for LieOptions::flux_limiter only");
+    if (const LimitedFlux* limiter = options.flux_limiter.get()) {
+        const FormType& t = space->type();
+        if (t.degree != n || t.orientation != Orientation::Twisted || t.bundle.kind() != BundleKind::Scalar ||
+            &limiter->densities()->manifold() != &space->manifold() || !limiter->densities()->same_type_as(*space))
+            throw TypeError("LieDerivative: a flux limiter acts on the twisted scalar n-forms it was created for, not " +
+                            to_string(t));
+        if (!X.space().same_type_as(*limiter->fluxes()))
+            throw TypeError("LieDerivative: a flux limiter needs the vector field as a flux, a " +
+                            to_string(limiter->fluxes()->type()) + ", not " + to_string(X.space().type()));
+        if (!options.time_step || !options.time_step->space().same_type_as(*limiter->steps()))
+            throw TypeError("LieDerivative: a flux limiter needs LieOptions::time_step, a number of LimitedFlux::steps()");
+        if (options.mixing_ratio.active())
+            throw TypeError("LieDerivative: a flux limiter with a mixing ratio is not supported; call LimitedFlux with "
+                            "the mass and its flux as the carrier");
+        if (options.reference.form)
+            throw TypeError("LieDerivative: a flux limiter with a reference state is not implemented yet");
+        if (has_cut_cells(*space))
+            throw TypeError("LieDerivative: a flux limiter on forms hosted on the dual complex of a grid with a "
+                            "non-periodic axis (cut cells) is not implemented yet");
     }
     return std::shared_ptr<const LieDerivative>(new LieDerivative(X, std::move(space), std::move(scheme), options));
 }
@@ -1703,6 +1738,13 @@ OpPtr LieDerivative::vector_field_jacobian(const Form& alpha) const
     if (has_cut_cells(*space_))
         throw TypeError("LieDerivative::vector_field_jacobian: forms hosted on the dual complex of a grid with a "
                         "non-periodic axis (cut cells) are not supported");
+    if (options_.flux_limiter) {
+        // The same graph with the vector field as its argument.
+        const Expr x = Expr::argument(X_->space_ptr(), "X"), a = Expr::parameter(alpha, "alpha");
+        const auto ik = InteriorProduct::create(X_->space_ptr(), space_, scheme_);
+        const Expr L = (*derivative(ik->range()))(limited_flux(x, a, (*ik)(x, a)));
+        return ComposedOperator::create(L, {x}, name() + " in X")->jacobian(*X_, Linearization::Approximate);
+    }
     return std::make_shared<const LieVectorFieldJacobian>(*X_, alpha, scheme_, options_.fiber, options_.mixing_ratio,
                                                           options_.reference, dref_.get());
 }
@@ -1719,6 +1761,7 @@ std::string LieDerivative::name() const
         s += ", rho_bar order " + std::to_string(options_.density_order);
     if (options_.mixing_ratio.carrier) s += ", mixing ratio";
     if (options_.mixing_ratio.volume_form) s += ", volume carrier";
+    if (options_.flux_limiter) s += ", limited in dt";
     if (options_.reference.form) s += options_.reference.carrier ? ", ratio reference" : ", reference";
     return s + ")";
 }

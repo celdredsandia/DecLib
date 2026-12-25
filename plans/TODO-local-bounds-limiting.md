@@ -15,7 +15,8 @@ for a plain density yes, for a density carried by another (a mixing
 ratio) a local bound exists already, in a restricted form.
 
 **Status: decided; steps 1 (pull request #219), 2 (pull request #220) and 3
-(pull request #221) done, step 4 next.** Chris answered the 16 questions
+(pull request #221) and 4 (pull requests #227, #228 and #229) done, steps 5
+to 7 left.** Chris answered the 16 questions
 of section N on 2026-12-23, all as suggested, and gave the go for step 1
 the same day. Steps run one at a time on Chris's go.
 
@@ -740,7 +741,51 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
    that tracers are limited consistently with a mass flux; (c)
    `LieOptions::flux_limiter`, the options of section G measured, the
    benchmarks up to the full CFL number, the sixth-order product with
-   bounds, the example.
+   bounds, the example. *Part (a) done in pull request #227*, with
+   these notes:
+   - the operator is a class of its own, `LimitedFlux` (`FluxLimiter` keeps its
+     interface and gains `factors()` on expressions); it expands into a graph of
+     stencil operators, so every derivative follows from the statements;
+   - the time step is an input of the graph (a scalar expression, or a number of a
+     `GlobalSpace`) instead of a form held by reference;
+   - a cell has one pair of bounds for all axes, so the neighbourhood is `Star`
+     or `Block`, and the widening of `Relaxed` and `SmoothExtrema` is the largest
+     of the axes; both keep all of a resolved wave in 1D to 3D (16 cells per
+     wavelength, relaxation 0.5);
+   - measured: at the full CFL number the local range leaves the accurate flux
+     little room (none for monotone data on a line, where the donor-cell step
+     is a shift), so (c) has to compare the classical bounds there;
+   - the range before the step does not see inflow data, and in flows
+     that compress it needs the volume as a carrier: the carrier goes to (b);
+   - the adjoint in the time step sums over the grid node by node, as for every
+     number of a `GlobalSpace`; everything else runs as generated kernels.
+
+   *Part (b) done in pull request #228*, with these notes:
+   - the carrier is a flux with an optional density (`FluxCarrier`): the volume where the
+     density is left out, so tracers and plain densities in flows that compress share
+     one operator, differentiable in the carrier and its flux too;
+   - the ratio's bounds need no condition on the divergence, only that no cell gives
+     away more of the carrier than it holds before the step. A mass flux limited to a
+     positive mass does not ensure that (a cell may pass on what it receives), so
+     a model with nearly empty cells caps the outflow with `FluxLimiter` first;
+   - inflow data in the bounds waits for statements that read exterior values
+     (`TODO.md`).
+
+   *Part (c) done in pull request #229*, with these notes:
+   - `LieOptions::flux_limiter` and `time_step`; the low-order flux is the
+     upwind extrusion of the physical densities (`geometric_carrier`), and the volume that the
+     vector field moves is the carrier, so the range holds on mapped grids and
+     in flows that compress;
+   - measured (`tools/studies/local-bounds/FINDINGS.md` section 4): up to half the
+     full CFL number the strict range adds 3 to 5% to the error of WENO5
+     (the interval limiter 15 to 19%); near the full number it adds 42%, and
+     `low_order_range` 10%, so the docs recommend that there;
+   - `prelimit` and `passes` exist and are off: 1% at moderate steps, a
+     second pass 16% near the full number, less than `low_order_range`;
+   - the sixth-order product keeps the bounds and, with `SmoothExtrema`, is
+     untouched on smooth data;
+   - derivatives in the vector field through the limiter, and in the time step,
+     are those of a graph written with `LimitedFlux`.
 5. **Cut cells.** Mixing ratios, the volume carrier, `Monotone` and
    `FluxLimiter` on forms hosted on the dual complex of a bounded grid.
 6. **TRiSK.** `MassFluxRatioOptions::bound`, `TriskQOptions::bound`, the

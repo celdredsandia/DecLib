@@ -972,6 +972,40 @@ TEST(Contract, GlobalSpaceLeaves)
             }
 }
 
+TEST(Contract, LimitedFluxNode)
+{
+    // The limited flux and its factors: the Jacobian of the active branch in the density, both fluxes, the time
+    // step and the carrier with its flux, and the one that holds the factors, as block operators (action, transposes, shell and assembly).
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& [periodic, layout] : test::grid_kinds)
+            for (const auto& m : mappings) {
+                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 2, layout);
+                const auto V = M->space(n, Orientation::Twisted);
+                for (const RatioBounds bounds : {RatioBounds::Local, RatioBounds::Relaxed, RatioBounds::SmoothExtrema}) {
+                    if (n == 3 && bounds != RatioBounds::Local) continue;
+                    LimitedFluxOptions o;
+                    o.bounds = bounds;
+                    o.neighbourhood = n == 2 ? RatioNeighbourhood::Block : RatioNeighbourhood::Star;
+                    o.low_order_range = bounds == RatioBounds::Relaxed;
+                    const auto L = LimitedFlux::create(V, o, ComposedOptions{Evaluation::PerNode});
+                    for (const FluxCarrierKind kind : {FluxCarrierKind::None, FluxCarrierKind::Volume, FluxCarrierKind::Density}) {
+                        if (n == 3 && kind == FluxCarrierKind::Volume) continue;
+                        const ComposedPtr G = L->flux_operator(kind);
+                        MultiForm x(G->domains());
+                        for (std::size_t i = 0; i < x.size(); ++i)
+                            if (i != 3) x[i] = test::random_form(x[i].space_ptr());
+                        x[3] = L->steps()->form(std::vector<Scalar>{0.3});
+                        if (kind == FluxCarrierKind::Density) VecShift(x[5].global_vec(), 2);
+                        const std::string what = label(n, m, periodic, "limited flux " + std::to_string(static_cast<int>(bounds)) +
+                                                                           ", carrier " + std::to_string(static_cast<int>(kind)));
+                        test::check_multi_contract(G->jacobian(x, Linearization::Piecewise), what);
+                        test::check_multi_contract(G->jacobian(x, Linearization::Approximate), what + " frozen");
+                        test::check_multi_contract(L->blend_operator(kind)->jacobian(x, Linearization::Piecewise), what + " blend");
+                    }
+                }
+            }
+}
+
 TEST(Contract, DensityVelocityNode)
 {
     // The Jacobian of X = F / rho_bar as a node of (F, rho), for both orders of the face density.

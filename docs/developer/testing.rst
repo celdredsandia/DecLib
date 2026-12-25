@@ -1400,6 +1400,34 @@ cores, so entries running side by side would share them.
    while the unlimited one does not, factors never above those given, 1
    where nothing needs limiting, conservation; the contract of the
    derivative of ``FaceValue``; refusals.
+``test_limited_flux.cpp``
+   ``LimitedFlux`` in 1D-3D with both mappings, periodic and between walls: at
+   the full Courant number of the upwind flux a step with a random high-order
+   flux stays in the range of each cell's neighbours to round-off, for every rule of
+   bounds, against a range written out over the neighbours; the same on
+   perturbed and terrain-following grids; a run of SSP Runge-Kutta steps with a
+   discontinuity; uniform densities, conservation, fluxes that need no
+   limiting, factors unchanged under shifts and scales of the density, smooth
+   extrema that only the strict bounds clip; the factors as a graph node
+   against ``FluxLimiter::factors()``; Taylor, dot-product and second-derivative
+   tests in the density, both fluxes and the time step; the linearization with
+   the factors held; refusals. With a carrier: mixing ratios within the range of their
+   neighbours at the full Courant number of random mass fluxes that compress, for a
+   mass and for the volume, uniform ratios, a flow without divergence against the operator
+   without a carrier, cells without mass, a run of mass and tracer in one graph
+   down to a millionth of the mass, the derivatives in the carrier and
+   its flux. Further passes against the passes written out, and the prelimiter
+   against Zalesak's rule cell by cell. ``test_contract.cpp``
+   (``Contract.LimitedFluxNode``) holds the contract of its Jacobians,
+   ``test_kernels.cpp`` (``Kernels.LimitedFluxesRunGeneratedKernels``) compares its
+   generated kernels, tangents and adjoints with the node-by-node evaluation.
+``test_lie_flux_limiter.cpp``
+   ``LieOptions::flux_limiter`` in 1D-3D with both mappings: steps at 0.95 of the
+   full Courant number of random flows that compress stay in the range for WENO5, a
+   centered flux, velocity order 6, block and sector stencils; mapped grids with and without
+   walls; inflow data; smooth data get the operator of the scheme, unlimited; the graph
+   written out with ``LimitedFlux``; the contract of the Jacobians, a Taylor test, the
+   derivative in the vector field and its pairing adjoint, all inputs of the graph; refusals.
 ``test_graph_derivatives.cpp``
    Derivative graphs: the composed operators of ``tangent`` and ``adjoint``
    against ``apply_jacobian`` and ``apply_jacobian_transpose`` for every node
@@ -2317,9 +2345,11 @@ transposes), selects and piecewise inputs, ``where_defined``, natural
 boundary data, exterior values, tables, combinations and sums over the grid
 against known values, refusals, and an exception of the definition passed through.
 
-``python/tests/test_limiters.py`` checks ``FluxLimiter``, ``FaceValue`` and
-``NeighbourExtremum`` from Python: a limited step within the values of its
-neighbours, face values as functions and as nodes of graphs, refusals.
+``python/tests/test_limiters.py`` checks ``FluxLimiter``, ``LimitedFlux``,
+``FaceValue`` and ``NeighbourExtremum`` from Python: a limited step within the
+values of its neighbours, face values, factors and limited fluxes as functions
+and as nodes of graphs, a tracer limited with its mass flux, the Lie derivative with a
+flux limiter, the derivative in the time step, refusals.
 
 ``python/tests/test_post.py`` covers :mod:`declib.post`. It writes files
 with the compiled extension and reads them back with h5py in 1D–3D, on both
