@@ -25,6 +25,9 @@ endif()
 set(DECLIB_TEST_KERNEL_OPTIMIZATION "-O1" CACHE STRING
     "Optimization of the kernels the tests compile at run time, in place of the library's -O3 (which compiles three times longer)")
 
+set(DECLIB_TEST_KERNEL_SOURCE "4000000" CACHE STRING
+    "Longest kernel source, in bytes, that the tests compile (0: any); longer ones are evaluated without a kernel")
+
 if(DECLIB_BUILD_LIBRARY)
   set(CMAKE_CXX_STANDARD 20)
   set(CMAKE_CXX_STANDARD_REQUIRED ON)
