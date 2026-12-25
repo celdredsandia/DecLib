@@ -691,7 +691,7 @@ TEST(Inflow, WallCellsInTheReferenceAndTheVectorFieldJacobian)
     // derivative in the vector field, along owned values.
     for (int n = 1; n <= 2; ++n)
         for (int k = 0; k < n; ++k) {
-            const auto M = test::make_manifold(n, 10, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
+            const auto M = test::make_manifold(n, 12, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
             const auto V = M->space(k, Orientation::Straight);
             const auto XS = vector_space(M, Rep::Flux);
             Form X = velocity(XS, Constant{}.field(), Rep::Flux, true);
