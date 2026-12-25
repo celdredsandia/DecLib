@@ -35,6 +35,8 @@ public:
     // entries. Collective on the communicator of G's output space.
     static std::shared_ptr<const GeneratedJacobian> build(const ComposedOperator& G, std::size_t out, int arg,
                                                           std::string& why, bool kernels = true);
+    // The matrix of the program of one linear operator (ir::lower_operator()).
+    static std::shared_ptr<const GeneratedJacobian> build(Program p, std::string& why, bool kernels);
     ~GeneratedJacobian();
     GeneratedJacobian(const GeneratedJacobian&) = delete;
     GeneratedJacobian& operator=(const GeneratedJacobian&) = delete;
@@ -54,6 +56,8 @@ public:
 
 private:
     GeneratedJacobian();
+    // The derivative of field yf in the argument field xf of p.
+    static std::shared_ptr<const GeneratedJacobian> build(Program p, int yf, int xf, std::string& why, bool kernels);
     // The values of the COO entries at x, on the host.
     [[nodiscard]] Kokkos::View<PetscScalar*, Kokkos::HostSpace> values(const std::vector<const Form*>& x) const;
     [[nodiscard]] Kokkos::View<PetscScalar*, Kokkos::HostSpace> host_values(const std::vector<const Form*>& x) const;
@@ -71,8 +75,9 @@ private:
 };
 
 // The number of matrices assembled from statements in this process, by
-// generated kernels or the host evaluator (the tests check that a block
-// took this path).
+// generated kernels and by the host evaluator (the tests check that a block
+// took one of these paths).
 long generated_assemblies();
+long evaluated_assemblies();
 
 } // namespace declib::ir

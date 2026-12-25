@@ -526,7 +526,9 @@ is what the tangents and gather-form adjoints of ``LocalDerivative``
 differentiate, so the derivatives of such a node compile like any other.
 ``LieDerivative`` lowers so on periodic grids: its graph
 :math:`d\, i_X \alpha + i_X\, d\alpha` with the fiber terms (the velocity
-gradient's rows as constants or coefficients, ``ir::MatrixStencil``; the
+gradient's rows as constants or coefficients, ``ir::MatrixStencil``, or its
+matrix where a row has more than 128 weights, on curved grids in 3D with
+walls: a kernel of megabytes that takes hours to compile; the
 adjoint fiber term as the transpose in the velocity of the frozen
 extrusion), without a density or the reference of a :math:`k`-form,
 :math:`k < n` (forms that ``apply()`` refreshes). Each face value of
@@ -773,6 +775,45 @@ Write the expression in the order of operations of the operator's kernel:
 the tests compare to round-off, and an order that differs only by
 round-off is accepted, but the same order gives the same numbers.
 
+Operators run by their statements
+---------------------------------
+
+An operator that lowers needs no kernel of its own: its statements are its
+definition. A linear operator calls, from its overrides, the protected
+members of :cpp:class:`declib::LinearOperator`
+
+* ``apply_statements(x, y)`` for ``apply()``,
+* ``apply_statements_transpose(y, x)`` for ``apply_transpose()``, the gather
+  form of the statements (or those of the operator's own
+  ``lower_transpose()``), with the data part on the cells outside the domain
+  for an operator that reads natural boundary data,
+* ``assemble_statements(type)`` for ``assemble()``.
+
+They keep the program of the one operator (``ir::lower_operator()``, a
+single step, nothing of a graph) and its generated kernels in
+``detail::OwnStatements`` (``src/operators/own_statements.hpp``), built at
+the first use. The first use of a kernel on a machine compiles it (a
+fraction of a second to a second or two, once per operator, dimension and kind of boundary, not per grid
+size); later ones find it in the kernel cache. Where kernels cannot be
+built, the host evaluator runs the statements: the same values, some tens of
+times slower. The matrix is always computed by the host evaluator: the
+coefficients are fixed, so it is assembled once, and a kernel would cost
+more than it saves.
+
+The exterior derivatives and the diagonal and high-order Hodge stars work
+this way. What stays around the statements is what they cannot say: the
+argument checks, ``is_diagonal()``, the flags for boundary data, the
+inverses. The high-order stars are tensor products, and their statements
+hold the sums over the first axes in temporaries (``Step::locals``), which the
+host kernels buffer: in 3D :math:`3(2r+1)` terms per value instead of
+:math:`(2r+1)^3` for the reach :math:`r`, 5 to 50 times faster than the plain
+sum on 24\ :sup:`3` cells at orders 4 and 6. The evaluation of composed operators is a separate choice
+(``-declib_kernels``): node by node, a graph calls the operators, which run
+one kernel each; compiled, the statements of several operators fuse.
+Since the operator and the compiled graphs share the statements, the tests
+compare them with something else: the incidence matrices of the topology for
+d, measures and factors written out for the stars.
+
 The user language
 -----------------
 
@@ -895,13 +936,18 @@ lowered, its output lives on the grid, and its statements write every
 stratum and component of the output; ``Emitted::reasons`` says why
 otherwise.
 
-The loops follow the backend the library was built with: on host backends
-a ``RangePolicy`` over tiles of rows of the owned part (``row_tile`` rows
+The loops follow the backend the library was built with. A kernel for the
+host is plain C++ that includes no Kokkos header, which keeps its first
+compile short: it hands each loop to the library through a function pointer in
+``DeclibArgs`` (``loop``, and ``reduce`` for the reductions), and the library
+runs the loop's range of indices with ``Kokkos::parallel_for``, one part per
+thread. The loops run over tiles of rows of the owned part (``row_tile`` rows
 along the second axis times planes along the third, one row by default)
 with a sequential inner loop at constant stride (a compile-time constant
 when every element of the grid holds the same number of values; the extra
 element at the high wall of the first axis written after the row), as the
-stencil engine does; on devices an ``MDRangePolicy`` over cells. Every value of a statement is a ``const``
+stencil engine does; on devices the generated code includes Kokkos and launches an
+``MDRangePolicy`` over cells itself. Every value of a statement is a ``const``
 local computed in the order of the scalar DAG, so the kernel performs the
 operations of the lowered expression, in that order.
 
@@ -920,20 +966,24 @@ depend on the host: the key then also carries the host's instruction set
 (``KernelBuild::target``, a digest of the macros the compiler predefines with
 those flags, or of ``/proc/cpuinfo`` when it does not say), so a kernel built
 on one CPU is never loaded on another; ranks on different CPUs then build
-their own. The generated object links the Kokkos
+their own. An object for the host depends on nothing but the C++ run-time
+library; one for a device links the Kokkos
 core library explicitly, so it loads into processes that opened the library
-with ``RTLD_LOCAL`` (Python). Any failure on any rank turns every step of
+with ``RTLD_LOCAL`` (Python), and needs Kokkos built as a shared library. Any failure on any rank turns every step of
 the program back to node-by-node evaluation, with the first failing rank's
 message in ``explain()``. A compiled program keeps ghosted copies of the
 coefficients given as global vectors and refreshes them when a
 coefficient's PETSc state changes.
 
-Compiling with GCC uses a precompiled ``Kokkos_Core.hpp``, built once per
-compiler and flags in the cache directory (``pch-<hash>/``, about 130 MB;
-``DECLIB_KERNEL_PCH=0`` turns it off, and a compiler that cannot build it
-is remembered and not asked again). It saves 1.3 to 5 s per program here
-(2.3 instead of 3.6 s for a small program, 20 instead of 25 s for a large
-one).
+A kernel of one operator compiles in 0.2 to 0.7 s on the host (d, the
+diagonal stars, the cup products, the TRiSK operators and the simple
+extrusions in 2D; about 1 s per component of the form for a high-order star
+in 3D). Including Kokkos took it 1.2 to 2.2 s. The default ``-O3`` takes about
+twice as long to compile as ``-O2``, and its 2D kernels run 1.3 to 2 times
+faster. For a device, compiling with GCC uses a precompiled
+``Kokkos_Core.hpp``, built once per compiler and flags in the cache directory
+(``pch-<hash>/``; ``DECLIB_KERNEL_PCH=0`` turns it off, and a compiler that
+cannot build it is remembered and not asked again).
 
 ``ComposedOperator`` compiles on the first evaluation (or ``explain()``),
 after the graph is fixed, and runs ``CompiledProgram::run_group`` at the

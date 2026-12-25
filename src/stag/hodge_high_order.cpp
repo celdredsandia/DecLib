@@ -7,6 +7,7 @@
 #include "stag/hodge_sbp_tables.hpp"
 
 #include <bit>
+#include <functional>
 #include <map>
 
 #include "declib/core/error.hpp"
@@ -84,14 +85,12 @@ void fill_sbp_axis(HighOrderStar::Row& row, int a, const stag::AxisGrid& g, int 
     const SbpFactor f = sbp_factor(g, order, edge);
     const int width = 2 * f.radius + 1;
     row.radius[a] = f.radius;
-    row.table[a] = Kokkos::View<Scalar**, Kokkos::LayoutRight, MemSpace>("declib::hodge_sbp_table", f.count, width);
-    row.host[a] = Kokkos::create_mirror(row.table[a]);
+    row.host[a] = FactorTable("declib::hodge_sbp_table", f.count, width);
     for (int i = 0; i < f.count; ++i)
         for (int o = 0; o < width; ++o) {
             const Scalar w = f.w[static_cast<std::size_t>(i * width + o)];
             row.host[a](i, o) = reciprocal ? 1 / w : w;
         }
-    Kokkos::deep_copy(row.table[a], row.host[a]);
 }
 
 } // namespace
@@ -397,10 +396,8 @@ HighOrderStar HighOrderStar::build(int n, Complex host, int k, int ncomp, int or
                     continue;
                 }
                 row.radius[a] = 0;
-                row.table[a] = Kokkos::View<Scalar**, Kokkos::LayoutRight, MemSpace>("declib::hodge_sbp_table", 1, 1);
-                row.host[a] = Kokkos::create_mirror(row.table[a]);
+                row.host[a] = FactorTable("declib::hodge_sbp_table", 1, 1);
                 row.host[a](0, 0) = 1;
-                Kokkos::deep_copy(row.table[a], row.host[a]);
             }
             op.rows.push_back(std::move(row));
             continue;
@@ -411,9 +408,8 @@ HighOrderStar HighOrderStar::build(int n, Complex host, int k, int ncomp, int or
             const AxisFamily f = a < n ? family(axes[a], (T >> a) & 1u) : AxisFamily{};
             const int ra = active ? r : 0;
             row.radius[a] = ra;
-            row.table[a] =
-                Kokkos::View<Scalar**, Kokkos::LayoutRight, MemSpace>("declib::hodge_ho_table", f.count, 2 * ra + 1);
-            row.host[a] = Kokkos::create_mirror(row.table[a]);
+            row.host[a] =
+                FactorTable("declib::hodge_ho_table", f.count, 2 * ra + 1);
             const std::vector<Scalar>& w = along_src ? dec : con;
             // Shifted layouts: symmetric closure blocks at the walls (the high
             // wall mirrors the low one), the uniform stencil in between.
@@ -451,98 +447,13 @@ HighOrderStar HighOrderStar::build(int n, Complex host, int k, int ncomp, int or
                 // Removed edges move their weight to the diagonal, so rows still sum to 1.
                 row.host[a](i, ra) = all ? w[static_cast<std::size_t>(ra)] : 1 - off_sum;
             }
-            Kokkos::deep_copy(row.table[a], row.host[a]);
         }
         op.rows.push_back(std::move(row));
     }
     return op;
 }
 
-void HighOrderStar::apply(const Form& x, Form& y) const
-{
-    if (matrix) {
-        DECLIB_PETSC(MatMult(matrix.get(), x.global_vec(), y.global_vec()));
-        return;
-    }
-    using ConstView = Kokkos::View<const PetscScalar*, MemSpace>;
-    using View = Kokkos::View<PetscScalar*, MemSpace>;
-    DM xdm = x.space().dm();
-    DM ydm = y.space().dm();
-    DM mdm;
-    DECLIB_PETSC(VecGetDM(num, &mdm));
-    const auto xl = stag::detail::local_layout(xdm);
-    const auto yl = stag::detail::local_layout(ydm);
-    const auto sl = stag::detail::local_layout(mdm);
-    const auto xs = stag::detail::slots_of(xdm, dim);
-    const auto ys = stag::detail::slots_of(ydm, dim);
-    const auto ss = stag::detail::slots_of(mdm, dim);
-    Vec yloc;
-    DECLIB_PETSC(DMGetLocalVector(ydm, &yloc));
-    ConstView xv, nv, dv;
-    View yv;
-    DECLIB_PETSC(VecGetKokkosView(x.local_vec(), &xv));
-    DECLIB_PETSC(VecGetKokkosView(num, &nv));
-    DECLIB_PETSC(VecGetKokkosView(den, &dv));
-    DECLIB_PETSC(VecGetKokkosView(yloc, &yv));
-    const int nc = ncomp;
-    const PetscScalar* xp = xv.data();
-    const PetscScalar* np_ = nv.data();
-    const PetscScalar* dp = dv.data();
-    PetscScalar* yp = yv.data();
-    for (const auto& row : rows) {
-        const auto box = stag::detail::owned_cells(ydm, row.axes);
-        if (box.size() == 0) continue;
-        struct Slots {
-            int x[stag::detail::max_components];
-            int y[stag::detail::max_components];
-        } sl_xy{};
-        for (int c = 0; c < nc; ++c) {
-            sl_xy.x[c] = xs.s[row.stratum][c];
-            sl_xy.y[c] = ys.s[row.stratum][c];
-        }
-        const int sslot = ss.s[row.stratum][0];
-        const Scalar sign = row.sign;
-        const bool scaled = this->scaled;
-        const int r0 = row.radius[0], r1 = row.radius[1], r2 = row.radius[2];
-        // Raw pointers into the tables: [index * (2 r + 1) + offset + r].
-        const Scalar* t0 = row.table[0].data();
-        const Scalar* t1 = row.table[1].data();
-        const Scalar* t2 = row.table[2].data();
-        const int w0 = 2 * r0 + 1, w1 = 2 * r1 + 1, w2n = 2 * r2 + 1;
-        Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
-                                                                 {box.hi[0], box.hi[1], box.hi[2]});
-        Kokkos::parallel_for(
-            "declib::hodge_high_order", policy, KOKKOS_LAMBDA(int i, int j, int k) {
-                for (int c = 0; c < nc; ++c) {
-                    Scalar acc = 0;
-                    for (int o2 = -r2; o2 <= r2; ++o2) {
-                        const Scalar w2 = t2[k * w2n + o2 + r2];
-                        if (w2 == 0) continue;
-                        for (int o1 = -r1; o1 <= r1; ++o1) {
-                            const Scalar w21 = w2 * t1[j * w1 + o1 + r1];
-                            if (w21 == 0) continue;
-                            for (int o0 = -r0; o0 <= r0; ++o0) {
-                                const Scalar w = w21 * t0[i * w0 + o0 + r0];
-                                if (w == 0) continue;
-                                const Scalar xv = xp[xl.index(i + o0, j + o1, k + o2, sl_xy.x[c])];
-                                acc += scaled ? w * xv / dp[sl.index(i + o0, j + o1, k + o2, sslot)] : w * xv;
-                            }
-                        }
-                    }
-                    yp[yl.index(i, j, k, sl_xy.y[c])] = scaled ? sign * np_[sl.index(i, j, k, sslot)] * acc : sign * acc;
-                }
-            });
-    }
-    Kokkos::fence();
-    DECLIB_PETSC(VecRestoreKokkosView(x.local_vec(), &xv));
-    DECLIB_PETSC(VecRestoreKokkosView(num, &nv));
-    DECLIB_PETSC(VecRestoreKokkosView(den, &dv));
-    DECLIB_PETSC(VecRestoreKokkosView(yloc, &yv));
-    DECLIB_PETSC(DMLocalToGlobal(ydm, yloc, INSERT_VALUES, y.global_vec()));
-    DECLIB_PETSC(DMRestoreLocalVector(ydm, &yloc));
-}
-
-bool HighOrderStar::lower(ir::NodeBuilder& b, const std::string& what) const
+bool HighOrderStar::lower(ir::NodeBuilder& b, const std::string& what, bool transpose) const
 {
     if (matrix || b.dimension() != dim || b.inputs() != 1) return false;
     ir::Program& p = b.program();
@@ -557,6 +468,7 @@ bool HighOrderStar::lower(ir::NodeBuilder& b, const std::string& what) const
     unsigned axes_of[stag::detail::max_strata] = {};
     for (unsigned axes = 0; axes < (1u << dim); ++axes) axes_of[stag::detail::stratum_index(axes, dim)] = axes;
     static const char* axis_name = "xyz";
+    int partial[2] = {-1, -1};
     for (const auto& row : rows) {
         const unsigned stratum = axes_of[row.stratum];
         // The tables of the per-axis factors; a missing axis contributes its single entry.
@@ -570,88 +482,78 @@ bool HighOrderStar::lower(ir::NodeBuilder& b, const std::string& what) const
                 continue;
             }
             std::vector<Scalar> v(h.extent(0) * static_cast<std::size_t>(width));
-            for (std::size_t i = 0; i < h.extent(0); ++i)
-                for (int o = 0; o < width; ++o) v[i * static_cast<std::size_t>(width) + static_cast<std::size_t>(o)] = h(i, o);
-            table[a] = p.add_table(a, width, bt[a] == DM_BOUNDARY_PERIODIC, std::move(v),
-                                   std::string("factor along ") + axis_name[a] + " of " + what);
+            const bool periodic = bt[a] == DM_BOUNDARY_PERIODIC;
+            const int count = static_cast<int>(h.extent(0));
+            for (int i = 0; i < count; ++i)
+                for (int o = 0; o < width; ++o) {
+                    Scalar& e = v[static_cast<std::size_t>(i) * static_cast<std::size_t>(width) + static_cast<std::size_t>(o)];
+                    if (!transpose) {
+                        e = h(i, o);
+                        continue;
+                    }
+                    // T^T(i, i + o) = T(i + o, i).
+                    int q = i + o - row.radius[a];
+                    if (periodic) q = (q % count + count) % count;
+                    e = q >= 0 && q < count ? h(q, width - 1 - o) : Scalar(0);
+                }
+            table[a] = p.add_table(a, width, periodic, std::move(v),
+                                   std::string("factor along ") + axis_name[a] + " of " + what + (transpose ? "^T" : ""));
         }
         for (int c = 0; c < ncomp; ++c) {
-            // sum_o2 T2[o2] (sum_o1 T1[o1] (sum_o0 T0[o0] x(p+o) / den(p+o))): the terms that
+            // y = N sum_o2 T2[o2] (sum_o1 T1[o1] (sum_o0 T0[o0] x(p+o) / D(p+o))): the terms that
             // reach beyond a wall have weight zero, and are guarded (the measures there may be zero).
-            ir::Ref s2 = -1;
-            for (int o2 = -row.radius[2]; o2 <= row.radius[2]; ++o2) {
-                ir::Ref s1 = -1;
-                for (int o1 = -row.radius[1]; o1 <= row.radius[1]; ++o1) {
-                    ir::Ref s0 = -1;
-                    for (int o0 = -row.radius[0]; o0 <= row.radius[0]; ++o0) {
-                        const ir::Offset o{o0, o1, o2};
-                        ir::Ref t = p.read(x, stratum, c, o);
-                        if (fden >= 0) t = p.divide(t, p.read(fden, stratum, 0, o));
-                        t = p.multiply(p.table(table[0], o0 + row.radius[0]), t);
-                        if (o != ir::Offset{0, 0, 0}) t = p.guard(t, x, stratum, o);
-                        s0 = s0 < 0 ? t : p.add(s0, t);
-                    }
-                    if (table[1] >= 0) s0 = p.multiply(p.table(table[1], o1 + row.radius[1]), s0);
-                    s1 = s1 < 0 ? s0 : p.add(s1, s0);
+            // `part` is the inner sum over the axes before a at p + base, `sum` the one over a as well.
+            const auto sum = [&](int a, ir::Offset base, const std::function<ir::Ref(ir::Offset)>& part, bool all) {
+                ir::Ref s = -1;
+                for (int o = -row.radius[a]; o <= row.radius[a]; ++o) {
+                    ir::Offset q = base;
+                    q[static_cast<std::size_t>(a)] = o;
+                    ir::Ref t = p.multiply(p.table(table[a], o + row.radius[a]), part(q));
+                    if (all && q != ir::Offset{0, 0, 0}) t = p.guard(t, x, stratum, q);
+                    s = s < 0 ? t : p.add(s, t);
                 }
-                if (table[2] >= 0) s1 = p.multiply(p.table(table[2], o2 + row.radius[2]), s1);
-                s2 = s2 < 0 ? s1 : p.add(s2, s1);
+                return s;
+            };
+            // The transpose is D^-1 T^T N.
+            const auto point = [&](ir::Offset o) {
+                const ir::Ref t = p.read(x, stratum, c, o);
+                if (!scaled) return t;
+                return transpose ? p.multiply(t, p.read(fnum, stratum, 0, o)) : p.divide(t, p.read(fden, stratum, 0, o));
+            };
+            const auto finish = [&](ir::Ref s) {
+                const ir::Ref y = p.multiply(p.constant(row.sign * fixed), s);
+                if (!scaled) return y;
+                return transpose ? p.divide(y, p.read(fden, stratum, 0)) : p.multiply(y, p.read(fnum, stratum, 0));
+            };
+            // Written out: every term read from x, guarded at the innermost sum.
+            std::function<ir::Ref(int, ir::Offset)> nested = [&](int a, ir::Offset base) -> ir::Ref {
+                if (a < 0) return point(base);
+                return sum(a, base, [&](ir::Offset q) { return nested(a - 1, q); }, a == 0);
+            };
+            const ir::Statement y{b.output(), stratum, c, ir::Region{}, finish(nested(dim - 1, {0, 0, 0}))};
+            // With the sums over the first axes as temporaries, which the emitter computes once per
+            // point (rolling buffers): 3 (2r+1) terms in 3D instead of (2r+1)^3.
+            std::vector<int> wide;
+            for (int a = 0; a < dim; ++a)
+                if (row.radius[a] > 0) wide.push_back(a);
+            if (wide.size() < 2) {
+                b.add(y);
+                continue;
             }
-            ir::Ref y = p.multiply(p.constant(row.sign * fixed), s2);
-            if (fnum >= 0) y = p.multiply(y, p.read(fnum, stratum, 0));
-            b.assign(stratum, c, y);
+            std::function<ir::Ref(ir::Offset)> part = point;
+            for (int a = 0; a + 1 < dim; ++a) {
+                const ir::Ref s = sum(a, {0, 0, 0}, part, true);
+                int& t = partial[a];
+                if (t < 0)
+                    t = p.add_temporary(p.field(b.output()).space,
+                                        std::string("sums along ") + axis_name[a] + " of " + what);
+                b.define_local(ir::Statement{t, stratum, c, ir::Region{}, s});
+                part = [&p, t, stratum, c](ir::Offset o) { return p.read(t, stratum, c, o); };
+            }
+            b.add(y, finish(sum(dim - 1, {0, 0, 0}, part, true)));
         }
     }
     return true;
-}
-
-Mat HighOrderStar::assemble(DM xdm, DM ydm, MatType type) const
-{
-    if (matrix) {
-        Mat out;
-        DECLIB_PETSC(MatConvert(matrix.get(), type, MAT_INITIAL_MATRIX, &out));
-        return out;
-    }
-    DM mdm;
-    DECLIB_PETSC(VecGetDM(num, &mdm));
-    const auto xl = stag::detail::local_layout(xdm);
-    const auto yl = stag::detail::local_layout(ydm);
-    const auto sl = stag::detail::local_layout(mdm);
-    const auto xs = stag::detail::slots_of(xdm, dim);
-    const auto ys = stag::detail::slots_of(ydm, dim);
-    const auto ss = stag::detail::slots_of(mdm, dim);
-    const PetscScalar* nv = nullptr;
-    const PetscScalar* dv = nullptr;
-    DECLIB_PETSC(VecGetArrayRead(num, &nv));
-    DECLIB_PETSC(VecGetArrayRead(den, &dv));
-    std::vector<PetscInt> ri, ci;
-    std::vector<PetscScalar> v;
-    for (const auto& row : rows) {
-        const auto b = stag::detail::owned_cells(ydm, row.axes);
-        const int sslot = ss.s[row.stratum][0];
-        const int* r = row.radius;
-        for (int k = b.lo[2]; k < b.hi[2]; ++k)
-            for (int j = b.lo[1]; j < b.hi[1]; ++j)
-                for (int i = b.lo[0]; i < b.hi[0]; ++i) {
-                    const Scalar f = scaled ? row.sign * nv[sl.index(i, j, k, sslot)] : row.sign;
-                    for (int o2 = -r[2]; o2 <= r[2]; ++o2)
-                        for (int o1 = -r[1]; o1 <= r[1]; ++o1)
-                            for (int o0 = -r[0]; o0 <= r[0]; ++o0) {
-                                const Scalar w = row.host[2](k, o2 + r[2]) * row.host[1](j, o1 + r[1]) *
-                                                 row.host[0](i, o0 + r[0]);
-                                if (w == 0) continue;
-                                const Scalar d = scaled ? dv[sl.index(i + o0, j + o1, k + o2, sslot)] : 1;
-                                for (int c = 0; c < ncomp; ++c) {
-                                    ri.push_back(yl.index(i, j, k, ys.s[row.stratum][c]));
-                                    ci.push_back(xl.index(i + o0, j + o1, k + o2, xs.s[row.stratum][c]));
-                                    v.push_back(f * w / d);
-                                }
-                            }
-                }
-    }
-    DECLIB_PETSC(VecRestoreArrayRead(num, &nv));
-    DECLIB_PETSC(VecRestoreArrayRead(den, &dv));
-    return assemble_coo_local(ydm, xdm, ri, ci, v, type);
 }
 
 } // namespace declib::detail

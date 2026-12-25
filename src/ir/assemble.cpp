@@ -27,7 +27,7 @@ namespace declib::ir {
 
 namespace {
 
-std::atomic<long> assemblies{0};
+std::atomic<long> generated{0}, evaluated{0};
 std::atomic<std::uintptr_t> serials{0};
 
 // The name under which an assembled matrix carries the serial number of the
@@ -117,7 +117,8 @@ void add_entry_steps(Program& p)
 
 } // namespace
 
-long generated_assemblies() { return assemblies.load(); }
+long generated_assemblies() { return generated.load(); }
+long evaluated_assemblies() { return evaluated.load(); }
 
 GeneratedJacobian::GeneratedJacobian() : serial_(++serials) {}
 GeneratedJacobian::~GeneratedJacobian() = default;
@@ -127,7 +128,6 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build(const Composed
 {
     const auto& g = G.impl();
     Program p = lower(G, false);
-    const int dim = p.dimension();
     // The fields of the output and of the argument.
     const int out_node = g.outs.at(out);
     int yf = -1, xf = -1;
@@ -137,6 +137,20 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build(const Composed
         if ((fd.role == Role::Value || fd.role == Role::Argument || fd.role == Role::Parameter) && fd.node == out_node)
             yf = f;
     }
+    return build(std::move(p), yf, xf, why, kernels);
+}
+
+std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build(Program p, std::string& why, bool kernels)
+{
+    const Step& s = p.steps().front();
+    const int yf = s.output, xf = s.inputs.front();
+    return build(std::move(p), yf, xf, why, kernels);
+}
+
+std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build(Program p, int yf, int xf, std::string& why,
+                                                                  bool kernels)
+{
+    const int dim = p.dimension();
     if (xf < 0 || yf < 0 || p.field(xf).strata == 0 || p.field(yf).strata == 0) {
         why = "the output or the argument is not on the grid";
         return nullptr;
@@ -318,7 +332,7 @@ Mat GeneratedJacobian::assemble(const std::vector<const Form*>& x, MatType type,
         compose_number(A, tag_name, serial_);
         compose_number(A, state_name, nonzero_state(A));
     }
-    ++assemblies;
+    ++(cp_ ? generated : evaluated);
     return A;
 }
 
@@ -330,7 +344,7 @@ bool GeneratedJacobian::refill(const std::vector<const Form*>& x, Mat A) const
     if (composed_number(A, tag_name) != serial_ || composed_number(A, state_name) != nonzero_state(A)) return false;
     const auto hv = values(x);
     DECLIB_PETSC(MatSetValuesCOO(A, hv.data(), INSERT_VALUES));
-    ++assemblies;
+    ++(cp_ ? generated : evaluated);
     return true;
 }
 

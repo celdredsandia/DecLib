@@ -9,7 +9,7 @@
 
 namespace declib::ir {
 
-inline constexpr int kernel_abi_version = 8;
+inline constexpr int kernel_abi_version = 9;
 
 extern "C" {
 
@@ -77,6 +77,13 @@ struct DeclibArgs {
     const DeclibTable* tables; // the tables of the program
     int N[3];              // elements of the grid per axis (the walls of non-periodic axes)
     int tile[2];           // host row loops: rows per tile along the second axis, planes along the third
+    // Kernels on the host run their parallel loops through these functions of
+    // the library (null on device backends, whose kernels use Kokkos): the
+    // body gets ranges that cover [0, n), one per thread; reduce combines the
+    // results of the ranges (op 0: sum, 1: maximum, 2: minimum) with the
+    // identity as every range's start.
+    void (*loop)(long n, void (*body)(const void* f, long begin, long end), const void* f);
+    void (*reduce)(long n, int op, void (*body)(const void* f, long begin, long end, Scalar* r), const void* f, Scalar* r);
 };
 
 // The argument of a fill kernel (an assembled matrix): the values of the

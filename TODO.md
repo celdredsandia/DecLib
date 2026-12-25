@@ -54,8 +54,8 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 
 The items marked Now, across the whole file:
 
-- **New**: finish the stencil DSL plan (step 7d's GEMINA-DEC part, then
-  step 8): [1](#1-code-generation).
+- **New**: finish the stencil DSL plan (step 8, its last):
+  [1](#1-code-generation).
 - **Fix**: the operators still evaluated node by node, for the step 8
   audit: [1](#1-code-generation).
 - **New**: local bounds-preserving limiting, the steps after the first:
@@ -66,7 +66,7 @@ The items marked Now, across the whole file:
 ## 1. Code generation
 
 The stencil representation and kernel compiler (`src/ir/`,
-`docs/developer/stencil-representation.rst`) run steps 1 to 7c of
+`docs/developer/stencil-representation.rst`) run steps 1 to 7 of
 `plans/TODO-stencil-dsl.md`, which records what each step built and
 measured. Its end state (Chris, 2026-12-17): every operator of DecLib++ and
 GEMINA-DEC is written through this machinery, with no hand-written operator
@@ -76,21 +76,19 @@ lowering those operators (the plan's section F.1).
 
 ### Now
 
-- **New: finish the plan.** Step 7d: DecLib's part (C++ point functions in
-  statements, `PointFunction`, `Stencil::call()`, `where_defined()`, and
-  the derivatives of a `StencilOperator` assembled from its statements
-  without compiled kernels) is in; GEMINA-DEC's host-loop nodes follow as four GEMINA-DEC pull
-  requests. Step 8, the audit (Chris, 2026-12-22): every existing operator
-  runs its own lowered statements for `apply()`, its transposes,
-  derivatives and assembly (compiled, the host evaluator as the fallback),
-  the simple ones first (d, the diagonal star, pointwise maps), then by
-  family, each measured before its kernels go; the hand-written kernels
-  are deleted where the lowering covers them; a lint fails on operator
-  kernels outside `src/ir/` and an allowlist with reasons; and the user
-  stencil language grows (statements that read or write natural boundary
-  data or exterior values, reductions and tables in `StencilOperator`;
-  the internal statements have them). Done when: the steps are merged and
-  the plan is marked finished (it is kept).
+- **New: finish the plan.** Step 8, the audit (Chris, 2026-12-22): every
+  existing operator runs its own lowered statements for `apply()`, its
+  transposes, derivatives and assembly (compiled, the host evaluator as
+  the fallback), by family, each measured before its kernels go. d and
+  the diagonal and high-order stars do; next are the cup products, the
+  TRiSK operators and boundary data, then the transport operators, then
+  the mass-matrix and collocation stars and the pointwise maps. The
+  hand-written kernels are deleted where the lowering covers them; a
+  lint fails on operator kernels outside `src/ir/` and an allowlist with
+  reasons; and the user stencil language grows (statements that read or
+  write natural boundary data or exterior values, reductions and tables
+  in `StencilOperator`; the internal statements have them). Done when:
+  the steps are merged and the plan is marked finished (it is kept).
 - **Fix: operators still evaluated node by node.** Step 8 lowers these or
   lists each with its reason:
   - walls and boundary data: the derivatives of cup products that read or

@@ -223,9 +223,11 @@ TEST(StencilOperator, DerivativesAssembleFromTheStatements)
                             if (change) VecScale(c->global_vec(), 1.5);
                             const Form u = test::random_form(V), q = test::random_form(V);
                             const OpPtr D = S->derivative(s, {&u, &q});
-                            const long before = ir::generated_assemblies();
+                            const auto assemblies = e == Evaluation::Compiled ? ir::generated_assemblies
+                                                                              : ir::evaluated_assemblies;
+                            const long before = assemblies();
                             Mat A = D->assemble(), At = D->assemble_transpose();
-                            EXPECT_EQ(ir::generated_assemblies() - before, 2);
+                            EXPECT_EQ(assemblies() - before, 2);
                             Mat B = D->LinearOperator::assemble(), Bt;
                             MatTranspose(B, MAT_INITIAL_MATRIX, &Bt);
                             PetscReal size = 0;
