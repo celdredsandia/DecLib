@@ -648,7 +648,7 @@ TEST(Inflow, PrimalHostedJacobiansHoldTheWallCells)
                     return (*L->jacobian(p))(u);
                 });
                 // In 3D the block weights have kinks, which random forms sit on.
-                if (n < 3) EXPECT_LT(test::diff_max(fd, H), 1e-4 * H.norm_max()) << what << " second derivative";
+                if (n < 3) EXPECT_LT(test::diff_max(fd, H), 1e-6 * H.norm_max()) << what << " second derivative";
                 L->apply_second_derivative_transpose(a, v, y, S);
                 const Real l = PetscRealPart(test::dot(H, y)), r = PetscRealPart(test::dot(u, S));
                 EXPECT_NEAR(l, r, 1e-10 * (std::abs(l) + H.norm_max() * y.norm_max())) << what << " adjoint";

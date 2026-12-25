@@ -1065,6 +1065,11 @@ public:
         Form t = y.space_ptr()->zeros();
         WallInflow(ik1_->kernel(), *X_, alpha, da_, ik1_->range(), {6, nullptr, &jv}).apply(u, t);
         y.axpy(1, t);
+        if (!ik1_->epsilon_chain()) return;
+        const Form W = epsilon_factor(jv);
+        WallInflow(ik1_->kernel(), *X_, alpha, da_, ik1_->range(), {6, nullptr, &da_}).apply(u, t);
+        DECLIB_PETSC(VecPointwiseMult(t.global_vec(), t.global_vec(), W.global_vec()));
+        y.axpy(1, t);
     }
     void apply_second_derivative_transpose(const Form& alpha, const Form& v, const Form& w, Form& z) const override
     {
@@ -1083,6 +1088,11 @@ public:
         Form t = z.space_ptr()->zeros();
         WallInflow(ik1_->kernel(), *X_, alpha, da_, ik1_->range(), {6, nullptr, &jv}).apply_transpose(w, t);
         z.axpy(1, t);
+        if (!ik1_->epsilon_chain()) return;
+        Form cw = epsilon_factor(jv);
+        DECLIB_PETSC(VecPointwiseMult(cw.global_vec(), cw.global_vec(), w.global_vec()));
+        WallInflow(ik1_->kernel(), *X_, alpha, da_, ik1_->range(), {6, nullptr, &da_}).apply_transpose(cw, t);
+        z.axpy(1, t);
     }
     using NonlinearOperator::apply_second_derivative;
     using NonlinearOperator::apply_second_derivative_transpose;
@@ -1095,6 +1105,20 @@ private:
     static bool at_walls(const Form& alpha)
     {
         return alpha.has_exterior_values() && has_wall_cells(alpha.space());
+    }
+    // Where the epsilon e of the weights is scaled by the domain mean of d alpha, the derivative of WallInflow along
+    // jv (a derivative of d alpha) has a part through e. The face densities have degree 1 in (d alpha, sqrt e), so
+    // their mixed derivative in e and d alpha is their Hessian applied to d alpha times -1 / (2 e): this is
+    // -e'[jv] / (2 e) on every output, the factor of WallInflow with that Hessian.
+    Form epsilon_factor(const Form& jv) const
+    {
+        const detail::EpsilonChain chain(ik1_->kernel(), ik1_->range());
+        const std::vector<Real> e = chain.values(da_), de = chain.pairs(da_, jv);
+        std::vector<Real> c(e.size());
+        for (std::size_t k = 0; k < e.size(); ++k) c[k] = -de[k] / (2 * e[k]);
+        Form W = ik1_->range()->zeros();
+        chain.combine(c, W);
+        return W;
     }
     // The derivative of d alpha along v, with its exterior values where alpha has them.
     Form derivative_along(const Form& alpha, const Form& v) const
