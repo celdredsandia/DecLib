@@ -789,7 +789,7 @@ def natural_load(space: FormSpace, region: BoundaryRegion, omega: Callable,
     ----------
     space : FormSpace
         Domain space of :math:`j`-forms hosted on the primal complex, :math:`j \le n-1`.
-    region : BoundaryRegion
+    region : declib.forms.BoundaryRegion
         The faces: all of them, or one.
     omega : callable
         An :math:`(n-1-j)`-form: ``omega(*x)`` returns values at the point ``x``, as for
