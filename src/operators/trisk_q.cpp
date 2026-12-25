@@ -65,6 +65,10 @@ struct TriskQTables {
     // The boundary datum of q at a wall edge, and the flux slots (natural
     // data of F) that it multiplies (straight_on_primal with open faces).
     Table bq, slot;
+    // A corner of the box with an open face, at the low and the high end of
+    // the wall edge of the other face there: the datum of q at the wall edge
+    // of the open face, and the slots that it multiplies.
+    std::array<Table, 2> corner_bq, corner_slot;
 };
 
 // The grid data of Q: checks the options and builds the tables.
@@ -298,6 +302,7 @@ private:
         const auto nl = static_cast<std::size_t>(loops ? nloops_ : 0);
         Rows cen = none, g1 = none, gw = none, vv = none, vw = none, mr = none, mc = none, m3 = none, bq = none,
              slot = none;
+        std::array<Rows, 2> corner_bq{none, none}, corner_slot{none, none};
         std::array<Rows, 6> pen;
         pen.fill(none);
         std::vector<Rows> m3_loop(nl, none), mean(nl, none);
@@ -348,9 +353,19 @@ private:
                 mc[n].entries.push_back({t, Real(0.5) * we.v});
             }
         }
-        const auto slots = trisk_slot_lift(*t1_, *s1_, trisk_w_slot_entries(*t1_, *s1_, metric, opt_.open));
-        for (std::size_t k = 0; k < slots.w.size(); ++k)
-            slot[row_at.at(slots.row[k])].entries.push_back({slots.col[k], slots.w[k]});
+        const auto entries = trisk_w_slot_entries(*t1_, *s1_, metric, opt_.open);
+        const auto slots = trisk_slot_lift(*t1_, *s1_, entries);
+        for (std::size_t k = 0; k < slots.w.size(); ++k) {
+            const TriskSlotEntry& e = entries[k];
+            const std::size_t n = row_at.at(slots.row[k]);
+            if (g.same(e.row, e.face_edge)) {
+                slot[n].entries.push_back({slots.col[k], slots.w[k]});
+                continue;
+            }
+            const std::size_t end = e.vertex.i == e.row.i && e.vertex.j == e.row.j ? 0 : 1;
+            corner_bq[end][n].entries.push_back({q_local(boundary_cell(g, e.face_edge)), 1});
+            corner_slot[end][n].entries.push_back({slots.col[k], slots.w[k]});
+        }
 
         DM s1 = s1_->dm(), t1 = t1_->dm(), t0 = t0_->dm();
         const auto make = [&](const Rows& rows, DM col, const char* what) {
@@ -378,7 +393,13 @@ private:
             T.mean.push_back(make(mean[L], s1, "wall loop means"));
         }
         T.bq = make(bq, t0, "boundary data");
-        if (slots_) T.slot = make(slot, t1, "slot coefficients");
+        if (slots_) {
+            T.slot = make(slot, t1, "slot coefficients");
+            for (std::size_t end = 0; end < 2; ++end) {
+                T.corner_bq[end] = make(corner_bq[end], t0, "boundary data at corners");
+                T.corner_slot[end] = make(corner_slot[end], t1, "slot coefficients at corners");
+            }
+        }
         // The terms are the same on every rank.
         const auto reads = [](const TriskQTables::Table& S) {
             if (S)
@@ -543,7 +564,8 @@ private:
 //   y_e = qhat_e (M_r F)_e + sum_t (M_c)_t F_t qhat_t
 //       + qb_e (M_3 F)_e + sum_t (M_3)_t F_t qb_t     (QWallRule::BoundaryData)
 //       + sum_L mean_L(qhat) (M_L F)_e                (QWallRule::LoopMean)
-//       + qb_e (M_s F)_e                              (open faces: F's natural data)
+//       + qb_e (M_s F)_e                              (open faces: F's natural data;
+//                                                      at a corner also with qb of the other wall edge)
 // with the column terms t at their offsets, qb the boundary data of q at the
 // wall edges and mean_L the mean over wall loop L, a reduction.
 class QFlux final : public StatementNode {
@@ -588,7 +610,11 @@ public:
                 y = p.add(y, row_sum(p, *T.m3, A, F, [&](const MS::Term& t) {
                     return p.multiply(flux(t), ir::shifted(p, qb.at(t.stratum), t.offset));
                 }));
-                if (T.slot) y = p.add(y, p.multiply(qb.at(A), row_sum(p, *T.slot, A, F)));
+                if (T.slot) {
+                    y = p.add(y, p.multiply(qb.at(A), row_sum(p, *T.slot, A, F)));
+                    for (std::size_t end = 0; end < 2; ++end)
+                        y = p.add(y, p.multiply(row_sum(p, *T.corner_bq[end], A, q), row_sum(p, *T.corner_slot[end], A, F)));
+                }
             }
             for (std::size_t L = 0; L < mean.size(); ++L)
                 y = p.add(y, p.multiply(mean[L], row_sum(p, *T.m3_loop[L], A, F)));

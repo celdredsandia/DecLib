@@ -2159,6 +2159,8 @@ PYBIND11_MODULE(_core, m)
             return PyOp{TriskW::create(s.p, trisk_weights(w), open)};
         },
         py::arg("space"), py::arg("weights"), py::arg("open") = std::vector<BoundaryRegion>{});
+    m.def("TriskHalfCellFlux", [](const PySpace& s) { return PyOp{TriskHalfCellFlux::create(s.p)}; });
+    m.def("TriskHalfCellFlux_correction", [](const PySpace& s) { return PyOp{TriskHalfCellFlux::correction(s.p)}; });
     m.def(
         "TriskPhi",
         [phi_scheme](const PySpace& s, const std::string& p, Real blend) {
@@ -2387,6 +2389,11 @@ PYBIND11_MODULE(_core, m)
         .def("radiation_flux_node", [](const PyOpenBoundary& c, const PyExpr& B, const PyExpr& q, const PyExpr& F,
                                        Real g, Real H) {
             return PyExpr{(*c.p->radiation_flux_node(g, H))({B.e, q.e, F.e})};
+        })
+        .def("slot_flux_node", [](const PyOpenBoundary& c, const std::vector<PyExpr>& in) {
+            std::vector<Expr> x;
+            for (const PyExpr& e : in) x.push_back(e.e);
+            return PyExpr{(*c.p->slot_flux_node())(x)};
         });
     m.def("trisk_potential_vorticity", [](const PyForm& eta, const PyForm& h, const PyOp& R, PyForm& q) {
         const auto* r = dynamic_cast<const TriskR*>(R.p.get());

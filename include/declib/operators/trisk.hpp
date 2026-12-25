@@ -302,6 +302,92 @@ private:
 };
 
 /**
+ * @brief The outflow of the half twisted cells at a boundary, passed on
+ *        through the edges on the lines that leave them inward
+ *        (GridMapping::straight_on_primal()).
+ *
+ * With that mapping the boundary runs through the centres of the outer
+ * twisted cells and cuts them in half (in quarters at corners). W and Q give
+ * the edge that leaves such a cell inward half of what a uniform flow along
+ * the boundary needs, because their other half would come from outside the
+ * domain. No change of the weights on a local stencil cures that and keeps W
+ * antisymmetric, PV compatible and exact for the steady flows. This operator
+ * \f$N\f$ (twisted 2-forms to twisted 1-forms) gives the cure, a map of the
+ * fluxes that W and Q read:
+ * \f[ P = 1 + N d, \qquad (P \tilde F)_{e_n} = \tilde F_{e_n}
+ *      + \sum_v c_n\, D_T[v, e_1]\, (d \tilde F)_v, \quad c = (-1, 2, -1) \f]
+ * with \f$e_1, e_2, e_3\f$ the first three edges on the line that leaves the
+ * boundary cell \f$v\f$ inward across the boundary (correction()). At a
+ * corner of the box \f$v\f$ has a line along each axis. On cells of
+ * different lengths \f$l_n\f$ (reference lengths on a mapped grid)
+ * \f$c = (-1, (1 + r)\, l_1 / l_2, -r\, l_1 / l_3)\f$ with
+ * \f$r = (l_1 + l_2) / (l_2 + l_3)\f$. Use \f$P^\dagger Q P\f$ in place of Q:
+ * - it does no work, \f$\langle P^\dagger Q P \tilde F, \tilde F\rangle = 0\f$
+ *   for every \f$\tilde q\f$ (QScheme::EnergyConserving);
+ * - \f$P^\dagger = 1 + d^\dagger N^\dagger\f$ replaces the value on
+ *   \f$e_1\f$ by the linear extrapolation from \f$e_2\f$ and \f$e_3\f$,
+ *   where W and Q miss nothing: second order for flows along the boundary,
+ *   and exact for uniform ones where W is;
+ * - \f$d^\dagger = \pm d\f$ on straight 0-forms, so \f$P^\dagger\f$ adds the
+ *   gradient of a function that lives on the boundary vertices. The vorticity
+ *   tendency \f$d_S P^\dagger Q P \tilde F = d_S Q P \tilde F\f$, and with it
+ *   the circulation of every wall, has the balance of Q;
+ * - \f$P \tilde F = \tilde F\f$ for a flux without divergence in the
+ *   boundary cells, so steady flows of Q in balance with a gradient stay
+ *   steady with another boundary value of the Bernoulli function;
+ * - the price: \f$d_S W P \tilde F = R\, d_T P \tilde F\f$ is
+ *   \f$R\, d_T \tilde F\f$ only where the boundary cells have no
+ *   divergence. A uniform \f$\tilde q\f$ stays uniform but for the four
+ *   straight cells next to the boundary, in a flow that converges there.
+ *
+ * All of this holds for values of the mass \f$\tilde h / |\tilde c|\f$ in
+ * the boundary cells that act on the boundary (nodal data), as the values of
+ * the Bernoulli function do, not for means over the half cells.
+ */
+class TriskHalfCellFlux final : public LinearOperator {
+public:
+    /**
+     * @brief \f$N\f$ on the twisted 2-forms of @p domain.
+     * @throws TypeError unless @p domain holds scalar twisted 2-forms of a
+     *         two-dimensional structured grid with
+     *         GridMapping::straight_on_primal() and at least three cells
+     *         along every axis with boundaries.
+     */
+    [[nodiscard]] static std::shared_ptr<const TriskHalfCellFlux> create(SpacePtr domain);
+    /**
+     * @brief \f$P = 1 + N d\f$ on the twisted 1-forms @p fluxes; its
+     *        pairing adjoint \f$P^\dagger\f$ is on straight 1-forms.
+     *
+     * With open faces \f$d\f$ reads the slot fluxes (natural data, see
+     * TriskOpenBoundary), so the outflow counts them. The result has no
+     * natural data: give it those of the flux before Q reads it.
+     * @throws TypeError as create().
+     */
+    [[nodiscard]] static OpPtr correction(SpacePtr fluxes);
+
+    ~TriskHalfCellFlux() override;
+
+    /// @brief Twisted 2-forms.
+    [[nodiscard]] const SpacePtr& domain() const noexcept override { return domain_; }
+    /// @brief Twisted 1-forms.
+    [[nodiscard]] const SpacePtr& range() const noexcept override { return range_; }
+    void apply(const Form& x, Form& y) const override;
+    void apply_transpose(const Form& y, Form& x) const override;
+    [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
+    /// @brief `trisk-half-cell-flux`.
+    [[nodiscard]] std::string name() const override { return "trisk-half-cell-flux"; }
+    /// @cond INTERNAL
+    [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
+    /// @endcond
+
+private:
+    explicit TriskHalfCellFlux(SpacePtr domain);
+    SpacePtr domain_, range_;
+    std::shared_ptr<const ir::MatrixStencil> stencil_; // its rows, which the statements read
+    Mat mat_ = nullptr; // where they reach beyond the ghost layers (three cells) in place of statements
+};
+
+/**
  * @brief The coefficients of the TRiSK PV flux Q on the stencil of W.
  *
  * Potential-enstrophy and doubly conserving variants are listed in TODO.md.
@@ -1114,17 +1200,22 @@ private:
  * \f[ W_{e, (v, f)} = D_T[v, (v, f)]\; R_{c(e), v} / D_S[c(e), e] \f]
  * on the wall edges \f$e\f$ of \f$f\f$ at \f$v\f$ (\f$c(e)\f$ the cell next
  * to \f$e\f$): the unique local weights that keep PV compatibility,
- * \f$d_S W \tilde F = R\, d_T \tilde F\f$ with the slot fluxes. The
- * interior weights do not change. These columns act on natural data, so
+ * \f$d_S W \tilde F = R\, d_T \tilde F\f$ with the slot fluxes. At a
+ * corner of the box the cell \f$c(e)\f$ has two wall edges at \f$v\f$, one
+ * of them in the other face, and each takes half of that weight:
+ * compatibility fixes only their sum, and with equal shares W of a uniform
+ * flow through \f$f\f$ is exact on both. The interior weights do not
+ * change. These columns act on natural data, so
  * they are part of the action (an affine lift) and not of assembled
  * matrices. In Q the slot column of row \f$e\f$ takes the boundary data of
  * \f$\tilde q\f$ at the midpoint of \f$e\f$ as its coefficient
- * \f$q_e\f$, which set_open_pv() writes (inflow data where the flux enters,
+ * \f$q_e\f$ (at a corner both rows that of the edge in \f$f\f$), which set_open_pv() writes (inflow data where the flux enters,
  * the potential vorticity of the cell next to \f$e\f$ where it leaves).
  *
  * With the outward slot fluxes \f$F_b\f$ and
  * \f$B^*_b = B_v + \sum_e s_e (R_{c(e), v} / D_S[c(e), e])\, q_e \tilde F_e\f$
- * (\f$s_e\f$ the sign of the topological pairing on \f$e\f$), exactly,
+ * (\f$s_e\f$ the sign of the topological pairing on \f$e\f$, the weights
+ * \f$R\f$ here and below shared at corners as in W), exactly,
  * - mass: \f$\partial_t \sum \tilde h = -\sum_b F_b\f$ (outward_flux());
  * - energy: \f$\partial_t E = -\sum_b B^*_b F_b\f$ (energy_flux());
  * - total circulation (QWallRule::LoopMean):
@@ -1217,6 +1308,22 @@ public:
      * @throws TypeError unless @p gravity and @p depth are positive.
      */
     [[nodiscard]] NaryPtr radiation_flux_node(Real gravity, Real depth) const;
+    /**
+     * @brief A flux with the slot fluxes of the open faces, a graph node:
+     *        \f$(\tilde F, \tilde F_1, \tilde F_2, \ldots) \mapsto \tilde F\f$
+     *        with one flux \f$\tilde F_k\f$ per open face, in the order of
+     *        their axes and on each axis low before high.
+     *
+     * The slot of a boundary vertex in the k-th open face takes all of what
+     * the natural data of \f$\tilde F_k\f$ carry out of the cell of that
+     * vertex. Boundary forms need this at the corners of the box
+     * (FormSpace::boundary_space()): there one boundary cell bends around
+     * the corner, so with_boundary_values() spreads its value over the
+     * slots of both faces, a closed wall included. The mass balance does
+     * not see that, but W and Q do. The result has the owned values of
+     * \f$\tilde F\f$ and no other natural data. Linear.
+     */
+    [[nodiscard]] NaryPtr slot_flux_node() const;
     /// @brief \f$\sum_b F_b\f$, the outward slot fluxes of @p F (collective).
     [[nodiscard]] Real outward_flux(const Form& F) const;
     /// @brief \f$\sum_b B^*_b F_b\f$ (collective).

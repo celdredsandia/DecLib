@@ -223,6 +223,10 @@ TEST(Contract, TriskOperators)
                     check_linear_contract(TriskW::create(T1, w, {BoundaryRegion::face(0, Side::High)}),
                                           label(2, m, periodic, "trisk W open" + ws));
             }
+            if (m == GridMapping::straight_on_primal()) {
+                check_linear_contract(TriskHalfCellFlux::create(T2), label(2, m, periodic, "trisk half cells"));
+                check_linear_contract(TriskHalfCellFlux::correction(T1), label(2, m, periodic, "trisk half cell correction"));
+            }
             const Form u = test::random_form(S1);
             const Form y = test::random_form(T1);
             const Form h = test::random_form(T2);
