@@ -1000,9 +1000,11 @@ Testing a lowering
 ------------------
 
 ``ir::evaluate`` (``src/ir/evaluate.hpp``) runs a program on the host: the
-statements point by point from the ghosted local vectors (with their data
-outside the domain), opaque steps through their operators. It checks that
-every read stays within the ghost layers. ``tests/test_ir.cpp`` compares
+statements from the ghosted local vectors (with their data outside the
+domain), opaque steps through their operators. It computes a node of the
+DAG at up to eight points of a row at once, only at those that need it, and
+all statements of a step together, so that they share what they have in
+common. It checks that every read stays within the ghost layers. ``tests/test_ir.cpp`` compares
 it with ``ComposedOperator::apply()`` for each lowering (see
 :doc:`testing`), asserts how many steps stayed opaque so that a lowering
 cannot silently fall back, and keeps the printed programs of two graphs as

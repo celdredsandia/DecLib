@@ -2382,7 +2382,12 @@ the 1-, 2- and 4-rank entries of the same suites (``tools/ctest-part.py``,
 of a suite wait for its 1-rank entry (``DEPENDS``) and find the kernels it
 compiled in the build's kernel cache. The tests compile kernels with ``-O0``
 (``DECLIB_TEST_KERNEL_OPTIMIZATION``): their grids are small, and it takes a
-third of the time of ``-O1`` and up to a tenth of the library's ``-O3``. With the kernels of the last run
+third of the time of ``-O1`` and up to a tenth of the library's ``-O3``. The
+second derivatives of limited reconstructions in 3D have sources of up to 60 MB
+that compile for minutes each, hundreds of them: the tests run what has more
+than 3 MB (``DECLIB_TEST_KERNEL_SOURCE``, the PETSc option
+``-declib_kernels_max_source``) with the host evaluator, which reads the same
+statements. With the kernels of the last run
 restored the tests take about 100 minutes in all; with none, tens of hours. That
 happens in the first run after a change to what every kernel contains
 (``src/ir/emit.cpp``, the compiler).

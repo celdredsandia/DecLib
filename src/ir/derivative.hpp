@@ -51,20 +51,25 @@ private:
 // are left out. The rules are those of tangent().
 std::map<Access, Ref> gradient(Program& p, Ref r, Ref seed, const std::function<bool(const Access&)>& wanted);
 
+// What each node became, for callers that rewrite several expressions the same way: what these have in common is
+// rewritten once. One for each way (the arguments of the function other than r).
+using RefMemo = std::unordered_map<Ref, Ref>;
+using ShiftMemo = std::map<Offset, RefMemo>;
+
 // Expression r with every read and guard moved by offset o: its value at p
 // is the value of r at p + o.
-Ref shifted(Program& p, Ref r, const Offset& o);
+Ref shifted(Program& p, Ref r, const Offset& o, ShiftMemo* memo = nullptr);
 
 // Expression r with its reads of exterior values (Access::exterior) zero.
-Ref without_exterior(Program& p, Ref r);
+Ref without_exterior(Program& p, Ref r, RefMemo* memo = nullptr);
 
 // Expression r with every read of field `from` a read of field `to` (same
 // stratum, component, offset and exterior flag).
-Ref renamed(Program& p, Ref r, int from, int to);
+Ref renamed(Program& p, Ref r, int from, int to, RefMemo* memo = nullptr);
 
 // Expression r with every read a replaced by read(a) (a read of a's field
 // as it is where read() returns -1).
-Ref substituted(Program& p, Ref r, const std::function<Ref(const Access&)>& read);
+Ref substituted(Program& p, Ref r, const std::function<Ref(const Access&)>& read, RefMemo* memo = nullptr);
 
 // Whether the guard of a value of `stratum` at p + o is true for every point
 // p that a statement on `reader` writes (no condition needed).
@@ -181,7 +186,7 @@ bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::
 // Expression r, the value of a statement on `stratum`, with the reads that
 // reach beyond the ghost layers at a wall (from the last point) clamped
 // (guard_clamped): where a select picks them they are inside.
-Ref clamped_at_walls(Program& p, Ref r, unsigned stratum);
+Ref clamped_at_walls(Program& p, Ref r, unsigned stratum, RefMemo* memo = nullptr);
 
 // The number of distinct nodes of the scalar DAG that `statements` compute.
 std::size_t size(const Program& p, const std::vector<Statement>& statements);

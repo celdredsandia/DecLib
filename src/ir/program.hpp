@@ -11,6 +11,7 @@
 // stable text form (print()).
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <map>
@@ -45,6 +46,24 @@ using Ref = int;
 
 // An element offset along the three (padded) axes.
 using Offset = std::array<int, 3>;
+
+// The nodes that a walk over an expression has visited.
+class RefSet {
+public:
+    // Adds node r; false if it was there.
+    bool insert(Ref r)
+    {
+        const auto word = static_cast<std::size_t>(r) / 64;
+        const std::uint64_t bit = std::uint64_t{1} << (static_cast<std::size_t>(r) % 64);
+        if (word >= words_.size()) words_.resize(std::max(word + 1, 2 * words_.size()), 0);
+        if (words_[word] & bit) return false;
+        words_[word] |= bit;
+        return true;
+    }
+
+private:
+    std::vector<std::uint64_t> words_;
+};
 
 // A hash of a tuple, pair or array of integers, for the tables that every node of an expression goes through.
 struct KeyHash {

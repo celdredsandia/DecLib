@@ -5,7 +5,6 @@
 #include <map>
 #include <set>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "declib/core/error.hpp"
@@ -229,11 +228,11 @@ ReadSets::ReadSets(const Program& p, Ref r, const std::function<bool(const Acces
 {
     // The nodes, children before parents, and the reads among them.
     std::vector<Ref> order;
-    std::unordered_set<Ref> seen;
+    RefSet seen;
     std::set<Access> reads;
     const auto access = [&](const Node& n) -> const Access& { return p.accesses()[static_cast<std::size_t>(n.index)]; };
     std::function<void(Ref)> walk = [&](Ref x) {
-        if (!seen.insert(x).second) return;
+        if (!seen.insert(x)) return;
         const Node& n = p.node(x);
         if (n.op == Op::Read && wanted(access(n))) reads.insert(access(n));
         for (Ref c : operands(n))
@@ -498,9 +497,10 @@ namespace {
 
 // Expression r with every read replaced by read(access moved by o) and every guard and table access moved by o.
 Ref rebuild(Program& p, Ref r, const Offset& o, const std::function<Ref(const Access&)>& read,
-            const std::function<Ref(Ref)>& scalar = nullptr)
+            const std::function<Ref(Ref)>& scalar = nullptr, RefMemo* kept = nullptr)
 {
-    std::unordered_map<Ref, Ref> memo;
+    RefMemo own;
+    RefMemo& memo = kept ? *kept : own;
     std::function<Ref(Ref)> walk = [&](Ref x) -> Ref {
         if (auto it = memo.find(x); it != memo.end()) return it->second;
         const Node n = p.node(x);
@@ -570,13 +570,14 @@ Ref rebuild(Program& p, Ref r, const Offset& o, const std::function<Ref(const Ac
 
 } // namespace
 
-Ref shifted(Program& p, Ref r, const Offset& o)
+Ref shifted(Program& p, Ref r, const Offset& o, ShiftMemo* memo)
 {
     if (o == Offset{0, 0, 0}) return r;
-    return rebuild(p, r, o, [&](const Access& a) { return p.read_like(a, a.field); });
+    return rebuild(
+        p, r, o, [&](const Access& a) { return p.read_like(a, a.field); }, nullptr, memo ? &(*memo)[o] : nullptr);
 }
 
-Ref renamed(Program& p, Ref r, int from, int to)
+Ref renamed(Program& p, Ref r, int from, int to, RefMemo* memo)
 {
     const auto flags = p.exterior_flags();
     return rebuild(
@@ -585,18 +586,22 @@ Ref renamed(Program& p, Ref r, int from, int to)
             for (const auto& [i, f] : flags)
                 if (f == from && i == p.node(x).index) return p.exterior_flag(to);
             return x;
-        });
+        },
+        memo);
 }
 
-Ref substituted(Program& p, Ref r, const std::function<Ref(const Access&)>& read)
+Ref substituted(Program& p, Ref r, const std::function<Ref(const Access&)>& read, RefMemo* memo)
 {
-    return rebuild(p, r, Offset{0, 0, 0}, [&](const Access& a) {
-        const Ref y = read(a);
-        return y >= 0 ? y : p.read_like(a, a.field);
-    });
+    return rebuild(
+        p, r, Offset{0, 0, 0},
+        [&](const Access& a) {
+            const Ref y = read(a);
+            return y >= 0 ? y : p.read_like(a, a.field);
+        },
+        nullptr, memo);
 }
 
-Ref without_exterior(Program& p, Ref r)
+Ref without_exterior(Program& p, Ref r, RefMemo* memo)
 {
     // The exterior flags (Program::exterior_flag()) read 0 there too.
     const auto flags = p.exterior_flags();
@@ -606,7 +611,8 @@ Ref without_exterior(Program& p, Ref r)
             for (const auto& [i, f] : flags)
                 if (i == p.node(x).index) return p.constant(0);
             return x;
-        });
+        },
+        memo);
 }
 
 bool always_inside(int dim, unsigned stratum, unsigned reader, const Offset& o)
@@ -677,6 +683,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         int local;   // its number in local_terms, or -1
     };
     std::vector<OutsideTerm> outside_terms;
+    ShiftMemo shifts;
     for (const auto& st : forward) {
         const int gf = guard_field >= 0 ? guard_field : st.field;
         const bool ext_st = st.region.kind == Region::Kind::Exterior;
@@ -688,9 +695,9 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         // The reads of wrt in the statement, in a fixed order.
         const ReadSets sets(p, st.value, [&](const Access& b) { return b.field == wrt; });
         const std::vector<Access>& reads = sets.reads();
-        std::unordered_set<Ref> seen;
+        RefSet seen;
         std::function<void(Ref)> walk = [&](Ref x) {
-            if (!seen.insert(x).second) return;
+            if (!seen.insert(x)) return;
             const Node& n = p.node(x);
             if (n.op == Op::Guard && (p.guards()[static_cast<std::size_t>(n.index)].axes & guard_ghosted))
                 throw Error("ir: a statement whose reads are cut off at the ghosted box has no gather-form adjoint");
@@ -709,7 +716,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
             const Ref d = sets.partial(p, read);
             if (d < 0) continue;
             const Offset m{-a.offset[0], -a.offset[1], -a.offset[2]};
-            const Ref raw = p.multiply(shifted(p, d, m), cot(st, m));
+            const Ref raw = p.multiply(shifted(p, d, m, &shifts), cot(st, m));
             // Exterior values go to statements of their own, which keep their expanded values unless the
             // temporaries are stored.
             int local = -1;
@@ -804,10 +811,10 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
     // rank owns, the copies summed afterwards.
     // Whether r reads only at the point (reads, guards and tables at offset 0).
     auto pointwise = [&](Ref r) {
-        std::unordered_set<Ref> seen;
+        RefSet seen;
         bool ok = true;
         std::function<void(Ref)> walk = [&](Ref x) {
-            if (!ok || !seen.insert(x).second) return;
+            if (!ok || !seen.insert(x)) return;
             const Node& n = p.node(x);
             if (n.op == Op::Read && p.accesses()[static_cast<std::size_t>(n.index)].offset != Offset{0, 0, 0}) ok = false;
             if (n.op == Op::Guard && p.guards()[static_cast<std::size_t>(n.index)].offset != Offset{0, 0, 0}) ok = false;
@@ -1001,10 +1008,10 @@ bool adjoint_fits(const Program& p, const std::vector<Statement>& forward, int w
 {
     for (const auto& st : forward) {
         const bool out_st = st.region.kind == Region::Kind::Outside;
-        std::unordered_set<Ref> seen;
+        RefSet seen;
         bool ok = true;
         std::function<void(Ref)> walk = [&](Ref x) {
-            if (!ok || !seen.insert(x).second) return;
+            if (!ok || !seen.insert(x)) return;
             const Node& n = p.node(x);
             if (n.op == Op::Read) {
                 const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
@@ -1073,15 +1080,16 @@ bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::
 {
     // The most cells between a wall and a point whose stencil is picked by its distance to the wall.
     constexpr int near_wall = 8;
+    // The nodes checked, by the stratum of the statement and the guards around them (walk() below).
+    std::map<std::tuple<unsigned, unsigned, Offset, Offset>, RefSet> seen;
     for (const auto& st : statements) {
-        std::unordered_set<std::tuple<Ref, unsigned, Offset, Offset>, KeyHash> seen;
         bool ok = true;
         // guarded: the axes along which a guard around x cuts the reads off at walls; owned: with guard_owned in
         // it, the offset of the point that a guard around x has among those this rank owns; clamped: with
         // guard_clamped in it, the offset of the point whose distance to the walls picks the read.
-        using Walk = std::function<void(Ref, unsigned, const Offset&, const Offset&)>;
-        const Walk walk = [&](Ref x, unsigned guarded, const Offset& owned, const Offset& clamped) {
-            if (!ok || !seen.insert({x, guarded, owned, clamped}).second) return;
+        using Walk = std::function<void(Ref, unsigned, const Offset&, const Offset&, RefSet&)>;
+        const Walk walk = [&](Ref x, unsigned guarded, const Offset& owned, const Offset& clamped, RefSet& done) {
+            if (!ok || !done.insert(x)) return;
             const Node& n = p.node(x);
             if (n.op == Op::Read) {
                 const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
@@ -1112,26 +1120,28 @@ bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::
                     }
                 }
             }
-            unsigned g = guarded;
-            Offset at = owned, picked = clamped;
-            if (n.op == Op::Guard) {
-                const GuardSpec& spec = p.guards()[static_cast<std::size_t>(n.index)];
-                g |= spec.axes;
-                if (spec.axes & guard_owned) at = spec.offset;
-                if (spec.axes & guard_clamped) picked = spec.offset;
+            if (n.op != Op::Guard) {
+                for (Ref c : operands(n))
+                    if (c >= 0) walk(c, guarded, owned, clamped, done);
+                return;
             }
+            const GuardSpec& spec = p.guards()[static_cast<std::size_t>(n.index)];
+            const unsigned g = guarded | spec.axes;
+            const Offset at = spec.axes & guard_owned ? spec.offset : owned;
+            const Offset picked = spec.axes & guard_clamped ? spec.offset : clamped;
             for (Ref c : operands(n))
-                if (c >= 0) walk(c, g, at, picked);
+                if (c >= 0) walk(c, g, at, picked, seen[{st.stratum, g, at, picked}]);
         };
-        walk(st.value, 0u, Offset{0, 0, 0}, Offset{0, 0, 0});
+        const Offset here{0, 0, 0};
+        walk(st.value, 0u, here, here, seen[{st.stratum, 0u, here, here}]);
         if (!ok) return false;
     }
     return true;
 }
 
-Ref clamped_at_walls(Program& p, Ref r, unsigned stratum)
+Ref clamped_at_walls(Program& p, Ref r, unsigned stratum, RefMemo* memo)
 {
-    return substituted(p, r, [&](const Access& a) -> Ref {
+    const auto read = [&](const Access& a) -> Ref {
         const Field& fd = p.field(a.field);
         const int w = stencil_width(fd);
         const auto per = periodic_axes(fd.dm);
@@ -1141,7 +1151,8 @@ Ref clamped_at_walls(Program& p, Ref r, unsigned stratum)
             if (!per[static_cast<std::size_t>(ax)] && (off - top + 1 > w || -off > w)) beyond = true;
         }
         return beyond ? p.guard(p.read_like(a, a.field), a.field, a.stratum, {0, 0, 0}, guard_clamped) : Ref(-1);
-    });
+    };
+    return substituted(p, r, read, memo);
 }
 
 } // namespace declib::ir

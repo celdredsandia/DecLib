@@ -4877,7 +4877,10 @@ else ``~/.cache/declib/kernels``), so a later run, and every operator with
 the same program, loads them; on several ranks rank 0 compiles and the
 others load its file (each rank compiles its own when they share no file
 system). If a kernel cannot be compiled or loaded, every rank falls back to
-node-by-node evaluation and prints why once.
+node-by-node evaluation and prints why once. ``-declib_kernels_max_source
+<bytes>`` does the same for kernels whose source is longer: the second
+derivatives of limited reconstructions in 3D have up to 60 MB, which take
+minutes to compile and pay off only after many evaluations or on large grids.
 
 Compiling takes seconds the first time a graph runs on a machine: 0.9 to
 5 s for the graphs of ``benchmarks/derivative_benchmark -part startup``

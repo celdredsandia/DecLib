@@ -3402,7 +3402,8 @@ public:
             shared = true;
         }
         // Reads of the stand-in become reads of the field again.
-        const auto fix = [&](ir::Ref r) { return shared ? ir::renamed(p, r, xs, field_s) : r; };
+        ir::RefMemo fixed;
+        const auto fix = [&](ir::Ref r) { return shared ? ir::renamed(p, r, xs, field_s, &fixed) : r; };
         const auto fix_all = [&](std::vector<ir::Statement> sts) {
             for (auto& t : sts) t.value = fix(t.value);
             return sts;
@@ -3464,9 +3465,9 @@ public:
             // The temporaries that r reads.
             const auto temps_read = [&](ir::Ref root) {
                 std::set<int> found;
-                std::unordered_set<ir::Ref> seen;
+                ir::RefSet seen;
                 std::function<void(ir::Ref)> walk = [&](ir::Ref r) {
-                    if (r < 0 || !seen.insert(r).second) return;
+                    if (r < 0 || !seen.insert(r)) return;
                     const ir::Node& n = p.node(r);
                     if (n.op == ir::Op::Read) {
                         const int f = p.accesses()[static_cast<std::size_t>(n.index)].field;
@@ -3492,6 +3493,7 @@ public:
             // r with the temporaries' values in place of their reads (as the emitter inlines them).
             bool missing = false;
             std::map<std::tuple<int, unsigned, int>, ir::Ref> full; // their values in terms of the inputs
+            const auto shifts = std::make_shared<ir::ShiftMemo>();
             const auto expanded = [&](ir::Ref r) {
                 return ir::substituted(p, r, [&](const ir::Access& a) -> ir::Ref {
                     if (!of.count(a.field)) return -1;
@@ -3500,7 +3502,7 @@ public:
                         missing = true;
                         return p.constant(0);
                     }
-                    return ir::shifted(p, it->second, a.offset);
+                    return ir::shifted(p, it->second, a.offset, shifts.get());
                 });
             };
             for (std::size_t k = order.size(); k-- > 0;)
@@ -3515,9 +3517,9 @@ public:
             // temporaries).
             std::map<int, std::map<Key, ir::Ref>> bar;
             const auto cotangent = [&](int u) {
-                return [&p, at = bar[u]](const ir::Statement& t, const ir::Offset& m) {
+                return [&p, at = bar[u], shifts](const ir::Statement& t, const ir::Offset& m) {
                     const auto it = at.find({t.stratum, t.component});
-                    return it == at.end() ? p.constant(0) : ir::shifted(p, it->second, m);
+                    return it == at.end() ? p.constant(0) : ir::shifted(p, it->second, m, shifts.get());
                 };
             };
             for (int u : order) {
@@ -3616,11 +3618,14 @@ public:
                     if (st[k].region.kind != ir::Region::Kind::Owned) gl.values[k] = -1;
             }
             forward_fields.insert(temps.begin(), temps.end());
-            expand_temporaries = [&p, full](ir::Ref r) {
-                return ir::substituted(p, r, [&](const ir::Access& a) -> ir::Ref {
-                    const auto it = full.find({a.field, a.stratum, a.component});
-                    return it == full.end() ? ir::Ref(-1) : ir::shifted(p, it->second, a.offset);
-                });
+            expand_temporaries = [&p, full, shifts, done = std::make_shared<ir::RefMemo>()](ir::Ref r) {
+                return ir::substituted(
+                    p, r,
+                    [&](const ir::Access& a) -> ir::Ref {
+                        const auto it = full.find({a.field, a.stratum, a.component});
+                        return it == full.end() ? ir::Ref(-1) : ir::shifted(p, it->second, a.offset, shifts.get());
+                    },
+                    done.get());
             };
             // Partials that go to storage are computed from the inputs, and those of a temporary take in the
             // adjoint of the temporary: where that reads beyond the ghost layers (velocities of order 4 averaged
@@ -3813,11 +3818,11 @@ public:
                 std::vector<ir::Ref> stack;
                 for (std::size_t k = 0; k < st.size() && k < lv.size(); ++k)
                     if (lv[k] >= 0) stack.push_back(lt[k].value);
-                std::unordered_set<ir::Ref> seen;
+                ir::RefSet seen;
                 while (!stack.empty()) {
                     const ir::Ref r = stack.back();
                     stack.pop_back();
-                    if (r < 0 || !seen.insert(r).second) continue;
+                    if (r < 0 || !seen.insert(r)) continue;
                     const ir::Node& n = p.node(r);
                     if (n.op == ir::Op::Read) {
                         const int f = p.accesses()[static_cast<std::size_t>(n.index)].field;
@@ -3887,9 +3892,11 @@ public:
                 // In terms of the inputs, without the node's own temporaries (whose values read the stand-in).
                 std::erase_if(gl.fields, [&](int f) { return forward_fields.count(f) > 0; });
                 std::erase_if(gl.locals, [&](const ir::Statement& t) { return forward_fields.count(t.field) > 0; });
+                std::map<unsigned, ir::RefMemo> clamped;
                 for (auto& t : gl.locals) {
                     t.value = fix(expand_temporaries(t.value));
-                    if (fb.clamps_at_walls()) t.value = ir::clamped_at_walls(p, t.value, t.stratum);
+                    if (fb.clamps_at_walls())
+                        t.value = ir::clamped_at_walls(p, t.value, t.stratum, &clamped[t.stratum]);
                 }
                 for (auto* values : {&gl.values, &gl.stored_values})
                     for (ir::Ref& r : *values)
@@ -3898,10 +3905,10 @@ public:
             // The partials kernel computes each temporary from the inputs alone.
             const std::set<int> tf(gl.fields.begin(), gl.fields.end());
             for (const auto& t : gl.locals) {
-                std::unordered_set<ir::Ref> seen;
+                ir::RefSet seen;
                 bool found = false;
                 std::function<void(ir::Ref)> walk = [&](ir::Ref r) {
-                    if (found || r < 0 || !seen.insert(r).second) return;
+                    if (found || r < 0 || !seen.insert(r)) return;
                     const ir::Node& n = p.node(r);
                     if (n.op == ir::Op::Read && tf.count(p.accesses()[static_cast<std::size_t>(n.index)].field))
                         found = true;

@@ -940,9 +940,9 @@ std::map<BufferKey, OffsetBox> buffered_reads(const Program& p, Ref root, const 
                                               const std::set<int>& buffered)
 {
     std::map<BufferKey, OffsetBox> out;
-    std::unordered_set<std::tuple<Ref, int, int, int>, KeyHash> seen;
-    std::function<void(Ref, const Offset&)> walk = [&](Ref r, const Offset& s) {
-        if (!seen.insert({r, s[0], s[1], s[2]}).second) return;
+    std::map<Offset, RefSet> seen;
+    std::function<void(Ref, const Offset&, RefSet&)> walk = [&](Ref r, const Offset& s, RefSet& done) {
+        if (!done.insert(r)) return;
         const Node& n = p.node(r);
         if (n.op == Op::Read) {
             const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
@@ -953,13 +953,13 @@ std::map<BufferKey, OffsetBox> buffered_reads(const Program& p, Ref root, const 
             if (buffered.count(a.field))
                 out[BufferKey{a.field, a.stratum, a.component}].add(t, t);
             else
-                walk(m->second.at({a.stratum, a.component}), t);
+                walk(m->second.at({a.stratum, a.component}), t, seen[t]);
             return;
         }
         for (Ref c : operands(n))
-            if (c >= 0) walk(c, s);
+            if (c >= 0) walk(c, s, done);
     };
-    walk(root, Offset{0, 0, 0});
+    walk(root, Offset{0, 0, 0}, seen[Offset{0, 0, 0}]);
     return out;
 }
 
@@ -1056,12 +1056,12 @@ std::vector<std::vector<std::size_t>> share_calls(const Program& p, const std::v
     for (std::size_t t : owned) {
         const unsigned stratum = statements[t]->stratum;
         std::set<Ref> calls;
-        std::unordered_set<Ref> seen;
+        RefSet seen;
         std::vector<Ref> stack{roots[t]};
         while (!stack.empty()) {
             const Ref r = stack.back();
             stack.pop_back();
-            if (r < 0 || !seen.insert(r).second) continue;
+            if (r < 0 || !seen.insert(r)) continue;
             const Node& n = p.node(r);
             if (n.op == Op::Call) calls.insert(r);
             if (n.op == Op::Read) {
@@ -1608,9 +1608,9 @@ void write_partials_kernel(std::ostringstream& src, const Program& p, const Layo
     const std::map<int, std::vector<Scalar>> rows = interior_rows(p, uniform_rows);
     const Values none;
     std::set<int> fields, scalars;
-    std::unordered_set<Ref> seen;
+    RefSet seen;
     std::function<void(Ref)> walk = [&](Ref r) {
-        if (!seen.insert(r).second) return;
+        if (!seen.insert(r)) return;
         const Node& n = p.node(r);
         if (n.op == Op::Read) {
             const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
@@ -1772,9 +1772,9 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
     const int dim = p.dimension();
     // Fields and scalars read.
     std::set<int> fields, scalars;
-    std::unordered_set<std::pair<Ref, int>, KeyHash> seen;
+    RefSet seen;
     std::function<void(Ref)> walk = [&](Ref r) {
-        if (!seen.insert({r, 0}).second) return;
+        if (!seen.insert(r)) return;
         const Node& n = p.node(r);
         if (n.op == Op::Read) {
             const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
@@ -2172,9 +2172,9 @@ void write_fill_kernel(std::ostringstream& src, const Program& p, const Layouts&
 {
     const std::map<int, std::map<std::pair<unsigned, int>, Ref>> none;
     std::set<int> fields, scalars;
-    std::unordered_set<Ref> seen;
+    RefSet seen;
     std::function<void(Ref)> walk = [&](Ref r) {
-        if (!seen.insert(r).second) return;
+        if (!seen.insert(r)) return;
         const Node& n = p.node(r);
         if (n.op == Op::Read) {
             const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
@@ -2246,9 +2246,9 @@ void write_reduce_kernel(std::ostringstream& src, const Program& p, const Layout
     constexpr bool host = host_kernels;
     const std::map<int, std::map<std::pair<unsigned, int>, Ref>> none;
     std::set<int> fields, scalars;
-    std::unordered_set<Ref> seen;
+    RefSet seen;
     std::function<void(Ref)> walk = [&](Ref r) {
-        if (!seen.insert(r).second) return;
+        if (!seen.insert(r)) return;
         const Node& n = p.node(r);
         if (n.op == Op::Read) {
             const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];

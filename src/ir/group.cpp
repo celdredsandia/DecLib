@@ -5,7 +5,6 @@
 #include <sstream>
 #include <functional>
 #include <set>
-#include <unordered_set>
 
 #include <petscdmstag.h>
 
@@ -61,10 +60,10 @@ Reaches reach_of(const Program& p, Ref root, unsigned stratum, const MemberReach
     // of the input it differentiates in, and the values of its direction).
     std::map<int, int> flag_field;
     for (const auto& [i, f] : p.exterior_flags()) flag_field[i] = f;
-    std::map<std::pair<Ref, bool>, Reaches> memo; // by node, and whether its loads are clamped (guard_clamped)
-    std::function<const Reaches&(Ref, bool)> walk = [&](Ref r, bool clamped) -> const Reaches& {
-        if (auto it = memo.find({r, clamped}); it != memo.end()) return it->second;
-        Reaches out;
+    Reaches out;
+    std::array<RefSet, 2> seen; // by whether the loads are clamped (guard_clamped)
+    std::function<void(Ref, bool)> walk = [&](Ref r, bool clamped) {
+        if (!seen[clamped].insert(r)) return;
         const Node& n = p.node(r);
         if (n.op == Op::Scalar)
             if (const auto ff = flag_field.find(n.index); ff != flag_field.end() && !members.count(ff->second)) {
@@ -104,27 +103,22 @@ Reaches reach_of(const Program& p, Ref root, unsigned stratum, const MemberReach
                 merge(out, a.field, s);
             }
         }
+        const bool inside =
+            clamped || (n.op == Op::Guard && p.guards()[static_cast<std::size_t>(n.index)].axes == guard_clamped);
         for (Ref c : operands(n))
-            if (c >= 0)
-                for (const auto& [f, rr] : walk(c, clamped || (n.op == Op::Guard &&
-                                                               p.guards()[static_cast<std::size_t>(n.index)].axes ==
-                                                                   guard_clamped)))
-                    merge(out, f, rr);
-        return memo.emplace(std::make_pair(r, clamped), std::move(out)).first->second;
+            if (c >= 0) walk(c, inside);
     };
-    return walk(root, false);
+    walk(root, false);
+    return out;
 }
 
-// Whether the reads stay within the ghost layers of the fields read: w
-// layers between ranks and across periodic axes, and at a wall w layers
-// below 0 and w - 1 above N (the extra plane at N is the first of them).
 // Whether expression `root` reads field f.
 bool reads_field(const Program& p, Ref root, int f)
 {
-    std::unordered_set<Ref> seen;
+    RefSet seen;
     bool found = false;
     std::function<void(Ref)> walk = [&](Ref x) {
-        if (found || !seen.insert(x).second) return;
+        if (found || !seen.insert(x)) return;
         const Node& n = p.node(x);
         if (n.op == Op::Read && p.accesses()[static_cast<std::size_t>(n.index)].field == f) found = true;
         for (Ref c : operands(n))
@@ -134,6 +128,9 @@ bool reads_field(const Program& p, Ref root, int f)
     return found;
 }
 
+// Whether the reads stay within the ghost layers of the fields read: w
+// layers between ranks and across periodic axes, and at a wall w layers
+// below 0 and w - 1 above N (the extra plane at N is the first of them).
 bool fits(const Program& p, const Reaches& r, std::string& why)
 {
     for (const auto& [f, rr] : r) {
@@ -193,9 +190,9 @@ double node_cost(const Program& p, const Node& n)
 std::map<int, std::vector<Ref>> direct_reads(const Program& p, Ref root)
 {
     std::map<int, std::vector<Ref>> out;
-    std::unordered_set<Ref> seen;
+    RefSet seen;
     std::function<void(Ref)> walk = [&](Ref x) {
-        if (!seen.insert(x).second) return;
+        if (!seen.insert(x)) return;
         const Node& n = p.node(x);
         if (n.op == Op::Read) out[p.accesses()[static_cast<std::size_t>(n.index)].field].push_back(x);
         for (Ref c : operands(n))
@@ -214,10 +211,10 @@ double expression_cost(const Program& p, Ref root, const InlinedCosts& inlined)
 
 double expression_cost(const Program& p, const std::vector<Ref>& roots, const InlinedCosts& inlined)
 {
-    std::unordered_set<Ref> seen;
+    RefSet seen;
     double cost = 0;
     std::function<void(Ref)> walk = [&](Ref x) {
-        if (!seen.insert(x).second) return;
+        if (!seen.insert(x)) return;
         const Node& n = p.node(x);
         cost += node_cost(p, n);
         if (n.op == Op::Read) {
@@ -254,19 +251,30 @@ std::vector<Ref> local_roots(const Step& s)
     return roots;
 }
 
-// The temporaries of `defs` in an order where each comes after those it reads.
-std::vector<int> bottom_up(const Program& p, const MemberValues& defs)
+// The temporaries of `defs` that each of them reads.
+std::map<int, std::set<int>> reads_among(const Program& p, const MemberValues& defs)
+{
+    std::map<int, std::set<int>> out;
+    for (const auto& [f, values] : defs) {
+        out[f];
+        for (const auto& kv : values)
+            for (const auto& [g, refs] : direct_reads(p, kv.second))
+                if (defs.count(g)) out[f].insert(g);
+    }
+    return out;
+}
+
+// The temporaries in an order where each comes after those it reads (reads_among()).
+std::vector<int> bottom_up(const std::map<int, std::set<int>>& reads)
 {
     std::vector<int> order;
     std::set<int> done;
     std::function<void(int)> visit = [&](int f) {
         if (!done.insert(f).second) return;
-        for (const auto& kv : defs.at(f))
-            for (const auto& [g, refs] : direct_reads(p, kv.second))
-                if (defs.count(g)) visit(g);
+        for (int g : reads.at(f)) visit(g);
         order.push_back(f);
     };
-    for (const auto& kv : defs) visit(kv.first);
+    for (const auto& kv : reads) visit(kv.first);
     return order;
 }
 
@@ -277,11 +285,11 @@ std::vector<std::vector<Statement>> stored_passes(const Program& p, const Step& 
     const MemberValues defs = local_definitions(s);
     std::map<int, std::size_t> pass;
     std::size_t passes = 0;
-    for (int f : bottom_up(p, defs)) {
+    const auto reads = reads_among(p, defs);
+    for (int f : bottom_up(reads)) {
         std::size_t n = 0;
-        for (const auto& kv : defs.at(f))
-            for (const auto& [g, refs] : direct_reads(p, kv.second))
-                if (g != f && defs.count(g)) n = std::max(n, pass.at(g) + 1);
+        for (int g : reads.at(f))
+            if (g != f) n = std::max(n, pass.at(g) + 1);
         pass[f] = n;
         passes = std::max(passes, n + 1);
     }
@@ -304,7 +312,7 @@ std::map<std::pair<unsigned, int>, Reaches> owned_reaches(const Program& p, cons
     MemberReaches with_locals;
     if (!defs.empty()) {
         with_locals = members;
-        for (int f : bottom_up(p, defs))
+        for (int f : bottom_up(reads_among(p, defs)))
             for (const auto& [key, v] : defs.at(f)) with_locals[f][key] = reach_of(p, v, key.first, with_locals);
     }
     std::map<std::pair<unsigned, int>, Reaches> out;
@@ -327,7 +335,7 @@ InlinedCosts local_costs(const Program& p, const MemberValues& defs, const std::
                          const InlinedCosts& members)
 {
     InlinedCosts out = members;
-    for (int f : bottom_up(p, defs))
+    for (int f : bottom_up(reads_among(p, defs)))
         for (const auto& [key, v] : defs.at(f)) out[f][key] = buffered.count(f) ? 1.0 : expression_cost(p, v, out);
     return out;
 }
@@ -430,13 +438,13 @@ StepCalls calls_of_steps(const Program& p)
     out.calls.resize(steps.size());
     if (p.functions().empty()) return out;
     for (std::size_t s = 0; s < steps.size(); ++s) {
-        std::unordered_set<Ref> seen;
+        RefSet seen;
         std::vector<Ref> stack;
         for (const auto& t : steps[s].statements) stack.push_back(t.value);
         while (!stack.empty()) {
             const Ref r = stack.back();
             stack.pop_back();
-            if (r < 0 || !seen.insert(r).second) continue;
+            if (r < 0 || !seen.insert(r)) continue;
             const Node& n = p.node(r);
             if (n.op == Op::Call) out.calls[s].insert(r);
             for (Ref c : operands(n)) stack.push_back(c);

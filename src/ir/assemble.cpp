@@ -7,7 +7,6 @@
 #include <functional>
 #include <map>
 #include <set>
-#include <unordered_set>
 
 #include <Kokkos_Core.hpp>
 #include <petscdmstag.h>
@@ -81,9 +80,9 @@ PetscInt owned_size(DM dm)
 std::vector<int> inputs_of(const Program& p, const std::vector<Ref>& roots)
 {
     std::set<int> inputs;
-    std::unordered_set<Ref> seen;
+    RefSet seen;
     std::function<void(Ref)> walk = [&](Ref x) {
-        if (!seen.insert(x).second) return;
+        if (!seen.insert(x)) return;
         const Node& n = p.node(x);
         int f = -1;
         if (n.op == Op::Read) f = p.accesses()[static_cast<std::size_t>(n.index)].field;
@@ -104,9 +103,9 @@ std::vector<int> inputs_of(const Program& p, const std::vector<Ref>& roots)
 // reductions are scalars that a step of their own computes before the fill.
 bool independent_of(const Program& p, const std::vector<Reduction>& reductions, int xf)
 {
-    std::unordered_set<Ref> seen;
+    RefSet seen;
     std::function<bool(Ref)> free = [&](Ref x) {
-        if (!seen.insert(x).second) return true;
+        if (!seen.insert(x)) return true;
         const Node& n = p.node(x);
         if (n.op == Op::Read) {
             const int f = p.accesses()[static_cast<std::size_t>(n.index)].field;

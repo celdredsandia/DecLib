@@ -5630,8 +5630,9 @@ void average_weights(int m, bool half, Scalar* w)
 // that is cut along the axes in `cuts`, where it is the part inside the
 // domain, a quarter cell from the cell's centre: the values of the whole
 // cells are interpolated there, (3/4, 1/4) with the next cell inward. Still
-// an integral over the whole cell, to divide by its whole measure.
-// The terms of clipped_value(): f(idx, w) for each exterior value ae[idx] it reads, w its weight times scale.
+// an integral over the whole cell, to divide by its whole measure. In terms
+// of the whole cells: f(idx, w) for each exterior value ae[idx] that it
+// reads, w its weight times scale.
 template <class F>
 void clipped_value_terms(const IxGrid& g, const stag::detail::LocalLayout& L, int slot, const int* q, unsigned cuts,
                          Scalar scale, F&& f)
@@ -5662,14 +5663,6 @@ void clipped_value_terms(const IxGrid& g, const stag::detail::LocalLayout& L, in
                 w *= whole_dual_width(g.ax[a], q[a]) / whole_dual_width(g.ax[a], kdx[a]);
         f(static_cast<int>(L.index(kdx[0], kdx[1], kdx[2], slot)), scale * w);
     }
-}
-
-Scalar clipped_value(const IxGrid& g, const PetscScalar* ae, const stag::detail::LocalLayout& L, int slot,
-                     const int* q, unsigned cuts)
-{
-    Scalar s = 0;
-    clipped_value_terms(g, L, slot, q, cuts, Scalar(1), [&](int idx, Scalar w) { s += w * ae[idx]; });
-    return s;
 }
 
 // Weights of the point value at the wall xw from point values at pos[0..m)
@@ -7734,6 +7727,7 @@ bool InteriorKernel::lower_passes(ir::NodeBuilder& b, const IxLowering& L, std::
     // The statements in terms of the inputs, and of the temporaries where there are some.
     std::map<std::tuple<int, unsigned, int>, ir::Ref> value_of;
     for (const auto& t : b.locals()) value_of[{t.field, t.stratum, t.component}] = t.value;
+    ir::ShiftMemo shifts;
     for (std::size_t i = 0; i < k0.groups_.size(); ++i)
         for (int c = 0; c < ncomp; ++c) {
             const unsigned axes = k0.groups_[i].dst_axes;
@@ -7745,7 +7739,7 @@ bool InteriorKernel::lower_passes(ir::NodeBuilder& b, const IxLowering& L, std::
             }
             const ir::Ref e = ir::substituted(p, v, [&](const ir::Access& a) -> ir::Ref {
                 const auto it = value_of.find({a.field, a.stratum, a.component});
-                return it == value_of.end() ? ir::Ref(-1) : ir::shifted(p, it->second, a.offset);
+                return it == value_of.end() ? ir::Ref(-1) : ir::shifted(p, it->second, a.offset, &shifts);
             });
             // (Clamped again: a temporary read beside the point reads further than the point's own statement.)
             b.add(ir::Statement{b.output(), axes, c, ir::Region{}, ir::clamped_at_walls(p, e, axes)}, v);

@@ -7,7 +7,6 @@
 #include <set>
 #include <tuple>
 #include <unordered_map>
-#include <unordered_set>
 
 #include "declib/core/error.hpp"
 #include "declib/forms/global_space.hpp"
@@ -163,10 +162,10 @@ bool plain_temporaries(const Program& p, const std::vector<Ref>& roots)
     std::set<int> flags; // the run-time scalars that are exterior flags of temporaries
     for (const auto& [i, f] : p.exterior_flags())
         if (is_temporary(p, f)) flags.insert(i);
-    std::unordered_set<Ref> seen;
+    RefSet seen;
     bool ok = true;
     std::function<void(Ref)> walk = [&](Ref x) {
-        if (!ok || !seen.insert(x).second) return;
+        if (!ok || !seen.insert(x)) return;
         const Node& n = p.node(x);
         if (n.op == Op::Read) {
             const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
@@ -596,16 +595,17 @@ bool exterior_write(Program& p, const std::vector<Statement>& statements, bool& 
     always = beside = false;
     std::set<int> read;
     const auto flags = p.exterior_flags();
+    RefMemo without;
     for (const auto& st : statements) {
         if (st.region.kind != Region::Kind::Exterior && st.region.kind != Region::Kind::ExteriorBoundary) continue;
         // Exterior: the statement covers the whole ghosted box, so its reads and guards are at the point or
         // under a guard that cuts them off at the box. ExteriorBoundary: the cells outside the domain, whose
         // reads reads_fit() checks.
         const bool whole = st.region.kind == Region::Kind::Exterior;
-        std::set<std::pair<Ref, bool>> seen;
+        std::array<RefSet, 2> seen;
         bool fits = true;
         std::function<void(Ref, bool)> walk = [&](Ref x, bool cut) {
-            if (!seen.insert({x, cut}).second) return;
+            if (!seen[cut].insert(x)) return;
             const Node& n = p.node(x);
             if (n.op == Op::Read) {
                 const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
@@ -630,7 +630,7 @@ bool exterior_write(Program& p, const std::vector<Statement>& statements, bool& 
         if (!fits && whole) return false;
         // Zero when the exterior values it reads are: written only from forms that have them.
         if (!always) {
-            const Ref z = without_exterior(p, st.value);
+            const Ref z = without_exterior(p, st.value, &without);
             const Node& n = p.node(z);
             always = !(n.op == Op::Constant && n.value == Scalar(0));
         }
@@ -647,7 +647,7 @@ void check_temporaries(const Program& p, const Step& s)
 {
     std::set<std::tuple<int, unsigned, int>> defined;
     for (const auto& t : s.locals) defined.insert({t.field, t.stratum, t.component});
-    std::unordered_set<Ref> seen;
+    RefSet seen;
     std::vector<Ref> stack;
     for (std::size_t k = 0; k < s.statements.size(); ++k)
         stack.push_back(k < s.local_values.size() && s.local_values[k] >= 0 ? s.local_values[k] : s.statements[k].value);
@@ -655,7 +655,7 @@ void check_temporaries(const Program& p, const Step& s)
     while (!stack.empty()) {
         const Ref r = stack.back();
         stack.pop_back();
-        if (r < 0 || !seen.insert(r).second) continue;
+        if (r < 0 || !seen.insert(r)) continue;
         const Node& n = p.node(r);
         if (n.op == Op::Read) {
             const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
