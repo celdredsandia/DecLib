@@ -126,7 +126,7 @@ void OwnStatements::run(const MakeNode& node, Part part, int s, Linearization ru
 bool OwnStatements::compiled(Part part, int s, Linearization rule) const
 {
     const auto it = runs_.find({part, s, rule});
-    return it != runs_.end() && it->second && it->second->kernels;
+    return it != runs_.end() && it->second && it->second->kernels->grouped();
 }
 
 Mat OwnStatements::assemble(const LinearOperator& op, MatType type)
