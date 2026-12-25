@@ -217,7 +217,7 @@ TEST(LieFluxLimiter, SmoothDataKeepTheOrderOfTheScheme)
     // A resolved wave in a flow that varies and compresses, velocity order 6: with the bounds that keep smooth extrema
     // no factor is below 1, so the operator is the scheme, sixth-order product and all; the strict bounds clip it.
     for (int n : {1, 2})
-        for (int N : {16, 32}) {
+        for (int N : {20, 40}) {
             const auto M = test::make_manifold(n, N, true, mappings[1], 1, PETSC_COMM_WORLD, 5);
             LimitedFluxOptions o;
             o.bounds = RatioBounds::SmoothExtrema;
@@ -245,7 +245,7 @@ TEST(LieFluxLimiter, IsTheGraphWrittenOut)
     // divergence; a changed step is seen.
     for (int n : {1, 2, 3}) {
         SCOPED_TRACE(n);
-        Problem s = setup(test::make_manifold(n, n == 3 ? 8 : 12, true, mappings[0], 1, PETSC_COMM_WORLD, 4), 0.8, false);
+        Problem s = setup(test::make_manifold(n, n == 1 ? 16 : n == 2 ? 12 : 8, true, mappings[0], 1, PETSC_COMM_WORLD, 4), 0.8, false);
         const auto e = ExtrusionScheme::create(scheme(Reconstruction::WENO));
         const auto up = InteriorProduct::create(s.W, s.V, ExtrusionScheme::upwind()), hi = InteriorProduct::create(s.W, s.V, e);
         const auto d = ExteriorDerivative::create(s.W);
@@ -300,7 +300,7 @@ TEST(LieFluxLimiter, DerivativeInTheVectorField)
     // adjoint is the diamond term of the limited transport.
     for (int n : {1, 2, 3}) {
         SCOPED_TRACE(n);
-        const Problem s = setup(test::make_manifold(n, n == 3 ? 8 : 12, true, mappings[0], 1, PETSC_COMM_WORLD, 4), 0.8);
+        const Problem s = setup(test::make_manifold(n, n == 1 ? 16 : n == 2 ? 12 : 8, true, mappings[0], 1, PETSC_COMM_WORLD, 4), 0.8);
         const auto L = LieDerivative::create(s.X, s.V, ExtrusionScheme::create(scheme(Reconstruction::WENO)), limited(s));
         const OpPtr J = L->vector_field_jacobian(s.alpha);
         const Form y = (*L)(s.alpha);
