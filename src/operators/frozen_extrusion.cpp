@@ -34,20 +34,19 @@ public:
     using Map = std::function<void(const Inputs&, const Form&, Form&)>;
     using Assemble = std::function<Mat(const Inputs&, MatType)>;
     using Pattern = std::function<std::shared_ptr<_p_Mat>()>;
+    // `data`: apply() writes the data part of its result too (NaryOperator::writes_data() of the node).
     AtPoint(SpacePtr d, SpacePtr r, Inputs x, Map apply, Map transpose, Assemble assemble, Assemble assemble_t,
-            std::string name, Pattern pattern = {})
+            std::string name, bool data, Pattern pattern = {})
         : d_(std::move(d)), r_(std::move(r)), x_(std::move(x)), apply_(std::move(apply)),
           transpose_(std::move(transpose)), assemble_(std::move(assemble)), assemble_t_(std::move(assemble_t)),
-          name_(std::move(name)), pattern_(std::move(pattern))
+          name_(std::move(name)), data_(data), pattern_(std::move(pattern))
     {
     }
     const SpacePtr& domain() const noexcept override { return d_; }
     const SpacePtr& range() const noexcept override { return r_; }
-    void apply(const Form& x, Form& y) const override
-    {
-        apply_(x_, x, y);
-        y.clear_data(); // a derivative at fixed inputs gives no data part, as writes_boundary_data() states
-    }
+    void apply(const Form& x, Form& y) const override { apply_(x_, x, y); }
+    bool writes_boundary_data() const noexcept override { return data_; }
+    bool writes_exterior_values() const noexcept override { return data_; }
     void apply_transpose(const Form& y, Form& x) const override { transpose_(x_, y, x); }
     Mat assemble(MatType type) const override
     {
@@ -89,6 +88,7 @@ private:
     Map apply_, transpose_;
     Assemble assemble_, assemble_t_;
     std::string name_;
+    bool data_;
     Pattern pattern_;
 };
 
@@ -430,7 +430,7 @@ private:
     {
         return std::make_shared<const AtPoint>(in_[static_cast<std::size_t>(s)], out_, std::move(x), std::move(apply),
                                                std::move(transpose), std::move(assemble), std::move(assemble_t),
-                                               "d " + name() + " / d input " + std::to_string(s),
+                                               "d " + name() + " / d input " + std::to_string(s), writes_data(),
                                                pattern(s));
     }
 
@@ -631,7 +631,7 @@ public:
         const Kind ki = kin[p][static_cast<std::size_t>(s)], ko = kout[p];
         return std::make_shared<const AtPoint>(in_[static_cast<std::size_t>(s)], out_, x, std::move(apply),
                                                std::move(transpose), AtPoint::Assemble{}, AtPoint::Assemble{},
-                                               "d " + name() + " / d input " + std::to_string(s),
+                                               "d " + name() + " / d input " + std::to_string(s), writes_data(),
                                                [pat = pat_, ki, ko] { return pat->map(ki, ko); });
     }
 
@@ -880,7 +880,7 @@ public:
             [self, sl, out](const Inputs& p, MatType type) {
                 return self->psi_->assemble(out, sl, self->point(p), {}, type);
             },
-            AtPoint::Assemble{}, "d " + name() + " / d input " + std::to_string(s));
+            AtPoint::Assemble{}, "d " + name() + " / d input " + std::to_string(s), writes_data());
     }
     OpPtr piecewise_derivative(int s, const Inputs& x) const override { return derivative(s, x); }
     OpPtr approximate_derivative(int s, const Inputs& x) const override
