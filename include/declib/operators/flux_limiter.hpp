@@ -27,6 +27,8 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "declib/forms/global_space.hpp"
 #include "declib/operators/composed.hpp"
@@ -111,6 +113,14 @@ public:
     [[nodiscard]] static std::shared_ptr<const StencilOperator> create(const SpacePtr& density, Extremum which);
 };
 
+/// @brief A limited flux and what is left of the fluxes through the walls of cut cells.
+struct LimitedFluxes {
+    /// The flux through the faces.
+    Expr flux;
+    /// The sum of the fluxes out of each cell through its walls, a density; empty without WallFluxes.
+    Expr walls;
+};
+
 /**
  * @brief The multidimensional flux limiter of Zalesak (J. Comput. Phys. 31,
  *        1979): factors for face fluxes that keep a density between two
@@ -162,6 +172,15 @@ public:
                                const Expr& largest = {}) const;
 
     /**
+     * @brief The factors of the fluxes @p A and of fluxes through walls that are no faces.
+     * @param walls What the walls of each cell let out (WallFlux), a density; negative for what enters.
+     * @return The factors of @p A, and one factor per cell for @p walls.
+     * @throws TypeError for forms of other spaces.
+     */
+    [[nodiscard]] LimitedFluxes factors(const Expr& state, const Expr& lower, const Expr& upper, const Expr& A,
+                                        const Expr& walls, const Expr& largest) const;
+
+    /**
      * @brief The sum of the fluxes of @p F that leave each cell, a density.
      *
      * With \f$F\f$ the mass flux integrated over a step and \f$h_0\f$ the mass, the step
@@ -174,6 +193,7 @@ private:
     explicit FluxLimiter(SpacePtr density);
     SpacePtr density_, flux_;
     std::shared_ptr<const StencilOperator> loss_, gain_, theta_, outflow_;
+    std::shared_ptr<const StencilOperator> open_loss_, open_gain_, wall_theta_; // with fluxes through walls
     std::shared_ptr<Form> unit_;             // the ratio of a bound that is not there
     std::shared_ptr<Form> whole_;            // the largest factors where none are given
     std::unique_ptr<Form> minus_, plus_, cap_; // scratch: R^-, R^+ and the largest factors
@@ -234,6 +254,106 @@ struct FluxCarrier {
     Expr density;
 };
 
+/**
+ * @brief What passes through the walls of the cells that they cut, in an expression graph: the fluxes of WallFlux.
+ *
+ * On dual cells a wall is no face of the fluxes. Each form is a density that holds, in the cells beside a wall across one
+ * axis, what leaves them there; what enters counts negative. With no axes the walls let nothing pass.
+ */
+struct WallFluxes {
+    /// The bounded axes (WallFlux::axes()), one entry of @ref high and @ref carrier each.
+    std::vector<int> axes;
+    /// The high-order fluxes of the density.
+    std::vector<Expr> high;
+    /// The fluxes of the carrier: WallFlux::volume() for the volume.
+    std::vector<Expr> carrier;
+    /// The density beside the walls that the carrier enters through, WallFlux::entering(): one for each axis and, with
+    /// more than one, a last one for all.
+    std::vector<Expr> entering;
+    /// The carrier there, WallFlux::entering() of its density or WallFlux::entering_volume().
+    std::vector<Expr> entering_carrier;
+};
+
+/// @brief Options of RatioLimitedFlux: the bounds of the ratios \f$\alpha_c / \mu_c\f$.
+struct RatioLimitedFluxOptions {
+    /// How the bounds of a cell follow from the ratios around it.
+    RatioBounds bounds = RatioBounds::Local;
+    /// The cells that bound a cell; RatioNeighbourhood::Axis takes those along the axis that the face crosses.
+    RatioNeighbourhood neighbourhood = RatioNeighbourhood::Axis;
+    /// The width \f$c\f$ of the interval that a cell's own range allows to what leaves it (ExtrusionOptions::ratio_band).
+    Real band = 1;
+    /// The factor of the widening of RatioBounds::Relaxed and RatioBounds::SmoothExtrema.
+    Real relaxation = 0.5;
+    /// The lower bound of all ratios, which also cuts the local bounds; infinite for none.
+    Real lower = -std::numeric_limits<Real>::infinity();
+    /// The upper bound of all ratios.
+    Real upper = std::numeric_limits<Real>::infinity();
+};
+
+/**
+ * @brief \f$(\alpha, F, G, \mu) \mapsto \hat F\f$: a flux whose ratio to the flux of a carrier is clipped into the
+ *        range of the ratios around the face, with no time step.
+ *
+ * For a density \f$\alpha\f$ and its carrier \f$\mu\f$ (scalar twisted \f$n\f$-forms) and their fluxes \f$F\f$ and
+ * \f$G\f$ (twisted \f$(n-1)\f$-forms), with \f$\sigma = \alpha / \mu\f$, \f$u\f$ the cell that \f$G\f$ leaves and
+ * \f$d\f$ the one that it enters,
+ * \f[ \hat F = G\, \mathrm{clip}(F / G; l, h), \qquad
+ *    l = \max(m_d, \sigma_u - c (M_u - \sigma_u)), \quad h = \min(M_d, \sigma_u + c (\sigma_u - m_u)), \f]
+ * where \f$[m, M]\f$ is the range of \f$\sigma\f$ over a cell and its neighbours. These are the bounds of the
+ * extrusion with a MixingRatio, for any two fluxes: a step that moves both densities keeps
+ * \f$\sigma\f$ of a cell within the ranges of its axes while \f$(1 + c)\f$ times what leaves the cell of the carrier is no more
+ * than it holds. Without a positive carrier upwind nothing passes. LimitedFlux allows twice that step, but has to
+ * know it. With the extrusion's own fluxes at velocity order 2 the result is the extrusion with the MixingRatio; at higher
+ * orders that one limits the face value and the product's correction one after the other, and this class their sum.
+ *
+ * **Cells cut by walls.** With WallFluxes the fluxes through the walls are clipped in the same way: what leaves by the
+ * range of the cell, what enters by that range too, which then covers the ratio of the exterior
+ * values. The ratio of a cut cell is its content over the carrier it holds, so the bounds hold there as elsewhere.
+ *
+ * A graph of stencil statements, differentiable in every input (Linearization::Piecewise).
+ */
+class RatioLimitedFlux final {
+public:
+    /**
+     * @brief The operator for the densities of @p density.
+     * @throws TypeError as FaceValue::create(); for a lower bound that is not below the upper one,
+     *         RatioBounds::Global without a finite bound, a negative band or relaxation, and
+     *         RatioBounds::Relaxed or RatioBounds::SmoothExtrema on a grid whose stencil width is below 2.
+     */
+    [[nodiscard]] static std::shared_ptr<const RatioLimitedFlux> create(const SpacePtr& density,
+                                                                        const RatioLimitedFluxOptions& options = {});
+
+    /// @brief The densities, scalar twisted \f$n\f$-forms.
+    [[nodiscard]] const SpacePtr& densities() const noexcept { return density_; }
+    /// @brief The fluxes, scalar twisted \f$(n-1)\f$-forms.
+    [[nodiscard]] const SpacePtr& fluxes() const noexcept { return flux_; }
+    /// @brief The options.
+    [[nodiscard]] const RatioLimitedFluxOptions& options() const noexcept { return options_; }
+
+    /**
+     * @brief The limited flux as a node of an expression graph.
+     * @param alpha   The density.
+     * @param high    Its flux.
+     * @param carrier The flux of the carrier, and the carrier (empty for the volume \f$|c|\f$).
+     * @throws TypeError for forms of other spaces, and for a carrier without a flux.
+     */
+    [[nodiscard]] Expr operator()(const Expr& alpha, const Expr& high, const FluxCarrier& carrier) const;
+    /// @brief The limited fluxes through the faces and through @p walls.
+    [[nodiscard]] LimitedFluxes operator()(const Expr& alpha, const Expr& high, const FluxCarrier& carrier,
+                                           const WallFluxes& walls) const;
+
+private:
+    RatioLimitedFlux(SpacePtr density, const RatioLimitedFluxOptions& options);
+
+    SpacePtr density_, flux_;
+    RatioLimitedFluxOptions options_;
+    std::shared_ptr<const Form> volume_, one_;
+    // By axis (RatioNeighbourhood::Axis) or one for all, empty with RatioBounds::Global: the bounds as ratios, without
+    // and with what enters through walls.
+    std::array<std::vector<std::shared_ptr<const StencilOperator>>, 2> lower_, upper_;
+    std::shared_ptr<const StencilOperator> clip_;
+};
+
 /// @brief The carriers of LimitedFlux::flux_operator().
 enum class FluxCarrierKind {
     None,   ///< The volumes of the cells at rest: no FluxCarrier.
@@ -289,10 +409,11 @@ enum class FluxCarrierKind {
  * blend of their adjoints, which keeps a Lie-Poisson bracket antisymmetric. blend() returns
  * \f$\theta\f$ for use elsewhere in such a model.
  *
- * **Walls.** Beyond a wall there is no cell, so nothing there bounds a value: the values of inflow
- * data do not widen the range. The flux through a wall is a value of the fluxes where the densities
- * are on primal cells; on dual cells \f$d F\f$ closes the walls, and apply() refuses forms with
- * natural boundary data or exterior values.
+ * **Walls.** The flux through a wall is a value of the fluxes where the densities are on primal cells. Beyond the
+ * wall there is no cell, so nothing there bounds a value: the values of inflow data do not widen the range. On dual
+ * cells, which the walls cut, \f$d F\f$ closes the walls. The overloads with WallFluxes limit what passes through them
+ * too, and the range of a cell then covers the density that enters. The operators on forms take no such fluxes:
+ * apply() refuses forms with natural boundary data or exterior values.
  *
  * @code
  * auto lim = LimitedFlux::create(density, options);
@@ -348,6 +469,22 @@ public:
                              const FluxCarrier& carrier = {}) const;
 
     /**
+     * @brief The limited fluxes through the faces and through the walls that cut the cells.
+     *
+     * In the cells beside open walls the low-order flux through a wall is the flux of the carrier times the ratio of the
+     * cell where it leaves and that of the exterior values where it enters, and the range of the cell covers the latter.
+     * The step \f$\alpha - \Delta t\,(d F + W)\f$ with both results keeps the ratios to
+     * \f$\mu - \Delta t\,(d G + \sum_b G_b)\f$, or to the volumes at rest without a carrier, in their ranges while no
+     * cell loses more of the carrier than it holds, through its walls included.
+     * @throws TypeError for forms of other spaces.
+     */
+    [[nodiscard]] LimitedFluxes operator()(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt,
+                                           const FluxCarrier& carrier, const WallFluxes& walls) const;
+    /// @brief The factors that go with it, one per face and one per cell for its walls.
+    [[nodiscard]] LimitedFluxes blend(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt,
+                                      const FluxCarrier& carrier, const WallFluxes& walls) const;
+
+    /**
      * @brief The limited flux as an operator of the arguments `alpha`, `low`, `high` and `dt` (in
      *        steps()), then `carrier_flux` (FluxCarrierKind::Volume and FluxCarrierKind::Density) and
      *        `carrier` (FluxCarrierKind::Density).
@@ -383,6 +520,9 @@ public:
 
 private:
     LimitedFlux(const SpacePtr& density, const LimitedFluxOptions& options, ComposedOptions evaluation);
+    // The factors, and the low-order flux through the walls (empty without them).
+    std::pair<LimitedFluxes, Expr> limit(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt,
+                                         const FluxCarrier& carrier, const WallFluxes& walls) const;
     void run(const std::array<ComposedPtr, 3>& ops, const Form& alpha, const Form& low, const Form& high, Real dt,
              const Form* carrier_flux, const Form* carrier, Form& y) const;
 
@@ -392,6 +532,7 @@ private:
     std::shared_ptr<const Form> volume_; // the cells' volumes, the density 1
     // The local bounds as densities, null with RatioBounds::Global: without a carrier and with one.
     std::array<std::shared_ptr<const StencilOperator>, 2> lower_, upper_;
+    std::array<std::shared_ptr<const StencilOperator>, 2> open_lower_, open_upper_; // with what enters through walls
     std::shared_ptr<const StencilOperator> steepening_; // 1 where a correction passes the prelimiter, else 0
     OpPtr d_;
     std::array<ComposedPtr, 3> flux_, blend_; // by FluxCarrierKind

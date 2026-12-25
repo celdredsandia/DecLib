@@ -2116,6 +2116,8 @@ reconstruction. ``lower`` and ``upper`` add global bounds of
 physical flux. At velocity order 6 the product correction is that of order 4,
 as with a face bound. The upwind reconstruction gets no limiter and keeps the
 bounds at velocity order 2. Not with a reference state (``TypeError``).
+Densities on the dual complex of a bounded grid: :ref:`Cells cut by walls
+<bounds-in-cut-cells>`.
 
 The bounds act inside the operator and need no time step, at the price of the
 factor :math:`1 + c`; :cpp:class:`declib::LimitedFlux` (`Bounds inside a time
@@ -2189,11 +2191,21 @@ ratio, throw ``TypeError``. Neither bound works with a reference state. The
 names get ``-monotone`` and ``-monotone-smooth``.
 
 Next to a wall the inflow data count among the neighbours, and the edges they
-sit on in the time step. There is one gap, for 0-forms on the dual complex of a
-bounded grid: where the normal velocity changes sign between a wall and the
-first vertex inside, the edge cut by an *outflow* wall is an upwind edge, its
-value on the wall is extrapolated from inside, and :math:`f` can leave its
-range there. The plain upwind scheme does the same.
+sit on in the time step. On the dual complex of a bounded grid the edge between
+a wall and the first vertex :math:`v_0` inside is cut by the wall. Where the velocity
+leaves through the wall and enters :math:`v_0` from it (it changes sign in between),
+that edge is upwind and its value on the wall is extrapolated from inside. With
+a face bound its slope is kept between 0 and that from :math:`v_0` to the
+next vertex :math:`v_1`,
+
+.. math::
+
+   \hat T = \min(\max(T, \min(0, D)), \max(0, D)), \qquad D = \pm (f_{v_0} - f_{v_1}),
+
+so :math:`f_{v_0}` moves towards :math:`f_{v_1}` at most and stays in the range.
+Without a face bound, for the plain upwind scheme too, and on mapped grids the
+extrapolated value is used as it is, and :math:`f` can leave its range at such a
+vertex.
 
 Measured (``tools/studies/local-bounds/FINDINGS.md``, section 3; WENO5 at
 velocity order 2, 0-forms with the shapes of the table below on
@@ -4308,6 +4320,10 @@ face bounds and the outflow trace: :ref:`Local bounds of a 0-form
 extrapolations read three cells beyond the boundary, so dual-hosted forms
 need a ``stencil_width`` of at least 3.
 
+Mixing ratios, local bounds and the flux limiter work on the cut cells too:
+:ref:`Cells cut by walls <bounds-in-cut-cells>`. :cpp:class:`declib::WallFlux` gives
+the fluxes through the boundary pieces of a density's cells by themselves.
+
 Without exterior values the exterior is zero: upwind-biased schemes see
 zero inflow. Time-dependent inflow data are set before each evaluation.
 
@@ -5584,8 +5600,9 @@ range gets no flux that moves it further out, which can clip more than wanted;
 
 *Walls.* A cell at a wall has fewer neighbours, and the value of inflow data is
 not one of them: where an inflow brings a new extremum the low-order flux still
-carries it in, without a correction. On dual cells the exterior derivative
-closes the walls; ``apply()`` refuses forms with boundary data.
+carries it in, without a correction. ``apply()`` refuses forms with boundary
+data. Dual cells that a wall cuts have fluxes through it that are no values of
+:math:`F`: see :ref:`below <bounds-in-cut-cells>`.
 
 *Derivatives.* The operator expands into stencil statements, so it compiles with
 the graph around it, and it is differentiable in all its arguments, the carrier and its
@@ -5598,3 +5615,85 @@ A ``LieDerivative`` with a flux limiter has the same two linearizations,
 ``piecewise_jacobian()`` and ``jacobian()``, and ``vector_field_jacobian()`` is the blend of
 those of the two fluxes; for derivatives in the time step, or through the limiter in the vector field, write
 the graph with ``LimitedFlux``. Tests: ``LimitedFlux.*``, ``LieFluxLimiter.*``.
+
+.. _bounds-in-cut-cells:
+
+**Cells cut by walls.** Densities on the dual complex of a bounded grid (twisted
+:math:`n`-forms with ``straight_on_primal``) have half cells at the walls. The
+piece of such a cell that lies in the wall is no face of the fluxes, so
+:math:`\tilde d F` lets nothing pass there. :cpp:class:`declib::WallFlux` gives
+what passes as densities :math:`W_b`, one per bounded axis :math:`b`: in each cell beside a
+wall across :math:`b` what leaves it there, negative for what enters.
+The transport with open walls is
+
+.. math::
+
+   L_X \tilde\alpha = \tilde d F + \sum_b W_b , \qquad
+   W_b = \begin{cases}
+     F \text{ extrapolated from the parallel faces inside} & \text{where } X \text{ leaves,}\\
+     X \text{ at the wall times the exterior density} & \text{where } X \text{ enters,}\\
+     0 & \text{without exterior values.}
+   \end{cases}
+
+This is the closure of `Inflow data`_, as stencil statements: a node of graphs that
+is differentiable in :math:`X`, :math:`\tilde\alpha` and :math:`F`, exterior values included.
+
+The ratio of a cut cell is its content over the carrier it holds, :math:`\tilde\alpha_c / |c|` with
+the volume of the half cell, and the bounds follow as in any other cell once the
+fluxes through the wall are limited with the others. The range of a cell that inflow enters
+covers the ratio of the exterior values too, unlike that of a whole cell. In a Lie derivative nothing
+changes in the call: a carrier, ``MixingRatio::volume()``, and
+``LieOptions::flux_limiter`` work on cut cells as elsewhere.
+
+.. code-block:: cpp
+
+   // V: twisted n-forms on dual cells, walls on every side; stencil width 4
+   alpha.set_exterior_values(outside, FieldKind::Components);
+   LieOptions o;
+   o.mixing_ratio = MixingRatio::volume();                        // or o.flux_limiter and o.time_step
+   const auto L = LieDerivative::create(X, V, ExtrusionScheme::weno(5), o);
+
+.. code-block:: python
+
+   L = dl.LieDerivative(X, V, weno, volume=True)
+   L = dl.LieDerivative(X, V, weno, flux_limiter=dl.LimitedFlux(V), time_step=dt)
+
+In a graph of your own, ``WallFlux::fluxes()`` collects the fluxes of the density
+and of the carrier and what enters, and the limiters return a flux through the faces and one
+through the walls:
+
+.. code-block:: cpp
+
+   const auto walls = WallFlux::create(V);
+   const Expr F = (*weno)(X, a), low = (*upwind)(X, a);
+   const WallFluxes w = walls->fluxes(X, a, F);                   // with the volume as the carrier
+   const LimitedFluxes f = (*limited)(a, low, F, dt, {X, {}}, w);
+   const Expr rate = (*d)(f.flux) + f.walls;
+
+.. code-block:: python
+
+   w = dl.WallFlux(V).fluxes(X, a, F)
+   f = limited(a, low, F, dt, carrier_flux=X, walls=w)
+   rate = d(f.flux) + f.walls
+
+:cpp:class:`declib::RatioLimitedFlux` is the interval limiter of the mixing ratios for
+given fluxes and with no time step: the flux of the density is replaced by :math:`G\, \mathrm{clip}(F / G; l, h)`, :math:`G` that of the carrier and
+:math:`[l, h]` the interval of the extrusion. It takes the same ``WallFluxes``, and a ``LieDerivative``
+with a mixing ratio on cut cells is this graph. Inside, at velocity order 2, it gives the same numbers as
+the extrusion with a ``MixingRatio``; at higher orders that one limits the face value and the
+correction of the product one after the other.
+
+*What it guarantees.* While no cell gives away more of its carrier than the limiter allows (all of it with
+``LimitedFlux``, the part :math:`1 / (1 + c)` with a mixing ratio), what leaves through the walls included, every Euler step keeps the ratios
+in the range of the cell, its neighbours and what enters. A half cell
+holds half as much, so next to an outflow wall that condition is up to twice as strict as inside.
+A uniform ratio with the same exterior values stays uniform. Measured: squares of density 1 in a constant
+velocity, one leaving through two walls while another enters through the others (:math:`48^2` vertices, WENO5,
+SSP-RK3), stay between 0 and 1 to round-off with ``MixingRatio::volume()`` at half the full CFL number and with
+``LimitedFlux`` up to 0.98 of it; without a limiter the values reach -0.8 and 1.8.
+
+*Limits.* An interior product alone still refuses a mixing ratio on these grids, because the
+fluxes through the walls are no part of its result. On mapped grids the walls have
+to be closed: exterior values throw ``TypeError``. ``WallFlux`` needs a
+stencil width of 3, and three cells along each bounded axis; ``FaceBound::Monotone`` on a density with a carrier
+is ``Positive`` here. Tests: ``WallFlux.*``, ``RatioLimitedFlux.*``, ``CutCellBounds.*``.

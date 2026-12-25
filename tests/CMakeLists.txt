@@ -106,6 +106,7 @@ add_executable(declib_tests
   test_stencil_operator.cpp
   test_flux_limiter.cpp
   test_lie_flux_limiter.cpp
+  test_wall_flux.cpp
   test_limited_flux.cpp
 )
 target_link_libraries(declib_tests PRIVATE DecLib::declib GTest::gtest)
