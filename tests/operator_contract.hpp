@@ -254,13 +254,18 @@ inline void check_statements(const OpPtr& A, const ContractOptions& o)
         const bool own = ir::kernel_launches() + ir::launches_left_out() > before;
         if (A->kernel_chain(transposed)) continue;
         const Expr x = Expr::argument(op->domain(), "x");
-        const ir::Program p = ir::lower(*ComposedOperator::create((*op)(x), {x}), false);
+        const auto graph = ComposedOperator::create((*op)(x), {x});
+        const ir::Program p = ir::lower(*graph, false);
         std::string why;
         for (const auto& s : p.steps())
             if (!s.lowered && !(s.source && s.source->linear && s.source->linear->kernel_chain(false)))
                 why += " " + s.name + (s.why.empty() ? "" : " (" + s.why + ")");
         if (!why.empty()) {
-            EXPECT_TRUE(own || !o.kernels || reason_without_kernel(*A, why))
+            // The adjoint of a StencilOperator that reads too far for a graph around it stores partial derivatives in a
+            // graph of its own, which runs kernels unless -declib_kernels pernode evaluates it on the host.
+            const bool on_host = graph->evaluation() == Evaluation::PerNode &&
+                                 std::regex_search(why, std::regex("needs \\d+ ghost layers"));
+            EXPECT_TRUE(own || on_host || !o.kernels || reason_without_kernel(*A, why))
                 << side << " runs no generated kernel, and a graph has no statements for" << why;
             continue;
         }
