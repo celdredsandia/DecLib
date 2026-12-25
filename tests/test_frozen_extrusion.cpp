@@ -1164,8 +1164,8 @@ static void check_mixing_ratios(int n)
                     const Form fm = (*ip)(X, a), fu = (*mixing_product(S, spec, vo, bound, nullptr))(X, a);
                     EXPECT_GT(rel(fm, fu), 1e-5) << "the mixing ratio does not act";
                 }
-                // 3D grids hold more kinks (switches of the clips and of the ratio interval) near the point.
-                const Real h0 = S.M->dimension() == 3 ? 1e-8 : 1e-6;
+                // In 2D and 3D switches of the clips and of the ratio interval lie within 1e-9 of the point.
+                const Real h0 = S.M->dimension() > 1 ? 1e-8 : 1e-6;
                 check_limited(S, *ip, &rho, X, w, a, b, what, h0);
                 // The carrier enters: the derivative in it is not zero.
                 {
