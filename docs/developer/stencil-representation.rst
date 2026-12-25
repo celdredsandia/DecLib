@@ -1470,6 +1470,14 @@ Adjoints in gather form
    3 at 128 x 128). Temporaries that read other temporaries (an extrusion's
    face values read those at the targets) add a gather per level, from the
    last level to the first.
+   Stored partials are computed from the inputs alone, with the temporaries'
+   values expanded in them, or in passes: the node's temporaries first, and
+   the partials from those after another exchange. The passes run where they
+   save a quarter of the operations, or where the expanded partials read
+   beyond the ghost layers. They pay where many partials share a temporary:
+   the transpose of a mixing ratio's Jacobian with block bounds and
+   velocities of order 4 in 3D drops from 32,000 operations to 16,000 on a
+   periodic grid and from 859,000 to 474,000 between walls.
 
 For :math:`\Delta u + u^3 + e^u u` with :math:`\Delta = \star^{-1} d \star d`
 on 0-forms of a periodic 2D grid, the adjoint operator lowers to::

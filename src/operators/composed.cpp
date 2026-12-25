@@ -3454,6 +3454,13 @@ public:
         // TriskQ about ten times per point).
         std::set<int> forward_fields; // the node's temporaries, and r with their values in place, once chained
         std::function<ir::Ref(ir::Ref)> expand_temporaries;
+        bool in_passes = false; // stored partials read the node's temporaries, which are stored before them
+        // The reads beyond the ghost layers at walls that a select never picks, where the node's lowering has such.
+        std::map<unsigned, ir::RefMemo> clamped;
+        const auto clamp = [&](std::vector<ir::Statement>& sts) {
+            if (!fb.clamps_at_walls()) return;
+            for (auto& t : sts) t.value = ir::clamped_at_walls(p, t.value, t.stratum, &clamped[t.stratum]);
+        };
         const auto chained = [&]() {
             const auto& locals = fb.locals();
             const std::vector<ir::Ref> lv = fb.local_values();
@@ -3634,7 +3641,8 @@ public:
             };
             // Partials that go to storage are computed from the inputs, and those of a temporary take in the
             // adjoint of the temporary: where that reads beyond the ghost layers (velocities of order 4 averaged
-            // at the faces beside a cell), the partials of the expanded statements, which read what the node reads.
+            // at the faces beside a cell), from the node's temporaries, stored before them (ir::stored_passes()), or
+            // else the partials of the expanded statements, which read what the node reads.
             std::string why;
             if (!ir::reads_fit(p, st, why)) {
                 std::vector<ir::Statement> stored_partials;
@@ -3645,10 +3653,17 @@ public:
                             stored_partials.push_back(std::move(t));
                         }
                 if (!ir::reads_fit(p, stored_partials, why)) {
-                    forward_fields.clear();
-                    expand_temporaries = nullptr;
-                    b.set_data_write({});
-                    return false;
+                    std::vector<ir::Statement> passes = locals;
+                    for (const auto* part : {&gl.locals, &gl.stored_locals})
+                        passes.insert(passes.end(), part->begin(), part->end());
+                    clamp(passes);
+                    in_passes = ir::reads_fit(p, passes, why);
+                    if (!in_passes) {
+                        forward_fields.clear();
+                        expand_temporaries = nullptr;
+                        b.set_data_write({});
+                        return false;
+                    }
                 }
             }
             return true;
@@ -3896,22 +3911,40 @@ public:
             gl.fields.insert(gl.fields.end(), gl.stored_fields.begin(), gl.stored_fields.end());
             gl.locals.insert(gl.locals.end(), gl.stored_locals.begin(), gl.stored_locals.end());
             if (expand_temporaries && !no_partials) {
-                // In terms of the inputs, without the node's own temporaries (whose values read the stand-in).
-                std::erase_if(gl.fields, [&](int f) { return forward_fields.count(f) > 0; });
-                std::erase_if(gl.locals, [&](const ir::Statement& t) { return forward_fields.count(t.field) > 0; });
-                std::map<unsigned, ir::RefMemo> clamped;
-                for (auto& t : gl.locals) {
-                    t.value = fix(expand_temporaries(t.value));
-                    if (fb.clamps_at_walls())
-                        t.value = ir::clamped_at_walls(p, t.value, t.stratum, &clamped[t.stratum]);
+                if (!in_passes) {
+                    // In terms of the inputs, without the node's own temporaries (whose values read the stand-in).
+                    ir::GatherLocals ex = gl;
+                    std::erase_if(ex.fields, [&](int f) { return forward_fields.count(f) > 0; });
+                    std::erase_if(ex.locals, [&](const ir::Statement& t) { return forward_fields.count(t.field) > 0; });
+                    for (auto& t : ex.locals) t.value = fix(expand_temporaries(t.value));
+                    clamp(ex.locals);
+                    for (auto* values : {&ex.values, &ex.stored_values})
+                        for (ir::Ref& r : *values)
+                            if (r >= 0) r = fix(expand_temporaries(r));
+                    // Where the partials read the temporaries within the ghost layers, storing these first saves
+                    // computing them again for every partial: worth another pass where it leaves out a quarter of
+                    // the operations (limited face values, next to walls half of them).
+                    std::vector<ir::Statement> passes = fix_all(fb.locals());
+                    for (const auto& t : gl.locals)
+                        if (!forward_fields.count(t.field)) passes.push_back(t);
+                    clamp(passes);
+                    in_passes = 4 * ir::size(p, passes) < 3 * ir::size(p, ex.locals) && ir::reads_fit(p, passes, why);
+                    if (!in_passes) gl = std::move(ex);
                 }
-                for (auto* values : {&gl.values, &gl.stored_values})
-                    for (ir::Ref& r : *values)
-                        if (r >= 0) r = fix(expand_temporaries(r));
+                if (in_passes) {
+                    std::erase_if(gl.locals, [&](const ir::Statement& t) { return forward_fields.count(t.field) > 0; });
+                    for (const auto& t : fix_all(fb.locals())) {
+                        gl.locals.push_back(t);
+                        if (std::find(gl.fields.begin(), gl.fields.end(), t.field) == gl.fields.end())
+                            gl.fields.push_back(t.field);
+                    }
+                    clamp(gl.locals);
+                }
             }
-            // The partials kernel computes each temporary from the inputs alone.
+            // The partials kernel computes each temporary from the inputs alone, unless they are stored in passes.
             const std::set<int> tf(gl.fields.begin(), gl.fields.end());
             for (const auto& t : gl.locals) {
+                if (in_passes) break;
                 ir::RefSet seen;
                 bool found = false;
                 std::function<void(ir::Ref)> walk = [&](ir::Ref r) {
