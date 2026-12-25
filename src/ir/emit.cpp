@@ -578,6 +578,12 @@ private:
             if (n.b >= 0) child(n.b, shift, false);
             break;
         }
+        // Each of these is a line of the body: a body that will be too long is given up before its items, ten times
+        // as large as their lines, are all there.
+        constexpr std::size_t shortest_line = 32;
+        if (it.kind != Kind::Literal && it.kind != Kind::Alias && n.op != Op::Entry && l_.most > 0 &&
+            ++lines_ > l_.most / shortest_line)
+            throw TooLong{};
         nodes_.push_back(std::move(it));
         const int id = static_cast<int>(nodes_.size()) - 1;
         index_.emplace(k, id);
@@ -633,6 +639,7 @@ private:
         for (int id : ids) {
             Item& it = nodes_[static_cast<std::size_t>(id)];
             if (!it.name.empty()) continue;
+            check_length(code_, l_);
             const Node& n = p_.node(std::get<0>(it.key));
             auto name_of = [&](int c) { return nodes_[static_cast<std::size_t>(it.children[static_cast<std::size_t>(c)])].name; };
             if (it.kind == Kind::Alias) {
@@ -926,6 +933,7 @@ private:
     std::map<Path, std::vector<int>> by_path_;
     int first_new_ = 0;
     int count_ = 0;
+    std::size_t lines_ = 0; // of the items so far, at least
     std::ostringstream code_;
 };
 
@@ -2246,6 +2254,7 @@ void write_fill_kernel(std::ostringstream& src, const Program& p, const Layouts&
         for (std::size_t k = 0; k < K; ++k) src << "                e[" << k << "] = " << v[k] << ";\n";
         src << "            });\n";
         src << "    }\n";
+        check_length(src, l);
     }
     if (!host_kernels) src << "    Kokkos::fence();\n";
     src << "}\n";
