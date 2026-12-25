@@ -2,8 +2,8 @@
 /**
  * @file
  * @brief Bounds for densities that move by face fluxes inside a time step:
- *        face values of cell values, their extrema over the neighbours, and
- *        FluxLimiter.
+ *        face values of cell values, their extrema over the neighbours,
+ *        FluxLimiter, and LimitedFlux, which blends two fluxes with it.
  *
  * A density \f$a\f$ carried with the mass \f$h\f$ by one mass flux \f$F\f$
  * (integrated over the step),
@@ -23,9 +23,14 @@
  * density's potential the limited step conserves energy as the unlimited one does.
  */
 
+#include <limits>
 #include <memory>
 #include <string>
 
+#include "declib/forms/global_space.hpp"
+#include "declib/operators/composed.hpp"
+#include "declib/operators/composed_functional.hpp"
+#include "declib/operators/interior_product.hpp"
 #include "declib/operators/stencil.hpp"
 
 namespace declib {
@@ -145,6 +150,17 @@ public:
     void factors(const Form& state, const Form* lower, const Form* upper, const Form& A, Form& theta) const;
 
     /**
+     * @brief The factors as a node of an expression graph, differentiable in every input.
+     *
+     * The arguments as for the form version; @p lower, @p upper and @p largest may be empty
+     * handles (no bound, and 1). The derivatives are those of the active branch
+     * (Linearization::Piecewise).
+     * @throws TypeError for forms of other spaces.
+     */
+    [[nodiscard]] Expr factors(const Expr& state, const Expr& lower, const Expr& upper, const Expr& A,
+                               const Expr& largest = {}) const;
+
+    /**
      * @brief The sum of the fluxes of @p F that leave each cell, a density.
      *
      * With \f$F\f$ the mass flux integrated over a step and \f$h_0\f$ the mass, the step
@@ -158,7 +174,147 @@ private:
     SpacePtr density_, flux_;
     std::shared_ptr<const StencilOperator> loss_, gain_, theta_, outflow_;
     std::shared_ptr<Form> unit_;             // the ratio of a bound that is not there
+    std::shared_ptr<Form> whole_;            // the largest factors where none are given
     std::unique_ptr<Form> minus_, plus_, cap_; // scratch: R^-, R^+ and the largest factors
+};
+
+/// @brief Options of LimitedFlux: the bounds of the values \f$\alpha_c / |c|\f$.
+struct LimitedFluxOptions {
+    /**
+     * @brief How the bounds of a cell follow from the values before the step.
+     *
+     * The rules of RatioBounds, over the cells of @ref neighbourhood. RatioBounds::Relaxed and
+     * RatioBounds::SmoothExtrema widen the bounds by second differences along the axes; a cell
+     * takes the largest widening of its axes.
+     */
+    RatioBounds bounds = RatioBounds::Local;
+    /// The cells that bound a cell: RatioNeighbourhood::Star or RatioNeighbourhood::Block.
+    RatioNeighbourhood neighbourhood = RatioNeighbourhood::Star;
+    /// The factor \f$r\f$ of the widening of RatioBounds::Relaxed and RatioBounds::SmoothExtrema.
+    Real relaxation = 0.5;
+    /// The lower bound of all values, which also cuts the local bounds; infinite for none.
+    Real lower = -std::numeric_limits<Real>::infinity();
+    /// The upper bound of all values.
+    Real upper = std::numeric_limits<Real>::infinity();
+    /**
+     * @brief Whether the range of a cell also covers the values of the low-order update there and in
+     *        its neighbours, as in Zalesak's paper.
+     *
+     * The bounds then hold whatever the flow does, and are wider: a value may leave the range
+     * before the step as far as the low-order update does. Not for RatioBounds::Global.
+     */
+    bool low_order_range = false;
+};
+
+/**
+ * @brief \f$(\alpha, F^L, F^H, \Delta t) \mapsto F^L + \theta \odot (F^H - F^L)\f$: a high-order flux
+ *        limited so that a step of size \f$\Delta t\f$ keeps a density within local bounds.
+ *
+ * For a density \f$\alpha\f$ (scalar twisted \f$n\f$-form) and two face fluxes of it (twisted
+ * \f$(n-1)\f$-forms), a low-order one that keeps the bounds and an accurate one, the factors
+ * \f$\theta \in [0, 1]\f$ are those of FluxLimiter for
+ * \f[ \alpha^L = \alpha - \Delta t\, d F^L, \qquad A = \Delta t\, (F^H - F^L), \qquad
+ *      m_c |c| \le \alpha^L_c - (d (\theta \odot A))_c \le M_c |c| , \f]
+ * with \f$[m_c, M_c]\f$ the range of \f$\alpha / |c|\f$ before the step over the cell and its
+ * neighbours (LimitedFluxOptions). So \f$\alpha - \Delta t\, d F\f$ with the limited flux \f$F\f$
+ * stays in that range wherever \f$\alpha^L\f$ does. With the upwind flux \f$F^L\f$ of a velocity
+ * without divergence that is so up to the full Courant number, where the volume that leaves a cell
+ * during the step is at most \f$|c|\f$; the bounds of ExtrusionOptions::mixing_ratio need a smaller
+ * step. A cell whose low-order update lies outside a bound, as in a flow that compresses it, gets
+ * no flux that moves it further out. On a mapped grid take \f$F^L\f$ from FaceValue of
+ * \f$\alpha / |c|\f$, times the volume flux: an upwind extrusion reads the densities of the reference
+ * grid there.
+ *
+ * The bounds hold for a forward Euler step of the given size and for convex combinations of such
+ * steps: in each stage of a strong stability preserving Runge-Kutta method, pass the step of the
+ * stage's Euler step. With any other step the result is still a conservative blend of the two
+ * fluxes.
+ *
+ * **Graphs and derivatives.** The operator is a graph of stencil statements, so inside a composed
+ * operator it compiles with the rest. It is differentiable in the density, both fluxes and the step
+ * (a number of a GlobalSpace(), or any ScalarExpr): Linearization::Piecewise gives the derivative
+ * of the active branch, of first and second order. Linearization::Approximate holds \f$\theta\f$
+ * fixed: the linearization is then the blend of the two fluxes' linearizations, and its adjoint the
+ * blend of their adjoints, which keeps a Lie-Poisson bracket antisymmetric. blend() returns
+ * \f$\theta\f$ for use elsewhere in such a model.
+ *
+ * **Walls.** Beyond a wall there is no cell, so nothing there bounds a value: the values of inflow
+ * data do not widen the range. The flux through a wall is a value of the fluxes where the densities
+ * are on primal cells; on dual cells \f$d F\f$ closes the walls, and apply() refuses forms with
+ * natural boundary data or exterior values.
+ *
+ * @code
+ * auto lim = LimitedFlux::create(density, options);
+ * Expr F = (*lim)(a, (*upwind)(X, a), (*weno)(X, a), dt);   // in a graph
+ * lim->apply(a0, low, high, 0.01, flux);                     // on forms
+ * @endcode
+ */
+class LimitedFlux final {
+public:
+    /**
+     * @brief The operator for the densities of @p density.
+     * @param density    Scalar twisted \f$n\f$-forms of a structured grid.
+     * @param options    The bounds.
+     * @param evaluation How flux_operator() and blend_operator() evaluate their graphs.
+     * @throws TypeError as FaceValue::create(); for RatioNeighbourhood::Axis (a cell has one pair of
+     *         bounds, for all its axes), a lower bound that is not below the upper one, RatioBounds::Global without a
+     *         finite bound or with @ref LimitedFluxOptions::low_order_range, a negative relaxation, and
+     *         RatioBounds::Relaxed or RatioBounds::SmoothExtrema on a grid whose stencil width is below 2.
+     */
+    [[nodiscard]] static std::shared_ptr<const LimitedFlux>
+    create(const SpacePtr& density, const LimitedFluxOptions& options = {}, ComposedOptions evaluation = {});
+    ~LimitedFlux();
+
+    /// @brief The densities, scalar twisted \f$n\f$-forms.
+    [[nodiscard]] const SpacePtr& densities() const noexcept { return limiter_->densities(); }
+    /// @brief The fluxes, scalar twisted \f$(n-1)\f$-forms.
+    [[nodiscard]] const SpacePtr& fluxes() const noexcept { return limiter_->fluxes(); }
+    /// @brief The space of the time step: one number.
+    [[nodiscard]] const std::shared_ptr<const GlobalSpace>& steps() const noexcept { return steps_; }
+    /// @brief The options.
+    [[nodiscard]] const LimitedFluxOptions& options() const noexcept { return options_; }
+
+    /// @brief The limited flux as a node of an expression graph. @throws TypeError for forms of other spaces.
+    [[nodiscard]] Expr operator()(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt) const;
+    /// @brief The limited flux, with the time step a form of a GlobalSpace of one number.
+    [[nodiscard]] Expr operator()(const Expr& alpha, const Expr& low, const Expr& high, const Expr& dt) const;
+    /**
+     * @brief The factors \f$\theta\f$ as a node of an expression graph: one number per face, without a
+     *        sign, in the layout of the fluxes.
+     *
+     * A graph that needs the factors and the flux calls blend() once and takes
+     * `low + valuewise::multiply(theta, high - low)`.
+     */
+    [[nodiscard]] Expr blend(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt) const;
+    /// @brief The factors, with the time step a form of a GlobalSpace of one number.
+    [[nodiscard]] Expr blend(const Expr& alpha, const Expr& low, const Expr& high, const Expr& dt) const;
+
+    /// @brief The limited flux as an operator of the arguments `alpha`, `low`, `high` and `dt` (in steps()).
+    [[nodiscard]] const ComposedPtr& flux_operator() const noexcept { return flux_; }
+    /// @brief The factors as an operator of the same arguments.
+    [[nodiscard]] const ComposedPtr& blend_operator() const noexcept { return blend_; }
+
+    /**
+     * @brief The limited flux of a step @p dt.
+     * @throws TypeError for forms of other spaces, and for forms that hold boundary data.
+     */
+    void apply(const Form& alpha, const Form& low, const Form& high, Real dt, Form& flux) const;
+    /// @brief The factors of a step @p dt. @throws TypeError as apply().
+    void blend(const Form& alpha, const Form& low, const Form& high, Real dt, Form& theta) const;
+
+private:
+    LimitedFlux(const SpacePtr& density, const LimitedFluxOptions& options, ComposedOptions evaluation);
+    // The bound of one side as a density, empty for none.
+    [[nodiscard]] Expr bound(Extremum side, const Expr& alpha, const Expr& low_order) const;
+    void run(const ComposedOperator& op, const Form& alpha, const Form& low, const Form& high, Real dt, Form& y) const;
+
+    LimitedFluxOptions options_;
+    std::shared_ptr<const FluxLimiter> limiter_;
+    std::shared_ptr<const GlobalSpace> steps_;
+    std::shared_ptr<const Form> volume_;                   // the cells' volumes, the density 1
+    std::shared_ptr<const StencilOperator> lower_, upper_; // the local bounds
+    OpPtr d_;
+    ComposedPtr flux_, blend_;
 };
 
 } // namespace declib

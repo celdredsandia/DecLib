@@ -84,3 +84,93 @@ def test_refusals():
     limiter = dl.FluxLimiter(V)
     with pytest.raises(TypeError, match="the flux"):
         limiter.factors(V.zeros(), V.zeros())
+
+
+def transport(M, courant=0.9):
+    """A discontinuous density, a flow without divergence, its upwind and WENO fluxes and a stable step."""
+    V, W = M.space(2, dl.Orientation.TWISTED), M.space(1, dl.Orientation.TWISTED)
+    c = random(V, 7, 0.4, 1.6)
+    volume = V.from_function(lambda *x: 1.0)
+    X = dl.ExteriorDerivative(M.space(0, dl.Orientation.TWISTED))(random(M.space(0, dl.Orientation.TWISTED), 8, -1, 1))
+    low, high = product(dl.FaceValue(V)(c, X), X), product(dl.FaceValue(V, dl.FaceReconstruction.WENO)(c, X), X)
+    out = dl.FluxLimiter(V).outflow(X)
+    out.vec.pointwiseDivide(out.vec, volume.vec)
+    return c, volume, product(c, volume), X, low, high, courant / out.vec.max()[1]
+
+
+@pytest.mark.parametrize("mapping", [dl.GridMapping.straight_on_primal(), dl.GridMapping.twisted_on_primal()])
+@pytest.mark.parametrize("periodic", [True, False])
+def test_a_limited_flux_keeps_the_local_range(mapping, periodic):
+    M = manifold(periodic=periodic, mapping=mapping)
+    c, volume, alpha, X, low, high, dt = transport(M)
+    limited = dl.LimitedFlux(c.space)
+    d = dl.ExteriorDerivative(limited.fluxes)
+
+    def values(flux):
+        after = minus(alpha, d(flux) * dt)
+        after.vec.pointwiseDivide(after.vec, volume.vec)
+        return after
+
+    lo, hi = (dl.NeighbourExtremum(c.space, w)(c) for w in dl.Extremum)
+    after = values(limited(alpha, low, high, dt))
+    assert minus(after, lo).vec.min()[1] > -1e-13
+    assert minus(hi, after).vec.min()[1] > -1e-13
+    assert min(minus(values(high), lo).vec.min()[1], minus(hi, values(high)).vec.min()[1]) < -1e-3
+    theta = limited.blend(alpha, low, high, dt)
+    assert 0 <= theta.vec.min()[1] < 0.9 and theta.vec.max()[1] <= 1
+    blended = low.copy()
+    blended.vec.axpy(1.0, product(theta, minus(high, low)).vec)
+    assert minus(blended, limited(alpha, low, high, dt)).norm("max") < 1e-14
+    # Wider bounds limit less.
+    wide = dl.LimitedFlux(c.space, bounds=dl.RatioBounds.GLOBAL, lower=-9.0, upper=9.0)
+    assert wide.blend(alpha, low, high, dt).vec.min()[1] == 1
+
+
+def test_a_limited_flux_is_a_differentiable_node():
+    M = manifold(periodic=True)
+    c, _, alpha, X, low, high, dt = transport(M)
+    limited = dl.LimitedFlux(c.space, bounds=dl.RatioBounds.SMOOTH_EXTREMA, neighbourhood=dl.RatioNeighbourhood.BLOCK)
+    a, L, H = dl.Expr.argument(c.space, "a"), dl.Expr.argument(limited.fluxes, "L"), dl.Expr.argument(limited.fluxes, "H")
+    t = dl.Expr.argument(limited.steps, "dt")
+    G = dl.ComposedOperator([limited(a, L, H, t), limited.blend(a, L, H, t)], [a, L, H, t], evaluation="pernode")
+    x = [alpha, low, high, limited.steps.form([dt])]
+    y, theta = G(*x)
+    assert minus(y, limited(alpha, low, high, dt)).norm("max") < 1e-14
+    assert minus(theta, limited.blend(alpha, low, high, dt)).norm("max") < 1e-14
+    # A number and a scalar expression as the step give the same node.
+    for step in (dt, dl.component(t, 0)):
+        N = dl.ComposedOperator(limited(a, L, H, step), [a, L, H, t], evaluation="pernode")
+        assert minus(N(*x), y).norm("max") < 1e-14
+    # The derivative in the time step against a central difference.
+    strict = dl.LimitedFlux(c.space)
+    N = dl.ComposedOperator(strict(dl.Expr.parameter(alpha), dl.Expr.parameter(low), dl.Expr.parameter(high), t), [t],
+                            evaluation="pernode")
+    J = N.jacobian(x[3], kind=dl.Linearization.PIECEWISE)
+    slope = J(limited.steps.form([1.0]))
+    h = 1e-6 * dt
+    diff = minus(N(limited.steps.form([dt + h])), N(limited.steps.form([dt - h])))
+    diff.vec.scale(1 / (2 * h))
+    assert slope.norm("max") > 1e-3
+    assert minus(diff, slope).norm("max") < 1e-4 * slope.norm("max")
+
+
+def test_factors_as_a_node():
+    V = manifold().space(2, dl.Orientation.TWISTED)
+    limiter = dl.FluxLimiter(V)
+    state, A = random(V, 9), random(limiter.fluxes, 10, -1, 1)
+    lower = state.copy()
+    lower.vec.shift(-0.1)
+    a = dl.Expr.argument(V, "a")
+    G = dl.ComposedOperator(limiter.factors(a, dl.Expr.parameter(A), lower=dl.Expr.parameter(lower)), [a],
+                            evaluation="pernode")
+    assert minus(G(state), limiter.factors(state, A, lower=lower)).norm("max") == 0
+
+
+def test_limited_flux_refusals():
+    V = manifold(stencil_width=1).space(2, dl.Orientation.TWISTED)
+    with pytest.raises(TypeError, match="Star or Block"):
+        dl.LimitedFlux(V, neighbourhood=dl.RatioNeighbourhood.AXIS)
+    with pytest.raises(TypeError, match="finite"):
+        dl.LimitedFlux(V, bounds=dl.RatioBounds.GLOBAL)
+    with pytest.raises(TypeError, match="stencil width"):
+        dl.LimitedFlux(V, bounds=dl.RatioBounds.RELAXED)

@@ -8,6 +8,9 @@ leaves (:class:`FaceValue`), the outflow of :math:`F` is at most what each cell 
 (:meth:`FluxLimiter.outflow`), the bounds enclose the ratios of a cell and its neighbours
 (:class:`NeighbourExtremum`), and :math:`\theta` comes from :meth:`FluxLimiter.factors`.
 
+:class:`LimitedFlux` does the whole for two given fluxes of a density: a high-order flux limited so that a step of
+a given size keeps the density within the range of its neighbours.
+
 Examples
 --------
 One step that keeps the ratio within the range of its neighbours:
@@ -17,17 +20,35 @@ One step that keeps the ratio within the range of its neighbours:
     limiter = dl.FluxLimiter(h0.space)
     c_up = dl.FaceValue(h0.space)(c0, F)
     theta = limiter.factors(low, A, lower=lower, upper=upper)
+
+A step of a density with an upwind and a WENO flux, in a graph:
+
+.. code-block:: python
+
+    limited = dl.LimitedFlux(V)
+    step = a - dt * d(limited(a, upwind(X, a), weno(X, a), dt))
 """
 
 from __future__ import annotations
 
 import enum
+import math
 
 from declib import _core
-from declib.forms import Form, FormSpace
+from declib.forms import Form, FormSpace, GlobalSpace
+from declib.operators import RatioBounds, RatioNeighbourhood
 from declib.stencil import StencilOperator
 
-__all__ = ["Extremum", "FaceReconstruction", "FaceValue", "FluxLimiter", "NeighbourExtremum"]
+__all__ = ["Extremum", "FaceReconstruction", "FaceValue", "FluxLimiter", "LimitedFlux", "NeighbourExtremum"]
+
+
+def _node(impl, space: FormSpace, refs: tuple, inputs):
+    """The expression of a C++ node that keeps ``refs`` alive, and what ``inputs`` keep alive."""
+    from declib.composed import Expr
+
+    for e in inputs:
+        refs += e._refs
+    return Expr._make(impl, space, refs)
 
 
 class FaceReconstruction(enum.Enum):
@@ -132,29 +153,36 @@ class FluxLimiter:
         self.densities = density
         self.fluxes = density.manifold.space(density.type.degree - 1, density.type.orientation)
 
-    def factors(self, state: Form, A: Form, lower: Form | None = None, upper: Form | None = None,
-                largest: Form | None = None) -> Form:
+    def factors(self, state, A, lower=None, upper=None, largest=None):
         r"""One factor :math:`\theta \in [0, 1]` per face with
         :math:`lower \le state - \tilde d (\theta A) \le upper`.
 
+        The arguments are all forms, or all expressions: then the result is a node of their graph, with the
+        derivatives of the active branch in every input.
+
         Parameters
         ----------
-        state : Form
+        state : Form or ~declib.composed.Expr
             The density without the fluxes, within the bounds.
-        A : Form
+        A : Form or ~declib.composed.Expr
             The fluxes, a twisted :math:`(n-1)`-form.
-        lower, upper : Form, optional
+        lower, upper : Form or ~declib.composed.Expr, optional
             The bounds, densities; none where left out.
-        largest : Form, optional
+        largest : Form or ~declib.composed.Expr, optional
             The largest factors allowed (default 1).
         """
+        def impl(x):
+            return None if x is None else x._impl
+
+        if not isinstance(state, Form):
+            node = self._impl.factors_node(state._impl, impl(lower), impl(upper), A._impl, impl(largest))
+            return _node(node, self.fluxes, (self,), [e for e in (state, A, lower, upper, largest) if e is not None])
         theta = self.fluxes.zeros()
         if largest is None:
             theta.fill(1.0)
         else:
             largest.vec.copy(theta.vec)
-        self._impl.factors(state._impl, None if lower is None else lower._impl,
-                           None if upper is None else upper._impl, A._impl, theta._impl)
+        self._impl.factors(state._impl, impl(lower), impl(upper), A._impl, theta._impl)
         return theta
 
     def outflow(self, F: Form) -> Form:
@@ -162,3 +190,83 @@ class FluxLimiter:
         out = self.densities.zeros()
         self._impl.outflow(F._impl, out._impl)
         return out
+
+
+class LimitedFlux:
+    r"""A high-order flux limited so that a step keeps a density within local bounds.
+
+    Mirror of :cpp:class:`declib::LimitedFlux`. For a density :math:`\alpha`, a low-order flux :math:`F^L` that
+    keeps the bounds (the upwind flux) and an accurate one :math:`F^H`, the limited flux is
+    :math:`F = F^L + \theta \odot (F^H - F^L)` with the factors :math:`\theta \in [0, 1]` of :class:`FluxLimiter`
+    for the step :math:`\Delta t`. The values :math:`\alpha / |c|` of :math:`\alpha - \Delta t\, d F` then stay in the
+    range that each cell and its neighbours had before the step, up to the full Courant number of the upwind flux.
+
+    Parameters
+    ----------
+    density : FormSpace
+        Scalar twisted :math:`n`-forms of a structured grid.
+    bounds : ~declib.operators.RatioBounds, default ``RatioBounds.LOCAL``
+        How the bounds of a cell follow from the values before the step. ``RELAXED`` and ``SMOOTH_EXTREMA`` need a
+        topology stencil width of at least 2.
+    neighbourhood : ~declib.operators.RatioNeighbourhood, default ``RatioNeighbourhood.STAR``
+        The cells that bound a cell, ``STAR`` or ``BLOCK``.
+    relaxation : float, default 0.5
+        The factor of the widening of ``RELAXED`` and ``SMOOTH_EXTREMA``.
+    lower, upper : float, optional
+        Bounds of all values, which also cut the local bounds; ``RatioBounds.GLOBAL`` needs one of them.
+    low_order_range : bool, default False
+        Whether the range also covers the values after the low-order step (Zalesak's bounds): wider, and
+        kept in every flow.
+    evaluation : str, optional
+        ``"compiled"`` or ``"pernode"``, for calls on forms.
+
+    Raises
+    ------
+    TypeError
+        For another space, and for options that do not fit together.
+    """
+
+    def __init__(self, density: FormSpace, bounds: RatioBounds = RatioBounds.LOCAL,
+                 neighbourhood: RatioNeighbourhood = RatioNeighbourhood.STAR, relaxation: float = 0.5,
+                 lower: float = -math.inf, upper: float = math.inf, low_order_range: bool = False,
+                 evaluation: str | None = None):
+        self._impl = _core.LimitedFlux(density._impl, bounds.value, neighbourhood.value, relaxation, lower, upper,
+                                       low_order_range, evaluation or "")
+        self.densities = density
+        self.fluxes = density.manifold.space(density.type.degree - 1, density.type.orientation)
+        self.steps = GlobalSpace(density.manifold, 1)
+        self.bounds = bounds
+        self.neighbourhood = neighbourhood
+
+    def _call(self, on_forms, on_expressions, alpha, low, high, dt):
+        from declib.composed import Expr, ScalarExpr, component
+
+        if isinstance(alpha, Form):
+            out = self.fluxes.zeros()
+            on_forms(alpha._impl, low._impl, high._impl, float(dt), out._impl)
+            return out
+        step = component(dt, 0) if isinstance(dt, Expr) else ScalarExpr._of(dt)
+        node = on_expressions(alpha._impl, low._impl, high._impl, step._impl)
+        return _node(node, self.fluxes, (self,), (alpha, low, high, step))
+
+    def __call__(self, alpha, low, high, dt):
+        """The limited flux.
+
+        Parameters
+        ----------
+        alpha, low, high : Form or ~declib.composed.Expr
+            The density, the low-order and the high-order flux: all forms, or all expressions for a node of
+            their graph.
+        dt : float, ~declib.composed.ScalarExpr or ~declib.composed.Expr
+            The time step. In a graph it may be a scalar expression, or an expression of :attr:`steps`, and the
+            node is differentiable in it.
+        """
+        return self._call(self._impl.apply, self._impl.node, alpha, low, high, dt)
+
+    def blend(self, alpha, low, high, dt):
+        r"""The factors :math:`\theta`, one number per face, for the arguments of a call.
+
+        A graph that needs the factors and the flux calls this once and takes
+        ``low + valuewise.multiply(theta, high - low)``.
+        """
+        return self._call(self._impl.blend, self._impl.blend_node, alpha, low, high, dt)

@@ -15,7 +15,8 @@ for a plain density yes, for a density carried by another (a mixing
 ratio) a local bound exists already, in a restricted form.
 
 **Status: decided; steps 1 (pull request #219), 2 (pull request #220) and 3
-(pull request #221) done, step 4 next.** Chris answered the 16 questions
+(pull request #221) done, step 4 under way: part (a) done (pull request
+#227), (b) and (c) left.** Chris answered the 16 questions
 of section N on 2026-12-23, all as suggested, and gave the go for step 1
 the same day. Steps run one at a time on Chris's go.
 
@@ -740,7 +741,24 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
    that tracers are limited consistently with a mass flux; (c)
    `LieOptions::flux_limiter`, the options of section G measured, the
    benchmarks up to the full CFL number, the sixth-order product with
-   bounds, the example.
+   bounds, the example. *Part (a) done in pull request #227*, with
+   these notes:
+   - the operator is a class of its own, `LimitedFlux` (`FluxLimiter` keeps its
+     interface and gains `factors()` on expressions); it expands into a graph of
+     stencil operators, so every derivative follows from the statements;
+   - the time step is an input of the graph (a scalar expression, or a number of a
+     `GlobalSpace`) instead of a form held by reference;
+   - a cell has one pair of bounds for all axes, so the neighbourhood is `Star`
+     or `Block`, and the widening of `Relaxed` and `SmoothExtrema` is the largest
+     of the axes; both keep all of a resolved wave in 1D to 3D (16 cells per
+     wavelength, relaxation 0.5);
+   - measured: at the full CFL number the local range leaves the accurate flux
+     little room (none for monotone data on a line, where the donor-cell step
+     is a shift), so (c) has to compare the classical bounds there;
+   - the range before the step does not see inflow data, and in flows
+     that compress it needs the volume as a carrier: both go to (b);
+   - the adjoint in the time step sums over the grid node by node, as for every
+     number of a `GlobalSpace`; everything else runs as generated kernels.
 5. **Cut cells.** Mixing ratios, the volume carrier, `Monotone` and
    `FluxLimiter` on forms hosted on the dual complex of a bounded grid.
 6. **TRiSK.** `MassFluxRatioOptions::bound`, `TriskQOptions::bound`, the
