@@ -48,7 +48,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 8 | 18 | 12 | 15 |
 | [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) | 1 | 6 | 8 | 4 | 11 |
 | [7. Differentiability](#7-differentiability) |  | 6 | 4 | 2 | 8 |
-| [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
+| [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 2 | 6 | 5 | 3 |
 | [9. Operators, solvers and graphs](#9-operators-solvers-and-graphs) |  | 1 | 9 | 5 | 5 |
 | [10. Output](#10-output-checkpoints-and-plots) |  | 2 |  |  | 2 |
 
@@ -688,6 +688,16 @@ for now (Chris, curvilinear plan).
   need `Geometry::pair_average` on simplicial diamonds. No plan yet. Done
   when: the identity and convergence tests (d∘d = 0, Stokes, adjointness,
   Hodge Laplacian and Poisson convergence) pass on simplicial meshes.
+- **New: extruded grids.** A base grid of dimension 1, 2 or 3 times a
+  column of layers (1+1, 2+1 and 3+1 D), on an extruded `DMStag` added to
+  PETSc after the model of the DMPlex extrusion; form spaces on one kind
+  of cell (the cells lying in a level, or spanning a layer: for example
+  only the horizontal faces in 3D); the operators on whole forms and on
+  parts, with separate choices along the base and along the column; all
+  in the stencil language and differentiable. Plan:
+  `plans/TODO-extruded-grids.md` (pull request #230; proposed, 20
+  questions for Chris; a layout prototype and the split identities are in
+  `tools/studies/extruded-grids/`). Done when: the plan's steps are in.
 
 ### Later
 

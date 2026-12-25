@@ -1,0 +1,10 @@
+1+1 D, 1 ranks: 48 of 48 configurations ok (3 base boundaries x 2 column boundaries x 4 dof patterns x 2 ghost widths)
+1+1 D, 2 ranks: 48 of 48 configurations ok (3 base boundaries x 2 column boundaries x 4 dof patterns x 2 ghost widths)
+1+1 D, 4 ranks: 48 of 48 configurations ok (3 base boundaries x 2 column boundaries x 4 dof patterns x 2 ghost widths)
+2+1 D, 1 ranks: 48 of 48 configurations ok (3 base boundaries x 2 column boundaries x 4 dof patterns x 2 ghost widths)
+2+1 D, 2 ranks: 48 of 48 configurations ok (3 base boundaries x 2 column boundaries x 4 dof patterns x 2 ghost widths)
+2+1 D, 4 ranks: 48 of 48 configurations ok (3 base boundaries x 2 column boundaries x 4 dof patterns x 2 ghost widths)
+3+1 D, 1 ranks: 48 of 48 configurations ok (3 base boundaries x 2 column boundaries x 4 dof patterns x 2 ghost widths)
+3+1 D, 2 ranks: 48 of 48 configurations ok (3 base boundaries x 2 column boundaries x 4 dof patterns x 2 ghost widths)
+3+1 D, 4 ranks: 48 of 48 configurations ok (3 base boundaries x 2 column boundaries x 4 dof patterns x 2 ghost widths)
+432 runs, 0 failed

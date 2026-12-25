@@ -1,0 +1,12 @@
+1+1 D, base periodic, column periodic: dd 2.2e-16, d split 0.0e+00, star 2.2e-16, Leibniz 4.4e-16, cup split 0.0e+00 ok
+1+1 D, base periodic, column walls: dd 2.2e-16, d split 0.0e+00, star 2.2e-16, Leibniz 8.9e-16, cup split 0.0e+00 ok
+1+1 D, base walls, column periodic: dd 4.4e-16, d split 0.0e+00, star 2.2e-16, Leibniz 8.9e-16, cup split 0.0e+00 ok
+1+1 D, base walls, column walls: dd 2.2e-16, d split 0.0e+00, star 2.2e-16, Leibniz 1.8e-15, cup split 0.0e+00 ok
+2+1 D, base periodic, column periodic: dd 8.9e-16, d split 0.0e+00, star 4.4e-16, Leibniz 1.8e-15, cup split 0.0e+00 ok
+2+1 D, base periodic, column walls: dd 1.1e-15, d split 0.0e+00, star 3.3e-16, Leibniz 1.8e-15, cup split 0.0e+00 ok
+2+1 D, base walls, column periodic: dd 2.7e-15, d split 0.0e+00, star 4.4e-16, Leibniz 1.8e-15, cup split 0.0e+00 ok
+2+1 D, base walls, column walls: dd 1.3e-15, d split 0.0e+00, star 4.4e-16, Leibniz 2.7e-15, cup split 0.0e+00 ok
+3+1 D, base periodic, column periodic: dd 2.7e-15, d split 0.0e+00, star 6.7e-16, Leibniz 7.1e-15, cup split 0.0e+00 ok
+3+1 D, base periodic, column walls: dd 2.2e-15, d split 0.0e+00, star 4.4e-16, Leibniz 3.6e-15, cup split 0.0e+00 ok
+3+1 D, base walls, column periodic: dd 2.2e-15, d split 0.0e+00, star 5.6e-16, Leibniz 5.3e-15, cup split 0.0e+00 ok
+3+1 D, base walls, column walls: dd 2.7e-15, d split 0.0e+00, star 4.4e-16, Leibniz 3.6e-15, cup split 0.0e+00 ok
