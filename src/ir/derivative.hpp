@@ -204,9 +204,9 @@ inline constexpr std::size_t max_derivative_nodes = 150000;
 // statements these are have no other kernel,
 // and the count grows with the components of the fibers (188,000 for WENO5
 // on vector-valued 1-forms on cut cells in 3D, a rare case that compiles in
-// a few minutes; 600,000 for the bounds of a mixing ratio over the block of
-// a cell in 3D between walls, with velocities of order 4), so this limit is
-// wide.
-inline constexpr std::size_t max_stored_nodes = 1000000;
+// a few minutes; for the bounds of a mixing ratio over the block of a cell
+// in 3D between walls, with velocities of order 4, 600,000 for the
+// derivative and 1,200,000 for the second one), so this limit is wide.
+inline constexpr std::size_t max_stored_nodes = 2000000;
 
 } // namespace declib::ir

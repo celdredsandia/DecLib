@@ -215,6 +215,11 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program
                     if (st.region.kind != Region::Kind::Owned) continue;
                     Ref e;
                     if (!inline_values(p, p.steps(), st.value, e, why)) return nullptr;
+                    // An adjoint too large to write out in terms of its inputs.
+                    if (!ReadSets(p, e, [&](const Access& x) { return is_temporary(p, x.field); }).reads().empty()) {
+                        why = "node " + std::to_string(s.node) + " (" + s.name + ") has values only through stored temporaries";
+                        return nullptr;
+                    }
                     value[{st.stratum, st.component}] = e;
                 }
     } else {

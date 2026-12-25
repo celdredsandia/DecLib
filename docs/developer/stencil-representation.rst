@@ -1478,6 +1478,9 @@ Adjoints in gather form
    the transpose of a mixing ratio's Jacobian with block bounds and
    velocities of order 4 in 3D drops from 32,000 operations to 16,000 on a
    periodic grid and from 859,000 to 474,000 between walls.
+   Its second derivative has 1.1 million in passes. Expanded partials are
+   counted before they are written out, and beyond four million operations
+   they are not: the passes are used where they fit.
 
 For :math:`\Delta u + u^3 + e^u u` with :math:`\Delta = \star^{-1} d \star d`
 on 0-forms of a periodic 2D grid, the adjoint operator lowers to::

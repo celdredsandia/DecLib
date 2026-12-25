@@ -3454,6 +3454,12 @@ public:
         // TriskQ about ten times per point).
         std::set<int> forward_fields; // the node's temporaries, and r with their values in place, once chained
         std::function<ir::Ref(ir::Ref)> expand_temporaries;
+        // The operations of statements with the temporaries' values in place, counted without writing them out:
+        // expressions far beyond what a kernel can hold (tens of millions of operations for the second derivative
+        // of a mixing ratio with block bounds in 3D) would take gigabytes to build and be dropped.
+        std::function<std::size_t(const std::vector<ir::Statement>&)> expanded_size;
+        constexpr std::size_t too_large = 4000000;
+        bool written_out = true; // the statements' values in terms of the inputs are in st
         bool in_passes = false; // stored partials read the node's temporaries, which are stored before them
         // The reads beyond the ghost layers at walls that a select never picks, where the node's lowering has such.
         std::map<unsigned, ir::RefMemo> clamped;
@@ -3504,7 +3510,8 @@ public:
             for (int u : temps) visit(u);
             // r with the temporaries' values in place of their reads (as the emitter inlines them).
             bool missing = false;
-            std::map<std::tuple<int, unsigned, int>, ir::Ref> full; // their values in terms of the inputs
+            using Key3 = std::tuple<int, unsigned, int>;
+            std::map<Key3, ir::Ref> full; // their values in terms of the inputs
             const auto shifts = std::make_shared<ir::ShiftMemo>();
             const auto expanded = [&](ir::Ref r) {
                 return ir::substituted(p, r, [&](const ir::Access& a) -> ir::Ref {
@@ -3520,6 +3527,49 @@ public:
             for (std::size_t k = order.size(); k-- > 0;)
                 for (const auto& t : of[order[k]])
                     full[{t.field, t.stratum, t.component}] = expanded(t.value);
+            // Every read of a temporary at another offset is another copy of its value.
+            struct Copies {
+                std::map<Key3, std::pair<std::size_t, std::set<std::pair<Key3, ir::Offset>>>> of; // size, reads
+            };
+            const auto copies = std::make_shared<Copies>();
+            const auto temporaries_in = [&p](const std::vector<ir::Statement>& sts, const std::map<Key3, ir::Ref>& of) {
+                std::set<std::pair<Key3, ir::Offset>> found;
+                ir::RefSet seen;
+                std::vector<ir::Ref> stack;
+                for (const auto& t : sts) stack.push_back(t.value);
+                while (!stack.empty()) {
+                    const ir::Ref r = stack.back();
+                    stack.pop_back();
+                    if (r < 0 || !seen.insert(r)) continue;
+                    const ir::Node& n = p.node(r);
+                    if (n.op == ir::Op::Read) {
+                        const ir::Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
+                        const Key3 k{a.field, a.stratum, a.component};
+                        if (of.count(k)) found.insert({k, a.offset});
+                    }
+                    for (ir::Ref c : ir::operands(n)) stack.push_back(c);
+                }
+                return found;
+            };
+            for (const auto& t : locals)
+                copies->of[{t.field, t.stratum, t.component}] = {ir::size(p, {t}), temporaries_in({t}, full)};
+            expanded_size = [&p, copies, full, temporaries_in](const std::vector<ir::Statement>& sts) {
+                std::size_t n = ir::size(p, sts);
+                auto next = temporaries_in(sts, full);
+                std::set<std::pair<Key3, ir::Offset>> all;
+                while (!next.empty()) {
+                    std::set<std::pair<Key3, ir::Offset>> found;
+                    for (const auto& [k, at] : next) {
+                        if (!all.insert({k, at}).second) continue;
+                        const auto& [size, reads] = copies->of.at(k);
+                        n += size;
+                        for (const auto& [k2, m] : reads)
+                            found.insert({k2, ir::Offset{at[0] + m[0], at[1] + m[1], at[2] + m[2]}});
+                    }
+                    next = std::move(found);
+                }
+                return n;
+            };
             std::vector<ir::Statement> values = fb.statements();
             for (std::size_t k = 0; k < values.size(); ++k) {
                 if (values[k].region.kind != ir::Region::Kind::Owned) return false;
@@ -3585,6 +3635,17 @@ public:
             std::vector<ir::Ref> kept, stored; // in terms of the partials: always, and where these are stored
             std::map<std::tuple<ir::Region::Kind, unsigned, int>, std::size_t> place;
             bool any_locals = false, forward_temps = false;
+            {
+                std::vector<ir::Statement> all;
+                for (const auto& q : parts) all.insert(all.end(), q.statements.begin(), q.statements.end());
+                written_out = expanded_size(all) <= too_large;
+                // What expanded() checks.
+                const auto undefined = [&](const ir::Access& a) {
+                    return of.count(a.field) && (a.exterior || !full.count({a.field, a.stratum, a.component}));
+                };
+                if (!written_out)
+                    for (const auto& t : all) missing = missing || !ir::ReadSets(p, t.value, undefined).reads().empty();
+            }
             for (const auto& q : parts) {
                 const ir::GatherLocals& g = q.locals;
                 const bool has = !g.fields.empty();
@@ -3601,7 +3662,7 @@ public:
                     const auto accumulate = [&](ir::Ref& acc, ir::Ref r) { acc = acc < 0 ? r : p.add(acc, r); };
                     const ir::Ref l = has && g.values[k] >= 0 ? g.values[k] : t.value;
                     forward_temps = forward_temps || !temps_read(l).empty();
-                    accumulate(sum[at].value, expanded(t.value));
+                    accumulate(sum[at].value, written_out ? expanded(t.value) : t.value);
                     accumulate(kept[at], l);
                     accumulate(stored[at], has && g.stored_values[k] >= 0 ? g.stored_values[k] : l);
                 }
@@ -3644,15 +3705,15 @@ public:
             // at the faces beside a cell), from the node's temporaries, stored before them (ir::stored_passes()), or
             // else the partials of the expanded statements, which read what the node reads.
             std::string why;
-            if (!ir::reads_fit(p, st, why)) {
+            if (!written_out || !ir::reads_fit(p, st, why)) {
                 std::vector<ir::Statement> stored_partials;
                 for (const auto* part : {&gl.locals, &gl.stored_locals})
-                    for (ir::Statement t : *part)
-                        if (!forward_fields.count(t.field)) {
-                            t.value = expand_temporaries(t.value);
-                            stored_partials.push_back(std::move(t));
-                        }
-                if (!ir::reads_fit(p, stored_partials, why)) {
+                    for (const auto& t : *part)
+                        if (!forward_fields.count(t.field)) stored_partials.push_back(t);
+                const bool large = expanded_size(stored_partials) > too_large;
+                if (!large)
+                    for (auto& t : stored_partials) t.value = expand_temporaries(t.value);
+                if (large || !ir::reads_fit(p, stored_partials, why)) {
                     std::vector<ir::Statement> passes = locals;
                     for (const auto* part : {&gl.locals, &gl.stored_locals})
                         passes.insert(passes.end(), part->begin(), part->end());
@@ -3671,6 +3732,8 @@ public:
         if (transpose_) {
             if (!chained()) {
                 gl = ir::GatherLocals{};
+                written_out = true;
+                in_passes = false;
                 bool folded = false;
                 st = ir::adjoint_statements(p, fb.statements(), xs, v, b.output(),
                                             outside || node_reads_data(*node_, s_), &gl, &folded);
@@ -3893,7 +3956,8 @@ public:
         for (const auto& r : b.reductions())
             if (!ir::reads_fit(p, r.terms, why)) return b.refuse(name() + ": " + why);
         bool stored = false;
-        const bool reach = ir::reads_fit(p, st, why);
+        const bool reach = written_out && ir::reads_fit(p, st, why);
+        if (!written_out) why = "more than " + std::to_string(too_large) + " operations";
         const std::size_t nodes = reach ? ir::size(p, st) : 0;
         const bool no_partials = std::all_of(gl.fields.begin(), gl.fields.end(),
                                              [&](int f) { return forward_fields.count(f) > 0; });
@@ -3911,6 +3975,18 @@ public:
             gl.fields.insert(gl.fields.end(), gl.stored_fields.begin(), gl.stored_fields.end());
             gl.locals.insert(gl.locals.end(), gl.stored_locals.begin(), gl.stored_locals.end());
             if (expand_temporaries && !no_partials) {
+                std::vector<ir::Statement> passes;
+                if (!in_passes) {
+                    // The temporaries first, then the partials from them.
+                    passes = fix_all(fb.locals());
+                    for (const auto& t : gl.locals)
+                        if (!forward_fields.count(t.field)) passes.push_back(t);
+                    clamp(passes);
+                    std::vector<ir::Statement> partials;
+                    for (const auto& t : gl.locals)
+                        if (!forward_fields.count(t.field)) partials.push_back(t);
+                    in_passes = expanded_size(partials) > too_large && ir::reads_fit(p, passes, why);
+                }
                 if (!in_passes) {
                     // In terms of the inputs, without the node's own temporaries (whose values read the stand-in).
                     ir::GatherLocals ex = gl;
@@ -3924,10 +4000,6 @@ public:
                     // Where the partials read the temporaries within the ghost layers, storing these first saves
                     // computing them again for every partial: worth another pass where it leaves out a quarter of
                     // the operations (limited face values, next to walls half of them).
-                    std::vector<ir::Statement> passes = fix_all(fb.locals());
-                    for (const auto& t : gl.locals)
-                        if (!forward_fields.count(t.field)) passes.push_back(t);
-                    clamp(passes);
                     in_passes = 4 * ir::size(p, passes) < 3 * ir::size(p, ex.locals) && ir::reads_fit(p, passes, why);
                     if (!in_passes) gl = std::move(ex);
                 }
@@ -3967,6 +4039,7 @@ public:
                 for (std::size_t k = 0; k < st.size(); ++k)
                     if (k < gl.values.size() && gl.values[k] >= 0) gl.values[k] = gathered[k].value;
             }
+            if (!written_out) st = gathered; // in terms of what is stored
             if (!ir::reads_fit(p, gl.locals, why) || !ir::reads_fit(p, gathered, why))
                 return b.refuse(name() + ": " + why);
             const std::size_t size = ir::size(p, gl.locals) + ir::size(p, gathered);
