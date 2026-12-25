@@ -503,7 +503,10 @@ struct LieOptions {
  * of \f$\alpha\f$ (Form::set_exterior_values()) as inflow data, on the
  * upwind side of the boundary faces, and those of \f$X\f$ in the velocity
  * interpolation; it derives the exterior values of \f$d\alpha\f$ from those
- * of \f$\alpha\f$, so both terms see the data. That needs a topology
+ * of \f$\alpha\f$, so both terms see the data. The cells of a primal-hosted
+ * form in the boundary itself (k < n) are degrees of freedom: \f$d\alpha\f$
+ * outside reads their own values, not the data's, so the flow carries
+ * wall values that differ from the data away. That needs a topology
  * stencil width of at least `scheme->stencil_width() + 1`, and 3 for forms
  * hosted on the dual complex, or apply() and jacobian() throw TypeError.
  * A dual-hosted form's cells are cut by the boundary: the pieces of their

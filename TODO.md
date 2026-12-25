@@ -45,7 +45,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | [2. Performance](#2-performance) |  | 4 | 12 |  | 16 |
 | [3. Hodge stars](#3-hodge-stars) |  | 6 | 16 | 9 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
-| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 2 | 8 | 18 | 12 | 16 |
+| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 8 | 18 | 12 | 15 |
 | [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) | 1 | 6 | 8 | 4 | 11 |
 | [7. Differentiability](#7-differentiability) |  | 6 | 4 | 2 | 8 |
 | [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
@@ -59,8 +59,6 @@ The items marked Now, across the whole file:
 - **Fix**: the operators still evaluated node by node, for the step 8
   audit: [1](#1-code-generation).
 - **New**: local bounds-preserving limiting, the steps after the first:
-  [5](#5-transport-interior-product-lie-derivative-reconstructions).
-- **Fix**: inflow data that never reach the cells in an inflow wall:
   [5](#5-transport-interior-product-lie-derivative-reconstructions).
 
 ---
@@ -417,26 +415,6 @@ WENO5 measures fifth order for every degree in
   Left: inflow data in the bounds of `LimitedFlux`, the flux limiter with a reference
   state, cut cells and the TRiSK operators. Every operator is written in the stencil representation
   and differentiable (Chris, 2026-12-23).
-
-- **Fix: inflow data never reach the cells in an inflow wall.** A
-  primal-hosted form of degree k < n has cells in the wall itself (the wall
-  vertices of a 0-form). `derive_exterior()` (`src/operators/derived.cpp`)
-  takes dα on the first exterior cells from the exterior values alone, which
-  hold the data's value on the wall too, so in 1D with upwind
-  df₀/dt = -u (g(0) - g(-h))/h: the form's own wall value f₀ is not in it.
-  Data that disagree with the initial state never enter (a constant with
-  inflow data 0 stays 1 forever, for every scheme and resolution), and an
-  error at the wall is not damped. Dual-hosted forms and densities are not
-  affected. Fix: read the form's owned values on the wall cells there. In a
-  prototype the constant leaves as it does for a density, and the largest
-  error of WENO5 on a smooth form keeps its order in space (5.0 for
-  0-forms, 2.9 for 1-forms, 32² to 64² cells).
-  The derivatives and transposes in α gain that term. With it the wall cells
-  follow data read at the times of Runge-Kutta stages, which lowers SSPRK3 to
-  second order; stage-consistent data restore it (GEMINA-DEC's A2), so
-  document both. Done when: a test on 1, 2 and 4 ranks shows a constant
-  leaving through each wall for k = 0 to n - 1 in 1D, 2D and 3D, with the
-  Jacobian, adjoint and compiled-graph tests extended to it.
 
 ### Next
 
