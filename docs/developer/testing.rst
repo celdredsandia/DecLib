@@ -1712,6 +1712,14 @@ cores, so entries running side by side would share them.
    converge at the expected rates (second order in :math:`L^2` and max norms
    on the primal complex, :math:`3/2` and 1 for the half cells of the dual
    complex), with and without materials.
+``test_natural_load.cpp``
+   ``natural_load`` for eight stars: wall integrals of constant forms, exact on
+   uniform grids, and the area of a domain with curved walls by Stokes' theorem;
+   :math:`(d^T M_{j+1} d + M_j) u = M_j f + \text{load}` for every degree with
+   natural data on all or half of the faces, in 1D and 2D on uniform, stretched,
+   wavy and curved grids and in 3D up to order 4, with the rates of the largest
+   error (first order for 1-forms with the second-order stars in 3D, next to the
+   edges of the box); the sum over the faces, twisted forms and refused arguments.
 ``test_sbp_star.cpp``
    The boundary star, natural data, dual reduction and accuracy of the
    ``Sbp`` variant: boundary :math:`\star\star = \pm 1`, symmetry and
@@ -1772,7 +1780,9 @@ cores, so entries running side by side would share them.
    :math:`[0, G; -G, 0]` with the residual of the complex eigenvector; the
    mixed pencil of 2-forms in 2D (essential flux and periodic) against the
    exact spectrum and the primal pencil, with the flux part of the mixed
-   eigenvectors; a target inside the spectrum; and the errors (non-square
+   eigenvectors; a target inside the spectrum; a symmetric matrix with entries at
+   round-off size on one side of the diagonal only passes the symmetry check, a
+   row scaled by :math:`1 + 10^{-6}` does not; and the errors (non-square
    :math:`A`, :math:`B` on other spaces or all null, more pairs than values).
    Nonlinear problems and solvers: Newton for :math:`-\Delta u + u^3 = f`
    with essential conditions converges quadratically (residual history) in
@@ -1918,8 +1928,9 @@ cores, so entries running side by side would share them.
    circulation with ``straight_on_primal`` walls is exact under the
    boundary-data rule (constant data per wall loop) and the loop mean, and
    not under the plain coefficients; centred and APVM edge values are exact
-   for linear data and a uniform flow, WENO3 / WENO5 edge values converge
-   at order 2 / 5 (max norm) with either upwinding, the smooth upwinding has
+   for linear data and a uniform flow, centred ones of order 4 and 6 have
+   these rates on a periodic grid, stay linear and antisymmetric with walls,
+   WENO3 / WENO5 edge values converge at order 2 / 5 (max norm) with either upwinding, the smooth upwinding has
    its weights (cosine of the flow direction, whatever the scale of the
    velocity) and does not react to round-off across the flow, fix_left, fix_right and linearization agree
    with the action (also after the fixed form changes), the velocity

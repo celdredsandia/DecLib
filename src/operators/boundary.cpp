@@ -81,6 +81,30 @@ void check_sbp_boundary(const DiscreteManifold& M, int order)
     }
 }
 
+// @throws TypeError where the boundary space @p B has no star of @p options.
+void check_boundary_options(const FormSpace& B, const HodgeOptions& options)
+{
+    const HodgeScheme scheme = options.scheme;
+    const bool sbp = scheme == HodgeScheme::HighOrder && options.variant == HighOrderVariant::Sbp;
+    if (scheme != HodgeScheme::Diagonal && scheme != HodgeScheme::Galerkin &&
+        scheme != HodgeScheme::DiscreteGeometric && scheme != HodgeScheme::MetricAveraged && !sbp &&
+        scheme != HodgeScheme::Collocation)
+        throw TypeError("BoundaryHodgeStar: the scheme must be Diagonal, Galerkin, DiscreteGeometric, "
+                        "MetricAveraged, Collocation or HighOrder with the Sbp variant");
+    if (sbp && !options.is_diagonal()) check_sbp_boundary(B.manifold(), options.effective_order());
+    if (scheme == HodgeScheme::Collocation) {
+        const SpacePtr D = dynamic_cast<const BoundaryFormSpace&>(B).domain_space();
+        detail::check_collocation(D->dm(), B.manifold().geometry(), options.effective_order());
+    }
+    if (scheme == HodgeScheme::Galerkin) {
+        const int order = options.effective_order();
+        if (order != 2 && order != 4 && order != 6)
+            throw TypeError("BoundaryHodgeStar: the Galerkin scheme has order 2, 4 or 6, not " + std::to_string(order));
+    }
+    if (options.is_diagonal() && !B.manifold().geometry().is_orthogonal())
+        throw TypeError("BoundaryHodgeStar: the Diagonal scheme needs an orthogonal geometry");
+}
+
 } // namespace
 
 // --------------------------------------------------------------- boundary star
@@ -88,26 +112,8 @@ void check_sbp_boundary(const DiscreteManifold& M, int order)
 BoundaryHodgeStar::BoundaryHodgeStar(SpacePtr domain, HodgeOptions options)
     : domain_(on_boundary(std::move(domain), "BoundaryHodgeStar")), options_(options)
 {
-    const HodgeScheme scheme = options_.scheme;
-    const bool sbp = scheme == HodgeScheme::HighOrder && options_.variant == HighOrderVariant::Sbp;
-    if (scheme != HodgeScheme::Diagonal && scheme != HodgeScheme::Galerkin &&
-        scheme != HodgeScheme::DiscreteGeometric && scheme != HodgeScheme::MetricAveraged && !sbp &&
-        scheme != HodgeScheme::Collocation)
-        throw TypeError("BoundaryHodgeStar: the scheme must be Diagonal, Galerkin, DiscreteGeometric, "
-                        "MetricAveraged, Collocation or HighOrder with the Sbp variant");
-    if (sbp && !options_.is_diagonal()) check_sbp_boundary(domain_->manifold(), options_.effective_order());
-    if (scheme == HodgeScheme::Collocation) {
-        const SpacePtr D = dynamic_cast<const BoundaryFormSpace&>(*domain_).domain_space();
-        detail::check_collocation(D->dm(), domain_->manifold().geometry(), options_.effective_order());
-    }
-    if (scheme == HodgeScheme::Galerkin) {
-        const int order = options_.effective_order();
-        if (order != 2 && order != 4 && order != 6)
-            throw TypeError("BoundaryHodgeStar: the Galerkin scheme has order 2, 4 or 6, not " + std::to_string(order));
-    }
+    check_boundary_options(*domain_, options_);
     const DiscreteManifold& M = domain_->manifold();
-    if (options_.is_diagonal() && !M.geometry().is_orthogonal())
-        throw TypeError("BoundaryHodgeStar: the Diagonal scheme needs an orthogonal geometry");
     const FormType& t = domain_->type();
     const int n = M.dimension();
     range_ = M.boundary_space(n - 1 - t.degree, opposite(t.orientation), t.bundle);
@@ -209,6 +215,37 @@ std::string BoundaryHodgeStar::name() const
     default: break;
     }
     return inverse_ ? s + "_inv" : s;
+}
+
+Form natural_load(const SpacePtr& space, const BoundaryRegion& region, const FormFunction& omega, FieldKind kind,
+                  const HodgeOptions& options, Quadrature quad)
+{
+    if (!space) throw Error("natural_load: null space");
+    if (space->is_boundary() || space->cells().complex != Complex::Primal)
+        throw TypeError("natural_load: needs a space of forms on the domain hosted on the primal complex, got a " +
+                        to_string(space->type()));
+    if (!region.label_name().empty()) throw TypeError("natural_load: label regions are for unstructured grids");
+    const DiscreteManifold& M = space->manifold();
+    const int n = M.dimension();
+    const FormType& t = space->type();
+    const SpacePtr B = space->boundary_space(); // throws for n-forms
+    check_boundary_options(*B, options);
+    const FormType data{n - 1 - t.degree, opposite(t.orientation), t.bundle};
+    const FormFunction components = components_of(omega, kind, data, n);
+    DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    DECLIB_PETSC(DMStagGetBoundaryTypes(space->dm(), &bt[0], &bt[1], &bt[2]));
+    if (region.axis() && (*region.axis() < 0 || *region.axis() >= n || bt[*region.axis()] == DM_BOUNDARY_PERIODIC))
+        throw TypeError("natural_load: axis " + std::to_string(*region.axis()) + " has no boundary face");
+    Form g = B->zeros();
+    for (int axis = 0; axis < n; ++axis)
+        for (bool high : {false, true}) {
+            if (bt[axis] == DM_BOUNDARY_PERIODIC) continue;
+            if (region.axis() && (axis != *region.axis() || high != (region.side() == Side::High))) continue;
+            detail::add_natural_load(*B, options, {axis, high}, components, quad, g.global_vec());
+        }
+    Form load = space->zeros();
+    detail::extend_into(g, load);
+    return load;
 }
 
 // ------------------------------------------------------------ boundary pairing

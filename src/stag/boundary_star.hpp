@@ -5,9 +5,16 @@
 #include <petscmat.h>
 
 #include "declib/forms/form_space.hpp"
+#include "declib/geometry/geometry.hpp"
 #include "declib/operators/hodge_star.hpp"
 
 namespace declib::detail {
+
+// One face of a box: the low or high end of an axis.
+struct BoundaryFace {
+    int axis = 0;
+    bool high = false;
+};
 
 // True when the boundary star of the scheme on primal boundary kc-cells
 // (boundary degree kc, boundary dimension n - 1) is the diagonal ratio of
@@ -42,9 +49,18 @@ namespace declib::detail {
 //
 // `mgd_degree` > 0 forces the MGD basis of that degree for the Galerkin
 // scheme (tests compare degree 1 with the Whitney matrices).
+// With `only`, the matrix of that face alone (zero rows elsewhere).
 // Throws TypeError for a geometry without a structured reference grid.
 // Collective on the communicator of the space.
 [[nodiscard]] Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType type,
-                                int mgd_degree = 0);
+                                int mgd_degree = 0, const BoundaryFace* only = nullptr);
+
+// Adds M_F R_F(star_F^{-1} omega) to `load`, a vector of the primal-hosted
+// boundary space `space` of j-forms: M_F the matrix of `options` on the face
+// (diagonal: |sigma'_F| / |sigma|), R_F the de Rham map of the face, omega the
+// Cartesian components of an (n-1-j)-form, F oriented by the outward normal.
+// Collective.
+void add_natural_load(const FormSpace& space, const HodgeOptions& options, const BoundaryFace& face,
+                      const FormFunction& omega, Quadrature quad, Vec load);
 
 } // namespace declib::detail

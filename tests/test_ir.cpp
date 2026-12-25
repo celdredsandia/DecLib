@@ -1040,8 +1040,9 @@ TEST(IR, TriskPvFluxMatchesTheNodeByNodeEvaluation)
                   {QEdgeReconstruction::Weno, QWenoUpwind::Sign}, {QEdgeReconstruction::Weno, QWenoUpwind::Smooth}})
                 for (const auto scheme : {QScheme::EnergyConserving, QScheme::Accurate})
                     for (const auto rule : {QWallRule::BoundaryData, QWallRule::Plain, QWallRule::LoopMean})
-                        for (const int order : {3, 5}) {
-                            if (edge != QEdgeReconstruction::Weno && order == 3) continue;
+                        for (const int order : {2, 3, 4, 5, 6}) {
+                            if ((edge == QEdgeReconstruction::Weno) != (order % 2 == 1)) continue;
+                            if (edge == QEdgeReconstruction::Apvm && order > 2) continue;
                             if (!walls && rule != QWallRule::BoundaryData) continue;
                             if (scheme == QScheme::Accurate && rule != QWallRule::BoundaryData) continue;
                             TriskQOptions o;
@@ -1049,7 +1050,8 @@ TEST(IR, TriskPvFluxMatchesTheNodeByNodeEvaluation)
                             o.weno_upwind = upwind;
                             o.scheme = scheme;
                             o.wall_rule = rule;
-                            o.weno_order = order;
+                            if (edge == QEdgeReconstruction::Weno) o.weno_order = order;
+                            else o.centered_order = order;
                             const std::string what = name + ", " + test::mapping_name(m) + ", edge " +
                                                      std::to_string(static_cast<int>(edge)) + ", upwind " +
                                                      std::to_string(static_cast<int>(upwind)) + ", scheme " +

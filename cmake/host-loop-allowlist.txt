@@ -61,6 +61,7 @@ src/forms/global_space.cpp 2 storage values of the scalars of a global space
 src/forms/multi_form.cpp 1 storage packs the parts of a multi-form
 src/stag/boundary.cpp 18 storage exchange, folds and algebra of the entries outside
 src/operators/interior_product.cpp 5 data quotient of exterior values, for the reference states
+src/stag/boundary_star.cpp 1 data natural_load: integrals over a face of data given as a function of the coordinates
 src/forms/boundary_space.cpp 16 data traces, extensions and boundary forms, stored without a grid of their own
 src/operators/essential.cpp 1 data rows of constrained entries
 src/io/checkpoint.cpp 4 io checkpoints

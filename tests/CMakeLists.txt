@@ -100,6 +100,7 @@ add_executable(declib_tests
   test_end_to_end_gradients.cpp
   test_eigen_solver.cpp
   test_natural_conditions.cpp
+  test_natural_load.cpp
   test_sbp_star.cpp
   test_ir.cpp
   test_kernels.cpp

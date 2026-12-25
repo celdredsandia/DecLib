@@ -300,6 +300,49 @@ carries :math:`\operatorname{tr}\delta_w u` itself, as an essential value
 ``hodge_laplacian(space)`` and ``codifferential(space)`` stay linear and
 ignore the data.
 
+Natural data in weak forms, for every Hodge star
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A weak or mixed form can also be built from the mass matrices :math:`M_j` of
+a star, which works for every scheme and needs no inverse of one. Integration
+by parts then leaves boundary integrals of the star's own basis functions
+:math:`W_i`:
+
+.. math::
+
+   \langle d\tau, u\rangle_w = \langle\tau, \delta_w u\rangle
+   + \int_{\partial M} \tau\wedge\star_w u .
+
+:cpp:func:`declib::natural_load` gives the vector
+:math:`\int_\Gamma W_i\wedge\omega`, computed face by face with the mass matrix
+of the star on that face, so the data may jump at edges and corners. The mixed
+Hodge Laplacian of a :math:`k`-form with natural data is
+
+.. math::
+
+   -M_{k-1}\sigma + D^T M_k u &= \ell_0(\operatorname{tr}\star_w u), \\
+   M_k D\sigma + D^T M_{k+1} D u &= M_k f + \ell_1(\operatorname{tr}\star_w du).
+
+.. code-block:: cpp
+
+   const HodgeOptions h = HodgeOptions::mgd(4);
+   // u and omega = *du of a 0-form: D^T M_1 D u = M_0 f + load
+   Form load = natural_load(V0, BoundaryRegion::face(0, Side::High), star_du, FieldKind::OneForm, h);
+
+.. code-block:: python
+
+   load = dl.natural_load(V0, dl.BoundaryRegion.face(0, dl.Side.HIGH), star_du,
+                          dl.HodgeOptions.mgd(4), dl.FieldKind.ONE_FORM)
+
+The data of ``hodge_laplacian_terms`` are integrals of :math:`\omega` over dual
+boundary cells instead. They agree with this load to second order for the
+diagonal star, but for the Galerkin stars of order 4 and 6 and the collocation
+stars they are wrong by :math:`O(1)` in the rows next to a wall, and the largest
+error of a mixed 1-form problem does not fall with the grid. With ``natural_load``
+those stars have the rates they have with essential data, on curved walls too.
+The weight is part of the data, so coefficients need nothing more. The ``Pam``
+and ``Full`` high-order stars have no boundary star and are refused.
+
 With nonzero data the solution converges at second order in the
 :math:`L^2` and max norms for forms hosted on the primal complex with
 natural data on one axis, in 1D, 2D and 3D under both grid mappings. Two

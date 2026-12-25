@@ -438,7 +438,13 @@ enum class QWallRule {
 enum class QEdgeReconstruction {
     /// The mean of \f$\tilde q\f$ at the two ends of \f$\tilde e\f$
     /// (the default). With GridMapping::straight_on_primal() a wall edge
-    /// takes the value of its interior cell.
+    /// takes the value of its interior cell. TriskQOptions::centered_order 4
+    /// and 6 take four and six points on the line through the ends, with the
+    /// weights of Reconstruction::Centered on uniform cells,
+    /// \f$(-1, 7, 7, -1)/12\f$ and \f$(1, -8, 37, 37, -8, 1)/60\f$: the part
+    /// without upwinding of the linear WENO values. The order drops by two
+    /// where the line leaves the domain. Linear in \f$\tilde q\f$, keeps
+    /// constants, and reads neither the velocity nor boundary data.
     Centered,
     /// The anticipated potential vorticity method (Sadourny and Basdevant
     /// 1985, as in Ringler et al. 2010): \f$\hat q_e = \bar q_e - \tau\,
@@ -505,6 +511,8 @@ struct TriskQOptions {
     OpPtr star;
     /// The constant \f$c\f$ of the APVM time scale.
     Real apvm_c = 0.5;
+    /// The order of the edge values of QEdgeReconstruction::Centered: 2, 4 or 6.
+    int centered_order = 2;
     /// The WENO order, 3 or 5.
     int weno_order = 5;
     /// The \f$\epsilon\f$ of the WENO smoothness weights.
@@ -557,8 +565,9 @@ public:
      *         two-dimensional structured grid; as TriskR::create() for
      *         TriskWeights::Metric; without a velocity for Apvm and Weno, for
      *         a velocity or star of other spaces, for a WENO order other than
-     *         3 and 5, and for Weno when the grid's stencil width is below 2
-     *         (order 3) or 3 (order 5).
+     *         3 and 5 or a centered order other than 2, 4 and 6, and when the
+     *         grid's stencil width is below 2 (Weno of order 3, Centered of
+     *         order 4) or 3 (orders 5 and 6).
      */
     [[nodiscard]] static std::shared_ptr<const TriskQ> create(SpacePtr fluxes, const TriskQOptions& options = {});
     ~TriskQ() override;

@@ -775,6 +775,36 @@ def star_reduction(space: FormSpace, omega: Callable, scheme: HodgeScheme | Hodg
     return Form._from_impl(space, impl)
 
 
+def natural_load(space: FormSpace, region: BoundaryRegion, omega: Callable,
+                 scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL,
+                 kind: FieldKind = FieldKind.COMPONENTS, order: int = 4) -> Form:
+    r"""The boundary term :math:`\int_\Gamma W_i \wedge \omega` of a star's basis, for natural data in weak forms.
+
+    A weak or mixed form built from the mass matrices of ``scheme`` takes
+    :math:`\mathrm{tr}\star u` or :math:`\mathrm{tr}\star du` as this load, computed on each face of
+    ``region`` with the mass matrix of the :class:`BoundaryHodgeStar` of that face alone. Mirror of
+    :cpp:func:`declib::natural_load`.
+
+    Parameters
+    ----------
+    space : FormSpace
+        Domain space of :math:`j`-forms hosted on the primal complex, :math:`j \le n-1`.
+    region : declib.forms.BoundaryRegion
+        The faces: all of them, or one.
+    omega : callable
+        An :math:`(n-1-j)`-form: ``omega(*x)`` returns values at the point ``x``, as for
+        :meth:`~declib.forms.FormSpace.from_function`.
+    scheme : HodgeScheme or HodgeOptions, optional
+        The star, as :class:`BoundaryHodgeStar` takes it.
+    kind : FieldKind, optional
+        How ``omega`` is read; degree-1 forms in 2D must say.
+    order : int, default 4
+        Quadrature degree, raised to twice the order of the star.
+    """
+    impl = _core.natural_load(space._impl, region._impl, omega, kind.value, _hodge(scheme), order)
+    return Form._from_impl(space, impl)
+
+
 class TopologicalPairing:
     """Metric-free duality pairing between a space and its dual.
 
@@ -3252,7 +3282,11 @@ class QEdgeReconstruction(enum.Enum):
     """How :class:`TriskQ` gets the edge values of ``q``. Mirror of :cpp:enum:`declib::QEdgeReconstruction`."""
 
     CENTERED = "centered"
-    """The mean at the two ends of the twisted edge across ``e`` (the default)."""
+    """The mean at the two ends of the twisted edge across ``e`` (the default).
+
+    With ``centered_order`` 4 and 6 the weights are ``(-1, 7, 7, -1) / 12`` and ``(1, -8, 37, 37, -8, 1) / 60``
+    along the line through the ends; the order drops by two where the line leaves the domain.
+    """
     APVM = "apvm"
     """Anticipated potential vorticity, ``q_e - tau (u . grad q)_e`` with ``tau = c |e| / |u|``."""
     WENO = "weno"
@@ -3309,6 +3343,9 @@ class TriskQ(BilinearOperator):
         The epsilon of the WENO smoothness weights.
     weno_upwind : QWenoUpwind, default QWenoUpwind.SIGN
         The weights of the two one-sided WENO values.
+    centered_order : int, default 2
+        2, 4 or 6, the order of the centered edge values. Orders 4 and 6
+        need a topology stencil width of 2 and 3.
     open : list of declib.forms.BoundaryRegion, optional
         The open faces: ``Q`` is built on the :class:`TriskW` with these
         faces. With ``GridMapping.straight_on_primal`` the action reads the
@@ -3322,7 +3359,7 @@ class TriskQ(BilinearOperator):
                  weights: TriskWeights = TriskWeights.METRIC, velocity: Form | None = None,
                  star: LinearOperator | None = None, apvm_c: float = 0.5, weno_order: int = 5,
                  weno_epsilon: float = 1e-6, open: list[BoundaryRegion] | None = None,
-                 weno_upwind: QWenoUpwind = QWenoUpwind.SIGN):
+                 weno_upwind: QWenoUpwind = QWenoUpwind.SIGN, centered_order: int = 2):
         self.left = fluxes.manifold.space(0, Orientation.TWISTED)
         self.right = fluxes
         self.range = fluxes.manifold.space(1, Orientation.STRAIGHT)
@@ -3335,7 +3372,7 @@ class TriskQ(BilinearOperator):
         self._impl = _core.TriskQ(fluxes._impl, scheme.value, wall_rule.value, edge.value, weights.value,
                                   velocity._impl if velocity is not None else None,
                                   star._impl if star is not None else None, apvm_c, weno_order, weno_epsilon,
-                                  [r._impl for r in (open or [])], weno_upwind.value)
+                                  [r._impl for r in (open or [])], weno_upwind.value, centered_order)
 
     def edge_values(self, q: Form) -> Form:
         """The edge values of ``q``, one per edge, in the layout of the straight 1-forms."""
