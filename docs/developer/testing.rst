@@ -671,8 +671,8 @@ cores, so entries running side by side would share them.
    time step of the bound: each value stays in the range of the vertex and
    its neighbours to round-off, on pencils and blocks, both complexes, in
    1D to 3D, periodic and with walls and inflow data (whose edges count in
-   the time step; on the dual complex the normal velocity keeps its sign
-   next to the walls), and on perturbed and terrain-following grids, where
+   the time step), with velocities that turn between an outflow wall and the
+   first vertex inside, and on perturbed and terrain-following grids, where
    the unlimited schemes leave it. ``SmoothExtrema``: the range widened at
    resolved extrema only, nothing clipped there (and something with
    ``Monotone``). Covariance under scaling and shifts, :math:`d L_X f = L_X
@@ -1428,6 +1428,17 @@ cores, so entries running side by side would share them.
    walls; inflow data; smooth data get the operator of the scheme, unlimited; the graph
    written out with ``LimitedFlux``; the contract of the Jacobians, a Taylor test, the
    derivative in the vector field and its pairing adjoint, all inputs of the graph; refusals.
+``test_wall_flux.cpp``
+   Densities on dual cells cut by walls, in 1D-3D, uniform and irregular layouts, open and
+   closed walls: ``WallFlux`` closes the cells as the unlimited ``LieDerivative`` does;
+   ``RatioLimitedFlux`` without walls against the extrusion with a ``MixingRatio``, for every
+   rule of bounds and every neighbourhood; Euler steps with random fluxes that leave and enter keep the
+   ratios to a mass and to the moving volume in the range of the cell, its neighbours and the
+   exterior values, with the interval limiter and with the time step, as graphs and through
+   ``LieDerivative``; densities that jump, entering and leaving through walls in runs of SSP Runge-Kutta
+   steps; uniform ratios stay uniform; the contract of the Jacobians and Taylor tests
+   in the density with its exterior values, the vector field, the carrier and the time step; the
+   derivatives of the 0-forms whose traces on outflow walls are limited.
 ``test_graph_derivatives.cpp``
    Derivative graphs: the composed operators of ``tangent`` and ``adjoint``
    against ``apply_jacobian`` and ``apply_jacobian_transpose`` for every node
@@ -2353,7 +2364,8 @@ against known values, refusals, and an exception of the definition passed throug
 ``FaceValue`` and ``NeighbourExtremum`` from Python: a limited step within the
 values of its neighbours, face values, factors and limited fluxes as functions
 and as nodes of graphs, a tracer limited with its mass flux, the Lie derivative with a
-flux limiter, the derivative in the time step, refusals.
+flux limiter, the derivative in the time step, ``RatioLimitedFlux`` against the interior product with a
+carrier, cells cut by open walls (``WallFlux``) with both limiters, refusals.
 
 ``python/tests/test_post.py`` covers :mod:`declib.post`. It writes files
 with the compiled extension and reads them back with h5py in 1D–3D, on both

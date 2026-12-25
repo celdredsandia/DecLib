@@ -20,6 +20,7 @@ namespace {
 
 namespace mp = test::mapped;
 using St = ExtrusionStencil;
+using test::AxisLayout;
 
 std::shared_ptr<const ExtrusionScheme> scheme(Reconstruction r, FaceBound bound, St st = St::Pencil,
                                               int velocity_order = 4)
@@ -61,8 +62,7 @@ FormFunction constant(Real c)
 }
 
 // Fluxes of both signs, compressive and expansive, whose normal velocity keeps its sign between a wall and the
-// first vertex inside. (Where it turns there, a vertex on the dual complex may read the trace of an outflow wall as
-// its upwind value, which is extrapolated from inside.)
+// first vertex inside. (VelocityThatTurnsNextToAnOutflowWall has the others.)
 Form rough_flux(const Grid& g)
 {
     const int n = g.M->dimension();
@@ -262,6 +262,34 @@ TEST(ZeroFormBounds, EulerStagesKeepTheRangeOfTheNeighbours)
                     EXPECT_GT(violation(g, plain, X, f.copy(), 1, 0.99, 0.2), 1e-3) << g.name << " " << plain->name();
                 }
             }
+}
+
+TEST(ZeroFormBounds, VelocityThatTurnsNextToAnOutflowWall)
+{
+    // The velocity leaves through both walls of an axis and comes from a point between each wall and the first vertex
+    // inside: the edge that an outflow wall cuts is upwind there.
+    for (int n = 1; n <= 3; ++n)
+        for (AxisLayout layout : {AxisLayout::UniformPrimal, AxisLayout::UniformDual}) {
+            const PetscInt N = n == 1 ? 40 : n == 2 ? 16 : 10;
+            const Grid g = grid(std::to_string(n) + "D layout " + std::to_string(static_cast<int>(layout)),
+                                test::make_manifold(n, N, false, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 4, layout), true);
+            const Real at = 0.3 / Real(N);
+            const auto velocity = [n, at](std::span<const Real> x, Real* v) {
+                for (int a = 0; a < n; ++a) v[a] = std::sin(2 * test::pi * (x[a] - at) / (1 - 2 * at)) * (a == 0 ? 1 : 0.8);
+            };
+            const Form X = test::from_components(g.X, test::flux_of(velocity, n), {2}), f = rough(g, 0.2, 1.5);
+            const Form U = g.M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)})
+                               ->from_function([velocity](std::span<const Real> x, std::span<Scalar> v) { velocity(x, v.data()); });
+            EXPECT_LT(violation(g, scheme(Reconstruction::WENO3, FaceBound::Monotone), U, f.copy(), 1, 0.9, 0.2), 1e-13)
+                << g.name << " vector field";
+            for (Reconstruction r : {Reconstruction::WENO5, Reconstruction::Upwind})
+                for (FaceBound b : {FaceBound::Monotone, FaceBound::SmoothExtrema}) {
+                    const auto s = scheme(r, b, St::Pencil, r == Reconstruction::Upwind ? 2 : 4);
+                    EXPECT_LT(violation(g, s, X, f.copy(), 1, 0.9, 0.2), 1e-13) << g.name << " " << s->name();
+                }
+            EXPECT_GT(violation(g, scheme(Reconstruction::Upwind, FaceBound::None, St::Pencil, 2), X, f.copy(), 1, 0.9, 0.2), 1e-3)
+                << g.name;
+        }
 }
 
 TEST(ZeroFormBounds, MappedGridsKeepTheRange)

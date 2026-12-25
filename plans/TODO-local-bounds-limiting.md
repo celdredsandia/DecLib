@@ -731,7 +731,7 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
      one node, as for every scheme (`TODO.md`);
    - on the dual complex the bound has a gap where the normal velocity
      changes sign between an outflow wall and the first vertex inside
-     (`TODO.md`).
+     (closed in step 5).
 4. **`FluxLimiter`.** Pull request #214 already has the factors, the
    outflow, the upwind and WENO face values and the extrema over the face
    neighbours. Three pull requests extend it: (a) the limited flux as one
@@ -787,7 +787,29 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
    - derivatives in the vector field through the limiter, and in the time step,
      are those of a graph written with `LimitedFlux`.
 5. **Cut cells.** Mixing ratios, the volume carrier, `Monotone` and
-   `FluxLimiter` on forms hosted on the dual complex of a bounded grid.
+   `FluxLimiter` on forms hosted on the dual complex of a bounded grid. *Done in
+   pull request #235*, with these notes:
+   - the fluxes through the wall pieces of cut cells are no values of the flux
+     form, so they became densities of their own, one per bounded axis: `WallFlux`,
+     the closure of the extrusion as stencil statements, which with `d F` gives the
+     Lie derivative to round-off. Where walls meet on irregular layouts the closure
+     interpolates the velocity along the wall and `WallFlux` takes the face's own;
+   - the interval limiter is a graph too, `RatioLimitedFlux`: the flux of the carrier
+     times the clipped ratio of two given fluxes. Without walls and at velocity order 2 it equals
+     the extrusion with a `MixingRatio`. `LieDerivative` runs it on cut cells;
+     `InteriorProduct` alone still refuses a mixing ratio there, since the wall fluxes are not
+     in its result;
+   - `LimitedFlux` and `FluxLimiter::factors()` take the wall fluxes and return what is left of
+     them. The range of a cut cell covers the ratio of the exterior values that enter,
+     read with the exterior values of the stencil language;
+   - `Monotone` on a density with a carrier is `Positive`, as inside. For 0-forms the gap of step 3 is
+     closed on rectilinear grids: the trace on an outflow wall is limited where its edge is upwind.
+     On mapped grids it stays (`TODO.md`);
+   - on mapped grids the walls have to be closed: `WallFlux` is rectilinear (`TODO.md`);
+   - inflow data that jump next to a wall came out of their range: the outer part of a cut cell was the
+     integral over the whole cell less that over its inner part, and quadrature errors of the two do not
+     cancel at a jump. `Form::set_exterior_values()` now integrates the outer part itself;
+   - everything is differentiable in every input, exterior values included.
 6. **TRiSK.** `MassFluxRatioOptions::bound`, `TriskQOptions::bound`, the
    shallow water example with a thin layer.
 7. **Conclusions.** Defaults (neighbourhood, relaxation), "Choosing a

@@ -139,6 +139,8 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/statement_node.cpp
     src/operators/stencil.cpp
     src/operators/flux_limiter.cpp
+    src/operators/ratio_limiter.cpp
+    src/operators/wall_flux.cpp
     src/operators/pointwise.cpp
     src/operators/point_function.cpp
     src/operators/checks.cpp
