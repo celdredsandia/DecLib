@@ -3043,6 +3043,24 @@ def test_mgd_boundary_hodge_star():
         dl.BoundaryHodgeStar(M.boundary_space(0, dl.Orientation.STRAIGHT), dl.HodgeOptions.galerkin(order=8))
 
 
+def test_natural_load():
+    # Stokes' theorem: the load of omega = x dy, paired with 1 and with x, gives the
+    # area of the box and the integral of 2 x.
+    M = manifold(2, 8, boundary=dl.Boundary.GHOSTED)
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    omega = lambda x, y: [0.0, x]  # noqa: E731
+    one, x = V.from_function(lambda x, y: 1.0), V.from_function(lambda x, y: x)
+    everywhere = dl.BoundaryRegion.all()
+    for scheme in (dl.HodgeScheme.DIAGONAL, dl.HodgeOptions.mgd(4)):
+        load = dl.natural_load(V, everywhere, omega, scheme, dl.FieldKind.ONE_FORM)
+        assert np.vdot(load.vec.getArray(), one.vec.getArray()) == pytest.approx(1.0, rel=1e-12)
+        assert np.vdot(load.vec.getArray(), x.vec.getArray()) == pytest.approx(1.0, rel=1e-12)
+    high = dl.natural_load(V, dl.BoundaryRegion.face(0, dl.Side.HIGH), omega, kind=dl.FieldKind.ONE_FORM)
+    assert np.vdot(high.vec.getArray(), one.vec.getArray()) == pytest.approx(1.0, rel=1e-12)
+    with pytest.raises(TypeError):
+        dl.natural_load(M.space(0, dl.Orientation.TWISTED), everywhere, omega, kind=dl.FieldKind.ONE_FORM)
+
+
 def test_curved_boundary_hodge_star():
     A = np.array([[1.0, 0.3, -0.2], [0.1, 0.9, 0.25], [-0.15, 0.2, 1.1]])
     topo = dl.StagTopology((4, 4, 4), boundary=dl.Boundary.GHOSTED)

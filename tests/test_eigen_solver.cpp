@@ -386,3 +386,47 @@ TEST(EigenSolver, TargetInsideTheSpectrum)
     S.solve();
     check_pairs(S, {mu[4], mu[5], target - mu[3] < mu[6] - target ? mu[3] : mu[6]});
 }
+
+TEST(EigenSolver, SymmetryCheckIgnoresRoundOffEntries)
+{
+    SKIP_WITHOUT_SLEPC();
+    // The mass matrix of 1-forms with the order-6 collocation star and the Split
+    // stencil stores entries at round-off size on one side of the diagonal only,
+    // on the uniform-dual layout with walls. It is symmetric.
+    const auto M = test::make_manifold(2, 24, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 5,
+                                       stag::AxisLayout::UniformDual);
+    HodgeOptions h(HodgeScheme::Collocation);
+    h.order = 6;
+    h.metric_stencil = MetricStencil::Split;
+    const auto V = M->space(1, Orientation::Straight);
+    const auto s = std::dynamic_pointer_cast<const HodgeStar>(HodgeStar::create(V, h));
+    Vec signs = TopologicalPairing::signs(*V);
+    Form d = V->zeros();
+    VecCopy(signs, d.global_vec());
+    VecDestroy(&signs);
+    const OpPtr mass = diagonal(std::move(d)) * layout_identity(s->mass()->range(), V) * s->mass();
+    const EigenSolverOptions o{.count = 1, .target = 0};
+    EigenSolver S(PETSC_COMM_WORLD, o);
+    EXPECT_NO_THROW({
+        S.set_problem(EigenProblem::create(mass));
+        S.solve();
+    });
+
+    // A real asymmetry is still refused: one row of a symmetric matrix scaled by 1 + 1e-6.
+    const auto V0 = M->space(0, Orientation::Straight);
+    const OpPtr D = ExteriorDerivative::create(V0);
+    Form w = V0->zeros();
+    w.fill(1);
+    VecSetValue(w.global_vec(), 0, 1 + 1e-6, INSERT_VALUES);
+    VecAssemblyBegin(w.global_vec());
+    VecAssemblyEnd(w.global_vec());
+    const OpPtr K = transpose(D) * D;
+    EigenSolver T(PETSC_COMM_WORLD, o);
+    const auto scaled = EigenProblem::create(diagonal(std::move(w)) * K);
+    EXPECT_THROW(
+        {
+            T.set_problem(scaled);
+            T.solve();
+        },
+        TypeError);
+}
