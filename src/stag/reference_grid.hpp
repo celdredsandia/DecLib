@@ -369,7 +369,8 @@ void de_rham_exterior_on_grid(const Topology<Dim>& topo, const std::array<AxisGr
     const auto slots = detail::slots_of(dm, Dim);
     PetscScalar* a;
     DECLIB_PETSC(VecGetArray(ext, &a));
-    std::vector<Scalar> full(static_cast<std::size_t>(r)), inner(static_cast<std::size_t>(r));
+    const int pieces = Dim == 1 ? 3 : Dim == 2 ? 9 : 27;
+    std::vector<Scalar> full(static_cast<std::size_t>(r)), part(static_cast<std::size_t>(r));
     for (const auto& s : space->strata()) {
         const int si = detail::stratum_index(s.axes, Dim);
         const unsigned cell_axes = host == Complex::Primal ? s.axes : complement(s.axes, Dim);
@@ -415,12 +416,27 @@ void de_rham_exterior_on_grid(const Topology<Dim>& topo, const std::array<AxisGr
                             if (extends ? ihi[ax] <= ilo[ax] : (lo[ax] < x0 - tol || lo[ax] > x1 + tol)) inside = false;
                         }
                     }
-                    integ(omega, cell_axes, host, b, r, nbasis, lo, hi, qx, qw, full.data());
-                    // Dual cells: only the part outside the domain. Primal cells
-                    // are either outside or in a boundary plane: the whole cell.
-                    if (host == Complex::Dual && cut && inside) {
-                        integ(omega, cell_axes, host, b, r, nbasis, ilo, ihi, qx, qw, inner.data());
-                        for (int c = 0; c < r; ++c) full[c] -= inner[c];
+                    // Dual cells: only the part outside the domain. Primal cells are either outside or in a boundary
+                    // plane: the whole cell.
+                    if (host != Complex::Dual || !cut || !inside) {
+                        integ(omega, cell_axes, host, b, r, nbasis, lo, hi, qx, qw, full.data());
+                    } else {
+                        // The boxes that the walls cut the cell into, but the one inside: each by itself, not the whole
+                        // cell less that one, so the densities stay in the range of a form that jumps next to a wall.
+                        std::fill(full.begin(), full.end(), Scalar(0));
+                        for (int piece = 1; piece < pieces; ++piece) {
+                            double plo[3], phi[3];
+                            bool empty = false;
+                            for (int ax = 0, q = piece; ax < Dim; ++ax, q /= 3) {
+                                const int side = q % 3; // inside, below, above
+                                plo[ax] = side == 0 ? ilo[ax] : side == 1 ? lo[ax] : ihi[ax];
+                                phi[ax] = side == 0 ? ihi[ax] : side == 1 ? ilo[ax] : hi[ax];
+                                empty = empty || (side != 0 && !(phi[ax] > plo[ax]));
+                            }
+                            if (empty) continue;
+                            integ(omega, cell_axes, host, b, r, nbasis, plo, phi, qx, qw, part.data());
+                            for (int c = 0; c < r; ++c) full[c] += part[c];
+                        }
                     }
                     for (int c = 0; c < r; ++c) a[layout.index(i, j, k, slots.s[si][c])] = full[c];
                 }

@@ -25,6 +25,7 @@ class MatrixStencil;
 /// @endcond
 
 class LimitedFlux;
+class WallFlux;
 
 /**
  * @brief Material coefficients per form degree, for the weighted operators.
@@ -406,7 +407,8 @@ struct LieOptions {
      *        face by face, with the limited ratio \f$\hat\sigma\f$ of
      *        \f$\alpha / \rho\f$. With MixingRatio::volume() the carrier is the volume
      *        form: local bounds of the density itself (not with a reference).
-     *        Twisted scalar \f$n\f$-forms only; not with a density.
+     *        Twisted scalar \f$n\f$-forms only; not with a density. In cells cut by
+     *        walls the ratio is that of their contents, and \f$X\f$ must be a flux.
      */
     MixingRatio mixing_ratio;
     /**
@@ -428,8 +430,8 @@ struct LieOptions {
      * @brief Limit the scheme's flux inside a time step, or null:
      *        \f$L_X \alpha = d\,\bigl(F^L + \theta \odot (F^H - F^L)\bigr)\f$ with \f$F^H = i_X \alpha\f$ of the
      *        scheme, \f$F^L\f$ the upwind flux of the physical densities and \f$\theta\f$ the factors of this
-     *        LimitedFlux, whose options are the bounds. Needs time_step. Twisted scalar \f$n\f$-forms without
-     *        cut cells and a flux \f$X\f$; not with a mixing ratio or a reference state.
+     *        LimitedFlux, whose options are the bounds. Needs time_step. Twisted scalar \f$n\f$-forms
+     *        and a flux \f$X\f$; not with a mixing ratio or a reference state.
      */
     std::shared_ptr<const LimitedFlux> flux_limiter;
     /// @brief The size \f$\Delta t\f$ of the Euler step for flux_limiter: a number of LimitedFlux::steps(), held by reference.
@@ -581,7 +583,14 @@ struct LieOptions {
  * method made of such steps, keeps the bounds of the LimitedFlux up to the full upwind Courant number, for
  * any scheme. jacobian() then holds the factors fixed, piecewise_jacobian() differentiates through them,
  * and vector_field_jacobian() is the blend of those of the two fluxes. The upwind flux reads
- * inflow data; the bounds do not.
+ * inflow data; the bounds do not where the forms are on primal cells.
+ *
+ * **Bounds in cells cut by walls.** On the dual complex of a grid with walls LieOptions::mixing_ratio and
+ * LieOptions::flux_limiter also limit the fluxes that inflow data send through the walls (WallFlux): with
+ * RatioLimitedFlux for the ratios, whose bounds are those of the extrusion, and with LimitedFlux inside a time step.
+ * The value of a cut cell is its content over the volume, or the carrier, inside the domain, and its range covers the
+ * exterior values beside a wall that lets something in. A carrier needs exterior values where the form has them.
+ * Without inflow data the walls are closed; mapped grids have closed walls only.
  *
  * Holds @p X by reference: later changes of @p X are seen by apply() and by
  * Jacobians.
@@ -745,6 +754,11 @@ private:
     void check(const Form& alpha) const;
     // The limited flux of the scheme's flux of @p alpha along @p x, with LieOptions::flux_limiter.
     [[nodiscard]] Expr limited_flux(const Expr& x, const Expr& alpha, const Expr& high) const;
+    // Ratio bounds or a flux limiter on n-forms whose cells are cut by walls: the divergence of the limited fluxes
+    // through the faces and the walls (WallFlux), and the forms it needs.
+    [[nodiscard]] bool limits_cut_cells() const;
+    void prepare_cut_cells();
+    [[nodiscard]] Expr limited_divergence(const Expr& x, const Expr& alpha, bool picard) const;
     void refresh_velocity() const;
     void refresh_reference() const;
     [[nodiscard]] Linearization kind() const noexcept;
@@ -762,6 +776,9 @@ private:
     bool needs_derivative_ = false; // k < n: the i_X d term
     std::shared_ptr<Form> dref_;    // d alpha_ref, with a reference state and k < n
     mutable PetscObjectState dref_seen_ = -1;
+    std::shared_ptr<const WallFlux> walls_;                // cut cells that inflow data may open
+    std::shared_ptr<const Form> inverse_volume_;           // 1 / |c|, with limits on cut cells
+    std::shared_ptr<const Form> to_reference_;             // reference over physical volumes, on mapped grids
 };
 
 } // namespace declib

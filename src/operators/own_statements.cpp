@@ -1,0 +1,239 @@
+#include "operators/own_statements.hpp"
+
+#include <optional>
+#include <string>
+#include <utility>
+
+#include "declib/core/error.hpp"
+#include "declib/operators/bilinear_operator.hpp"
+#include "declib/operators/composed.hpp"
+#include "declib/operators/linear_operator.hpp"
+#include "ir/assemble.hpp"
+#include "ir/compile.hpp"
+#include "ir/evaluate.hpp"
+#include "ir/lower.hpp"
+#include "operators/composed_impl.hpp"
+
+namespace declib::detail {
+
+namespace {
+
+ir::Program program_of(const LinearOperator& op, bool transpose)
+{
+    std::optional<ir::Program> p = ir::lower_operator(op, transpose);
+    if (!p)
+        throw Error(op.name() + ": " + (transpose ? "its transpose" : "it") +
+                    " has no statements in the stencil representation");
+    return std::move(*p);
+}
+
+ir::Program program_of(const std::shared_ptr<const ExprNode>& n, OwnStatements::Part part, int s, Linearization rule)
+{
+    using Part = OwnStatements::Part;
+    std::optional<ir::Program> p =
+        ir::lower_call(part == Part::Value ? *n : *derivative_node(n, s, rule, part == Part::Adjoint, true));
+    if (!p)
+        throw Error(n->name + ": " +
+                    (part == Part::Value ? std::string("it")
+                                         : std::string(part == Part::Tangent ? "the derivative" : "the adjoint") +
+                                               " in argument " + std::to_string(s)) +
+                    " has no statements in the stencil representation");
+    return std::move(*p);
+}
+
+std::shared_ptr<const ExprNode> argument(const SpacePtr& V, const std::string& name)
+{
+    ExprNode a;
+    a.kind = NodeKind::Argument;
+    a.space = V;
+    a.name = name;
+    return std::make_shared<const ExprNode>(std::move(a));
+}
+
+// x with zero forms in place of the null ones (arguments that nothing reads).
+std::vector<const Form*> filled(const ir::Program& p, const std::vector<const Form*>& x,
+                                std::vector<std::unique_ptr<Form>>& zeros)
+{
+    std::vector<const Form*> r = x;
+    for (const ir::Field& f : p.fields()) {
+        if (f.role != ir::Role::Argument || r.at(static_cast<std::size_t>(f.argument))) continue;
+        zeros.push_back(std::make_unique<Form>(f.space->zeros()));
+        r[static_cast<std::size_t>(f.argument)] = zeros.back().get();
+    }
+    return r;
+}
+
+} // namespace
+
+struct OwnStatements::Run {
+    std::shared_ptr<const ir::CompiledProgram> kernels; // null: the host evaluator runs `host`
+    std::optional<ir::Program> host;
+};
+
+OwnStatements::OwnStatements() = default;
+OwnStatements::~OwnStatements() = default;
+
+void OwnStatements::run(const Key& k, const MakeProgram& program, const std::vector<const Form*>& x, Form& y)
+{
+    std::unique_ptr<Run>& r = runs_[k];
+    if (!r) {
+        auto run = std::make_unique<Run>();
+        auto cp = ir::compile(program(), PetscObjectComm(reinterpret_cast<PetscObject>(y.space().dm())));
+        if (cp->grouped())
+            run->kernels = std::move(cp);
+        else
+            run->host.emplace(program());
+        r = std::move(run);
+    }
+    if (r->kernels) {
+        // By node: the arguments, the operator.
+        std::vector<Form*> own(x.size() + 1, nullptr);
+        own.back() = &y;
+        r->kernels->run_group(0, x, own);
+        return;
+    }
+    std::vector<std::unique_ptr<Form>> zeros;
+    ir::evaluate(*r->host, filled(*r->host, x, zeros), {&y});
+}
+
+void OwnStatements::run(const LinearOperator& op, bool transpose, const Form& x, Form& y)
+{
+    run({transpose ? Part::Adjoint : Part::Value, 0, Linearization::Exact}, [&] { return program_of(op, transpose); },
+        {&x}, y);
+}
+
+void OwnStatements::run(const MakeNode& node, Part part, int s, Linearization rule,
+                        const std::vector<const Form*>& x, Form& y)
+{
+    if (part == Part::Value) {
+        s = 0;
+        rule = Linearization::Exact;
+    }
+    run({part, s, rule}, [&] { return program_of(node(), part, s, rule); }, x, y);
+}
+
+bool OwnStatements::compiled(Part part, int s, Linearization rule) const
+{
+    const auto it = runs_.find({part, s, rule});
+    return it != runs_.end() && it->second && it->second->kernels;
+}
+
+Mat OwnStatements::assemble(const LinearOperator& op, MatType type)
+{
+    auto& matrix = matrices_[{Part::Value, 0, Linearization::Exact}];
+    if (!matrix) {
+        std::string why;
+        matrix = ir::GeneratedJacobian::build(program_of(op, false), 0, why, false);
+        if (!matrix) throw Error(op.name() + ": its statements give no matrix: " + why);
+    }
+    const Form x = op.domain()->zeros(); // read by no entry: A is linear
+    return matrix->assemble({&x}, type, false);
+}
+
+Mat OwnStatements::assemble(const MakeNode& node, int s, Linearization rule, const std::vector<const Form*>& x,
+                            MatType type)
+{
+    auto& matrix = matrices_[{Part::Tangent, s, rule}];
+    const auto n = matrix ? nullptr : node();
+    if (!matrix) {
+        std::string why;
+        // The matrix of a node's statements, differentiated in argument s;
+        // the host evaluator where the fill kernel cannot be built.
+        matrix = ir::GeneratedJacobian::build(program_of(n, Part::Value, s, rule), s, why, true);
+        if (!matrix) matrix = ir::GeneratedJacobian::build(program_of(n, Part::Value, s, rule), s, why, false);
+        if (!matrix) throw Error(n->name + ": its statements give no matrix: " + why);
+    }
+    std::vector<const Form*> at = x;
+    std::unique_ptr<Form> zero;
+    for (std::size_t q = 0; q < at.size(); ++q)
+        if (!at[q]) {
+            zero = std::make_unique<Form>(node()->inputs[q]->space->zeros());
+            at[q] = zero.get();
+        }
+    return matrix->assemble(at, type, false);
+}
+
+namespace {
+
+class FixedArgument final : public LinearOperator {
+public:
+    FixedArgument(BilinearPtr B, int s, const Form& fixed, std::string name, std::function<bool(const Form&)> writes)
+        : B_(std::move(B)), s_(s), fixed_(&fixed), name_(std::move(name)), writes_(std::move(writes))
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return s_ == 0 ? B_->right() : B_->left(); }
+    const SpacePtr& range() const noexcept override { return B_->range(); }
+    void apply(const Form& x, Form& y) const override
+    {
+        if (s_ == 0)
+            B_->apply(*fixed_, x, y);
+        else
+            B_->apply(x, *fixed_, y);
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        check_args(x, y);
+        B_->apply_statements_transpose(1 - s_, left(), right(), y, x, !writes_ || writes_(*fixed_));
+    }
+    Mat assemble(MatType type) const override { return B_->assemble_statements(1 - s_, left(), right(), type); }
+    bool reads_boundary_data() const noexcept override { return B_->reads_data(1 - s_); }
+    bool writes_boundary_data() const noexcept override { return B_->writes_data(); }
+    bool has_data_transpose() const noexcept override { return true; }
+    std::string name() const override { return name_; }
+
+protected:
+    PetscObjectState cache_key() const override { return fixed_->state(); }
+
+private:
+    const Form* left() const noexcept { return s_ == 0 ? fixed_ : nullptr; }
+    const Form* right() const noexcept { return s_ == 0 ? nullptr : fixed_; }
+
+    BilinearPtr B_;
+    int s_;
+    const Form* fixed_;
+    std::string name_;
+    std::function<bool(const Form&)> writes_;
+};
+
+} // namespace
+
+OpPtr with_fixed_argument(BilinearPtr B, int s, const Form& fixed, std::string name,
+                          std::function<bool(const Form&)> writes)
+{
+    return std::make_shared<const FixedArgument>(std::move(B), s, fixed, std::move(name), std::move(writes));
+}
+
+std::shared_ptr<const ExprNode> own_node(const BilinearOperator& op)
+{
+    ExprNode n;
+    n.kind = NodeKind::Bilinear;
+    n.bilinear = BilinearPtr(BilinearPtr(), &op);
+    n.space = op.range();
+    n.inputs = {argument(op.left(), "a"), argument(op.right(), "b")};
+    n.name = op.name();
+    return std::make_shared<const ExprNode>(std::move(n));
+}
+
+std::shared_ptr<const ExprNode> own_node(const NonlinearOperator& op)
+{
+    ExprNode n;
+    n.kind = NodeKind::Nonlinear;
+    n.nonlinear = NonlinearPtr(NonlinearPtr(), &op);
+    n.space = op.range();
+    n.inputs = {argument(op.domain(), "x")};
+    n.name = op.name();
+    return std::make_shared<const ExprNode>(std::move(n));
+}
+
+std::shared_ptr<const ExprNode> own_node(const NaryOperator& op)
+{
+    ExprNode n;
+    n.kind = NodeKind::Nary;
+    n.nary = NaryPtr(NaryPtr(), &op);
+    n.space = op.range();
+    for (int s = 0; s < op.num_inputs(); ++s) n.inputs.push_back(argument(op.input(s), "x" + std::to_string(s)));
+    n.name = op.name();
+    return std::make_shared<const ExprNode>(std::move(n));
+}
+
+} // namespace declib::detail

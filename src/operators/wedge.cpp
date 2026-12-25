@@ -4,6 +4,7 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "stag/cup.hpp"
 #include "detail/spaces.hpp"
+#include "operators/own_statements.hpp"
 
 namespace declib {
 
@@ -30,40 +31,6 @@ std::vector<detail::FiberTerm> fiber_terms(FiberProduct::Kind kind, int ra, int 
     }
     return t;
 }
-
-// b -> a ^ b or a -> a ^ b, assembled from the stencil.
-class FixedWedge final : public LinearOperator {
-public:
-    FixedWedge(std::shared_ptr<const Wedge> w, std::shared_ptr<const detail::CupKernel> kernel, const Form& fixed,
-               bool left)
-        : w_(std::move(w)), kernel_(std::move(kernel)), fixed_(&fixed), left_(left)
-    {
-    }
-    const SpacePtr& domain() const noexcept override { return left_ ? w_->right() : w_->left(); }
-    const SpacePtr& range() const noexcept override { return w_->range(); }
-    void apply(const Form& x, Form& y) const override
-    {
-        if (left_)
-            kernel_->apply(*fixed_, x, y);
-        else
-            kernel_->apply(x, *fixed_, y);
-    }
-    void apply_transpose(const Form& y, Form& x) const override { kernel_->apply_transpose(*fixed_, left_, y, x); }
-    Mat assemble(MatType type) const override { return kernel_->assemble(*fixed_, left_, type); }
-    bool reads_boundary_data() const noexcept override { return w_->reads_data(left_ ? 1 : 0); }
-    bool writes_boundary_data() const noexcept override { return w_->writes_data(); }
-    bool has_data_transpose() const noexcept override { return true; }
-    std::string name() const override { return left_ ? "(a ^ .)" : "(. ^ b)"; }
-
-protected:
-    PetscObjectState cache_key() const override { return fixed_->state(); }
-
-private:
-    std::shared_ptr<const Wedge> w_;
-    std::shared_ptr<const detail::CupKernel> kernel_;
-    const Form* fixed_;
-    bool left_;
-};
 
 void require(const Form& f, const SpacePtr& s, const std::string& who, const char* what)
 {
@@ -162,14 +129,14 @@ Wedge::Wedge(SpacePtr left, SpacePtr right, std::shared_ptr<const WedgeScheme> s
     const auto terms = fiber_terms(fiber_.kind(), a.bundle.rank(), b.bundle.rank());
     const bool trace = scheme_->boundary_values() == BoundaryValues::Trace;
     if (const auto* cup = dynamic_cast<const CupProduct*>(scheme_.get()))
-        kernel_ = std::make_shared<const detail::CupKernel>(detail::make_cup_kernel(
+        stencil_ = std::make_shared<const detail::CupStencil>(detail::make_cup(
             *left_, *right_, *range_, cup->variant() == CupProduct::Variant::Symmetrized, terms, trace));
     else if (const auto* adj = dynamic_cast<const AdjointCup*>(scheme_.get()))
-        kernel_ = std::make_shared<const detail::CupKernel>(detail::make_adjoint_cup_kernel(
+        stencil_ = std::make_shared<const detail::CupStencil>(detail::make_adjoint_cup(
             *left_, *right_, *range_, adj->variant() == CupProduct::Variant::Symmetrized, terms, trace));
     else if (dynamic_cast<const WhitneyCup*>(scheme_.get()))
-        kernel_ = std::make_shared<const detail::CupKernel>(
-            detail::make_whitney_cup_kernel(*left_, *right_, *range_, terms, trace));
+        stencil_ = std::make_shared<const detail::CupStencil>(
+            detail::make_whitney_cup(*left_, *right_, *range_, terms, trace));
     else
         throw TypeError("Wedge: unknown scheme " + scheme_->name());
 }
@@ -191,29 +158,29 @@ void Wedge::apply(const Form& a, const Form& b, Form& c) const
     require(a, left_, name(), "first argument");
     require(b, right_, name(), "second argument");
     require(c, range_, name(), "output");
-    kernel_->apply(a, b, c);
+    apply_statements(a, b, c);
 }
 
 OpPtr Wedge::fix_left(const Form& a) const
 {
     require(a, left_, name(), "fixed argument");
-    return std::make_shared<const FixedWedge>(std::static_pointer_cast<const Wedge>(shared_from_this()), kernel_, a,
-                                              true);
+    return detail::with_fixed_argument(shared_from_this(), 0, a, "(a ^ .)",
+                                       [S = stencil_](const Form& f) { return S->writes_boundary(f, true); });
 }
 
 OpPtr Wedge::fix_right(const Form& b) const
 {
     require(b, right_, name(), "fixed argument");
-    return std::make_shared<const FixedWedge>(std::static_pointer_cast<const Wedge>(shared_from_this()), kernel_, b,
-                                              false);
+    return detail::with_fixed_argument(shared_from_this(), 1, b, "(. ^ b)",
+                                       [S = stencil_](const Form& f) { return S->writes_boundary(f, false); });
 }
 
 std::string Wedge::name() const { return "Wedge(" + scheme_->name() + ")"; }
 
-bool Wedge::reads_data(int s) const noexcept { return kernel_->reads_outside(s == 0); }
+bool Wedge::reads_data(int s) const noexcept { return stencil_->reads_outside(s == 0); }
 
-bool Wedge::writes_data() const noexcept { return kernel_->writes_boundary(); }
+bool Wedge::writes_data() const noexcept { return stencil_->writes_boundary(); }
 
-bool Wedge::lower(ir::NodeBuilder& b) const { return kernel_->lower(b); }
+bool Wedge::lower(ir::NodeBuilder& b) const { return stencil_->lower(b); }
 
 } // namespace declib

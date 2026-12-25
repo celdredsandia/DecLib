@@ -609,6 +609,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         int gf;
         unsigned stratum;
         Offset m;
+        bool beyond; // of a forward statement outside the domain
     };
     std::vector<OutsideTerm> outside_terms;
     for (const auto& st : forward) {
@@ -649,13 +650,17 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                     local_terms.push_back(LocalTerm{st.stratum, st.component, which++, g->second,
                                                     {a.stratum, a.component}, m});
             if (out_st) {
-                // The data part written from the data part, pointwise (adjoint_fits()): every cell outside the
-                // domain that the forward statement writes.
-                if (m != Offset{0, 0, 0} || a.exterior || !outside)
-                    throw Error("ir::adjoint_statements: a statement outside the domain that is not a pointwise "
-                                "map of the data (adjoint_fits())");
-                Ref& ao = sum_out.try_emplace({a.stratum, a.component}, -1).first->second;
-                ao = ao < 0 ? raw : p.add(ao, raw);
+                // The cells outside the domain that the forward statement writes: read by the covector's own
+                // cells beside the walls, and by its data part.
+                if (a.exterior)
+                    throw Error("ir::adjoint_statements: exterior values read outside the domain (adjoint_fits())");
+                if (!always_inside(p.dimension(), st.stratum, a.stratum, m)) {
+                    const Ref term = p.guard(raw, gf, st.stratum, m, guard_outside);
+                    Ref& acc = sum.try_emplace({a.stratum, a.component}, -1).first->second;
+                    acc = acc < 0 ? term : p.add(acc, term);
+                }
+                if (outside)
+                    outside_terms.push_back(OutsideTerm{{a.stratum, a.component}, raw, gf, st.stratum, m, true});
                 continue;
             }
             if (a.exterior && !ext_st) {
@@ -680,7 +685,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                 term = p.guard(raw, gf, st.stratum, m);
             Ref& acc = sum.try_emplace({a.stratum, a.component}, -1).first->second;
             acc = acc < 0 ? term : p.add(acc, term);
-            if (outside && !ext_st) outside_terms.push_back(OutsideTerm{{a.stratum, a.component}, raw, gf, st.stratum, m});
+            if (outside && !ext_st) outside_terms.push_back(OutsideTerm{{a.stratum, a.component}, raw, gf, st.stratum, m, false});
         }
     }
     // The data part. Outside the domain no point p + m is known to be written, so every term is guarded. A
@@ -688,15 +693,18 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
     // layers when m runs along one axis only (beyond a wall along that axis p + m is in the domain only if the
     // other coordinates of p are), not in general when it runs along two (the wall columns of a tensor-product
     // basis): then the terms are gathered over the forward points this rank owns and the copies of each cell
-    // are summed over the ranks afterwards (DataWrite::fold, stag::detail::fold_outside()).
+    // are summed over the ranks afterwards (DataWrite::fold, stag::detail::fold_outside()). So are the terms of
+    // forward points outside the domain, unless they are the cell itself.
     bool fold = false;
     for (const auto& t : outside_terms) {
         int along = 0;
         for (int ax = 0; ax < 3; ++ax) along += t.m[static_cast<std::size_t>(ax)] != 0 ? 1 : 0;
-        fold = fold || along > 1;
+        fold = fold || along > (t.beyond ? 0 : 1);
     }
     for (const auto& t : outside_terms) {
-        const Ref g = p.guard(t.raw, t.gf, t.stratum, t.m, fold ? 7u | guard_owned : 7u);
+        const unsigned owned = fold ? guard_owned : 0u;
+        const bool itself = t.beyond && !fold && t.stratum == t.key.first;
+        const Ref g = itself ? t.raw : p.guard(t.raw, t.gf, t.stratum, t.m, (t.beyond ? guard_outside : 7u) | owned);
         Ref& ao = sum_out.try_emplace(t.key, -1).first->second;
         ao = ao < 0 ? g : p.add(ao, g);
     }
@@ -804,7 +812,7 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
         cot, locals, folded);
 }
 
-bool adjoint_fits(const Program& p, const std::vector<Statement>& forward, int wrt)
+bool adjoint_fits(const Program& p, const std::vector<Statement>& forward, int wrt, bool beside)
 {
     for (const auto& st : forward) {
         const bool out_st = st.region.kind == Region::Kind::Outside;
@@ -815,7 +823,7 @@ bool adjoint_fits(const Program& p, const std::vector<Statement>& forward, int w
             const Node& n = p.node(x);
             if (n.op == Op::Read) {
                 const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
-                if (a.field == wrt && out_st && a.offset != Offset{0, 0, 0}) ok = false;
+                if (a.field == wrt && out_st && !beside && a.offset != Offset{0, 0, 0}) ok = false;
                 if (a.field == wrt && a.exterior && a.offset != Offset{0, 0, 0} &&
                     st.region.kind == Region::Kind::Exterior)
                     ok = false;

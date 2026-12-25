@@ -785,6 +785,7 @@ public:
     [[nodiscard]] std::string name() const override;
     /// @cond INTERNAL
     [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
+    [[nodiscard]] bool lower_transpose(ir::NodeBuilder& b) const override;
     [[nodiscard]] std::shared_ptr<const ComposedOperator> kernel_chain(bool transpose) const override;
     /// @endcond
 

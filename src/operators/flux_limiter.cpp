@@ -17,6 +17,7 @@
 #include "declib/operators/pointwise.hpp"
 #include "declib/stag/orientation.hpp"
 #include "detail/petsc.hpp"
+#include "operators/limiter_cells.hpp"
 #include "stag/trisk_weno.hpp"
 
 namespace declib {
@@ -24,47 +25,9 @@ namespace declib {
 namespace {
 
 namespace sm = stencil_math;
-
-// Where the cells and faces of the twisted n-forms sit in the grid's strata. A face crosses one axis b; the cells
-// beside it are at positions 0 (low side of b) and 1 (high side), counted on along b in both directions.
-struct Cells {
-    int n = 0;
-    unsigned full = 0;
-    bool primal = true;
-
-    Cells(const SpacePtr& density, const std::string& who)
-    {
-        if (!density) throw TypeError(who + ": needs a space of densities");
-        const DiscreteManifold& M = density->manifold();
-        n = M.dimension();
-        if (density->type() != FormType{n, Orientation::Twisted, Bundle::scalar()})
-            throw TypeError(who + ": needs scalar twisted " + std::to_string(n) + "-forms (densities), got " +
-                            to_string(density->type()) + "s");
-        if (M.topology().backend() != Backend::Stag) throw TypeError(who + ": needs a structured grid");
-        full = (1u << n) - 1u;
-        primal = density->cells().complex == Complex::Primal;
-    }
-    [[nodiscard]] unsigned cell() const { return primal ? full : 0u; }
-    [[nodiscard]] unsigned face(int b) const { return primal ? full ^ (1u << b) : 1u << b; }
-    // The incidence of a face across b with the cell on its low side (the cell's high face).
-    [[nodiscard]] Scalar sign(int b) const { return stag::boundary_sign(full, b); }
-    static std::array<int, 3> along(int b, int k)
-    {
-        std::array<int, 3> o{0, 0, 0};
-        o[static_cast<std::size_t>(b)] = k;
-        return o;
-    }
-    // From a face to the cell at position p, and from a cell to its face on side p (0 low, 1 high).
-    [[nodiscard]] std::array<int, 3> cell_at(int b, int p) const { return along(b, primal ? p - 1 : p); }
-    [[nodiscard]] std::array<int, 3> face_at(int b, int p) const { return along(b, primal ? p : p - 1); }
-};
-
-std::shared_ptr<Form> ones(const SpacePtr& V)
-{
-    auto f = std::make_shared<Form>(V->zeros());
-    f->fill(1);
-    return f;
-}
+using detail::Cells;
+using detail::fluxes_of;
+using detail::ones;
 
 // 1 on the cells whose faces all exist, 0 on those a wall cuts (the dual cells around wall vertices).
 std::shared_ptr<Form> whole_cells(const Cells& c, const SpacePtr& density, const SpacePtr& flux)
@@ -78,12 +41,6 @@ std::shared_ptr<Form> whole_cells(const Cells& c, const SpacePtr& density, const
     auto out = std::make_shared<Form>(density->zeros());
     op->apply({ones(flux).get()}, *out);
     return out;
-}
-
-SpacePtr fluxes_of(const SpacePtr& density)
-{
-    const DiscreteManifold& M = density->manifold();
-    return M.space(M.dimension() - 1, Orientation::Twisted);
 }
 
 void require(const FormSpace& of, const SpacePtr& V, const char* what)
@@ -193,19 +150,23 @@ FluxLimiter::FluxLimiter(SpacePtr density) : density_(std::move(density))
     };
     outflow_ = StencilOperator::create({flux_}, density_, [c, passing](Stencil& s) { s.assign(c.cell(), passing(s, 0, 1)); },
                                        "outflow");
-    // R = min(1, room / P), 1 where nothing passes; with `source` the fourth input counts into P.
-    const auto ratio = [c, passing](Scalar sign, bool source) {
-        return [c, passing, sign, source](Stencil& s) {
+    // R = min(1, room / P), 1 where nothing passes; `open` with a flux through the walls of the cell, or a source in it, too.
+    const auto ratio = [c, passing](Scalar sign, bool open) {
+        return [c, passing, sign, open](Stencil& s) {
             const StencilValue room = sm::max(sign * (s.read(0, c.cell()) - s.read(1, c.cell())), s.constant(0));
             StencilValue P = passing(s, 2, sign);
-            if (source) P += sm::max(s.read(3, c.cell()), s.constant(0));
+            if (open) P += sm::max(sign * s.read(3, c.cell()), s.constant(0));
             s.assign(c.cell(), sm::select(room - P, s.constant(1), room / P));
         };
     };
     loss_ = StencilOperator::create({density_, density_, flux_}, density_, ratio(1, false), "limiter-losses");
     gain_ = StencilOperator::create({density_, density_, flux_}, density_, ratio(-1, false), "limiter-gains");
-    shared_loss_ = StencilOperator::create({density_, density_, flux_, density_}, density_, ratio(1, true), "limiter-shared-losses");
-    shared_gain_ = StencilOperator::create({density_, density_, flux_, density_}, density_, ratio(-1, true), "limiter-shared-gains");
+    open_loss_ = StencilOperator::create({density_, density_, flux_, density_}, density_, ratio(1, true), "limiter-losses");
+    open_gain_ = StencilOperator::create({density_, density_, flux_, density_}, density_, ratio(-1, true), "limiter-gains");
+    // (A through the walls, R^-, R^+) -> theta there: the one cell that a wall has.
+    wall_theta_ = StencilOperator::create({density_, density_, density_}, density_, [c](Stencil& s) {
+        s.assign(c.cell(), sm::select(s.read(0, c.cell()), s.read(1, c.cell()), s.read(2, c.cell())));
+    }, "wall-limiter-factors");
     // (A, R^-, R^+, cap) -> theta; beyond a wall there is no cell to protect.
     theta_ = StencilOperator::create(
         {flux_, density_, density_, flux_}, flux_,
@@ -250,14 +211,27 @@ void FluxLimiter::factors(const Form& state, const Form* lower, const Form* uppe
 
 Expr FluxLimiter::factors(const Expr& state, const Expr& lower, const Expr& upper, const Expr& A, const Expr& largest) const
 {
+    return factors(state, lower, upper, A, Expr(), largest).flux;
+}
+
+LimitedFluxes FluxLimiter::factors(const Expr& state, const Expr& lower, const Expr& upper, const Expr& A, const Expr& walls,
+                                   const Expr& largest) const
+{
     require(*state.space(), density_, "the state");
     if (lower) require(*lower.space(), density_, "the lower bound");
     if (upper) require(*upper.space(), density_, "the upper bound");
     require(*A.space(), flux_, "the flux");
+    if (walls) require(*walls.space(), density_, "the flux through the walls");
     if (largest) require(*largest.space(), flux_, "the largest factor");
-    const Expr none = Expr::parameter(std::shared_ptr<const Form>(unit_), "1");
-    return (*theta_)({A, lower ? (*loss_)({state, lower, A}) : none, upper ? (*gain_)({state, upper, A}) : none,
-                      largest ? largest : Expr::parameter(std::shared_ptr<const Form>(whole_), "1")});
+    const auto share = [&](const StencilOperator& closed, const StencilOperator& open, const Expr& bound) {
+        if (!bound) return Expr::parameter(std::shared_ptr<const Form>(unit_), "1");
+        return walls ? open({state, bound, A, walls}) : closed({state, bound, A});
+    };
+    const Expr minus = share(*loss_, *open_loss_, lower), plus = share(*gain_, *open_gain_, upper);
+    LimitedFluxes theta;
+    theta.flux = (*theta_)({A, minus, plus, largest ? largest : Expr::parameter(std::shared_ptr<const Form>(whole_), "1")});
+    if (walls) theta.walls = (*wall_theta_)({walls, minus, plus});
+    return theta;
 }
 
 LimitedExchange FluxLimiter::limit(const Expr& state, const Expr& lower, const Expr& upper, const Expr& A,
@@ -270,13 +244,14 @@ LimitedExchange FluxLimiter::limit(const Expr& state, const Expr& lower, const E
     if (exchange.losses) require(*exchange.losses.space(), density_, "the loss");
     if (exchange.gains) require(*exchange.gains.space(), density_, "the gain");
     if (largest) require(*largest.space(), flux_, "the largest factor");
-    const auto share = [&](const Expr& bound, const Expr& source, const StencilOperator& alone, const StencilOperator& shared) {
+    // What a source takes counts as a flux out of the cell, and what it brings as one into it.
+    const auto share = [&](const Expr& bound, const Expr& out, const StencilOperator& closed, const StencilOperator& open) {
         if (!bound) return Expr::parameter(std::shared_ptr<const Form>(unit_), "1");
-        return (source ? shared({state, bound, A, source}) : alone({state, bound, A})).frozen();
+        return (out ? open({state, bound, A, out}) : closed({state, bound, A})).frozen();
     };
     LimitedExchange r;
-    r.loss_factors = share(lower, exchange.losses, *loss_, *shared_loss_);
-    r.gain_factors = share(upper, exchange.gains, *gain_, *shared_gain_);
+    r.loss_factors = share(lower, exchange.losses, *loss_, *open_loss_);
+    r.gain_factors = share(upper, exchange.gains ? -exchange.gains : Expr(), *gain_, *open_gain_);
     r.theta = (*theta_)({A, r.loss_factors, r.gain_factors,
                          largest ? largest : Expr::parameter(std::shared_ptr<const Form>(whole_), "1")}).frozen();
     r.flux = valuewise::multiply(r.theta, A);
@@ -364,92 +339,6 @@ int DonorCellFlux::substeps_needed(const Form& carrier_flux, Real dt, const Form
 
 namespace {
 
-// The local bound of a cell on one side, as a density: m |c| or M |c| from (alpha[, alpha_L]) with the cells' measures
-// and their inverses as coefficients, zero where there is no cell; or, `carried`, m mu_1 or M mu_1 from
-// (alpha, mu_0, mu_1[, alpha_L]) with the carrier mu before and after the step. A cell without a positive carrier has
-// no ratio and bounds nothing; a cell that finds no ratio at all gets the bound 0.
-std::shared_ptr<const StencilOperator> local_bound(const Cells& c, const SpacePtr& density,
-                                                   const std::shared_ptr<const Form>& volume, Extremum side,
-                                                   const LimitedFluxOptions& o, bool carried)
-{
-    const auto definition = [c, side, o, carried](Stencil& s) {
-        const bool low = side == Extremum::Minimum;
-        // The ratios before the step (k = 0) and of the low-order update (k = 1).
-        const auto missing = [&](int k, const std::array<int, 3>& at) { // >= 0 where there is none
-            return -(carried ? s.read(1 + k, c.cell(), at) : s.coefficient(1, c.cell(), at));
-        };
-        const auto value = [&](int k, const std::array<int, 3>& at) {
-            if (!carried) return s.read(k, c.cell(), at) * s.coefficient(1, c.cell(), at);
-            const StencilValue mu = s.read(1 + k, c.cell(), at);
-            return s.read(k == 0 ? 0 : 3, c.cell(), at) / sm::select(-mu, s.constant(1), mu);
-        };
-        const auto wider_of = [&](const StencilValue& a, const StencilValue& b) { return low ? sm::min(a, b) : sm::max(a, b); };
-        const std::array<int, 3> here{0, 0, 0};
-        const StencilValue own = value(0, here);
-        StencilValue bound = own, none = missing(0, here); // none >= 0 as long as no ratio was found
-        const auto cover = [&](int k, const std::array<int, 3>& at) {
-            const StencilValue v = value(k, at), gone = missing(k, at);
-            if (!carried) {
-                bound = k == 1 && at == here ? wider_of(bound, v) : wider_of(bound, sm::select(gone, own, v));
-                return;
-            }
-            bound = sm::select(gone, bound, sm::select(none, v, wider_of(bound, v)));
-            none = sm::min(none, gone);
-        };
-        std::array<int, 3> at{0, 0, 0};
-        for (at[2] = c.n > 2 ? -1 : 0; at[2] <= (c.n > 2 ? 1 : 0); ++at[2])
-            for (at[1] = c.n > 1 ? -1 : 0; at[1] <= (c.n > 1 ? 1 : 0); ++at[1])
-                for (at[0] = -1; at[0] <= 1; ++at[0]) {
-                    const int distance = std::abs(at[0]) + std::abs(at[1]) + std::abs(at[2]);
-                    if (o.neighbourhood == RatioNeighbourhood::Star && distance > 1) continue;
-                    for (int k = distance > 0 ? 0 : 1; k < (o.low_order_range ? 2 : 1); ++k) cover(k, at);
-                }
-        if (o.bounds == RatioBounds::Relaxed || o.bounds == RatioBounds::SmoothExtrema) {
-            const StencilValue zero = s.constant(0);
-            StencilValue wider = zero;
-            for (int b = 0; b < c.n; ++b) {
-                std::array<StencilValue, 5> v;
-                for (int k = 0; k < 5; ++k) v[static_cast<std::size_t>(k)] = k == 2 ? own : value(0, Cells::along(b, k - 2));
-                const auto second = [&](std::size_t k) { return v[k - 1] - 2.0 * v[k] + v[k + 1]; };
-                // `inside` where the cells at the places first to last (0 to 4) exist, else zero.
-                const auto where = [&](int first, int last, StencilValue inside) {
-                    for (int k = first; k <= last; ++k)
-                        if (k != 2 || carried) inside = sm::select(missing(0, Cells::along(b, k - 2)), zero, inside);
-                    return inside;
-                };
-                StencilValue w;
-                if (o.bounds == RatioBounds::Relaxed) {
-                    w = sm::max(sm::max(where(0, 2, sm::abs(second(1))), where(1, 3, sm::abs(second(2)))),
-                                where(2, 4, sm::abs(second(3))));
-                } else {
-                    // The formulas of RatioBounds::SmoothExtrema.
-                    StencilValue rise = zero, fall = zero;
-                    for (std::size_t k = 0; k < 4; ++k) {
-                        rise = sm::max(rise, v[k + 1] - v[k]);
-                        fall = sm::max(fall, v[k] - v[k + 1]);
-                    }
-                    const StencilValue least = sm::min(rise, fall);
-                    const StencilValue mn = sm::min(sm::min(second(1), second(2)), second(3));
-                    const StencilValue mx = sm::max(sm::max(second(1), second(2)), second(3));
-                    w = where(0, 4, sm::min(sm::max(zero, low ? 2.0 * mn - mx : mn - 2.0 * mx), least));
-                }
-                wider = sm::max(wider, w);
-            }
-            bound = low ? bound - o.relaxation * wider : bound + o.relaxation * wider;
-        }
-        if (low && std::isfinite(o.lower)) bound = sm::max(bound, s.constant(o.lower));
-        if (!low && std::isfinite(o.upper)) bound = sm::min(bound, s.constant(o.upper));
-        if (carried) bound = sm::select(none, s.constant(0), bound) * s.read(2, c.cell());
-        else bound = bound * s.coefficient(0, c.cell());
-        s.assign(c.cell(), bound);
-    };
-    std::vector<std::shared_ptr<const Form>> coefficients;
-    if (!carried) coefficients = {volume, std::make_shared<Form>(valuewise::divide(1, *volume))};
-    return StencilOperator::create(std::vector<SpacePtr>((carried ? 3 : 1) + (o.low_order_range ? 1 : 0), density), density,
-                                   definition, side == Extremum::Minimum ? "lower-bound" : "upper-bound",
-                                   std::move(coefficients));
-}
-
 // Zalesak's equation (14) for the correction A, the state alpha_L and what its values are measured by (the volumes, or
 // the carrier after the step): 0 where A runs down the gradient between its two cells and down that of the next pair on
 // one side, else 1. Pairs without two cells, or with a cell without a positive measure, have no gradient.
@@ -491,8 +380,7 @@ LimitedFlux::LimitedFlux(const SpacePtr& density, const LimitedFluxOptions& opti
         if (width < 2) throw TypeError(who + ": the prelimiter needs a topology stencil width of at least 2, got " + std::to_string(width));
         steepening_ = prelimiter(c, density);
     }
-    volume_ = std::make_shared<Form>(density->from_function(
-        [](std::span<const Real>, std::span<Scalar> v) { v[0] = 1; }, FieldKind::Components));
+    volume_ = detail::cell_volumes(density);
     if (options_.bounds == RatioBounds::Global) {
         if (!std::isfinite(options_.lower) && !std::isfinite(options_.upper))
             throw TypeError(who + ": RatioBounds::Global needs a finite lower or upper bound");
@@ -506,9 +394,19 @@ LimitedFlux::LimitedFlux(const SpacePtr& density, const LimitedFluxOptions& opti
                 throw TypeError(who + ": bounds that second differences widen need a topology stencil width of at least 2, got " +
                                 std::to_string(width));
         }
+        detail::LocalRange range{options_.bounds, options_.neighbourhood, options_.relaxation, options_.lower,
+                                 options_.upper,  options_.low_order_range};
+        const auto bound = [&](Extremum side, bool carried) {
+            return detail::local_bound(c, density, volume_, side, range, carried);
+        };
         for (bool carried : {false, true}) {
-            lower_[carried] = local_bound(c, density, volume_, Extremum::Minimum, options_, carried);
-            upper_[carried] = local_bound(c, density, volume_, Extremum::Maximum, options_, carried);
+            range.entering = false;
+            lower_[carried] = bound(Extremum::Minimum, carried);
+            upper_[carried] = bound(Extremum::Maximum, carried);
+            if (c.primal) continue; // no wall cuts these cells
+            range.entering = true;
+            open_lower_[carried] = bound(Extremum::Minimum, carried);
+            open_upper_[carried] = bound(Extremum::Maximum, carried);
         }
     }
     steps_ = GlobalSpace::create(density->manifold_ptr(), 1);
@@ -534,52 +432,123 @@ std::shared_ptr<const LimitedFlux> LimitedFlux::create(const SpacePtr& density, 
     return std::shared_ptr<const LimitedFlux>(new LimitedFlux(density, options, evaluation));
 }
 
-Expr LimitedFlux::blend(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt,
-                        const FluxCarrier& carrier) const
+std::pair<LimitedFluxes, Expr> LimitedFlux::limit(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt,
+                                                  const FluxCarrier& carrier, const WallFluxes& walls) const
 {
     require(*alpha.space(), densities(), "the density");
     require(*low.space(), fluxes(), "the low-order flux");
     require(*high.space(), fluxes(), "the high-order flux");
     if (carrier.density && !carrier.flux) throw TypeError("LimitedFlux: the density of a carrier needs its flux");
+    detail::check_walls(walls, densities(), "LimitedFlux");
+    const std::size_t axes = walls.axes.size();
+    if (axes > 0 && Cells(densities(), "LimitedFlux").primal)
+        throw TypeError("LimitedFlux: no wall cuts primal cells; the fluxes there are values of their faces");
     const bool carried = static_cast<bool>(carrier.flux);
     Expr before = Expr::parameter(volume_, "volume");
     if (carrier.density) {
         require(*carrier.density.space(), densities(), "the carrier");
         before = carrier.density;
     }
+    // Through the walls: the sums over their axes of the fluxes of the carrier and of the density, and the upwind flux.
+    Expr leaving, through, upwind;
+    if (axes > 0) {
+        leaving = walls.carrier[0];
+        through = walls.high[0];
+        std::vector<Expr> x{alpha, before, walls.entering.back(), walls.entering_carrier.back()};
+        for (std::size_t j = 0; j < axes; ++j) {
+            if (j > 0) {
+                leaving = leaving + walls.carrier[j];
+                through = through + walls.high[j];
+            }
+            x.push_back(walls.carrier[j]);
+        }
+        upwind = (*StencilOperator::create(std::vector<SpacePtr>(x.size(), densities()), densities(),
+                                           [c = Cells(densities(), "LimitedFlux"), axes](Stencil& s) {
+            const auto ratio = [&](int content, int carrier) {
+                const StencilValue mu = s.read(carrier, c.cell());
+                return sm::select(-mu, s.constant(0), s.read(content, c.cell()) / mu);
+            };
+            StencilValue sum = s.constant(0);
+            for (std::size_t j = 0; j < axes; ++j) {
+                const StencilValue G = s.read(4 + static_cast<int>(j), c.cell());
+                sum += sm::select(G, sm::select(-G, s.constant(0), G * ratio(0, 1)), G * ratio(2, 3));
+            }
+            s.assign(c.cell(), sum);
+        }, "upwind flux at walls"))(x);
+    }
+    const auto divergence = [&](const Expr& F, const Expr& W) { return W ? (*d_)(F) + W : (*d_)(F); };
     Expr after = before;
     if (carried) {
         require(*carrier.flux.space(), fluxes(), "the carrier's flux");
-        after = before - dt * (*d_)(carrier.flux);
+        after = before - dt * divergence(carrier.flux, leaving);
     }
-    Expr state = alpha - dt * (*d_)(low);
+    Expr state = alpha - dt * divergence(low, upwind);
     // The bound of one side as a density, empty for none.
     const auto bound = [&](const std::array<std::shared_ptr<const StencilOperator>, 2>& local, Real global) -> Expr {
         if (const auto& op = local[carried]) {
             std::vector<Expr> inputs{alpha};
             if (carried) inputs.insert(inputs.end(), {before, after});
             if (options_.low_order_range) inputs.push_back(state);
+            if (axes > 0) inputs.insert(inputs.end(), {walls.entering.back(), walls.entering_carrier.back()});
             return (*op)(inputs);
         }
         return std::isfinite(global) ? global * after : Expr();
     };
-    const Expr least = bound(lower_, options_.lower), most = bound(upper_, options_.upper);
-    Expr A = dt * (high - low), theta;
+    const Expr least = bound(axes > 0 ? open_lower_ : lower_, options_.lower),
+               most = bound(axes > 0 ? open_upper_ : upper_, options_.upper);
+    Expr A = dt * (high - low), theta, W;
+    if (axes > 0) W = dt * (through - upwind);
     if (steepening_) {
         theta = (*steepening_)({A, state, after});
         A = valuewise::multiply(theta, A);
     }
-    // Each pass limits the rest A of the corrections from the state that the passes before reached.
-    Expr passed;
+    // Each pass limits the rest A of the corrections (W through the walls) from the state that the passes before reached.
+    LimitedFluxes passed;
+    const auto grown = [](const Expr& sum, const Expr& share) {
+        return sum ? sum + share - valuewise::multiply(sum, share) : share;
+    };
     for (int pass = 0; pass < options_.passes; ++pass) {
-        const Expr share = limiter_->factors(state, least, most, A);
-        passed = passed ? passed + share - valuewise::multiply(passed, share) : share;
+        const LimitedFluxes share = limiter_->factors(state, least, most, A, W, Expr());
+        passed.flux = grown(passed.flux, share.flux);
+        if (W) passed.walls = grown(passed.walls, share.walls);
         if (pass + 1 == options_.passes) break;
-        const Expr moved = valuewise::multiply(share, A);
-        state = state - (*d_)(moved);
+        const Expr moved = valuewise::multiply(share.flux, A);
+        Expr out;
+        if (W) {
+            out = valuewise::multiply(share.walls, W);
+            W = W - out;
+        }
+        state = state - divergence(moved, out);
         A = A - moved;
     }
-    return (theta ? valuewise::multiply(theta, passed) : passed).frozen();
+    passed.flux = (theta ? valuewise::multiply(theta, passed.flux) : passed.flux).frozen();
+    if (passed.walls) passed.walls = passed.walls.frozen();
+    return {passed, upwind};
+}
+
+LimitedFluxes LimitedFlux::blend(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt,
+                                 const FluxCarrier& carrier, const WallFluxes& walls) const
+{
+    return limit(alpha, low, high, dt, carrier, walls).first;
+}
+
+LimitedFluxes LimitedFlux::operator()(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt,
+                                      const FluxCarrier& carrier, const WallFluxes& walls) const
+{
+    const auto [theta, upwind] = limit(alpha, low, high, dt, carrier, walls);
+    LimitedFluxes F;
+    F.flux = low + valuewise::multiply(theta.flux, high - low);
+    if (upwind) {
+        Expr through = walls.high[0];
+        for (std::size_t j = 1; j < walls.high.size(); ++j) through = through + walls.high[j];
+        F.walls = upwind + valuewise::multiply(theta.walls, through - upwind);
+    }
+    return F;
+}
+
+Expr LimitedFlux::blend(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt, const FluxCarrier& carrier) const
+{
+    return limit(alpha, low, high, dt, carrier, {}).first.flux;
 }
 
 Expr LimitedFlux::blend(const Expr& alpha, const Expr& low, const Expr& high, const Expr& dt, const FluxCarrier& carrier) const

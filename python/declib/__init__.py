@@ -184,7 +184,18 @@ try:
     from declib import stencil
     from declib.stencil import Stencil, StencilOperator, StencilValue, stencil_operator
     from declib.limiters import (
-        DonorCellFlux, Extremum, FaceReconstruction, FaceValue, FluxLimiter, LimitedExchange, LimitedFlux, NeighbourExtremum,
+        DonorCellFlux,
+        Extremum,
+        FaceReconstruction,
+        FaceValue,
+        FluxLimiter,
+        LimitedExchange,
+        LimitedFlux,
+        LimitedFluxes,
+        NeighbourExtremum,
+        RatioLimitedFlux,
+        WallFlux,
+        WallFluxes,
     )
     from declib.solvers import (
         AndersonOptions,
@@ -231,7 +242,11 @@ __all__ = [
     "FluxLimiter",
     "LimitedExchange",
     "LimitedFlux",
+    "LimitedFluxes",
     "NeighbourExtremum",
+    "RatioLimitedFlux",
+    "WallFlux",
+    "WallFluxes",
     "BilinearOperator",
     "Boundary",
     "BoundaryExteriorDerivative",

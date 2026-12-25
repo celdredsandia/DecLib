@@ -143,7 +143,7 @@ struct KernelBuild {
     std::string compiler;
     std::string flags;
     std::string libs;
-    bool available = true; // false when Kokkos is a static library (kernels could not share it)
+    bool available = true; // false for a device backend with Kokkos as a static library (kernels could not share it)
     // The instruction set of this host when the flags ask for it (contain
     // "native", e.g. -march=native): a digest of the macros the compiler
     // predefines with these flags. Empty otherwise, where the code does not

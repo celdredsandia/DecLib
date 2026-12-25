@@ -301,3 +301,69 @@ def test_the_lie_derivative_with_a_flux_limiter():
         dl.LieDerivative(X, V, weno, time_step=step)
     with pytest.raises(TypeError, match="prelimiter|pass"):
         dl.LimitedFlux(V, passes=0)
+
+
+def test_cells_cut_by_open_walls_keep_their_range():
+    V = manifold(mapping=dl.GridMapping.straight_on_primal(), stencil_width=4).space(2, dl.Orientation.TWISTED)
+    W = V.manifold.space(1, dl.Orientation.TWISTED)
+    P, d = dl.Expr.parameter, dl.ExteriorDerivative(W)
+    X = W.from_vector_field(lambda x, y: (1.0 + 0.3 * y, 0.6 - 0.2 * x), dl.FieldKind.N_MINUS_ONE_FORM)
+    volume = V.from_function(lambda *x: 1.0)
+    alpha = product(random(V, 31, 1, 2), volume)
+    alpha.set_exterior_values(lambda x, y: 1.5 + 0.4 * np.sin(9 * x + 7 * y))
+    centered = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.CENTERED))
+    a, x = dl.Expr.argument(V, "a"), P(X)
+    high = centered(x, a)
+    walls = dl.WallFlux(V)
+    passing = walls.fluxes(x, a, high)
+    assert walls.axes == passing.axes == [0, 1] and len(passing.high) == len(passing.carrier) == 2
+
+    def operator(e):
+        return dl.ComposedOperator(e, [a], evaluation="pernode")
+
+    # The fluxes through the walls close the Lie derivative.
+    L = dl.LieDerivative(X, V, dl.ExtrusionScheme(dl.Reconstruction.CENTERED))
+    open_walls = operator(d(high) + sum(walls(x, a, high)[1:], walls(x, a, high)[0]))
+    assert minus(open_walls(alpha), L(alpha)).norm("max") < 1e-12 * L(alpha).norm("max")
+    # The volume that goes with them, and the limited steps that keep the ratio to it between 1 and 2.
+    dt = 0.2 / 12
+    G = d(x) + sum(walls.volume(x, a)[1:], walls.volume(x, a)[0])
+    after = minus(volume, operator(G + 0.0 * a)(alpha) * dt)
+
+    def outside(rate):
+        r = minus(alpha, rate(alpha) * dt)
+        r.vec.pointwiseDivide(r.vec, after.vec)
+        return max(1.0 - r.vec.min()[1], r.vec.max()[1] - 2.0)
+
+    ratio = dl.RatioLimitedFlux(V, bounds=dl.RatioBounds.GLOBAL, lower=1.0, upper=2.0)(a, high, x, walls=passing)
+    low = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.UPWIND))(x, a)
+    limiter = dl.LimitedFlux(V, bounds=dl.RatioBounds.GLOBAL, lower=1.0, upper=2.0)
+    step = limiter(a, low, high, dt, carrier_flux=x, walls=passing)
+    for limited in (ratio, step):
+        assert isinstance(limited, dl.LimitedFluxes)
+        assert outside(operator(d(limited.flux) + limited.walls)) < 1e-12
+    theta = limiter.blend(a, low, high, dt, carrier_flux=x, walls=passing)
+    assert -1e-15 < operator(theta.walls)(alpha).vec.min()[1] and operator(theta.flux)(alpha).vec.max()[1] < 1 + 1e-15
+    with pytest.raises(TypeError, match="expressions"):
+        limiter(alpha, X, X, dt, walls=passing)
+    with pytest.raises(TypeError, match="its flux"):
+        walls.fluxes(x, a, high, carrier=a)
+    with pytest.raises(TypeError):
+        dl.WallFlux(manifold(periodic=True).space(2, dl.Orientation.TWISTED))
+
+
+def test_ratio_limited_flux_is_the_mixing_ratio_of_the_extrusion():
+    V = manifold(periodic=True).space(2, dl.Orientation.TWISTED)
+    W = V.manifold.space(1, dl.Orientation.TWISTED)
+    P = dl.Expr.parameter
+    X, mass = random(W, 41, -1, 1), random(V, 42, 1, 2)
+    alpha = product(random(V, 43), mass)
+    for near in dl.RatioNeighbourhood:
+        weno = dl.ExtrusionScheme(dl.Reconstruction.WENO5, ratio_neighbourhood=near)
+        free = dl.InteriorProduct(W, V, weno)
+        a = dl.Expr.argument(V, "a")
+        limited = dl.RatioLimitedFlux(V, neighbourhood=near)(a, free(P(X), a), free(P(X), P(mass)), P(mass))
+        got = dl.ComposedOperator(limited, [a], evaluation="pernode")(alpha)
+        want = dl.InteriorProduct(W, V, weno, carrier=mass)(X, alpha)
+        assert minus(got, want).norm("max") < 1e-12 * want.norm("max")
+        assert minus(got, free(X, alpha)).norm("max") > 1e-3 * want.norm("max")

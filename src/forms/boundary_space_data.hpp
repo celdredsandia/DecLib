@@ -76,6 +76,10 @@ void natural_values_transpose(const Form& g, Form& x);
 // outside the domain the face data with that of the corners (zero there,
 // copies agreeing). Without data, the values of w. Collective.
 void written_data_covector(const Form& w, Vec out);
+// The same as a form, whose data part is the one described. Collective.
+[[nodiscard]] Form written_data_form(const Form& w);
+// The owned values of w, without data.
+[[nodiscard]] Form without_data(const Form& w);
 
 // Whether natural boundary data of V have cells derived from the faces (dual
 // k-forms, k <= n - 2, with two or more non-periodic axes).

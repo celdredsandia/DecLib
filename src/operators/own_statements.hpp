@@ -1,0 +1,109 @@
+// Internal: an operator evaluated by its own statements. Its apply(), the
+// transposes of its derivatives and its matrices are programs of one step
+// that its lower() writes (ir::lower_operator(), ir::lower_call()): the
+// generated kernels of that one operator, built at the first use, or the
+// host evaluator where kernels cannot be built.
+#pragma once
+
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <tuple>
+#include <vector>
+
+#include <petscmat.h>
+
+#include "declib/forms/form.hpp"
+#include "declib/operators/bilinear_operator.hpp"
+#include "declib/operators/nonlinear_operator.hpp"
+
+namespace declib {
+class BilinearOperator;
+class LinearOperator;
+class NaryOperator;
+} // namespace declib
+
+namespace declib::ir {
+class GeneratedJacobian;
+class Program;
+} // namespace declib::ir
+
+namespace declib::detail {
+
+struct ExprNode;
+
+class OwnStatements {
+public:
+    // Which map of the operator: its value, or its derivative in one
+    // argument (the direction, or with Adjoint the covector, as a last
+    // input after the arguments).
+    enum class Part { Value, Tangent, Adjoint };
+
+    OwnStatements();
+    ~OwnStatements();
+    OwnStatements(const OwnStatements&) = delete;
+    OwnStatements& operator=(const OwnStatements&) = delete;
+
+    // y = A x, or y = A^T x with `transpose`, with the data parts that the
+    // statements write. x and y may be the same form. Collective. Throws
+    // Error when `op` has no statements. Every call takes the operator that
+    // holds this object: nothing here owns it.
+    void run(const LinearOperator& op, bool transpose, const Form& x, Form& y);
+
+    // The matrix of A. The host evaluator computes its entries: an operator
+    // with fixed coefficients is assembled once, which does not pay for a
+    // kernel. Collective.
+    [[nodiscard]] Mat assemble(const LinearOperator& op, MatType type);
+
+    // The same for an operator of any number of arguments, as the graph node
+    // that `node` makes (at the first use only): y = the value at x, or the
+    // derivative of the rule `rule` in argument s applied to x.back(). An
+    // argument that the statements do not read (the one a multilinear
+    // operator is differentiated in) may be null.
+    using MakeNode = std::function<std::shared_ptr<const ExprNode>()>;
+    void run(const MakeNode& node, Part part, int s, Linearization rule, const std::vector<const Form*>& x, Form& y);
+
+    // The matrix of the derivative in argument s at x (null as above), with
+    // a generated fill kernel: its values follow the arguments. Collective.
+    [[nodiscard]] Mat assemble(const MakeNode& node, int s, Linearization rule, const std::vector<const Form*>& x,
+                               MatType type);
+
+    // Whether generated kernels run this part; false before its first use
+    // and where the host evaluator runs it.
+    [[nodiscard]] bool compiled(Part part, int s = 0, Linearization rule = Linearization::Exact) const;
+    // Of a linear operator, forward or transposed.
+    [[nodiscard]] bool compiled(bool transpose) const { return compiled(transpose ? Part::Adjoint : Part::Value); }
+
+private:
+    struct Key {
+        Part part;
+        int s;
+        Linearization rule;
+        bool operator<(const Key& o) const
+        {
+            return std::tie(part, s, rule) < std::tie(o.part, o.s, o.rule);
+        }
+    };
+    struct Run;
+    using MakeProgram = std::function<ir::Program()>;
+    void run(const Key& k, const MakeProgram& program, const std::vector<const Form*>& x, Form& y);
+
+    std::map<Key, std::unique_ptr<Run>> runs_;
+    std::map<Key, std::shared_ptr<const ir::GeneratedJacobian>> matrices_;
+};
+
+// The node of `op` with its inputs as arguments, which does not own op.
+std::shared_ptr<const ExprNode> own_node(const BilinearOperator& op);
+std::shared_ptr<const ExprNode> own_node(const NonlinearOperator& op);
+std::shared_ptr<const ExprNode> own_node(const NaryOperator& op);
+
+// B(fixed, .) (s = 0) or B(., fixed) (s = 1) of a bilinear operator that
+// runs its own statements: B's apply(), and its transpose and matrix in the
+// other argument by B's statements. Holds `fixed` by reference. `writes`:
+// whether the map writes natural boundary data for this fixed argument
+// (null: when B does).
+OpPtr with_fixed_argument(BilinearPtr B, int s, const Form& fixed, std::string name,
+                          std::function<bool(const Form&)> writes = {});
+
+} // namespace declib::detail

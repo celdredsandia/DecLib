@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "declib/operators/composed.hpp"
@@ -24,6 +25,7 @@ class NodeBuilder;
 /// @endcond
 
 class Stencil;
+class StencilDerivative;
 
 /**
  * @brief A value of a stencil statement: a scalar expression of the values
@@ -100,6 +102,12 @@ namespace stencil_math {
 [[nodiscard]] StencilValue where_defined(const StencilValue& condition, const StencilValue& a);
 } // namespace stencil_math
 
+/// @brief What a read beyond a wall gives (Stencil::read()).
+enum class Beyond {
+    Zero,       ///< Zero.
+    NaturalData ///< The natural boundary data of the form there (zero when it carries none).
+};
+
 /**
  * @brief The statements of a StencilOperator while they are written: what
  *        its definition reads and assigns.
@@ -111,8 +119,9 @@ namespace stencil_math {
  * moves by whole elements along the axes, so the element at offset
  * \f$(1, 0, 0)\f$ of an \f$x\f$-edge is the next \f$x\f$-edge along
  * \f$x\f$, and the vertex at offset \f$(0, 0, 0)\f$ of an \f$x\f$-edge is
- * its low end. Reads beyond a wall are zero (the operator reads no
- * natural boundary data or exterior values); periodic axes wrap.
+ * its low end. Reads beyond a wall are zero, or the form's natural
+ * boundary data with Beyond::NaturalData; exterior() reads its exterior
+ * values; periodic axes wrap.
  *
  * The definition assigns the value of every stratum (and component) of
  * the range at each element it owns; a stratum it does not assign is zero.
@@ -144,17 +153,63 @@ public:
 
     /**
      * @brief The value of input @p s on @p stratum at the element at
-     *        @p offset from the point (component @p component); zero
-     *        beyond a wall.
+     *        @p offset from the point (component @p component); beyond a
+     *        wall what @p beyond says.
+     *
+     * With Beyond::NaturalData the operator reads the natural boundary
+     * data of the input, and its derivatives in that input carry them (the
+     * transposes write the data part of the covector).
      * @throws TypeError for an input, stratum or component the input does not have.
      */
     [[nodiscard]] StencilValue read(int s, unsigned stratum, std::array<int, 3> offset = {0, 0, 0},
-                                    int component = 0);
+                                    int component = 0, Beyond beyond = Beyond::Zero);
     /// @brief The value of coefficient @p k, as read().
     [[nodiscard]] StencilValue coefficient(int k, unsigned stratum, std::array<int, 3> offset = {0, 0, 0},
-                                           int component = 0);
+                                           int component = 0, Beyond beyond = Beyond::Zero);
+    /**
+     * @brief The exterior value of input @p s there (Form::set_exterior_values()): meaningful beyond a wall and
+     *        on the elements in a boundary plane, zero where the form has none.
+     */
+    [[nodiscard]] StencilValue exterior(int s, unsigned stratum, std::array<int, 3> offset = {0, 0, 0},
+                                        int component = 0);
+    /// @brief 1 when input @p s carries exterior values, else 0 (for select(): shift it by a half).
+    [[nodiscard]] StencilValue has_exterior(int s);
     /// @brief A constant.
     [[nodiscard]] StencilValue constant(Scalar c);
+    /**
+     * @brief The entry of @p values at the point's global element index along @p axis plus @p shift: coefficients
+     *        that vary along one axis only (widths, quadrature weights, closures by distance to a wall).
+     *
+     * @p values has one entry per element of the axis, or, at walls, one more for the last vertex plane; every
+     * rank gives all of them. Indices wrap on a periodic axis; beyond the entries the value is zero.
+     * @throws TypeError for an axis the grid does not have or another number of entries.
+     */
+    [[nodiscard]] StencilValue table(int axis, const std::vector<Scalar>& values, int shift = 0);
+    /**
+     * @brief The linear combinations \f$\sum_q M_{r q} v_q\f$ of the values @p v, one for each row of @p M.
+     *
+     * The generated code holds the products as a loop over a table of coefficients, so a wide combination (a
+     * polynomial fitted to a block of cells, quadrature) stays short to compile.
+     * @throws TypeError for a row that does not have one entry per value.
+     */
+    [[nodiscard]] std::vector<StencilValue> combine(const std::vector<std::vector<Scalar>>& M,
+                                                    const std::vector<StencilValue>& v);
+    /// @brief A term of a reduction: a value at every element of a stratum.
+    using Term = std::pair<unsigned, StencilValue>;
+    /**
+     * @brief The sum over the whole grid of the values @p terms, each at every element of its stratum: a number
+     *        that the statements, and later sums, use like a constant.
+     *
+     * Derivatives are exact: a value that depends on an input through a sum has a dense Jacobian in it
+     * (NaryOperator::has_dense_derivative()), applied matrix-free like the others.
+     * @throws TypeError when no input, coefficient or range has values on a stratum of @p terms, or a term reads
+     *         natural boundary data or exterior values.
+     */
+    [[nodiscard]] StencilValue grid_sum(const std::vector<Term>& terms);
+    /// @brief The maximum, as grid_sum(). The operator has no derivative in an input that @p terms depend on.
+    [[nodiscard]] StencilValue grid_max(const std::vector<Term>& terms);
+    /// @brief The minimum, as grid_max().
+    [[nodiscard]] StencilValue grid_min(const std::vector<Term>& terms);
     /**
      * @brief The values of the function @p f at the arguments @p args: code that the generated loops call at every
      *        point, for what statements cannot express (PointFunction).
@@ -181,6 +236,7 @@ public:
 
 private:
     void check(const StencilValue& v, const char* what) const;
+    StencilValue reduce(int op, const std::vector<Term>& terms);
     int coefficient_field(int k);
     ir::NodeBuilder& b_;
     const std::vector<std::shared_ptr<const Form>>& coefficients_;
@@ -213,7 +269,9 @@ private:
  * the generated assembly. Derivatives are exact, except in an input that
  * a stencil_math::select() condition, stencil_math::abs(), stencil_math::min(), stencil_math::max() or a
  * PointFunction that says it is piecewise depends on, where they are
- * the derivative of the active branch (Linearization::Piecewise).
+ * the derivative of the active branch (Linearization::Piecewise); there
+ * are none in an input that a Stencil::grid_max() or Stencil::grid_min()
+ * over the grid depends on.
  * Linearity in each input is read off the statements.
  *
  * The definition runs once when the operator is created (to check it and
@@ -258,7 +316,14 @@ public:
     /// @brief The derivative in input @p s at @p x (following @p x), with a matrix-free transpose.
     [[nodiscard]] OpPtr derivative(int s, const std::vector<const Form*>& x) const override;
     [[nodiscard]] OpPtr piecewise_derivative(int s, const std::vector<const Form*>& x) const override;
-    /// @brief True for every pair of inputs.
+    [[nodiscard]] bool has_approximate_derivative(int s) const noexcept override;
+    /// @brief True for an input that a Stencil::grid_sum() depends on.
+    [[nodiscard]] bool has_dense_derivative(int s) const noexcept override;
+    /// @brief True for an input whose natural boundary data or exterior values the statements read.
+    [[nodiscard]] bool reads_data(int s) const noexcept override;
+    /// @brief True: the derivatives and their transposes carry the data the statements read.
+    [[nodiscard]] bool has_data_derivative(int s) const noexcept override;
+    /// @brief True for every pair of inputs with derivatives.
     [[nodiscard]] bool has_second_derivative(int s, int t) const noexcept override;
     void apply_second_derivative(int s, int t, const std::vector<const Form*>& x, const Form& v, const Form& u,
                                  Form& y) const override;
@@ -291,7 +356,8 @@ private:
     Definition definition_;
     std::string name_;
     std::vector<std::shared_ptr<const Form>> coefficients_;
-    std::vector<char> depends_, linear_, exact_;
+    friend class StencilDerivative;
+    std::vector<char> depends_, linear_, exact_, extremum_, dense_, natural_, exterior_;
     bool linear_all_ = false, affine_all_ = false;
     std::unique_ptr<Graphs> graphs_;
 };

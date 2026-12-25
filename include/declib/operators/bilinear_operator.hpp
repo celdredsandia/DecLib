@@ -18,6 +18,12 @@ namespace declib {
 class Expr;
 class MultiOperator;
 
+/// @cond INTERNAL
+namespace detail {
+class OwnStatements;
+} // namespace detail
+/// @endcond
+
 /**
  * @brief A bilinear map \f$B : U \times V \to W\f$ between form spaces.
  *
@@ -302,6 +308,24 @@ public:
         (void)s;
         return false;
     }
+
+    // apply(), and the transpose and the matrix of its derivative in
+    // argument s (0 or 1), by the statements that lower() writes: the
+    // generated kernels of this one operator, built at the first use, or the
+    // host evaluator of the statements where kernels cannot be built. The
+    // argument s of a map that is linear in it is not read and may be null.
+    // With `data`, the transpose takes the natural boundary data that the
+    // result carries (writes_data()) from w's data part; it writes (or
+    // clears) the data part of x. The rule is Exact or Piecewise.
+    void apply_statements(const Form& a, const Form& b, Form& c) const;
+    void apply_statements_transpose(int s, const Form* a, const Form* b, const Form& w, Form& x, bool data = true,
+                                    Linearization rule = Linearization::Exact) const;
+    [[nodiscard]] Mat assemble_statements(int s, const Form* a, const Form* b, MatType type,
+                                          Linearization rule = Linearization::Exact) const;
+
+private:
+    detail::OwnStatements& own_statements() const;
+    mutable std::shared_ptr<detail::OwnStatements> own_statements_;
     /// @endcond
 };
 
