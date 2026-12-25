@@ -454,9 +454,14 @@ using View = Kokkos::View<PetscScalar*, MemSpace>;
 
 namespace {
 std::atomic<long> launches{0};
+std::atomic<long> left_out{0};
 } // namespace
 
 long kernel_launches() noexcept { return launches; }
+
+long launches_left_out() noexcept { return left_out; }
+
+void count_launch_left_out() noexcept { ++left_out; }
 
 long rejected_kernels() noexcept { return rejected; }
 
@@ -1127,6 +1132,7 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
     }
     if (const std::size_t most = max_source(); most > 0 && e.source.size() > most) {
         cp->origin = Origin::Fallback;
+        cp->too_long = true;
         cp->message = "a source of " + std::to_string(e.source.size()) + " bytes, over -declib_kernels_max_source";
         return cp;
     }

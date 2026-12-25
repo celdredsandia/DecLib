@@ -50,6 +50,7 @@ public:
     Origin origin = Origin::Fallback;
     std::string key;                             // the cache key (hash of the source and the build)
     std::string message;                         // why there are no kernels (Fallback), or where they are
+    bool too_long = false;                       // there are none because of -declib_kernels_max_source
     std::string collected;                       // where the source was collected for linking ("" if not)
     double seconds = 0;                          // time spent compiling (rank 0)
     std::vector<Vec> local;                      // ghosted local values of global coefficient fields (by field)
@@ -142,6 +143,11 @@ private:
 // How many times this process has started a generated kernel (the tests
 // check with it that operators run generated code, not something else).
 long kernel_launches() noexcept;
+
+// How many times an operator's own statements ran on the host evaluator only
+// because their source is longer than -declib_kernels_max_source allows.
+long launches_left_out() noexcept;
+void count_launch_left_out() noexcept;
 
 // How many generated sources the compiler of this process has refused as
 // wrong code (not a missing compiler). The operators then still work, on the

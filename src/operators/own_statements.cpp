@@ -71,8 +71,7 @@ std::vector<const Form*> filled(const ir::Program& p, const std::vector<const Fo
 } // namespace
 
 struct OwnStatements::Run {
-    std::shared_ptr<const ir::CompiledProgram> kernels; // null: the host evaluator runs `host`
-    std::optional<ir::Program> host;
+    std::shared_ptr<const ir::CompiledProgram> kernels; // not grouped(): the host evaluator runs its program
     std::map<int, std::unique_ptr<Form>> zeros; // by node: arguments given as null that the kernel opens
 };
 
@@ -84,14 +83,10 @@ void OwnStatements::run(const Key& k, const MakeProgram& program, const std::vec
     std::unique_ptr<Run>& r = runs_[k];
     if (!r) {
         auto run = std::make_unique<Run>();
-        auto cp = ir::compile(program(), PetscObjectComm(reinterpret_cast<PetscObject>(y.space().dm())));
-        if (cp->grouped())
-            run->kernels = std::move(cp);
-        else
-            run->host.emplace(program());
+        run->kernels = ir::compile(program(), PetscObjectComm(reinterpret_cast<PetscObject>(y.space().dm())));
         r = std::move(run);
     }
-    if (r->kernels) {
+    if (r->kernels->grouped()) {
         // By node: the arguments, the operator.
         std::vector<Form*> own(x.size() + 1, nullptr);
         own.back() = &y;
@@ -107,7 +102,9 @@ void OwnStatements::run(const Key& k, const MakeProgram& program, const std::vec
         return;
     }
     std::vector<std::unique_ptr<Form>> zeros;
-    ir::evaluate(*r->host, filled(*r->host, x, zeros), {&y});
+    const ir::Program& p = r->kernels->program;
+    ir::evaluate(p, filled(p, x, zeros), {&y});
+    if (r->kernels->too_long) ir::count_launch_left_out();
 }
 
 void OwnStatements::run(const LinearOperator& op, bool transpose, const Form& x, Form& y)

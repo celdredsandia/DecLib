@@ -248,9 +248,10 @@ inline void check_statements(const OpPtr& A, const ContractOptions& o)
         const Form y = (*op)(v);
         Form z = op->range()->zeros();
         // The second time: what the first one assembled or computed ahead does not count.
-        const long before = ir::kernel_launches();
+        // (A kernel whose source is longer than the tests compile, DECLIB_TEST_KERNEL_SOURCE, counts too.)
+        const long before = ir::kernel_launches() + ir::launches_left_out();
         op->apply(v, z);
-        const bool own = ir::kernel_launches() > before;
+        const bool own = ir::kernel_launches() + ir::launches_left_out() > before;
         if (A->kernel_chain(transposed)) continue;
         const Expr x = Expr::argument(op->domain(), "x");
         const ir::Program p = ir::lower(*ComposedOperator::create((*op)(x), {x}), false);
