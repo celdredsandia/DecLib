@@ -205,6 +205,20 @@ struct LimitedFluxOptions {
      * before the step as far as the low-order update does. Not for RatioBounds::Global.
      */
     bool low_order_range = false;
+    /**
+     * @brief How often the limiter runs: each further pass limits what the ones before took away, from
+     *        the state that they reached (Schär and Smolarkiewicz, 1996).
+     *
+     * The bounds hold after every pass. The first keeps enough room for the worst case that a cell's
+     * incoming fluxes pass whole and its outgoing ones not at all; the second hands out what is left.
+     */
+    int passes = 1;
+    /**
+     * @brief Whether to drop the corrections \f$F^H - F^L\f$ that flatten the low-order update, Zalesak's
+     *        equation (14): those down its gradient between two cells where one of the next cells on the
+     *        line has a gradient the other way round to the correction too.
+     */
+    bool prelimit = false;
 };
 
 /**
@@ -378,6 +392,7 @@ private:
     std::shared_ptr<const Form> volume_; // the cells' volumes, the density 1
     // The local bounds as densities, null with RatioBounds::Global: without a carrier and with one.
     std::array<std::shared_ptr<const StencilOperator>, 2> lower_, upper_;
+    std::shared_ptr<const StencilOperator> steepening_; // 1 where a correction passes the prelimiter, else 0
     OpPtr d_;
     std::array<ComposedPtr, 3> flux_, blend_; // by FluxCarrierKind
 };

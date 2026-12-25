@@ -351,6 +351,29 @@ std::shared_ptr<const StencilOperator> local_bound(const Cells& c, const SpacePt
                                    std::move(coefficients));
 }
 
+// Zalesak's equation (14) for the correction A, the state alpha_L and what its values are measured by (the volumes, or
+// the carrier after the step): 0 where A runs down the gradient between its two cells and down that of the next pair on
+// one side, else 1. Pairs without two cells, or with a cell without a positive measure, have no gradient.
+std::shared_ptr<const StencilOperator> prelimiter(const Cells& c, const SpacePtr& density)
+{
+    const auto definition = [c](Stencil& s) {
+        for (int b = 0; b < c.n; ++b) {
+            const auto measure = [&](int p) { return s.read(2, c.cell(), c.cell_at(b, p)); };
+            const auto value = [&](int p) { return s.read(1, c.cell(), c.cell_at(b, p)) / sm::select(-measure(p), s.constant(1), measure(p)); };
+            // The rise of the values from the cell at place p to the next one.
+            const auto rise = [&](int p) {
+                return sm::select(-measure(p), s.constant(0), sm::select(-measure(p + 1), s.constant(0), value(p + 1) - value(p)));
+            };
+            const StencilValue A = c.sign(b) * s.read(0, c.face(b));
+            const auto down = [&](int p, const StencilValue& inside) { // `inside` where A (rise) < 0, else 1
+                return sm::select(A * rise(p), s.constant(1), inside);
+            };
+            s.assign(c.face(b), down(0, sm::min(down(-1, s.constant(0)), down(1, s.constant(0)))));
+        }
+    };
+    return StencilOperator::create({fluxes_of(density), density, density}, fluxes_of(density), definition, "prelimiter");
+}
+
 } // namespace
 
 LimitedFlux::LimitedFlux(const SpacePtr& density, const LimitedFluxOptions& options, ComposedOptions evaluation)
@@ -362,6 +385,13 @@ LimitedFlux::LimitedFlux(const SpacePtr& density, const LimitedFluxOptions& opti
         throw TypeError(who + ": a cell has one pair of bounds for all its axes: the neighbourhood must be Star or Block");
     if (!(options_.lower < options_.upper)) throw TypeError(who + ": the lower bound must be below the upper bound");
     if (!(options_.relaxation >= 0)) throw TypeError(who + ": the relaxation must not be negative");
+    if (options_.passes < 1) throw TypeError(who + ": the limiter needs at least one pass");
+    if (options_.prelimit) {
+        PetscInt width = 0;
+        DECLIB_PETSC(DMStagGetStencilWidth(density->dm(), &width));
+        if (width < 2) throw TypeError(who + ": the prelimiter needs a topology stencil width of at least 2, got " + std::to_string(width));
+        steepening_ = prelimiter(c, density);
+    }
     volume_ = std::make_shared<Form>(density->from_function(
         [](std::span<const Real>, std::span<Scalar> v) { v[0] = 1; }, FieldKind::Components));
     if (options_.bounds == RatioBounds::Global) {
@@ -423,7 +453,7 @@ Expr LimitedFlux::blend(const Expr& alpha, const Expr& low, const Expr& high, co
         require(*carrier.flux.space(), fluxes(), "the carrier's flux");
         after = before - dt * (*d_)(carrier.flux);
     }
-    const Expr state = alpha - dt * (*d_)(low);
+    Expr state = alpha - dt * (*d_)(low);
     // The bound of one side as a density, empty for none.
     const auto bound = [&](const std::array<std::shared_ptr<const StencilOperator>, 2>& local, Real global) -> Expr {
         if (const auto& op = local[carried]) {
@@ -434,7 +464,23 @@ Expr LimitedFlux::blend(const Expr& alpha, const Expr& low, const Expr& high, co
         }
         return std::isfinite(global) ? global * after : Expr();
     };
-    return limiter_->factors(state, bound(lower_, options_.lower), bound(upper_, options_.upper), dt * (high - low)).frozen();
+    const Expr least = bound(lower_, options_.lower), most = bound(upper_, options_.upper);
+    Expr A = dt * (high - low), theta;
+    if (steepening_) {
+        theta = (*steepening_)({A, state, after});
+        A = valuewise::multiply(theta, A);
+    }
+    // Each pass limits the rest A of the corrections from the state that the passes before reached.
+    Expr passed;
+    for (int pass = 0; pass < options_.passes; ++pass) {
+        const Expr share = limiter_->factors(state, least, most, A);
+        passed = passed ? passed + share - valuewise::multiply(passed, share) : share;
+        if (pass + 1 == options_.passes) break;
+        const Expr moved = valuewise::multiply(share, A);
+        state = state - (*d_)(moved);
+        A = A - moved;
+    }
+    return (theta ? valuewise::multiply(theta, passed) : passed).frozen();
 }
 
 Expr LimitedFlux::blend(const Expr& alpha, const Expr& low, const Expr& high, const Expr& dt, const FluxCarrier& carrier) const

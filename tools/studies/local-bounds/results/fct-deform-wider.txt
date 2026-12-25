@@ -1,0 +1,7 @@
+# 2D deform, density, N = 100, CFL 0.769 (195 SSP-RK3 steps)
+recon                        L1         L2         Linf       min        max        l_r        l_u        l_o        excursion 
+# upwind Courant number (volume leaving a cell in a step): 0.999
+weno5/fct/classic/pass2      2.273e-01  2.870e-01  7.399e-01  -2.172e-29 9.939e-01  1.822e-04  5.023e-05  2.654e-15  1.091e-01 
+weno5/fct/classic/smooth     2.231e-01  2.849e-01  7.330e-01  -1.051e-07 9.985e-01  1.646e-04  4.683e-05  2.499e-15  1.090e-01 
+weno5/fct/classic/cube       2.241e-01  2.828e-01  7.366e-01  -1.441e-27 9.935e-01  1.777e-04  4.732e-05  2.282e-15  1.090e-01 
+weno5/fct/classic/smooth/01  2.234e-01  2.847e-01  7.347e-01  -1.317e-40 9.943e-01  1.642e-04  4.641e-05  2.496e-15  1.090e-01 

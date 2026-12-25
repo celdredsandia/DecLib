@@ -57,6 +57,19 @@ std::vector<Rule> rules()
     return r;
 }
 
+// Further passes and the prelimiter.
+std::vector<Rule> repeated_rules()
+{
+    std::vector<Rule> r(2);
+    r[0].name = "two passes";
+    r[0].o.passes = 2;
+    r[1].name = "prelimited, three passes, block";
+    r[1].o.neighbourhood = Near::Block;
+    r[1].o.prelimit = true;
+    r[1].o.passes = 3;
+    return r;
+}
+
 Real minimum(const Form& f)
 {
     PetscReal v = 0;
@@ -220,6 +233,87 @@ TEST(LimitedFlux, StepsStayInTheRangeUpToTheFullCourantNumber)
                     }
                 }
             }
+}
+
+TEST(LimitedFlux, FurtherPassesGiveBackWhatTheFirstTookTooMuch)
+{
+    // The factors grow with every pass; written out, a pass limits the rest from the state reached. The prelimiter only
+    // takes away, and in 1D what it takes is the rule of Zalesak's paper cell by cell.
+    for (int n : {1, 2, 3}) {
+        SCOPED_TRACE(n);
+        const auto M = test::make_manifold(n, cells(n), true, mappings[0], 1, PETSC_COMM_WORLD, 2);
+        const auto V = M->space(n, Orientation::Twisted);
+        const Form c = shifted(test::random_form(V), 1, 0.45);
+        const Case s = make_case(V, c, 0.7, 1);
+        const auto lim = LimitedFlux::create(V);
+        const auto passes = [&](int k, bool prelimit) {
+            LimitedFluxOptions o;
+            o.passes = k;
+            o.prelimit = prelimit;
+            Form theta = lim->fluxes()->zeros();
+            LimitedFlux::create(V, o)->blend(s.alpha, s.low, s.high, s.dt, theta);
+            return theta;
+        };
+        const Form t1 = passes(1, false), t2 = passes(2, false), t3 = passes(3, false);
+        EXPECT_GE(minimum(minus(t2, t1)), -1e-15);
+        EXPECT_GE(minimum(minus(t3, t2)), -1e-15);
+        if (n > 1) EXPECT_GT(maximum(minus(t2, t1)), 1e-2);
+        Form reached = s.low.copy(), share = lim->fluxes()->zeros();
+        reached.axpy(1, valuewise::multiply(t1, minus(s.high, s.low)));
+        Form lower = valuewise::multiply(range_of(c, Near::Star, true), s.volume);
+        Form upper = valuewise::multiply(range_of(c, Near::Star, false), s.volume);
+        Form rest = minus(s.high, reached);
+        rest.scale(s.dt);
+        share.fill(1);
+        FluxLimiter::create(V)->factors(step(s, reached), &lower, &upper, rest, share);
+        Form expected = t1.copy();
+        expected.axpy(1, minus(share, valuewise::multiply(t1, share)));
+        EXPECT_LT(test::diff_max(t2, expected), 1e-13);
+        // Dropped corrections: none in a state without gradients, some in this one.
+        const Form p1 = passes(1, true);
+        const Form dropped = valuewise::multiply(p1, minus(s.high, s.low));
+        EXPECT_EQ(minimum(p1), 0);
+        EXPECT_GT(maximum(p1), 0.1);
+        EXPECT_GT(dropped.norm_max(), 0);
+    }
+}
+
+TEST(LimitedFlux, ThePrelimiterFollowsZalesaksRule)
+{
+    // On a line, with the rule written out over the values of the low-order update.
+    const int N = 24;
+    const auto M = test::make_manifold(1, N, true, mappings[1], 1, PETSC_COMM_SELF, 2);
+    const auto V = M->space(1, Orientation::Twisted);
+    const Case s = make_case(V, shifted(test::random_form(V), 1, 0.45), 0.5, 1);
+    LimitedFluxOptions o;
+    o.prelimit = true;
+    o.bounds = RatioBounds::Global; // bounds that limit nothing: the factors are the prelimiter's
+    o.lower = -100;
+    o.upper = 100;
+    const auto lim = LimitedFlux::create(V, o);
+    Form theta = lim->fluxes()->zeros();
+    lim->blend(s.alpha, s.low, s.high, s.dt, theta);
+    const auto values = [](const Form& f) {
+        const PetscScalar* p = nullptr;
+        PetscInt size = 0;
+        VecGetLocalSize(f.global_vec(), &size);
+        VecGetArrayRead(f.global_vec(), &p);
+        std::vector<Real> v(p, p + size);
+        VecRestoreArrayRead(f.global_vec(), &p);
+        return v;
+    };
+    const auto u = values(step(s, s.low)), t = values(theta), A = values(minus(s.high, s.low));
+    ASSERT_EQ(u.size(), static_cast<std::size_t>(N));
+    int dropped = 0;
+    for (int f = 0; f < N; ++f) { // face f lies between the cells f - 1 and f
+        const auto rise = [&](int k) { return u[static_cast<std::size_t>((f + k + N) % N)] - u[static_cast<std::size_t>((f + k - 1 + N) % N)]; };
+        const Real a = A[static_cast<std::size_t>(f)];
+        const bool drop = a * rise(0) < 0 && (a * rise(1) < 0 || a * rise(-1) < 0);
+        dropped += drop;
+        EXPECT_EQ(t[static_cast<std::size_t>(f)], drop ? 0 : 1) << f;
+    }
+    EXPECT_GT(dropped, 0);
+    EXPECT_LT(dropped, N);
 }
 
 TEST(LimitedFlux, MappedGridsKeepTheRange)
@@ -534,6 +628,50 @@ TEST(LimitedFlux, DerivativesInEveryInput)
                     }
                 }
             }
+}
+
+TEST(LimitedFlux, RepeatedAndPrelimitedFactors)
+{
+    // Further passes and the prelimiter: the range at the full Courant number, with and without a moved volume, and
+    // the derivatives.
+    for (int n : {1, 2, 3})
+        for (bool periodic : {true, false}) {
+            const auto M = test::make_manifold(n, cells(n), periodic, mappings[1], 1, PETSC_COMM_WORLD, 2);
+            const auto V = M->space(n, Orientation::Twisted);
+            const Form c = shifted(test::random_form(V), 1, 0.45);
+            Case s = make_case(V, c, 1, 2);
+            for (const Rule& r : repeated_rules()) {
+                SCOPED_TRACE(label(n, periodic, mappings[1]) + ", " + r.name);
+                const auto lim = LimitedFlux::create(V, r.o);
+                Form flux = lim->fluxes()->zeros(), moved = lim->fluxes()->zeros();
+                lim->apply(s.alpha, s.low, s.high, s.dt, flux);
+                lim->apply(s.alpha, s.low, s.high, s.dt, s.F, nullptr, moved);
+                EXPECT_LT(test::diff_max(flux, moved), 1e-11 * flux.norm_max()); // a flow without divergence
+                const Form after = valuewise::divide(step(s, flux), s.volume);
+                EXPECT_GE(minimum(minus(after, range_of(c, r.o.neighbourhood, true))), -1e-13);
+                EXPECT_GE(minimum(minus(range_of(c, r.o.neighbourhood, false), after)), -1e-13);
+            }
+            if (n == 3) continue;
+            s.low.axpy(0.01 * s.low.norm_max(), test::random_form(s.low.space_ptr()));
+            for (const Rule& r : repeated_rules()) {
+                SCOPED_TRACE(label(n, periodic, mappings[1]) + ", derivatives, " + r.name);
+                const ComposedPtr G = LimitedFlux::create(V, r.o)->flux_operator();
+                EXPECT_EQ(G->derivative_quality(), DerivativeQuality::Piecewise);
+                MultiForm x(G->domains());
+                x[0] = s.alpha.copy();
+                x[1] = s.low.copy();
+                x[2] = s.high.copy();
+                x[3].fill(0.7 * s.dt);
+                const MultiForm v = direction(x), u = direction(x);
+                MultiForm w(G->ranges());
+                w[0] = test::random_form(G->range(0));
+                test::detail::expect_quadratic(taylor(*G, x, v, 1e-6), 1e-12, "Taylor");
+                EXPECT_LT(check_adjoint(*G, x, v, w, Linearization::Piecewise), 1e-12);
+                const auto second = check_second_derivative(*G, x, v, u, w, 1e-6, 6, Linearization::Piecewise);
+                test::detail::expect_quadratic(second.remainders, 1e-9, "second derivative");
+                EXPECT_LT(second.symmetry, 1e-11);
+            }
+        }
 }
 
 TEST(LimitedFlux, ApproximateLinearizationHoldsTheFactors)

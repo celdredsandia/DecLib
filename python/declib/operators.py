@@ -3976,6 +3976,17 @@ class LieDerivative(NonlinearOperator):
     volume : bool
         The volume form as the carrier, as for :class:`InteriorProduct`: local bounds of the density
         :math:`L_X` transports. Not with a ``carrier``, ``density`` or ``reference``.
+    flux_limiter : ~declib.limiters.LimitedFlux, optional
+        Limit the scheme's flux inside a time step (:cpp:member:`declib::LieOptions::flux_limiter`): an Euler
+        step of the size ``time_step``, and every SSP Runge-Kutta method made of such steps, keeps the bounds
+        of the limiter up to the full upwind Courant number, for any scheme. Twisted scalar :math:`n`-forms and
+        ``X`` a flux; not with a ``carrier``, ``volume`` or ``reference``.
+    time_step : float or Form, optional
+        The step for ``flux_limiter``, a number or a form of its ``steps``, held by reference: the attribute
+        ``time_step`` is that form, and ``time_step.fill(dt)`` changes the step.
+    moving_volume : bool
+        With ``flux_limiter``, bound the density relative to the volume that ``X`` moves, so that a flow that
+        compresses may raise it; ``False`` for the volume at rest.
     """
 
     def __init__(self, X: Form, space: FormSpace, scheme: ExtrusionScheme, fiber: str = "gradient",
@@ -3983,11 +3994,16 @@ class LieDerivative(NonlinearOperator):
                  carrier: Form | None = None, lower: float = -math.inf, upper: float = math.inf,
                  reference: Form | None = None, reference_carrier: Form | None = None,
                  reference_face_values: Form | None = None, reference_face_order: int = 2,
-                 reference_single_pass: bool = True, volume: bool = False):
+                 reference_single_pass: bool = True, volume: bool = False, flux_limiter=None,
+                 time_step: float | Form | None = None, moving_volume: bool = True):
         self.domain = self.range = space
         self.scheme = scheme
         self._X = X
         self._density = density
+        self.flux_limiter = flux_limiter
+        if flux_limiter is not None and time_step is not None and not isinstance(time_step, Form):
+            time_step = flux_limiter.steps.form([time_step])
+        self.time_step = time_step
         self._carrier = carrier
         self.volume = bool(volume)
         self.reference = reference
@@ -4000,7 +4016,9 @@ class LieDerivative(NonlinearOperator):
                                          upper, reference._impl if reference is not None else None,
                                          reference_carrier._impl if reference_carrier is not None else None,
                                          reference_face_values._impl if reference_face_values is not None
-                                         else None, reference_face_order, reference_single_pass, bool(volume))
+                                         else None, reference_face_order, reference_single_pass, bool(volume),
+                                         flux_limiter._impl if flux_limiter is not None else None,
+                                         time_step._impl if time_step is not None else None, bool(moving_volume))
 
     def velocity(self) -> Form:
         """A copy of the velocity the operator uses: ``X``, or :math:`F / \\bar\\rho` with a density."""

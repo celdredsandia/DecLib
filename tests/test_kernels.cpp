@@ -3332,6 +3332,10 @@ TEST(Kernels, LimitedFluxesRunGeneratedKernels)
         cases.push_back({"tracer, relaxed with the low-order range, walls", o, GridMapping::twisted_on_primal(), Case::Walls,
                          FluxCarrierKind::Density});
         cases.push_back({"moving volume, local star", {}, GridMapping::straight_on_primal(), Case::Walls, FluxCarrierKind::Volume});
+        LimitedFluxOptions two;
+        two.passes = 2;
+        two.prelimit = true;
+        cases.push_back({"two passes, prelimited, walls", two, GridMapping::twisted_on_primal(), Case::Walls});
     }
     namespace mp = test::mapped;
     const mp::Perturbed P{2, Real(0.1)};

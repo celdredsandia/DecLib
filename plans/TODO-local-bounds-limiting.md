@@ -15,8 +15,8 @@ for a plain density yes, for a density carried by another (a mixing
 ratio) a local bound exists already, in a restricted form.
 
 **Status: decided; steps 1 (pull request #219), 2 (pull request #220) and 3
-(pull request #221) done, step 4 under way: parts (a) (pull request
-#227) and (b) (pull request #228) done, (c) left.** Chris answered the 16 questions
+(pull request #221) and 4 (pull requests #227, #228 and #229) done, steps 5
+to 7 left.** Chris answered the 16 questions
 of section N on 2026-12-23, all as suggested, and gave the go for step 1
 the same day. Steps run one at a time on Chris's go.
 
@@ -770,6 +770,22 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
      a model with nearly empty cells caps the outflow with `FluxLimiter` first;
    - inflow data in the bounds waits for statements that read exterior values
      (`TODO.md`).
+
+   *Part (c) done in pull request #229*, with these notes:
+   - `LieOptions::flux_limiter` and `time_step`; the low-order flux is the
+     upwind extrusion of the physical densities (`geometric_carrier`), and the volume that the
+     vector field moves is the carrier, so the range holds on mapped grids and
+     in flows that compress;
+   - measured (`tools/studies/local-bounds/FINDINGS.md` section 4): up to half the
+     full CFL number the strict range adds 3 to 5% to the error of WENO5
+     (the interval limiter 15 to 19%); near the full number it adds 42%, and
+     `low_order_range` 10%, so the docs recommend that there;
+   - `prelimit` and `passes` exist and are off: 1% at moderate steps, a
+     second pass 16% near the full number, less than `low_order_range`;
+   - the sixth-order product keeps the bounds and, with `SmoothExtrema`, is
+     untouched on smooth data;
+   - derivatives in the vector field through the limiter, and in the time step,
+     are those of a graph written with `LimitedFlux`.
 5. **Cut cells.** Mixing ratios, the volume carrier, `Monotone` and
    `FluxLimiter` on forms hosted on the dual complex of a bounded grid.
 6. **TRiSK.** `MassFluxRatioOptions::bound`, `TriskQOptions::bound`, the

@@ -3867,16 +3867,17 @@ costs 1.3 to 1.6 times the frozen one and saves most of the Picard
 iterations. What costs is velocity order 6, BVD, and the block stencils
 (``FINDINGS.md`` section 9.1).
 
-**Combining with a posteriori limiting.** The library has no time
-stepping, so a posteriori limiters such as MOOD or flux-corrected
-transport live in the user's stepper. Both fit the operator: the interior
+**Combining with a posteriori limiting.** Flux-corrected transport, which
+blends the low- and high-order face fluxes with Zalesak's limiter, is
+``LieOptions::flux_limiter`` (`Bounds inside a time step`_). Limiters that
+look at a finished step, such as MOOD, live in the user's stepper, since the
+library has no time stepping: the interior
 product gives the face fluxes :math:`i_X \alpha` and :math:`L_X \alpha =
 d\, i_X \alpha` (plus :math:`i_X d\alpha` for :math:`k < n`), so a stepper
 can evaluate a high-order candidate, flag the cells that break a bound or
 produce a non-finite value, and recompute the fluxes of their faces with a
 low-order :cpp:class:`declib::InteriorProduct` (upwind or a limited
-reconstruction) before applying :math:`d`; for FCT, blend the low- and
-high-order face fluxes with Zalesak's limiter in the same place.
+reconstruction) before applying :math:`d`.
 
 Defaults
 ~~~~~~~~
@@ -5429,6 +5430,26 @@ block stencils, the sixth-order product, a centered flux.
    F = limited(alpha, low, high, dt)
    step = a - dt * d(limited(a, upwind(X, a), weno(X, a), dt))
 
+For the transport of a density by a given flux the Lie derivative does it all:
+``LieOptions::flux_limiter`` takes the ``LimitedFlux`` and ``LieOptions::time_step``
+the step, a number held by reference. The accurate flux is that of the scheme,
+whichever it is, the low-order one the upwind flux of the physical
+densities, and the bounds are relative to the volume that :math:`X` moves (``moving_volume``,
+see below).
+
+.. code-block:: cpp
+
+   Form dt = limited->steps()->form(std::array<Scalar, 1>{0.01});
+   LieOptions o;
+   o.flux_limiter = limited;
+   o.time_step = &dt;
+   const auto L = LieDerivative::create(X, density, ExtrusionScheme::weno(5), o);
+
+.. code-block:: python
+
+   L = dl.LieDerivative(X, V, weno, flux_limiter=limited, time_step=0.01)
+   L.time_step.fill(0.005)                                    # a new step
+
 *What it guarantees.* The step keeps the range wherever the low-order step
 does. With the donor-cell flux of a velocity without divergence that is the
 case as long as no cell loses more than its volume,
@@ -5441,13 +5462,25 @@ the full upwind CFL number, where the interval limiters above need half of it
 (:math:`c = 1`). It holds for forward Euler steps of the given size and their
 convex combinations: in an SSP Runge-Kutta method every stage calls the
 operator with the size of its Euler step. With other steps the result is still a
-conservative blend of the two fluxes. Close to the full CFL number the range
-leaves little room for the accurate flux (on a line at 1 the donor-cell step is a
-shift, and monotone data get no correction at all).
+conservative blend of the two fluxes.
+
+*Close to the full CFL number* the range before the step leaves little room for the
+accurate flux: on a line at 1 the donor-cell step is a shift, and monotone data
+get no correction at all. ``low_order_range = true`` adds the values after the low-order
+step to the range, as Zalesak's paper does, and the room is back. The bounds are
+then wider in a single step, but values stay between the smallest and
+the largest of the data as long as the low-order steps do. Measured
+(``tools/studies/local-bounds/FINDINGS.md`` section 4, WENO5, SSP-RK3): up to half the full number
+the strict range adds 3 to 5% to the error of WENO5 in rotation and
+deformation, where the limiter without a time step adds 15 to 19%; near the full
+number in the deformation it adds 42% and the wider range 10%, and on a line at 0.8 its
+error is six times that of WENO5, with the wider range 1.35 times. Take ``low_order_range``
+above half the full number.
 
 On a mapped grid an upwind extrusion takes the densities of the reference grid,
 whose step does not keep the range of :math:`\tilde\alpha / |c|`. Build
-:math:`F^L` there from the donor cells, ``FaceValue`` of
+:math:`F^L` there with ``ExtrusionOptions::geometric_carrier``, which moves the physical
+densities (``LieOptions::flux_limiter`` does), or from the donor cells, ``FaceValue`` of
 :math:`\tilde\alpha / |c|` times the volume flux of the velocity; the accurate
 flux can be any.
 
@@ -5455,8 +5488,16 @@ flux can be any.
 ``RatioBounds::Local``, ``Relaxed`` and ``SmoothExtrema`` (widened
 by second differences along the axes, a cell by the largest of its axes) and
 ``Global``, over ``RatioNeighbourhood::Star`` (default) or ``Block``; ``lower``
-and ``upper`` bound all values and cut the local range. ``low_order_range = true`` adds the
-values after the low-order step to the range, the bounds of Zalesak's paper.
+and ``upper`` bound all values and cut the local range. ``SmoothExtrema`` keeps the
+order of the scheme on resolved smooth data; add ``lower`` and ``upper`` where
+values must stay in an interval, as at jumps it lets them leave it a little.
+
+*More passes.* ``passes = 2`` runs the limiter again on what the first pass
+took away, from the state it reached, and the bounds hold after every pass (Schär
+and Smolarkiewicz, 1996). ``prelimit = true`` drops corrections that would flatten the
+low-order update, equation (14) of Zalesak's paper. Up to half the full CFL number each changes the
+errors by about 1%, so both are off by default; near the full number a second pass
+gains 16% with the strict range, less than ``low_order_range``.
 
 *Tracers and flows that compress.* A density that a compressive flow squeezes
 rightly grows beyond its neighbours, and what a tracer has to keep is the range of its
@@ -5492,7 +5533,10 @@ cell gives away more of the carrier than it holds,
 :math:`\Delta t \sum_{f\ \text{out}} G_f^+ \le \tilde\mu_c`, whatever the divergence of :math:`G`. A mass flux
 limited to a positive mass does not meet that by itself, because a cell may pass on what it receives in the same step:
 scale it by the factors of ``FluxLimiter`` for the lower bound zero and a part of the mass before the step, as
-``LimitedFlux.TracersFollowALimitedMassFlux`` does. Where the condition fails, the step may leave the range,
+``LimitedFlux.TracersFollowALimitedMassFlux`` does. :download:`examples/limited_transport.cpp
+<../../examples/limited_transport.cpp>` and :download:`limited_transport.py
+<../../examples/limited_transport.py>` move a mass and a tracer in one graph and check every bound in
+every stage. Where the condition fails, the step may leave the range,
 and a mass that a step empties leaves no ratio to bound. Cells without a positive carrier bound nothing.
 
 Without a carrier, in a flow that compresses, a cell whose low-order step leaves the
@@ -5511,4 +5555,7 @@ flux included, to second order, on the active branch (``Linearization::Piecewise
 the blend of those of the two fluxes and its pairing adjoint the blend of their
 adjoints, so a bracket built with it stays antisymmetric. ``blend()`` returns
 :math:`\theta`, one number per face, to use the same face values elsewhere.
-Tests: ``LimitedFlux.*``.
+A ``LieDerivative`` with a flux limiter has the same two linearizations,
+``piecewise_jacobian()`` and ``jacobian()``, and ``vector_field_jacobian()`` is the blend of
+those of the two fluxes; for derivatives in the time step, or through the limiter in the vector field, write
+the graph with ``LimitedFlux``. Tests: ``LimitedFlux.*``, ``LieFluxLimiter.*``.

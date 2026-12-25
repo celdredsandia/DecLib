@@ -1363,10 +1363,18 @@ cores, so entries running side by side would share them.
    mass and for the volume, uniform ratios, a flow without divergence against the operator
    without a carrier, cells without mass, a run of mass and tracer in one graph
    down to a millionth of the mass, the derivatives in the carrier and
-   its flux. ``test_contract.cpp``
+   its flux. Further passes against the passes written out, and the prelimiter
+   against Zalesak's rule cell by cell. ``test_contract.cpp``
    (``Contract.LimitedFluxNode``) holds the contract of its Jacobians,
    ``test_kernels.cpp`` (``Kernels.LimitedFluxesRunGeneratedKernels``) compares its
    generated kernels, tangents and adjoints with the node-by-node evaluation.
+``test_lie_flux_limiter.cpp``
+   ``LieOptions::flux_limiter`` in 1D-3D with both mappings: steps at 0.95 of the
+   full Courant number of random flows that compress stay in the range for WENO5, a
+   centered flux, velocity order 6, block and sector stencils; mapped grids with and without
+   walls; inflow data; smooth data get the operator of the scheme, unlimited; the graph
+   written out with ``LimitedFlux``; the contract of the Jacobians, a Taylor test, the
+   derivative in the vector field and its pairing adjoint, all inputs of the graph; refusals.
 ``test_graph_derivatives.cpp``
    Derivative graphs: the composed operators of ``tangent`` and ``adjoint``
    against ``apply_jacobian`` and ``apply_jacobian_transpose`` for every node
@@ -2282,8 +2290,8 @@ an exception of the definition passed through.
 ``python/tests/test_limiters.py`` checks ``FluxLimiter``, ``LimitedFlux``,
 ``FaceValue`` and ``NeighbourExtremum`` from Python: a limited step within the
 values of its neighbours, face values, factors and limited fluxes as functions
-and as nodes of graphs, a tracer limited with its mass flux, the derivative in
-the time step, refusals.
+and as nodes of graphs, a tracer limited with its mass flux, the Lie derivative with a
+flux limiter, the derivative in the time step, refusals.
 
 ``python/tests/test_post.py`` covers :mod:`declib.post`. It writes files
 with the compiled extension and reads them back with h5py in 1D–3D, on both

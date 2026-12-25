@@ -221,6 +221,11 @@ class LimitedFlux:
     low_order_range : bool, default False
         Whether the range also covers the values after the low-order step (Zalesak's bounds): wider, and
         kept in every flow.
+    passes : int, default 1
+        How often the limiter runs, each time on what the passes before took away.
+    prelimit : bool, default False
+        Whether to drop the corrections that flatten the low-order update (Zalesak's equation (14)). Needs a
+        topology stencil width of at least 2.
     evaluation : str, optional
         ``"compiled"`` or ``"pernode"``, for calls on forms.
 
@@ -233,9 +238,9 @@ class LimitedFlux:
     def __init__(self, density: FormSpace, bounds: RatioBounds = RatioBounds.LOCAL,
                  neighbourhood: RatioNeighbourhood = RatioNeighbourhood.STAR, relaxation: float = 0.5,
                  lower: float = -math.inf, upper: float = math.inf, low_order_range: bool = False,
-                 evaluation: str | None = None):
+                 passes: int = 1, prelimit: bool = False, evaluation: str | None = None):
         self._impl = _core.LimitedFlux(density._impl, bounds.value, neighbourhood.value, relaxation, lower, upper,
-                                       low_order_range, evaluation or "")
+                                       low_order_range, passes, prelimit, evaluation or "")
         self.densities = density
         self.fluxes = density.manifold.space(density.type.degree - 1, density.type.orientation)
         self.steps = GlobalSpace(density.manifold, 1)

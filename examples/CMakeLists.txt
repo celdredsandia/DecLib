@@ -1,5 +1,5 @@
 foreach(example quickstart advection mixed_poisson curvilinear_mixed_poisson mgd_cross_paired_poisson collocation_maxwell
-        trisk_shallow_water hydrostatic_balance inverse_coefficient)
+        trisk_shallow_water hydrostatic_balance inverse_coefficient limited_transport)
   add_executable(${example} ${example}.cpp)
   target_link_libraries(${example} PRIVATE DecLib::declib)
   if(DECLIB_BUILD_TESTS)
