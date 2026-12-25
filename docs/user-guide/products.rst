@@ -3259,59 +3259,40 @@ the weights:
 
    \frac{\partial F}{\partial v_m} = \lambda_m + \sum_j v_j\, \frac{\partial \lambda_j}{\partial v_m}.
 
-The reconstruction kernels are templated on the number type and run once
-more on forward-mode dual numbers with one derivative per pencil slot, so the
-derivative is that of the code that computes :math:`F`, to round-off. It
-enters the same frozen-coefficient machinery as the Picard weights, so the
-derivative is matrix-free in both directions (its ``apply_transpose`` is a
-transposed kernel) and assembles in the same sparsity pattern.
-
-On block stencils (``Block``, ``Directional``, ``Sector``) a face density
-reads up to hundreds of cells, so the dual numbers carry instead the few
-inputs the nonlinear weights depend on: the smoothness indicators of the
-candidates (quadratic forms :math:`c^T H c` of the least-squares
-coefficients :math:`c = M v`), the corner slopes of Zhu and Shu's
-:math:`\beta_1`, and with physical indicators the density of the upwind
-cell in the epsilon floor. The derivative of the weights in those inputs is
-chained to the cells through their gradients
-(:math:`M^T (H + H^T) c` for an indicator), and
-:math:`\sum_l q_l\, \nabla W_l` is added to the frozen weights, for the
-face density and for its derivatives in the product terms. The limited
-blocks differentiate :math:`\phi` of the vertex that sets it (the bound
-minus :math:`v_C` over the increment), the derivative of the active branch.
+The reconstruction is a statement of the stencil representation, and its
+derivative is generated from that statement (see
+:doc:`../developer/stencil-representation`), so it is that of the code that
+computes :math:`F`, to round-off, on every stencil: through the smoothness
+indicators of the block candidates, the slope limiters and the
+Barth-Jespersen factor :math:`\phi` of the vertex that sets it too. It is
+matrix-free in both directions (its ``apply_transpose`` runs the adjoint
+statements), and its matrix is generated as well.
 
 It is the exact Jacobian when the rule is differentiable in the form
 (:cpp:func:`declib::InteriorScheme::is_differentiable_in_form`):
 
 - centered and upwind (linear);
-- on pencils without a face bound: every WENO weight rule (Jiang–Shu,
-  Z, Z+, central-upwind) and the adaptive-order rules with the fixed
-  epsilon, and TENO with ``TenoCutoff::Smooth`` and a fixed cutoff, without
-  the MP clip (the fixed epsilon is the default of the Z weights, WENO-CU6,
-  TENO and the adaptive-order family, so the family default WENO5-Z is
-  differentiable);
-- on block, directional and sector stencils without a face bound: WENO3 and
-  WENO5 with Jiang–Shu or Z weights and TENO5 with ``TenoCutoff::Smooth``,
-  all with the fixed epsilon (the default on directional and sector
-  candidates, not on ``Block``).
+- without a face bound: every WENO weight rule (Jiang–Shu, Z, Z+,
+  central-upwind), the adaptive-order rules, and TENO with
+  ``TenoCutoff::Smooth`` and a fixed cutoff, without the MP clip and
+  THINC-BVD. The epsilon may be fixed (the default of the Z weights,
+  WENO-CU6, TENO and the adaptive-order family) or scaled by the domain mean
+  (the presets ``WENO3`` and ``WENO5`` and the rules of order 3): the
+  derivative carries the chain rule through that mean, a dense term of
+  rank one per axis and component, applied matrix-free (see
+  :ref:`differentiation`).
 
-The domain-mean epsilon of the presets and of the rules of order 3 is
-differentiable on :math:`n`-forms through its chain rule (a dense term of
-rank one per axis and component, applied matrix-free; see
-:ref:`differentiation`), so ``WENO3`` and ``WENO5`` have the exact
-Jacobian there; on forms of lower degree it is held fixed (Picard). The
-other rules get the derivative of their active branch and keep the
+The other
+rules get the derivative of their active branch and keep the
 Picard Jacobian: the sharp or adaptive TENO cutoffs, the TVD
 limiters, MP5, PPM, the MP clip, THINC-BVD and the block limiter (branch
-selections), and the face bound on pencils (the positivity limiter and the
-clip of the product correction, also with an offset reference that the
-limiter reads; see :doc:`differentiation`), the face bound on blocks and the
-mixing ratios with a stored carrier or the volume form (without a reference
-state); a bounded ratio reference throws ``TypeError`` in
-``derivative_in_form``. The epsilon is a constant, and the absolute
+selections), face bounds and mixing ratios, with a reference state too (see
+:doc:`differentiation`). The absolute
 values in the Z rules' :math:`\tau` (and in the global indicator of every
 block rule, including :math:`\beta_1`) have kinks where two indicators
-cross, where the derivative is that of one side.
+cross, where the derivative is that of one side. Block, directional and
+sector stencils on grids with walls run a hand-written kernel, whose
+derivative holds a domain-mean epsilon fixed.
 
 :cpp:func:`declib::InteriorProduct::has_exact_jacobian_right` is true for
 differentiable schemes without a mixing ratio (an unbounded ratio reference
@@ -3328,7 +3309,8 @@ or two passes, centered or supplied faces, mapped grids) and at
 an unbounded :cpp:struct:`declib::MixingRatio` (the carrier held fixed);
 the reference's own part does not depend on :math:`\alpha`. A limiter that
 reads the reference (``FaceBound`` with an offset reference, finite bounds
-of a ratio reference) keeps the Picard Jacobian, for the upwind rule too.
+of a ratio reference) has the derivative of its active branch, for the upwind
+rule too.
 The tests compare the derivative with Richardson-extrapolated central
 differences in 1D to 3D on pencils and blocks (:math:`10^{-7}`; the frozen
 weights miss by :math:`10^{-3}` to 1), check :math:`J(\alpha)\alpha =

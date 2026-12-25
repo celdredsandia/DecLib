@@ -20,48 +20,18 @@ struct FrozenExtrusionTraits {
     bool reads_side = true;     // E depends on s (not the centered reconstruction)
     bool reads_weights = true;  // E depends on omega (a nonlinear reconstruction)
     bool side_piecewise = false; // zero is the active-branch derivative in s (the sign switch)
-    bool side_exact = false;     // the derivative in s of a smooth switch on pencils (InteriorKernel::apply_side_derivative)
+    bool side_exact = false;     // the derivative in s of a smooth switch (by the statements)
     // With the sign switch: the clip of a face bound's product correction reads the side velocities of s, a
-    // piecewise-smooth derivative (InteriorKernel::apply_side_derivative), not zero.
+    // piecewise-smooth derivative, not zero.
     bool side_clip = false;
     bool weights_exact = false;  // the derivative of the weights is exact
     bool weights_piecewise = false; // ... or of the active branch
     // Bit i: Linearization::Approximate keeps the derivative in linear input 2 + i (the side and the weights
     // are always frozen there). frozen_apply() keeps only the operand of the operator it lowers.
     unsigned approximate_linear = 3u;
-    // The epsilon is scaled by the domain mean of omega (EpsilonScale::DomainMean) and the node carries its chain
-    // rule (EpsilonChain): weights_exact and weights_piecewise then say what the weights are with the epsilon
-    // held fixed.
+    // The epsilon is scaled by the domain mean of omega (EpsilonScale::DomainMean) and the derivatives in omega
+    // carry its chain rule: they are dense.
     bool epsilon_chain = false;
-};
-
-// The chain rule through the epsilon of EpsilonScale::DomainMean on pencils, where every output reads one
-// epsilon (InteriorKernel::epsilon_chain()). Per key k = (axis, fiber component): eps_k(omega) = eps s_k(omega) +
-// floor, s_k the mean squared difference of the densities of neighbouring cells along the axis; M_k the mask of
-// the outputs (in the range) that read eps_k. The weights are homogeneous of degree 0 in (omega, eps_k) with
-// degrees 1 and 2, so the derivatives of the node in eps_k are those in omega along omega (Euler's relation):
-//   dE/deps_k = -M_k E_omega[omega] / (2 eps_k).
-class EpsilonChain {
-public:
-    EpsilonChain(std::shared_ptr<const InteriorKernel> kernel, const SpacePtr& range);
-    [[nodiscard]] std::size_t size() const noexcept { return keys_.size(); }
-    // The space of the masks: the range of the interior product.
-    [[nodiscard]] const SpacePtr& space() const noexcept { return space_; }
-    [[nodiscard]] const Form& mask(std::size_t k) const { return masks_[k]; }
-    // eps_k(omega).
-    [[nodiscard]] std::vector<Real> values(const Form& omega) const;
-    // The derivative of eps_k at a along v; with (a, v) = (v, u), its second derivative along (v, u).
-    [[nodiscard]] std::vector<Real> pairs(const Form& a, const Form& v) const;
-    // The gradient of v -> pairs(a, v)[k].
-    void gradient(const Form& a, std::size_t k, Form& out) const;
-    // out = sum_k c_k M_k.
-    void combine(const std::vector<Real>& c, Form& out) const;
-
-private:
-    std::shared_ptr<const InteriorKernel> kernel_;
-    SpacePtr space_;
-    std::vector<std::pair<int, int>> keys_;
-    std::vector<Form> masks_;
 };
 
 NaryPtr make_frozen_extrusion(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const InteriorKernel> kernel,

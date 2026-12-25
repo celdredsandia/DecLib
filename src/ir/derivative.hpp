@@ -76,7 +76,8 @@ std::vector<Statement> tangent_statements(Program& p, const std::vector<Statemen
 // columns of a tensor-product basis), which from the far cells of the
 // ghosted box lies beyond the ghost layers: then the terms are gathered
 // over the forward points the rank owns (guard_owned) and `folded` is set,
-// and the copies must be summed over the ranks afterwards (DataWrite::fold).
+// and the copies must be summed over the ranks afterwards (DataWrite::fold);
+// with `folded` set on entry the terms are gathered so in any case.
 //
 // A forward statement outside the domain (natural data that the step writes)
 // adds to both parts from the points p - o beyond a wall (guard_outside).
@@ -93,14 +94,17 @@ std::vector<Statement> tangent_statements(Program& p, const std::vector<Statemen
 // reach beyond the ghost layers can compute them into storage first
 // (Step::stored). Only for forward statements in the domain, and when some
 // read is at an offset; else locals->fields stays empty. The covector's
-// exterior values keep their expanded values; so does its data part, but
-// for a step that stores the temporaries `stored_values` has it in terms
-// of them.
+// exterior values and its data part keep their expanded values, but for a
+// step that stores the temporaries `stored_values` has them in terms of
+// these and, for the exterior values, of `stored_locals`, the partials in
+// the exterior reads.
 struct GatherLocals {
     std::vector<int> fields;       // the temporaries
     std::vector<Statement> locals; // their statements
     std::vector<Ref> values;       // by returned statement: its value in terms of them (-1: none)
-    std::vector<Ref> stored_values; // the same for those that read them only from storage (the data part)
+    std::vector<Ref> stored_values; // the same for those that read them only from storage (data, exterior values)
+    std::vector<int> stored_fields; // the temporaries that only those values read
+    std::vector<Statement> stored_locals; // their statements
 };
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out,
                                           bool outside = false, GatherLocals* locals = nullptr,
@@ -125,7 +129,15 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
 // cotangent is the adjoint of the temporary.
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int out,
                                           const std::function<Ref(const Statement&, const Offset&)>& cot,
-                                          int guard_field, GatherLocals* locals);
+                                          int guard_field, GatherLocals* locals, bool outside = false,
+                                          bool* folded = nullptr);
+
+// For a step that stores its temporaries (Step::stored): the reads in `gathered` of the temporaries `fields` beyond
+// the ghost layers (one-sided stencils at walls are longer than those of the interior) made of further temporaries,
+// copies of these shifted towards the reader (stored after them, stored_passes()). `locals`: the statements of the
+// temporaries.
+void relay_wide_reads(Program& p, std::vector<int>& fields, std::vector<Statement>& locals,
+                      std::vector<Statement>& gathered);
 
 // Whether adjoint_statements() can transpose `forward` in `wrt`: every read
 // of the exterior values of `wrt` is at offset 0 (the covector's exterior
@@ -143,6 +155,11 @@ bool adjoint_fits(const Program& p, const std::vector<Statement>& forward, int w
 // beyond a wall is not made: the generated kernels clamp it). Otherwise
 // false, with the reason in `why`.
 bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::string& why);
+
+// Expression r, the value of a statement on `stratum`, with the reads that
+// reach beyond the ghost layers at a wall (from the last point) clamped
+// (guard_clamped): where a select picks them they are inside.
+Ref clamped_at_walls(Program& p, Ref r, unsigned stratum);
 
 // The number of distinct nodes of the scalar DAG that `statements` compute.
 std::size_t size(const Program& p, const std::vector<Statement>& statements);

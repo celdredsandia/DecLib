@@ -94,14 +94,43 @@ public:
     void set_stored(bool s) { stored_ = s; }
     [[nodiscard]] bool stored() const noexcept { return stored_; }
 
+    // The reads beyond the ghost layers at a wall are in branches that are not taken there, since the lowering
+    // picks its stencil by the distance to the walls: they may be clamped (clamped_at_walls()), in the node's
+    // derivatives too.
+    void set_clamps_at_walls() { clamps_ = true; }
+    [[nodiscard]] bool clamps_at_walls() const noexcept { return clamps_; }
+
     // A reduction computed before the statements (Reduction).
     void reduce(Reduction r) { reductions_.push_back(std::move(r)); }
     [[nodiscard]] const std::vector<Reduction>& reductions() const noexcept { return reductions_; }
+
+    // All that `from` collected for the same output.
+    void take(const NodeBuilder& from)
+    {
+        const std::vector<Ref> values = from.local_values();
+        for (std::size_t k = 0; k < from.statements().size(); ++k) {
+            if (k < values.size() && values[k] >= 0) add(from.statements()[k], values[k]);
+            else add(from.statements()[k]);
+        }
+        for (const auto& t : from.locals()) define_local(t);
+        for (const auto& r : from.reductions()) reduce(r);
+        set_stored(from.stored());
+        clamps_ = clamps_ || from.clamps_;
+        set_data_write(from.data_write());
+    }
 
     // How the outside statements write the data part (DataWrite; gather
     // form unless set).
     void set_data_write(DataWrite w) { data_write_ = std::move(w); }
     [[nodiscard]] const DataWrite& data_write() const noexcept { return data_write_; }
+
+    // Why the operator has no statements here (Step::why); returns false, what lower() then returns.
+    bool refuse(std::string why)
+    {
+        why_ = std::move(why);
+        return false;
+    }
+    [[nodiscard]] const std::string& why() const noexcept { return why_; }
 
 private:
     Program& program_;
@@ -113,6 +142,8 @@ private:
     std::vector<Statement> locals_;
     std::map<std::size_t, Ref> local_values_;
     bool stored_ = false;
+    bool clamps_ = false;
+    std::string why_;
 };
 
 // The rows of a stencil engine operator (d, the diagonal Hodge star):

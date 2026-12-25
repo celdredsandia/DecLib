@@ -55,6 +55,25 @@ std::string loop_begin(const std::string& count, const std::string& index)
            ">>(0, " + count + "), KOKKOS_LAMBDA(" + index + ") {\n";
 }
 
+// The kernel source `src` for the host with its loops capturing by reference if it declares many inputs and outputs
+// (the stored partials of a wide stencil: over a hundred). declib_for() copies what a loop captures so that the
+// compiler sees through it; with so many of them it spends most of its time on the copies (12 s against 4 s for 160).
+std::string few_captures(std::string src)
+{
+    if (!host_kernels) return src;
+    const auto count = [&](const std::string& s) {
+        std::size_t n = 0;
+        for (std::size_t at = src.find(s); at != std::string::npos; at = src.find(s, at + s.size())) ++n;
+        return n;
+    };
+    constexpr std::size_t most = 32;
+    if (count("const DeclibIn f") + count("const DeclibOut o") <= most) return src;
+    const std::string copies = ", [=](", refers = ", [&](";
+    for (std::size_t at = src.find(copies); at != std::string::npos; at = src.find(copies, at))
+        src.replace(at, copies.size(), refers);
+    return src;
+}
+
 // The start of a call of the function `name` of <cmath>.
 std::string math(const std::string& name)
 {
@@ -501,6 +520,12 @@ private:
             // Zero where p + offset is beyond a wall; computed anyway (no
             // branch), from loads clamped to the ghosted box.
             const GuardSpec& g = p_.guards()[static_cast<std::size_t>(n.index)];
+            if (g.axes & guard_clamped) {
+                if (deep_) loads_below(n.a, shift);
+                it.kind = Kind::Alias;
+                child(n.a, shift, true);
+                break;
+            }
             Offset t;
             for (std::size_t ax = 0; ax < 3; ++ax) t[ax] = shift[ax] + g.offset[ax];
             it.guard = inside(g.field, g.stratum, t, g.axes);
@@ -719,6 +744,26 @@ private:
         }
     }
 
+    // The distances from the walls (wall_) at which the loads of x, shifted by t, need no clamping.
+    void loads_below(Ref x, const Offset& t) const
+    {
+        if (!below_.insert({x, t}).second) return;
+        const Node& n = p_.node(x);
+        if (n.op == Op::Read) {
+            const Access& a = p_.accesses()[static_cast<std::size_t>(n.index)];
+            const auto f = static_cast<std::size_t>(a.field);
+            for (std::size_t ax = 0; ax < static_cast<std::size_t>(p_.dimension()); ++ax) {
+                if (l_.periodic[f][ax]) continue;
+                const int off = t[ax] + a.offset[ax], w = l_.width[f];
+                wall_.low[ax] = std::max(wall_.low[ax], -off - w);
+                wall_.high[ax] = std::max(wall_.high[ax], off + 1 - w);
+                wall_.any = wall_.any || -off > w || off + 1 > w;
+            }
+        }
+        for (Ref c : operands(n))
+            if (c >= 0) loads_below(c, t);
+    }
+
     std::string load(const Access& a, const Offset& t, bool clamp) const
     {
         static const char* idx[3] = {"i", "j", "k"};
@@ -856,6 +901,7 @@ private:
     std::set<std::pair<int, int>> table_reads_;
     bool deep_ = false;
     mutable WallDistance wall_;
+    mutable std::set<std::pair<Ref, Offset>> below_; // what loads_below() has visited
     const Layouts& l_;
     const Values& inlined_;
     unsigned reader_;
@@ -1312,10 +1358,10 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
         std::unique_ptr<InteriorBox> inner;
     };
     std::set<int> constants;
-    // Bodies this long (adjoints of wide WENO faces with wall classes) are
-    // not doubled: they would take minutes to compile.
+    // A second body this long would take minutes to compile.
     auto fits = [](const Body& b) { return b.code().size() < 200000; };
-    auto bounds = [&](const Code& c) {
+    auto bounds = [&](Code& c) {
+        if (c.inner && c.inner->body && !fits(*c.inner->body)) c.inner.reset();
         if (!c.inner || !c.inner->body) return;
         if (runs && !c.inner->fixed.empty()) *runs = true;
         write_interior_bounds(src, p, *c.inner, uniform_rows, constants);
@@ -1335,9 +1381,8 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
         // Zero beyond a wall, as an inlined value; computed anyway from loads clamped to the ghosted box.
         c.body->used_where(c.body->domain_guard(bf, bstratum));
         c.values = c.body->values(values);
-        if (fits(*c.body))
-            c.inner = interior_box(*c.body, make, values, "I" + uses.at(ks.front()).name + "_", rows, uniform_rows, bf,
-                                   bstratum);
+        c.inner = interior_box(*c.body, make, values, "I" + uses.at(ks.front()).name + "_", rows, uniform_rows, bf,
+                               bstratum);
         bounds(c);
         fills.emplace(g, std::move(c));
     }
@@ -1354,8 +1399,7 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
         c.body = make();
         c.values = c.body->values(values);
         if (sets[s].size() > 1) continue;
-        if (fits(*c.body))
-            c.inner = interior_box(*c.body, make, values, "I" + std::to_string(s) + "_", rows, uniform_rows);
+        c.inner = interior_box(*c.body, make, values, "I" + std::to_string(s) + "_", rows, uniform_rows);
         bounds(c);
     }
     // Tiles of at least 32 rows (2D) or 8 rows times 16 planes (3D): the
@@ -1541,12 +1585,16 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
 // statements `locals`, each written to output slot slot_of[field]; the
 // statements of one stratum and component (temporaries of one group: one
 // grid, one box) in one loop over the cells, their values computed together
-// so the work they share is done once per point.
+// so the work they share is done once per point (in several loops where
+// there are many of them), and on a host backend away from walls with the
+// statements of the interior.
 void write_partials_kernel(std::ostringstream& src, const Program& p, const Layouts& l, const std::string& fn,
                            const std::string& comment, const std::vector<Statement>& locals,
-                           const std::map<int, int>& slot_of)
+                           const std::map<int, int>& slot_of, bool* runs)
 {
     const int dim = p.dimension();
+    std::set<int> uniform_rows;
+    const std::map<int, std::vector<Scalar>> rows = interior_rows(p, uniform_rows);
     const Values none;
     std::set<int> fields, scalars;
     std::set<Ref> seen;
@@ -1578,7 +1626,18 @@ void write_partials_kernel(std::ostringstream& src, const Program& p, const Layo
     // The statements by (stratum, component), in their order.
     std::map<std::pair<unsigned, int>, std::vector<std::size_t>> by;
     for (std::size_t t = 0; t < locals.size(); ++t) by[{locals[t].stratum, locals[t].component}].push_back(t);
+    // One loop for each, but several where there are many: the compile time grows faster than the code of a loop
+    // (158 temporaries of a one-sided stencil at walls: 45 s in one loop, 15 s in five).
+    constexpr std::size_t most = 48, split = 32;
+    std::vector<std::pair<std::pair<unsigned, int>, std::vector<std::size_t>>> loops;
     for (const auto& [key, ts] : by) {
+        const std::size_t n = ts.size() <= most ? 1 : (ts.size() + split - 1) / split;
+        for (std::size_t q = 0; q < n; ++q)
+            loops.emplace_back(key, std::vector<std::size_t>(
+                                        ts.begin() + static_cast<std::ptrdiff_t>(q * ts.size() / n),
+                                        ts.begin() + static_cast<std::ptrdiff_t>((q + 1) * ts.size() / n)));
+    }
+    for (const auto& [key, ts] : loops) {
         const Field& first = p.field(locals[ts.front()].field);
         const auto os = stag::detail::owned_slots(first.dm, dim, stag::detail::stratum_index(key.first, dim));
         src << "    { //";
@@ -1593,26 +1652,46 @@ void write_partials_kernel(std::ostringstream& src, const Program& p, const Layo
             src << "        const DeclibOut o" << q << " = a.out[" << slot_of.at(locals[ts[q]].field) << "];\n";
         src << "        const DeclibBox b = a.box[" << ts.front() << "];\n";
         src << "        if (b.hi[0] > b.lo[0] && b.hi[1] > b.lo[1] && b.hi[2] > b.lo[2]) {\n";
+        std::vector<Ref> roots;
+        for (std::size_t t : ts) roots.push_back(locals[t].value);
+        const auto make = [&] { return std::make_unique<Body>(p, l, none, key.first, "                "); };
+        const std::unique_ptr<Body> cell = make();
+        const std::vector<std::string> v = cell->values(roots);
+        const auto store = [&](const std::vector<std::string>& values) {
+            src << "                const int e = declib_element(o0, i, j, k) + OS[declib_extra(o0, i, j, k)];\n";
+            for (std::size_t q = 0; q < ts.size(); ++q)
+                src << "                o" << q << ".y[e] = " << values[q] << ";\n";
+        };
         constexpr bool host = host_kernels;
         if (host) {
             // Rows along the first axis, one per iteration (on host the reverse sweeps' branches keep the
             // three-dimensional range policy from vectorizing; rows measured faster).
+            const auto inner = interior_box(*cell, make, roots, "I", rows, uniform_rows);
+            const bool split_off = inner->body != nullptr;
+            if (split_off) {
+                std::set<int> constants;
+                if (!inner->fixed.empty()) *runs = true;
+                write_interior_bounds(src, p, *inner, uniform_rows, constants);
+            }
             src << "            const int nj = b.hi[1] - b.lo[1];\n";
             src << "            " << loop_begin("nj * (b.hi[2] - b.lo[2])", "int t");
             src << "                const int j = b.lo[1] + t % nj, k = b.lo[2] + t / nj;\n";
+            if (split_off) {
+                write_interior_row(src, "                ", *inner, uniform_rows, "b.lo[0]", "b.hi[0]");
+                src << "                for (int i = a0; i < a1; ++i) { // interior box\n";
+                src << inner->body->code();
+                store(inner->values);
+                src << "                }\n";
+            }
             src << "                for (int i = b.lo[0]; i < b.hi[0]; ++i) {\n";
+            if (split_off) src << "                if (i >= a0 && i < a1) { i = a1 - 1; continue; }\n";
         } else {
             src << "            Kokkos::parallel_for(\"declib::generated\", Kokkos::MDRangePolicy<Exec, "
                    "Kokkos::Rank<3>>({b.lo[0], b.lo[1], b.lo[2]}, {b.hi[0], b.hi[1], b.hi[2]}), KOKKOS_LAMBDA(int "
                    "i, int j, int k) {\n";
         }
-        Body cell(p, l, none, key.first, "                ");
-        std::vector<Ref> roots;
-        for (std::size_t t : ts) roots.push_back(locals[t].value);
-        const std::vector<std::string> v = cell.values(roots);
-        src << cell.code();
-        src << "                const int e = declib_element(o0, i, j, k) + OS[declib_extra(o0, i, j, k)];\n";
-        for (std::size_t q = 0; q < ts.size(); ++q) src << "                o" << q << ".y[e] = " << v[q] << ";\n";
+        src << cell->code();
+        store(v);
         if (host) src << "                }\n";
         src << "            });\n";
         src << "        }\n";
@@ -2347,7 +2426,7 @@ Emitted emit(const Program& p, EmitPart part)
     std::ostringstream ksrc;
     std::vector<std::string> pieces; // the kernels of steps and groups, for share_kernels()
     auto end_piece = [&] {
-        pieces.push_back(ksrc.str());
+        pieces.push_back(few_captures(ksrc.str()));
         ksrc.str({});
     };
     bool buffers = false, runs = false;
@@ -2363,12 +2442,16 @@ Emitted emit(const Program& p, EmitPart part)
     // The kernel of a step's stored temporaries (Step::stored), before the step's.
     auto write_partials = [&](std::size_t si) {
         const Step& s = p.steps()[si];
-        std::map<int, int> slot_of;
-        for (const auto& t : s.locals) slot_of.emplace(t.field, static_cast<int>(slot_of.size()));
-        e.kernels.push_back("declib_partials_" + std::to_string(si));
-        write_partials_kernel(ksrc, p, l, e.kernels.back(),
-                              "node " + std::to_string(s.node) + " (" + s.name + "): values stored first", s.locals,
-                              slot_of);
+        const auto passes = stored_passes(p, s);
+        for (std::size_t q = 0; q < passes.size(); ++q) {
+            std::map<int, int> slot_of;
+            for (const auto& t : passes[q]) slot_of.emplace(t.field, static_cast<int>(slot_of.size()));
+            e.kernels.push_back("declib_partials_" + std::to_string(si) + (q ? "_" + std::to_string(q) : ""));
+            write_partials_kernel(ksrc, p, l, e.kernels.back(),
+                                  "node " + std::to_string(s.node) + " (" + s.name + "): values stored " +
+                                      (q ? "after these" : "first"),
+                                  passes[q], slot_of, &runs);
+        }
     };
     // One kernel per step: for evaluations that keep every node's value
     // (the linearizations read them).

@@ -60,9 +60,9 @@ Reaches reach_of(const Program& p, Ref root, unsigned stratum, const MemberReach
     // of the input it differentiates in, and the values of its direction).
     std::map<int, int> flag_field;
     for (const auto& [i, f] : p.exterior_flags()) flag_field[i] = f;
-    std::map<Ref, Reaches> memo;
-    std::function<const Reaches&(Ref)> walk = [&](Ref r) -> const Reaches& {
-        if (auto it = memo.find(r); it != memo.end()) return it->second;
+    std::map<std::pair<Ref, bool>, Reaches> memo; // by node, and whether its loads are clamped (guard_clamped)
+    std::function<const Reaches&(Ref, bool)> walk = [&](Ref r, bool clamped) -> const Reaches& {
+        if (auto it = memo.find({r, clamped}); it != memo.end()) return it->second;
         Reaches out;
         const Node& n = p.node(r);
         if (n.op == Op::Scalar)
@@ -98,16 +98,20 @@ Reaches reach_of(const Program& p, Ref root, unsigned stratum, const MemberReach
                     const int top = (stratum >> ax) & 1u ? 1 : 0;
                     s.lo[ax] = s.hi[ax] = s.wlo[ax] = a.offset[ax];
                     s.whi[ax] = a.offset[ax] - top;
+                    if (clamped) s.whi[ax] = std::min(s.whi[ax], stencil_width(p.field(a.field)) - 1);
                 }
                 merge(out, a.field, s);
             }
         }
         for (Ref c : operands(n))
             if (c >= 0)
-                for (const auto& [f, rr] : walk(c)) merge(out, f, rr);
-        return memo.emplace(r, std::move(out)).first->second;
+                for (const auto& [f, rr] : walk(c, clamped || (n.op == Op::Guard &&
+                                                               p.guards()[static_cast<std::size_t>(n.index)].axes ==
+                                                                   guard_clamped)))
+                    merge(out, f, rr);
+        return memo.emplace(std::make_pair(r, clamped), std::move(out)).first->second;
     };
-    return walk(root);
+    return walk(root, false);
 }
 
 // Whether the reads stay within the ghost layers of the fields read: w
@@ -264,6 +268,29 @@ std::vector<int> bottom_up(const Program& p, const MemberValues& defs)
     for (const auto& kv : defs) visit(kv.first);
     return order;
 }
+
+} // namespace
+
+std::vector<std::vector<Statement>> stored_passes(const Program& p, const Step& s)
+{
+    const MemberValues defs = local_definitions(s);
+    std::map<int, std::size_t> pass;
+    std::size_t passes = 0;
+    for (int f : bottom_up(p, defs)) {
+        std::size_t n = 0;
+        for (const auto& kv : defs.at(f))
+            for (const auto& [g, refs] : direct_reads(p, kv.second))
+                if (g != f && defs.count(g)) n = std::max(n, pass.at(g) + 1);
+        pass[f] = n;
+        passes = std::max(passes, n + 1);
+    }
+    std::vector<std::vector<Statement>> out(passes);
+    for (const auto& t : s.locals)
+        if (const auto it = pass.find(t.field); it != pass.end()) out[it->second].push_back(t);
+    return out;
+}
+
+namespace {
 
 // The reads of step s's owned statements, by (stratum, component), with the group's members inlined. The
 // kernel computes the statements from the step's temporaries, which may read fields the expanded statements

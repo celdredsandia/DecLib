@@ -84,11 +84,11 @@ def test_interior_products_and_lie_derivatives():
     assert up.differentiability(1) == Q.EXACT
     assert up.has_piecewise_jacobian_left
     check_linear(up.piecewise_jacobian_left(X, a))
-    # The domain-mean epsilon of the presets: exact through its chain rule on n-forms, held fixed (approximate)
-    # on forms of lower degree, whose outputs read several.
+    # The domain-mean epsilon of the presets: exact through its chain rule, also on forms of lower degree, whose
+    # outputs read several.
     assert dl.InteriorProduct(XS, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5)).differentiability(1) == Q.EXACT
     V1 = M.space(1, dl.Orientation.STRAIGHT)
-    assert dl.InteriorProduct(XS, V1, dl.ExtrusionScheme(dl.Reconstruction.WENO5)).differentiability(1) == Q.APPROXIMATE
+    assert dl.InteriorProduct(XS, V1, dl.ExtrusionScheme(dl.Reconstruction.WENO5)).differentiability(1) == Q.EXACT
     teno = dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=fixed(5))
     ip = dl.InteriorProduct(XS, V, teno)
     assert ip.differentiability(1) == Q.PIECEWISE

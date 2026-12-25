@@ -2265,6 +2265,40 @@ TEST(Kernels, WallStatementsSplitOffAnInteriorBox)
     }
 }
 
+TEST(Kernels, StoredPartialsSplitOffAnInteriorBox)
+{
+    // The loops that store the partials of an adjoint (Step::stored) have an
+    // interior box too: at walls with half cells (densities on the dual
+    // complex) and ghost layers for the flux alone, the adjoint of the
+    // WENO5-Z flux in the density against that of the tangent, on a grid
+    // whose interior and wall points both run on 1, 2 and 4 ranks.
+    constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
+    const auto M = test::make_box_manifold(2, {32, 24, 1}, {1.0, 0.7, 1.0}, {false, false, false},
+                                           GridMapping::straight_on_primal(), 3);
+    const auto XS = M->space(1, Orientation::Twisted), V = M->space(2, Orientation::Twisted);
+    const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::weno(5, WenoWeights::Z));
+    const Expr x = Expr::argument(XS, "X"), h = Expr::argument(V, "h");
+    const Form X = argument_form(XS, 0.4), hf = positive_form(V);
+    const auto C = compiled({(*I)(x, h)}, {x, h}, "stored partials");
+    const OpPtr J = I->piecewise_jacobian_right(X, hf);
+    const Form v = test::random_form(V), w = test::random_form(I->range());
+    Form Jv = I->range()->zeros(), JTw = V->zeros();
+    J->apply(v, Jv);
+    J->apply_transpose(w, JTw);
+    const Scalar a = test::dot(w, Jv), b = test::dot(JTw, v);
+    EXPECT_NEAR(a, b, 1e-12 * (1 + std::abs(a)));
+    const auto A = C->adjoint_operator({h}, Linearization::Piecewise);
+    Form g = V->zeros();
+    A->apply({&X, &hf, &w}, {&g});
+    g.axpy(-1.0, JTw);
+    EXPECT_LT(g.norm2(), 1e-12 * (1 + JTw.norm2()));
+    const std::string src = generated_source(*A);
+    if (const auto at = src.find("void declib_partials_"); host && at != std::string::npos)
+        EXPECT_NE(src.substr(at, src.find("void declib_group_", at) - at).find("// interior box"), std::string::npos);
+    else if (host && !src.empty())
+        ADD_FAILURE() << "the adjoint stores no partials\n" << A->explain();
+}
+
 TEST(Kernels, UniformCoefficientsBecomeRunTimeScalars)
 {
     // Coefficient structure (G.4): a coefficient with one value on every

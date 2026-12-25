@@ -252,13 +252,13 @@ int Program::add_temporary(const SpacePtr& space, std::string what, int group)
     return f;
 }
 
-int Program::add_held_form(std::shared_ptr<const Form> form, std::string what)
+int Program::add_held_form(std::shared_ptr<const Form> form, std::string what, bool fixed)
 {
     for (std::size_t i = 0; i < fields_.size(); ++i)
         if (fields_[i].role == Role::Parameter && fields_[i].node == -1 && fields_[i].form == form.get())
             return static_cast<int>(i);
     const int f = add_form_field(Role::Parameter, form->space_ptr(), -1, -1, std::move(what));
-    set_parameter_form(f, form.get(), true);
+    set_parameter_form(f, form.get(), fixed);
     hold(std::move(form));
     return f;
 }
@@ -427,10 +427,11 @@ Ref Program::guard(Ref a, int field, unsigned stratum, Offset offset, unsigned a
 {
     // Only the axes of the grid count (ownership and the ghosted box are checked along every axis).
     const unsigned owned = axes & guard_owned, ghosted = axes & guard_ghosted, outside = axes & guard_outside;
+    const unsigned clamped = axes & guard_clamped;
     axes &= (1u << dim_) - 1u;
-    if (axes == 0 && !owned && !ghosted && !outside) return a;
+    if (axes == 0 && !owned && !ghosted && !outside && !clamped) return a;
     if (owned || outside) axes = (1u << dim_) - 1u;
-    const GuardSpec g{field, stratum, offset, (axes == (1u << dim_) - 1u ? 7u : axes) | owned | ghosted | outside};
+    const GuardSpec g{field, stratum, offset, (axes == (1u << dim_) - 1u ? 7u : axes) | owned | ghosted | outside | clamped};
     auto it = guard_index_.find(g);
     if (it == guard_index_.end()) {
         guards_.push_back(g);
@@ -711,6 +712,10 @@ std::string Program::print(Ref r, const std::map<Ref, std::string>& lets, std::s
         case Op::Binary: s = std::string(binary_text(n.index)) + "(" + text(n.a, 0) + ", " + text(n.b, 0) + ")"; break;
         case Op::Guard: {
             const GuardSpec& g = guards_[static_cast<std::size_t>(n.index)];
+            if (g.axes & guard_clamped) {
+                s = "clamped(" + text(n.a, 0) + ")";
+                break;
+            }
             std::string which;
             if ((g.axes & 7u) != 7u && (g.axes & 7u) != 0u)
                 for (int ax = 0; ax < 3; ++ax)
@@ -822,6 +827,7 @@ std::string Program::print() const
         o << "  node " << s.node << " (" << s.name << "): " << field(s.output).name << " = ";
         o << (s.lowered ? "statements" : "opaque") << " of";
         for (int f : s.inputs) o << " " << field(f).name;
+        if (!s.why.empty()) o << " (" << s.why << ")";
         o << "\n";
         if (!s.lowered) continue;
         // Nodes used more than once in the step (not leaves) are bound to names.

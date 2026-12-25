@@ -1048,6 +1048,57 @@ Progress (section M):
   Tests: `Kernels.TriskOperatorsRunTheirOwnStatements`, whose reference for
   the centered Q is a loop in the test; `Contract.TriskOperators` and the
   `Trisk*` suites as before.
+- 8d: the transport operators run their own statements: `InteriorProduct`,
+  its derivatives, transposes and matrices, the frozen extrusion node, and
+  the Lie derivatives through them. All of them are derivatives of one
+  scalar, Psi = <y, E(s, omega; w, beta; rho)> (the extrusion E of
+  velocity w and form beta, with the upwind side from s, the weights from
+  omega and the carrier rho): the value is its gradient in y, a transpose
+  its gradient in w or beta, a derivative the chain through s, omega or rho
+  (`src/operators/extrusion_statements.*`). So a derivative that the
+  hand-written kernel lacked follows from the statements of the value, and
+  these are new: the derivatives through an epsilon scaled by the domain
+  mean for forms of every degree and with the MP clip, MP5 and PPM; those
+  in the inflow data with reference states, mixing ratios and face bounds;
+  second derivatives with exterior values; and on periodic blocks all that
+  pencils have.
+  At walls the statements of a face depend on its distance to the walls:
+  faces with the same facts (which cells exist, whole or cut, and which
+  weights) form a class, each built once at a representative face, and
+  tables along the axes pick the class. Metric factors are coefficients.
+  The hand-written kernel stays for block, directional and sector stencils
+  on grids with walls or cut cells: a block has classes along every axis at
+  once, and in 3D their product with the cells of a block gives statements
+  too large to compile. It is on the audit's list with this reason. Its
+  pencil half is deleted (about 2,800 lines).
+  Where the first dual cell is a full cell, the one-sided velocity samples
+  at a wall are longer than the stencil width. A read under
+  `guard_clamped` may go past the ghost layers as far as the wall's rank
+  has cells (`ir::reads_fit()`), and an adjoint gathers its stored partials
+  from there through copies shifted towards the reader, stored in a second
+  pass (`ir::relay_wide_reads()`, `ir::stored_passes()`). Many stored
+  partials take several loops instead of one, since the compile time grows
+  faster than the length of a loop (158 of them: 15 s instead of 45).
+  The transport tests run hundreds of schemes, forms and grids, a kernel
+  each, so the tests now compile with `-O0`, in a third of the time of
+  `-O1`; the weekly cold run keeps `-O3`.
+  Measured (one core, Release, 128 x 128 or 32^3
+  cells; the old kernel against the new): the centered flux 15 ms against
+  0.06, WENO5-Z 20 against 1.2 (with walls 1.5; in 3D 62 against 3.6, with
+  walls 112 against 16), its derivative in the form 94 to 140 against 2.5 to
+  4 (3D: 410 to 440 against 8 to 20), transposed 96 against 7. The least
+  gain is in transposed derivatives with walls: 155 against 32 in 2D and, in
+  3D with cut cells, slower: 350 against 450, since a third of so small a
+  grid's cells per axis lie near a wall. The loops that store an adjoint's
+  partials therefore have an interior box like the others (without it 1,100
+  ms), and a loop body of more than 4,000 values is compiled with `-O1`,
+  which measured the same (that kernel: 73 s instead of 400).
+  Tests: `InteriorProduct.MatchesTheWrittenOutReconstructions` (formulas
+  written out in the test), the contract and Taylor tests of every
+  transport suite as before, `IR.WideStencilsAtWallsFitTheGhostLayers`, and
+  `FrozenExtrusion.DomainMeanEpsilonOfEveryRuleAndDegree`,
+  `DataParts.LimitedAndReferencedTransportTakesInflowData` for the new
+  derivatives.
 - For 8f, the operators that GEMINA-DEC's curl form still runs node by node
   (found 2026-12-23 with `explain()`): on periodic grids the transposes of
   `TriskPhi` in its left and right arguments and the pairing signs around

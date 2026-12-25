@@ -159,15 +159,19 @@ TEST(Differentiability, InteriorProducts)
     const auto up = InteriorProduct::create(XS, V, ExtrusionScheme::upwind());
     EXPECT_EQ(up->differentiability(1), Q::Exact);
     EXPECT_EQ(up->differentiability(0), Q::Piecewise);
-    // A smooth switch: the velocity derivative holds the derivative of the switch, exact on pencils, approximate
-    // on blocks (the switch at the face only).
+    // A smooth switch: the velocity derivative holds the derivative of the switch, exact on pencils and on
+    // periodic blocks, approximate on blocks next to walls (the switch at the face only).
     ExtrusionScheme::Options so;
     so.reconstruction = Reconstruction::Upwind;
     so.upwind_switch = UpwindSwitch::Tanh;
     so.switch_width = 0.5;
     EXPECT_EQ(InteriorProduct::create(XS, V, ExtrusionScheme::create(so))->differentiability(0), Q::Exact);
     so.stencil = ExtrusionStencil::Block;
-    EXPECT_EQ(InteriorProduct::create(XS, V, ExtrusionScheme::create(so))->differentiability(0), Q::Approximate);
+    EXPECT_EQ(InteriorProduct::create(XS, V, ExtrusionScheme::create(so))->differentiability(0), Q::Exact);
+    const auto Mw = grid(n, false, 4);
+    const auto XSw = Mw->space(n - 1, Orientation::Twisted);
+    const auto Vw = Mw->space(n, Orientation::Twisted);
+    EXPECT_EQ(InteriorProduct::create(XSw, Vw, ExtrusionScheme::create(so))->differentiability(0), Q::Approximate);
     // Block stencils with the sign switch: the side is piecewise constant, as on pencils.
     ExtrusionScheme::Options bo;
     bo.reconstruction = Reconstruction::Upwind;
@@ -178,24 +182,21 @@ TEST(Differentiability, InteriorProducts)
               Q::Exact);
     for (const char* s : {"teno:5:eps=1e-6", "limited:mc", "weno:5:z:bvd:eps=1e-6"})
         EXPECT_EQ(InteriorProduct::create(XS, V, spec_scheme(s))->differentiability(1), Q::Piecewise) << s;
-    // An epsilon scaled by the domain mean: its chain rule for the smooth rules (n-forms), held fixed (not the
-    // derivative of a branch) for MP5 and PPM where they read it, in their WENO5 fallback next to walls; on
-    // periodic axes the fallback never runs.
+    // An epsilon scaled by the domain mean: its chain rule for every rule and degree, also for MP5 and PPM,
+    // which read it in their WENO5 fallback next to walls.
     EXPECT_EQ(InteriorProduct::create(XS, V, spec_scheme("weno5"))->differentiability(1), Q::Exact);
     EXPECT_EQ(InteriorProduct::create(XS, M->space(1, Orientation::Straight), spec_scheme("weno5"))->differentiability(1),
-              Q::Approximate);
-    const auto Mw = grid(n, false, 4);
-    const auto XSw = Mw->space(n - 1, Orientation::Twisted);
-    const auto Vw = Mw->space(n, Orientation::Twisted);
+              Q::Exact);
     for (const char* s : {"mp5", "ppm"}) {
         EXPECT_EQ(InteriorProduct::create(XS, V, spec_scheme(s))->differentiability(1), Q::Piecewise) << s;
-        EXPECT_EQ(InteriorProduct::create(XSw, Vw, spec_scheme(s))->differentiability(1), Q::Approximate) << s;
+        EXPECT_EQ(InteriorProduct::create(XSw, Vw, spec_scheme(s))->differentiability(1), Q::Piecewise) << s;
         EXPECT_EQ(InteriorProduct::create(XSw, Vw, spec_scheme(s, true))->differentiability(1), Q::Piecewise) << s;
     }
     ExtrusionScheme::Options bounded;
     test::apply_recon_spec("weno:5:z:eps=1e-6", bounded);
     bounded.bound = FaceBound::Positive;
-    // A face bound: the derivative of its active branch on pencils and blocks (none with a smooth switch in X).
+    // A face bound: the derivative of its active branch on pencils and blocks, also with a smooth switch (the
+    // clip of the product correction reads the velocity).
     const auto ipb = InteriorProduct::create(XS, V, ExtrusionScheme::create(bounded));
     EXPECT_EQ(ipb->differentiability(0), Q::Piecewise);
     EXPECT_EQ(ipb->differentiability(1), Q::Piecewise);
@@ -206,7 +207,9 @@ TEST(Differentiability, InteriorProducts)
     EXPECT_NO_THROW((void)ipk->piecewise_jacobian_right(test::random_form(XS), test::random_form(V)));
     bounded.upwind_switch = UpwindSwitch::Tanh;
     bounded.switch_width = 0.3;
-    EXPECT_EQ(InteriorProduct::create(XS, V, ExtrusionScheme::create(bounded))->differentiability(0), Q::Approximate);
+    EXPECT_EQ(InteriorProduct::create(XS, V, ExtrusionScheme::create(bounded))->differentiability(0), Q::Piecewise);
+    EXPECT_EQ(InteriorProduct::create(XSw, Vw, ExtrusionScheme::create(bounded))->differentiability(0), Q::Approximate)
+        << "blocks next to walls";
 }
 
 TEST(Differentiability, PiecewiseJacobiansAwayFromSwitches)

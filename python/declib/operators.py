@@ -2447,9 +2447,9 @@ class InteriorProduct(BilinearOperator):
     def has_exact_jacobian_left(self) -> bool:
         """Whether the derivative in the vector field is exact.
 
-        True for bilinear schemes, and for smooth upwind switches on pencil stencils without a face bound,
-        ``reference`` or limited ratio (``carrier``, ``volume``): ``piecewise_jacobian_left`` then holds the derivative of the switch at
-        every target of the product correction. See :cpp:func:`declib::InteriorProduct::has_exact_jacobian_left`.
+        True for bilinear schemes, and for smooth upwind switches without a face bound or limited ratio
+        (``carrier``, ``volume``): ``piecewise_jacobian_left`` then holds the derivative of the switch at
+        every target of the product correction. Not on block stencils of a grid with a non-periodic axis. See :cpp:func:`declib::InteriorProduct::has_exact_jacobian_left`.
         """
         return self._impl.has_exact_jacobian_left()
 
@@ -2457,7 +2457,7 @@ class InteriorProduct(BilinearOperator):
     def has_exact_jacobian_right(self) -> bool:
         """Whether the derivative in the form is exact.
 
-        True for a scheme differentiable in the form, and for the smooth rules on :math:`n`-forms with an
+        True for a scheme differentiable in the form, and for the smooth rules with an
         epsilon scaled by the domain mean (through its chain rule); false with a mixing ratio (other than that
         of an unbounded ratio reference) or a limiter that reads the reference.
 

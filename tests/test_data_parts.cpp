@@ -1002,20 +1002,50 @@ TEST(DataParts, SecondDerivativesInInflowData)
         }
 }
 
+TEST(DataParts, LimitedAndReferencedTransportTakesInflowData)
+{
+    // A reference state (deviations of the inflow data from those of the reference), a mixing ratio (divided by
+    // the carrier's data) and a face bound (the clip reads the data) on pencils: the active branch's derivative in
+    // the inflow data. The reference and the carrier are held fixed.
+    for (int n = 1; n <= 2; ++n)
+        for (const auto& [mapping, mname] : open_mappings) {
+            const auto M = open_grid(n, mapping);
+            const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(n, Orientation::Twisted);
+            const Form X = positive(XS, 0.1), ref = positive(V, 0.2), rho = positive(V, 0.3);
+            ExtrusionScheme::Options o;
+            test::apply_recon_spec("weno:5:jiang_shu:eps=1e-6", o);
+            ExtrusionScheme::Options ob = o;
+            ob.bound = FaceBound::Positive;
+            const std::shared_ptr<const InteriorProduct> ips[] = {
+                InteriorProduct::create(XS, V, ExtrusionScheme::create(o), ReferenceState{&ref}),
+                InteriorProduct::create(XS, V, ExtrusionScheme::create(o), MixingRatio{&rho}),
+                InteriorProduct::create(XS, V, ExtrusionScheme::create(ob))};
+            for (const auto& ip : ips) {
+                SCOPED_TRACE(std::to_string(n) + "D " + mname + " " + ip->name());
+                ASSERT_TRUE(ip->has_data_derivative(1));
+                const Expr x = Expr::argument(V, "x"), e = Expr::argument(V, "e");
+                const Expr y = (*ip)(Expr::parameter(X, "X"), with_exterior_values(x, e));
+                const Form px = positive(V, 0.4, false), pe = positive(V, 0.7);
+                const Form vx = test::random_form(V), ve = with_exterior(V, 0.2);
+                check_leaves(y, {x, e}, {&px, &pe}, {&vx, &ve}, Linearization::Piecewise, false);
+            }
+        }
+}
+
 TEST(DataParts, TransportWithoutDataDerivativesIsRefused)
 {
-    // A reference state (deviations of owned values), a mixing ratio (its carrier's data) and a face bound (the
-    // clip's term) keep the derivatives in owned values: a graph that differentiates through the inflow data
-    // throws, and Linearization::Approximate freezes them.
-    const auto M = open_grid(1, GridMapping::twisted_on_primal());
-    const auto XS = M->space(0, Orientation::Twisted), V = M->space(1, Orientation::Twisted);
-    const Form X = positive(XS, 0.1), ref = positive(V, 0.2), rho = positive(V, 0.3);
+    // Block stencils next to walls keep the derivatives in owned values: a graph that differentiates through the
+    // inflow data throws, and Linearization::Approximate freezes them.
+    const auto M = open_grid(2, GridMapping::twisted_on_primal());
+    const auto XS = M->space(1, Orientation::Twisted), V = M->space(2, Orientation::Twisted);
+    const Form X = positive(XS, 0.1), rho = positive(V, 0.3);
     ExtrusionScheme::Options o;
     test::apply_recon_spec("weno:5:jiang_shu:eps=1e-6", o);
+    o.stencil = ExtrusionStencil::Block;
     ExtrusionScheme::Options ob = o;
     ob.bound = FaceBound::Positive;
     const std::shared_ptr<const InteriorProduct> ips[] = {
-        InteriorProduct::create(XS, V, ExtrusionScheme::create(o), ReferenceState{&ref}),
+        InteriorProduct::create(XS, V, ExtrusionScheme::create(o)),
         InteriorProduct::create(XS, V, ExtrusionScheme::create(o), MixingRatio{&rho}),
         InteriorProduct::create(XS, V, ExtrusionScheme::create(ob))};
     for (const auto& ip : ips) {

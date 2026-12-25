@@ -42,12 +42,12 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | Category | Now | Next | Later | New | Fix |
 |---|---|---|---|---|---|
 | [1. Code generation](#1-code-generation) | 2 | 1 | 3 | 4 | 2 |
-| [2. Performance](#2-performance) |  | 3 | 12 |  | 15 |
+| [2. Performance](#2-performance) |  | 3 | 11 |  | 14 |
 | [3. Hodge stars](#3-hodge-stars) |  | 6 | 16 | 9 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
 | [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 8 | 16 | 11 | 14 |
 | [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) | 1 | 6 | 8 | 4 | 11 |
-| [7. Differentiability](#7-differentiability) |  | 6 | 4 | 2 | 8 |
+| [7. Differentiability](#7-differentiability) |  | 5 | 4 | 2 | 7 |
 | [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
 | [9. Operators, solvers and graphs](#9-operators-solvers-and-graphs) |  | 1 | 9 | 5 | 5 |
 | [10. Output](#10-output-checkpoints-and-plots) |  | 2 |  |  | 2 |
@@ -82,9 +82,9 @@ lowering those operators (the plan's section F.1).
   existing operator runs its own lowered statements for `apply()`, its
   transposes, derivatives and assembly (compiled, the host evaluator as
   the fallback), by family, each measured before its kernels go. d, the
-  diagonal and high-order stars, the cup products and the TRiSK operators
-  do; next are the transport operators, then the mass-matrix and
-  collocation stars and the pointwise maps. The hand-written
+  diagonal and high-order stars, the cup products, the TRiSK operators and
+  the transport operators do; next are the mass-matrix and collocation
+  stars and the pointwise maps. The hand-written
   kernels are deleted where the lowering covers them; a
   lint fails on operator kernels outside `src/ir/` and an allowlist with
   reasons. The user stencil language (`StencilOperator`) reads natural
@@ -102,25 +102,15 @@ lowering those operators (the plan's section F.1).
     `SkewLieDerivative`; the boundary stars (`BoundaryHodgeStar`); the
     TRiSK closures (`TriskWallClosure`, `TriskOpenBoundary` nodes: one site
     per wall, a few reads each);
-  - transport at walls: forms hosted on the dual complex (cut cells),
-    block stencils, the frozen extrusion node, mixing ratios with a stored
-    carrier, reference states, scaled or held densities, the Lie
-    derivatives, mapped (but the volume form and the geometric carrier) and
-    irregular axes, and the derivatives of MP5 and PPM (their WENO5
-    fallback holds the domain-mean epsilon fixed); the WENO-Z5 adjoint in
-    the density at walls with three ghost layers;
-  - transport elsewhere: mapped geometries, except physical densities
-    moved by a flux (`MixingRatio::volume()`, `geometric_carrier`);
-    adaptive TENO cutoffs; in the frozen extrusion
-    node, the transposes of weighted blocks, the adjoints of a mixing
-    ratio in its nonlinear inputs and the derivatives of the limiters'
-    transposes; the generated assembly of a node with a domain-mean
-    epsilon; a density-weighted velocity and the reference of a k-form,
-    k < n (forms `apply()` refreshes); the transposes in the skew form and
+  - transport: block stencils at walls (`InteriorKernel`, the one
+    hand-written transport kernel left: a wall class per axis times the
+    cells of the block make too many statements to generate), and with them
+    the Lie derivatives on those grids; the inflow and outflow closures of
+    the Lie derivative on cut cells (one layer of boundary pieces); a
+    density-weighted velocity and the reference of a k-form, k < n (forms
+    `apply()` refreshes); the transposes in the skew form and
     the adjoint fiber term where the grid has fewer ghost layers than twice
-    the extrusion's reach; the derivatives in the vector field of the
-    reference-state nodes, which are approximate (node derivatives to add,
-    the statements already have piecewise derivatives);
+    the extrusion's reach;
   - TRiSK: the density-weighted velocity with walls or of order 4, and the
     Jacobians of the adjoint graphs of `TriskQ` and `MassFluxRatio`;
   - stars: frozen-argument wedges as linear nodes (`fix_left`,
@@ -217,9 +207,6 @@ lowering those operators (the plan's section F.1).
 - **Fix: less metric memory on orthogonal maps.** The interior product
   tables hold `n²` entries of `J⁻¹` per point; storing `h_a` and `R` (only
   `h_a` on separable maps) needs a kernel layout per geometry kind.
-- **Fix: a faster mixing-ratio derivative kernel.** One dual number of 30
-  entries over every target's densities; a two-stage chain through each
-  target's face ratio and carrier value would be cheaper.
 - **Fix: one kernel pass for ratio references.** Their composition costs
   2.0 times the plain apply; a fused path needs the carrier's face value in
   the kernel without the mixing ratio's local ratio clip.
@@ -598,31 +585,19 @@ items below close as the stencil DSL lowers the operators
 
 ### Next
 
-- **Fix: transport schemes that refuse an exact derivative in the form.**
-  Bounded ratio references; face bounds with an offset reference on blocks;
-  second derivatives with an offset reference; the mixing ratio's
-  derivatives with velocity order 6 and no face bound; the derivative in
-  the side of a smooth upwind switch on block stencils. Still Picard: the
-  adjoint fiber term of `LieDerivative` with a nonlinear scheme. The
-  limiter derivative (and that of a smooth switch with a limiter) is left
-  out of the Jacobians. The WENO weights in the advected density are not
-  differentiated exactly.
-- **Fix: data parts kept out of transport derivatives.** Exterior values on
-  block stencils, with mixing ratios, reference states and face bounds
-  (these refuse an exact derivative in data that depend on a leaf); in the
-  cut-cell interior derivative of k < n forms and the adjoint interior
-  product; in the second derivatives of the interior product in pairs with
-  the vector field; and in the lowering of linearizations to the frozen
-  extrusion node.
-- **Fix: the derivative of a domain-mean epsilon** where its chain rule
-  does not run: forms of degree below `n`, block stencils, the MP clip,
-  THINC-BVD, mixing ratios, reference states and the WENO5 fallback of MP5
-  and PPM.
+- **Fix: the derivatives that block stencils refuse next to walls**, where
+  the hand-written kernel runs them: in the side of a smooth upwind switch,
+  through an epsilon scaled by the domain mean, in the exterior values, of
+  reference states in the vector field, and of a bounded ratio reference or
+  a face bound with an offset reference. Still Picard everywhere: the
+  adjoint fiber term of `LieDerivative` with a nonlinear scheme.
+- **Fix: data parts kept out of transport derivatives.** In the cut-cell
+  interior derivative of k < n forms and the adjoint interior product, and
+  in the lowering of linearizations to the frozen extrusion node.
 - **Fix: `frozen_apply` coverage and its records.** Operators it does not
   lower to a differentiable node (anything but interior-product
   linearizations, `vector_field_jacobian()`, and compositions of them with
-  operators that read no forms; and those with a reference state, a face
-  bound or mixing ratio on blocks, or exterior values in their
+  operators that read no forms; and those with a reference state or exterior values in their
   coefficients) keep coefficients without a derivative. Its copy records
   live in a process-wide map keyed by the held form's address and are
   never removed (a leak in long runs).

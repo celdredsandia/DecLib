@@ -136,7 +136,7 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/MpiGTestSuites.cmake)
 # -DDECLIB_TEST_KERNELS=compiled runs them compiled (the weekly CI run); the
 # 2- and 4-rank entries of a suite then wait for the 1-rank one, whose kernels
 # they reuse from the kernel cache. The kernels are compiled with
-# DECLIB_TEST_KERNEL_OPTIMIZATION (-O1) to keep that short.
+# DECLIB_TEST_KERNEL_OPTIMIZATION (-O0) to keep that short.
 set(_declib_rank_order "")
 if(DECLIB_TEST_KERNELS STREQUAL "compiled")
   set(_declib_rank_order DEPEND_ON_FIRST_RANK)

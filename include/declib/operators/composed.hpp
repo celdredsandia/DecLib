@@ -412,6 +412,13 @@ public:
         (void)s;
         return true;
     }
+    // Whether that transpose is lowered only with its partials computed
+    // into storage first (BilinearOperator::stores_adjoint_partials()).
+    [[nodiscard]] virtual bool stores_adjoint_partials(int s) const
+    {
+        (void)s;
+        return false;
+    }
     // Whether the derivative in input s (its tangent and its transpose) is
     // lowered at all; false keeps both opaque calls where the statements of
     // the derivative would be too large to compile.

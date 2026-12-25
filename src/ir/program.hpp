@@ -165,6 +165,11 @@ inline constexpr unsigned guard_ghosted = 16u;
 // every such point. In the gather form of those statements.
 inline constexpr unsigned guard_outside = 32u;
 
+// GuardSpec::axes bit, alone: no condition, but the loads below are clamped to the ghosted box. For reads that a
+// select picks only where they are in it (the statements of the wall classes of an extrusion, whose branches are
+// all computed at every point): their values elsewhere do not count.
+inline constexpr unsigned guard_clamped = 64u;
+
 struct GuardSpec {
     int field = 0;
     unsigned stratum = 0;
@@ -376,6 +381,7 @@ struct Step {
     int node = 0;            // the graph node
     std::string name;        // the node's name
     bool lowered = false;    // statements, or an opaque call of the node's operator
+    std::string why;         // of an opaque step: why the operator has no statements, where it says so
     int output = 0;          // the field written
     std::vector<int> inputs; // the fields of the node's inputs
     std::vector<Statement> statements;
@@ -425,8 +431,10 @@ public:
     // A form a node's lowering holds (a Parameter field with node -1, fixed):
     // its values, natural boundary data and exterior values read like those
     // of a parameter of the graph (natural data the lowering computed once,
-    // with_natural_values()). The program keeps the form alive.
-    int add_held_form(std::shared_ptr<const Form> form, std::string what);
+    // with_natural_values()). The program keeps the form alive. With `fixed`
+    // false its exterior values may come and go between evaluations: the
+    // lowering reads them and their flag (exterior_flag()).
+    int add_held_form(std::shared_ptr<const Form> form, std::string what, bool fixed = true);
     // A coefficient field: `v` (a global or ghosted local vector on `dm`),
     // one per vector: the same vector gives the same field.
     int add_coefficient(Vec v, DM dm, bool local, std::string what);
