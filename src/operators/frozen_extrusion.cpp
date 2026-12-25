@@ -43,7 +43,11 @@ public:
     }
     const SpacePtr& domain() const noexcept override { return d_; }
     const SpacePtr& range() const noexcept override { return r_; }
-    void apply(const Form& x, Form& y) const override { apply_(x_, x, y); }
+    void apply(const Form& x, Form& y) const override
+    {
+        apply_(x_, x, y);
+        y.clear_data(); // a derivative at fixed inputs gives no data part, as writes_boundary_data() states
+    }
     void apply_transpose(const Form& y, Form& x) const override { transpose_(x_, y, x); }
     Mat assemble(MatType type) const override
     {

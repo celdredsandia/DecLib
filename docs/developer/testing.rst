@@ -18,9 +18,9 @@ entry on 1, 2 and 4 MPI ranks, ``declib_tests_np<N>/<Suite>`` (labels
 ``build/tests/suites/``. ``tests/cmake/MpiGTestSuites.cmake`` lists the
 suites after every link of ``declib_tests`` (``--gtest_list_tests``) and
 writes the entries, so a new suite needs no CMake change. The longest
-suites are split into GoogleTest shards (``SHARDS Contract=16 ...`` in
+suites are split into GoogleTest shards (``SHARDS Contract=32 ...`` in
 ``tests/CMakeLists.txt``): ``Contract`` becomes
-``declib_tests_np<N>/Contract/1of16`` to ``16of16``, each running every 16th
+``declib_tests_np<N>/Contract/1of32`` to ``32of32``, each running every 32nd
 test of the suite (``GTEST_TOTAL_SHARDS``, ``GTEST_SHARD_INDEX``). Shard a
 suite there when one of its entries runs for many minutes. ``ctest -L np4``
 runs one rank count, ``ctest -R '/HodgeStar$'`` one suite on every rank
@@ -589,7 +589,7 @@ cores, so entries running side by side would share them.
    every degree (printed), at least second order with walls on every
    bounded layout (printed), names, stencil widths and the construction
    errors (other orders, other reconstructions, block stencils, narrow
-   halos). Their frozen operators are in ``Contract.InteriorProducts``.
+   halos). Their frozen operators are in ``Contract.InteriorProducts*``.
 ``test_adaptive_order.cpp``
    The adaptive-order family (WENO-AO(5,3), CWENO-Z) and WENO7 with every
    weight rule: they reproduce the polynomials of their candidates

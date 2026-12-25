@@ -150,7 +150,7 @@ add_mpi_gtest_suites(declib_tests PREFIX declib_tests RANKS 1 2 4 PREFLAGS ${_de
                      ENVIRONMENT "OMP_NUM_THREADS=1" "OMP_PROC_BIND=false" "PETSC_OPTIONS=-declib_kernels ${DECLIB_TEST_KERNELS} -declib_kernels_max_source ${DECLIB_TEST_KERNEL_SOURCE}"
                                  "DECLIB_KERNEL_CACHE=${CMAKE_CURRENT_BINARY_DIR}/kernel-cache"
                                  "DECLIB_KERNEL_FLAGS=${DECLIB_TEST_KERNEL_FLAGS}" LABELS unit
-                     SHARDS Contract=16 SinglePass=8 FrozenExtrusion=18 AdaptiveOrder=4 Reconstructions=4 IR=3
+                     SHARDS Contract=32 SinglePass=8 FrozenExtrusion=18 AdaptiveOrder=4 Reconstructions=4 IR=3
                             InteriorProduct=6 Bvd=2 GraphDerivatives=4 LieDerivative=4 SlopeLimiters=2 Teno=2
                             WellBalanced=4 ${_declib_rank_order})
 
