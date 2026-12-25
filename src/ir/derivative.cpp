@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <map>
 #include <set>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "declib/core/error.hpp"
@@ -66,11 +68,13 @@ Ref function_derivative(Program& p, PointwiseFunction f, Ref a, Ref e)
 
 } // namespace
 
-Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot, const std::function<Ref(int)>& scalar_dot)
+Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot, const std::function<Ref(int)>& scalar_dot,
+            const std::function<bool(Ref)>& depends)
 {
     const Terms t{p};
-    std::map<Ref, Ref> memo;
+    std::unordered_map<Ref, Ref> memo;
     std::function<Ref(Ref)> walk = [&](Ref x) -> Ref {
+        if (depends && !depends(x)) return -1;
         if (auto it = memo.find(x); it != memo.end()) return it->second;
         const Node n = p.node(x); // a copy: building nodes may grow the node list
         Ref d = -1;
@@ -219,6 +223,54 @@ Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot, con
         return d;
     };
     return walk(r);
+}
+
+ReadSets::ReadSets(const Program& p, Ref r, const std::function<bool(const Access&)>& wanted) : root_(r)
+{
+    // The nodes, children before parents, and the reads among them.
+    std::vector<Ref> order;
+    std::unordered_set<Ref> seen;
+    std::set<Access> reads;
+    const auto access = [&](const Node& n) -> const Access& { return p.accesses()[static_cast<std::size_t>(n.index)]; };
+    std::function<void(Ref)> walk = [&](Ref x) {
+        if (!seen.insert(x).second) return;
+        const Node& n = p.node(x);
+        if (n.op == Op::Read && wanted(access(n))) reads.insert(access(n));
+        for (Ref c : operands(n))
+            if (c >= 0) walk(c);
+        order.push_back(x);
+    };
+    walk(r);
+    reads_.assign(reads.begin(), reads.end());
+    const std::size_t words = (reads_.size() + 63) / 64;
+    for (Ref x : order) {
+        std::vector<std::uint64_t> set;
+        const Node& n = p.node(x);
+        if (n.op == Op::Read && wanted(access(n))) {
+            const auto q = static_cast<std::size_t>(std::lower_bound(reads_.begin(), reads_.end(), access(n)) -
+                                                    reads_.begin());
+            set.resize(words);
+            set[q / 64] |= std::uint64_t(1) << (q % 64);
+        }
+        for (Ref c : operands(n)) {
+            const auto it = c >= 0 ? sets_.find(c) : sets_.end();
+            if (it == sets_.end()) continue;
+            set.resize(words);
+            for (std::size_t w = 0; w < words; ++w) set[w] |= it->second[w];
+        }
+        if (!set.empty()) sets_.emplace(x, std::move(set));
+    }
+}
+
+Ref ReadSets::partial(Program& p, std::size_t q) const
+{
+    const Access& a = reads_[q];
+    return tangent(
+        p, root_, [&](const Access& b) { return same(a, b) ? p.constant(1) : -1; }, {},
+        [&](Ref x) {
+            const auto it = sets_.find(x);
+            return it != sets_.end() && ((it->second[q / 64] >> (q % 64)) & 1u);
+        });
 }
 
 std::map<Access, Ref> gradient(Program& p, Ref r, Ref seed, const std::function<bool(const Access&)>& wanted)
@@ -634,17 +686,14 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         const bool bd_st = st.region.kind == Region::Kind::ExteriorBoundary;
         if (st.region.kind != Region::Kind::Owned) use_locals = false;
         // The reads of wrt in the statement, in a fixed order.
-        std::set<Access> reads;
-        std::set<Ref> seen;
+        const ReadSets sets(p, st.value, [&](const Access& b) { return b.field == wrt; });
+        const std::vector<Access>& reads = sets.reads();
+        std::unordered_set<Ref> seen;
         std::function<void(Ref)> walk = [&](Ref x) {
             if (!seen.insert(x).second) return;
             const Node& n = p.node(x);
             if (n.op == Op::Guard && (p.guards()[static_cast<std::size_t>(n.index)].axes & guard_ghosted))
                 throw Error("ir: a statement whose reads are cut off at the ghosted box has no gather-form adjoint");
-            if (n.op == Op::Read) {
-                const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
-                if (a.field == wrt) reads.insert(a);
-            }
             for (Ref c : operands(n))
                 if (c >= 0) walk(c);
         };
@@ -655,8 +704,9 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         if (use_locals && st.region.kind == Region::Kind::Owned && !reads.empty())
             grads = gradient(p, st.value, cot(st, Offset{0, 0, 0}),
                              [&](const Access& b) { return b.field == wrt; });
-        for (const Access& a : reads) {
-            const Ref d = tangent(p, st.value, [&](const Access& b) { return same(a, b) ? p.constant(1) : -1; });
+        for (std::size_t read = 0; read < reads.size(); ++read) {
+            const Access& a = reads[read];
+            const Ref d = sets.partial(p, read);
             if (d < 0) continue;
             const Offset m{-a.offset[0], -a.offset[1], -a.offset[2]};
             const Ref raw = p.multiply(shifted(p, d, m), cot(st, m));

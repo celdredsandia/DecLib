@@ -3884,16 +3884,16 @@ public:
             gl.fields.insert(gl.fields.end(), gl.stored_fields.begin(), gl.stored_fields.end());
             gl.locals.insert(gl.locals.end(), gl.stored_locals.begin(), gl.stored_locals.end());
             if (expand_temporaries) {
-                // In terms of the inputs, without the node's own temporaries.
+                // In terms of the inputs, without the node's own temporaries (whose values read the stand-in).
                 std::erase_if(gl.fields, [&](int f) { return forward_fields.count(f) > 0; });
                 std::erase_if(gl.locals, [&](const ir::Statement& t) { return forward_fields.count(t.field) > 0; });
                 for (auto& t : gl.locals) {
-                    t.value = expand_temporaries(t.value);
+                    t.value = fix(expand_temporaries(t.value));
                     if (fb.clamps_at_walls()) t.value = ir::clamped_at_walls(p, t.value, t.stratum);
                 }
                 for (auto* values : {&gl.values, &gl.stored_values})
                     for (ir::Ref& r : *values)
-                        if (r >= 0) r = expand_temporaries(r);
+                        if (r >= 0) r = fix(expand_temporaries(r));
             }
             // The partials kernel computes each temporary from the inputs alone.
             const std::set<int> tf(gl.fields.begin(), gl.fields.end());

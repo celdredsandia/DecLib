@@ -230,22 +230,11 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program
         FillRow r;
         r.stratum = sc.first;
         r.component = sc.second;
-        std::set<Access> reads;
-        std::set<Ref> seen;
-        std::function<void(Ref)> walk = [&](Ref x) {
-            if (!seen.insert(x).second) return;
-            const Node& n = p.node(x);
-            if (n.op == Op::Read) {
-                const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
-                // Exterior values are data, not columns of the matrix.
-                if (a.field == xf && !a.exterior) reads.insert(a);
-            }
-            for (Ref c : operands(n))
-                if (c >= 0) walk(c);
-        };
-        walk(e);
-        for (const Access& a : reads) {
-            const Ref d = tangent(p, e, [&](const Access& b) { return !(a < b) && !(b < a) ? p.constant(1) : -1; });
+        // Exterior values are data, not columns of the matrix.
+        const ReadSets sets(p, e, [&](const Access& a) { return a.field == xf && !a.exterior; });
+        for (std::size_t q = 0; q < sets.reads().size(); ++q) {
+            const Access& a = sets.reads()[q];
+            const Ref d = sets.partial(p, q);
             if (d < 0) continue;
             r.terms.push_back(FillTerm{a, d});
             coefs.push_back(Statement{yf, r.stratum, r.component, Region{}, d});

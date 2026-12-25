@@ -1,6 +1,7 @@
 // Internal: what an operator's lower() writes its statements with.
 #pragma once
 
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -110,14 +111,20 @@ public:
     [[nodiscard]] const std::vector<Reduction>& reductions() const noexcept { return reductions_; }
 
     // All that `from` collected for the same output.
-    void take(const NodeBuilder& from)
+    // `value` maps the values of the statements and temporaries (as they are when empty).
+    void take(const NodeBuilder& from, const std::function<Ref(Ref)>& value = {})
     {
+        const auto mapped = [&](Statement t) {
+            if (value) t.value = value(t.value);
+            return t;
+        };
         const std::vector<Ref> values = from.local_values();
         for (std::size_t k = 0; k < from.statements().size(); ++k) {
-            if (k < values.size() && values[k] >= 0) add(from.statements()[k], values[k]);
-            else add(from.statements()[k]);
+            if (k < values.size() && values[k] >= 0)
+                add(mapped(from.statements()[k]), value ? value(values[k]) : values[k]);
+            else add(mapped(from.statements()[k]));
         }
-        for (const auto& t : from.locals()) define_local(t);
+        for (const auto& t : from.locals()) define_local(mapped(t));
         for (const auto& r : from.reductions()) reduce(r);
         set_stored(from.stored());
         clamps_ = clamps_ || from.clamps_;

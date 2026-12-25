@@ -2726,12 +2726,6 @@ TEST(Kernels, FrozenExtrusionsRunGeneratedKernels)
                 const auto& [Cd, Rd] = pairs[i];
                 const ir::Program pd = ir::lower(*Cd, false);
                 const std::string wd = what + (i ? ", adjoint" : ", tangent");
-                // The adjoints of the weighted blocks' value, and of a mixing ratio's in s, omega and the
-                // carrier, stay the node's.
-                if (i == 1 && (weighted || c.mixing)) {
-                    EXPECT_GT(pd.opaque_steps(), 0) << wd << "\n" << Cd->explain();
-                    continue;
-                }
                 EXPECT_EQ(pd.opaque_steps(), 0) << wd << "\n" << Cd->explain();
                 expect_same(Cd, Rd, i ? aargs : targs, static_cast<int>(pd.steps().size()), wd);
             }

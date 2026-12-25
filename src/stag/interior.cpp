@@ -7166,6 +7166,40 @@ std::vector<RtEntry> make_recon_tables(IxGrid& g, int alpha_dual, int left_off)
     return t;
 }
 
+// The centered reconstruction reads a third cell next to irregular cells (recon_centered()), two cells from the
+// target: on one side of it that is beyond a single ghost layer. Throws if a rank holds so few cells at a wall that
+// it computes such a face without having that cell; with a formula of its own there, the result would depend on the
+// number of ranks. Every rank comes to the same answer. dm: the DMStag of the form (its ghost layers and partition).
+void require_third_cells(const IxGrid& g, const std::vector<RtEntry>& tables, DM dm, int alpha_dual, int left_off)
+{
+    PetscInt width = 0, ranks[3] = {1, 1, 1};
+    const PetscInt* sizes[3] = {nullptr, nullptr, nullptr};
+    DECLIB_PETSC(DMStagGetStencilWidth(dm, &width));
+    DECLIB_PETSC(DMStagGetNumRanks(dm, &ranks[0], &ranks[1], &ranks[2]));
+    DECLIB_PETSC(DMStagGetOwnershipRanges(dm, &sizes[0], &sizes[1], &sizes[2]));
+    for (int b = 0; b < g.n; ++b) {
+        if (!g.ax[b].irregular() || ranks[b] == 1) continue;
+        const int N = g.N[b];
+        const int last = alpha_dual ? N : N - 1; // the last cell of the form along b
+        for (int s = 0; s < 2; ++s)
+            for (int q = 0; q < g.rt_cnt[b][s]; ++q) {
+                const int jL = g.rt_lo[b][s] + q, p = jL - left_off;
+                const int third = 2 * p < N ? jL + 2 : jL - 1;
+                const RtEntry& E = tables[static_cast<std::size_t>(g.rt_off[b][s] + q)];
+                if (p < 0 || p > N || third < 0 || third > last || !E.c3ok || std::abs(E.cw3[2]) < Real(1e-12)) continue;
+                PetscInt start = 0;
+                int r = 0;
+                while (r + 1 < ranks[b] && p >= start + sizes[b][r]) start += sizes[b][r++];
+                if (third < start - width || (r + 1 < ranks[b] && third >= start + sizes[b][r] + width))
+                    throw Error("interior product: next to the walls of a grid whose cells differ in width there, the "
+                                "centered reconstruction reads two cells from a face, and a rank has only " +
+                                std::to_string(sizes[b][r]) + " cells along axis " + std::to_string(b) + " and " +
+                                std::to_string(width) + " ghost layer(s); create the topology with a stencil_width of "
+                                "2, or use fewer ranks");
+            }
+    }
+}
+
 Real cell_centre(const stag::AxisGrid& G, int i, bool extends, Complex complex, bool exterior)
 {
     double lo, hi;
@@ -7569,6 +7603,8 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
     std::vector<RtEntry> recon_tables;
     if (family || g.irregular)
         recon_tables = make_recon_tables(g, ac == Complex::Dual ? 1 : 0, ac == Complex::Dual ? 0 : -1);
+    if (kind == ReconCentered && g.irregular)
+        require_third_cells(g, recon_tables, aspace.dm(), ac == Complex::Dual ? 1 : 0, ac == Complex::Dual ? 0 : -1);
     // The densities the indicators read (IndicatorSpace): on a mapped
     // geometry the physical ones where asked, or by default on vertex grids
     // (degree-1 polynomial coordinates), whose reference densities jump with

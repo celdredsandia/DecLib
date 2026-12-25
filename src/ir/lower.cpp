@@ -5,6 +5,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <tuple>
 
 #include "declib/core/error.hpp"
 #include "declib/forms/global_space.hpp"
@@ -638,6 +639,34 @@ bool exterior_write(Program& p, const std::vector<Statement>& statements, bool& 
 
 namespace {
 
+// Every temporary that step s reads is one of its own, defined at the stratum and component of the read: a kernel
+// has no other value for it.
+void check_temporaries(const Program& p, const Step& s)
+{
+    std::set<std::tuple<int, unsigned, int>> defined;
+    for (const auto& t : s.locals) defined.insert({t.field, t.stratum, t.component});
+    std::set<Ref> seen;
+    std::vector<Ref> stack;
+    for (std::size_t k = 0; k < s.statements.size(); ++k)
+        stack.push_back(k < s.local_values.size() && s.local_values[k] >= 0 ? s.local_values[k] : s.statements[k].value);
+    for (const auto& t : s.locals) stack.push_back(t.value);
+    while (!stack.empty()) {
+        const Ref r = stack.back();
+        stack.pop_back();
+        if (r < 0 || !seen.insert(r).second) continue;
+        const Node& n = p.node(r);
+        if (n.op == Op::Read) {
+            const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
+            // Of node -2 and below: the temporaries within one step (Step::locals).
+            if (p.field(a.field).node <= -2 && !defined.count({a.field, a.stratum, a.component}))
+                throw Error("ir::lower: " + s.name + " reads the temporary " + p.field(a.field).name + " (" +
+                            p.field(a.field).what + ") on stratum " + std::to_string(a.stratum) + ", component " +
+                            std::to_string(a.component) + ", where nothing defines it (internal error)");
+        }
+        for (Ref c : operands(n)) stack.push_back(c);
+    }
+}
+
 // The statements in b as those of step s, with what its output field needs
 // to know of them (the data part and the exterior values they write). Step
 // s stays opaque when its exterior statements read beyond the ghosted box.
@@ -651,6 +680,7 @@ void take_statements(Program& p, Step& s, const NodeBuilder& b)
         s.locals = b.locals();
         s.stored = b.stored();
     }
+    check_temporaries(p, s);
     bool exterior = false;
     for (const auto& st : s.statements) {
         if (st.region.kind == Region::Kind::Outside) p.set_written_outside(s.output, b.data_write());

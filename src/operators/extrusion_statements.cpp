@@ -4,6 +4,7 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "detail/petsc.hpp"
 #include "ir/builder.hpp"
+#include "ir/derivative.hpp"
 #include "ir/lower.hpp"
 #include "operators/composed_impl.hpp"
 
@@ -175,7 +176,11 @@ bool ExtrusionStatements::lower(int out, ir::NodeBuilder& b) const
     ir::NodeBuilder d(p, std::move(in), b.output());
     const auto n = derivative_node(own_node(*value_), input_of(out), Linearization::Piecewise, true, true);
     if (!ir::lower_node(d, *n)) return b.refuse(d.why());
-    b.take(d);
+    // The partials of a linear statement do not depend on its input: a read of the stand-in that is left in them is
+    // part of a term without effect (the product rule's, times zero), and no form stands behind it.
+    b.take(d, [&](ir::Ref r) {
+        return ir::substituted(p, r, [&](const ir::Access& a) { return a.field == t ? p.constant(0) : ir::Ref(-1); });
+    });
     return true;
 }
 

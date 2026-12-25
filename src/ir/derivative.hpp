@@ -3,9 +3,11 @@
 // scalar DAG, adjoints in gather form.
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "ir/program.hpp"
@@ -19,8 +21,28 @@ namespace declib::ir {
 // src/operators/composed.cpp); stop_gradient() has tangent zero. Run-time
 // scalars have tangent scalar_dot(index) (-1 for zero; all zero if unset):
 // those that reductions compute.
+// depends, where given, says whether a node of r can have a nonzero tangent;
+// the nodes for which it is false are not visited (see ReadSets).
 Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot,
-            const std::function<Ref(int)>& scalar_dot = {});
+            const std::function<Ref(int)>& scalar_dot = {}, const std::function<bool(Ref)>& depends = {});
+
+// The reads a with wanted(a) in the expression r, in a fixed order, and which
+// of them each node of r depends on. The derivatives of a value in each of
+// its reads then only visit the nodes on the paths to that read, not the
+// whole expression once per read.
+class ReadSets {
+public:
+    ReadSets(const Program& p, Ref r, const std::function<bool(const Access&)>& wanted);
+
+    const std::vector<Access>& reads() const { return reads_; }
+    // The partial derivative of r in reads()[q] (-1 if it is zero).
+    Ref partial(Program& p, std::size_t q) const;
+
+private:
+    Ref root_;
+    std::vector<Access> reads_;
+    std::unordered_map<Ref, std::vector<std::uint64_t>> sets_; // a bit per read
+};
 
 // Reverse mode: seed times the partial derivative of expression r in each
 // of its reads a with wanted(a), by read, every value of r and of the
