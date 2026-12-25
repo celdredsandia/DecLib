@@ -24,6 +24,7 @@
 #include "detail/petsc.hpp"
 #include "ir/builder.hpp"
 #include "ir/derivative.hpp"
+#include "operators/exterior_channel.hpp"
 #include "operators/frozen_extrusion.hpp"
 #include "operators/own_statements.hpp"
 
@@ -203,7 +204,10 @@ Form& fresh(std::unique_ptr<Form>& t, const SpacePtr& V)
 
 // ---------------------------------------------------------------- composites
 
-class Compose final : public LinearOperator, public detail::Lowerable {
+class Compose final : public LinearOperator,
+                      public detail::Lowerable,
+                      public detail::ReadsExterior,
+                      public detail::DerivesExterior {
 public:
     Compose(OpPtr A, OpPtr B) : A_(std::move(A)), B_(std::move(B))
     {
@@ -250,10 +254,11 @@ public:
             DECLIB_PETSC(MatDiagonalScale(b.m, d.v, nullptr));
             return b.release();
         }
-        MatHolder a(A_->assemble(type)), b(B_->assemble(type));
-        Mat c;
-        DECLIB_PETSC(MatMatMult(a.m, b.m, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &c));
-        return convert(c, type);
+        MatHolder a(A_->assemble(type)), b(B_->assemble(type)), e(detail::exterior_product(*A_, *B_, type));
+        MatHolder c;
+        DECLIB_PETSC(MatMatMult(a.m, b.m, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &c.m));
+        if (e.m) DECLIB_PETSC(MatAXPY(c.m, 1, e.m, DIFFERENT_NONZERO_PATTERN));
+        return convert(c.release(), type);
     }
     void assemble_into(Mat M) const override
     {
@@ -272,6 +277,11 @@ public:
             VecHolder d;
             d.v = diagonal_of(*A_, type);
             DECLIB_PETSC(MatDiagonalScale(M, d.v, nullptr));
+            return;
+        }
+        if (MatHolder e(detail::exterior_product(*A_, *B_, type)); e.m) {
+            MatHolder whole(assemble(type));
+            copy_values(whole.m, M);
             return;
         }
         // Keep the factors and the symbolic phase of the product; redo it
@@ -301,9 +311,36 @@ public:
     Mat assemble_transpose(MatType type) const override
     {
         // (A B)^T = B^T A^T, from the transposes of the factors.
-        MatHolder bt(B_->assemble_transpose(type)), at(A_->assemble_transpose(type));
+        MatHolder bt(B_->assemble_transpose(type)), at(A_->assemble_transpose(type)),
+            e(detail::exterior_product(*A_, *B_, type));
+        MatHolder c;
+        DECLIB_PETSC(MatMatMult(bt.m, at.m, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &c.m));
+        if (e.m) {
+            MatHolder et;
+            DECLIB_PETSC(MatTranspose(e.m, MAT_INITIAL_MATRIX, &et.m));
+            DECLIB_PETSC(MatAXPY(c.m, 1, et.m, DIFFERENT_NONZERO_PATTERN));
+        }
+        return convert(c.release(), type);
+    }
+    // A (B e), and what this product derives for the owned values of its input, (A's exterior values) B.
+    Mat exterior_matrix(const detail::StencilOp& S, const FormSpace& from, MatType type) const override
+    {
+        const auto* b = dynamic_cast<const detail::ReadsExterior*>(B_.get());
+        MatHolder e(b ? b->exterior_matrix(S, from, type) : nullptr);
+        if (!e.m) return nullptr;
+        MatHolder a(A_->assemble(type));
         Mat c;
-        DECLIB_PETSC(MatMatMult(bt.m, at.m, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &c));
+        DECLIB_PETSC(MatMatMult(a.m, e.m, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &c));
+        return convert(c, type);
+    }
+    Mat through_exterior(const detail::ReadsExterior& after, MatType type) const override
+    {
+        const auto* a = dynamic_cast<const detail::DerivesExterior*>(A_.get());
+        MatHolder e(a ? a->through_exterior(after, type) : nullptr);
+        if (!e.m) return nullptr;
+        MatHolder b(B_->assemble(type));
+        Mat c;
+        DECLIB_PETSC(MatMatMult(e.m, b.m, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &c));
         return convert(c, type);
     }
     bool is_diagonal() const noexcept override { return A_->is_diagonal() && B_->is_diagonal(); }
@@ -334,7 +371,7 @@ private:
 };
 
 // a A + b B
-class Combination final : public LinearOperator, public detail::Lowerable {
+class Combination final : public LinearOperator, public detail::Lowerable, public detail::ReadsExterior {
 public:
     Combination(Scalar a, OpPtr A, Scalar b, OpPtr B) : a_(a), b_(b), A_(std::move(A)), B_(std::move(B))
     {
@@ -423,6 +460,19 @@ public:
         target_state_ = detail::pattern_signature(M);
         b_state_ = detail::pattern_signature(b_mat_.m);
     }
+    Mat exterior_matrix(const detail::StencilOp& S, const FormSpace& from, MatType type) const override
+    {
+        const auto* a = dynamic_cast<const detail::ReadsExterior*>(A_.get());
+        const auto* b = dynamic_cast<const detail::ReadsExterior*>(B_.get());
+        MatHolder x(a ? a->exterior_matrix(S, from, type) : nullptr), y(b ? b->exterior_matrix(S, from, type) : nullptr);
+        if (x.m) DECLIB_PETSC(MatScale(x.m, a_));
+        if (y.m && !x.m) {
+            DECLIB_PETSC(MatScale(y.m, b_));
+            return y.release();
+        }
+        if (y.m) DECLIB_PETSC(MatAXPY(x.m, b_, y.m, DIFFERENT_NONZERO_PATTERN));
+        return x.release();
+    }
     bool is_diagonal() const noexcept override { return A_->is_diagonal() && B_->is_diagonal(); }
     PetscObjectState cache_key() const override { return A_->cache_key() + B_->cache_key(); }
     std::size_t symbolic_products() const noexcept override
@@ -457,7 +507,7 @@ private:
     mutable std::unique_ptr<Form> tmp_range_, tmp_domain_;  // B x with its data, and B^T y
 };
 
-class Scaled final : public LinearOperator, public detail::Lowerable {
+class Scaled final : public LinearOperator, public detail::Lowerable, public detail::ReadsExterior {
 public:
     Scaled(Scalar a, OpPtr A) : a_(a), A_(std::move(A)) {}
     const SpacePtr& domain() const noexcept override { return A_->domain(); }
@@ -497,6 +547,13 @@ public:
     {
         A_->assemble_into(M);
         DECLIB_PETSC(MatScale(M, a_));
+    }
+    Mat exterior_matrix(const detail::StencilOp& S, const FormSpace& from, MatType type) const override
+    {
+        const auto* a = dynamic_cast<const detail::ReadsExterior*>(A_.get());
+        MatHolder x(a ? a->exterior_matrix(S, from, type) : nullptr);
+        if (x.m) DECLIB_PETSC(MatScale(x.m, a_));
+        return x.release();
     }
     bool is_diagonal() const noexcept override { return A_->is_diagonal(); }
     bool is_identity() const noexcept override { return a_ == Scalar(1) && A_->is_identity(); }

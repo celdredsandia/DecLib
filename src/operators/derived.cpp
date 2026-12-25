@@ -5,6 +5,7 @@
 #include <bit>
 #include <map>
 #include <memory>
+#include <optional>
 #include <cmath>
 
 #include "declib/core/error.hpp"
@@ -26,6 +27,7 @@
 #include "stag/interior.hpp"
 #include "stag/boundary.hpp"
 #include "stag/stencil.hpp"
+#include "operators/exterior_channel.hpp"
 #include "operators/extrusion_statements.hpp"
 #include "operators/frozen_extrusion.hpp"
 #include "operators/limiter_cells.hpp"
@@ -484,10 +486,45 @@ OpPtr lie_derivative(const Form& X, SpacePtr space, std::shared_ptr<const Interi
 
 namespace {
 
+// True if @p space is hosted on the primal complex of a grid with a
+// non-periodic axis: some of its cells of degree < n lie in the boundary.
+bool has_wall_cells(const FormSpace& space)
+{
+    return space.cells().complex == Complex::Primal && space.type().degree < space.manifold().dimension() &&
+           has_open_axis(space);
+}
+
+detail::StencilOp derivative_rows(const FormSpace& space)
+{
+    const FormType& t = space.type();
+    return detail::exterior_derivative_stencil(space.manifold().dimension(), space.cells().complex, t.degree,
+                                               t.bundle.rank());
+}
+
+ir::Offset offset(const detail::StencilTerm& t) { return {t.off[0], t.off[1], t.off[2]}; }
+
+// f(row, the strata its terms read, fiber component) for the rows of d on @p space.
+template <class F>
+void for_each_row(const FormSpace& space, const F& f)
+{
+    const int n = space.manifold().dimension();
+    const auto S = derivative_rows(space);
+    std::array<unsigned, 8> axes_of{};
+    for (unsigned m = 0; m < (1u << n); ++m)
+        axes_of[static_cast<std::size_t>(stag::detail::stratum_index(m, n))] = m;
+    for (const auto& row : S.rows) {
+        std::vector<unsigned> src;
+        for (const auto& term : row.terms) src.push_back(axes_of[static_cast<std::size_t>(term.src)]);
+        for (int c = 0; c < S.ncomp; ++c) f(row, src, c);
+    }
+}
+
 // The exterior values of d alpha from those of alpha: d of the de Rham
 // projection is the projection of d omega, cell by cell, wherever the faces
 // of a cell are in the ghost layers. A linear map between the exterior
-// values only (its owned part is zero), with its transpose.
+// values only (its owned part is zero), with its transpose. The cells of a
+// primal-hosted form in the boundary count as zero: they are values of the
+// form itself (WallDerivative).
 class ExteriorOfDerivative final : public LinearOperator {
 public:
     ExteriorOfDerivative(SpacePtr domain, SpacePtr range)
@@ -520,11 +557,12 @@ public:
     {
         ir::Program& p = b.program();
         const int x = b.input(0);
-        for_each_row([&](const detail::StencilRow& row, const std::vector<unsigned>& src, int c) {
+        for_each_row(*domain_, [&](const detail::StencilRow& row, const std::vector<unsigned>& src, int c) {
             ir::Ref v = -1;
             for (std::size_t t = 0; t < row.terms.size(); ++t) {
                 const ir::Ref r = p.multiply(p.constant(row.terms[t].coef),
-                                             p.read_exterior(x, src[t], c, offset(row.terms[t])));
+                                             beyond(p, p.read_exterior(x, src[t], c, offset(row.terms[t])), x, src[t],
+                                                    offset(row.terms[t])));
                 v = v < 0 ? r : p.add(v, r);
             }
             for (std::size_t t = 0; t < row.terms.size(); ++t)
@@ -540,7 +578,7 @@ public:
         ir::Program& p = b.program();
         const int y = b.input(0), x = b.output();
         std::map<std::pair<unsigned, int>, ir::Ref> sum;
-        for_each_row([&](const detail::StencilRow& row, const std::vector<unsigned>& src, int c) {
+        for_each_row(*domain_, [&](const detail::StencilRow& row, const std::vector<unsigned>& src, int c) {
             for (std::size_t t = 0; t < row.terms.size(); ++t) {
                 const ir::Offset o = offset(row.terms[t]), at{-o[0], -o[1], -o[2]};
                 ir::Ref v = p.multiply(p.constant(row.terms[t].coef), p.read_exterior(y, row.dst_axes, c, at));
@@ -553,29 +591,16 @@ public:
                 if (!first) it->second = p.add(it->second, v);
             }
         });
-        for (const auto& [at, v] : sum) b.assign_exterior(at.first, at.second, v);
+        for (const auto& [at, v] : sum) b.assign_exterior(at.first, at.second, beyond(p, v, x, at.first, {0, 0, 0}));
         return true;
     }
 
 private:
-    static ir::Offset offset(const detail::StencilTerm& t) { return {t.off[0], t.off[1], t.off[2]}; }
-    // f(row, the strata its terms read, fiber component) for the rows of d.
-    template <class F>
-    void for_each_row(const F& f) const
+    // r where the cell is outside the domain, else 0; r itself for forms without cells in the boundary.
+    ir::Ref beyond(ir::Program& p, ir::Ref r, int field, unsigned stratum, ir::Offset at) const
     {
-        const int n = domain_->manifold().dimension();
-        const FormType& t = domain_->type();
-        const auto S = detail::exterior_derivative_stencil(n, domain_->cells().complex, t.degree, t.bundle.rank());
-        std::array<unsigned, 8> axes_of{};
-        for (unsigned m = 0; m < (1u << n); ++m)
-            axes_of[static_cast<std::size_t>(stag::detail::stratum_index(m, n))] = m;
-        for (const auto& row : S.rows) {
-            std::vector<unsigned> src;
-            for (const auto& term : row.terms) src.push_back(axes_of[static_cast<std::size_t>(term.src)]);
-            for (int c = 0; c < S.ncomp; ++c) f(row, src, c);
-        }
+        return has_wall_cells(*domain_) ? p.guard(r, field, stratum, at, ir::guard_outside) : r;
     }
-
     SpacePtr domain_, range_;
     mutable Form out_, out_t_;
 };
@@ -734,7 +759,7 @@ private:
 };
 
 // The nodes of L_X for a dual-hosted form on a grid with a non-periodic
-// axis, one per term (DualFluxDivergence, DualInteriorDerivative). With
+// axis, one per term (DualFluxDivergence, BoundedInteriorDerivative). With
 // inflow data on alpha they add the closure of its cut cells; without, they
 // give the plain terms. Whether alpha has inflow data is only known when
 // they are applied, so they are nonlinear nodes whose Jacobian is the
@@ -765,6 +790,121 @@ void zero_second_derivative(const NonlinearOperator& op, Form& y)
     }                                                                                                           \
     using NonlinearOperator::apply_second_derivative;                                                           \
     using NonlinearOperator::apply_second_derivative_transpose;
+
+// alpha -> d alpha with its exterior values, for a primal-hosted form with
+// cells in the boundary. Those cells are degrees of freedom, so the exterior
+// values of d alpha beside them read alpha's own values there and the data
+// only beyond the boundary: a wall value that differs from the data makes a
+// jump between the wall and the first cells outside, which the flow carries
+// away. (From the data alone the wall value would drop out of L_X alpha, and
+// data that disagree with it would never enter.) Linear in alpha and its
+// data, but d alpha has exterior values only where alpha has them: a
+// nonlinear node, whose derivative takes that from the point.
+class WallDerivative final : public NonlinearOperator {
+public:
+    explicit WallDerivative(OpPtr d) : d_(std::move(d)) {}
+    const SpacePtr& domain() const noexcept override { return d_->domain(); }
+    const SpacePtr& range() const noexcept override { return d_->range(); }
+    void apply(const Form& alpha, Form& y) const override { run(Part::Value, {&alpha}, y); }
+    OpPtr jacobian(const Form& alpha) const override;
+    DECLIB_ZERO_SECOND_DERIVATIVE(true)
+    bool reads_data() const noexcept override { return true; }
+    bool writes_data() const noexcept override { return true; }
+    bool has_data_derivative() const noexcept override { return true; }
+    std::string name() const override { return d_->name() + " (walls)"; }
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (!d_->lower(b)) return false;
+        ir::Program& p = b.program();
+        const int x = b.input(0);
+        const ir::Ref has = p.exterior_flag(x);
+        b.keep_exterior_with(x);
+        for_each_row(*domain(), [&](const detail::StencilRow& row, const std::vector<unsigned>& src, int c) {
+            ir::Ref v = p.constant(0);
+            for (std::size_t t = 0; t < row.terms.size(); ++t) {
+                const ir::Offset o = offset(row.terms[t]);
+                const ir::Ref own = p.guard(p.read(x, src[t], c, o), x, src[t], o),
+                              data = p.guard(p.read_exterior(x, src[t], c, o), x, src[t], o, ir::guard_outside);
+                v = p.add(v, p.multiply(p.constant(row.terms[t].coef), p.add(own, data)));
+            }
+            for (std::size_t t = 0; t < row.terms.size(); ++t)
+                v = p.guard(v, x, src[t], offset(row.terms[t]), ir::guard_ghosted);
+            // Outside the domain only, so that the transpose reads no more of a covector.
+            v = p.guard(v, b.output(), row.dst_axes, {0, 0, 0}, ir::guard_outside);
+            b.assign_exterior(row.dst_axes, c, p.multiply(has, v));
+        });
+        return true;
+    }
+
+    // d alpha with the exterior values that alpha's data give, the cells in the boundary counted as zero there.
+    OpPtr of_the_data() const { return std::make_shared<const DerivativeWithExterior>(d_); }
+
+private:
+    friend class WallDerivativeAt;
+    using Part = detail::OwnStatements::Part;
+    void run(Part part, const std::vector<const Form*>& x, Form& y) const
+    {
+        own_.run([this] { return detail::own_node(*this); }, part, 0, Linearization::Exact, x, y);
+    }
+    OpPtr d_;
+    mutable detail::OwnStatements own_;
+};
+
+// The derivative of WallDerivative at alpha (by reference). Its matrix is
+// d's; what the boundary cells give through the exterior values enters the
+// products with it (detail::DerivesExterior).
+class WallDerivativeAt final : public LinearOperator, public detail::DerivesExterior {
+public:
+    WallDerivativeAt(std::shared_ptr<const WallDerivative> D, const Form& alpha) : D_(std::move(D)), alpha_(&alpha) {}
+    const SpacePtr& domain() const noexcept override { return D_->domain(); }
+    const SpacePtr& range() const noexcept override { return D_->range(); }
+    void apply(const Form& x, Form& y) const override { D_->run(WallDerivative::Part::Tangent, {alpha_, &x}, y); }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        D_->run(WallDerivative::Part::Adjoint, {alpha_, &y}, x);
+    }
+    Mat assemble(MatType type) const override { return D_->d_->assemble(type); }
+    Mat assemble_transpose(MatType type) const override { return D_->d_->assemble_transpose(type); }
+    Mat through_exterior(const detail::ReadsExterior& A, MatType type) const override
+    {
+        return alpha_->has_exterior_values() ? A.exterior_matrix(derivative_rows(*domain()), *domain(), type) : nullptr;
+    }
+    bool reads_exterior_values() const noexcept override { return true; }
+    bool writes_exterior_values() const noexcept override { return true; }
+    bool has_data_transpose() const noexcept override { return true; }
+    std::string name() const override { return D_->name(); }
+
+private:
+    std::shared_ptr<const WallDerivative> D_;
+    const Form* alpha_;
+};
+
+OpPtr WallDerivative::jacobian(const Form& alpha) const
+{
+    return std::make_shared<const WallDerivativeAt>(std::static_pointer_cast<const WallDerivative>(shared_from_this()),
+                                                    alpha);
+}
+
+// alpha -> d alpha with its exterior values on forms without cut cells.
+class DerivativeNode {
+public:
+    explicit DerivativeNode(const OpPtr& d)
+    {
+        if (has_wall_cells(*d->domain())) walls_ = std::make_shared<const WallDerivative>(d);
+        else plain_ = std::make_shared<const DerivativeWithExterior>(d);
+    }
+    [[nodiscard]] const SpacePtr& range() const { return walls_ ? walls_->range() : plain_->range(); }
+    void apply(const Form& alpha, Form& y) const
+    {
+        if (walls_) walls_->apply(alpha, y);
+        else plain_->apply(alpha, y);
+    }
+    [[nodiscard]] Expr operator()(const Expr& alpha) const { return walls_ ? (*walls_)(alpha) : (*plain_)(alpha); }
+
+private:
+    std::shared_ptr<const WallDerivative> walls_;
+    OpPtr plain_;
+};
 
 class DualFluxDivergence final : public NonlinearOperator {
 public:
@@ -944,20 +1084,70 @@ private:
     OpPtr trace_;
 };
 
-// The Jacobian of DualInteriorDerivative at alpha: i_X frozen at
+// On block stencils at walls, whose i_X is a kernel and not statements: the
+// part of the derivative of i_X d alpha that goes through the exterior
+// values of d alpha derived from the cells of alpha in the boundary (see
+// WallDerivative): beta -> i_X of those exterior values, with the
+// reconstruction frozen at (X, da) or its derivative there (@p weights, as
+// InteriorKernel::assemble_in_form()). A matrix with entries next to the
+// boundary only; zero while @p alpha has no exterior values. Holds the forms
+// by reference; @p da is d alpha, kept up to date by the caller.
+class WallInflow final : public LinearOperator {
+public:
+    WallInflow(std::shared_ptr<const detail::InteriorKernel> kernel, const Form& X, const Form& alpha, const Form& da,
+               SpacePtr range, detail::IxWeights weights)
+        : kernel_(std::move(kernel)), X_(&X), alpha_(&alpha), da_(&da), range_(std::move(range)), weights_(weights)
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return alpha_->space_ptr(); }
+    const SpacePtr& range() const noexcept override { return range_; }
+    void apply(const Form& x, Form& y) const override
+    {
+        check_args(x, y);
+        DECLIB_PETSC(MatMult(cached_matrix(), x.global_vec(), y.global_vec()));
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        check_args(x, y);
+        DECLIB_PETSC(MatMultTranspose(cached_matrix(), y.global_vec(), x.global_vec()));
+    }
+    Mat assemble(MatType type) const override
+    {
+        if (!alpha_->has_exterior_values()) return detail::ZeroMap(domain(), range_).assemble(type);
+        const FormSpace& s = alpha_->space();
+        return kernel_->assemble_wall_inflow(*X_, *da_, derivative_rows(s), s.dm(), type, weights_);
+    }
+    std::string name() const override { return "wall inflow"; }
+
+protected:
+    PetscObjectState cache_key() const override { return X_->state() + alpha_->state(); }
+
+private:
+    std::shared_ptr<const detail::InteriorKernel> kernel_;
+    const Form *X_, *alpha_, *da_;
+    SpacePtr range_;
+    detail::IxWeights weights_;
+};
+
+// The Jacobian of BoundedInteriorDerivative at alpha: i_X frozen at
 // d alpha (with its exterior values and traces, which set how the cut cells
-// are read) after the Jacobian of DualDerivative. Holds X and alpha by
+// are read) after the Jacobian of DualDerivative or WallDerivative, plus
+// WallInflow for the latter. Holds X and alpha by
 // reference and recomputes d alpha when either changes.
-class DualInteriorJacobian final : public LinearOperator {
+class BoundedInteriorJacobian final : public LinearOperator {
 public:
     // derivative: the derivative of i_X in the form (derivative_in_form(), exact or of the active branch),
     // else the frozen reconstruction (Picard).
-    DualInteriorJacobian(const Form& X, const Form& alpha, NonlinearPtr dnode,
-                         const std::shared_ptr<const InteriorProduct>& ik1, bool derivative)
+    BoundedInteriorJacobian(const Form& X, const Form& alpha, NonlinearPtr dnode,
+                            const std::shared_ptr<const InteriorProduct>& ik1, bool derivative)
         : X_(&X), alpha_(&alpha), dnode_(std::move(dnode)), da_(dnode_->range()->zeros())
     {
         // derivative_in_form() reads the exterior values of d alpha like linearization().
-        op_ = (derivative ? ik1->derivative_in_form(X, da_) : ik1->linearization(X, da_)) * dnode_->jacobian(alpha);
+        const OpPtr i = derivative ? ik1->derivative_in_form(X, da_) : ik1->linearization(X, da_);
+        if (const auto* D = dynamic_cast<const WallDerivative*>(dnode_.get()))
+            op_ = i * D->of_the_data() + std::make_shared<const WallInflow>(ik1->kernel(), X, alpha, da_, ik1->range(),
+                                                                            detail::IxWeights{derivative ? 1 : 0});
+        else op_ = i * dnode_->jacobian(alpha);
     }
     const SpacePtr& domain() const noexcept override { return op_->domain(); }
     const SpacePtr& range() const noexcept override { return op_->range(); }
@@ -984,7 +1174,7 @@ public:
     bool reads_boundary_data() const noexcept override { return op_->reads_boundary_data(); }
     bool reads_exterior_values() const noexcept override { return op_->reads_exterior_values(); }
     bool has_data_transpose() const noexcept override { return op_->has_data_transpose(); }
-    std::string name() const override { return "linearized i_X d (cut cells)"; }
+    std::string name() const override { return "linearized i_X d (open boundary)"; }
 
 private:
     void refresh() const
@@ -1003,13 +1193,15 @@ private:
     OpPtr op_;
 };
 
-// alpha -> i_X d alpha, with d alpha from DualDerivative: the i_X d term in
-// one node, since i_X reads the cut cells of d alpha by its exterior values
-// (InteriorProduct::linearization() at d alpha, not fix_left()). Holds X by
-// reference.
-class DualInteriorDerivative final : public NonlinearOperator {
+// alpha -> i_X d alpha on a grid with a non-periodic axis, with d alpha from
+// DualDerivative (dual-hosted forms) or, with block stencils, WallDerivative (primal-hosted ones):
+// the i_X d term in one node, since i_X reads the cut cells of d alpha by its
+// exterior values (InteriorProduct::linearization() at d alpha, not
+// fix_left()), and those exterior values depend on alpha's cells in the
+// boundary. Holds X by reference.
+class BoundedInteriorDerivative final : public NonlinearOperator {
 public:
-    DualInteriorDerivative(const Form& X, std::shared_ptr<const InteriorProduct> ik1, NonlinearPtr dnode)
+    BoundedInteriorDerivative(const Form& X, std::shared_ptr<const InteriorProduct> ik1, NonlinearPtr dnode)
         : X_(&X), ik1_(std::move(ik1)), dnode_(std::move(dnode)), da_(dnode_->range()->zeros())
     {
     }
@@ -1022,13 +1214,13 @@ public:
     }
     OpPtr jacobian(const Form& alpha) const override
     {
-        return std::make_shared<const DualInteriorJacobian>(*X_, alpha, dnode_, ik1_,
-                                                            ik1_->has_exact_jacobian_right());
+        return std::make_shared<const BoundedInteriorJacobian>(*X_, alpha, dnode_, ik1_,
+                                                               ik1_->has_exact_jacobian_right());
     }
     // The reconstruction frozen at d alpha (Picard).
     OpPtr approximate_jacobian(const Form& alpha) const override
     {
-        return std::make_shared<const DualInteriorJacobian>(*X_, alpha, dnode_, ik1_, false);
+        return std::make_shared<const BoundedInteriorJacobian>(*X_, alpha, dnode_, ik1_, false);
     }
     bool has_exact_jacobian() const noexcept override { return ik1_->has_exact_jacobian_right(); }
     bool has_dense_jacobian() const noexcept override { return ik1_->has_dense_jacobian_right(); }
@@ -1036,7 +1228,7 @@ public:
     OpPtr piecewise_jacobian(const Form& alpha) const override
     {
         if (!has_piecewise_jacobian()) return NonlinearOperator::piecewise_jacobian(alpha);
-        return std::make_shared<const DualInteriorJacobian>(*X_, alpha, dnode_, ik1_, true);
+        return std::make_shared<const BoundedInteriorJacobian>(*X_, alpha, dnode_, ik1_, true);
     }
     // The second derivative of i_X in the form at d alpha, after the Jacobian of DualDerivative (whose second
     // derivative is zero).
@@ -1051,10 +1243,14 @@ public:
             y.fill(0);
             return;
         }
-        const OpPtr J = dnode_->jacobian(alpha);
         dnode_->apply(alpha, da_);
-        const Form jv = (*J)(v), ju = (*J)(u);
+        const Form jv = (*dnode_->jacobian(alpha))(v), ju = (*linear_part(alpha))(u);
         ik1_->apply_second_derivative(1, 1, *X_, da_, jv, ju, y);
+        if (!at_walls(alpha)) return;
+        // The part of u in the boundary cells, through the exterior values of d u.
+        Form t = y.space_ptr()->zeros();
+        WallInflow(ik1_->kernel(), *X_, alpha, da_, ik1_->range(), {6, nullptr, &jv}).apply(u, t);
+        y.axpy(1, t);
     }
     void apply_second_derivative_transpose(const Form& alpha, const Form& v, const Form& w, Form& z) const override
     {
@@ -1063,21 +1259,36 @@ public:
             z.fill(0);
             return;
         }
-        const OpPtr J = dnode_->jacobian(alpha);
+        const OpPtr J = linear_part(alpha);
         dnode_->apply(alpha, da_);
-        const Form jv = (*J)(v);
+        const Form jv = (*dnode_->jacobian(alpha))(v);
         Form h = J->range()->zeros();
         ik1_->apply_second_derivative_transpose(1, 1, *X_, da_, jv, w, h);
         J->apply_transpose(h, z);
+        if (!at_walls(alpha)) return;
+        Form t = z.space_ptr()->zeros();
+        WallInflow(ik1_->kernel(), *X_, alpha, da_, ik1_->range(), {6, nullptr, &jv}).apply_transpose(w, t);
+        z.axpy(1, t);
     }
     using NonlinearOperator::apply_second_derivative;
     using NonlinearOperator::apply_second_derivative_transpose;
     bool reads_data() const noexcept override { return true; }
     // The exterior values of alpha enter i_X through those of d alpha and the traces (DerivativeWithTraces).
     bool has_data_derivative() const noexcept override { return ik1_->has_data_derivative(1); }
-    std::string name() const override { return "i_X d (cut cells)"; }
+    std::string name() const override { return "i_X d (open boundary)"; }
 
 private:
+    static bool at_walls(const Form& alpha)
+    {
+        return alpha.has_exterior_values() && has_wall_cells(alpha.space());
+    }
+    // The derivative of d alpha, without what its exterior values take from alpha's cells in the boundary (WallInflow).
+    OpPtr linear_part(const Form& alpha) const
+    {
+        const auto* D = dynamic_cast<const WallDerivative*>(dnode_.get());
+        return D ? D->of_the_data() : dnode_->jacobian(alpha);
+    }
+
     const Form* X_;
     std::shared_ptr<const InteriorProduct> ik1_;
     NonlinearPtr dnode_;
@@ -1373,7 +1584,7 @@ public:
             transport = derivative(ik->range()) * ik->approximate_jacobian_left(X, alpha);
         }
         if (k < n) {
-            d_ = std::make_shared<const DerivativeWithExterior>(derivative(range_));
+            d_.emplace(derivative(range_));
             da_ = std::make_unique<Form>(d_->range()->zeros());
             ReferenceState dref_state{dref};
             dref_state.face_order = ref.face_order;
@@ -1452,7 +1663,8 @@ private:
 
     const Form* alpha_;
     SpacePtr domain_, range_;
-    OpPtr op_, d_;
+    OpPtr op_;
+    std::optional<DerivativeNode> d_;
     std::unique_ptr<Form> da_;
     mutable PetscObjectState seen_ = -1;
 };
@@ -1470,8 +1682,9 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     // With an advected density it is a node of the graph, in alpha.
     if (options_.reference.form && k < n) {
         // d alpha_ref, the reference of the i_X d alpha term; check() refreshes it.
-        dref_from_ = std::make_shared<const DerivativeWithExterior>(derivative(space_));
-        dref_ = std::make_shared<Form>(dref_from_->range()->zeros());
+        const DerivativeNode D(derivative(space_));
+        dref_from_ = [D](const Form& ref, Form& dref) { D.apply(ref, dref); };
+        dref_ = std::make_shared<Form>(D.range()->zeros());
         refresh_reference();
     }
     if (options_.density || options_.advected_density) {
@@ -1488,7 +1701,8 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
                        ? (*std::make_shared<const AdvectedVelocity>(weight_, X, velocity_))(alpha)
                        : Expr::parameter(U, "X");
     // Dual-hosted forms on a grid with a non-periodic axis close their cut
-    // cells with nodes of their own (DualFluxDivergence, DualDerivative).
+    // cells with nodes of their own (DualFluxDivergence, DualDerivative), and
+    // primal-hosted ones read their cells in the boundary (WallDerivative).
     const bool cut = has_cut_cells(*space_);
     // approximate_jacobian() is the Picard linearization also where the
     // interior products have an exact derivative: their nodes carry the
@@ -1525,10 +1739,13 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
             const Expr da = (*std::make_shared<const DualDerivative>(U, ik1->kernel(), d))(alpha);
             t = rule((*ik1)(x, da + limited_outflow_traces(x, alpha, da, e->options().velocity_order)));
         } else if (cut)
-            t = rule((*std::make_shared<const DualInteriorDerivative>(
+            t = rule((*std::make_shared<const BoundedInteriorDerivative>(
                 U, ik1, std::make_shared<const DualDerivative>(U, ik1->kernel(), d)))(alpha));
+        else if (has_wall_cells(*space_) && !ik1->statements())
+            t = rule((*std::make_shared<const BoundedInteriorDerivative>(
+                U, ik1, std::make_shared<const WallDerivative>(d)))(alpha));
         else
-            t = rule((*ik1)(x, (*std::make_shared<const DerivativeWithExterior>(d))(alpha)));
+            t = rule((*ik1)(x, DerivativeNode(d)(alpha)));
         L = L ? L + t : t;
         needs_derivative_ = true;
     }
@@ -1776,7 +1993,7 @@ void LieDerivative::refresh_reference() const
     const Form& ref = *options_.reference.form;
     const PetscObjectState s = ref.state();
     if (s == dref_seen_) return;
-    dref_from_->apply(ref, *dref_);
+    dref_from_(ref, *dref_);
     dref_seen_ = s;
 }
 

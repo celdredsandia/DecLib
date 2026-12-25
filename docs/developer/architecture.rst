@@ -39,7 +39,7 @@ Each layer depends only on the layers below it.
        (graphs of :cpp:class:`declib::Expr` nodes over all of them),
        :cpp:class:`declib::StencilOperator` (operators written as statements
        of the stencil representation, their derivatives derived),
-       :cpp:class:`declib::FluxLimiter` and :cpp:class:`declib::LimitedFlux`
+       :cpp:class:`declib::FluxLimiter`, :cpp:class:`declib::DonorCellFlux` and :cpp:class:`declib::LimitedFlux`
        (bounds of densities moved by face fluxes, on stencil operators) and
        block operators (:cpp:class:`declib::MultiOperator`)
    * - Forms

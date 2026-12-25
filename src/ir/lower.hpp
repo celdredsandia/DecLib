@@ -47,8 +47,12 @@ bool lower_node(NodeBuilder& b, const detail::ExprNode& n);
 // read at and zero where that point is beyond a wall, as the node-by-node
 // evaluation reads a value there). Reads of other fields stay. False (with
 // the reason in `why`) when r reads the value of one of the steps that is
-// opaque.
-bool inline_values(Program& p, const std::vector<Step>& steps, Ref r, Ref& out, std::string& why);
+// opaque, or exterior values that a step computes from cells beside theirs:
+// those of the cells at the edge of the ghosted box come from another rank
+// (Field::exterior_beside). With `beside` these are inlined too, without the
+// guards that cut them off at the box: the caller checks that every read
+// that results is within the ghost layers (reads_fit()).
+bool inline_values(Program& p, const std::vector<Step>& steps, Ref r, Ref& out, std::string& why, bool beside = false);
 
 // Whether field f is a temporary (Program::add_temporary()).
 bool is_temporary(const Program& p, int f);

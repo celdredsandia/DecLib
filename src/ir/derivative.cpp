@@ -701,7 +701,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         std::function<void(Ref)> walk = [&](Ref x) {
             if (!seen.insert(x)) return;
             const Node& n = p.node(x);
-            if (n.op == Op::Guard && (p.guards()[static_cast<std::size_t>(n.index)].axes & guard_ghosted))
+            if (n.op == Op::Guard && !ext_st && (p.guards()[static_cast<std::size_t>(n.index)].axes & guard_ghosted))
                 throw Error("ir: a statement whose reads are cut off at the ghosted box has no gather-form adjoint");
             for (Ref c : operands(n))
                 if (c >= 0) walk(c);
@@ -768,18 +768,19 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                 continue;
             }
             if (a.exterior || ext_st) {
-                if (m != Offset{0, 0, 0})
-                    throw Error("ir::adjoint_statements: a read of exterior values at an offset (adjoint_fits())");
+                // Beside the point: the forward statement is cut off at the ghosted box, and so is its covector, whose
+                // copies are equal on every rank.
+                const Ref cut = m == Offset{0, 0, 0} ? raw : p.guard(raw, gf, st.stratum, m, guard_ghosted);
                 // The exterior values of the covector: every cell of the ghosted box, where the forward
                 // statement writes (an exterior statement writes all of them).
                 if (a.exterior) {
-                    const Ref term = ext_st ? raw : p.guard(raw, gf, st.stratum, m);
+                    const Ref term = ext_st ? cut : p.guard(raw, gf, st.stratum, m);
                     Ref& ae = sum_ext.try_emplace({a.stratum, a.component}, -1).first->second;
                     ae = ae < 0 ? term : p.add(ae, term);
                     continue;
                 }
             }
-            Ref term = raw;
+            Ref term = ext_st && m != Offset{0, 0, 0} ? p.guard(raw, gf, st.stratum, m, guard_ghosted) : raw;
             if (!ext_st && !always_inside(p.dimension(), st.stratum, a.stratum, m))
                 term = p.guard(raw, gf, st.stratum, m);
             Ref& acc = sum.try_emplace({a.stratum, a.component}, -1).first->second;
@@ -1029,22 +1030,24 @@ bool adjoint_fits(const Program& p, const std::vector<Statement>& forward, int w
 {
     for (const auto& st : forward) {
         const bool out_st = st.region.kind == Region::Kind::Outside;
-        RefSet seen;
+        std::array<RefSet, 2> seen;
         bool ok = true;
-        std::function<void(Ref)> walk = [&](Ref x) {
-            if (!ok || !seen.insert(x)) return;
+        // cut: under a guard at the ghosted box.
+        std::function<void(Ref, bool)> walk = [&](Ref x, bool cut) {
+            if (!ok || !seen[cut].insert(x)) return;
             const Node& n = p.node(x);
             if (n.op == Op::Read) {
                 const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
                 if (a.field == wrt && out_st && !beside && a.offset != Offset{0, 0, 0}) ok = false;
-                if (a.field == wrt && a.offset != Offset{0, 0, 0} && st.region.kind == Region::Kind::Exterior)
+                if (a.field == wrt && a.offset != Offset{0, 0, 0} && !cut && st.region.kind == Region::Kind::Exterior)
                     ok = false;
                 if (a.field == wrt && a.exterior && out_st) ok = false;
             }
+            cut = cut || (n.op == Op::Guard && (p.guards()[static_cast<std::size_t>(n.index)].axes & guard_ghosted));
             for (Ref c : operands(n))
-                if (c >= 0) walk(c);
+                if (c >= 0) walk(c, cut);
         };
-        walk(st.value);
+        walk(st.value, false);
         if (!ok) return false;
     }
     return true;

@@ -162,6 +162,19 @@ Mat ExtrusionStatements::matrix(int out, int in, Point x, const std::vector<Dire
     return m.own.assemble(m.node, s, Linearization::Piecewise, inputs(out, x, dirs), type);
 }
 
+Mat ExtrusionStatements::exterior_matrix(const Point& x, const StencilOp& S, const FormSpace& from,
+                                         MatType type) const
+{
+    // Along a direction in beta, in which E is affine.
+    const int beta = input_of(Beta);
+    if (!exterior_)
+        exterior_ = std::make_shared<const ExteriorMatrix>(
+            *derivative_node(own_node(*value_), beta, Linearization::Piecewise, false), value_->num_inputs(), S, from);
+    std::vector<const Form*> in = inputs(Y, x, {});
+    in.push_back(nullptr);
+    return exterior_->assemble(in, type);
+}
+
 bool ExtrusionStatements::lower(int out, ir::NodeBuilder& b) const
 {
     if (b.inputs() != value_->num_inputs()) return false;

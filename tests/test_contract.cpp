@@ -1040,6 +1040,34 @@ TEST(Contract, LimitedFluxNode)
             }
 }
 
+TEST(Contract, SharedBudgetNode)
+{
+    // Fluxes and cell sources with one budget, behind a donor-cell flux of two substeps: the Jacobian of the active branch
+    // in everything the step is made of, and the one that holds the factors.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& [periodic, layout] : test::grid_kinds)
+            for (const auto& m : mappings) {
+                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 2, layout);
+                const auto V = M->space(n, Orientation::Twisted), W = M->space(n - 1, Orientation::Twisted);
+                const auto steps = GlobalSpace::create(M, 1);
+                const auto d = ExteriorDerivative::create(W);
+                const Expr a = Expr::argument(V, "a"), mu = Expr::argument(V, "mu"), G = Expr::argument(W, "G"), H = Expr::argument(W, "H"),
+                           L = Expr::argument(V, "L"), S = Expr::argument(V, "S"), t = Expr::argument(steps, "dt");
+                const ScalarExpr dt = component(t, 0);
+                const Expr low = (*DonorCellFlux::create(V, 2))(a, dt, {G, mu}), state = a - dt * (*d)(low);
+                const auto r = FluxLimiter::create(V)->limit(state, 0.1 * mu, 1.5 * mu, dt * (H - low), {dt * L, dt * S});
+                const auto op = ComposedOperator::create(std::vector<Expr>{state - (*d)(r.flux) - r.losses + r.gains, r.losses},
+                                                         {a, mu, G, H, L, S, t}, "shared budget", ComposedOptions{Evaluation::PerNode});
+                MultiForm x(op->domains());
+                for (std::size_t i = 0; i < 6; ++i) x[i] = test::random_form(x[i].space_ptr());
+                VecShift(x[1].global_vec(), 3);
+                x[6] = steps->form(std::vector<Scalar>{0.3});
+                const std::string what = label(n, m, periodic, "shared budget");
+                test::check_multi_contract(op->jacobian(x, Linearization::Piecewise), what);
+                test::check_multi_contract(op->jacobian(x, Linearization::Approximate), what + " frozen");
+            }
+}
+
 TEST(Contract, DensityVelocityNode)
 {
     // The Jacobian of X = F / rho_bar as a node of (F, rho), for both orders of the face density.

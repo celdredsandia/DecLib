@@ -11,6 +11,8 @@
 #include <bit>
 #include <cmath>
 #include <type_traits>
+#include <unordered_map>
+#include <utility>
 
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
@@ -2727,7 +2729,8 @@ struct BlockPlan {
     int pax[2] = {};           // the product axes
     Scalar k[2] = {};
     int ncell = 0;
-    int aidx[ix_block_cells];  // local index into alpha, or -1 (exterior datum, or outside the ghosted box)
+    int aidx[ix_block_cells];  // local index into alpha; -2 - (its local index) for an exterior value of a
+                               // primal-hosted form, else -1 (another exterior datum, or outside the ghosted box)
     Scalar ainv[ix_block_cells];
     Scalar v[ix_block_cells];  // densities
     unsigned char ext[ix_block_cells];
@@ -2741,6 +2744,27 @@ struct BlockPlan {
     int org[3] = {};           // origin of the directional cell map
     short where[ix_dk_where];  // directional cells by offset from org, or -1
 };
+
+// Cell m of a plan as the exterior cell at jdx: its density from the exterior values AE (zero without them).
+KOKKOS_INLINE_FUNCTION void block_exterior(const IxGrid& g, const IxDir& d, const int* jdx, int c, const Scalar* AE,
+                                           const Scalar* ma, BlockPlan& P, int m)
+{
+    P.ext[m] = 1;
+    P.aidx[m] = -1;
+    P.ainv[m] = 0;
+    P.v[m] = AE ? clipped_exterior(g, d, jdx, c, AE, ma) : Scalar(0);
+    if (!AE || d.alpha_dual != 0) return;
+    // No cells of a primal-hosted form are cut: one exterior value.
+    P.aidx[m] = -2 - g.al.index(jdx[0], jdx[1], jdx[2], d.a_slot[c]);
+    P.ainv[m] = Scalar(1) / ma[g.mal.index(jdx[0], jdx[1], jdx[2], d.ma_slot)];
+}
+
+// The density at cell m of the form F with exterior values FE (or null).
+KOKKOS_INLINE_FUNCTION Scalar block_field(const BlockPlan& P, int m, const Scalar* F, const Scalar* FE)
+{
+    if (P.aidx[m] >= 0) return P.ainv[m] * F[P.aidx[m]];
+    return FE && P.aidx[m] <= -2 ? P.ainv[m] * FE[-2 - P.aidx[m]] : Scalar(0);
+}
 
 // The indices along each axis that a block from a cell at its face sigma / 2
 // along b may read: the cells inside the domain, and along b also the cells
@@ -3204,8 +3228,7 @@ KOKKOS_INLINE_FUNCTION int block_side_limited(const IxGrid& g, const IxDir& d, i
         if (!in_box(g.al, jdx)) continue;
         ok[q] = true;
         if (!block_inside(g, d, d.b, jdx[d.b])) {
-            P.ext[m] = 1;
-            P.v[m] = AE ? clipped_exterior(g, d, jdx, c, AE, ma) : Scalar(0);
+            block_exterior(g, d, jdx, c, AE, ma, P, m);
             continue;
         }
         const int idx = g.al.index(jdx[0], jdx[1], jdx[2], d.a_slot[c]);
@@ -3315,8 +3338,7 @@ KOKKOS_INLINE_FUNCTION int block_side_limited(const IxGrid& g, const IxDir& d, i
         if (pv < 0 || !pact) return mc;
         auto field = [&](int z, int m) {
             if (z == 0) return P.v[m];
-            if (P.aidx[m] < 0) return Scalar(0);
-            return P.ainv[m] * (z == 1 ? g.wform : g.wdir)[P.aidx[m]];
+            return block_field(P, m, z == 1 ? g.wform : g.wdir, z == 1 ? g.wforme : g.wdire);
         };
         // The slope term's weights of cell q (minus their sum at C) per output.
         auto coefs = [&](int q, Scalar* c) {
@@ -3452,10 +3474,7 @@ KOKKOS_INLINE_FUNCTION int block_side(const IxGrid& g, const IxDir& d, int c, co
         }
         if (!block_inside(g, d, d.b, jdx[d.b])) {
             // Beyond the wall upstream: the exterior density (zero without exterior values).
-            P.aidx[m] = -1;
-            P.ainv[m] = 0;
-            P.ext[m] = 1;
-            P.v[m] = AE ? clipped_exterior(g, d, jdx, c, AE, ma) : Scalar(0);
+            block_exterior(g, d, jdx, c, AE, ma, P, m);
             continue;
         }
         const int idx = g.al.index(jdx[0], jdx[1], jdx[2], d.a_slot[c]);
@@ -3558,8 +3577,7 @@ KOKKOS_INLINE_FUNCTION int block_side(const IxGrid& g, const IxDir& d, int c, co
         // density of C (linear).
         auto field = [&](int z, int m) {
             if (z == 0) return P.v[m];
-            if (P.aidx[m] < 0) return Scalar(0);
-            return P.ainv[m] * (z == 1 ? g.wform : g.wdir)[P.aidx[m]];
+            return block_field(P, m, z == 1 ? g.wform : g.wdir, z == 1 ? g.wforme : g.wdire);
         };
         const int nl = M2 ? 3 : 2;
         auto cell_of = [&](int l, int q) { return l == 1 ? idx1[q] : base + q; };
@@ -3842,10 +3860,7 @@ KOKKOS_INLINE_FUNCTION int block_side_directional(const IxGrid& g, const IxDir& 
             P.ainv[m] = 0;
             P.v[m] = 0;
         } else if (!block_inside(g, d, d.b, jdx[d.b])) {
-            P.aidx[m] = -1;
-            P.ainv[m] = 0;
-            P.ext[m] = 1;
-            P.v[m] = AE ? clipped_exterior(g, d, jdx, c, AE, ma) : Scalar(0);
+            block_exterior(g, d, jdx, c, AE, ma, P, m);
         } else {
             const int idx = g.al.index(jdx[0], jdx[1], jdx[2], d.a_slot[c]);
             P.aidx[m] = idx;
@@ -3912,8 +3927,7 @@ KOKKOS_INLINE_FUNCTION int block_side_directional(const IxGrid& g, const IxDir& 
         // floor of physical indicators).
         auto field = [&](int z, int m) {
             if (z == 0) return P.v[m];
-            if (P.aidx[m] < 0) return Scalar(0);
-            return P.ainv[m] * (z == 1 ? g.wform : g.wdir)[P.aidx[m]];
+            return block_field(P, m, z == 1 ? g.wform : g.wdir, z == 1 ? g.wforme : g.wdire);
         };
         auto ratio = [&](int m) {
             return g.ind ? (P.aidx[m] >= 0 ? indicator_ratio(g, P.aidx[m]) : rcd) : Scalar(1);
@@ -4660,7 +4674,7 @@ KOKKOS_INLINE_FUNCTION Scalar block_face_derivative(const IxGrid& g, const IxGro
     }
     const int up = ud[0] >= Scalar(0) ? ix_left : ix_right;
     const int amc = Q.aidx[mc];
-    const Scalar amci = Q.ainv[mc];
+    const Scalar amci = amc >= 0 ? Q.ainv[mc] : Scalar(0);
     Scalar xa[3] = {0, 0, 0}, B[4] = {0, 0, 0, 0};
     for (int j = 0; j < 1 + nax; ++j) {
         xa[j] = dotv(j, nullptr);
@@ -4712,7 +4726,7 @@ KOKKOS_INLINE_FUNCTION Scalar block_face_derivative(const IxGrid& g, const IxGro
         for (int j = 0; j < 1 + nax; ++j) xr[j] = dotv(j, nullptr);
         rmc = Q.v[Q.mc];
         rmci = Q.aidx[Q.mc];
-        rmcinv = Q.ainv[Q.mc];
+        rmcinv = rmci >= 0 ? Q.ainv[Q.mc] : Scalar(0);
         for (int m = 0; m < Q.ncell; ++m)
             if (m != Q.mc) amp += Kokkos::abs(Q.lam[m] * Q.v[m]);
         lmc = Q.lam[Q.mc];
@@ -5065,15 +5079,17 @@ unsigned storage_of(unsigned F, Complex complex, int n) { return complex == Comp
 // Sets IxGrid::derivative from `w` (see IxWeights) and binds the contracted
 // form, host or device, after the carrier is bound. `what` names the caller.
 struct WeightsAccess {
-    // The form contracted with and the direction (owned values).
-    Vec vs[2] = {nullptr, nullptr};
+    // The form contracted with, the direction, and their exterior values.
+    Vec vs[4] = {nullptr, nullptr, nullptr, nullptr};
     bool host = false;
-    Kokkos::View<const PetscScalar*, MemSpace> dv[2];
-    const PetscScalar* hv[2] = {nullptr, nullptr};
+    Kokkos::View<const PetscScalar*, MemSpace> dv[4];
+    const PetscScalar* hv[4] = {nullptr, nullptr, nullptr, nullptr};
     WeightsAccess(const IxWeights& w, IxGrid& g, bool host_, bool reference) : host(host_)
     {
         g.wform = nullptr;
         g.wdir = nullptr;
+        g.wforme = nullptr;
+        g.wdire = nullptr;
         if (w.mode == 0) return;
         if (mixing(g) || (limit_kind(g) && g.bound != BoundNone))
             throw TypeError("interior product: the derivative of the weights in the form needs a reconstruction "
@@ -5085,10 +5101,16 @@ struct WeightsAccess {
                             "state and a form to contract with");
         if (w.mode >= 4 && !w.dir)
             throw TypeError("interior product: the second derivative of the reconstruction weights needs a direction");
-        if (w.with) vs[0] = w.with->local_vec();
-        if (w.mode >= 4) vs[1] = w.dir->local_vec();
-        const PetscScalar* p[2] = {nullptr, nullptr};
-        for (int i = 0; i < 2; ++i) {
+        if (w.with) {
+            vs[0] = w.with->local_vec();
+            vs[2] = w.with->exterior_vec();
+        }
+        if (w.mode >= 4) {
+            vs[1] = w.dir->local_vec();
+            vs[3] = w.dir->exterior_vec();
+        }
+        const PetscScalar* p[4] = {nullptr, nullptr, nullptr, nullptr};
+        for (int i = 0; i < 4; ++i) {
             if (!vs[i]) continue;
             if (host) {
                 DECLIB_PETSC(VecGetArrayRead(vs[i], &hv[i]));
@@ -5100,10 +5122,12 @@ struct WeightsAccess {
         }
         g.wform = p[0];
         g.wdir = p[1];
+        g.wforme = p[2];
+        g.wdire = p[3];
     }
     ~WeightsAccess()
     {
-        for (int i = 0; i < 2; ++i) {
+        for (int i = 0; i < 4; ++i) {
             if (!vs[i]) continue;
             if (host) VecRestoreArrayRead(vs[i], &hv[i]);
             else VecRestoreKokkosView(vs[i], &dv[i]);
@@ -6148,6 +6172,99 @@ Mat InteriorKernel::assemble_in_form(const Form& X, const Form* alpha_ref, MatTy
                 }
     }
     return assemble_coo_local(tdm_, adm_, ri, ci, v, type);
+}
+
+Mat InteriorKernel::assemble_wall_inflow(const Form& X, const Form& alpha_ref, const StencilOp& S, DM bdm, MatType type,
+                                         IxWeights weights) const
+{
+    require_blocks("assemble_wall_inflow");
+    if (!alpha_ref.has_exterior_values())
+        throw Error("interior product: the wall inflow needs a reference form with exterior values");
+    IxGrid gm = grid_for(&alpha_ref);
+    CarrierAccess carrier_access(carrier_, gm, true, jinv_.get(), ind_.get());
+    WeightsAccess weights_access(weights, gm, true, reference_.kind != RefNone);
+    ReferenceAccess reference_access(reference_, gm, true);
+    bind_tables(gm, true);
+    const IxGrid g = gm;
+    HostArrays h(X.local_vec(), alpha_ref.local_vec(), mx_, ma_, mt_, X.exterior_vec(), alpha_ref.exterior_vec());
+
+    // The cells of beta inside the domain that S reads for each cell of alpha outside it, by local index.
+    auto inside = [&](const int* p, unsigned axes) {
+        for (int a = 0; a < g.n; ++a)
+            if (!g.periodic[a] && (p[a] < 0 || p[a] > (((axes >> a) & 1u) ? g.N[a] - 1 : g.N[a]))) return false;
+        return true;
+    };
+    unsigned axes_of[stag::detail::max_strata] = {};
+    for (unsigned axes = 0; axes < (1u << g.n); ++axes) axes_of[stag::detail::stratum_index(axes, g.n)] = axes;
+    const auto bl = stag::detail::local_layout(bdm);
+    const auto bs = stag::detail::slots_of(bdm, g.n), as = stag::detail::slots_of(adm_, g.n);
+    std::unordered_map<PetscInt, std::vector<std::pair<PetscInt, PetscScalar>>> derived;
+    for (const StencilRow& row : S.rows)
+        for (int k = g.al.g0[2]; k < g.al.g0[2] + g.al.gn[2]; ++k)
+            for (int j = g.al.g0[1]; j < g.al.g0[1] + g.al.gn[1]; ++j)
+                for (int i = g.al.g0[0]; i < g.al.g0[0] + g.al.gn[0]; ++i) {
+                    const int p[3] = {i, j, k};
+                    if (inside(p, row.dst_axes)) continue;
+                    bool complete = true; // as StencilOp::apply_ghosted()
+                    for (const StencilTerm& t : row.terms) {
+                        const int q[3] = {i + t.off[0], j + t.off[1], k + t.off[2]};
+                        complete = complete && in_box(bl, q);
+                    }
+                    if (!complete) continue;
+                    for (const StencilTerm& t : row.terms) {
+                        const int q[3] = {i + t.off[0], j + t.off[1], k + t.off[2]};
+                        if (!inside(q, axes_of[t.src])) continue;
+                        for (int c = 0; c < S.ncomp; ++c)
+                            derived[g.al.index(i, j, k, as.s[row.dst][c])].emplace_back(
+                                bl.index(q[0], q[1], q[2], bs.s[t.src][c]), t.coef);
+                    }
+                }
+
+    std::vector<PetscInt> ri, ci;
+    std::vector<PetscScalar> v;
+    // coef times the exterior value at idx, in the output row.
+    auto add = [&](int row, int idx, Scalar coef) {
+        if (coef == Scalar(0)) return;
+        const auto it = derived.find(idx);
+        if (it == derived.end()) return;
+        for (const auto& [col, sign] : it->second) {
+            ri.push_back(row);
+            ci.push_back(col);
+            v.push_back(coef * sign);
+        }
+    };
+    // Outputs farther from the boundary than the ghost layers are deep read no exterior value.
+    PetscInt reach = 0;
+    DECLIB_PETSC(DMStagGetStencilWidth(adm_, &reach));
+    auto near_boundary = [&](const int* p) {
+        for (int a = 0; a < g.n; ++a)
+            if (!g.periodic[a] && (p[a] <= reach || p[a] >= g.N[a] - reach)) return true;
+        return false;
+    };
+    auto block_plan = std::make_unique<BlockPlan>();
+    for (const auto& grp : groups_) {
+        const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
+        for (int k = box.lo[2]; k < box.hi[2]; ++k)
+            for (int j = box.lo[1]; j < box.hi[1]; ++j)
+                for (int i = box.lo[0]; i < box.hi[0]; ++i) {
+                    const int p[3] = {i, j, k};
+                    if (!near_boundary(p)) continue;
+                    const Scalar tm = h.mt[g.mtl.index(i, j, k, grp.mt_slot)];
+                    for (int c = 0; c < g.ncomp; ++c) {
+                        const int row = g.tl.index(i, j, k, grp.out_slot[c]);
+                        for (int dd = 0; dd < grp.ndir; ++dd) {
+                            const IxDir& d = grp.dirs[dd];
+                            const Scalar w = d.sign * tm;
+                            auto& B = *block_plan;
+                            make_block_plan(g, grp, d, c, p, h.x, h.xe, nullptr, nullptr, h.a, h.ae, h.mx, h.ma, B);
+                            for (int m = 0; m < B.ncell; ++m)
+                                if (B.aidx[m] <= -2)
+                                    add(row, -2 - B.aidx[m], w * block_form_coef(B, m) * B.ainv[m]);
+                        }
+                    }
+                }
+    }
+    return assemble_coo_local(tdm_, bdm, ri, ci, v, type);
 }
 
 Mat InteriorKernel::neighbour_pattern(MatType type) const

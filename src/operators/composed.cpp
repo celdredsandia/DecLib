@@ -30,6 +30,7 @@
 #include "ir/compile.hpp"
 #include "ir/derivative.hpp"
 #include "ir/lower.hpp"
+#include "operators/exterior_channel.hpp"
 #include "operators/composed_impl.hpp"
 #include "operators/frozen_extrusion.hpp"
 #include "operators/statement_node.hpp"
@@ -1226,7 +1227,7 @@ struct SlotData {
     std::uint64_t revision = 0;
 };
 
-class Slot final : public LinearOperator {
+class Slot final : public LinearOperator, public detail::ReadsExterior, public detail::DerivesExterior {
 public:
     Slot(std::shared_ptr<SlotData> s, SpacePtr d, SpacePtr r) : s_(std::move(s)), d_(std::move(d)), r_(std::move(r)) {}
     const SpacePtr& domain() const noexcept override { return d_; }
@@ -1237,6 +1238,16 @@ public:
     Mat assemble(MatType type) const override { return op().assemble(type); }
     void assemble_into(Mat A) const override { op().assemble_into(A); }
     Mat assemble_transpose(MatType type) const override { return op().assemble_transpose(type); }
+    Mat exterior_matrix(const detail::StencilOp& S, const FormSpace& from, MatType type) const override
+    {
+        const auto* a = dynamic_cast<const detail::ReadsExterior*>(&op());
+        return a ? a->exterior_matrix(S, from, type) : nullptr;
+    }
+    Mat through_exterior(const detail::ReadsExterior& A, MatType type) const override
+    {
+        const auto* b = dynamic_cast<const detail::DerivesExterior*>(&op());
+        return b ? b->through_exterior(A, type) : nullptr;
+    }
     bool is_diagonal() const noexcept override { return s_->op && s_->op->is_diagonal(); }
     std::size_t symbolic_products() const noexcept override { return s_->op ? s_->op->symbolic_products() : 0; }
     std::string name() const override { return s_->op ? s_->op->name() : "slot"; }
@@ -1607,6 +1618,21 @@ public:
         for (std::size_t i = 0; i <= o; ++i)
             for (std::size_t s = 0; needed[i] && s < g_.inputs[i].size(); ++s)
                 if (needed[static_cast<std::size_t>(g_.inputs[i][s])] && edge_[i][s]) ++uses[static_cast<std::size_t>(g_.inputs[i][s])];
+        // The node that input s of node i reads derives exterior values from the owned values of its own input, whose
+        // derivative then enters twice.
+        const auto derives = [&](std::size_t i, std::size_t s) -> const LinearOperator* {
+            const auto c = static_cast<std::size_t>(g_.inputs[i][s]);
+            if (g_.nodes[i]->kind == NodeKind::Combination || g_.inputs[c].size() != 1 || !edge_[c][0]) return nullptr;
+            const LinearOperator* L = g_.nodes[c]->kind == NodeKind::Linear     ? g_.nodes[c]->linear.get()
+                                      : g_.nodes[c]->kind == NodeKind::Nonlinear ? slot_[c][0]->op.get()
+                                                                                 : nullptr;
+            return dynamic_cast<const detail::DerivesExterior*>(L) ? L : nullptr;
+        };
+        for (std::size_t i = 0; i <= o; ++i)
+            for (std::size_t s = 0; needed[i] && s < g_.inputs[i].size(); ++s) {
+                const auto c = static_cast<std::size_t>(g_.inputs[i][s]);
+                if (needed[c] && edge_[i][s] && derives(i, s)) ++uses[static_cast<std::size_t>(g_.inputs[c][0])];
+            }
         struct Part {
             Mat m = nullptr; // null: the identity
             bool diagonal = false;
@@ -1653,7 +1679,18 @@ public:
                     if (n.coeffs[s] != Scalar(1)) DECLIB_PETSC(MatScale(term, n.coeffs[s]));
                 } else {
                     const LinearOperator& L = n.kind == NodeKind::Linear ? *n.linear : *slot_[i][s]->op;
-                    Mat l = L.assemble(type);
+                    Mat l = L.assemble(type), e = nullptr;
+                    if (const LinearOperator* D_c = derives(i, s)) {
+                        const auto a = static_cast<std::size_t>(g_.inputs[c][0]);
+                        e = detail::exterior_product(L, *D_c, type);
+                        if (e && D.p[a].m) {
+                            Mat f;
+                            DECLIB_PETSC(MatMatMult(e, D.p[a].m, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &f));
+                            DECLIB_PETSC(MatDestroy(&e));
+                            e = f;
+                        }
+                        if (--uses[a] == 0) DECLIB_PETSC(MatDestroy(&D.p[a].m));
+                    }
                     if (ident) {
                         term = l;
                     } else if (L.is_diagonal()) {
@@ -1676,6 +1713,10 @@ public:
                             DECLIB_PETSC(MatDestroy(&term));
                             term = t;
                         }
+                    }
+                    if (e) {
+                        DECLIB_PETSC(MatAXPY(term, 1, e, DIFFERENT_NONZERO_PATTERN));
+                        DECLIB_PETSC(MatDestroy(&e));
                     }
                     diagonal = diagonal && L.is_diagonal();
                 }

@@ -179,7 +179,7 @@ bool plain_temporaries(const Program& p, const std::vector<Ref>& roots)
     return ok;
 }
 
-bool inline_values(Program& p, const std::vector<Step>& steps, Ref r, Ref& out, std::string& why)
+bool inline_values(Program& p, const std::vector<Step>& steps, Ref r, Ref& out, std::string& why, bool beside)
 {
     std::map<std::pair<int, std::pair<unsigned, int>>, Ref> writes, exterior;
     std::set<int> exterior_boundary;
@@ -193,10 +193,12 @@ bool inline_values(Program& p, const std::vector<Step>& steps, Ref r, Ref& out, 
             if (st.region.kind == Region::Kind::ExteriorBoundary) exterior_boundary.insert(st.field);
         }
     }
-    std::unordered_map<Ref, Ref> memo;
+    std::unordered_map<Ref, Ref> plain, uncut;
     bool ok = true;
+    bool whole = false; // inside exterior values inlined without the guards at the ghosted box
     std::function<Ref(Ref)> walk = [&](Ref x) -> Ref {
         if (!ok) return x;
+        auto& memo = whole ? uncut : plain;
         if (auto it = memo.find(x); it != memo.end()) return it->second;
         const Node n = p.node(x);
         Ref y = x;
@@ -234,7 +236,7 @@ bool inline_values(Program& p, const std::vector<Step>& steps, Ref r, Ref& out, 
                 ok = false;
                 return x;
             }
-            if (a.exterior && (exterior_boundary.count(a.field) || p.field(a.field).exterior_beside)) {
+            if (a.exterior && (exterior_boundary.count(a.field) || (!beside && p.field(a.field).exterior_beside))) {
                 why = "node " + std::to_string(s->node) + " (" + s->name + ") writes exterior values outside the domain";
                 ok = false;
                 return x;
@@ -242,7 +244,14 @@ bool inline_values(Program& p, const std::vector<Step>& steps, Ref r, Ref& out, 
             if (a.exterior) {
                 // Exterior values are written pointwise on the whole ghosted box: no guard.
                 const auto e = exterior.find({a.field, {a.stratum, a.component}});
-                y = e == exterior.end() ? p.constant(0) : shifted(p, walk(e->second), a.offset);
+                if (e == exterior.end()) {
+                    y = p.constant(0);
+                    break;
+                }
+                const bool outer = std::exchange(whole, true);
+                const Ref v = walk(e->second);
+                whole = outer;
+                y = shifted(p, v, a.offset);
                 break;
             }
             const Ref v = walk(writes.at({a.field, {a.stratum, a.component}}));
@@ -259,7 +268,8 @@ bool inline_values(Program& p, const std::vector<Step>& steps, Ref r, Ref& out, 
         case Op::Binary: y = p.binary(static_cast<PointwiseBinary>(n.index), walk(n.a), walk(n.b)); break;
         case Op::Guard: {
             const GuardSpec g = p.guards()[static_cast<std::size_t>(n.index)];
-            y = p.guard(walk(n.a), g.field, g.stratum, g.offset, g.axes);
+            const unsigned axes = whole ? g.axes & ~guard_ghosted : g.axes;
+            y = axes ? p.guard(walk(n.a), g.field, g.stratum, g.offset, axes) : walk(n.a);
             break;
         }
         case Op::StopGradient: y = p.stop_gradient(walk(n.a)); break;

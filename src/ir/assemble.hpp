@@ -32,9 +32,10 @@ public:
     // `why` when a node on the way does not lower, the coefficients read
     // beyond the ghost layers, or the kernel cannot be built. Without
     // `kernels` nothing is compiled: the host evaluator computes the same
-    // entries. Collective on the communicator of G's output space.
+    // entries. With `exterior`, also through exterior values that a node derives from the owned values of its input
+    // (WallDerivative; without it they refuse). Collective on the communicator of G's output space.
     static std::shared_ptr<const GeneratedJacobian> build(const ComposedOperator& G, std::size_t out, int arg,
-                                                          std::string& why, bool kernels = true);
+                                                          std::string& why, bool kernels = true, bool exterior = false);
     // The derivative in argument `arg` of the program of one operator (ir::lower_operator(), ir::lower_call()).
     static std::shared_ptr<const GeneratedJacobian> build(Program p, int arg, std::string& why, bool kernels);
     ~GeneratedJacobian();
@@ -58,7 +59,7 @@ private:
     GeneratedJacobian();
     // The derivative of field yf in the argument field xf of p.
     static std::shared_ptr<const GeneratedJacobian> build_fields(Program p, int yf, int xf, std::string& why,
-                                                                 bool kernels);
+                                                                 bool kernels, bool exterior);
     // The values of the COO entries at x, on the host.
     [[nodiscard]] Kokkos::View<PetscScalar*, Kokkos::HostSpace> values(const std::vector<const Form*>& x) const;
     [[nodiscard]] Kokkos::View<PetscScalar*, Kokkos::HostSpace> host_values(const std::vector<const Form*>& x) const;

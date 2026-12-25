@@ -695,6 +695,15 @@ natural data, and their exterior statements the sums of the exterior values
 the owned statements, and the data parts and exterior values are not part
 of a matrix.
 
+One value joins the two: the exterior values of :math:`d\alpha` beside a
+wall are differences with :math:`\alpha`'s own values on the cells in the
+boundary (``WallDerivative`` in ``src/operators/derived.cpp``), and
+:math:`i_X` reads them. Applied one after the other the maps carry that
+dependence as data, but the product of their matrices leaves it out, so
+such a product adds the missing matrix (``detail::exterior_product()``).
+It is assembled from the statements of :math:`i_X` with those exterior
+values inlined (``ir::GeneratedJacobian::build()`` with ``exterior``).
+
 Cup products write the natural data of their result at walls, the rows of
 the extended boundary cells, as the faces of a boundary form rather than
 as gathered sums. Their outside statements carry two guards, one along
@@ -802,7 +811,9 @@ flux through a face beyond the wall by the densities of the cells beside
 it. In the outermost ghost cells between two ranks the box cuts off cells
 that the rank next to it has, so the value of the rank that owns a cell
 then goes to its copies (``stag::detail::share_exterior()``). Such values
-are not inlined into the steps that read them, and have no gather adjoint.
+are not inlined into the steps that read them. Their gather adjoint reads
+the covector beside the point under the same guards, whose copies are
+equal on every rank.
 
 Derivatives carry them: a tangent reads those of the direction, and the
 gather adjoint turns a read of the exterior values of its input at offset

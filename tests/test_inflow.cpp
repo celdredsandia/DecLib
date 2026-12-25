@@ -3,6 +3,7 @@
 #include "common.hpp"
 
 #include "declib/stag/detail/layout.hpp"
+#include "recon_spec.hpp"
 
 using namespace declib;
 
@@ -293,7 +294,10 @@ TEST(Inflow, LieDerivativeReadsInflowData)
 TEST(Inflow, LieDerivativeIsAffineInTheForm)
 {
     // With inflow data L_X(alpha + beta) - L_X(alpha) is the Lie derivative
-    // of beta without data, which is the linear operator and the Jacobian.
+    // of beta with inflow data zero, and the Jacobian. For n-forms that is the
+    // linear operator, too; for k < n the linear operator, which knows no
+    // data, leaves out the jump between beta's cells in the boundary and
+    // the data.
     const auto M = test::make_manifold(2, 12, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
     const auto XS = vector_space(M, Rep::Vector);
     const Form X = velocity(XS, Constant{}.field(), Rep::Vector, true);
@@ -310,7 +314,10 @@ TEST(Inflow, LieDerivativeIsAffineInTheForm)
             const Form La = lie_apply(*L, a);
             Form diff = lie_apply(*L, ab);
             diff.axpy(-1, La);
-            const Form lin = (*lie_derivative(X, V, s))(b);
+            Form b0 = b.copy();
+            b0.set_exterior_values([](std::span<const Real>, std::span<Scalar> o) { for (auto& v : o) v = 0; },
+                                   test::components_kind(*V));
+            const Form lin = k == 2 ? (*lie_derivative(X, V, s))(b) : lie_apply(*L, b0);
             EXPECT_LT(test::diff_max(diff, lin), 1e-10) << "k=" << k << " " << s->name();
             const Form jac = (*L->jacobian(a))(b);
             EXPECT_LT(test::diff_max(diff, jac), 1e-10) << "k=" << k << " " << s->name();
@@ -460,4 +467,257 @@ TEST(Inflow, DualHostedDensitiesBalanceTheBoundaryFlux)
     PetscScalar total;
     VecSum(La.global_vec(), &total);
     EXPECT_NEAR(total, 2, 1e-10);
+}
+
+namespace {
+
+// The axes of the components of a k-form in n dimensions, as bit masks in the order of the components.
+std::vector<unsigned> component_axes(int n, int k)
+{
+    if (k == 0) return {0u};
+    if (k == 1) return n == 1 ? std::vector<unsigned>{1u} : n == 2 ? std::vector<unsigned>{1u, 2u}
+                                                                   : std::vector<unsigned>{1u, 2u, 4u};
+    return n == 2 ? std::vector<unsigned>{3u} : std::vector<unsigned>{3u, 5u, 6u};
+}
+
+FormFunction constant_form(int components, Scalar value)
+{
+    return [=](std::span<const Real>, std::span<Scalar> o) {
+        for (int c = 0; c < components; ++c) o[c] = value;
+    };
+}
+
+std::shared_ptr<const ExtrusionScheme> scheme_of(const std::string& spec, ExtrusionStencil st = ExtrusionStencil::Pencil)
+{
+    ExtrusionScheme::Options o;
+    test::apply_recon_spec(spec, o);
+    o.stencil = st;
+    return ExtrusionScheme::create(o);
+}
+
+// J b by the assembled matrix of J.
+Form apply_matrix(const OpPtr& J, const Form& b)
+{
+    Mat A = J->assemble();
+    Form y = J->range()->zeros();
+    MatMult(A, b.global_vec(), y.global_vec());
+    MatDestroy(&A);
+    return y;
+}
+
+} // namespace
+
+TEST(Inflow, WallCellsReadTheirOwnValues)
+{
+    // A constant k-form with inflow data zero: the flow replaces it. With the
+    // upwind reconstruction and a constant velocity
+    // L_X alpha is u_a / h on the cells of an inflow wall normal to axis a
+    // and zero away from the walls.
+    for (int n = 1; n <= 3; ++n)
+        for (Orientation o : {Orientation::Straight, Orientation::Twisted})
+            for (Rep rep : reps)
+                for (int k = 0; k < n; ++k) {
+                    const PetscInt N = 12;
+                    const auto M = test::make_manifold(n, N, false, primal_for(o), 1, PETSC_COMM_WORLD, 3);
+                    const Constant U;
+                    const Form X = velocity(vector_space(M, rep), U.field(), rep, true);
+                    const auto V = M->space(k, o);
+                    ASSERT_EQ(V->cells().complex, Complex::Primal);
+                    const FormFunction one = constant_form(test::binomial(n, k), 1);
+                    const FormFunction zero = constant_form(test::binomial(n, k), 0);
+                    const FormFunction want = [&](std::span<const Real> x, std::span<Scalar> out) {
+                        // The first cells inside an inflow boundary: half a cell for the axes a form's cells
+                        // extend along, the wall itself for the others.
+                        const auto axes = component_axes(n, k);
+                        for (std::size_t c = 0; c < axes.size(); ++c) {
+                            out[c] = 0;
+                            for (int a = 0; a < n; ++a) {
+                                const bool along = (axes[c] >> a) & 1u;
+                                const Real d = U.c[a] > 0 ? x[a] : 1 - x[a];
+                                if (d < (along ? 1.0 : 0.5) / N) out[c] += std::abs(U.c[a]) * N;
+                            }
+                        }
+                    };
+                    Form a = test::from_components(V, one, {1});
+                    a.set_exterior_values(zero, test::components_kind(*V), {1});
+                    const Form got = lie_apply(*LieDerivative::create(X, V, ExtrusionScheme::upwind()), a);
+                    EXPECT_LT(test::diff_max(got, test::from_components(V, want, {1})), 1e-12 * N)
+                        << n << "D k=" << k << (rep == Rep::Flux ? " flux" : " vector")
+                        << (o == Orientation::Straight ? " straight" : " twisted");
+                }
+}
+
+TEST(Inflow, DataReplaceTheInitialState)
+{
+    // The constant leaves through the open boundary, and at the end the form
+    // is what enters: SSPRK3 with the Courant number 0.8 up to t = 3 L / u.
+    for (int n = 1; n <= 2; ++n)
+        for (int k = 0; k < n; ++k)
+            for (const auto& s : {ExtrusionScheme::upwind(), ExtrusionScheme::weno(5)}) {
+                const PetscInt N = 16;
+                const auto M = test::make_manifold(n, N, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD,
+                                                   s->stencil_width() + 1);
+                Constant U;
+                U.c[0] = 1;
+                U.c[1] = -1;
+                const Form X = velocity(vector_space(M, Rep::Flux), U.field(), Rep::Flux, true);
+                const auto V = M->space(k, Orientation::Straight);
+                const int nc = test::binomial(n, k);
+                const Form want = test::from_components(V, constant_form(nc, 2), {1});
+                Form a = test::from_components(V, constant_form(nc, 1), {1});
+                a.set_exterior_values(constant_form(nc, 2), test::components_kind(*V), {1});
+                const auto L = LieDerivative::create(X, V, s);
+                const Real dt = 0.8 / (n * N);
+                const Form a0 = a.copy();
+                for (int step = 0; step * dt < 3; ++step) {
+                    const Form old = a.copy();
+                    a.axpy(-dt, lie_apply(*L, old));
+                    a.set_exterior_values(a0);
+                    Form b = a.copy();
+                    b.axpy(-dt, lie_apply(*L, a));
+                    a = old.copy();
+                    a.scale(0.75);
+                    a.axpy(0.25, b);
+                    a.set_exterior_values(a0);
+                    b = a.copy();
+                    b.axpy(-dt, lie_apply(*L, a));
+                    a = old.copy();
+                    a.scale(Real(1) / 3);
+                    a.axpy(Real(2) / 3, b);
+                    a.set_exterior_values(a0);
+                }
+                EXPECT_LT(test::diff_max(a, want) / want.norm_max(), 1e-4) << n << "D k=" << k << " " << s->name();
+            }
+}
+
+TEST(Inflow, PrimalHostedJacobiansHoldTheWallCells)
+{
+    // Pencils and blocks: the Jacobian against central
+    // differences (with directions that move the cells in the boundary), its
+    // matrix and its transpose; then the second derivative and its adjoint.
+    struct Case {
+        const char* spec;
+        ExtrusionStencil st;
+    };
+    const Case cases[] = {{"centered", ExtrusionStencil::Pencil},
+                          {"upwind", ExtrusionStencil::Pencil},
+                          {"weno:5:jiang_shu:eps=1", ExtrusionStencil::Pencil},
+                          {"weno:3:jiang_shu:eps=1", ExtrusionStencil::Block},
+                          {"weno:5:jiang_shu:eps=1", ExtrusionStencil::Block}};
+    for (int n = 1; n <= 3; ++n)
+        for (const Case& c : cases) {
+            if (n == 3 && std::string(c.spec) != "weno:3:jiang_shu:eps=1") continue;
+            const auto s = scheme_of(c.spec, c.st);
+            const PetscInt N = n == 1 ? 16 : n == 2 ? 10 : 6;
+            const auto M = test::make_manifold(n, N, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD,
+                                               s->stencil_width() + 1);
+            const Form X = velocity(vector_space(M, Rep::Flux), Constant{}.field(), Rep::Flux, true);
+            for (int k = 0; k < n; ++k) {
+                const std::string what = std::to_string(n) + "D k=" + std::to_string(k) + " " + s->name() +
+                                         (c.st == ExtrusionStencil::Block ? " block" : "");
+                const auto V = M->space(k, Orientation::Straight);
+                const test::TrigForm w{n, k};
+                // Cochains of the size of the densities times the cells.
+                const Real h = std::pow(Real(1) / N, k);
+                Form a = test::from_components(V, w.value(), {6});
+                a.axpy(0.3, test::from_components(V, test::TrigForm{n, k, {2, 1, 1}}.value(), {6})); // not the data
+                a.set_exterior_values(w.value(), test::components_kind(*V), {6});
+                Form v = test::random_form(V), u = test::random_form(V);
+                v.scale(h);
+                u.scale(h);
+                const Form y = test::random_form(V);
+                const auto L = LieDerivative::create(X, V, s);
+                auto along = [&](const Form& at, const Form& dir, Real t) {
+                    Form p = at.copy();
+                    p.axpy(t, dir);
+                    return lie_apply(*L, p);
+                };
+                // f'(0) by central differences with one Richardson extrapolation.
+                auto central = [](const std::function<Form(Real)>& f) {
+                    auto diff = [&](Real t) {
+                        Form d = f(t);
+                        d.axpy(-1, f(-t));
+                        d.scale(1 / (2 * t));
+                        return d;
+                    };
+                    Form d = diff(5e-5);
+                    d.scale(Real(4) / 3);
+                    d.axpy(Real(-1) / 3, diff(1e-4));
+                    return d;
+                };
+                const OpPtr J = L->jacobian(a);
+                const Form Jv = (*J)(v);
+                if (L->has_exact_jacobian()) {
+                    const Form fd = central([&](Real t) { return along(a, v, t); });
+                    EXPECT_LT(test::diff_max(fd, Jv), 1e-4 * Jv.norm_max()) << what;
+                }
+                else ADD_FAILURE() << what << ": no exact Jacobian";
+                for (const OpPtr& op : {J, L->approximate_jacobian(a)}) {
+                    const Form opv = (*op)(v);
+                    EXPECT_LT(test::diff_max(apply_matrix(op, v), opv), 1e-11 * opv.norm_max()) << what;
+                    Form z = V->zeros();
+                    op->apply_transpose(y, z);
+                    const Real l = PetscRealPart(test::dot(opv, y)), r = PetscRealPart(test::dot(v, z));
+                    EXPECT_NEAR(l, r, 1e-10 * (std::abs(l) + opv.norm_max() * y.norm_max())) << what;
+                }
+                Form sweep = V->zeros();
+                L->apply_jacobian(a, v, sweep);
+                EXPECT_LT(test::diff_max(sweep, Jv), 1e-11 * Jv.norm_max()) << what;
+                Form zs = V->zeros(), zj = V->zeros();
+                L->apply_jacobian_transpose(a, y, zs);
+                J->apply_transpose(y, zj);
+                EXPECT_LT(test::diff_max(zs, zj), 1e-11 * zj.norm_max()) << what;
+                if (!L->has_second_derivative() || s->is_linear_in_form()) continue;
+                Form H = V->zeros(), S = V->zeros();
+                L->apply_second_derivative(a, v, u, H);
+                const Form fd = central([&](Real t) {
+                    Form p = a.copy();
+                    p.axpy(t, v);
+                    return (*L->jacobian(p))(u);
+                });
+                // In 3D the block weights have kinks, which random forms sit on.
+                if (n < 3) EXPECT_LT(test::diff_max(fd, H), 1e-6 * H.norm_max()) << what << " second derivative";
+                L->apply_second_derivative_transpose(a, v, y, S);
+                const Real l = PetscRealPart(test::dot(H, y)), r = PetscRealPart(test::dot(u, S));
+                EXPECT_NEAR(l, r, 1e-10 * (std::abs(l) + H.norm_max() * y.norm_max())) << what << " adjoint";
+            }
+        }
+}
+
+TEST(Inflow, WallCellsInTheReferenceAndTheVectorFieldJacobian)
+{
+    // Wall values that differ from the data, as d alpha reads them beside the walls, in the two operators that hold a
+    // d alpha of their own: the reference state's (with the linear centered face values it changes nothing), and the
+    // derivative in the vector field, along owned values.
+    for (int n = 1; n <= 2; ++n)
+        for (int k = 0; k < n; ++k) {
+            const auto M = test::make_manifold(n, 10, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
+            const auto V = M->space(k, Orientation::Straight);
+            const auto XS = vector_space(M, Rep::Flux);
+            Form X = velocity(XS, Constant{}.field(), Rep::Flux, true);
+            const auto with_data = [&](const test::TrigForm& own, const test::TrigForm& data) {
+                Form f = test::from_components(V, own.value(), {6});
+                f.set_exterior_values(data.value(), test::components_kind(*V), {6});
+                return f;
+            };
+            const test::TrigForm w{n, k}, z{n, k, {2, 1, 1}};
+            const Form a = with_data(w, z), ref = with_data(z, w);
+            const std::string what = std::to_string(n) + "D k=" + std::to_string(k);
+
+            const auto centered = ExtrusionScheme::centered();
+            LieOptions o;
+            o.reference.form = &ref;
+            const Form plain = lie_apply(*LieDerivative::create(X, V, centered), a);
+            EXPECT_LT(test::diff_max(lie_apply(*LieDerivative::create(X, V, centered, o), a), plain), 1e-11 * plain.norm_max())
+                << what;
+
+            const auto L = LieDerivative::create(X, V, ExtrusionScheme::upwind());
+            Form dX = test::random_form(XS);
+            dX.scale(1e-3 * X.norm_max());
+            const Form before = lie_apply(*L, a), J = (*L->vector_field_jacobian(a))(dX);
+            X.axpy(1, dX); // no sample of the constant velocity changes its sign
+            Form change = lie_apply(*L, a);
+            change.axpy(-1, before);
+            EXPECT_LT(test::diff_max(change, J), 1e-10 * before.norm_max()) << what;
+        }
 }

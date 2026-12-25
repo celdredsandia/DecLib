@@ -33,7 +33,9 @@ enum class FrozenExtrusionPart {
 
 namespace detail {
 class ExtrusionStatements;
+class ExteriorMatrix;
 class InteriorKernel;
+struct StencilOp;
 class OwnStatements;
 class ReferenceFaces;
 struct IxLowerFaces;
@@ -1636,6 +1638,7 @@ private:
     mutable bool statements_known_ = false;
     mutable std::string no_statements_; // why there are none
     mutable std::array<std::shared_ptr<detail::OwnStatements>, 2> tangent_statements_; // by argument
+    mutable std::shared_ptr<const detail::ExteriorMatrix> exterior_matrix_; // assemble_exterior()
     mutable std::unique_ptr<Form> deviation_, shift_;
     // With a ratio reference, supplied faces or a limiter with a reference: the reference's face values (one
     // number per face), and the unit density whose transport the supplied offset multiplies.
@@ -1660,6 +1663,10 @@ public:
     void run_derivative(int s, bool transpose, const Form* X, const Form* alpha, const Form& v, Form& y) const;
     // Its matrix; null where it is dense.
     [[nodiscard]] Mat assemble_derivative(int s, const Form* X, const Form* alpha, MatType type) const;
+    // With statements(): what the derivative in alpha takes from exterior values of its direction that the rows S
+    // give from the cells of a form of `from` in the boundary (detail::ReadsExterior::exterior_matrix()).
+    [[nodiscard]] Mat assemble_exterior(const Form* X, const Form* alpha, const detail::StencilOp& S,
+                                        const FormSpace& from, MatType type) const;
     /// @endcond
 };
 

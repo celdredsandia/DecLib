@@ -5,6 +5,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <memory>
 
 #include "declib/core/types.hpp"
@@ -499,7 +500,10 @@ struct LieOptions {
  * of \f$\alpha\f$ (Form::set_exterior_values()) as inflow data, on the
  * upwind side of the boundary faces, and those of \f$X\f$ in the velocity
  * interpolation; it derives the exterior values of \f$d\alpha\f$ from those
- * of \f$\alpha\f$, so both terms see the data. That needs a topology
+ * of \f$\alpha\f$, so both terms see the data. The cells of a primal-hosted
+ * form in the boundary itself (k < n) are degrees of freedom: \f$d\alpha\f$
+ * outside reads their own values, not the data's, so the flow carries
+ * wall values that differ from the data away. That needs a topology
  * stencil width of at least `scheme->stencil_width() + 1`, and 3 for forms
  * hosted on the dual complex, or apply() and jacobian() throw TypeError.
  * A dual-hosted form's cells are cut by the boundary: the pieces of their
@@ -772,7 +776,7 @@ private:
     std::shared_ptr<const ComposedOperator> G_;
     bool needs_derivative_ = false; // k < n: the i_X d term
     std::shared_ptr<Form> dref_;    // d alpha_ref, with a reference state and k < n
-    OpPtr dref_from_;               // d with the exterior values of its result
+    std::function<void(const Form&, Form&)> dref_from_; // d with the exterior values of its result
     mutable PetscObjectState dref_seen_ = -1;
     std::shared_ptr<const WallFlux> walls_;                // cut cells that inflow data may open
     std::shared_ptr<const Form> inverse_volume_;           // 1 / |c|, with limits on cut cells

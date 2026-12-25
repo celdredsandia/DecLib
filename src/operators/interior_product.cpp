@@ -8,6 +8,7 @@
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "detail/petsc.hpp"
+#include "operators/exterior_channel.hpp"
 #include "operators/frozen_extrusion.hpp"
 #include "ir/builder.hpp"
 #include "operators/composed_impl.hpp"
@@ -397,7 +398,7 @@ bool add_carrier_of(const InteriorProduct& ip, const detail::Lowerable::Coeffici
 
 // alpha -> i_X alpha with X fixed (bilinear schemes), or with the
 // reconstruction frozen at (X, alpha_ref) (any scheme).
-class InFormOp final : public LinearOperator, public detail::Lowerable {
+class InFormOp final : public LinearOperator, public detail::Lowerable, public detail::ReadsExterior {
 public:
     // `layout`, if given, is the form the operator linearizes at: when it has
     // exterior values, cut dual cells are read as whole cells (as with the
@@ -453,6 +454,14 @@ public:
             return A ? A : LinearOperator::assemble(type);
         }
         return kernel_->assemble_in_form(*X_, ref_, type, exterior_layout(), weights());
+    }
+    // Of the reconstruction at the form's exterior values, which its face values next to the boundary read.
+    Mat exterior_matrix(const detail::StencilOp& S, const FormSpace& from, MatType type) const override
+    {
+        const auto& E = ip_->statements();
+        if (!E || !exterior_layout()) return nullptr;
+        sync();
+        return exact() ? ip_->assemble_exterior(X_, at(), S, from, type) : E->exterior_matrix(point(nullptr), S, from, type);
     }
     bool reads_exterior_values() const noexcept override { return true; }
     // InteriorProduct::has_data_derivative().
@@ -1884,6 +1893,15 @@ Mat InteriorProduct::assemble_derivative(int s, const Form* X, const Form* alpha
     std::string why;
     if (!own_statements().has_matrix(node, s, Linearization::Piecewise, why)) return nullptr;
     return own_statements().assemble(node, s, Linearization::Piecewise, {X, alpha}, type);
+}
+
+Mat InteriorProduct::assemble_exterior(const Form* X, const Form* alpha, const detail::StencilOp& S,
+                                       const FormSpace& from, MatType type) const
+{
+    if (!exterior_matrix_)
+        exterior_matrix_ = std::make_shared<const detail::ExteriorMatrix>(
+            *detail::derivative_node(detail::own_node(*this), 1, Linearization::Piecewise, false), 2, S, from);
+    return exterior_matrix_->assemble({X, alpha, nullptr}, type);
 }
 
 void InteriorProduct::run_second_derivative(int s, int t, bool transpose, const Form& X, const Form& alpha,

@@ -23,6 +23,13 @@ One step that keeps the ratio within the range of its neighbours:
     c_up = dl.FaceValue(h0.space)(c0, F)
     theta = limiter.factors(low, A, lower=lower, upper=upper)
 
+The same with a source in the cells, which takes its part of what each cell holds, in a graph:
+
+.. code-block:: python
+
+    r = limiter.limit(low, A, lower=zero, losses=dt * evaporation)
+    cloud = low - d(r.flux) - r.losses
+
 A step of a density with an upwind and a WENO flux, in a graph:
 
 .. code-block:: python
@@ -35,7 +42,6 @@ from __future__ import annotations
 
 import enum
 import math
-
 from typing import NamedTuple
 
 from declib import _core
@@ -43,8 +49,8 @@ from declib.forms import Form, FormSpace, GlobalSpace
 from declib.operators import RatioBounds, RatioNeighbourhood
 from declib.stencil import StencilOperator
 
-__all__ = ["Extremum", "FaceReconstruction", "FaceValue", "FluxLimiter", "LimitedFlux", "LimitedFluxes",
-           "NeighbourExtremum", "RatioLimitedFlux", "WallFlux", "WallFluxes"]
+__all__ = ["DonorCellFlux", "Extremum", "FaceReconstruction", "FaceValue", "FluxLimiter", "LimitedExchange", "LimitedFlux",
+           "LimitedFluxes", "NeighbourExtremum", "RatioLimitedFlux", "WallFlux", "WallFluxes"]
 
 
 def _node(impl, space: FormSpace, refs: tuple, inputs):
@@ -137,6 +143,26 @@ class NeighbourExtremum(StencilOperator):
         self.which = which
 
 
+class LimitedExchange(NamedTuple):
+    r"""The result of :meth:`FluxLimiter.limit`, nodes of an expression graph.
+
+    Mirror of :cpp:struct:`declib::LimitedExchange`.
+    """
+
+    flux: object
+    r"""The limited fluxes :math:`\theta \odot A`."""
+    losses: object
+    r"""The limited losses :math:`R^- \odot L`, or None without losses."""
+    gains: object
+    r"""The limited gains :math:`R^+ \odot G`, or None without gains."""
+    theta: object
+    r""":math:`\theta`, one number per face."""
+    loss_factors: object
+    """:math:`R^-`, one number per cell."""
+    gain_factors: object
+    """:math:`R^+`, one number per cell."""
+
+
 class FluxLimiter:
     r"""The flux limiter of Zalesak: factors for face fluxes that keep a density between two bounds.
 
@@ -190,11 +216,107 @@ class FluxLimiter:
         self._impl.factors(state._impl, impl(lower), impl(upper), A._impl, theta._impl)
         return theta
 
+    def limit(self, state, A, lower=None, upper=None, losses=None, gains=None, largest=None) -> LimitedExchange:
+        r"""Fluxes and cell sources that share what each cell can lose and gain, as nodes of an expression graph.
+
+        With the losses :math:`L \ge 0` and the gains :math:`G \ge 0` of the whole step,
+        :math:`lower \le state - \tilde d (\theta A) - R^- L + R^+ G \le upper`: a source counts with the fluxes through
+        the faces of its cell, so both are cut by the same share where they ask for more than there is, whatever the step size.
+
+        Parameters
+        ----------
+        state, A, lower, upper, largest : ~declib.composed.Expr
+            As for :meth:`factors`.
+        losses, gains : ~declib.composed.Expr, optional
+            What each cell loses and gains besides, densities that are not negative. Nothing limits a loss without
+            ``lower``, or a gain without ``upper``.
+
+        Returns
+        -------
+        LimitedExchange
+            What may move, and the factors.
+        """
+        def impl(e):
+            return None if e is None else e._impl
+
+        inputs = [e for e in (state, A, lower, upper, losses, gains, largest) if e is not None]
+        nodes = self._impl.limit_nodes(state._impl, impl(lower), impl(upper), A._impl, impl(losses), impl(gains), impl(largest))
+        spaces = (self.fluxes, self.densities, self.densities, self.fluxes, self.densities, self.densities)
+        return LimitedExchange(*(None if e is None else _node(e, V, (self,), inputs) for e, V in zip(nodes, spaces)))
+
     def outflow(self, F: Form) -> Form:
         """The sum of the fluxes of ``F`` that leave each cell, a density."""
         out = self.densities.zeros()
         self._impl.outflow(F._impl, out._impl)
         return out
+
+
+class DonorCellFlux:
+    r"""The donor-cell flux of a density that a carrier moves, over a step of a fixed number of substeps.
+
+    Mirror of :cpp:class:`declib::DonorCellFlux`. ``DonorCellFlux(V, m)(alpha, dt, G, mu)`` is the node of the flux
+    :math:`\hat\sigma \odot G` with the mean :math:`\hat\sigma` over the substeps of the ratio
+    :math:`\alpha / \mu` in the cell that :math:`G` leaves. The step with it keeps the ratios within those of the
+    cells within ``m`` faces when no substep takes more of the carrier out of a cell than it holds
+    (:meth:`substeps_needed`).
+
+    Parameters
+    ----------
+    density : FormSpace
+        Scalar twisted :math:`n`-forms of a structured grid.
+    substeps : int, default 1
+        The number of substeps, at least 1.
+
+    Raises
+    ------
+    TypeError
+        For another space, and for less than one substep.
+    """
+
+    def __init__(self, density: FormSpace, substeps: int = 1):
+        self._impl = _core.DonorCellFlux(density._impl, substeps)
+        self.densities = density
+        self.fluxes = density.manifold.space(density.type.degree - 1, density.type.orientation)
+        self.substeps = substeps
+
+    def _node_of(self, make, alpha, dt, carrier_flux, carrier):
+        from declib.composed import Expr, ScalarExpr, component
+
+        step = component(dt, 0) if isinstance(dt, Expr) else ScalarExpr._of(dt)
+        node = make(alpha._impl, step._impl, carrier_flux._impl, None if carrier is None else carrier._impl)
+        return _node(node, self.fluxes, (self,), [e for e in (alpha, step, carrier_flux, carrier) if e is not None])
+
+    def __call__(self, alpha, dt, carrier_flux, carrier=None):
+        r"""The flux, a node of an expression graph.
+
+        Parameters
+        ----------
+        alpha : ~declib.composed.Expr
+            The density before the step.
+        dt : float, ~declib.composed.ScalarExpr or ~declib.composed.Expr
+            The whole step; an expression of a ``GlobalSpace`` of one number is differentiable.
+        carrier_flux : ~declib.composed.Expr
+            The flux :math:`G` of the carrier.
+        carrier : ~declib.composed.Expr, optional
+            The carrier :math:`\mu` before the step; the volumes of the cells where left out.
+        """
+        return self._node_of(self._impl.node, alpha, dt, carrier_flux, carrier)
+
+    def face_value(self, alpha, dt, carrier_flux, carrier=None):
+        r"""The mean ratio :math:`\hat\sigma`, one number per face, for the arguments of a call."""
+        return self._node_of(self._impl.face_value_node, alpha, dt, carrier_flux, carrier)
+
+    def substeps_needed(self, carrier_flux: Form, dt: float, carrier: Form | None = None) -> int:
+        """The smallest number of substeps in each of which no cell gives away more of the carrier than it holds.
+
+        Collective.
+
+        Raises
+        ------
+        RuntimeError
+            If the step takes all of the carrier out of a cell.
+        """
+        return self._impl.substeps_needed(carrier_flux._impl, dt, None if carrier is None else carrier._impl)
 
 
 class LimitedFluxes(NamedTuple):

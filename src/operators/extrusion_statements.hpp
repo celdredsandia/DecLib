@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "declib/operators/interior_product.hpp"
+#include "operators/exterior_channel.hpp"
 #include "operators/own_statements.hpp"
 #include "stag/interior.hpp"
 
@@ -54,6 +55,9 @@ public:
     // gather form that reaches too far.
     [[nodiscard]] Mat assemble(int out, int in, const Point& x, const std::vector<Direction>& along,
                                MatType type) const;
+    // The matrix of what E takes at x from exterior values of beta that the rows S give from the cells of a form of
+    // `from` in the boundary (ReadsExterior::exterior_matrix()).
+    [[nodiscard]] Mat exterior_matrix(const Point& x, const StencilOp& S, const FormSpace& from, MatType type) const;
     // The statements of the gradient of Psi in slot `out` (0 to 2), for a
     // node whose inputs are the fields side, weights, the two linear slots
     // but `out` in the order Y last, and the carrier.
@@ -77,6 +81,7 @@ private:
     std::shared_ptr<const NaryOperator> value_; // E(s, omega, w, beta[, rho])
     bool carrier_, affine_;
     mutable std::map<Key, std::unique_ptr<Map>> maps_;
+    mutable std::shared_ptr<const ExteriorMatrix> exterior_;
 };
 
 } // namespace declib::detail

@@ -158,7 +158,7 @@ GeneratedJacobian::GeneratedJacobian() : serial_(++serials) {}
 GeneratedJacobian::~GeneratedJacobian() = default;
 
 std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build(const ComposedOperator& G, std::size_t out, int arg,
-                                                                  std::string& why, bool kernels)
+                                                                  std::string& why, bool kernels, bool exterior)
 {
     const auto& g = G.impl();
     Program p = lower(G, false);
@@ -171,18 +171,18 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build(const Composed
         if ((fd.role == Role::Value || fd.role == Role::Argument || fd.role == Role::Parameter) && fd.node == out_node)
             yf = f;
     }
-    return build_fields(std::move(p), yf, xf, why, kernels);
+    return build_fields(std::move(p), yf, xf, why, kernels, exterior);
 }
 
 std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build(Program p, int arg, std::string& why, bool kernels)
 {
     const Step& s = p.steps().front();
     const int yf = s.output, xf = s.inputs.at(static_cast<std::size_t>(arg));
-    return build_fields(std::move(p), yf, xf, why, kernels);
+    return build_fields(std::move(p), yf, xf, why, kernels, false);
 }
 
 std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program p, int yf, int xf, std::string& why,
-                                                                         bool kernels)
+                                                                         bool kernels, bool exterior)
 {
     const int dim = p.dimension();
     if (xf < 0 || yf < 0 || p.field(xf).strata == 0 || p.field(yf).strata == 0) {
@@ -201,11 +201,16 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program
                 return nullptr;
             }
             // A reduction of the argument couples every value to all of it.
-            if (!independent_of(p, s.reductions, xf)) {
+            std::vector<Reduction> mine = s.reductions;
+            if (exterior)
+                for (auto& r : mine)
+                    for (auto& t : r.terms)
+                        if (!inline_values(p, p.steps(), t.value, t.value, why, true)) return nullptr;
+            if (!independent_of(p, mine, xf)) {
                 why = "node " + std::to_string(s.node) + " (" + s.name + ") computes reductions";
                 return nullptr;
             }
-            reductions.insert(reductions.end(), s.reductions.begin(), s.reductions.end());
+            reductions.insert(reductions.end(), mine.begin(), mine.end());
         }
         for (const auto& s : p.steps())
             if (s.output == yf)
@@ -214,7 +219,7 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program
                     // not part of a matrix; inlined values read zero there).
                     if (st.region.kind != Region::Kind::Owned) continue;
                     Ref e;
-                    if (!inline_values(p, p.steps(), st.value, e, why)) return nullptr;
+                    if (!inline_values(p, p.steps(), st.value, e, why, exterior)) return nullptr;
                     // An adjoint too large to write out in terms of its inputs.
                     if (!ReadSets(p, e, [&](const Access& x) { return is_temporary(p, x.field); }).reads().empty()) {
                         why = "node " + std::to_string(s.node) + " (" + s.name + ") has values only through stored temporaries";
@@ -243,6 +248,9 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program
             if (d < 0) continue;
             r.terms.push_back(FillTerm{a, d});
             coefs.push_back(Statement{yf, r.stratum, r.component, Region{}, d});
+            // The column too: inlined exterior values may read farther than the statements they are read by.
+            if (exterior)
+                coefs.push_back(Statement{yf, r.stratum, r.component, Region{}, p.read(a.field, a.stratum, a.component, a.offset)});
         }
         rows.push_back(std::move(r));
     }
