@@ -1031,7 +1031,8 @@ TEST(DataParts, LimitedAndReferencedTransportTakesInflowData)
                 const Expr y = (*ip)(Expr::parameter(X, "X"), with_exterior_values(x, e));
                 const Form px = positive(V, 0.4, false), pe = positive(V, 0.7);
                 const Form vx = test::random_form(V), ve = with_exterior(V, 0.2);
-                check_leaves(y, {x, e}, {&px, &pe}, {&vx, &ve}, Linearization::Piecewise, false);
+                // (The weights vary within steps of 1e-4: eps is 1e-6.)
+                check_leaves(y, {x, e}, {&px, &pe}, {&vx, &ve}, Linearization::Piecewise, false, true, 1e-5);
             }
         }
 }

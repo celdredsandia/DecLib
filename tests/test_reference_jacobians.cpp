@@ -327,9 +327,10 @@ TEST(ReferenceJacobians, LieDerivativeContracts)
     // offset family is the Jacobian at the deviation zero.
     const auto s = spec_scheme("weno:5:jiang_shu:eps=1e-2", 4);
     // The remainder is pre-asymptotic at the default first step on the bounded grid (with and without a
-    // reference); from 1e-3 it drops by 4 per halving.
+    // reference); from 1e-3 it drops by 4 per halving, that of the second derivative from 2.5e-5.
     test::ContractOptions co;
     co.taylor_step = 1e-3;
+    co.second_taylor_step = 2.5e-5;
     for (bool periodic : {true, false}) {
         const auto M = test::make_manifold(2, 10, periodic, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD,
                                            s->stencil_width());
