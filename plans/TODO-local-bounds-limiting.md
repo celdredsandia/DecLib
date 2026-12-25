@@ -15,7 +15,7 @@ for a plain density yes, for a density carried by another (a mixing
 ratio) a local bound exists already, in a restricted form.
 
 **Status: decided; steps 1 (pull request #219), 2 (pull request #220) and 3
-(pull request #221) and 4 (pull requests #227, #228 and #PRNUMC) done, steps 5
+(pull request #221) and 4 (pull requests #227, #228 and #229) done, steps 5
 to 7 left.** Chris answered the 16 questions
 of section N on 2026-12-23, all as suggested, and gave the go for step 1
 the same day. Steps run one at a time on Chris's go.
@@ -771,7 +771,7 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
    - inflow data in the bounds waits for statements that read exterior values
      (`TODO.md`).
 
-   *Part (c) done in pull request #PRNUMC*, with these notes:
+   *Part (c) done in pull request #229*, with these notes:
    - `LieOptions::flux_limiter` and `time_step`; the low-order flux is the
      upwind extrusion of the physical densities (`geometric_carrier`), and the volume that the
      vector field moves is the carrier, so the range holds on mapped grids and
