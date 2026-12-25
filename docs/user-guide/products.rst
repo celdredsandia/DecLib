@@ -5465,6 +5465,66 @@ nodes of expression graphs, with the derivative of the active branch
 (exact for ``FaceValue`` in the cell values), and ``FluxLimiter::factors()`` on
 expressions is such a node too. Tests: ``FluxLimiter.*``.
 
+.. _shared-budget:
+
+**Sources and fluxes with one budget.** A cell that loses a density through its faces and to a source at the same time,
+cloud that is carried away and evaporates, can lose it twice when the two are limited one by one.
+``FluxLimiter::limit()`` counts them together: with a loss :math:`\tilde L \ge 0` and a gain :math:`\tilde G \ge 0` per cell,
+all for the whole step,
+
+.. math::
+
+   l \le \tilde a - \tilde d(\theta \odot \tilde A) - R^- \odot \tilde L + R^+ \odot \tilde G \le u, \qquad
+   R^-_c = \min\Big(1, \frac{(\tilde a - l)_c}{P^-_c + \tilde L_c}\Big), \quad
+   R^+_c = \min\Big(1, \frac{(u - \tilde a)_c}{P^+_c + \tilde G_c}\Big),
+
+with :math:`P^\mp` the fluxes of :math:`\tilde A` out of and into the cell and :math:`\theta` the smaller factor of the two cells of a
+face, as before. The bounds hold for any step size and any size of the sources, so sources
+need no step of their own and no split.
+
+.. code-block:: cpp
+
+   // in a graph: cloud c and vapour v, the cloud's flux A and its evaporation E per unit of time
+   const LimitedExchange r = limiter->limit(c, zero, {}, dt * A, {dt * E, {}});   // {losses, gains}
+   const Expr cloud = c - (*d)(r.flux) - r.losses, vapour = v + r.losses;
+
+.. code-block:: python
+
+   r = limiter.limit(c, dt * A, lower=zero, losses=dt * E)
+   cloud, vapour = c - d(r.flux) - r.losses, v + r.losses
+
+Give the limited loss to the density that gains it, and the sum of the two is conserved. Where a source must also stop at an
+equilibrium, take the smaller amount first: the limiter only keeps bounds. The result holds the factors too, for statistics or for the same
+face values elsewhere. The derivatives are those of the active branch in every input. The factors have large ones
+in nearly empty cells, the limited amounts do not (no share is above 1), so differentiate the flux and the losses,
+not the factors. ``Linearization::Approximate`` holds the factors.
+Tests: ``SharedBudget.*``.
+
+**Steps beyond the full CFL number.** The donor-cell step keeps its bounds only while no cell gives away more of the
+mass than it holds. :cpp:class:`declib::DonorCellFlux` splits it into :math:`m` substeps and returns one flux,
+:math:`F^L = \hat\sigma \odot G` with the mean :math:`\hat\sigma` of the donor cells' ratios over the substeps,
+
+.. math::
+
+   \tilde\alpha_{k+1} = \tilde\alpha_k - \tfrac{\Delta t}{m}\, \tilde d(\hat\sigma_k \odot G), \qquad
+   \tilde\mu_{k+1} = \tilde\mu_k - \tfrac{\Delta t}{m}\, \tilde d G .
+
+.. code-block:: cpp
+
+   const int m = DonorCellFlux::create(density)->substeps_needed(G, dt, &mu);   // a collective reduction
+   const auto donor = DonorCellFlux::create(density, m);
+   const Expr low = (*donor)(alpha, step, {G, mu});                              // without mu: the volume
+
+.. code-block:: python
+
+   m = dl.DonorCellFlux(V).substeps_needed(G, dt, mu)
+   low = dl.DonorCellFlux(V, m)(alpha, step, G, mu)
+
+The ratio :math:`\tilde\alpha / \tilde\mu` after the step then lies between the smallest and the largest within :math:`m` faces. The number
+of substeps is part of the graph: a step that needs another one needs another graph, and derivatives are
+those for the number given. The cost grows with it, by one donor-cell step each. As the low-order flux of ``LimitedFlux`` with
+several substeps set ``low_order_range``. Tests: ``DonorCellFlux.*``.
+
 **A limited flux in one operator.** :cpp:class:`declib::LimitedFlux` puts the
 pieces together for a plain density :math:`\tilde\alpha` and two fluxes of it, a
 low-order one that keeps bounds and an accurate one:

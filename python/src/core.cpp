@@ -237,6 +237,10 @@ struct PyFluxLimiter {
     std::shared_ptr<const FluxLimiter> p;
 };
 
+struct PyDonorCellFlux {
+    std::shared_ptr<const DonorCellFlux> p;
+};
+
 struct PyLimitedFlux {
     std::shared_ptr<const LimitedFlux> p;
 };
@@ -2037,7 +2041,30 @@ PYBIND11_MODULE(_core, m)
             return PyExpr{L.p->factors(state.e, lower ? lower->e : Expr(), upper ? upper->e : Expr(), A.e,
                                        largest ? largest->e : Expr())};
         })
+        .def("limit_nodes", [](const PyFluxLimiter& L, const PyExpr& state, const std::optional<PyExpr>& lower,
+                               const std::optional<PyExpr>& upper, const PyExpr& A, const std::optional<PyExpr>& losses,
+                               const std::optional<PyExpr>& gains, const std::optional<PyExpr>& largest) {
+            const auto of = [](const std::optional<PyExpr>& e) { return e ? e->e : Expr(); };
+            const LimitedExchange r = L.p->limit(state.e, of(lower), of(upper), A.e, {of(losses), of(gains)}, of(largest));
+            std::vector<std::optional<PyExpr>> out;
+            for (const Expr& e : {r.flux, r.losses, r.gains, r.theta, r.loss_factors, r.gain_factors})
+                out.push_back(e ? std::optional<PyExpr>(PyExpr{e}) : std::nullopt);
+            return out;
+        })
         .def("outflow", [](const PyFluxLimiter& L, const PyForm& F, PyForm& out) { L.p->outflow(*F.p, *out.p); });
+    py::class_<PyDonorCellFlux>(m, "DonorCellFlux")
+        .def(py::init([](const PySpace& density, int substeps) { return PyDonorCellFlux{DonorCellFlux::create(density.p, substeps)}; }))
+        .def("node", [](const PyDonorCellFlux& D, const PyExpr& alpha, const PyScalarExpr& dt, const PyExpr& flux,
+                        const std::optional<PyExpr>& carrier) {
+            return PyExpr{(*D.p)(alpha.e, dt.s, {flux.e, carrier ? carrier->e : Expr()})};
+        })
+        .def("face_value_node", [](const PyDonorCellFlux& D, const PyExpr& alpha, const PyScalarExpr& dt, const PyExpr& flux,
+                                   const std::optional<PyExpr>& carrier) {
+            return PyExpr{D.p->face_value(alpha.e, dt.s, {flux.e, carrier ? carrier->e : Expr()})};
+        })
+        .def("substeps_needed", [](const PyDonorCellFlux& D, const PyForm& flux, double dt, const std::optional<PyForm>& carrier) {
+            return D.p->substeps_needed(*flux.p, dt, carrier ? carrier->p.get() : nullptr);
+        });
     py::class_<PyLimitedFlux>(m, "LimitedFlux")
         .def(py::init([](const PySpace& density, const std::string& bounds, const std::string& near, double relaxation,
                          double lower, double upper, bool low_order_range, int passes, bool prelimit,

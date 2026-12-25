@@ -2,6 +2,7 @@
 // written as stencil statements (StencilOperator) and graphs of them.
 #include "declib/operators/flux_limiter.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <functional>
@@ -149,7 +150,7 @@ FluxLimiter::FluxLimiter(SpacePtr density) : density_(std::move(density))
     };
     outflow_ = StencilOperator::create({flux_}, density_, [c, passing](Stencil& s) { s.assign(c.cell(), passing(s, 0, 1)); },
                                        "outflow");
-    // R = min(1, room / P), 1 where nothing passes; `open` with a flux through the walls of the cell too.
+    // R = min(1, room / P), 1 where nothing passes; `open` with a flux through the walls of the cell, or a source in it, too.
     const auto ratio = [c, passing](Scalar sign, bool open) {
         return [c, passing, sign, open](Stencil& s) {
             const StencilValue room = sm::max(sign * (s.read(0, c.cell()) - s.read(1, c.cell())), s.constant(0));
@@ -233,11 +234,107 @@ LimitedFluxes FluxLimiter::factors(const Expr& state, const Expr& lower, const E
     return theta;
 }
 
+LimitedExchange FluxLimiter::limit(const Expr& state, const Expr& lower, const Expr& upper, const Expr& A,
+                                   const CellExchange& exchange, const Expr& largest) const
+{
+    require(*state.space(), density_, "the state");
+    if (lower) require(*lower.space(), density_, "the lower bound");
+    if (upper) require(*upper.space(), density_, "the upper bound");
+    require(*A.space(), flux_, "the flux");
+    if (exchange.losses) require(*exchange.losses.space(), density_, "the loss");
+    if (exchange.gains) require(*exchange.gains.space(), density_, "the gain");
+    if (largest) require(*largest.space(), flux_, "the largest factor");
+    // What a source takes counts as a flux out of the cell, and what it brings as one into it.
+    const auto share = [&](const Expr& bound, const Expr& out, const StencilOperator& closed, const StencilOperator& open) {
+        if (!bound) return Expr::parameter(std::shared_ptr<const Form>(unit_), "1");
+        return (out ? open({state, bound, A, out}) : closed({state, bound, A})).frozen();
+    };
+    LimitedExchange r;
+    r.loss_factors = share(lower, exchange.losses, *loss_, *open_loss_);
+    r.gain_factors = share(upper, exchange.gains ? -exchange.gains : Expr(), *gain_, *open_gain_);
+    r.theta = (*theta_)({A, r.loss_factors, r.gain_factors,
+                         largest ? largest : Expr::parameter(std::shared_ptr<const Form>(whole_), "1")}).frozen();
+    r.flux = valuewise::multiply(r.theta, A);
+    if (exchange.losses) r.losses = lower ? valuewise::multiply(r.loss_factors, exchange.losses) : exchange.losses;
+    if (exchange.gains) r.gains = upper ? valuewise::multiply(r.gain_factors, exchange.gains) : exchange.gains;
+    return r;
+}
+
 void FluxLimiter::outflow(const Form& F, Form& out) const
 {
     require(F, flux_, "the flux");
     require(out, density_, "the outflow");
     outflow_->apply({&F}, out);
+}
+
+DonorCellFlux::DonorCellFlux(const SpacePtr& density, int substeps)
+    : density_(density), substeps_(substeps), upwind_(FaceValue::create(density)), limiter_(FluxLimiter::create(density))
+{
+    if (substeps < 1) throw TypeError("DonorCellFlux: needs at least one substep");
+    const Cells c(density, "DonorCellFlux");
+    flux_ = limiter_->fluxes();
+    d_ = ExteriorDerivative::create(flux_);
+    volume_ = std::make_shared<Form>(density->from_function(
+        [](std::span<const Real>, std::span<Scalar> v) { v[0] = 1; }, FieldKind::Components));
+    ratio_ = StencilOperator::create({density, density}, density, [c](Stencil& s) {
+        const StencilValue mu = s.read(1, c.cell());
+        s.assign(c.cell(), sm::select(-mu, s.constant(0), s.read(0, c.cell()) / sm::select(-mu, s.constant(1), mu)));
+    }, "ratio-to-carrier");
+    // (outflow, mu_0, mu_1) -> the outflow over the least the cell holds, -1 where that is nothing.
+    number_ = StencilOperator::create({density, density, density}, density, [c](Stencil& s) {
+        const StencilValue out = s.read(0, c.cell()), least = sm::min(s.read(1, c.cell()), s.read(2, c.cell()));
+        s.assign(c.cell(), sm::select(-out, s.constant(0),
+                                      sm::select(-least, s.constant(-1), out / sm::select(-least, s.constant(1), least))));
+    }, "outflow-number", {}, ComposedOptions{Evaluation::PerNode});
+}
+
+std::shared_ptr<const DonorCellFlux> DonorCellFlux::create(const SpacePtr& density, int substeps)
+{
+    return std::shared_ptr<const DonorCellFlux>(new DonorCellFlux(density, substeps));
+}
+
+Expr DonorCellFlux::face_value(const Expr& alpha, const ScalarExpr& dt, const FluxCarrier& carrier) const
+{
+    require(*alpha.space(), density_, "the density");
+    if (!carrier.flux) throw TypeError("DonorCellFlux: needs the flux of the carrier");
+    require(*carrier.flux.space(), flux_, "the carrier's flux");
+    if (carrier.density) require(*carrier.density.space(), density_, "the carrier");
+    const ScalarExpr part = dt / Scalar(substeps_);
+    Expr a = alpha, mu = carrier.density ? carrier.density : Expr::parameter(volume_, "volume"), sum, moved;
+    if (substeps_ > 1) moved = part * (*d_)(carrier.flux);
+    for (int k = 0; k < substeps_; ++k) {
+        const Expr face = (*upwind_)({(*ratio_)({a, mu}), carrier.flux});
+        sum = sum ? sum + face : face;
+        if (k + 1 == substeps_) break;
+        a = a - part * (*d_)(valuewise::multiply(face, carrier.flux));
+        mu = mu - moved;
+    }
+    return substeps_ == 1 ? sum : sum / Scalar(substeps_);
+}
+
+Expr DonorCellFlux::operator()(const Expr& alpha, const ScalarExpr& dt, const FluxCarrier& carrier) const
+{
+    return valuewise::multiply(face_value(alpha, dt, carrier), carrier.flux);
+}
+
+int DonorCellFlux::substeps_needed(const Form& carrier_flux, Real dt, const Form* carrier) const
+{
+    require(carrier_flux, flux_, "the carrier's flux");
+    if (carrier) require(*carrier, density_, "the carrier");
+    const Form& mu = carrier ? *carrier : *volume_;
+    Form moved = carrier_flux.copy(), out = density_->zeros(), after = density_->zeros(), number = density_->zeros();
+    moved.scale(dt);
+    limiter_->outflow(moved, out);
+    d_->apply(moved, after);
+    after.scale(-1);
+    after.axpy(1, mu);
+    number_->apply({&out, &mu, &after}, number);
+    PetscReal most = 0, least = 0;
+    DECLIB_PETSC(VecMax(number.global_vec(), nullptr, &most));
+    DECLIB_PETSC(VecMin(number.global_vec(), nullptr, &least));
+    if (least < 0) throw Error("DonorCellFlux: the step takes all of the carrier out of a cell; reduce the time step");
+    if (!(most < 1e9)) throw Error("DonorCellFlux: the step moves more than 1e9 times what a cell holds");
+    return std::max(1, static_cast<int>(std::ceil(most * (1 - 1e-12))));
 }
 
 namespace {

@@ -125,6 +125,9 @@ Operators give the active-branch derivative through
 exact Jacobian where there is one). The library's piecewise-smooth
 operators:
 
+- **Fluxes and cell sources with one budget** (:cpp:func:`declib::FluxLimiter::limit`) and the donor-cell
+  flux of several substeps (:cpp:class:`declib::DonorCellFlux`): in the state, the bounds, the fluxes, the sources, the
+  carrier and the time step.
 - **The limited flux** (:cpp:class:`declib::LimitedFlux`): in the density, both
   fluxes, the time step (a number of a ``GlobalSpace``) and the carrier with its flux,
   through the bounds and the factors, and as ``LieOptions::flux_limiter`` in the density; ``Linearization::Approximate`` holds the factors fixed.

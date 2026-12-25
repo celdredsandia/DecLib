@@ -109,6 +109,7 @@ add_executable(declib_tests
   test_lie_flux_limiter.cpp
   test_wall_flux.cpp
   test_limited_flux.cpp
+  test_shared_budget.cpp
 )
 target_link_libraries(declib_tests PRIVATE DecLib::declib GTest::gtest)
 # test_checkpoint.cpp checks the internal DMStag-to-DMDA copies.
