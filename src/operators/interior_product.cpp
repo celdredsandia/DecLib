@@ -1289,7 +1289,8 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
         }
         if (form_space->cells().complex != Complex::Primal && open)
             throw TypeError("InteriorProduct: a mixing ratio of forms hosted on the dual complex of a grid with a "
-                            "non-periodic axis (cut cells) is not supported");
+                            "non-periodic axis (cut cells) needs the fluxes through the walls, which are no values "
+                            "of i_X alpha: use LieDerivative, or RatioLimitedFlux with the fluxes of WallFlux");
         if (mixing_ratio.carrier && (!mixing_ratio.carrier->space().same_type_as(*form_space) ||
                                      &mixing_ratio.carrier->space().manifold() != &form_space->manifold()))
             throw TypeError("InteriorProduct: the carrier of a mixing ratio must be in the space of the form, " +
@@ -1368,7 +1369,7 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
             throw TypeError("InteriorProduct: a mixing ratio needs twisted scalar n-forms, not " + to_string(t));
         if (cut)
             throw TypeError("InteriorProduct: a mixing ratio of forms hosted on the dual complex of a grid with a "
-                            "non-periodic axis (cut cells) is not supported");
+                            "non-periodic axis (cut cells) is not supported with a reference state");
         if (!in_space(*mixing_ratio.carrier))
             throw TypeError("InteriorProduct: the carrier of a mixing ratio must be in the space of the form, " +
                             to_string(t));

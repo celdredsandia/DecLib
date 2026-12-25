@@ -164,15 +164,16 @@ Form through_two_cells(const Problem& s)
 
 TEST(LieFluxLimiter, MappedGridsAndWalls)
 {
-    for (bool walls : {false, true}) {
-        SCOPED_TRACE(walls ? "terrain" : "periodic");
+    // The walls of the terrain cut the cells of the first mapping.
+    for (const auto& [walls, mapping] : {std::pair{false, mappings[1]}, std::pair{true, mappings[1]}, std::pair{true, mappings[0]}}) {
+        SCOPED_TRACE(std::string(walls ? "terrain " : "periodic ") + test::mapping_name(mapping));
         const mp::Terrain hill{2};
         const mp::Perturbed box{.n = 2, .eps = 0.08, .L = {1, 1, 1}};
         const MapFunction map = walls ? hill.map() : box.map();
         const auto M = mp::polynomial_manifold(2, {true, !walls, true}, map, [](auto& o) { o.degree = 2; },
-                                               std::array<PetscInt, 3>{12, 10, 0}, mappings[1], 4);
+                                               std::array<PetscInt, 3>{12, 10, 0}, mapping, 4);
         Problem s = setup(M, 0.95);
-        s.X = through_two_cells(s); // no inflow without data, which would bring in the density 0
+        if (mapping == mappings[1]) s.X = through_two_cells(s); // no inflow without data, which would bring in the density 0
         const auto e = ExtrusionScheme::create(scheme(Reconstruction::WENO));
         EXPECT_GT(violation(s, *LieDerivative::create(s.X, s.V, e)), 1e-2);
         EXPECT_LT(violation(s, *LieDerivative::create(s.X, s.V, e, limited(s))), 1e-13);
@@ -378,13 +379,14 @@ TEST(LieFluxLimiter, Refusals)
     o = limited(s);
     o.reference = ReferenceState{&s.alpha};
     refuse(o, s.V, s.X);
-    // Cut cells.
-    const auto M = test::make_manifold(2, 8, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
-    const auto V = M->space(2, Orientation::Twisted);
-    const auto lim = LimitedFlux::create(V);
-    const Form dt = lim->steps()->form(std::vector<Scalar>{0.1});
-    LieOptions c;
-    c.flux_limiter = lim;
-    c.time_step = &dt;
-    refuse(c, V, lim->fluxes()->zeros());
+    // Exterior values where the walls stay closed: cut cells of a mapped grid.
+    const mp::Terrain hill{2};
+    const auto M = mp::polynomial_manifold(2, {true, false, true}, hill.map(), [](auto& q) { q.degree = 2; },
+                                           std::array<PetscInt, 3>{12, 10, 0}, mappings[0], 4);
+    const Problem c = setup(M, 0.5);
+    const auto L = LieDerivative::create(c.X, c.V, e, limited(c));
+    EXPECT_NO_THROW((void)(*L)(c.alpha));
+    Form a = c.alpha.copy();
+    (void)a.exterior_vec_mut();
+    EXPECT_THROW((void)(*L)(a), TypeError);
 }

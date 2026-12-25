@@ -9,7 +9,9 @@ leaves (:class:`FaceValue`), the outflow of :math:`F` is at most what each cell 
 (:class:`NeighbourExtremum`), and :math:`\theta` comes from :meth:`FluxLimiter.factors`.
 
 :class:`LimitedFlux` does the whole for two given fluxes of a density: a high-order flux limited so that a step of
-a given size keeps the density within the range of its neighbours.
+a given size keeps the density within the range of its neighbours. :class:`RatioLimitedFlux` clips the ratio of two
+fluxes with no time step. On dual cells that walls cut, :class:`WallFlux` gives what passes through the walls, and both
+limit that too.
 
 Examples
 --------
@@ -34,12 +36,15 @@ from __future__ import annotations
 import enum
 import math
 
+from typing import NamedTuple
+
 from declib import _core
 from declib.forms import Form, FormSpace, GlobalSpace
 from declib.operators import RatioBounds, RatioNeighbourhood
 from declib.stencil import StencilOperator
 
-__all__ = ["Extremum", "FaceReconstruction", "FaceValue", "FluxLimiter", "LimitedFlux", "NeighbourExtremum"]
+__all__ = ["Extremum", "FaceReconstruction", "FaceValue", "FluxLimiter", "LimitedFlux", "LimitedFluxes",
+           "NeighbourExtremum", "RatioLimitedFlux", "WallFlux", "WallFluxes"]
 
 
 def _node(impl, space: FormSpace, refs: tuple, inputs):
@@ -192,6 +197,172 @@ class FluxLimiter:
         return out
 
 
+class LimitedFluxes(NamedTuple):
+    """A limited flux and what is left of the fluxes through walls. Mirror of :cpp:class:`declib::LimitedFluxes`."""
+
+    flux: object
+    """The flux through the faces, an :class:`~declib.composed.Expr`."""
+    walls: object
+    """The sum of the fluxes out of each cell through its walls, a density."""
+
+
+class WallFluxes:
+    """What passes through the walls of the cells that they cut, for the ``walls`` of a limiter.
+
+    Mirror of :cpp:class:`declib::WallFluxes`, made by :meth:`WallFlux.fluxes`.
+
+    Attributes
+    ----------
+    axes : list of int
+        The bounded axes.
+    high, carrier : list of ~declib.composed.Expr
+        The fluxes of the density and of its carrier out of the cells, one density per axis.
+    """
+
+    def __init__(self, impl, space: FormSpace, refs: tuple, inputs):
+        from declib.composed import Expr
+
+        for e in inputs:
+            refs += e._refs
+        self._impl, self._refs = impl, refs
+        self.axes = impl.axes()
+        self.high = [Expr._make(e, space, refs) for e in impl.high()]
+        self.carrier = [Expr._make(e, space, refs) for e in impl.carrier()]
+
+
+class WallFlux:
+    r"""What a velocity carries through the walls of the dual cells that a wall cuts.
+
+    Mirror of :cpp:class:`declib::WallFlux`. Densities (scalar twisted :math:`n`-forms) on the dual complex of a
+    bounded grid have half cells at the walls, and the piece of such a cell that lies in the wall is no value of the
+    fluxes. This class gives the flux through it as densities :math:`W_b`, one per bounded axis: what leaves each cell
+    beside a wall across the axis, negative for what enters, so that :math:`d F + \sum_b W_b` is the divergence with
+    open walls that :class:`~declib.operators.LieDerivative` computes. Where the velocity leaves, the flux of the density
+    is extrapolated from inside; where it enters, the density's exterior values enter; without exterior values the
+    walls are closed.
+
+    The results are stencil statements, differentiable in every input, exterior values included.
+
+    Parameters
+    ----------
+    density : FormSpace
+        The densities.
+    outflow_points : int, default 3
+        The faces that extrapolate the flux to an outflow wall, 3 or 2.
+
+    Raises
+    ------
+    TypeError
+        For other spaces, a grid without walls, a geometry that is not rectilinear, or a stencil width below 3.
+    """
+
+    def __init__(self, density: FormSpace, outflow_points: int = 3):
+        self._impl = _core.WallFlux(density._impl, outflow_points)
+        self.densities = density
+        self.axes = self._impl.axes()
+
+    def _nodes(self, impls, inputs):
+        return [_node(e, self.densities, (self,), inputs) for e in impls]
+
+    def __call__(self, X, alpha, t) -> list:
+        """What leaves the cells, one density per axis of ``axes``.
+
+        Parameters
+        ----------
+        X : ~declib.composed.Expr
+            The velocity as a flux.
+        alpha : ~declib.composed.Expr
+            The density, with its exterior values.
+        t : ~declib.composed.Expr
+            Its flux through the faces inside, ``InteriorProduct(...)(X, alpha)``.
+        """
+        return self._nodes(self._impl.node(X._impl, alpha._impl, t._impl), (X, alpha, t))
+
+    def volume(self, X, alpha) -> list:
+        """The volume that leaves the cells where ``alpha`` has exterior values, one density per axis."""
+        return self._nodes(self._impl.volume(X._impl, alpha._impl), (X, alpha))
+
+    def fluxes(self, X, alpha, t, carrier=None, carrier_flux=None) -> WallFluxes:
+        """The fluxes for the ``walls`` of :class:`RatioLimitedFlux` and :class:`LimitedFlux`.
+
+        Parameters
+        ----------
+        X, alpha, t : ~declib.composed.Expr
+            As for a call.
+        carrier, carrier_flux : ~declib.composed.Expr, optional
+            A carrier with exterior values and its flux through the faces inside; left out, the volume moved by ``X``.
+        """
+        if (carrier is None) != (carrier_flux is None):
+            raise TypeError("WallFlux: a carrier needs its flux (carrier_flux), and the flux its carrier")
+        inputs = [e for e in (X, alpha, t, carrier, carrier_flux) if e is not None]
+        moving = [None if e is None else e._impl for e in (carrier, carrier_flux)]
+        return WallFluxes(self._impl.fluxes(X._impl, alpha._impl, t._impl, *moving), self.densities, (self,), inputs)
+
+
+def _limited_fluxes(impls, density: FormSpace, fluxes: FormSpace, refs: tuple, inputs, walls: WallFluxes) -> LimitedFluxes:
+    """The two expressions of a limiter with walls."""
+    refs += walls._refs
+    return LimitedFluxes(_node(impls[0], fluxes, refs, inputs), _node(impls[1], density, refs, inputs))
+
+
+class RatioLimitedFlux:
+    r"""A flux whose ratio to the flux of a carrier is clipped into the range of the ratios around the face.
+
+    Mirror of :cpp:class:`declib::RatioLimitedFlux`. For a density :math:`\alpha` with the flux :math:`F` and a carrier
+    :math:`\mu` with the flux :math:`G` the result is :math:`G\, \mathrm{clip}(F / G; l, h)`, with the bounds
+    :math:`l, h` of the extrusion with a ``carrier`` (:class:`~declib.operators.InteriorProduct`), for any two fluxes and
+    on cells cut by walls. No time step enters: the ratios keep their ranges while :math:`1 + c` times what leaves a
+    cell of the carrier in a step is no more than it holds, with :math:`c` the ``band``. With the extrusion's own fluxes at
+    velocity order 2 the result is that of the extrusion with the carrier.
+
+    Parameters
+    ----------
+    density : FormSpace
+        Scalar twisted :math:`n`-forms of a structured grid.
+    bounds : ~declib.operators.RatioBounds, default ``RatioBounds.LOCAL``
+        How the bounds of a cell follow from the ratios around it.
+    neighbourhood : ~declib.operators.RatioNeighbourhood, default ``RatioNeighbourhood.AXIS``
+        The cells that bound a cell.
+    band : float, default 1
+        The width :math:`c` of the interval that a cell's own range allows to what leaves it.
+    relaxation : float, default 0.5
+        The factor of the widening of ``RELAXED`` and ``SMOOTH_EXTREMA``.
+    lower, upper : float, optional
+        Bounds of all ratios; ``RatioBounds.GLOBAL`` needs one of them.
+    """
+
+    def __init__(self, density: FormSpace, bounds: RatioBounds = RatioBounds.LOCAL,
+                 neighbourhood: RatioNeighbourhood = RatioNeighbourhood.AXIS, band: float = 1.0,
+                 relaxation: float = 0.5, lower: float = -math.inf, upper: float = math.inf):
+        self._impl = _core.RatioLimitedFlux(density._impl, bounds.value, neighbourhood.value, band, relaxation, lower,
+                                            upper)
+        self.densities = density
+        self.fluxes = density.manifold.space(density.type.degree - 1, density.type.orientation)
+        self.bounds = bounds
+        self.neighbourhood = neighbourhood
+
+    def __call__(self, alpha, high, carrier_flux, carrier=None, walls: WallFluxes | None = None):
+        r"""The limited flux as a node of a graph; with ``walls`` a :class:`LimitedFluxes`.
+
+        Parameters
+        ----------
+        alpha, high : ~declib.composed.Expr
+            The density and its flux.
+        carrier_flux : ~declib.composed.Expr
+            The flux :math:`G` of the carrier.
+        carrier : ~declib.composed.Expr, optional
+            The carrier :math:`\mu`, a density; the volume where left out.
+        walls : WallFluxes, optional
+            The fluxes through the walls of cut cells (:meth:`WallFlux.fluxes`).
+        """
+        inputs = [e for e in (alpha, high, carrier_flux, carrier) if e is not None]
+        args = (alpha._impl, high._impl, carrier_flux._impl, None if carrier is None else carrier._impl)
+        if walls is None:
+            return _node(self._impl.node(*args), self.fluxes, (self,), inputs)
+        return _limited_fluxes(self._impl.node_walls(*args, walls._impl), self.densities, self.fluxes, (self,), inputs,
+                               walls)
+
+
 class LimitedFlux:
     r"""A high-order flux limited so that a step keeps a density within local bounds.
 
@@ -247,22 +418,27 @@ class LimitedFlux:
         self.bounds = bounds
         self.neighbourhood = neighbourhood
 
-    def _call(self, on_forms, on_expressions, alpha, low, high, dt, carrier_flux, carrier):
+    def _call(self, on_forms, on_expressions, on_walls, alpha, low, high, dt, carrier_flux, carrier, walls):
         from declib.composed import Expr, ScalarExpr, component
 
         if carrier is not None and carrier_flux is None:
             raise TypeError("LimitedFlux: a carrier needs its flux (carrier_flux)")
         moving = [None if e is None else e._impl for e in (carrier_flux, carrier)]
         if isinstance(alpha, Form):
+            if walls is not None:
+                raise TypeError("LimitedFlux: fluxes through walls need expressions, not forms")
             out = self.fluxes.zeros()
             on_forms(alpha._impl, low._impl, high._impl, float(dt), *moving, out._impl)
             return out
         step = component(dt, 0) if isinstance(dt, Expr) else ScalarExpr._of(dt)
-        node = on_expressions(alpha._impl, low._impl, high._impl, step._impl, *moving)
-        return _node(node, self.fluxes, (self,), [e for e in (alpha, low, high, step, carrier_flux, carrier) if e is not None])
+        inputs = [e for e in (alpha, low, high, step, carrier_flux, carrier) if e is not None]
+        args = (alpha._impl, low._impl, high._impl, step._impl, *moving)
+        if walls is None:
+            return _node(on_expressions(*args), self.fluxes, (self,), inputs)
+        return _limited_fluxes(on_walls(*args, walls._impl), self.densities, self.fluxes, (self,), inputs, walls)
 
-    def __call__(self, alpha, low, high, dt, carrier_flux=None, carrier=None):
-        r"""The limited flux.
+    def __call__(self, alpha, low, high, dt, carrier_flux=None, carrier=None, walls: WallFluxes | None = None):
+        r"""The limited flux; with ``walls`` a :class:`LimitedFluxes`.
 
         Parameters
         ----------
@@ -277,13 +453,18 @@ class LimitedFlux:
             volumes of the cells do not change.
         carrier : Form or ~declib.composed.Expr, optional
             The carrier :math:`\mu` before the step, a density such as the mass; the volume where left out.
+        walls : WallFluxes, optional
+            The fluxes through the walls of cut cells (:meth:`WallFlux.fluxes`), for expressions.
         """
-        return self._call(self._impl.apply, self._impl.node, alpha, low, high, dt, carrier_flux, carrier)
+        return self._call(self._impl.apply, self._impl.node, self._impl.node_walls, alpha, low, high, dt, carrier_flux,
+                          carrier, walls)
 
-    def blend(self, alpha, low, high, dt, carrier_flux=None, carrier=None):
-        r"""The factors :math:`\theta`, one number per face, for the arguments of a call.
+    def blend(self, alpha, low, high, dt, carrier_flux=None, carrier=None, walls: WallFluxes | None = None):
+        r"""The factors :math:`\theta`, one number per face, for the arguments of a call; with ``walls`` a
+        :class:`LimitedFluxes` with one factor per cell for its walls too.
 
         A graph that needs the factors and the flux calls this once and takes
         ``low + valuewise.multiply(theta, high - low)``.
         """
-        return self._call(self._impl.blend, self._impl.blend_node, alpha, low, high, dt, carrier_flux, carrier)
+        return self._call(self._impl.blend, self._impl.blend_node, self._impl.blend_node_walls, alpha, low, high, dt,
+                          carrier_flux, carrier, walls)

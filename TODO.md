@@ -394,9 +394,10 @@ WENO5 measures fifth order for every degree in
   inside a time step, with `FaceValue` and `NeighbourExtremum`, and
   `LimitedFlux`, the differentiable blend of two fluxes of a density, plain or
   carried by another (tracers, and the volume in flows that compress).
-  `LieOptions::flux_limiter` puts it into the Lie derivative of a density.
-  Left: inflow data in the bounds of `LimitedFlux`, the flux limiter with a reference
-  state, cut cells and the TRiSK operators. Every operator is written in the stencil representation
+  `LieOptions::flux_limiter` puts it into the Lie derivative of a density. Cells cut by
+  walls have all of it, open walls included (`WallFlux`, `RatioLimitedFlux`).
+  Left: inflow data in the bounds of `LimitedFlux` on whole cells at walls, the flux limiter with a
+  reference state, and the TRiSK operators. Every operator is written in the stencil representation
   and differentiable (Chris, 2026-12-23).
 
 ### Next
@@ -443,7 +444,8 @@ WENO5 measures fifth order for every degree in
   fiber term on dual-hosted forms of an open grid, and with velocity
   interpolation of order 4 or 6 there; the fourth-order face density and
   the advected density for densities hosted on the dual complex of an open
-  grid.
+  grid. Local bounds there (`MixingRatio`, `LieOptions::flux_limiter`) with open walls on
+  mapped grids, whose `WallFlux` is rectilinear, and with a reference state.
 
 ### Later
 
@@ -485,12 +487,12 @@ WENO5 measures fifth order for every degree in
   in 2D. A limiter of the whole of `i_X df` at a vertex could use the range
   of all its neighbours, as `RatioNeighbourhood` does for densities. Done
   when: it is measured against `SmoothExtrema`.
-- **Fix: bounded 0-forms on the dual complex next to an outflow wall.** Where
-  the normal velocity changes sign between the wall and the first vertex
-  inside, the edge cut by the wall is upwind and its value on the wall is
-  extrapolated from inside (quadratic), so `f` can leave its range, with the
-  face bounds and with plain upwind. Done when: the trace is limited to the
-  range of the values it reads where that edge is upwind.
+- **Fix: bounded 0-forms on the dual complex next to an outflow wall of a
+  mapped grid.** Where the normal velocity changes sign between the wall and
+  the first vertex inside, the edge cut by the wall is upwind and its value on
+  the wall is extrapolated from inside. On rectilinear grids that value is
+  limited; on mapped grids `f` can leave its range there. Done when:
+  `limited_outflow_traces()` reads the reference grid's layout.
 - **Fix: the upwind reconstruction above velocity order 2 with a limiter.**
   No limiter runs for it and its fourth-order product correction is not
   clipped, so `FaceBound` and `MixingRatio` do not bound it there (they do
