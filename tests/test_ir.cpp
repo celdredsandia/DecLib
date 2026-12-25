@@ -2310,6 +2310,26 @@ TEST(IR, CutAndIrregularCellsAtWallsMatchTheNodeByNodeEvaluation)
         }
 }
 
+TEST(IR, TransposesAtWallsMatchTheNodeByNodeEvaluation)
+{
+    // The adjoint of i_X alpha in alpha and in X at walls, with velocity samples of order 4: the partials read X
+    // across the axis along which the covector's inflow cells reach into the domain, so the data part next to a
+    // rank boundary is summed over the ranks.
+    for (const auto& [M, grid_name] : wall_grids(2, 3)) {
+        const auto XS = M->space(1, Orientation::Twisted);
+        const Form X = argument_form(XS, 0.4);
+        ExtrusionOptions o;
+        o.reconstruction = Reconstruction::Centered;
+        o.velocity_order = 4;
+        const auto V = M->space(2, Orientation::Twisted);
+        const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
+        const Expr x = Expr::argument(XS, "X"), a = Expr::argument(V, "a");
+        const auto G = ComposedOperator::create({(*I)(x, a)}, {x, a}, "contraction");
+        const Form f = argument_form(V, 0.1), w = argument_form(G->range(0), 0.7);
+        expect_equivalent(G->adjoint_operator(), {&X, &f, &w}, 0, grid_name + ", adjoint");
+    }
+}
+
 TEST(IR, MappedExtrusionsMatchTheNodeByNodeEvaluation)
 {
     // i_X alpha on a non-orthogonal map, periodic and with walls: the

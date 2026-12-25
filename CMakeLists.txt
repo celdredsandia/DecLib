@@ -25,7 +25,7 @@ endif()
 set(DECLIB_TEST_KERNEL_OPTIMIZATION "-O0" CACHE STRING
     "Optimization of the kernels the tests compile at run time, in place of the library's -O3 (which compiles up to ten times longer)")
 
-set(DECLIB_TEST_KERNEL_SOURCE "3000000" CACHE STRING
+set(DECLIB_TEST_KERNEL_SOURCE "16000000" CACHE STRING
     "Longest kernel source, in bytes, that the tests compile (0: any); the host evaluator runs the statements of longer ones")
 
 if(DECLIB_BUILD_LIBRARY)

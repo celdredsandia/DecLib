@@ -1157,7 +1157,10 @@ cores, so entries running side by side would share them.
    host evaluation of a stored step,
    ``IR.WideStencilsAtWallsFitTheGhostLayers`` the one-sided stencils that
    are longer than the ghost layers (their adjoints store the partials in
-   two passes; 1D and 2D, velocity orders 2 and 4), and
+   two passes; 1D and 2D, velocity orders 2 and 4),
+   ``IR.TransposesAtWallsMatchTheNodeByNodeEvaluation`` the inflow cells of
+   the adjoint of :math:`i_X \alpha` beside a rank boundary (summed over the
+   ranks where the velocity samples reach across it), and
    ``Kernels.AdjointsOfUntakenBranchesStayFinite`` the compiled adjoint of the TRiSK PV
    flux with APVM edge values in a walled box, where the branch not taken
    divides by a zero velocity norm. Interior boxes at walls
@@ -2385,7 +2388,7 @@ compiled in the build's kernel cache. The tests compile kernels with ``-O0``
 third of the time of ``-O1`` and up to a tenth of the library's ``-O3``. The
 second derivatives of limited reconstructions in 3D have sources of up to 60 MB
 that compile for minutes each, hundreds of them: the tests run what has more
-than 3 MB (``DECLIB_TEST_KERNEL_SOURCE``, the PETSc option
+than 16 MB (``DECLIB_TEST_KERNEL_SOURCE``, the PETSc option
 ``-declib_kernels_max_source``) with the host evaluator, which reads the same
 statements. With the kernels of the last run
 restored the tests take about 100 minutes in all; with none, tens of hours. That
