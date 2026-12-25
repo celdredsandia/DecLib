@@ -370,8 +370,10 @@ public:
         std::array<int, 3> low{-(1 << 30), -(1 << 30), -(1 << 30)}, high{-(1 << 30), -(1 << 30), -(1 << 30)};
         bool any = false;          // some condition was dropped
         bool owned_guard = false;  // a guard of ownership or of the ghosted box was read (deep_interior() does not apply)
-        // Of a body that may be anywhere: the offsets of its loads along each axis with walls, by field. The
-        // points beside those a rank owns may read past its ghost layers for values that nothing uses.
+        // The offsets, along each axis with walls, of the loads that the general body clamps to the ghosted box,
+        // by field. The interior box stays where they are inside it: far from the walls, beside the points of
+        // another rank, a stencil that is wider next to walls reaches past the ghost layers (with weights 0), and
+        // so may a body that is evaluated beside the points a rank owns.
         std::map<int, std::array<std::pair<int, int>, 3>> loads;
     };
     [[nodiscard]] const WallDistance& wall_distance() const { return wall_; }
@@ -779,7 +781,7 @@ private:
                     " - " + f + ".g0[" + std::to_string(ax) + "])";
             const bool wall = clamp && ax < p_.dimension() &&
                               !l_.periodic[static_cast<std::size_t>(a.field)][static_cast<std::size_t>(ax)];
-            if (wall && deep_ && anywhere_) {
+            if (wall && deep_) {
                 auto at = wall_.loads.try_emplace(a.field, std::array<std::pair<int, int>, 3>{}).first;
                 auto& [low, high] = at->second[static_cast<std::size_t>(ax)];
                 low = std::min(low, off);
