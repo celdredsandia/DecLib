@@ -3663,6 +3663,7 @@ public:
                 for (std::size_t k = 0; k <= order.size(); ++k) {
                     Part q;
                     q.folded = fold;
+                    q.locals.max_expanded = too_large;
                     if (k == 0)
                         q.statements = ir::adjoint_statements(p, values, xs, v, b.output(), data, &q.locals, &q.folded);
                     else
@@ -3687,7 +3688,8 @@ public:
             {
                 std::vector<ir::Statement> all;
                 for (const auto& q : parts) all.insert(all.end(), q.statements.begin(), q.statements.end());
-                written_out = expanded_size(all) <= too_large;
+                written_out = std::all_of(parts.begin(), parts.end(), [](const Part& q) { return q.locals.expanded; }) &&
+                              expanded_size(all) <= too_large;
                 // What expanded() checks.
                 const auto undefined = [&](const ir::Access& a) {
                     return of.count(a.field) && (a.exterior || !full.count({a.field, a.stratum, a.component}));
@@ -3780,12 +3782,12 @@ public:
         };
         if (transpose_) {
             if (!chained()) {
-                gl = ir::GatherLocals{};
-                written_out = true;
+                gl = ir::GatherLocals{.max_expanded = too_large};
                 in_passes = false;
                 bool folded = false;
                 st = ir::adjoint_statements(p, fb.statements(), xs, v, b.output(),
                                             outside || node_reads_data(*node_, s_), &gl, &folded);
+                written_out = gl.expanded;
                 if (folded) {
                     // The data part gathered over the owned forward points: the copies summed after the step.
                     ir::DataWrite w;

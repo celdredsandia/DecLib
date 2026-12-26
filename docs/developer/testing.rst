@@ -1153,7 +1153,8 @@ cores, so entries running side by side would share them.
    layers and with walls): the compiled adjoint agrees with the
    node-by-node one, its partials stored first with three ghost layers
    (``explain()`` lists ``stores``) and buffered together on host backends
-   with six; ``IR.StoredPartialsMatchTheNodeByNodeAdjoint`` checks the
+   with six; ``IR.LargeTransposesStayInTermsOfTheirPartials`` checks the form that very large ones take,
+   ``IR.StoredPartialsMatchTheNodeByNodeAdjoint`` checks the
    host evaluation of a stored step,
    ``IR.WideStencilsAtWallsFitTheGhostLayers`` the one-sided stencils that
    are longer than the ghost layers (their adjoints store the partials in

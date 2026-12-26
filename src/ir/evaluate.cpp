@@ -122,8 +122,19 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
     // Twice where some values are read below a guard_clamped: those differ from the others beyond the ghost layers.
     const bool clamps = std::any_of(p.guards().begin(), p.guards().end(),
                                     [](const GuardSpec& g) { return (g.axes & guard_clamped) != 0; });
-    const std::size_t slots = nodes.size() * (clamps ? 2 : 1);
-    std::vector<Scalar> val(slots * row, 0);
+    // What is known of a node: its values at the current points, `points` counting these. Nodes get one when they are
+    // first evaluated, and it stays where it is: expressions have millions of nodes, many of them behind guards
+    // that fail on this rank or only on one side of a clamped guard.
+    struct Known {
+        std::array<Scalar, row> value{};
+        long stamp = -1;
+        Mask have = 0;
+    };
+    constexpr std::size_t chunk = 1024;
+    std::vector<std::unique_ptr<std::array<Known, chunk>>> known;
+    std::vector<int> known_at(nodes.size() * (clamps ? 2 : 1), -1);
+    std::size_t nknown = 0;
+    long points = 0;
     const HostCalls calls(p);
     std::map<std::size_t, std::vector<Scalar>> call_values;
     // The run-time scalars, those of reductions written as their steps compute them.
@@ -134,7 +145,31 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
         if (fd.role == Role::Parameter && fd.node == -1 && fd.form)
             scalars[static_cast<std::size_t>(i)] = fd.form->has_exterior_values() ? Scalar(1) : Scalar(0);
     }
-    for (const auto& s : p.steps()) {
+    // Steps that only write their outputs' owned values, from values that are there before all of them (the entries
+    // of a matrix: a step each, a thousand and more of them), are computed point by point together: what their
+    // expressions share is most of the work.
+    const auto& steps = p.steps();
+    const auto plain = [&](const Step& s) {
+        const Field& out = fields[static_cast<std::size_t>(s.output)];
+        return s.lowered && !s.stored && s.reductions.empty() && !out.written_outside && !out.written_exterior &&
+               std::all_of(s.statements.begin(), s.statements.end(),
+                           [](const Statement& st) { return st.region.kind == Region::Kind::Owned; });
+    };
+    std::size_t next = 0;
+    for (std::size_t first = 0; first < steps.size(); first = next) {
+        const Step& s = steps[first];
+        next = first + 1;
+        // The ghosted values of the inputs (with their data outside the domain).
+        std::set<int> distinct(s.inputs.begin(), s.inputs.end());
+        if (plain(s)) {
+            std::set<int> written{s.output};
+            for (; next < steps.size() && plain(steps[next]); ++next) {
+                const Step& t = steps[next];
+                if (std::any_of(t.inputs.begin(), t.inputs.end(), [&](int f) { return written.count(f) > 0; })) break;
+                written.insert(t.output);
+                distinct.insert(t.inputs.begin(), t.inputs.end());
+            }
+        }
         std::vector<const Form*> in;
         for (int f : s.inputs) in.push_back(form[static_cast<std::size_t>(f)]);
         Form& y = *own[static_cast<std::size_t>(s.output)];
@@ -142,8 +177,6 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
             detail::apply_node(*s.source, in, y);
             continue;
         }
-        // The ghosted values of the inputs (with their data outside the domain).
-        const std::set<int> distinct(s.inputs.begin(), s.inputs.end());
         // The exterior flags of the inputs (Program::exterior_flag()).
         for (const auto& [i, f] : p.exterior_flags())
             if (distinct.count(f))
@@ -192,12 +225,6 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
             glayout[f] = stag::detail::local_layout(fields[f].dm);
             gowned.push_back(stag::detail::owned_cells(fields[f].dm, g.stratum));
         }
-        // The value of each node at the current points, computed on demand: a
-        // guarded expression is not evaluated where its guard fails (it may
-        // read beyond the ghost layers there).
-        std::vector<long> stamp(slots, -1);
-        std::vector<Mask> have(slots, 0); // the points where it is known
-        long points = 0;
         // The cells outside the domain that statements on Region::Kind::Outside write.
         std::vector<PetscInt> outside_cells;
         std::array<PetscInt, 3> osize{1, 1, 1};
@@ -208,19 +235,26 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
             DECLIB_PETSC(DMStagGetBoundaryTypes(out.dm, &bt[0], &bt[1], &bt[2]));
             for (std::size_t a = 0; a < 3; ++a) oper[a] = bt[a] == DM_BOUNDARY_PERIODIC;
         }
-        // The values of expression `root` at the points (pi + q, pj, pk) with bit q of `wanted` set.
+        // The values of expression r at the points (i + q, j, k) with bit q of `need` set, computed on demand: a
+        // guarded expression is not evaluated where its guard fails (it may read beyond the ghost layers there).
         int i = 0, j = 0, k = 0;
         bool clamp = false; // below a guard_clamped
         const auto eval = [&](const auto& self, Ref r, Mask need) -> const Scalar* {
             const std::size_t base = clamp ? nodes.size() : 0;
             const auto ur = base + static_cast<std::size_t>(r);
-            Scalar* const v = val.data() + ur * row;
-            if (stamp[ur] != points) {
-                stamp[ur] = points;
-                have[ur] = 0;
+            if (known_at[ur] < 0) {
+                if (nknown == known.size() * chunk) known.push_back(std::make_unique<std::array<Known, chunk>>());
+                known_at[ur] = static_cast<int>(nknown++);
             }
-            if (!(need & ~have[ur])) return v;
-            have[ur] |= need;
+            const auto slot_at = static_cast<std::size_t>(known_at[ur]);
+            Known& kn = (*known[slot_at / chunk])[slot_at % chunk];
+            Scalar* const v = kn.value.data();
+            if (kn.stamp != points) {
+                kn.stamp = points;
+                kn.have = 0;
+            }
+            if (!(need & ~kn.have)) return v;
+            kn.have |= need;
             const Node& n = nodes[static_cast<std::size_t>(r)];
             const auto each = [&](auto&& f) { // at the points needed
                 for (int q = 0; q < row; ++q)
@@ -547,7 +581,30 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                 };
             items.push_back(std::move(item));
         }
+        // The other steps computed with this one.
+        std::vector<std::pair<Vec, PetscScalar*>> others(next - first - 1);
+        for (std::size_t o = 0; o < others.size(); ++o) {
+            const Step& t = steps[first + 1 + o];
+            DM tdm = fields[static_cast<std::size_t>(t.output)].dm;
+            auto& [tl, ta] = others[o];
+            DECLIB_PETSC(DMGetLocalVector(tdm, &tl));
+            DECLIB_PETSC(VecSet(tl, 0));
+            DECLIB_PETSC(VecGetArray(tl, &ta));
+            const auto tslots = stag::detail::slots_of(tdm, dim);
+            const auto layout = stag::detail::local_layout(tdm);
+            for (const auto& st : t.statements)
+                items.push_back({st.value, stag::detail::owned_cells(tdm, st.stratum),
+                                 [ta = ta, layout, slot = tslots.s[stag::detail::stratum_index(st.stratum, dim)][st.component]](
+                                     int ii, int jj, int kk, Scalar v) { ta[layout.index(ii, jj, kk, slot)] = v; }});
+        }
         compute(items);
+        for (std::size_t o = 0; o < others.size(); ++o) {
+            const auto f = static_cast<std::size_t>(steps[first + 1 + o].output);
+            auto& [tl, ta] = others[o];
+            DECLIB_PETSC(VecRestoreArray(tl, &ta));
+            DECLIB_PETSC(DMLocalToGlobal(fields[f].dm, tl, INSERT_VALUES, own[f]->global_vec()));
+            DECLIB_PETSC(DMRestoreLocalVector(fields[f].dm, &tl));
+        }
         DECLIB_PETSC(VecRestoreArray(yl, &ya));
         DECLIB_PETSC(DMLocalToGlobal(out.dm, yl, INSERT_VALUES, y.global_vec()));
         if (out.written_outside) {

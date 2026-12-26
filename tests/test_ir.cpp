@@ -1361,6 +1361,63 @@ TEST(IR, StoredPartialsMatchTheNodeByNodeAdjoint)
     }
 }
 
+TEST(IR, LargeTransposesStayInTermsOfTheirPartials)
+{
+    // Above ir::GatherLocals::max_expanded operations the gather form is not written out in terms of the inputs: its
+    // statements read the stored partials only, and give the same covector. (Block stencils between walls in 3D
+    // have over ten million operations written out, and tens of thousands like this.)
+    for (int n = 1; n <= 2; ++n)
+        for (const bool periodic : {true, false}) {
+            const std::string what = std::to_string(n) + "D, " + (periodic ? "periodic" : "walls");
+            const auto M = test::make_manifold(n, 12, periodic, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 3);
+            const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(n, Orientation::Twisted);
+            const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::weno(5, WenoWeights::Z));
+            const Expr x = Expr::argument(XS, "X"), h = Expr::argument(V, "h");
+            const auto G = ComposedOperator::create((*I)(x, h), {x, h}, "flux");
+            ir::Program p = ir::lower(*G);
+            ASSERT_TRUE(p.steps().back().lowered) << what;
+            const std::vector<ir::Statement> forward = p.steps().back().statements;
+            const int xf = forward.front().field;
+            int xx = -1, hh = -1;
+            for (int f = 0; f < static_cast<int>(p.fields().size()); ++f)
+                if (p.field(f).role == ir::Role::Argument) (p.field(f).argument == 0 ? xx : hh) = f;
+            ASSERT_GE(xf, 0);
+            const int w = p.add_form_field(ir::Role::Argument, I->range(), 2, -1, "covector");
+            std::vector<std::size_t> sizes;
+            for (const bool large : {false, true}) {
+                const int out = p.add_form_field(ir::Role::Value, V, -1, 200 + large, "covector of h");
+                ir::GatherLocals g;
+                if (large) g.max_expanded = 1;
+                const auto st = ir::adjoint_statements(p, forward, hh, w, out, false, &g);
+                EXPECT_EQ(g.expanded, !large) << what;
+                ASSERT_EQ(g.values.size(), st.size()) << what;
+                ir::Step s;
+                s.node = 200 + large;
+                s.name = "covector of h";
+                s.output = out;
+                s.inputs = {xx, hh, w};
+                s.lowered = s.stored = true;
+                s.locals = g.locals;
+                for (std::size_t k = 0; k < st.size(); ++k)
+                    if (st[k].region.kind == ir::Region::Kind::Owned) {
+                        s.statements.push_back(st[k]);
+                        s.local_values.push_back(large ? st[k].value : g.values[k]); // the same values
+                    }
+                sizes.push_back(ir::size(p, s.statements));
+                p.add_step(std::move(s));
+                p.add_output(out);
+            }
+            EXPECT_LT(20 * sizes[1], sizes[0]) << what;
+            const Form X = test::random_form(XS), hf = positive_form(V), wf = test::random_form(I->range());
+            Form y = I->range()->zeros(), z0 = V->zeros(), z1 = V->zeros(), zx = XS->zeros(), zh = V->zeros();
+            ir::evaluate(p, {&X, &hf, &wf}, {&y, &z0, &z1});
+            G->adjoint_operator({}, Linearization::Piecewise)
+                ->apply(std::vector<const Form*>{&X, &hf, &wf}, std::vector<Form*>{&zx, &zh});
+            EXPECT_LT(test::diff_max(z0, zh), 1e-11 * zh.norm_max()) << what;
+            EXPECT_LT(test::diff_max(z1, zh), 1e-11 * zh.norm_max()) << what;
+        }
+}
+
 TEST(IR, WideStencilsAtWallsFitTheGhostLayers)
 {
     // Where the first dual cell is a full cell (UniformDual, ShiftedDual,

@@ -199,6 +199,7 @@ Program& Program::operator=(Program&& o) noexcept
         fields_ = std::move(o.fields_);
         nodes_ = std::move(o.nodes_);
         index_ = std::move(o.index_);
+        indexed_ = std::exchange(o.indexed_, 0);
         accesses_ = std::move(o.accesses_);
         access_index_ = std::move(o.access_index_);
         guards_ = std::move(o.guards_);
@@ -301,12 +302,25 @@ int Program::add_coefficient(Vec v, DM dm, bool local, std::string what)
 
 Ref Program::intern(Node n)
 {
-    const auto key = std::make_tuple(static_cast<int>(n.op), n.a, n.b, n.index, bits(n.value));
-    if (auto it = index_.find(key); it != index_.end()) return it->second;
+    const auto key = [](const Node& m) { return std::make_tuple(static_cast<int>(m.op), m.a, m.b, m.index, bits(m.value)); };
+    // The slot of a node with this key, or the free one for it.
+    const auto slot = [&](const auto& k) {
+        const std::uint64_t h = static_cast<std::uint64_t>(KeyHash{}(k)) * 0x9e3779b97f4a7c15u;
+        std::size_t i = static_cast<std::size_t>(h >> 32) & (index_.size() - 1);
+        while (index_[i] >= 0 && key(nodes_[static_cast<std::size_t>(index_[i])]) != k) i = (i + 1) & (index_.size() - 1);
+        return i;
+    };
+    if (3 * (indexed_ + 1) > 2 * index_.size()) {
+        std::vector<Ref> old(std::max<std::size_t>(64, 2 * index_.size()), -1);
+        old.swap(index_);
+        for (Ref r : old)
+            if (r >= 0) index_[slot(key(nodes_[static_cast<std::size_t>(r)]))] = r;
+    }
+    const std::size_t at = slot(key(n));
+    if (index_[at] >= 0) return index_[at];
     nodes_.push_back(n);
-    const Ref r = static_cast<Ref>(nodes_.size()) - 1;
-    index_.emplace(key, r);
-    return r;
+    ++indexed_;
+    return index_[at] = static_cast<Ref>(nodes_.size()) - 1;
 }
 
 Ref Program::constant(Scalar c) { return intern(Node{Op::Constant, -1, -1, 0, c}); }
@@ -436,6 +450,7 @@ void Program::compact()
     nodes_ = std::move(kept);
     for (Ref* r : roots) *r = moved(*r);
     index_ = {};
+    indexed_ = 0;
     pack_index_.clear();
 }
 

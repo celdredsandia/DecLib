@@ -4,6 +4,7 @@
 #include <petscsys.h>
 
 #include <cstdio>
+#include <string>
 
 #include "ir/compile.hpp"
 
@@ -27,14 +28,16 @@ public:
     explicit PrintFailures(PetscMPIInt rank) : rank_(rank) {}
 
 private:
+    // OnTestPartResult() must not ask UnitTest for the current test: GoogleTest holds that lock when it calls it.
+    void OnTestStart(const ::testing::TestInfo& t) override { test_ = std::string(t.test_suite_name()) + "." + t.name(); }
     void OnTestPartResult(const ::testing::TestPartResult& r) override
     {
         if (!r.failed()) return;
-        const auto* t = ::testing::UnitTest::GetInstance()->current_test_info();
-        std::fprintf(stderr, "[rank %d] %s.%s: %s:%d: Failure\n%s\n", static_cast<int>(rank_), t ? t->test_suite_name() : "",
-                     t ? t->name() : "", r.file_name() ? r.file_name() : "", r.line_number(), r.message());
+        std::fprintf(stderr, "[rank %d] %s: %s:%d: Failure\n%s\n", static_cast<int>(rank_), test_.c_str(),
+                     r.file_name() ? r.file_name() : "", r.line_number(), r.message());
     }
     PetscMPIInt rank_;
+    std::string test_;
 };
 
 } // namespace

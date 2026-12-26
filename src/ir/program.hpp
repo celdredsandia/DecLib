@@ -20,6 +20,7 @@
 #include <tuple>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <petscdm.h>
@@ -53,16 +54,21 @@ public:
     // Adds node r; false if it was there.
     bool insert(Ref r)
     {
-        const auto word = static_cast<std::size_t>(r) / 64;
-        const std::uint64_t bit = std::uint64_t{1} << (static_cast<std::size_t>(r) % 64);
-        if (word >= words_.size()) words_.resize(std::max(word + 1, 2 * words_.size()), 0);
-        if (words_[word] & bit) return false;
-        words_[word] |= bit;
+        const auto at = static_cast<std::size_t>(r), page = at / page_bits, word = at % page_bits / 64;
+        const std::uint64_t bit = std::uint64_t{1} << (at % 64);
+        if (page >= pages_.size()) pages_.resize(std::max(page + 1, 2 * pages_.size()));
+        auto& words = pages_[page];
+        if (!words) words = std::make_unique<Page>();
+        if ((*words)[word] & bit) return false;
+        (*words)[word] |= bit;
         return true;
     }
 
 private:
-    std::vector<std::uint64_t> words_;
+    // Pages are allocated when a node falls into them: many of these sets hold a few nodes of a large program.
+    static constexpr std::size_t page_bits = 4096;
+    using Page = std::array<std::uint64_t, page_bits / 64>;
+    std::vector<std::unique_ptr<Page>> pages_;
 };
 
 // A hash of a tuple, pair or array of integers, for the tables that every node of an expression goes through.
@@ -85,6 +91,45 @@ struct KeyHash {
         else add_key(h, t);
         return h;
     }
+};
+
+// Node to node (what a rewrite of an expression made of its nodes), with
+// open addressing: 12 to 24 bytes per entry, where a std::unordered_map
+// takes about 50. The largest gather forms rewrite over ten million nodes.
+class RefMemo {
+public:
+    // What r maps to, or -1.
+    [[nodiscard]] Ref find(Ref r) const
+    {
+        if (slots_.empty()) return -1;
+        for (std::size_t i = start(r);; i = (i + 1) & (slots_.size() - 1)) {
+            if (slots_[i].first == r) return slots_[i].second;
+            if (slots_[i].first < 0) return -1;
+        }
+    }
+    void set(Ref r, Ref to)
+    {
+        if (3 * (count_ + 1) > 2 * slots_.size()) {
+            std::vector<std::pair<Ref, Ref>> old(std::max<std::size_t>(16, 2 * slots_.size()), {-1, -1});
+            old.swap(slots_);
+            count_ = 0;
+            for (const auto& [k, v] : old)
+                if (k >= 0) set(k, v);
+        }
+        std::size_t i = start(r);
+        while (slots_[i].first >= 0 && slots_[i].first != r) i = (i + 1) & (slots_.size() - 1);
+        if (slots_[i].first < 0) ++count_;
+        slots_[i] = {r, to};
+    }
+
+private:
+    [[nodiscard]] std::size_t start(Ref r) const
+    {
+        const std::uint64_t h = static_cast<std::uint64_t>(r) * 0x9e3779b97f4a7c15u;
+        return static_cast<std::size_t>(h >> 32) & (slots_.size() - 1);
+    }
+    std::vector<std::pair<Ref, Ref>> slots_; // a power of two; first < 0: free
+    std::size_t count_ = 0;
 };
 
 // What a field holds.
@@ -446,7 +491,9 @@ struct Step {
     // expanded statements reach beyond the ghost layers of the fields they
     // read (ir::GatherLocals). `statements` holds the expanded values all
     // the same, for the consumers that read the whole expression (they
-    // check its reach: generated assembly refuses such a step).
+    // check its reach: generated assembly refuses such a step), unless
+    // these are too large to write out (GatherLocals::max_expanded): then
+    // the values in terms of the temporaries.
     bool stored = false;
 };
 
@@ -666,7 +713,10 @@ private:
     int local_groups_ = 0;
     std::vector<Field> fields_;
     std::vector<Node> nodes_;
-    std::unordered_map<std::tuple<int, Ref, Ref, int, std::uint64_t>, Ref, KeyHash> index_;
+    // The nodes that intern() finds again: a hash table with open addressing of a power of two slots (-1: free) that
+    // compares with the nodes themselves, as an expression can have more than ten million of them.
+    std::vector<Ref> index_;
+    std::size_t indexed_ = 0;
     std::vector<Access> accesses_;
     std::unordered_map<Access, int, KeyHash> access_index_;
     std::vector<GuardSpec> guards_;

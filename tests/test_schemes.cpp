@@ -96,9 +96,10 @@ TEST(InteriorProduct, MatchesTheWrittenOutReconstructions)
     // formulas written here: every face of periodic grids, those three cells or more from the walls of bounded
     // ones.
     namespace sd = stag::detail;
+    const int cells_per_axis = 16; // four ranks with four ghost layers
     for (int n = 1; n <= 2; ++n)
         for (bool periodic : {true, false}) {
-            const auto M = test::make_manifold(n, 14, periodic, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 4);
+            const auto M = test::make_manifold(n, cells_per_axis, periodic, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 4);
             const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(n, Orientation::Twisted);
             const Form X = test::random_form(XS), alpha = test::random_form(V);
             const Form vol = V->from_function([](std::span<const Real>, std::span<Scalar> o) { o[0] = 1; },
@@ -151,7 +152,7 @@ TEST(InteriorProduct, MatchesTheWrittenOutReconstructions)
                     for (int j = box.lo[1]; j < box.hi[1]; ++j)
                         for (int i = box.lo[0]; i < box.hi[0]; ++i) {
                             const int at = b == 0 ? i : j;
-                            if (!periodic && (at < 3 || at > 14 - 3)) continue;
+                            if (!periodic && (at < 3 || at > cells_per_axis - 3)) continue;
                             std::array<Real, 6> v{};
                             for (int m = 0; m < 6; ++m) {
                                 const int q[2] = {i + (b == 0 ? m - 3 : 0), j + (b == 1 ? m - 3 : 0)};
