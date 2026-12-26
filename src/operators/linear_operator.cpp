@@ -1,11 +1,13 @@
 #include "declib/operators/linear_operator.hpp"
 #include "declib/solvers/linear_solver.hpp"
 
+#include <algorithm>
 #include <functional>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <set>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -14,6 +16,7 @@
 #include "declib/core/error.hpp"
 #include "detail/spaces.hpp"
 #include "declib/forms/form_type.hpp"
+#include "declib/manifold/discrete_manifold.hpp"
 #include "declib/operators/multi_operator.hpp"
 #include "declib/operators/pairing.hpp"
 #include "detail/coloring.hpp"
@@ -21,6 +24,7 @@
 #include "detail/petsc.hpp"
 #include "ir/builder.hpp"
 #include "ir/derivative.hpp"
+#include "operators/exterior_channel.hpp"
 #include "operators/frozen_extrusion.hpp"
 #include "operators/own_statements.hpp"
 
@@ -200,7 +204,10 @@ Form& fresh(std::unique_ptr<Form>& t, const SpacePtr& V)
 
 // ---------------------------------------------------------------- composites
 
-class Compose final : public LinearOperator, public detail::Lowerable {
+class Compose final : public LinearOperator,
+                      public detail::Lowerable,
+                      public detail::ReadsExterior,
+                      public detail::DerivesExterior {
 public:
     Compose(OpPtr A, OpPtr B) : A_(std::move(A)), B_(std::move(B))
     {
@@ -247,10 +254,11 @@ public:
             DECLIB_PETSC(MatDiagonalScale(b.m, d.v, nullptr));
             return b.release();
         }
-        MatHolder a(A_->assemble(type)), b(B_->assemble(type));
-        Mat c;
-        DECLIB_PETSC(MatMatMult(a.m, b.m, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &c));
-        return convert(c, type);
+        MatHolder a(A_->assemble(type)), b(B_->assemble(type)), e(detail::exterior_product(*A_, *B_, type));
+        MatHolder c;
+        DECLIB_PETSC(MatMatMult(a.m, b.m, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &c.m));
+        if (e.m) DECLIB_PETSC(MatAXPY(c.m, 1, e.m, DIFFERENT_NONZERO_PATTERN));
+        return convert(c.release(), type);
     }
     void assemble_into(Mat M) const override
     {
@@ -269,6 +277,11 @@ public:
             VecHolder d;
             d.v = diagonal_of(*A_, type);
             DECLIB_PETSC(MatDiagonalScale(M, d.v, nullptr));
+            return;
+        }
+        if (MatHolder e(detail::exterior_product(*A_, *B_, type)); e.m) {
+            MatHolder whole(assemble(type));
+            copy_values(whole.m, M);
             return;
         }
         // Keep the factors and the symbolic phase of the product; redo it
@@ -298,9 +311,36 @@ public:
     Mat assemble_transpose(MatType type) const override
     {
         // (A B)^T = B^T A^T, from the transposes of the factors.
-        MatHolder bt(B_->assemble_transpose(type)), at(A_->assemble_transpose(type));
+        MatHolder bt(B_->assemble_transpose(type)), at(A_->assemble_transpose(type)),
+            e(detail::exterior_product(*A_, *B_, type));
+        MatHolder c;
+        DECLIB_PETSC(MatMatMult(bt.m, at.m, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &c.m));
+        if (e.m) {
+            MatHolder et;
+            DECLIB_PETSC(MatTranspose(e.m, MAT_INITIAL_MATRIX, &et.m));
+            DECLIB_PETSC(MatAXPY(c.m, 1, et.m, DIFFERENT_NONZERO_PATTERN));
+        }
+        return convert(c.release(), type);
+    }
+    // A (B e), and what this product derives for the owned values of its input, (A's exterior values) B.
+    Mat exterior_matrix(const detail::StencilOp& S, const FormSpace& from, MatType type) const override
+    {
+        const auto* b = dynamic_cast<const detail::ReadsExterior*>(B_.get());
+        MatHolder e(b ? b->exterior_matrix(S, from, type) : nullptr);
+        if (!e.m) return nullptr;
+        MatHolder a(A_->assemble(type));
         Mat c;
-        DECLIB_PETSC(MatMatMult(bt.m, at.m, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &c));
+        DECLIB_PETSC(MatMatMult(a.m, e.m, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &c));
+        return convert(c, type);
+    }
+    Mat through_exterior(const detail::ReadsExterior& after, MatType type) const override
+    {
+        const auto* a = dynamic_cast<const detail::DerivesExterior*>(A_.get());
+        MatHolder e(a ? a->through_exterior(after, type) : nullptr);
+        if (!e.m) return nullptr;
+        MatHolder b(B_->assemble(type));
+        Mat c;
+        DECLIB_PETSC(MatMatMult(e.m, b.m, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &c));
         return convert(c, type);
     }
     bool is_diagonal() const noexcept override { return A_->is_diagonal() && B_->is_diagonal(); }
@@ -331,7 +371,7 @@ private:
 };
 
 // a A + b B
-class Combination final : public LinearOperator, public detail::Lowerable {
+class Combination final : public LinearOperator, public detail::Lowerable, public detail::ReadsExterior {
 public:
     Combination(Scalar a, OpPtr A, Scalar b, OpPtr B) : a_(a), b_(b), A_(std::move(A)), B_(std::move(B))
     {
@@ -420,6 +460,19 @@ public:
         target_state_ = detail::pattern_signature(M);
         b_state_ = detail::pattern_signature(b_mat_.m);
     }
+    Mat exterior_matrix(const detail::StencilOp& S, const FormSpace& from, MatType type) const override
+    {
+        const auto* a = dynamic_cast<const detail::ReadsExterior*>(A_.get());
+        const auto* b = dynamic_cast<const detail::ReadsExterior*>(B_.get());
+        MatHolder x(a ? a->exterior_matrix(S, from, type) : nullptr), y(b ? b->exterior_matrix(S, from, type) : nullptr);
+        if (x.m) DECLIB_PETSC(MatScale(x.m, a_));
+        if (y.m && !x.m) {
+            DECLIB_PETSC(MatScale(y.m, b_));
+            return y.release();
+        }
+        if (y.m) DECLIB_PETSC(MatAXPY(x.m, b_, y.m, DIFFERENT_NONZERO_PATTERN));
+        return x.release();
+    }
     bool is_diagonal() const noexcept override { return A_->is_diagonal() && B_->is_diagonal(); }
     PetscObjectState cache_key() const override { return A_->cache_key() + B_->cache_key(); }
     std::size_t symbolic_products() const noexcept override
@@ -454,7 +507,7 @@ private:
     mutable std::unique_ptr<Form> tmp_range_, tmp_domain_;  // B x with its data, and B^T y
 };
 
-class Scaled final : public LinearOperator, public detail::Lowerable {
+class Scaled final : public LinearOperator, public detail::Lowerable, public detail::ReadsExterior {
 public:
     Scaled(Scalar a, OpPtr A) : a_(a), A_(std::move(A)) {}
     const SpacePtr& domain() const noexcept override { return A_->domain(); }
@@ -494,6 +547,13 @@ public:
     {
         A_->assemble_into(M);
         DECLIB_PETSC(MatScale(M, a_));
+    }
+    Mat exterior_matrix(const detail::StencilOp& S, const FormSpace& from, MatType type) const override
+    {
+        const auto* a = dynamic_cast<const detail::ReadsExterior*>(A_.get());
+        MatHolder x(a ? a->exterior_matrix(S, from, type) : nullptr);
+        if (x.m) DECLIB_PETSC(MatScale(x.m, a_));
+        return x.release();
     }
     bool is_diagonal() const noexcept override { return A_->is_diagonal(); }
     bool is_identity() const noexcept override { return a_ == Scalar(1) && A_->is_identity(); }
@@ -544,6 +604,7 @@ public:
     bool is_diagonal() const noexcept override { return true; }
     bool is_identity() const noexcept override { return true; }
     std::string name() const override { return "I"; }
+    bool lower(ir::NodeBuilder& b) const override { return ir::lower_layout_identity(b); }
 
 private:
     SpacePtr space_;
@@ -586,13 +647,53 @@ public:
     FiberMap(SpacePtr from, SpacePtr to, std::vector<Scalar> m, int rows, int cols)
         : from_(std::move(from)), to_(std::move(to)), m_(std::move(m)), rows_(rows), cols_(cols)
     {
+        const int n = to_->manifold().dimension();
+        // Boundary forms have no grid to write statements on: they go through the matrix.
+        if (from_->is_boundary() || to_->is_boundary() || ir::strata_of(from_->dm(), n) != ir::strata_of(to_->dm(), n))
+            matrix_ = std::shared_ptr<_p_Mat>(matrix(MATAIJ, false), [](Mat A) { MatDestroy(&A); });
     }
     const SpacePtr& domain() const noexcept override { return from_; }
     const SpacePtr& range() const noexcept override { return to_; }
-    void apply(const Form& x, Form& y) const override { map(x.global_vec(), y.global_vec(), false); }
-    void apply_transpose(const Form& y, Form& x) const override { map(y.global_vec(), x.global_vec(), true); }
+    void apply(const Form& x, Form& y) const override
+    {
+        check_args(x, y);
+        if (matrix_)
+            DECLIB_PETSC(MatMult(matrix_.get(), x.global_vec(), y.global_vec()));
+        else
+            apply_statements(x, y);
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        check_args(x, y);
+        if (matrix_)
+            DECLIB_PETSC(MatMultTranspose(matrix_.get(), y.global_vec(), x.global_vec()));
+        else
+            apply_statements_transpose(y, x);
+    }
     Mat assemble(MatType type) const override { return matrix(type, false); }
     Mat assemble_transpose(MatType type) const override { return matrix(type, true); }
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (matrix_ || b.inputs() != 1) return false;
+        ir::Program& p = b.program();
+        const ir::Field& out = b.field(b.output());
+        if (out.ncomp != rows_ || b.field(b.input(0)).ncomp != cols_) return false;
+        for (unsigned axes = 0; axes < 8; ++axes) {
+            if (!((out.strata >> axes) & 1u)) continue;
+            for (int r = 0; r < rows_; ++r) {
+                ir::Ref y = -1;
+                for (int k = 0; k < cols_; ++k) {
+                    const Scalar e = entry(r, k, false);
+                    if (e == Scalar(0)) continue;
+                    const ir::Ref c = e == Scalar(1) || e == Scalar(-1) ? p.constant(e) : p.scalar(e);
+                    const ir::Ref t = p.multiply(c, p.read(b.input(0), axes, k));
+                    y = y < 0 ? t : p.add(y, t);
+                }
+                b.assign(axes, r, y < 0 ? p.constant(0) : y);
+            }
+        }
+        return true;
+    }
     std::string name() const override { return "fiber map"; }
 
 private:
@@ -600,25 +701,6 @@ private:
     Scalar entry(int r, int k, bool transposed) const
     {
         return transposed ? m_[static_cast<std::size_t>(k * cols_ + r)] : m_[static_cast<std::size_t>(r * cols_ + k)];
-    }
-    void map(Vec in, Vec out, bool transposed) const
-    {
-        const int ro = transposed ? cols_ : rows_, ri = transposed ? rows_ : cols_;
-        PetscInt n;
-        DECLIB_PETSC(VecGetLocalSize(out, &n));
-        const PetscScalar* a;
-        PetscScalar* b;
-        DECLIB_PETSC(VecGetArrayRead(in, &a));
-        DECLIB_PETSC(VecGetArrayWrite(out, &b));
-        const PetscInt cells = n / ro;
-        for (PetscInt c = 0; c < cells; ++c)
-            for (int r = 0; r < ro; ++r) {
-                PetscScalar v = 0;
-                for (int k = 0; k < ri; ++k) v += entry(r, k, transposed) * a[c * ri + k];
-                b[c * ro + r] = v;
-            }
-        DECLIB_PETSC(VecRestoreArrayWrite(out, &b));
-        DECLIB_PETSC(VecRestoreArrayRead(in, &a));
     }
     Mat matrix(MatType type, bool transposed) const
     {
@@ -651,6 +733,7 @@ private:
     SpacePtr from_, to_;
     std::vector<Scalar> m_;
     int rows_, cols_;
+    std::shared_ptr<_p_Mat> matrix_;
 };
 
 class Transposed final : public LinearOperator, public detail::Lowerable {
@@ -700,34 +783,56 @@ public:
         {
             ir::NodeBuilder tb(b.program(), {b.input(0)}, b.output());
             if (A_->lower_transpose(tb)) {
-                for (const auto& t : tb.locals()) b.define_local(t);
-                const auto local = tb.local_values();
-                for (std::size_t i = 0; i < tb.statements().size(); ++i) {
-                    if (!local.empty() && local[i] >= 0) b.add(tb.statements()[i], local[i]);
-                    else b.add(tb.statements()[i]);
-                }
-                for (const auto& r : tb.reductions()) b.reduce(r);
-                b.set_data_write(tb.data_write());
+                b.take(tb);
                 return true;
             }
         }
-        if (A_->reads_exterior_values() || A_->writes_boundary_data() || A_->writes_exterior_values()) return false;
-        if (A_->reads_boundary_data() && !A_->has_data_transpose()) return false;
+        DM dm = range()->is_boundary() ? nullptr : range()->dm();
+        if (!ir::is_stag(dm)) return false;
+        // Periodic grids have no data beside the domain.
+        if (!ir::is_periodic(dm) && (A_->writes_boundary_data() || A_->writes_exterior_values() ||
+                                     ((A_->reads_boundary_data() || A_->reads_exterior_values()) &&
+                                      !A_->has_data_transpose())))
+            return b.refuse("the transpose of data at walls");
         ir::Program& p = b.program();
-        const int x = b.output(), w = b.input(0);
+        const int w = b.input(0);
+        // A field of its own for the argument of A where A reads its exterior values: b's output has none before
+        // it is written.
+        int x = b.output();
+        if (!ir::is_periodic(dm) && A_->reads_exterior_values()) {
+            x = p.add_temporary(range(), "the argument of " + A_->name());
+            p.set_exterior(x, ir::Exterior::Data);
+        }
         ir::NodeBuilder fb(p, {x}, w);
-        if (!A_->lower(fb) || !fb.reductions().empty()) return false;
+        if (!A_->lower(fb)) return b.refuse(fb.why());
+        for (const auto& [i, f] : p.exterior_flags())
+            if (f == x) return b.refuse("it depends on whether its argument has exterior values");
+        if (!fb.reductions().empty()) return b.refuse("reductions over the grid");
         for (const auto& t : fb.statements())
-            if (t.region.kind != ir::Region::Kind::Owned) return false;
+            if (t.region.kind != ir::Region::Kind::Owned) return b.refuse("writes boundary data");
         bool folded = false;
-        const auto st =
-            ir::adjoint_statements(p, fb.statements(), x, w, x, A_->reads_boundary_data(), nullptr, &folded);
-        // A linear A has derivatives that do not read its input.
+        // Too large to write out: gathered from the partials, which the step stores first (ir::Step::stored).
+        ir::GatherLocals g{.max_expanded = ir::max_expanded_nodes};
+        const bool store = ir::too_large_to_expand(p, fb.statements(), x, g.max_expanded);
+        auto st = ir::adjoint_statements(p, fb.statements(), x, w, b.output(), A_->reads_boundary_data(),
+                                         store ? &g : nullptr, &folded);
         std::string why;
-        if (!ir::reads_fit(p, st, why)) return false;
-        for (const auto& t : st) {
+        if (store) {
+            g.fields.insert(g.fields.end(), g.stored_fields.begin(), g.stored_fields.end());
+            g.locals.insert(g.locals.end(), g.stored_locals.begin(), g.stored_locals.end());
+            ir::relay_wide_reads(p, g.fields, g.locals, st);
+            if (!ir::reads_fit(p, g.locals, why)) return b.refuse(why);
+            const std::size_t size = ir::size(p, g.locals) + ir::size(p, st);
+            if (size > ir::max_stored_nodes)
+                return b.refuse(std::to_string(size) + " operations, too many for one kernel");
+        }
+        if (!ir::reads_fit(p, st, why)) return b.refuse(why);
+        // A linear A has derivatives that do not read its input.
+        std::vector<ir::Statement> all = st;
+        all.insert(all.end(), g.locals.begin(), g.locals.end());
+        for (const auto& t : all) {
             bool reads_x = false;
-            std::set<ir::Ref> seen;
+            std::unordered_set<ir::Ref> seen;
             std::function<void(ir::Ref)> walk = [&](ir::Ref r) {
                 if (!seen.insert(r).second) return;
                 const ir::Node& n = p.node(r);
@@ -736,9 +841,14 @@ public:
                     if (c >= 0) walk(c);
             };
             walk(t.value);
-            if (reads_x) return false;
+            if (reads_x) return b.refuse("its derivative reads its argument");
         }
-        for (const auto& t : st) b.add(t);
+        b.set_stored(store);
+        for (const auto& t : g.locals) b.define_local(t);
+        for (const auto& t : st) {
+            if (store) b.add(t, t.value);
+            else b.add(t);
+        }
         if (folded) {
             ir::DataWrite dw;
             dw.fold = true;
@@ -786,7 +896,15 @@ public:
         A_->apply(t, u);
         DECLIB_PETSC(VecPointwiseMult(x.global_vec(), sw_.v, u.global_vec()));
     }
-    OpPtr pairing_adjoint() const override { return A_; }
+    // A up to the sign of the pairings, <x, y> = (-1)^{k (n - k)} <y, x> for a k-form x.
+    OpPtr pairing_adjoint() const override
+    {
+        const auto odd = [](const FormSpace& V) {
+            const int n = V.manifold().dimension() - (V.is_boundary() ? 1 : 0), k = V.type().degree;
+            return k * (n - k) % 2 != 0;
+        };
+        return odd(*A_->domain()) == odd(*A_->range()) ? A_ : Scalar(-1) * A_;
+    }
     Mat assemble(MatType type) const override
     {
         Mat t = A_->assemble_transpose(type);
@@ -1338,6 +1456,7 @@ std::shared_ptr<const ComposedOperator> LinearOperator::kernel_chain(bool transp
 bool LinearOperator::lower_transpose(ir::NodeBuilder& b) const
 {
     if (const OpPtr f = forwarded()) return f->lower_transpose(b);
+    if (const auto* L = dynamic_cast<const detail::Lowerable*>(this)) return detail::lower_lowerable(*this, *L, b, true);
     return false;
 }
 

@@ -5,6 +5,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <memory>
 
 #include "declib/core/types.hpp"
@@ -360,21 +361,11 @@ public:
 
 private:
     DensityWeightedVelocity(SpacePtr flux_space, SpacePtr density_space, int order);
-    void exterior(const Form& F, const Form& rho, Form& X) const;
-    void apply4(const Form& F, const Form& rho, Form& X) const;
-    void sync_one(const Form& rho) const;
-    friend class DensityJacobian;
-    friend class DensityVelocityTerms;
-    friend class DensityVelocityLowering;
-    [[nodiscard]] Mat assemble_jacobian(const Form& F, const Form& rho, MatType type) const;
-
     SpacePtr flux_, density_;
     int order_ = 2;
-    std::shared_ptr<const InteriorProduct> ip_; // centered i_E on densities
-    Form E_;                                    // de Rham map of the vector (1, ..., 1)
-    mutable Form one_, num_, den_;              // the density 1; i_E rho; i_E 1
-    mutable std::shared_ptr<const ir::MatrixStencil> num_rows_; // rows of i_E for the stencil representation
-    mutable bool lowered_ = false;
+    // X = node(F, rho[, last(r)[, r]]) with r = rho or averages(rho), and that graph.
+    NaryPtr averages_, last_, node_;
+    ComposedPtr graph_;
 };
 
 /**
@@ -539,8 +530,11 @@ struct LieOptions {
  * \f$-K_m^\dagger u = m_c\, \nabla u^c\f$ is the velocity-gradient term. For
  * the centered reconstruction \f$w \mapsto \langle L_u m, w \rangle\f$ is
  * moreover antisymmetric in \f$(u, w)\f$ at fixed \f$m\f$. The term is linear
- * in \f$m\f$ for the centered and upwind reconstructions; its Jacobian
- * freezes the WENO weights, as for the transport term. Periodic grids only.
+ * in \f$m\f$ for the centered and upwind reconstructions; for the others
+ * jacobian() differentiates its weights as those of the transport term, and
+ * approximate_jacobian() freezes them. On a grid with a non-periodic axis it
+ * needs the form on the primal complex and second-order velocity
+ * interpolation.
  *
  * **Density-weighted velocity.** With LieOptions::density = \f$\rho\f$ (a
  * twisted scalar \f$n\f$-form), @p X is a mass flux \f$F\f$ (a twisted
@@ -653,7 +647,7 @@ public:
     /// @brief The exact Jacobian, or the Picard linearization, at @p alpha, see above. Holds @p alpha by reference.
     [[nodiscard]] OpPtr jacobian(const Form& alpha) const override;
     /// @brief True when the scheme is differentiable in the form (InteriorScheme::is_differentiable_in_form()) and
-    ///        no mixing ratio is set (a ratio reference with an unbounded one is fine), without the adjoint fiber term for nonlinear schemes (jacobian() is otherwise
+    ///        no mixing ratio is set (a ratio reference with an unbounded one is fine; jacobian() is otherwise
     ///        Picard); with an advected density true for the centered reconstruction only. A reference state does
     ///        not change it, unless a limiter reads it (FaceBound with an offset reference, bounds of a ratio
     ///        reference): false.
@@ -782,6 +776,7 @@ private:
     std::shared_ptr<const ComposedOperator> G_;
     bool needs_derivative_ = false; // k < n: the i_X d term
     std::shared_ptr<Form> dref_;    // d alpha_ref, with a reference state and k < n
+    std::function<void(const Form&, Form&)> dref_from_; // d with the exterior values of its result
     mutable PetscObjectState dref_seen_ = -1;
     std::shared_ptr<const WallFlux> walls_;                // cut cells that inflow data may open
     std::shared_ptr<const Form> inverse_volume_;           // 1 / |c|, with limits on cut cells

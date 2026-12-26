@@ -282,6 +282,18 @@ std::shared_ptr<const MatrixStencil> MatrixStencil::create_local(const std::vect
     DECLIB_PETSC(DMStagGetStencilWidth(col_dm, &sw));
     const auto cl = sd::local_layout(col_dm);
     const auto cslots = slot_map(col_dm, dim);
+    PetscInt N[3] = {1, 1, 1};
+    DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    DECLIB_PETSC(DMStagGetGlobalSizes(col_dm, &N[0], &N[1], &N[2]));
+    DECLIB_PETSC(DMStagGetBoundaryTypes(col_dm, &bt[0], &bt[1], &bt[2]));
+    // Whether a position lies beyond a wall: its value there is natural data.
+    const auto outside = [&](const Position& q) {
+        for (int a = 0; a < dim; ++a) {
+            const PetscInt last = (q.stratum >> a) & 1u ? N[a] - 1 : N[a];
+            if (bt[a] != DM_BOUNDARY_PERIODIC && (q.e[a] < 0 || q.e[a] > last)) return true;
+        }
+        return false;
+    };
     Built built;
     bool fits = true;
     for (const LocalRow& r : rows) {
@@ -301,7 +313,8 @@ std::shared_ptr<const MatrixStencil> MatrixStencil::create_local(const std::vect
                 off[a] = q.e[a] - r.element[a];
                 if (std::abs(off[a]) > sw) fits = false;
             }
-            row.entries.push_back(Entry{Key{q.stratum, q.component, off[0], off[1], off[2]}, e.weight});
+            row.entries.push_back(
+                Entry{Key{q.stratum, q.component, off[0], off[1], off[2]}, e.weight, outside(q)});
         }
         built.owned.push_back(std::move(row));
     }
@@ -499,6 +512,11 @@ Ref MatrixStencil::sum(Program& p, const Row& r, int guard_field, const std::fun
         acc = acc < 0 ? e : p.add(acc, e);
     }
     return acc;
+}
+
+bool MatrixStencil::lower(const std::shared_ptr<const MatrixStencil>& rows, NodeBuilder& b)
+{
+    return rows ? rows->lower(b) : b.refuse("a row of its matrix reaches beyond the ghost layers");
 }
 
 bool MatrixStencil::lower(NodeBuilder& b) const

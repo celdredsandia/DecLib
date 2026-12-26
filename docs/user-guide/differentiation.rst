@@ -77,9 +77,9 @@ Linear and multilinear graphs and the smooth pointwise functions
 (:math:`\operatorname{atan2}` and powers of two forms included) are exact
 to any order; :math:`|x|`, :math:`\min` and :math:`\max` are piecewise to
 any order. A node that only applies a Jacobian at the point and has no
-second derivative (a nonlinear operator that declares none, an interior
-product of a form of degree below :math:`n` with an epsilon scaled by the
-domain mean of the data, or with a smooth upwind switch on block stencils) makes the second order approximate, since the Jacobian of that
+second derivative (a nonlinear operator that declares none, or an interior
+product with a smooth upwind switch on block stencils of a grid with walls)
+makes the second order approximate, since the Jacobian of that
 node is not available (see `Second derivatives`_).
 
 .. code-block:: cpp
@@ -141,45 +141,35 @@ operators:
   derivative of the reconstruction through
   :cpp:func:`declib::InteriorProduct::derivative_in_form`, exact for the
   differentiable rules, of the active branch for the sharp and adaptive TENO
-  cutoffs, the slope limiters (also on blocks), MP5, PPM, the MP clip and
-  THINC-BVD, and the face bound ``FaceBound::Positive`` on pencils (also
-  with an offset reference, whose limiter reads it): the derivative of the
-  positivity limiter of every face value and of the clip of the product
-  correction, through the bounded values of the targets; the bounds of
-  0-forms ``FaceBound::Monotone`` and ``FaceBound::SmoothExtrema`` (its
-  widening included), on pencils, blocks and mapped grids; a mixing ratio
-  (the derivative through the frozen extrusion node with the carrier,
-  below), and a face bound on block, directional and sector stencils
-  (through the node, without a reference state). Not with a face bound
-  with a reference on blocks, a bounded ratio reference, a stored carrier with
-  velocity order 6 and no face bound on pencils, or an epsilon of
-  ``EpsilonScale::DomainMean`` where its chain rule does not run (forms of
-  degree below :math:`n`, block stencils, the MP clip and THINC-BVD, and the
-  WENO5 fallback of MP5 and PPM next to walls and irregular cells): the
-  derivative holds that epsilon fixed, which is not the derivative of any
-  branch. Set ``ReconstructionOptions::epsilon_scale`` to ``Fixed`` to get
-  the active branch. With the smooth rules on :math:`n`-forms (the presets
-  ``WENO3`` and ``WENO5`` included) the derivative carries the chain rule
-  through the epsilon and is exact (see `Epsilon scaled by the domain
-  mean`_).
+  cutoffs, the slope limiters, MP5, PPM, the MP clip, THINC-BVD, the face
+  bounds (``FaceBound::Positive``, and those of 0-forms ``Monotone`` and
+  ``SmoothExtrema``, its widening included) and mixing ratios (with the
+  carrier fixed), on every stencil and with reference states. It carries the
+  chain rule through an epsilon of ``EpsilonScale::DomainMean`` (see `Epsilon
+  scaled by the domain mean`_), so the presets ``WENO3`` and ``WENO5`` are
+  exact.
 - **Interior products in the velocity**
   (:cpp:func:`declib::InteriorProduct::piecewise_jacobian_left`): with the
-  ``UpwindSwitch::Sign`` switch on any stencil, without a face bound,
-  reference state or mixing ratio, the upwind side is constant away from
-  :math:`u = 0` and the face values do not depend on the velocity there, so
-  the frozen derivative ``approximate_jacobian_left()`` is the derivative of
-  the active branch. With a face bound on pencils (also with an offset
-  reference its limiter reads) the clip of the product correction reads the
-  velocities at the targets: ``approximate_jacobian_left()`` adds the
-  derivative of its active branch,
+  ``UpwindSwitch::Sign`` switch the upwind side is constant away from
+  :math:`u = 0`, so the derivative of the active branch keeps it; the clips
+  of the product correction under a face bound or a mixing ratio read the
+  velocities at the targets and add the derivative of their active branch,
   :math:`\sum_q \partial\theta/\partial u_q \, \delta u_q` times the
   unclipped correction. With a smooth switch
-  (``UpwindSwitch::Tanh``, ``UpwindSwitch::Algebraic``) on pencils it is the
-  exact derivative (:cpp:func:`declib::InteriorProduct::exact_jacobian_left`):
-  it adds the derivative of the switch at every target of the product
-  correction of velocity orders 4 and 6, and the weights do not depend on
-  the velocity. Block stencils keep it approximate (the switch at the face
-  only).
+  (``UpwindSwitch::Tanh``, ``UpwindSwitch::Algebraic``) and no face bound or
+  mixing ratio the derivative is exact
+  (:cpp:func:`declib::InteriorProduct::exact_jacobian_left`): it adds the
+  derivative of the switch at every target of the product correction.
+  ``approximate_jacobian_left()`` is the same operator.
+- **Blocks at walls.** Block, directional and sector stencils on a grid with
+  walls or cut cells run a hand-written kernel (see
+  :doc:`../developer/stencil-representation`), which has fewer derivatives:
+  none in the velocity with a smooth switch, none of a face bound with a
+  reference state, and in the form an epsilon of
+  ``EpsilonScale::DomainMean`` is held fixed, which is not the derivative of
+  any branch. Block stencils resolve ``EpsilonScale::Auto`` to the domain
+  mean: set ``ReconstructionOptions::epsilon_scale`` to ``Fixed`` there for
+  the derivative of the active branch.
 - **Lie derivatives** (:cpp:func:`declib::LieDerivative::piecewise_jacobian`):
   the graph's Jacobian with ``Linearization::Piecewise``, also on forms with
   cut cells.
@@ -392,31 +382,25 @@ coefficient covectors, as everywhere on this page. The exterior values of
 :math:`s` and :math:`\omega` set the layout (the upwind side at the
 boundary, the stencils and weights next to it, whole cut cells), and in
 that layout the exterior values of :math:`w` and :math:`\beta` are data the
-node reads where those of the point are (on pencil stencils): the velocity
+node reads where those of the point are: the velocity
 of :math:`w` is sampled on the stencils of :math:`s`, so
 :math:`E(X, \alpha; X, \alpha) = i_X \alpha` with exterior values too.
 The transposes return the data parts of their covectors (the exterior
 values, and the natural data of the velocity at walls).
 
-Derivatives, in each node:
+Every derivative of the node, first and second, and of its two transposes
+is generated from the statements of :math:`\Phi` (see
+:doc:`../developer/stencil-representation`), whatever the reconstruction,
+the stencil and the limiters:
 
 - in :math:`w`, :math:`\beta` and :math:`y`: exact, the node with the other
-  inputs fixed, with matrix-free transposes and kernel assembly;
-- in :math:`\omega`: the derivative of the weights by forward-mode
-  differentiation of the reconstruction, contracted with the transported
-  form (exact for the differentiable rules, of the active branch for the
-  piecewise-smooth ones; with an epsilon scaled by the domain mean of
-  the data, its chain rule on :math:`n`-forms (see `Epsilon scaled by the
-  domain mean`_), else none); zero for the centered and upwind
-  reconstructions. On block, directional and sector stencils the weights
-  are functions of a few inputs (the indicators, quadratic forms of the
-  candidates' coefficients; slopes and the density of the cell, linear), so
-  forward mode runs over those inputs and the chain rule through their
-  gradients and Hessians gives the same contractions; the Barth-Jespersen
-  block limiter differentiates its factor :math:`\phi` at the vertex that
-  sets it;
-- in :math:`s`: zero, the derivative of the active branch with the sign
-  switch on any stencil; with a smooth switch on pencils the exact derivative
+  inputs fixed;
+- in :math:`\omega`: the derivative of the weights contracted with the
+  transported form (exact for the differentiable rules, of the active branch
+  for the piecewise-smooth ones); zero for the centered and upwind
+  reconstructions;
+- in :math:`s`: zero, the derivative of the active branch, with the sign
+  switch; with a smooth switch the exact derivative
 
   .. math::
 
@@ -426,20 +410,13 @@ Derivatives, in each node:
   over the targets :math:`r` of the product correction, with :math:`c_r`
   the velocity coefficient of target :math:`r`, :math:`u_r` the side
   velocity it reads from :math:`s` and :math:`\lambda^{L,R}_r` the weights
-  of its two sides (matrix-free, with matrix-free transposes); none with a
-  smooth switch on block stencils; zero for the centered reconstruction,
-  which reads no side;
-- second derivatives: every pair. In :math:`(\omega, \omega)` the second
-  derivative of the weights, by forward-mode differentiation over
-  forward-mode differentiation of the reconstruction (a ``Dual`` whose
-  value and derivatives are ``Dual`` numbers along the first direction),
-  contracted with the transported form or applied to a direction; with a
-  smooth switch, :math:`\theta''(u_r)` in :math:`(s, s)` and the derivative
-  of the weights of both sides in :math:`(s, \omega)`; zero in the pairs
-  with :math:`s` under the sign switch. The quality is that of the first
-  derivatives of the pair (piecewise for the sharp TENO cutoff and the
-  limiters, exact for the smooth rules with a fixed epsilon or with the
-  chain rule through a domain-mean one).
+  of its two sides; zero for the centered reconstruction, which reads no
+  side;
+- second derivatives: every pair. The quality is that of the first
+  derivatives of the pair (piecewise for the sharp TENO cutoff, the limiters
+  and the clips, exact for the smooth rules).
+
+Blocks at walls keep the limits listed under `Linearization kinds`_.
 
 Epsilon scaled by the domain mean
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -456,48 +433,23 @@ fiber component :math:`c`,
 
 the mean over the :math:`N_b` pairs of neighbouring cells along :math:`b`
 of the squared differences of the densities, and :math:`\epsilon_0 =
-10^{-100}`. Its derivative couples every cell of the domain to every
-output, a term of rank one per :math:`(b, c)`. When every output reads
-one epsilon (the interior products of :math:`n`-forms on pencil stencils:
-each target has one direction), the frozen extrusion node carries it
-without a derivative of the kernel in epsilon: the weights are invariant
-under :math:`(\omega, \epsilon) \to (t\omega, t^2\epsilon)` (the smoothness
-indicators are quadratic in :math:`\omega`), so by Euler's relation the part
-:math:`E_k` of the node that reads :math:`\epsilon_k` has
+10^{-100}`. It is a reduction of the statements, so its derivative
 
 .. math::
 
-   \partial_{\epsilon_k} E_k = -\frac{\partial_\omega E_k[\omega]}{2\epsilon_k},
+   \epsilon_{bc}'(\omega)[o] = \frac{2\epsilon}{N_b} \sum_{\text{pairs}}
+   \delta_b \omega_c\, \delta_b o_c
 
-and its second derivatives in :math:`\epsilon_k` follow the same way from
-those in :math:`\omega`. The derivative in :math:`\omega` is then
+is one too: the derivative in :math:`\omega` is that of the weights with the
+epsilon fixed plus :math:`\sum_{bc} \partial_{\epsilon_{bc}} E\,
+\epsilon_{bc}'(\omega)[o]`, and the second derivatives carry the terms of the
+chain rule in the same way, for forms of every degree, mixing ratios,
+reference states and limiters included. So the WENO3 and WENO5 presets are
+exact, first and second order, also through Lie derivatives and
+``frozen_apply``.
 
-.. math::
-
-   \frac{dE}{d\omega}[o] = \partial_\omega E[o]
-   - \sum_k \frac{\epsilon_k'(\omega)[o]}{2\epsilon_k}\, \partial_\omega E_k[\omega],
-   \qquad \epsilon_k'(\omega)[o] = \frac{2\epsilon}{N_b} \sum_{\text{pairs}}
-   \delta_b \omega_c\, \delta_b o_c,
-
-the kernel's derivative with the epsilon held fixed plus a matrix-free
-term of rank :math:`K` (the number of epsilons; its transpose scatters
-the gradient of :math:`\epsilon_k`), and the second derivatives in every
-pair with :math:`\omega` add the terms of the chain rule in the same way.
-:math:`E_k` is :math:`E` with a mask on its outputs (the value) or on its
-linear input in the range (the transposes), so a weighted sum over
-:math:`k` is one evaluation. The derivatives of the interior product in
-the form (``derivative_in_form``, ``exact_jacobian_right``) add the same
-rank-:math:`K` term; its Hessian in the form adds the chain terms to the
-kernel's (Euler's relation for :math:`i_X \alpha`, of degree 1 in
-:math:`\alpha`, so forms with exterior values keep it), and its second
-derivatives in pairs with :math:`X` go through the node; so
-the WENO3 and WENO5 presets are exact on :math:`n`-forms, first and
-second order, also through Lie derivatives and ``frozen_apply``. Forms of
-lower degree (several directions per target, each with its own epsilon),
-block stencils, the MP clip, THINC-BVD, mixing ratios and reference states
-keep the epsilon fixed (approximate in :math:`\omega`).
-
-The rank-:math:`K` term couples every cell to every output, so the exact
+The added term couples every cell of the domain to every output (a matrix of
+rank the number of epsilons), so the exact
 Jacobian is a dense matrix once assembled. The interior product says so
 (``has_dense_jacobian_right``, and ``has_dense_jacobian`` for Lie
 derivatives, nodes and graphs), and graphs keep the frozen-epsilon Picard
@@ -536,15 +488,11 @@ the upwind density at the face. :math:`\theta` reads the side velocities, so
 under the sign switch the derivative in :math:`s` is not zero: it is the
 derivative of the active branch of the clip (``DerivativeQuality::Piecewise``),
 with second derivatives in every pair (:math:`\theta`'s Hessian in
-:math:`(s, s)`, its mixed derivative in :math:`(s, \omega)`). The weight
-derivatives in :math:`\omega` differentiate the bounded values and
-:math:`\theta` by a second-order dual number over :math:`a_r`,
-:math:`a_{\mathrm{up}}` and :math:`u_q(s)`. A face value that the limiter
+:math:`(s, s)`, its mixed derivative in :math:`(s, \omega)`). A face value that the limiter
 holds at a bound (0 or :math:`\kappa a_{\mathrm{up}}`, to round-off) is
 taken as that bound, so that a correction between targets held at the
 same bound is zero rather than round-off whose sign would switch
-:math:`\theta` between 0 and 1. A smooth switch with a face bound has no
-derivative in :math:`s`.
+:math:`\theta` between 0 and 1.
 
 With a mixing ratio (``MixingRatio``, pencil, block, directional and sector
 stencils) the node takes the carrier
@@ -564,19 +512,10 @@ the velocities of :math:`s`,
        \mu_r(\omega, \rho) \cdot \beta_r ,
 
 trilinear as :math:`\langle y, E \rangle` in the covector :math:`y`,
-:math:`w` and :math:`\beta`. Every derivative of the node and of its two
-transposes, first and second, is a gradient of a derivative of that scalar
-along at most two directions in :math:`(s, \omega, \rho)`, which the
-kernel computes face by face by forward mode over forward mode through the
-reconstructions and clips of the face
-(``InteriorKernel::apply_limited_derivative``): the derivatives of the active
-branch (``DerivativeQuality::Piecewise``) in :math:`s` (the sign switch),
-:math:`\omega` and :math:`\rho`, with second derivatives in every pair.
-None with a smooth switch in :math:`s`, with an epsilon of
-``EpsilonScale::DomainMean`` in :math:`\omega` and :math:`\rho` (no chain
-rule through it here), or with
-velocity order 6 without a face bound on pencils (the sixth-order product
-correction reaches more targets than the face's dual numbers hold). With the
+:math:`w` and :math:`\beta`. The derivatives in :math:`s`, :math:`\omega` and
+:math:`\rho` are those of the active branch
+(``DerivativeQuality::Piecewise``), with second derivatives in every pair.
+With the
 volume form as the carrier (``MixingRatio::volume()``) the node has no fifth
 input: the carrier's densities and face value are the constant 1. The bounds of
 ``RatioNeighbourhood::Star`` and ``Block`` read cells beside the pencil: their
@@ -592,12 +531,8 @@ its interval, the carrier's clipped flux. The derivatives divide by the
 carrier's face values and flux, so they grow, and their round-off with them,
 where the carrier is small.
 
-On block, directional and sector stencils a face bound (without a
-reference state) gets the same node, without the carrier. There the limiters
-of a face read a few numbers of the unlimited reconstructions: the face value
-:math:`a_0`, the product derivatives :math:`a_t`, the upwind density, and
-with a mixing ratio the same of the carrier and the pencil cells of the
-ratio interval. The limited flux is
+On block, directional and sector stencils a face bound gets the same node,
+without the carrier. There the limited flux is
 
 .. math::
 
@@ -605,13 +540,10 @@ ratio interval. The limited flux is
    \qquad B = \big(\lambda(\omega), \partial_1\lambda(\omega), \partial_2\lambda(\omega),
    e_{\mathrm{up}}\big) \cdot \beta ,
 
-with coefficients :math:`C` that are functions of those numbers and of the
-side velocities. The kernel differentiates :math:`C` by forward mode over
-forward mode in them, and chains to the densities through the weight
-derivatives of the block reconstructions (the gradients, contractions and
-Hessian actions of the block weight modes), one unlimited reconstruction
-per mode. The value path evaluates the same coefficients, with the values
-at a clip snapped to its bound.
+with coefficients :math:`C` that are functions of the unlimited face value,
+its product derivatives, the upwind density (with a mixing ratio the same of
+the carrier and the pencil cells of the ratio interval) and the side
+velocities.
 
 .. code-block:: cpp
 
@@ -638,20 +570,15 @@ at a clip snapped to its bound.
    Tf = ip.frozen_extrusion(X, a, X, dl.Expr.argument(ip.range), part="transpose_in_form")
 
 The interior product itself, :math:`i_X \alpha = E(X, \alpha; X, \alpha)`,
-has its second derivatives through the node
-(:cpp:func:`declib::InteriorProduct::apply_second_derivative`): in
-:math:`(X, X)` and :math:`(X, \alpha)` the sums of those of :math:`E` over
-the inputs each argument fills, which read no exterior values of the forms
-(``TypeError`` for a vector field or form with exterior values); in
-:math:`(\alpha, \alpha)` the Hessian of the face densities in the form,
-exterior values included (the second derivative of
-``derivative_in_form()``). So interior-product nodes of graphs and Lie
-derivatives with nonlinear reconstructions (their cut-cell nodes on
-bounded grids included) are twice differentiable where the first
-derivatives in the form and the side are: pencil, block, directional and
-sector stencils (the sign switch on blocks), face bounds and mixing ratios
-on every stencil, no epsilon of ``EpsilonScale::DomainMean`` or reference state. Block stencils resolve ``EpsilonScale::Auto`` to the domain mean, so
-set ``epsilon_scale`` to ``Fixed`` there for derivatives in the form.
+has its second derivatives in every pair
+(:cpp:func:`declib::InteriorProduct::apply_second_derivative`), exterior
+values of the forms and of the directions included: the sums of those of
+:math:`E` over the inputs each argument fills. So interior-product nodes of
+graphs and Lie derivatives with nonlinear reconstructions (their cut-cell
+nodes on bounded grids included) are twice differentiable on every stencil,
+with face bounds, mixing ratios and reference states; blocks at walls where
+the limits under `Linearization kinds`_ allow it, in pairs with :math:`X`
+only for forms without exterior values (``TypeError``).
 
 .. code-block:: cpp
 
@@ -726,9 +653,8 @@ curl-form or flux-form model). It is linear in :math:`F`; the face density
 product correction :math:`C_f = \sum_c \Delta_c \bar\rho\, \Delta_c (F /
 \bar\rho) / \mathrm{div}_c` (order 4), a rational function of the face
 densities of a few neighbouring faces. Its first and second derivatives in
-both arguments are exact (``DerivativeQuality::Exact`` at every order),
-computed face by face with a number that carries two directions and their
-product, on rectilinear and structured mapped geometries. The stencils are
+both arguments are exact (``DerivativeQuality::Exact`` at every order), on
+rectilinear and structured mapped geometries. The stencils are
 those of the point; natural data and exterior values of :math:`F` and
 :math:`\rho` are data that the derivatives hold fixed.
 
@@ -772,7 +698,9 @@ make them inputs of graph nodes, with the derivatives the operators have:
 ``MassFluxRatioPart::Gradient`` scales a straight 1-form, the factor of the
 gradient term :math:`r \odot dB` of the shallow water equations, so both
 uses of the ratio share its inputs. ``Linearization::Approximate`` freezes
-the velocity of :math:`Q` and the flux of :math:`r`. The nodes hold their
+the velocity of :math:`Q` and the flux of :math:`r`. Both nodes have second
+derivatives in every pair of inputs, those of the WENO weights included.
+The nodes hold their
 operators on forms of their own and copy the inputs into them when they
 change.
 
@@ -874,12 +802,10 @@ their data as inputs too:
   its reconstruction (densities and weights next to the walls, whole cut
   dual cells) and those of the vector field on the velocity stencils beside
   the walls, and the natural data of the vector field (the velocity at wall
-  faces). On pencil stencils without a mixing ratio, a reference state or,
-  for forms above degree 1, a face bound
-  (:cpp:func:`declib::InteriorProduct::has_data_derivative`)
-  its derivatives in both arguments carry them: inflow data and the
-  velocity outside the domain are differentiable inputs, to second order in
-  the form. The layout (which cells a sample reads) follows the point: a
+  faces). Its derivatives in both arguments carry them
+  (:cpp:func:`declib::InteriorProduct::has_data_derivative`; not on block
+  stencils next to walls): inflow data and the velocity outside the domain
+  are differentiable inputs, to second order. The layout (which cells a sample reads) follows the point: a
   derivative at a form with exterior values reads those of the direction as
   data, one at a form without reads none;
 - the Lie derivatives (:cpp:class:`declib::LieDerivative`: the cut-cell

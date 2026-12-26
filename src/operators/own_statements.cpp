@@ -1,5 +1,7 @@
 #include "operators/own_statements.hpp"
 
+#include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -12,6 +14,7 @@
 #include "ir/compile.hpp"
 #include "ir/evaluate.hpp"
 #include "ir/lower.hpp"
+#include "ir/builder.hpp"
 #include "operators/composed_impl.hpp"
 
 namespace declib::detail {
@@ -20,24 +23,26 @@ namespace {
 
 ir::Program program_of(const LinearOperator& op, bool transpose)
 {
-    std::optional<ir::Program> p = ir::lower_operator(op, transpose);
+    std::string why;
+    std::optional<ir::Program> p = ir::lower_operator(op, transpose, &why);
     if (!p)
         throw Error(op.name() + ": " + (transpose ? "its transpose" : "it") +
-                    " has no statements in the stencil representation");
+                    " has no statements in the stencil representation" + (why.empty() ? why : " (" + why + ")"));
     return std::move(*p);
 }
 
 ir::Program program_of(const std::shared_ptr<const ExprNode>& n, OwnStatements::Part part, int s, Linearization rule)
 {
     using Part = OwnStatements::Part;
+    std::string why;
     std::optional<ir::Program> p =
-        ir::lower_call(part == Part::Value ? *n : *derivative_node(n, s, rule, part == Part::Adjoint, true));
+        ir::lower_call(part == Part::Value ? *n : *derivative_node(n, s, rule, part == Part::Adjoint, true), &why);
     if (!p)
         throw Error(n->name + ": " +
                     (part == Part::Value ? std::string("it")
                                          : std::string(part == Part::Tangent ? "the derivative" : "the adjoint") +
                                                " in argument " + std::to_string(s)) +
-                    " has no statements in the stencil representation");
+                    " has no statements in the stencil representation" + (why.empty() ? why : " (" + why + ")"));
     return std::move(*p);
 }
 
@@ -66,8 +71,8 @@ std::vector<const Form*> filled(const ir::Program& p, const std::vector<const Fo
 } // namespace
 
 struct OwnStatements::Run {
-    std::shared_ptr<const ir::CompiledProgram> kernels; // null: the host evaluator runs `host`
-    std::optional<ir::Program> host;
+    std::shared_ptr<const ir::CompiledProgram> kernels; // not grouped(): the host evaluator runs its program
+    std::map<int, std::unique_ptr<Form>> zeros; // by node: arguments given as null that the kernel opens
 };
 
 OwnStatements::OwnStatements() = default;
@@ -78,22 +83,28 @@ void OwnStatements::run(const Key& k, const MakeProgram& program, const std::vec
     std::unique_ptr<Run>& r = runs_[k];
     if (!r) {
         auto run = std::make_unique<Run>();
-        auto cp = ir::compile(program(), PetscObjectComm(reinterpret_cast<PetscObject>(y.space().dm())));
-        if (cp->grouped())
-            run->kernels = std::move(cp);
-        else
-            run->host.emplace(program());
+        run->kernels = ir::compile(program(), PetscObjectComm(reinterpret_cast<PetscObject>(y.space().dm())));
         r = std::move(run);
     }
-    if (r->kernels) {
+    if (r->kernels->grouped()) {
         // By node: the arguments, the operator.
         std::vector<Form*> own(x.size() + 1, nullptr);
         own.back() = &y;
-        r->kernels->run_group(0, x, own);
+        std::vector<const Form*> in = x;
+        for (const auto& [f, reach] : r->kernels->plan.groups.front().reads) {
+            const ir::Field& fd = r->kernels->program.field(f);
+            if (fd.role != ir::Role::Argument || in.at(static_cast<std::size_t>(fd.node))) continue;
+            auto& zero = r->zeros[fd.node];
+            if (!zero) zero = std::make_unique<Form>(fd.space->zeros());
+            in[static_cast<std::size_t>(fd.node)] = zero.get();
+        }
+        r->kernels->run_group(0, in, own);
         return;
     }
     std::vector<std::unique_ptr<Form>> zeros;
-    ir::evaluate(*r->host, filled(*r->host, x, zeros), {&y});
+    const ir::Program& p = r->kernels->program;
+    ir::evaluate(p, filled(p, x, zeros), {&y});
+    if (r->kernels->too_long) ir::count_launch_left_out();
 }
 
 void OwnStatements::run(const LinearOperator& op, bool transpose, const Form& x, Form& y)
@@ -115,7 +126,7 @@ void OwnStatements::run(const MakeNode& node, Part part, int s, Linearization ru
 bool OwnStatements::compiled(Part part, int s, Linearization rule) const
 {
     const auto it = runs_.find({part, s, rule});
-    return it != runs_.end() && it->second && it->second->kernels;
+    return it != runs_.end() && it->second && it->second->kernels->grouped();
 }
 
 Mat OwnStatements::assemble(const LinearOperator& op, MatType type)
@@ -130,19 +141,26 @@ Mat OwnStatements::assemble(const LinearOperator& op, MatType type)
     return matrix->assemble({&x}, type, false);
 }
 
+bool OwnStatements::has_matrix(const MakeNode& node, int s, Linearization rule, std::string& why)
+{
+    const auto [it, fresh] = matrices_.try_emplace({Part::Tangent, s, rule});
+    auto& matrix = it->second;
+    if (fresh) {
+        // The matrix of a node's statements, differentiated in argument s;
+        // the host evaluator where the fill kernel cannot be built.
+        const auto n = node();
+        matrix = ir::GeneratedJacobian::build(program_of(n, Part::Value, s, rule), s, why, true);
+        if (!matrix) matrix = ir::GeneratedJacobian::build(program_of(n, Part::Value, s, rule), s, why, false);
+    }
+    return matrix != nullptr;
+}
+
 Mat OwnStatements::assemble(const MakeNode& node, int s, Linearization rule, const std::vector<const Form*>& x,
                             MatType type)
 {
-    auto& matrix = matrices_[{Part::Tangent, s, rule}];
-    const auto n = matrix ? nullptr : node();
-    if (!matrix) {
-        std::string why;
-        // The matrix of a node's statements, differentiated in argument s;
-        // the host evaluator where the fill kernel cannot be built.
-        matrix = ir::GeneratedJacobian::build(program_of(n, Part::Value, s, rule), s, why, true);
-        if (!matrix) matrix = ir::GeneratedJacobian::build(program_of(n, Part::Value, s, rule), s, why, false);
-        if (!matrix) throw Error(n->name + ": its statements give no matrix: " + why);
-    }
+    std::string why;
+    if (!has_matrix(node, s, rule, why)) throw Error(node()->name + ": its statements give no matrix: " + why);
+    const auto& matrix = matrices_[{Part::Tangent, s, rule}];
     std::vector<const Form*> at = x;
     std::unique_ptr<Form> zero;
     for (std::size_t q = 0; q < at.size(); ++q)
@@ -155,7 +173,7 @@ Mat OwnStatements::assemble(const MakeNode& node, int s, Linearization rule, con
 
 namespace {
 
-class FixedArgument final : public LinearOperator {
+class FixedArgument final : public LinearOperator, public Lowerable {
 public:
     FixedArgument(BilinearPtr B, int s, const Form& fixed, std::string name, std::function<bool(const Form&)> writes)
         : B_(std::move(B)), s_(s), fixed_(&fixed), name_(std::move(name)), writes_(std::move(writes))
@@ -180,6 +198,16 @@ public:
     bool writes_boundary_data() const noexcept override { return B_->writes_data(); }
     bool has_data_transpose() const noexcept override { return true; }
     std::string name() const override { return name_; }
+    using LinearOperator::lower_transpose;
+    bool lower(ir::NodeBuilder& b) const override { return lower_fixed(*B_, s_, *fixed_, b); }
+    std::optional<Expr> lower(const Coefficients& c, const Expr& x) const override
+    {
+        return lower_fixed(B_, s_, *fixed_, c, x);
+    }
+    std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
+    {
+        return lower_fixed_transpose(B_, s_, *fixed_, c, y);
+    }
 
 protected:
     PetscObjectState cache_key() const override { return fixed_->state(); }
@@ -196,6 +224,36 @@ private:
 };
 
 } // namespace
+
+bool lower_fixed(const BilinearOperator& B, int s, const Form& fixed, ir::NodeBuilder& b)
+{
+    if (b.inputs() != 1) return false;
+    const int f = b.program().add_held_form(std::shared_ptr<const Form>(std::shared_ptr<const Form>(), &fixed),
+                                            "the fixed argument", false);
+    ir::NodeBuilder whole(b.program(), s == 0 ? std::vector<int>{f, b.input(0)} : std::vector<int>{b.input(0), f},
+                          b.output());
+    if (!B.lower(whole)) return false;
+    b.take(whole);
+    return true;
+}
+
+std::optional<Expr> lower_fixed(const BilinearPtr& B, int s, const Form& fixed, const Lowerable::Coefficients& c,
+                                const Expr& x)
+{
+    const Expr* f = coefficient_expr(c, &fixed);
+    if (!f) return std::nullopt;
+    return s == 0 ? (*B)(*f, x) : (*B)(x, *f);
+}
+
+std::optional<Expr> lower_fixed_transpose(const BilinearPtr& B, int s, const Form& fixed,
+                                          const Lowerable::Coefficients& c, const Expr& y)
+{
+    // The transposed bilinear operators give no data parts.
+    if (B->reads_data(1 - s) || B->writes_data()) return std::nullopt;
+    const Expr* f = coefficient_expr(c, &fixed);
+    if (!f) return std::nullopt;
+    return (*(s == 0 ? transpose_right(B) : transpose_left(B)))(*f, y);
+}
 
 OpPtr with_fixed_argument(BilinearPtr B, int s, const Form& fixed, std::string name,
                           std::function<bool(const Form&)> writes)

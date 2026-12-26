@@ -18,9 +18,9 @@ entry on 1, 2 and 4 MPI ranks, ``declib_tests_np<N>/<Suite>`` (labels
 ``build/tests/suites/``. ``tests/cmake/MpiGTestSuites.cmake`` lists the
 suites after every link of ``declib_tests`` (``--gtest_list_tests``) and
 writes the entries, so a new suite needs no CMake change. The longest
-suites are split into GoogleTest shards (``SHARDS Contract=8
-FrozenExtrusion=3`` in ``tests/CMakeLists.txt``): ``Contract`` becomes
-``declib_tests_np<N>/Contract/1of8`` to ``8of8``, each running every eighth
+suites are split into GoogleTest shards (``SHARDS Contract=32 ...`` in
+``tests/CMakeLists.txt``): ``Contract`` becomes
+``declib_tests_np<N>/Contract/1of32`` to ``32of32``, each running every 32nd
 test of the suite (``GTEST_TOTAL_SHARDS``, ``GTEST_SHARD_INDEX``). Shard a
 suite there when one of its entries runs for many minutes. ``ctest -L np4``
 runs one rank count, ``ctest -R '/HodgeStar$'`` one suite on every rank
@@ -29,6 +29,18 @@ fewer cores, and with OpenMPI add ``--bind-to none`` when running
 ``ctest -j``: by default every ``mpiexec`` binds its ranks to the first
 cores, so entries running side by side would share them.
 
+``no-host-loops`` (label ``lint``)
+   ``cmake/check_host_loops.cmake`` counts the lines of the library that
+   loop over the entries of a field by hand (``Kokkos::parallel_*``,
+   ``VecGetArray`` and its variants, ``VecGetKokkosView``) outside
+   ``src/ir/`` and compares them with ``cmake/host-loop-allowlist.txt``,
+   which gives each file's number, category and reason. Write an operator as
+   statements (:doc:`stencil-representation`) rather than add to the
+   ``kernel`` entries; a loop that goes away leaves the list too, since the
+   numbers must match exactly.
+``operators-have-contract-tests`` (label ``lint``)
+   ``cmake/check_operator_tests.cmake``: every public operator class has a
+   line in ``cmake/operator-tests.txt`` with its contract test.
 ``test_contract.cpp`` and ``operator_contract.hpp``
    The capability contract: ``check_linear_contract`` compares the action
    with the ``MATSHELL`` and the assembled matrix, the matrix-free transpose
@@ -38,7 +50,13 @@ cores, so entries running side by side would share them.
    pairing adjoint and its own transpose, and the data contract (an
    operator whose result changes with the natural data or exterior values
    of its argument, or that writes data, says so, and where it has a
-   transpose with the data parts the dot test includes them);
+   transpose with the data parts the dot test includes them), and that the
+   operator and its transpose run generated kernels: either ``apply()``
+   starts one (``ir::kernel_launches()``), or the operator has statements as
+   a node of a graph, whose values (host evaluator) agree with ``apply()``
+   with the data parts. ``reason_without_kernel()`` lists the exceptions
+   with a reason each: solves, forms on the boundary, lists of boundary
+   sites and the opt-in matrix-free mass matrix;
    ``check_nonlinear_contract`` adds
    the Jacobian and approximate Jacobian, ``apply_jacobian``,
    ``apply_jacobian_transpose``, ``check_adjoint``, the declared
@@ -55,7 +73,11 @@ cores, so entries running side by side would share them.
    active-branch and approximate Jacobians and the declared
    differentiability, and where it declares second derivatives their
    symmetry, their second-order adjoints and (with exact first derivatives)
-   a Taylor test of the first derivative. It runs
+   a Taylor test of the first derivative;
+   ``check_second_derivatives`` does the same for every pair of inputs of a
+   graph node (the TRiSK flux in potential vorticity, mass flux and velocity,
+   the mass-flux ratio). A test that asks for the node-by-node evaluation
+   says so (``ContractOptions::kernels``). The contract runs
    over every operator: d, stars, mass, Laplacians, codifferentials, the
    algebra, covariant d, Krylov inverses, the matrix-free Galerkin star,
    the sparse stars from dual forms (``sparse_from`` Dual: Galerkin and MGD,
@@ -557,7 +579,8 @@ cores, so entries running side by side would share them.
    in one and two passes, supplied faces, ratio references with an
    unbounded mixing ratio, mapped grids), the Lie derivative's Taylor test
    with offset references of degree 1 and 2 and a ratio reference, and the
-   limiters that read a reference keeping the Picard Jacobian.
+   limiters that read a reference: no exact Jacobian, and the derivative of
+   the active branch against central differences.
 ``test_centered_orders.cpp``
    Centered reconstructions of order 4 and 6
    (``ExtrusionOptions::centered_order``): the face weights
@@ -566,7 +589,7 @@ cores, so entries running side by side would share them.
    every degree (printed), at least second order with walls on every
    bounded layout (printed), names, stencil widths and the construction
    errors (other orders, other reconstructions, block stencils, narrow
-   halos). Their frozen operators are in ``Contract.InteriorProducts``.
+   halos). Their frozen operators are in ``Contract.InteriorProducts*``.
 ``test_adaptive_order.cpp``
    The adaptive-order family (WENO-AO(5,3), CWENO-Z) and WENO7 with every
    weight rule: they reproduce the polynomials of their candidates
@@ -994,10 +1017,10 @@ cores, so entries running side by side would share them.
    degree, periodic and with walls. TRiSK operators (R and W with both weights, Phi, the
    kinetic energy and the mass flux with the combinatorial, metric and
    blended schemes) on periodic, walled and mapped 2D grids with both
-   mappings, with no opaque step, and the density-weighted velocity
-   (lowered on the periodic grids, opaque with walls). The TRiSK PV flux
+   mappings, and the density-weighted velocity, with no opaque step. The
+   TRiSK PV flux
    (every scheme and edge reconstruction, operator and node, every wall
-   rule; only ``LoopMean`` stays opaque) and the mass flux ratio (every
+   rule) and the mass flux ratio (every
    depth reconstruction, operator and node, both parts) on periodic,
    channel and box grids with both mappings. Forms scaled by
    pairs, inner products, integrals, sums, maxima, minima, the numbers of a
@@ -1130,8 +1153,15 @@ cores, so entries running side by side would share them.
    layers and with walls): the compiled adjoint agrees with the
    node-by-node one, its partials stored first with three ghost layers
    (``explain()`` lists ``stores``) and buffered together on host backends
-   with six; ``IR.StoredPartialsMatchTheNodeByNodeAdjoint`` checks the
-   host evaluation of a stored step, and
+   with six; ``IR.LargeTransposesStayInTermsOfTheirPartials`` checks the form that very large ones take,
+   ``IR.StoredPartialsMatchTheNodeByNodeAdjoint`` checks the
+   host evaluation of a stored step,
+   ``IR.WideStencilsAtWallsFitTheGhostLayers`` the one-sided stencils that
+   are longer than the ghost layers (their adjoints store the partials in
+   two passes; 1D and 2D, velocity orders 2 and 4),
+   ``IR.TransposesAtWallsMatchTheNodeByNodeEvaluation`` the inflow cells of
+   the adjoint of :math:`i_X \alpha` beside a rank boundary (summed over the
+   ranks where the velocity samples reach across it), and
    ``Kernels.AdjointsOfUntakenBranchesStayFinite`` the compiled adjoint of the TRiSK PV
    flux with APVM edge values in a walled box, where the branch not taken
    divides by a zero velocity norm. Interior boxes at walls
@@ -1312,7 +1342,13 @@ cores, so entries running side by side would share them.
    transposes and natural data; an operator without statements throws.
    ``Kernels.ProductsRunTheirOwnStatements``: the same for the three cup
    products in 1D and 2D with walls, with the transposes in both arguments
-   and the matrices. The
+   and the matrices. ``Kernels.TriskOperatorsRunTheirOwnStatements``: R, W,
+   Phi, the kinetic energies, the mass fluxes, every edge scheme and wall
+   rule of the PV flux Q and the mass flux ratio (with the diagonal and the
+   Galerkin star in the velocity), periodic and with walls: the matrices of
+   the operators and of their partial applications against the action, the
+   transposes against the matrices, and the centered Q against a loop
+   written in the test from the entries of d and W. The
    examples run with the default.
 ``test_stencil_operator.cpp``
    ``StencilOperator``: d written as statements against
@@ -1329,7 +1365,8 @@ cores, so entries running side by side would share them.
    row on one column, rows on edges);
    the nonlinear contract (Taylor tests, second derivatives) of its graphs
    in each input; linearity, affinity, dependence and piecewise inputs read
-   off the statements, and the active-branch Jacobian of an upwind flux in
+   off the statements (a part without the unknown makes an operator affine,
+   not linear, in a graph too), and the active-branch Jacobian of an upwind flux in
    its velocity; the operator inside a composed graph with d, compiled
    against node by node (value, Jacobian, transpose); refusals. A
    ``PointFunction`` (the real root of a cubic by Newton's method) against
@@ -1434,7 +1471,7 @@ cores, so entries running side by side would share them.
    pointwise maps, of linear, multilinear, smooth and kinked graphs to orders
    1–3 (only paths from the leaves count) and of functionals; the qualities
    of interior products in each argument (upwind side, smooth switches, block
-   stencils, face bounds, domain-mean epsilon); the active-branch Jacobians
+   stencils with and without walls, face bounds, domain-mean epsilon); the active-branch Jacobians
    of sharp TENO, the MC limiter, MP5 and PPM in the form and of the upwind
    side in the velocity (velocity orders 2 and 4) against Taylor tests at
    smooth data, in 1D–3D, periodic and bounded, and as graph nodes
@@ -1471,17 +1508,19 @@ cores, so entries running side by side would share them.
    second derivatives of the interior product in every pair of arguments
    through the node (sign and smooth switches, velocity orders 2 and 4,
    against Taylor remainders of its first derivatives, their transposes, the
-   declared qualities, the refusal of pairs with the vector field for forms
-   with exterior values, the Hessian in the form with them, and a graph of
-   both arguments); with an epsilon scaled by the domain mean (the WENO3
+   declared qualities, the pairs with the form at forms with exterior values,
+   and a graph of both arguments); with an epsilon scaled by the domain mean (the WENO3
    and WENO5 presets, Jiang-Shu and Z weights of orders 3 and 5, the smooth
    TENO5 cutoff; 1D-3D, periodic and bounded, both mappings), the chain rule
    through it: the qualities, the first derivative in :math:`\omega` and the
    second derivatives of every pair with :math:`\omega` of each part against
    Taylor remainders and their transposes, and the interior product's exact
    Jacobian in the form and second derivatives in :math:`(X, \alpha)` and
-   :math:`(\alpha, \alpha)` (these checks fail with the epsilon held fixed),
-   and the forms of lower degree and the MP clip that keep it fixed; the same on block, directional and sector stencils
+   :math:`(\alpha, \alpha)` (these checks fail with the epsilon held fixed);
+   the same derivatives in :math:`\omega` where an output reads several such
+   epsilons (1-forms in 2D) and where the rule branches (the MP clip, and MP5
+   and PPM next to walls, whose fallback reads the epsilon),
+   and the block stencils next to walls that keep it fixed; the same on block, directional and sector stencils
    (WENO3 and WENO5 with Jiang-Shu weights on every stencil; on the
    multi-resolution blocks also the smooth and sharp TENO cutoffs and the
    Barth-Jespersen block limiter; not the Z weights, whose
@@ -1491,7 +1530,11 @@ cores, so entries running side by side would share them.
    active side; and
    ``frozen_apply`` of ``linearization()``, ``approximate_jacobian_left()``
    and a pairing adjoint lowered to the node (the same values, derivatives
-   in the coefficients, ``Approximate`` keeping them frozen); and with the
+   in the coefficients, ``Approximate`` keeping them frozen), and of the
+   derivative in the velocity of limited products of velocity order 4, whose
+   clips read the velocity (face bounds and mixing ratios in 2D: the values
+   of the operator and of its transpose, and their derivatives in the
+   coefficients against the interior product's second derivatives); and with the
    tanh and algebraic switches the derivative in the side of each node at
    velocities that change sign, at velocity orders 2, 4 and 6 (Taylor
    remainders, transposes, the second derivatives in every pair: the second
@@ -1615,7 +1658,7 @@ cores, so entries running side by side would share them.
    natural data summed over two paths; ``with_exterior_values`` with the
    data as a leaf; ``with_natural_values`` as an affine node; the
    ``TypeError`` (exact) and frozen data (approximate) when an interior
-   product on block stencils reads data that depend on a leaf; and ``constrained_residual``
+   product on block stencils next to walls reads data that depend on a leaf; and ``constrained_residual``
    against the residual of ``NonlinearSolver`` (zero at its solution, equal
    at constrained iterates, ``x - g`` off the constraint, adjoint in the
    essential data) with ``essential_data``. Every degree hosted on the dual
@@ -1638,11 +1681,11 @@ cores, so entries running side by side would share them.
    input and its data a leaf (value and both transposes, smooth switch),
    the SAT and strong inflow of the skew-symmetric Lie derivative and
    ``impose_inflow``, the Hessian of the interior product in the inflow
-   data (second-order Taylor), the Lie derivatives of the forms of lower
+   data (second-order Taylor), a reference state, a mixing ratio and a face
+   bound (the active branch), the Lie derivatives of the forms of lower
    degree on both complexes (:math:`i_X d` with the trace of the inflow
    data on the cut cells; upwind, WENO5), the bounds of 0-forms with their
-   inflow data, and the ``TypeError`` with a reference state, a mixing
-   ratio or a face bound on densities.
+   inflow data, and the ``TypeError`` of block stencils next to walls.
 ``test_multi.cpp``
    Multi-form spaces and block operators: components as zero-copy views of
    the monolithic vector (writes in both directions, cached norms and ghost
@@ -1766,7 +1809,8 @@ cores, so entries running side by side would share them.
    steps of WENO5-Z and limited advection in 1D and 2D (the Picard solution,
    fewer steps than Picard for WENO5-Z, a direct solve whose Jacobian
    changes its sparsity between steps taking the GMRES steps, the refusal of
-   WENO-JS with a domain-mean epsilon); and refills that change a matrix's
+   WENO-JS with the MP clip on blocks next to walls, whose domain-mean
+   epsilon is held fixed); and refills that change a matrix's
    sparsity (flipped upwind sides): products equal to fresh assemblies, for
    AIJ and Kokkos matrices, and repeated direct linear solves (redundant LU)
    that stay exact.
@@ -2403,17 +2447,19 @@ petsc4py, caches the installation, then builds DecLib++ with the bindings
 The test suites run with compiled evaluation, the library's default
 (``-DDECLIB_TEST_KERNELS=compiled``), so every graph the tests build goes
 through the generated kernels and is checked against the tests' references.
-Eight jobs share them, each on its own runner: each builds DecLib++ and runs
+Sixteen jobs share them, each on its own runner: each builds DecLib++ and runs
 the 1-, 2- and 4-rank entries of the same suites (``tools/ctest-part.py``,
 ``ctest -j 4``; the runners have four cores), and the 2- and 4-rank entries
 of a suite wait for its 1-rank entry (``DEPENDS``) and find the kernels it
-compiled in the build's kernel cache. The tests compile kernels with ``-O1``
-(``DECLIB_TEST_KERNEL_OPTIMIZATION``), a third of the time of the library's
-``-O3``, and run what has a source of more than 12 MB without a kernel
-(``DECLIB_TEST_KERNEL_SOURCE``, the PETSc option
-``-declib_kernels_max_source``): a few derivatives of limited reconstructions
-in 3D, each minutes of compiling. With the kernels of the last run
-restored the tests take about 100 minutes in all; with none, several times that. That
+compiled in the build's kernel cache. The tests compile kernels with ``-O0``
+(``DECLIB_TEST_KERNEL_OPTIMIZATION``): their grids are small, and it takes a
+third of the time of ``-O1`` and up to a tenth of the library's ``-O3``. The
+second derivatives of limited reconstructions in 3D have sources of up to 60 MB
+that compile for minutes each, hundreds of them: the tests run what has more
+than 16 MB (``DECLIB_TEST_KERNEL_SOURCE``, the PETSc option
+``-declib_kernels_max_source``) with the host evaluator, which reads the same
+statements. With the kernels of the last run
+restored the tests take about 100 minutes in all; with none, tens of hours. That
 happens in the first run after a change to what every kernel contains
 (``src/ir/emit.cpp``, the compiler).
 A test whose fixture another test requires also runs in that

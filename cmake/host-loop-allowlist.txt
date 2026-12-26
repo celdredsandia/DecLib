@@ -1,0 +1,70 @@
+# Library sources that may loop over the entries of a field by hand (Kokkos::parallel_*, VecGetArray
+# and its variants, VecGetKokkosView), how many of their lines may name these, and why. Operators
+# are written as statements and run generated kernels (docs/developer/stencil-representation.rst);
+# src/ir/ holds what runs them. The no-host-loops test (cmake/check_host_loops.cmake) enforces the
+# counts exactly, so a loop that goes away leaves this file too.
+#
+# Categories:
+#   storage   access to the values of a form, ghost exchange and folds, algebra of the entries outside
+#   setup     runs once when a geometry, an operator or a matrix is built
+#   io        checkpoints and conversions to other layouts
+#   data      moves boundary data between forms and boundary forms, or evaluates it at given functions
+#   solver    works on PETSc vectors of a solver
+#   function  runs a function of the user (C++ or Python) on every entry
+#   kernel    an operator kernel still written by hand; TODO.md says what it would take to replace it
+#
+# <path relative to the source tree> <lines> <category> <what the loops are>
+
+# --- Operator kernels -----------------------------------------------------------------------------
+src/stag/interior.cpp 42 kernel block, directional and sector stencils at walls and cut cells: a statement per class of a face times every cell of its block is too large to generate
+src/stag/interior.cpp 12 kernel fluxes and traces through the walls of dual-hosted forms, a closure on the entries outside
+src/stag/galerkin.cpp 3 kernel matrix-free Galerkin mass matrix, opt-in; the default star runs generated rows
+src/operators/hodge_star.cpp 3 kernel the operator around that matrix-free kernel
+src/stag/galerkin.cpp 4 kernel natural boundary data of the Galerkin star and its transpose
+src/stag/collocation.cpp 14 kernel collocation star as a product of assembled matrices with its boundary data, chosen where the generated chain is slower
+src/operators/skew.cpp 17 kernel boundary penalties, inflow data and energy rate of the skew-symmetric Lie derivative, over boundary entries only
+src/stag/trisk.cpp 4 kernel TRiSK boundary slots as lists of entries, over boundary entries only
+src/operators/trisk_closure.cpp 14 kernel TRiSK wall and open-boundary closures as lists of boundary sites
+src/operators/trisk_open.cpp 3 kernel TRiSK open-boundary data as lists of boundary sites
+src/operators/data_sites.cpp 4 kernel graph node of those lists of boundary sites, its derivative and its transpose
+
+# --- Functions of the user ------------------------------------------------------------------------
+include/declib/operators/pointwise.hpp 5 function value-wise functors given as C++ lambdas
+src/operators/pointwise.cpp 9 function value-wise expressions evaluated node by node (-declib_kernels pernode); compiled graphs generate them
+src/operators/material_star.cpp 2 function weights of a material given as a function of the fields
+src/detail/coloring.cpp 4 function matrices of operators that are only given by their action
+
+# --- Setup ----------------------------------------------------------------------------------------
+src/stag/interior.cpp 10 setup tables of measures and inverse Jacobians on curved grids
+src/stag/interior.cpp 6 setup smoothness scale of the WENO weights, a norm over the grid
+src/stag/galerkin.cpp 3 setup rows of the Galerkin matrices, and an eigenvalue estimate
+src/stag/collocation.cpp 1 setup cell sizes on the points
+src/stag/grid_mapped_geometry.cpp 2 setup measures and coordinates
+src/stag/rectilinear_geometry.cpp 2 setup measures and coordinates
+src/stag/measure_reader.hpp 1 setup reads measures for matrix rows
+src/stag/diamond_average.hpp 1 setup averages of a metric over the support of a pair of cells
+src/stag/metric_averaged.cpp 1 setup start vector of an eigenvalue estimate
+src/stag/reference_grid.hpp 4 setup integrals of functions given in coordinates (from_function) and interpolation
+src/stag/trisk.cpp 1 setup cell measures of the TRiSK weights
+src/operators/hodge_star.cpp 6 setup factors of the diagonal and SBP stars
+src/operators/linear_operator.cpp 1 setup matrix of a diagonal operator
+src/operators/composed_functional.cpp 1 setup matrix of a diagonal operator
+src/operators/pairing.cpp 1 setup signs of the topological pairing
+src/operators/collocation_chain.cpp 2 setup coefficients of the generated chain
+src/operators/derived.cpp 1 setup reads the constant signs of a pairing
+src/operators/trisk.cpp 3 setup scaling of the matrix of the Hollingsworth average
+src/operators/trisk_closure.cpp 1 setup matrix of the mass flux ratio
+
+# --- Storage, boundary data, input and output, solvers --------------------------------------------
+src/forms/form.cpp 2 storage values of a form
+src/forms/global_space.cpp 2 storage values of the scalars of a global space
+src/forms/multi_form.cpp 1 storage packs the parts of a multi-form
+src/stag/boundary.cpp 18 storage exchange, folds and algebra of the entries outside
+src/operators/interior_product.cpp 5 data quotient of exterior values, for the reference states
+src/stag/boundary_star.cpp 1 data natural_load: integrals over a face of data given as a function of the coordinates
+src/forms/boundary_space.cpp 16 data traces, extensions and boundary forms, stored without a grid of their own
+src/operators/essential.cpp 1 data rows of constrained entries
+src/io/checkpoint.cpp 4 io checkpoints
+src/io/stag_dmda.cpp 12 io conversion to and from DMDA layouts
+src/stag/tensor_solve.cpp 2 solver exact tensor-product solve of a mass matrix, line by line along the axes
+src/solvers/eigen_solver.cpp 1 solver copies eigenvectors into forms

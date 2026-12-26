@@ -175,13 +175,24 @@ TEST(GraphDerivatives, ApproximateRulesAndFrozenNodes)
     const auto V1 = M->space(1, Orientation::Straight);
     const auto V0 = M->space(0, Orientation::Straight);
     const Form Xf = test::random_form(XS);
-    const auto ip = InteriorProduct::create(XS, V1, ExtrusionScheme::weno(5));
     const Expr a = Expr::argument(V1, "a"), f = Expr::argument(V0, "f");
-    const Expr y = (*ip)(Expr::parameter(Xf), a) * f + pointwise::exp(f).frozen();
     const Expr w = Expr::argument(V0, "w");
-    EXPECT_THROW((void)tangent(y, {{a, a}}), TypeError);
-    EXPECT_THROW((void)adjoint(y, w, {a, f}), TypeError);
-    check_sweeps({y}, {a, f}, {false, true}, Linearization::Approximate, "weno and frozen");
+    // The clip of the monotonicity-preserving scheme has no exact derivative; the WENO weights have one.
+    ExtrusionScheme::Options clipped;
+    clipped.reconstruction = Reconstruction::WENO;
+    clipped.recon.monotonicity_preserving = true;
+    for (const auto& scheme : {ExtrusionScheme::weno(5), ExtrusionScheme::create(clipped)}) {
+        SCOPED_TRACE(scheme->name());
+        const auto ip = InteriorProduct::create(XS, V1, scheme);
+        const Expr y = (*ip)(Expr::parameter(Xf), a) * f + pointwise::exp(f).frozen();
+        if (scheme->options().recon.monotonicity_preserving) {
+            EXPECT_THROW((void)tangent(y, {{a, a}}), TypeError);
+            EXPECT_THROW((void)adjoint(y, w, {a, f}), TypeError);
+        } else {
+            check_sweeps({y}, {a, f}, {false, true}, Linearization::Exact, "exact weno and frozen");
+        }
+        check_sweeps({y}, {a, f}, {false, true}, Linearization::Approximate, "weno and frozen");
+    }
     // A Lie derivative with WENO: the frozen-weights (Picard) linearization.
     const auto L = LieDerivative::create(Xf, V1, ExtrusionScheme::weno(5));
     check_sweeps({(*L)(a)}, {a}, {false}, Linearization::Approximate, "weno Lie derivative");
@@ -359,7 +370,8 @@ TEST(GraphDerivatives, NaryOperatorsAreNodes)
     EXPECT_EQ(G->structure(), Structure::Nonlinear);
     const Form x = positive_form(V0);
     EXPECT_LT(rel_diff((*G)(x), x * x * pointwise::exp(x)), 1e-13);
-    test::check_nonlinear_contract(*G->as_nonlinear(), x, "triple");
+    // The node is C++ code without statements.
+    test::check_nonlinear_contract(*G->as_nonlinear(), x, "triple", {.kernels = false});
     const auto r = G->check_jacobian(x, test::random_form(V0));
     EXPECT_GT(r[2] / r[3], 3.5);
     check_sweeps({(*T3)({f, g, pointwise::exp(f)})}, {f, g}, {true, false}, Linearization::Exact, "triple");

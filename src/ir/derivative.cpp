@@ -1,11 +1,17 @@
 #include "ir/derivative.hpp"
 
+#include <petscdmstag.h>
 #include <algorithm>
+#include <bit>
+#include <functional>
+#include <limits>
 #include <map>
 #include <set>
+#include <unordered_map>
 #include <vector>
 
 #include "declib/core/error.hpp"
+#include "detail/petsc.hpp"
 #include "ir/group.hpp"
 
 namespace declib::ir {
@@ -64,11 +70,13 @@ Ref function_derivative(Program& p, PointwiseFunction f, Ref a, Ref e)
 
 } // namespace
 
-Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot, const std::function<Ref(int)>& scalar_dot)
+Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot, const std::function<Ref(int)>& scalar_dot,
+            const std::function<bool(Ref)>& depends)
 {
     const Terms t{p};
-    std::map<Ref, Ref> memo;
+    std::unordered_map<Ref, Ref> memo;
     std::function<Ref(Ref)> walk = [&](Ref x) -> Ref {
+        if (depends && !depends(x)) return -1;
         if (auto it = memo.find(x); it != memo.end()) return it->second;
         const Node n = p.node(x); // a copy: building nodes may grow the node list
         Ref d = -1;
@@ -219,6 +227,54 @@ Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot, con
     return walk(r);
 }
 
+ReadSets::ReadSets(const Program& p, Ref r, const std::function<bool(const Access&)>& wanted) : root_(r)
+{
+    // The nodes, children before parents, and the reads among them.
+    std::vector<Ref> order;
+    RefSet seen;
+    std::set<Access> reads;
+    const auto access = [&](const Node& n) -> const Access& { return p.accesses()[static_cast<std::size_t>(n.index)]; };
+    std::function<void(Ref)> walk = [&](Ref x) {
+        if (!seen.insert(x)) return;
+        const Node& n = p.node(x);
+        if (n.op == Op::Read && wanted(access(n))) reads.insert(access(n));
+        for (Ref c : operands(n))
+            if (c >= 0) walk(c);
+        order.push_back(x);
+    };
+    walk(r);
+    reads_.assign(reads.begin(), reads.end());
+    const std::size_t words = (reads_.size() + 63) / 64;
+    for (Ref x : order) {
+        std::vector<std::uint64_t> set;
+        const Node& n = p.node(x);
+        if (n.op == Op::Read && wanted(access(n))) {
+            const auto q = static_cast<std::size_t>(std::lower_bound(reads_.begin(), reads_.end(), access(n)) -
+                                                    reads_.begin());
+            set.resize(words);
+            set[q / 64] |= std::uint64_t(1) << (q % 64);
+        }
+        for (Ref c : operands(n)) {
+            const auto it = c >= 0 ? sets_.find(c) : sets_.end();
+            if (it == sets_.end()) continue;
+            set.resize(words);
+            for (std::size_t w = 0; w < words; ++w) set[w] |= it->second[w];
+        }
+        if (!set.empty()) sets_.emplace(x, std::move(set));
+    }
+}
+
+Ref ReadSets::partial(Program& p, std::size_t q) const
+{
+    const Access& a = reads_[q];
+    return tangent(
+        p, root_, [&](const Access& b) { return same(a, b) ? p.constant(1) : -1; }, {},
+        [&](Ref x) {
+            const auto it = sets_.find(x);
+            return it != sets_.end() && ((it->second[q / 64] >> (q % 64)) & 1u);
+        });
+}
+
 std::map<Access, Ref> gradient(Program& p, Ref r, Ref seed, const std::function<bool(const Access&)>& wanted)
 {
     // The operands an adjoint flows to (a select's condition and a table get none; a dot's go to its pack's values).
@@ -246,7 +302,7 @@ std::map<Access, Ref> gradient(Program& p, Ref r, Ref seed, const std::function<
         return c;
     };
     // The nodes on a path to a wanted read, children before parents.
-    std::map<Ref, bool> active;
+    std::unordered_map<Ref, bool> active;
     std::vector<Ref> order;
     std::function<bool(Ref)> visit = [&](Ref x) -> bool {
         if (auto it = active.find(x); it != active.end()) return it->second;
@@ -262,7 +318,7 @@ std::map<Access, Ref> gradient(Program& p, Ref r, Ref seed, const std::function<
     std::map<Access, Ref> out;
     if (!visit(r)) return out;
     const Terms t{p};
-    std::map<Ref, Ref> adj{{r, seed}};
+    std::unordered_map<Ref, Ref> adj{{r, seed}};
     // The adjoint of a select's branch is zero where the other branch is
     // taken. Products with it keep that zero as a branch, select(c, x, 0) * f
     // = select(c, x * f, 0), so that a factor that is not finite where the
@@ -271,7 +327,7 @@ std::map<Access, Ref> gradient(Program& p, Ref r, Ref seed, const std::function<
     const auto zero = [&](Ref x) { return p.node(x).op == Op::Constant && p.node(x).value == Scalar(0); };
     // Whether x is zero where some select's branch is not taken: such a
     // select, or a sum of them.
-    std::map<Ref, bool> masked_memo;
+    std::unordered_map<Ref, bool> masked_memo;
     std::function<bool(Ref)> masked = [&](Ref x) -> bool {
         if (auto it = masked_memo.find(x); it != masked_memo.end()) return it->second;
         const Node n = p.node(x);
@@ -444,11 +500,12 @@ namespace {
 
 // Expression r with every read replaced by read(access moved by o) and every guard and table access moved by o.
 Ref rebuild(Program& p, Ref r, const Offset& o, const std::function<Ref(const Access&)>& read,
-            const std::function<Ref(Ref)>& scalar = nullptr)
+            const std::function<Ref(Ref)>& scalar = nullptr, RefMemo* kept = nullptr)
 {
-    std::map<Ref, Ref> memo;
+    RefMemo own;
+    RefMemo& memo = kept ? *kept : own;
     std::function<Ref(Ref)> walk = [&](Ref x) -> Ref {
-        if (auto it = memo.find(x); it != memo.end()) return it->second;
+        if (const Ref y = memo.find(x); y >= 0) return y;
         const Node n = p.node(x);
         auto plus = [&](const Offset& a) {
             Offset s;
@@ -508,7 +565,7 @@ Ref rebuild(Program& p, Ref r, const Offset& o, const std::function<Ref(const Ac
             break;
         }
         }
-        memo[x] = y;
+        memo.set(x, y);
         return y;
     };
     return walk(r);
@@ -516,27 +573,38 @@ Ref rebuild(Program& p, Ref r, const Offset& o, const std::function<Ref(const Ac
 
 } // namespace
 
-Ref shifted(Program& p, Ref r, const Offset& o)
+Ref shifted(Program& p, Ref r, const Offset& o, ShiftMemo* memo)
 {
     if (o == Offset{0, 0, 0}) return r;
-    return rebuild(p, r, o, [&](const Access& a) { return p.read_like(a, a.field); });
+    return rebuild(
+        p, r, o, [&](const Access& a) { return p.read_like(a, a.field); }, nullptr, memo ? &(*memo)[o] : nullptr);
 }
 
-Ref renamed(Program& p, Ref r, int from, int to)
+Ref renamed(Program& p, Ref r, int from, int to, RefMemo* memo)
 {
-    return rebuild(p, r, Offset{0, 0, 0},
-                   [&](const Access& a) { return p.read_like(a, a.field == from ? to : a.field); });
+    const auto flags = p.exterior_flags();
+    return rebuild(
+        p, r, Offset{0, 0, 0}, [&](const Access& a) { return p.read_like(a, a.field == from ? to : a.field); },
+        [&](Ref x) {
+            for (const auto& [i, f] : flags)
+                if (f == from && i == p.node(x).index) return p.exterior_flag(to);
+            return x;
+        },
+        memo);
 }
 
-Ref substituted(Program& p, Ref r, const std::function<Ref(const Access&)>& read)
+Ref substituted(Program& p, Ref r, const std::function<Ref(const Access&)>& read, RefMemo* memo)
 {
-    return rebuild(p, r, Offset{0, 0, 0}, [&](const Access& a) {
-        const Ref y = read(a);
-        return y >= 0 ? y : p.read_like(a, a.field);
-    });
+    return rebuild(
+        p, r, Offset{0, 0, 0},
+        [&](const Access& a) {
+            const Ref y = read(a);
+            return y >= 0 ? y : p.read_like(a, a.field);
+        },
+        nullptr, memo);
 }
 
-Ref without_exterior(Program& p, Ref r)
+Ref without_exterior(Program& p, Ref r, RefMemo* memo)
 {
     // The exterior flags (Program::exterior_flag()) read 0 there too.
     const auto flags = p.exterior_flags();
@@ -546,7 +614,8 @@ Ref without_exterior(Program& p, Ref r)
             for (const auto& [i, f] : flags)
                 if (i == p.node(x).index) return p.constant(0);
             return x;
-        });
+        },
+        memo);
 }
 
 bool always_inside(int dim, unsigned stratum, unsigned reader, const Offset& o)
@@ -581,6 +650,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                               const std::function<Ref(const Statement&, const Offset&)>& cot, int guard_field,
                               GatherLocals* locals = nullptr, bool* folded = nullptr)
 {
+    bool fold = folded && *folded;
     if (folded) *folded = false;
     // The terms again, as reads of temporaries (GatherLocals): the value at q, where the covector at q - m reads it.
     struct LocalTerm {
@@ -591,8 +661,12 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         std::pair<unsigned, int> into; // the covector's stratum and component
         Offset m;
     };
-    std::vector<LocalTerm> local_terms;
+    std::vector<LocalTerm> local_terms, exterior_terms; // of the exterior reads: only where the temporaries are stored
     bool use_locals = locals && guard_field >= 0;
+    // Whether the values are written out (GatherLocals::max_expanded). Otherwise `raw` below is the partial alone,
+    // not moved, for terms beside the point: it tells along which axes the term reads besides those of m.
+    const bool expand = !use_locals || !too_large_to_expand(p, forward, wrt, locals->max_expanded);
+    if (locals) locals->expanded = expand;
     std::map<std::pair<unsigned, int>, Ref> sum, sum_out, sum_ext, sum_extbd;
     // The exterior reads of wrt in statements in the domain, by the covector's stratum and component.
     struct OwnedExterior {
@@ -600,6 +674,9 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         int gf;
         unsigned stratum;
         Offset m;
+        int local;       // its number in exterior_terms, or -1
+        unsigned region; // the guard of the forward point: in the domain, or outside it (guard_outside)
+        bool written;    // of a forward statement that writes exterior values at the boundary
     };
     std::map<std::pair<unsigned, int>, std::vector<OwnedExterior>> owned_ext;
     // The terms of the data part (the cells outside the domain), summed below.
@@ -610,45 +687,52 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         unsigned stratum;
         Offset m;
         bool beyond; // of a forward statement outside the domain
+        int local;   // its number in local_terms, or -1
     };
     std::vector<OutsideTerm> outside_terms;
+    ShiftMemo shifts;
     for (const auto& st : forward) {
         const int gf = guard_field >= 0 ? guard_field : st.field;
         const bool ext_st = st.region.kind == Region::Kind::Exterior;
         const bool out_st = st.region.kind == Region::Kind::Outside;
+        // Exterior values written at the boundary from the owned points beside it (this function's own output,
+        // differentiated again).
+        const bool bd_st = st.region.kind == Region::Kind::ExteriorBoundary;
         if (st.region.kind != Region::Kind::Owned) use_locals = false;
         // The reads of wrt in the statement, in a fixed order.
-        std::set<Access> reads;
-        std::set<Ref> seen;
+        const ReadSets sets(p, st.value, [&](const Access& b) { return b.field == wrt; });
+        const std::vector<Access>& reads = sets.reads();
+        RefSet seen;
         std::function<void(Ref)> walk = [&](Ref x) {
-            if (!seen.insert(x).second) return;
+            if (!seen.insert(x)) return;
             const Node& n = p.node(x);
-            if (n.op == Op::Guard && (p.guards()[static_cast<std::size_t>(n.index)].axes & guard_ghosted))
+            if (n.op == Op::Guard && !ext_st && (p.guards()[static_cast<std::size_t>(n.index)].axes & guard_ghosted))
                 throw Error("ir: a statement whose reads are cut off at the ghosted box has no gather-form adjoint");
-            if (n.op == Op::Read) {
-                const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
-                if (a.field == wrt) reads.insert(a);
-            }
             for (Ref c : operands(n))
                 if (c >= 0) walk(c);
         };
         walk(st.value);
-        int which = 0;
+        int which = 0, which_exterior = 0;
         // The temporaries: the partials times the cotangent at the point, by one reverse sweep.
         std::map<Access, Ref> grads;
         if (use_locals && st.region.kind == Region::Kind::Owned && !reads.empty())
             grads = gradient(p, st.value, cot(st, Offset{0, 0, 0}),
-                             [&](const Access& b) { return b.field == wrt && !b.exterior; });
-        for (const Access& a : reads) {
-            const Ref d = tangent(p, st.value, [&](const Access& b) { return same(a, b) ? p.constant(1) : -1; });
+                             [&](const Access& b) { return b.field == wrt; });
+        for (std::size_t read = 0; read < reads.size(); ++read) {
+            const Access& a = reads[read];
+            const Ref d = sets.partial(p, read);
             if (d < 0) continue;
             const Offset m{-a.offset[0], -a.offset[1], -a.offset[2]};
-            const Ref raw = p.multiply(shifted(p, d, m), cot(st, m));
-            // Exterior values go to statements of their own, which keep their expanded values.
+            const Ref raw = expand || m == Offset{0, 0, 0} ? p.multiply(shifted(p, d, m, &shifts), cot(st, m)) : d;
+            // Exterior values go to statements of their own, which keep their expanded values unless the
+            // temporaries are stored.
+            int local = -1;
             if (use_locals && !a.exterior)
-                if (const auto g = grads.find(a); g != grads.end())
+                if (const auto g = grads.find(a); g != grads.end()) {
+                    local = static_cast<int>(local_terms.size());
                     local_terms.push_back(LocalTerm{st.stratum, st.component, which++, g->second,
                                                     {a.stratum, a.component}, m});
+                }
             if (out_st) {
                 // The cells outside the domain that the forward statement writes: read by the covector's own
                 // cells beside the walls, and by its data part.
@@ -660,48 +744,94 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                     acc = acc < 0 ? term : p.add(acc, term);
                 }
                 if (outside)
-                    outside_terms.push_back(OutsideTerm{{a.stratum, a.component}, raw, gf, st.stratum, m, true});
+                    outside_terms.push_back(OutsideTerm{{a.stratum, a.component}, raw, gf, st.stratum, m, true, -1});
+                continue;
+            }
+            if (bd_st) {
+                // The covector there is read as exterior values, which are zero at the cells the forward statement
+                // does not write.
+                if (a.exterior) {
+                    for (const unsigned region : {7u, guard_outside})
+                        owned_ext[{a.stratum, a.component}].push_back(
+                            OwnedExterior{raw, gf, st.stratum, m, -1, region, true});
+                } else {
+                    Ref& acc = sum.try_emplace({a.stratum, a.component}, -1).first->second;
+                    acc = acc < 0 ? raw : p.add(acc, raw);
+                }
                 continue;
             }
             if (a.exterior && !ext_st) {
                 // Decided below: pointwise, or at the boundary.
-                owned_ext[{a.stratum, a.component}].push_back(OwnedExterior{raw, gf, st.stratum, m});
+                int at = -1;
+                if (use_locals)
+                    if (const auto g = grads.find(a); g != grads.end()) {
+                        at = static_cast<int>(exterior_terms.size());
+                        exterior_terms.push_back(LocalTerm{st.stratum, st.component, which_exterior++, g->second,
+                                                           {a.stratum, a.component}, m});
+                    }
+                owned_ext[{a.stratum, a.component}].push_back(OwnedExterior{raw, gf, st.stratum, m, at, 7u, false});
                 continue;
             }
             if (a.exterior || ext_st) {
-                if (m != Offset{0, 0, 0})
-                    throw Error("ir::adjoint_statements: a read of exterior values at an offset (adjoint_fits())");
+                // Beside the point: the forward statement is cut off at the ghosted box, and so is its covector, whose
+                // copies are equal on every rank.
+                const Ref cut = m == Offset{0, 0, 0} ? raw : p.guard(raw, gf, st.stratum, m, guard_ghosted);
                 // The exterior values of the covector: every cell of the ghosted box, where the forward
                 // statement writes (an exterior statement writes all of them).
                 if (a.exterior) {
-                    const Ref term = ext_st ? raw : p.guard(raw, gf, st.stratum, m);
+                    const Ref term = ext_st ? cut : p.guard(raw, gf, st.stratum, m);
                     Ref& ae = sum_ext.try_emplace({a.stratum, a.component}, -1).first->second;
                     ae = ae < 0 ? term : p.add(ae, term);
                     continue;
                 }
             }
-            Ref term = raw;
+            if (!expand) {
+                // (Without a temporary the reverse sweep found the partial to be zero.)
+                if (outside && local >= 0)
+                    outside_terms.push_back(OutsideTerm{{a.stratum, a.component}, raw, gf, st.stratum, m, false, local});
+                continue;
+            }
+            Ref term = ext_st && m != Offset{0, 0, 0} ? p.guard(raw, gf, st.stratum, m, guard_ghosted) : raw;
             if (!ext_st && !always_inside(p.dimension(), st.stratum, a.stratum, m))
                 term = p.guard(raw, gf, st.stratum, m);
             Ref& acc = sum.try_emplace({a.stratum, a.component}, -1).first->second;
             acc = acc < 0 ? term : p.add(acc, term);
-            if (outside && !ext_st) outside_terms.push_back(OutsideTerm{{a.stratum, a.component}, raw, gf, st.stratum, m, false});
+            if (outside && !ext_st) outside_terms.push_back(OutsideTerm{{a.stratum, a.component}, raw, gf, st.stratum, m, false, local});
         }
     }
     // The data part. Outside the domain no point p + m is known to be written, so every term is guarded. A
     // cell outside the domain anywhere in the ghosted box reads the forward points p + m: within the ghost
     // layers when m runs along one axis only (beyond a wall along that axis p + m is in the domain only if the
-    // other coordinates of p are), not in general when it runs along two (the wall columns of a tensor-product
-    // basis): then the terms are gathered over the forward points this rank owns and the copies of each cell
-    // are summed over the ranks afterwards (DataWrite::fold, stag::detail::fold_outside()). So are the terms of
-    // forward points outside the domain, unless they are the cell itself.
-    bool fold = false;
+    // other coordinates of p are) and so do the partials (velocity samples across that axis reach further), not
+    // in general when it runs along two (the wall columns of a tensor-product basis) or along one while the cell
+    // is beyond a wall along another whose plane holds the forward point (index N, a face there): then the terms are
+    // gathered over the forward points this rank owns and the copies of each cell are summed over the ranks
+    // afterwards (DataWrite::fold, stag::detail::fold_outside()). So are the terms of forward points outside the
+    // domain, unless they are the cell itself.
+    std::unordered_map<Ref, unsigned> axes_read; // the axes along which an expression reads beside the point
+    const std::function<unsigned(Ref)> reads_along = [&](Ref x) -> unsigned {
+        if (const auto it = axes_read.find(x); it != axes_read.end()) return it->second;
+        const Node& n = p.node(x);
+        unsigned axes = 0;
+        if (n.op == Op::Read)
+            for (std::size_t ax = 0; ax < 3; ++ax)
+                axes |= p.accesses()[static_cast<std::size_t>(n.index)].offset[ax] != 0 ? 1u << ax : 0u;
+        for (Ref c : operands(n))
+            if (c >= 0) axes |= reads_along(c);
+        axes_read.emplace(x, axes);
+        return axes;
+    };
     for (const auto& t : outside_terms) {
-        int along = 0;
-        for (int ax = 0; ax < 3; ++ax) along += t.m[static_cast<std::size_t>(ax)] != 0 ? 1 : 0;
-        fold = fold || along > (t.beyond ? 0 : 1);
+        if (fold) break;
+        unsigned along = 0;
+        for (std::size_t ax = 0; ax < 3; ++ax) along |= t.m[ax] != 0 ? 1u << ax : 0u;
+        // Beyond a high wall along an axis where the cell is an interval and the forward point a vertex.
+        const unsigned plane = t.key.first & ~t.stratum & ~along;
+        fold = std::popcount(along) > (t.beyond ? 0 : 1) || (along != 0 && plane != 0) ||
+               (reads_along(t.raw) & ~along) != 0;
     }
     for (const auto& t : outside_terms) {
+        if (!expand) break;
         const unsigned owned = fold ? guard_owned : 0u;
         const bool itself = t.beyond && !fold && t.stratum == t.key.first;
         const Ref g = itself ? t.raw : p.guard(t.raw, t.gf, t.stratum, t.m, (t.beyond ? guard_outside : 7u) | owned);
@@ -715,10 +845,10 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
     // rank owns, the copies summed afterwards.
     // Whether r reads only at the point (reads, guards and tables at offset 0).
     auto pointwise = [&](Ref r) {
-        std::set<Ref> seen;
+        RefSet seen;
         bool ok = true;
         std::function<void(Ref)> walk = [&](Ref x) {
-            if (!ok || !seen.insert(x).second) return;
+            if (!ok || !seen.insert(x)) return;
             const Node& n = p.node(x);
             if (n.op == Op::Read && p.accesses()[static_cast<std::size_t>(n.index)].offset != Offset{0, 0, 0}) ok = false;
             if (n.op == Op::Guard && p.guards()[static_cast<std::size_t>(n.index)].offset != Offset{0, 0, 0}) ok = false;
@@ -729,11 +859,19 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         walk(r);
         return ok;
     };
+    std::map<std::pair<unsigned, int>, std::vector<int>> extbd_locals; // the terms of sum_extbd in exterior_terms
     for (const auto& [key, terms] : owned_ext) {
-        bool beside = false;
-        for (const auto& t : terms) beside = beside || t.m != Offset{0, 0, 0} || !pointwise(t.raw);
+        bool beside = false, stored = true;
         for (const auto& t : terms) {
-            const Ref term = beside ? p.guard(t.raw, t.gf, t.stratum, t.m, 7u | guard_owned)
+            beside = beside || t.written || t.m != Offset{0, 0, 0} || !pointwise(t.raw);
+            stored = stored && t.local >= 0;
+        }
+        if (beside && (stored || !expand))
+            for (const auto& t : terms)
+                if (t.local >= 0) extbd_locals[key].push_back(t.local);
+        for (const auto& t : terms) {
+            if (beside && !expand) break; // from the temporaries, below
+            const Ref term = beside ? p.guard(t.raw, t.gf, t.stratum, t.m, t.region | guard_owned)
                                     : p.guard(t.raw, t.gf, t.stratum, t.m);
             Ref& ae = (beside ? sum_extbd : sum_ext).try_emplace(key, -1).first->second;
             ae = ae < 0 ? term : p.add(ae, term);
@@ -743,8 +881,8 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
     const Field f = p.field(wrt); // a copy: adding the temporaries may grow the field list
     bool offsets = false;
     for (const auto& t : local_terms) offsets = offsets || t.m != Offset{0, 0, 0};
-    std::map<std::pair<unsigned, int>, Ref> local_sum;
-    if (use_locals && offsets) {
+    std::map<std::pair<unsigned, int>, Ref> local_sum, local_out, local_ext;
+    if (use_locals && (offsets || !expand)) {
         int count = 0;
         for (const auto& t : local_terms) count = std::max(count, t.which + 1);
         const SpacePtr space = p.field(guard_field).space;
@@ -766,6 +904,49 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
             Ref& acc = local_sum.try_emplace(t.into, -1).first->second;
             acc = acc < 0 ? r : p.add(acc, r);
         }
+        // The data part, gathered from the same temporaries, guarded as its expanded terms are.
+        std::set<std::pair<unsigned, int>> expanded;
+        for (const auto& t : outside_terms) {
+            if (t.local < 0) {
+                expanded.insert(t.key);
+                continue;
+            }
+            const LocalTerm& l = local_terms[static_cast<std::size_t>(t.local)];
+            const Ref r = p.guard(p.read(locals->fields[static_cast<std::size_t>(l.which)], l.stratum, l.component, l.m),
+                                  guard_field, l.stratum, l.m, 7u | (fold ? guard_owned : 0u));
+            Ref& acc = local_out.try_emplace(t.key, -1).first->second;
+            acc = acc < 0 ? r : p.add(acc, r);
+        }
+        for (const auto& k : expanded) local_out.erase(k);
+        // The exterior values, gathered from temporaries of their own and guarded as their expanded terms are.
+        if (!extbd_locals.empty()) {
+            int more = 0;
+            for (const auto& t : exterior_terms) more = std::max(more, t.which + 1);
+            std::vector<int> ext_fields;
+            for (int j = 0; j < more; ++j)
+                ext_fields.push_back(p.add_temporary(space,
+                                                     "partials in exterior read " + std::to_string(j) + " of " + wname +
+                                                         " times the cotangent " + cname,
+                                                     group));
+            std::set<int> used;
+            for (const auto& [key, terms] : extbd_locals)
+                for (int k : terms) {
+                    const LocalTerm& t = exterior_terms[static_cast<std::size_t>(k)];
+                    const int tf = ext_fields[static_cast<std::size_t>(t.which)];
+                    used.insert(tf);
+                    locals->stored_locals.push_back(Statement{tf, t.stratum, t.component, Region{}, t.value});
+                    const Ref r = p.guard(p.read(tf, t.stratum, t.component, t.m), guard_field, t.stratum, t.m,
+                                          7u | guard_owned);
+                    Ref& acc = local_ext.try_emplace(key, -1).first->second;
+                    acc = acc < 0 ? r : p.add(acc, r);
+                }
+            locals->stored_fields.assign(used.begin(), used.end());
+        }
+    }
+    if (!expand) {
+        sum = local_sum;
+        sum_out = local_out;
+        sum_extbd = local_ext;
     }
     for (unsigned axes = 0; axes < 8; ++axes)
         if ((f.strata >> axes) & 1u)
@@ -783,6 +964,10 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         if (sum_ext.count(key))
             throw Error("ir::adjoint_statements: exterior values read both at the point and beside it (adjoint_fits())");
         s.push_back(Statement{out, key.first, key.second, Region{Region::Kind::ExteriorBoundary}, v});
+        if (const auto lt = local_ext.find(key); lt != local_ext.end()) {
+            locals->stored_values.resize(s.size(), Ref(-1));
+            locals->stored_values.back() = lt->second;
+        }
     }
     if (outside)
         for (unsigned axes = 0; axes < 8; ++axes)
@@ -791,48 +976,114 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                     auto it = sum_out.find({axes, c});
                     s.push_back(Statement{out, axes, c, Region{Region::Kind::Outside},
                                           it == sum_out.end() ? p.constant(0) : it->second});
+                    if (locals && !locals->fields.empty()) {
+                        locals->stored_values.resize(s.size(), Ref(-1));
+                        if (auto lt = local_out.find({axes, c}); lt != local_out.end())
+                            locals->stored_values.back() = lt->second;
+                    }
                 }
-    // The covector's data part and exterior values keep their expanded values.
-    if (locals && !locals->fields.empty()) locals->values.resize(s.size(), Ref(-1));
+    // The covector's exterior values keep their expanded values, and its data part unless the temporaries are
+    // stored.
+    if (locals && !locals->fields.empty()) {
+        locals->values.resize(s.size(), Ref(-1));
+        locals->stored_values.resize(s.size(), Ref(-1));
+    }
     return s;
+}
+
+bool writes_exterior(const Statement& st)
+{
+    return st.region.kind == Region::Kind::Exterior || st.region.kind == Region::Kind::ExteriorBoundary;
 }
 
 } // namespace
 
+bool too_large_to_expand(Program& p, const std::vector<Statement>& forward, int wrt, std::size_t most)
+{
+    if (most == std::numeric_limits<std::size_t>::max()) return false;
+    // The partials that go to one offset share their operations, those at different offsets none.
+    std::map<Offset, std::vector<Statement>> at;
+    for (const auto& st : forward) {
+        if (st.region.kind != Region::Kind::Owned) return false;
+        const ReadSets sets(p, st.value, [&](const Access& b) { return b.field == wrt; });
+        for (std::size_t q = 0; q < sets.reads().size(); ++q) {
+            if (const Ref d = sets.partial(p, q); d >= 0) at[sets.reads()[q].offset].push_back(Statement{st.field, st.stratum, st.component, Region{}, d});
+        }
+    }
+    std::size_t n = 0;
+    for (const auto& [m, partials] : at) n += size(p, partials);
+    return n > most && at.size() > 1;
+}
+
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out,
                                           bool outside, GatherLocals* locals, bool* folded)
 {
-    if (locals) *locals = GatherLocals{};
+    if (locals) *locals = GatherLocals{.max_expanded = locals->max_expanded};
     return gather(
         p, forward, wrt, out, outside,
         [&](const Statement& st, const Offset& m) {
-            return st.region.kind == Region::Kind::Exterior ? p.read_exterior(cot, st.stratum, st.component, m)
-                                                            : p.read(cot, st.stratum, st.component, m);
+            return writes_exterior(st) ? p.read_exterior(cot, st.stratum, st.component, m)
+                                       : p.read(cot, st.stratum, st.component, m);
         },
         cot, locals, folded);
+}
+
+void relay_wide_reads(Program& p, std::vector<int>& fields, std::vector<Statement>& locals,
+                      std::vector<Statement>& gathered)
+{
+    const std::set<int> stored(fields.begin(), fields.end());
+    std::map<int, std::vector<std::pair<unsigned, int>>> of; // the strata and components of each temporary
+    for (const auto& t : locals) of[t.field].emplace_back(t.stratum, t.component);
+    std::map<std::pair<int, Offset>, int> relay; // by temporary and shift
+    int group = -1;
+    for (auto& st : gathered)
+        st.value = substituted(p, st.value, [&](const Access& a) -> Ref {
+            if (!stored.count(a.field)) return -1;
+            const int w = stencil_width(p.field(a.field));
+            Offset beyond{0, 0, 0}, rest = a.offset;
+            for (std::size_t ax = 0; ax < 3; ++ax) {
+                rest[ax] = std::clamp(a.offset[ax], -w, w);
+                beyond[ax] = a.offset[ax] - rest[ax];
+            }
+            if (beyond == Offset{0, 0, 0}) return -1;
+            const auto [it, fresh] = relay.try_emplace({a.field, beyond}, -1);
+            if (fresh) {
+                if (group < 0) group = p.new_local_group();
+                const SpacePtr space = p.field(a.field).space;
+                const std::string what = p.field(a.field).what + ", " + std::to_string(relay.size()) + ". shift";
+                it->second = p.add_temporary(space, what, group);
+                fields.push_back(it->second);
+                for (const auto& [stratum, component] : of[a.field])
+                    locals.push_back(Statement{it->second, stratum, component, Region{},
+                                               p.guard(p.read(a.field, stratum, component, beyond), a.field, stratum,
+                                                       beyond)});
+            }
+            return p.read(it->second, a.stratum, a.component, rest);
+        });
 }
 
 bool adjoint_fits(const Program& p, const std::vector<Statement>& forward, int wrt, bool beside)
 {
     for (const auto& st : forward) {
         const bool out_st = st.region.kind == Region::Kind::Outside;
-        std::set<Ref> seen;
+        std::array<RefSet, 2> seen;
         bool ok = true;
-        std::function<void(Ref)> walk = [&](Ref x) {
-            if (!ok || !seen.insert(x).second) return;
+        // cut: under a guard at the ghosted box.
+        std::function<void(Ref, bool)> walk = [&](Ref x, bool cut) {
+            if (!ok || !seen[cut].insert(x)) return;
             const Node& n = p.node(x);
             if (n.op == Op::Read) {
                 const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
                 if (a.field == wrt && out_st && !beside && a.offset != Offset{0, 0, 0}) ok = false;
-                if (a.field == wrt && a.exterior && a.offset != Offset{0, 0, 0} &&
-                    st.region.kind == Region::Kind::Exterior)
+                if (a.field == wrt && a.offset != Offset{0, 0, 0} && !cut && st.region.kind == Region::Kind::Exterior)
                     ok = false;
                 if (a.field == wrt && a.exterior && out_st) ok = false;
             }
+            cut = cut || (n.op == Op::Guard && (p.guards()[static_cast<std::size_t>(n.index)].axes & guard_ghosted));
             for (Ref c : operands(n))
-                if (c >= 0) walk(c);
+                if (c >= 0) walk(c, cut);
         };
-        walk(st.value);
+        walk(st.value, false);
         if (!ok) return false;
     }
     return true;
@@ -846,10 +1097,10 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
 
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int out,
                                           const std::function<Ref(const Statement&, const Offset&)>& cot,
-                                          int guard_field, GatherLocals* locals)
+                                          int guard_field, GatherLocals* locals, bool outside, bool* folded)
 {
-    if (locals) *locals = GatherLocals{};
-    return gather(p, forward, wrt, out, false, cot, guard_field, locals);
+    if (locals) *locals = GatherLocals{.max_expanded = locals->max_expanded};
+    return gather(p, forward, wrt, out, outside, cot, guard_field, locals, folded);
 }
 
 std::size_t size(const Program& p, const std::vector<Statement>& statements)
@@ -869,14 +1120,36 @@ std::size_t size(const Program& p, const std::vector<Statement>& statements)
     return n;
 }
 
+namespace {
+
+// The cells along an axis of the ranks at its two ends, the fewer of them.
+int wall_cells(DM dm, int axis)
+{
+    const PetscInt* l[3] = {nullptr, nullptr, nullptr};
+    PetscInt ranks[3] = {1, 1, 1}, dim = 0;
+    DECLIB_PETSC(DMGetDimension(dm, &dim));
+    DECLIB_PETSC(DMStagGetNumRanks(dm, &ranks[0], dim > 1 ? &ranks[1] : nullptr, dim > 2 ? &ranks[2] : nullptr));
+    DECLIB_PETSC(DMStagGetOwnershipRanges(dm, &l[0], dim > 1 ? &l[1] : nullptr, dim > 2 ? &l[2] : nullptr));
+    const auto a = static_cast<std::size_t>(axis);
+    return static_cast<int>(std::min(l[a][0], l[a][ranks[a] - 1]));
+}
+
+} // namespace
+
 bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::string& why)
 {
+    // The most cells between a wall and a point whose stencil is picked by its distance to the wall.
+    constexpr int near_wall = 8;
+    // The nodes checked, by the stratum of the statement and the guards around them (walk() below).
+    std::map<std::tuple<unsigned, unsigned, Offset, Offset>, RefSet> seen;
     for (const auto& st : statements) {
-        std::set<std::pair<Ref, unsigned>> seen;
         bool ok = true;
-        // guarded: the axes along which a guard around x cuts the reads off at walls.
-        std::function<void(Ref, unsigned)> walk = [&](Ref x, unsigned guarded) {
-            if (!ok || !seen.insert({x, guarded}).second) return;
+        // guarded: the axes along which a guard around x cuts the reads off at walls; owned: with guard_owned in
+        // it, the offset of the point that a guard around x has among those this rank owns; clamped: with
+        // guard_clamped in it, the offset of the point whose distance to the walls picks the read.
+        using Walk = std::function<void(Ref, unsigned, const Offset&, const Offset&, RefSet&)>;
+        const Walk walk = [&](Ref x, unsigned guarded, const Offset& owned, const Offset& clamped, RefSet& done) {
+            if (!ok || !done.insert(x)) return;
             const Node& n = p.node(x);
             if (n.op == Op::Read) {
                 const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
@@ -887,8 +1160,16 @@ bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::
                     const std::size_t ua = static_cast<std::size_t>(ax);
                     const int off = a.offset[ua];
                     int need = std::abs(off);
+                    if (guarded & guard_owned) need = std::abs(off - owned[ua]);
                     if (guarded & guard_ghosted) need = 0; // the guard cuts the read off at the ghosted box
-                    else if (!per[ua] && !((guarded >> ax) & 1u)) {
+                    // Beyond the ghost layers only next to a wall (clamped_at_walls()): on the wall's own rank. The
+                    // gather form reads for a point beside it, which must be on that rank too.
+                    else if (!per[ua] && (guarded & guard_clamped)) {
+                        const int beside = std::abs(clamped[ua] - (guarded & guard_owned ? owned[ua] : 0));
+                        const int cells = wall_cells(fd.dm, ax);
+                        if (beside == 0 || cells >= near_wall + beside) need -= std::min(need, cells - 1);
+                    }
+                    else if (!per[ua] && !((guarded >> ax) & 1u) && !(guarded & guard_clamped)) {
                         const int top = (st.stratum >> ax) & 1u ? 1 : 0;
                         need = std::max({need, -off, off - top + 1});
                     }
@@ -899,15 +1180,39 @@ bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::
                     }
                 }
             }
-            const unsigned g =
-                guarded | (n.op == Op::Guard ? p.guards()[static_cast<std::size_t>(n.index)].axes : 0u);
+            if (n.op != Op::Guard) {
+                for (Ref c : operands(n))
+                    if (c >= 0) walk(c, guarded, owned, clamped, done);
+                return;
+            }
+            const GuardSpec& spec = p.guards()[static_cast<std::size_t>(n.index)];
+            const unsigned g = guarded | spec.axes;
+            const Offset at = spec.axes & guard_owned ? spec.offset : owned;
+            const Offset picked = spec.axes & guard_clamped ? spec.offset : clamped;
             for (Ref c : operands(n))
-                if (c >= 0) walk(c, g);
+                if (c >= 0) walk(c, g, at, picked, seen[{st.stratum, g, at, picked}]);
         };
-        walk(st.value, 0u);
+        const Offset here{0, 0, 0};
+        walk(st.value, 0u, here, here, seen[{st.stratum, 0u, here, here}]);
         if (!ok) return false;
     }
     return true;
+}
+
+Ref clamped_at_walls(Program& p, Ref r, unsigned stratum, RefMemo* memo)
+{
+    const auto read = [&](const Access& a) -> Ref {
+        const Field& fd = p.field(a.field);
+        const int w = stencil_width(fd);
+        const auto per = periodic_axes(fd.dm);
+        bool beyond = false;
+        for (int ax = 0; ax < p.dimension(); ++ax) {
+            const int off = a.offset[static_cast<std::size_t>(ax)], top = (stratum >> ax) & 1u ? 1 : 0;
+            if (!per[static_cast<std::size_t>(ax)] && (off - top + 1 > w || -off > w)) beyond = true;
+        }
+        return beyond ? p.guard(p.read_like(a, a.field), a.field, a.stratum, {0, 0, 0}, guard_clamped) : Ref(-1);
+    };
+    return substituted(p, r, read, memo);
 }
 
 } // namespace declib::ir

@@ -19,6 +19,13 @@ interface. The stencil language sits under it and knows nothing of form
 types: it speaks of values on the strata of a ``DMStag`` and of the offsets
 at which a statement reads them.
 
+Operators of the library are written in the stencil language, not as loops:
+their ``apply()``, transposes, derivatives and matrices run the kernels
+generated from their statements (`Operators run by their statements`_).
+The ``no-host-loops`` test fails on a loop over the entries
+of a field anywhere else in ``src/``; the few that remain are listed with
+their reasons in ``cmake/host-loop-allowlist.txt``.
+
 Programs
 --------
 
@@ -181,10 +188,11 @@ What is lowered
   kinetic energy as :math:`\tfrac12 \mathrm{Phi}(s\,u\,\star u)` with
   the star's rows inlined at each edge, the mass flux as
   :math:`h_e \star u` with the edge depth :math:`h_e` as the rows of
-  :math:`\mathrm{Phi}^T (h / |c|)` (a diagonal star; other stars need the
-  star's transpose and stay opaque). The schemes that sum energies of
-  mapped velocities (``Hollingsworth``, ``Custom``) and W's slot columns on
-  open faces (natural data) stay opaque.
+  :math:`\mathrm{Phi}^T (h / |c|)`. Both are graphs of the star and nodes
+  for Phi's rows, inlined by ``ir::lower_subgraph``; the schemes that sum
+  energies of mapped velocities (``Hollingsworth``, ``Custom``) are sums of
+  such graphs. W's slot columns on open faces are rows that read the
+  natural data of the flux.
 - :cpp:class:`declib::TriskQ` (and ``TriskQ::node()``, with the velocity as
   an input) and :cpp:class:`declib::MassFluxRatio` (and
   ``MassFluxRatio::node()``, both parts), on the same grids. Q's
@@ -202,17 +210,26 @@ What is lowered
   side, the side chosen by the incidence and the sign of the flux. The
   pencil and line rows come from the operators' own index lists
   (``MatrixStencil::create_local``: columns already in the ghosted local
-  layout). The ``LoopMean`` wall rule (a mean over a wall loop) and Q's
-  slot columns on open faces stay opaque, and so do the closure nodes of
+  layout; a column beyond a wall reads natural data). The ``LoopMean`` wall
+  rule is one reduction per wall loop, the mean of the edge values along
+  it, and Q's slot columns on open faces read the natural data of the flux.
+  Q runs as two nodes, the edge values and the flux with those edge values
+  (`Operators run by their statements`_). The closure nodes of
   :cpp:class:`declib::TriskWallClosure` and
-  :cpp:class:`declib::TriskOpenBoundary` (each wall site writes the data
+  :cpp:class:`declib::TriskOpenBoundary` stay opaque (each wall site writes the data
   of one outside cell from a few reads; lowered they would be statements
   on the outside cells).
-- :cpp:class:`declib::DensityWeightedVelocity` with the face density of
-  order 2 on periodic grids: :math:`F\,(i_E 1) / (i_E \rho)` with the rows of
-  the centered interior product. With walls (exterior values of the
-  arguments, the data of the result) and with the face density of order 4
-  it stays opaque.
+- :cpp:class:`declib::DensityWeightedVelocity`: with the face density of
+  order 2 :math:`F\,(i_E 1) / (i_E \rho)`, the statements of the centered
+  interior product and :math:`i_E 1` as a coefficient; with order 4
+  :math:`(F - C) / \bar\rho` with the windows of cells along the normal and
+  the differences along the other axes as tables (at walls one table with
+  and one without exterior values, picked by the exterior flags). The
+  exterior values of the result are statements that read the cells beside
+  a face (`Exterior values`_).
+- The fiber terms of :cpp:class:`declib::LieDerivative` and their
+  derivatives in the vector field: the components of the velocity gradient
+  as matrix rows, contracted in each cell.
 - The transposes of the operators above (their rows in gather form), with
   their data parts at walls, and the local derivative nodes of derivative
   graphs (the tangent or adjoint of the node's statements), see
@@ -224,16 +241,14 @@ What is lowered
   see `Regions at walls`_.
 
 - :cpp:class:`declib::InteriorProduct` with an
-  :cpp:class:`declib::ExtrusionScheme` on periodic rectilinear axes, with
-  the pencil reconstructions: centered, upwind, the WENO family (JS, Z and
-  Z+ weights at orders 3, 5 and 7, WENO-CU6), TENO of orders 5, 6 and 8,
-  the adaptive-order schemes, the TVD limiters (MC, Koren, Superbee),
-  MP5, PPM, the MP clip and THINC-BVD, with the sign, tanh and algebraic
-  upwind switches and a fixed or domain-mean epsilon, the face bounds
-  (:cpp:enum:`declib::FaceBound`), mixing ratios (:cpp:struct:`declib::MixingRatio`,
-  a stored carrier or the volume form, every ``RatioBounds`` and
-  ``RatioNeighbourhood``) and reference states (:cpp:struct:`declib::ReferenceState`,
-  offset and ratio, centered or supplied face values, one pass or two),
+  :cpp:class:`declib::ExtrusionScheme`, its Jacobians, second derivatives and
+  frozen extrusion node: every reconstruction (centered, upwind, the WENO
+  family, TENO, the adaptive-order schemes, the TVD limiters, MP5, PPM, the
+  MP clip and THINC-BVD, blocks), upwind switch and epsilon, the face
+  bounds (:cpp:enum:`declib::FaceBound`), mixing ratios
+  (:cpp:struct:`declib::MixingRatio`) and reference states
+  (:cpp:struct:`declib::ReferenceState`), at walls and on curvilinear grids,
+  except the block, directional and sector stencils on grids with walls;
   see `Extrusions`_.
 
 - A form scaled by a scalar of forms (``ScalarExpr * Expr``): pairs, inner
@@ -345,8 +360,10 @@ scalar::
 A generated program gets a reduce kernel per such step
 (``declib_reduce_<step>``, a Kokkos parallel reduction per term), run before
 the step's kernel or its group's, and an ``MPI_Allreduce``; a step with
-reductions starts a group, and a program with reductions has no generated
-assembly (a scaled value is not a fixed stencil of the argument).
+reductions starts a group. A program has a generated matrix in an argument
+only if no reduction depends on that argument (a value scaled by a
+reduction of it is not a fixed stencil); the other reductions are numbers
+to the matrix, reduced again at every fill (`Generated assembly`_).
 
 The derivatives follow the reductions. The tangent of a sum is the sum of
 the tangents of its terms, a new reduction that the tangent statements read
@@ -400,7 +417,7 @@ step (held data, not differentiated): its face value is bounded like the
 form's would be, the ratio interval of the ``RatioBounds`` reads the
 ratios of the cells that hold carrier, the face ratio is clipped into it,
 and the product correction of the carrier and of the ratio is clipped as
-the kernel clips it (``mix_face``). The cells without carrier, and a face
+the block kernel does. The cells without carrier, and a face
 without carrier, are branches too. The carrier's domain-mean epsilon is a
 second reduction. The neighbours off the pencil that
 ``RatioNeighbourhood::Star`` and ``Block`` add are further minima and
@@ -410,11 +427,10 @@ densities and face value are the constant 1, which folds away. On a mapped
 geometry the volume form and the geometric carrier
 (``ExtrusionOptions::geometric_carrier``) of a flux velocity have the
 statements of a rectilinear grid, with the physical cell measures as the
-coefficient field. So does every extrusion by a flux on a periodic mapped
-grid without physical indicators, whose reconstruction and velocities are
-those of the grid's coordinates; the other mapped extrusions (vector
-velocities, physical indicators, walls) stay opaque. With a limiter the derivative of a smooth upwind switch
-is left out (``stop_gradient``), as the node leaves it out.
+coefficient field. The other mapped extrusions take the velocity's
+components through the inverse Jacobian at the face and, with
+physical indicators, scale the floor of the epsilon with the physical
+measures, all coefficient fields.
 
 With a reference state the kernel reconstructs the deviation, the form less
 the reference (or less the reference's ratio times the carrier), whose
@@ -428,9 +444,7 @@ them (the offset bound, ``bound_positive_ref``; the ratio reference's clip
 from the balanced base); otherwise a second pass adds the reference's own
 transport, or the face values times the transport of the carrier or of the
 unit density (``InteriorKernel::lower_passes``), all in one statement per
-face. The nodes' derivatives with a reference state are approximate in the
-vector field (and in the form with a bounded ratio reference), so those
-derivative graphs stay node by node; the derivatives in the form compile.
+face.
 
 The domain-mean epsilon of the WENO weights, :math:`\varepsilon\, \overline{(v_q
 - v_p)^2}` over neighbouring pairs of cells, is a reduction (see `Scalings by
@@ -442,16 +456,23 @@ is part of the derivative statements. A fixed epsilon is a constant.
 Generated kernels emit a select as a branch, ``if (c >= 0) { ... } else {
 ... }``, each value computed in the innermost branch that all its uses share,
 so a value that both sides read is computed once before the branch and a
-value of one side only when that side is taken. The gather-form adjoint of
-an extrusion reads up to twice the forward reach: with WENO-Z5 and
-sixth-order velocities, or TENO6, five cells, so on grids with four ghost
-layers the adjoint step stays node by node (``reads_fit``). The gather form
-also recomputes the forward expression at every point that reads a value:
-in 3D with sixth-order velocities (whose product corrections widen the
-stencil across the face) the adjoint in the velocity is over half a million
-nodes, a kernel that takes over ten minutes to compile. A derivative step
-of more than ``ir::max_derivative_nodes`` (150,000) stays the node's own,
-until values are buffered between kernels.
+value of one side only when that side is taken.
+
+The gather form of an extrusion's adjoint recomputes the forward expression
+at every point that reads a value, and reads up to twice the forward reach:
+with WENO-Z5 and sixth-order velocities five cells, one more than the ghost
+layers hold. Two things keep it small. The velocity samples, the face values
+and the limiters' values at the targets of a product correction are
+temporaries of the step (``Step::locals``), so a target that several faces
+share is one expression, buffered or not (see `Generated kernels`_), and the adjoint
+gathers through them level by level (``LocalDerivative::lower()``): the
+covector is gathered onto the faces' temporaries, those onto the targets',
+those onto the cells. And where the reads still go beyond the ghost layers
+(``ir::reads_fit()``), or an expression passes ``ir::max_derivative_nodes``
+(150,000 operations), the step stores its partial derivatives first
+(``Step::stored``), whose ghost exchange replaces the longer reach. Stored
+partials have a wider limit (``ir::max_stored_nodes``), because the operators
+whose own statements they are have no other kernel.
 
 Block stencils (``ExtrusionStencil::Block``, ``Directional`` and
 ``Sector``) lower on periodic axes, where the shifts of their blocks are
@@ -502,15 +523,21 @@ coefficients come from :math:`s`, :math:`\omega` and the carrier
 face bound's blend and clip on pencils and blocks (the clip reads the
 correction of the side velocities and the face values of :math:`\omega`),
 a mixing ratio's weights, ratio interval and clips with the carrier as the
-node's fifth input. Its transposes in :math:`w` and in :math:`\beta` are
-the gather-form adjoints of the value in that input. Kept the node's own
-(too large to compile until values are buffered): the transposes of
-weighted blocks, the adjoints of a mixing ratio's value in :math:`s`,
-:math:`\omega` and :math:`\rho`, and the derivatives of the transposes
-of limiters at the faces (``NaryOperator::lowers_derivative()``). On
-periodic grids the node reads and writes no exterior values, so its
-derivatives lower like the interior product's; the layout identity and
-the diagonal of the pairing adjoint's signs lower too.
+node's fifth input.
+
+The interior product, its Jacobians, the frozen extrusion node, its two
+transposes and all their first and second derivatives come from one
+expression (``src/operators/extrusion_statements.hpp``),
+
+.. math::
+
+   \Psi(y, w, \beta; s, \omega, \rho) = \langle y, E(s, \omega; w, \beta; \rho) \rangle :
+
+each is the gradient of :math:`\Psi`, or of a derivative of :math:`\Psi`
+along given directions, in one of the slots, written by the general rules
+of `Derivatives`_. ``InteriorProduct::statements()`` says whether the
+product has this expression; its operators then run their own compiled
+statements (see `Operators run by their statements`_).
 
 Operators whose action is a graph of other nodes lower as that graph
 inlined into one step (``ir::lower_subgraph()``): every node of the graph
@@ -524,6 +551,11 @@ inlined. The step is refused when a node of the graph is opaque or writes
 data, or when the inlined reads go beyond the ghost layers. A single step
 is what the tangents and gather-form adjoints of ``LocalDerivative``
 differentiate, so the derivatives of such a node compile like any other.
+A derivative of a ``StencilOperator``, a block of the Jacobian of a
+composed operator and ``as_linear()`` are nodes of this kind in another
+graph, with the forms of the point as parameters. On a grid with walls a
+parameter that the graph reads by reference keeps its natural data and
+exterior values, which may come and go between evaluations.
 ``LieDerivative`` lowers so on periodic grids: its graph
 :math:`d\, i_X \alpha + i_X\, d\alpha` with the fiber terms (the velocity
 gradient's rows as constants or coefficients, ``ir::MatrixStencil``, or its
@@ -577,14 +609,30 @@ points the rank owns (``guard_owned``), and the copies of each cell are
 summed over the ranks afterwards (``fold_exterior``), as the kernel's
 transposes do with their scattered terms.
 
-Still opaque at walls: mapped (but physical densities) and irregular grids, forms hosted on the dual complex
-at walls (cut cells), block stencils, the frozen extrusion node, mixing
-ratios, reference states and the Lie derivatives at walls, and TENO with
-an adaptive cutoff. MP5 and PPM read the epsilon only in their WENO5
-fallback next to walls and irregular cells, so on periodic axes of regular
-cells their nodes' derivatives are piecewise and their derivative graphs
-compile too; at walls their values compile and their derivatives, which
-hold that epsilon fixed, stay the node's.
+Irregular grids and forms hosted on the dual complex, whose cells the walls
+cut, have more such facts: a cut cell's weights, a cell of other width and
+the measures that go with them. The classes then keep every distinct set of
+them apart (faces of equal facts share one), and the kernel's code
+runs at each representative face on a grid made of its facts
+(``InteriorKernel::wall_axes()``). The product corrections multiply the
+branches: along each axis the targets of a face have classes of their own, so
+the values at the targets are temporaries whose statements branch on the
+target's class only, which keeps a 3D wall face at tens of thousands of
+operations instead of hundreds of thousands.
+
+A branch away from the walls reads as far as the scheme, one at a wall only
+what is there. ``reads_fit()`` sees the union, which can pass the ghost
+layers where no branch does at a rank's edge; the statements are then marked
+(``ir::clamped_at_walls()``, a guard ``guard_clamped`` without a condition):
+the loads below it clamp their index to the local array, and the value of a
+clamped load is never used.
+
+One family keeps its hand-written kernel: block, directional and sector
+stencils on grids with walls or cut cells. Every class of a face has a
+least-squares fit of its own, over up to hundreds of cells, and the classes
+multiply over the axes, so the statement would be the size of the tables the
+kernel looks up. :cpp:class:`declib::InteriorProduct` runs the kernel there,
+with the derivatives listed in :doc:`../user-guide/differentiation`.
 
 Regions at walls
 ----------------
@@ -646,6 +694,15 @@ natural data, and their exterior statements the sums of the exterior values
 (`Exterior values`_). Matrices hold owned values only: the assembly inlines
 the owned statements, and the data parts and exterior values are not part
 of a matrix.
+
+One value joins the two: the exterior values of :math:`d\alpha` beside a
+wall are differences with :math:`\alpha`'s own values on the cells in the
+boundary (``WallDerivative`` in ``src/operators/derived.cpp``), and
+:math:`i_X` reads them. Applied one after the other the maps carry that
+dependence as data, but the product of their matrices leaves it out, so
+such a product adds the missing matrix (``detail::exterior_product()``).
+It is assembled from the statements of :math:`i_X` with those exterior
+values inlined (``ir::GeneratedJacobian::build()`` with ``exterior``).
 
 Cup products write the natural data of their result at walls, the rows of
 the extended boundary cells, as the faces of a boundary form rather than
@@ -725,8 +782,8 @@ kept beside the ghosted local vector, which the interior products read as
 inflow data. They are a part of every field: a read of them prints as
 ``ext a0[x](p)`` (``ir::Access::exterior``, ``Program::read_exterior()``),
 and statements on ``Region::Kind::Exterior`` write those of a step's value
-on every cell of the ghosted box, pointwise (every read at offset 0, so no
-fold or exchange is needed)::
+on every cell of the ghosted box, in most operators pointwise (every read
+at offset 0, so no fold or exchange is needed)::
 
    node 2 (with_exterior_values): t2 = statements of a0 a1
      t2[x](p) = a0[x](p)   for p in owned
@@ -743,7 +800,20 @@ kernels leave a form without them. Generated kernels (interface version 8)
 get the exterior values of every field they read them from in
 ``DeclibIn::e`` (zeros for a form without them) and write those of their
 outputs into ``DeclibOut::ext``; a group of kernels ends at a value whose
-exterior values a later step reads.
+exterior values a later step reads. A lowering whose result has exterior
+values exactly when one of its inputs has says so
+(``NodeBuilder::keep_exterior_with()``).
+
+Such a statement may also read beside its point under a ``guard_ghosted``
+guard, which cuts the read off at the ghosted box of the rank
+(``Field::exterior_beside``): the velocity :math:`F / \bar\rho` divides the
+flux through a face beyond the wall by the densities of the cells beside
+it. In the outermost ghost cells between two ranks the box cuts off cells
+that the rank next to it has, so the value of the rank that owns a cell
+then goes to its copies (``stag::detail::share_exterior()``). Such values
+are not inlined into the steps that read them. Their gather adjoint reads
+the covector beside the point under the same guards, whose copies are
+equal on every rank.
 
 Derivatives carry them: a tangent reads those of the direction, and the
 gather adjoint turns a read of the exterior values of its input at offset
@@ -822,8 +892,21 @@ adjoint. The matrices follow the fixed argument, so a generated kernel fills
 them. ``detail::with_fixed_argument()`` makes the partial applications
 (``fix_left()``, ``fix_right()``) from the three.
 
-The exterior derivatives, the diagonal and high-order Hodge stars and the cup
-products (``Wedge``, ``AdjointCup``, ``WhitneyCup``) work this way. What stays around the statements is what they cannot say: the
+An operator with more inputs, or with an intermediate value, is a small graph
+of ``detail::StatementNode`` (``src/operators/statement_node.hpp``): a node
+given by its input spaces, its range and a function that writes its
+statements. Its values, tangents, adjoints and matrices are those of
+``detail::OwnStatements``, and ``detail::graph_argument()`` turns the
+derivative of the graph in one input at given values of the others into the
+linear operator that ``fix_left()``, ``fix_right()`` and ``linearization()``
+return. ``TriskQ`` is the edge values followed by the flux with them, so that
+the reconstruction runs once per edge and the kernels buffer it; the kinetic
+energy and the mass flux are graphs of the Hodge star and Phi's rows. The
+operator's own ``lower()`` is ``ir::lower_subgraph()`` of the same graph.
+
+The exterior derivatives, the diagonal and high-order Hodge stars, the cup
+products (``Wedge``, ``AdjointCup``, ``WhitneyCup``) and the TRiSK operators
+work this way. What stays around the statements is what they cannot say: the
 argument checks, ``is_diagonal()``, the flags for boundary data, the
 inverses. The high-order stars are tensor products, and their statements
 hold the sums over the first axes in temporaries (``Step::locals``), which the
@@ -930,9 +1013,11 @@ Testing a lowering
 ------------------
 
 ``ir::evaluate`` (``src/ir/evaluate.hpp``) runs a program on the host: the
-statements point by point from the ghosted local vectors (with their data
-outside the domain), opaque steps through their operators. It checks that
-every read stays within the ghost layers. ``tests/test_ir.cpp`` compares
+statements from the ghosted local vectors (with their data outside the
+domain), opaque steps through their operators. It computes a node of the
+DAG at up to eight points of a row at once, only at those that need it, and
+all statements of a step together, so that they share what they have in
+common. It checks that every read stays within the ghost layers. ``tests/test_ir.cpp`` compares
 it with ``ComposedOperator::apply()`` for each lowering (see
 :doc:`testing`), asserts how many steps stayed opaque so that a lowering
 cannot silently fall back, and keeps the printed programs of two graphs as
@@ -992,7 +1077,9 @@ renamed, so concurrent processes never load a partial file). Ranks that do
 not see the file compile their own. The default flags name no CPU (``-O3``,
 no ``-march``), so the generated code runs on any host of the architecture
 and one cache can serve several machines (a shared file system, the CI
-cache). Flags that contain ``native`` (``-march=native``) make the code
+cache). A source with a loop body of more than 4,000 values is compiled
+with ``-O1`` instead: there the time of ``-O3`` grows much faster than the
+code, for no measurable gain. Flags that contain ``native`` (``-march=native``) make the code
 depend on the host: the key then also carries the host's instruction set
 (``KernelBuild::target``, a digest of the macros the compiler predefines with
 those flags, or of ``/proc/cpuinfo`` when it does not say), so a kernel built
@@ -1220,7 +1307,14 @@ which the launch reads once into constants of the loop. The box is found at laun
 come from the offsets the body read, ``Body::wall_distance()``), so one
 kernel still serves every grid and rank. Statements that read guards of
 ownership (the adjoint's exterior parts) keep their conditions in the
-interior body. The WENO5-Z interior product with walls on both axes went
+interior body. In a loop nest with rolling buffers each buffer has its own
+interior box, found the same way, and so has each statement that reads
+them (``interior_box()``, ``write_interior_bounds()``); a buffer is also
+filled on points beside those of the rank, so its box stops where its loads
+would leave the ghost layers. A second body of more than 200 kB of code is
+left out, because it would take minutes to compile. The loops that store
+the partials of an adjoint (``declib_partials_<step>``) are split the
+same way. The WENO5-Z interior product with walls on both axes went
 from 1.9 to 1.15 times its periodic time (``results-step6d.txt`` in
 ``tools/studies/stencil-dsl``).
 
@@ -1336,8 +1430,14 @@ Adjoints in gather form
    their own (``declib_partials_<step>``) computes every temporary at its
    owned points into a form of its space, their ghost layers are
    exchanged, and the step's kernel gathers them from there, reading no
-   further than the node does. A stored step runs alone in its group, and
-   ``explain()`` lists the temporaries::
+   further than the node does. One-sided stencils at walls are longer than
+   those of the interior: a forward statement reads their far values past
+   the ghost layers (never past those it has, since such a read is made next
+   to a wall only, ``ir::reads_fit()``), and a gather would need the
+   temporaries from as far away. ``ir::relay_wide_reads()`` then adds copies
+   of these temporaries shifted towards the reader, stored in a second pass
+   (``declib_partials_<step>_1``) after another exchange. A stored step runs
+   alone in its group, and ``explain()`` lists the temporaries::
 
       stores u0 u1 u2 u3 u4 u5 first (kernel declib_partials_1)
 
@@ -1380,7 +1480,28 @@ Adjoints in gather form
    partials of a statement recompute every temporary it reads: TriskQ's
    WENO5 edge values about ten times per point, where chained they are
    taken once per edge (PV flux adjoint 38 to 7 evaluations, tangent 12 to
-   3 at 128 x 128).
+   3 at 128 x 128). Temporaries that read other temporaries (an extrusion's
+   face values read those at the targets) add a gather per level, from the
+   last level to the first.
+   Stored partials are computed from the inputs alone, with the temporaries'
+   values expanded in them, or in passes: the node's temporaries first, and
+   the partials from those after another exchange. The passes run where they
+   save a quarter of the operations, or where the expanded partials read
+   beyond the ghost layers. They pay where many partials share a temporary:
+   the transpose of a mixing ratio's Jacobian with block bounds and
+   velocities of order 4 in 3D drops from 32,000 operations to 16,000 on a
+   periodic grid and from 859,000 to 474,000 between walls.
+   Its second derivative has 1.1 million in passes. Expanded partials are
+   counted before they are written out, and beyond four million operations
+   they are not: the passes are used where they fit. The same holds for the
+   gather's own terms, the partials written out at every point they are read
+   from (``GatherLocals::max_expanded``): for block stencils between walls
+   in 3D 9 to 13 million operations and gigabytes, where the statements in
+   terms of the stored partials have about 50,000. The transpose of a
+   linear operator (``Transposed::lower()``) stores its partials only then.
+   Such an adjoint has
+   its values only through what it stores, so a graph runs a derivative of
+   it by itself, and it gives no matrix.
 
 For :math:`\Delta u + u^3 + e^u u` with :math:`\Delta = \star^{-1} d \star d`
 on 0-forms of a periodic 2D grid, the adjoint operator lowers to::
@@ -1462,6 +1583,12 @@ from the statements instead (``ir::GeneratedJacobian`` in
    general refill, and so does one whose nonzero state changed since it was
    built: a sum adds the entries of its second term into the first term's
    matrix).
+
+Reductions that do not depend on the argument (the weights of a frozen WENO
+scheme scaled by the domain's mean, the mean of the potential vorticity
+over a wall loop) move to a first step of the matrix program, which every
+fill reduces before its kernel runs. A block whose statements reduce the
+argument itself has no fill kernel.
 
 Built without kernels (``GeneratedJacobian::build(..., kernels = false)``),
 a block has the same rows and entries, and ``ir::evaluate`` computes them:

@@ -648,6 +648,17 @@ void fold_outside(DM dm, Vec local) { fold_cells(outside_cells(dm), local); }
 
 void fold_exterior(DM dm, Vec local) { fold_cells(outside_cells(dm, true), local); }
 
+void share_exterior(DM dm, Vec local)
+{
+    const OutsideCells& oc = outside_cells(dm, true);
+    PetscScalar* v;
+    DECLIB_PETSC(VecGetArray(local, &v));
+    for (std::size_t i = 0; i < oc.loc.size(); ++i)
+        if (!oc.canonical[i]) v[oc.loc[i]] = 0;
+    DECLIB_PETSC(VecRestoreArray(local, &v));
+    fold_exterior(dm, local);
+}
+
 void outside_canonical(DM dm, Vec dst, Vec src, bool plane)
 {
     const OutsideCells& oc = outside_cells(dm, plane);

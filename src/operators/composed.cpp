@@ -30,8 +30,10 @@
 #include "ir/compile.hpp"
 #include "ir/derivative.hpp"
 #include "ir/lower.hpp"
+#include "operators/exterior_channel.hpp"
 #include "operators/composed_impl.hpp"
 #include "operators/frozen_extrusion.hpp"
+#include "operators/statement_node.hpp"
 
 namespace declib {
 
@@ -1159,6 +1161,7 @@ public:
     }
     Mat assemble_transpose(MatType type) const override { return Zero(r_, d_).assemble(type); }
     std::string name() const override { return "0"; }
+    bool lower(ir::NodeBuilder& b) const override { return ir::lower_zero(b); }
 
 private:
     SpacePtr d_, r_;
@@ -1224,7 +1227,7 @@ struct SlotData {
     std::uint64_t revision = 0;
 };
 
-class Slot final : public LinearOperator {
+class Slot final : public LinearOperator, public detail::ReadsExterior, public detail::DerivesExterior {
 public:
     Slot(std::shared_ptr<SlotData> s, SpacePtr d, SpacePtr r) : s_(std::move(s)), d_(std::move(d)), r_(std::move(r)) {}
     const SpacePtr& domain() const noexcept override { return d_; }
@@ -1235,6 +1238,16 @@ public:
     Mat assemble(MatType type) const override { return op().assemble(type); }
     void assemble_into(Mat A) const override { op().assemble_into(A); }
     Mat assemble_transpose(MatType type) const override { return op().assemble_transpose(type); }
+    Mat exterior_matrix(const detail::StencilOp& S, const FormSpace& from, MatType type) const override
+    {
+        const auto* a = dynamic_cast<const detail::ReadsExterior*>(&op());
+        return a ? a->exterior_matrix(S, from, type) : nullptr;
+    }
+    Mat through_exterior(const detail::ReadsExterior& A, MatType type) const override
+    {
+        const auto* b = dynamic_cast<const detail::DerivesExterior*>(&op());
+        return b ? b->through_exterior(A, type) : nullptr;
+    }
     bool is_diagonal() const noexcept override { return s_->op && s_->op->is_diagonal(); }
     std::size_t symbolic_products() const noexcept override { return s_->op ? s_->op->symbolic_products() : 0; }
     std::string name() const override { return s_->op ? s_->op->name() : "slot"; }
@@ -1605,6 +1618,21 @@ public:
         for (std::size_t i = 0; i <= o; ++i)
             for (std::size_t s = 0; needed[i] && s < g_.inputs[i].size(); ++s)
                 if (needed[static_cast<std::size_t>(g_.inputs[i][s])] && edge_[i][s]) ++uses[static_cast<std::size_t>(g_.inputs[i][s])];
+        // The node that input s of node i reads derives exterior values from the owned values of its own input, whose
+        // derivative then enters twice.
+        const auto derives = [&](std::size_t i, std::size_t s) -> const LinearOperator* {
+            const auto c = static_cast<std::size_t>(g_.inputs[i][s]);
+            if (g_.nodes[i]->kind == NodeKind::Combination || g_.inputs[c].size() != 1 || !edge_[c][0]) return nullptr;
+            const LinearOperator* L = g_.nodes[c]->kind == NodeKind::Linear     ? g_.nodes[c]->linear.get()
+                                      : g_.nodes[c]->kind == NodeKind::Nonlinear ? slot_[c][0]->op.get()
+                                                                                 : nullptr;
+            return dynamic_cast<const detail::DerivesExterior*>(L) ? L : nullptr;
+        };
+        for (std::size_t i = 0; i <= o; ++i)
+            for (std::size_t s = 0; needed[i] && s < g_.inputs[i].size(); ++s) {
+                const auto c = static_cast<std::size_t>(g_.inputs[i][s]);
+                if (needed[c] && edge_[i][s] && derives(i, s)) ++uses[static_cast<std::size_t>(g_.inputs[c][0])];
+            }
         struct Part {
             Mat m = nullptr; // null: the identity
             bool diagonal = false;
@@ -1651,7 +1679,18 @@ public:
                     if (n.coeffs[s] != Scalar(1)) DECLIB_PETSC(MatScale(term, n.coeffs[s]));
                 } else {
                     const LinearOperator& L = n.kind == NodeKind::Linear ? *n.linear : *slot_[i][s]->op;
-                    Mat l = L.assemble(type);
+                    Mat l = L.assemble(type), e = nullptr;
+                    if (const LinearOperator* D_c = derives(i, s)) {
+                        const auto a = static_cast<std::size_t>(g_.inputs[c][0]);
+                        e = detail::exterior_product(L, *D_c, type);
+                        if (e && D.p[a].m) {
+                            Mat f;
+                            DECLIB_PETSC(MatMatMult(e, D.p[a].m, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &f));
+                            DECLIB_PETSC(MatDestroy(&e));
+                            e = f;
+                        }
+                        if (--uses[a] == 0) DECLIB_PETSC(MatDestroy(&D.p[a].m));
+                    }
                     if (ident) {
                         term = l;
                     } else if (L.is_diagonal()) {
@@ -1674,6 +1713,10 @@ public:
                             DECLIB_PETSC(MatDestroy(&term));
                             term = t;
                         }
+                    }
+                    if (e) {
+                        DECLIB_PETSC(MatAXPY(term, 1, e, DIFFERENT_NONZERO_PATTERN));
+                        DECLIB_PETSC(MatDestroy(&e));
                     }
                     diagonal = diagonal && L.is_diagonal();
                 }
@@ -1869,6 +1912,15 @@ public:
         return "D" + std::to_string(j_) + " " + P_->G->name() +
                (P_->G->num_outputs() > 1 ? "[" + std::to_string(i_) + "]" : std::string());
     }
+    // In a graph: the tangent of the graph with the forms of the point as parameters.
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (!of_statements()) return b.refuse(name() + ": an approximate derivative");
+        const auto rule = P_->kind == Linearization::Approximate ? Linearization::Exact : P_->kind;
+        if (!at_) at_ = detail::argument_graph(*P_->G, i_, j_, P_->x, true, rule, name());
+        std::string why;
+        return b.inputs() == 1 && (ir::lower_subgraph(b, *at_, &why) || b.refuse(why));
+    }
 
 protected:
     PetscObjectState cache_key() const override { return P_->key(); }
@@ -1895,6 +1947,17 @@ private:
         return *data_;
     }
 
+    // Whether the block is the derivative of the statements, also by the approximate rule: where no node has an
+    // approximate derivative of its own.
+    bool of_statements() const
+    {
+        if (P_->kind != Linearization::Approximate) return true;
+        const auto& g = P_->G->impl();
+        bool same = g.all_exact && !g.any_dense;
+        for (const auto& n : g.nodes) same = same && !n->rule;
+        return same;
+    }
+
     // Evaluation::Compiled: the block assembled by a generated kernel
     // (ir::GeneratedJacobian), built once; null when every node on its
     // paths does not lower, or the rule is approximate somewhere (a
@@ -1903,14 +1966,7 @@ private:
     {
         if (gen_tried_) return gen_.get();
         gen_tried_ = true;
-        const auto& g = P_->G->impl();
-        if (g.evaluation != Evaluation::Compiled) return nullptr;
-        bool rules = P_->kind == Linearization::Exact || P_->kind == Linearization::Piecewise;
-        if (P_->kind == Linearization::Approximate) {
-            rules = g.all_exact && !g.any_dense;
-            for (const auto& n : g.nodes) rules = rules && !n->rule;
-        }
-        if (!rules) return nullptr;
+        if (P_->G->impl().evaluation != Evaluation::Compiled || !of_statements()) return nullptr;
         gen_ = ir::GeneratedJacobian::build(*P_->G, i_, j_, gen_why_);
         return gen_.get();
     }
@@ -1924,6 +1980,7 @@ private:
     mutable OpPtr sym_;
     mutable std::optional<GraphData> data_;
     mutable std::optional<double> repeated_;
+    mutable ComposedPtr at_; // the block as a graph, for lower()
 };
 
 OpPtr jacobian_block(ComposedPtr G, std::vector<const Form*> x, std::size_t i, int j, Linearization kind,
@@ -2005,6 +2062,11 @@ public:
     Mat assemble(MatType type) const override { return J_->assemble(type); }
     Mat assemble_transpose(MatType type) const override { return J_->assemble_transpose(type); }
     std::string name() const override { return G_->name(); }
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        std::string why;
+        return ir::lower_subgraph(b, *G_, &why) || b.refuse(why);
+    }
 
 protected:
     PetscObjectState cache_key() const override
@@ -3224,8 +3286,10 @@ private:
 // kept while they are the same objects: it follows their values.
 class LocalDerivative final : public NaryOperator {
 public:
-    LocalDerivative(NodePtr node, int s, Linearization rule, bool transpose, bool data_covector = false)
+    LocalDerivative(NodePtr node, int s, Linearization rule, bool transpose, bool data_covector = false,
+                    bool approximate_holds_point = false)
         : node_(std::move(node)), s_(s), rule_(rule), transpose_(transpose), data_covector_(data_covector),
+          approximate_holds_point_(approximate_holds_point),
           k_(static_cast<int>(node_->inputs.size())),
           bil_(rule != Linearization::Approximate && exactly_bilinear(*node_)),
           lin_(node_->kind == NodeKind::Nary && node_->nary->is_linear()), multi_(bil_)
@@ -3290,7 +3354,10 @@ public:
     {
         return has_exact_derivative(r) || q_[static_cast<std::size_t>(r)] == DerivativeQuality::Piecewise;
     }
-    bool has_approximate_derivative(int r) const noexcept override { return has_piecewise_derivative(r); }
+    bool has_approximate_derivative(int r) const noexcept override
+    {
+        return r == k_ || (!approximate_holds_point_ && has_piecewise_derivative(r));
+    }
     OpPtr derivative(int r, const std::vector<const Form*>& x) const override
     {
         if (r == k_) {
@@ -3352,12 +3419,15 @@ public:
         if (rule_ == Linearization::Approximate || b.inputs() != k_ + 1) return false;
         // With data, the derivative carries those of the direction (or the covector).
         const bool data = node_reads_data(*node_, s_) || node_writes_data(*node_);
-        if (data && !node_data_derivative(*node_, s_, transpose_)) return false;
+        if (data && !node_data_derivative(*node_, s_, transpose_))
+            return b.refuse(name() + ": no derivative in the boundary data");
         if (node_->kind == NodeKind::Nary && !node_->nary->lowers_derivative(s_)) return false;
         if (transpose_ && node_->kind == NodeKind::Nary && !node_->nary->lowers_adjoint(s_)) return false;
         if (transpose_ && node_->kind == NodeKind::Bilinear && !node_->bilinear->lowers_adjoint(s_)) return false;
-        const bool must_store =
-            transpose_ && node_->kind == NodeKind::Bilinear && node_->bilinear->stores_adjoint_partials(s_);
+        const bool must_store = transpose_ && ((node_->kind == NodeKind::Bilinear &&
+                                                node_->bilinear->stores_adjoint_partials(s_)) ||
+                                               (node_->kind == NodeKind::Nary &&
+                                                node_->nary->stores_adjoint_partials(s_)));
         const int field_s = b.input(s_), v = b.input(k_);
         ir::Program& p = b.program();
         bool shared = false;
@@ -3372,13 +3442,14 @@ public:
             // constant's stand-in reads as a form with data.
             if (shared && !constant &&
                 (data || (fs.role != ir::Role::Argument && fs.role != ir::Role::Value) || fs.node <= -2))
-                return false;
+                return b.refuse(name() + ": the input is read as another input too, with boundary data");
             xs = p.add_temporary(fs.space, "input " + std::to_string(s_) + " of " + node_->name + ", read as " + fs.name);
             if (constant) p.set_exterior(xs, ir::Exterior::Data);
             shared = true;
         }
         // Reads of the stand-in become reads of the field again.
-        const auto fix = [&](ir::Ref r) { return shared ? ir::renamed(p, r, xs, field_s) : r; };
+        ir::RefMemo fixed;
+        const auto fix = [&](ir::Ref r) { return shared ? ir::renamed(p, r, xs, field_s, &fixed) : r; };
         const auto fix_all = [&](std::vector<ir::Statement> sts) {
             for (auto& t : sts) t.value = fix(t.value);
             return sts;
@@ -3388,17 +3459,25 @@ public:
         // The node's statements, written as if into the field of its value
         // (the tangent's output, or the covector, which have its space).
         ir::NodeBuilder fb(p, inputs, transpose_ ? v : b.output());
-        if (!ir::lower_node(fb, *node_)) return false;
+        if (!ir::lower_node(fb, *node_)) return b.refuse(fb.why());
+        // An adjoint too large to write out in terms of its inputs (below) has no derivatives here.
+        const auto of_the_node = [&](const ir::Access& a) {
+            return ir::is_temporary(p, a.field) && std::find(inputs.begin(), inputs.end(), a.field) == inputs.end();
+        };
+        if (fb.stored())
+            for (const auto& t : fb.statements())
+                if (!ir::ReadSets(p, t.value, of_the_node).reads().empty())
+                    return b.refuse(node_->name + " has values only through stored temporaries");
         // Natural data written on the faces have corners derived from them, whose transpose is not lowered
         // (written_data_covector() applies it to the covector).
         bool outside = false;
         for (const auto& t : fb.statements())
             if (t.region.kind == ir::Region::Kind::Outside) outside = true;
         if (outside && transpose_ && fb.data_write().faces && !data_covector_ && detail::has_derived_corners(*node_->space))
-            return false;
+            return b.refuse(name() + ": the transpose of corner data derived from the faces");
         const ir::DataWrite& dw = fb.data_write();
         if (transpose_ && !ir::adjoint_fits(p, fb.statements(), xs, !dw.fold && !dw.owned && dw.layers == 0))
-            return false;
+            return b.refuse(name() + ": the gather form reads beyond the ghost layers");
         const auto dot = [&](const ir::Access& a) {
             return a.field == xs ? p.read_like(a, v) : ir::Ref(-1);
         };
@@ -3414,132 +3493,301 @@ public:
         std::vector<ir::Statement> st;
         // The adjoint's partials times the cotangent as a temporary, which host kernels may buffer.
         ir::GatherLocals gl;
-        // A lowering with temporaries (Step::locals: TriskQ's edge values, the inner values of a Lie derivative):
-        // the adjoint through them, in two gathers. The adjoint of temporary u at q gathers the statements'
-        // values in terms of the temporaries (Step::local_values) from the covector; the covector of input s
-        // gathers the temporaries' statements from those adjoints, and the statements' direct reads of input s
-        // from the covector. The partials of a temporary's expression are then taken once per point of the
-        // temporary, where those of the expanded statements recompute it at every read (the edge values of
+        // A lowering with temporaries (Step::locals: TriskQ's edge values, the inner values of a Lie derivative,
+        // the face values of an extrusion): the adjoint through them, one gather per temporary. The adjoint of
+        // temporary u at q gathers the statements' values in terms of the temporaries (Step::local_values) from
+        // the covector, and the values of the temporaries that read u from their own adjoints; the covector of
+        // input s gathers the temporaries' statements from those adjoints, and the statements' direct reads of
+        // input s from the covector. The partials of a temporary's expression are then taken once per point of
+        // the temporary, where those of the expanded statements recompute it at every read (the edge values of
         // TriskQ about ten times per point).
+        std::set<int> forward_fields; // the node's temporaries, and r with their values in place, once chained
+        std::function<ir::Ref(ir::Ref)> expand_temporaries;
+        // The operations of statements with the temporaries' values in place, counted without writing them out:
+        // expressions far beyond what a kernel can hold (tens of millions of operations for the second derivative
+        // of a mixing ratio with block bounds in 3D) would take gigabytes to build and be dropped.
+        std::function<std::size_t(const std::vector<ir::Statement>&)> expanded_size;
+        constexpr std::size_t too_large = ir::max_expanded_nodes;
+        bool written_out = true; // the statements' values in terms of the inputs are in st
+        bool in_passes = false; // stored partials read the node's temporaries, which are stored before them
+        // The reads beyond the ghost layers at walls that a select never picks, where the node's lowering has such.
+        std::map<unsigned, ir::RefMemo> clamped;
+        const auto clamp = [&](std::vector<ir::Statement>& sts) {
+            if (!fb.clamps_at_walls()) return;
+            for (auto& t : sts) t.value = ir::clamped_at_walls(p, t.value, t.stratum, &clamped[t.stratum]);
+        };
         const auto chained = [&]() {
             const auto& locals = fb.locals();
             const std::vector<ir::Ref> lv = fb.local_values();
-            if (locals.empty() || lv.empty() || outside || node_reads_data(*node_, s_)) return false;
-            std::set<int> temps;
-            std::map<std::tuple<int, unsigned, int>, ir::Ref> value_of;
+            if (locals.empty() || lv.empty() || outside) return false;
+            const bool data = node_reads_data(*node_, s_);
+            using Key = std::pair<unsigned, int>;
+            std::map<int, std::vector<ir::Statement>> of; // the statements of each temporary
+            std::vector<int> temps;
             for (const auto& t : locals) {
                 if (t.region.kind != ir::Region::Kind::Owned) return false;
-                temps.insert(t.field);
-                value_of[{t.field, t.stratum, t.component}] = t.value;
+                if (!of.count(t.field)) temps.push_back(t.field);
+                of[t.field].push_back(t);
             }
-            // Whether r reads a temporary, or (exterior) any exterior values.
-            const auto reads_temp = [&](ir::Ref root, bool exterior) {
-                std::set<ir::Ref> seen;
-                bool found = false;
+            // The temporaries that r reads.
+            const auto temps_read = [&](ir::Ref root) {
+                std::set<int> found;
+                ir::RefSet seen;
                 std::function<void(ir::Ref)> walk = [&](ir::Ref r) {
-                    if (found || r < 0 || !seen.insert(r).second) return;
+                    if (r < 0 || !seen.insert(r)) return;
                     const ir::Node& n = p.node(r);
                     if (n.op == ir::Op::Read) {
-                        const ir::Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
-                        if (temps.count(a.field) || (exterior && a.exterior)) found = true;
+                        const int f = p.accesses()[static_cast<std::size_t>(n.index)].field;
+                        if (of.count(f)) found.insert(f);
                     }
                     for (ir::Ref c : ir::operands(n)) walk(c);
                 };
                 walk(root);
                 return found;
             };
-            // Temporaries computed from temporaries, or from exterior values: not chained.
+            std::map<int, std::set<int>> read_by; // the temporaries that read each one
             for (const auto& t : locals)
-                if (reads_temp(t.value, true)) return false;
+                for (int f : temps_read(t.value)) read_by[f].insert(t.field);
+            // Each after all that read it.
+            std::vector<int> order;
+            std::set<int> done;
+            std::function<void(int)> visit = [&](int u) {
+                if (!done.insert(u).second) return;
+                for (int w : read_by[u]) visit(w);
+                order.push_back(u);
+            };
+            for (int u : temps) visit(u);
             // r with the temporaries' values in place of their reads (as the emitter inlines them).
             bool missing = false;
+            using Key3 = std::tuple<int, unsigned, int>;
+            std::map<Key3, ir::Ref> full; // their values in terms of the inputs
+            const auto shifts = std::make_shared<ir::ShiftMemo>();
             const auto expanded = [&](ir::Ref r) {
                 return ir::substituted(p, r, [&](const ir::Access& a) -> ir::Ref {
-                    if (!temps.count(a.field)) return -1;
-                    if (a.exterior) {
+                    if (!of.count(a.field)) return -1;
+                    const auto it = full.find({a.field, a.stratum, a.component});
+                    if (a.exterior || it == full.end()) {
                         missing = true;
                         return p.constant(0);
                     }
-                    const auto it = value_of.find({a.field, a.stratum, a.component});
-                    if (it == value_of.end()) {
-                        missing = true;
-                        return p.constant(0);
-                    }
-                    return ir::shifted(p, it->second, a.offset);
+                    return ir::shifted(p, it->second, a.offset, shifts.get());
                 });
+            };
+            for (std::size_t k = order.size(); k-- > 0;)
+                for (const auto& t : of[order[k]])
+                    full[{t.field, t.stratum, t.component}] = expanded(t.value);
+            // Every read of a temporary at another offset is another copy of its value.
+            struct Copies {
+                std::map<Key3, std::pair<std::size_t, std::set<std::pair<Key3, ir::Offset>>>> of; // size, reads
+            };
+            const auto copies = std::make_shared<Copies>();
+            const auto temporaries_in = [&p](const std::vector<ir::Statement>& sts, const std::map<Key3, ir::Ref>& of) {
+                std::set<std::pair<Key3, ir::Offset>> found;
+                ir::RefSet seen;
+                std::vector<ir::Ref> stack;
+                for (const auto& t : sts) stack.push_back(t.value);
+                while (!stack.empty()) {
+                    const ir::Ref r = stack.back();
+                    stack.pop_back();
+                    if (r < 0 || !seen.insert(r)) continue;
+                    const ir::Node& n = p.node(r);
+                    if (n.op == ir::Op::Read) {
+                        const ir::Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
+                        const Key3 k{a.field, a.stratum, a.component};
+                        if (of.count(k)) found.insert({k, a.offset});
+                    }
+                    for (ir::Ref c : ir::operands(n)) stack.push_back(c);
+                }
+                return found;
+            };
+            for (const auto& t : locals)
+                copies->of[{t.field, t.stratum, t.component}] = {ir::size(p, {t}), temporaries_in({t}, full)};
+            expanded_size = [&p, copies, full, temporaries_in](const std::vector<ir::Statement>& sts) {
+                std::size_t n = ir::size(p, sts);
+                auto next = temporaries_in(sts, full);
+                std::set<std::pair<Key3, ir::Offset>> all;
+                while (!next.empty()) {
+                    std::set<std::pair<Key3, ir::Offset>> found;
+                    for (const auto& [k, at] : next) {
+                        if (!all.insert({k, at}).second) continue;
+                        const auto& [size, reads] = copies->of.at(k);
+                        n += size;
+                        for (const auto& [k2, m] : reads)
+                            found.insert({k2, ir::Offset{at[0] + m[0], at[1] + m[1], at[2] + m[2]}});
+                    }
+                    next = std::move(found);
+                }
+                return n;
             };
             std::vector<ir::Statement> values = fb.statements();
             for (std::size_t k = 0; k < values.size(); ++k) {
                 if (values[k].region.kind != ir::Region::Kind::Owned) return false;
                 if (k < lv.size() && lv[k] >= 0) values[k].value = lv[k];
             }
+            // The adjoint of each temporary at a point, by its stratum and component (in terms of the
+            // temporaries).
+            std::map<int, std::map<Key, ir::Ref>> bar;
+            const auto cotangent = [&](int u) {
+                return [&p, at = bar[u], shifts](const ir::Statement& t, const ir::Offset& m) {
+                    const auto it = at.find({t.stratum, t.component});
+                    return it == at.end() ? p.constant(0) : ir::shifted(p, it->second, m, shifts.get());
+                };
+            };
+            for (int u : order) {
+                std::map<Key, ir::Ref> at;
+                const auto add = [&](const std::vector<ir::Statement>& part) {
+                    for (const auto& t : part) {
+                        if (t.region.kind != ir::Region::Kind::Owned) return false;
+                        ir::Ref& acc = at.try_emplace({t.stratum, t.component}, -1).first->second;
+                        acc = acc < 0 ? t.value : p.add(acc, t.value);
+                    }
+                    return true;
+                };
+                if (!add(ir::adjoint_statements(p, values, u, v, u, false))) return false;
+                for (int w : read_by[u])
+                    if (!add(ir::adjoint_statements(p, of[w], u, u, cotangent(w), w, nullptr))) return false;
+                bar[u] = std::move(at);
+            }
             // The covector from the direct reads (in terms of the temporaries, which become the derivative's
-            // too), then from each temporary's statements.
-            ir::GatherLocals part;
-            std::vector<ir::Statement> sum = ir::adjoint_statements(p, values, xs, v, b.output(), false, &part);
-            std::vector<ir::Ref> local_sum(sum.size(), -1);
-            bool any_locals = false, forward_temps = false;
-            const auto merge = [&](const std::vector<ir::Statement>& add, const ir::GatherLocals& g) {
-                if (add.size() != sum.size()) return false;
-                for (std::size_t k = 0; k < sum.size(); ++k) {
-                    if (add[k].stratum != sum[k].stratum || add[k].component != sum[k].component ||
-                        add[k].region.kind != sum[k].region.kind)
-                        return false;
-                    const ir::Ref l = !g.fields.empty() && g.values[k] >= 0 ? g.values[k] : add[k].value;
-                    local_sum[k] = local_sum[k] < 0 ? l : p.add(local_sum[k], l);
+            // too), then from each temporary's statements. The data parts of all are gathered alike
+            // (DataWrite::fold): again when only some of them need it.
+            struct Part {
+                std::vector<ir::Statement> statements;
+                ir::GatherLocals locals;
+                bool folded = false;
+            };
+            std::vector<Part> parts;
+            for (bool fold = false;; fold = true) {
+                parts.clear();
+                bool any = false;
+                for (std::size_t k = 0; k <= order.size(); ++k) {
+                    Part q;
+                    q.folded = fold;
+                    q.locals.max_expanded = too_large;
+                    if (k == 0)
+                        q.statements = ir::adjoint_statements(p, values, xs, v, b.output(), data, &q.locals, &q.folded);
+                    else
+                        q.statements = ir::adjoint_statements(p, of[order[k - 1]], xs, b.output(), cotangent(order[k - 1]),
+                                                              order[k - 1], &q.locals, data, &q.folded);
+                    any = any || q.folded;
+                    parts.push_back(std::move(q));
                 }
-                if (!g.fields.empty()) {
+                if (!any || fold) {
+                    if (fold) {
+                        ir::DataWrite w;
+                        w.fold = true;
+                        b.set_data_write(std::move(w));
+                    }
+                    break;
+                }
+            }
+            std::vector<ir::Statement> sum;
+            std::vector<ir::Ref> kept, stored; // in terms of the partials: always, and where these are stored
+            std::map<std::tuple<ir::Region::Kind, unsigned, int>, std::size_t> place;
+            bool any_locals = false, forward_temps = false;
+            {
+                std::vector<ir::Statement> all;
+                for (const auto& q : parts) all.insert(all.end(), q.statements.begin(), q.statements.end());
+                written_out = std::all_of(parts.begin(), parts.end(), [](const Part& q) { return q.locals.expanded; }) &&
+                              expanded_size(all) <= too_large;
+                // What expanded() checks.
+                const auto undefined = [&](const ir::Access& a) {
+                    return of.count(a.field) && (a.exterior || !full.count({a.field, a.stratum, a.component}));
+                };
+                if (!written_out)
+                    for (const auto& t : all) missing = missing || !ir::ReadSets(p, t.value, undefined).reads().empty();
+            }
+            for (const auto& q : parts) {
+                const ir::GatherLocals& g = q.locals;
+                const bool has = !g.fields.empty();
+                for (std::size_t k = 0; k < q.statements.size(); ++k) {
+                    const ir::Statement& t = q.statements[k];
+                    const auto [it, added] = place.try_emplace({t.region.kind, t.stratum, t.component}, sum.size());
+                    if (added) {
+                        sum.push_back(t);
+                        sum.back().value = -1;
+                        kept.push_back(-1);
+                        stored.push_back(-1);
+                    }
+                    const std::size_t at = it->second;
+                    const auto accumulate = [&](ir::Ref& acc, ir::Ref r) { acc = acc < 0 ? r : p.add(acc, r); };
+                    const ir::Ref l = has && g.values[k] >= 0 ? g.values[k] : t.value;
+                    forward_temps = forward_temps || !temps_read(l).empty();
+                    accumulate(sum[at].value, written_out ? expanded(t.value) : t.value);
+                    accumulate(kept[at], l);
+                    accumulate(stored[at], has && g.stored_values[k] >= 0 ? g.stored_values[k] : l);
+                }
+                if (has) {
                     any_locals = true;
                     gl.fields.insert(gl.fields.end(), g.fields.begin(), g.fields.end());
                     gl.locals.insert(gl.locals.end(), g.locals.begin(), g.locals.end());
+                    gl.stored_fields.insert(gl.stored_fields.end(), g.stored_fields.begin(), g.stored_fields.end());
+                    gl.stored_locals.insert(gl.stored_locals.end(), g.stored_locals.begin(), g.stored_locals.end());
+                    for (const auto& t : g.locals) forward_temps = forward_temps || !temps_read(t.value).empty();
                 }
-                return true;
-            };
-            if (!merge(sum, part)) return false;
-            for (const auto& t : part.locals) forward_temps = forward_temps || reads_temp(t.value, false);
-            for (auto& t : sum) {
-                forward_temps = forward_temps || reads_temp(t.value, false);
-                t.value = expanded(t.value);
-            }
-            for (int u : temps) {
-                // The adjoint of u at the point, by its stratum and component (expanded: a temporary's
-                // partials read the inputs only).
-                const auto ubar = ir::adjoint_statements(p, values, u, v, u, false);
-                std::map<std::pair<unsigned, int>, ir::Ref> at;
-                for (const auto& t : ubar) {
-                    if (t.region.kind != ir::Region::Kind::Owned) return false;
-                    at[{t.stratum, t.component}] = expanded(t.value);
-                }
-                std::vector<ir::Statement> of_u;
-                for (const auto& t : locals)
-                    if (t.field == u) of_u.push_back(t);
-                const auto add = ir::adjoint_statements(
-                    p, of_u, xs, b.output(),
-                    [&](const ir::Statement& t, const ir::Offset& m) {
-                        const auto it = at.find({t.stratum, t.component});
-                        return it == at.end() ? p.constant(0) : ir::shifted(p, it->second, m);
-                    },
-                    u, &part);
-                if (!merge(add, part)) return false;
-                for (std::size_t k = 0; k < sum.size(); ++k) sum[k].value = p.add(sum[k].value, add[k].value);
             }
             if (missing) return false;
             if (forward_temps) {
                 // The derivative's statements read the node's temporaries: computed by the derivative too.
                 any_locals = true;
-                for (int u : temps) gl.fields.push_back(u);
+                gl.fields.insert(gl.fields.end(), temps.begin(), temps.end());
                 gl.locals.insert(gl.locals.end(), locals.begin(), locals.end());
             }
             st = std::move(sum);
-            if (any_locals) gl.values = std::move(local_sum);
+            if (any_locals) {
+                gl.values = std::move(kept);
+                gl.stored_values = std::move(stored);
+                // Only the statements in the domain are computed from the partials unless these are stored.
+                for (std::size_t k = 0; k < st.size(); ++k)
+                    if (st[k].region.kind != ir::Region::Kind::Owned) gl.values[k] = -1;
+            }
+            forward_fields.insert(temps.begin(), temps.end());
+            expand_temporaries = [&p, full, shifts, done = std::make_shared<ir::RefMemo>()](ir::Ref r) {
+                return ir::substituted(
+                    p, r,
+                    [&](const ir::Access& a) -> ir::Ref {
+                        const auto it = full.find({a.field, a.stratum, a.component});
+                        return it == full.end() ? ir::Ref(-1) : ir::shifted(p, it->second, a.offset, shifts.get());
+                    },
+                    done.get());
+            };
+            // Partials that go to storage are computed from the inputs, and those of a temporary take in the
+            // adjoint of the temporary: where that reads beyond the ghost layers (velocities of order 4 averaged
+            // at the faces beside a cell), from the node's temporaries, stored before them (ir::stored_passes()), or
+            // else the partials of the expanded statements, which read what the node reads.
+            std::string why;
+            if (!written_out || !ir::reads_fit(p, st, why)) {
+                std::vector<ir::Statement> stored_partials;
+                for (const auto* part : {&gl.locals, &gl.stored_locals})
+                    for (const auto& t : *part)
+                        if (!forward_fields.count(t.field)) stored_partials.push_back(t);
+                const bool large = expanded_size(stored_partials) > too_large;
+                if (!large)
+                    for (auto& t : stored_partials) t.value = expand_temporaries(t.value);
+                if (large || !ir::reads_fit(p, stored_partials, why)) {
+                    std::vector<ir::Statement> passes = locals;
+                    for (const auto* part : {&gl.locals, &gl.stored_locals})
+                        passes.insert(passes.end(), part->begin(), part->end());
+                    clamp(passes);
+                    in_passes = ir::reads_fit(p, passes, why);
+                    if (!in_passes) {
+                        forward_fields.clear();
+                        expand_temporaries = nullptr;
+                        b.set_data_write({});
+                        return false;
+                    }
+                }
+            }
             return true;
         };
         if (transpose_) {
             if (!chained()) {
-                gl = ir::GatherLocals{};
+                gl = ir::GatherLocals{.max_expanded = too_large};
+                in_passes = false;
                 bool folded = false;
                 st = ir::adjoint_statements(p, fb.statements(), xs, v, b.output(),
                                             outside || node_reads_data(*node_, s_), &gl, &folded);
+                written_out = gl.expanded;
                 if (folded) {
                     // The data part gathered over the owned forward points: the copies summed after the step.
                     ir::DataWrite w;
@@ -3553,7 +3801,7 @@ public:
             for (std::size_t k = 0; k < red.size(); ++k) {
                 const auto& r = red[k];
                 if (r.op == ir::Reduce::Component) {
-                    if (r.field == xs) return false; // the covector of a number is not on the grid
+                    if (r.field == xs) return b.refuse(name() + ": the covector of a number is not on the grid");
                     continue;
                 }
                 for (const auto& t : r.terms)
@@ -3566,7 +3814,7 @@ public:
                                                      return active_scalars.count(q) ? p.constant(1) : ir::Ref(-1);
                                                  }) >= 0;
                 if (!active[k]) continue;
-                if (r.op != ir::Reduce::Sum) return false; // the derivative of a maximum is a point covector
+                if (r.op != ir::Reduce::Sum) return b.refuse(name() + ": the derivative of a maximum is a point covector");
                 active_scalars.insert(r.scalar);
             }
             // From the last to the first: the adjoint of a reduction gathers those of the later ones.
@@ -3591,6 +3839,8 @@ public:
                     const ir::Ref d = ir::tangent(
                         p, f.value, [](const ir::Access&) { return ir::Ref(-1); },
                         [&](int k) { return k == r.scalar ? p.constant(1) : ir::Ref(-1); });
+                    if (d >= 0 && f.region.kind != ir::Region::Kind::Owned)
+                        return b.refuse(name() + ": data outside the domain that depend on a sum over it");
                     if (d >= 0)
                         terms.push_back(ir::Statement{f.field, f.stratum, f.component, ir::Region{},
                                                       p.multiply(p.read(v, f.stratum, f.component), d)});
@@ -3608,7 +3858,7 @@ public:
                     auto it = std::find_if(st.begin(), st.end(), [&](const ir::Statement& u) {
                         return u.stratum == t.stratum && u.component == t.component && u.region.kind == t.region.kind;
                     });
-                    if (it == st.end()) return false;
+                    if (it == st.end()) return b.refuse(name() + ": a reduction over cells without a statement");
                     it->value = p.add(it->value, t.value);
                     if (!gl.fields.empty()) {
                         ir::Ref& lv = gl.values[static_cast<std::size_t>(it - st.begin())];
@@ -3636,7 +3886,7 @@ public:
                     if (d >= 0) terms.push_back(ir::Statement{t.field, t.stratum, t.component, ir::Region{}, d});
                 }
                 if (terms.empty()) continue;
-                if (r.op != ir::Reduce::Sum) return false;
+                if (r.op != ir::Reduce::Sum) return b.refuse(name() + ": the derivative of a maximum");
                 const ir::Ref d = p.reduced_scalar();
                 b.reduce(ir::Reduction{ir::Reduce::Sum, p.node(d).index, fix_all(std::move(terms))});
                 dr[r.scalar] = d;
@@ -3702,11 +3952,11 @@ public:
                 std::vector<ir::Ref> stack;
                 for (std::size_t k = 0; k < st.size() && k < lv.size(); ++k)
                     if (lv[k] >= 0) stack.push_back(lt[k].value);
-                std::set<ir::Ref> seen;
+                ir::RefSet seen;
                 while (!stack.empty()) {
                     const ir::Ref r = stack.back();
                     stack.pop_back();
-                    if (r < 0 || !seen.insert(r).second) continue;
+                    if (r < 0 || !seen.insert(r)) continue;
                     const ir::Node& n = p.node(r);
                     if (n.op == ir::Op::Read) {
                         const int f = p.accesses()[static_cast<std::size_t>(n.index)].field;
@@ -3747,39 +3997,105 @@ public:
         if (shared) {
             st = fix_all(std::move(st));
             gl.locals = fix_all(std::move(gl.locals));
+            gl.stored_locals = fix_all(std::move(gl.stored_locals));
             for (ir::Ref& lv : gl.values)
+                if (lv >= 0) lv = fix(lv);
+            for (ir::Ref& lv : gl.stored_values)
                 if (lv >= 0) lv = fix(lv);
         }
         std::string why;
         for (const auto& r : b.reductions())
-            if (!ir::reads_fit(p, r.terms, why)) return false;
+            if (!ir::reads_fit(p, r.terms, why)) return b.refuse(name() + ": " + why);
         bool stored = false;
-        if (must_store || !ir::reads_fit(p, st, why) || ir::size(p, st) > ir::max_derivative_nodes) {
+        const bool reach = written_out && ir::reads_fit(p, st, why);
+        if (!written_out) why = "more than " + std::to_string(too_large) + " operations";
+        const std::size_t nodes = reach ? ir::size(p, st) : 0;
+        const bool no_partials = std::all_of(gl.fields.begin(), gl.fields.end(),
+                                             [&](int f) { return forward_fields.count(f) > 0; });
+        // Without partials to store, one large kernel.
+        const bool fits = reach && nodes <= (no_partials ? ir::max_stored_nodes : ir::max_derivative_nodes);
+        if (!fits || (must_store && !gl.fields.empty())) {
             // A gather-form adjoint reads further than the node, and
             // recomputes the node's expression at every point that reads a
             // value: its partials computed into storage first, their ghost
             // layers exchanged, and gathered from there (Step::stored).
-            if (gl.fields.empty()) return false;
-            // The partials kernel computes each temporary from the inputs alone.
+            // One that has none (an input that the node multiplies its values by) stores the node's temporaries.
+            if (gl.fields.empty())
+                return b.refuse(name() + ": " + (why.empty() ? std::to_string(nodes) + " operations" : why) +
+                                ", and no partials to store");
+            gl.fields.insert(gl.fields.end(), gl.stored_fields.begin(), gl.stored_fields.end());
+            gl.locals.insert(gl.locals.end(), gl.stored_locals.begin(), gl.stored_locals.end());
+            if (expand_temporaries && !no_partials) {
+                std::vector<ir::Statement> passes;
+                if (!in_passes) {
+                    // The temporaries first, then the partials from them.
+                    passes = fix_all(fb.locals());
+                    for (const auto& t : gl.locals)
+                        if (!forward_fields.count(t.field)) passes.push_back(t);
+                    clamp(passes);
+                    std::vector<ir::Statement> partials;
+                    for (const auto& t : gl.locals)
+                        if (!forward_fields.count(t.field)) partials.push_back(t);
+                    in_passes = expanded_size(partials) > too_large && ir::reads_fit(p, passes, why);
+                }
+                if (!in_passes) {
+                    // In terms of the inputs, without the node's own temporaries (whose values read the stand-in).
+                    ir::GatherLocals ex = gl;
+                    std::erase_if(ex.fields, [&](int f) { return forward_fields.count(f) > 0; });
+                    std::erase_if(ex.locals, [&](const ir::Statement& t) { return forward_fields.count(t.field) > 0; });
+                    for (auto& t : ex.locals) t.value = fix(expand_temporaries(t.value));
+                    clamp(ex.locals);
+                    for (auto* values : {&ex.values, &ex.stored_values})
+                        for (ir::Ref& r : *values)
+                            if (r >= 0) r = fix(expand_temporaries(r));
+                    // Where the partials read the temporaries within the ghost layers, storing these first saves
+                    // computing them again for every partial: worth another pass where it leaves out a quarter of
+                    // the operations (limited face values, next to walls half of them).
+                    in_passes = 4 * ir::size(p, passes) < 3 * ir::size(p, ex.locals) && ir::reads_fit(p, passes, why);
+                    if (!in_passes) gl = std::move(ex);
+                }
+                if (in_passes) {
+                    std::erase_if(gl.locals, [&](const ir::Statement& t) { return forward_fields.count(t.field) > 0; });
+                    for (const auto& t : fix_all(fb.locals())) {
+                        gl.locals.push_back(t);
+                        if (std::find(gl.fields.begin(), gl.fields.end(), t.field) == gl.fields.end())
+                            gl.fields.push_back(t.field);
+                    }
+                    clamp(gl.locals);
+                }
+            }
+            // The partials kernel computes each temporary from the inputs alone, unless they are stored in passes.
             const std::set<int> tf(gl.fields.begin(), gl.fields.end());
             for (const auto& t : gl.locals) {
-                std::set<ir::Ref> seen;
+                if (in_passes) break;
+                ir::RefSet seen;
                 bool found = false;
                 std::function<void(ir::Ref)> walk = [&](ir::Ref r) {
-                    if (found || r < 0 || !seen.insert(r).second) return;
+                    if (found || r < 0 || !seen.insert(r)) return;
                     const ir::Node& n = p.node(r);
                     if (n.op == ir::Op::Read && tf.count(p.accesses()[static_cast<std::size_t>(n.index)].field))
                         found = true;
                     for (ir::Ref c : ir::operands(n)) walk(c);
                 };
                 walk(t.value);
-                if (found) return false;
+                if (found) return b.refuse(name() + ": partials computed from other temporaries");
             }
+            for (std::size_t k = 0; k < gl.stored_values.size() && k < gl.values.size(); ++k)
+                if (gl.values[k] < 0) gl.values[k] = gl.stored_values[k];
             std::vector<ir::Statement> gathered = st;
             for (std::size_t k = 0; k < st.size(); ++k)
                 if (k < gl.values.size() && gl.values[k] >= 0) gathered[k].value = gl.values[k];
-            if (!ir::reads_fit(p, gl.locals, why) || !ir::reads_fit(p, gathered, why)) return false;
-            if (ir::size(p, gl.locals) + ir::size(p, gathered) > ir::max_derivative_nodes) return false;
+            if (!gl.fields.empty()) {
+                ir::relay_wide_reads(p, gl.fields, gl.locals, gathered);
+                for (std::size_t k = 0; k < st.size(); ++k)
+                    if (k < gl.values.size() && gl.values[k] >= 0) gl.values[k] = gathered[k].value;
+            }
+            if (!written_out) st = gathered; // in terms of what is stored
+            if (!ir::reads_fit(p, gl.locals, why) || !ir::reads_fit(p, gathered, why))
+                return b.refuse(name() + ": " + why);
+            const std::size_t size = ir::size(p, gl.locals) + ir::size(p, gathered);
+            if (size > ir::max_stored_nodes)
+                return b.refuse(name() + ": " + std::to_string(size) + " operations, too many for one kernel");
             stored = true;
         }
         b.set_stored(stored);
@@ -3819,6 +4135,7 @@ private:
     Linearization rule_;
     bool transpose_;
     bool data_covector_; // the covector is that of written_data_covector()
+    bool approximate_holds_point_; // Linearization::Approximate: the derivative in v only
     int k_;
     bool bil_, lin_, multi_;
     std::vector<bool> dep_;
@@ -4070,6 +4387,16 @@ bool input_piecewise(const ExprNode& n, int s)
     }
 }
 
+bool input_dense(const ExprNode& n, int s)
+{
+    switch (n.kind) {
+    case NodeKind::Bilinear: return s == 0 ? n.bilinear->has_dense_jacobian_left() : n.bilinear->has_dense_jacobian_right();
+    case NodeKind::Nonlinear: return n.nonlinear->has_dense_jacobian();
+    case NodeKind::Nary: return n.nary->has_dense_derivative(s);
+    default: return false;
+    }
+}
+
 bool input_approximable(const ExprNode& n, int s)
 {
     switch (n.kind) {
@@ -4089,9 +4416,10 @@ bool reads(const ExprNode& n, int s) { return n.kind != NodeKind::Nary || n.nary
 std::optional<Linearization> node_rule(const ExprNode& n, const std::vector<bool>& active_in, Linearization kind,
                                        const char* who)
 {
-    bool exact = true, piecewise = true;
+    bool exact = true, piecewise = true, dense = false;
     for (std::size_t s = 0; s < active_in.size(); ++s) {
         if (!active_in[s] || !reads(n, static_cast<int>(s))) continue;
+        if (input_dense(n, static_cast<int>(s))) dense = true;
         if (!input_exact(n, static_cast<int>(s))) exact = false;
         if (!input_piecewise(n, static_cast<int>(s))) piecewise = false;
     }
@@ -4112,7 +4440,8 @@ std::optional<Linearization> node_rule(const ExprNode& n, const std::vector<bool
         if (!piecewise) throw no_piecewise();
         return Linearization::Piecewise;
     }
-    const Linearization r = n.rule ? *n.rule : (exact ? Linearization::Exact : Linearization::Approximate);
+    // A dense exact derivative is approximated, as in ComposedOperator::jacobian().
+    const Linearization r = n.rule ? *n.rule : (exact && !dense ? Linearization::Exact : Linearization::Approximate);
     if (r == Linearization::Frozen) return std::nullopt;
     if (r == Linearization::Piecewise && !piecewise) throw no_piecewise();
     return r;
@@ -4125,11 +4454,11 @@ bool is_leaf(const ExprNode& n) { return n.kind == NodeKind::Argument || n.kind 
 namespace detail {
 
 std::shared_ptr<const ExprNode> derivative_node(std::shared_ptr<const ExprNode> n, int s, Linearization rule,
-                                                bool transpose, bool data_covector)
+                                                bool transpose, bool data_covector, bool approximate_holds_point)
 {
     ExprNode d;
     d.kind = NodeKind::Nary;
-    d.nary = std::make_shared<const LocalDerivative>(n, s, rule, transpose, data_covector);
+    d.nary = std::make_shared<const LocalDerivative>(n, s, rule, transpose, data_covector, approximate_holds_point);
     d.space = d.nary->range();
     d.name = d.nary->name();
     d.inputs = n->inputs;

@@ -11,12 +11,16 @@
 // stable text form (print()).
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <string>
 #include <tuple>
+#include <type_traits>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <petscdm.h>
@@ -43,6 +47,90 @@ using Ref = int;
 
 // An element offset along the three (padded) axes.
 using Offset = std::array<int, 3>;
+
+// The nodes that a walk over an expression has visited.
+class RefSet {
+public:
+    // Adds node r; false if it was there.
+    bool insert(Ref r)
+    {
+        const auto at = static_cast<std::size_t>(r), page = at / page_bits, word = at % page_bits / 64;
+        const std::uint64_t bit = std::uint64_t{1} << (at % 64);
+        if (page >= pages_.size()) pages_.resize(std::max(page + 1, 2 * pages_.size()));
+        auto& words = pages_[page];
+        if (!words) words = std::make_unique<Page>();
+        if ((*words)[word] & bit) return false;
+        (*words)[word] |= bit;
+        return true;
+    }
+
+private:
+    // Pages are allocated when a node falls into them: many of these sets hold a few nodes of a large program.
+    static constexpr std::size_t page_bits = 4096;
+    using Page = std::array<std::uint64_t, page_bits / 64>;
+    std::vector<std::unique_ptr<Page>> pages_;
+};
+
+// A hash of a tuple, pair or array of integers, for the tables that every node of an expression goes through.
+struct KeyHash {
+    static void add(std::size_t& h, std::uint64_t v)
+    {
+        h ^= static_cast<std::size_t>(v * 0x9e3779b97f4a7c15u) + 0x9e3779b97f4a7c15u + (h << 6) + (h >> 2);
+    }
+    template <class T>
+    static void add_key(std::size_t& h, const T& t)
+    {
+        if constexpr (std::is_integral_v<T>) add(h, static_cast<std::uint64_t>(t));
+        else std::apply([&](const auto&... x) { (add_key(h, x), ...); }, t);
+    }
+    template <class T>
+    std::size_t operator()(const T& t) const
+    {
+        std::size_t h = 0;
+        if constexpr (requires { t.key(); }) add_key(h, t.key());
+        else add_key(h, t);
+        return h;
+    }
+};
+
+// Node to node (what a rewrite of an expression made of its nodes), with
+// open addressing: 12 to 24 bytes per entry, where a std::unordered_map
+// takes about 50. The largest gather forms rewrite over ten million nodes.
+class RefMemo {
+public:
+    // What r maps to, or -1.
+    [[nodiscard]] Ref find(Ref r) const
+    {
+        if (slots_.empty()) return -1;
+        for (std::size_t i = start(r);; i = (i + 1) & (slots_.size() - 1)) {
+            if (slots_[i].first == r) return slots_[i].second;
+            if (slots_[i].first < 0) return -1;
+        }
+    }
+    void set(Ref r, Ref to)
+    {
+        if (3 * (count_ + 1) > 2 * slots_.size()) {
+            std::vector<std::pair<Ref, Ref>> old(std::max<std::size_t>(16, 2 * slots_.size()), {-1, -1});
+            old.swap(slots_);
+            count_ = 0;
+            for (const auto& [k, v] : old)
+                if (k >= 0) set(k, v);
+        }
+        std::size_t i = start(r);
+        while (slots_[i].first >= 0 && slots_[i].first != r) i = (i + 1) & (slots_.size() - 1);
+        if (slots_[i].first < 0) ++count_;
+        slots_[i] = {r, to};
+    }
+
+private:
+    [[nodiscard]] std::size_t start(Ref r) const
+    {
+        const std::uint64_t h = static_cast<std::uint64_t>(r) * 0x9e3779b97f4a7c15u;
+        return static_cast<std::size_t>(h >> 32) & (slots_.size() - 1);
+    }
+    std::vector<std::pair<Ref, Ref>> slots_; // a power of two; first < 0: free
+    std::size_t count_ = 0;
+};
 
 // What a field holds.
 enum class Role {
@@ -88,6 +176,9 @@ struct Field {
     // step) has exterior values (else they are cleared, as the node-by-node
     // kernels copy them only from a form that has them).
     bool written_exterior = false;
+    // Some of those statements read beside their point: the value of the
+    // rank that owns a cell goes to its copies (stag::detail::share_exterior()).
+    bool exterior_beside = false;
     // Temporary (Program::add_temporary()): temporaries with the same group
     // (>= 0) are computed at the same points from shared work, and a host
     // kernel that buffers them fills them together.
@@ -110,11 +201,9 @@ struct Access {
     int component = 0;
     Offset offset{0, 0, 0};
     bool exterior = false;
-    bool operator<(const Access& o) const
-    {
-        return std::tie(field, stratum, component, offset, exterior) <
-               std::tie(o.field, o.stratum, o.component, o.offset, o.exterior);
-    }
+    auto key() const { return std::tie(field, stratum, component, offset, exterior); }
+    bool operator<(const Access& o) const { return key() < o.key(); }
+    bool operator==(const Access& o) const { return key() == o.key(); }
 };
 
 enum class Op : std::uint8_t {
@@ -165,15 +254,19 @@ inline constexpr unsigned guard_ghosted = 16u;
 // every such point. In the gather form of those statements.
 inline constexpr unsigned guard_outside = 32u;
 
+// GuardSpec::axes bit, alone: no condition, but the loads below are clamped to the ghosted box. For reads that a
+// select picks only where they are in it (the statements of the wall classes of an extrusion, whose branches are
+// all computed at every point): their values elsewhere do not count.
+inline constexpr unsigned guard_clamped = 64u;
+
 struct GuardSpec {
     int field = 0;
     unsigned stratum = 0;
     Offset offset{0, 0, 0};
     unsigned axes = 7; // the axes checked (bit a); the others are left free; or guard_owned, guard_ghosted, guard_outside
-    bool operator<(const GuardSpec& o) const
-    {
-        return std::tie(field, stratum, offset, axes) < std::tie(o.field, o.stratum, o.offset, o.axes);
-    }
+    auto key() const { return std::tie(field, stratum, offset, axes); }
+    bool operator<(const GuardSpec& o) const { return key() < o.key(); }
+    bool operator==(const GuardSpec& o) const { return key() == o.key(); }
 };
 
 // A one-dimensional table of coefficients along a grid axis (per-axis
@@ -200,10 +293,9 @@ struct TableAccess {
     int table = 0;
     int slot = 0;
     int shift = 0;
-    bool operator<(const TableAccess& o) const
-    {
-        return std::tie(table, slot, shift) < std::tie(o.table, o.slot, o.shift);
-    }
+    auto key() const { return std::tie(table, slot, shift); }
+    bool operator<(const TableAccess& o) const { return key() < o.key(); }
+    bool operator==(const TableAccess& o) const { return key() == o.key(); }
 };
 
 struct Node {
@@ -275,7 +367,9 @@ struct Region {
                  // local vector (natural boundary data, or the data part of a covector)
         Exterior, // every cell of the stratum in the rank's ghosted box, written into the value's exterior
                   // values (Form::exterior_vec(): meaningful outside the domain and on the cells in a
-                  // boundary plane); the reads of such a statement are at offset 0 (pointwise)
+                  // boundary plane); the reads of such a statement are at offset 0 (pointwise), or cut off
+                  // at the ghosted box (guard_ghosted): then each copy of a cell gets the value that the
+                  // rank next to it computes (Field::exterior_beside)
         ExteriorBoundary // the cells of the stratum in the rank's ghosted box outside the domain or in a
                          // boundary plane, written into the value's exterior values (zero elsewhere): the
                          // exterior part of a covector whose forward statements read exterior values beside
@@ -376,6 +470,7 @@ struct Step {
     int node = 0;            // the graph node
     std::string name;        // the node's name
     bool lowered = false;    // statements, or an opaque call of the node's operator
+    std::string why;         // of an opaque step: why the operator has no statements, where it says so
     int output = 0;          // the field written
     std::vector<int> inputs; // the fields of the node's inputs
     std::vector<Statement> statements;
@@ -396,7 +491,9 @@ struct Step {
     // expanded statements reach beyond the ghost layers of the fields they
     // read (ir::GatherLocals). `statements` holds the expanded values all
     // the same, for the consumers that read the whole expression (they
-    // check its reach: generated assembly refuses such a step).
+    // check its reach: generated assembly refuses such a step), unless
+    // these are too large to write out (GatherLocals::max_expanded): then
+    // the values in terms of the temporaries.
     bool stored = false;
 };
 
@@ -425,8 +522,10 @@ public:
     // A form a node's lowering holds (a Parameter field with node -1, fixed):
     // its values, natural boundary data and exterior values read like those
     // of a parameter of the graph (natural data the lowering computed once,
-    // with_natural_values()). The program keeps the form alive.
-    int add_held_form(std::shared_ptr<const Form> form, std::string what);
+    // with_natural_values()). The program keeps the form alive. With `fixed`
+    // false its exterior values may come and go between evaluations: the
+    // lowering reads them and their flag (exterior_flag()).
+    int add_held_form(std::shared_ptr<const Form> form, std::string what, bool fixed = true);
     // A coefficient field: `v` (a global or ghosted local vector on `dm`),
     // one per vector: the same vector gives the same field.
     int add_coefficient(Vec v, DM dm, bool local, std::string what);
@@ -448,12 +547,13 @@ public:
         fd.outside_triggers = w.triggers;
     }
     // Marks a Value field whose step writes statements on Region::Kind::Exterior (ExteriorWrite).
-    void set_written_exterior(int f, bool always, std::vector<int> triggers)
+    void set_written_exterior(int f, bool always, std::vector<int> triggers, bool beside = false)
     {
         Field& fd = fields_.at(static_cast<std::size_t>(f));
         fd.written_exterior = true;
         fd.exterior_always = always;
         fd.exterior_triggers = std::move(triggers);
+        fd.exterior_beside = beside;
     }
     void set_parameter_form(int f, const Form* form, bool fixed = false)
     {
@@ -566,7 +666,11 @@ public:
     {
         steps_.clear();
         outputs_.clear();
+        passes_.clear();
     }
+    // The passes of step s's stored temporaries (stored_passes(), group.hpp), found once and dropped with any change
+    // of the steps.
+    const std::vector<std::vector<Statement>>& passes_of(int s) const;
 
     // ---- schedule overrides, by graph node (Schedule::Auto when not set)
     void set_schedule(int node, Schedule s)
@@ -582,6 +686,10 @@ public:
         return it == schedule_.end() ? Schedule::Auto : it->second;
     }
     [[nodiscard]] const std::map<int, Schedule>& schedules() const noexcept { return schedule_; }
+
+    // Drops the nodes that no step uses (the terms that derivatives and rewrites left behind, most of them) and the
+    // tables that find equal nodes. Refs change; their order does not. For a program that is complete.
+    void compact();
 
     // Keeps `p` alive as long as the program (the operators the steps refer to).
     void hold(std::shared_ptr<const void> p) { held_.push_back(std::move(p)); }
@@ -609,17 +717,20 @@ private:
     int local_groups_ = 0;
     std::vector<Field> fields_;
     std::vector<Node> nodes_;
-    std::map<std::tuple<int, Ref, Ref, int, std::uint64_t>, Ref> index_;
+    // The nodes that intern() finds again: a hash table with open addressing of a power of two slots (-1: free) that
+    // compares with the nodes themselves, as an expression can have more than ten million of them.
+    std::vector<Ref> index_;
+    std::size_t indexed_ = 0;
     std::vector<Access> accesses_;
-    std::map<Access, int> access_index_;
+    std::unordered_map<Access, int, KeyHash> access_index_;
     std::vector<GuardSpec> guards_;
-    std::map<GuardSpec, int> guard_index_;
+    std::unordered_map<GuardSpec, int, KeyHash> guard_index_;
     std::vector<Scalar> scalars_;
     std::vector<std::pair<int, int>> exterior_flags_;
     std::map<UniformKey, int> uniforms_;
     std::vector<Table> tables_;
     std::vector<TableAccess> table_accesses_;
-    std::map<TableAccess, int> table_access_index_;
+    std::unordered_map<TableAccess, int, KeyHash> table_access_index_;
     std::vector<std::vector<Ref>> packs_; // moving the outer vector keeps each pack's values where they are
     std::map<std::vector<Ref>, int> pack_index_;
     std::vector<DotRow> dots_;
@@ -628,6 +739,7 @@ private:
     std::vector<CallSpec> calls_;
     std::map<CallSpec, int> call_index_;
     std::vector<Step> steps_;
+    mutable std::map<int, std::vector<std::vector<Statement>>> passes_; // by step: passes_of()
     std::vector<int> outputs_;
     int fill_field_ = -1;
     std::vector<FillRow> fill_;
@@ -637,6 +749,9 @@ private:
 
 // True for a DMStag.
 bool is_stag(DM dm);
+
+// Whether dm is a structured grid that is periodic along every axis.
+bool is_periodic(DM dm);
 
 // Whether element p of `stratum` lies outside the domain: beyond a wall of
 // a non-periodic axis (index below 0 or above N - 1 along the axes the

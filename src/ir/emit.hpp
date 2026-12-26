@@ -10,6 +10,7 @@
 namespace declib::ir {
 
 struct Emitted {
+    bool too_long = false;            // longer than emit() was asked for: no source
     std::string source;               // the translation unit compiled at run time (C entry points <kernel>_entry)
     std::string linked_source;        // the translation unit linked into an application ahead of time
     std::string linked_key;           // the name under which linked_source registers its kernels
@@ -42,6 +43,11 @@ std::string no_kernel(const Program& p, const Step& s);
 // kernel serves every rank and resolution. The text depends only on the
 // program, never on the rank or the build, and so does linked_key (a hash
 // of the kernels' code).
-Emitted emit(const Program& p, EmitPart part = EmitPart::Evaluation);
+//
+// `most`: the longest source of interest in bytes (0: any). A kernel longer
+// than that is given up while it is written, which would take gigabytes for
+// the largest derivatives: too_long, with the plan and the reasons but no
+// source.
+Emitted emit(const Program& p, EmitPart part = EmitPart::Evaluation, std::size_t most = 0);
 
 } // namespace declib::ir

@@ -3,9 +3,12 @@
 // scalar DAG, adjoints in gather form.
 #pragma once
 
+#include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "ir/program.hpp"
@@ -19,8 +22,28 @@ namespace declib::ir {
 // src/operators/composed.cpp); stop_gradient() has tangent zero. Run-time
 // scalars have tangent scalar_dot(index) (-1 for zero; all zero if unset):
 // those that reductions compute.
+// depends, where given, says whether a node of r can have a nonzero tangent;
+// the nodes for which it is false are not visited (see ReadSets).
 Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot,
-            const std::function<Ref(int)>& scalar_dot = {});
+            const std::function<Ref(int)>& scalar_dot = {}, const std::function<bool(Ref)>& depends = {});
+
+// The reads a with wanted(a) in the expression r, in a fixed order, and which
+// of them each node of r depends on. The derivatives of a value in each of
+// its reads then only visit the nodes on the paths to that read, not the
+// whole expression once per read.
+class ReadSets {
+public:
+    ReadSets(const Program& p, Ref r, const std::function<bool(const Access&)>& wanted);
+
+    const std::vector<Access>& reads() const { return reads_; }
+    // The partial derivative of r in reads()[q] (-1 if it is zero).
+    Ref partial(Program& p, std::size_t q) const;
+
+private:
+    Ref root_;
+    std::vector<Access> reads_;
+    std::unordered_map<Ref, std::vector<std::uint64_t>> sets_; // a bit per read
+};
 
 // Reverse mode: seed times the partial derivative of expression r in each
 // of its reads a with wanted(a), by read, every value of r and of the
@@ -29,20 +52,24 @@ Ref tangent(Program& p, Ref r, const std::function<Ref(const Access&)>& dot,
 // are left out. The rules are those of tangent().
 std::map<Access, Ref> gradient(Program& p, Ref r, Ref seed, const std::function<bool(const Access&)>& wanted);
 
+// What each node became, for callers that rewrite several expressions the same way: what these have in common is
+// rewritten once. One for each way (the arguments of the function other than r).
+using ShiftMemo = std::map<Offset, RefMemo>;
+
 // Expression r with every read and guard moved by offset o: its value at p
 // is the value of r at p + o.
-Ref shifted(Program& p, Ref r, const Offset& o);
+Ref shifted(Program& p, Ref r, const Offset& o, ShiftMemo* memo = nullptr);
 
 // Expression r with its reads of exterior values (Access::exterior) zero.
-Ref without_exterior(Program& p, Ref r);
+Ref without_exterior(Program& p, Ref r, RefMemo* memo = nullptr);
 
 // Expression r with every read of field `from` a read of field `to` (same
 // stratum, component, offset and exterior flag).
-Ref renamed(Program& p, Ref r, int from, int to);
+Ref renamed(Program& p, Ref r, int from, int to, RefMemo* memo = nullptr);
 
 // Expression r with every read a replaced by read(a) (a read of a's field
 // as it is where read() returns -1).
-Ref substituted(Program& p, Ref r, const std::function<Ref(const Access&)>& read);
+Ref substituted(Program& p, Ref r, const std::function<Ref(const Access&)>& read, RefMemo* memo = nullptr);
 
 // Whether the guard of a value of `stratum` at p + o is true for every point
 // p that a statement on `reader` writes (no condition needed).
@@ -76,7 +103,8 @@ std::vector<Statement> tangent_statements(Program& p, const std::vector<Statemen
 // columns of a tensor-product basis), which from the far cells of the
 // ghosted box lies beyond the ghost layers: then the terms are gathered
 // over the forward points the rank owns (guard_owned) and `folded` is set,
-// and the copies must be summed over the ranks afterwards (DataWrite::fold).
+// and the copies must be summed over the ranks afterwards (DataWrite::fold);
+// with `folded` set on entry the terms are gathered so in any case.
 //
 // A forward statement outside the domain (natural data that the step writes)
 // adds to both parts from the points p - o beyond a wall (guard_outside).
@@ -91,14 +119,33 @@ std::vector<Statement> tangent_statements(Program& p, const std::vector<Statemen
 // can compute them once per point into buffers (ir::buffered_locals())
 // instead of once per value that reads them, and a step whose reads
 // reach beyond the ghost layers can compute them into storage first
-// (Step::stored). Only for forward statements in the domain (the
-// covector's exterior values and data part keep their expanded values),
-// and when some read is at an offset; else locals->fields stays empty.
+// (Step::stored). Only for forward statements in the domain, and when some
+// read is at an offset; else locals->fields stays empty. The covector's
+// exterior values and its data part keep their expanded values, but for a
+// step that stores the temporaries `stored_values` has them in terms of
+// these and, for the exterior values, of `stored_locals`, the partials in
+// the exterior reads.
 struct GatherLocals {
     std::vector<int> fields;       // the temporaries
     std::vector<Statement> locals; // their statements
     std::vector<Ref> values;       // by returned statement: its value in terms of them (-1: none)
+    std::vector<Ref> stored_values; // the same for those that read them only from storage (data, exterior values)
+    std::vector<int> stored_fields; // the temporaries that only those values read
+    std::vector<Statement> stored_locals; // their statements
+    // In: the most operations of the expanded values. With more, and when all of them can read temporaries, the
+    // returned statements have their values in terms of these only, and `expanded` is false: the values at every
+    // point m written out are over ten million operations for the block stencils between walls in 3D, while the
+    // temporaries take tens of thousands.
+    std::size_t max_expanded = std::numeric_limits<std::size_t>::max();
+    bool expanded = true;
 };
+// The value of max_expanded for the operators' own derivatives: more than any kernel takes, half a gigabyte.
+inline constexpr std::size_t max_expanded_nodes = 4000000;
+
+// Whether the gather form of the statements would have more than `most` operations and can do with its temporaries
+// alone: every statement in the domain, some read beside the point.
+bool too_large_to_expand(Program& p, const std::vector<Statement>& forward, int wrt, std::size_t most);
+
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out,
                                           bool outside = false, GatherLocals* locals = nullptr,
                                           bool* folded = nullptr);
@@ -122,7 +169,15 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
 // cotangent is the adjoint of the temporary.
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int out,
                                           const std::function<Ref(const Statement&, const Offset&)>& cot,
-                                          int guard_field, GatherLocals* locals);
+                                          int guard_field, GatherLocals* locals, bool outside = false,
+                                          bool* folded = nullptr);
+
+// For a step that stores its temporaries (Step::stored): the reads in `gathered` of the temporaries `fields` beyond
+// the ghost layers (one-sided stencils at walls are longer than those of the interior) made of further temporaries,
+// copies of these shifted towards the reader (stored after them, stored_passes()). `locals`: the statements of the
+// temporaries.
+void relay_wide_reads(Program& p, std::vector<int>& fields, std::vector<Statement>& locals,
+                      std::vector<Statement>& gathered);
 
 // Whether adjoint_statements() can transpose `forward` in `wrt`: every read
 // of the exterior values of `wrt` is at offset 0 (the covector's exterior
@@ -141,6 +196,11 @@ bool adjoint_fits(const Program& p, const std::vector<Statement>& forward, int w
 // false, with the reason in `why`.
 bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::string& why);
 
+// Expression r, the value of a statement on `stratum`, with the reads that
+// reach beyond the ghost layers at a wall (from the last point) clamped
+// (guard_clamped): where a select picks them they are inside.
+Ref clamped_at_walls(Program& p, Ref r, unsigned stratum, RefMemo* memo = nullptr);
+
 // The number of distinct nodes of the scalar DAG that `statements` compute.
 std::size_t size(const Program& p, const std::vector<Statement>& statements);
 
@@ -149,9 +209,17 @@ std::size_t size(const Program& p, const std::vector<Statement>& statements);
 // that reads a value, and for the widest extrusions in 3D (WENO-Z5 with
 // sixth-order velocities) that is over half a million nodes per step,
 // whose kernel takes over ten minutes to compile. Such a step computes its
-// partials into storage first (Step::stored, ir::GatherLocals), where the
-// statements of the partials and the gathers within it count; otherwise it
-// stays the node's own.
+// partials into storage first (Step::stored, ir::GatherLocals).
 inline constexpr std::size_t max_derivative_nodes = 150000;
+
+// The most nodes of the partials that a step stores and of the gathers from
+// them, and of a step without partials to store. The operators whose own
+// statements these are have no other kernel,
+// and the count grows with the components of the fibers (188,000 for WENO5
+// on vector-valued 1-forms on cut cells in 3D, a rare case that compiles in
+// a few minutes; for the bounds of a mixing ratio over the block of a cell
+// in 3D between walls, with velocities of order 4, 600,000 for the
+// derivative and 1,200,000 for the second one), so this limit is wide.
+inline constexpr std::size_t max_stored_nodes = 2000000;
 
 } // namespace declib::ir

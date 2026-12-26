@@ -80,15 +80,15 @@ def test_errors():
     X = random_form(M.space(1, dl.Orientation.TWISTED), seed=1)
     V = M.space(2, dl.Orientation.STRAIGHT)
     a = random_form(V, seed=2)
-    # The domain-mean epsilon of the WENO5 preset: exact on n-forms (its chain rule), held fixed on 1-forms.
+    # The domain-mean epsilon of the WENO5 preset: exact through its chain rule, for forms of every degree.
     assert dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5)).has_exact_jacobian_right
     V1 = M.space(1, dl.Orientation.STRAIGHT)
-    assert not dl.InteriorProduct(X.space, V1, dl.ExtrusionScheme(dl.Reconstruction.WENO5)).has_exact_jacobian_right
+    assert dl.InteriorProduct(X.space, V1, dl.ExtrusionScheme(dl.Reconstruction.WENO5)).has_exact_jacobian_right
     # Its chain term couples every cell (dense once assembled): a graph's approximate linearization keeps the
     # frozen weights there, and the exact one is still available.
     ipw = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5))
     assert ipw.has_dense_jacobian_right
-    assert not dl.InteriorProduct(X.space, V1, dl.ExtrusionScheme(dl.Reconstruction.WENO5)).has_dense_jacobian_right
+    assert dl.InteriorProduct(X.space, V1, dl.ExtrusionScheme(dl.Reconstruction.WENO5)).has_dense_jacobian_right
     e = dl.Expr.argument(V, "a")
     G = dl.ComposedOperator(ipw(dl.Expr.parameter(X), e), [e])
     assert G.has_exact_jacobian and G.has_dense_jacobian

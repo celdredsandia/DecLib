@@ -26,6 +26,12 @@ const char* evaluation_name(Evaluation e) { return e == Evaluation::Compiled ? "
 
 ComposedOptions with(Evaluation e) { return ComposedOptions{e}; }
 
+// The contract of an operator of evaluation e.
+test::ContractOptions contract(Evaluation e, Real taylor_step = 1e-2)
+{
+    return {.kernels = e == Evaluation::Compiled, .taylor_step = taylor_step};
+}
+
 std::array<int, 3> unit(int a)
 {
     std::array<int, 3> e{0, 0, 0};
@@ -112,7 +118,7 @@ TEST(StencilOperator, ExteriorDerivativeAsAStencil)
                     d->apply(x, ref);
                     EXPECT_LT(test::diff_max(y, ref), 1e-13 * std::max<Real>(1, ref.norm_max()));
                     const OpPtr D = S->derivative(0, {&x});
-                    test::check_linear_contract(D, w + " derivative");
+                    test::check_linear_contract(D, w + " derivative", contract(e));
                     Mat A = D->assemble(), B = d->assemble();
                     EXPECT_LT(test::mat_diff_norm(A, B), 1e-12);
                     MatDestroy(&A);
@@ -263,13 +269,13 @@ TEST(StencilOperator, DerivativesFromTheStatements)
                 EXPECT_TRUE(S->has_exact_derivative(0));
                 EXPECT_TRUE(S->has_exact_derivative(1));
                 EXPECT_EQ(S->differentiability(0, 2), DerivativeQuality::Exact);
-                test::check_linear_contract(S->derivative(0, {&u, &q}), w + " in u");
-                test::check_linear_contract(S->derivative(1, {&u, &q}), w + " in q");
+                test::check_linear_contract(S->derivative(0, {&u, &q}), w + " in u", contract(e));
+                test::check_linear_contract(S->derivative(1, {&u, &q}), w + " in q", contract(e));
                 const Expr U = Expr::argument(V, "u"), Q = Expr::argument(V, "q");
                 const auto Gu = ComposedOperator::create((*S)({U, Expr::parameter(q)}), {U}, "in u", with(e));
                 const auto Gq = ComposedOperator::create((*S)({Expr::parameter(u), Q}), {Q}, "in q", with(e));
-                test::check_nonlinear_contract(*Gu->as_nonlinear(), u, w + " graph in u");
-                test::check_nonlinear_contract(*Gq->as_nonlinear(), q, w + " graph in q");
+                test::check_nonlinear_contract(*Gu->as_nonlinear(), u, w + " graph in u", contract(e));
+                test::check_nonlinear_contract(*Gq->as_nonlinear(), q, w + " graph in q", contract(e));
             }
         }
 }
@@ -299,6 +305,24 @@ TEST(StencilOperator, StructureFromTheStatements)
     EXPECT_FALSE(B->is_affine());
     EXPECT_TRUE(B->is_linear_in(0) && B->is_linear_in(1));
     EXPECT_EQ(B->differentiability(0, 2), DerivativeQuality::Exact);
+    // A part that depends on the other input only: linear in input 1, affine in input 0, so a graph that holds
+    // input 1 keeps the constant.
+    auto O = make([](Stencil& s) { s.assign(0, s.read(0, 0) * s.read(1, 0) + 3.0 * s.read(1, 0, {1, 0, 0})); });
+    EXPECT_FALSE(O->is_affine());
+    EXPECT_FALSE(O->is_linear_in(0));
+    EXPECT_TRUE(O->is_linear_in(1));
+    {
+        const Form held = test::random_form(V), at = test::random_form(V);
+        const Expr z = Expr::argument(V, "z"), h = Expr::parameter(held);
+        const auto graph = [&](const Expr& a, const Expr& b) {
+            return ComposedOperator::create((*O)({a, b}), {z}, "composed", opts);
+        };
+        const auto host = contract(Evaluation::PerNode);
+        EXPECT_THROW((void)graph(z, h)->as_linear(), TypeError);
+        EXPECT_NO_THROW((void)graph(h, z)->as_linear());
+        test::check_nonlinear_contract(*graph(z, h)->as_nonlinear(), at, "affine in z", host);
+        test::check_nonlinear_contract(*graph(z, z)->as_nonlinear(), at, "both inputs z", host);
+    }
     auto Q = make([](Stencil& s) { s.assign(0, s.read(1, 0) * s.read(1, 0)); });
     EXPECT_FALSE(Q->depends_on(0));
     EXPECT_TRUE(Q->depends_on(1));
@@ -329,7 +353,7 @@ TEST(StencilOperator, StructureFromTheStatements)
     const Form x0 = test::random_form(V), x1 = test::random_form(V);
     const Expr X = Expr::argument(V, "x");
     const auto G = ComposedOperator::create((*U)({Expr::parameter(x0), X}), {X}, "upwind in v", opts);
-    test::check_nonlinear_contract(*G->as_nonlinear(), x1, "upwind in v", {.taylor_step = 1e-6});
+    test::check_nonlinear_contract(*G->as_nonlinear(), x1, "upwind in v", contract(Evaluation::PerNode, 1e-6));
 }
 
 TEST(StencilOperator, JoinsComposedGraphs)
@@ -780,7 +804,7 @@ TEST(StencilOperator, ReadsNaturalBoundaryData)
                 d->apply_transpose(w, zref);
                 EXPECT_LT(test::detail::full_norm(test::detail::full_diff(z, zref)),
                           1e-12 * std::max<Real>(1, test::detail::full_norm(zref)));
-                test::check_linear_contract(D, "derivative");
+                test::check_linear_contract(D, "derivative", contract(e));
                 Mat A = D->assemble(), B = d->assemble();
                 EXPECT_LT(test::mat_diff_norm(A, B), 1e-12);
                 MatDestroy(&A);
@@ -794,10 +818,10 @@ TEST(StencilOperator, ReadsNaturalBoundaryData)
                     "d of a function", {}, with(e));
                 EXPECT_TRUE(N->reads_data(0));
                 EXPECT_FALSE(N->is_linear_in(0));
-                test::check_linear_contract(N->derivative(0, {&x}), "derivative of the function");
+                test::check_linear_contract(N->derivative(0, {&x}), "derivative of the function", contract(e));
                 const Expr X = Expr::argument(V, "x");
                 const auto G = ComposedOperator::create((*N)({X}), {X}, "G", with(e));
-                test::check_nonlinear_contract(*G->as_nonlinear(), x, "graph");
+                test::check_nonlinear_contract(*G->as_nonlinear(), x, "graph", contract(e));
             }
         }
 }
@@ -853,7 +877,7 @@ TEST(StencilOperator, ReadsExteriorValues)
                 const OpPtr D = S->derivative(0, {&r});
                 EXPECT_TRUE(D->reads_exterior_values());
                 EXPECT_FALSE(D->reads_boundary_data());
-                test::check_linear_contract(D, S == H ? "host" : "compiled");
+                test::check_linear_contract(D, S == H ? "host" : "compiled", contract(S == H ? Evaluation::PerNode : Evaluation::Compiled));
             }
         }
 }
@@ -919,7 +943,7 @@ TEST(StencilOperator, TablesAndCombinations)
                 EXPECT_LT(worst, 1e-12);
                 const Expr X = Expr::argument(V, "x");
                 const auto G = ComposedOperator::create((*S)({X}), {X}, "G", with(e));
-                test::check_nonlinear_contract(*G->as_nonlinear(), u, "graph");
+                test::check_nonlinear_contract(*G->as_nonlinear(), u, "graph", contract(e));
             }
         }
 }
@@ -965,7 +989,7 @@ TEST(StencilOperator, SumsOverTheGrid)
                 VecShift(r.global_vec(), -mean);
                 L->apply({&u}, y);
                 EXPECT_LT(test::diff_max(y, r), 1e-13);
-                test::check_linear_contract(L->derivative(0, {&u}), w + " mean free");
+                test::check_linear_contract(L->derivative(0, {&u}), w + " mean free", contract(e));
 
                 const auto S = StencilOperator::create({V, E1}, V, normalized, "normalized", {}, with(e));
                 EXPECT_FALSE(S->is_linear_in(0));
@@ -984,8 +1008,8 @@ TEST(StencilOperator, SumsOverTheGrid)
                 const Expr U = Expr::argument(V, "u"), Q = Expr::argument(E1, "q");
                 const auto Gu = ComposedOperator::create((*S)({U, Expr::parameter(q)}), {U}, "in u", with(e));
                 const auto Gq = ComposedOperator::create((*S)({Expr::parameter(u), Q}), {Q}, "in q", with(e));
-                test::check_nonlinear_contract(*Gu->as_nonlinear(), u, w + " in u", {.taylor_step = 1e-6});
-                test::check_nonlinear_contract(*Gq->as_nonlinear(), q, w + " in q");
+                test::check_nonlinear_contract(*Gu->as_nonlinear(), u, w + " in u", contract(e, 1e-6));
+                test::check_nonlinear_contract(*Gq->as_nonlinear(), q, w + " in q", contract(e));
             }
         }
 }
@@ -1020,7 +1044,7 @@ TEST(StencilOperator, ExtremaOverTheGrid)
             EXPECT_FALSE(S->has_piecewise_derivative(1));
             EXPECT_EQ(S->differentiability(1), DerivativeQuality::Approximate); // which freezes the input
             EXPECT_THROW((void)S->derivative(1, {&u, &q}), TypeError);
-            test::check_linear_contract(S->derivative(0, {&u, &q}), "in the first input");
+            test::check_linear_contract(S->derivative(0, {&u, &q}), "in the first input", contract(e));
         }
     }
 }

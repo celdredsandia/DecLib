@@ -614,13 +614,14 @@ TEST(NonlinearSolver, ImplicitWenoAdvection)
         EXPECT_TRUE(L->has_exact_jacobian());
         EXPECT_TRUE(L->has_dense_jacobian());
         {
-            // The Picard Jacobian stays sparse: a few entries per row (WENO5 stencils), not one per cell.
+            // The Picard Jacobian stays sparse: a few entries per row (WENO5 stencils of both upwind sides, so that
+            // its pattern does not depend on the velocity), not one per cell.
             Mat A = L->approximate_jacobian(q0)->assemble(MATAIJ);
             MatInfo info;
             PetscInt rows = 0;
             ASSERT_PETSC(MatGetInfo(A, MAT_GLOBAL_SUM, &info));
             ASSERT_PETSC(MatGetSize(A, &rows, nullptr));
-            EXPECT_LE(info.nz_used / double(rows), n == 1 ? 6.0 : 20.0);
+            EXPECT_LE(info.nz_used / double(rows), n == 1 ? 7.0 : 20.0);
             ASSERT_PETSC(MatDestroy(&A));
         }
         const Real dt = 1.0 / (n == 1 ? 24 : 12); // CFL about 1
@@ -729,8 +730,9 @@ TEST(NonlinearSolver, PiecewiseNewtonOnLimitedAdvection)
             if (scheme->name().find("weno") != std::string::npos)
                 EXPECT_LT(its[1], its[0]) << "Picard " << its[0] << ", Newton " << its[1];
         }
-        // WENO5 with its domain-mean epsilon has an exact Jacobian (the chain rule through the epsilon); with
-        // the MP clip, which picks branches, the epsilon is held fixed: no active-branch Jacobian.
+        // WENO5 with its domain-mean epsilon has an exact Jacobian (the chain rule through the epsilon), and with
+        // the MP clip, which picks branches, an active-branch one; on blocks next to walls the epsilon is held
+        // fixed: neither.
         EXPECT_TRUE(LieDerivative::create(*X, V, ExtrusionScheme::weno(5))->has_exact_jacobian());
         ExtrusionScheme::Options mp;
         mp.reconstruction = Reconstruction::WENO;
@@ -739,7 +741,16 @@ TEST(NonlinearSolver, PiecewiseNewtonOnLimitedAdvection)
         mp.recon.epsilon_scale = EpsilonScale::DomainMean;
         mp.recon.monotonicity_preserving = true;
         const auto Lie = LieDerivative::create(*X, V, ExtrusionScheme::create(mp));
-        EXPECT_THROW(NonlinearProblem::create(Lie, h0)->set_jacobian(JacobianMode::Piecewise), TypeError);
+        EXPECT_THROW(NonlinearProblem::create(Lie, h0)->set_jacobian(JacobianMode::Exact), TypeError);
+        EXPECT_NO_THROW(NonlinearProblem::create(Lie, h0)->set_jacobian(JacobianMode::Piecewise));
+        const auto Mw = test::make_manifold(2, 8, false, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 3);
+        const auto Vw = Mw->space(2, Orientation::Twisted);
+        mp.recon.monotonicity_preserving = false; // on pencils only
+        mp.bound = FaceBound::Positive;
+        mp.stencil = ExtrusionStencil::Block;
+        const auto blocks = LieDerivative::create(test::random_form(Mw->space(1, Orientation::Twisted)), Vw,
+                                                  ExtrusionScheme::create(mp));
+        EXPECT_THROW(NonlinearProblem::create(blocks, Vw->zeros())->set_jacobian(JacobianMode::Piecewise), TypeError);
     }
 }
 

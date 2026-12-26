@@ -17,6 +17,7 @@
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
 #include "stag/stencil.hpp"
+#include "ir/builder.hpp"
 #include "ir/matrix.hpp"
 
 namespace declib {
@@ -213,7 +214,7 @@ const ir::MatrixStencil* VelocityGradient::stencil() const
 bool VelocityGradient::lower(ir::NodeBuilder& b) const
 {
     const ir::MatrixStencil* S = stencil();
-    return S && S->lower(b);
+    return S ? S->lower(b) : b.refuse(name() + ": rows of hundreds of weights, kept as a matrix");
 }
 
 Mat VelocityGradient::assemble(MatType type) const

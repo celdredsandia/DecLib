@@ -10,10 +10,16 @@
 #pragma once
 
 #include <cmath>
+#include <regex>
 #include <span>
 #include <string>
 
 #include "common.hpp"
+#include "ir/compile.hpp"
+#include "ir/evaluate.hpp"
+#include "ir/lower.hpp"
+#include "operators/composed_impl.hpp"
+#include "ir/program.hpp"
 
 namespace declib::test {
 
@@ -21,10 +27,14 @@ struct ContractOptions {
     Real tol = 1e-11;      ///< Relative tolerance of the agreement checks.
     bool pairing = true;   ///< Check the pairing adjoint too.
     bool assembled = true; ///< The operator can be assembled (false for Krylov inverses).
+    bool kernels = true;   ///< It runs generated kernels (false where the test asks for Evaluation::PerNode).
     /// First step h of the Taylor test of exact Jacobians (then halved six times). Smaller for operators
     /// that are smooth only between kinks (the |.| in the tau of the Z-type WENO weights), which larger
     /// random steps straddle.
     Real taylor_step = 1e-2;
+    /// First step of the Taylor test of the second derivative; 0 for a tenth of taylor_step. At a kink the first
+    /// derivative jumps, so this test needs steps that stay on one side of it.
+    Real second_taylor_step = 0;
 };
 
 namespace detail {
@@ -193,11 +203,84 @@ inline void check_data_contract(const OpPtr& A, const Form& x, const Form& w, Re
         << "transpose with the data parts";
 }
 
+// The operators whose action is no generated kernel, by name, each with the reason. Every other operator runs its
+// own statements or has them in a compiled graph (check_statements()).
+inline const char* reason_without_kernel(const std::string& name)
+{
+    struct Known {
+        const char* name;
+        const char* reason;
+    };
+    static const Known known[] = {
+        {"_inv|_cross|inverse\\(", "a solve"},
+        {"_boundary\\d|^tr\\d|boundary mean", "forms on the boundary have no grid to write statements on"},
+        {"Trisk(WallClosure|OpenBoundary)", "a list of boundary sites"},
+        {"_mf", "the opt-in matrix-free Galerkin mass matrix"},
+        {"velocity_gradient", "a matrix with rows of hundreds of weights, on curved grids in 3D with walls"},
+    };
+    for (const Known& k : known)
+        if (std::regex_search(name, std::regex(k.name))) return k.reason;
+    return nullptr;
+}
+// The same for an operator, by what it is or by the reason its nodes give: a diagonal operator is one product of
+// vectors, and a kernel cannot read cells beyond the ghost layers.
+inline const char* reason_without_kernel(const LinearOperator& A, const std::string& why)
+{
+    if (A.is_diagonal()) return "a product of two vectors";
+    if (why.find("reaches beyond the ghost layers") != std::string::npos) return "a matrix with wide rows";
+    if (why.find("the output is an argument or a parameter") != std::string::npos) return "nothing to compute";
+    return reason_without_kernel(A.name());
+}
+
+// A and its transpose run generated kernels: on their own, or as nodes of a compiled graph, where their statements
+// give the values and the data parts of apply() and apply_transpose() (compared through the host evaluator).
+// Otherwise they are among the operators above.
+inline void check_statements(const OpPtr& A, const ContractOptions& o)
+{
+    const Real tol = o.tol;
+    for (const bool transposed : {false, true}) {
+        const OpPtr op = transposed ? transpose(A) : A;
+        const char* const side = transposed ? "the transpose" : "the operator";
+        Form v = op->domain()->zeros();
+        fill_pattern(v, 0.6);
+        if (op->reads_boundary_data()) give_natural_data(v, 0.3);
+        if (op->reads_exterior_values()) give_exterior_values(v, 0.9);
+        const Form y = (*op)(v);
+        Form z = op->range()->zeros();
+        // The second time: what the first one assembled or computed ahead does not count.
+        // (A kernel whose source is longer than the tests compile, DECLIB_TEST_KERNEL_SOURCE, counts too.)
+        const long before = ir::kernel_launches() + ir::launches_left_out();
+        op->apply(v, z);
+        const bool own = ir::kernel_launches() + ir::launches_left_out() > before;
+        if (A->kernel_chain(transposed)) continue;
+        const Expr x = Expr::argument(op->domain(), "x");
+        const auto graph = ComposedOperator::create((*op)(x), {x});
+        const ir::Program p = ir::lower(*graph, false);
+        std::string why;
+        for (const auto& s : p.steps())
+            if (!s.lowered && !(s.source && s.source->linear && s.source->linear->kernel_chain(false)))
+                why += " " + s.name + (s.why.empty() ? "" : " (" + s.why + ")");
+        if (!why.empty()) {
+            // The adjoint of a StencilOperator that reads too far for a graph around it stores partial derivatives in a
+            // graph of its own, which runs kernels unless -declib_kernels pernode evaluates it on the host.
+            const bool on_host = graph->evaluation() == Evaluation::PerNode &&
+                                 std::regex_search(why, std::regex("needs \\d+ ghost layers"));
+            EXPECT_TRUE(own || on_host || !o.kernels || reason_without_kernel(*A, why))
+                << side << " runs no generated kernel, and a graph has no statements for" << why;
+            continue;
+        }
+        z = op->range()->zeros();
+        ir::evaluate(p, {&v}, {&z});
+        EXPECT_LE(full_norm(full_diff(y, z)), tol * std::max<Real>(1, full_norm(y))) << "the statements of " << side;
+    }
+}
+
 } // namespace detail
 
 inline void check_linear_contract(const OpPtr& A, const std::string& what, ContractOptions o = {})
 {
     SCOPED_TRACE(what + " (" + A->name() + ")");
+    detail::check_statements(A, o);
     const Form x = random_form(A->domain());
     const Form w = random_form(A->range());
     const Form y = (*A)(x);
@@ -337,8 +420,9 @@ inline void check_nonlinear_contract(const NonlinearOperator& F, const Form& x, 
         const Form u = random_form(F.domain());
         // Steps a tenth of those of the first order: the remainders of the second order hold third derivatives
         // (of the reconstruction weights: large for small epsilons and random data).
-        const auto r = check_second_derivative(F, x, v, u, w, o.taylor_step / 10, 6,
-                                               F.has_exact_jacobian() ? Linearization::Exact : Linearization::Piecewise);
+        const Real step = o.second_taylor_step > 0 ? o.second_taylor_step : o.taylor_step / 10;
+        const auto kind = F.has_exact_jacobian() ? Linearization::Exact : Linearization::Piecewise;
+        const auto r = check_second_derivative(F, x, v, u, w, step, 6, kind);
         if (q2 == DerivativeQuality::Exact)
             detail::expect_quadratic(r.remainders, 1e-11 * std::max<Real>(1, jt.norm_max()),
                                      "second-derivative Taylor test");
@@ -468,6 +552,40 @@ inline void check_bilinear_contract(const BilinearPtr& B, const Form& a, const F
         else
             EXPECT_EQ(q2, DerivativeQuality::None) << side;
     }
+}
+
+// The second derivatives of a graph node in every pair of inputs: the symmetry of the pair, the second-order
+// adjoint and, where both first derivatives are exact, a Taylor test of the first derivative in t along s.
+inline void check_second_derivatives(const NaryOperator& N, const std::vector<const Form*>& x, const std::string& what,
+                                     Real tol = 1e-10, Real step = 1e-3)
+{
+    const Form w = random_form(N.range());
+    for (int s = 0; s < N.num_inputs(); ++s)
+        for (int t = 0; t < N.num_inputs(); ++t) {
+            SCOPED_TRACE(what + " second derivative " + std::to_string(s) + ", " + std::to_string(t));
+            ASSERT_TRUE(N.has_second_derivative(s, t));
+            // Directions of the size of the inputs (a depth is a cell integral, small on a fine grid).
+            Form v = random_form(N.input(s));
+            v.scale(x[static_cast<std::size_t>(s)]->norm_max());
+            const Form u = random_form(N.input(t));
+            Form y = N.range()->zeros(), z = N.input(t)->zeros(), z2 = N.input(s)->zeros();
+            N.apply_second_derivative(s, t, x, v, u, y);
+            N.apply_second_derivative_transpose(s, t, x, v, w, z);
+            N.apply_second_derivative_transpose(t, s, x, u, w, z2);
+            const Real scale = z.norm2() * u.norm2() + z2.norm2() * v.norm2() + y.norm2() * w.norm2();
+            EXPECT_LT(std::abs(dot(z, u) - dot(z2, v)), tol * std::max<Real>(1, scale)) << "symmetry";
+            EXPECT_LT(std::abs(dot(y, w) - dot(z, u)), tol * std::max<Real>(1, scale)) << "second-order adjoint";
+            if (!N.has_exact_derivative(s) || !N.has_exact_derivative(t)) continue;
+            detail::expect_taylor(
+                [&](Real h, Form& out) {
+                    Form at = x[static_cast<std::size_t>(s)]->copy();
+                    at.axpy(h, v);
+                    std::vector<const Form*> xs = x;
+                    xs[static_cast<std::size_t>(s)] = &at;
+                    N.derivative(t, xs)->apply(u, out);
+                },
+                y, step, "second-derivative Taylor test");
+        }
 }
 
 // ---------------------------------------------------------------- block operators

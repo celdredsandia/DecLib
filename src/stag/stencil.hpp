@@ -35,14 +35,6 @@ struct StencilOp {
     // (not owned) on a DM with one dof on the destination strata.
     Vec scale = nullptr;
 
-    // Compute every ghosted entry of `yloc` whose stencil stays inside the
-    // ghosted box of `xloc`, and zero the others (unscaled stencils only).
-    void apply_ghosted(DM xdm, Vec xloc, DM ydm, Vec yloc) const;
-
-    // The transpose of apply_ghosted(): adds S^T y to the local `xloc` from every ghosted entry of `yloc` whose
-    // stencil stays inside the ghosted box of `xloc` (unscaled stencils only).
-    void apply_ghosted_transpose(DM ydm, Vec yloc, DM xdm, Vec xloc) const;
-
     // The matrix of the rows (unscaled stencils only) between two DMs, for
     // the incidence matrices of a topology, which has no form spaces: rows
     // in the layout of `ydm`, columns of `xdm`.

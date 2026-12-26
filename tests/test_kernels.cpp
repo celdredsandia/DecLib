@@ -478,6 +478,104 @@ TEST(Kernels, ProductsRunTheirOwnStatements)
     }
 }
 
+TEST(Kernels, TriskOperatorsRunTheirOwnStatements)
+{
+    // The bilinear TRiSK operators and the kinetic energy, which are graphs
+    // of their statements: values and the contract of the fixed-argument
+    // operators and Jacobians, with the matrices they assemble; and the PV
+    // flux with centered edge values against its formula from the matrices
+    // of |d| and W: Q(q) F = (qe W F + W (qe F)) / 2, qe the mean of q at the
+    // ends of each edge.
+    for (const bool periodic : {true, false})
+        for (const auto& m : mappings) {
+            const auto M = test::make_box_manifold(2, {6, 8, 1}, {1.0, 0.7, 1}, {periodic, periodic, true}, m, 3);
+            const std::string what = std::string(periodic ? "periodic" : "box") + ", " + test::mapping_name(m);
+            const auto S1 = M->space(1, Orientation::Straight), T1 = M->space(1, Orientation::Twisted);
+            const auto T0 = M->space(0, Orientation::Twisted), T2 = M->space(2, Orientation::Twisted);
+            const Form u = argument_form(S1, 0.1), F = argument_form(T1, 0.2), q = argument_form(T0, 0.3);
+            const Form h = positive_form(T2);
+            HodgeOptions galerkin;
+            galerkin.scheme = HodgeScheme::Galerkin;
+            const auto check = [&](const OpPtr& A, const std::string& name) {
+                test::check_linear_contract(A, what + ", " + name);
+                Form x = argument_form(A->domain(), 0.9);
+                x.clear_data(); // natural data are not columns of the matrix
+                Mat B = A->assemble(MATAIJ);
+                Form y = A->range()->zeros(), y0 = A->range()->zeros();
+                MatMult(B, x.global_vec(), y.global_vec());
+                Form z = A->domain()->zeros();
+                A->apply(z, y0); // the lift of the data that the operator holds
+                y.axpy(1, y0);
+                EXPECT_LE(test::diff_max((*A)(x), y), 1e-12 * (1 + y.norm_max())) << what << ", " << name << ", matrix";
+                MatDestroy(&B);
+            };
+            for (const PhiScheme scheme : {PhiScheme::Metric, PhiScheme::Hollingsworth}) {
+                const std::string n = scheme == PhiScheme::Metric ? "metric" : "hollingsworth";
+                const auto K = KineticEnergy::create(S1, scheme);
+                const auto MF = MassFlux::create(S1, scheme);
+                check(K->jacobian(u), "K " + n);
+                check(MF->fix_left(h), "mass flux of the velocity " + n);
+                check(MF->fix_right(u), "mass flux of the depth " + n);
+            }
+            const auto Phi = TriskPhi::create(S1, PhiScheme::Metric);
+            check(Phi->fix_left(u), "Phi(u, .)");
+            check(Phi->fix_right(F), "Phi(., F)");
+            // The energy of a Galerkin star, whose transpose the mass flux
+            // needs (on the other mapping this star is a solve).
+            if (m == GridMapping::straight_on_primal()) {
+                const auto MG = MassFlux::create(S1, PhiScheme::Metric, HodgeStar::create(S1, galerkin));
+                check(MG->fix_left(h), "mass flux with the Galerkin star");
+            }
+            for (const bool weno : {false, true}) {
+                TriskQOptions o;
+                o.edge = weno ? QEdgeReconstruction::Weno : QEdgeReconstruction::Centered;
+                if (weno) o.velocity = &u;
+                const auto Q = TriskQ::create(T1, o);
+                const std::string n = weno ? "Q with WENO" : "Q";
+                check(Q->fix_left(q), n + "(q, .)");
+                check(Q->exact_jacobian_left(q, F), n + ", exact Jacobian in q");
+                check(Q->linearization(q, F), n + ", linearization in q");
+            }
+            if (!periodic) continue;
+            Mat W = TriskW::create(T1, TriskWeights::Metric)->assemble(MATAIJ);
+            Mat D = ExteriorDerivative::create(T0)->assemble(MATAIJ);
+            MatScale(D, 0.5);
+            Vec one, qe, a, b, x;
+            MatCreateVecs(D, &one, &qe);
+            VecSet(one, 1);
+            // |d| q / 2 by the entries' absolute values.
+            PetscInt lo, hi;
+            MatGetOwnershipRange(D, &lo, &hi);
+            Mat E;
+            MatDuplicate(D, MAT_DO_NOT_COPY_VALUES, &E);
+            for (PetscInt i = lo; i < hi; ++i) {
+                PetscInt n;
+                const PetscInt* c;
+                const PetscScalar* v;
+                MatGetRow(D, i, &n, &c, &v);
+                for (PetscInt k = 0; k < n; ++k) MatSetValue(E, i, c[k], std::abs(v[k]), INSERT_VALUES);
+                MatRestoreRow(D, i, &n, &c, &v);
+            }
+            MatAssemblyBegin(E, MAT_FINAL_ASSEMBLY);
+            MatAssemblyEnd(E, MAT_FINAL_ASSEMBLY);
+            MatMult(E, q.global_vec(), qe);
+            MatCreateVecs(W, &x, &a);
+            VecDuplicate(a, &b);
+            // An edge has the same number as a straight and as a twisted 1-cell.
+            VecPointwiseMult(x, qe, F.global_vec());
+            MatMult(W, x, a);
+            MatMult(W, F.global_vec(), b);
+            VecPointwiseMult(b, qe, b);
+            VecAXPY(a, 1, b);
+            Form y = S1->zeros();
+            VecAXPY(y.global_vec(), 0.5, a);
+            const Form z = (*TriskQ::create(T1))(q, F);
+            EXPECT_LE(test::diff_max(y, z), 1e-13 * (1 + z.norm_max())) << what << ", formula of Q";
+            for (Vec* v : {&one, &qe, &a, &b, &x}) VecDestroy(v);
+            for (Mat* v : {&W, &D, &E}) MatDestroy(v);
+        }
+}
+
 TEST(Kernels, CollectedKernelsAreFoundLinked)
 {
     // An operator writes the source of its kernels for linking ahead of
@@ -2169,6 +2267,40 @@ TEST(Kernels, WallStatementsSplitOffAnInteriorBox)
     }
 }
 
+TEST(Kernels, StoredPartialsSplitOffAnInteriorBox)
+{
+    // The loops that store the partials of an adjoint (Step::stored) have an
+    // interior box too: at walls with half cells (densities on the dual
+    // complex) and ghost layers for the flux alone, the adjoint of the
+    // WENO5-Z flux in the density against that of the tangent, on a grid
+    // whose interior and wall points both run on 1, 2 and 4 ranks.
+    constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
+    const auto M = test::make_box_manifold(2, {32, 24, 1}, {1.0, 0.7, 1.0}, {false, false, false},
+                                           GridMapping::straight_on_primal(), 3);
+    const auto XS = M->space(1, Orientation::Twisted), V = M->space(2, Orientation::Twisted);
+    const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::weno(5, WenoWeights::Z));
+    const Expr x = Expr::argument(XS, "X"), h = Expr::argument(V, "h");
+    const Form X = argument_form(XS, 0.4), hf = positive_form(V);
+    const auto C = compiled({(*I)(x, h)}, {x, h}, "stored partials");
+    const OpPtr J = I->piecewise_jacobian_right(X, hf);
+    const Form v = test::random_form(V), w = test::random_form(I->range());
+    Form Jv = I->range()->zeros(), JTw = V->zeros();
+    J->apply(v, Jv);
+    J->apply_transpose(w, JTw);
+    const Scalar a = test::dot(w, Jv), b = test::dot(JTw, v);
+    EXPECT_NEAR(a, b, 1e-12 * (1 + std::abs(a)));
+    const auto A = C->adjoint_operator({h}, Linearization::Piecewise);
+    Form g = V->zeros();
+    A->apply({&X, &hf, &w}, {&g});
+    g.axpy(-1.0, JTw);
+    EXPECT_LT(g.norm2(), 1e-12 * (1 + JTw.norm2()));
+    const std::string src = generated_source(*A);
+    if (const auto at = src.find("void declib_partials_"); host && at != std::string::npos)
+        EXPECT_NE(src.substr(at, src.find("void declib_group_", at) - at).find("// interior box"), std::string::npos);
+    else if (host && !src.empty())
+        ADD_FAILURE() << "the adjoint stores no partials\n" << A->explain();
+}
+
 TEST(Kernels, UniformCoefficientsBecomeRunTimeScalars)
 {
     // Coefficient structure (G.4): a coefficient with one value on every
@@ -2465,7 +2597,9 @@ TEST(Kernels, LimitedBlockExtrusionsRunGeneratedKernels)
             const auto RJ = per_node({(*I)(xc, e)}, {e}, "limited blocks in the form");
             const long before = ir::generated_assemblies();
             Mat A = CJ->jacobian(alpha, Linearization::Piecewise)->assemble(MATAIJ);
-            EXPECT_EQ(ir::generated_assemblies() - before, 1) << what << ", Jacobian";
+            // Dense through a domain-mean epsilon of the form's own densities: not a fixed stencil.
+            EXPECT_EQ(CJ->has_dense_jacobian(), c.name == "directional weno3 mixing global") << what;
+            EXPECT_EQ(ir::generated_assemblies() - before, CJ->has_dense_jacobian() ? 0 : 1) << what << ", Jacobian";
             Mat B = RJ->jacobian(alpha, Linearization::Piecewise)->assemble(MATAIJ);
             expect_same_matrix(A, B, what + ", Jacobian");
             MatDestroy(&A);
@@ -2593,12 +2727,6 @@ TEST(Kernels, FrozenExtrusionsRunGeneratedKernels)
                 const auto& [Cd, Rd] = pairs[i];
                 const ir::Program pd = ir::lower(*Cd, false);
                 const std::string wd = what + (i ? ", adjoint" : ", tangent");
-                // The adjoints of the weighted blocks' value, and of a mixing ratio's in s, omega and the
-                // carrier, stay the node's.
-                if (i == 1 && (weighted || c.mixing)) {
-                    EXPECT_GT(pd.opaque_steps(), 0) << wd << "\n" << Cd->explain();
-                    continue;
-                }
                 EXPECT_EQ(pd.opaque_steps(), 0) << wd << "\n" << Cd->explain();
                 expect_same(Cd, Rd, i ? aargs : targs, static_cast<int>(pd.steps().size()), wd);
             }
@@ -2612,8 +2740,8 @@ TEST(Kernels, FrozenExtrusionsRunGeneratedKernels)
             const auto RJ = per_node({vb}, {eb}, "frozen extrusion in beta");
             const long before = ir::generated_assemblies();
             Mat A = CJ->jacobian(be, Linearization::Piecewise)->assemble(MATAIJ);
-            // Not with a domain-mean epsilon: a step with reductions is not a fixed stencil (assembled node by node).
-            EXPECT_EQ(ir::generated_assemblies() - before, c.name == "weno5" ? 0 : 1) << what << ", assembly";
+            // Also with a domain-mean epsilon: its reduction reads the frozen omega, not beta.
+            EXPECT_EQ(ir::generated_assemblies() - before, 1) << what << ", assembly";
             Mat B = RJ->jacobian(be, Linearization::Piecewise)->assemble(MATAIJ);
             expect_same_matrix(A, B, what + ", assembly");
             MatDestroy(&A);

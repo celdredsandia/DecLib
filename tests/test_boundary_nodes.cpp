@@ -255,7 +255,9 @@ TEST(BoundaryNodes, StrongInflowAsANode)
         G->apply(x, got);
         EXPECT_LT(rel_diff(got, want), 1e-14);
         EXPECT_GT(test::diff_max(got, x), 1e-3);
-        test::check_nonlinear_contract(*G->as_nonlinear(), x, "impose_inflow " + std::to_string(n) + "D");
+        // Its nodes write data for each other: a graph as one node of another has no statements for that.
+        test::check_nonlinear_contract(*G->as_nonlinear(), x, "impose_inflow " + std::to_string(n) + "D",
+                                       {.kernels = false});
         test::check_nonlinear_contract(*T->as_nonlinear(), x, "-L(impose_inflow) " + std::to_string(n) + "D");
         // The derivative is diag(1 - m).
         const Form v = test::random_form(V);

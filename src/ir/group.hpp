@@ -68,6 +68,13 @@ inline constexpr double materialize_cost = 30.0;
 inline constexpr double buffer_overhead = 1.1;
 inline constexpr double buffer_cost = 2.0;
 
+// The statements of a step's stored temporaries (Step::stored) in the
+// passes they are computed in: a temporary that reads others of them
+// (relay_wide_reads()) comes in a pass after these, whose ghost layers are
+// exchanged in between. Each pass has a kernel (declib_partials_<step>,
+// declib_partials_<step>_<pass> from the second one on).
+std::vector<std::vector<Statement>> stored_passes(const Program& p, const Step& s);
+
 // The weighted operations of one evaluation of expression `root`, each
 // distinct node counted once; a read of a field in `inlined` (field ->
 // (stratum, component) -> cost) counts the cost of the inlined value.

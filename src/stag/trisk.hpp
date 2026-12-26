@@ -114,6 +114,7 @@ TriskCoo trisk_blended_phi_coo(const FormSpace& t2, const FormSpace& edges, Real
 // scheme the combinatorial one (Hollingsworth and Custom sum energies of the
 // combinatorial Phi). Throws TypeError for a blend outside [0, 1].
 TriskCoo trisk_scheme_phi_coo(const FormSpace& t2, const FormSpace& edges, const PhiOptions& o, const char* who);
+void require_phi_blend(const PhiOptions& o, const char* who);
 
 // The Hollingsworth cross average on straight 1-forms (`s1`): each row
 // averages the two parallel edges one row away across the edge's velocity

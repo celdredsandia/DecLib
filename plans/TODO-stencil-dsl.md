@@ -1,5 +1,9 @@
 # Plan: a stencil language and kernel compiler for composed operators
 
+**Finished (2026-12-24).** Every step of section M is done, and section O
+reports the audit that closed the plan. This file is kept as the record of
+the design. What is left is in `TODO.md` ("Code generation").
+
 This file is a plan, not documentation. It designs a domain-specific
 language for structured-grid stencil computations in DecLib++ and the
 compiler under it: expression graphs of forms and operators are lowered to
@@ -869,7 +873,7 @@ Progress (section M):
   they are guarded the same way now. Tests: `StencilOperator.*`,
   `Contract.StencilOperatorNode`, `test_stencil_operator.py`. Not in the
   user language yet: natural data and exterior values, reductions,
-  tables and the loop node (added in step 8).
+  tables and the loop node.
 - 7b: the sparse Galerkin, discrete geometric and metric-averaged stars
   applied forward lower as the rows of their assembled matrices
   (`ir::MatrixStencil`, the weights that vary as coefficient fields), and
@@ -1019,29 +1023,131 @@ Progress (section M):
   for the smallest. Values, transposes and matrices of old and new agree
   to round-off in 2D and 3D, with walls and on 2 ranks. Test:
   `Kernels.ProductsRunTheirOwnStatements`.
-- 8e, first part: the user language. `Stencil::read()` and
-  `coefficient()` take `Beyond::NaturalData` (the natural boundary data
-  beyond a wall instead of zero), `exterior()` and `has_exterior()` read
-  the values of dual forms on the walls, `table()` holds coefficients that
-  vary along one axis, `combine()` is the loop node (a constant matrix
-  times a list of values), and `grid_sum()`, `grid_max()` and
-  `grid_min()` reduce over the grid (over ranks too) and give a value that
-  later statements and reductions read. Derivatives carry the data parts;
-  the exact derivative in an input that a sum reads is dense, and
-  `has_dense_derivative()` says so; an extremum has none in its input,
-  which the approximate rule holds fixed. Found on the way: the adjoint
-  of a reduction whose terms read an earlier reduction was refused
-  (`LocalDerivative::lower` now goes through the scalars from the last to
-  the first). Left out: statements that write data parts (`TODO.md`), and
-  sums of natural data or exterior values, which are refused. Tests:
-  `StencilOperator.*` and `test_boundary_data_tables_and_sums`.
-- For 8f, the operators that GEMINA-DEC's curl form still runs node by node
-  (found 2026-12-23 with `explain()`): on periodic grids the transposes of
-  `TriskPhi` in its left and right arguments and the pairing signs around
-  them (7 steps, also with upwind, WENO5 and APVM edge values; 14 for the
-  moist model); with walls also `with_boundary_values`, the wall Bernoulli
-  function of `TriskWallClosure`, natural data, d on the boundary, the mean
-  over the boundary and value-wise maps on boundary spaces (25 steps).
+- 8c: the TRiSK operators run their own statements, and their host loops
+  and hand-written transposes are deleted. `TriskR`, `TriskW` and
+  `TriskPhi` use the plumbing of 8a and 8b. The others are small graphs:
+  `KineticEnergy` and `MassFlux` of Phi, the star and pointwise products;
+  `TriskQ` of two nodes, the edge values (centered, APVM, WENO) and the
+  flux on the stencil of W; `MassFluxRatio` of the reconstruction and the
+  ratio. New for this: `StatementNode`, a node that is nothing but its
+  `lower()` and gets its derivatives and matrices from it, and
+  `graph_argument()`, the map or derivative of a graph in one argument.
+  The representation needed: guards beyond a wall inside gathered
+  adjoints; the natural data part of stored adjoints; matrices of programs
+  with reductions that do not depend on the argument (the mean of q over a
+  wall loop), reduced again at each fill; and a probe
+  (`LinearOperator::assemble()`) where a node on the way is a solve (the
+  inverse Galerkin star in the velocity).
+  Old and new agree to 1e-9 in 201 comparisons of values, transposes and
+  matrices (periodic, with walls, both grid mappings, every edge scheme
+  and wall rule). Measured
+  (one core, Release, medians of new time over old, 2D): on periodic grids
+  values 0.3, actions of the derivatives 0.5, transposes 0.6, matrices
+  0.01; at walls values 0.5, matrices 0.08, but actions 1.5 and transposes
+  4.4, where the old code multiplied by assembled matrices. On 128 x 128
+  cells with walls `TriskQ` takes 1.6 ms for 7.2; with q held its action on
+  the flux takes 0.5 ms for 0.2 and the transpose 1.8 for 0.2; its
+  derivatives in q take 1.6 ms for 2.9 and their transposes 4.8 for 2.2
+  (`TODO.md`, section 2).
+  Tests: `Kernels.TriskOperatorsRunTheirOwnStatements`, whose reference for
+  the centered Q is a loop in the test; `Contract.TriskOperators` and the
+  `Trisk*` suites as before.
+- 8d: the transport operators run their own statements: `InteriorProduct`,
+  its derivatives, transposes and matrices, the frozen extrusion node, and
+  the Lie derivatives through them. All of them are derivatives of one
+  scalar, Psi = <y, E(s, omega; w, beta; rho)> (the extrusion E of
+  velocity w and form beta, with the upwind side from s, the weights from
+  omega and the carrier rho): the value is its gradient in y, a transpose
+  its gradient in w or beta, a derivative the chain through s, omega or rho
+  (`src/operators/extrusion_statements.*`). So a derivative that the
+  hand-written kernel lacked follows from the statements of the value, and
+  these are new: the derivatives through an epsilon scaled by the domain
+  mean for forms of every degree and with the MP clip, MP5 and PPM; those
+  in the inflow data with reference states, mixing ratios and face bounds;
+  second derivatives with exterior values; and on periodic blocks all that
+  pencils have.
+  At walls the statements of a face depend on its distance to the walls:
+  faces with the same facts (which cells exist, whole or cut, and which
+  weights) form a class, each built once at a representative face, and
+  tables along the axes pick the class. Metric factors are coefficients.
+  The hand-written kernel stays for block, directional and sector stencils
+  on grids with walls or cut cells: a block has classes along every axis at
+  once, and in 3D their product with the cells of a block gives statements
+  too large to compile. It is on the audit's list with this reason. Its
+  pencil half is deleted (about 2,800 lines).
+  Where the first dual cell is a full cell, the one-sided velocity samples
+  at a wall are longer than the stencil width. A read under
+  `guard_clamped` may go past the ghost layers as far as the wall's rank
+  has cells (`ir::reads_fit()`), and an adjoint gathers its stored partials
+  from there through copies shifted towards the reader, stored in a second
+  pass (`ir::relay_wide_reads()`, `ir::stored_passes()`). Many stored
+  partials take several loops instead of one, since the compile time grows
+  faster than the length of a loop (158 of them: 15 s instead of 45).
+  The Jiang-Shu weights are written over the smoothest candidate's: with a
+  scaled epsilon at its floor (a tracer that is zero or constant) the
+  derivatives of the textbook form multiply an overflow by zero, which the
+  hand-written reverse sweeps had avoided by their order of operations
+  (`ExactJacobians.DensitiesThatDoNotVary`).
+  The transport tests run hundreds of schemes, forms and grids, a kernel
+  each, so the tests now compile with `-O0`, in a third of the time of
+  `-O1`; the weekly cold run keeps `-O3`.
+  Measured (one core, Release, 128 x 128 or 32^3
+  cells; the old kernel against the new): the centered flux 15 ms against
+  0.06, WENO5-Z 20 against 1.2 (with walls 1.5; in 3D 62 against 3.6, with
+  walls 112 against 16), its derivative in the form 94 to 140 against 2.5 to
+  4 (3D: 410 to 440 against 8 to 20), transposed 96 against 7. The least
+  gain is in transposed derivatives with walls: 155 against 32 in 2D and, in
+  3D with cut cells, slower: 350 against 450, since a third of so small a
+  grid's cells per axis lie near a wall. The loops that store an adjoint's
+  partials therefore have an interior box like the others (without it 1,100
+  ms), and a loop body of more than 4,000 values is compiled with `-O1`,
+  which measured the same (that kernel: 73 s instead of 400).
+  Tests: `InteriorProduct.MatchesTheWrittenOutReconstructions` (formulas
+  written out in the test), the contract and Taylor tests of every
+  transport suite as before, `IR.WideStencilsAtWallsFitTheGhostLayers`, and
+  `FrozenExtrusion.DomainMeanEpsilonOfEveryRuleAndDegree`,
+  `DataParts.LimitedAndReferencedTransportTakesInflowData` for the new
+  derivatives.
+- 8e, second part: the operators built from others run their own
+  statements: the contractions of Lie derivatives of bundle-valued forms
+  with the gradient of the vector field (`FiberContraction`,
+  `src/operators/derived.cpp`), value-wise maps of the fibre (`FiberMap`),
+  the density-weighted velocity (`src/operators/density_velocity.cpp`, a
+  graph of the face densities and the quotient), and the terms that a
+  derivative adds from exterior values. The representation needed exterior
+  statements that read beside their point; the owner of a boundary entry
+  now gives its value to the copies on other ranks, so exterior values no
+  longer depend on how the grid is divided. Checked against the deleted
+  loops in 1D to 3D: equal to round-off, except the derivative of the
+  density-weighted velocity in a density with exterior values on cut
+  cells, which the old code had wrong; the new one passes finite
+  differences (`DensityVelocityNode.*`). The Galerkin and collocation
+  stars keep the paths of steps 7b and 7c: on their own they multiply by
+  their assembled matrices, and compiled graphs run the generated rows or
+  chains.
+- 8f: the audit, reported in section O. New: the lint against hand-written
+  loops (`cmake/check_host_loops.cmake`, `cmake/host-loop-allowlist.txt`),
+  the list of contract tests by operator class
+  (`cmake/check_operator_tests.cmake`, `cmake/operator-tests.txt`), and the
+  check in the contract tests that an operator and its transpose run
+  generated kernels (`check_statements()` in `tests/operator_contract.hpp`).
+  They found, and this step closed: `SkewLieDerivative` and the pairing
+  adjoint of `InteriorProduct` without a contract test;
+  `ProxyReconstruction` and the straight mass-flux ratio without
+  statements; and a velocity gradient on curved 3D grids whose generated
+  rows took minutes to compile (it stays a matrix). The run over every
+  GEMINA-DEC configuration and the stricter contract found more, all closed
+  here: pairing signs, zero maps, the transposes of products
+  (`transpose_left`, `transpose_right`) and the derivatives of
+  `StencilOperator` and of composed operators ran node by node inside
+  another graph; the derivative of the adjoint fiber term held the WENO
+  weights; `TriskQ` and the mass-flux ratio had no second derivatives in
+  every pair of inputs; `StencilOperator::is_linear_in` called an
+  operator linear that has a part reading the other inputs only, so a graph
+  that held those inputs passed for linear. Also fixed:
+  `pairing_adjoint()` taken twice lost the sign of the pairings of
+  odd forms in 2D, and transposes of operators that read exterior values did
+  not write them inside a graph.
 - Chris, 2026-12-17: by the end of the plan, assembly as well as
   evaluation is generated, for linear operators including composed ones,
   bilinear operators with one argument frozen, Jacobians and adjoints.
@@ -1069,6 +1175,7 @@ Contents
 - L. Documentation
 - M. Order of work
 - N. Decisions
+- O. The audit
 
 ---
 
@@ -2091,3 +2198,85 @@ words are quoted where they add to the option that was suggested.
     cache, also those of the common operators whose hand-written loops go
     in step 8. Applications that must not compile at run time link theirs
     with `declib_add_kernels()`.
+
+## O. The audit
+
+What step 8 set out to check (section M), what was found, and what is left.
+
+**No hand-written operator kernels.** The library's hand-written loops for
+d, the diagonal and high-order stars, the cup products, the TRiSK
+operators, the pencil half of transport, the fibre terms, the
+density-weighted velocity and the exterior values are deleted. The
+`no-host-loops` test fails on a loop over field entries outside `src/ir/`
+that `cmake/host-loop-allowlist.txt` does not list with its reason;
+GEMINA-DEC has had the same lint since step 7, with an empty allowlist. The
+operator kernels that stay:
+
+| Kernel | Why it stays |
+|---|---|
+| block, directional and sector stencils next to walls and cut cells | a statement per class of a face times every cell of its block is too large to compile |
+| fluxes and traces through the walls of dual-hosted forms, inflow data and penalties of `SkewLieDerivative`, sites of the TRiSK closures | lists of boundary entries; forms on the boundary have no grid in the representation |
+| Galerkin and collocation stars on their own | they multiply by assembled matrices; graphs run generated rows, or chains where these are faster |
+| `VelocityGradient` | the same; on curved 3D grids with walls also in graphs (rows of hundreds of weights) |
+| matrix-free Galerkin mass matrix | opt-in |
+
+**One definition per operator.** Every other operator's `apply()`,
+transposes, derivatives and matrices run its own statements, compiled, with
+the host evaluator where no compiler is found (decision 26: every kernel is
+compiled at its first use).
+
+**Every operator lowers.** `check_statements()` asserts for each operator
+of the contract tests, on every grid they loop over, that it and its
+transpose run a generated kernel, or have statements in a graph equal to
+`apply()`. The exceptions are named in the test with their reasons: solves,
+forms on the boundary, boundary sites, and the two matrices above. Running a
+kernel of its own is not the same as fusing with its neighbours: `TODO.md`,
+section 1, lists the operators that a graph runs one by one.
+
+**Every operator is differentiable.** On DecLib++'s side the contract runs
+Taylor tests of first and second derivatives and the adjoint test on every
+operator. New since the audit of 2026-12-16: exact derivatives of the WENO
+presets for forms of every degree, and derivatives in inflow data with
+limiters and reference states.
+
+On GEMINA-DEC's side the quality of the tendency's linearization was read for
+all 165 example configurations, as on 2026-12-16 (exact: differentiable
+everywhere; piecewise: exact on the active branch of a limiter or an upwind
+side; approximate: something is held fixed):
+
+| Models | Configurations | Exact | Piecewise | Approximate | On 2026-12-16 |
+|---|---|---|---|---|---|
+| compressible Euler | 80 | 6 | 1 | 73 | all approximate |
+| shallow water | 36 | 11 | 25 | 0 | all 17 there were approximate |
+| Maxwell | 24 | 15 | 9 | 0 | the same |
+| tracers | 17 | 16 | 1 | 0 | 14 of 17 approximate |
+| Hodge Laplacian | 8 | 8 | 0 | 0 | the same (linear) |
+
+The 73 Euler models hold a coefficient fixed by choice (the entropy
+viscosity, the entropy-dissipation matrices, the ratios of expanding faces),
+which GEMINA-DEC's `TODO.md` lists; everything around these coefficients is
+differentiated. The second derivative is of the same quality as the first
+in every configuration but one, `advected-density-2d`, where it is
+approximate: an extrusion has no second derivative in its velocity where
+the form has exterior values (`TODO.md`, section 7). The statements fuse further than before: one kernel per
+tendency for Maxwell (2 to 4 before), the curl form on periodic grids (3 to
+5) and the smooth Euler models (4), and 12 or 13 instead of 18 with viscous
+regularization. The steps that a tendency still runs one by one: those
+coefficients; the cold curve of Mie-Gruneisen (a C++ function of a scalar);
+the curl form with walls (values on the boundary, the wall closure, natural
+data, the circulation on open faces); and three advection models that
+advect with a density-weighted velocity or with inflow data.
+
+**Every assembly is generated**, except the matrices of the operators in
+the table above and of operators given only by their action, which are
+probed.
+
+**Compiled is the default**, and the regular CI runs the suites compiled,
+from the kernels of the last run; the weekly run starts with none.
+
+**What it costs.** An operator's first use on a machine compiles its
+kernel: 0.2 to 0.7 s for the common ones, 0.4 to 3 s for most of transport,
+10 to 15 s for transposed WENO5 derivatives with walls in 2D and 73 s in
+3D. The
+tests, which build hundreds of schemes on small grids, take several times
+longer the first time they run on a machine.

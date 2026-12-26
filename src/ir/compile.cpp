@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -92,11 +93,12 @@ std::string collect_dir()
     return set ? std::string(buf) : std::string();
 }
 
-// The longest source, in bytes, that is compiled at run time: the PETSc option -declib_kernels_max_source (0, the
-// default: any). Longer ones have no kernel, and the host evaluator or the node-by-node evaluation takes their place.
+// The longest source, in bytes, that is compiled at run time: the PETSc option -declib_kernels_max_source (0: any; by
+// default 100 MB, beyond which a compiler takes tens of gigabytes). Longer ones have no kernel, and the host evaluator
+// or the node-by-node evaluation takes their place.
 std::size_t max_source()
 {
-    PetscInt n = 0;
+    PetscInt n = 100000000;
     DECLIB_PETSC(PetscOptionsGetInt(nullptr, nullptr, "-declib_kernels_max_source", &n, nullptr));
     return n > 0 ? static_cast<std::size_t>(n) : 0;
 }
@@ -187,6 +189,28 @@ std::string pch_flags(const KernelBuild& kb, const std::string& dir)
     return "-include '" + header.string() + "'";
 }
 
+// The flags after `flags` for a source with a very long loop body on the
+// host: -O1 in place of -O2 or -O3, whose time grows much faster than the
+// code (the transposed WENO5 derivative on a 3D grid with cut cells, loops of
+// 20,000 statements: 400 s against 80) and buys nothing measurable in code
+// that is one branch after another. "" otherwise.
+std::string long_loop_flags(const std::string& source, const std::string& flags)
+{
+    constexpr std::size_t most = 4000;
+    if (!host_kernels || (flags.find("-O2") == std::string::npos && flags.find("-O3") == std::string::npos)) return {};
+    const std::string loop = "declib_for(", value = "const Scalar v";
+    for (std::size_t at = source.find(loop); at != std::string::npos;) {
+        const std::size_t next = source.find(loop, at + 1);
+        std::size_t n = 0;
+        for (std::size_t v = source.find(value, at); v < next && v != std::string::npos; v = source.find(value, v + 1))
+            if (++n > most) return " -O1";
+        at = next;
+    }
+    return {};
+}
+
+std::atomic<long> rejected{0}; // rejected_kernels()
+
 // Compiles `source` into the shared object `target` (written under a
 // temporary name and renamed, so that concurrent processes never load a
 // partial file). Returns an empty string on success, else what failed.
@@ -209,13 +233,20 @@ std::string build(const std::string& source, const std::string& dir, const std::
     const KernelBuild kb = kernel_build();
     const auto t0 = std::chrono::steady_clock::now();
     const std::string pch = pch_flags(kb, dir);
-    const std::string cmd = kb.compiler + " " + kb.flags + (pch.empty() ? "" : " " + pch) + " -o '" + tmp_so.string() +
+    const std::string cmd = kb.compiler + " " + kb.flags + long_loop_flags(source, kb.flags) +
+                            (pch.empty() ? "" : " " + pch) + " -o '" + tmp_so.string() +
                             "' '" + tmp_src.string() + "' " + kb.libs + " > '" + log.string() + "' 2>&1";
     const int rc = std::system(cmd.c_str());
     seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     if (rc != 0) {
         fs::remove(tmp_so, ec);
         fs::rename(tmp_src, src, ec);
+        std::ifstream messages(log);
+        for (std::string line; std::getline(messages, line);)
+            if (line.find("error:") != std::string::npos) {
+                ++rejected;
+                break;
+            }
         return "compilation failed (" + cmd + "); see " + log.string();
     }
     fs::rename(tmp_src, src, ec);
@@ -241,8 +272,14 @@ bool assign_kernel(CompiledProgram& cp, const std::string& name, DeclibStep f)
         cp.group_kernel[n] = f;
     else if (number("declib_reduce_", n) && n < cp.reduce_kernel.size())
         cp.reduce_kernel[n] = f;
-    else if (number("declib_partials_", n) && n < cp.partials_kernel.size())
-        cp.partials_kernel[n] = f;
+    else if (number("declib_partials_", n) && n < cp.partials_kernel.size()) {
+        // declib_partials_<step>, declib_partials_<step>_<pass>
+        const std::size_t at = name.find('_', std::string("declib_partials_").size());
+        const std::size_t q = at == std::string::npos ? 0 : static_cast<std::size_t>(std::stoul(name.substr(at + 1)));
+        auto& passes = cp.partials_kernel[n];
+        if (passes.size() <= q) passes.resize(q + 1, nullptr);
+        passes[q] = f;
+    }
     else if (name == "declib_fill")
         cp.fill_kernel = f;
     else
@@ -416,11 +453,25 @@ using View = Kokkos::View<PetscScalar*, MemSpace>;
 
 } // namespace
 
+namespace {
+std::atomic<long> launches{0};
+std::atomic<long> left_out{0};
+} // namespace
+
+long kernel_launches() noexcept { return launches; }
+
+long launches_left_out() noexcept { return left_out; }
+
+void count_launch_left_out() noexcept { ++left_out; }
+
+long rejected_kernels() noexcept { return rejected; }
+
 void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, const Form*>>& inputs,
                              const std::vector<std::pair<int, Form*>>& outs,
                              const std::vector<const Statement*>& statements, Scalar* fill_values,
                              const long* fill_base, Scalar* reduce_result, int reduce_which) const
 {
+    ++launches;
     const auto& fields = program.fields();
     std::vector<DeclibIn> in(fields.size(), DeclibIn{nullptr, {0, 0, 0}, {1, 1, 1}, nullptr});
     std::vector<std::pair<Vec, ConstView>> views;
@@ -443,6 +494,11 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
             d.gn[a] = l.gn[a];
         }
     };
+    for (const auto& [f, l] : guard_boxes) {
+        DeclibIn& d = in[static_cast<std::size_t>(f)];
+        std::copy(l.first.begin(), l.first.end(), d.g0);
+        std::copy(l.second.begin(), l.second.end(), d.gn);
+    }
     for (const auto& [f, x] : inputs) open(f, x->local_vec(), x->exterior_vec());
     // Forms the lowerings hold (Program::add_held_form()).
     for (std::size_t f = 0; f < fields.size(); ++f)
@@ -597,6 +653,12 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
     for (const auto& [s, f] : program.exterior_flags())
         for (const auto& [g, x] : inputs)
             if (g == f) scalars[static_cast<std::size_t>(s)] = x->has_exterior_values() ? Scalar(1) : Scalar(0);
+    // Those of the forms the lowerings hold.
+    for (const auto& [s, f] : program.exterior_flags()) {
+        const Field& fd = fields[static_cast<std::size_t>(f)];
+        if (fd.role == Role::Parameter && fd.node == -1 && fd.form)
+            scalars[static_cast<std::size_t>(s)] = fd.form->has_exterior_values() ? Scalar(1) : Scalar(0);
+    }
     a.scalars = scalars.data();
     a.tables = tables.data();
     a.tile[0] = tile[0];
@@ -627,6 +689,8 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
         }
         if (evec[o]) {
             DECLIB_PETSC(VecRestoreKokkosView(evec[o], &ev[o]));
+            if (fields[static_cast<std::size_t>(outs[o].first)].exterior_beside)
+                stag::detail::share_exterior(fields[static_cast<std::size_t>(outs[o].first)].dm, evec[o]);
             // Exterior values at the boundary in gather form over the owned points: the copies summed.
             for (const Statement* st : statements)
                 if (st->field == outs[o].first && st->region.kind == Region::Kind::ExteriorBoundary) {
@@ -732,22 +796,26 @@ void CompiledProgram::store_temporaries(int s, std::vector<std::pair<int, const 
 {
     const Step& st = program.steps()[static_cast<std::size_t>(s)];
     if (!st.stored) return;
-    const DeclibStep fn = partials_kernel[static_cast<std::size_t>(s)];
-    if (!fn) throw Error("ir::CompiledProgram: no kernel for the values node " + std::to_string(st.node) + " (" +
-                         st.name + ") stores first");
-    // In the order of the kernel's output slots (emit()).
-    std::vector<std::pair<int, Form*>> outs;
-    std::vector<const Statement*> sts;
-    for (const auto& t : st.locals) {
-        sts.push_back(&t);
-        if (std::find_if(outs.begin(), outs.end(), [&](const auto& o) { return o.first == t.field; }) != outs.end())
-            continue;
-        auto& form = stored_[t.field];
-        if (!form) form = std::make_unique<Form>(program.field(t.field).space);
-        outs.emplace_back(t.field, form.get());
+    const auto& passes = program.passes_of(s);
+    const auto& kernels = partials_kernel[static_cast<std::size_t>(s)];
+    for (std::size_t q = 0; q < passes.size(); ++q) {
+        const DeclibStep fn = q < kernels.size() ? kernels[q] : nullptr;
+        if (!fn) throw Error("ir::CompiledProgram: no kernel for the values node " + std::to_string(st.node) + " (" +
+                             st.name + ") stores first");
+        // In the order of the kernel's output slots (emit()).
+        std::vector<std::pair<int, Form*>> outs;
+        std::vector<const Statement*> sts;
+        for (const auto& t : passes[q]) {
+            sts.push_back(&t);
+            if (std::find_if(outs.begin(), outs.end(), [&](const auto& o) { return o.first == t.field; }) != outs.end())
+                continue;
+            auto& form = stored_[t.field];
+            if (!form) form = std::make_unique<Form>(program.field(t.field).space);
+            outs.emplace_back(t.field, form.get());
+        }
+        launch(fn, inputs, outs, sts);
+        for (const auto& [f, form] : outs) inputs.emplace_back(f, form);
     }
-    launch(fn, inputs, outs, sts);
-    for (const auto& [f, form] : outs) inputs.emplace_back(f, form);
 }
 
 bool CompiledProgram::run(int node, const std::vector<const Form*>& x, Form& y) const
@@ -788,8 +856,10 @@ void CompiledProgram::run_group(int g, const std::vector<const Form*>& val, cons
         if (!st.reductions.empty()) {
             // Only the first step of a group computes reductions (plan_groups).
             std::vector<std::pair<int, const Form*>> rin;
+            // An argument that nothing reads may be null (OwnStatements).
             for (int f : st.inputs)
-                rin.emplace_back(f, val[static_cast<std::size_t>(fields[static_cast<std::size_t>(f)].node)]);
+                if (const Form* x = val[static_cast<std::size_t>(fields[static_cast<std::size_t>(f)].node)])
+                    rin.emplace_back(f, x);
             reduce(s, rin);
         }
         store_temporaries(s, inputs);
@@ -801,6 +871,8 @@ bool CompiledProgram::run_fill(const std::vector<std::pair<int, const Form*>>& i
                                const std::vector<long>& base) const
 {
     if (!fill_kernel) return false;
+    // The reductions the entries read (GeneratedJacobian::build()).
+    for (std::size_t s = 0; s < program.steps().size(); ++s) reduce(static_cast<int>(s), inputs);
     launch(fill_kernel, inputs, {}, {}, values, base.data());
     return true;
 }
@@ -988,9 +1060,19 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
     cp->comm = comm;
     cp->kernel.assign(nsteps, nullptr);
     cp->reduce_kernel.assign(nsteps, nullptr);
-    cp->partials_kernel.assign(nsteps, nullptr);
+    cp->partials_kernel.assign(nsteps, {});
     cp->scalars = prog.scalars();
     cp->uniform_state.assign(prog.fields().size(), -1);
+    for (const GuardSpec& g : prog.guards()) {
+        const Field& f = prog.fields()[static_cast<std::size_t>(g.field)];
+        if (!(g.axes & (guard_ghosted | guard_outside)) || cp->guard_boxes.contains(g.field) || !is_stag(f.dm)) continue;
+        const auto l = stag::detail::local_layout(f.dm);
+        auto& [first, size] = cp->guard_boxes[g.field];
+        for (std::size_t a = 0; a < 3; ++a) {
+            first[a] = static_cast<int>(l.g0[a]);
+            size[a] = static_cast<int>(l.gn[a]);
+        }
+    }
     for (const auto& [k, i] : prog.uniforms()) {
         const Field& fd = prog.fields()[static_cast<std::size_t>(std::get<0>(k))];
         DECLIB_PETSC(PetscObjectStateGet(reinterpret_cast<PetscObject>(fd.vec),
@@ -1004,7 +1086,10 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
         cp->step_of_node[static_cast<std::size_t>(prog.steps()[s].node)] = static_cast<int>(s);
     if (moved)
         for (const auto& s : prog.steps()) cp->node_order.push_back(s.node);
-    const Emitted e = emit(prog, EmitPart::Evaluation);
+    // Before emit(), which takes as much memory again: a second derivative leaves gigabytes behind.
+    cp->program.compact();
+    const std::size_t most = max_source();
+    const Emitted e = emit(prog, EmitPart::Evaluation, most);
     cp->reason = e.reasons;
     cp->lowered = e.compiled;
     cp->share_reductions();
@@ -1048,9 +1133,10 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
         DECLIB_PETSC(DMCreateLocalVector(fd.dm, &cp->local[f]));
         DECLIB_PETSC(VecSet(cp->local[f], 0));
     }
-    if (const std::size_t most = max_source(); most > 0 && e.source.size() > most) {
+    if (e.too_long || (most > 0 && e.source.size() > most)) {
         cp->origin = Origin::Fallback;
-        cp->message = "a source of " + std::to_string(e.source.size()) + " bytes, over -declib_kernels_max_source";
+        cp->too_long = true;
+        cp->message = "a source of more than " + std::to_string(most) + " bytes (-declib_kernels_max_source)";
         return cp;
     }
     const Obtained o = obtain(e, *cp, comm);
@@ -1070,7 +1156,14 @@ void CompiledProgram::ensure_step_kernels()
     bool any = false;
     for (bool c : lowered) any = any || c;
     if (!any) return;
-    const Obtained o = obtain(emit(program, EmitPart::Steps), *this, comm);
+    const std::size_t most = max_source();
+    const Emitted e = emit(program, EmitPart::Steps, most);
+    if (e.too_long || (most > 0 && e.source.size() > most)) {
+        step_origin = Origin::Fallback;
+        step_message = "a source of more than " + std::to_string(most) + " bytes (-declib_kernels_max_source)";
+        return;
+    }
+    const Obtained o = obtain(e, *this, comm);
     step_origin = o.origin;
     step_message = o.message;
     step_seconds = o.seconds;

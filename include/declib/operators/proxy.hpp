@@ -13,6 +13,10 @@
 
 namespace declib {
 
+namespace ir {
+class MatrixStencil;
+} // namespace ir
+
 /// @brief Where ProxyReconstruction evaluates a form.
 enum class ProxyLocation {
     Cells,   ///< Centers of the primal \f$n\f$-cells (the dual vertices). The default.
@@ -133,6 +137,9 @@ public:
     void apply_transpose(const Form& y, Form& x) const override;
     [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
     [[nodiscard]] std::string name() const override;
+    /// @cond INTERNAL
+    [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
+    /// @endcond
 
 private:
     ProxyReconstruction(SpacePtr domain, FieldKind kind, ProxyLocation at, int order);
@@ -143,6 +150,8 @@ private:
     int order_ = 2;
     int m_ = 1;
     Mat A_ = nullptr;
+    mutable std::shared_ptr<const ir::MatrixStencil> rows_; // of lower(), built at its first call
+    mutable bool rows_tried_ = false;
 };
 
 /**

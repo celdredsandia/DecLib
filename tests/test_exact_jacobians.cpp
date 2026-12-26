@@ -226,14 +226,14 @@ TEST(ExactJacobians, LieDerivativeContracts)
                 }
             }
         }
-    // Piecewise-smooth schemes keep the Picard linearization, and so does an epsilon scaled by the domain mean
-    // where an output reads several (forms of degree below n); on n-forms its chain rule is exact.
+    // Piecewise-smooth schemes keep the Picard linearization; the chain rule through an epsilon scaled by the
+    // domain mean is exact, on forms of every degree (an output of a form of degree below n reads several).
     const auto M = test::make_manifold(2, 8, true, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
     const auto XS = M->space(1, Orientation::Twisted);
     const Form X = test::random_form(XS);
     EXPECT_FALSE(LieDerivative::create(X, M->space(2, Orientation::Twisted), spec_scheme("weno:5:jiang_shu:mp"))
                      ->has_exact_jacobian());
-    EXPECT_FALSE(LieDerivative::create(X, M->space(1, Orientation::Straight), spec_scheme("weno5"))->has_exact_jacobian());
+    EXPECT_TRUE(LieDerivative::create(X, M->space(1, Orientation::Straight), spec_scheme("weno5"))->has_exact_jacobian());
     EXPECT_TRUE(LieDerivative::create(X, M->space(2, Orientation::Twisted), spec_scheme("weno5"))->has_exact_jacobian());
     // Its chain term couples every cell: the exact Jacobian is dense once assembled, so a graph's approximate
     // linearization keeps the frozen weights (Picard) for that node, and Linearization::Exact (or
@@ -242,7 +242,7 @@ TEST(ExactJacobians, LieDerivativeContracts)
     const auto L = LieDerivative::create(X, V2, spec_scheme("weno5"));
     EXPECT_TRUE(L->has_dense_jacobian());
     EXPECT_FALSE(LieDerivative::create(X, V2, spec_scheme("weno:5:jiang_shu:eps=1e-6"))->has_dense_jacobian());
-    EXPECT_FALSE(LieDerivative::create(X, M->space(1, Orientation::Straight), spec_scheme("weno5"))->has_dense_jacobian());
+    EXPECT_TRUE(LieDerivative::create(X, M->space(1, Orientation::Straight), spec_scheme("weno5"))->has_dense_jacobian());
     const auto ip = InteriorProduct::create(XS, V2, spec_scheme("weno5"));
     EXPECT_TRUE(ip->has_dense_jacobian_right());
     EXPECT_FALSE(ip->has_dense_jacobian_left());
@@ -268,6 +268,57 @@ TEST(ExactJacobians, LieDerivativeContracts)
     EXPECT_EQ(NonlinearProblem::create(GL, a)->resolved_jacobian_mode(), JacobianMode::ExactMatrixFree);
 }
 
+// Data that do not vary leave a scaled epsilon at its floor and every
+// indicator at zero, where the weights divide by numbers that are almost
+// zero: a tracer that is zero everywhere, a zero one with inflow, and a
+// constant one (for the presets, whose indicators of a constant are exactly
+// zero; those of the families are round-off, whose square root is what the
+// derivatives divide by). Every derivative stays finite, and the transposes
+// match.
+TEST(ExactJacobians, DensitiesThatDoNotVary)
+{
+    for (int n = 1; n <= 2; ++n)
+        for (const char* spec : {"weno3", "weno5", "weno:5:jiang_shu", "weno:5:z", "weno:5:z_plus", "weno:7:jiang_shu", "mp5"})
+            for (const bool periodic : {true, false}) {
+                if (n == 2 && std::string(spec).size() > 5) continue;
+                const auto S = spec_scheme(spec);
+                const auto M = test::make_manifold(n, 16, periodic, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD,
+                                                   S->stencil_width());
+                const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(n, Orientation::Twisted);
+                const auto ip = InteriorProduct::create(XS, V, S);
+                const Expr x = Expr::argument(XS, "X"), h = Expr::argument(V, "h");
+                const auto G = ComposedOperator::create((*ip)(x, h), {x, h}, "i_X h");
+                const Form X = test::random_form(XS), dX = test::random_form(XS), dX2 = test::random_form(XS);
+                const Form dh = test::random_form(V), dh2 = test::random_form(V);
+                const Form w = test::random_form(ip->range());
+                for (const char* data : {"zero", "constant", "zero with inflow"}) {
+                    const std::string what = std::to_string(n) + "D " + spec + (periodic ? ", periodic, " : ", walls, ") + data;
+                    Form a = V->zeros();
+                    if (data[0] == 'c') VecSet(a.global_vec(), 0.5);
+                    if (data[0] == 'c' && (std::string(spec).size() > 5 || !periodic)) continue;
+                    if (std::string(data).size() > 8) {
+                        if (periodic) continue;
+                        a.set_exterior_values([](std::span<const Real>, std::span<Scalar> o) { o[0] = 1; });
+                    }
+                    constexpr auto kind = Linearization::Piecewise;
+                    const std::vector<const Form*> at{&X, &a}, v{&dX, &dh}, u{&dX2, &dh2}, wt{&w};
+                    Form y = ip->range()->zeros(), zX = XS->zeros(), zh = V->zeros();
+                    G->tangent_operator({}, kind)->apply({&X, &a, &dX, &dh}, {&y});
+                    G->adjoint_operator({}, kind)->apply({&X, &a, &w}, {&zX, &zh});
+                    const Scalar t = test::dot(w, y), c = test::dot(zX, dX) + test::dot(zh, dh);
+                    EXPECT_TRUE(std::isfinite(t)) << what;
+                    EXPECT_NEAR(t, c, 1e-11 * (1 + std::abs(t))) << what;
+                    G->apply_second_derivative(at, v, u, {&y}, kind);
+                    G->apply_second_derivative_transpose(at, v, wt, {&zX, &zh}, kind);
+                    const Scalar t2 = test::dot(w, y), c2 = test::dot(zX, dX2) + test::dot(zh, dh2);
+                    EXPECT_TRUE(std::isfinite(t2)) << what;
+                    // (Z+ next to inflow: tau / (beta + eps) of indicators of size one and zero, large terms that cancel.)
+                    if (std::string(spec) != "weno:5:z_plus" || data[0] == 'c' || std::string(data) == "zero")
+                        EXPECT_NEAR(t2, c2, 1e-11 * (1 + std::abs(t2))) << what;
+                }
+            }
+}
+
 TEST(ExactJacobians, Errors)
 {
     const auto M = test::make_manifold(2, 8, true, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
@@ -286,11 +337,21 @@ TEST(ExactJacobians, Errors)
     o.stencil = ExtrusionStencil::Block;
     EXPECT_NO_THROW((void)InteriorProduct::create(XS, V, ExtrusionScheme::create(o))->derivative_in_form(X, a));
     {
-        // Not with a reference state on blocks.
+        // With a reference state on blocks: the derivative of the active branch on periodic grids, compared with
+        // central differences; none next to walls.
         const Form ref = smooth_form(V);
         const auto ipr = InteriorProduct::create(XS, V, ExtrusionScheme::create(o), ReferenceState{&ref});
-        EXPECT_FALSE(ipr->has_piecewise_jacobian_right());
-        EXPECT_THROW((void)ipr->derivative_in_form(X, a), TypeError);
+        EXPECT_FALSE(ipr->has_exact_jacobian_right());
+        ASSERT_TRUE(ipr->has_piecewise_jacobian_right());
+        const Form at = smooth_form(V);
+        EXPECT_LT(fd_error(*ipr, X, at, ipr->derivative_in_form(X, at), test::random_form(V), 1e-5), 1e-6);
+        const auto Mw = test::make_manifold(2, 8, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
+        const auto Xw = Mw->space(1, Orientation::Twisted);
+        const auto Vw = Mw->space(2, Orientation::Straight);
+        const Form refw = smooth_form(Vw);
+        const auto ipw = InteriorProduct::create(Xw, Vw, ExtrusionScheme::create(o), ReferenceState{&refw});
+        EXPECT_FALSE(ipw->has_piecewise_jacobian_right());
+        EXPECT_THROW((void)ipw->derivative_in_form(test::random_form(Xw), test::random_form(Vw)), TypeError);
     }
     o.stencil = ExtrusionStencil::Pencil;
     o.bound = FaceBound::None;

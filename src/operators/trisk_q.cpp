@@ -1,35 +1,34 @@
-// The TRiSK PV flux Q: coefficients on the stencil of W from the edge values
-// of the potential vorticity (centred, APVM, WENO), with the wall rules of
-// straight_on_primal().
+// The TRiSK PV flux Q: a graph of two nodes, the edge values of the potential
+// vorticity (centred, APVM, WENO) and the flux on the stencil of W with those
+// edge values as coefficients and the wall rules of straight_on_primal().
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <functional>
 #include <map>
-#include <mutex>
 #include <utility>
 #include <vector>
 
-
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
+#include "declib/operators/composed.hpp"
 #include "declib/operators/hodge_star.hpp"
 #include "declib/operators/trisk.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "declib/stag/orientation.hpp"
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
-#include "operators/node_helpers.hpp"
-#include "stag/measure_reader.hpp"
-#include "stag/stencil.hpp"
-#include "stag/trisk.hpp"
-#include "stag/trisk_weno.hpp"
-#include "stag/boundary.hpp"
-#include "forms/boundary_writer.hpp"
 #include "ir/builder.hpp"
 #include "ir/derivative.hpp"
 #include "ir/matrix.hpp"
 #include "ir/num.hpp"
+#include "operators/node_helpers.hpp"
+#include "operators/statement_node.hpp"
+#include "stag/boundary.hpp"
+#include "stag/measure_reader.hpp"
+#include "stag/stencil.hpp"
+#include "stag/trisk.hpp"
+#include "stag/trisk_weno.hpp"
 
 namespace declib {
 
@@ -39,77 +38,6 @@ using namespace trisk;
 
 namespace {
 
-// A ghosted local copy of a global vector, read-only.
-class LocalCopy {
-public:
-    LocalCopy(DM dm, Vec global) : dm_(dm)
-    {
-        DECLIB_PETSC(DMGetLocalVector(dm_, &loc_));
-        DECLIB_PETSC(DMGlobalToLocal(dm_, global, INSERT_VALUES, loc_));
-        DECLIB_PETSC(VecGetArrayRead(loc_, &a_));
-    }
-    ~LocalCopy()
-    {
-        VecRestoreArrayRead(loc_, &a_);
-        DMRestoreLocalVector(dm_, &loc_);
-    }
-    LocalCopy(const LocalCopy&) = delete;
-    LocalCopy& operator=(const LocalCopy&) = delete;
-    const PetscScalar* data() const noexcept { return a_; }
-    PetscScalar operator[](int i) const { return a_[i]; }
-
-private:
-    DM dm_;
-    Vec loc_ = nullptr;
-    const PetscScalar* a_ = nullptr;
-};
-
-// A zeroed local vector that is added into a global vector at the end.
-class LocalSum {
-public:
-    explicit LocalSum(DM dm) : dm_(dm)
-    {
-        DECLIB_PETSC(DMGetLocalVector(dm_, &loc_));
-        DECLIB_PETSC(VecSet(loc_, 0));
-        DECLIB_PETSC(VecGetArray(loc_, &a_));
-    }
-    ~LocalSum()
-    {
-        if (a_) VecRestoreArray(loc_, &a_);
-        DMRestoreLocalVector(dm_, &loc_);
-    }
-    LocalSum(const LocalSum&) = delete;
-    LocalSum& operator=(const LocalSum&) = delete;
-    PetscScalar& operator[](int i) { return a_[i]; }
-    // global = sum of the local contributions (ghost parts added to their owners).
-    void add_to(Vec global, bool insert = false)
-    {
-        DECLIB_PETSC(VecRestoreArray(loc_, &a_));
-        a_ = nullptr;
-        if (!insert) DECLIB_PETSC(VecSet(global, 0));
-        DECLIB_PETSC(DMLocalToGlobal(dm_, loc_, insert ? INSERT_VALUES : ADD_VALUES, global));
-    }
-    // The contributions on the cells outside the domain as the data part of
-    // the covector x (its owned values set apart, by add_to()).
-    void data_to(Form& x)
-    {
-        if (a_) {
-            DECLIB_PETSC(VecRestoreArray(loc_, &a_));
-            a_ = nullptr;
-        }
-        x.clear_exterior_values();
-        Vec xl = x.local_vec();
-        stag::detail::outside_scale(dm_, xl, 0);
-        stag::detail::outside_axpy(dm_, xl, 1, loc_);
-        FormBoundaryWriter::mark_covector(x);
-    }
-
-private:
-    DM dm_;
-    Vec loc_ = nullptr;
-    PetscScalar* a_ = nullptr;
-};
-
 void require_form(const Form& f, const SpacePtr& V, const std::string& who, const char* what)
 {
     if (!f.space().same_type_as(*V))
@@ -118,33 +46,32 @@ void require_form(const Form& f, const SpacePtr& V, const std::string& who, cons
 
 } // namespace
 
-// The edge values of q as linear weights over the q local vector, one row
-// per owned straight edge (CSR).
-struct EdgeStencil {
-    std::vector<int> start{0};
-    std::vector<int> idx;
-    std::vector<Real> w;
-    void add(int i, Real v)
-    {
-        idx.push_back(i);
-        w.push_back(v);
-    }
-    void close() { start.push_back(static_cast<int>(idx.size())); }
+// The weights that the statements of Q read, by row (a straight edge e).
+struct TriskQTables {
+    using Table = std::shared_ptr<const ir::MatrixStencil>;
+    // Over the potential vorticity q: its centred edge values, the APVM
+    // differences across and along e, the six places of the WENO line
+    // (weight 1 where it has one).
+    Table cen, g1, gw;
+    std::array<Table, 6> pen;
+    // The velocities across and along e, over W star u's columns and over u.
+    Table vel_v, vel_w;
+    // The flux: the weights of the columns t that go with the edge value of
+    // the row (mr), of the column (mc), and with the wall rule (m3).
+    Table mr, mc, m3;
+    // By wall loop (QWallRule::LoopMean): the weights of the pairs on it,
+    // and those of the mean of the edge values along it (one per wall edge).
+    std::vector<Table> m3_loop, mean;
+    // The boundary datum of q at a wall edge, and the flux slots (natural
+    // data of F) that it multiplies (straight_on_primal with open faces).
+    Table bq, slot;
+    // A corner of the box with an open face, at the low and the high end of
+    // the wall edge of the other face there: the datum of q at the wall edge
+    // of the open face, and the slots that it multiplies.
+    std::array<Table, 2> corner_bq, corner_slot;
 };
 
-// The velocity across (v) and along (w) each owned straight edge.
-struct EdgeVelocity {
-    std::vector<Real> v, w;
-};
-
-// Whether the edge values have a derivative in the velocity (other than
-// zero): not centered, which do not read it, nor WENO by its sign.
-bool trisk_q_smooth_in_velocity(const TriskQOptions& o)
-{
-    return o.edge == QEdgeReconstruction::Apvm ||
-           (o.edge == QEdgeReconstruction::Weno && o.weno_upwind == QWenoUpwind::Smooth);
-}
-
+// The grid data of Q: checks the options and builds the tables.
 class TriskQCore {
 public:
     TriskQCore(SpacePtr t1, TriskQOptions o) : t1_(std::move(t1)), opt_(std::move(o))
@@ -166,15 +93,11 @@ public:
         if (opt_.centered_order != 2 && opt_.centered_order != 4 && opt_.centered_order != 6)
             throw TypeError(std::string(who) + ": the centered order must be 2, 4 or 6");
         if (opt_.apvm_c < 0) throw TypeError(std::string(who) + ": the APVM constant must not be negative");
-        if (needs_velocity()) {
-            if (!opt_.velocity)
-                throw TypeError(std::string(who) + ": the APVM and WENO edge values need a velocity");
-            require_form(*opt_.velocity, s1_, who, "velocity");
-            if (!opt_.star) opt_.star = HodgeStar::create(s1_);
-            if (!opt_.star->domain()->same_type_as(*s1_) || !opt_.star->range()->same_type_as(*t1_))
-                throw TypeError(std::string(who) + ": the Hodge star must map " + to_string(s1_->type()) + "s to " +
-                                to_string(t1_->type()) + "s");
-        }
+        if (!opt_.star && needs_velocity()) opt_.star = HodgeStar::create(s1_);
+        if (needs_velocity() &&
+            (!opt_.star->domain()->same_type_as(*s1_) || !opt_.star->range()->same_type_as(*t1_)))
+            throw TypeError(std::string(who) + ": the Hodge star must map " + to_string(s1_->type()) + "s to " +
+                            to_string(t1_->type()) + "s");
         const bool weno = opt_.edge == QEdgeReconstruction::Weno;
         if (weno || long_centered()) {
             PetscInt sw = 0;
@@ -182,12 +105,13 @@ public:
             const int order = weno ? opt_.weno_order : opt_.centered_order;
             const PetscInt need = weno ? (order + 1) / 2 : order / 2;
             if (sw < need)
-                throw TypeError(std::string(who) + (weno ? ": WENO" : ": centered") + " edge values of order " + std::to_string(order) +
-                                " need a topology stencil width of at least " + std::to_string(need) + ", got " +
-                                std::to_string(sw));
+                throw TypeError(std::string(who) + (weno ? ": WENO" : ": centered") + " edge values of order " +
+                                std::to_string(order) + " need a topology stencil width of at least " +
+                                std::to_string(need) + ", got " + std::to_string(sw));
         }
         rule_ = (mapping2_ && g.wall_loops() > 0) ? opt_.wall_rule : QWallRule::Plain;
         nloops_ = g.wall_loops();
+        slots_ = trisk_has_slots(*t1_, opt_.open);
 
         s1lay_ = stag::detail::local_layout(s1_->dm());
         t1lay_ = stag::detail::local_layout(t1_->dm());
@@ -210,386 +134,32 @@ public:
         t0slot_ = t0slots.s[stag::detail::stratum_index(q_axes_, 2)][0];
 
         build_edges(g);
-        build_entries(g);
-        // straight_on_primal with open faces: the boundary flux slots, read
-        // from the natural data of F with the boundary data of q at the
-        // midpoint of the open wall edge as the coefficient.
-        const auto slots = trisk_w_slot_entries(*t1_, *s1_, opt_.weights == TriskWeights::Metric, opt_.open);
-        const auto lift = trisk_slot_lift(*t1_, *s1_, slots);
-        srow_ = lift.row;
-        scol_ = lift.col;
-        sw_ = lift.w;
-        for (const TriskSlotEntry& e : slots) sqb_.push_back(q_local(boundary_cell(g, e.face_edge)));
-        slots_ = trisk_has_slots(*t1_, opt_.open);
-        reads_q_data_ = find_q_data_reads();
+        build_tables(g);
+        edges_ = {};
     }
-    ~TriskQCore()
-    {
-        MatDestroy(&W_);
-    }
-    TriskQCore(const TriskQCore&) = delete;
-    TriskQCore& operator=(const TriskQCore&) = delete;
 
     const SpacePtr& t0() const noexcept { return t0_; }
     const SpacePtr& t1() const noexcept { return t1_; }
     const SpacePtr& s1() const noexcept { return s1_; }
     const TriskQOptions& options() const noexcept { return opt_; }
+    const TriskQTables& tables() const noexcept { return tables_; }
     bool needs_velocity() const noexcept { return opt_.edge != QEdgeReconstruction::Centered; }
     // Centered edge values on lines of four or six points.
     bool long_centered() const noexcept { return opt_.edge == QEdgeReconstruction::Centered && opt_.centered_order > 2; }
     bool linear_in_q() const noexcept { return opt_.edge != QEdgeReconstruction::Weno; }
-    bool smooth_in_velocity() const noexcept { return trisk_q_smooth_in_velocity(opt_); }
-
-    // The state of the velocity (0 without one).
-    PetscObjectState velocity_state() const { return needs_velocity() ? opt_.velocity->state() : 0; }
-
-    // The velocities across and along the owned edges.
-    EdgeVelocity velocity() const
+    // Whether the edge values have a derivative in the velocity other than
+    // zero: not the centred ones, which do not read it, nor WENO by its sign.
+    bool smooth_in_velocity() const noexcept
     {
-        EdgeVelocity out;
-        if (!needs_velocity()) return out;
-        const Form& u = *opt_.velocity;
-        Form su = t1_->zeros();
-        opt_.star->apply(u, su);
-        Form wsu = s1_->zeros();
-        DECLIB_PETSC(MatMult(W_, su.global_vec(), wsu.global_vec()));
-        const LocalCopy ul(s1_->dm(), u.global_vec()), wl(s1_->dm(), wsu.global_vec());
-        out.v.resize(edges_.size());
-        out.w.resize(edges_.size());
-        for (std::size_t n = 0; n < edges_.size(); ++n) {
-            const Edge& e = edges_[n];
-            out.v[n] = sign_v_[e.cell.axes] * PetscRealPart(wl[e.sloc]) / e.le;
-            out.w[n] = sign_w_[e.cell.axes] * PetscRealPart(ul[e.sloc]) / e.le;
-        }
-        return out;
+        return opt_.edge == QEdgeReconstruction::Apvm ||
+               (opt_.edge == QEdgeReconstruction::Weno && opt_.weno_upwind == QWenoUpwind::Smooth);
     }
-
-    // The edge stencil at the velocity `vel`; WENO weights from `q0` (local
-    // q values). With `dvel`, also the derivatives of the edge values of
-    // `q0` in (v, w), for APVM and for WENO with QWenoUpwind::Smooth.
-    // With `jacobian`, the WENO rows are the derivatives of the edge values
-    // in q at q0 (the weights differentiated too) instead of the weights.
-    EdgeStencil stencil(const PetscScalar* q0, const EdgeVelocity& vel,
-                        std::vector<std::array<Real, 2>>* dvel = nullptr, bool jacobian = false) const
-    {
-        EdgeStencil S;
-        if (dvel) dvel->assign(edges_.size(), {0, 0});
-        for (std::size_t n = 0; n < edges_.size(); ++n) {
-            const Edge& e = edges_[n];
-            const auto centered = [&](Real scale = 1) {
-                for (int m = 0; m < e.ncen; ++m) S.add(e.cen[m], scale / e.ncen);
-            };
-            switch (opt_.edge) {
-            case QEdgeReconstruction::Centered:
-                for (const auto& [i, c] : e.centre) S.add(i, c);
-                break;
-            case QEdgeReconstruction::Apvm: {
-                centered();
-                const Real v = vel.v[n], w = vel.w[n];
-                const Real s = std::sqrt(v * v + w * w);
-                if (s == 0) break;
-                const Real k = opt_.apvm_c * e.le / s;
-                // - tau (v d_b q + w d_e q)
-                if (e.pencil[2] >= 0 && e.pencil[3] >= 0) {
-                    S.add(e.pencil[3], -k * v / e.lb);
-                    S.add(e.pencil[2], k * v / e.lb);
-                }
-                const bool along = !e.endavg[0].empty() && !e.endavg[1].empty();
-                if (along)
-                    for (int side = 0; side < 2; ++side) {
-                        const Real sg = side == 1 ? -1 : 1;
-                        const Real per = sg * k * w / e.le / static_cast<Real>(e.endavg[side].size());
-                        for (int i : e.endavg[side]) S.add(i, per);
-                    }
-                if (dvel) {
-                    Real G1 = 0, G2 = 0;
-                    if (e.pencil[2] >= 0 && e.pencil[3] >= 0)
-                        G1 = PetscRealPart(q0[e.pencil[3]] - q0[e.pencil[2]]) / e.lb;
-                    if (along) {
-                        Real m[2] = {0, 0};
-                        for (int side = 0; side < 2; ++side) {
-                            for (int i : e.endavg[side]) m[side] += PetscRealPart(q0[i]);
-                            m[side] /= static_cast<Real>(e.endavg[side].size());
-                        }
-                        G2 = (m[1] - m[0]) / e.le;
-                    }
-                    const Real T = v * G1 + w * G2;
-                    const Real c = opt_.apvm_c * e.le;
-                    (*dvel)[n] = {-c * (G1 / s - T * v / (s * s * s)), -c * (G2 / s - T * w / (s * s * s))};
-                }
-                break;
-            }
-            case QEdgeReconstruction::Weno: {
-                const Real v = vel.v[n], w = vel.w[n];
-                const bool smooth = opt_.weno_upwind == QWenoUpwind::Smooth;
-                if (e.wall || (v == 0 && !smooth)) {
-                    centered();
-                    break;
-                }
-                if (!smooth) {
-                    weno_side(S, e, q0, v > 0, 1, jacobian, centered);
-                    break;
-                }
-                const Real s = std::sqrt(v * v + w * w);
-                const Real c = s == 0 ? 0 : v / s;
-                const Real left = weno_side(S, e, q0, true, (1 + c) / 2, jacobian, centered);
-                const Real right = weno_side(S, e, q0, false, (1 - c) / 2, jacobian, centered);
-                if (dvel && s != 0) {
-                    const Real k = (left - right) / 2 * w / (s * s * s);
-                    (*dvel)[n] = {k * w, -k * v};
-                }
-                break;
-            }
-            }
-            S.close();
-        }
-        return S;
-    }
-
-    // qhat (global, straight 1-form layout) = S q (local q values).
-    void apply_stencil(const EdgeStencil& S, const PetscScalar* q, Vec qhat) const
-    {
-        LocalSum out(s1_->dm());
-        for (std::size_t n = 0; n < edges_.size(); ++n) {
-            PetscScalar acc = 0;
-            for (int k = S.start[n]; k < S.start[n + 1]; ++k) acc += S.w[k] * q[S.idx[k]];
-            out[edges_[n].sloc] = acc;
-        }
-        out.add_to(qhat, true);
-    }
-
-    // x (+)= S^T g: g global (straight 1-form layout), x global q.
-    void apply_stencil_transpose(const EdgeStencil& S, Vec g, Vec x) const
-    {
-        LocalSum out(t0_->dm());
-        stencil_transpose_into(S, g, out);
-        out.add_to(x);
-    }
-
-    // out += S^T g on the q local layout (cells outside the domain too).
-    void stencil_transpose_into(const EdgeStencil& S, Vec g, LocalSum& out) const
-    {
-        const LocalCopy gl(s1_->dm(), g);
-        for (std::size_t n = 0; n < edges_.size(); ++n) {
-            const PetscScalar gn = gl[edges_[n].sloc];
-            for (int k = S.start[n]; k < S.start[n + 1]; ++k) out[S.idx[k]] += S.w[k] * gn;
-        }
-    }
-
-    // Whether Q(q) F reads natural data of q (on any rank): edge stencils or
-    // wall terms that reach the cells outside the domain, slot coefficients.
-    bool reads_q_data() const noexcept { return reads_q_data_; }
-    // Whether Q(q) F reads natural data of F (the slot columns).
-    bool reads_flux_data() const noexcept { return slots_; }
-
-    // out += the transpose of the terms of p -> Q(p) F that read the natural
-    // data of p directly (not through the edge values): the Kelvin wall rule
-    // (QWallRule::BoundaryData) and the slot coefficients; y global.
-    void data_terms_transpose(Vec y, const Form& F, LocalSum& out) const
-    {
-        const LocalCopy yl(s1_->dm(), y);
-        if (rule_ != QWallRule::Plain && rule_ != QWallRule::LoopMean) {
-            const LocalCopy Fl(t1_->dm(), F.global_vec());
-            for (const Entry& en : entries_) {
-                if (en.kind != 3) continue;
-                const PetscScalar t = Real(0.5) * en.w * Fl[en.ct] * yl[edges_[static_cast<std::size_t>(en.row)].sloc];
-                out[en.rqb] += t;
-                out[en.cqb] += t;
-            }
-        }
-        if (!slots_) return;
-        Vec fl = F.local_vec();
-        const PetscScalar* fa;
-        DECLIB_PETSC(VecGetArrayRead(fl, &fa));
-        for (std::size_t k = 0; k < sw_.size(); ++k) out[sqb_[k]] += sw_[k] * fa[scol_[k]] * yl[srow_[k]];
-        DECLIB_PETSC(VecRestoreArrayRead(fl, &fa));
-    }
-
-    // The data part of the transpose of F -> Q(q) F (the slot columns, with
-    // the boundary data of q as coefficients), into the covector x.
-    void slots_transpose(const Form& q, const Form& y, Form& x) const
-    {
-        if (!slots_) {
-            x.clear_data();
-            return;
-        }
-        std::vector<PetscScalar> coef(sw_.size());
-        Vec ql = q.local_vec();
-        const PetscScalar* qa;
-        DECLIB_PETSC(VecGetArrayRead(ql, &qa));
-        for (std::size_t k = 0; k < sw_.size(); ++k) coef[k] = qa[sqb_[k]];
-        DECLIB_PETSC(VecRestoreArrayRead(ql, &qa));
-        slot_lift_transpose(srow_, scol_, sw_, y, x, &coef);
-    }
-
-    // The values of Q (in the order of its COO entries) for edge values
-    // `qhat` (global) and the local q values `q` (boundary data; null: zero).
-    std::vector<PetscScalar> values(Vec qhat, const PetscScalar* q) const
-    {
-        const LocalCopy ql(s1_->dm(), qhat);
-        std::vector<PetscScalar> mean(static_cast<std::size_t>(std::max(nloops_, 1)), 0);
-        if (rule_ == QWallRule::LoopMean) {
-            std::vector<PetscScalar> sum(mean.size(), 0);
-            for (const Edge& e : edges_)
-                if (e.wall) sum[static_cast<std::size_t>(e.loop)] += ql[e.sloc];
-            DECLIB_PETSC(MPI_Allreduce(sum.data(), mean.data(), static_cast<int>(sum.size()), MPIU_SCALAR, MPI_SUM,
-                                     comm()));
-            for (std::size_t L = 0; L < mean.size(); ++L)
-                if (loop_size_[L] > 0) mean[L] /= static_cast<Real>(loop_size_[L]);
-        }
-        std::vector<PetscScalar> out(entries_.size());
-        for (std::size_t k = 0; k < entries_.size(); ++k) {
-            const Entry& en = entries_[k];
-            const PetscScalar qr = ql[edges_[static_cast<std::size_t>(en.row)].sloc], qc = ql[en.cs];
-            PetscScalar c = 0;
-            switch (en.kind) {
-            case 0:
-                c = opt_.scheme == QScheme::EnergyConserving ? Real(0.5) * (qr + qc) : qr;
-                break;
-            case 1:
-                c = qc;
-                break;
-            case 2:
-                c = qr;
-                break;
-            default:
-                if (rule_ == QWallRule::LoopMean)
-                    c = mean[static_cast<std::size_t>(en.loop)];
-                else
-                    c = q ? Real(0.5) * (q[en.rqb] + q[en.cqb]) : PetscScalar(0);
-            }
-            out[k] = en.w * c;
-        }
-        return out;
-    }
-
-    // g = D^T y: the transpose of qhat -> Q(qhat) F (boundary data zero),
-    // y global straight 1-form, F global twisted 1-form, g global straight 1-form layout.
-    void coefficient_transpose(Vec y, Vec F, Vec g) const
-    {
-        const LocalCopy yl(s1_->dm(), y), Fl(t1_->dm(), F);
-        LocalSum acc(s1_->dm());
-        std::vector<PetscScalar> lsum(static_cast<std::size_t>(std::max(nloops_, 1)), 0);
-        for (const Entry& en : entries_) {
-            const Edge& r = edges_[static_cast<std::size_t>(en.row)];
-            const PetscScalar t = en.w * Fl[en.ct] * yl[r.sloc];
-            switch (en.kind) {
-            case 0:
-                if (opt_.scheme == QScheme::EnergyConserving) {
-                    acc[r.sloc] += Real(0.5) * t;
-                    acc[en.cs] += Real(0.5) * t;
-                } else {
-                    acc[r.sloc] += t;
-                }
-                break;
-            case 1:
-                acc[en.cs] += t;
-                break;
-            case 2:
-                acc[r.sloc] += t;
-                break;
-            default:
-                if (rule_ == QWallRule::LoopMean) lsum[static_cast<std::size_t>(en.loop)] += t;
-            }
-        }
-        if (rule_ == QWallRule::LoopMean) {
-            std::vector<PetscScalar> tot(lsum.size(), 0);
-            DECLIB_PETSC(MPI_Allreduce(lsum.data(), tot.data(), static_cast<int>(lsum.size()), MPIU_SCALAR, MPI_SUM,
-                                     comm()));
-            for (const Edge& e : edges_)
-                if (e.wall) acc[e.sloc] += tot[static_cast<std::size_t>(e.loop)] / static_cast<Real>(loop_size_[static_cast<std::size_t>(e.loop)]);
-        }
-        acc.add_to(g);
-    }
-
-    // y = Q F for the values `vals` of Q, without assembling it.
-    void multiply(const std::vector<PetscScalar>& vals, Vec F, Vec y) const
-    {
-        const LocalCopy Fl(t1_->dm(), F);
-        std::vector<PetscScalar> row(edges_.size(), 0);
-        for (std::size_t k = 0; k < entries_.size(); ++k)
-            row[static_cast<std::size_t>(entries_[k].row)] += vals[k] * Fl[entries_[k].ct];
-        LocalSum out(s1_->dm());
-        for (std::size_t n = 0; n < edges_.size(); ++n) out[edges_[n].sloc] = row[n];
-        out.add_to(y, true);
-    }
-
-    // A new matrix of Q with `vals`.
-    Mat new_matrix(const std::vector<PetscScalar>& vals, MatType type) const
-    {
-        std::vector<PetscInt> ri = ri_, ci = ci_;
-        std::vector<PetscScalar> v = vals;
-        return assemble_coo_global(s1_->dm(), t1_->dm(), ri, ci, v, type);
-    }
-    void set_matrix(Mat A, const std::vector<PetscScalar>& vals) const
-    {
-        DECLIB_PETSC(MatSetValuesCOO(A, vals.data(), INSERT_VALUES));
-    }
-
-    // The values of Q at q (whose local vector also gives the boundary data).
-    std::vector<PetscScalar> values_at(const Form& q) const
-    {
-        const EdgeVelocity vel = velocity();
-        Vec ql = q.local_vec();
-        const PetscScalar* qa;
-        DECLIB_PETSC(VecGetArrayRead(ql, &qa));
-        const EdgeStencil S = stencil(qa, vel);
-        Form qhat = s1_->zeros();
-        apply_stencil(S, qa, qhat.global_vec());
-        auto vals = values(qhat.global_vec(), qa);
-        DECLIB_PETSC(VecRestoreArrayRead(ql, &qa));
-        return vals;
-    }
-
-    // y = W v for the derivative in the velocity; z = W^T y.
-    void w_apply(Vec x, Vec y) const { DECLIB_PETSC(MatMult(W_, x, y)); }
-    void w_apply_transpose(Vec y, Vec x) const { DECLIB_PETSC(MatMultTranspose(W_, y, x)); }
-
-    // The derivatives of the APVM edge values in (v, w) turned into factors
-    // on (W star u)_e and u_e.
-    std::vector<std::array<Real, 2>> velocity_factors(const std::vector<std::array<Real, 2>>& d) const
-    {
-        std::vector<std::array<Real, 2>> out(d.size());
-        for (std::size_t n = 0; n < d.size(); ++n) {
-            const Edge& e = edges_[n];
-            out[n] = {d[n][0] * sign_v_[e.cell.axes] / e.le, d[n][1] * sign_w_[e.cell.axes] / e.le};
-        }
-        return out;
-    }
-
-    // y += the slot columns of Q: W_{e, slot} q_b(e) F_slot, from the natural
-    // data of F and q (straight_on_primal with open faces; otherwise nothing).
-    void add_slots(const Form& q, const Form& F, Vec y) const
-    {
-        if (!slots_) return; // the same on every rank: the rest is collective
-        std::vector<PetscScalar> coef(sw_.size());
-        Vec ql = q.local_vec();
-        const PetscScalar* qa;
-        DECLIB_PETSC(VecGetArrayRead(ql, &qa));
-        for (std::size_t k = 0; k < sw_.size(); ++k) coef[k] = qa[sqb_[k]];
-        DECLIB_PETSC(VecRestoreArrayRead(ql, &qa));
-        add_slot_lift(*s1_, srow_, scol_, sw_, F, y, &coef);
-    }
-
-    // Per owned edge: the local index in the straight 1-form layout.
-    std::size_t num_edges() const noexcept { return edges_.size(); }
-    int edge_local(std::size_t n) const noexcept { return edges_[n].sloc; }
-
-    // The pieces of the stencil representation: the edge values' linear
-    // parts and the coefficients of Q split by kind, as stencil rows (rows on
-    // the owned straight edges; built on first use, collective).
-    struct Lowering {
-        bool ok = false;
-        std::shared_ptr<const ir::MatrixStencil> cen, g1, gw, vel_v, vel_w, mr, mc, m3, bq;
-        std::array<std::shared_ptr<const ir::MatrixStencil>, 6> pen;
-    };
-    const Lowering& lowering() const
-    {
-        std::call_once(lowered_once_, [&] { build_lowering(); });
-        return lowering_;
-    }
-    QWallRule rule() const noexcept { return rule_; }
-    bool has_slots() const noexcept { return slots_; }
+    // Whether the edge values, and the flux by itself, read natural boundary
+    // data of q, and the flux those of F (the same on every rank).
+    bool edges_read_data() const noexcept { return edges_data_; }
+    bool flux_reads_q() const noexcept { return rule_ == QWallRule::BoundaryData || slots_; }
+    bool flux_reads_flux_data() const noexcept { return slots_; }
+    bool loop_mean() const noexcept { return rule_ == QWallRule::LoopMean; }
 
 private:
     struct Edge {
@@ -602,52 +172,8 @@ private:
         std::array<std::vector<int>, 2> endavg;           // q averaged at the two ends of e
         std::array<int, 2> cen{-1, -1};
         int ncen = 0;
-        std::vector<std::pair<int, Real>> centre;          // the weights of QEdgeReconstruction::Centered
+        std::vector<std::pair<int, Real>> centre;          // the weights of the centered edge value
         int bq = -1; // q local index of its boundary datum (straight_on_primal wall edges)
-    };
-
-    // Adds `scale` times the one-sided WENO value of edge e to the row being
-    // built (upwind for v > 0 with `positive`, else for v < 0): its weights at
-    // `q0`, or with `jacobian` its derivatives there; centered(scale) where
-    // the line is too short. Returns the unscaled value at q0.
-    template <class Centered>
-    Real weno_side(EdgeStencil& S, const Edge& e, const PetscScalar* q0, bool positive, Real scale, bool jacobian,
-                   const Centered& centered) const
-    {
-        const auto at = [&](int m) { return e.pencil[static_cast<std::size_t>(positive ? m : 5 - m)]; };
-        std::array<Real, 6> q{};
-        std::array<bool, 6> ok{};
-        for (int m = 0; m < 6; ++m) {
-            ok[m] = at(m) >= 0;
-            q[m] = ok[m] ? PetscRealPart(q0[at(m)]) : 0;
-        }
-        std::array<Real, 6> lam{};
-        int order = opt_.weno_order;
-        bool done = weno_left(order, q, ok, opt_.weno_epsilon, lam);
-        if (!done && order == 5) {
-            order = 3;
-            done = weno_left(3, q, ok, opt_.weno_epsilon, lam);
-        }
-        Real value = 0;
-        if (!done) {
-            centered(scale);
-            for (int m = 0; m < e.ncen; ++m) value += PetscRealPart(q0[e.cen[m]]) / e.ncen;
-            return value;
-        }
-        for (int m = 0; m < 6; ++m) value += lam[m] * q[m];
-        if (jacobian) lam = weno_gradient(order, q, opt_.weno_epsilon);
-        for (int m = 0; m < 6; ++m)
-            if (lam[m] != 0) S.add(at(m), scale * lam[m]);
-        return value;
-    }
-    struct Entry {
-        int row = 0;      // index in edges_
-        int cs = 0;       // column, local index in the straight 1-form layout
-        int ct = 0;       // column, local index in the twisted 1-form layout
-        int kind = 0;     // 0 plain, 1 wall row, 2 wall column, 3 both
-        int loop = 0;
-        int rqb = -1, cqb = -1; // q local indices of the boundary data of row and column
-        Real w = 0;
     };
 
     MPI_Comm comm() const { return PetscObjectComm(reinterpret_cast<PetscObject>(t1_->dm())); }
@@ -681,7 +207,8 @@ private:
 
     // The centered weights of edge e: the point value at e of the polynomial
     // with the means of the longest line of up to centered_order points in
-    // the domain, as Reconstruction::Centered on uniform cells.
+    // the domain, as Reconstruction::Centered on uniform cells. The mean of
+    // the ends where another edge value falls back to it.
     void set_centre(Edge& e, const TriskGrid& g, const std::array<Cell, 2>& ends, int axis) const
     {
         const auto inside = [&](int m) {
@@ -691,7 +218,7 @@ private:
         };
         static constexpr Real w4[2] = {Real(7) / 12, Real(-1) / 12};
         static constexpr Real w6[3] = {Real(37) / 60, Real(-8) / 60, Real(1) / 60};
-        int half = opt_.centered_order / 2;
+        int half = long_centered() ? opt_.centered_order / 2 : 1;
         while (half > 1 && !(inside(3 - half) && inside(2 + half))) --half;
         if (half == 1) {
             for (int m = 0; m < e.ncen; ++m) e.centre.emplace_back(e.cen[static_cast<std::size_t>(m)], Real(1) / e.ncen);
@@ -733,6 +260,7 @@ private:
                     // The line of q points through the ends.
                     for (int m = 0; m < 6; ++m) {
                         if (!weno && !long_centered() && m != 2 && m != 3) continue;
+                        if (weno && opt_.weno_order == 3 && (m == 0 || m == 5)) continue; // WENO3 reads four of them
                         const Cell& base = m < 3 ? ends[0] : ends[1];
                         const int off = m < 3 ? m - 2 : m - 3;
                         Cell c = base;
@@ -749,7 +277,7 @@ private:
                     for (const Cell& c : ends)
                         if (g.present(c)) e.cen[static_cast<std::size_t>(e.ncen++)] = q_local(c);
                     if (e.ncen == 0) throw Error("TriskQ: edge without ends (internal error)");
-                    if (opt_.edge == QEdgeReconstruction::Centered) set_centre(e, g, ends, axis);
+                    set_centre(e, g, ends, axis);
                     // APVM: q averaged at the two ends of e.
                     if (apvm) {
                         if (mapping2_) {
@@ -787,140 +315,134 @@ private:
                                  comm()));
     }
 
-    void build_entries(const TriskGrid& g)
+    void build_tables(const TriskGrid& g)
     {
-        const auto w = trisk_w_entries(*t1_, *s1_, opt_.weights == TriskWeights::Metric, opt_.open);
-        // Row cell -> index in edges_ (rows come in the same order as edges_).
-        std::size_t n = 0;
-        for (const TriskWEntry& we : w) {
-            while (n < edges_.size() &&
-                   !(edges_[n].cell.axes == we.row.axes && edges_[n].cell.i == we.row.i && edges_[n].cell.j == we.row.j))
-                ++n;
-            if (n == edges_.size()) throw Error("TriskQ: W row not found (internal error)");
-            Entry en;
-            en.row = static_cast<int>(n);
-            en.cs = s1lay_.index(we.col.i, we.col.j, 0, s1slot_[we.col.axes]);
-            en.ct = t1lay_.index(we.col.i, we.col.j, 0, t1slot_[we.col.axes]);
-            en.w = we.v;
-            if (rule_ != QWallRule::Plain) {
-                const bool rw = edges_[n].wall;
-                const bool cw = g.wall_edge(we.col);
-                en.kind = (rw ? 1 : 0) + (cw ? 2 : 0);
-                if (en.kind == 3) {
-                    en.loop = g.wall_loop(we.row);
-                    en.rqb = q_local(boundary_cell(g, we.row));
-                    en.cqb = q_local(boundary_cell(g, we.col));
-                }
-            }
-            entries_.push_back(en);
-            ri_.push_back(we.ri);
-            ci_.push_back(we.ci);
-        }
-        if (needs_velocity()) {
-            std::vector<PetscScalar> v;
-            for (const TriskWEntry& we : w) v.push_back(we.v);
-            std::vector<PetscInt> ri = ri_, ci = ci_;
-            W_ = assemble_coo_global(s1_->dm(), t1_->dm(), ri, ci, v, MATAIJKOKKOS);
-        }
-    }
-
-    void build_lowering() const
-    {
-        using LR = ir::MatrixStencil::LocalRow;
-        Lowering L;
+        using MS = ir::MatrixStencil;
+        using Rows = std::vector<MS::LocalRow>;
         const bool ec = opt_.scheme == QScheme::EnergyConserving;
-        const auto row_of = [](const Edge& e) {
-            LR r;
+        const bool apvm = opt_.edge == QEdgeReconstruction::Apvm, weno = opt_.edge == QEdgeReconstruction::Weno;
+        const bool vel = needs_velocity(), loops = rule_ == QWallRule::LoopMean;
+        Rows none;
+        std::map<int, std::size_t> row_at; // by local index in the straight 1-form layout
+        for (const Edge& e : edges_) {
+            MS::LocalRow r;
             r.element[0] = e.cell.i;
             r.element[1] = e.cell.j;
             r.stratum = e.cell.axes;
-            return r;
-        };
-        std::vector<LR> cen, g1, gw, vv, vw, mr, mc, m3, bq;
-        std::array<std::vector<LR>, 6> pen;
-        for (const Edge& e : edges_) {
-            LR c = row_of(e);
-            if (e.centre.empty())
-                for (int m = 0; m < e.ncen; ++m) c.entries.push_back({e.cen[static_cast<std::size_t>(m)], Real(1) / e.ncen});
-            for (const auto& [i, w] : e.centre) c.entries.push_back({i, w});
-            cen.push_back(std::move(c));
-            if (opt_.edge == QEdgeReconstruction::Apvm) {
-                LR a = row_of(e), b = row_of(e);
-                if (e.pencil[2] >= 0 && e.pencil[3] >= 0) {
-                    a.entries.push_back({e.pencil[3], e.le / e.lb});
-                    a.entries.push_back({e.pencil[2], -e.le / e.lb});
-                }
-                if (!e.endavg[0].empty() && !e.endavg[1].empty())
-                    for (int side = 0; side < 2; ++side) {
-                        const auto& list = e.endavg[static_cast<std::size_t>(side)];
-                        const Real per = (side == 1 ? 1 : -1) / static_cast<Real>(list.size());
-                        for (int i : list) b.entries.push_back({i, per});
-                    }
-                g1.push_back(std::move(a));
-                gw.push_back(std::move(b));
-            }
-            if (opt_.edge == QEdgeReconstruction::Weno)
-                for (int m = 0; m < 6; ++m) {
-                    LR r = row_of(e);
-                    if (!e.wall && e.pencil[static_cast<std::size_t>(m)] >= 0)
-                        r.entries.push_back({e.pencil[static_cast<std::size_t>(m)], 1});
-                    pen[static_cast<std::size_t>(m)].push_back(std::move(r));
-                }
-            if (needs_velocity()) {
-                LR r = row_of(e);
-                r.entries.push_back({e.sloc, sign_w_[e.cell.axes] / e.le});
-                vw.push_back(std::move(r));
-            }
-            LR b = row_of(e);
-            if (e.bq >= 0) b.entries.push_back({e.bq, 1});
-            bq.push_back(std::move(b));
-            vv.push_back(row_of(e));
-            mr.push_back(row_of(e));
-            mc.push_back(row_of(e));
-            m3.push_back(row_of(e));
+            row_at[e.sloc] = none.size();
+            none.push_back(std::move(r));
         }
-        for (const Entry& en : entries_) {
-            const auto n = static_cast<std::size_t>(en.row);
+        const auto nl = static_cast<std::size_t>(loops ? nloops_ : 0);
+        Rows cen = none, g1 = none, gw = none, vv = none, vw = none, mr = none, mc = none, m3 = none, bq = none,
+             slot = none;
+        std::array<Rows, 2> corner_bq{none, none}, corner_slot{none, none};
+        std::array<Rows, 6> pen;
+        pen.fill(none);
+        std::vector<Rows> m3_loop(nl, none), mean(nl, none);
+        for (std::size_t n = 0; n < edges_.size(); ++n) {
             const Edge& e = edges_[n];
-            if (needs_velocity()) vv[n].entries.push_back({en.ct, en.w * sign_v_[e.cell.axes] / e.le});
-            switch (en.kind) {
-            case 0:
-                mr[n].entries.push_back({en.ct, ec ? Real(0.5) * en.w : en.w});
-                if (ec) mc[n].entries.push_back({en.ct, Real(0.5) * en.w});
-                break;
-            case 1: mc[n].entries.push_back({en.ct, en.w}); break;
-            case 2: mr[n].entries.push_back({en.ct, en.w}); break;
-            default: m3[n].entries.push_back({en.ct, Real(0.5) * en.w}); break;
+            for (const auto& [i, c] : e.centre) cen[n].entries.push_back({i, c});
+            if (e.pencil[2] >= 0 && e.pencil[3] >= 0) {
+                g1[n].entries.push_back({e.pencil[3], e.le / e.lb});
+                g1[n].entries.push_back({e.pencil[2], -e.le / e.lb});
+            }
+            if (!e.endavg[0].empty() && !e.endavg[1].empty())
+                for (int side = 0; side < 2; ++side) {
+                    const auto& list = e.endavg[static_cast<std::size_t>(side)];
+                    const Real per = (side == 1 ? 1 : -1) / static_cast<Real>(list.size());
+                    for (int i : list) gw[n].entries.push_back({i, per});
+                }
+            for (std::size_t m = 0; m < 6; ++m)
+                if (!e.wall && e.pencil[m] >= 0) pen[m][n].entries.push_back({e.pencil[m], 1});
+            // u_e / |e| is the velocity along +e.
+            vw[n].entries.push_back({e.sloc, 1 / e.le});
+            if (e.bq >= 0) bq[n].entries.push_back({e.bq, 1});
+            if (loops && e.wall) {
+                const auto L = static_cast<std::size_t>(e.loop);
+                mean[L][n].entries.push_back({e.sloc, 1 / static_cast<Real>(loop_size_[L])});
             }
         }
+        const bool metric = opt_.weights == TriskWeights::Metric;
+        for (const TriskWEntry& we : trisk_w_entries(*t1_, *s1_, metric, opt_.open)) {
+            const int s = s1lay_.index(we.row.i, we.row.j, 0, s1slot_[we.row.axes]);
+            const int t = t1lay_.index(we.col.i, we.col.j, 0, t1slot_[we.col.axes]);
+            const std::size_t n = row_at.at(s);
+            const Edge& e = edges_[n];
+            vv[n].entries.push_back({t, we.v * sign_v_[e.cell.axes] / e.le});
+            const bool walls = rule_ != QWallRule::Plain;
+            const bool rw = walls && e.wall, cw = walls && g.wall_edge(we.col);
+            if (rw && cw) {
+                if (loops)
+                    m3_loop[static_cast<std::size_t>(e.loop)][n].entries.push_back({t, we.v});
+                else
+                    m3[n].entries.push_back({t, Real(0.5) * we.v});
+            } else if (rw) {
+                mc[n].entries.push_back({t, we.v});
+            } else if (cw || !ec) {
+                mr[n].entries.push_back({t, we.v});
+            } else {
+                mr[n].entries.push_back({t, Real(0.5) * we.v});
+                mc[n].entries.push_back({t, Real(0.5) * we.v});
+            }
+        }
+        const auto entries = trisk_w_slot_entries(*t1_, *s1_, metric, opt_.open);
+        const auto slots = trisk_slot_lift(*t1_, *s1_, entries);
+        for (std::size_t k = 0; k < slots.w.size(); ++k) {
+            const TriskSlotEntry& e = entries[k];
+            const std::size_t n = row_at.at(slots.row[k]);
+            if (g.same(e.row, e.face_edge)) {
+                slot[n].entries.push_back({slots.col[k], slots.w[k]});
+                continue;
+            }
+            const std::size_t end = e.vertex.i == e.row.i && e.vertex.j == e.row.j ? 0 : 1;
+            corner_bq[end][n].entries.push_back({q_local(boundary_cell(g, e.face_edge)), 1});
+            corner_slot[end][n].entries.push_back({slots.col[k], slots.w[k]});
+        }
+
         DM s1 = s1_->dm(), t1 = t1_->dm(), t0 = t0_->dm();
-        using MS = ir::MatrixStencil;
-        bool ok = true;
-        const auto make = [&](const std::vector<LR>& rows, DM col, const char* what) {
-            auto S = MS::create_local(rows, s1, col, 2, what);
-            if (!S) ok = false;
+        const auto make = [&](const Rows& rows, DM col, const char* what) {
+            auto S = MS::create_local(rows, s1, col, 2, std::string("trisk-q ") + what);
+            if (!S) throw Error(std::string("TriskQ: the ") + what + " reach beyond the ghost layers (internal error)");
             return S;
         };
-        L.cen = make(cen, t0, "trisk-q centered edge weights");
-        if (opt_.edge == QEdgeReconstruction::Apvm) {
-            L.g1 = make(g1, t0, "trisk-q APVM gradient across");
-            L.gw = make(gw, t0, "trisk-q APVM gradient along");
+        TriskQTables& T = tables_;
+        T.cen = make(cen, t0, "centered edge weights");
+        if (apvm) {
+            T.g1 = make(g1, t0, "APVM gradients across");
+            T.gw = make(gw, t0, "APVM gradients along");
         }
-        if (opt_.edge == QEdgeReconstruction::Weno)
-            for (int m = 0; m < 6; ++m) L.pen[static_cast<std::size_t>(m)] = make(pen[static_cast<std::size_t>(m)], t0, "trisk-q WENO line");
-        if (needs_velocity()) {
-            L.vel_v = make(vv, t1, "trisk-q velocity across");
-            L.vel_w = make(vw, s1, "trisk-q velocity along");
+        if (weno)
+            for (std::size_t m = 0; m < 6; ++m) T.pen[m] = make(pen[m], t0, "WENO lines");
+        if (vel) {
+            T.vel_v = make(vv, t1, "velocities across");
+            T.vel_w = make(vw, s1, "velocities along");
         }
-        L.mr = make(mr, t1, "trisk-q row coefficients");
-        L.mc = make(mc, t1, "trisk-q column coefficients");
-        L.m3 = make(m3, t1, "trisk-q wall coefficients");
-        L.bq = make(bq, t0, "trisk-q boundary data");
-        L.ok = ok;
-        lowering_ = std::move(L);
+        T.mr = make(mr, t1, "row coefficients");
+        T.mc = make(mc, t1, "column coefficients");
+        T.m3 = make(m3, t1, "wall coefficients");
+        for (std::size_t L = 0; L < nl; ++L) {
+            T.m3_loop.push_back(make(m3_loop[L], t1, "wall loop coefficients"));
+            T.mean.push_back(make(mean[L], s1, "wall loop means"));
+        }
+        T.bq = make(bq, t0, "boundary data");
+        if (slots_) {
+            T.slot = make(slot, t1, "slot coefficients");
+            for (std::size_t end = 0; end < 2; ++end) {
+                T.corner_bq[end] = make(corner_bq[end], t0, "boundary data at corners");
+                T.corner_slot[end] = make(corner_slot[end], t1, "slot coefficients at corners");
+            }
+        }
+        // The terms are the same on every rank.
+        const auto reads = [](const TriskQTables::Table& S) {
+            if (S)
+                for (const auto& r : S->rows())
+                    for (const auto& t : r.terms)
+                        if (t.data) return true;
+            return false;
+        };
+        edges_data_ = reads(T.cen) || reads(T.g1) || reads(T.gw);
+        for (const auto& P : T.pen) edges_data_ = edges_data_ || reads(P);
     }
-    mutable std::once_flag lowered_once_;
-    mutable Lowering lowering_;
 
     SpacePtr t1_, s1_, t0_;
     TriskQOptions opt_;
@@ -932,386 +454,391 @@ private:
     int s1slot_[3] = {0, 0, 0}, t1slot_[3] = {0, 0, 0};
     int t0slot_ = 0;
     unsigned q_axes_ = 0;
-    // Signs that turn W star u and u into velocities along +b and +e.
-    Real sign_v_[3] = {1, 1, 1}, sign_w_[3] = {1, 1, 1};
-    std::vector<Edge> edges_;
-    std::vector<Entry> entries_;
-    std::vector<PetscInt> ri_, ci_;
-    Mat W_ = nullptr;
-    // The slot columns (straight_on_primal with open faces).
-    std::vector<int> srow_, scol_, sqb_;
-    bool reads_q_data_ = false;
-
-    // Marks the cells outside the domain in a q local vector and looks for
-    // them among the local indices that apply() reads.
-    bool find_q_data_reads() const
-    {
-        DM dm = t0_->dm();
-        Vec m;
-        DECLIB_PETSC(DMGetLocalVector(dm, &m));
-        DECLIB_PETSC(VecSet(m, 0));
-        Vec one;
-        DECLIB_PETSC(DMGetLocalVector(dm, &one));
-        DECLIB_PETSC(VecSet(one, 1));
-        stag::detail::outside_axpy(dm, m, 1, one);
-        DECLIB_PETSC(DMRestoreLocalVector(dm, &one));
-        const PetscScalar* ma;
-        DECLIB_PETSC(VecGetArrayRead(m, &ma));
-        const auto out = [&](int i) { return i >= 0 && PetscRealPart(ma[i]) != 0; };
-        int found = 0;
-        const bool pencils = opt_.edge != QEdgeReconstruction::Centered;
-        for (const Edge& e : edges_) {
-            for (int c = 0; c < e.ncen; ++c) found |= out(e.cen[static_cast<std::size_t>(c)]);
-            if (pencils)
-                for (int i : e.pencil) found |= out(i);
-            if (opt_.edge == QEdgeReconstruction::Apvm)
-                for (const auto& side : e.endavg)
-                    for (int i : side) found |= out(i);
-        }
-        if (rule_ != QWallRule::Plain && rule_ != QWallRule::LoopMean)
-            for (const Entry& en : entries_)
-                if (en.kind == 3) found |= out(en.rqb) | out(en.cqb);
-        for (int i : sqb_) found |= out(i);
-        DECLIB_PETSC(VecRestoreArrayRead(m, &ma));
-        DECLIB_PETSC(DMRestoreLocalVector(dm, &m));
-        DECLIB_PETSC(MPI_Allreduce(MPI_IN_PLACE, &found, 1, MPI_INT, MPI_MAX, comm()));
-        return found != 0;
-    }
-    std::vector<Real> sw_;
-    bool slots_ = false;
+    // Turns W star u into the velocity across, along +b.
+    Real sign_v_[3] = {1, 1, 1};
+    std::vector<Edge> edges_; // while the tables are built
+    bool edges_data_ = false, slots_ = false;
+    TriskQTables tables_;
 };
 
 namespace {
 
 using QCorePtr = std::shared_ptr<const TriskQCore>;
+using MS = ir::MatrixStencil;
 
-// F -> Q(q) F, assembled, rebuilt when q or the velocity change.
-class FixedQ final : public LinearOperator {
+// sum_t w_t value(t) over the terms of S's row of stratum A, whose columns
+// are values of field f: a term is zero where its column lies outside the
+// domain, except where it reads natural boundary data.
+ir::Ref row_sum(ir::Program& p, const MS& S, unsigned A, int f, const std::function<ir::Ref(const MS::Term&)>& value)
+{
+    ir::Ref acc = p.constant(0);
+    if (const MS::Row* r = S.row(A, 0))
+        for (const auto& t : r->terms) {
+            ir::Ref x = p.multiply(S.weight(p, *r, t), value(t));
+            if (!t.data && !ir::always_inside(2, t.stratum, A, t.offset)) x = p.guard(x, f, t.stratum, t.offset);
+            acc = p.add(acc, x);
+        }
+    return acc;
+}
+// The same of the values of field f.
+ir::Ref row_sum(ir::Program& p, const MS& S, unsigned A, int f)
+{
+    return row_sum(p, S, A, f, [&](const MS::Term& t) { return p.read(f, t.stratum, t.component, t.offset); });
+}
+
+// The edge values of q: (q[, u, star u]) -> qhat, one per straight edge; or,
+// with `frozen`, (p, q[, u, star u]) -> the edge values of p with the WENO
+// weights that q gives, linear in p.
+class QEdgeValues final : public StatementNode {
 public:
-    FixedQ(QCorePtr core, const Form& q) : core_(std::move(core)), q_(&q) {}
-    ~FixedQ() override { MatDestroy(&mat_); }
-    const SpacePtr& domain() const noexcept override { return core_->t1(); }
-    const SpacePtr& range() const noexcept override { return core_->s1(); }
-    void apply(const Form& x, Form& y) const override
+    QEdgeValues(QCorePtr core, bool frozen)
+        : StatementNode(inputs(*core, frozen), core->s1(), frozen ? "trisk-q frozen edge values" : "trisk-q edge values"),
+          core_(std::move(core)), frozen_(frozen)
     {
-        check_args(x, y);
-        DECLIB_PETSC(MatMult(matrix(), x.global_vec(), y.global_vec()));
-        core_->add_slots(*q_, x, y.global_vec());
     }
-    void apply_transpose(const Form& y, Form& x) const override
+    bool lower(ir::NodeBuilder& b) const override
     {
-        check_args(x, y);
-        DECLIB_PETSC(MatMultTranspose(matrix(), y.global_vec(), x.global_vec()));
-        core_->slots_transpose(*q_, y, x);
+        const TriskQOptions& o = core_->options();
+        const TriskQTables& T = core_->tables();
+        ir::Program& p = b.program();
+        const int x = b.input(0), q = b.input(frozen_ ? 1 : 0);
+        const int u = frozen_ ? 2 : 1;
+        ir::NumScope scope(p);
+        for (const auto& r : T.cen->rows()) {
+            const unsigned A = r.stratum;
+            const ir::Ref cen = row_sum(p, *T.cen, A, x);
+            if (!core_->needs_velocity()) {
+                b.assign(A, r.component, cen);
+                continue;
+            }
+            const ir::Ref v = row_sum(p, *T.vel_v, A, b.input(u + 1)), w = row_sum(p, *T.vel_w, A, b.input(u));
+            if (o.edge == QEdgeReconstruction::Apvm) {
+                ir::Ref h = cen;
+                if (o.apvm_c != 0) {
+                    const ir::Ref s2 = p.add(p.multiply(v, v), p.multiply(w, w));
+                    const ir::Ref k = p.divide(p.constant(o.apvm_c), p.function(PointwiseFunction::Sqrt, s2));
+                    const ir::Ref d = p.add(p.multiply(v, row_sum(p, *T.g1, A, x)), p.multiply(w, row_sum(p, *T.gw, A, x)));
+                    h = p.select(p.negate(s2), cen, p.subtract(cen, p.multiply(k, d))); // centered at rest
+                }
+                b.assign(A, r.component, h);
+                continue;
+            }
+            b.assign(A, r.component, weno(p, A, x, q, cen, v, w));
+        }
+        return true;
     }
-    Mat assemble(MatType type) const override { return core_->new_matrix(core_->values_at(*q_), type); }
-    bool reads_boundary_data() const noexcept override { return core_->reads_flux_data(); }
-    bool has_data_transpose() const noexcept override { return true; }
-    std::string name() const override { return "trisk-q(fixed, .)"; }
-
-protected:
-    PetscObjectState cache_key() const override { return q_->state() + core_->velocity_state(); }
 
 private:
-    Mat matrix() const
+    // Rational in q; by branch in the velocity.
+    bool twice_differentiable() const noexcept override { return true; }
+    static std::vector<Input> inputs(const TriskQCore& C, bool frozen)
     {
-        const PetscObjectState key = cache_key();
-        if (!mat_) {
-            mat_ = core_->new_matrix(core_->values_at(*q_), MATAIJKOKKOS);
-            key_ = key;
-        } else if (key != key_) {
-            core_->set_matrix(mat_, core_->values_at(*q_));
-            key_ = key;
+        std::vector<Input> in{{C.t0(), frozen || C.linear_in_q(), true, C.edges_read_data(), true}};
+        if (frozen) in.push_back({C.t0(), false, true, C.edges_read_data(), true});
+        if (C.needs_velocity()) {
+            const bool flat = !C.smooth_in_velocity(); // WENO by the sign of the velocity
+            in.push_back({C.s1(), false, false, false, true, flat});
+            in.push_back({C.t1(), false, false, false, true, flat});
         }
-        return mat_;
+        return in;
     }
+
+    ir::Ref weno(ir::Program& p, unsigned A, int x, int q, ir::Ref cen, ir::Ref v, ir::Ref w) const
+    {
+        using N = ir::Num;
+        const TriskQOptions& o = core_->options();
+        std::array<ir::Ref, 6> val{}, by{}, ok{};
+        for (std::size_t m = 0; m < 6; ++m) {
+            const MS& P = *core_->tables().pen[m];
+            val[m] = row_sum(p, P, A, x);
+            by[m] = q == x ? val[m] : row_sum(p, P, A, q);
+            const MS::Row* pr = P.row(A, 0);
+            // At most one term per edge; over the rows of a stratum there may be several.
+            ok[m] = p.constant(0);
+            if (pr)
+                for (const auto& t : pr->terms) ok[m] = p.add(ok[m], P.weight(p, *pr, t));
+        }
+        // Left-biased along the line when v > 0, mirrored when v < 0;
+        // centered where the line is too short.
+        const auto side = [&](bool up) {
+            std::array<N, 6> xs, qs;
+            std::array<ir::Ref, 6> have{};
+            for (std::size_t m = 0; m < 6; ++m) {
+                const std::size_t mm = up ? m : 5 - m;
+                xs[m] = N::of(val[mm]);
+                qs[m] = N::of(by[mm]);
+                have[m] = ok[mm];
+            }
+            const auto all = [&](std::size_t lo, std::size_t hi) {
+                ir::Ref a = p.constant(1);
+                for (std::size_t m = lo; m <= hi; ++m) a = p.multiply(a, have[m]);
+                return p.subtract(a, p.constant(0.5));
+            };
+            ir::Ref out = p.select(all(1, 3), weno_value<N>(3, qs, xs, o.weno_epsilon).r, cen);
+            if (o.weno_order == 5) out = p.select(all(0, 4), weno_value<N>(5, qs, xs, o.weno_epsilon).r, out);
+            return out;
+        };
+        if (o.weno_upwind == QWenoUpwind::Sign)
+            return p.select(v, p.select(p.negate(v), cen, side(true)), side(false)); // v = 0: centered
+        // The mean of both sides plus c = v / |(v, w)| times half their difference; c = 0 at rest. On wall
+        // edges, which have no line, both sides are the centered value.
+        const ir::Ref s2 = p.add(p.multiply(v, v), p.multiply(w, w));
+        const ir::Ref c = p.select(p.negate(s2), p.constant(0), p.divide(v, p.function(PointwiseFunction::Sqrt, s2)));
+        const ir::Ref left = side(true), right = side(false), half = p.constant(0.5);
+        return p.add(p.multiply(half, p.add(left, right)), p.multiply(p.multiply(half, c), p.subtract(left, right)));
+    }
+
     QCorePtr core_;
-    const Form* q_;
-    mutable Mat mat_ = nullptr;
-    mutable PetscObjectState key_ = 0;
+    bool frozen_;
 };
 
-// p -> Q(p) F with the edge stencil frozen at q0 (WENO weights and upwind
-// sides; null q0: a stencil linear in p).
-class QInPv final : public LinearOperator {
+// (qhat, q, F) -> the PV flux with the edge values qhat:
+//   y_e = qhat_e (M_r F)_e + sum_t (M_c)_t F_t qhat_t
+//       + qb_e (M_3 F)_e + sum_t (M_3)_t F_t qb_t     (QWallRule::BoundaryData)
+//       + sum_L mean_L(qhat) (M_L F)_e                (QWallRule::LoopMean)
+//       + qb_e (M_s F)_e                              (open faces: F's natural data;
+//                                                      at a corner also with qb of the other wall edge)
+// with the column terms t at their offsets, qb the boundary data of q at the
+// wall edges and mean_L the mean over wall loop L, a reduction.
+class QFlux final : public StatementNode {
 public:
-    // With `exact`, the derivative at q0 (the WENO weights differentiated).
-    QInPv(QCorePtr core, const Form& F, const Form* q0, bool exact = false)
-        : core_(std::move(core)), F_(&F), q0_(q0), exact_(exact)
+    explicit QFlux(QCorePtr core)
+        // Linear in F; in the edge values and the boundary data of q together, so in the edge values alone where
+        // no term reads those data.
+        : StatementNode({{core->s1(), !core->flux_reads_q(), true, false, true},
+                         {core->t0(), false, true, core->flux_reads_q(), core->flux_reads_q()},
+                         {core->t1(), true, true, core->flux_reads_flux_data(), true}},
+                        core->s1(), "trisk-q flux"),
+          core_(std::move(core))
     {
     }
-    const SpacePtr& domain() const noexcept override { return core_->t0(); }
-    const SpacePtr& range() const noexcept override { return core_->s1(); }
-    void apply(const Form& x, Form& y) const override
+    bool lower(ir::NodeBuilder& b) const override
     {
-        check_args(x, y);
-        const EdgeStencil& S = stencil();
-        Vec xl = x.local_vec();
-        const PetscScalar* xa;
-        DECLIB_PETSC(VecGetArrayRead(xl, &xa));
-        Form qhat = core_->s1()->zeros();
-        core_->apply_stencil(S, xa, qhat.global_vec());
-        const auto vals = core_->values(qhat.global_vec(), xa);
-        DECLIB_PETSC(VecRestoreArrayRead(xl, &xa));
-        core_->multiply(vals, F_->global_vec(), y.global_vec());
-        core_->add_slots(x, *F_, y.global_vec());
-    }
-    void apply_transpose(const Form& y, Form& x) const override
-    {
-        check_args(x, y);
-        const EdgeStencil& S = stencil();
-        Form g = core_->s1()->zeros();
-        core_->coefficient_transpose(y.global_vec(), F_->global_vec(), g.global_vec());
-        LocalSum out(core_->t0()->dm());
-        core_->stencil_transpose_into(S, g.global_vec(), out);
-        core_->data_terms_transpose(y.global_vec(), *F_, out);
-        out.add_to(x.global_vec());
-        if (core_->reads_q_data())
-            out.data_to(x);
-        else
-            x.clear_data();
-    }
-    bool reads_boundary_data() const noexcept override { return core_->reads_q_data(); }
-    bool has_data_transpose() const noexcept override { return true; }
-    std::string name() const override { return exact_ ? "trisk-q jacobian in q" : "trisk-q(., fixed)"; }
-
-protected:
-    PetscObjectState cache_key() const override
-    {
-        return F_->state() + core_->velocity_state() + (q0_ ? q0_->state() : 0);
+        const TriskQTables& T = core_->tables();
+        ir::Program& p = b.program();
+        const int h = b.input(0), q = b.input(1), F = b.input(2);
+        std::vector<ir::Ref> mean;
+        for (const auto& S : T.mean) {
+            const ir::Ref m = p.reduced_scalar();
+            ir::Reduction r;
+            r.scalar = p.node(m).index;
+            for (const auto& row : S->rows())
+                if (!row.terms.empty())
+                    r.terms.push_back(ir::Statement{h, row.stratum, row.component, {}, row_sum(p, *S, row.stratum, h)});
+            b.reduce(std::move(r));
+            mean.push_back(m);
+        }
+        for (const auto& r : T.cen->rows()) {
+            const unsigned A = r.stratum;
+            const auto flux = [&](const MS::Term& t) { return p.read(F, t.stratum, t.component, t.offset); };
+            ir::Ref y = p.multiply(p.read(h, A, 0), row_sum(p, *T.mr, A, F));
+            y = p.add(y, row_sum(p, *T.mc, A, F, [&](const MS::Term& t) {
+                return p.multiply(flux(t), p.read(h, t.stratum, 0, t.offset));
+            }));
+            if (core_->flux_reads_q()) {
+                std::map<unsigned, ir::Ref> qb;
+                for (const auto& s : T.bq->rows()) qb[s.stratum] = row_sum(p, *T.bq, s.stratum, q);
+                y = p.add(y, p.multiply(qb.at(A), row_sum(p, *T.m3, A, F)));
+                y = p.add(y, row_sum(p, *T.m3, A, F, [&](const MS::Term& t) {
+                    return p.multiply(flux(t), ir::shifted(p, qb.at(t.stratum), t.offset));
+                }));
+                if (T.slot) {
+                    y = p.add(y, p.multiply(qb.at(A), row_sum(p, *T.slot, A, F)));
+                    for (std::size_t end = 0; end < 2; ++end)
+                        y = p.add(y, p.multiply(row_sum(p, *T.corner_bq[end], A, q), row_sum(p, *T.corner_slot[end], A, F)));
+                }
+            }
+            for (std::size_t L = 0; L < mean.size(); ++L)
+                y = p.add(y, p.multiply(mean[L], row_sum(p, *T.m3_loop[L], A, F)));
+            b.assign(A, r.component, y);
+        }
+        return true;
     }
 
 private:
-    // The edge stencil, kept until the velocity or q0 change.
-    const EdgeStencil& stencil() const
-    {
-        const PetscObjectState key = core_->velocity_state() + (q0_ ? q0_->state() : 0);
-        if (have_ && key == key_) return S_;
-        const EdgeVelocity vel = core_->velocity();
-        if (!q0_) {
-            S_ = core_->stencil(nullptr, vel);
-        } else {
-            Vec ql = q0_->local_vec();
-            const PetscScalar* qa;
-            DECLIB_PETSC(VecGetArrayRead(ql, &qa));
-            S_ = core_->stencil(qa, vel, nullptr, exact_);
-            DECLIB_PETSC(VecRestoreArrayRead(ql, &qa));
-        }
-        have_ = true;
-        key_ = key;
-        return S_;
-    }
+    bool twice_differentiable() const noexcept override { return true; }
     QCorePtr core_;
-    const Form* F_;
-    const Form* q0_;
-    bool exact_ = false;
-    mutable EdgeStencil S_;
-    mutable bool have_ = false;
-    mutable PetscObjectState key_ = 0;
-};
-
-// du -> d/du (Q(q) F) du for the edge values with a derivative in the velocity.
-class QInVelocity final : public LinearOperator {
-public:
-    QInVelocity(QCorePtr core, const Form& q, const Form& F) : core_(std::move(core)), q_(&q), F_(&F) {}
-    const SpacePtr& domain() const noexcept override { return core_->s1(); }
-    const SpacePtr& range() const noexcept override { return core_->s1(); }
-    void apply(const Form& x, Form& y) const override
-    {
-        check_args(x, y);
-        const auto& d = derivatives();
-        // dqhat = Bv (W star du) + Bw du, per owned edge.
-        Form sdu = core_->t1()->zeros();
-        core_->options().star->apply(x, sdu);
-        Form wsdu = core_->s1()->zeros();
-        core_->w_apply(sdu.global_vec(), wsdu.global_vec());
-        Form dq = core_->s1()->zeros();
-        {
-            const LocalCopy wl(core_->s1()->dm(), wsdu.global_vec()), xl(core_->s1()->dm(), x.global_vec());
-            LocalSum out(core_->s1()->dm());
-            for (std::size_t n = 0; n < core_->num_edges(); ++n) {
-                const int i = core_->edge_local(n);
-                out[i] = d[n][0] * wl[i] + d[n][1] * xl[i];
-            }
-            out.add_to(dq.global_vec(), true);
-        }
-        const auto vals = core_->values(dq.global_vec(), nullptr);
-        core_->multiply(vals, F_->global_vec(), y.global_vec());
-    }
-    void apply_transpose(const Form& y, Form& x) const override
-    {
-        check_args(x, y);
-        const auto& d = derivatives();
-        Form g = core_->s1()->zeros();
-        core_->coefficient_transpose(y.global_vec(), F_->global_vec(), g.global_vec());
-        Form gv = core_->s1()->zeros(), gw = core_->s1()->zeros();
-        {
-            const LocalCopy gl(core_->s1()->dm(), g.global_vec());
-            LocalSum ov(core_->s1()->dm()), ow(core_->s1()->dm());
-            for (std::size_t n = 0; n < core_->num_edges(); ++n) {
-                const int i = core_->edge_local(n);
-                ov[i] = d[n][0] * gl[i];
-                ow[i] = d[n][1] * gl[i];
-            }
-            ov.add_to(gv.global_vec(), true);
-            ow.add_to(gw.global_vec(), true);
-        }
-        // du = Bw g + star^T W^T (Bv g)
-        Form wt = core_->t1()->zeros();
-        core_->w_apply_transpose(gv.global_vec(), wt.global_vec());
-        core_->options().star->apply_transpose(wt, x);
-        DECLIB_PETSC(VecAXPY(x.global_vec(), 1, gw.global_vec()));
-    }
-    // Through the Hodge star of the velocity.
-    bool reads_boundary_data() const noexcept override { return core_->options().star->reads_boundary_data(); }
-    bool reads_exterior_values() const noexcept override { return core_->options().star->reads_exterior_values(); }
-    bool has_data_transpose() const noexcept override { return core_->options().star->has_data_transpose(); }
-    std::string name() const override { return "trisk-q velocity derivative"; }
-
-protected:
-    PetscObjectState cache_key() const override { return q_->state() + F_->state() + core_->velocity_state(); }
-
-private:
-    // Per owned edge: d qhat / d (W star u) and d qhat / d u, kept until q
-    // or the velocity change.
-    const std::vector<std::array<Real, 2>>& derivatives() const
-    {
-        const PetscObjectState key = q_->state() + core_->velocity_state();
-        if (have_ && key == key_) return d_;
-        have_ = true;
-        key_ = key;
-        const EdgeVelocity vel = core_->velocity();
-        Vec ql = q_->local_vec();
-        const PetscScalar* qa;
-        DECLIB_PETSC(VecGetArrayRead(ql, &qa));
-        std::vector<std::array<Real, 2>> d;
-        (void)core_->stencil(qa, vel, &d);
-        DECLIB_PETSC(VecRestoreArrayRead(ql, &qa));
-        d_ = core_->velocity_factors(d);
-        return d_;
-    }
-    QCorePtr core_;
-    const Form* q_;
-    const Form* F_;
-    mutable std::vector<std::array<Real, 2>> d_;
-    mutable bool have_ = false;
-    mutable PetscObjectState key_ = 0;
 };
 
 } // namespace
 
-} // namespace detail
+// Q as graphs of its nodes. The arguments of `value` are (q, F[, u]).
+struct TriskQGraphs {
+    explicit TriskQGraphs(QCorePtr c) : core(std::move(c))
+    {
+        const bool vel = core->needs_velocity();
+        const Expr q = Expr::argument(core->t0(), "q"), F = Expr::argument(core->t1(), "F"),
+                   u = Expr::argument(core->s1(), "u"), qh = Expr::argument(core->s1(), "qhat"),
+                   x = Expr::argument(core->t0(), "p");
+        const auto edges = std::make_shared<const QEdgeValues>(core, false);
+        const auto Q = std::make_shared<const QFlux>(core);
+        std::vector<Expr> of_q{q}, fa{q, F}, ea{q}, za{x, q, F, u};
+        if (vel) {
+            const Expr su = (*core->options().star)(u);
+            of_q.push_back(u);
+            of_q.push_back(su);
+            fa.push_back(u);
+            ea.push_back(u);
+        }
+        const Expr e = (*edges)(of_q);
+        value = ComposedOperator::create((*Q)({e, q, F}), fa, "trisk-q");
+        edge = ComposedOperator::create(e, ea, "trisk-q edge values");
+        flux = ComposedOperator::create((*Q)({qh, q, F}), {qh, q, F}, "trisk-q flux");
+        if (!core->linear_in_q()) {
+            const auto frozen_edges = std::make_shared<const QEdgeValues>(core, true);
+            std::vector<Expr> of_x = of_q;
+            of_x.insert(of_x.begin(), x);
+            frozen = ComposedOperator::create((*Q)({(*frozen_edges)(of_x), x, F}), za, "trisk-q with frozen weights");
+        }
+    }
+    // The arguments of `value` and of `edge`.
+    std::vector<const Form*> at(const Form* q, const Form* F, const Form* u) const
+    {
+        std::vector<const Form*> x{q, F};
+        if (core->needs_velocity()) x.push_back(u);
+        return x;
+    }
+    // The second derivative of Q(q; u) F in arguments s and t at x (of `value`), along v and u; the transpose
+    // takes w, a form of the range, in the place of u.
+    void second(int s, int t, const std::vector<const Form*>& x, const Form& v, const Form& u, Form& y,
+                bool transpose) const
+    {
+        std::vector<Form> zeros;
+        zeros.reserve(x.size());
+        std::vector<const Form*> dx, dy;
+        for (const Form* f : x) {
+            zeros.push_back(f->space_ptr()->zeros());
+            dx.push_back(&zeros.back());
+        }
+        dy = dx;
+        dx.at(static_cast<std::size_t>(s)) = &v;
+        if (transpose) {
+            std::vector<Form*> z(x.size(), nullptr);
+            z.at(static_cast<std::size_t>(t)) = &y;
+            value->apply_second_derivative_transpose(x, dx, {&u}, z, Linearization::Piecewise);
+        } else {
+            dy.at(static_cast<std::size_t>(t)) = &u;
+            value->apply_second_derivative(x, dx, dy, {&y}, Linearization::Piecewise);
+        }
+    }
 
-TriskQ::TriskQ(std::shared_ptr<const detail::TriskQCore> core) : core_(std::move(core)) {}
-TriskQ::~TriskQ() = default;
-
-std::shared_ptr<const TriskQ> TriskQ::create(SpacePtr fluxes, const TriskQOptions& options)
-{
-    if (!fluxes) throw Error("TriskQ: null space");
-    auto core = std::make_shared<const detail::TriskQCore>(std::move(fluxes), options);
-    return std::shared_ptr<const TriskQ>(new TriskQ(std::move(core)));
-}
-
-const SpacePtr& TriskQ::left() const noexcept { return core_->t0(); }
-const SpacePtr& TriskQ::right() const noexcept { return core_->t1(); }
-const SpacePtr& TriskQ::range() const noexcept { return core_->s1(); }
-const TriskQOptions& TriskQ::options() const noexcept { return core_->options(); }
-bool TriskQ::is_linear_in_left() const noexcept { return core_->linear_in_q(); }
-
-bool TriskQ::reads_data(int s) const noexcept { return s == 0 ? core_->reads_q_data() : core_->reads_flux_data(); }
-
-void TriskQ::apply(const Form& a, const Form& b, Form& c) const
-{
-    detail::require_form(a, left(), name(), "first argument");
-    detail::require_form(b, right(), name(), "second argument");
-    detail::require_form(c, range(), name(), "output");
-    core_->multiply(core_->values_at(a), b.global_vec(), c.global_vec());
-    core_->add_slots(a, b, c.global_vec());
-}
-
-OpPtr TriskQ::fix_left(const Form& a) const
-{
-    detail::require_form(a, left(), name(), "fixed argument");
-    return std::make_shared<const detail::FixedQ>(core_, a);
-}
-
-OpPtr TriskQ::fix_right(const Form& b) const
-{
-    if (!core_->linear_in_q())
-        throw TypeError(name() + ": WENO edge values are not linear in the potential vorticity; use linearization(q, F)");
-    detail::require_form(b, right(), name(), "fixed argument");
-    return std::make_shared<const detail::QInPv>(core_, b, nullptr);
-}
-
-OpPtr TriskQ::linearization(const Form& q, const Form& F) const
-{
-    detail::require_form(q, left(), name(), "potential vorticity");
-    detail::require_form(F, right(), name(), "flux");
-    return std::make_shared<const detail::QInPv>(core_, F, core_->linear_in_q() ? nullptr : &q);
-}
-
-OpPtr TriskQ::approximate_jacobian_left(const Form& a, const Form& b) const { return linearization(a, b); }
-
-OpPtr TriskQ::exact_jacobian_left(const Form& a, const Form& b) const
-{
-    detail::require_form(a, left(), name(), "potential vorticity");
-    detail::require_form(b, right(), name(), "flux");
-    if (core_->linear_in_q()) return fix_right(b);
-    return std::make_shared<const detail::QInPv>(core_, b, &a, true);
-}
-
-OpPtr TriskQ::velocity_derivative(const Form& q, const Form& F) const
-{
-    detail::require_form(q, left(), name(), "potential vorticity");
-    detail::require_form(F, right(), name(), "flux");
-    if (!core_->smooth_in_velocity()) return nullptr;
-    return std::make_shared<const detail::QInVelocity>(core_, q, F);
-}
+    QCorePtr core;
+    ComposedPtr value; // (q, F[, u]) -> Q(q; u) F
+    ComposedPtr edge;  // (q[, u]) -> qhat
+    ComposedPtr flux;  // (qhat, q, F) -> the flux with those edge values
+    ComposedPtr frozen; // WENO: (p, q, F, u) -> Q(p; u) F with the weights at q
+};
 
 namespace {
 
-// Q(q; u) F with the velocity as an input: a TriskQ on a held velocity form, refreshed from input 2.
+using GraphsPtr = std::shared_ptr<const TriskQGraphs>;
+
+// F -> Q(q; u) F, the edge values kept until q or u change.
+class FixedQ final : public LinearOperator {
+public:
+    FixedQ(GraphsPtr G, const Form& q, const Form* u)
+        : G_(std::move(G)), q_(&q), u_(u), edges_(G_->core->s1()->zeros()),
+          map_(graph_argument(G_->flux, 2, {&edges_, q_, nullptr}, false, "trisk-q(fixed, .)"))
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return map_->domain(); }
+    const SpacePtr& range() const noexcept override { return map_->range(); }
+    void apply(const Form& x, Form& y) const override
+    {
+        refresh();
+        map_->apply(x, y);
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        refresh();
+        map_->apply_transpose(y, x);
+    }
+    Mat assemble(MatType type) const override
+    {
+        refresh();
+        return map_->assemble(type);
+    }
+    bool reads_boundary_data() const noexcept override { return G_->core->flux_reads_flux_data(); }
+    bool has_data_transpose() const noexcept override { return true; }
+    std::string name() const override { return "trisk-q(fixed, .)"; }
+    // In a graph the edge values are computed from q and u.
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (!whole_) whole_ = graph_argument(G_->value, 1, G_->at(q_, nullptr, u_), false, name(),
+                                              Linearization::Piecewise);
+        return whole_->lower(b);
+    }
+
+protected:
+    PetscObjectState cache_key() const override { return q_->state() + (u_ ? u_->state() : 0); }
+
+private:
+    void refresh() const
+    {
+        const PetscObjectState key = cache_key();
+        if (have_ && key == key_) return;
+        std::vector<const Form*> x{q_};
+        if (G_->core->needs_velocity()) x.push_back(u_);
+        G_->edge->apply(x, edges_);
+        have_ = true;
+        key_ = key;
+    }
+    GraphsPtr G_;
+    const Form* q_;
+    const Form* u_;
+    mutable Form edges_;
+    OpPtr map_;
+    mutable OpPtr whole_; // the same with the edge values computed from q and u, for lower()
+    mutable bool have_ = false;
+    mutable PetscObjectState key_ = 0;
+};
+
+// The derivatives of Q(q; u) F. Those in q are exact, under the rule by branch: the graphs also take the
+// velocity, in which the edge values are smooth by branch only.
+OpPtr in_flux(const GraphsPtr& G, const Form& q, const Form* u) { return std::make_shared<const FixedQ>(G, q, u); }
+OpPtr in_vorticity(const GraphsPtr& G, const Form& q, const Form& F, const Form* u, bool exact)
+{
+    const TriskQCore& C = *G->core;
+    if (C.linear_in_q()) return graph_argument(G->value, 0, G->at(nullptr, &F, u), false, "trisk-q(., fixed)",
+                                               Linearization::Piecewise);
+    if (exact)
+        return graph_argument(G->value, 0, G->at(&q, &F, u), true, "trisk-q jacobian in q", Linearization::Piecewise);
+    return graph_argument(G->frozen, 0, {nullptr, &q, &F, u}, false, "trisk-q(., fixed)", Linearization::Piecewise);
+}
+OpPtr in_velocity(const GraphsPtr& G, const Form& q, const Form& F, const Form& u)
+{
+    return graph_argument(G->value, 2, G->at(&q, &F, &u), true, "trisk-q velocity derivative", Linearization::Piecewise);
+}
+
+// Q(q; u) F with the velocity as an input.
 class TriskQNode final : public NaryOperator {
 public:
-    TriskQNode(SpacePtr fluxes, TriskQOptions o) : edge_(o.edge), smooth_in_velocity_(detail::trisk_q_smooth_in_velocity(o))
-    {
-        if (!fluxes) throw Error("TriskQ::node: null space");
-        held_ = std::make_shared<detail::HeldForms>();
-        if (o.edge != QEdgeReconstruction::Centered) {
-            u_ = std::make_shared<Form>(fluxes->manifold().space(1, Orientation::Straight)->zeros());
-            o.velocity = u_.get();
-            held_->forms = {u_.get()};
-        } else {
-            o.velocity = nullptr;
-        }
-        Q_ = TriskQ::create(std::move(fluxes), o);
-        in_ = {Q_->left(), Q_->right(), Q_->range()};
-    }
+    explicit TriskQNode(QCorePtr core) : C_(*core), G_(std::make_shared<const TriskQGraphs>(core)) {}
     int num_inputs() const noexcept override { return 3; }
-    const SpacePtr& input(int s) const override { return in_.at(static_cast<std::size_t>(s)); }
-    const SpacePtr& range() const noexcept override { return Q_->range(); }
+    const SpacePtr& input(int s) const override { return s == 0 ? C_.t0() : s == 1 ? C_.t1() : C_.s1(); }
+    const SpacePtr& range() const noexcept override { return C_.s1(); }
     // The velocity through its Hodge star.
     bool reads_data(int s) const noexcept override
     {
-        if (s < 2) return Q_->reads_data(s);
-        const auto& star = Q_->options().star;
+        if (s == 0) return C_.edges_read_data() || C_.flux_reads_q();
+        if (s == 1) return C_.flux_reads_flux_data();
+        const auto& star = C_.options().star;
         return depends_on(2) && star && (star->reads_boundary_data() || star->reads_exterior_values());
     }
     bool has_data_derivative(int s) const noexcept override
     {
-        return s < 2 || !reads_data(2) || Q_->options().star->has_data_transpose();
+        return s < 2 || !reads_data(2) || C_.options().star->has_data_transpose();
     }
     std::string name() const override { return "trisk-q node"; }
     void apply(const std::vector<const Form*>& x, Form& y) const override
     {
-        refresh(x);
-        Q_->apply(*x[0], *x[1], y);
+        G_->value->apply(G_->at(x[0], x[1], x[2]), y);
     }
-    bool lower(ir::NodeBuilder& b) const override { return b.inputs() == 3 && Q_->lower_with(b, b.input(2)); }
-    bool depends_on(int s) const noexcept override { return s != 2 || edge_ != QEdgeReconstruction::Centered; }
+    bool lower(ir::NodeBuilder& b) const override { return b.inputs() == 3 && ir::lower_subgraph(b, *G_->value); }
+    bool depends_on(int s) const noexcept override { return s != 2 || C_.needs_velocity(); }
     bool is_linear_in(int s) const noexcept override
     {
-        if (s == 0) return edge_ != QEdgeReconstruction::Weno;
+        if (s == 0) return C_.linear_in_q();
         return s == 1 || !depends_on(s);
     }
     // In q exact for every edge reconstruction (WENO: the weights differentiated, at a fixed velocity).
@@ -1321,240 +848,155 @@ public:
     OpPtr derivative(int s, const std::vector<const Form*>& x) const override
     {
         switch (s) {
-        case 0:
-            if (!is_linear_in(0)) return at(Q_->exact_jacobian_left(*x[0], *x[1]), x);
-            return at(Q_->fix_right(*x[1]), x);
-        case 1: return at(Q_->fix_left(*x[0]), x);
+        case 0: return in_vorticity(G_, *x[0], *x[1], x[2], true);
+        case 1: return in_flux(G_, *x[0], x[2]);
         case 2:
-            if (smooth_in_velocity_) return at(Q_->velocity_derivative(*x[0], *x[1]), x);
-            return std::make_shared<const detail::ZeroMap>(in_[2], Q_->range());
+            if (C_.smooth_in_velocity()) return in_velocity(G_, *x[0], *x[1], *x[2]);
+            return std::make_shared<const ZeroMap>(C_.s1(), C_.s1());
         default: break;
         }
         throw Error(name() + ": no input " + std::to_string(s));
     }
-    OpPtr piecewise_derivative(int s, const std::vector<const Form*>& x) const override
+    // Those of the graph of its nodes: by branch in the velocity, as the first derivatives.
+    bool has_second_derivative(int, int) const noexcept override { return true; }
+    void apply_second_derivative(int s, int t, const std::vector<const Form*>& x, const Form& v, const Form& u,
+                                 Form& y) const override
     {
-        return derivative(s, x);
+        if (!depends_on(s) || !depends_on(t)) y.fill(0);
+        else G_->second(s, t, G_->at(x[0], x[1], x[2]), v, u, y, false);
     }
+    void apply_second_derivative_transpose(int s, int t, const std::vector<const Form*>& x, const Form& v,
+                                           const Form& w, Form& z) const override
+    {
+        if (!depends_on(s) || !depends_on(t)) z.fill(0);
+        else G_->second(s, t, G_->at(x[0], x[1], x[2]), v, w, z, true);
+    }
+    OpPtr piecewise_derivative(int s, const std::vector<const Form*>& x) const override { return derivative(s, x); }
     OpPtr approximate_derivative(int s, const std::vector<const Form*>& x) const override
     {
-        if (s == 0) return at(Q_->linearization(*x[0], *x[1]), x);
+        if (s == 0) return in_vorticity(G_, *x[0], *x[1], x[2], false);
         if (s == 2 && depends_on(2)) throw TypeError(name() + ": the approximation freezes the velocity");
         return derivative(s, x);
     }
 
 private:
-    void refresh(const std::vector<const Form*>& x) const
-    {
-        if (u_) held_->refresh({x[2]});
-    }
-    OpPtr at(OpPtr T, const std::vector<const Form*>& x) const
-    {
-        if (!u_) return T;
-        return std::make_shared<const detail::HeldAtPoint>(std::move(T), held_, std::vector<const Form*>{x[2]},
-                                                           std::vector<const Form*>{x[0], x[1], x[2]});
-    }
-
-    QEdgeReconstruction edge_;
-    bool smooth_in_velocity_;
-    std::shared_ptr<Form> u_;
-    std::shared_ptr<detail::HeldForms> held_;
-    std::shared_ptr<const TriskQ> Q_;
-    std::vector<SpacePtr> in_;
+    const TriskQCore& C_; // held by G_
+    GraphsPtr G_;
 };
 
 } // namespace
 
-bool TriskQ::lower(ir::NodeBuilder& b) const
+} // namespace detail
+
+TriskQ::TriskQ(std::shared_ptr<const detail::TriskQGraphs> graphs) : graphs_(std::move(graphs)) {}
+TriskQ::~TriskQ() = default;
+
+std::shared_ptr<const TriskQ> TriskQ::create(SpacePtr fluxes, const TriskQOptions& options)
 {
-    return b.inputs() == 2 && lower_with(b, -1);
+    if (!fluxes) throw Error("TriskQ: null space");
+    const auto core = std::make_shared<const detail::TriskQCore>(std::move(fluxes), options);
+    if (core->needs_velocity()) {
+        if (!options.velocity) throw TypeError("TriskQ: the APVM and WENO edge values need a velocity");
+        detail::require_form(*options.velocity, core->s1(), "TriskQ", "velocity");
+    }
+    return std::shared_ptr<const TriskQ>(new TriskQ(std::make_shared<const detail::TriskQGraphs>(core)));
 }
 
-// Q(q; u) F as statements on the straight edges:
-//   y_e = qhat_e (M_r F)_e + sum_t (M_c)_t F_t qhat_t + qb_e (M_3 F)_e + sum_t (M_3)_t F_t qb_t
-// with qhat the edge values (centered, APVM, WENO with its weights in the
-// expression), the column terms t at their offsets (qhat and the boundary data
-// qb of the column edge shifted there), M_3 the wall rule of
-// QWallRule::BoundaryData. The loop mean (a reduction per wall loop) and the
-// slot columns of open faces stay opaque.
-bool TriskQ::lower_with(ir::NodeBuilder& b, int u) const
+const SpacePtr& TriskQ::left() const noexcept { return graphs_->core->t0(); }
+const SpacePtr& TriskQ::right() const noexcept { return graphs_->core->t1(); }
+const SpacePtr& TriskQ::range() const noexcept { return graphs_->core->s1(); }
+const TriskQOptions& TriskQ::options() const noexcept { return graphs_->core->options(); }
+bool TriskQ::is_linear_in_left() const noexcept { return graphs_->core->linear_in_q(); }
+
+bool TriskQ::reads_data(int s) const noexcept
 {
-    const detail::TriskQCore& C = *core_;
-    if (C.rule() == QWallRule::LoopMean || C.has_slots()) return false;
-    const TriskQOptions& o = C.options();
-    const bool vel = C.needs_velocity();
-    if (vel && u < 0 && !o.velocity) return false;
-    const auto& L = C.lowering();
-    if (!L.ok) return false;
-    ir::Program& p = b.program();
-    const int q = b.input(0), F = b.input(1);
-    using MS = ir::MatrixStencil;
-    // The star of the velocity, per stratum of the fluxes.
-    std::map<std::pair<unsigned, int>, ir::Ref> su;
-    int uf = -1;
-    if (vel) {
-        if (u >= 0) {
-            uf = u;
-        } else {
-            // Held by reference, as the operator holds it.
-            uf = p.add_held_form(std::shared_ptr<const Form>(std::shared_ptr<const Form>(), o.velocity),
-                                 "trisk-q velocity");
-        }
-        ir::NodeBuilder sb(p, {uf}, b.output());
-        if (!o.star->lower(sb) || !sb.reductions().empty()) return false;
-        for (const auto& st : sb.statements()) {
-            if (st.region.kind != ir::Region::Kind::Owned) return false;
-            su[{st.stratum, st.component}] = st.value;
-        }
-    }
-    // sum_t w_t value(t) over the terms of S's row (stratum A), unguarded.
-    const auto lin = [&](const MS& S, unsigned A, const std::function<ir::Ref(const MS::Term&)>& value) {
-        ir::Ref acc = p.constant(0);
-        const MS::Row* r = S.row(A, 0);
-        if (!r) return acc;
-        for (const auto& t : r->terms) acc = p.add(acc, p.multiply(S.weight(p, *r, t), value(t)));
-        return acc;
-    };
-    const auto read = [&](int f) {
-        return [&p, f](const MS::Term& t) { return p.read(f, t.stratum, t.component, t.offset); };
-    };
-    bool missing = false;
-    ir::NumScope scope(p);
-    using N = ir::Num;
-    std::map<unsigned, ir::Ref> qhat, qb;
-    for (const auto& r : L.cen->rows()) {
-        const unsigned A = r.stratum;
-        const ir::Ref cen = lin(*L.cen, A, read(q));
-        qb[A] = lin(*L.bq, A, read(q));
-        ir::Ref v = -1, w = -1;
-        if (vel) {
-            v = lin(*L.vel_v, A, [&](const MS::Term& t) {
-                const auto it = su.find({t.stratum, t.component});
-                if (it == su.end()) {
-                    missing = true;
-                    return p.constant(0);
-                }
-                return ir::shifted(p, it->second, t.offset);
-            });
-            w = lin(*L.vel_w, A, read(uf));
-        }
-        ir::Ref h = cen;
-        if (o.edge == QEdgeReconstruction::Apvm && o.apvm_c != 0) {
-            const ir::Ref g1 = lin(*L.g1, A, read(q)), gw = lin(*L.gw, A, read(q));
-            const ir::Ref s2 = p.add(p.multiply(v, v), p.multiply(w, w));
-            const ir::Ref k = p.divide(p.constant(o.apvm_c), p.function(PointwiseFunction::Sqrt, s2));
-            const ir::Ref apvm = p.subtract(cen, p.multiply(k, p.add(p.multiply(v, g1), p.multiply(w, gw))));
-            h = p.select(p.negate(s2), cen, apvm); // s = 0: centered
-        } else if (o.edge == QEdgeReconstruction::Weno) {
-            std::array<ir::Ref, 6> val{}, ok{};
-            for (int m = 0; m < 6; ++m) {
-                const MS& P = *L.pen[static_cast<std::size_t>(m)];
-                val[static_cast<std::size_t>(m)] = lin(P, A, read(q));
-                const MS::Row* pr = P.row(A, 0);
-                if (pr && pr->terms.size() > 1) return false; // one point per line position
-                ok[static_cast<std::size_t>(m)] =
-                    pr && !pr->terms.empty() ? P.weight(p, *pr, pr->terms[0]) : p.constant(0);
-            }
-            // Left-biased along the line when v > 0, mirrored when v < 0.
-            const auto side = [&](bool up) {
-                std::array<N, 6> x;
-                std::array<ir::Ref, 6> have{};
-                for (int m = 0; m < 6; ++m) {
-                    const auto mm = static_cast<std::size_t>(up ? m : 5 - m);
-                    x[static_cast<std::size_t>(m)] = N::of(val[mm]);
-                    have[static_cast<std::size_t>(m)] = ok[mm];
-                }
-                const auto all = [&](int lo, int hi) {
-                    ir::Ref a = p.constant(1);
-                    for (int m = lo; m <= hi; ++m) a = p.multiply(a, have[static_cast<std::size_t>(m)]);
-                    return p.subtract(a, p.constant(0.5));
-                };
-                const ir::Ref w3 = detail::trisk::weno_value<N>(3, x, o.weno_epsilon).r;
-                ir::Ref out = p.select(all(1, 3), w3, cen);
-                if (o.weno_order == 5)
-                    out = p.select(all(0, 4), detail::trisk::weno_value<N>(5, x, o.weno_epsilon).r, out);
-                return out;
-            };
-            if (o.weno_upwind == QWenoUpwind::Smooth) {
-                // The mean of both sides plus c = v / |(v, w)| times half their difference; c = 0 at rest.
-                // On wall edges, which have no line, both sides are the centered value.
-                const ir::Ref s2 = p.add(p.multiply(v, v), p.multiply(w, w));
-                const ir::Ref c = p.select(p.negate(s2), p.constant(0),
-                                           p.divide(v, p.function(PointwiseFunction::Sqrt, s2)));
-                const ir::Ref left = side(true), right = side(false), half = p.constant(0.5);
-                h = p.add(p.multiply(half, p.add(left, right)),
-                          p.multiply(p.multiply(half, c), p.subtract(left, right)));
-            } else {
-                h = p.select(v, p.select(p.negate(v), cen, side(true)), side(false)); // v = 0: centered
-            }
-        }
-        qhat[A] = h;
-    }
-    if (missing) return false;
-    const auto at = [&](const std::map<unsigned, ir::Ref>& m, const MS::Term& t) {
-        const auto it = m.find(t.stratum);
-        if (it == m.end()) {
-            missing = true;
-            return p.constant(0);
-        }
-        return ir::shifted(p, it->second, t.offset);
-    };
-    // The edge values as a temporary of the lowering (Step::locals), which
-    // the emitter computes once per edge (in a rolling buffer) rather than
-    // once per column term that reads it.
-    const int th = p.add_temporary(p.field(b.output()).space, "edge values of " + name());
-    const auto edge = [&](const MS::Term& t) {
-        if (!qhat.count(t.stratum)) {
-            missing = true;
-            return p.constant(0);
-        }
-        return p.read(th, t.stratum, 0, t.offset);
-    };
-    std::vector<ir::Statement> rows;
-    std::vector<ir::Ref> local;
-    for (const auto& r : L.cen->rows()) {
-        const unsigned A = r.stratum;
-        const ir::Ref mr = lin(*L.mr, A, read(F));
-        const ir::Ref b0 = p.multiply(qb[A], lin(*L.m3, A, read(F)));
-        const ir::Ref b1 = lin(*L.m3, A, [&](const MS::Term& t) {
-            return p.multiply(p.read(F, t.stratum, t.component, t.offset), at(qb, t));
-        });
-        ir::Ref y = p.multiply(qhat[A], mr);
-        y = p.add(y, lin(*L.mc, A, [&](const MS::Term& t) {
-            return p.multiply(p.read(F, t.stratum, t.component, t.offset), at(qhat, t));
-        }));
-        y = p.add(p.add(y, b0), b1);
-        ir::Ref yl = p.multiply(p.read(th, A, 0, {0, 0, 0}), mr);
-        yl = p.add(yl, lin(*L.mc, A, [&](const MS::Term& t) {
-            return p.multiply(p.read(F, t.stratum, t.component, t.offset), edge(t));
-        }));
-        yl = p.add(p.add(yl, b0), b1);
-        rows.push_back(ir::Statement{b.output(), A, r.component, ir::Region{}, y});
-        local.push_back(yl);
-    }
-    std::string why;
-    if (missing || !ir::reads_fit(p, rows, why)) return false;
-    for (const auto& [A, h] : qhat) b.define_local(ir::Statement{th, A, 0, ir::Region{}, h});
-    for (std::size_t k = 0; k < rows.size(); ++k) b.add(rows[k], local[k]);
-    return true;
+    const detail::TriskQCore& C = *graphs_->core;
+    return s == 0 ? C.edges_read_data() || C.flux_reads_q() : C.flux_reads_flux_data();
+}
+
+void TriskQ::apply(const Form& a, const Form& b, Form& c) const
+{
+    detail::require_form(a, left(), name(), "first argument");
+    detail::require_form(b, right(), name(), "second argument");
+    detail::require_form(c, range(), name(), "output");
+    graphs_->value->apply(graphs_->at(&a, &b, options().velocity), c);
+}
+
+OpPtr TriskQ::fix_left(const Form& a) const
+{
+    detail::require_form(a, left(), name(), "fixed argument");
+    return detail::in_flux(graphs_, a, options().velocity);
+}
+
+OpPtr TriskQ::fix_right(const Form& b) const
+{
+    if (!is_linear_in_left())
+        throw TypeError(name() + ": WENO edge values are not linear in the potential vorticity; use linearization(q, F)");
+    detail::require_form(b, right(), name(), "fixed argument");
+    return detail::in_vorticity(graphs_, b, b, options().velocity, true);
+}
+
+OpPtr TriskQ::linearization(const Form& q, const Form& F) const
+{
+    detail::require_form(q, left(), name(), "potential vorticity");
+    detail::require_form(F, right(), name(), "flux");
+    return detail::in_vorticity(graphs_, q, F, options().velocity, false);
+}
+
+OpPtr TriskQ::approximate_jacobian_left(const Form& a, const Form& b) const { return linearization(a, b); }
+
+OpPtr TriskQ::exact_jacobian_left(const Form& a, const Form& b) const
+{
+    detail::require_form(a, left(), name(), "potential vorticity");
+    detail::require_form(b, right(), name(), "flux");
+    return detail::in_vorticity(graphs_, a, b, options().velocity, true);
+}
+
+void TriskQ::apply_second_derivative(int s, int t, const Form& a, const Form& b, const Form& v, const Form& u,
+                                     Form& y) const
+{
+    graphs_->second(s, t, graphs_->at(&a, &b, options().velocity), v, u, y, false);
+}
+
+void TriskQ::apply_second_derivative_transpose(int s, int t, const Form& a, const Form& b, const Form& v,
+                                               const Form& w, Form& z) const
+{
+    graphs_->second(s, t, graphs_->at(&a, &b, options().velocity), v, w, z, true);
+}
+
+OpPtr TriskQ::velocity_derivative(const Form& q, const Form& F) const
+{
+    detail::require_form(q, left(), name(), "potential vorticity");
+    detail::require_form(F, right(), name(), "flux");
+    if (!graphs_->core->smooth_in_velocity()) return nullptr;
+    return detail::in_velocity(graphs_, q, F, *options().velocity);
+}
+
+bool TriskQ::lower(ir::NodeBuilder& b) const
+{
+    if (b.inputs() != 2) return false;
+    // The velocity is held by reference, as the operator holds it.
+    if (graphs_->core->needs_velocity())
+        b.add_input(b.program().add_held_form(
+            std::shared_ptr<const Form>(std::shared_ptr<const Form>(), options().velocity), "trisk-q velocity"));
+    return ir::lower_subgraph(b, *graphs_->value);
 }
 
 NaryPtr TriskQ::node(SpacePtr fluxes, TriskQOptions options)
 {
-    return std::make_shared<const TriskQNode>(std::move(fluxes), std::move(options));
+    if (!fluxes) throw Error("TriskQ::node: null space");
+    options.velocity = nullptr;
+    return std::make_shared<const detail::TriskQNode>(
+        std::make_shared<const detail::TriskQCore>(std::move(fluxes), std::move(options)));
 }
 
 void TriskQ::edge_values(const Form& q, Form& qe) const
 {
     detail::require_form(q, left(), name(), "potential vorticity");
     detail::require_form(qe, range(), name(), "edge values");
-    const detail::EdgeVelocity vel = core_->velocity();
-    Vec ql = q.local_vec();
-    const PetscScalar* qa;
-    DECLIB_PETSC(VecGetArrayRead(ql, &qa));
-    const detail::EdgeStencil S = core_->stencil(qa, vel);
-    core_->apply_stencil(S, qa, qe.global_vec());
-    DECLIB_PETSC(VecRestoreArrayRead(ql, &qa));
+    std::vector<const Form*> x{&q};
+    if (graphs_->core->needs_velocity()) x.push_back(options().velocity);
+    graphs_->edge->apply(x, qe);
 }
 
 } // namespace declib
