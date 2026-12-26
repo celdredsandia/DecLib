@@ -445,6 +445,23 @@ results where it uses them; the numbers are in the `results-*.txt` files.
   signs. $d$ commutes with the exchange in the first ghost layer for 0- and
   1-forms on four layouts and 1, 2 and 4 ranks; four wrong rules fail.
   Needs mpi4py; run with `mpiexec -n 4 python blockstag_exchange.py`.
+- **One-sided high-order stars with a local projection**
+  (`run_ho_local_projection.py`, DecLib's matrices, 1D): block-local inverse
+  stars plus the average of the copies equal the inverse of the assembled
+  star to round-off for `Pam`, `Full`, `Sbp` and collocation `Mass` (their
+  wall rows are decoupled along the normal); for the MGD mass stars they
+  differ by a few percent and the eigenvalues drop to third order.
+- **A discrete geometric star for a local projection**
+  (`run_decoupled_star.py`): in the cells next to a glued face the cell
+  point is moved onto the normal of the interface edge, and the cell matrix
+  that is exact for uniform fields and diagonal in the row of that edge is
+  taken. The local projection is then the exact one, also at a kinked
+  interface, and the star stays second order on two mapped blocks. On the
+  cubed sphere the 24 cells at block corners cannot decouple both of their
+  interface edges (the normals meet at the opposite corner); with one edge
+  decoupled there the local projection gives rates of 1.8 to 1.9, close to
+  the exact one. The plan's section F.5 lists what the study still has to
+  settle.
 - **The block layout as a complex**: `run_conforming.py 1` (one cell per
   block) gives the same Betti numbers as finer grids on all nine layouts.
 
@@ -462,5 +479,7 @@ results where it uses them; the numbers are in the `results-*.txt` files.
 | `run_ho_interface.py` | Section 9: one-sided and across-the-interface high-order stars (needs DecLib's Python package) |
 | `run_cubed_sphere.py` | Section 9: the cubed sphere in $\mathbb R^3$ |
 | `run_mapped_interface.py`, `run_projection_solve.py` | Section 9: kinked interfaces, cost of the exact projection |
+| `run_ho_local_projection.py` | Section 9: one-sided high-order stars with a local projection (needs DecLib's Python package) |
+| `run_decoupled_star.py` | Section 9: a discrete geometric star with decoupled interface rows |
 | `blockstag_exchange.py` | Section 9: ghost exchange between `DMStag` blocks (needs petsc4py and mpi4py) |
 | `results-*.txt` | Output of each script |

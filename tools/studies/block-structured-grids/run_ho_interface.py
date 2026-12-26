@@ -78,21 +78,22 @@ def options(name, order):
     return o
 
 
-rates = lambda e: "  ".join(f"{x:.2e}" + ("        " if i == 0 else f" ({np.log2(e[i - 1] / x):5.2f})") for i, x in enumerate(e))
-Ns = (12, 24, 48, 96)
-print(f"Largest relative error of the eigenvalue pairs (pi m)^2, m = 1, 2; N = {Ns} cells in block a (rate)")
-for name, order in (("diagonal", 2), ("pam", 4), ("full", 4), ("full", 6), ("sbp", 4), ("mgd", 4), ("mgd", 6), ("collocation", 4)):
-    print(f"\n{name}, order {order}")
-    opt = options(name, order)
-    try:
-        print(f"  across the interface (periodic star of the merged grid)   " + rates([across(N, opt) for N in Ns]))
-    except Exception as e:
-        print("  across: not available:", str(e).splitlines()[0][:100])
-    for layout in ("uniform_primal", "uniform_dual", "shifted_dual", "shifted_both"):
-        for ratio in (1, 2):
-            try:
-                e = [one_sided(N, ratio * N, opt, layout) for N in Ns]
-                print(f"  one-sided, {layout:15s} blocks N and {'N ' if ratio == 1 else '2N'}              " + rates(e))
-            except Exception as e:
-                print(f"  one-sided, {layout:15s}: not available:", str(e).splitlines()[0][:100])
-    sys.stdout.flush()
+if __name__ == "__main__":
+    rates = lambda e: "  ".join(f"{x:.2e}" + ("        " if i == 0 else f" ({np.log2(e[i - 1] / x):5.2f})") for i, x in enumerate(e))
+    Ns = (12, 24, 48, 96)
+    print(f"Largest relative error of the eigenvalue pairs (pi m)^2, m = 1, 2; N = {Ns} cells in block a (rate)")
+    for name, order in (("diagonal", 2), ("pam", 4), ("full", 4), ("full", 6), ("sbp", 4), ("mgd", 4), ("mgd", 6), ("collocation", 4)):
+        print(f"\n{name}, order {order}")
+        opt = options(name, order)
+        try:
+            print(f"  across the interface (periodic star of the merged grid)   " + rates([across(N, opt) for N in Ns]))
+        except Exception as e:
+            print("  across: not available:", str(e).splitlines()[0][:100])
+        for layout in ("uniform_primal", "uniform_dual", "shifted_dual", "shifted_both"):
+            for ratio in (1, 2):
+                try:
+                    e = [one_sided(N, ratio * N, opt, layout) for N in Ns]
+                    print(f"  one-sided, {layout:15s} blocks N and {'N ' if ratio == 1 else '2N'}              " + rates(e))
+                except Exception as e:
+                    print(f"  one-sided, {layout:15s}: not available:", str(e).splitlines()[0][:100])
+        sys.stdout.flush()

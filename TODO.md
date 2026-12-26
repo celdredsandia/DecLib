@@ -681,7 +681,7 @@ Embedded surfaces, multi-block grids and the cubed sphere are not in yet;
   topological one, one-sided and across-the-interface Hodge stars, the
   nonlinear operators. `plans/TODO-block-structured-grids.md` has the
   design, what was checked in prototypes
-  (`tools/studies/block-structured-grids/`), nine steps and 22 open
+  (`tools/studies/block-structured-grids/`), nine steps and 23 open
   questions; proposed, waiting for Chris. Non-conforming interfaces come
   after it.
 

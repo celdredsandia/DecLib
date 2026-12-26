@@ -76,6 +76,10 @@ and its section 9 lists the checks made for this plan:
 - `blockstag_exchange.py`: the ghost exchange between blocks on PETSc
   3.26.2 through petsc4py (one `DMStag` per block, connectivity from corner
   ids, index transforms and orientation signs), on 1, 2 and 4 ranks.
+- `run_ho_local_projection.py`, `run_decoupled_star.py` (added on Chris's
+  questions of 2026-12-26, section F.5): the one-sided high-order stars
+  with a local projection, and a first discrete geometric star built for
+  one.
 
 Everything else in this plan is design that has not been run.
 
@@ -238,14 +242,16 @@ measure over primal measure). This is one exchange with the face
 neighbours.
 
 **Exact (star-orthogonal) projection.** $Q = \star_g^{-1} E^T \star_b$.
-It is local, and equal to the share weights, whenever the block star
+It is local, and equal to the share weights, exactly when the block star
 couples an interface cell only to interface cells and the two blocks agree
-on that coupling: the diagonal star, and by the structure of their wall
-rows `Pam` and `Full` (the decoupled wall vertex cell, seen in the
-assembled 1D matrices) and `Sbp` (its diagonal norm) on rectilinear
-blocks; the 2D and 3D statement follows from the tensor-product structure
-and is not run. Otherwise it is a solve with the assembled star
-$\star_g$.
+on that coupling up to their shares (the parts of a dual cell then carry a
+fixed ratio of the whole for every field). That holds for the diagonal
+star, for `Pam` and `Full` (the decoupled wall vertex cell) and for `Sbp`
+and the collocation `Mass` star on rectilinear blocks (the diagonal norm):
+measured in 1D on every layout, where the local and the exact inverse
+star agree to round-off (F.5); in 2D and 3D it follows from the
+tensor-product structure and is not run. Otherwise the exact projection
+is a solve with the assembled star $\star_g$.
 
 Measured (`run_projection.py`, two blocks with a 2:1 jump of the normal
 spacing; `run_cubed_sphere.py`; `run_mapped_interface.py`):
@@ -261,6 +267,9 @@ spacing; `run_cubed_sphere.py`; `run_mapped_interface.py`):
 | Whitney mass, mapped, kinked interface | share weights | consistency defect 0.40, not decreasing (the three eigenvalues tested on the flat domain still converge at second order) |
 | Whitney mass, cubed sphere | share weights | 2-form Laplacian drops to order 1.4 |
 | any | exact | equals gluing: second order on all of the above |
+| one-sided `Pam`, `Full`, `Sbp`, collocation `Mass` (1D, DecLib matrices) | share weights | identical to exact |
+| one-sided MGD mass, orders 4 and 6 (1D, DecLib matrices) | share weights | third order instead of the star's order |
+| discrete geometric family with decoupled interface rows (F.5) | share weights | identical to exact, also at a kinked interface |
 
 So a plain average is never right when the two sides differ, the share
 weights are right for stars without cross-metric coupling at the
@@ -708,6 +717,105 @@ measured, and is the first task of the star step: `Pam` and `Full` across
 a face in 2D and 3D with the tensor-product stencil, the truncation at
 extraordinary vertices, and one-sided high-order stars on mapped blocks.
 
+### F.5 Stars that work with a local projection
+
+Chris's questions of 2026-12-26: do the one-sided high-order stars work
+with a local projection, and can metric-averaged and discrete geometric
+stars be found that do?
+
+**The criterion.** By B.3 the local projection is the exact one if and
+only if, in each block star, the rows of the interface cells couple only
+interface cells, with the same tangential block on both sides up to the
+shares. A star with such rows needs no solve with the assembled star: its
+inverse is block-local inverse stars plus one exchange.
+
+**One-sided high-order stars** (`run_ho_local_projection.py`: the ring of
+two 1D blocks of $N$ and $2N$ cells, DecLib's matrices, the Laplacian on
+1-forms, whose codifferential goes through the inverse star of 0-forms;
+96 cells in the coarser block):
+
+| Star | Exact projection | Local projection | Inverse stars differ by |
+| --- | --- | --- | --- |
+| `Diagonal`, `Pam`, `Full` (4 and 6), every layout | the same | the same | round-off |
+| `Sbp`, collocation `Mass` (4), both uniform layouts | the same | the same | round-off |
+| MGD mass, order 2 (Whitney) | $2.2 \times 10^{-4}$ (2.0) | $2.3 \times 10^{-4}$ (2.0) | 8 to 10% |
+| MGD mass, order 4 | $1.2 \times 10^{-10}$ (6.0) | $1.4$ to $64 \times 10^{-7}$ (3.0) | 4 to 6% |
+| MGD mass, order 6 | round-off | $0.8$ to $6.3 \times 10^{-6}$ (3.0) | 1.5 to 4.4% |
+
+So yes for `Pam`, `Full`, `Sbp` and the collocation `Mass` star on
+rectilinear blocks: their wall rows are decoupled along the normal, the
+local projection is exact, and the accuracy is that of the one-sided star
+itself (F.3: `Full` third order, `Sbp` its full order). No for the MGD
+mass stars: their wall rows couple to the interior, the two parts of a
+dual cell differ at first order in $h$, and the local projection caps the
+eigenvalues at third order; they keep the exact projection. On mapped
+blocks the collocation star has cross-metric terms and is in the same
+position as the low-order stars below.
+
+**Low-order stars on mapped blocks.** The discrete geometric and
+metric-averaged stars are diagonal for degrees 0 and $n$, so only the
+middle degrees matter. For an interface edge $e$ in 2D the row of $e$ can
+be diagonal and consistent only if the piece of its dual edge in each
+block is normal to $e$: then the two pieces are collinear, the dual edge
+is straight across the interface (the kink disappears from it), and the
+pieces are in the ratio of their lengths. The cell point of the cells next
+to a glued face is free in the discrete geometric construction (its
+identity $\sum_i b_i a_i^T = V I$ holds for any cell point in 2D), so:
+
+1. move the cell point of each cell next to a glued face onto the normal
+   of its interface edge through the edge midpoint (a position-dependent
+   version of what `ShiftedDual` does at walls);
+2. among the symmetric cell matrices that are exact for uniform fields
+   ($M A = B$), take the one whose row of $e$ is diagonal:
+   $M = |b_e|/|a_e| \oplus M'$, with $M' = B'(A'^T B')^{-1} B'^T$ plus a
+   stabilization on the complement of $A'$ (it exists when $A'^T B'$ is
+   positive definite).
+
+First probe (`run_decoupled_star.py`, NumPy, 2D, cells flattened to their
+planes):
+
+| Grid | Star | Local against exact projection | 2-form eigenvalues |
+| --- | --- | --- | --- |
+| two mapped blocks, smooth and kinked interface | standard (cell point at the centre) | differ by 0.12 to 0.14 | second order with exact |
+| the same | decoupled | identical ($5 \times 10^{-16}$) | second order (1.93 at 32 cells), errors 6 to 12% below the standard star |
+| cubed sphere | standard | differ | exact 2.0; local 1.4 |
+| cubed sphere | decoupled, except at the 24 block-corner cells | differ only through the corner cells | exact 1.8; local 1.8, 20% above exact |
+
+At the corner cells of the cubed sphere both edges of the cell are
+interface edges meeting at 120 degrees, the two normals meet at the
+opposite corner of the cell, and no valid cell point decouples both; the
+probe decouples one of them there.
+
+**The study** (step 4a, before the mapped-block step, offline like the
+first steps of the collocation plans):
+
+- the discrete geometric star: the decoupled member in 2D and 3D, edges
+  and faces; in 3D an interface edge belongs to two interface faces, so
+  the tangential blocks of the two sides must agree, which the freedom of
+  the cell point's distance along the normal can arrange (mirror-image
+  cell points give weights of one half); positivity margins against skew;
+  materials;
+- the metric-averaged star: it is a point stencil whose dual cells come
+  from the reference centres, so the same idea needs the dual vertices of
+  the first cell layer shifted along the face by the local skew
+  ($-\tfrac h2\, g^{\xi\eta}/g^{\xi\xi}$ in reference coordinates) and
+  a symmetric stencil for the rows next to them; the alternative is block
+  maps that meet glued faces orthogonally, for which the cross terms on
+  the face vanish (a conformal cubed sphere is one);
+- block corners where interface edges meet at an angle far from a right
+  one (the cubed sphere, O-grids): a local closure, or the exact
+  projection confined to those cells;
+- the dual-side variants (`sparse_from = Dual`), where the explicit
+  direction is the one from dual forms and the exchange is the average;
+- walls: the same closure at a wall would make essential conditions and
+  the wall rows local as well;
+- accuracy on the cubed sphere against the standard stars with the exact
+  projection, 2D and a 3D shell, to at least 64 cells per block edge.
+
+If the study finds second-order decoupled stars for both schemes, they
+become the interface closure of the discrete geometric and metric-averaged
+stars, and the `Local` projection is exact for them (question M.23).
+
 ---
 
 ## G. Operators
@@ -905,9 +1013,13 @@ the stencil language.
    components, the metric-reading stars, proxies, checkpoints and plots.
    Tests on single-block surfaces and curves (a cylinder patch, a
    paraboloid, a periodic band).
-4. **Mapped blocks and the cubed sphere.** `block::Geometry`, the
-   conformity checks, the interface flag, the low-order non-diagonal stars
-   one-sided, the exact projection with its preconditioned solve and the
+4. **Mapped blocks and the cubed sphere.** Two pull requests.
+   *4a, study:* discrete geometric and metric-averaged stars whose
+   interface rows are decoupled, so that the local projection is exact
+   (F.5); offline, no library code; it can run at any time before 4b.
+   *4b:* `block::Geometry`, the conformity checks, the interface flag, the
+   low-order non-diagonal stars one-sided (with the closure of 4a if it
+   succeeds), the exact projection with its preconditioned solve and the
    `Local` option, the cubed-sphere factory, Hodge Laplace problems and
    eigenvalues on the sphere.
 5. **High-order stars.** One-sided for the MGD, `Sbp` and collocation
@@ -1003,6 +1115,13 @@ open.
     base, extruded column). Not in this plan, but `DMBlockStag` is written
     so that it can be the base of the extruded DM. *Default: a later plan,
     after both have landed.*
+23. **Stars built for a local projection** (F.5). If the study of step 4a
+    finds second-order discrete geometric and metric-averaged stars with
+    decoupled interface rows, in 2D and 3D and with a closure at block
+    corners, make them the interface closure of those stars, so that the
+    local projection is exact for them; the MGD mass stars keep the exact
+    projection (local caps them at third order). *Default: yes; otherwise
+    the exact projection stays for all of them.*
 
 ---
 
