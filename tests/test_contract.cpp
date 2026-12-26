@@ -486,15 +486,18 @@ TEST(Contract, TriskClosureNodes)
     }
 
 namespace {
+// `part`: one of the four pairs of a mapping and a kind of velocity (flux or vector field), or all of them (-1).
 template <class Select>
-void check_interior_products(int n, Select select)
+void check_interior_products(int n, Select select, int part = -1)
 {
+    int pair = 0;
     for (const auto& m : mappings)
         for (const auto& [periodic, layout] : test::grid_kinds) {
             if (!select(periodic, layout)) continue;
             // At least 3 cells per rank on 4 ranks.
             const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3, layout);
             for (bool flux : {true, false}) {
+                if (part >= 0 && part != pair++) continue;
                 const auto XS = flux ? M->space(n - 1, Orientation::Twisted)
                                      : M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
                 const Form X = test::random_form(XS);
@@ -543,7 +546,31 @@ void check_interior_products(int n, Select select)
 }
 } // namespace
 
-DECLIB_CONTRACT_PER_GRID(InteriorProducts, check_interior_products)
+TEST(Contract, InteriorProducts1D)
+{
+    check_interior_products(1, [](bool, stag::AxisLayout) { return true; });
+}
+DECLIB_CONTRACT_ON_GRIDS(InteriorProducts2D, check_interior_products, 2)
+TEST(Contract, InteriorProducts3DPeriodic)
+{
+    check_interior_products(3, [](bool periodic, stag::AxisLayout) { return periodic; });
+}
+// Between walls in 3D: an hour for each pair of a mapping and a kind of velocity.
+#define DECLIB_CONTRACT_INTERIOR_PRODUCTS(kind, part)                                                                  \
+    TEST(Contract, InteriorProducts3DBounded##kind##_##part)                                                           \
+    {                                                                                                                  \
+        check_interior_products(                                                                                       \
+            3, [](bool periodic, stag::AxisLayout l) { return !periodic && l == stag::AxisLayout::kind; }, part);      \
+    }
+#define DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(part)                                                                \
+    DECLIB_CONTRACT_INTERIOR_PRODUCTS(UniformPrimal, part)                                                             \
+    DECLIB_CONTRACT_INTERIOR_PRODUCTS(UniformDual, part)                                                               \
+    DECLIB_CONTRACT_INTERIOR_PRODUCTS(ShiftedDual, part)                                                               \
+    DECLIB_CONTRACT_INTERIOR_PRODUCTS(ShiftedBoth, part)
+DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(0)
+DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(1)
+DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(2)
+DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(3)
 
 TEST(Contract, BlockInteriorProducts)
 {
