@@ -329,8 +329,8 @@ TEST(TriskNodes, MassFluxRatioWithTheMassAndFluxAsInputs)
                     if (rec == DepthReconstruction::Upwind) {
                         check_node_second(*N, x, 0, 2, what);
                         check_node_second(*N, x, 2, 0, what);
-                        EXPECT_FALSE(N->has_second_derivative(0, 0));
                     }
+                    check_node_second(*N, x, 0, 0, what);
                     check_node_second(*N, x, 1, 2, what);
                 }
         }

@@ -387,7 +387,8 @@ TEST(WellBalanced, LieDerivativeJacobians)
                     lo.reference.form = &ref;
                     const auto L = LieDerivative::create(X, V, s, lo);
                     const auto Lp = LieDerivative::create(X, V, s);
-                    EXPECT_EQ(L->has_exact_jacobian(), s->is_linear_in_form());
+                    EXPECT_TRUE(L->has_exact_jacobian());
+                    EXPECT_TRUE(Lp->has_exact_jacobian());
                     test::check_nonlinear_contract(*L, a, what);
                     if (s->is_linear_in_form())
                         EXPECT_LT(rel_diff((*L->jacobian(a))(v), (*Lp->jacobian(a))(v)), 1e-12) << "linear part";

@@ -450,6 +450,10 @@ TEST(FiberMap, SumCopyAndRotationOfFiberValues)
             err = std::max(err, std::abs(ks[c] - t) / std::abs(t));
         }
         EXPECT_LT(global_max(err), 1e-14);
+        // On boundary forms, which have no grid of their own to write statements on.
+        const auto B = M->boundary_space(n - 1, Orientation::Straight, V->type().bundle);
+        const OpPtr wall = fiber_map(B, B, R);
+        test::check_linear_contract(wall, "fiber rotation on the boundary", {.pairing = false, .kernels = false});
         // Wrong matrix sizes and spaces of other cells.
         EXPECT_THROW((void)fiber_map(V, H, {1}), TypeError);
         EXPECT_THROW((void)fiber_map(M->space(1, Orientation::Straight), H, {1}), TypeError);

@@ -1,12 +1,16 @@
 // DensityWeightedVelocity as a node of an expression graph, X = F / rho_bar of (F, rho): its values are those of
 // apply(), and its first and second derivatives in both arguments are exact (Taylor, adjoint and
 // second-derivative checks), for the face densities of order 2 and 4, on periodic and bounded grids of every axis
-// layout (the irregular ones take the positional weights), with and without exterior values.
+// layout (the irregular ones take the positional weights), with and without exterior values. Densities whose face
+// averages the windows reproduce give X in closed form, inside the domain and beyond its boundary.
 #include <cmath>
 #include <string>
 #include <vector>
 
 #include "common.hpp"
+#include "declib/stag/detail/layout.hpp"
+#include "ir/evaluate.hpp"
+#include "ir/lower.hpp"
 #include "operator_contract.hpp"
 
 using namespace declib;
@@ -61,8 +65,8 @@ TEST(DensityVelocityNode, ValuesAndExactDerivatives)
                                                            PETSC_COMM_WORLD, 3, layout);
                         const auto FS = M->space(n - 1, Orientation::Twisted);
                         const auto RS = M->space(n, Orientation::Twisted);
-                        // Exterior values and the fourth order on open grids need a density on whole cells.
-                        if (!periodic && RS->cells().complex != Complex::Primal && (ext || order == 4)) continue;
+                        // The fourth order on open grids needs a density on whole cells.
+                        if (!periodic && RS->cells().complex != Complex::Primal && order == 4) continue;
                         const std::string what = std::to_string(n) + "D " + test::mapping_name(mapping) + " " +
                                                  (periodic ? "periodic" : "bounded " + test::layout_label(layout)) +
                                                  " order " + std::to_string(order) +
@@ -119,6 +123,80 @@ TEST(DensityVelocityNode, ValuesAndExactDerivatives)
                         test::detail::expect_quadratic(c.remainders, 1e-10, "second derivative");
                         EXPECT_LT(c.symmetry, 1e-11) << "second-derivative symmetry";
                     }
+}
+
+TEST(DensityVelocityNode, ExactForPolynomialDensities)
+{
+    // A density that is a polynomial along one axis a, of the degree that the face averages are exact for, and
+    // a flux of unit density along a: X = 1 / rho on the faces normal to a, zero on the others, inside
+    // the domain and in the first layer beyond the boundary; and the compiled statements give what the host
+    // evaluator does.
+    for (int n = 1; n <= 3; ++n)
+        for (int order : {2, 4})
+            for (int a = 0; a < n; ++a) {
+                const auto poly = [&](Real x) {
+                    return order == 2 ? 1 + 0.5 * x : 1 + 0.5 * x - 0.3 * x * x + 0.2 * x * x * x;
+                };
+                const auto rho_fn = [&](std::span<const Real> x, std::span<Scalar> o) {
+                    o[0] = poly(x[static_cast<std::size_t>(a)]);
+                };
+                const auto along = [&](bool divided) {
+                    return test::vector_of([&, divided](std::span<const Real> x, Real* v) {
+                        for (int c = 0; c < n; ++c)
+                            v[c] = c != a ? 0 : divided ? 1 / poly(x[static_cast<std::size_t>(a)]) : 1;
+                    }, n);
+                };
+                const int N = n == 1 ? 12 : n == 3 ? 6 : 8;
+                const auto M = test::make_manifold(n, N, false, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 3);
+                const auto FS = M->space(n - 1, Orientation::Twisted);
+                const auto RS = M->space(n, Orientation::Twisted);
+                Form rho = RS->from_function(rho_fn, {4});
+                rho.set_exterior_values(rho_fn, {4});
+                Form F = FS->from_function(along(false), FieldKind::NMinusOneForm, {4});
+                F.set_exterior_values(along(false), FieldKind::NMinusOneForm, {4});
+                Form want = FS->from_function(along(true), FieldKind::NMinusOneForm, {4});
+                want.set_exterior_values(along(true), FieldKind::NMinusOneForm, {4});
+                const auto w = DensityWeightedVelocity::create(FS, RS, order);
+                const Form X = (*w)(F, rho);
+                SCOPED_TRACE(std::to_string(n) + "D order " + std::to_string(order) + " axis " + std::to_string(a));
+                EXPECT_LT(test::diff_max(X, want), 1e-13);
+                ASSERT_TRUE(X.has_exterior_values());
+
+                const Expr Fe = Expr::argument(FS, "F"), re = Expr::argument(RS, "rho");
+                const auto G = ComposedOperator::create({(*w)(Fe, re)}, {Fe, re}, "F / rho_bar");
+                Form Y = FS->zeros();
+                ir::evaluate(ir::lower(*G), {&F, &rho}, {&Y});
+                EXPECT_LT(test::diff_max(Y, X), 1e-14);
+                ASSERT_TRUE(Y.has_exterior_values());
+
+                const auto l = stag::detail::local_layout(FS->dm());
+                const int slot = stag::detail::slots_of(FS->dm(), n)
+                                     .s[stag::detail::stratum_index(((1u << n) - 1) & ~(1u << a), n)][0];
+                const PetscScalar *got, *ref, *host;
+                VecGetArrayRead(X.exterior_vec(), &got);
+                VecGetArrayRead(want.exterior_vec(), &ref);
+                VecGetArrayRead(Y.exterior_vec(), &host);
+                Real err = 0, diff = 0, size = 0;
+                for (int k = l.g0[2]; k < l.g0[2] + l.gn[2]; ++k)
+                    for (int j = l.g0[1]; j < l.g0[1] + l.gn[1]; ++j)
+                        for (int i = l.g0[0]; i < l.g0[0] + l.gn[0]; ++i) {
+                            const int at[3] = {i, j, k};
+                            bool outside = at[a] < 0 || at[a] > N;
+                            for (int c = 0; c < n; ++c) outside = outside || (c != a && (at[c] < 0 || at[c] >= N));
+                            if (!outside || at[a] < -1 || at[a] > N + 1) continue;
+                            const int q = l.index(i, j, k, slot);
+                            err = std::max(err, std::abs(got[q] - ref[q]));
+                            diff = std::max(diff, std::abs(got[q] - host[q]));
+                            size = std::max(size, std::abs(got[q]));
+                        }
+                VecRestoreArrayRead(X.exterior_vec(), &got);
+                VecRestoreArrayRead(want.exterior_vec(), &ref);
+                VecRestoreArrayRead(Y.exterior_vec(), &host);
+                EXPECT_LT(err, 1e-13) << "exterior values";
+                EXPECT_LT(diff, 1e-14) << "exterior values of the host evaluator";
+                MPI_Allreduce(MPI_IN_PLACE, &size, 1, MPIU_REAL, MPI_MAX, PETSC_COMM_WORLD);
+                EXPECT_GT(size, 0);
+            }
 }
 
 TEST(DensityVelocityNode, Validation)

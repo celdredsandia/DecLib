@@ -22,11 +22,11 @@ if(NOT DECLIB_TEST_KERNELS MATCHES "^(pernode|compiled)$")
   message(FATAL_ERROR "DECLIB_TEST_KERNELS must be pernode or compiled, not '${DECLIB_TEST_KERNELS}'")
 endif()
 
-set(DECLIB_TEST_KERNEL_OPTIMIZATION "-O1" CACHE STRING
-    "Optimization of the kernels the tests compile at run time, in place of the library's -O3 (which compiles three times longer)")
+set(DECLIB_TEST_KERNEL_OPTIMIZATION "-O0" CACHE STRING
+    "Optimization of the kernels the tests compile at run time, in place of the library's -O3 (which compiles up to ten times longer)")
 
-set(DECLIB_TEST_KERNEL_SOURCE "12000000" CACHE STRING
-    "Longest kernel source, in bytes, that the tests compile (0: any); longer ones are evaluated without a kernel")
+set(DECLIB_TEST_KERNEL_SOURCE "16000000" CACHE STRING
+    "Longest kernel source, in bytes, that the tests compile (0: any); the host evaluator runs the statements of longer ones")
 
 if(DECLIB_BUILD_LIBRARY)
   set(CMAKE_CXX_STANDARD 20)
@@ -122,6 +122,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/bilinear_operator.cpp
     src/operators/boundary.cpp
     src/operators/boundary_exterior_derivative.cpp
+    src/operators/density_velocity.cpp
     src/operators/derived.cpp
     src/operators/skew.cpp
     src/operators/essential.cpp
@@ -134,6 +135,9 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/pairing.cpp
     src/operators/proxy.cpp
     src/operators/own_statements.cpp
+    src/operators/exterior_channel.cpp
+    src/operators/extrusion_statements.cpp
+    src/operators/statement_node.cpp
     src/operators/stencil.cpp
     src/operators/flux_limiter.cpp
     src/operators/ratio_limiter.cpp

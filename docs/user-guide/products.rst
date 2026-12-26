@@ -581,10 +581,10 @@ evaluation) or ``QWallRule::Plain`` (no rule). All three keep antisymmetry
 and :math:`Q(1) = W`. With ``twisted_on_primal`` and on periodic grids the
 rule plays no part.
 
-``TriskQ::fix_left`` (:math:`\tilde F \mapsto Q(\tilde q)\tilde F`) is an
-assembled matrix, rebuilt when :math:`\tilde q` or the velocity change;
+``TriskQ::fix_left`` (:math:`\tilde F \mapsto Q(\tilde q)\tilde F`),
 ``fix_right`` (Centered and APVM) and ``linearization`` are matrix-free
-with matrix-free transposes. The velocity that APVM and WENO read is held
+with matrix-free transposes, run generated kernels and are assembled on
+request; they follow :math:`\tilde q`, :math:`\tilde F` and the velocity. The velocity that APVM and WENO read is held
 by reference; its derivative is not part of the bilinear structure, so
 composed operators leave it out of their Jacobians (``velocity_derivative``
 gives it for APVM; for WENO it is zero away from :math:`v_e = 0`).
@@ -1050,7 +1050,11 @@ reconstruction is the only free choice, made with
        5.87 in 2D (16 → 32). Within one or two cells of a wall the order
        drops to 4, then to the average of two cells, so with walls the
        max-norm rate is that of order 2 (2.4 on every bounded layout).
-       Pencil stencils only; ``stencil_width`` ``order / 2``.
+       Pencil stencils only; ``stencil_width`` ``order / 2``. Next to cells
+       of another width (at the walls of the dual-uniform and shifted
+       layouts) the order 2 formula takes a third cell. Where a rank holds
+       so few cells at a wall that this cell lies beyond one ghost layer,
+       the constructor throws: use a ``stencil_width`` of 2 or fewer ranks.
    * - ``Upwind``
      - The upwind cell, the basic scheme of the paper. First order. Linear
        in the form for a fixed velocity (the upwind side follows the sign of
@@ -1949,6 +1953,15 @@ fourth- and sixth-order velocity terms), on pencil stencils without a face
 bound, reference state or mixing ratio, and is then the exact derivative
 (``exact_jacobian_left``, see :doc:`differentiation`). It is matrix-free,
 with a matrix-free transpose, and assembled on request.
+
+Applied to :math:`X` this derivative is not :math:`i_X \alpha`: the
+derivative of the switch adds a term where :math:`|u|` is below
+:math:`\delta`. ``held_jacobian_left(X, alpha)`` leaves it out and is the
+map :math:`w \mapsto E(X, \alpha; w, \alpha)` with the face values of
+``apply()``, and ``LieDerivative::vector_field_jacobian(alpha,
+SwitchDerivative::Held)`` (``hold_switch=True`` in Python) uses it.
+Lie–Poisson brackets need this one: their transport then keeps the bounds
+of a mixing ratio, and ``frozen_apply()`` is differentiable in the state.
 
 .. code-block:: cpp
 
@@ -3542,59 +3555,40 @@ the weights:
 
    \frac{\partial F}{\partial v_m} = \lambda_m + \sum_j v_j\, \frac{\partial \lambda_j}{\partial v_m}.
 
-The reconstruction kernels are templated on the number type and run once
-more on forward-mode dual numbers with one derivative per pencil slot, so the
-derivative is that of the code that computes :math:`F`, to round-off. It
-enters the same frozen-coefficient machinery as the Picard weights, so the
-derivative is matrix-free in both directions (its ``apply_transpose`` is a
-transposed kernel) and assembles in the same sparsity pattern.
-
-On block stencils (``Block``, ``Directional``, ``Sector``) a face density
-reads up to hundreds of cells, so the dual numbers carry instead the few
-inputs the nonlinear weights depend on: the smoothness indicators of the
-candidates (quadratic forms :math:`c^T H c` of the least-squares
-coefficients :math:`c = M v`), the corner slopes of Zhu and Shu's
-:math:`\beta_1`, and with physical indicators the density of the upwind
-cell in the epsilon floor. The derivative of the weights in those inputs is
-chained to the cells through their gradients
-(:math:`M^T (H + H^T) c` for an indicator), and
-:math:`\sum_l q_l\, \nabla W_l` is added to the frozen weights, for the
-face density and for its derivatives in the product terms. The limited
-blocks differentiate :math:`\phi` of the vertex that sets it (the bound
-minus :math:`v_C` over the increment), the derivative of the active branch.
+The reconstruction is a statement of the stencil representation, and its
+derivative is generated from that statement (see
+:doc:`../developer/stencil-representation`), so it is that of the code that
+computes :math:`F`, to round-off, on every stencil: through the smoothness
+indicators of the block candidates, the slope limiters and the
+Barth-Jespersen factor :math:`\phi` of the vertex that sets it too. It is
+matrix-free in both directions (its ``apply_transpose`` runs the adjoint
+statements), and its matrix is generated as well.
 
 It is the exact Jacobian when the rule is differentiable in the form
 (:cpp:func:`declib::InteriorScheme::is_differentiable_in_form`):
 
 - centered and upwind (linear);
-- on pencils without a face bound: every WENO weight rule (Jiang–Shu,
-  Z, Z+, central-upwind) and the adaptive-order rules with the fixed
-  epsilon, and TENO with ``TenoCutoff::Smooth`` and a fixed cutoff, without
-  the MP clip (the fixed epsilon is the default of the Z weights, WENO-CU6,
-  TENO and the adaptive-order family, so the family default WENO5-Z is
-  differentiable);
-- on block, directional and sector stencils without a face bound: WENO3 and
-  WENO5 with Jiang–Shu or Z weights and TENO5 with ``TenoCutoff::Smooth``,
-  all with the fixed epsilon (the default on directional and sector
-  candidates, not on ``Block``).
+- without a face bound: every WENO weight rule (Jiang–Shu, Z, Z+,
+  central-upwind), the adaptive-order rules, and TENO with
+  ``TenoCutoff::Smooth`` and a fixed cutoff, without the MP clip and
+  THINC-BVD. The epsilon may be fixed (the default of the Z weights,
+  WENO-CU6, TENO and the adaptive-order family) or scaled by the domain mean
+  (the presets ``WENO3`` and ``WENO5`` and the rules of order 3): the
+  derivative carries the chain rule through that mean, a dense term of
+  rank one per axis and component, applied matrix-free (see
+  :ref:`differentiation`).
 
-The domain-mean epsilon of the presets and of the rules of order 3 is
-differentiable on :math:`n`-forms through its chain rule (a dense term of
-rank one per axis and component, applied matrix-free; see
-:ref:`differentiation`), so ``WENO3`` and ``WENO5`` have the exact
-Jacobian there; on forms of lower degree it is held fixed (Picard). The
-other rules get the derivative of their active branch and keep the
+The other
+rules get the derivative of their active branch and keep the
 Picard Jacobian: the sharp or adaptive TENO cutoffs, the TVD
 limiters, MP5, PPM, the MP clip, THINC-BVD and the block limiter (branch
-selections), and the face bound on pencils (the positivity limiter and the
-clip of the product correction, also with an offset reference that the
-limiter reads; see :doc:`differentiation`), the face bound on blocks and the
-mixing ratios with a stored carrier or the volume form (without a reference
-state); a bounded ratio reference throws ``TypeError`` in
-``derivative_in_form``. The epsilon is a constant, and the absolute
+selections), face bounds and mixing ratios, with a reference state too (see
+:doc:`differentiation`). The absolute
 values in the Z rules' :math:`\tau` (and in the global indicator of every
 block rule, including :math:`\beta_1`) have kinks where two indicators
-cross, where the derivative is that of one side.
+cross, where the derivative is that of one side. Block, directional and
+sector stencils on grids with walls run a hand-written kernel, whose
+derivative holds a domain-mean epsilon fixed.
 
 :cpp:func:`declib::InteriorProduct::has_exact_jacobian_right` is true for
 differentiable schemes without a mixing ratio (an unbounded ratio reference
@@ -3611,7 +3605,8 @@ or two passes, centered or supplied faces, mapped grids) and at
 an unbounded :cpp:struct:`declib::MixingRatio` (the carrier held fixed);
 the reference's own part does not depend on :math:`\alpha`. A limiter that
 reads the reference (``FaceBound`` with an offset reference, finite bounds
-of a ratio reference) keeps the Picard Jacobian, for the upwind rule too.
+of a ratio reference) has the derivative of its active branch, for the upwind
+rule too.
 The tests compare the derivative with Richardson-extrapolated central
 differences in 1D to 3D on pencils and blocks (:math:`10^{-7}`; the frozen
 weights miss by :math:`10^{-3}` to 1), check :math:`J(\alpha)\alpha =
@@ -4110,7 +4105,8 @@ derivative does no work on :math:`u`, as in the continuum, where
 above. For the centered reconstruction :math:`K_m` does not depend on
 :math:`u`, and :math:`(u, w) \mapsto \langle L_u m, w \rangle` is
 antisymmetric. The term is linear in :math:`m` for the centered and upwind
-reconstructions; the Jacobian freezes the WENO weights. It converges at
+reconstructions; for the others the Jacobian differentiates the WENO weights
+too, and ``approximate_jacobian()`` freezes them. It converges at
 second order for centered and WENO (first for upwind) and needs no uniform
 grid.
 
@@ -4657,8 +4653,8 @@ written with them stays skew. The node is linear in :math:`w` with
 derivative :math:`T`; its coefficients have no derivative, so exact
 Jacobians name the node and approximate ones freeze them (a Picard
 linearization). The linearizations of an interior product
-(``linearization()``, ``approximate_jacobian_left()`` with the sign switch,
-and their pairing adjoints), ``LieDerivative::vector_field_jacobian()``, and
+(``linearization()``, ``approximate_jacobian_left()`` with the sign switch and
+the derivative of a limiter's clips, and their pairing adjoints), ``LieDerivative::vector_field_jacobian()``, and
 compositions, sums, scalings, transposes and pairing adjoints of them with
 operators that read no forms (such as :math:`d P K`) are the exception:
 ``frozen_apply`` lowers them to nodes of the coefficient expressions (the
@@ -4935,11 +4931,12 @@ else ``~/.cache/declib/kernels``), so a later run, and every operator with
 the same program, loads them; on several ranks rank 0 compiles and the
 others load its file (each rank compiles its own when they share no file
 system). If a kernel cannot be compiled or loaded, every rank falls back to
-node-by-node evaluation and prints why once. ``-declib_kernels_max_source
-<bytes>`` does the same for kernels whose source is longer: the derivatives of
-limited reconstructions in 3D have tens of megabytes, which take minutes and
-gigabytes of memory to compile and pay off only after many evaluations or on
-large grids.
+node-by-node evaluation and prints why once. It does the same for kernels
+whose source is longer than ``-declib_kernels_max_source <bytes>`` (default:
+100 MB; 0: no limit). The second derivatives of limited reconstructions in 3D
+have up to 60 MB, which take minutes to compile and pay off only after many
+evaluations or on large grids; those of the bounds over blocks have hundreds
+of megabytes and are not compiled.
 
 Compiling takes seconds the first time a graph runs on a machine: 0.9 to
 5 s for the graphs of ``benchmarks/derivative_benchmark -part startup``

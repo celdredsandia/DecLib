@@ -41,23 +41,19 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 
 | Category | Now | Next | Later | New | Fix |
 |---|---|---|---|---|---|
-| [1. Code generation](#1-code-generation) | 2 | 1 | 3 | 4 | 2 |
-| [2. Performance](#2-performance) |  | 4 | 12 |  | 16 |
+| [1. Code generation](#1-code-generation) |  | 3 | 5 | 4 | 4 |
+| [2. Performance](#2-performance) |  | 4 | 13 |  | 17 |
 | [3. Hodge stars](#3-hodge-stars) |  | 7 | 16 | 10 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
 | [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 8 | 18 | 12 | 15 |
-| [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) | 1 | 6 | 8 | 4 | 11 |
-| [7. Differentiability](#7-differentiability) |  | 6 | 4 | 2 | 8 |
+| [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) |  | 7 | 8 | 4 | 11 |
+| [7. Differentiability](#7-differentiability) |  | 5 | 5 | 2 | 8 |
 | [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
 | [9. Operators, solvers and graphs](#9-operators-solvers-and-graphs) |  | 1 | 9 | 5 | 5 |
 | [10. Output](#10-output-checkpoints-and-plots) |  | 2 |  |  | 2 |
 
 The items marked Now, across the whole file:
 
-- **New**: finish the stencil DSL plan (step 8, its last):
-  [1](#1-code-generation).
-- **Fix**: the operators still evaluated node by node, for the step 8
-  audit: [1](#1-code-generation).
 - **New**: local bounds-preserving limiting, the steps after the first:
   [5](#5-transport-interior-product-lie-derivative-reconstructions).
 
@@ -66,75 +62,15 @@ The items marked Now, across the whole file:
 ## 1. Code generation
 
 The stencil representation and kernel compiler (`src/ir/`,
-`docs/developer/stencil-representation.rst`) run steps 1 to 7 of
-`plans/TODO-stencil-dsl.md`, which records what each step built and
-measured. Its end state (Chris, 2026-12-17): every operator of DecLib++ and
-GEMINA-DEC is written through this machinery, with no hand-written operator
-kernels, and so is fully differentiable; the derivative gaps in
-[7](#7-differentiability) and in the transport and TRiSK sections close by
-lowering those operators (the plan's section F.1).
-
-### Now
-
-- **New: finish the plan.** Step 8, the audit (Chris, 2026-12-22): every
-  existing operator runs its own lowered statements for `apply()`, its
-  transposes, derivatives and assembly (compiled, the host evaluator as
-  the fallback), by family, each measured before its kernels go. d, the
-  diagonal and high-order stars and the cup products do; next are the
-  TRiSK operators, then the transport operators, then
-  the mass-matrix and collocation stars and the pointwise maps. The
-  hand-written kernels are deleted where the lowering covers them; a
-  lint fails on operator kernels outside `src/ir/` and an allowlist with
-  reasons. The user stencil language (`StencilOperator`) reads natural
-  boundary data, exterior values, tables and sums over the grid; it cannot
-  write data parts yet (the internal statements can). Done when:
-  the steps are merged and the plan is marked finished (it is kept).
-- **Fix: operators still evaluated node by node.** Step 8 lowers these or
-  lists each with its reason:
-  - walls and boundary data: the derivatives of cup products that read or
-    write natural data (dual forms at walls); `with_boundary_values` whose
-    data are an argument or a parameter, and `boundary_values` (forms of
-    the boundary space, which the representation has no fields for); the
-    transposes of natural data whose corners are derived where two walls
-    meet (`natural_data_transpose()`); the SAT forcing of
-    `SkewLieDerivative`; the boundary stars (`BoundaryHodgeStar`); the
-    TRiSK closures (`TriskWallClosure`, `TriskOpenBoundary` nodes: one site
-    per wall, a few reads each);
-  - transport at walls: forms hosted on the dual complex (cut cells),
-    block stencils, the frozen extrusion node, mixing ratios with a stored
-    carrier, reference states, scaled or held densities, the Lie
-    derivatives, mapped (but the volume form and the geometric carrier) and
-    irregular axes, and the derivatives of MP5 and PPM (their WENO5
-    fallback holds the domain-mean epsilon fixed); the WENO-Z5 adjoint in
-    the density at walls with three ghost layers;
-  - transport elsewhere: mapped geometries, except a flux velocity on
-    periodic grids and physical densities moved by a flux
-    (`MixingRatio::volume()`, `geometric_carrier`);
-    adaptive TENO cutoffs; in the frozen extrusion
-    node, the transposes of weighted blocks, the adjoints of a mixing
-    ratio in its nonlinear inputs and the derivatives of the limiters'
-    transposes; the generated assembly of a node with a domain-mean
-    epsilon; a density-weighted velocity and the reference of a k-form,
-    k < n (forms `apply()` refreshes); the transposes in the skew form and
-    the adjoint fiber term where the grid has fewer ghost layers than twice
-    the extrusion's reach; the derivatives in the vector field of the
-    reference-state nodes, which are approximate (node derivatives to add,
-    the statements already have piecewise derivatives);
-  - TRiSK: the Hollingsworth and Custom kinetic energies, the mass flux
-    with a non-diagonal star, W's and Q's slot columns on open faces, the
-    density-weighted velocity with walls or of order 4, the `LoopMean`
-    wall rule, and the Jacobians of the adjoint graphs of `TriskQ` and
-    `MassFluxRatio`;
-  - stars: frozen-argument wedges as linear nodes (`fix_left`,
-    `fix_right`); the `Sbp` star and the material star on mapped
-    geometries; the stars' own `apply()`, which still runs their matrices:
-    the collocation kernel chains do not fuse with their neighbours and in
-    3D with walls run 1.2 to 2.6 times slower than the matrices on the host
-    (the default there, `-declib_chains`), so their wall rows must get
-    faster first;
-  - reductions: the derivatives of a maximum or minimum in the form it
-    reads, of a node whose scaled form its scalar also reads, and the
-    composed functionals' own values (scalars, not forms).
+`docs/developer/stencil-representation.rst`) are finished
+(`plans/TODO-stencil-dsl.md`, which records what each step built, measured
+and left): operators are written as statements, from which their action,
+transposes, derivatives and matrices are generated, alone and fused in
+graphs. Three tests keep it so (label `lint`, and the contract checks of
+`tests/operator_contract.hpp`): no hand-written loops outside
+`cmake/host-loop-allowlist.txt`, a contract test for every public operator,
+and a generated kernel behind every operator but the solves and the forms
+on the boundary. The items below are what the audit found left.
 
 ### Next
 
@@ -142,8 +78,51 @@ lowering those operators (the plan's section F.1).
   (`PointFunction`) run on the host only, which keeps GEMINA-DEC's cell and
   face kernels off GPUs.
 
+- **Fix: operators that do not fuse in compiled graphs.** They run
+  generated kernels of their own, one after the other
+  (`ComposedOperator::explain()` names them and why); each costs a pass
+  over the grid and a ghost exchange:
+  - transposes of operators that write natural boundary data: the cup
+    products, `TriskQ` and its derivatives at walls, and
+    `natural_data_transpose()` where two walls meet;
+  - derivatives that read beyond the ghost layers: the kinetic energies and
+    `MassFlux` with the Hollingsworth average, the derivatives of
+    `TriskQ` and `MassFluxRatio` with WENO weights at walls, and the
+    transposes in the skew form and the adjoint fiber term where the grid
+    has fewer ghost layers than twice the extrusion's reach;
+  - `MassFlux` and the kinetic energies with a star that is solved
+    (inverse Galerkin), the tangent of a mass-flux ratio with frozen
+    weights, and derivatives that hold a sum over the grid;
+  - the collocation stars in 3D with walls on the host, where the chain of
+    kernels runs 1.2 to 2.6 times slower than the matrices (the default
+    there, `-declib_chains`): their wall rows must get faster first;
+  - `LieDerivative` as a node, on grids with walls, with a reference state
+    or with the velocity of a density: its own graph runs compiled, but is
+    not inlined in the graph around it;
+  - `VelocityGradient` on curved 3D grids with walls, a matrix with rows of
+    hundreds of weights: a kernel of that length takes minutes to compile;
+  - the derivatives of a maximum or minimum in the form it reads, of a node
+    whose scaled form its scalar also reads, and the values of composed
+    functionals (scalars, not forms).
+- **Fix: forms on the boundary in the representation.** Boundary spaces
+  have no fields there, so traces, d and the stars on the boundary, the
+  boundary mean, `with_boundary_values` with an argument as data and the
+  sites of `TriskWallClosure` and `TriskOpenBoundary` run node by node.
+  Done when `explain()` of GEMINA-DEC's curl form with walls shows no
+  node-by-node step but the solves.
+
 ### Later
 
+- **Fix: the operator kernels still written by hand**
+  (`cmake/host-loop-allowlist.txt`, category `kernel`): block, directional
+  and sector stencils next to walls and cut cells (a statement per class of
+  a face times every cell of its block is too large to generate; tables of
+  weights per class would do), the closures of dual-hosted forms at walls,
+  the opt-in matrix-free Galerkin mass matrix, and the penalties, inflow
+  data and boundary sites of `SkewLieDerivative` and the TRiSK closures.
+- **New: data parts in the user stencil language.** `StencilOperator` reads
+  natural boundary data, exterior values, tables and sums over the grid; it
+  cannot write natural data yet (the internal statements can).
 - **New: MLIR and XLA.** The xDSL `stencil` dialect as an exchange format
   or backend, LAPIS as an emitter of Kokkos source, a JAX export as an
   independent oracle for derivatives. Left out of the plan by Chris; its
@@ -225,6 +204,17 @@ lowering those operators (the plan's section F.1).
   3 300 nonzeros per row for 1-forms).
 - **Fix: matrix-free transpose of the sparse high-order star.** It uses the
   assembled matrix (`LinearOperator`'s default).
+- **Fix: derivatives of the TRiSK operators at walls.** Applied one at a
+  time they take 1.5 times, and transposed 4.4 times, as long as the stored
+  matrices they replaced (medians in 2D; on 128 x 128 cells the transpose of
+  `TriskQ` in the flux takes 1.8 ms instead of 0.2). `assemble()` is cheap
+  now, so a linear operator could keep its matrix after a few applications at
+  a fixed state.
+- **Fix: transposed WENO derivatives near walls.** In 3D with cut cells
+  the kernel takes 73 s to compile the first time, and 450 ms on 32^3
+  cells (23 ms on the periodic grid): every point near a wall evaluates the
+  reverse sweeps of all wall classes at once. Loops per wall class would fix
+  both.
 - **Fix: assembling fixed-weight bilinear transposes.**
   `transpose_left(B)->fix_right(w)` assembles by coloring (several dozen
   applications for a wedge); wedges could assemble it from their stencils.
@@ -234,9 +224,6 @@ lowering those operators (the plan's section F.1).
 - **Fix: less metric memory on orthogonal maps.** The interior product
   tables hold `n²` entries of `J⁻¹` per point; storing `h_a` and `R` (only
   `h_a` on separable maps) needs a kernel layout per geometry kind.
-- **Fix: a faster mixing-ratio derivative kernel.** One dual number of 30
-  entries over every target's densities; a two-stage chain through each
-  target's face ratio and carrier value would be cheaper.
 - **Fix: one kernel pass for ratio references.** Their composition costs
   2.0 times the plain apply; a fused path needs the carrier's face value in
   the kernel without the mixing ratio's local ratio clip.
@@ -635,36 +622,22 @@ the three cup products (straight, `AdjointCup`, `WhitneyCup`) exist
 `plans/TODO-differentiable-operators.md` (finished) records what is
 differentiable. Solvers are not differentiated and a solve is not a graph
 node: a model with a nested solve introduces an auxiliary variable and is
-written as a larger coupled system (the plan's section I). Many of the
-items below close as the stencil DSL lowers the operators
-([1](#1-code-generation)).
+written as a larger coupled system (the plan's section I).
 
 ### Next
 
-- **Fix: transport schemes that refuse an exact derivative in the form.**
-  Bounded ratio references; face bounds with an offset reference on blocks;
-  second derivatives with an offset reference; the mixing ratio's
-  derivatives with velocity order 6 and no face bound; the derivative in
-  the side of a smooth upwind switch on block stencils. Still Picard: the
-  adjoint fiber term of `LieDerivative` with a nonlinear scheme. The
-  limiter derivative (and that of a smooth switch with a limiter) is left
-  out of the Jacobians. The WENO weights in the advected density are not
-  differentiated exactly.
-- **Fix: data parts kept out of transport derivatives.** Exterior values on
-  block stencils, with mixing ratios, reference states and face bounds
-  above degree 1 (these refuse an exact derivative in data that depend on a
-  leaf); in the adjoint interior product; in the second derivatives of the interior product in pairs with
-  the vector field; and in the lowering of linearizations to the frozen
-  extrusion node.
-- **Fix: the derivative of a domain-mean epsilon** where its chain rule
-  does not run: forms of degree below `n`, block stencils, the MP clip,
-  THINC-BVD, mixing ratios, reference states and the WENO5 fallback of MP5
-  and PPM.
+- **Fix: the derivatives that block stencils refuse next to walls**, where
+  the hand-written kernel runs them: in the side of a smooth upwind switch,
+  through an epsilon scaled by the domain mean, in the exterior values, of
+  reference states in the vector field, and of a bounded ratio reference or
+  a face bound with an offset reference.
+- **Fix: data parts kept out of transport derivatives.** In the cut-cell
+  interior derivative of k < n forms and the adjoint interior product, and
+  in the lowering of linearizations to the frozen extrusion node.
 - **Fix: `frozen_apply` coverage and its records.** Operators it does not
   lower to a differentiable node (anything but interior-product
   linearizations, `vector_field_jacobian()`, and compositions of them with
-  operators that read no forms; and those with a reference state, a face
-  bound or mixing ratio on blocks, or exterior values in their
+  operators that read no forms; and those with a reference state or exterior values in their
   coefficients) keep coefficients without a derivative. Its copy records
   live in a process-wide map keyed by the held form's address and are
   never removed (a leak in long runs).
@@ -690,6 +663,12 @@ items below close as the stencil DSL lowers the operators
   memory, so `LinearSolver::solve_transpose` builds and factors the
   assembled transpose for Kokkos and nest types (twice the setup of an
   adjoint step). Use `KSPSolveTranspose` again once PETSc fixes it.
+- **Fix: second derivatives of extrusions in the velocity with exterior
+  values.** The derivative of an extrusion in the velocity is not
+  differentiated again where the form has exterior values (inflow), so the
+  Hessian of a density advected with its own density-weighted velocity
+  across an open boundary is approximate (GEMINA-DEC's
+  `advected-density-2d`).
 - **Fix: Newton with TENO's sharp cutoff.** Its residual jumps where a
   stencil switches, so Picard, JFNK and `JacobianMode::Piecewise` all stall
   at the size of the jumps in an implicit step; the smooth cutoff is

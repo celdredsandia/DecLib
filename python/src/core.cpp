@@ -2618,7 +2618,11 @@ PYBIND11_MODULE(_core, m)
         .def("approximate_jacobian",
              [](const PyLie& L, const PyForm& a) { return keep(L.p->approximate_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values, L.time_step}); })
         .def("vector_field_jacobian",
-             [](const PyLie& L, const PyForm& a) { return keep(L.p->vector_field_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values, L.time_step}); })
+             [](const PyLie& L, const PyForm& a, bool held) {
+                 return keep(L.p->vector_field_jacobian(*a.p, held ? SwitchDerivative::Held : SwitchDerivative::Included),
+                             {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values, L.time_step});
+             },
+             py::arg("alpha"), py::arg("hold_switch") = false)
         .def("has_exact_jacobian", [](const PyLie& L) { return L.p->has_exact_jacobian(); })
         .def("has_dense_jacobian", [](const PyLie& L) { return L.p->has_dense_jacobian(); })
         .def("has_piecewise_jacobian", [](const PyLie& L) { return L.p->has_piecewise_jacobian(); })

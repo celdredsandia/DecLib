@@ -50,6 +50,7 @@ public:
     Origin origin = Origin::Fallback;
     std::string key;                             // the cache key (hash of the source and the build)
     std::string message;                         // why there are no kernels (Fallback), or where they are
+    bool too_long = false;                       // there are none: longer than -declib_kernels_max_source
     std::string collected;                       // where the source was collected for linking ("" if not)
     double seconds = 0;                          // time spent compiling (rank 0)
     std::vector<Vec> local;                      // ghosted local values of global coefficient fields (by field)
@@ -57,6 +58,8 @@ public:
     // The state of each coefficient with uniform strata (Program::uniforms())
     // when their scalars were last set (-1: none).
     mutable std::vector<PetscObjectState> uniform_state;
+    // The ghosted boxes (first point and size) of the fields that guards compare with, read by a kernel or not.
+    std::map<int, std::pair<std::array<int, 3>, std::array<int, 3>>> guard_boxes;
     std::vector<DeclibTable> tables;             // the program's tables, their values in table_memory
     std::shared_ptr<const void> table_memory;    // the tables' values in the default execution space's memory
 
@@ -67,7 +70,7 @@ public:
     std::array<int, 2> tile{1, 1};        // host row loops: rows and planes per tile (ComposedOptions::row_tile)
     DeclibStep fill_kernel = nullptr;     // the program's fill (null if it has none, or on fallback)
     std::vector<DeclibStep> reduce_kernel; // by step: its reduce kernel (null if none)
-    std::vector<DeclibStep> partials_kernel; // by step: the kernel of its stored temporaries (Step::stored)
+    std::vector<std::vector<DeclibStep>> partials_kernel; // by step: those of its stored temporaries (stored_passes())
     // By step and reduction: an earlier step's reduction of the same terms
     // over the same points ({step, reduction}; {-1, -1} if none), whose
     // value it takes instead of computing it again (the derivative nodes
@@ -135,6 +138,20 @@ private:
                 Scalar* fill_values = nullptr, const long* fill_base = nullptr, Scalar* reduce_result = nullptr,
                 int reduce_which = 0) const;
 };
+
+// How many times this process has started a generated kernel (the tests
+// check with it that operators run generated code, not something else).
+long kernel_launches() noexcept;
+
+// How many times an operator's own statements ran on the host evaluator only
+// because their source is longer than -declib_kernels_max_source allows.
+long launches_left_out() noexcept;
+void count_launch_left_out() noexcept;
+
+// How many generated sources the compiler of this process has refused as
+// wrong code (not a missing compiler). The operators then still work, on the
+// host evaluator, so the test driver fails the test that such a kernel is of.
+long rejected_kernels() noexcept;
 
 // The build used for run-time compilation: the compiler, its flags and the
 // libraries linked after the source (DECLIB_KERNEL_CXX, DECLIB_KERNEL_FLAGS

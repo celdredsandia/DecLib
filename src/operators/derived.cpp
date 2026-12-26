@@ -1,9 +1,11 @@
 #include "declib/operators/derived.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <map>
 #include <memory>
+#include <optional>
 #include <cmath>
 
 #include "declib/core/error.hpp"
@@ -25,9 +27,12 @@
 #include "stag/interior.hpp"
 #include "stag/boundary.hpp"
 #include "stag/stencil.hpp"
+#include "operators/exterior_channel.hpp"
+#include "operators/extrusion_statements.hpp"
 #include "operators/frozen_extrusion.hpp"
 #include "operators/limiter_cells.hpp"
 #include "operators/node_helpers.hpp"
+#include "operators/statement_node.hpp"
 #include "ir/builder.hpp"
 #include "ir/matrix.hpp"
 
@@ -52,64 +57,87 @@ bool has_open_axis(const FormSpace& space)
     return false;
 }
 
+// The fiber term's derivative in the vector field contracts the velocity gradient g = grad w (VelocityGradient's
+// range) with the form alpha cell by cell: y_c = sum_b sign g_(comp(b, c)) alpha_b, with comp = b n + c and sign +1
+// for covectors ((grad w)^T omega), comp = c n + b and sign -1 for vectors (-(grad w) T). A bilinear node:
+// (alpha, g) -> C(alpha) g, or with `transpose` (alpha, y) -> C(alpha)^T y.
+class FiberContraction final : public detail::StatementNode {
+public:
+    FiberContraction(const SpacePtr& form, const SpacePtr& gradient, bool transpose)
+        : StatementNode({{form, true}, {transpose ? form : gradient, true}}, transpose ? gradient : form,
+                        transpose ? "fiber contraction^T" : "fiber contraction"),
+          cotangent_(form->type().bundle.kind() == BundleKind::Cotangent), transpose_(transpose)
+    {
+    }
+    // Cell by cell: y_c = sign sum_b g_comp(b, c) alpha_b, or g_comp(b, c) = sign alpha_b y_c.
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (b.inputs() != 2) return false;
+        ir::Program& p = b.program();
+        const int n = range()->manifold().dimension();
+        const int a = b.input(0), x = b.input(1);
+        const ir::Field& out = b.field(b.output());
+        const ir::Ref sign = p.constant(cotangent_ ? 1 : -1);
+        for (unsigned T = 0; T < 8; ++T) {
+            if (!((out.strata >> T) & 1u)) continue;
+            for (int c = 0; c < n; ++c) {
+                ir::Ref y = -1;
+                for (int bb = 0; bb < n; ++bb) {
+                    const int comp = cotangent_ ? bb * n + c : c * n + bb;
+                    if (transpose_) {
+                        b.assign(T, comp, p.multiply(sign, p.multiply(p.read(a, T, bb), p.read(x, T, c))));
+                        continue;
+                    }
+                    const ir::Ref t = p.multiply(p.read(x, T, comp), p.read(a, T, bb));
+                    y = y < 0 ? t : p.add(y, t);
+                }
+                if (!transpose_) b.assign(T, c, p.multiply(sign, y));
+            }
+        }
+        return true;
+    }
+
+private:
+    bool cotangent_, transpose_;
+};
+
 // The fiber term of L_X on forms valued in the tangent or cotangent bundle,
 // in the global Cartesian frame: y_sigma = -G_sigma x_sigma for vectors and
 // y_sigma = G_sigma^T x_sigma for covectors, with G_sigma = grad X at the
-// center of sigma (G^a_b = d_b X^a). Holds X by reference and reassembles
-// when X changes.
+// center of sigma (G^a_b = d_b X^a). Holds X by reference.
 class FiberTerm final : public LinearOperator {
 public:
     FiberTerm(const Form& X, SpacePtr space)
-        : X_(&X), space_(std::move(space)), grad_(VelocityGradient::create(X.space_ptr(), space_)), G_(grad_->range())
+        : X_(&X), space_(std::move(space)), grad_(VelocityGradient::create(X.space_ptr(), space_))
     {
         cotangent_ = space_->type().bundle.kind() == BundleKind::Cotangent;
+        if (!grad_->stencil()) {
+            G_.emplace(grad_->range()->zeros());
+            C_ = std::make_shared<const FiberContraction>(space_, grad_->range(), false)
+                     ->derivative(0, {nullptr, &*G_});
+        }
     }
     const SpacePtr& domain() const noexcept override { return space_; }
     const SpacePtr& range() const noexcept override { return space_; }
     void apply(const Form& x, Form& y) const override
     {
         check_args(x, y);
-        DECLIB_PETSC(MatMult(cached_matrix(), x.global_vec(), y.global_vec()));
+        if (C_)
+            contraction().apply(x, y);
+        else
+            apply_statements(x, y);
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
         check_args(x, y);
-        DECLIB_PETSC(MatMultTranspose(cached_matrix(), y.global_vec(), x.global_vec()));
+        if (C_)
+            contraction().apply_transpose(y, x);
+        else
+            apply_statements_transpose(y, x);
     }
     Mat assemble(MatType type) const override
     {
-        namespace sd = stag::detail;
-        grad_->apply(*X_, G_);
-        const int n = space_->manifold().dimension();
-        DM vdm = space_->dm(), gdm = G_.space().dm();
-        const auto vl = sd::local_layout(vdm), gl = sd::local_layout(gdm);
-        const auto vs = sd::slots_of(vdm, n), gs = sd::slots_of(gdm, n);
-        const int k = space_->type().degree;
-        const int storage = space_->cells().complex == Complex::Primal ? k : n - k;
-        const PetscScalar* g = nullptr;
-        Vec gloc = G_.local_vec();
-        DECLIB_PETSC(VecGetArrayRead(gloc, &g));
-        std::vector<PetscInt> ri, ci;
-        std::vector<PetscScalar> v;
-        for (unsigned T = 0; T < (1u << n); ++T) {
-            if (std::popcount(T) != storage) continue;
-            const int s = sd::stratum_index(T, n);
-            const auto box = sd::owned_cells(vdm, T);
-            for (int kk = box.lo[2]; kk < box.hi[2]; ++kk)
-                for (int jj = box.lo[1]; jj < box.hi[1]; ++jj)
-                    for (int ii = box.lo[0]; ii < box.hi[0]; ++ii)
-                        for (int a = 0; a < n; ++a)
-                            for (int b = 0; b < n; ++b) {
-                                // Vectors: -d_b X^a; covectors: d_a X^b.
-                                const int comp = cotangent_ ? b * n + a : a * n + b;
-                                const Scalar Gab = g[gl.index(ii, jj, kk, gs.s[s][comp])];
-                                ri.push_back(vl.index(ii, jj, kk, vs.s[s][a]));
-                                ci.push_back(vl.index(ii, jj, kk, vs.s[s][b]));
-                                v.push_back(cotangent_ ? Gab : -Gab);
-                            }
-        }
-        DECLIB_PETSC(VecRestoreArrayRead(gloc, &g));
-        return detail::assemble_coo_local(vdm, vdm, ri, ci, v, type);
+        return C_ ? contraction().assemble(type) : assemble_statements(type);
     }
     std::string name() const override { return cotangent_ ? "-(grad X)^T" : "grad X"; }
     // y[s, a] = sum_b (+-) G[s, comp](p) x[s, b](p), with the rows of G = grad X computed from the values of X
@@ -153,11 +181,25 @@ protected:
     PetscObjectState cache_key() const override { return X_->state(); }
 
 private:
+    // C_ with grad X brought up to date.
+    const LinearOperator& contraction() const
+    {
+        if (X_->state() != seen_) {
+            grad_->apply(*X_, *G_);
+            seen_ = X_->state();
+        }
+        return *C_;
+    }
+
     const Form* X_;
     SpacePtr space_;
     std::shared_ptr<const VelocityGradient> grad_;
-    mutable Form G_;
     bool cotangent_ = false;
+    // Where the gradient's rows have no statements (one-sided differences at walls of a curved grid that reach
+    // beyond a narrow ghost layer): grad X as a form, and its contraction with the argument.
+    mutable std::optional<Form> G_;
+    OpPtr C_;
+    mutable PetscObjectState seen_ = -1;
 };
 
 // The fiber term for @p space, or null when L_X acts componentwise.
@@ -452,73 +494,116 @@ bool has_wall_cells(const FormSpace& space)
            has_open_axis(space);
 }
 
-// What d reads on the cells of a primal-hosted form that lie in the
-// boundary, when it derives exterior values: the values of the form itself,
-// or zero (the part linear in the exterior values).
-enum class WallValues { Own, Zero };
-
-// Exterior values of d alpha from those of alpha: d of the de Rham
-// projection is the projection of d omega, cell by cell, wherever the
-// faces of a cell are in the ghost layers. The cells of a primal-hosted
-// form in the boundary are degrees of freedom, so d reads their own values
-// and not the data's: a wall value that differs from the data makes a jump
-// between the wall and the first cells outside, which the flow carries away.
-// From the data alone the wall value would drop out of L_X alpha, and data
-// that disagree with it would never enter.
-void derive_exterior(const Form& alpha, Form& da, WallValues walls = WallValues::Own)
+detail::StencilOp derivative_rows(const FormSpace& space)
 {
-    if (!alpha.has_exterior_values()) {
-        da.clear_exterior_values();
-        return;
-    }
-    const FormSpace& s = alpha.space();
-    const FormType& t = s.type();
-    const auto S = detail::exterior_derivative_stencil(s.manifold().dimension(), s.cells().complex, t.degree,
-                                                       t.bundle.rank());
-    if (!has_wall_cells(s)) {
-        S.apply_ghosted(s.dm(), alpha.exterior_vec(), da.space().dm(), da.exterior_vec_mut());
-        return;
-    }
-    DM dm = s.dm();
-    Vec x;
-    DECLIB_PETSC(DMGetLocalVector(dm, &x));
-    if (walls == WallValues::Own) {
-        DECLIB_PETSC(VecCopy(alpha.local_vec(), x));
-        stag::detail::outside_scale(dm, x, 0);
-    }
-    else DECLIB_PETSC(VecSet(x, 0));
-    stag::detail::outside_axpy(dm, x, 1, alpha.exterior_vec());
-    S.apply_ghosted(dm, x, da.space().dm(), da.exterior_vec_mut());
-    DECLIB_PETSC(DMRestoreLocalVector(dm, &x));
+    const FormType& t = space.type();
+    return detail::exterior_derivative_stencil(space.manifold().dimension(), space.cells().complex, t.degree,
+                                               t.bundle.rank());
 }
 
-// The transpose of derive_exterior() on the exterior cells, with WallValues::Zero for primal-hosted forms with cells
-// in the boundary: alpha's exterior part from those of da.
-void derive_exterior_transpose(const Form& da, Form& alpha)
+ir::Offset offset(const detail::StencilTerm& t) { return {t.off[0], t.off[1], t.off[2]}; }
+
+// f(row, the strata its terms read, fiber component) for the rows of d on @p space.
+template <class F>
+void for_each_row(const FormSpace& space, const F& f)
 {
-    if (!da.has_exterior_values()) {
-        alpha.clear_exterior_values();
-        return;
+    const int n = space.manifold().dimension();
+    const auto S = derivative_rows(space);
+    std::array<unsigned, 8> axes_of{};
+    for (unsigned m = 0; m < (1u << n); ++m)
+        axes_of[static_cast<std::size_t>(stag::detail::stratum_index(m, n))] = m;
+    for (const auto& row : S.rows) {
+        std::vector<unsigned> src;
+        for (const auto& term : row.terms) src.push_back(axes_of[static_cast<std::size_t>(term.src)]);
+        for (int c = 0; c < S.ncomp; ++c) f(row, src, c);
     }
-    const FormSpace& s = alpha.space();
-    const FormType& t = s.type();
-    const auto S = detail::exterior_derivative_stencil(s.manifold().dimension(), s.cells().complex, t.degree,
-                                                       t.bundle.rank());
-    DM ydm = da.space().dm(), xdm = s.dm();
-    Vec yc, xt;
-    DECLIB_PETSC(DMGetLocalVector(ydm, &yc));
-    DECLIB_PETSC(VecSet(yc, 0));
-    stag::detail::outside_canonical(ydm, yc, da.exterior_vec(), true);
-    DECLIB_PETSC(DMGetLocalVector(xdm, &xt));
-    DECLIB_PETSC(VecSet(xt, 0));
-    S.apply_ghosted_transpose(ydm, yc, xdm, xt);
-    Vec e = alpha.exterior_vec_mut();
-    DECLIB_PETSC(VecSet(e, 0));
-    stag::detail::outside_axpy(xdm, e, 1, xt, !has_wall_cells(s));
-    stag::detail::fold_exterior(xdm, e);
-    DECLIB_PETSC(DMRestoreLocalVector(xdm, &xt));
-    DECLIB_PETSC(DMRestoreLocalVector(ydm, &yc));
 }
+
+// The exterior values of d alpha from those of alpha: d of the de Rham
+// projection is the projection of d omega, cell by cell, wherever the faces
+// of a cell are in the ghost layers. A linear map between the exterior
+// values only (its owned part is zero), with its transpose. The cells of a
+// primal-hosted form in the boundary count as zero: they are values of the
+// form itself (WallDerivative).
+class ExteriorOfDerivative final : public LinearOperator {
+public:
+    ExteriorOfDerivative(SpacePtr domain, SpacePtr range)
+        : domain_(std::move(domain)), range_(std::move(range)), out_(range_->zeros()), out_t_(domain_->zeros())
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return domain_; }
+    const SpacePtr& range() const noexcept override { return range_; }
+    void apply(const Form& x, Form& y) const override { apply_statements(x, y); }
+    void apply_transpose(const Form& y, Form& x) const override { apply_statements_transpose(y, x); }
+    bool reads_exterior_values() const noexcept override { return true; }
+    bool writes_exterior_values() const noexcept override { return true; }
+    bool has_data_transpose() const noexcept override { return true; }
+    std::string name() const override { return "exterior values of d"; }
+    // The exterior part of y alone.
+    void write(const Form& x, Form& y, bool transpose) const
+    {
+        if (!x.has_exterior_values()) {
+            y.clear_exterior_values();
+            return;
+        }
+        Form& t = transpose ? out_t_ : out_;
+        if (transpose) apply_transpose(x, t);
+        else apply(x, t);
+        DECLIB_PETSC(VecCopy(t.exterior_vec(), y.exterior_vec_mut()));
+    }
+    // ext y(p) = sum_t coef_t ext x(p + off_t), zero where a cell of the
+    // sum is not in the ghosted box.
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        ir::Program& p = b.program();
+        const int x = b.input(0);
+        for_each_row(*domain_, [&](const detail::StencilRow& row, const std::vector<unsigned>& src, int c) {
+            ir::Ref v = -1;
+            for (std::size_t t = 0; t < row.terms.size(); ++t) {
+                const ir::Ref r = p.multiply(p.constant(row.terms[t].coef),
+                                             beyond(p, p.read_exterior(x, src[t], c, offset(row.terms[t])), x, src[t],
+                                                    offset(row.terms[t])));
+                v = v < 0 ? r : p.add(v, r);
+            }
+            for (std::size_t t = 0; t < row.terms.size(); ++t)
+                v = p.guard(v, x, src[t], offset(row.terms[t]), ir::guard_ghosted);
+            b.assign_exterior(row.dst_axes, c, v);
+        });
+        return true;
+    }
+    // In gather form: x(p) takes coef_t y(p - off_t) from the rows whose
+    // cells are all in the ghosted box.
+    bool lower_transpose(ir::NodeBuilder& b) const override
+    {
+        ir::Program& p = b.program();
+        const int y = b.input(0), x = b.output();
+        std::map<std::pair<unsigned, int>, ir::Ref> sum;
+        for_each_row(*domain_, [&](const detail::StencilRow& row, const std::vector<unsigned>& src, int c) {
+            for (std::size_t t = 0; t < row.terms.size(); ++t) {
+                const ir::Offset o = offset(row.terms[t]), at{-o[0], -o[1], -o[2]};
+                ir::Ref v = p.multiply(p.constant(row.terms[t].coef), p.read_exterior(y, row.dst_axes, c, at));
+                for (std::size_t s = 0; s < row.terms.size(); ++s) {
+                    const ir::Offset q = offset(row.terms[s]);
+                    v = p.guard(v, x, src[s], {at[0] + q[0], at[1] + q[1], at[2] + q[2]}, ir::guard_ghosted);
+                }
+                v = p.guard(v, y, row.dst_axes, at, ir::guard_ghosted);
+                const auto [it, first] = sum.emplace(std::pair{src[t], c}, v);
+                if (!first) it->second = p.add(it->second, v);
+            }
+        });
+        for (const auto& [at, v] : sum) b.assign_exterior(at.first, at.second, beyond(p, v, x, at.first, {0, 0, 0}));
+        return true;
+    }
+
+private:
+    // r where the cell is outside the domain, else 0; r itself for forms without cells in the boundary.
+    ir::Ref beyond(ir::Program& p, ir::Ref r, int field, unsigned stratum, ir::Offset at) const
+    {
+        return has_wall_cells(*domain_) ? p.guard(r, field, stratum, at, ir::guard_outside) : r;
+    }
+    SpacePtr domain_, range_;
+    mutable Form out_, out_t_;
+};
 
 // True if L_X of alpha needs the boundary fluxes of a dual-hosted form: alpha
 // is hosted on the dual complex, has inflow data and the grid has a
@@ -627,43 +712,50 @@ private:
     SpacePtr space_, range_;
 };
 
-// d followed by derive_exterior: d alpha with the exterior values of d alpha
-// derived from those of alpha. Linear, with d's transpose and matrix
-// (exterior values are data, not part of the linear part). On primal-hosted
-// forms the cells in the boundary count as zero in the exterior values: what
-// d alpha reads there from the form itself is WallInflow. @p d may carry
-// more linear terms with d's spaces (DualDerivative's Jacobian).
+// d alpha with the exterior values of d alpha derived from those of alpha.
+// Linear; its matrix is d's (exterior values are data, not part of the
+// linear part). @p d may carry more linear terms with d's spaces
+// (DualDerivative's Jacobian).
 class DerivativeWithExterior final : public LinearOperator {
 public:
-    explicit DerivativeWithExterior(OpPtr d) : d_(std::move(d)) {}
+    explicit DerivativeWithExterior(OpPtr d) : d_(std::move(d))
+    {
+        // A periodic grid has no exterior values.
+        if (has_open_axis(*d_->domain()))
+            exterior_ = std::make_shared<const ExteriorOfDerivative>(d_->domain(), d_->range());
+    }
     const SpacePtr& domain() const noexcept override { return d_->domain(); }
     const SpacePtr& range() const noexcept override { return d_->range(); }
     void apply(const Form& x, Form& y) const override
     {
         d_->apply(x, y);
-        derive_exterior(x, y, WallValues::Zero);
+        if (exterior_) exterior_->write(x, y, false);
     }
-    // The transpose of d, and the exterior part: the transpose of the stencil that derives the exterior values
-    // of the result from those of x, from the exterior cells of y (each once) to those of x.
     void apply_transpose(const Form& y, Form& x) const override
     {
         d_->apply_transpose(y, x);
-        derive_exterior_transpose(y, x);
+        if (exterior_) exterior_->write(y, x, true);
     }
     Mat assemble(MatType type) const override { return d_->assemble(type); }
     Mat assemble_transpose(MatType type) const override { return d_->assemble_transpose(type); }
     bool reads_boundary_data() const noexcept override { return d_->reads_boundary_data(); }
     bool writes_boundary_data() const noexcept override { return d_->writes_boundary_data(); }
-    // A periodic grid has no exterior values.
-    bool reads_exterior_values() const noexcept override { return has_open_axis(*domain()); }
-    bool writes_exterior_values() const noexcept override { return has_open_axis(*domain()); }
+    bool reads_exterior_values() const noexcept override { return exterior_ != nullptr; }
+    bool writes_exterior_values() const noexcept override { return exterior_ != nullptr; }
     bool has_data_transpose() const noexcept override { return d_->has_data_transpose(); }
     std::string name() const override { return d_->name(); }
-    // d's statements: on a periodic grid there are no exterior values to derive.
-    bool lower(ir::NodeBuilder& b) const override { return !has_open_axis(*domain()) && d_->lower(b); }
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        return d_->lower(b) && (!exterior_ || exterior_->lower(b));
+    }
+    bool lower_transpose(ir::NodeBuilder& b) const override
+    {
+        return exterior_ && transpose(d_)->lower(b) && exterior_->lower_transpose(b);
+    }
 
 private:
     OpPtr d_;
+    std::shared_ptr<const ExteriorOfDerivative> exterior_;
 };
 
 // The nodes of L_X for a dual-hosted form on a grid with a non-periodic
@@ -698,6 +790,121 @@ void zero_second_derivative(const NonlinearOperator& op, Form& y)
     }                                                                                                           \
     using NonlinearOperator::apply_second_derivative;                                                           \
     using NonlinearOperator::apply_second_derivative_transpose;
+
+// alpha -> d alpha with its exterior values, for a primal-hosted form with
+// cells in the boundary. Those cells are degrees of freedom, so the exterior
+// values of d alpha beside them read alpha's own values there and the data
+// only beyond the boundary: a wall value that differs from the data makes a
+// jump between the wall and the first cells outside, which the flow carries
+// away. (From the data alone the wall value would drop out of L_X alpha, and
+// data that disagree with it would never enter.) Linear in alpha and its
+// data, but d alpha has exterior values only where alpha has them: a
+// nonlinear node, whose derivative takes that from the point.
+class WallDerivative final : public NonlinearOperator {
+public:
+    explicit WallDerivative(OpPtr d) : d_(std::move(d)) {}
+    const SpacePtr& domain() const noexcept override { return d_->domain(); }
+    const SpacePtr& range() const noexcept override { return d_->range(); }
+    void apply(const Form& alpha, Form& y) const override { run(Part::Value, {&alpha}, y); }
+    OpPtr jacobian(const Form& alpha) const override;
+    DECLIB_ZERO_SECOND_DERIVATIVE(true)
+    bool reads_data() const noexcept override { return true; }
+    bool writes_data() const noexcept override { return true; }
+    bool has_data_derivative() const noexcept override { return true; }
+    std::string name() const override { return d_->name() + " (walls)"; }
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (!d_->lower(b)) return false;
+        ir::Program& p = b.program();
+        const int x = b.input(0);
+        const ir::Ref has = p.exterior_flag(x);
+        b.keep_exterior_with(x);
+        for_each_row(*domain(), [&](const detail::StencilRow& row, const std::vector<unsigned>& src, int c) {
+            ir::Ref v = p.constant(0);
+            for (std::size_t t = 0; t < row.terms.size(); ++t) {
+                const ir::Offset o = offset(row.terms[t]);
+                const ir::Ref own = p.guard(p.read(x, src[t], c, o), x, src[t], o),
+                              data = p.guard(p.read_exterior(x, src[t], c, o), x, src[t], o, ir::guard_outside);
+                v = p.add(v, p.multiply(p.constant(row.terms[t].coef), p.add(own, data)));
+            }
+            for (std::size_t t = 0; t < row.terms.size(); ++t)
+                v = p.guard(v, x, src[t], offset(row.terms[t]), ir::guard_ghosted);
+            // Outside the domain only, so that the transpose reads no more of a covector.
+            v = p.guard(v, b.output(), row.dst_axes, {0, 0, 0}, ir::guard_outside);
+            b.assign_exterior(row.dst_axes, c, p.multiply(has, v));
+        });
+        return true;
+    }
+
+    // d alpha with the exterior values that alpha's data give, the cells in the boundary counted as zero there.
+    OpPtr of_the_data() const { return std::make_shared<const DerivativeWithExterior>(d_); }
+
+private:
+    friend class WallDerivativeAt;
+    using Part = detail::OwnStatements::Part;
+    void run(Part part, const std::vector<const Form*>& x, Form& y) const
+    {
+        own_.run([this] { return detail::own_node(*this); }, part, 0, Linearization::Exact, x, y);
+    }
+    OpPtr d_;
+    mutable detail::OwnStatements own_;
+};
+
+// The derivative of WallDerivative at alpha (by reference). Its matrix is
+// d's; what the boundary cells give through the exterior values enters the
+// products with it (detail::DerivesExterior).
+class WallDerivativeAt final : public LinearOperator, public detail::DerivesExterior {
+public:
+    WallDerivativeAt(std::shared_ptr<const WallDerivative> D, const Form& alpha) : D_(std::move(D)), alpha_(&alpha) {}
+    const SpacePtr& domain() const noexcept override { return D_->domain(); }
+    const SpacePtr& range() const noexcept override { return D_->range(); }
+    void apply(const Form& x, Form& y) const override { D_->run(WallDerivative::Part::Tangent, {alpha_, &x}, y); }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        D_->run(WallDerivative::Part::Adjoint, {alpha_, &y}, x);
+    }
+    Mat assemble(MatType type) const override { return D_->d_->assemble(type); }
+    Mat assemble_transpose(MatType type) const override { return D_->d_->assemble_transpose(type); }
+    Mat through_exterior(const detail::ReadsExterior& A, MatType type) const override
+    {
+        return alpha_->has_exterior_values() ? A.exterior_matrix(derivative_rows(*domain()), *domain(), type) : nullptr;
+    }
+    bool reads_exterior_values() const noexcept override { return true; }
+    bool writes_exterior_values() const noexcept override { return true; }
+    bool has_data_transpose() const noexcept override { return true; }
+    std::string name() const override { return D_->name(); }
+
+private:
+    std::shared_ptr<const WallDerivative> D_;
+    const Form* alpha_;
+};
+
+OpPtr WallDerivative::jacobian(const Form& alpha) const
+{
+    return std::make_shared<const WallDerivativeAt>(std::static_pointer_cast<const WallDerivative>(shared_from_this()),
+                                                    alpha);
+}
+
+// alpha -> d alpha with its exterior values on forms without cut cells.
+class DerivativeNode {
+public:
+    explicit DerivativeNode(const OpPtr& d)
+    {
+        if (has_wall_cells(*d->domain())) walls_ = std::make_shared<const WallDerivative>(d);
+        else plain_ = std::make_shared<const DerivativeWithExterior>(d);
+    }
+    [[nodiscard]] const SpacePtr& range() const { return walls_ ? walls_->range() : plain_->range(); }
+    void apply(const Form& alpha, Form& y) const
+    {
+        if (walls_) walls_->apply(alpha, y);
+        else plain_->apply(alpha, y);
+    }
+    [[nodiscard]] Expr operator()(const Expr& alpha) const { return walls_ ? (*walls_)(alpha) : (*plain_)(alpha); }
+
+private:
+    std::shared_ptr<const WallDerivative> walls_;
+    OpPtr plain_;
+};
 
 class DualFluxDivergence final : public NonlinearOperator {
 public:
@@ -797,7 +1004,8 @@ private:
 class DerivativeWithTraces final : public LinearOperator {
 public:
     DerivativeWithTraces(const Form& X, std::shared_ptr<const detail::InteriorKernel> kernel, OpPtr d, OpPtr traced)
-        : X_(&X), kernel_(std::move(kernel)), d_(std::move(d)), traced_(std::move(traced))
+        : X_(&X), kernel_(std::move(kernel)), d_(std::move(d)), traced_(std::move(traced)),
+          exterior_(d_->domain(), d_->range())
     {
     }
     const SpacePtr& domain() const noexcept override { return d_->domain(); }
@@ -810,14 +1018,13 @@ public:
             return;
         }
         d_->apply(x, y);
-        DECLIB_PETSC(VecSet(y.exterior_vec_mut(), 0));
-        derive_exterior(x, y);
+        exterior_.write(x, y, false);
         kernel_->add_boundary_traces(*X_, x, y);
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
         traced_->apply_transpose(y, x);
-        if (y.has_exterior_values()) derive_exterior_transpose(y, x);
+        if (y.has_exterior_values()) exterior_.write(y, x, true);
         else DECLIB_PETSC(VecSet(x.exterior_vec_mut(), 0));
         kernel_->add_trace_data_transpose(*X_, y, x);
     }
@@ -834,6 +1041,7 @@ private:
     const Form* X_;
     std::shared_ptr<const detail::InteriorKernel> kernel_;
     OpPtr d_, traced_;
+    ExteriorOfDerivative exterior_;
 };
 
 // alpha -> d alpha with its exterior values (DerivativeWithExterior), plus
@@ -844,6 +1052,7 @@ class DualDerivative final : public NonlinearOperator {
 public:
     DualDerivative(const Form& X, std::shared_ptr<const detail::InteriorKernel> kernel, OpPtr d)
         : X_(&X), kernel_(std::move(kernel)), d_(std::move(d)),
+          with_exterior_(std::make_shared<const DerivativeWithExterior>(d_)),
           trace_(std::make_shared<const BoundaryClosure>(kernel_, X, d_->domain(), d_->range(), true))
     {
     }
@@ -851,17 +1060,13 @@ public:
     const SpacePtr& range() const noexcept override { return d_->range(); }
     void apply(const Form& alpha, Form& y) const override
     {
-        d_->apply(alpha, y);
-        // y is the node's own form, reused: the traces subtract from its
-        // exterior values, so they start from zero.
-        if (alpha.has_exterior_values()) DECLIB_PETSC(VecSet(y.exterior_vec_mut(), 0));
-        derive_exterior(alpha, y);
+        with_exterior_->apply(alpha, y);
         if (needs_boundary_fluxes(alpha)) kernel_->add_boundary_traces(*X_, alpha, y);
     }
     // d with the exterior values it derives, and with inflow data on alpha the traces.
     OpPtr jacobian(const Form& alpha) const override
     {
-        if (!needs_boundary_fluxes(alpha)) return std::make_shared<const DerivativeWithExterior>(d_);
+        if (!needs_boundary_fluxes(alpha)) return with_exterior_;
         return std::make_shared<const DerivativeWithTraces>(*X_, kernel_, d_, d_ + trace_);
     }
     DECLIB_ZERO_SECOND_DERIVATIVE(true)
@@ -875,34 +1080,14 @@ private:
     const Form* X_;
     std::shared_ptr<const detail::InteriorKernel> kernel_;
     OpPtr d_;
+    OpPtr with_exterior_;
     OpPtr trace_;
 };
 
-// alpha -> d alpha with its exterior values for a primal-hosted form with
-// cells in the boundary. In alpha's own values the exterior values are
-// linear too (derive_exterior()); that part of the derivative is not in
-// jacobian() but in WallInflow, after i_X.
-class WallDerivative final : public NonlinearOperator {
-public:
-    explicit WallDerivative(OpPtr d) : d_(std::move(d)) {}
-    const SpacePtr& domain() const noexcept override { return d_->domain(); }
-    const SpacePtr& range() const noexcept override { return d_->range(); }
-    void apply(const Form& alpha, Form& y) const override
-    {
-        d_->apply(alpha, y);
-        derive_exterior(alpha, y);
-    }
-    OpPtr jacobian(const Form&) const override { return std::make_shared<const DerivativeWithExterior>(d_); }
-    DECLIB_ZERO_SECOND_DERIVATIVE(true)
-    std::string name() const override { return d_->name() + " (walls)"; }
-
-private:
-    OpPtr d_;
-};
-
-// The part of the derivative of i_X d alpha that goes through the exterior
+// On block stencils at walls, whose i_X is a kernel and not statements: the
+// part of the derivative of i_X d alpha that goes through the exterior
 // values of d alpha derived from the cells of alpha in the boundary (see
-// derive_exterior()): beta -> i_X of those exterior values, with the
+// WallDerivative): beta -> i_X of those exterior values, with the
 // reconstruction frozen at (X, da) or its derivative there (@p weights, as
 // InteriorKernel::assemble_in_form()). A matrix with entries next to the
 // boundary only; zero while @p alpha has no exterior values. Holds the forms
@@ -930,9 +1115,7 @@ public:
     {
         if (!alpha_->has_exterior_values()) return detail::ZeroMap(domain(), range_).assemble(type);
         const FormSpace& s = alpha_->space();
-        const auto S = detail::exterior_derivative_stencil(s.manifold().dimension(), s.cells().complex,
-                                                           s.type().degree, s.type().bundle.rank());
-        return kernel_->assemble_wall_inflow(*X_, *da_, S, s.dm(), type, weights_);
+        return kernel_->assemble_wall_inflow(*X_, *da_, derivative_rows(s), s.dm(), type, weights_);
     }
     std::string name() const override { return "wall inflow"; }
 
@@ -960,10 +1143,11 @@ public:
         : X_(&X), alpha_(&alpha), dnode_(std::move(dnode)), da_(dnode_->range()->zeros())
     {
         // derivative_in_form() reads the exterior values of d alpha like linearization().
-        op_ = (derivative ? ik1->derivative_in_form(X, da_) : ik1->linearization(X, da_)) * dnode_->jacobian(alpha);
-        if (has_wall_cells(alpha.space()))
-            op_ = op_ + std::make_shared<const WallInflow>(ik1->kernel(), X, alpha, da_, ik1->range(),
-                                                           detail::IxWeights{derivative ? 1 : 0});
+        const OpPtr i = derivative ? ik1->derivative_in_form(X, da_) : ik1->linearization(X, da_);
+        if (const auto* D = dynamic_cast<const WallDerivative*>(dnode_.get()))
+            op_ = i * D->of_the_data() + std::make_shared<const WallInflow>(ik1->kernel(), X, alpha, da_, ik1->range(),
+                                                                            detail::IxWeights{derivative ? 1 : 0});
+        else op_ = i * dnode_->jacobian(alpha);
     }
     const SpacePtr& domain() const noexcept override { return op_->domain(); }
     const SpacePtr& range() const noexcept override { return op_->range(); }
@@ -1010,7 +1194,7 @@ private:
 };
 
 // alpha -> i_X d alpha on a grid with a non-periodic axis, with d alpha from
-// DualDerivative (dual-hosted forms) or WallDerivative (primal-hosted ones):
+// DualDerivative (dual-hosted forms) or, with block stencils, WallDerivative (primal-hosted ones):
 // the i_X d term in one node, since i_X reads the cut cells of d alpha by its
 // exterior values (InteriorProduct::linearization() at d alpha, not
 // fix_left()), and those exterior values depend on alpha's cells in the
@@ -1020,23 +1204,18 @@ public:
     BoundedInteriorDerivative(const Form& X, std::shared_ptr<const InteriorProduct> ik1, NonlinearPtr dnode)
         : X_(&X), ik1_(std::move(ik1)), dnode_(std::move(dnode)), da_(dnode_->range()->zeros())
     {
-        if (!has_wall_cells(*dnode_->domain())) return;
-        // Without cut cells i_X has statements at the boundary too: as a graph it runs compiled.
-        const Expr da = Expr::argument(ik1_->right(), "da");
-        ix_ = ComposedOperator::create((*ik1_)(Expr::parameter(X, "X"), da), {da}, ik1_->name());
     }
     const SpacePtr& domain() const noexcept override { return dnode_->domain(); }
     const SpacePtr& range() const noexcept override { return ik1_->range(); }
     void apply(const Form& alpha, Form& y) const override
     {
         dnode_->apply(alpha, da_);
-        if (ix_) ix_->apply(da_, y);
-        else ik1_->apply(*X_, da_, y);
+        ik1_->apply(*X_, da_, y);
     }
     OpPtr jacobian(const Form& alpha) const override
     {
         return std::make_shared<const BoundedInteriorJacobian>(*X_, alpha, dnode_, ik1_,
-                                                            ik1_->has_exact_jacobian_right());
+                                                               ik1_->has_exact_jacobian_right());
     }
     // The reconstruction frozen at d alpha (Picard).
     OpPtr approximate_jacobian(const Form& alpha) const override
@@ -1065,17 +1244,12 @@ public:
             return;
         }
         dnode_->apply(alpha, da_);
-        const Form jv = derivative_along(alpha, v), ju = (*dnode_->jacobian(alpha))(u);
+        const Form jv = (*dnode_->jacobian(alpha))(v), ju = (*linear_part(alpha))(u);
         ik1_->apply_second_derivative(1, 1, *X_, da_, jv, ju, y);
         if (!at_walls(alpha)) return;
         // The part of u in the boundary cells, through the exterior values of d u.
         Form t = y.space_ptr()->zeros();
         WallInflow(ik1_->kernel(), *X_, alpha, da_, ik1_->range(), {6, nullptr, &jv}).apply(u, t);
-        y.axpy(1, t);
-        if (!ik1_->epsilon_chain()) return;
-        const Form W = epsilon_factor(jv);
-        WallInflow(ik1_->kernel(), *X_, alpha, da_, ik1_->range(), {6, nullptr, &da_}).apply(u, t);
-        DECLIB_PETSC(VecPointwiseMult(t.global_vec(), t.global_vec(), W.global_vec()));
         y.axpy(1, t);
     }
     void apply_second_derivative_transpose(const Form& alpha, const Form& v, const Form& w, Form& z) const override
@@ -1085,20 +1259,15 @@ public:
             z.fill(0);
             return;
         }
-        const OpPtr J = dnode_->jacobian(alpha);
+        const OpPtr J = linear_part(alpha);
         dnode_->apply(alpha, da_);
-        const Form jv = derivative_along(alpha, v);
+        const Form jv = (*dnode_->jacobian(alpha))(v);
         Form h = J->range()->zeros();
         ik1_->apply_second_derivative_transpose(1, 1, *X_, da_, jv, w, h);
         J->apply_transpose(h, z);
         if (!at_walls(alpha)) return;
         Form t = z.space_ptr()->zeros();
         WallInflow(ik1_->kernel(), *X_, alpha, da_, ik1_->range(), {6, nullptr, &jv}).apply_transpose(w, t);
-        z.axpy(1, t);
-        if (!ik1_->epsilon_chain()) return;
-        Form cw = epsilon_factor(jv);
-        DECLIB_PETSC(VecPointwiseMult(cw.global_vec(), cw.global_vec(), w.global_vec()));
-        WallInflow(ik1_->kernel(), *X_, alpha, da_, ik1_->range(), {6, nullptr, &da_}).apply_transpose(cw, t);
         z.axpy(1, t);
     }
     using NonlinearOperator::apply_second_derivative;
@@ -1113,39 +1282,16 @@ private:
     {
         return alpha.has_exterior_values() && has_wall_cells(alpha.space());
     }
-    // Where the epsilon e of the weights is scaled by the domain mean of d alpha, the derivative of WallInflow along
-    // jv (a derivative of d alpha) has a part through e. The face densities have degree 1 in (d alpha, sqrt e), so
-    // their mixed derivative in e and d alpha is their Hessian applied to d alpha times -1 / (2 e): this is
-    // -e'[jv] / (2 e) on every output, the factor of WallInflow with that Hessian.
-    Form epsilon_factor(const Form& jv) const
+    // The derivative of d alpha, without what its exterior values take from alpha's cells in the boundary (WallInflow).
+    OpPtr linear_part(const Form& alpha) const
     {
-        const detail::EpsilonChain chain(ik1_->kernel(), ik1_->range());
-        const std::vector<Real> e = chain.values(da_), de = chain.pairs(da_, jv);
-        std::vector<Real> c(e.size());
-        for (std::size_t k = 0; k < e.size(); ++k) c[k] = -de[k] / (2 * e[k]);
-        Form W = ik1_->range()->zeros();
-        chain.combine(c, W);
-        return W;
-    }
-    // The derivative of d alpha along v, with its exterior values where alpha has them.
-    Form derivative_along(const Form& alpha, const Form& v) const
-    {
-        Form dv = (*dnode_->jacobian(alpha))(v);
-        if (!at_walls(alpha)) return dv;
-        if (v.has_exterior_values()) {
-            derive_exterior(v, dv);
-            return dv;
-        }
-        Form x = v.copy();
-        DECLIB_PETSC(VecSet(x.exterior_vec_mut(), 0));
-        derive_exterior(x, dv);
-        return dv;
+        const auto* D = dynamic_cast<const WallDerivative*>(dnode_.get());
+        return D ? D->of_the_data() : dnode_->jacobian(alpha);
     }
 
     const Form* X_;
     std::shared_ptr<const InteriorProduct> ik1_;
     NonlinearPtr dnode_;
-    std::shared_ptr<const ComposedOperator> ix_; // da -> i_X da, for primal-hosted forms
     mutable Form da_;
 };
 
@@ -1232,1592 +1378,95 @@ Form pairing_signs(const SpacePtr& space)
     return f;
 }
 
-// What the adjoint fiber term and its Jacobian share. With V the space of m,
-// W = V* that of u, T that of t = i_w m, D = d : T -> V and A_m the matrix
-// of w -> i_w m with the reconstruction frozen (upwind side from u, WENO
-// weights from m_ref),
+// The part of D^T S_V u from the cells beyond the boundary. On a grid with a
+// non-periodic axis a boundary face of D also bounds a cell beyond the
+// boundary: c there takes S_V u of that cell from the exterior values of u,
+// as D^T would on the unbounded grid, so that the fiber term stays
+// consistent at the boundary cells.
+class OuterCells final : public LinearOperator {
+public:
+    // The signs are constant on the cells, per component.
+    OuterCells(SpacePtr u, const Form& signs, SpacePtr range) : u_(std::move(u)), range_(std::move(range))
+    {
+        namespace sd = stag::detail;
+        const int n = u_->manifold().dimension();
+        const unsigned full = (1u << n) - 1u;
+        DM dm = signs.space().dm();
+        const auto l = sd::local_layout(dm);
+        const auto slots = sd::slots_of(dm, n);
+        const sd::Box own = sd::owned_cells(dm, full);
+        std::vector<Real> s(static_cast<std::size_t>(signs.space().type().bundle.rank()), 0);
+        const PetscScalar* a = nullptr;
+        Vec local = signs.local_vec();
+        DECLIB_PETSC(VecGetArrayRead(local, &a));
+        if (own.size() > 0)
+            for (std::size_t c = 0; c < s.size(); ++c)
+                s[c] = PetscRealPart(a[l.index(own.lo[0], own.lo[1], own.lo[2], slots.s[sd::stratum_index(full, n)][c])]);
+        DECLIB_PETSC(VecRestoreArrayRead(local, &a));
+        signs_ = std::move(s);
+    }
+    const SpacePtr& domain() const noexcept override { return u_; }
+    const SpacePtr& range() const noexcept override { return range_; }
+    void apply(const Form& x, Form& y) const override { apply_statements(x, y); }
+    void apply_transpose(const Form&, Form&) const override { throw Error(name() + ": no transpose"); }
+    bool reads_exterior_values() const noexcept override { return true; }
+    std::string name() const override { return "D^T from the cells beyond the boundary"; }
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        ir::Program& p = b.program();
+        const int n = u_->manifold().dimension(), u = b.input(0);
+        const unsigned full = (1u << n) - 1u;
+        std::map<std::pair<unsigned, int>, ir::Ref> sum;
+        for (const auto& row : detail::exterior_derivative_stencil(n, range_->cells().complex, n - 1, 1).rows)
+            for (const auto& t : row.terms) {
+                unsigned src = 0;
+                for (unsigned m = 0; m <= full; ++m)
+                    if (stag::detail::stratum_index(m, n) == t.src) src = m;
+                const ir::Offset at{-t.off[0], -t.off[1], -t.off[2]};
+                for (std::size_t c = 0; c < signs_.size(); ++c) {
+                    const int k = static_cast<int>(c);
+                    const ir::Ref v = p.multiply(p.constant(t.coef * signs_[c]),
+                                                 p.guard(p.read_exterior(u, full, k, at), u, full, at, ir::guard_outside));
+                    const auto [it, first] = sum.emplace(std::pair{src, k}, v);
+                    if (!first) it->second = p.add(it->second, v);
+                }
+            }
+        for (const auto& [at, v] : sum) b.assign(at.first, at.second, v);
+        return true;
+    }
+
+private:
+    SpacePtr u_, range_;
+    std::vector<Real> signs_;
+};
+
+// The fiber term of L_u on covector-valued volume forms that makes L_u skew-adjoint (see LieDerivative),
+// -K_m^dagger u. With V the space of m, W = V* that of u, T that of t = i_w m, D = d : T -> V and A_m the
+// matrix of w -> i_w m with the reconstruction frozen (upwind side from u, WENO weights from m),
 //
 //   <K_m w, u>_V = (S_V D A_m w) . u = w . A_m^T c,   c = D^T (S_V u),
 //
-// so K_m^dagger u = S_W A_m^T c and the fiber term is -S_W A_m^T c. The
-// kernel's mixed operator gives m -> A_m^T c, bilinear in (m, c). Holds u
-// by reference and recomputes c when it changes.
-struct AdjointFiberData {
-    AdjointFiberData(const Form& u, SpacePtr space, std::shared_ptr<const InteriorProduct> ik, OpPtr d)
-        : u_(&u), space_(std::move(space)), ik_(std::move(ik)), d_(std::move(d)), sv_(pairing_signs(space_)),
-          sw_(pairing_signs(u.space_ptr())), su_(space_->zeros()), c_(ik_->range()->zeros()),
-          z_(u.space_ptr()->zeros())
-    {
-    }
-    const detail::InteriorKernel& kernel() const { return *ik_->kernel(); }
-    const Form& c() const
-    {
-        const PetscObjectState s = u_->state();
-        if (s != seen_) {
-            DECLIB_PETSC(VecPointwiseMult(su_.global_vec(), sv_.global_vec(), u_->global_vec()));
-            d_->apply_transpose(su_, c_);
-            // c on the owned cells; the cells beyond the boundary come from the exterior values of u below.
-            c_.clear_data();
-            if (u_->has_exterior_values()) add_exterior(c_);
-            seen_ = s;
-        }
-        return c_;
-    }
-    // On a grid with a non-periodic axis a boundary face of D also bounds a
-    // cell beyond the boundary: c there takes S_V u of that cell from the
-    // exterior values of u, as D^T would on the unbounded grid, so that the
-    // fiber term stays consistent at the boundary cells.
-    void add_exterior(Form& c) const
-    {
-        namespace sd = stag::detail;
-        const int n = space_->manifold().dimension();
-        const int r = space_->type().bundle.rank();
-        DM vdm = space_->dm(), udm = u_->space().dm(), tdm = c.space().dm();
-        const auto vl = sd::local_layout(vdm), ul = sd::local_layout(udm), tl = sd::local_layout(tdm);
-        const auto vs = sd::slots_of(vdm, n), us = sd::slots_of(udm, n), ts = sd::slots_of(tdm, n);
-        PetscInt N[3] = {1, 1, 1};
-        DECLIB_PETSC(DMStagGetGlobalSizes(vdm, &N[0], &N[1], &N[2]));
-        DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
-        DECLIB_PETSC(DMStagGetBoundaryTypes(vdm, &bt[0], &bt[1], &bt[2]));
-        const unsigned full = (1u << n) - 1u;
-        const int cs = sd::stratum_index(full, n);
-        // The signs S_V are constant on the cells, per component.
-        Scalar sv[sd::max_components] = {};
-        {
-            const sd::Box own = sd::owned_cells(vdm, full);
-            const PetscScalar* a = nullptr;
-            Vec svl = sv_.local_vec();
-            DECLIB_PETSC(VecGetArrayRead(svl, &a));
-            if (own.size() > 0)
-                for (int k = 0; k < r; ++k) sv[k] = a[vl.index(own.lo[0], own.lo[1], own.lo[2], vs.s[cs][k])];
-            DECLIB_PETSC(VecRestoreArrayRead(svl, &a));
-        }
-        const auto D = detail::exterior_derivative_stencil(n, space_->cells().complex, n - 1, 1);
-        Vec cloc = nullptr;
-        DECLIB_PETSC(DMGetLocalVector(tdm, &cloc));
-        DECLIB_PETSC(VecSet(cloc, 0));
-        PetscScalar* y = nullptr;
-        const PetscScalar* ue = nullptr;
-        Vec uev = u_->exterior_vec();
-        DECLIB_PETSC(VecGetArray(cloc, &y));
-        DECLIB_PETSC(VecGetArrayRead(uev, &ue));
-        for (const auto& row : D.rows)
-            for (const auto& t : row.terms) {
-                unsigned fmask = 0;
-                for (unsigned m = 0; m <= full; ++m)
-                    if (sd::stratum_index(m, n) == t.src) fmask = m;
-                const sd::Box box = sd::owned_cells(tdm, fmask);
-                for (int k = box.lo[2]; k < box.hi[2]; ++k)
-                    for (int j = box.lo[1]; j < box.hi[1]; ++j)
-                        for (int i = box.lo[0]; i < box.hi[0]; ++i) {
-                            const int q[3] = {i - t.off[0], j - t.off[1], k - t.off[2]};
-                            bool beyond = false, in_box = true;
-                            for (int a = 0; a < 3; ++a) {
-                                if (a < n && bt[a] != DM_BOUNDARY_PERIODIC && (q[a] < 0 || q[a] >= N[a])) beyond = true;
-                                if (q[a] < ul.g0[a] || q[a] >= ul.g0[a] + ul.gn[a]) in_box = false;
-                            }
-                            if (!beyond || !in_box) continue;
-                            for (int cmp = 0; cmp < r; ++cmp)
-                                y[tl.index(i, j, k, ts.s[t.src][cmp])] +=
-                                    t.coef * sv[cmp] * ue[ul.index(q[0], q[1], q[2], us.s[cs][cmp])];
-                        }
-            }
-        DECLIB_PETSC(VecRestoreArrayRead(uev, &ue));
-        DECLIB_PETSC(VecRestoreArray(cloc, &y));
-        DECLIB_PETSC(DMLocalToGlobal(tdm, cloc, ADD_VALUES, c.global_vec()));
-        DECLIB_PETSC(DMRestoreLocalVector(tdm, &cloc));
-    }
-    // y = -S_W z_, with y in V (V and W share the layout).
-    void finish(Form& y) const
-    {
-        DECLIB_PETSC(VecPointwiseMult(y.global_vec(), sw_.global_vec(), z_.global_vec()));
-        DECLIB_PETSC(VecScale(y.global_vec(), -1));
-    }
-
-    const Form* u_;
-    SpacePtr space_;
-    std::shared_ptr<const InteriorProduct> ik_;
-    OpPtr d_;
-    Form sv_, sw_;
-    mutable Form su_, c_, z_;
-    mutable PetscObjectState seen_ = -1;
-};
-
-// The Jacobian of AdjointFiber at m_ref: v -> -S_W A_v^T c with the
-// reconstruction frozen at (u, m_ref). Holds m_ref by reference.
-class AdjointFiberLinear final : public LinearOperator {
-public:
-    AdjointFiberLinear(std::shared_ptr<const AdjointFiberData> data, const Form& mref)
-        : data_(std::move(data)), mref_(&mref)
-    {
-    }
-    const SpacePtr& domain() const noexcept override { return data_->space_; }
-    const SpacePtr& range() const noexcept override { return data_->space_; }
-    void apply(const Form& x, Form& y) const override
-    {
-        check_args(x, y);
-        data_->kernel().apply_mixed(*data_->u_, *mref_, x, data_->c(), data_->z_);
-        data_->finish(y);
-    }
-    void apply_transpose(const Form& y, Form& x) const override
-    {
-        check_args(x, y);
-        // (-S_W M)^T y = M^T (-S_W y): the kernel's transpose in the form,
-        // with -S_W y as the velocity values and the upwind side from u.
-        Form t = data_->u_->space_ptr()->zeros();
-        DECLIB_PETSC(VecPointwiseMult(t.global_vec(), data_->sw_.global_vec(), y.global_vec()));
-        DECLIB_PETSC(VecScale(t.global_vec(), -1));
-        data_->kernel().apply_transpose_in_form(t, mref_, data_->c(), x, false, data_->u_);
-    }
-    Mat assemble(MatType type) const override
-    {
-        Mat A = data_->kernel().assemble_mixed(*data_->u_, *mref_, data_->c(), type);
-        Vec s = nullptr;
-        PetscErrorCode ierr = VecDuplicate(data_->sw_.global_vec(), &s);
-        if (!ierr) ierr = VecAXPY(s, -1, data_->sw_.global_vec());
-        if (!ierr) ierr = MatDiagonalScale(A, s, nullptr);
-        VecDestroy(&s);
-        if (ierr) {
-            MatDestroy(&A);
-            detail::throw_petsc(ierr, "MatDiagonalScale", __FILE__, __LINE__);
-        }
-        return A;
-    }
-    std::string name() const override { return "-K_m^dagger u (frozen)"; }
-
-private:
-    std::shared_ptr<const AdjointFiberData> data_;
-    const Form* mref_;
-};
-
-// m -> -K_m^dagger u, the fiber term of L_u on covector-valued volume forms
-// that makes L_u skew-adjoint (see LieDerivative).
-class AdjointFiber final : public NonlinearOperator {
-public:
-    explicit AdjointFiber(std::shared_ptr<const AdjointFiberData> data) : data_(std::move(data)) {}
-    const SpacePtr& domain() const noexcept override { return data_->space_; }
-    const SpacePtr& range() const noexcept override { return data_->space_; }
-    void apply(const Form& m, Form& y) const override
-    {
-        // The exterior values of m (inflow data) enter as in the transport term.
-        data_->kernel().apply_mixed(*data_->u_, m, m, data_->c(), data_->z_, true);
-        data_->finish(y);
-    }
-    OpPtr jacobian(const Form& m) const override { return std::make_shared<const AdjointFiberLinear>(data_, m); }
-    bool has_exact_jacobian() const noexcept override { return data_->ik_->scheme().is_linear_in_form(); }
-    DECLIB_ZERO_SECOND_DERIVATIVE(data_->ik_->scheme().is_linear_in_form())
-    std::string name() const override { return "-K_m^dagger u"; }
-    // On a periodic grid: -S_W A_m^T c as the transpose in the velocity of the frozen extrusion
-    // E(u, m; ., m) applied to c = D^T (S_V u), with u a held form (a coefficient field), as a graph in m
-    // inlined into one step.
-    bool lower(ir::NodeBuilder& b) const override
-    {
-        const AdjointFiberData& a = *data_;
-        if (has_open_axis(*a.space_)) return false;
-        NaryPtr E;
-        try {
-            E = a.ik_->frozen_extrusion(FrozenExtrusionPart::TransposeInVelocity);
-        } catch (const TypeError&) {
-            return false;
-        }
-        const SpacePtr& U = a.u_->space_ptr();
-        const Expr m = Expr::argument(a.space_, "m");
-        const Expr u = Expr::parameter(*a.u_, "u");
-        const Expr su = (*diagonal(a.sv_.copy()))((*layout_identity(U, a.space_))(u));
-        const Expr c = (*transpose(a.d_))(su);
-        const Expr z = (*E)({u, m, m, c});
-        Form msw = a.sw_.copy();
-        msw.scale(-1);
-        const Expr y = (*layout_identity(U, a.space_))((*diagonal(std::move(msw)))(z));
-        return ir::lower_subgraph(b, *ComposedOperator::create(y, {m}, name()));
-    }
-
-private:
-    std::shared_ptr<const AdjointFiberData> data_;
-};
-
-} // namespace
-
-namespace {
-
-bool is_rectilinear(const FormSpace& s)
+// so K_m^dagger u = S_W A_m^T c: A_m^T is the transpose in the velocity of the frozen extrusion E(u, m; ., m).
+// Its derivatives in m are those of E, the weights included; `rule` marks the node that Picard linearizations
+// freeze.
+Expr adjoint_fiber(const Expr& u, const Expr& m, const SpacePtr& V, const InteriorProduct& ik, const OpPtr& d,
+                   const std::function<Expr(const Expr&)>& rule)
 {
-    return stag::axis_grids(s.manifold().geometry()).has_value();
-}
-
-// A structured mapped geometry: the fourth-order face density works on its reference grid.
-bool is_grid_mapped(const FormSpace& s)
-{
-    return stag::reference_axis_grids(s.manifold().geometry()).has_value();
-}
-
-// One stratum of faces of the fourth-order face density: the slot of its
-// fluxes, its storage mask, its normal axis b and the offsets of the cells
-// on its low and high sides along b.
-struct FaceStratum {
-    int fslot = -1;
-    unsigned mask = 0;
-    int b = 0;
-    int lo[3] = {0, 0, 0};
-};
-
-// What the fourth-order face density reads from the grid.
-struct FaceGrid {
-    int n = 1;
-    int N[3] = {1, 1, 1};
-    int periodic[3] = {1, 1, 1};
-    stag::AxisGrid ax[3]; // positions of the primal vertices, which bound the density's cells
-    bool mapped = false;  // ax is the reference grid of a mapped geometry
-    stag::detail::LocalLayout fl, rl;
-    int rslot = 0;
-    std::vector<FaceStratum> strata;
-
-    bool in_box(const stag::detail::LocalLayout& l, const int* q) const
-    {
-        for (int a = 0; a < 3; ++a)
-            if (q[a] < l.g0[a] || q[a] >= l.g0[a] + l.gn[a]) return false;
-        return true;
-    }
-    // A cell of the density (hosted on the primal complex where an axis is open) inside the domain.
-    bool cell_inside(const int* q) const
-    {
-        for (int a = 0; a < n; ++a)
-            if (!periodic[a] && (q[a] < 0 || q[a] >= N[a])) return false;
-        return true;
-    }
-    // A face with normal b inside the domain (its boundary included).
-    bool face_inside(const int* p, int b) const
-    {
-        for (int a = 0; a < n; ++a)
-            if (!periodic[a] && (p[a] < 0 || p[a] > (a == b ? N[a] : N[a] - 1))) return false;
-        return true;
-    }
-};
-
-FaceGrid face_grid(const FormSpace& flux, const FormSpace& density)
-{
-    namespace sd = stag::detail;
-    FaceGrid g;
-    g.n = flux.manifold().dimension();
-    DM fdm = flux.dm(), rdm = density.dm();
-    PetscInt N[3] = {1, 1, 1};
-    DECLIB_PETSC(DMStagGetGlobalSizes(rdm, &N[0], &N[1], &N[2]));
-    DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
-    DECLIB_PETSC(DMStagGetBoundaryTypes(rdm, &bt[0], &bt[1], &bt[2]));
-    for (int a = 0; a < g.n; ++a) {
-        g.N[a] = static_cast<int>(N[a]);
-        g.periodic[a] = bt[a] == DM_BOUNDARY_PERIODIC ? 1 : 0;
-    }
-    g.fl = sd::local_layout(fdm);
-    g.rl = sd::local_layout(rdm);
-    if (const auto axes = stag::axis_grids(density.manifold().geometry())) {
-        for (int a = 0; a < 3; ++a) g.ax[a] = (*axes)[a];
-    } else if (const auto ref = stag::reference_axis_grids(density.manifold().geometry())) {
-        for (int a = 0; a < 3; ++a) g.ax[a] = (*ref)[a];
-        g.mapped = true;
-    }
-    const auto fs = sd::slots_of(fdm, g.n), rs = sd::slots_of(rdm, g.n);
-    // The two cells beside each face: the terms of d from fluxes to densities.
-    const auto d = detail::exterior_derivative_stencil(g.n, flux.cells().complex, g.n - 1, 1);
-    for (const auto& row : d.rows) {
-        g.rslot = rs.s[row.dst][0];
-        for (const auto& t : row.terms) {
-            auto it = std::find_if(g.strata.begin(), g.strata.end(),
-                                   [&](const FaceStratum& s) { return s.fslot == fs.s[t.src][0]; });
-            // The cell at -t.off from the face; keep the one lower along the axis where the two differ.
-            const int off[3] = {-t.off[0], -t.off[1], -t.off[2]};
-            if (it == g.strata.end()) {
-                FaceStratum s;
-                s.fslot = fs.s[t.src][0];
-                for (unsigned m = 0; m < (1u << g.n); ++m)
-                    if (sd::stratum_index(m, g.n) == t.src) s.mask = m;
-                s.b = -1;
-                for (int a = 0; a < 3; ++a) s.lo[a] = off[a];
-                g.strata.push_back(s);
-                continue;
-            }
-            for (int a = 0; a < 3; ++a)
-                if (off[a] != it->lo[a]) {
-                    it->b = a;
-                    if (off[a] < it->lo[a]) it->lo[a] = off[a];
-                }
-        }
-    }
-    return g;
-}
-
-// Weights (over twelve) of the average over a face from the averages over
-// four cells of equal width, the face p cells from the low end of the four.
-constexpr Scalar face_weights[5][4] = {
-    {25, -23, 13, -3}, {3, 13, -5, 1}, {-1, 7, 7, -1}, {1, -5, 13, 3}, {-3, 13, -23, 25}};
-
-// The face density as sum w[m] * R[idx[m]] of cell integrals R (cnt cells).
-struct FaceWindow {
-    int cnt = 0;
-    int idx[4] = {};
-    Scalar w[4] = {};
-    bool inner[4] = {}; // the cell is inside the domain (else exterior data)
-};
-
-// A cell density of a mapped geometry as a linear combination of the cell
-// integrals of the density inside the domain, sum c[t] r[idx[t]], plus data.
-struct CellTerms {
-    int cnt = 0;
-    int idx[10] = {};
-    Scalar c[10] = {};
-};
-
-// Densities and fluxes of the fourth-order face density, over the ghosted
-// local layout of the fluxes.
-struct FaceDensities {
-    std::vector<Scalar> rho, q; // face density, F / rho_bar
-    std::vector<char> ok;       // both are defined
-    std::vector<FaceWindow> win;
-};
-
-class FourthOrderFaces {
-public:
-    FourthOrderFaces(const FaceGrid& g, const PetscScalar* r, const PetscScalar* o, const PetscScalar* re,
-                     const PetscScalar* oe, const PetscScalar* f, const PetscScalar* fe)
-        : g_(g), r_(r), o_(o), re_(re), oe_(oe), f_(f), fe_(fe)
-    {
-        if (g_.mapped) reference_densities();
-        const auto& l = g_.fl;
-        const std::size_t size = static_cast<std::size_t>(l.gn[0]) * l.gn[1] * l.gn[2] * l.epe;
-        d_.rho.assign(size, 0);
-        d_.q.assign(size, 0);
-        d_.ok.assign(size, 0);
-        d_.win.assign(size, FaceWindow{});
-        for (const auto& s : g_.strata)
-            for (int k = l.g0[2]; k < l.g0[2] + l.gn[2]; ++k)
-                for (int j = l.g0[1]; j < l.g0[1] + l.gn[1]; ++j)
-                    for (int i = l.g0[0]; i < l.g0[0] + l.gn[0]; ++i) {
-                        const int p[3] = {i, j, k};
-                        const int fi = l.index(i, j, k, s.fslot);
-                        const bool inside = g_.face_inside(p, s.b);
-                        if (!inside && !fe_) continue;
-                        FaceWindow w;
-                        if (!window(s, p, w)) continue;
-                        Scalar rb = 0;
-                        for (int m = 0; m < w.cnt; ++m) rb += w.w[m] * R(w.idx[m], w.inner[m]);
-                        if (rb == Scalar(0)) continue;
-                        d_.win[static_cast<std::size_t>(fi)] = w;
-                        d_.rho[static_cast<std::size_t>(fi)] = rb;
-                        d_.q[static_cast<std::size_t>(fi)] = (inside ? f_[fi] : fe_[fi]) / rb;
-                        d_.ok[static_cast<std::size_t>(fi)] = 1;
-                    }
-    }
-
-    // The differences of C along each axis tangent to the face fi (position p of stratum s): Delta_c v =
-    // sum_t delta_t v_(g_t) of the face densities and sum_t eps_t q_(g_t) of the fluxes over the densities,
-    // with C = sum_c Delta_c rho Delta_c q / div_c.
-    struct Diff {
-        int cnt = 0;
-        int g[3] = {};
-        Scalar delta[3] = {};
-        Scalar eps[3] = {};
-        Scalar div = 48;
-        bool inside[3] = {}; // the face g_t is inside the domain (else its flux is exterior data)
-    };
-    // The differences of the face at p (up to one per axis tangent to it); false where X is not defined.
-    bool differences(const FaceStratum& s, const int* p, std::vector<Diff>& out) const
-    {
-        out.clear();
-        const auto& l = g_.fl;
-        const int fi = l.index(p[0], p[1], p[2], s.fslot);
-        if (!d_.ok[static_cast<std::size_t>(fi)]) return false;
-        for (int c = 0; c < g_.n; ++c) {
-            if (c == s.b) continue;
-            auto at = [&](int step) {
-                int q[3] = {p[0], p[1], p[2]};
-                q[c] += step;
-                if (!g_.in_box(l, q)) return -1;
-                const int gi = l.index(q[0], q[1], q[2], s.fslot);
-                return d_.ok[static_cast<std::size_t>(gi)] ? gi : -1;
-            };
-            const int m1 = at(-1), p1 = at(1);
-            Diff D;
-            int steps[3] = {0, 0, 0};
-            if (m1 >= 0 && p1 >= 0) {
-                D.cnt = 2;
-                D.g[0] = p1, D.g[1] = m1;
-                D.delta[0] = 1, D.delta[1] = -1;
-                steps[0] = 1;
-                steps[1] = -1;
-            } else if (p1 >= 0 && at(2) >= 0) {
-                D.cnt = 3;
-                D.g[0] = fi, D.g[1] = p1, D.g[2] = at(2);
-                D.delta[0] = -3, D.delta[1] = 4, D.delta[2] = -1;
-                steps[1] = 1;
-                steps[2] = 2;
-            } else if (m1 >= 0 && at(-2) >= 0) {
-                D.cnt = 3;
-                D.g[0] = fi, D.g[1] = m1, D.g[2] = at(-2);
-                D.delta[0] = 3, D.delta[1] = -4, D.delta[2] = 1;
-                steps[1] = -1;
-                steps[2] = -2;
-            } else {
-                continue;
-            }
-            // C = sum_c w_c^2 / 12 rho' (q / w_c)' w_c over the face of width
-            // w_c (q = F / rho_bar holds the face's measure): with uniform
-            // cells Delta = 2 w_c f', so Delta rho Delta q / 48. With uniform
-            // dual cells, delta = w_c times the weights of the derivative at
-            // the face's centre from the faces' averages, and eps = delta
-            // scaled by the ratio of the face's width to theirs.
-            for (int t = 0; t < D.cnt; ++t) {
-                D.eps[t] = D.delta[t];
-                int q[3] = {p[0], p[1], p[2]};
-                q[c] += steps[t];
-                D.inside[t] = g_.face_inside(q, s.b);
-            }
-            const stag::AxisGrid& G = g_.ax[c];
-            if (G.irregular()) {
-                Real lo[3], hi[3], w[3];
-                for (int t = 0; t < D.cnt; ++t) {
-                    lo[t] = G.vertex(p[c] + steps[t]);
-                    hi[t] = G.vertex(p[c] + steps[t] + 1);
-                }
-                const Real x0 = G.vertex(p[c]), x1 = G.vertex(p[c] + 1), xm = Real(0.5) * (x0 + x1);
-                stag::detail::moment_weights(D.cnt, lo, hi, xm, xm, 1, w);
-                for (int t = 0; t < D.cnt; ++t) {
-                    D.delta[t] = w[t] * (x1 - x0);
-                    D.eps[t] = D.delta[t] * (x1 - x0) / (hi[t] - lo[t]);
-                }
-                D.div = 12;
-            }
-            out.push_back(D);
-        }
-        return true;
-    }
-
-    // X at the face fi (position p of stratum s), and with dx the derivative
-    // dX / d rho_bar(g) for each face g it reads, as (g, value) pairs.
-    Scalar velocity(const FaceStratum& s, const int* p, std::vector<std::pair<int, Scalar>>* dx) const
-    {
-        const auto& l = g_.fl;
-        const int fi = l.index(p[0], p[1], p[2], s.fslot);
-        std::vector<Diff> diffs;
-        if (!differences(s, p, diffs)) return 0;
-        const Scalar rf = d_.rho[static_cast<std::size_t>(fi)];
-        const Scalar F = rf * d_.q[static_cast<std::size_t>(fi)];
-        Scalar C = 0;
-        for (const Diff& D : diffs) {
-            Scalar dr = 0, dq = 0;
-            for (int t = 0; t < D.cnt; ++t) {
-                dr += D.delta[t] * d_.rho[static_cast<std::size_t>(D.g[t])];
-                dq += D.eps[t] * d_.q[static_cast<std::size_t>(D.g[t])];
-            }
-            C += dr * dq / D.div;
-            if (dx) {
-                // dC / d rho_g = (delta_g Delta q - eps_g Delta rho q_g / rho_g) / div.
-                for (int t = 0; t < D.cnt; ++t) {
-                    const std::size_t gg = static_cast<std::size_t>(D.g[t]);
-                    const Scalar dC = (D.delta[t] * dq - D.eps[t] * dr * d_.q[gg] / d_.rho[gg]) / D.div;
-                    dx->emplace_back(D.g[t], -dC / rf);
-                }
-            }
-        }
-        const Scalar X = (F - C) / rf;
-        if (dx) dx->emplace_back(fi, -X / rf);
-        return X;
-    }
-
-    // The face density of a direction u of rho (host array over the ghosted local layout of the densities) at
-    // the face fi, without the exterior data: the window of fi read with u.
-    Scalar direction(int fi, const PetscScalar* u) const
-    {
-        const FaceWindow& w = d_.win[static_cast<std::size_t>(fi)];
-        Scalar a = 0;
-        for (int m = 0; m < w.cnt; ++m) {
-            if (g_.mapped) {
-                const CellTerms& T = cell_terms(w.idx[m], w.inner[m]);
-                for (int t = 0; t < T.cnt; ++t) a += w.w[m] * T.c[t] * u[T.idx[t]];
-            } else if (w.inner[m]) {
-                a += w.w[m] * u[w.idx[m]] / o_[w.idx[m]];
-            }
-        }
-        return a;
-    }
-    // The transpose of direction(): z (ghosted local layout of the densities) += g * d direction(fi) / d u.
-    void direction_transpose(int fi, Scalar g, PetscScalar* z) const
-    {
-        const FaceWindow& w = d_.win[static_cast<std::size_t>(fi)];
-        for (int m = 0; m < w.cnt; ++m) {
-            if (g_.mapped) {
-                const CellTerms& T = cell_terms(w.idx[m], w.inner[m]);
-                for (int t = 0; t < T.cnt; ++t) z[T.idx[t]] += g * w.w[m] * T.c[t];
-            } else if (w.inner[m]) {
-                z[w.idx[m]] += g * w.w[m] / o_[w.idx[m]];
-            }
-        }
-    }
-
-    const FaceDensities& densities() const { return d_; }
-
-    // On a mapped geometry: the dependence of the density of the cell at idx
-    // (inside, or exterior data) on the cell integrals inside the domain.
-    const CellTerms& cell_terms(int idx, bool inner) const
-    {
-        return (inner ? terms_ : terms_ext_)[static_cast<std::size_t>(idx)];
-    }
-
-private:
-    // The density of the cell at idx (inside, or exterior data): R / M on a
-    // rectilinear geometry, the corrected reference average on a mapped one.
-    Scalar R(int idx, bool inner) const
-    {
-        if (g_.mapped) return (inner ? rt_ : rt_ext_)[static_cast<std::size_t>(idx)];
-        return Rp(idx, inner);
-    }
-    // R / M: the average of rho over the physical cell.
-    Scalar Rp(int idx, bool inner) const { return inner ? r_[idx] / o_[idx] : re_[idx] / oe_[idx]; }
-
-    // On a mapped geometry the windows interpolate along the reference grid,
-    // so they need the averages of the physical density rho over reference
-    // cells. R / M is the ratio <rho J> / <J> of reference averages (J the
-    // Jacobian determinant of the map, <J> = M / |reference cell|), and
-    // <rho J> = <rho> <J> + sum_c w_c^2 / 12 d_c rho d_c J + O(h^4) along
-    // each axis c of width w_c, so
-    //   <rho> = R / M - sum_c w_c^2 / 12 d_c rho d_c <J> / <J>,
-    // with the derivatives at the cell's centre from the averages of three
-    // cells along c (centred, else one-sided; skipped where there are none).
-    void reference_densities()
-    {
-        const auto& l = g_.rl;
-        const std::size_t size = static_cast<std::size_t>(l.gn[0]) * l.gn[1] * l.gn[2] * l.epe;
-        rt_.assign(size, 0);
-        rt_ext_.assign(size, 0);
-        terms_.assign(size, CellTerms{});
-        terms_ext_.assign(size, CellTerms{});
-        auto usable = [&](const int* q, int& idx, bool& inner) {
-            if (!g_.in_box(l, q)) return false;
-            idx = l.index(q[0], q[1], q[2], g_.rslot);
-            inner = g_.cell_inside(q);
-            if (inner) return o_[idx] != Scalar(0);
-            return re_ != nullptr && oe_ != nullptr && oe_[idx] != Scalar(0);
-        };
-        auto jac = [&](const int* q, int idx, bool inner) {
-            Real ref = 1;
-            for (int a = 0; a < g_.n; ++a) ref *= g_.ax[a].vertex(q[a] + 1) - g_.ax[a].vertex(q[a]);
-            return (inner ? o_[idx] : oe_[idx]) / ref;
-        };
-        for (int k = l.g0[2]; k < l.g0[2] + l.gn[2]; ++k)
-            for (int j = l.g0[1]; j < l.g0[1] + l.gn[1]; ++j)
-                for (int i = l.g0[0]; i < l.g0[0] + l.gn[0]; ++i) {
-                    const int q[3] = {i, j, k};
-                    int idx = 0;
-                    bool inner = false;
-                    if (!usable(q, idx, inner)) continue;
-                    CellTerms T;
-                    auto add = [&](int at, bool in, Scalar c) {
-                        if (!in) return; // exterior data: no dependence on rho
-                        T.idx[T.cnt] = at;
-                        T.c[T.cnt] = c / o_[at];
-                        ++T.cnt;
-                    };
-                    Scalar value = Rp(idx, inner);
-                    add(idx, inner, 1);
-                    const Scalar J0 = jac(q, idx, inner);
-                    for (int c = 0; c < g_.n; ++c) {
-                        int cells[3] = {};
-                        bool in[3] = {};
-                        int start = 0;
-                        bool found = false;
-                        for (int s0 : {-1, 0, -2}) {
-                            found = true;
-                            for (int t = 0; t < 3 && found; ++t) {
-                                int r[3] = {q[0], q[1], q[2]};
-                                r[c] += s0 + t;
-                                found = usable(r, cells[t], in[t]);
-                            }
-                            if (found) {
-                                start = s0;
-                                break;
-                            }
-                        }
-                        if (!found) continue;
-                        const stag::AxisGrid& G = g_.ax[c];
-                        Real lo[3], hi[3], w[3];
-                        for (int t = 0; t < 3; ++t) {
-                            lo[t] = G.vertex(q[c] + start + t);
-                            hi[t] = G.vertex(q[c] + start + t + 1);
-                        }
-                        const Real width = G.vertex(q[c] + 1) - G.vertex(q[c]);
-                        const Real xm = G.vertex(q[c]) + Real(0.5) * width;
-                        if (!stag::detail::moment_weights(3, lo, hi, xm, xm, 1, w)) continue;
-                        Scalar dJ = 0;
-                        for (int t = 0; t < 3; ++t) {
-                            int r[3] = {q[0], q[1], q[2]};
-                            r[c] += start + t;
-                            dJ += w[t] * jac(r, cells[t], in[t]);
-                        }
-                        const Scalar K = width * width / 12 * dJ / J0;
-                        for (int t = 0; t < 3; ++t) {
-                            value -= K * w[t] * Rp(cells[t], in[t]);
-                            add(cells[t], in[t], -K * w[t]);
-                        }
-                    }
-                    (inner ? rt_ : rt_ext_)[static_cast<std::size_t>(idx)] = value;
-                    (inner ? terms_ : terms_ext_)[static_cast<std::size_t>(idx)] = T;
-                }
-    }
-
-    // The cells of the face density at p: four cells along b, centred if
-    // they are usable, else shifted towards the side that has them, else the
-    // two cells beside the face, else the one that is usable.
-    bool window(const FaceStratum& s, const int* p, FaceWindow& w) const
-    {
-        auto cell = [&](int j, int& idx, bool& inner) {
-            int q[3] = {p[0] + s.lo[0], p[1] + s.lo[1], p[2] + s.lo[2]};
-            q[s.b] += j;
-            if (!g_.in_box(g_.rl, q)) return false;
-            idx = g_.rl.index(q[0], q[1], q[2], g_.rslot);
-            inner = g_.cell_inside(q);
-            if (inner) return o_[idx] != Scalar(0);
-            return re_ != nullptr && oe_ != nullptr && oe_[idx] != Scalar(0);
-        };
-        // Cell j = 0 is the low neighbour, 1 the high one.
-        static constexpr int order[5] = {2, 1, 3, 0, 4};
-        for (int p0 : order) {
-            FaceWindow t;
-            bool ok = true;
-            for (int m = 0; m < 4 && ok; ++m) {
-                ok = cell(1 - p0 + m, t.idx[m], t.inner[m]);
-                t.w[m] = face_weights[p0][m] / Scalar(12);
-            }
-            if (ok) {
-                t.cnt = 4;
-                if (g_.ax[s.b].irregular()) positional(s, p, 1 - p0, t);
-                w = t;
-                return true;
-            }
-        }
-        FaceWindow t;
-        const bool a = cell(0, t.idx[0], t.inner[0]);
-        int ib = 0;
-        bool inb = false;
-        const bool b = cell(1, ib, inb);
-        if (a && b) {
-            t.cnt = 2;
-            t.idx[1] = ib;
-            t.inner[1] = inb;
-            t.w[0] = t.w[1] = Scalar(0.5);
-            if (g_.ax[s.b].irregular()) positional(s, p, 0, t);
-        } else if (a || b) {
-            t.cnt = 1;
-            if (b) {
-                t.idx[0] = ib;
-                t.inner[0] = inb;
-            }
-            t.w[0] = 1;
-        } else {
-            return false;
-        }
-        w = t;
-        return true;
-    }
-
-    // With uniform dual cells along b the cells next to the boundary are
-    // 3h/2 wide: the weights of the face average of the polynomial matching
-    // the averages over the cells j0 .. j0 + cnt - 1 (j = 0 is the low
-    // neighbour of the face), at their positions.
-    void positional(const FaceStratum& s, const int* p, int j0, FaceWindow& t) const
-    {
-        const stag::AxisGrid& G = g_.ax[s.b];
-        const int q0 = p[s.b] + s.lo[s.b];
-        Real lo[4], hi[4], w[4];
-        for (int m = 0; m < t.cnt; ++m) {
-            lo[m] = G.vertex(q0 + j0 + m);
-            hi[m] = G.vertex(q0 + j0 + m + 1);
-        }
-        const Real xf = G.vertex(q0 + 1);
-        if (stag::detail::moment_weights(t.cnt, lo, hi, xf, xf, 0, w))
-            for (int m = 0; m < t.cnt; ++m) t.w[m] = w[m];
-    }
-
-    const FaceGrid& g_;
-    const PetscScalar *r_, *o_, *re_, *oe_, *f_, *fe_;
-    std::vector<Scalar> rt_, rt_ext_;           // mapped: densities of the cells inside / exterior
-    std::vector<CellTerms> terms_, terms_ext_; // mapped: their dependence on rho
-    FaceDensities d_;
-};
-
-// Host views of what the fourth-order face density reads.
-struct FaceArrays {
-    FaceArrays(const Form& F, const Form& rho, const Form& one)
-        : fl(F.local_vec()), rl(rho.local_vec()), ol(one.local_vec()),
-          fe(F.has_exterior_values() ? F.exterior_vec() : nullptr),
-          re(rho.has_exterior_values() ? rho.exterior_vec() : nullptr),
-          oe(one.has_exterior_values() ? one.exterior_vec() : nullptr)
-    {
-        DECLIB_PETSC(VecGetArrayRead(fl, &f));
-        DECLIB_PETSC(VecGetArrayRead(rl, &r));
-        DECLIB_PETSC(VecGetArrayRead(ol, &o));
-        if (fe) DECLIB_PETSC(VecGetArrayRead(fe, &fx));
-        if (re) DECLIB_PETSC(VecGetArrayRead(re, &rx));
-        if (oe) DECLIB_PETSC(VecGetArrayRead(oe, &ox));
-    }
-    ~FaceArrays()
-    {
-        if (oe) VecRestoreArrayRead(oe, &ox);
-        if (re) VecRestoreArrayRead(re, &rx);
-        if (fe) VecRestoreArrayRead(fe, &fx);
-        VecRestoreArrayRead(ol, &o);
-        VecRestoreArrayRead(rl, &r);
-        VecRestoreArrayRead(fl, &f);
-    }
-    FaceArrays(const FaceArrays&) = delete;
-    FaceArrays& operator=(const FaceArrays&) = delete;
-
-    Vec fl, rl, ol, fe, re, oe;
-    const PetscScalar *f = nullptr, *r = nullptr, *o = nullptr, *fx = nullptr, *rx = nullptr, *ox = nullptr;
-};
-
-} // namespace
-
-namespace {
-
-// A number with two infinitesimal parts and their product: the first and second derivatives of a face's X in
-// two directions at once.
-struct Hyper {
-    Scalar v = 0, a = 0, b = 0, ab = 0;
-};
-Hyper operator+(const Hyper& x, const Hyper& y) { return {x.v + y.v, x.a + y.a, x.b + y.b, x.ab + y.ab}; }
-Hyper operator-(const Hyper& x, const Hyper& y) { return {x.v - y.v, x.a - y.a, x.b - y.b, x.ab - y.ab}; }
-Hyper operator*(Scalar c, const Hyper& x) { return {c * x.v, c * x.a, c * x.b, c * x.ab}; }
-Hyper operator*(const Hyper& x, const Hyper& y)
-{
-    return {x.v * y.v, x.a * y.v + x.v * y.a, x.b * y.v + x.v * y.b, x.ab * y.v + x.a * y.b + x.b * y.a + x.v * y.ab};
-}
-Hyper operator/(const Hyper& x, const Hyper& y)
-{
-    // x * (1 / y), with 1 / y = (1/v, -a/v^2, -b/v^2, 2ab/v^3 - ab_y/v^2).
-    const Scalar iv = Scalar(1) / y.v;
-    const Hyper r{iv, -y.a * iv * iv, -y.b * iv * iv, (2 * y.a * y.b * iv - y.ab) * iv * iv};
-    return x * r;
+    const SpacePtr& U = u.space();
+    const Form sv = pairing_signs(V);
+    Form sw = pairing_signs(U);
+    sw.scale(-1);
+    Expr c = (*transpose(d))((*diagonal(sv.copy()))((*layout_identity(U, V))(u)));
+    // The cells beyond the boundary come from the exterior values of u.
+    if (has_open_axis(*V)) c = c + (*std::make_shared<const OuterCells>(U, sv, ik.range()))(u);
+    // The approximation keeps the part linear in the form.
+    const NaryPtr E = detail::with_approximate_linear(ik.frozen_extrusion(FrozenExtrusionPart::TransposeInVelocity), 1u);
+    std::vector<Expr> in{u, m, m, c};
+    if (ik.mixing_ratio().carrier) in.push_back(Expr::parameter(*ik.mixing_ratio().carrier, "carrier"));
+    return (*layout_identity(U, V))((*diagonal(std::move(sw)))(rule((*E)(in))));
 }
 
 } // namespace
-
-// The face velocities X = F / rho_bar at a point (F, rho), face by face as functions of the face densities rho_bar
-// and the fluxes of their stencils, for the derivatives of the graph node: X_f = (F_f - C_f) / rho_bar_f with
-// C_f = sum_c (sum_t delta_t rho_bar_t) (sum_t eps_t F_t / rho_bar_t) / div_c (order 4; C = 0 for order 2). The
-// stencils and the data are those of the point; the directions carry no data. Holds host views of the forms
-// while it lives.
-// The lowering of X = F / rho_bar for the stencil representation: with the
-// face density of order 2 on a periodic grid, X = F (i_E 1) / (i_E rho) with
-// the rows of the centered interior product (fixed vector E) and i_E 1 as a
-// coefficient. Walls (exterior values of F and rho, the data of X) and the
-// face density of order 4 stay opaque.
-class DensityVelocityLowering {
-public:
-    static bool lower(const DensityWeightedVelocity& w, ir::NodeBuilder& b)
-    {
-        if (w.order_ != 2 || b.inputs() != 2) return false;
-        const int n = w.flux_->manifold().dimension();
-        DM fdm = w.flux_->dm();
-        DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
-        DECLIB_PETSC(DMStagGetBoundaryTypes(fdm, &bt[0], &bt[1], &bt[2]));
-        for (int a = 0; a < n; ++a)
-            if (bt[a] != DM_BOUNDARY_PERIODIC) return false;
-        if (!w.lowered_) {
-            w.lowered_ = true;
-            const OpPtr A = w.ip_->fix_left(w.E_);
-            Mat M = A->assemble(MATAIJ);
-            w.num_rows_ = ir::MatrixStencil::create(M, A->range()->dm(), A->domain()->dm(), n,
-                                                    "centered interior product weights");
-            DECLIB_PETSC(MatDestroy(&M));
-        }
-        if (!w.num_rows_) return false;
-        ir::Program& p = b.program();
-        const int F = b.input(0), rho = b.input(1);
-        const int den = p.add_coefficient(w.den_.local_vec(), fdm, true, "i_E 1 (centered)");
-        for (const auto& r : w.num_rows_->rows()) {
-            const ir::Ref num = w.num_rows_->sum(p, r, rho, [&](const ir::MatrixStencil::Term& t) {
-                return p.read(rho, t.stratum, t.component, t.offset);
-            });
-            if (num < 0) return false;
-            b.assign(r.stratum, r.component,
-                     p.divide(p.multiply(p.read(F, r.stratum, r.component), p.read(den, r.stratum, r.component)),
-                              num));
-        }
-        return true;
-    }
-};
-
-class DensityVelocityTerms {
-public:
-    DensityVelocityTerms(const DensityWeightedVelocity& w, const Form& F, const Form& rho)
-        : w_(w), fdm_(w.flux_->dm()), rdm_(w.density_->dm()), fl_(stag::detail::local_layout(fdm_))
-    {
-        w_.sync_one(rho);
-        if (w_.order_ == 4) {
-            g_ = std::make_unique<FaceGrid>(face_grid(*w_.flux_, *w_.density_));
-            h_ = std::make_unique<FaceArrays>(F, rho, w_.one_);
-            faces_ = std::make_unique<FourthOrderFaces>(*g_, h_->r, h_->o, h_->rx, h_->ox, h_->f, h_->fx);
-            build4();
-        } else {
-            build2(F, rho);
-        }
-    }
-
-    // y += the first derivative in F along dF (a form of the flux space), at the owned faces.
-    void flux_derivative(const Form& dF, Form& y) const
-    {
-        Vec dl = dF.local_vec();
-        const PetscScalar* d = nullptr;
-        DECLIB_PETSC(VecGetArrayRead(dl, &d));
-        each(y, [&](const Face& f, std::vector<Hyper>& rb, std::vector<Hyper>& Fs) {
-            for (int t = 0; t < f.cnt; ++t) Fs[t].a = inside(f, t) ? d[at(f, t)] : 0;
-            return value(f, rb, Fs).a;
-        });
-        DECLIB_PETSC(VecRestoreArrayRead(dl, &d));
-    }
-    // z = the transpose of flux_derivative(): z_h = sum_f wt_f dX_f / dF_h.
-    void flux_derivative_transpose(const Form& wt, Form& z) const
-    {
-        scatter_flux(wt, z, [&](const Face& f, int h, std::vector<Hyper>& rb, std::vector<Hyper>& Fs) {
-            (void)rb;
-            Fs[h].a = 1;
-            return value(f, rb, Fs).a;
-        });
-    }
-    // y = d^2 X [v, u] with v, u each in F (in_rho false) or in rho (true).
-    void second(bool v_rho, const Form& v, bool u_rho, const Form& u, Form& y) const
-    {
-        Direction dv(*this, v, v_rho), du(*this, u, u_rho);
-        each(y, [&](const Face& f, std::vector<Hyper>& rb, std::vector<Hyper>& Fs) {
-            for (int t = 0; t < f.cnt; ++t) {
-                (v_rho ? rb : Fs)[t].a = dv(f, t);
-                (u_rho ? rb : Fs)[t].b += du(f, t);
-            }
-            return value(f, rb, Fs).ab;
-        });
-    }
-    // z (in rho if z_rho, else in F) with <z, u> = <wt, d^2 X [v, u]>.
-    void second_transpose(bool v_rho, const Form& v, const Form& wt, bool z_rho, Form& z) const
-    {
-        Direction dv(*this, v, v_rho);
-        auto fn = [&](const Face& f, int h, std::vector<Hyper>& rb, std::vector<Hyper>& Fs) {
-            for (int t = 0; t < f.cnt; ++t) (v_rho ? rb : Fs)[t].a = dv(f, t);
-            (z_rho ? rb : Fs)[h].b += 1;
-            return value(f, rb, Fs).ab;
-        };
-        if (z_rho)
-            scatter_density(wt, z, fn);
-        else
-            scatter_flux(wt, z, fn);
-    }
-
-private:
-    struct Face {
-        int fi = 0;     // local index of the owned face
-        int first = 0;  // its stencil: pos_[first .. first + cnt)
-        int cnt = 0;
-        int dfirst = 0; // its differences: diffs_[dfirst .. dfirst + dcnt)
-        int dcnt = 0;
-    };
-    struct Diff {
-        int cnt = 0;
-        int pos[3] = {};
-        Scalar delta[3] = {}, eps[3] = {};
-        Scalar div = 48;
-    };
-    // One stencil face: its local index, whether it is inside the domain (else its flux is exterior data), and
-    // the face density and flux of the point.
-    struct Slot {
-        int fi = 0;
-        bool inside = true;
-        Scalar rb = 0, F = 0;
-    };
-
-    // The face densities of a direction of rho (without data), or the fluxes of a direction of F (inside faces
-    // only), at the stencil faces.
-    class Direction {
-    public:
-        Direction(const DensityVelocityTerms& t, const Form& x, bool rho) : t_(t), rho_(rho)
-        {
-            if (rho && t.w_.order_ == 2) {
-                // (i_E x) / (i_E 1) with the data of x cleared.
-                Form xc = x.copy();
-                xc.clear_data();
-                Form a = t.w_.ip_->range()->zeros();
-                t.w_.ip_->apply(t.w_.E_, xc, a);
-                DECLIB_PETSC(VecPointwiseDivide(a.global_vec(), a.global_vec(), t.w_.den_.global_vec()));
-                held_ = std::make_unique<Form>(std::move(a));
-                vec_ = held_->local_vec();
-            } else {
-                vec_ = x.local_vec();
-            }
-            DECLIB_PETSC(VecGetArrayRead(vec_, &x_));
-        }
-        ~Direction() { VecRestoreArrayRead(vec_, &x_); }
-        Direction(const Direction&) = delete;
-        Direction& operator=(const Direction&) = delete;
-        Scalar operator()(const Face& f, int t) const
-        {
-            const Slot& s = t_.slots_[static_cast<std::size_t>(f.first + t)];
-            if (!rho_) return s.inside ? x_[s.fi] : Scalar(0);
-            if (t_.w_.order_ == 2) return x_[s.fi];
-            return t_.faces_->direction(s.fi, x_);
-        }
-
-    private:
-        const DensityVelocityTerms& t_;
-        bool rho_;
-        std::unique_ptr<Form> held_;
-        Vec vec_ = nullptr;
-        const PetscScalar* x_ = nullptr;
-    };
-
-    bool inside(const Face& f, int t) const { return slots_[static_cast<std::size_t>(f.first + t)].inside; }
-    int at(const Face& f, int t) const { return slots_[static_cast<std::size_t>(f.first + t)].fi; }
-
-    template <class T>
-    T value(const Face& f, const std::vector<T>& rb, const std::vector<T>& Fs) const
-    {
-        T C{};
-        for (int k = 0; k < f.dcnt; ++k) {
-            const Diff& D = diffs_[static_cast<std::size_t>(f.dfirst + k)];
-            T dr{}, dq{};
-            for (int t = 0; t < D.cnt; ++t) {
-                const std::size_t q = static_cast<std::size_t>(D.pos[t]);
-                dr = dr + D.delta[t] * rb[q];
-                dq = dq + D.eps[t] * (Fs[q] / rb[q]);
-            }
-            C = C + (Scalar(1) / D.div) * (dr * dq);
-        }
-        return (Fs[0] - C) / rb[0];
-    }
-
-    // y_f = fn(face, rb, F) at the owned faces, with rb and F the point's values (no infinitesimal parts).
-    template <class Fn>
-    void each(Form& y, Fn&& fn) const
-    {
-        Vec yl = nullptr;
-        DECLIB_PETSC(DMGetLocalVector(fdm_, &yl));
-        DECLIB_PETSC(VecSet(yl, 0));
-        PetscScalar* yy = nullptr;
-        DECLIB_PETSC(VecGetArray(yl, &yy));
-        std::vector<Hyper> rb, Fs;
-        for (const Face& f : faces_list_) {
-            load(f, rb, Fs);
-            yy[f.fi] = fn(f, rb, Fs);
-        }
-        DECLIB_PETSC(VecRestoreArray(yl, &yy));
-        DECLIB_PETSC(DMLocalToGlobal(fdm_, yl, INSERT_VALUES, y.global_vec()));
-        DECLIB_PETSC(DMRestoreLocalVector(fdm_, &yl));
-        y.clear_data();
-    }
-    void load(const Face& f, std::vector<Hyper>& rb, std::vector<Hyper>& Fs) const
-    {
-        rb.assign(static_cast<std::size_t>(f.cnt), Hyper{});
-        Fs.assign(static_cast<std::size_t>(f.cnt), Hyper{});
-        for (int t = 0; t < f.cnt; ++t) {
-            const Slot& s = slots_[static_cast<std::size_t>(f.first + t)];
-            rb[static_cast<std::size_t>(t)].v = s.rb;
-            Fs[static_cast<std::size_t>(t)].v = s.F;
-        }
-    }
-    // z_h = sum_f wt_f fn(f, h) over the inside stencil faces h of the owned faces f, summed over the ranks.
-    template <class Fn>
-    void scatter_flux(const Form& wt, Form& z, Fn&& fn) const
-    {
-        const PetscScalar* w = nullptr;
-        Vec wl = wt.local_vec();
-        DECLIB_PETSC(VecGetArrayRead(wl, &w));
-        Vec zl = nullptr;
-        DECLIB_PETSC(DMGetLocalVector(fdm_, &zl));
-        DECLIB_PETSC(VecSet(zl, 0));
-        PetscScalar* zz = nullptr;
-        DECLIB_PETSC(VecGetArray(zl, &zz));
-        std::vector<Hyper> rb, Fs;
-        for (const Face& f : faces_list_)
-            for (int h = 0; h < f.cnt; ++h) {
-                if (!inside(f, h)) continue;
-                load(f, rb, Fs);
-                zz[at(f, h)] += w[f.fi] * fn(f, h, rb, Fs);
-            }
-        DECLIB_PETSC(VecRestoreArray(zl, &zz));
-        DECLIB_PETSC(VecRestoreArrayRead(wl, &w));
-        DECLIB_PETSC(VecSet(z.global_vec(), 0));
-        DECLIB_PETSC(DMLocalToGlobal(fdm_, zl, ADD_VALUES, z.global_vec()));
-        DECLIB_PETSC(DMRestoreLocalVector(fdm_, &zl));
-        z.clear_data();
-    }
-    // z = the transpose of the face densities of a direction: g_h = sum_f wt_f fn(f, h) at the stencil faces h,
-    // then back to the densities.
-    template <class Fn>
-    void scatter_density(const Form& wt, Form& z, Fn&& fn) const
-    {
-        const PetscScalar* w = nullptr;
-        Vec wl = wt.local_vec();
-        DECLIB_PETSC(VecGetArrayRead(wl, &w));
-        std::vector<std::pair<int, Scalar>> g; // (local face, sum)
-        std::vector<Hyper> rb, Fs;
-        for (const Face& f : faces_list_)
-            for (int h = 0; h < f.cnt; ++h) {
-                load(f, rb, Fs);
-                g.emplace_back(at(f, h), w[f.fi] * fn(f, h, rb, Fs));
-            }
-        DECLIB_PETSC(VecRestoreArrayRead(wl, &w));
-        if (w_.order_ == 2) {
-            // Owned faces only: K^T (g / (i_E 1)).
-            Form G = w_.ip_->range()->zeros();
-            Vec gl = nullptr;
-            DECLIB_PETSC(DMGetLocalVector(fdm_, &gl));
-            DECLIB_PETSC(VecSet(gl, 0));
-            PetscScalar* gg = nullptr;
-            DECLIB_PETSC(VecGetArray(gl, &gg));
-            for (const auto& [fi, v] : g) gg[fi] += v;
-            DECLIB_PETSC(VecRestoreArray(gl, &gg));
-            DECLIB_PETSC(DMLocalToGlobal(fdm_, gl, ADD_VALUES, G.global_vec()));
-            DECLIB_PETSC(DMRestoreLocalVector(fdm_, &gl));
-            DECLIB_PETSC(VecPointwiseDivide(G.global_vec(), G.global_vec(), w_.den_.global_vec()));
-            w_.ip_->fix_left(w_.E_)->apply_transpose(G, z);
-            z.clear_data();
-            return;
-        }
-        Vec zl = nullptr;
-        DECLIB_PETSC(DMGetLocalVector(rdm_, &zl));
-        DECLIB_PETSC(VecSet(zl, 0));
-        PetscScalar* zz = nullptr;
-        DECLIB_PETSC(VecGetArray(zl, &zz));
-        for (const auto& [fi, v] : g) faces_->direction_transpose(fi, v, zz);
-        DECLIB_PETSC(VecRestoreArray(zl, &zz));
-        DECLIB_PETSC(VecSet(z.global_vec(), 0));
-        DECLIB_PETSC(DMLocalToGlobal(rdm_, zl, ADD_VALUES, z.global_vec()));
-        DECLIB_PETSC(DMRestoreLocalVector(rdm_, &zl));
-        z.clear_data();
-    }
-
-    // Order 2: X_f = F_f / (num_f / den_f) at each owned face with num_f nonzero.
-    void build2(const Form& F, const Form& rho)
-    {
-        w_.ip_->apply(w_.E_, rho, w_.num_);
-        const PetscScalar *f = nullptr, *nm = nullptr, *dn = nullptr;
-        Vec Fl = F.local_vec(), nl = w_.num_.local_vec(), dl = w_.den_.local_vec();
-        DECLIB_PETSC(VecGetArrayRead(Fl, &f));
-        DECLIB_PETSC(VecGetArrayRead(nl, &nm));
-        DECLIB_PETSC(VecGetArrayRead(dl, &dn));
-        const int n = w_.flux_->manifold().dimension();
-        const auto fs = stag::detail::slots_of(fdm_, n);
-        for (unsigned T = 0; T < (1u << n); ++T) {
-            if (std::popcount(T) != n - 1 && w_.flux_->cells().complex == Complex::Primal) continue;
-            if (std::popcount(T) != 1 && w_.flux_->cells().complex == Complex::Dual) continue;
-            const int st = stag::detail::stratum_index(T, n);
-            const int slot = fs.s[st][0];
-            if (slot < 0) continue;
-            const auto box = stag::detail::owned_cells(fdm_, T);
-            for (int k = box.lo[2]; k < box.hi[2]; ++k)
-                for (int j = box.lo[1]; j < box.hi[1]; ++j)
-                    for (int i = box.lo[0]; i < box.hi[0]; ++i) {
-                        const int fi = fl_.index(i, j, k, slot);
-                        if (nm[fi] == Scalar(0)) continue;
-                        Face face;
-                        face.fi = fi;
-                        face.first = static_cast<int>(slots_.size());
-                        face.cnt = 1;
-                        slots_.push_back(Slot{fi, true, nm[fi] / dn[fi], f[fi]});
-                        faces_list_.push_back(face);
-                    }
-        }
-        DECLIB_PETSC(VecRestoreArrayRead(dl, &dn));
-        DECLIB_PETSC(VecRestoreArrayRead(nl, &nm));
-        DECLIB_PETSC(VecRestoreArrayRead(Fl, &f));
-    }
-
-    // Order 4: the stencils of FourthOrderFaces::velocity() at the owned faces inside the domain.
-    void build4()
-    {
-        const auto& d = faces_->densities();
-        const auto& l = g_->fl;
-        std::vector<FourthOrderFaces::Diff> diffs;
-        for (const auto& s : g_->strata) {
-            const auto box = stag::detail::owned_cells(fdm_, s.mask);
-            for (int k = box.lo[2]; k < box.hi[2]; ++k)
-                for (int j = box.lo[1]; j < box.hi[1]; ++j)
-                    for (int i = box.lo[0]; i < box.hi[0]; ++i) {
-                        const int p[3] = {i, j, k};
-                        if (!g_->face_inside(p, s.b)) continue;
-                        if (!faces_->differences(s, p, diffs)) continue;
-                        Face face;
-                        face.fi = l.index(i, j, k, s.fslot);
-                        face.first = static_cast<int>(slots_.size());
-                        face.dfirst = static_cast<int>(diffs_.size());
-                        auto slot_of = [&](int gi, bool in) {
-                            for (int t = 0; t < face.cnt; ++t)
-                                if (slots_[static_cast<std::size_t>(face.first + t)].fi == gi) return t;
-                            const std::size_t u = static_cast<std::size_t>(gi);
-                            slots_.push_back(Slot{gi, in, d.rho[u], d.rho[u] * d.q[u]});
-                            return face.cnt++;
-                        };
-                        (void)slot_of(face.fi, true);
-                        for (const auto& D : diffs) {
-                            Diff e;
-                            e.cnt = D.cnt;
-                            e.div = D.div;
-                            for (int t = 0; t < D.cnt; ++t) {
-                                e.pos[t] = slot_of(D.g[t], D.inside[t]);
-                                e.delta[t] = D.delta[t];
-                                e.eps[t] = D.eps[t];
-                            }
-                            diffs_.push_back(e);
-                            ++face.dcnt;
-                        }
-                        faces_list_.push_back(face);
-                    }
-        }
-    }
-
-    const DensityWeightedVelocity& w_;
-    DM fdm_, rdm_;
-    stag::detail::LocalLayout fl_;
-    std::unique_ptr<FaceGrid> g_;
-    std::unique_ptr<FaceArrays> h_;
-    std::unique_ptr<FourthOrderFaces> faces_;
-    std::vector<Face> faces_list_;
-    std::vector<Slot> slots_;
-    std::vector<Diff> diffs_;
-};
-
-namespace {
-
-// The first derivative of the node in F at (F, rho): linear in F, so also its value map.
-class DensityVelocityFluxPartial final : public LinearOperator {
-public:
-    DensityVelocityFluxPartial(std::shared_ptr<const DensityWeightedVelocity> w, const Form& F, const Form& rho)
-        : w_(std::move(w)), F_(&F), rho_(&rho)
-    {
-    }
-    const SpacePtr& domain() const noexcept override { return w_->flux_space(); }
-    const SpacePtr& range() const noexcept override { return w_->flux_space(); }
-    void apply(const Form& x, Form& y) const override
-    {
-        check_args(x, y);
-        DensityVelocityTerms(*w_, *F_, *rho_).flux_derivative(x, y);
-    }
-    void apply_transpose(const Form& y, Form& x) const override
-    {
-        check_args(x, y);
-        DensityVelocityTerms(*w_, *F_, *rho_).flux_derivative_transpose(y, x);
-    }
-    PetscObjectState cache_key() const override { return F_->state() + rho_->state(); }
-    std::string name() const override { return "d(F / rho_bar) / dF"; }
-
-private:
-    std::shared_ptr<const DensityWeightedVelocity> w_;
-    const Form *F_, *rho_;
-};
-
-// X = F / rho_bar as a node of (F, rho).
-class DensityVelocityNode final : public NaryOperator {
-public:
-    explicit DensityVelocityNode(std::shared_ptr<const DensityWeightedVelocity> w) : w_(std::move(w)) {}
-    int num_inputs() const noexcept override { return 2; }
-    const SpacePtr& input(int s) const override { return s == 0 ? w_->flux_space() : w_->density_space(); }
-    const SpacePtr& range() const noexcept override { return w_->flux_space(); }
-    void apply(const std::vector<const Form*>& x, Form& y) const override { w_->apply(*x[0], *x[1], y); }
-    bool is_linear_in(int s) const noexcept override { return s == 0; }
-    OpPtr derivative(int s, const std::vector<const Form*>& x) const override
-    {
-        if (s == 0) return std::make_shared<const DensityVelocityFluxPartial>(w_, *x[0], *x[1]);
-        return w_->jacobian(*x[0], *x[1]);
-    }
-    bool has_second_derivative(int, int) const noexcept override { return true; }
-    void apply_second_derivative(int s, int t, const std::vector<const Form*>& x, const Form& v, const Form& u,
-                                 Form& y) const override
-    {
-        if (s == 0 && t == 0) {
-            DECLIB_PETSC(VecSet(y.global_vec(), 0));
-            y.clear_data();
-            return;
-        }
-        DensityVelocityTerms(*w_, *x[0], *x[1]).second(s == 1, v, t == 1, u, y);
-    }
-    void apply_second_derivative_transpose(int s, int t, const std::vector<const Form*>& x, const Form& v,
-                                           const Form& w, Form& z) const override
-    {
-        if (s == 0 && t == 0) {
-            DECLIB_PETSC(VecSet(z.global_vec(), 0));
-            z.clear_data();
-            return;
-        }
-        DensityVelocityTerms(*w_, *x[0], *x[1]).second_transpose(s == 1, v, w, t == 1, z);
-    }
-    // The data of F and rho are read as data (constants of the derivatives), and the result's exterior values
-    // are made from them.
-    bool reads_data(int) const noexcept override { return true; }
-    bool writes_data() const noexcept override { return true; }
-    std::string name() const override { return "F / rho_bar"; }
-    bool lower(ir::NodeBuilder& b) const override { return DensityVelocityLowering::lower(*w_, b); }
-
-private:
-    std::shared_ptr<const DensityWeightedVelocity> w_;
-};
-
-} // namespace
-
-// The derivative of F / rho_bar in rho, reassembled when F or rho changes.
-class DensityJacobian final : public LinearOperator {
-public:
-    DensityJacobian(std::shared_ptr<const DensityWeightedVelocity> w, const Form& F, const Form& rho)
-        : w_(std::move(w)), F_(&F), rho_(&rho)
-    {
-    }
-    ~DensityJacobian() override { MatDestroy(&A_); }
-    const SpacePtr& domain() const noexcept override { return w_->density_space(); }
-    const SpacePtr& range() const noexcept override { return w_->flux_space(); }
-    void apply(const Form& x, Form& y) const override
-    {
-        check_args(x, y);
-        DECLIB_PETSC(MatMult(matrix(), x.global_vec(), y.global_vec()));
-    }
-    void apply_transpose(const Form& y, Form& x) const override
-    {
-        check_args(x, y);
-        DECLIB_PETSC(MatMultTranspose(matrix(), y.global_vec(), x.global_vec()));
-    }
-    // Assembled in the requested type rather than converted: some PETSc
-    // versions cannot multiply a matrix converted to a Kokkos type.
-    Mat assemble(MatType type) const override { return w_->assemble_jacobian(*F_, *rho_, type); }
-    std::string name() const override { return "d(F / rho_bar) / d rho"; }
-
-private:
-    Mat matrix() const
-    {
-        const PetscObjectState s = F_->state() + rho_->state();
-        if (!A_ || s != seen_) {
-            MatDestroy(&A_);
-            A_ = w_->assemble_jacobian(*F_, *rho_, MATAIJKOKKOS);
-            seen_ = s;
-        }
-        return A_;
-    }
-
-    std::shared_ptr<const DensityWeightedVelocity> w_;
-    const Form *F_, *rho_;
-    mutable Mat A_ = nullptr;
-    mutable PetscObjectState seen_ = -1;
-};
-
-// ------------------------------------------------------- DensityWeightedVelocity
-
-DensityWeightedVelocity::DensityWeightedVelocity(SpacePtr flux_space, SpacePtr density_space, int order)
-    : flux_(std::move(flux_space)), density_(std::move(density_space)), order_(order),
-      ip_(InteriorProduct::create(flux_, density_, ExtrusionScheme::centered())),
-      E_(flux_->from_vector_field(
-          [](std::span<const Real>, std::span<Scalar> o) { std::fill(o.begin(), o.end(), Scalar(1)); },
-          FieldKind::NMinusOneForm)),
-      one_(density_->from_function([](std::span<const Real>, std::span<Scalar> o) { o[0] = 1; })),
-      num_(ip_->range()->zeros()), den_(ip_->range()->zeros())
-{
-    ip_->apply(E_, one_, den_);
-}
-
-std::shared_ptr<const DensityWeightedVelocity> DensityWeightedVelocity::create(SpacePtr flux_space,
-                                                                               SpacePtr density_space, int order)
-{
-    if (!flux_space || !density_space) throw Error("DensityWeightedVelocity: null space");
-    const int n = flux_space->manifold().dimension();
-    const FormType& ft = flux_space->type();
-    const FormType& rt = density_space->type();
-    if (ft.degree != n - 1 || ft.orientation != Orientation::Twisted || ft.bundle.kind() != BundleKind::Scalar)
-        throw TypeError("DensityWeightedVelocity: the flux must be a twisted scalar (n-1)-form, not " +
-                        to_string(ft));
-    if (rt.degree != n || rt.orientation != Orientation::Twisted || rt.bundle.kind() != BundleKind::Scalar)
-        throw TypeError("DensityWeightedVelocity: the density must be a twisted scalar n-form, not " +
-                        to_string(rt));
-    if (&flux_space->manifold() != &density_space->manifold())
-        throw TypeError("DensityWeightedVelocity: the flux and the density live on different manifolds");
-    if (order != 2 && order != 4)
-        throw TypeError("DensityWeightedVelocity: the order of the face density must be 2 or 4, not " +
-                        std::to_string(order));
-    if (order == 4) {
-        const bool mapped = !is_rectilinear(*density_space) && is_grid_mapped(*density_space);
-        if (!is_rectilinear(*density_space) && !mapped)
-            throw TypeError("DensityWeightedVelocity: the fourth-order face density needs a rectilinear or a "
-                            "structured mapped geometry");
-        PetscInt sw = 0;
-        DECLIB_PETSC(DMStagGetStencilWidth(density_space->dm(), &sw));
-        const PetscInt need = mapped ? 3 : 2;
-        if (sw < need)
-            throw TypeError("DensityWeightedVelocity: the fourth-order face density needs a topology stencil "
-                            "width of at least " +
-                            std::to_string(need) + (mapped ? " on a mapped geometry" : "") + ", not " +
-                            std::to_string(sw));
-        if (has_open_axis(*density_space) && density_space->cells().complex != Complex::Primal)
-            throw TypeError("DensityWeightedVelocity: on a grid with a non-periodic axis the fourth-order face "
-                            "density needs a density hosted on the primal complex (whole cells)");
-    }
-    return std::shared_ptr<const DensityWeightedVelocity>(
-        new DensityWeightedVelocity(std::move(flux_space), std::move(density_space), order));
-}
-
-int DensityWeightedVelocity::order() const noexcept { return order_; }
-
-const SpacePtr& DensityWeightedVelocity::flux_space() const noexcept { return flux_; }
-
-const SpacePtr& DensityWeightedVelocity::density_space() const noexcept { return density_; }
-
-void DensityWeightedVelocity::sync_one(const Form& rho) const
-{
-    // A boundary face reads exterior values in both or in neither.
-    if (rho.has_exterior_values() == one_.has_exterior_values()) return;
-    if (rho.has_exterior_values())
-        one_.set_exterior_values([](std::span<const Real>, std::span<Scalar> o) { o[0] = 1; });
-    else
-        one_.clear_exterior_values();
-    ip_->apply(E_, one_, den_);
-}
-
-void DensityWeightedVelocity::apply(const Form& F, const Form& rho, Form& X) const
-{
-    if (!F.space().same_type_as(*flux_) || !X.space().same_type_as(*flux_) || !rho.space().same_type_as(*density_))
-        throw TypeError("DensityWeightedVelocity: the forms do not match the spaces");
-    sync_one(rho);
-    if (order_ == 4) {
-        apply4(F, rho, X);
-        return;
-    }
-    // rho_bar on each face is (i_E rho) / (i_E 1): both carry the same
-    // measure and orientation sign, which cancel. The centered reconstruction
-    // does not depend on the direction of E. Without exterior values both
-    // see zero outside, and the ratio is the inner density.
-    ip_->apply(E_, rho, num_);
-    DECLIB_PETSC(VecPointwiseMult(X.global_vec(), F.global_vec(), den_.global_vec()));
-    DECLIB_PETSC(VecPointwiseDivide(X.global_vec(), X.global_vec(), num_.global_vec()));
-    exterior(F, rho, X);
-}
-
-void DensityWeightedVelocity::apply4(const Form& F, const Form& rho, Form& X) const
-{
-    const FaceGrid g = face_grid(*flux_, *density_);
-    FaceArrays h(F, rho, one_);
-    const FourthOrderFaces faces(g, h.r, h.o, h.rx, h.ox, h.f, h.fx);
-    DM fdm = flux_->dm();
-    Vec xloc = nullptr;
-    DECLIB_PETSC(DMGetLocalVector(fdm, &xloc));
-    DECLIB_PETSC(VecSet(xloc, 0));
-    PetscScalar* x = nullptr;
-    PetscScalar* xe = nullptr;
-    Vec xev = nullptr;
-    if (F.has_exterior_values()) {
-        xev = X.exterior_vec_mut();
-        DECLIB_PETSC(VecSet(xev, 0));
-        DECLIB_PETSC(VecGetArray(xev, &xe));
-    }
-    DECLIB_PETSC(VecGetArray(xloc, &x));
-    const auto& l = g.fl;
-    for (const auto& s : g.strata) {
-        const stag::detail::Box box = stag::detail::owned_cells(fdm, s.mask);
-        for (int k = l.g0[2]; k < l.g0[2] + l.gn[2]; ++k)
-            for (int j = l.g0[1]; j < l.g0[1] + l.gn[1]; ++j)
-                for (int i = l.g0[0]; i < l.g0[0] + l.gn[0]; ++i) {
-                    const int p[3] = {i, j, k};
-                    const int fi = l.index(i, j, k, s.fslot);
-                    if (!g.face_inside(p, s.b)) {
-                        if (xe) xe[fi] = faces.velocity(s, p, nullptr);
-                        continue;
-                    }
-                    bool owned = true;
-                    for (int a = 0; a < 3; ++a) owned = owned && p[a] >= box.lo[a] && p[a] < box.hi[a];
-                    if (owned) x[fi] = faces.velocity(s, p, nullptr);
-                }
-    }
-    DECLIB_PETSC(VecRestoreArray(xloc, &x));
-    if (xe) DECLIB_PETSC(VecRestoreArray(xev, &xe));
-    if (!xev) X.clear_exterior_values();
-    DECLIB_PETSC(DMLocalToGlobal(fdm, xloc, INSERT_VALUES, X.global_vec()));
-    DECLIB_PETSC(DMRestoreLocalVector(fdm, &xloc));
-}
-
-OpPtr DensityWeightedVelocity::jacobian(const Form& F, const Form& rho) const
-{
-    if (!F.space().same_type_as(*flux_) || !rho.space().same_type_as(*density_))
-        throw TypeError("DensityWeightedVelocity: the forms do not match the spaces");
-    return std::make_shared<const DensityJacobian>(shared_from_this(), F, rho);
-}
-
-Mat DensityWeightedVelocity::assemble_jacobian(const Form& F, const Form& rho, MatType type) const
-{
-    sync_one(rho);
-    if (order_ == 2) {
-        // X = F (i_E 1) / (i_E rho): dX = -(X / i_E rho) i_E d rho.
-        Form X = flux_->zeros();
-        apply(F, rho, X); // also sets num_ = i_E rho
-        {
-            PetscScalar* x = nullptr;
-            const PetscScalar* nm = nullptr;
-            PetscInt cnt = 0;
-            DECLIB_PETSC(VecGetLocalSize(X.global_vec(), &cnt));
-            DECLIB_PETSC(VecGetArray(X.global_vec(), &x));
-            DECLIB_PETSC(VecGetArrayRead(num_.global_vec(), &nm));
-            for (PetscInt i = 0; i < cnt; ++i) x[i] = nm[i] != Scalar(0) ? -x[i] / nm[i] : Scalar(0);
-            DECLIB_PETSC(VecRestoreArrayRead(num_.global_vec(), &nm));
-            DECLIB_PETSC(VecRestoreArray(X.global_vec(), &x));
-        }
-        Mat A = ip_->fix_left(E_)->assemble(type);
-        const PetscErrorCode ierr = MatDiagonalScale(A, X.global_vec(), nullptr);
-        if (ierr) {
-            MatDestroy(&A);
-            detail::throw_petsc(ierr, "MatDiagonalScale", __FILE__, __LINE__);
-        }
-        return A;
-    }
-    const FaceGrid g = face_grid(*flux_, *density_);
-    FaceArrays h(F, rho, one_);
-    const FourthOrderFaces faces(g, h.r, h.o, h.rx, h.ox, h.f, h.fx);
-    const auto& win = faces.densities().win;
-    std::vector<PetscInt> ri, ci;
-    std::vector<PetscScalar> v;
-    std::vector<std::pair<int, Scalar>> dx;
-    const auto& l = g.fl;
-    DM fdm = flux_->dm();
-    for (const auto& s : g.strata) {
-        const stag::detail::Box box = stag::detail::owned_cells(fdm, s.mask);
-        for (int k = box.lo[2]; k < box.hi[2]; ++k)
-            for (int j = box.lo[1]; j < box.hi[1]; ++j)
-                for (int i = box.lo[0]; i < box.hi[0]; ++i) {
-                    const int p[3] = {i, j, k};
-                    const int fi = l.index(i, j, k, s.fslot);
-                    dx.clear();
-                    (void)faces.velocity(s, p, &dx);
-                    // rho_bar(g) = sum w R / M over the cells of its window; cells outside are data.
-                    for (const auto& [gi, dv] : dx) {
-                        const FaceWindow& w = win[static_cast<std::size_t>(gi)];
-                        for (int m = 0; m < w.cnt; ++m) {
-                            if (g.mapped) {
-                                const CellTerms& T = faces.cell_terms(w.idx[m], w.inner[m]);
-                                for (int t = 0; t < T.cnt; ++t) {
-                                    ri.push_back(fi);
-                                    ci.push_back(T.idx[t]);
-                                    v.push_back(dv * w.w[m] * T.c[t]);
-                                }
-                                continue;
-                            }
-                            if (!w.inner[m]) continue;
-                            ri.push_back(fi);
-                            ci.push_back(w.idx[m]);
-                            v.push_back(dv * w.w[m] / h.o[w.idx[m]]);
-                        }
-                    }
-                }
-    }
-    return detail::assemble_coo_local(fdm, density_->dm(), ri, ci, v, type);
-}
-
-// Exterior values of X from those of F, divided by face densities beyond the
-// boundary. Each cell beside a face counts by its part outside the domain
-// where it has one (the outer part of a cut cell, or a cell beyond the
-// boundary) and by its inner part otherwise, with density rho_c = R_c / M_c
-// (R from rho, M from the density 1). rho_bar is their linear interpolation
-// to the face, (M_R rho_L + M_L rho_R) / (M_L + M_R), which weights the
-// nearer centre more when a part is a half cell; a face with one such cell
-// takes its density, and one with none gets X = 0.
-void DensityWeightedVelocity::exterior(const Form& F, const Form& rho, Form& X) const
-{
-    namespace sd = stag::detail;
-    if (!F.has_exterior_values()) {
-        X.clear_exterior_values();
-        return;
-    }
-    const int n = flux_->manifold().dimension();
-    DM fdm = flux_->dm(), rdm = density_->dm();
-    const auto fl = sd::local_layout(fdm), rl = sd::local_layout(rdm);
-    const auto fs = sd::slots_of(fdm, n), rs = sd::slots_of(rdm, n);
-    // The two cells beside each face: the terms of d from fluxes to
-    // densities, read backwards.
-    struct Side {
-        int src;
-        int off[3];
-    };
-    struct FaceRow {
-        int dst;
-        std::vector<Side> sides;
-    };
-    std::vector<FaceRow> rows;
-    const auto d = detail::exterior_derivative_stencil(n, flux_->cells().complex, n - 1, 1);
-    for (const auto& row : d.rows)
-        for (const auto& t : row.terms) {
-            auto it = std::find_if(rows.begin(), rows.end(), [&](const FaceRow& r) { return r.dst == t.src; });
-            if (it == rows.end()) {
-                rows.push_back(FaceRow{t.src, {}});
-                it = rows.end() - 1;
-            }
-            it->sides.push_back(Side{row.dst, {-t.off[0], -t.off[1], -t.off[2]}});
-        }
-    Vec rloc = rho.local_vec(), oloc = one_.local_vec(), xe = X.exterior_vec_mut();
-    Vec rext = rho.exterior_vec(), oext = one_.exterior_vec(), fext = F.exterior_vec();
-    const PetscScalar *r = nullptr, *o = nullptr, *re = nullptr, *oe = nullptr, *f = nullptr;
-    PetscScalar* x = nullptr;
-    DECLIB_PETSC(VecGetArrayRead(rloc, &r));
-    DECLIB_PETSC(VecGetArrayRead(oloc, &o));
-    if (rext) DECLIB_PETSC(VecGetArrayRead(rext, &re));
-    if (oext) DECLIB_PETSC(VecGetArrayRead(oext, &oe));
-    DECLIB_PETSC(VecGetArrayRead(fext, &f));
-    DECLIB_PETSC(VecGetArray(xe, &x));
-    auto inside = [&](const int* q) {
-        for (int ax = 0; ax < 3; ++ax)
-            if (q[ax] < rl.g0[ax] || q[ax] >= rl.g0[ax] + rl.gn[ax]) return false;
-        return true;
-    };
-    for (const auto& row : rows) {
-        const int fslot = fs.s[row.dst][0];
-        if (fslot < 0) continue;
-        for (int k = fl.g0[2]; k < fl.g0[2] + fl.gn[2]; ++k)
-            for (int j = fl.g0[1]; j < fl.g0[1] + fl.gn[1]; ++j)
-                for (int i = fl.g0[0]; i < fl.g0[0] + fl.gn[0]; ++i) {
-                    Scalar M[2] = {0, 0}, D[2] = {0, 0};
-                    int found = 0;
-                    for (std::size_t sd_ = 0; sd_ < row.sides.size() && sd_ < 2; ++sd_) {
-                        const Side& sdd = row.sides[sd_];
-                        const int q[3] = {i + sdd.off[0], j + sdd.off[1], k + sdd.off[2]};
-                        if (!inside(q) || rs.s[sdd.src][0] < 0) continue;
-                        const int idx = rl.index(q[0], q[1], q[2], rs.s[sdd.src][0]);
-                        const bool outer = oe && oe[idx] != Scalar(0);
-                        const Scalar m = outer ? oe[idx] : o[idx];
-                        const Scalar rr = outer ? (re ? re[idx] : Scalar(0)) : r[idx];
-                        if (m == Scalar(0)) continue;
-                        M[found] = std::abs(m);
-                        D[found] = rr / m;
-                        ++found;
-                    }
-                    Scalar rb = 0;
-                    if (found == 1) rb = D[0];
-                    if (found == 2) rb = (M[1] * D[0] + M[0] * D[1]) / (M[0] + M[1]);
-                    const int fi = fl.index(i, j, k, fslot);
-                    x[fi] = rb != Scalar(0) ? f[fi] / rb : Scalar(0);
-                }
-    }
-    DECLIB_PETSC(VecRestoreArray(xe, &x));
-    DECLIB_PETSC(VecRestoreArrayRead(fext, &f));
-    if (oext) DECLIB_PETSC(VecRestoreArrayRead(oext, &oe));
-    if (rext) DECLIB_PETSC(VecRestoreArrayRead(rext, &re));
-    DECLIB_PETSC(VecRestoreArrayRead(oloc, &o));
-    DECLIB_PETSC(VecRestoreArrayRead(rloc, &r));
-}
-
-Form DensityWeightedVelocity::operator()(const Form& F, const Form& rho) const
-{
-    Form X = flux_->zeros();
-    apply(F, rho, X);
-    return X;
-}
-
-Expr DensityWeightedVelocity::operator()(const Expr& F, const Expr& rho) const
-{
-    if (!F || !rho) throw Error("DensityWeightedVelocity: null expression");
-    if (!F.space()->same_type_as(*flux_))
-        throw TypeError("DensityWeightedVelocity: the flux is a " + to_string(F.space()->type()) + ", expected a " +
-                        to_string(flux_->type()));
-    if (!rho.space()->same_type_as(*density_))
-        throw TypeError("DensityWeightedVelocity: the density is a " + to_string(rho.space()->type()) +
-                        ", expected a " + to_string(density_->type()));
-    const auto node = std::make_shared<const DensityVelocityNode>(shared_from_this());
-    return (*node)({F, rho});
-}
 
 namespace {
 
@@ -2856,186 +1505,6 @@ private:
 
 namespace {
 
-// The fiber term's derivative in the vector field contracts the velocity gradient g = grad w (VelocityGradient's
-// range) with the form alpha cell by cell: y_c = sum_b sign g_(comp(b, c)) alpha_b, with comp = b n + c and sign +1
-// for covectors ((grad w)^T omega), comp = c n + b and sign -1 for vectors (-(grad w) T). FiberTerms lists the
-// local dofs of each product (y_c, g_comp, alpha_b) on the owned cells; the contraction is bilinear in (alpha, g).
-struct FiberTerms {
-    SpacePtr V, G; // the form's space and the gradient's range
-    Scalar sign = 1;
-    std::vector<PetscInt> y, g, a;
-
-    FiberTerms(SpacePtr form_space, SpacePtr gradient_space) : V(std::move(form_space)), G(std::move(gradient_space))
-    {
-        namespace sd = stag::detail;
-        const int n = V->manifold().dimension();
-        const bool cotangent = V->type().bundle.kind() == BundleKind::Cotangent;
-        sign = cotangent ? Scalar(1) : Scalar(-1);
-        DM vdm = V->dm(), gdm = G->dm();
-        const auto vl = sd::local_layout(vdm), gl = sd::local_layout(gdm);
-        const auto vs = sd::slots_of(vdm, n), gs = sd::slots_of(gdm, n);
-        const int k = V->type().degree;
-        const int storage = V->cells().complex == Complex::Primal ? k : n - k;
-        for (unsigned T = 0; T < (1u << n); ++T) {
-            if (std::popcount(T) != storage) continue;
-            const int st = sd::stratum_index(T, n);
-            const auto box = sd::owned_cells(vdm, T);
-            for (int kk = box.lo[2]; kk < box.hi[2]; ++kk)
-                for (int jj = box.lo[1]; jj < box.hi[1]; ++jj)
-                    for (int ii = box.lo[0]; ii < box.hi[0]; ++ii)
-                        for (int c = 0; c < n; ++c)
-                            for (int b = 0; b < n; ++b) {
-                                const int comp = cotangent ? b * n + c : c * n + b;
-                                y.push_back(vl.index(ii, jj, kk, vs.s[st][c]));
-                                g.push_back(gl.index(ii, jj, kk, gs.s[st][comp]));
-                                a.push_back(vl.index(ii, jj, kk, vs.s[st][b]));
-                            }
-        }
-    }
-};
-
-// The partial maps of the contraction, each linear in its argument with the third form held by reference:
-// C(alpha): g -> y; D(g): alpha -> y; E(y): alpha -> C(alpha)^T y (the transpose in g as a function of alpha).
-enum class FiberMap { C, D, E };
-
-class FiberMatrix final : public LinearOperator {
-public:
-    FiberMatrix(std::shared_ptr<const FiberTerms> t, FiberMap map, const Form& held)
-        : t_(std::move(t)), map_(map), held_(&held)
-    {
-    }
-    ~FiberMatrix() override
-    {
-        if (M_) MatDestroy(&M_);
-    }
-    FiberMatrix(const FiberMatrix&) = delete;
-    FiberMatrix& operator=(const FiberMatrix&) = delete;
-    const SpacePtr& domain() const noexcept override { return map_ == FiberMap::C ? t_->G : t_->V; }
-    const SpacePtr& range() const noexcept override { return map_ == FiberMap::E ? t_->G : t_->V; }
-    void apply(const Form& x, Form& y) const override
-    {
-        check_args(x, y);
-        DECLIB_PETSC(MatMult(matrix(), x.global_vec(), y.global_vec()));
-        y.clear_data();
-    }
-    void apply_transpose(const Form& y, Form& x) const override
-    {
-        check_args(x, y);
-        DECLIB_PETSC(MatMultTranspose(matrix(), y.global_vec(), x.global_vec()));
-        x.clear_data();
-    }
-    Mat assemble(MatType type) const override { return build(type); }
-    PetscObjectState cache_key() const override { return held_->state(); }
-    std::string name() const override
-    {
-        return map_ == FiberMap::C ? "fiber contraction" : map_ == FiberMap::D ? "fiber contraction (in alpha)"
-                                                                               : "fiber contraction^T (in alpha)";
-    }
-
-private:
-    Mat build(MatType type) const
-    {
-        const FiberTerms& t = *t_;
-        const PetscScalar* h = nullptr;
-        Vec hl = held_->local_vec();
-        DECLIB_PETSC(VecGetArrayRead(hl, &h));
-        std::vector<PetscInt> ri, ci;
-        std::vector<PetscScalar> v;
-        const std::size_t m = t.y.size();
-        ri.reserve(m);
-        ci.reserve(m);
-        v.reserve(m);
-        for (std::size_t i = 0; i < m; ++i) switch (map_) {
-            case FiberMap::C: // held alpha
-                ri.push_back(t.y[i]), ci.push_back(t.g[i]), v.push_back(t.sign * h[t.a[i]]);
-                break;
-            case FiberMap::D: // held g
-                ri.push_back(t.y[i]), ci.push_back(t.a[i]), v.push_back(t.sign * h[t.g[i]]);
-                break;
-            case FiberMap::E: // held y
-                ri.push_back(t.g[i]), ci.push_back(t.a[i]), v.push_back(t.sign * h[t.y[i]]);
-                break;
-            }
-        DECLIB_PETSC(VecRestoreArrayRead(hl, &h));
-        return detail::assemble_coo_local(range()->dm(), domain()->dm(), ri, ci, v, type);
-    }
-    Mat matrix() const
-    {
-        const PetscObjectState key = held_->state();
-        if (!M_ || key != key_) {
-            if (M_) DECLIB_PETSC(MatDestroy(&M_));
-            M_ = build(MATAIJ);
-            key_ = key;
-        }
-        return M_;
-    }
-
-    std::shared_ptr<const FiberTerms> t_;
-    FiberMap map_;
-    const Form* held_;
-    mutable Mat M_ = nullptr;
-    mutable PetscObjectState key_ = -1;
-};
-
-// The contraction as a bilinear node: (alpha, g) -> C(alpha) g, or with `transpose` (alpha, y) -> C(alpha)^T y.
-class FiberContraction final : public NaryOperator {
-public:
-    FiberContraction(std::shared_ptr<const FiberTerms> t, bool transpose) : t_(std::move(t)), transpose_(transpose) {}
-    int num_inputs() const noexcept override { return 2; }
-    const SpacePtr& input(int s) const override { return s == 0 || transpose_ ? t_->V : t_->G; }
-    const SpacePtr& range() const noexcept override { return transpose_ ? t_->G : t_->V; }
-    void apply(const std::vector<const Form*>& x, Form& y) const override
-    {
-        const FiberMatrix C(t_, FiberMap::C, *x[0]);
-        if (transpose_)
-            C.apply_transpose(*x[1], y);
-        else
-            C.apply(*x[1], y);
-    }
-    bool is_linear_in(int) const noexcept override { return true; }
-    OpPtr derivative(int s, const std::vector<const Form*>& x) const override
-    {
-        if (s == 1) {
-            const auto C = std::make_shared<const FiberMatrix>(t_, FiberMap::C, *x[0]);
-            return transpose_ ? transpose(C) : OpPtr(C);
-        }
-        return std::make_shared<const FiberMatrix>(t_, transpose_ ? FiberMap::E : FiberMap::D, *x[1]);
-    }
-    std::string name() const override { return transpose_ ? "fiber contraction^T" : "fiber contraction"; }
-    // Cell by cell: y_c = sign sum_b g_comp(b, c) alpha_b, or g_comp(b, c) = sign alpha_b y_c.
-    bool lower(ir::NodeBuilder& b) const override
-    {
-        if (b.inputs() != 2) return false;
-        ir::Program& p = b.program();
-        const int n = t_->V->manifold().dimension();
-        const bool cotangent = t_->V->type().bundle.kind() == BundleKind::Cotangent;
-        const int a = b.input(0), x = b.input(1);
-        const ir::Field& out = b.field(b.output());
-        const ir::Ref sign = p.constant(t_->sign);
-        for (unsigned T = 0; T < 8; ++T) {
-            if (!((out.strata >> T) & 1u)) continue;
-            for (int c = 0; c < n; ++c) {
-                ir::Ref y = -1;
-                for (int bb = 0; bb < n; ++bb) {
-                    const int comp = cotangent ? bb * n + c : c * n + bb;
-                    if (transpose_) {
-                        b.assign(T, comp, p.multiply(sign, p.multiply(p.read(a, T, bb), p.read(x, T, c))));
-                        continue;
-                    }
-                    const ir::Ref t = p.multiply(p.read(x, T, comp), p.read(a, T, bb));
-                    y = y < 0 ? t : p.add(y, t);
-                }
-                if (!transpose_) b.assign(T, c, p.multiply(sign, y));
-            }
-        }
-        return true;
-    }
-
-private:
-    std::shared_ptr<const FiberTerms> t_;
-    bool transpose_;
-};
-
 // w -> (grad w)^T omega for covectors and -(grad w) T for vectors: the derivative in the vector field of the fiber
 // term, C(alpha) G w with the velocity gradient G at the cell centers. Holds the form by reference; frozen_apply()
 // lowers it to the bilinear contraction node of (alpha, G w).
@@ -3043,29 +1512,29 @@ class FiberVectorFieldJacobian final : public LinearOperator, public detail::Low
 public:
     FiberVectorFieldJacobian(const Form& alpha, SpacePtr vector_space)
         : alpha_(&alpha), grad_(VelocityGradient::create(std::move(vector_space), alpha.space_ptr())),
-          terms_(std::make_shared<const FiberTerms>(alpha.space_ptr(), grad_->range())),
-          C_(std::make_shared<const FiberMatrix>(terms_, FiberMap::C, alpha))
+          C_(std::make_shared<const FiberContraction>(alpha.space_ptr(), grad_->range(), false)),
+          Ct_(std::make_shared<const FiberContraction>(alpha.space_ptr(), grad_->range(), true))
     {
     }
     const SpacePtr& domain() const noexcept override { return grad_->domain(); }
-    const SpacePtr& range() const noexcept override { return terms_->V; }
+    const SpacePtr& range() const noexcept override { return C_->range(); }
     void apply(const Form& w, Form& y) const override
     {
         check_args(w, y);
         Form g = grad_->range()->zeros();
         grad_->apply(w, g);
-        C_->apply(g, y);
+        C_->apply({alpha_, &g}, y);
     }
     void apply_transpose(const Form& y, Form& w) const override
     {
         check_args(w, y);
         Form g = grad_->range()->zeros();
-        C_->apply_transpose(y, g);
+        Ct_->apply({alpha_, &y}, g);
         grad_->apply_transpose(g, w);
     }
     Mat assemble(MatType type) const override
     {
-        Mat C = C_->assemble(type);
+        Mat C = C_->derivative(1, {alpha_, nullptr})->assemble(type);
         Mat G = grad_->assemble(type);
         Mat A = nullptr;
         DECLIB_PETSC(MatMatMult(C, G, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &A));
@@ -3076,28 +1545,25 @@ public:
     PetscObjectState cache_key() const override { return alpha_->state(); }
     std::string name() const override
     {
-        return terms_->V->type().bundle.kind() == BundleKind::Cotangent ? "(grad w)^T m" : "-(grad w) T";
+        return range()->type().bundle.kind() == BundleKind::Cotangent ? "(grad w)^T m" : "-(grad w) T";
     }
     std::optional<Expr> lower(const Coefficients& c, const Expr& w) const override
     {
         const Expr* ea = detail::coefficient_expr(c, alpha_);
         if (!ea) return std::nullopt;
-        const auto node = std::make_shared<const FiberContraction>(terms_, false);
-        return (*node)({*ea, (*grad_)(w)});
+        return (*C_)({*ea, (*grad_)(w)});
     }
     std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
     {
         const Expr* ea = detail::coefficient_expr(c, alpha_);
         if (!ea) return std::nullopt;
-        const auto node = std::make_shared<const FiberContraction>(terms_, true);
-        return (*transpose(grad_))((*node)({*ea, y}));
+        return (*transpose(grad_))((*Ct_)({*ea, y}));
     }
 
 private:
     const Form* alpha_;
     std::shared_ptr<const VelocityGradient> grad_;
-    std::shared_ptr<const FiberTerms> terms_;
-    std::shared_ptr<const FiberMatrix> C_;
+    std::shared_ptr<const FiberContraction> C_, Ct_; // the contraction with alpha and its transpose
 };
 
 // w -> d i_w alpha + i_w d alpha (+ the fiber term's derivative) with the
@@ -3107,23 +1573,26 @@ public:
     // With a reference state @p ref, @p dref is d of it (kept up to date by the caller).
     LieVectorFieldJacobian(const Form& X, const Form& alpha, const std::shared_ptr<const InteriorScheme>& scheme,
                            LieFiber fiber, const MixingRatio& mixing_ratio = {}, ReferenceState ref = {},
-                           const Form* dref = nullptr)
+                           const Form* dref = nullptr, SwitchDerivative rule = SwitchDerivative::Included)
         : alpha_(&alpha), domain_(X.space_ptr()), range_(alpha.space_ptr())
     {
+        const auto frozen = [&X, rule](const InteriorProduct& ik, const Form& a) {
+            return rule == SwitchDerivative::Held ? ik.held_jacobian_left(X, a) : ik.approximate_jacobian_left(X, a);
+        };
         const int n = range_->manifold().dimension();
         const int k = range_->type().degree;
         OpPtr transport;
         if (k >= 1) {
             const auto ik = InteriorProduct::create(domain_, range_, scheme, mixing_ratio, ref);
-            transport = derivative(ik->range()) * ik->approximate_jacobian_left(X, alpha);
+            transport = derivative(ik->range()) * frozen(*ik, alpha);
         }
         if (k < n) {
-            d_ = derivative(range_);
+            d_.emplace(derivative(range_));
             da_ = std::make_unique<Form>(d_->range()->zeros());
             ReferenceState dref_state{dref};
             dref_state.face_order = ref.face_order;
             const auto ik1 = InteriorProduct::create(domain_, d_->range(), scheme, dref_state);
-            const OpPtr t = ik1->approximate_jacobian_left(X, *da_);
+            const OpPtr t = frozen(*ik1, *da_);
             transport = transport ? transport + t : t;
         }
         op_ = transport;
@@ -3182,7 +1651,7 @@ private:
         if (d_) {
             const Expr* ea = detail::coefficient_expr(c, alpha_);
             if (!ea) return std::nullopt;
-            cc.emplace_back(da_.get(), (*std::make_shared<const DerivativeWithExterior>(d_))(*ea));
+            cc.emplace_back(da_.get(), (*d_)(*ea));
         }
         return cc;
     }
@@ -3192,13 +1661,13 @@ private:
         const PetscObjectState s = alpha_->state();
         if (s == seen_) return;
         d_->apply(*alpha_, *da_);
-        derive_exterior(*alpha_, *da_);
         seen_ = s;
     }
 
     const Form* alpha_;
     SpacePtr domain_, range_;
-    OpPtr op_, d_;
+    OpPtr op_;
+    std::optional<DerivativeNode> d_;
     std::unique_ptr<Form> da_;
     mutable PetscObjectState seen_ = -1;
 };
@@ -3216,7 +1685,9 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     // With an advected density it is a node of the graph, in alpha.
     if (options_.reference.form && k < n) {
         // d alpha_ref, the reference of the i_X d alpha term; check() refreshes it.
-        dref_ = std::make_shared<Form>(derivative(space_)->range()->zeros());
+        const DerivativeNode D(derivative(space_));
+        dref_from_ = [D](const Form& ref, Form& dref) { D.apply(ref, dref); };
+        dref_ = std::make_shared<Form>(D.range()->zeros());
         refresh_reference();
     }
     if (options_.density || options_.advected_density) {
@@ -3242,7 +1713,7 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     const bool picard = !scheme_->is_linear_in_form();
     auto rule = [picard](const Expr& e) { return picard ? e.linearized(Linearization::Approximate) : e; };
     Expr L;
-    std::shared_ptr<const AdjointFiberData> adjoint;
+    Expr adjoint;
     if (limits_cut_cells()) prepare_cut_cells();
     if (k >= 1) {
         const auto ik = InteriorProduct::create(U.space_ptr(), space_, scheme_, cut ? MixingRatio{} : options_.mixing_ratio,
@@ -3256,7 +1727,7 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
             L = (*d)(limited_flux(x, alpha, rule((*ik)(x, alpha))));
         else
             L = (*d)(rule((*ik)(x, alpha)));
-        if (options_.fiber == LieFiber::Adjoint) adjoint = std::make_shared<const AdjointFiberData>(U, space_, ik, d);
+        if (options_.fiber == LieFiber::Adjoint) adjoint = adjoint_fiber(x, alpha, space_, *ik, d, rule);
     }
     if (k < n) {
         const OpPtr d = derivative(space_);
@@ -3267,23 +1738,24 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
         const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
         const bool bounded_values = k == 0 && e && (e->options().bound == FaceBound::Monotone ||
                                                     e->options().bound == FaceBound::SmoothExtrema);
-        NonlinearPtr dnode;
-        if (cut) dnode = std::make_shared<const DualDerivative>(U, ik1->kernel(), d);
-        else if (has_wall_cells(*space_)) dnode = std::make_shared<const WallDerivative>(d);
         if (cut && bounded_values && stag::axis_grids(space_->manifold().geometry())) {
-            const Expr da = (*dnode)(alpha);
+            const Expr da = (*std::make_shared<const DualDerivative>(U, ik1->kernel(), d))(alpha);
             // The sum keeps the exterior values of da: i_X reads the cut cells next to inflow walls by them.
             t = rule((*ik1)(x, detail::combination_with_data(
                                    {1, 1}, {da, limited_outflow_traces(x, alpha, da, e->options().velocity_order)})));
-        } else if (dnode)
-            t = rule((*std::make_shared<const BoundedInteriorDerivative>(U, ik1, dnode))(alpha));
+        } else if (cut)
+            t = rule((*std::make_shared<const BoundedInteriorDerivative>(
+                U, ik1, std::make_shared<const DualDerivative>(U, ik1->kernel(), d)))(alpha));
+        else if (has_wall_cells(*space_) && !ik1->statements())
+            t = rule((*std::make_shared<const BoundedInteriorDerivative>(
+                U, ik1, std::make_shared<const WallDerivative>(d)))(alpha));
         else
-            t = rule((*ik1)(x, (*std::make_shared<const DerivativeWithExterior>(d))(alpha)));
+            t = rule((*ik1)(x, DerivativeNode(d)(alpha)));
         L = L ? L + t : t;
         needs_derivative_ = true;
     }
     if (adjoint)
-        L = L + (*std::make_shared<const AdjointFiber>(adjoint))(alpha);
+        L = L + adjoint;
     else if (const OpPtr fiber = fiber_term(U, space_, "LieDerivative"))
         L = L + (*fiber)(alpha);
     G_ = ComposedOperator::create(L, {alpha}, name());
@@ -3526,8 +1998,7 @@ void LieDerivative::refresh_reference() const
     const Form& ref = *options_.reference.form;
     const PetscObjectState s = ref.state();
     if (s == dref_seen_) return;
-    derivative(space_)->apply(ref, *dref_);
-    derive_exterior(ref, *dref_);
+    dref_from_(ref, *dref_);
     dref_seen_ = s;
 }
 
@@ -3676,7 +2147,16 @@ void LieDerivative::apply_jacobian_transpose(const Form& alpha, const Form& w, F
 
 OpPtr LieDerivative::vector_field_jacobian(const Form& alpha) const
 {
+    return vector_field_jacobian(alpha, SwitchDerivative::Included);
+}
+
+OpPtr LieDerivative::vector_field_jacobian(const Form& alpha, SwitchDerivative rule) const
+{
     check(alpha);
+    if (const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+        rule == SwitchDerivative::Held && options_.flux_limiter && e && e->options().upwind_switch != UpwindSwitch::Sign)
+        throw TypeError("LieDerivative::vector_field_jacobian: SwitchDerivative::Held does not combine a smooth upwind "
+                        "switch with a flux limiter");
     if (options_.density || options_.advected_density)
         throw TypeError("LieDerivative::vector_field_jacobian: not defined with a density (the vector field is then a "
                         "mass flux divided by the face density)");
@@ -3696,7 +2176,7 @@ OpPtr LieDerivative::vector_field_jacobian(const Form& alpha) const
         return ComposedOperator::create(L, {x}, name() + " in X")->jacobian(*X_, Linearization::Approximate);
     }
     return std::make_shared<const LieVectorFieldJacobian>(*X_, alpha, scheme_, options_.fiber, options_.mixing_ratio,
-                                                          options_.reference, dref_.get());
+                                                          options_.reference, dref_.get(), rule);
 }
 
 const ComposedOperator& LieDerivative::composed() const noexcept { return *G_; }

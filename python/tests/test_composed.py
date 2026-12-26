@@ -902,18 +902,17 @@ def test_nonlinear_jacobians():
     assert r[2] / r[3] > 3.5
     r2 = G.as_nonlinear().check_jacobian(x, random_form(V0, 9))
     assert r2 == pytest.approx(r, rel=1e-10)
-    # WENO: only an approximate Jacobian, equal to the linearization.
+    # WENO: the exact Jacobian is the derivative of the product, the approximate one its linearization.
     XS = M.space(1, dl.Orientation.TWISTED)
     V = M.space(1, dl.Orientation.STRAIGHT)
     Xf, af = random_form(XS, 10), random_form(V, 11)
     ip = dl.InteriorProduct(XS, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5))
     a = dl.Expr.argument(V, "a")
     H = dl.ComposedOperator(ip(dl.Expr.parameter(Xf), a), [a])
-    assert not H.has_exact_jacobian
-    with pytest.raises(TypeError):
-        H.jacobian(af)
-    J = H.jacobian(af, kind=dl.Linearization.APPROXIMATE)
+    assert H.has_exact_jacobian and H.has_dense_jacobian
     v = random_form(V, 12)
+    assert max_diff(H.jacobian(af)(v), ip.derivative_in_form(Xf, af)(v)) < 1e-13
+    J = H.jacobian(af, kind=dl.Linearization.APPROXIMATE)
     assert max_diff(J(v), ip.linearization(Xf, af)(v)) < 1e-13
     check_nonlinear(H.as_nonlinear(), af)
 

@@ -37,9 +37,9 @@ namespace declib {
 
 namespace detail {
 class TriskPhiCore;
-struct KineticTerms;
-class TriskQCore;
-class MassFluxRatioCore;
+struct KineticTerm;
+struct TriskQGraphs;
+struct MassFluxRatioNodes;
 class MassFluxRatioCache;
 class TriskWallClosureCore;
 class TriskOpenBoundaryCore;
@@ -169,7 +169,7 @@ struct PhiOptions {
  * their number (TriskWeights::Combinatorial). With walls, half and quarter
  * dual cells take part with their own kites. The columns sum to 1, so mass
  * is kept: \f$\sum_c (R \tilde h)_c = \sum_{\tilde c} \tilde h_{\tilde c}\f$.
- * Assembled on the host (global COO indices) and applied as a matrix.
+ * Its rows are built once on the host and applied by a generated kernel.
  */
 class TriskR final : public LinearOperator {
 public:
@@ -181,7 +181,6 @@ public:
      */
     [[nodiscard]] static std::shared_ptr<const TriskR> create(SpacePtr domain,
                                                               TriskWeights weights = TriskWeights::Metric);
-    ~TriskR() override;
 
     /// @brief Twisted 2-forms.
     [[nodiscard]] const SpacePtr& domain() const noexcept override { return domain_; }
@@ -203,9 +202,7 @@ private:
     TriskR(SpacePtr domain, TriskWeights weights);
     SpacePtr domain_, range_;
     TriskWeights weights_;
-    Mat mat_ = nullptr;
-    mutable std::shared_ptr<const ir::MatrixStencil> stencil_; // its rows for the stencil representation
-    mutable bool lowered_ = false;
+    mutable std::shared_ptr<const ir::MatrixStencil> stencil_; // its rows, which the statements read
 };
 
 /**
@@ -272,7 +269,6 @@ public:
     [[nodiscard]] static std::shared_ptr<const TriskW> create(SpacePtr domain,
                                                               TriskWeights weights = TriskWeights::Metric,
                                                               std::vector<BoundaryRegion> open = {});
-    ~TriskW() override;
 
     /// @brief Twisted 1-forms.
     [[nodiscard]] const SpacePtr& domain() const noexcept override { return domain_; }
@@ -301,13 +297,8 @@ private:
     SpacePtr domain_, range_;
     TriskWeights weights_;
     std::vector<BoundaryRegion> open_;
-    Mat mat_ = nullptr;
-    // straight_on_primal with open faces: the slot columns (local indices).
-    std::vector<int> slot_row_, slot_col_;
-    std::vector<Real> slot_w_;
-    bool slots_ = false;
-    mutable std::shared_ptr<const ir::MatrixStencil> stencil_; // its rows for the stencil representation
-    mutable bool lowered_ = false;
+    bool slots_ = false; // straight_on_primal with open faces: columns in natural data
+    mutable std::shared_ptr<const ir::MatrixStencil> stencil_; // its rows, which the statements read
 };
 
 /**
@@ -373,6 +364,7 @@ public:
      * @throws TypeError as create().
      */
     [[nodiscard]] static OpPtr correction(SpacePtr fluxes);
+
     ~TriskHalfCellFlux() override;
 
     /// @brief Twisted 2-forms.
@@ -391,9 +383,8 @@ public:
 private:
     explicit TriskHalfCellFlux(SpacePtr domain);
     SpacePtr domain_, range_;
-    Mat mat_ = nullptr;
-    mutable std::shared_ptr<const ir::MatrixStencil> stencil_; // its rows for the stencil representation
-    mutable bool lowered_ = false;
+    std::shared_ptr<const ir::MatrixStencil> stencil_; // its rows, which the statements read
+    Mat mat_ = nullptr; // where they reach beyond the ghost layers (three cells) in place of statements
 };
 
 /**
@@ -557,8 +548,9 @@ struct TriskQOptions {
  *   QWallRule::BoundaryData (boundary data constant on each wall loop) and
  *   QWallRule::LoopMean.
  *
- * Linear in \f$\tilde F\f$ (fix_left() is an assembled matrix, rebuilt
- * when \f$\tilde q\f$ or the velocity change). Linear in \f$\tilde q\f$
+ * Evaluated as a graph of two nodes, the edge values and the flux with them
+ * as coefficients. Linear in \f$\tilde F\f$ (fix_left() keeps the edge
+ * values until \f$\tilde q\f$ or the velocity change). Linear in \f$\tilde q\f$
  * for Centered and Apvm, where fix_right() is exact and reads the boundary
  * data of its argument; with Weno, linearization() freezes the WENO weights.
  * The derivative in the velocity is not part of the bilinear structure:
@@ -587,10 +579,9 @@ public:
      *        TriskQOptions::velocity (ignored).
      *
      * Inputs 0, 1 and 2 are left(), right() and range() of create(@p fluxes,
-     * @p options); the range is range(). The node holds a TriskQ on a velocity
-     * form of its own, copied from input 2 when it changes; it reads the owned
-     * values of the velocity, not its boundary values, and the boundary
-     * data of \f$\tilde q\f$ and \f$\tilde F\f$ as apply() does. Derivatives:
+     * @p options); the range is range(). The node reads the
+     * boundary data of the velocity where the Hodge star does, and those
+     * of \f$\tilde q\f$ and \f$\tilde F\f$ as apply() does. Derivatives:
      * - in \f$\tilde F\f$: fix_left(), exact;
      * - in \f$\tilde q\f$: fix_right() for QEdgeReconstruction::Centered and
      *   QEdgeReconstruction::Apvm, exact_jacobian_left() for
@@ -603,8 +594,8 @@ public:
      *   the velocity (DerivativeQuality::Piecewise).
      *   Linearization::Approximate freezes the velocity.
      *
-     * Second derivatives: the pair \f$(\tilde q, \tilde F)\f$ for Centered and
-     * Apvm (bilinear) and every pair with an input the node does not read.
+     * Second derivatives in every pair of inputs: exact in \f$\tilde q\f$ and
+     * \f$\tilde F\f$, of the active branch in \f$u\f$.
      * @throws TypeError as create().
      */
     [[nodiscard]] static NaryPtr node(SpacePtr fluxes, TriskQOptions options = {});
@@ -618,7 +609,7 @@ public:
     /// @brief The options it was built with.
     [[nodiscard]] const TriskQOptions& options() const noexcept;
     void apply(const Form& a, const Form& b, Form& c) const override;
-    /// @brief \f$\tilde F \mapsto Q(\tilde q) \tilde F\f$, an assembled matrix.
+    /// @brief \f$\tilde F \mapsto Q(\tilde q) \tilde F\f$, with the edge values of \f$\tilde q\f$ kept until it or the velocity change.
     [[nodiscard]] OpPtr fix_left(const Form& a) const override;
     /// @brief \f$\tilde q \mapsto Q(\tilde q) \tilde F\f$. @throws TypeError for Weno (use linearization()).
     [[nodiscard]] OpPtr fix_right(const Form& b) const override;
@@ -675,17 +666,24 @@ public:
     [[nodiscard]] bool reads_data(int s) const noexcept override;
     /// @brief True: the partial applications and linearization() transpose with the data parts.
     [[nodiscard]] bool has_data_derivative(int) const noexcept override { return true; }
+    /// @brief True: the second derivatives come from those of the edge values (the WENO weights differentiated).
+    [[nodiscard]] bool has_second_derivative(int s, int t) const noexcept override
+    {
+        return (s == 0 || s == 1) && (t == 0 || t == 1);
+    }
+    void apply_second_derivative(int s, int t, const Form& a, const Form& b, const Form& v, const Form& u,
+                                 Form& y) const override;
+    void apply_second_derivative_transpose(int s, int t, const Form& a, const Form& b, const Form& v, const Form& w,
+                                           Form& z) const override;
     /// @brief `trisk-q`.
     [[nodiscard]] std::string name() const override { return "trisk-q"; }
     /// @cond INTERNAL
     [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
-    // The statements with the velocity read from field `u` (-1: the held velocity).
-    [[nodiscard]] bool lower_with(ir::NodeBuilder& b, int u) const;
     /// @endcond
 
 private:
-    explicit TriskQ(std::shared_ptr<const detail::TriskQCore> core);
-    std::shared_ptr<const detail::TriskQCore> core_;
+    explicit TriskQ(std::shared_ptr<const detail::TriskQGraphs> graphs);
+    std::shared_ptr<const detail::TriskQGraphs> graphs_;
 };
 
 /**
@@ -734,6 +732,7 @@ public:
     /// @endcond
 
 private:
+    friend class KineticEnergy;
     explicit TriskPhi(std::shared_ptr<const detail::TriskPhiCore> core);
     std::shared_ptr<const detail::TriskPhiCore> core_;
 };
@@ -797,11 +796,12 @@ public:
     /// @endcond
 
 private:
-    KineticEnergy(std::shared_ptr<const detail::TriskPhiCore> core, OpPtr star,
-                  std::shared_ptr<const detail::KineticTerms> terms);
-    std::shared_ptr<const detail::TriskPhiCore> core_;
+    KineticEnergy(std::shared_ptr<const detail::TriskPhiCore> core, OpPtr star, PhiScheme scheme,
+                  const std::vector<detail::KineticTerm>& terms);
+    SpacePtr domain_, range_;
+    PhiScheme scheme_;
     OpPtr star_;
-    std::shared_ptr<const detail::KineticTerms> terms_; // null: one term, the identity
+    std::shared_ptr<const ComposedOperator> graph_; // its definition: a sum of Phi nodes
 };
 
 /**
@@ -861,12 +861,13 @@ public:
     /// @endcond
 
 private:
-    MassFlux(std::shared_ptr<const detail::TriskPhiCore> core, OpPtr star,
-             std::shared_ptr<const detail::KineticTerms> terms);
-    std::shared_ptr<const detail::TriskPhiCore> core_;
+    MassFlux(std::shared_ptr<const detail::TriskPhiCore> core, OpPtr star, PhiScheme scheme,
+             const std::vector<detail::KineticTerm>& terms);
+    SpacePtr left_, right_, range_;
+    PhiScheme scheme_;
     OpPtr star_;
-    std::shared_ptr<const detail::KineticTerms> terms_; // null: one term, the identity
-    std::shared_ptr<const MassFlux> base_;              // the one-term flux, when terms_ is set
+    OpPtr depth_;                                   // edge_depth()
+    std::shared_ptr<const ComposedOperator> graph_; // its definition
 };
 
 /**
@@ -959,9 +960,7 @@ public:
      * Inputs 0, 1 and 2: twisted 2-forms (the mass), the twisted 1-forms
      * @p fluxes and the forms of @p part (twisted 1-forms for
      * MassFluxRatioPart::Flux, straight 1-forms for MassFluxRatioPart::Gradient),
-     * which are also the range. The node holds a MassFluxRatio on forms of
-     * its own, copied from inputs 0 and 1 when they change (their owned
-     * values). Derivatives:
+     * which are also the range. Derivatives:
      * - in \f$G\f$: the ratio itself (or pairing_adjoint()), exact;
      * - in \f$\tilde h\f$: exact_mass_derivative(), exact (for
      *   DepthReconstruction::Weno the WENO weights differentiated);
@@ -972,9 +971,8 @@ public:
      *   (the ratio reads only the signs of \f$\tilde F\f$), dropped by
      *   Linearization::Approximate.
      *
-     * Second derivatives: pairs with \f$\tilde F\f$ (zero), \f$(G, G)\f$
-     * (zero) and, for Upwind, \f$(\tilde h, G)\f$ (mass_derivative() with
-     * the direction in \f$G\f$); not \f$(\tilde h, \tilde h)\f$.
+     * Second derivatives in every pair of inputs: exact in \f$\tilde h\f$ and
+     * \f$G\f$, zero in the pairs with \f$\tilde F\f$.
      * @throws TypeError as create().
      */
     [[nodiscard]] static NaryPtr node(const SpacePtr& fluxes, const MassFluxRatioOptions& options = {},
@@ -1003,7 +1001,7 @@ public:
      *
      * With @p G a straight 1-form it is the derivative of the gradient
      * factor pairing_adjoint() applied to @p G, a map to straight 1-forms.
-     * Holds @p G by reference; matrix-free, with a matrix-free transpose.
+     * Holds @p G by reference.
      * @throws TypeError unless @p G is a twisted or a straight 1-form of the grid.
      */
     [[nodiscard]] OpPtr mass_derivative(const Form& G) const;
@@ -1014,8 +1012,7 @@ public:
      *        at fixed upwind sides, exact for every DepthReconstruction
      *        (mass_derivative() for Centered and Upwind).
      *
-     * @p G as for mass_derivative(). Holds @p G by reference; matrix-free,
-     * with a matrix-free transpose.
+     * @p G as for mass_derivative(). Holds @p G by reference.
      * @throws TypeError as mass_derivative().
      */
     [[nodiscard]] OpPtr exact_mass_derivative(const Form& G) const;
@@ -1023,17 +1020,14 @@ public:
     [[nodiscard]] std::string name() const override { return "mass-flux-ratio"; }
     /// @cond INTERNAL
     [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
-    // r(h, F) G as statements: h, F and G read from the fields of the
-    // program (-1: the held h or F).
-    [[nodiscard]] bool lower_with(ir::NodeBuilder& b, int h, int F, int G) const;
     /// @endcond
 
 protected:
     [[nodiscard]] PetscObjectState cache_key() const override;
 
 private:
-    MassFluxRatio(std::shared_ptr<const detail::MassFluxRatioCore> core, const Form& h, const Form& F);
-    std::shared_ptr<const detail::MassFluxRatioCore> core_;
+    MassFluxRatio(std::shared_ptr<const detail::MassFluxRatioNodes> nodes, const Form& h, const Form& F);
+    std::shared_ptr<const detail::MassFluxRatioNodes> nodes_;
     std::shared_ptr<const detail::MassFluxRatioCache> cache_;
     const Form* h_;
     const Form* F_;

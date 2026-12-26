@@ -327,12 +327,23 @@ def test_weno_advection_modes():
         assert res.norm("max") < 1e-9 * q0.norm("max")
     # Approximate keeps the frozen weights (Picard): slower than Newton.
     assert its[dl.JacobianMode.AUTO] < its[dl.JacobianMode.APPROXIMATE]
-    # With the MP clip (branches) the domain-mean epsilon is held fixed: no active-branch Jacobian.
+    # With the MP clip (branches) Newton uses the derivative of the active branch.
     mp = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(
         5, dl.WenoWeights.JIANG_SHU, epsilon_scale=dl.EpsilonScale.DOMAIN_MEAN, monotonicity_preserving=True))
-    clipped = dl.NonlinearProblem(dl.LieDerivative(X, V, mp), q0)
-    with pytest.raises(TypeError):
-        clipped.jacobian_mode = dl.JacobianMode.PIECEWISE
+    C = dl.LieDerivative(X, V, mp)
+    assert not C.has_exact_jacobian
+    clipped = dl.NonlinearProblem(C, q0)
+    clipped.set_coefficients(1.0, 1.0 / 12)
+    clipped.jacobian_mode = dl.JacobianMode.PIECEWISE
+    solver = dl.NonlinearSolver(rtol=1e-10, atol=1e-13, stol=0.0, linear_rtol=1e-10)
+    solver.problem = clipped
+    q = q0.copy()
+    solver.solve(q)
+    res = C(q)
+    res *= 1.0 / 12
+    res += q
+    res -= q0
+    assert res.norm("max") < 1e-9 * q0.norm("max")
 
 
 def test_piecewise_newton_for_weno_z_advection():

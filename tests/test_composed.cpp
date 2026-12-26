@@ -210,24 +210,39 @@ TEST(Composed, ExactJacobiansPassTheTaylorTest)
 
 TEST(Composed, ApproximateWenoJacobianIsTheLinearization)
 {
+    // The approximate Jacobian freezes the reconstruction at the point. WENO weights are smooth, so there is an exact
+    // one too; the clip of the monotonicity-preserving scheme has a derivative of its active branch only.
     const auto M = grid();
     const auto XS = M->space(1, Orientation::Twisted);
     const auto V = M->space(1, Orientation::Straight);
     const Form Xf = test::random_form(XS), af = test::random_form(V);
-    const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::weno(5));
-    const Expr a = Expr::argument(V, "a");
-    const auto G = ComposedOperator::create((*ip)(Expr::parameter(Xf), a), {a});
-    EXPECT_FALSE(G->has_exact_jacobian());
-    EXPECT_THROW((void)G->jacobian(af), TypeError);
-    Form out = V->zeros();
-    EXPECT_THROW(G->apply_jacobian(af, af, out), TypeError);
-    const OpPtr J = G->jacobian(af, Linearization::Approximate);
-    EXPECT_LT(apply_rel_diff(J, ip->linearization(Xf, af)), 1e-13);
-    EXPECT_LT(mat_rel_diff(J, ip->linearization(Xf, af)), 1e-13);
-    test::check_nonlinear_contract(*G->as_nonlinear(), af, "weno");
-    // An explicit Exact rule on the WENO node cannot be honoured.
-    const auto E = ComposedOperator::create((*ip)(Expr::parameter(Xf), a).linearized(Linearization::Exact), {a});
-    EXPECT_THROW((void)E->jacobian(af, Linearization::Approximate), TypeError);
+    ExtrusionScheme::Options clipped;
+    clipped.reconstruction = Reconstruction::WENO;
+    clipped.recon.monotonicity_preserving = true;
+    for (const auto& scheme : {ExtrusionScheme::weno(5), ExtrusionScheme::create(clipped)}) {
+        SCOPED_TRACE(scheme->name());
+        const bool exact = !scheme->options().recon.monotonicity_preserving;
+        const auto ip = InteriorProduct::create(XS, V, scheme);
+        const Expr a = Expr::argument(V, "a");
+        const auto G = ComposedOperator::create((*ip)(Expr::parameter(Xf), a), {a});
+        EXPECT_EQ(G->has_exact_jacobian(), exact);
+        const OpPtr J = G->jacobian(af, Linearization::Approximate);
+        EXPECT_LT(apply_rel_diff(J, ip->linearization(Xf, af)), 1e-13);
+        EXPECT_LT(mat_rel_diff(J, ip->linearization(Xf, af)), 1e-13);
+        test::check_nonlinear_contract(*G->as_nonlinear(), af, "weno");
+        // An explicit Exact rule holds for every kind of derivative.
+        const auto E = ComposedOperator::create((*ip)(Expr::parameter(Xf), a).linearized(Linearization::Exact), {a});
+        if (exact) {
+            EXPECT_LT(apply_rel_diff(G->jacobian(af), ip->exact_jacobian_right(Xf, af)), 1e-13);
+            EXPECT_LT(apply_rel_diff(E->jacobian(af, Linearization::Approximate), G->jacobian(af)), 1e-13);
+            EXPECT_GT(apply_rel_diff(G->jacobian(af), J), 1e-3);
+            continue;
+        }
+        EXPECT_THROW((void)G->jacobian(af), TypeError);
+        Form out = V->zeros();
+        EXPECT_THROW(G->apply_jacobian(af, af, out), TypeError);
+        EXPECT_THROW((void)E->jacobian(af, Linearization::Approximate), TypeError);
+    }
 }
 
 TEST(Composed, FrozenNodesDropTheirDerivative)
@@ -298,8 +313,9 @@ TEST(Composed, PartialDerivativesOfSeveralArguments)
 
 TEST(Composed, LieDerivativeMatchesItsTerms)
 {
-    // The Lie derivative's Jacobian is d i_X^(a) + i_X^(da) d, with the
-    // reconstruction frozen at a and at d a (WENO), and d L_X = L_X d.
+    // The Lie derivative's Jacobian is d i_X'(a) + i_X'(da) d, with the
+    // derivatives of i_X at a and at d a (WENO), the approximate one has the
+    // reconstruction frozen there, and d L_X = L_X d.
     for (int n = 2; n <= 3; ++n) {
         const auto M = grid(n, true);
         const auto XS = M->space(n - 1, Orientation::Twisted);
@@ -313,8 +329,12 @@ TEST(Composed, LieDerivativeMatchesItsTerms)
         const auto ik1 = InteriorProduct::create(XS, d->range(), scheme);
         const Form da = (*d)(a);
         const OpPtr want = ExteriorDerivative::create(ik->range()) * ik->linearization(X, a) + ik1->linearization(X, da) * d;
-        EXPECT_LT(apply_rel_diff(L->jacobian(a), want), 1e-13);
-        EXPECT_LT(mat_rel_diff(L->jacobian(a), want), 1e-13);
+        EXPECT_LT(apply_rel_diff(L->approximate_jacobian(a), want), 1e-13);
+        EXPECT_LT(mat_rel_diff(L->approximate_jacobian(a), want), 1e-13);
+        const OpPtr exact = ExteriorDerivative::create(ik->range()) * ik->exact_jacobian_right(X, a) +
+                            ik1->exact_jacobian_right(X, da) * d;
+        EXPECT_LT(apply_rel_diff(L->jacobian(a), exact), 1e-13);
+        EXPECT_LT(mat_rel_diff(L->jacobian(a), exact), 1e-13);
         Form y = V->zeros();
         L->apply(a, y);
         EXPECT_LT(test::diff_max(y, (*want)(a)), 1e-12 * y.norm_max());

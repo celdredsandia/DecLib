@@ -55,9 +55,11 @@ void apply_node(const ExprNode& n, const std::vector<const Form*>& x, Form& y);
 
 // The node (inputs of n..., v) -> D_s n(inputs) v, or with `transpose` D_s n(inputs)^T v: its inputs those of n and
 // an argument. With `data_covector`, a transpose's covector carries the data part that written_data_covector() gives
-// (what the derived corners of natural data pass back is already in it).
+// (what the derived corners of natural data pass back is already in it). With `approximate_holds_point`,
+// Linearization::Approximate keeps the derivative in v only.
 std::shared_ptr<const ExprNode> derivative_node(std::shared_ptr<const ExprNode> n, int s, Linearization rule,
-                                                bool transpose, bool data_covector = false);
+                                                bool transpose, bool data_covector = false,
+                                                bool approximate_holds_point = false);
 
 // Whether op evaluates through generated kernels: Evaluation::Compiled and
 // its kernels built (compiles them at the first call; collective on the

@@ -34,6 +34,7 @@ public:
     Mat assemble(MatType type) const override;
     Mat assemble_transpose(MatType type) const override { return ZeroMap(r_, d_).assemble(type); }
     std::string name() const override { return "0"; }
+    bool lower(ir::NodeBuilder& b) const override;
 
 private:
     SpacePtr d_, r_;

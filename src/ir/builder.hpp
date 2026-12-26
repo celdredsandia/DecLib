@@ -1,6 +1,7 @@
 // Internal: what an operator's lower() writes its statements with.
 #pragma once
 
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -32,6 +33,8 @@ public:
     [[nodiscard]] int dimension() const noexcept { return program_.dimension(); }
     [[nodiscard]] int inputs() const noexcept { return static_cast<int>(inputs_.size()); }
     [[nodiscard]] int input(int s) const { return inputs_.at(static_cast<std::size_t>(s)); }
+    // One more input: a field that the operator holds itself.
+    void add_input(int field) { inputs_.push_back(field); }
     [[nodiscard]] int output() const noexcept { return output_; }
     [[nodiscard]] const Field& field(int f) const { return program_.field(f); }
 
@@ -50,13 +53,18 @@ public:
 
     // The exterior values of the output: output[stratum, component](p) =
     // value on every cell of the ghosted box (Region::Kind::Exterior; reads
-    // at offset 0 only). They are kept when the value is nonzero with the
+    // at offset 0, or under a guard_ghosted guard). They are kept when the value is nonzero with the
     // exterior values it reads zero, or one of the fields it reads them
     // from has some (ir::exterior_write()).
     void assign_exterior(unsigned stratum, int component, Ref value)
     {
         statements_.push_back(Statement{output_, stratum, component, Region{Region::Kind::Exterior}, value});
     }
+
+    // The output has exterior values exactly when `field` does, whatever
+    // else the statements that write them read.
+    void keep_exterior_with(int field) { exterior_with_ = field; }
+    [[nodiscard]] int exterior_with() const noexcept { return exterior_with_; }
 
     // A statement as it is (its region included).
     void add(const Statement& s)
@@ -92,17 +100,54 @@ public:
     void set_stored(bool s) { stored_ = s; }
     [[nodiscard]] bool stored() const noexcept { return stored_; }
 
+    // The reads beyond the ghost layers at a wall are in branches that are not taken there, since the lowering
+    // picks its stencil by the distance to the walls: they may be clamped (clamped_at_walls()), in the node's
+    // derivatives too.
+    void set_clamps_at_walls() { clamps_ = true; }
+    [[nodiscard]] bool clamps_at_walls() const noexcept { return clamps_; }
+
     // A reduction computed before the statements (Reduction).
     void reduce(Reduction r) { reductions_.push_back(std::move(r)); }
     [[nodiscard]] const std::vector<Reduction>& reductions() const noexcept { return reductions_; }
+
+    // All that `from` collected for the same output.
+    // `value` maps the values of the statements and temporaries (as they are when empty).
+    void take(const NodeBuilder& from, const std::function<Ref(Ref)>& value = {})
+    {
+        const auto mapped = [&](Statement t) {
+            if (value) t.value = value(t.value);
+            return t;
+        };
+        const std::vector<Ref> values = from.local_values();
+        for (std::size_t k = 0; k < from.statements().size(); ++k) {
+            if (k < values.size() && values[k] >= 0)
+                add(mapped(from.statements()[k]), value ? value(values[k]) : values[k]);
+            else add(mapped(from.statements()[k]));
+        }
+        for (const auto& t : from.locals()) define_local(mapped(t));
+        for (const auto& r : from.reductions()) reduce(r);
+        set_stored(from.stored());
+        clamps_ = clamps_ || from.clamps_;
+        set_data_write(from.data_write());
+        keep_exterior_with(from.exterior_with());
+    }
 
     // How the outside statements write the data part (DataWrite; gather
     // form unless set).
     void set_data_write(DataWrite w) { data_write_ = std::move(w); }
     [[nodiscard]] const DataWrite& data_write() const noexcept { return data_write_; }
 
+    // Why the operator has no statements here (Step::why); returns false, what lower() then returns.
+    bool refuse(std::string why)
+    {
+        why_ = std::move(why);
+        return false;
+    }
+    [[nodiscard]] const std::string& why() const noexcept { return why_; }
+
 private:
     Program& program_;
+    int exterior_with_ = -1;
     std::vector<int> inputs_;
     int output_;
     std::vector<Statement> statements_;
@@ -111,6 +156,8 @@ private:
     std::vector<Statement> locals_;
     std::map<std::size_t, Ref> local_values_;
     bool stored_ = false;
+    bool clamps_ = false;
+    std::string why_;
 };
 
 // The rows of a stencil engine operator (d, the diagonal Hodge star):
@@ -125,6 +172,8 @@ bool lower_diagonal(NodeBuilder& b, Vec diagonal, const std::string& what);
 // y = x between two spaces of the same layout (the same DMStag): every value of the output read from the input
 // at the same stratum and component.
 bool lower_layout_identity(NodeBuilder& b);
+// y = 0.
+bool lower_zero(NodeBuilder& b);
 
 // The statements of an operator that evaluates the graph G (one output, its
 // arguments the node's inputs in order) as one step: every node of G lowered
@@ -148,11 +197,13 @@ bool lower_data_sum(NodeBuilder& b, const std::vector<Scalar>& a);
 void pass_data(NodeBuilder& b, int x, bool natural, bool exterior);
 
 // Whether the statements on Region::Kind::Exterior of a step are pointwise
-// (every read, guard and table access at offset 0), with `always` set when
+// (every read and guard at offset 0) or cut off at the ghosted box
+// (guard_ghosted; `beside` is set then), with `always` set when
 // one of them is nonzero with the exterior values it reads zero, and
 // `triggers` the fields it reads exterior values of: the output keeps its
 // exterior values when `always` or a trigger has some.
-bool exterior_write(Program& p, const std::vector<Statement>& statements, bool& always, std::vector<int>& triggers);
+bool exterior_write(Program& p, const std::vector<Statement>& statements, bool& always, std::vector<int>& triggers,
+                    bool& beside);
 
 // output = m f(input0 / m) on every value, with f the built-in function
 // `builtin` (a PointwiseFunction, or -2 for the power with `exponent`) and

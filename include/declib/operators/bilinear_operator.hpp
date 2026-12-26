@@ -323,8 +323,10 @@ public:
     [[nodiscard]] Mat assemble_statements(int s, const Form* a, const Form* b, MatType type,
                                           Linearization rule = Linearization::Exact) const;
 
-private:
+protected:
     detail::OwnStatements& own_statements() const;
+
+private:
     mutable std::shared_ptr<detail::OwnStatements> own_statements_;
     /// @endcond
 };

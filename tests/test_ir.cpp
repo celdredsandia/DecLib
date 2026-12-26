@@ -16,6 +16,7 @@
 #include "declib/operators/skew.hpp"
 #include "ir/derivative.hpp"
 #include "ir/evaluate.hpp"
+#include "ir/group.hpp"
 #include "ir/lower.hpp"
 #include "operators/composed_impl.hpp"
 #include "stag/collocation_tables.hpp"
@@ -517,6 +518,65 @@ TEST(IR, CupProductsMatchTheNodeByNodeEvaluation)
             }
 }
 
+TEST(IR, TransposedProductsMatchTheNodeByNodeEvaluation)
+{
+    // The transposes of products in either argument (transpose_left(), transpose_right()), the nodes of brackets
+    // B(., x)^T D B(., x): the gather form of the products' rows. At walls those of products that touch natural
+    // boundary data stay opaque.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& g : test::grid_kinds)
+            for (const auto& m : mappings) {
+                if (n == 3 && test::is_shifted(g.layout)) continue;
+                const auto M = grid(n, g, m);
+                const std::string at = label(n, g, m, Orientation::Straight);
+                std::vector<Expr> args, outs;
+                std::vector<Form> forms;
+                int opaque = 0;
+                const auto arg = [&](const SpacePtr& V) {
+                    args.push_back(Expr::argument(V, "a" + std::to_string(args.size())));
+                    forms.push_back(argument_form(V, 0.1 * static_cast<Real>(args.size())));
+                    return args.back();
+                };
+                const auto transposes = [&](const BilinearPtr& B) {
+                    const Expr a = arg(B->left()), b = arg(B->right()), w = arg(B->range());
+                    outs.push_back((*transpose_left(B))(b, w));
+                    outs.push_back((*transpose_right(B))(a, w));
+                    if (!g.periodic && (B->reads_data(0) || B->reads_data(1) || B->writes_data())) opaque += 2;
+                };
+                const auto S = Orientation::Straight, T = Orientation::Twisted;
+                for (int k = 0; k <= n; ++k) {
+                    const int l = n - k;
+                    transposes(Wedge::create(M->space(k, S), M->space(l, S),
+                                             CupProduct::create(CupProduct::Variant::Symmetrized)));
+                    transposes(Wedge::create(M->space(k, S), M->space(l, T), AdjointCup::create()));
+                    transposes(Wedge::create(M->space(k, T), M->space(l, T), WhitneyCup::create()));
+                }
+                if (n == 2 && !test::is_shifted(g.layout)) transposes(TriskPhi::create(M->space(1, S)));
+                const auto G = ComposedOperator::create(outs, args, "transposed products");
+                std::vector<const Form*> x;
+                for (const auto& f : forms) x.push_back(&f);
+                expect_equivalent(G, x, opaque, at);
+            }
+}
+
+TEST(IR, GradientsOfPairingsHaveNoOpaqueSteps)
+{
+    // The gradient of an energy in the dual spaces multiplies by the signs of the pairings; the zero of an
+    // argument that it does not depend on is a constant.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings) {
+            const auto M = grid(n, test::grid_kinds[0], m);
+            for (int k = 0; k <= n; ++k) {
+                const auto V = M->space(k, Orientation::Twisted);
+                const Expr a = Expr::argument(V, "a"), b = Expr::argument(V, "b");
+                const auto E = ComposedFunctional::create(inner(a, a), {a, b}, "energy");
+                const Form fa = argument_form(V, 0.1), fb = argument_form(V, 0.2);
+                const auto G = ComposedOperator::create({E->gradient_expression(0), E->gradient_expression(1)}, {a, b}, "gradient");
+                expect_equivalent(G, {&fa, &fb}, 0, std::to_string(n) + "D, " + std::to_string(k) + "-forms");
+            }
+        }
+}
+
 TEST(IR, HighOrderStarsMatchTheNodeByNodeEvaluation)
 {
     // The high-order stars applied forward (Pam, Full, Sbp; orders 4 and 6;
@@ -910,7 +970,7 @@ TEST(IR, TriskOperatorsMatchTheNodeByNodeEvaluation)
     // constants where they are uniform, else as coefficient fields, the
     // star's rows inlined; no opaque step. The density-weighted velocity
     // F / rho_bar (face density of order 2) as the rows of the centered
-    // interior product, on the periodic grids.
+    // interior product, with the densities outside at walls.
     const test::mapped::Perturbed pm{2};
     for (const auto& m : mappings) {
         std::vector<std::pair<std::string, std::shared_ptr<const DiscreteManifold>>> grids;
@@ -947,11 +1007,9 @@ TEST(IR, TriskOperatorsMatchTheNodeByNodeEvaluation)
                 outs.push_back((*KineticEnergy::create(S1, o))(u));
                 outs.push_back((*MassFlux::create(S1, o))(h, u));
             }
-            // F / rho_bar: lowered on periodic grids; with walls (exterior values) it stays opaque.
-            const bool periodic = name == "periodic" || name == "perturbed map";
             outs.push_back((*DensityWeightedVelocity::create(T1, T2))(F, h));
             const auto G = ComposedOperator::create(outs, {u, F, h}, "trisk");
-            expect_equivalent(G, {&uf, &Ff, &hf}, periodic ? 0 : 1, at);
+            expect_equivalent(G, {&uf, &Ff, &hf}, 0, at);
         }
     }
 }
@@ -964,8 +1022,8 @@ TEST(IR, TriskPvFluxMatchesTheNodeByNodeEvaluation)
     // velocity as an input and as the bilinear operator holding it: the edge
     // values' linear parts and Q's coefficients as stencil rows, the WENO
     // weights and the upwind side in the expression, the boundary data of q
-    // read at walls; no opaque step. The loop-mean wall rule (a reduction per
-    // wall loop) stays opaque.
+    // read at walls, the loop-mean wall rule as a reduction per wall loop; no
+    // opaque step.
     for (const auto& m : mappings) {
         std::vector<std::pair<std::string, std::shared_ptr<const DiscreteManifold>>> grids;
         grids.push_back({"periodic", test::make_box_manifold(2, {10, 10, 1}, {1, 1, 1}, {true, true, true}, m, 5)});
@@ -1000,16 +1058,13 @@ TEST(IR, TriskPvFluxMatchesTheNodeByNodeEvaluation)
                                                      std::to_string(static_cast<int>(scheme)) + ", rule " +
                                                      std::to_string(static_cast<int>(rule)) + ", order " +
                                                      std::to_string(order);
-                            // The loop mean applies with walls on straight_on_primal only.
-                            const bool loop = rule == QWallRule::LoopMean && walls &&
-                                              m == GridMapping::straight_on_primal();
                             const auto node = TriskQ::node(T1, o);
                             const auto G = ComposedOperator::create({(*node)({q, F, u})}, {q, F, u}, "trisk-q");
-                            expect_equivalent(G, {&qf, &Ff, &uf}, loop ? 1 : 0, what);
+                            expect_equivalent(G, {&qf, &Ff, &uf}, 0, what);
                             if (edge != QEdgeReconstruction::Centered) o.velocity = &uf;
                             const auto Q = TriskQ::create(T1, o);
                             const auto H = ComposedOperator::create({(*Q)(q, F)}, {q, F}, "trisk-q");
-                            expect_equivalent(H, {&qf, &Ff}, loop ? 1 : 0, what + ", held velocity");
+                            expect_equivalent(H, {&qf, &Ff}, 0, what + ", held velocity");
                         }
         }
     }
@@ -1304,6 +1359,100 @@ TEST(IR, StoredPartialsMatchTheNodeByNodeAdjoint)
         EXPECT_TRUE(stored) << what << "\n" << p.print();
         expect_equivalent(A, {&X, &hf, &w}, 0, what);
     }
+}
+
+TEST(IR, LargeTransposesStayInTermsOfTheirPartials)
+{
+    // Above ir::GatherLocals::max_expanded operations the gather form is not written out in terms of the inputs: its
+    // statements read the stored partials only, and give the same covector. (Block stencils between walls in 3D
+    // have over ten million operations written out, and tens of thousands like this.)
+    for (int n = 1; n <= 2; ++n)
+        for (const bool periodic : {true, false}) {
+            const std::string what = std::to_string(n) + "D, " + (periodic ? "periodic" : "walls");
+            const auto M = test::make_manifold(n, 12, periodic, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 3);
+            const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(n, Orientation::Twisted);
+            const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::weno(5, WenoWeights::Z));
+            const Expr x = Expr::argument(XS, "X"), h = Expr::argument(V, "h");
+            const auto G = ComposedOperator::create((*I)(x, h), {x, h}, "flux");
+            ir::Program p = ir::lower(*G);
+            ASSERT_TRUE(p.steps().back().lowered) << what;
+            const std::vector<ir::Statement> forward = p.steps().back().statements;
+            const int xf = forward.front().field;
+            int xx = -1, hh = -1;
+            for (int f = 0; f < static_cast<int>(p.fields().size()); ++f)
+                if (p.field(f).role == ir::Role::Argument) (p.field(f).argument == 0 ? xx : hh) = f;
+            ASSERT_GE(xf, 0);
+            const int w = p.add_form_field(ir::Role::Argument, I->range(), 2, -1, "covector");
+            std::vector<std::size_t> sizes;
+            for (const bool large : {false, true}) {
+                const int out = p.add_form_field(ir::Role::Value, V, -1, 200 + large, "covector of h");
+                ir::GatherLocals g;
+                if (large) g.max_expanded = 1;
+                const auto st = ir::adjoint_statements(p, forward, hh, w, out, false, &g);
+                EXPECT_EQ(g.expanded, !large) << what;
+                ASSERT_EQ(g.values.size(), st.size()) << what;
+                ir::Step s;
+                s.node = 200 + large;
+                s.name = "covector of h";
+                s.output = out;
+                s.inputs = {xx, hh, w};
+                s.lowered = s.stored = true;
+                s.locals = g.locals;
+                for (std::size_t k = 0; k < st.size(); ++k)
+                    if (st[k].region.kind == ir::Region::Kind::Owned) {
+                        s.statements.push_back(st[k]);
+                        s.local_values.push_back(large ? st[k].value : g.values[k]); // the same values
+                    }
+                sizes.push_back(ir::size(p, s.statements));
+                p.add_step(std::move(s));
+                p.add_output(out);
+            }
+            EXPECT_LT(20 * sizes[1], sizes[0]) << what;
+            const Form X = test::random_form(XS), hf = positive_form(V), wf = test::random_form(I->range());
+            Form y = I->range()->zeros(), z0 = V->zeros(), z1 = V->zeros(), zx = XS->zeros(), zh = V->zeros();
+            ir::evaluate(p, {&X, &hf, &wf}, {&y, &z0, &z1});
+            G->adjoint_operator({}, Linearization::Piecewise)
+                ->apply(std::vector<const Form*>{&X, &hf, &wf}, std::vector<Form*>{&zx, &zh});
+            EXPECT_LT(test::diff_max(z0, zh), 1e-11 * zh.norm_max()) << what;
+            EXPECT_LT(test::diff_max(z1, zh), 1e-11 * zh.norm_max()) << what;
+        }
+}
+
+TEST(IR, WideStencilsAtWallsFitTheGhostLayers)
+{
+    // Where the first dual cell is a full cell (UniformDual, ShiftedDual,
+    // ShiftedBoth) the one-sided velocity samples next to a wall read a face
+    // or two past the scheme's own stencil width. The flux reads them within
+    // the wall's rank (reads_fit()), and its adjoint in X gathers the partials
+    // through copies shifted towards the reader (relay_wide_reads()), which are
+    // stored in a pass of their own (stored_passes()).
+    for (int n = 1; n <= 2; ++n)
+        for (const auto layout :
+             {stag::AxisLayout::UniformDual, stag::AxisLayout::ShiftedDual, stag::AxisLayout::ShiftedBoth})
+            for (const int order : {2, 4}) {
+                if (n == 2 && order == 4) continue; // large kernels in 2D, nothing new
+                ExtrusionScheme::Options o;
+                o.velocity_order = order;
+                const auto scheme = ExtrusionScheme::create(o);
+                const auto M = test::make_manifold(n, n == 1 ? 16 : 12, false, GridMapping::straight_on_primal(), 1,
+                                                   PETSC_COMM_WORLD, scheme->stencil_width(), layout);
+                const auto XS = M->space(n - 1, Orientation::Twisted);
+                const auto V = M->space(n, Orientation::Straight);
+                const auto I = InteriorProduct::create(XS, V, scheme);
+                const Expr x = Expr::argument(XS, "X"), h = Expr::argument(V, "h");
+                const auto G = ComposedOperator::create({(*I)(x, h)}, {x, h}, "wide flux");
+                const auto A = G->adjoint_operator({}, Linearization::Piecewise);
+                const Form X = argument_form(XS, 0.4), hf = positive_form(V), w = test::random_form(I->range());
+                const std::string what = std::to_string(n) + "D, layout " + std::to_string(static_cast<int>(layout)) +
+                                         ", velocity order " + std::to_string(order);
+                const ir::Program p = ir::lower(*A);
+                std::size_t passes = 0;
+                for (const auto& s : p.steps())
+                    if (s.stored) passes = std::max(passes, ir::stored_passes(p, s).size());
+                EXPECT_EQ(passes, 2u) << what << "\n" << p.print();
+                expect_equivalent(G, {&X, &hf}, 0, what);
+                expect_equivalent(A, {&X, &hf, &w}, 0, what + ", adjoint");
+            }
 }
 
 TEST(IR, WallExtrusionsMatchTheNodeByNodeEvaluation)
@@ -1848,13 +1997,11 @@ TEST(IR, FrozenExtrusionNodesMatchTheNodeByNodeEvaluation)
     // dotted with the cells of beta; the limiters' coefficients (face
     // bounds, mixing ratios with the carrier rho as input 4) from s, omega
     // and rho; the transposes as the gather adjoints of the value in w and
-    // in beta. The transposes of weighted blocks stay opaque (their gather
-    // adjoints are too large).
+    // in beta (those of weighted blocks with their partials stored first).
     using Part = FrozenExtrusionPart;
     struct Case {
         std::string name;
         ExtrusionOptions o;
-        bool lowered_value = true, lowered_transposes = true;
         bool carrier = false;
         Real lower = -std::numeric_limits<Real>::infinity(), upper = std::numeric_limits<Real>::infinity();
         bool volume = false; // the volume form as the carrier: no input
@@ -1866,7 +2013,7 @@ TEST(IR, FrozenExtrusionNodesMatchTheNodeByNodeEvaluation)
             cases.push_back({name, o});
     for (const auto& [name, o] : block_extrusions())
         if (name == "block centered" || name == "block weno5" || name == "directional weno3" || name == "sector weno5")
-            cases.push_back({name, o, true, name == "block centered"});
+            cases.push_back({name, o});
     {
         ExtrusionOptions o;
         o.stencil = ExtrusionStencil::Block;
@@ -1881,7 +2028,7 @@ TEST(IR, FrozenExtrusionNodesMatchTheNodeByNodeEvaluation)
         else if (name == "weno5 positive u4" || name == "mc positive kappa u2" || name == "weno5 positive tanh")
             cases.push_back({name, o});
     for (const auto& mc : mixing_extrusions())
-        cases.push_back({"mixing " + mc.name, mc.o, true, true, true, mc.lower, mc.upper});
+        cases.push_back({"mixing " + mc.name, mc.o, true, mc.lower, mc.upper});
     {
         // Face bounds and mixing ratios on blocks.
         ExtrusionOptions o;
@@ -1889,26 +2036,26 @@ TEST(IR, FrozenExtrusionNodesMatchTheNodeByNodeEvaluation)
         o.reconstruction = Reconstruction::WENO5;
         o.velocity_order = 4;
         o.bound = FaceBound::Positive;
-        cases.push_back({"block weno5 positive", o, true, false});
-        cases.push_back({"mixing block weno5 positive", o, true, false, true});
+        cases.push_back({"block weno5 positive", o});
+        cases.push_back({"mixing block weno5 positive", o, true});
         o.reconstruction = Reconstruction::Limited;
         o.bound_kappa = 1.5;
         cases.push_back({"block limited positive kappa", o});
         o.ratio_bounds = RatioBounds::Relaxed;
-        cases.push_back({"mixing block limited positive relaxed", o, true, true, true, -2.0, 2.0});
+        cases.push_back({"mixing block limited positive relaxed", o, true, -2.0, 2.0});
         // The bounds over the star and the block of a cell; the volume form as the carrier.
         o.bound = FaceBound::None;
         o.ratio_bounds = RatioBounds::Local;
         o.ratio_neighbourhood = RatioNeighbourhood::Block;
-        cases.push_back({"mixing block limited, block bounds", o, true, true, true});
-        cases.push_back({"volume block limited, block bounds", o, true, true, false, -2.0, 2.0, true});
+        cases.push_back({"mixing block limited, block bounds", o, true});
+        cases.push_back({"volume block limited, block bounds", o, false, -2.0, 2.0, true});
         o.reconstruction = Reconstruction::WENO5;
-        cases.push_back({"volume block weno5, block bounds", o, true, false, false, -2.0, 2.0, true});
+        cases.push_back({"volume block weno5, block bounds", o, false, -2.0, 2.0, true});
         o.stencil = ExtrusionStencil::Pencil;
-        cases.push_back({"volume weno5, block bounds", o, true, true, false, -2.0, 2.0, true});
+        cases.push_back({"volume weno5, block bounds", o, false, -2.0, 2.0, true});
         o.ratio_neighbourhood = RatioNeighbourhood::Star;
         o.ratio_bounds = RatioBounds::Relaxed;
-        cases.push_back({"mixing weno5, star bounds", o, true, true, true, -2.0, 2.0});
+        cases.push_back({"mixing weno5, star bounds", o, true, -2.0, 2.0});
     }
     for (int n = 1; n <= 3; ++n)
         for (const auto& c : cases) {
@@ -1935,7 +2082,6 @@ TEST(IR, FrozenExtrusionNodesMatchTheNodeByNodeEvaluation)
                 for (int i = 0; i < E->num_inputs(); ++i)
                     args.push_back(Expr::argument(E->input(i), "e" + std::to_string(i)));
                 const auto G = ComposedOperator::create({(*E)(args)}, args, "frozen");
-                const bool lowered = part == Part::Value ? c.lowered_value : c.lowered_transposes;
                 using Fs = std::vector<const Form*>;
                 Fs x = part == Part::Value                 ? Fs{&s, &om, &w, &be}
                        : part == Part::TransposeInVelocity ? Fs{&s, &om, &be, &y}
@@ -1944,7 +2090,7 @@ TEST(IR, FrozenExtrusionNodesMatchTheNodeByNodeEvaluation)
                 const char* pname = part == Part::Value                 ? "value"
                                     : part == Part::TransposeInVelocity ? "transpose in w"
                                                                         : "transpose in beta";
-                expect_equivalent(G, x, lowered ? 0 : 1, std::to_string(n) + "D, " + c.name + ", " + pname);
+                expect_equivalent(G, x, 0, std::to_string(n) + "D, " + c.name + ", " + pname);
             }
         }
 }
@@ -2118,6 +2264,314 @@ TEST(IR, ReferenceExtrusionsMatchTheNodeByNodeEvaluation)
             expect_equivalent(G, {&X, c.one_form ? &a1 : &a}, 0, std::to_string(n) + "D, " + c.name);
         }
     }
+}
+
+namespace {
+
+// Boxes with walls on every axis (n = 1), on one or both (n = 2) or on the
+// last two (n = 3), hosted on either complex, with every layout of the cells
+// along the bounded axes.
+struct WallGrid {
+    std::shared_ptr<const DiscreteManifold> M;
+    std::string what;
+};
+std::vector<WallGrid> wall_grids(int n, int width)
+{
+    const PetscInt N = n == 1 ? 24 : n == 2 ? 12 : 8;
+    std::vector<std::array<bool, 3>> boxes;
+    if (n == 1) boxes = {{false, true, true}};
+    if (n == 2) boxes = {{false, true, true}, {false, false, true}};
+    if (n == 3) boxes = {{true, false, false}};
+    const std::pair<stag::AxisLayout, const char*> layouts[] = {{stag::AxisLayout::UniformPrimal, "uniform primal"},
+                                                          {stag::AxisLayout::UniformDual, "uniform dual"},
+                                                          {stag::AxisLayout::ShiftedDual, "shifted dual"},
+                                                          {stag::AxisLayout::ShiftedBoth, "shifted both"}};
+    std::vector<WallGrid> out;
+    for (const auto& per : boxes)
+        for (const auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()})
+            for (const auto& [layout, name] : layouts) {
+                if (n == 3 && layout != stag::AxisLayout::UniformPrimal && layout != stag::AxisLayout::ShiftedBoth) continue;
+                std::array<stag::AxisLayout, 3> l;
+                std::string box;
+                for (int a = 0; a < 3; ++a) l[static_cast<std::size_t>(a)] = per[static_cast<std::size_t>(a)] ? stag::AxisLayout::UniformPrimal : layout;
+                for (int a = 0; a < n; ++a) box += per[static_cast<std::size_t>(a)] ? "p" : "w";
+                out.push_back({test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, per, m, width, l),
+                               std::to_string(n) + "D " + box + " " + test::mapping_name(m) + " " + name});
+            }
+    return out;
+}
+
+// x with exterior values.
+Form with_exterior(const Form& x, Real phase)
+{
+    Form e = x.copy();
+    (void)test::detail::give_exterior_values(e, phase);
+    return e;
+}
+
+} // namespace
+
+TEST(IR, CutAndIrregularCellsAtWallsMatchTheNodeByNodeEvaluation)
+{
+    // i_X alpha at walls on every layout of the cells, for forms hosted on
+    // the primal and on the dual complex (whose cells the walls cut), X and
+    // alpha with and without exterior values, apart and together: the
+    // layout of a pencil follows the flag of the form's exterior values.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& [M, grid_name] : wall_grids(n, 4)) {
+            const auto XS = M->space(n - 1, Orientation::Twisted);
+            const Form X = argument_form(XS, 0.4), Xe = with_exterior(X, 0.3);
+            auto schemes = pencil_extrusions();
+            for (auto& e : limited_extrusions()) schemes.push_back(e);
+            {
+                ExtrusionOptions o;
+                o.reconstruction = Reconstruction::TENO;
+                o.recon.order = 5;
+                o.recon.adaptive_cutoff = true;
+                schemes.emplace_back("teno5-a", o);
+            }
+            for (const auto& [name, o] : schemes) {
+                const bool few = name == "weno5" || name == "mc" || name == "centered 4";
+                if (n == 3 && !few) continue;
+                if (n == 2 && !few && name != "weno5z" && name != "weno7" && name != "weno5 positive u4" && name != "mp5" &&
+                    name != "teno5-a")
+                    continue;
+                const auto scheme = ExtrusionScheme::create(o);
+                std::vector<Expr> args{Expr::argument(XS, "X")}, outs;
+                std::vector<Form> forms, ext;
+                for (int k = 1; k <= n; ++k)
+                    for (const Orientation or_ : orientations) {
+                        const auto V = M->space(k, or_);
+                        const auto I = [&]() -> std::shared_ptr<const InteriorProduct> {
+                            try {
+                                return InteriorProduct::create(XS, V, scheme);
+                            } catch (const TypeError&) {
+                                return nullptr; // not on this grid
+                            }
+                        }();
+                        if (!I) continue;
+                        args.push_back(Expr::argument(V, "a" + std::to_string(args.size())));
+                        forms.push_back(argument_form(V, 0.1 * static_cast<Real>(args.size())));
+                        ext.push_back(with_exterior(forms.back(), 0.2 * static_cast<Real>(args.size())));
+                        outs.push_back((*I)(args[0], args.back()));
+                    }
+                if (outs.empty()) continue;
+                const auto G = ComposedOperator::create(outs, args, "wall extrusions");
+                const std::string what = grid_name + ", " + name;
+                for (int e = 0; e < 4; ++e) {
+                    std::vector<const Form*> x{(e & 1) ? &Xe : &X};
+                    for (const auto& f : (e & 2) ? ext : forms) x.push_back(&f);
+                    expect_equivalent(G, x, 0,
+                                      what + ((e & 1) ? ", exterior values of X" : "") +
+                                          ((e & 2) ? ", exterior values of alpha" : ""));
+                }
+            }
+        }
+}
+
+TEST(IR, TransposesAtWallsMatchTheNodeByNodeEvaluation)
+{
+    // The adjoint of i_X alpha in alpha and in X at walls, with velocity samples of order 4: the partials read X
+    // across the axis along which the covector's inflow cells reach into the domain, so the data part next to a
+    // rank boundary is summed over the ranks.
+    for (const auto& [M, grid_name] : wall_grids(2, 3)) {
+        const auto XS = M->space(1, Orientation::Twisted);
+        const Form X = argument_form(XS, 0.4);
+        ExtrusionOptions o;
+        o.reconstruction = Reconstruction::Centered;
+        o.velocity_order = 4;
+        const auto V = M->space(2, Orientation::Twisted);
+        const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
+        const Expr x = Expr::argument(XS, "X"), a = Expr::argument(V, "a");
+        const auto G = ComposedOperator::create({(*I)(x, a)}, {x, a}, "contraction");
+        const Form f = argument_form(V, 0.1), w = argument_form(G->range(0), 0.7);
+        expect_equivalent(G->adjoint_operator(), {&X, &f, &w}, 0, grid_name + ", adjoint");
+    }
+}
+
+TEST(IR, MappedExtrusionsMatchTheNodeByNodeEvaluation)
+{
+    // i_X alpha on a non-orthogonal map, periodic and with walls: the
+    // velocity from a flux (whose exterior values have their own measures)
+    // and from a vector 0-form (the inverse Jacobians), and indicators that
+    // read the physical densities.
+    for (int n = 1; n <= 3; ++n)
+        for (const bool per : {true, false})
+            for (const auto& m : mappings) {
+                if (n == 3 && !(m == GridMapping::straight_on_primal())) continue;
+                const test::mapped::Perturbed pm{n, n == 3 ? 0.03 : 0.04};
+                const PetscInt N = n == 1 ? 24 : n == 2 ? 12 : 8;
+                const auto M = test::mapped::analytic_manifold(n, {per, per, per}, [&](auto& o) {
+                    o.map = pm.map();
+                    o.jacobian = pm.jacobian();
+                }, {N, N, N}, m, 4);
+                const std::string at = std::to_string(n) + "D " + (per ? "periodic " : "walls ") + test::mapping_name(m);
+                struct Velocity {
+                    std::string name;
+                    SpacePtr X;
+                };
+                const std::vector<Velocity> velocities{
+                    {"flux", M->space(n - 1, Orientation::Twisted)},
+                    {"vector", M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)})}};
+                for (const auto& [velocity, XS] : velocities) {
+                    const Form X = argument_form(XS, 0.4), Xe = with_exterior(X, 0.3);
+                    for (const std::string name : {"centered 4", "weno5", "weno5 physical", "teno5 physical", "mc", "weno5 positive",
+                                                   "block weno5 physical", "directional weno3 physical"}) {
+                        if (n == 3 && name != "weno5" && name != "weno5 physical") continue;
+                        const bool block = name.starts_with("block"), directional = name.starts_with("directional");
+                        if ((block || directional) && !per) continue; // blocks at walls are not lowered
+                        ExtrusionOptions o;
+                        o.velocity_order = 4;
+                        o.reconstruction = name == "centered 4"       ? Reconstruction::Centered
+                                           : name == "mc"             ? Reconstruction::Limited
+                                           : name == "teno5 physical" ? Reconstruction::TENO
+                                           : directional              ? Reconstruction::WENO3
+                                                                      : Reconstruction::WENO5;
+                        if (name == "teno5 physical") o.recon.order = 5;
+                        if (block) o.stencil = ExtrusionStencil::Block;
+                        if (directional) o.stencil = ExtrusionStencil::Directional;
+                        o.indicators = name.ends_with("physical") ? IndicatorSpace::Physical : IndicatorSpace::Reference;
+                        if (name.ends_with("positive")) o.bound = FaceBound::Positive;
+                        const auto scheme = ExtrusionScheme::create(o);
+                        std::vector<Expr> args{Expr::argument(XS, "X")}, outs;
+                        std::vector<Form> forms, ext;
+                        for (int k = 1; k <= n; ++k)
+                            for (const Orientation or_ : orientations) {
+                                const auto V = M->space(k, or_);
+                                const auto I = [&]() -> std::shared_ptr<const InteriorProduct> {
+                                    try {
+                                        return InteriorProduct::create(XS, V, scheme);
+                                    } catch (const TypeError&) {
+                                        return nullptr;
+                                    }
+                                }();
+                                if (!I) continue;
+                                args.push_back(Expr::argument(V, "a" + std::to_string(args.size())));
+                                forms.push_back(argument_form(V, 0.1 * static_cast<Real>(args.size())));
+                                ext.push_back(with_exterior(forms.back(), 0.2 * static_cast<Real>(args.size())));
+                                outs.push_back((*I)(args[0], args.back()));
+                            }
+                        ASSERT_FALSE(outs.empty());
+                        const auto G = ComposedOperator::create(outs, args, "mapped extrusions");
+                        const std::string what = at + ", " + velocity + ", " + name;
+                        for (int e = 0; e < (per ? 1 : 2); ++e) {
+                            std::vector<const Form*> x{e ? &Xe : &X};
+                            for (const auto& f : e ? ext : forms) x.push_back(&f);
+                            expect_equivalent(G, x, 0, what + (e ? ", exterior values" : ""));
+                        }
+                    }
+                }
+            }
+}
+
+TEST(IR, ReferencesAndCarriersAtWallsMatchTheNodeByNodeEvaluation)
+{
+    // Reference states, mixing ratios and the frozen extrusion node at
+    // walls, on every layout of the cells and both complexes, without and
+    // with exterior values of every form: the held forms' exterior values
+    // are read with their own flags, which follow the forms from one
+    // evaluation to the next.
+    for (int n = 1; n <= 2; ++n)
+        for (const auto& [M, grid_name] : wall_grids(n, 6)) {
+            const auto XS = M->space(n - 1, Orientation::Twisted);
+            const auto V = M->space(n, Orientation::Twisted);
+            const Form X = argument_form(XS, 0.4), a = argument_form(V, 0.2), Xe = with_exterior(X, 0.3),
+                       ae = with_exterior(a, 0.7);
+            const FormFunction one = [](std::span<const Real>, std::span<Scalar> v) {
+                for (auto& x : v) x = 1.3;
+            };
+            // The held forms: values, and exterior values given below.
+            Form ref = positive_form(V), rho = carrier_form(V), rref = positive_form(V), rcar = positive_form(V);
+            const Form faces = argument_form(XS, 0.8);
+            struct Case {
+                std::string name;
+                std::shared_ptr<const InteriorProduct> I;
+            };
+            std::vector<Case> cases;
+            auto add = [&](const std::string& name, auto&& make) {
+                try {
+                    cases.push_back({name, make()});
+                } catch (const Error&) { // not on this grid (a mixing ratio of cut cells)
+                }
+            };
+            for (const auto& mc : mixing_extrusions()) {
+                if (n == 2 && mc.name != "weno5 positive relaxed u4" && mc.name != "mc positive kappa local u4") continue;
+                add("mixing " + mc.name, [&] {
+                    return InteriorProduct::create(XS, V, ExtrusionScheme::create(mc.o), MixingRatio{&rho, mc.lower, mc.upper});
+                });
+            }
+            for (const bool bounded : {false, true}) {
+                ExtrusionOptions o;
+                o.reconstruction = Reconstruction::WENO5;
+                o.velocity_order = 4;
+                if (bounded) o.bound = FaceBound::Positive;
+                const auto scheme = ExtrusionScheme::create(o);
+                const std::string b = bounded ? " bounded" : "";
+                for (const int order : {2, 4, 6})
+                    for (const bool single : {true, false}) {
+                        if (bounded && !single) continue;
+                        ReferenceState r{&ref, ReferenceFace::Centered};
+                        r.face_order = order;
+                        r.single_pass = single;
+                        add("offset faces " + std::to_string(order) + (single ? " single pass" : "") + b,
+                            [&] { return InteriorProduct::create(XS, V, scheme, r); });
+                    }
+                add("offset supplied" + b, [&] {
+                    return InteriorProduct::create(XS, V, scheme, ReferenceState{&ref, ReferenceFace::Supplied, nullptr, &faces});
+                });
+                const MixingRatio m = bounded ? MixingRatio{&rho, 0.2, 3.0} : MixingRatio{&rho};
+                add("ratio" + b, [&] {
+                    return InteriorProduct::create(XS, V, scheme, m, ReferenceState{&rref, ReferenceFace::Centered, &rcar});
+                });
+                add("ratio supplied" + b, [&] {
+                    return InteriorProduct::create(XS, V, scheme, m,
+                                                   ReferenceState{&rref, ReferenceFace::Supplied, &rcar, &faces});
+                });
+            }
+            const Expr x = Expr::argument(XS, "X"), y = Expr::argument(V, "a");
+            for (const auto& c : cases) {
+                const auto G = ComposedOperator::create({(*c.I)(x, y)}, {x, y}, "held forms at walls");
+                for (Form* f : {&ref, &rho, &rref, &rcar}) f->clear_exterior_values();
+                expect_equivalent(G, {&X, &a}, 0, grid_name + ", " + c.name);
+                for (Form* f : {&ref, &rho, &rref, &rcar}) f->set_exterior_values(one, FieldKind::Components);
+                expect_equivalent(G, {&Xe, &ae}, 0, grid_name + ", " + c.name + ", exterior values");
+            }
+            // The frozen node E(s, omega; w, beta; rho).
+            for (Form* f : {&ref, &rho, &rref, &rcar}) f->clear_exterior_values();
+            for (const std::string name : {"centered 4", "weno5", "mc", "weno5 positive u4", "mixing"}) {
+                ExtrusionOptions o;
+                o.velocity_order = 4;
+                o.reconstruction = Reconstruction::WENO5;
+                if (name == "centered 4") o.reconstruction = Reconstruction::Centered;
+                if (name == "mc") o.reconstruction = Reconstruction::Limited;
+                if (name == "weno5 positive u4" || name == "mixing") o.bound = FaceBound::Positive;
+                const auto scheme = ExtrusionScheme::create(o);
+                std::shared_ptr<const InteriorProduct> I;
+                try {
+                    I = name == "mixing" ? InteriorProduct::create(XS, V, scheme, MixingRatio{&rho})
+                                         : InteriorProduct::create(XS, V, scheme);
+                } catch (const Error&) { // a mixing ratio of cut cells
+                    continue;
+                }
+                const auto E = I->frozen_extrusion(FrozenExtrusionPart::Value);
+                std::vector<Expr> args;
+                for (int i = 0; i < E->num_inputs(); ++i)
+                    args.push_back(Expr::argument(E->input(i), "e" + std::to_string(i)));
+                const auto G = ComposedOperator::create({(*E)(args)}, args, "frozen");
+                const Form w = argument_form(XS, 0.5), b = argument_form(V, 0.3), we = with_exterior(w, 0.1),
+                           be = with_exterior(b, 0.6);
+                Form rho_e = rho.copy();
+                rho_e.set_exterior_values(one, FieldKind::Components);
+                for (int e = 0; e < 5; ++e) {
+                    // Exterior values of nothing, of the side and the weights, of the linear inputs, of the
+                    // carrier, and of all.
+                    const bool nl = e == 1 || e == 4, li = e == 2 || e == 4, ca = e == 3 || e == 4;
+                    std::vector<const Form*> in{nl ? &Xe : &X, nl ? &ae : &a, li ? &we : &w, li ? &be : &b};
+                    if (E->num_inputs() == 5) in.push_back(ca ? &rho_e : &rho);
+                    expect_equivalent(G, in, 0, grid_name + ", frozen " + name + ", exterior values " + std::to_string(e));
+                }
+            }
+        }
 }
 
 TEST(IR, TransposesWriteTheirDataPartsOutsideTheDomain)

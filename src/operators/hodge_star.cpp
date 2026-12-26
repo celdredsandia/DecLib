@@ -1053,9 +1053,10 @@ bool HodgeStar::lower(ir::NodeBuilder& b) const
                                               "weights of " + name(), outside);
             if (A != galerkin_) DECLIB_PETSC(MatDestroy(&A));
         }
-        return rows_ && rows_->lower(b);
+        return ir::MatrixStencil::lower(rows_, b);
     }
-    if (!stencil_ || collocation_) return false;
+    if (collocation_) return b.refuse("a factor of the collocation star reaches beyond the ghost layers");
+    if (!stencil_) return false;
     return ir::lower_stencil(b, *stencil_, "measure ratio of " + name());
 }
 

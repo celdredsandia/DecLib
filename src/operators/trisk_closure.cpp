@@ -19,6 +19,7 @@
 #include "detail/petsc.hpp"
 #include "operators/data_sites.hpp"
 #include "operators/node_helpers.hpp"
+#include "operators/statement_node.hpp"
 #include "detail/spaces.hpp"
 #include "forms/boundary_writer.hpp"
 #include "stag/boundary.hpp"
@@ -185,6 +186,7 @@ public:
         s1_ = M.space(1, Orientation::Straight);
         const TriskGrid g(*t1_, opt_.phi.scheme == PhiScheme::Metric || opt_.phi.scheme == PhiScheme::Blended, who);
         mapping2_ = g.mapping2();
+        detail::require_phi_blend(opt_.phi, who);
         if (opt_.weno_order != 3 && opt_.weno_order != 5)
             throw TypeError(std::string(who) + ": the WENO order must be 3 or 5");
         if (opt_.reconstruction == DepthReconstruction::Weno) {
@@ -196,15 +198,10 @@ public:
                                 " need a topology stencil width of at least " + std::to_string(need) + ", got " +
                                 std::to_string(sw));
         }
-        const auto phi = trisk_scheme_phi_coo(*t2_, *t1_, opt_.phi, who);
-        phi_ = assemble_trisk(t2_->dm(), t1_->dm(), phi, MATAIJKOKKOS);
-        measures_ = trisk_cell_measures(*t2_);
 
         const auto t1lay = stag::detail::local_layout(t1_->dm());
-        const auto s1lay = stag::detail::local_layout(s1_->dm());
         const auto t2lay = stag::detail::local_layout(t2_->dm());
         const auto t1slots = stag::detail::slots_of(t1_->dm(), 2);
-        const auto s1slots = stag::detail::slots_of(s1_->dm(), 2);
         const auto t2slots = stag::detail::slots_of(t2_->dm(), 2);
         const unsigned cell_axes = mapping2_ ? 0u : 3u;
         const int t2slot = t2slots.s[stag::detail::stratum_index(cell_axes, 2)][0];
@@ -218,13 +215,11 @@ public:
         for (unsigned A = 1; A <= 2; ++A) {
             const auto box = stag::detail::owned_cells(t1_->dm(), A);
             const int tslot = t1slots.s[stag::detail::stratum_index(A, 2)][0];
-            const int sslot = s1slots.s[stag::detail::stratum_index(A, 2)][0];
             for (int j = box.lo[1]; j < box.hi[1]; ++j)
                 for (int i = box.lo[0]; i < box.hi[0]; ++i) {
                     Edge e;
                     e.cell = Cell{A, i, j};
                     e.tloc = t1lay.index(i, j, 0, tslot);
-                    e.sloc = s1lay.index(i, j, 0, sslot);
                     const std::array<Cell, 2> ends = mapping2_ ? edge_vertices(e.cell) : edge_cells(e.cell);
                     const int axis = mapping2_ ? (A == 1u ? 0 : 1) : (A == 1u ? 1 : 0);
                     for (int s = 0; s < 2; ++s) {
@@ -234,6 +229,8 @@ public:
                     }
                     for (int m = 0; m < 6; ++m) {
                         if (!weno && m != 2 && m != 3) continue;
+                        // WENO3 reads no outer cell, so its lines fit two ghost layers.
+                        if (weno && opt_.weno_order == 3 && (m == 0 || m == 5)) continue;
                         const Cell& base = m < 3 ? ends[0] : ends[1];
                         Cell c = base;
                         (axis == 0 ? c.i : c.j) += m < 3 ? m - 2 : m - 3;
@@ -242,273 +239,266 @@ public:
                     edges_.push_back(e);
                 }
         }
+        build_tables(who);
+        edges_ = {};
     }
-    ~MassFluxRatioCore()
-    {
-        MatDestroy(&phi_);
-        VecDestroy(&measures_);
-    }
-    MassFluxRatioCore(const MassFluxRatioCore&) = delete;
-    MassFluxRatioCore& operator=(const MassFluxRatioCore&) = delete;
-
     const SpacePtr& t2() const noexcept { return t2_; }
     const SpacePtr& t1() const noexcept { return t1_; }
     const SpacePtr& s1() const noexcept { return s1_; }
     const MassFluxRatioOptions& options() const noexcept { return opt_; }
 
-    // The ratio and its stencils at (h, F).
-    struct State {
-        std::vector<Real> r, he;      // per owned edge
-        std::vector<bool> fixed;      // r = 1 there (no reconstruction)
-        std::vector<std::array<int, 6>> idx;
-        std::vector<std::array<Real, 6>> lam;
-        std::vector<std::array<Real, 6>> grad; // d hat / d rho on the line (the WENO weights differentiated)
-        Vec rt = nullptr, rs = nullptr; // r on twisted and straight 1-forms
-        ~State()
-        {
-            VecDestroy(&rt);
-            VecDestroy(&rs);
-        }
-    };
+    bool centered() const noexcept { return opt_.reconstruction == DepthReconstruction::Centered; }
 
-    void compute(const Form& h, const Form& F, State& st) const
+    // output = r G for the ratio r = hat / h_e of the mass in field h, with
+    //   h_e = Phi^T (h / |c|), hat the density h / |c| reconstructed on the
+    // upwind side of F (incidence +1 for F >= 0) along the line of cells
+    // across the edge: upwind, or WENO5 / WENO3 with the weights that the
+    // mass in field `weights` gives; r = 1 where h_e = 0, a cell is missing
+    // or cut, or the line runs out (the line's weights, 1 / |c| or 0, give
+    // the cells that are present).
+    void lower(ir::NodeBuilder& b, int h, int weights, int F, int G) const
     {
-        const std::size_t n = edges_.size();
-        st.r.assign(n, 1);
-        st.he.assign(n, 1);
-        st.fixed.assign(n, true);
-        st.idx.assign(n, {-1, -1, -1, -1, -1, -1});
-        st.lam.assign(n, {0, 0, 0, 0, 0, 0});
-        st.grad.assign(n, {0, 0, 0, 0, 0, 0});
-        if (opt_.reconstruction != DepthReconstruction::Centered) {
-            Form rho = t2_->zeros();
-            DECLIB_PETSC(VecPointwiseDivide(rho.global_vec(), h.global_vec(), measures_));
-            Form he = t1_->zeros();
-            DECLIB_PETSC(MatMultTranspose(phi_, rho.global_vec(), he.global_vec()));
-            const LocalCopy rl(t2_->dm(), rho.global_vec()), hl(t1_->dm(), he.global_vec()),
-                Fl(t1_->dm(), F.global_vec());
-            for (std::size_t k = 0; k < n; ++k) {
-                const Edge& e = edges_[k];
-                st.he[k] = PetscRealPart(hl[e.tloc]);
-                if (st.he[k] == 0 || e.inc[0] == 0 || e.inc[1] == 0) continue;
-                // The upwind cell: incidence +1 for outflow (F >= 0), -1 otherwise.
-                const int want = PetscRealPart(Fl[e.tloc]) >= 0 ? 1 : -1;
-                const int up = e.inc[0] == want ? 0 : 1;
-                std::array<Real, 6> lam{}, grad{};
-                std::array<int, 6> idx{-1, -1, -1, -1, -1, -1};
-                bool ok = false;
-                if (opt_.reconstruction == DepthReconstruction::Upwind) {
-                    idx[0] = e.line[static_cast<std::size_t>(up == 0 ? 2 : 3)];
-                    lam[0] = 1;
-                    grad[0] = 1;
-                    ok = idx[0] >= 0;
-                } else {
-                    // Left-biased along the line when the flux runs towards its upper end.
-                    std::array<Real, 6> q{};
-                    std::array<bool, 6> have{};
-                    for (int m = 0; m < 6; ++m) {
-                        const int mm = up == 0 ? m : 5 - m;
-                        have[m] = e.line[mm] >= 0;
-                        q[m] = have[m] ? PetscRealPart(rl[e.line[mm]]) : 0;
-                    }
-                    std::array<Real, 6> w{};
-                    int order = opt_.weno_order;
-                    ok = weno_left(order, q, have, opt_.weno_epsilon, w);
-                    if (!ok && order == 5) {
-                        order = 3;
-                        ok = weno_left(3, q, have, opt_.weno_epsilon, w);
-                    }
-                    if (ok) {
-                        const std::array<Real, 6> g = weno_gradient(order, q, opt_.weno_epsilon);
-                        for (int m = 0; m < 6; ++m) {
-                            idx[m] = (w[m] != 0 || g[m] != 0) ? e.line[up == 0 ? m : 5 - m] : -1;
-                            lam[m] = w[m];
-                            grad[m] = g[m];
-                        }
-                    }
-                }
-                if (!ok) continue;
-                Real hat = 0;
-                for (int m = 0; m < 6; ++m)
-                    if (idx[m] >= 0) hat += lam[m] * PetscRealPart(rl[idx[m]]);
-                st.r[k] = hat / st.he[k];
-                st.fixed[k] = false;
-                st.idx[k] = idx;
-                st.lam[k] = lam;
-                st.grad[k] = grad;
+        ir::Program& p = b.program();
+        if (centered()) {
+            for (const unsigned A : {1u, 2u}) b.assign(A, 0, p.read(G, A, 0));
+            return;
+        }
+        using MS = ir::MatrixStencil;
+        const auto lin = [&](const MS& S, unsigned A, int f) {
+            ir::Ref acc = p.constant(0);
+            if (const MS::Row* r = S.row(A, 0))
+                for (const auto& t : r->terms)
+                    acc = p.add(acc, p.multiply(S.weight(p, *r, t), p.read(f, t.stratum, t.component, t.offset)));
+            return acc;
+        };
+        const auto coef = [&](const MS& S, unsigned A) {
+            const MS::Row* r = S.row(A, 0);
+            return r ? S.weight_at(p, *r, A, 0, ir::Offset{0, 0, 0}) : p.constant(0);
+        };
+        ir::NumScope scope(p);
+        using N = ir::Num;
+        const ir::Ref one = p.constant(1);
+        for (const auto& row : depth_->rows()) {
+            const unsigned A = row.stratum;
+            const ir::Ref he = lin(*depth_, A, h);
+            const ir::Ref i0 = coef(*inc_[0], A), i1 = coef(*inc_[1], A);
+            std::array<ir::Ref, 6> val{}, by{}, have{};
+            for (std::size_t m = 0; m < 6; ++m) {
+                const MS& P = *line_[m];
+                val[m] = lin(P, A, h);
+                by[m] = weights == h ? val[m] : lin(P, A, weights);
+                // One cell per line position; a positive weight where it is present.
+                ir::Ref w = p.constant(0);
+                if (const MS::Row* pr = P.row(A, 0))
+                    for (const auto& t : pr->terms) w = p.add(w, P.weight(p, *pr, t));
+                have[m] = p.select(p.negate(w), p.constant(0), one);
             }
+            // The ratio from one side (up0: cell 0 of the edge is upwind).
+            const auto side = [&](bool up0) {
+                std::array<N, 6> x, q;
+                std::array<ir::Ref, 6> ok{};
+                for (std::size_t m = 0; m < 6; ++m) {
+                    const std::size_t mm = up0 ? m : 5 - m;
+                    x[m] = N::of(val[mm]);
+                    q[m] = N::of(by[mm]);
+                    ok[m] = have[mm];
+                }
+                const auto all = [&](std::size_t lo, std::size_t hi) {
+                    ir::Ref a = one;
+                    for (std::size_t m = lo; m <= hi; ++m) a = p.multiply(a, ok[m]);
+                    return p.subtract(a, p.constant(0.5));
+                };
+                if (opt_.reconstruction == DepthReconstruction::Upwind)
+                    return p.select(all(2, 2), p.divide(x[2].r, he), one);
+                ir::Ref r = p.select(all(1, 3), p.divide(weno_value<N>(3, q, x, opt_.weno_epsilon).r, he), one);
+                if (opt_.weno_order == 5)
+                    r = p.select(all(0, 4), p.divide(weno_value<N>(5, q, x, opt_.weno_epsilon).r, he), r);
+                return r;
+            };
+            // Incidence +1 for outflow (F >= 0), -1 otherwise: cell 0 upwind when its incidence is the wanted one.
+            const ir::Ref want = p.select(p.read(F, A, 0), one, p.constant(-1));
+            const ir::Ref up = p.select(p.subtract(p.multiply(i0, want), p.constant(0.5)), side(true), side(false));
+            const ir::Ref both = p.multiply(i0, i1);
+            const ir::Ref r = p.select(p.subtract(p.multiply(both, both), p.constant(0.5)),
+                                       p.select(p.negate(p.multiply(he, he)), one, up), one);
+            b.assign(A, 0, p.multiply(r, p.read(G, A, 0)));
         }
-        VecDestroy(&st.rt);
-        VecDestroy(&st.rs);
-        DECLIB_PETSC(DMCreateGlobalVector(t1_->dm(), &st.rt));
-        DECLIB_PETSC(DMCreateGlobalVector(s1_->dm(), &st.rs));
-        LocalSum lt(t1_->dm()), ls(s1_->dm());
-        for (std::size_t k = 0; k < n; ++k) {
-            lt[edges_[k].tloc] = st.r[k];
-            ls[edges_[k].sloc] = st.r[k];
-        }
-        lt.add_to(st.rt, true);
-        ls.add_to(st.rs, true);
-    }
-
-    // y = G (dr/dh dh), dh a global twisted 2-form vector; G and y twisted 1-forms, or straight ones (the
-    // gradient factor) with `straight`.
-    // With `exact`, the WENO weights differentiated (else frozen).
-    void derivative(const State& st, Vec G, Vec dh, Vec y, bool straight = false, bool exact = false) const
-    {
-        Form drho = t2_->zeros();
-        DECLIB_PETSC(VecPointwiseDivide(drho.global_vec(), dh, measures_));
-        Form dhe = t1_->zeros();
-        DECLIB_PETSC(MatMultTranspose(phi_, drho.global_vec(), dhe.global_vec()));
-        DM gdm = straight ? s1_->dm() : t1_->dm();
-        const LocalCopy rl(t2_->dm(), drho.global_vec()), hl(t1_->dm(), dhe.global_vec()), Gl(gdm, G);
-        LocalSum out(gdm);
-        for (std::size_t k = 0; k < edges_.size(); ++k) {
-            if (st.fixed[k]) continue;
-            Real dhat = 0;
-            const auto& lam = exact ? st.grad[k] : st.lam[k];
-            for (int m = 0; m < 6; ++m)
-                if (st.idx[k][m] >= 0) dhat += lam[m] * PetscRealPart(rl[st.idx[k][m]]);
-            const int t = edges_[k].tloc, g = straight ? edges_[k].sloc : t;
-            out[g] = Gl[g] * (dhat - st.r[k] * PetscRealPart(hl[t])) / st.he[k];
-        }
-        out.add_to(y, true);
-    }
-
-    // z = (dr/dh)^T (G w), G and w as in derivative().
-    void derivative_transpose(const State& st, Vec G, Vec w, Vec z, bool straight = false, bool exact = false) const
-    {
-        DM gdm = straight ? s1_->dm() : t1_->dm();
-        const LocalCopy Gl(gdm, G), wl(gdm, w);
-        LocalSum lam(t2_->dm());
-        LocalSum ra(t1_->dm());
-        for (std::size_t k = 0; k < edges_.size(); ++k) {
-            if (st.fixed[k]) continue;
-            const int t = edges_[k].tloc, g = straight ? edges_[k].sloc : t;
-            const PetscScalar a = Gl[g] * wl[g] / st.he[k];
-            const auto& wk = exact ? st.grad[k] : st.lam[k];
-            for (int m = 0; m < 6; ++m)
-                if (st.idx[k][m] >= 0) lam[st.idx[k][m]] += wk[m] * a;
-            ra[t] = st.r[k] * a;
-        }
-        Form zr = t2_->zeros();
-        lam.add_to(zr.global_vec());
-        Form rav = t1_->zeros();
-        ra.add_to(rav.global_vec(), true);
-        Form phir = t2_->zeros();
-        DECLIB_PETSC(MatMult(phi_, rav.global_vec(), phir.global_vec()));
-        DECLIB_PETSC(VecAXPY(zr.global_vec(), -1, phir.global_vec()));
-        DECLIB_PETSC(VecPointwiseDivide(z, zr.global_vec(), measures_));
-    }
-
-    // The pieces of the stencil representation (rows on the owned twisted
-    // edges; built on first use, collective): the edge depth h_e = Phi^T (h / |c|),
-    // the incidences of the two cells, the line of densities h / |c|.
-    struct Lowering {
-        bool ok = false;
-        std::shared_ptr<const ir::MatrixStencil> depth, inc0, inc1;
-        std::array<std::shared_ptr<const ir::MatrixStencil>, 6> line;
-    };
-    const Lowering& lowering() const
-    {
-        std::call_once(lowered_once_, [&] { build_lowering(); });
-        return lowering_;
     }
 
 private:
-    void build_lowering() const
+    // The weights that the statements read, by row (a twisted edge): the
+    // edge depth, the incidences of the two cells, the line of densities.
+    void build_tables(const char* who)
     {
+        if (centered()) return;
         using LR = ir::MatrixStencil::LocalRow;
         using MS = ir::MatrixStencil;
-        Lowering L;
-        bool ok = true;
-        {
-            Mat PT = nullptr;
-            DECLIB_PETSC(MatTranspose(phi_, MAT_INITIAL_MATRIX, &PT));
-            Vec inv = nullptr;
-            DECLIB_PETSC(VecDuplicate(measures_, &inv));
-            DECLIB_PETSC(VecCopy(measures_, inv));
-            DECLIB_PETSC(VecReciprocal(inv));
-            DECLIB_PETSC(MatDiagonalScale(PT, nullptr, inv));
-            L.depth = MS::create(PT, t1_->dm(), t2_->dm(), 2, "mass-flux-ratio edge depth");
-            DECLIB_PETSC(VecDestroy(&inv));
-            DECLIB_PETSC(MatDestroy(&PT));
-            if (!L.depth) ok = false;
-        }
-        const LocalCopy ml(t2_->dm(), measures_);
-        std::vector<LR> i0, i1;
-        std::array<std::vector<LR>, 6> line;
-        for (const Edge& e : edges_) {
-            LR r;
-            r.element[0] = e.cell.i;
-            r.element[1] = e.cell.j;
-            r.stratum = e.cell.axes;
-            LR a = r, b = r;
-            a.entries.push_back({e.tloc, static_cast<Scalar>(e.inc[0])});
-            b.entries.push_back({e.tloc, static_cast<Scalar>(e.inc[1])});
-            i0.push_back(std::move(a));
-            i1.push_back(std::move(b));
-            for (int m = 0; m < 6; ++m) {
-                LR c = r;
-                const int cell = e.line[static_cast<std::size_t>(m)];
-                if (cell >= 0) c.entries.push_back({cell, Scalar(1) / ml[cell]});
-                line[static_cast<std::size_t>(m)].push_back(std::move(c));
-            }
-        }
-        const auto make = [&](const std::vector<LR>& rows, DM col, const char* what) {
-            auto S = MS::create_local(rows, t1_->dm(), col, 2, what);
-            if (!S) ok = false;
+        const auto need = [&](std::shared_ptr<const MS> S) {
+            if (!S) throw Error(std::string(who) + ": the weights reach beyond the ghost layers (internal error)");
             return S;
         };
-        L.inc0 = make(i0, t1_->dm(), "mass-flux-ratio incidences");
-        L.inc1 = make(i1, t1_->dm(), "mass-flux-ratio incidences");
-        for (int m = 0; m < 6; ++m)
-            L.line[static_cast<std::size_t>(m)] = make(line[static_cast<std::size_t>(m)], t2_->dm(), "mass-flux-ratio line");
-        L.ok = ok;
-        lowering_ = std::move(L);
+        Vec measures = trisk_cell_measures(*t2_);
+        {
+            Mat phi = assemble_trisk(t2_->dm(), t1_->dm(), trisk_scheme_phi_coo(*t2_, *t1_, opt_.phi, who), MATAIJ);
+            Mat PT = nullptr;
+            DECLIB_PETSC(MatTranspose(phi, MAT_INITIAL_MATRIX, &PT));
+            Vec inv = nullptr;
+            DECLIB_PETSC(MatCreateVecs(PT, &inv, nullptr));
+            DECLIB_PETSC(VecCopy(measures, inv));
+            DECLIB_PETSC(VecReciprocal(inv));
+            DECLIB_PETSC(MatDiagonalScale(PT, nullptr, inv));
+            depth_ = need(MS::create(PT, t1_->dm(), t2_->dm(), 2, "mass-flux-ratio edge depth"));
+            DECLIB_PETSC(VecDestroy(&inv));
+            DECLIB_PETSC(MatDestroy(&PT));
+            DECLIB_PETSC(MatDestroy(&phi));
+        }
+        {
+            const LocalCopy ml(t2_->dm(), measures);
+            std::array<std::vector<LR>, 2> inc;
+            std::array<std::vector<LR>, 6> line;
+            for (const Edge& e : edges_) {
+                LR r;
+                r.element[0] = e.cell.i;
+                r.element[1] = e.cell.j;
+                r.stratum = e.cell.axes;
+                for (std::size_t s = 0; s < 2; ++s) {
+                    inc[s].push_back(r);
+                    inc[s].back().entries.push_back({e.tloc, static_cast<Scalar>(e.inc[s])});
+                }
+                for (std::size_t m = 0; m < 6; ++m) {
+                    line[m].push_back(r);
+                    if (e.line[m] >= 0) line[m].back().entries.push_back({e.line[m], Scalar(1) / ml[e.line[m]]});
+                }
+            }
+            for (std::size_t s = 0; s < 2; ++s)
+                inc_[s] = need(MS::create_local(inc[s], t1_->dm(), t1_->dm(), 2, "mass-flux-ratio incidences"));
+            for (std::size_t m = 0; m < 6; ++m)
+                line_[m] = need(MS::create_local(line[m], t1_->dm(), t2_->dm(), 2, "mass-flux-ratio line"));
+        }
+        DECLIB_PETSC(VecDestroy(&measures));
     }
-    mutable std::once_flag lowered_once_;
-    mutable Lowering lowering_;
+
+    std::shared_ptr<const ir::MatrixStencil> depth_;
+    std::array<std::shared_ptr<const ir::MatrixStencil>, 2> inc_;
+    std::array<std::shared_ptr<const ir::MatrixStencil>, 6> line_;
 
     struct Edge {
         Cell cell;
-        int tloc = 0, sloc = 0;
+        int tloc = 0;
         std::array<int, 2> inc{0, 0};                  // incidences of the two cells (0: absent or cut)
         std::array<int, 6> line{-1, -1, -1, -1, -1, -1}; // cells across the edge; 2, 3 next to it
     };
     MassFluxRatioOptions opt_;
     SpacePtr t2_, t1_, s1_;
     bool mapping2_ = false;
-    Mat phi_ = nullptr;
-    Vec measures_ = nullptr;
-    std::vector<Edge> edges_;
+    std::vector<Edge> edges_; // while the tables are built
 };
 
 using RatioCorePtr = std::shared_ptr<const MassFluxRatioCore>;
 
-// The state of a ratio, recomputed when h or F change.
-class MassFluxRatioCache {
+// (h, F, G) -> r(h, F) G for G a twisted 1-form or (straight) a straight
+// one; or, with `frozen`, (p, h, F, G) -> the ratio of the mass p with the
+// WENO weights that h gives, times G.
+class RatioNode : public StatementNode {
 public:
-    MassFluxRatioCache(RatioCorePtr core, const Form& h, const Form& F) : core_(std::move(core)), h_(&h), F_(&F) {}
-    PetscObjectState key() const { return h_->state() + F_->state(); }
-    const MassFluxRatioCore::State& get() const
+    RatioNode(RatioCorePtr core, bool straight, bool frozen, std::string name)
+        : StatementNode(inputs(*core, straight, frozen), straight ? core->s1() : core->t1(), std::move(name)),
+          core_(std::move(core)), frozen_(frozen)
     {
-        const PetscObjectState k = key();
-        if (!have_ || k != key_) {
-            core_->compute(*h_, *F_, st_);
-            have_ = true;
-            key_ = k;
-        }
-        return st_;
+    }
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        const int k = frozen_ ? 1 : 0;
+        core_->lower(b, b.input(0), b.input(k), b.input(k + 1), b.input(k + 2));
+        return true;
     }
 
 private:
+    // Rational in h, linear in G, by branch in F.
+    bool twice_differentiable() const noexcept override { return true; }
+    static std::vector<Input> inputs(const MassFluxRatioCore& C, bool straight, bool frozen)
+    {
+        const bool read = !C.centered();
+        Input h, F, G;
+        h.space = C.t2();
+        F.space = C.t1();
+        G.space = straight ? C.s1() : C.t1();
+        h.read = F.read = read;
+        F.flat = true;
+        G.linear = true;
+        return frozen ? std::vector<Input>{h, h, F, G} : std::vector<Input>{h, F, G};
+    }
     RatioCorePtr core_;
+    bool frozen_;
+};
+
+// The nodes of a ratio, for G twisted (0) and straight (1).
+struct MassFluxRatioNodes {
+    explicit MassFluxRatioNodes(RatioCorePtr c) : core(std::move(c))
+    {
+        for (int k = 0; k < 2; ++k) {
+            const std::string of = k ? " (straight)" : "";
+            ratio[k] = std::make_shared<const RatioNode>(core, k == 1, false, "mass-flux-ratio" + of);
+            frozen[k] = std::make_shared<const RatioNode>(core, k == 1, true, "mass-flux-ratio, weights frozen" + of);
+        }
+    }
+    // dh -> (dr/dh dh) G at (h, F), the WENO weights differentiated (`exact`) or frozen.
+    OpPtr mass_derivative(const Form& h, const Form& F, const Form& G, bool straight, bool exact) const
+    {
+        if (exact || core->options().reconstruction != DepthReconstruction::Weno)
+            return ratio[straight]->derivative(0, {&h, &F, &G});
+        return frozen[straight]->derivative(0, {&h, &h, &F, &G});
+    }
+    RatioCorePtr core;
+    std::shared_ptr<const RatioNode> ratio[2], frozen[2];
+};
+
+// The values of a ratio on twisted and on straight 1-forms, recomputed when h or F change.
+class MassFluxRatioCache {
+public:
+    MassFluxRatioCache(std::shared_ptr<const MassFluxRatioNodes> nodes, const Form& h, const Form& F)
+        : nodes_(std::move(nodes)), h_(&h), F_(&F)
+    {
+    }
+    PetscObjectState key() const { return h_->state() + F_->state(); }
+    const Form& get(bool straight) const
+    {
+        Values& v = values_[straight];
+        const PetscObjectState k = key();
+        if (!v.r || k != v.key) {
+            const auto& node = *nodes_->ratio[straight];
+            if (!v.r) {
+                v.r.emplace(node.range()->zeros());
+                v.one.emplace(node.range()->zeros());
+                v.one->fill(1);
+            }
+            node.apply({h_, F_, &*v.one}, *v.r);
+            v.key = k;
+        }
+        return *v.r;
+    }
+    // G -> r G with the statements of r at the current h and F.
+    const OpPtr& map(bool straight) const
+    {
+        OpPtr& m = maps_[straight];
+        if (!m) {
+            ones_[straight].emplace(nodes_->ratio[straight]->range()->zeros());
+            m = nodes_->ratio[straight]->derivative(2, {h_, F_, &*ones_[straight]});
+        }
+        return m;
+    }
+
+private:
+    struct Values {
+        std::optional<Form> r, one;
+        PetscObjectState key = 0;
+    };
+    std::shared_ptr<const MassFluxRatioNodes> nodes_;
     const Form* h_;
     const Form* F_;
-    mutable MassFluxRatioCore::State st_;
-    mutable bool have_ = false;
-    mutable PetscObjectState key_ = 0;
+    mutable Values values_[2];
+    mutable std::optional<Form> ones_[2]; // where map() takes its derivative (r G is linear in G)
+    mutable OpPtr maps_[2];
 };
 
 namespace {
@@ -516,64 +506,88 @@ namespace {
 // r on straight 1-forms (the pairing adjoint of the ratio).
 class StraightRatio final : public LinearOperator {
 public:
-    StraightRatio(RatioCorePtr core, std::shared_ptr<const MassFluxRatioCache> cache)
-        : core_(std::move(core)), cache_(std::move(cache))
+    StraightRatio(SpacePtr s1, std::shared_ptr<const MassFluxRatioCache> cache)
+        : s1_(std::move(s1)), cache_(std::move(cache))
     {
     }
-    const SpacePtr& domain() const noexcept override { return core_->s1(); }
-    const SpacePtr& range() const noexcept override { return core_->s1(); }
+    const SpacePtr& domain() const noexcept override { return s1_; }
+    const SpacePtr& range() const noexcept override { return s1_; }
     void apply(const Form& x, Form& y) const override
     {
         check_args(x, y);
-        DECLIB_PETSC(VecPointwiseMult(y.global_vec(), x.global_vec(), cache_->get().rs));
+        DECLIB_PETSC(VecPointwiseMult(y.global_vec(), x.global_vec(), cache_->get(true).global_vec()));
     }
     void apply_transpose(const Form& y, Form& x) const override { apply(y, x); }
     bool is_diagonal() const noexcept override { return true; }
     std::string name() const override { return "mass-flux-ratio (straight)"; }
+    bool lower(ir::NodeBuilder& b) const override { return cache_->map(true)->lower(b); }
+    bool lower_transpose(ir::NodeBuilder& b) const override { return lower(b); }
 
 protected:
     PetscObjectState cache_key() const override { return cache_->key(); }
 
 private:
-    RatioCorePtr core_;
+    SpacePtr s1_;
     std::shared_ptr<const MassFluxRatioCache> cache_;
 };
 
-// dh -> (dr/dh dh) G, G a twisted 1-form or (straight) a straight one.
-class RatioMassDerivative final : public LinearOperator {
+// (h, F, G) -> r(h, F) G as a node of graphs.
+class MassFluxRatioNode final : public RatioNode {
 public:
-    RatioMassDerivative(RatioCorePtr core, std::shared_ptr<const MassFluxRatioCache> cache, const Form& G,
-                        bool straight, bool exact = false)
-        : core_(std::move(core)), cache_(std::move(cache)), G_(&G), straight_(straight), exact_(exact)
+    MassFluxRatioNode(std::shared_ptr<const MassFluxRatioNodes> nodes, bool straight)
+        : RatioNode(nodes->core, straight, false, straight ? "mass-flux-ratio node (gradient)" : "mass-flux-ratio node"),
+          nodes_(std::move(nodes)), straight_(straight)
     {
     }
-    const SpacePtr& domain() const noexcept override { return core_->t2(); }
-    const SpacePtr& range() const noexcept override { return straight_ ? core_->s1() : core_->t1(); }
-    void apply(const Form& x, Form& y) const override
+    // The mass derivative with the WENO weights frozen; the approximation drops F.
+    bool has_approximate_derivative(int s) const noexcept override { return s != 1 || !depends_on(1); }
+    OpPtr approximate_derivative(int s, const std::vector<const Form*>& x) const override
     {
-        check_args(x, y);
-        core_->derivative(cache_->get(), G_->global_vec(), x.global_vec(), y.global_vec(), straight_, exact_);
-    }
-    void apply_transpose(const Form& y, Form& x) const override
-    {
-        check_args(x, y);
-        core_->derivative_transpose(cache_->get(), G_->global_vec(), y.global_vec(), x.global_vec(), straight_,
-                                    exact_);
-    }
-    std::string name() const override
-    {
-        return exact_ ? "mass-flux-ratio mass derivative (exact)" : "mass-flux-ratio mass derivative";
+        if (s == 0 && depends_on(0)) return nodes_->mass_derivative(*x[0], *x[1], *x[2], straight_, false);
+        if (s == 1 && depends_on(1)) throw TypeError(name() + ": the approximation freezes the flux");
+        return derivative(s, x);
     }
 
-protected:
-    PetscObjectState cache_key() const override { return cache_->key() + G_->state(); }
+    // Pairs with F are zero (signs only); (h, G) is the mass derivative with the direction in G; (h, h) by the
+    // statements of the mass derivative.
+    bool has_second_derivative(int, int) const noexcept override { return true; }
+    void apply_second_derivative(int s, int t, const std::vector<const Form*>& x, const Form& v, const Form& u,
+                                 Form& y) const override
+    {
+        check_second(s, t, "apply_second_derivative");
+        if (s == 0 && t == 0 && depends_on(0)) return RatioNode::apply_second_derivative(s, t, x, v, u, y);
+        if (s + t != 2 || s == t || !depends_on(0)) {
+            y.fill(0);
+            return;
+        }
+        // (dr/dh dh) G with dh the direction in h and G the one in G.
+        const Form& dh = s == 0 ? v : u;
+        const Form& G = s == 0 ? u : v;
+        derivative(0, {x[0], x[1], &G})->apply(dh, y);
+    }
+    void apply_second_derivative_transpose(int s, int t, const std::vector<const Form*>& x, const Form& v,
+                                           const Form& w, Form& z) const override
+    {
+        check_second(s, t, "apply_second_derivative_transpose");
+        if (s == 0 && t == 0 && depends_on(0)) return RatioNode::apply_second_derivative_transpose(s, t, x, v, w, z);
+        if (s + t != 2 || s == t || !depends_on(0)) {
+            z.fill(0);
+            return;
+        }
+        // <w, (dr v) G> = <(dr v) w, G> for v in h; = <(dr)^T (v w), dh> for v in G (a diagonal product).
+        if (s == 0) derivative(0, {x[0], x[1], &w})->apply(v, z);
+        else derivative(0, {x[0], x[1], &v})->apply_transpose(w, z);
+    }
 
 private:
-    RatioCorePtr core_;
-    std::shared_ptr<const MassFluxRatioCache> cache_;
-    const Form* G_;
+    void check_second(int s, int t, const char* what) const
+    {
+        if (s < 0 || t < 0 || s > 2 || t > 2 || !has_second_derivative(s, t))
+            throw TypeError(name() + "::" + what + ": no second derivative in inputs " + std::to_string(s) + " and " +
+                            std::to_string(t));
+    }
+    std::shared_ptr<const MassFluxRatioNodes> nodes_;
     bool straight_;
-    bool exact_;
 };
 
 } // namespace
@@ -1082,8 +1096,8 @@ private:
 
 // ------------------------------------------------------------------ MassFluxRatio
 
-MassFluxRatio::MassFluxRatio(std::shared_ptr<const detail::MassFluxRatioCore> core, const Form& h, const Form& F)
-    : core_(std::move(core)), cache_(std::make_shared<const detail::MassFluxRatioCache>(core_, h, F)), h_(&h), F_(&F)
+MassFluxRatio::MassFluxRatio(std::shared_ptr<const detail::MassFluxRatioNodes> nodes, const Form& h, const Form& F)
+    : nodes_(std::move(nodes)), cache_(std::make_shared<const detail::MassFluxRatioCache>(nodes_, h, F)), h_(&h), F_(&F)
 {
 }
 
@@ -1097,34 +1111,35 @@ std::shared_ptr<const MassFluxRatio> MassFluxRatio::create(const Form& h, const 
     detail::require_form(F, FormType{1, Orientation::Twisted, Bundle::scalar()}, who, "flux");
     if (&h.space().manifold() != &F.space().manifold())
         throw TypeError(who + ": the mass and the flux live on different grids");
-    auto core = std::make_shared<const detail::MassFluxRatioCore>(h.space(), options);
-    return std::shared_ptr<const MassFluxRatio>(new MassFluxRatio(std::move(core), h, F));
+    auto nodes = std::make_shared<const detail::MassFluxRatioNodes>(
+        std::make_shared<const detail::MassFluxRatioCore>(h.space(), options));
+    return std::shared_ptr<const MassFluxRatio>(new MassFluxRatio(std::move(nodes), h, F));
 }
 
-const SpacePtr& MassFluxRatio::domain() const noexcept { return core_->t1(); }
-const SpacePtr& MassFluxRatio::range() const noexcept { return core_->t1(); }
-const MassFluxRatioOptions& MassFluxRatio::options() const noexcept { return core_->options(); }
+const SpacePtr& MassFluxRatio::domain() const noexcept { return nodes_->core->t1(); }
+const SpacePtr& MassFluxRatio::range() const noexcept { return nodes_->core->t1(); }
+const MassFluxRatioOptions& MassFluxRatio::options() const noexcept { return nodes_->core->options(); }
 PetscObjectState MassFluxRatio::cache_key() const { return h_->state() + F_->state(); }
 
 void MassFluxRatio::apply(const Form& x, Form& y) const
 {
     check_args(x, y);
-    DECLIB_PETSC(VecPointwiseMult(y.global_vec(), x.global_vec(), cache_->get().rt));
+    DECLIB_PETSC(VecPointwiseMult(y.global_vec(), x.global_vec(), cache_->get(false).global_vec()));
 }
 
 void MassFluxRatio::apply_transpose(const Form& y, Form& x) const { apply(y, x); }
 
 void MassFluxRatio::ratio(Form& r) const
 {
-    if (!r.space().same_type_as(*core_->t1()))
-        throw TypeError(name() + ": the ratio is a " + to_string(core_->t1()->type()) + ", got a " +
+    if (!r.space().same_type_as(*nodes_->core->t1()))
+        throw TypeError(name() + ": the ratio is a " + to_string(nodes_->core->t1()->type()) + ", got a " +
                         to_string(r.type()));
-    DECLIB_PETSC(VecCopy(cache_->get().rt, r.global_vec()));
+    DECLIB_PETSC(VecCopy(cache_->get(false).global_vec(), r.global_vec()));
 }
 
 Mat MassFluxRatio::assemble(MatType type) const
 {
-    Vec rt = cache_->get().rt;
+    Vec rt = cache_->get(false).global_vec();
     PetscInt lo, hi;
     DECLIB_PETSC(VecGetOwnershipRange(rt, &lo, &hi));
     std::vector<PetscInt> ri, ci;
@@ -1137,248 +1152,60 @@ Mat MassFluxRatio::assemble(MatType type) const
         v.push_back(a[i - lo]);
     }
     DECLIB_PETSC(VecRestoreArrayRead(rt, &a));
-    return detail::assemble_coo_global(core_->t1()->dm(), core_->t1()->dm(), ri, ci, v, type);
+    return detail::assemble_coo_global(nodes_->core->t1()->dm(), nodes_->core->t1()->dm(), ri, ci, v, type);
 }
 
 OpPtr MassFluxRatio::pairing_adjoint() const
 {
-    return std::make_shared<const detail::StraightRatio>(core_, cache_);
-}
-
-OpPtr MassFluxRatio::mass_derivative(const Form& G) const
-{
-    const bool straight = G.space().same_type_as(*core_->s1());
-    if (!straight && !G.space().same_type_as(*core_->t1()))
-        throw TypeError(name() + ": the fixed form is a " + to_string(G.type()) + ", expected a " +
-                        to_string(core_->t1()->type()) + " or a " + to_string(core_->s1()->type()));
-    return std::make_shared<const detail::RatioMassDerivative>(core_, cache_, G, straight);
-}
-
-bool MassFluxRatio::lower(ir::NodeBuilder& b) const
-{
-    return b.inputs() == 1 && lower_with(b, -1, -1, b.input(0));
-}
-
-// r(h, F) G on the twisted (or straight) edges, with
-//   r = hat / h_e, h_e = Phi^T (h / |c|), hat the density h / |c| reconstructed
-// on the upwind side of F (incidence +1 for F >= 0) along the line of cells
-// across the edge: upwind, or WENO5 / WENO3 with its weights in the
-// expression; r = 1 where h_e = 0, a cell is missing or cut, or the line runs
-// out (the line's weights, 1 / |c| or 0, give the cells that are present).
-bool MassFluxRatio::lower_with(ir::NodeBuilder& b, int h, int F, int G) const
-{
-    const auto& o = core_->options();
-    ir::Program& p = b.program();
-    if (o.reconstruction == DepthReconstruction::Centered) {
-        for (const unsigned A : {1u, 2u}) b.assign(A, 0, p.read(G, A, 0));
-        return true;
-    }
-    const auto& L = core_->lowering();
-    if (!L.ok) return false;
-    if (h < 0) h = p.add_held_form(std::shared_ptr<const Form>(std::shared_ptr<const Form>(), h_), "mass-flux-ratio mass");
-    if (F < 0) F = p.add_held_form(std::shared_ptr<const Form>(std::shared_ptr<const Form>(), F_), "mass-flux-ratio flux");
-    using MS = ir::MatrixStencil;
-    const auto lin = [&](const MS& S, unsigned A, int f) {
-        ir::Ref acc = p.constant(0);
-        const MS::Row* r = S.row(A, 0);
-        if (!r) return acc;
-        for (const auto& t : r->terms)
-            acc = p.add(acc, p.multiply(S.weight(p, *r, t), p.read(f, t.stratum, t.component, t.offset)));
-        return acc;
-    };
-    const auto coef = [&](const MS& S, unsigned A) {
-        const MS::Row* r = S.row(A, 0);
-        return r ? S.weight_at(p, *r, A, 0, ir::Offset{0, 0, 0}) : p.constant(0);
-    };
-    ir::NumScope scope(p);
-    using N = ir::Num;
-    const ir::Ref one = p.constant(1);
-    for (const auto& row : L.depth->rows()) {
-        const unsigned A = row.stratum;
-        const ir::Ref he = lin(*L.depth, A, h);
-        const ir::Ref i0 = coef(*L.inc0, A), i1 = coef(*L.inc1, A);
-        std::array<ir::Ref, 6> val{}, have{};
-        for (int m = 0; m < 6; ++m) {
-            const MS& P = *L.line[static_cast<std::size_t>(m)];
-            const MS::Row* pr = P.row(A, 0);
-            if (pr && pr->terms.size() > 1) return false; // one cell per line position
-            val[static_cast<std::size_t>(m)] = lin(P, A, h);
-            const ir::Ref w = pr && !pr->terms.empty() ? P.weight(p, *pr, pr->terms[0]) : p.constant(0);
-            have[static_cast<std::size_t>(m)] = p.select(p.negate(w), p.constant(0), one); // w > 0: present
-        }
-        // The ratio from the side `up` (0: cell 0 of the edge upwind).
-        const auto side = [&](bool up0) {
-            std::array<N, 6> x;
-            std::array<ir::Ref, 6> ok{};
-            for (int m = 0; m < 6; ++m) {
-                const auto mm = static_cast<std::size_t>(up0 ? m : 5 - m);
-                x[static_cast<std::size_t>(m)] = N::of(val[mm]);
-                ok[static_cast<std::size_t>(m)] = have[mm];
-            }
-            const auto all = [&](int lo, int hi) {
-                ir::Ref a = one;
-                for (int m = lo; m <= hi; ++m) a = p.multiply(a, ok[static_cast<std::size_t>(m)]);
-                return p.subtract(a, p.constant(0.5));
-            };
-            if (o.reconstruction == DepthReconstruction::Upwind)
-                return p.select(all(2, 2), p.divide(x[2].r, he), one);
-            ir::Ref r = p.select(all(1, 3), p.divide(detail::trisk::weno_value<N>(3, x, o.weno_epsilon).r, he), one);
-            if (o.weno_order == 5)
-                r = p.select(all(0, 4), p.divide(detail::trisk::weno_value<N>(5, x, o.weno_epsilon).r, he), r);
-            return r;
-        };
-        // Incidence +1 for outflow (F >= 0), -1 otherwise: cell 0 upwind when its incidence is the wanted one.
-        const ir::Ref want = p.select(p.read(F, A, 0), one, p.constant(-1));
-        const ir::Ref up = p.select(p.subtract(p.multiply(i0, want), p.constant(0.5)), side(true), side(false));
-        const ir::Ref both = p.multiply(i0, i1);
-        const ir::Ref r = p.select(p.subtract(p.multiply(both, both), p.constant(0.5)),
-                                   p.select(p.negate(p.multiply(he, he)), one, up), one);
-        b.assign(A, 0, p.multiply(r, p.read(G, A, 0)));
-    }
-    std::string why;
-    return ir::reads_fit(p, b.statements(), why);
-}
-
-OpPtr MassFluxRatio::exact_mass_derivative(const Form& G) const
-{
-    const bool straight = G.space().same_type_as(*core_->s1());
-    if (!straight && !G.space().same_type_as(*core_->t1()))
-        throw TypeError(name() + ": the fixed form is a " + to_string(G.type()) + ", expected a " +
-                        to_string(core_->t1()->type()) + " or a " + to_string(core_->s1()->type()));
-    return std::make_shared<const detail::RatioMassDerivative>(core_, cache_, G, straight, true);
+    return std::make_shared<const detail::StraightRatio>(nodes_->core->s1(), cache_);
 }
 
 namespace {
 
-// (h, F, G) -> r(h, F) G with G a twisted 1-form (the flux) or a straight one (the gradient factor): a
-// MassFluxRatio on held forms, refreshed from inputs 0 and 1.
-class MassFluxRatioNode final : public NaryOperator {
-public:
-    MassFluxRatioNode(const SpacePtr& fluxes, const MassFluxRatioOptions& o, MassFluxRatioPart part)
-        : recon_(o.reconstruction), part_(part)
-    {
-        if (!fluxes) throw Error("MassFluxRatio::node: null space");
-        const auto& M = fluxes->manifold();
-        h_ = std::make_shared<Form>(M.space(2, Orientation::Twisted)->zeros());
-        F_ = std::make_shared<Form>(fluxes->zeros());
-        R_ = MassFluxRatio::create(*h_, *F_, o);
-        P_ = R_->pairing_adjoint();
-        held_ = std::make_shared<detail::HeldForms>();
-        held_->forms = {h_.get(), F_.get()};
-        const SpacePtr& G = part == MassFluxRatioPart::Flux ? R_->domain() : P_->domain();
-        in_ = {h_->space_ptr(), F_->space_ptr(), G};
-    }
-    int num_inputs() const noexcept override { return 3; }
-    const SpacePtr& input(int s) const override { return in_.at(static_cast<std::size_t>(s)); }
-    const SpacePtr& range() const noexcept override { return in_[2]; }
-    std::string name() const override
-    {
-        return part_ == MassFluxRatioPart::Flux ? "mass-flux-ratio node" : "mass-flux-ratio node (gradient)";
-    }
-    void apply(const std::vector<const Form*>& x, Form& y) const override
-    {
-        held_->refresh(x);
-        ratio().apply(*x[2], y);
-    }
-    bool lower(ir::NodeBuilder& b) const override
-    {
-        return b.inputs() == 3 && R_->lower_with(b, b.input(0), b.input(1), b.input(2));
-    }
-    // Centered: r = 1.
-    bool depends_on(int s) const noexcept override { return s == 2 || recon_ != DepthReconstruction::Centered; }
-    bool is_linear_in(int s) const noexcept override { return s == 2 || !depends_on(s); }
-    // In h exact for every reconstruction (WENO: the weights differentiated, at fixed upwind sides).
-    bool has_exact_derivative(int s) const noexcept override { return s == 0 || is_linear_in(s); }
-    // r depends on F through its signs only: zero away from F_e = 0.
-    bool has_piecewise_derivative(int s) const noexcept override { return s != 0 || has_exact_derivative(0); }
-    // The mass derivative with the WENO weights frozen; the approximation drops F.
-    bool has_approximate_derivative(int s) const noexcept override { return s != 1 || !depends_on(1); }
-    OpPtr derivative(int s, const std::vector<const Form*>& x) const override
-    {
-        switch (s) {
-        case 0:
-            if (!depends_on(0)) return std::make_shared<const detail::ZeroMap>(in_[0], in_[2]);
-            return at(R_->exact_mass_derivative(*x[2]), x);
-        case 1: return std::make_shared<const detail::ZeroMap>(in_[1], in_[2]);
-        case 2: return at(part_ == MassFluxRatioPart::Flux ? OpPtr(R_) : P_, x);
-        default: break;
-        }
-        throw Error(name() + ": no input " + std::to_string(s));
-    }
-    OpPtr piecewise_derivative(int s, const std::vector<const Form*>& x) const override { return derivative(s, x); }
-    OpPtr approximate_derivative(int s, const std::vector<const Form*>& x) const override
-    {
-        if (s == 0 && depends_on(0)) return at(R_->mass_derivative(*x[2]), x);
-        if (s == 1 && depends_on(1)) throw TypeError(name() + ": the approximation freezes the flux");
-        return derivative(s, x);
-    }
-
-    // Pairs with F are zero (signs only); (h, G) is the mass derivative with the direction in G, exact for
-    // Upwind; (h, h) is not implemented.
-    bool has_second_derivative(int s, int t) const noexcept override
-    {
-        if (s > t) std::swap(s, t);
-        if (!depends_on(s) || !depends_on(t)) return true;
-        if (s == 0 && t == 0) return false;
-        if (s == 0) return recon_ == DepthReconstruction::Upwind;
-        return true;
-    }
-    void apply_second_derivative(int s, int t, const std::vector<const Form*>& x, const Form& v, const Form& u,
-                                 Form& y) const override
-    {
-        check_second(s, t, "apply_second_derivative");
-        if (!((s == 0 && t == 2) || (s == 2 && t == 0)) || !depends_on(0)) {
-            y.fill(0);
-            return;
-        }
-        // (dr/dh dh) G with dh the direction in h and G the one in G.
-        const Form& dh = s == 0 ? v : u;
-        const Form& G = s == 0 ? u : v;
-        held_->refresh(x);
-        R_->mass_derivative(G)->apply(dh, y);
-    }
-    void apply_second_derivative_transpose(int s, int t, const std::vector<const Form*>& x, const Form& v,
-                                           const Form& w, Form& z) const override
-    {
-        check_second(s, t, "apply_second_derivative_transpose");
-        if (!((s == 0 && t == 2) || (s == 2 && t == 0)) || !depends_on(0)) {
-            z.fill(0);
-            return;
-        }
-        held_->refresh(x);
-        // <w, (dr v) G> = <(dr v) w, G> for v in h; = <(dr)^T (v w), dh> for v in G (a diagonal product).
-        if (s == 0) R_->mass_derivative(w)->apply(v, z);
-        else R_->mass_derivative(v)->apply_transpose(w, z);
-    }
-
-private:
-    const LinearOperator& ratio() const { return part_ == MassFluxRatioPart::Flux ? *R_ : *P_; }
-    OpPtr at(OpPtr T, const std::vector<const Form*>& x) const
-    {
-        return std::make_shared<const detail::HeldAtPoint>(std::move(T), held_, std::vector<const Form*>{x[0], x[1]},
-                                                           std::vector<const Form*>{x[0], x[1], x[2]});
-    }
-    void check_second(int s, int t, const char* what) const
-    {
-        if (s < 0 || t < 0 || s > 2 || t > 2 || !has_second_derivative(s, t))
-            throw TypeError(name() + "::" + what + ": no second derivative in inputs " + std::to_string(s) + " and " +
-                            std::to_string(t));
-    }
-
-    DepthReconstruction recon_;
-    MassFluxRatioPart part_;
-    std::shared_ptr<Form> h_, F_;
-    std::shared_ptr<detail::HeldForms> held_;
-    std::shared_ptr<const MassFluxRatio> R_;
-    OpPtr P_;
-    std::vector<SpacePtr> in_;
-};
+// Whether the fixed form G of a mass derivative is a straight 1-form.
+bool straight_form(const MassFluxRatio& R, const detail::MassFluxRatioCore& C, const Form& G)
+{
+    const bool straight = G.space().same_type_as(*C.s1());
+    if (!straight && !G.space().same_type_as(*C.t1()))
+        throw TypeError(R.name() + ": the fixed form is a " + to_string(G.type()) + ", expected a " +
+                        to_string(C.t1()->type()) + " or a " + to_string(C.s1()->type()));
+    return straight;
+}
 
 } // namespace
 
+OpPtr MassFluxRatio::mass_derivative(const Form& G) const
+{
+    return nodes_->mass_derivative(*h_, *F_, G, straight_form(*this, *nodes_->core, G), false);
+}
+
+OpPtr MassFluxRatio::exact_mass_derivative(const Form& G) const
+{
+    return nodes_->mass_derivative(*h_, *F_, G, straight_form(*this, *nodes_->core, G), true);
+}
+
+bool MassFluxRatio::lower(ir::NodeBuilder& b) const
+{
+    if (b.inputs() != 1) return false;
+    int h = -1, F = -1;
+    if (!nodes_->core->centered()) {
+        // Held by reference, as the operator holds them.
+        const auto held = [&](const Form* f, const char* what) {
+            return b.program().add_held_form(std::shared_ptr<const Form>(std::shared_ptr<const Form>(), f), what);
+        };
+        h = held(h_, "mass-flux-ratio mass");
+        F = held(F_, "mass-flux-ratio flux");
+    }
+    nodes_->core->lower(b, h, h, F, b.input(0));
+    return true;
+}
+
 NaryPtr MassFluxRatio::node(const SpacePtr& fluxes, const MassFluxRatioOptions& options, MassFluxRatioPart part)
 {
-    return std::make_shared<const MassFluxRatioNode>(fluxes, options, part);
+    if (!fluxes) throw Error("MassFluxRatio::node: null space");
+    auto nodes = std::make_shared<const detail::MassFluxRatioNodes>(std::make_shared<const detail::MassFluxRatioCore>(
+        *fluxes->manifold().space(2, Orientation::Twisted), options));
+    return std::make_shared<const detail::MassFluxRatioNode>(std::move(nodes), part == MassFluxRatioPart::Gradient);
 }
 
 // ------------------------------------------------------------------ wall closure

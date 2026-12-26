@@ -683,3 +683,41 @@ TEST(Inflow, PrimalHostedJacobiansHoldTheWallCells)
             }
         }
 }
+
+TEST(Inflow, WallCellsInTheReferenceAndTheVectorFieldJacobian)
+{
+    // Wall values that differ from the data, as d alpha reads them beside the walls, in the two operators that hold a
+    // d alpha of their own: the reference state's (with the linear centered face values it changes nothing), and the
+    // derivative in the vector field, along owned values.
+    for (int n = 1; n <= 2; ++n)
+        for (int k = 0; k < n; ++k) {
+            const auto M = test::make_manifold(n, 12, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
+            const auto V = M->space(k, Orientation::Straight);
+            const auto XS = vector_space(M, Rep::Flux);
+            Form X = velocity(XS, Constant{}.field(), Rep::Flux, true);
+            const auto with_data = [&](const test::TrigForm& own, const test::TrigForm& data) {
+                Form f = test::from_components(V, own.value(), {6});
+                f.set_exterior_values(data.value(), test::components_kind(*V), {6});
+                return f;
+            };
+            const test::TrigForm w{n, k}, z{n, k, {2, 1, 1}};
+            const Form a = with_data(w, z), ref = with_data(z, w);
+            const std::string what = std::to_string(n) + "D k=" + std::to_string(k);
+
+            const auto centered = ExtrusionScheme::centered();
+            LieOptions o;
+            o.reference.form = &ref;
+            const Form plain = lie_apply(*LieDerivative::create(X, V, centered), a);
+            EXPECT_LT(test::diff_max(lie_apply(*LieDerivative::create(X, V, centered, o), a), plain), 1e-11 * plain.norm_max())
+                << what;
+
+            const auto L = LieDerivative::create(X, V, ExtrusionScheme::upwind());
+            Form dX = test::random_form(XS);
+            dX.scale(1e-3 * X.norm_max());
+            const Form before = lie_apply(*L, a), J = (*L->vector_field_jacobian(a))(dX);
+            X.axpy(1, dX); // no sample of the constant velocity changes its sign
+            Form change = lie_apply(*L, a);
+            change.axpy(-1, before);
+            EXPECT_LT(test::diff_max(change, J), 1e-10 * before.norm_max()) << what;
+        }
+}

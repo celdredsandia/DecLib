@@ -27,6 +27,7 @@
 #include "ir/lower.hpp"
 #include "ir/program.hpp"
 #include "operators/composed_impl.hpp"
+#include "operators/statement_node.hpp"
 
 namespace declib {
 
@@ -774,6 +775,13 @@ public:
         return k;
     }
     std::string name() const override { return "derivative[" + std::to_string(s_) + "](" + op_->name() + ")"; }
+    // In a graph: the tangent statements with the forms of the point as parameters.
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (!at_) at_ = detail::argument_graph(*op_->graphs().G, 0, s_, x_, true, Linearization::Piecewise, name());
+        std::string why;
+        return b.inputs() == 1 && (ir::lower_subgraph(b, *at_, &why) || b.refuse(why));
+    }
 
 private:
     // The Jacobian block from the statements: by a generated kernel where the graphs are compiled, else by the
@@ -795,6 +803,7 @@ private:
     int s_;
     std::vector<const Form*> x_;
     SpacePtr domain_, range_;
+    mutable ComposedPtr at_; // the derivative as a graph, for lower()
 };
 
 // ---------------------------------------------------------------- the operator
@@ -875,12 +884,11 @@ void StencilOperator::analyze(ComposedOptions options)
     const std::vector<ir::Reduction>& reductions = step->reductions;
     const std::vector<ir::Ref> values = with_reduction_terms(p, reductions, roots);
     const std::vector<ir::Ref> terms(values.begin() + static_cast<std::ptrdiff_t>(roots.size()), values.end());
-    // Linear in the marked inputs: no nonlinear part and no part independent of every input (the parts that
-    // depend on the other inputs only are allowed, as for a sum of the inputs).
+    // Linear in the marked inputs: no nonlinear part and no part that does not depend on them.
     auto linear_statements = [&](DegreeOf& deg, bool affine) {
         for (ir::Ref r : roots) {
             const Degree d = deg(r);
-            if (d.n || (!affine && d.k)) return false;
+            if (d.n || (!affine && (d.k || d.o))) return false;
         }
         return true;
     };
@@ -891,7 +899,7 @@ void StencilOperator::analyze(ComposedOptions options)
         bool dep = false;
         for (ir::Ref r : roots) dep = dep || deg(r).depends();
         depends_[static_cast<std::size_t>(s)] = dep;
-        linear_[static_cast<std::size_t>(s)] = linear_statements(deg, false);
+        linear_[static_cast<std::size_t>(s)] = !dep || linear_statements(deg, false);
         for (ir::Ref r : terms) dense_[static_cast<std::size_t>(s)] = dense_[static_cast<std::size_t>(s)] || deg(r).depends();
         for (const auto& red : reductions)
             if (red.op != ir::Reduce::Sum)
@@ -907,6 +915,7 @@ void StencilOperator::analyze(ComposedOptions options)
     }
     DegreeOf joint(p, reductions, is_input, [](int) { return false; });
     linear_all_ = linear_statements(joint, false);
+    if (linear_all_) linear_.assign(static_cast<std::size_t>(k), 1); // a sum over the inputs
     affine_all_ = linear_statements(joint, true);
     g->G = ComposedOperator::create((*g->node)(g->args), g->args, name_, std::move(options));
     g->compiled = g->G->evaluation() == Evaluation::Compiled;

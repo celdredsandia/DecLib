@@ -2495,9 +2495,9 @@ class InteriorProduct(BilinearOperator):
     def has_exact_jacobian_left(self) -> bool:
         """Whether the derivative in the vector field is exact.
 
-        True for bilinear schemes, and for smooth upwind switches on pencil stencils without a face bound,
-        ``reference`` or limited ratio (``carrier``, ``volume``): ``piecewise_jacobian_left`` then holds the derivative of the switch at
-        every target of the product correction. See :cpp:func:`declib::InteriorProduct::has_exact_jacobian_left`.
+        True for bilinear schemes, and for smooth upwind switches without a face bound or limited ratio
+        (``carrier``, ``volume``): ``piecewise_jacobian_left`` then holds the derivative of the switch at
+        every target of the product correction. Not on block stencils of a grid with a non-periodic axis. See :cpp:func:`declib::InteriorProduct::has_exact_jacobian_left`.
         """
         return self._impl.has_exact_jacobian_left()
 
@@ -2505,7 +2505,7 @@ class InteriorProduct(BilinearOperator):
     def has_exact_jacobian_right(self) -> bool:
         """Whether the derivative in the form is exact.
 
-        True for a scheme differentiable in the form, and for the smooth rules on :math:`n`-forms with an
+        True for a scheme differentiable in the form, and for the smooth rules with an
         epsilon scaled by the domain mean (through its chain rule); false with a mixing ratio (other than that
         of an unbounded ratio reference) or a limiter that reads the reference.
 
@@ -4087,15 +4087,19 @@ class LieDerivative(NonlinearOperator):
         """The Picard linearization at ``x`` (reconstruction frozen at ``x``), also when :meth:`jacobian` is exact."""
         return _Wrapped(self.domain, self.range, self._impl.approximate_jacobian(x._impl))
 
-    def vector_field_jacobian(self, x: Form) -> LinearOperator:
+    def vector_field_jacobian(self, x: Form, *, hold_switch: bool = False) -> LinearOperator:
         """The derivative :math:`w \\mapsto L_w x` in the vector field, reconstruction frozen at ``(X, x)``.
 
         Mirror of ``LieDerivative::vector_field_jacobian`` in C++: a linear map from the
         space of ``X`` to the space of ``x``; applied to ``X`` (without exterior values) it gives
         :meth:`apply` of ``x``, and its :meth:`~LinearOperator.pairing_adjoint` gives the diamond terms
         of Lie-Poisson brackets. Follows later changes of ``X`` and ``x``. Not with a density.
+
+        A smooth upwind switch adds its derivative, so that the map is the exact derivative but no longer
+        gives :meth:`apply` when applied to ``X``. ``hold_switch=True`` leaves that term out
+        (``SwitchDerivative::Held`` in C++), as Lie-Poisson brackets need.
         """
-        return _Wrapped(self._X.space, self.range, self._impl.vector_field_jacobian(x._impl))
+        return _Wrapped(self._X.space, self.range, self._impl.vector_field_jacobian(x._impl, hold_switch))
 
     def apply_jacobian(self, x: Form, v: Form, y: Form) -> None:
         """:math:`y = DL_X(x)\\, v` with :meth:`jacobian` (exact or Picard)."""

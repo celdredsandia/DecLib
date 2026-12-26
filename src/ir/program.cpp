@@ -9,6 +9,7 @@
 #include <set>
 #include <sstream>
 #include <tuple>
+#include <unordered_map>
 
 #include "declib/core/error.hpp"
 #include "declib/forms/form.hpp"
@@ -16,6 +17,7 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "detail/petsc.hpp"
+#include "ir/group.hpp"
 #include <petscdmstag.h>
 
 namespace declib::ir {
@@ -151,6 +153,16 @@ bool is_stag(DM dm)
     return stag == PETSC_TRUE;
 }
 
+bool is_periodic(DM dm)
+{
+    if (!is_stag(dm)) return false;
+    DMBoundaryType along[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    PetscInt n = 0;
+    DECLIB_PETSC(DMGetDimension(dm, &n));
+    DECLIB_PETSC(DMStagGetBoundaryTypes(dm, &along[0], n > 1 ? &along[1] : nullptr, n > 2 ? &along[2] : nullptr));
+    return std::all_of(along, along + 3, [](DMBoundaryType t) { return t == DM_BOUNDARY_PERIODIC; });
+}
+
 unsigned strata_of(DM dm, int dim)
 {
     const auto slots = stag::detail::slots_of(dm, dim);
@@ -188,6 +200,7 @@ Program& Program::operator=(Program&& o) noexcept
         fields_ = std::move(o.fields_);
         nodes_ = std::move(o.nodes_);
         index_ = std::move(o.index_);
+        indexed_ = std::exchange(o.indexed_, 0);
         accesses_ = std::move(o.accesses_);
         access_index_ = std::move(o.access_index_);
         guards_ = std::move(o.guards_);
@@ -203,6 +216,7 @@ Program& Program::operator=(Program&& o) noexcept
         dots_ = std::move(o.dots_);
         dot_index_ = std::move(o.dot_index_);
         steps_ = std::move(o.steps_);
+        passes_ = std::move(o.passes_);
         outputs_ = std::move(o.outputs_);
         fill_field_ = o.fill_field_;
         fill_ = std::move(o.fill_);
@@ -252,13 +266,13 @@ int Program::add_temporary(const SpacePtr& space, std::string what, int group)
     return f;
 }
 
-int Program::add_held_form(std::shared_ptr<const Form> form, std::string what)
+int Program::add_held_form(std::shared_ptr<const Form> form, std::string what, bool fixed)
 {
     for (std::size_t i = 0; i < fields_.size(); ++i)
         if (fields_[i].role == Role::Parameter && fields_[i].node == -1 && fields_[i].form == form.get())
             return static_cast<int>(i);
     const int f = add_form_field(Role::Parameter, form->space_ptr(), -1, -1, std::move(what));
-    set_parameter_form(f, form.get(), true);
+    set_parameter_form(f, form.get(), fixed);
     hold(std::move(form));
     return f;
 }
@@ -290,12 +304,25 @@ int Program::add_coefficient(Vec v, DM dm, bool local, std::string what)
 
 Ref Program::intern(Node n)
 {
-    const auto key = std::make_tuple(static_cast<int>(n.op), n.a, n.b, n.index, bits(n.value));
-    if (auto it = index_.find(key); it != index_.end()) return it->second;
+    const auto key = [](const Node& m) { return std::make_tuple(static_cast<int>(m.op), m.a, m.b, m.index, bits(m.value)); };
+    // The slot of a node with this key, or the free one for it.
+    const auto slot = [&](const auto& k) {
+        const std::uint64_t h = static_cast<std::uint64_t>(KeyHash{}(k)) * 0x9e3779b97f4a7c15u;
+        std::size_t i = static_cast<std::size_t>(h >> 32) & (index_.size() - 1);
+        while (index_[i] >= 0 && key(nodes_[static_cast<std::size_t>(index_[i])]) != k) i = (i + 1) & (index_.size() - 1);
+        return i;
+    };
+    if (3 * (indexed_ + 1) > 2 * index_.size()) {
+        std::vector<Ref> old(std::max<std::size_t>(64, 2 * index_.size()), -1);
+        old.swap(index_);
+        for (Ref r : old)
+            if (r >= 0) index_[slot(key(nodes_[static_cast<std::size_t>(r)]))] = r;
+    }
+    const std::size_t at = slot(key(n));
+    if (index_[at] >= 0) return index_[at];
     nodes_.push_back(n);
-    const Ref r = static_cast<Ref>(nodes_.size()) - 1;
-    index_.emplace(key, r);
-    return r;
+    ++indexed_;
+    return index_[at] = static_cast<Ref>(nodes_.size()) - 1;
 }
 
 Ref Program::constant(Scalar c) { return intern(Node{Op::Constant, -1, -1, 0, c}); }
@@ -380,6 +407,56 @@ Ref Program::read(int field, unsigned stratum, int component, Offset offset)
     return access(field, stratum, component, offset, false);
 }
 
+void Program::compact()
+{
+    passes_.clear();
+    std::vector<Ref*> roots;
+    const auto add = [&](Ref& r) {
+        if (r >= 0) roots.push_back(&r);
+    };
+    for (auto& s : steps_) {
+        for (auto* statements : {&s.statements, &s.locals})
+            for (auto& t : *statements) add(t.value);
+        for (auto& r : s.reductions)
+            for (auto& t : r.terms) add(t.value);
+        for (auto& r : s.local_values) add(r);
+    }
+    for (auto& row : fill_)
+        for (auto& t : row.terms) add(t.coef);
+    RefSet used;
+    std::vector<Ref> stack;
+    for (const Ref* r : roots)
+        if (used.insert(*r)) stack.push_back(*r);
+    std::vector<Ref> to(nodes_.size(), -1); // 0: used; then the new Ref
+    while (!stack.empty()) {
+        const Ref r = stack.back();
+        stack.pop_back();
+        to[static_cast<std::size_t>(r)] = 0;
+        for (Ref c : operands(nodes_[static_cast<std::size_t>(r)]))
+            if (c >= 0 && used.insert(c)) stack.push_back(c);
+    }
+    std::vector<Node> kept;
+    const auto moved = [&](Ref r) { return r >= 0 ? to[static_cast<std::size_t>(r)] : r; };
+    for (std::size_t r = 0; r < nodes_.size(); ++r) {
+        if (to[r] < 0) continue;
+        // (Operands come before the nodes that use them.)
+        Node n = nodes_[r];
+        n.a = moved(n.a);
+        n.b = moved(n.b);
+        if (n.op == Op::Select) n.index = moved(n.index);
+        if (n.op == Op::Pack)
+            for (Ref& c : packs_[static_cast<std::size_t>(n.index)]) c = moved(c); // where n.list points
+        to[r] = static_cast<Ref>(kept.size());
+        kept.push_back(n);
+    }
+    kept.shrink_to_fit();
+    nodes_ = std::move(kept);
+    for (Ref* r : roots) *r = moved(*r);
+    index_ = {};
+    indexed_ = 0;
+    pack_index_.clear();
+}
+
 Ref Program::negate(Ref a)
 {
     const Node& n = node(a);
@@ -427,10 +504,11 @@ Ref Program::guard(Ref a, int field, unsigned stratum, Offset offset, unsigned a
 {
     // Only the axes of the grid count (ownership and the ghosted box are checked along every axis).
     const unsigned owned = axes & guard_owned, ghosted = axes & guard_ghosted, outside = axes & guard_outside;
+    const unsigned clamped = axes & guard_clamped;
     axes &= (1u << dim_) - 1u;
-    if (axes == 0 && !owned && !ghosted && !outside) return a;
+    if (axes == 0 && !owned && !ghosted && !outside && !clamped) return a;
     if (owned || outside) axes = (1u << dim_) - 1u;
-    const GuardSpec g{field, stratum, offset, (axes == (1u << dim_) - 1u ? 7u : axes) | owned | ghosted | outside};
+    const GuardSpec g{field, stratum, offset, (axes == (1u << dim_) - 1u ? 7u : axes) | owned | ghosted | outside | clamped};
     auto it = guard_index_.find(g);
     if (it == guard_index_.end()) {
         guards_.push_back(g);
@@ -637,6 +715,14 @@ void Program::add_step(Step s)
                         "] twice");
     }
     steps_.push_back(std::move(s));
+    passes_.clear();
+}
+
+const std::vector<std::vector<Statement>>& Program::passes_of(int s) const
+{
+    const auto [it, fresh] = passes_.try_emplace(s);
+    if (fresh) it->second = stored_passes(*this, steps_.at(static_cast<std::size_t>(s)));
+    return it->second;
 }
 
 void Program::order_steps(const std::vector<int>& order)
@@ -659,6 +745,7 @@ void Program::order_steps(const std::vector<int>& order)
     steps.reserve(steps_.size());
     for (int s : order) steps.push_back(std::move(steps_[static_cast<std::size_t>(s)]));
     steps_ = std::move(steps);
+    passes_.clear();
 }
 
 void Program::set_fill(int row_field, std::vector<FillRow> rows)
@@ -711,6 +798,10 @@ std::string Program::print(Ref r, const std::map<Ref, std::string>& lets, std::s
         case Op::Binary: s = std::string(binary_text(n.index)) + "(" + text(n.a, 0) + ", " + text(n.b, 0) + ")"; break;
         case Op::Guard: {
             const GuardSpec& g = guards_[static_cast<std::size_t>(n.index)];
+            if (g.axes & guard_clamped) {
+                s = "clamped(" + text(n.a, 0) + ")";
+                break;
+            }
             std::string which;
             if ((g.axes & 7u) != 7u && (g.axes & 7u) != 0u)
                 for (int ax = 0; ax < 3; ++ax)
@@ -822,14 +913,15 @@ std::string Program::print() const
         o << "  node " << s.node << " (" << s.name << "): " << field(s.output).name << " = ";
         o << (s.lowered ? "statements" : "opaque") << " of";
         for (int f : s.inputs) o << " " << field(f).name;
+        if (!s.why.empty()) o << " (" << s.why << ")";
         o << "\n";
         if (!s.lowered) continue;
         // Nodes used more than once in the step (not leaves) are bound to names.
-        std::map<Ref, int> uses;
+        std::unordered_map<Ref, int> uses;
         std::vector<Ref> order;
-        std::set<Ref> seen;
+        RefSet seen;
         std::function<void(Ref)> walk = [&](Ref k) {
-            if (!seen.insert(k).second) return;
+            if (!seen.insert(k)) return;
             for (Ref c : operands(node(k))) {
                 if (c < 0) continue;
                 ++uses[c];

@@ -140,57 +140,86 @@ void compare_passes(const SpacePtr& XS, const SpacePtr& V, const std::shared_ptr
 
 } // namespace
 
-TEST(SinglePass, AgreesWithTwoPassesOnRectilinearGrids)
+// Every rule, velocity orders 2 and 4, centered faces of order 2 and 4
+// and supplied faces, periodic or bounded (inflow data on the
+// walls), forms of degree n hosted on either complex (dual-hosted forms
+// with walls fall back to two passes; the comparison holds either way)
+// and of lower degree (two passes).
+static void compare_on_rectilinear_grids(int n, bool walls, const GridMapping& m)
 {
-    // Every rule, velocity orders 2 and 4, centered faces of order 2 and 4
-    // and supplied faces, 1D to 3D, periodic and bounded (inflow data on the
-    // walls), forms of degree n hosted on either complex (dual-hosted forms
-    // with walls fall back to two passes; the comparison holds either way)
-    // and of lower degree (two passes).
-    for (int n = 1; n <= 3; ++n)
-        for (const auto& [periodic, layout] : test::grid_kinds) {
-            if (n == 3 && !periodic) continue;
-            const PetscInt N = n == 1 ? 16 : n == 2 ? 8 : 6;
-            for (const GridMapping& m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()}) {
-                const auto M = test::make_manifold(n, N, periodic, m, 1, PETSC_COMM_WORLD, 3, layout);
-                const auto XS = M->space(n - 1, Orientation::Twisted);
-                Form X = test::random_form(XS);
-                if (!periodic) X.set_exterior_values([](std::span<const Real>, std::span<Scalar> v) {
-                    for (auto& q : v) q = 0.3;
-                }, FieldKind::NMinusOneForm);
-                for (int k = n == 3 ? n : 1; k <= n; ++k)
-                    for (Orientation ori : {Orientation::Straight, Orientation::Twisted}) {
-                        const auto V = M->space(k, ori);
-                        Form ref = smooth_form(V), a = smooth_form(V, 0.2);
-                        if (open_grid(*V)) {
-                            set_inflow(ref, 0);
-                            set_inflow(a, 0.1);
+    for (const auto& [periodic, layout] : test::grid_kinds) {
+        if (periodic == walls) continue;
+        const PetscInt N = n == 1 ? 16 : n == 2 ? 8 : 6;
+        const auto M = test::make_manifold(n, N, periodic, m, 1, PETSC_COMM_WORLD, 3, layout);
+        const auto XS = M->space(n - 1, Orientation::Twisted);
+        Form X = test::random_form(XS);
+        if (!periodic) X.set_exterior_values([](std::span<const Real>, std::span<Scalar> v) {
+            for (auto& q : v) q = 0.3;
+        }, FieldKind::NMinusOneForm);
+        for (int k = n == 3 ? n : 1; k <= n; ++k)
+            for (Orientation ori : {Orientation::Straight, Orientation::Twisted}) {
+                const auto V = M->space(k, ori);
+                Form ref = smooth_form(V), a = smooth_form(V, 0.2);
+                if (open_grid(*V)) {
+                    set_inflow(ref, 0);
+                    set_inflow(a, 0.1);
+                }
+                const auto range = M->space(FormType{k - 1, ori, V->type().bundle});
+                const Form faces = smooth_form(range);
+                for (const char* spec : specs)
+                    for (int vo : {2, 4}) {
+                        if (n == 3 && vo == 4) continue;
+                        const auto s = spec_scheme(spec, vo);
+                        const std::string what = std::to_string(n) + "D " + test::mapping_name(m) + " " +
+                                                 test::grid_label(periodic, layout) + " k=" +
+                                                 std::to_string(k) + " " + to_string(V->type()) + " " +
+                                                 s->name();
+                        for (int fo : {2, 4}) {
+                            ReferenceState rs{&ref};
+                            rs.face_order = fo;
+                            compare_passes(XS, V, s, rs, X, a, what + " faces " + std::to_string(fo));
                         }
-                        const auto range = M->space(FormType{k - 1, ori, V->type().bundle});
-                        const Form faces = smooth_form(range);
-                        for (const char* spec : specs)
-                            for (int vo : {2, 4}) {
-                                if (n == 3 && vo == 4) continue;
-                                const auto s = spec_scheme(spec, vo);
-                                const std::string what = std::to_string(n) + "D " + test::mapping_name(m) + " " +
-                                                         test::grid_label(periodic, layout) + " k=" +
-                                                         std::to_string(k) + " " + to_string(V->type()) + " " +
-                                                         s->name();
-                                for (int fo : {2, 4}) {
-                                    ReferenceState rs{&ref};
-                                    rs.face_order = fo;
-                                    compare_passes(XS, V, s, rs, X, a, what + " faces " + std::to_string(fo));
-                                }
-                                const bool cut = !periodic && V->cells().complex == Complex::Dual;
-                                if (k == n && !cut) {
-                                    ReferenceState rs{&ref, ReferenceFace::Supplied};
-                                    rs.face_values = &faces;
-                                    compare_passes(XS, V, s, rs, X, a, what + " supplied");
-                                }
-                            }
+                        const bool cut = !periodic && V->cells().complex == Complex::Dual;
+                        if (k == n && !cut) {
+                            ReferenceState rs{&ref, ReferenceFace::Supplied};
+                            rs.face_values = &faces;
+                            compare_passes(XS, V, s, rs, X, a, what + " supplied");
+                        }
                     }
             }
-        }
+    }
+}
+
+// A test per dimension, boundary and mapping: together they compile kernels for hours when no cache holds them.
+TEST(SinglePass, AgreesWithTwoPasses1D)
+{
+    for (const bool walls : {false, true})
+        for (const auto& m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()})
+            compare_on_rectilinear_grids(1, walls, m);
+}
+TEST(SinglePass, AgreesWithTwoPasses2DPeriodicStraight)
+{
+    compare_on_rectilinear_grids(2, false, GridMapping::straight_on_primal());
+}
+TEST(SinglePass, AgreesWithTwoPasses2DPeriodicTwisted)
+{
+    compare_on_rectilinear_grids(2, false, GridMapping::twisted_on_primal());
+}
+TEST(SinglePass, AgreesWithTwoPasses2DWallsStraight)
+{
+    compare_on_rectilinear_grids(2, true, GridMapping::straight_on_primal());
+}
+TEST(SinglePass, AgreesWithTwoPasses2DWallsTwisted)
+{
+    compare_on_rectilinear_grids(2, true, GridMapping::twisted_on_primal());
+}
+TEST(SinglePass, AgreesWithTwoPasses3DStraight)
+{
+    compare_on_rectilinear_grids(3, false, GridMapping::straight_on_primal());
+}
+TEST(SinglePass, AgreesWithTwoPasses3DTwisted)
+{
+    compare_on_rectilinear_grids(3, false, GridMapping::twisted_on_primal());
 }
 
 TEST(SinglePass, AgreesWithTwoPassesOnMappedGrids)
@@ -298,9 +327,10 @@ TEST(ReferenceJacobians, LieDerivativeContracts)
     // offset family is the Jacobian at the deviation zero.
     const auto s = spec_scheme("weno:5:jiang_shu:eps=1e-2", 4);
     // The remainder is pre-asymptotic at the default first step on the bounded grid (with and without a
-    // reference); from 1e-3 it drops by 4 per halving.
+    // reference); from 1e-3 it drops by 4 per halving, that of the second derivative from 2.5e-5.
     test::ContractOptions co;
     co.taylor_step = 1e-3;
+    co.second_taylor_step = 2.5e-5;
     for (bool periodic : {true, false}) {
         const auto M = test::make_manifold(2, 10, periodic, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD,
                                            s->stencil_width());
@@ -332,19 +362,24 @@ TEST(ReferenceJacobians, LieDerivativeContracts)
     }
 }
 
-TEST(ReferenceJacobians, LimitersThatReadTheReferenceStayPicard)
+TEST(ReferenceJacobians, LimitersThatReadTheReferenceTakeTheActiveBranch)
 {
+    // Limiters that clip against the reference pick branches: no exact Jacobian, and the derivative of the active
+    // branch against central differences at small steps, which keep the branch.
     const auto M = test::make_manifold(2, 8, true, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 3);
     const auto XS = M->space(1, Orientation::Twisted);
     const auto V = M->space(2, Orientation::Twisted);
     const Form X = test::random_form(XS);
     const Form ref = smooth_form(V), a = smooth_form(V, 0.2), rho = smooth_form(V, 0.5), rho_ref = smooth_form(V, 0.7);
+    const Form v = test::random_form(V);
     // FaceBound with an offset reference (the upwind rule is limited too).
     for (const char* spec : {"upwind", "weno:5:z:eps=1e-6"}) {
         const auto ip = InteriorProduct::create(XS, V, spec_scheme(spec, 2, false, FaceBound::Positive),
                                                 ReferenceState{&ref});
         EXPECT_FALSE(ip->has_exact_jacobian_right()) << spec;
         EXPECT_THROW((void)ip->exact_jacobian_right(X, a), TypeError) << spec;
+        ASSERT_TRUE(ip->has_piecewise_jacobian_right()) << spec;
+        EXPECT_LT(fd_error(*ip, X, a, ip->piecewise_jacobian_right(X, a), v, 1e-6), 1e-7) << spec;
         LieOptions lo;
         lo.reference.form = &ref;
         EXPECT_FALSE(LieDerivative::create(X, V, spec_scheme(spec, 2, false, FaceBound::Positive), lo)
@@ -357,7 +392,7 @@ TEST(ReferenceJacobians, LimitersThatReadTheReferenceStayPicard)
     const auto s = spec_scheme("weno:5:z:eps=1e-6");
     const auto ipb = InteriorProduct::create(XS, V, s, MixingRatio{&rho, 0, 10}, rr);
     EXPECT_FALSE(ipb->has_exact_jacobian_right());
-    EXPECT_THROW((void)ipb->derivative_in_form(X, a), TypeError);
+    EXPECT_LT(fd_error(*ipb, X, a, ipb->derivative_in_form(X, a), v, 1e-6), 1e-7);
     // A mixing ratio without a reference has the derivative of the active branch (no exact one).
     const auto ipm = InteriorProduct::create(XS, V, s, MixingRatio{&rho});
     EXPECT_FALSE(ipm->has_exact_jacobian_right());

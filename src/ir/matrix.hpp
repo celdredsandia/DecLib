@@ -112,6 +112,8 @@ public:
     // The linear map: output = A input0. False when the builder's fields do
     // not fit.
     [[nodiscard]] bool lower(NodeBuilder& b) const;
+    // The same with the result of create(): refuses, with the reason, when it is null.
+    [[nodiscard]] static bool lower(const std::shared_ptr<const MatrixStencil>& rows, NodeBuilder& b);
 
 private:
     MatrixStencil() = default;
