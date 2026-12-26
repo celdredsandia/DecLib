@@ -586,12 +586,12 @@ bool cut_cells(const FormSpace& V) { return V.cells().complex == Complex::Dual; 
 TEST(VectorFieldJacobian, AppliedToTheVectorFieldGivesTheLieDerivative)
 {
     // The reconstruction is frozen at (X, alpha), so J(alpha) X = L_X alpha exactly, for every scheme
-    // with the sign switch (a smooth switch is differentiated too).
+    // with the sign switch, and with a smooth one held (SwitchDerivative::Held) instead of differentiated.
     for (int n = 1; n <= 2; ++n)
         for (bool periodic : {true, false})
             for (const auto& s : adjoint_schemes()) {
                 if (!periodic && s->options().velocity_order != 2) continue;
-                if (s->options().upwind_switch != UpwindSwitch::Sign) continue;
+                const bool sign = s->options().upwind_switch == UpwindSwitch::Sign;
                 const auto M = vector_field_grid(n, periodic, s->stencil_width() + 1);
                 for (const auto& c : vector_field_cases(M)) {
                     if (!periodic && cut_cells(*c.space)) continue;
@@ -599,8 +599,10 @@ TEST(VectorFieldJacobian, AppliedToTheVectorFieldGivesTheLieDerivative)
                     const Form a = test::random_form(c.space);
                     Form want = c.space->zeros();
                     L->apply(a, want);
-                    const auto J = L->vector_field_jacobian(a);
+                    const auto J = L->vector_field_jacobian(a, SwitchDerivative::Held);
                     EXPECT_TRUE(J->domain()->same_type_as(c.X.space()));
+                    if (sign)
+                        EXPECT_EQ(test::diff_max((*J)(c.X), (*L->vector_field_jacobian(a))(c.X)), 0);
                     EXPECT_LT(test::diff_max((*J)(c.X), want), 1e-12 * (1 + want.norm_max()))
                         << n << "D " << (periodic ? "periodic " : "open ") << c.what << " " << L->name();
                 }
@@ -621,6 +623,25 @@ TEST(VectorFieldJacobian, KeepsTheOperatorContract)
                                                 std::to_string(n) + "D " + (periodic ? "periodic " : "open ") + c.what);
                 }
             }
+}
+
+TEST(VectorFieldJacobian, HeldSwitchKeepsTheOperatorContract)
+{
+    ExtrusionOptions o;
+    o.reconstruction = Reconstruction::WENO3;
+    o.upwind_switch = UpwindSwitch::Tanh;
+    o.switch_width = 0.3;
+    const auto s = ExtrusionScheme::create(o);
+    for (bool periodic : {true, false}) {
+        const auto M = vector_field_grid(2, periodic, s->stencil_width() + 1);
+        for (const auto& c : vector_field_cases(M)) {
+            if (!periodic && cut_cells(*c.space)) continue;
+            const auto L = LieDerivative::create(c.X, c.space, s, c.options);
+            const Form a = test::random_form(c.space);
+            test::check_linear_contract(L->vector_field_jacobian(a, SwitchDerivative::Held),
+                                        std::string("held, ") + (periodic ? "periodic " : "open ") + c.what);
+        }
+    }
 }
 
 TEST(VectorFieldJacobian, CenteredIsTheDerivativeInTheVectorField)
