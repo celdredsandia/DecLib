@@ -145,6 +145,44 @@ TEST(Teno, ScaleInvariant)
         }
 }
 
+TEST(Teno, NearlyConstantData)
+{
+    // Where the densities are nearly constant their indicators are round-off of either sign. A negative one made the
+    // WENO-CU6 weights as large as they like, and four of them at once left TENO6 nothing to divide by (the six values
+    // are from a run that broke down). The interior product must stay as close to the constant as the data.
+    const Real c = 0.6381256406;
+    const Real run[] = {0.63812564134065275, 0.63812564127913096, 0.6381256406553405,
+                        0.63812564099398039, 0.63812564415575668, 0.63812564630277813};
+    const PetscInt N = 4096;
+    const auto M = test::make_manifold(1, N, true, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 4);
+    const auto XS = M->space(0, Orientation::Twisted);
+    const auto V = M->space(1, Orientation::Straight);
+    const auto cell = [&](std::span<const Real> x) { return static_cast<int>(std::floor(x[0] * N)); };
+    const FormFunction noise = [&](std::span<const Real> x, std::span<Scalar> v) {
+        v[0] = c * (1 + 5e-9 * std::sin(12.9898 * cell(x) * cell(x)));
+    };
+    const FormFunction forward = [&](std::span<const Real> x, std::span<Scalar> v) { v[0] = run[cell(x) % 6]; };
+    const FormFunction backward = [&](std::span<const Real> x, std::span<Scalar> v) { v[0] = run[5 - cell(x) % 6]; };
+    for (const Real u : {1.0, -1.0}) {
+        const Form X = XS->from_vector_field([u](std::span<const Real>, std::span<Scalar> v) { v[0] = u; }, FieldKind::NMinusOneForm, {1});
+        for (const FormFunction& f : {noise, forward, backward}) {
+            const Form a = test::from_components(V, f, {1});
+            for (const Variant& v : variants)
+                for (bool fixed : {false, true}) {
+                    const auto ip = InteriorProduct::create(XS, V, scheme_of(v, fixed));
+                    const Form got = (*ip)(X, a);
+                    const auto y = got.local_values();
+                    Real worst = 0;
+                    for (std::size_t q = 0; q < y.extent(0); ++q) {
+                        const Real e = std::abs(PetscRealPart(y(q)) - u * c);
+                        worst = std::isfinite(e) ? std::max(worst, e) : std::numeric_limits<Real>::infinity();
+                    }
+                    EXPECT_LT(worst, 2e-8) << ip->scheme().name() << (fixed ? ", fixed epsilon" : ", scaled epsilon") << ", u = " << u;
+                }
+        }
+    }
+}
+
 TEST(Teno, Converge)
 {
     // Orders on smooth periodic data (velocity order 6, 32 and 64 cells per
