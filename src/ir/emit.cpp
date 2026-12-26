@@ -297,7 +297,7 @@ const char* host_loops = R"code(
 #else
 #define DECLIB_INDEPENDENT
 #endif
-#if defined(__GNUC__) && !defined(__clang__)
+#if defined(__GNUC__) && !defined(__clang__) && defined(__OPTIMIZE__)
 #define DECLIB_LONG __attribute__((noinline, optimize("O1")))
 #define DECLIB_CALLS __attribute__((noinline, optimize("O2")))
 #else
