@@ -371,6 +371,61 @@ TEST(Contract, TriskOperators)
         }
 }
 
+TEST(Contract, TriskEdgeBounds)
+{
+    // MassFluxRatio and TriskQ with a bound of their edge values: the partial applications, the derivatives of the
+    // nodes in every input (those of the active branch and those with the limiters frozen) and the second ones.
+    for (const auto& m : mappings)
+        for (const bool periodic : {true, false}) {
+            const auto M = test::make_manifold(2, 12, periodic, m, 1, PETSC_COMM_WORLD, 3);
+            const auto S1 = M->space(1, Orientation::Straight), T1 = M->space(1, Orientation::Twisted);
+            const auto T0 = M->space(0, Orientation::Twisted), T2 = M->space(2, Orientation::Twisted);
+            const Form q = test::random_form(T0), F = test::random_form(T1), vel = test::random_form(S1);
+            const Form Gt = test::random_form(T1), Gs = test::random_form(S1);
+            Form h = test::random_form(T2);
+            VecAbs(h.global_vec());
+            VecShift(h.global_vec(), 0.05);
+            const auto nodes = [&](const NaryOperator& N, const std::vector<const Form*>& x, const std::string& what) {
+                for (int k = 0; k < 3; ++k) {
+                    check_linear_contract(N.piecewise_derivative(k, x), label(2, m, periodic, what + " input " + std::to_string(k)));
+                    if (N.has_approximate_derivative(k))
+                        check_linear_contract(N.approximate_derivative(k, x),
+                                              label(2, m, periodic, what + " frozen, input " + std::to_string(k)));
+                }
+                test::check_second_derivatives(N, x, label(2, m, periodic, what));
+            };
+            EdgeBoundOptions local = EdgeBound::Local;
+            local.neighbourhood = RatioNeighbourhood::Star;
+            for (const EdgeBoundOptions& b : {EdgeBoundOptions(EdgeBound::Positive), local}) {
+                const std::string what = b.bound == EdgeBound::Positive ? " positive" : " local";
+                MassFluxRatioOptions r;
+                r.reconstruction = DepthReconstruction::Weno;
+                r.weno_order = 3; // smaller kernels; order 5 is in TriskBounds
+                r.bound = b;
+                const auto R = MassFluxRatio::create(h, F, r);
+                check_linear_contract(R, label(2, m, periodic, "bounded mass flux ratio" + what));
+                check_linear_contract(R->pairing_adjoint(), label(2, m, periodic, "bounded mass flux ratio (straight)" + what));
+                nodes(*MassFluxRatio::node(T1, r, MassFluxRatioPart::Flux), {&h, &F, &Gt}, "bounded ratio node flux" + what);
+                nodes(*MassFluxRatio::node(T1, r, MassFluxRatioPart::Gradient), {&h, &F, &Gs},
+                      "bounded ratio node gradient" + what);
+                TriskQOptions o;
+                o.bound = b;
+                o.flux = &F;
+                o.velocity = &vel;
+                o.weno_order = 3;
+                for (QEdgeReconstruction e : {QEdgeReconstruction::Centered, QEdgeReconstruction::Weno}) {
+                    o.edge = e;
+                    o.weno_upwind = QWenoUpwind::Smooth;
+                    const std::string which = what + (e == QEdgeReconstruction::Weno ? " weno" : " centered");
+                    const auto Q = TriskQ::create(T1, o);
+                    test::check_bilinear_contract(Q, q, F, label(2, m, periodic, "bounded trisk Q" + which));
+                    check_linear_contract(Q->linearization(q, F), label(2, m, periodic, "bounded Q linearization" + which));
+                    nodes(*TriskQ::node(T1, o), {&q, &F, &vel}, "bounded Q node" + which);
+                }
+            }
+        }
+}
+
 TEST(Contract, TriskClosureNodes)
 {
     // The closures as graph nodes, with a closed box and with an open face: the derivatives in every input.

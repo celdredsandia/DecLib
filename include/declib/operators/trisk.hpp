@@ -17,6 +17,7 @@
  */
 #pragma once
 
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -30,6 +31,7 @@
 #include "declib/forms/form_space.hpp"
 #include "declib/operators/bilinear_operator.hpp"
 #include "declib/operators/composed.hpp"
+#include "declib/operators/interior_product.hpp"
 #include "declib/operators/linear_operator.hpp"
 #include "declib/operators/nonlinear_operator.hpp"
 
@@ -387,6 +389,61 @@ private:
     Mat mat_ = nullptr; // where they reach beyond the ghost layers (three cells) in place of statements
 };
 
+/// @brief The bound that the edge values of TriskQ and MassFluxRatio keep (EdgeBoundOptions).
+enum class EdgeBound {
+    None,     ///< No limiter.
+    Positive, ///< Between 0 and \f$\kappa\f$ times the upwind value: nonnegative values stay nonnegative.
+    Local     ///< In the local bounds of the two cells: a local minimum and maximum principle.
+};
+
+/**
+ * @brief The bound of the edge values of a TRiSK operator, the interval limiter of FaceBound and MixingRatio.
+ *
+ * An edge value \f$\hat\sigma_e\f$ transports the values \f$\sigma\f$ of the cells: the thickness in
+ * MassFluxRatio, the potential vorticity in TriskQ. With \f$i\f$ the cell upwind of the edge and \f$j\f$ the
+ * other one it is moved to the nearest end of an interval that contains \f$\sigma_i\f$, where it lies outside:
+ * - EdgeBound::Positive: \f$0 \le \hat\sigma_e \le \kappa \sigma_i\f$ (\f$\sigma_i\f$ itself where it is not
+ *   positive);
+ * - EdgeBound::Local: \f$[m_j, M_j] \cap [\sigma_i - c\,(M_i - \sigma_i), \sigma_i + c\,(\sigma_i - m_i)]\f$ with
+ *   \f$c\f$ = band and the bounds \f$[m, M]\f$ of the two cells from #ratio_bounds and #neighbourhood, as for a
+ *   MixingRatio.
+ *
+ * Let the cells carry \f$\mu > 0\f$ and lose \f$V_e \ge 0\f$ through an outflow edge per unit of time. A forward
+ * Euler step of \f$\Delta t\f$, and each strong-stability-preserving Runge-Kutta method made of such steps, then
+ * keeps \f$\sigma \ge 0\f$ (Positive) under \f$\kappa\, \Delta t \sum_{e\ \text{out}} V_e \le \mu_i\f$, and
+ * \f$\sigma_i' = (\mu\sigma)_i' / \mu_i'\f$ in \f$[m_i, M_i]\f$ (Local) under
+ * \f$(1 + c)\, \Delta t \sum_{e\ \text{out}} V_e \le \mu_i\f$. What \f$\mu\f$ and \f$V\f$ are is said with each
+ * operator.
+ *
+ * The bounds read the values of cells, not natural boundary data; a cell outside the domain is left out. An edge
+ * through which nothing flows is not limited. The derivatives are those of the active branch
+ * (DerivativeQuality::Piecewise); Linearization::Approximate freezes the blend of the edge value with the upwind
+ * value.
+ */
+struct EdgeBoundOptions {
+    /// The bound.
+    EdgeBound bound = EdgeBound::None;
+    /// \f$\kappa \ge 1\f$ of EdgeBound::Positive.
+    Real kappa = 2;
+    /// Which bounds a cell has (EdgeBound::Local). RatioBounds::Local needs a topology stencil width of 2,
+    /// RatioBounds::Relaxed and RatioBounds::SmoothExtrema one of 3.
+    RatioBounds ratio_bounds = RatioBounds::Local;
+    /// The neighbours whose values bound that of a cell (EdgeBound::Local, but for RatioBounds::Global).
+    RatioNeighbourhood neighbourhood = RatioNeighbourhood::Axis;
+    /// \f$c > 0\f$ of EdgeBound::Local.
+    Real band = 1;
+    /// The factor of the second differences in RatioBounds::Relaxed and RatioBounds::SmoothExtrema.
+    Real relaxation = 0.5;
+    /// Global lower bound of EdgeBound::Local, on top of the local ones. MassFluxRatio takes at least 0.
+    Real lower = -std::numeric_limits<Real>::infinity();
+    /// Global upper bound of EdgeBound::Local.
+    Real upper = std::numeric_limits<Real>::infinity();
+
+    EdgeBoundOptions() = default;
+    /// The bound @p b with the default parameters.
+    EdgeBoundOptions(EdgeBound b) noexcept : bound(b) {} // NOLINT: implicit
+};
+
 /**
  * @brief The coefficients of the TRiSK PV flux Q on the stencil of W.
  *
@@ -527,6 +584,27 @@ struct TriskQOptions {
     /// of \f$\tilde q\f$ at the midpoint of the row's wall edge as the
     /// coefficient (see TriskOpenBoundary); matrices hold the rest.
     std::vector<BoundaryRegion> open;
+    /**
+     * @brief The bound of the edge values.
+     *
+     * With QScheme::Accurate the PV flux is \f$\hat q_e (W \tilde F)_e\f$, and the straight 2-cells carry the mass
+     * \f$\mu = R \tilde h\f$ with the flux \f$V_e = |(W \tilde F)_e|\f$. With EdgeBound::Local and a mass that moves by
+     * the same \f$\tilde F\f$ (that of the limited mass flux \f$r \odot \tilde F\f$, if there is a MassFluxRatio), the
+     * potential vorticity \f$(\eta - \Delta t\, d\, Q \tilde F) / (R \tilde h')\f$ stays in its local bounds. At the
+     * walls of GridMapping::straight_on_primal() that takes QWallRule::Plain: under the other rules the
+     * coefficients of the wall edges, which conserve the total circulation, are no edge values, and the cells at
+     * walls have no bound. With QScheme::EnergyConserving the coefficients are means over pairs of edges and no
+     * bound of \f$\tilde q\f$ follows; the product stays antisymmetric, and the limiter only damps.
+     */
+    EdgeBoundOptions bound;
+    /**
+     * @brief The flux \f$\tilde F\f$ (twisted 1-form) whose signs \f$(W \tilde F)_e\f$ tell the upwind side of the
+     *        #bound, held by reference: it must outlive the operator, and updating it updates Q.
+     *
+     * Usually the form Q is applied to. Q stays linear in its argument; TriskQ::node() takes the signs from its
+     * input instead.
+     */
+    const Form* flux = nullptr;
 };
 
 /**
@@ -567,7 +645,9 @@ public:
      *         a velocity or star of other spaces, for a WENO order other than
      *         3 and 5 or a centered order other than 2, 4 and 6, and when the
      *         grid's stencil width is below 2 (Weno of order 3, Centered of
-     *         order 4) or 3 (orders 5 and 6).
+     *         order 4) or 3 (orders 5 and 6); with a bound, without a flux,
+     *         for one of another space, for invalid parameters and a stencil
+     *         width below that of the bound (EdgeBoundOptions).
      */
     [[nodiscard]] static std::shared_ptr<const TriskQ> create(SpacePtr fluxes, const TriskQOptions& options = {});
     ~TriskQ() override;
@@ -594,6 +674,12 @@ public:
      *   the velocity (DerivativeQuality::Piecewise).
      *   Linearization::Approximate freezes the velocity.
      *
+     * With TriskQOptions::bound the upwind sides of the bound come from
+     * \f$\tilde F\f$, not from TriskQOptions::flux (ignored), and the
+     * derivatives in \f$\tilde q\f$ and \f$\tilde F\f$ are those of the
+     * active branch (DerivativeQuality::Piecewise). The product is
+     * continuous in \f$\tilde F\f$ with QScheme::Accurate.
+     *
      * Second derivatives in every pair of inputs: exact in \f$\tilde q\f$ and
      * \f$\tilde F\f$, of the active branch in \f$u\f$.
      * @throws TypeError as create().
@@ -611,14 +697,14 @@ public:
     void apply(const Form& a, const Form& b, Form& c) const override;
     /// @brief \f$\tilde F \mapsto Q(\tilde q) \tilde F\f$, with the edge values of \f$\tilde q\f$ kept until it or the velocity change.
     [[nodiscard]] OpPtr fix_left(const Form& a) const override;
-    /// @brief \f$\tilde q \mapsto Q(\tilde q) \tilde F\f$. @throws TypeError for Weno (use linearization()).
+    /// @brief \f$\tilde q \mapsto Q(\tilde q) \tilde F\f$. @throws TypeError for Weno and with a bound (use linearization()).
     [[nodiscard]] OpPtr fix_right(const Form& b) const override;
-    /// @brief False for Weno.
+    /// @brief False for Weno and with a bound.
     [[nodiscard]] bool is_linear_in_left() const noexcept override;
     /**
      * @brief \f$\tilde p \mapsto Q(\tilde p) \tilde F\f$ with the WENO
-     *        weights and upwind sides frozen at @p q: fix_right() for
-     *        Centered and Apvm.
+     *        weights, upwind sides and blends of the bound frozen at @p q:
+     *        fix_right() for Centered and Apvm without a bound.
      *
      * Applied to @p q itself it gives `apply(q, F)`. Holds both forms by
      * reference.
@@ -626,8 +712,12 @@ public:
     [[nodiscard]] OpPtr linearization(const Form& q, const Form& F) const;
     /// @brief linearization(a, b).
     [[nodiscard]] OpPtr approximate_jacobian_left(const Form& a, const Form& b) const override;
-    /// @brief True: Weno's edge values are smooth in \f$\tilde q\f$ at a fixed velocity.
-    [[nodiscard]] bool has_exact_jacobian_left() const noexcept override { return true; }
+    /// @brief True without a bound: Weno's edge values are smooth in \f$\tilde q\f$ at a fixed velocity.
+    [[nodiscard]] bool has_exact_jacobian_left() const noexcept override;
+    /// @brief True: with a bound the derivative of the active branch.
+    [[nodiscard]] bool has_piecewise_jacobian_left() const noexcept override { return true; }
+    /// @brief exact_jacobian_left(), or with a bound the same of the active branch.
+    [[nodiscard]] OpPtr piecewise_jacobian_left(const Form& a, const Form& b) const override;
     /**
      * @brief \f$\delta\tilde q \mapsto \partial_{\tilde q} (Q(\tilde q) \tilde F)\, \delta\tilde q\f$ at
      *        @p a, with @p b as \f$\tilde F\f$: fix_right() for Centered and
@@ -637,6 +727,7 @@ public:
      *        read as apply() reads those of \f$\tilde q\f$.
      *
      * Holds both forms by reference.
+     * @throws TypeError with a bound (use piecewise_jacobian_left()).
      */
     [[nodiscard]] OpPtr exact_jacobian_left(const Form& a, const Form& b) const override;
     /// @brief True: every edge reconstruction has linearization().
@@ -898,6 +989,21 @@ struct MassFluxRatioOptions {
     /// their wall edges enter like interior fluxes, with the same
     /// coefficients.
     std::vector<BoundaryRegion> open;
+    /**
+     * @brief The bound of \f$\hat h_e\f$.
+     *
+     * The cells carry \f$\mu = |\tilde c|\f$ and the volume flux \f$V_e = |\tilde F_e| / h_e\f$, so the
+     * density \f$\sigma = \tilde h_{\tilde c} / |\tilde c|\f$ stays nonnegative (EdgeBound::Positive), or keeps local bounds
+     * up to compression and expansion (EdgeBound::Local, as MixingRatio::volume()). Unlike the reconstruction, the bound
+     * covers every edge, those next to cells cut by walls and #reconstruction Centered included, so \f$r \ne 1\f$
+     * is possible there: the total circulation of GridMapping::straight_on_primal() is then exact only while
+     * the limiter leaves the wall edges alone. Energy and mass stay exact.
+     *
+     * The gradient takes the same \f$r\f$, so an edge whose upwind cell is empty feels no pressure gradient:
+     * keep a thin layer rather than none. At \f$\tilde F_e = 0\f$ nothing is limited, so a layer at rest starts to
+     * flow over a dry cell with DepthReconstruction::Centered.
+     */
+    EdgeBoundOptions bound;
 };
 
 /**
@@ -928,7 +1034,8 @@ struct MassFluxRatioOptions {
  * whose densities sit off their centres) or runs out of cells; WENO5 first
  * falls back to WENO3. In particular \f$r = 1\f$ on the edges next to the
  * walls, so the Kelvin rules (QWallRule, TriskWallClosure) keep the total
- * circulation exact for every reconstruction.
+ * circulation exact for every reconstruction. MassFluxRatioOptions::bound
+ * acts on these edges too.
  *
  * Holds \f$\tilde h\f$ and \f$\tilde F\f$ by reference; \f$r\f$ is
  * recomputed when either changes. \f$r\f$ depends on \f$\tilde F\f$ only
@@ -948,7 +1055,8 @@ public:
      * @throws TypeError unless @p h and @p F are scalar twisted 2- and 1-forms
      *         of one two-dimensional structured grid; as TriskR::create() for
      *         PhiScheme::Metric; for a WENO order other than 3 and 5, and for
-     *         Weno when the grid's stencil width is below 2 (order 3) or 3 (order 5).
+     *         Weno when the grid's stencil width is below 2 (order 3) or 3 (order 5); for invalid
+     *         parameters of the bound and a stencil width below its own (EdgeBoundOptions).
      */
     [[nodiscard]] static std::shared_ptr<const MassFluxRatio> create(const Form& h, const Form& F,
                                                                      const MassFluxRatioOptions& options = {});
@@ -965,8 +1073,9 @@ public:
      * - in \f$\tilde h\f$: exact_mass_derivative(), exact (for
      *   DepthReconstruction::Weno the WENO weights differentiated);
      *   Linearization::Approximate freezes the WENO weights
-     *   (mass_derivative()); none for DepthReconstruction::Centered, whose
-     *   ratio is 1;
+     *   (mass_derivative()); none for DepthReconstruction::Centered without
+     *   a bound, whose ratio is 1; with MassFluxRatioOptions::bound that of the
+     *   active branch (DerivativeQuality::Piecewise);
      * - in \f$\tilde F\f$: zero, the derivative of the active branch
      *   (the ratio reads only the signs of \f$\tilde F\f$), dropped by
      *   Linearization::Approximate.
@@ -996,8 +1105,9 @@ public:
     void ratio(Form& r) const;
     /**
      * @brief \f$\delta \tilde h \mapsto (\partial_{\tilde h} r\, \delta \tilde h) \odot \tilde G\f$,
-     *        twisted 2-forms to twisted 1-forms, with the upwind sides and
-     *        WENO weights frozen: exact for Centered (zero) and Upwind.
+     *        twisted 2-forms to twisted 1-forms, with the upwind sides,
+     *        WENO weights and blends of the bound frozen: exact for Centered
+     *        (zero) and Upwind without a bound.
      *
      * With @p G a straight 1-form it is the derivative of the gradient
      * factor pairing_adjoint() applied to @p G, a map to straight 1-forms.
@@ -1010,7 +1120,8 @@ public:
      *        with the WENO weights differentiated (their nonlinear weights
      *        are smooth in \f$\tilde h\f$): the derivative of the ratio in the mass
      *        at fixed upwind sides, exact for every DepthReconstruction
-     *        (mass_derivative() for Centered and Upwind).
+     *        (mass_derivative() for Centered and Upwind). With a bound, of the
+     *        active branch.
      *
      * @p G as for mass_derivative(). Holds @p G by reference.
      * @throws TypeError as mass_derivative().

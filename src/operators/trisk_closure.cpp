@@ -18,6 +18,7 @@
 #include "declib/stag/detail/layout.hpp"
 #include "detail/petsc.hpp"
 #include "operators/data_sites.hpp"
+#include "operators/edge_bounds.hpp"
 #include "operators/node_helpers.hpp"
 #include "operators/statement_node.hpp"
 #include "detail/spaces.hpp"
@@ -177,7 +178,7 @@ private:
 // across it; the Phi weights and the cell measures.
 class MassFluxRatioCore {
 public:
-    MassFluxRatioCore(const FormSpace& t2, MassFluxRatioOptions o) : opt_(o)
+    MassFluxRatioCore(const FormSpace& t2, MassFluxRatioOptions o) : opt_(std::move(o)), rule_(depth_bound(opt_.bound))
     {
         const char* who = "MassFluxRatio";
         const DiscreteManifold& M = t2.manifold();
@@ -198,6 +199,7 @@ public:
                                 " need a topology stencil width of at least " + std::to_string(need) + ", got " +
                                 std::to_string(sw));
         }
+        rule_.require_width(t2_->dm(), who);
 
         const auto t1lay = stag::detail::local_layout(t1_->dm());
         const auto t2lay = stag::detail::local_layout(t2_->dm());
@@ -224,8 +226,10 @@ public:
                     const int axis = mapping2_ ? (A == 1u ? 0 : 1) : (A == 1u ? 1 : 0);
                     for (int s = 0; s < 2; ++s) {
                         const Cell& c = ends[static_cast<std::size_t>(s)];
-                        if (!g.present(c) || cut(c)) continue;
-                        e.inc[static_cast<std::size_t>(s)] = mapping2_ ? dual_incidence(c, e.cell) : primal_incidence(c, e.cell);
+                        if (!g.present(c)) continue;
+                        const int inc = mapping2_ ? dual_incidence(c, e.cell) : primal_incidence(c, e.cell);
+                        if (e.out == 0) e.out = s == 0 ? inc : -inc;
+                        if (!cut(c)) e.inc[static_cast<std::size_t>(s)] = inc;
                     }
                     for (int m = 0; m < 6; ++m) {
                         if (!weno && m != 2 && m != 3) continue;
@@ -235,6 +239,22 @@ public:
                         Cell c = base;
                         (axis == 0 ? c.i : c.j) += m < 3 ? m - 2 : m - 3;
                         if (g.present(c) && !cut(c)) e.line[static_cast<std::size_t>(m)] = cell_local(c);
+                    }
+                    // The cells of the bound: cut ones too.
+                    if (rule_.active()) {
+                        const auto at = [&](const Cell& c) { return g.present(c) ? cell_local(c) : -1; };
+                        for (int m = rule_.first(); m <= 5 - rule_.first(); ++m) {
+                            Cell c = m < 3 ? ends[0] : ends[1];
+                            (axis == 0 ? c.i : c.j) += m < 3 ? m - 2 : m - 3;
+                            e.bound[static_cast<std::size_t>(m)] = at(c);
+                        }
+                        for (std::size_t s = 0; s < 2; ++s)
+                            for (const auto& off : rule_.near()) {
+                                Cell c = ends[s];
+                                (axis == 0 ? c.i : c.j) += off[0];
+                                (axis == 0 ? c.j : c.i) += off[1];
+                                e.near[s].push_back(at(c));
+                            }
                     }
                     edges_.push_back(e);
                 }
@@ -247,7 +267,11 @@ public:
     const SpacePtr& s1() const noexcept { return s1_; }
     const MassFluxRatioOptions& options() const noexcept { return opt_; }
 
-    bool centered() const noexcept { return opt_.reconstruction == DepthReconstruction::Centered; }
+    // Whether r = 1 everywhere.
+    bool trivial() const noexcept { return opt_.reconstruction == DepthReconstruction::Centered && !rule_.active(); }
+    // Whether r freezes something of the mass in its approximate derivative.
+    bool freezes() const noexcept { return opt_.reconstruction == DepthReconstruction::Weno || rule_.active(); }
+    bool bounded() const noexcept { return rule_.active(); }
 
     // output = r G for the ratio r = hat / h_e of the mass in field h, with
     //   h_e = Phi^T (h / |c|), hat the density h / |c| reconstructed on the
@@ -255,11 +279,12 @@ public:
     // across the edge: upwind, or WENO5 / WENO3 with the weights that the
     // mass in field `weights` gives; r = 1 where h_e = 0, a cell is missing
     // or cut, or the line runs out (the line's weights, 1 / |c| or 0, give
-    // the cells that are present).
+    // the cells that are present). With a bound, hat (h_e where r = 1 without one) is brought into the interval of
+    // the densities of the two cells, cut ones too.
     void lower(ir::NodeBuilder& b, int h, int weights, int F, int G) const
     {
         ir::Program& p = b.program();
-        if (centered()) {
+        if (trivial()) {
             for (const unsigned A : {1u, 2u}) b.assign(A, 0, p.read(G, A, 0));
             return;
         }
@@ -278,49 +303,81 @@ public:
         ir::NumScope scope(p);
         using N = ir::Num;
         const ir::Ref one = p.constant(1);
+        // The values at place m of a line in field f, and whether the cell is there.
+        const auto there = [&](const MS& P, unsigned A) {
+            ir::Ref w = p.constant(0); // one cell per place, with a positive weight
+            if (const MS::Row* pr = P.row(A, 0))
+                for (const auto& t : pr->terms) w = p.add(w, P.weight(p, *pr, t));
+            return p.select(p.negate(w), p.constant(0), one);
+        };
         for (const auto& row : depth_->rows()) {
             const unsigned A = row.stratum;
             const ir::Ref he = lin(*depth_, A, h);
-            const ir::Ref i0 = coef(*inc_[0], A), i1 = coef(*inc_[1], A);
-            std::array<ir::Ref, 6> val{}, by{}, have{};
-            for (std::size_t m = 0; m < 6; ++m) {
-                const MS& P = *line_[m];
-                val[m] = lin(P, A, h);
-                by[m] = weights == h ? val[m] : lin(P, A, weights);
-                // One cell per line position; a positive weight where it is present.
-                ir::Ref w = p.constant(0);
-                if (const MS::Row* pr = P.row(A, 0))
-                    for (const auto& t : pr->terms) w = p.add(w, P.weight(p, *pr, t));
-                have[m] = p.select(p.negate(w), p.constant(0), one);
-            }
-            // The ratio from one side (up0: cell 0 of the edge is upwind).
-            const auto side = [&](bool up0) {
-                std::array<N, 6> x, q;
-                std::array<ir::Ref, 6> ok{};
+            // The face density of the masses `of` with the weights of `by`: without a bound over their h_e.
+            const auto face = [&](int of, int by, ir::Ref depth, bool ratio) {
+                const ir::Ref plain = ratio ? one : depth;
+                if (opt_.reconstruction == DepthReconstruction::Centered) return plain;
+                const auto over = [&](ir::Ref x) { return ratio ? p.divide(x, depth) : x; };
+                const ir::Ref i0 = coef(*inc_[0], A), i1 = coef(*inc_[1], A);
+                std::array<ir::Ref, 6> val{}, wgt{}, have{};
                 for (std::size_t m = 0; m < 6; ++m) {
-                    const std::size_t mm = up0 ? m : 5 - m;
-                    x[m] = N::of(val[mm]);
-                    q[m] = N::of(by[mm]);
-                    ok[m] = have[mm];
+                    val[m] = lin(*line_[m], A, of);
+                    wgt[m] = by == of ? val[m] : lin(*line_[m], A, by);
+                    have[m] = there(*line_[m], A);
                 }
-                const auto all = [&](std::size_t lo, std::size_t hi) {
-                    ir::Ref a = one;
-                    for (std::size_t m = lo; m <= hi; ++m) a = p.multiply(a, ok[m]);
-                    return p.subtract(a, p.constant(0.5));
+                // The value from one side (up0: cell 0 of the edge is upwind).
+                const auto side = [&](bool up0) {
+                    std::array<N, 6> x, q;
+                    std::array<ir::Ref, 6> ok{};
+                    for (std::size_t m = 0; m < 6; ++m) {
+                        const std::size_t mm = up0 ? m : 5 - m;
+                        x[m] = N::of(val[mm]);
+                        q[m] = N::of(wgt[mm]);
+                        ok[m] = have[mm];
+                    }
+                    const auto all = [&](std::size_t lo, std::size_t hi) {
+                        ir::Ref a = one;
+                        for (std::size_t m = lo; m <= hi; ++m) a = p.multiply(a, ok[m]);
+                        return p.subtract(a, p.constant(0.5));
+                    };
+                    if (opt_.reconstruction == DepthReconstruction::Upwind)
+                        return p.select(all(2, 2), over(x[2].r), plain);
+                    ir::Ref r = p.select(all(1, 3), over(weno_value<N>(3, q, x, opt_.weno_epsilon).r), plain);
+                    if (opt_.weno_order == 5)
+                        r = p.select(all(0, 4), over(weno_value<N>(5, q, x, opt_.weno_epsilon).r), r);
+                    return r;
                 };
-                if (opt_.reconstruction == DepthReconstruction::Upwind)
-                    return p.select(all(2, 2), p.divide(x[2].r, he), one);
-                ir::Ref r = p.select(all(1, 3), p.divide(weno_value<N>(3, q, x, opt_.weno_epsilon).r, he), one);
-                if (opt_.weno_order == 5)
-                    r = p.select(all(0, 4), p.divide(weno_value<N>(5, q, x, opt_.weno_epsilon).r, he), r);
-                return r;
+                // Incidence +1 for outflow (F >= 0), -1 otherwise: cell 0 upwind when its incidence is the wanted one.
+                const ir::Ref want = p.select(p.read(F, A, 0), one, p.constant(-1));
+                const ir::Ref up = p.select(p.subtract(p.multiply(i0, want), p.constant(0.5)), side(true), side(false));
+                const ir::Ref both = p.multiply(i0, i1);
+                return p.select(p.subtract(p.multiply(both, both), p.constant(0.5)), up, plain);
             };
-            // Incidence +1 for outflow (F >= 0), -1 otherwise: cell 0 upwind when its incidence is the wanted one.
-            const ir::Ref want = p.select(p.read(F, A, 0), one, p.constant(-1));
-            const ir::Ref up = p.select(p.subtract(p.multiply(i0, want), p.constant(0.5)), side(true), side(false));
-            const ir::Ref both = p.multiply(i0, i1);
-            const ir::Ref r = p.select(p.subtract(p.multiply(both, both), p.constant(0.5)),
-                                       p.select(p.negate(p.multiply(he, he)), one, up), one);
+            ir::Ref r = -1;
+            if (!rule_.active()) {
+                r = face(h, weights, he, true);
+            } else {
+                // The flux out of the cell at place 2 of the line, by its sign.
+                const N flux = N::of(p.multiply(coef(*out_, A), p.read(F, A, 0)));
+                const auto cells = [&](int f) {
+                    EdgeBoundRule::Cells c;
+                    for (std::size_t m = 0; m < 6; ++m)
+                        if (bound_[m]) c.line[m] = {N::of(lin(*bound_[m], A, f)), N::of(there(*bound_[m], A))};
+                    for (std::size_t s = 0; s < 2; ++s)
+                        for (const auto& P : near_[s]) c.near[s].push_back({N::of(lin(*P, A, f)), N::of(there(*P, A))});
+                    return c;
+                };
+                N hat(0);
+                if (weights == h) {
+                    hat = rule_.value(cells(h), flux, N::of(face(h, h, he, false)));
+                } else {
+                    const ir::Ref hw = lin(*depth_, A, weights);
+                    hat = rule_.frozen(cells(weights), flux, N::of(face(weights, weights, hw, false)), cells(h),
+                                       N::of(face(h, weights, he, false)));
+                }
+                r = p.divide(hat.r, he);
+            }
+            r = p.select(p.negate(p.multiply(he, he)), one, r);
             b.assign(A, 0, p.multiply(r, p.read(G, A, 0)));
         }
     }
@@ -330,7 +387,7 @@ private:
     // edge depth, the incidences of the two cells, the line of densities.
     void build_tables(const char* who)
     {
-        if (centered()) return;
+        if (trivial()) return;
         using LR = ir::MatrixStencil::LocalRow;
         using MS = ir::MatrixStencil;
         const auto need = [&](std::shared_ptr<const MS> S) {
@@ -355,7 +412,16 @@ private:
         {
             const LocalCopy ml(t2_->dm(), measures);
             std::array<std::vector<LR>, 2> inc;
-            std::array<std::vector<LR>, 6> line;
+            std::array<std::vector<LR>, 6> line, bound;
+            std::vector<LR> out;
+            const std::size_t nn = rule_.near().size();
+            std::array<std::vector<std::vector<LR>>, 2> near{std::vector<std::vector<LR>>(nn),
+                                                             std::vector<std::vector<LR>>(nn)};
+            // A row with the density of one cell, or none.
+            const auto density = [&](std::vector<LR>& rows, const LR& r, int cell) {
+                rows.push_back(r);
+                if (cell >= 0) rows.back().entries.push_back({cell, Scalar(1) / ml[cell]});
+            };
             for (const Edge& e : edges_) {
                 LR r;
                 r.element[0] = e.cell.i;
@@ -365,15 +431,27 @@ private:
                     inc[s].push_back(r);
                     inc[s].back().entries.push_back({e.tloc, static_cast<Scalar>(e.inc[s])});
                 }
-                for (std::size_t m = 0; m < 6; ++m) {
-                    line[m].push_back(r);
-                    if (e.line[m] >= 0) line[m].back().entries.push_back({e.line[m], Scalar(1) / ml[e.line[m]]});
-                }
+                for (std::size_t m = 0; m < 6; ++m) density(line[m], r, e.line[m]);
+                if (!rule_.active()) continue;
+                for (std::size_t m = 0; m < 6; ++m) density(bound[m], r, e.bound[m]);
+                for (std::size_t s = 0; s < 2; ++s)
+                    for (std::size_t k = 0; k < nn; ++k) density(near[s][k], r, e.near[s][k]);
+                out.push_back(r);
+                out.back().entries.push_back({e.tloc, static_cast<Scalar>(e.out)});
             }
             for (std::size_t s = 0; s < 2; ++s)
                 inc_[s] = need(MS::create_local(inc[s], t1_->dm(), t1_->dm(), 2, "mass-flux-ratio incidences"));
             for (std::size_t m = 0; m < 6; ++m)
                 line_[m] = need(MS::create_local(line[m], t1_->dm(), t2_->dm(), 2, "mass-flux-ratio line"));
+            if (rule_.active()) {
+                out_ = need(MS::create_local(out, t1_->dm(), t1_->dm(), 2, "mass-flux-ratio outflow signs"));
+                const auto f = static_cast<std::size_t>(rule_.first());
+                for (std::size_t m = f; m < 6 - f; ++m)
+                    bound_[m] = need(MS::create_local(bound[m], t1_->dm(), t2_->dm(), 2, "mass-flux-ratio bound"));
+                for (std::size_t s = 0; s < 2; ++s)
+                    for (const auto& rows : near[s])
+                        near_[s].push_back(need(MS::create_local(rows, t1_->dm(), t2_->dm(), 2, "mass-flux-ratio bound")));
+            }
         }
         DECLIB_PETSC(VecDestroy(&measures));
     }
@@ -381,14 +459,30 @@ private:
     std::shared_ptr<const ir::MatrixStencil> depth_;
     std::array<std::shared_ptr<const ir::MatrixStencil>, 2> inc_;
     std::array<std::shared_ptr<const ir::MatrixStencil>, 6> line_;
+    // Of the bound: the sign of the flux out of the cell at place 2, the line and the neighbours off it.
+    std::shared_ptr<const ir::MatrixStencil> out_;
+    std::array<std::shared_ptr<const ir::MatrixStencil>, 6> bound_;
+    std::array<std::vector<std::shared_ptr<const ir::MatrixStencil>>, 2> near_;
+
+    // The bound of a depth: never below 0.
+    static EdgeBoundRule depth_bound(EdgeBoundOptions o)
+    {
+        const EdgeBoundRule given(o, "MassFluxRatio"); // the options as they are
+        o.lower = std::max(given.options().lower, Real(0));
+        return EdgeBoundRule(o, "MassFluxRatio");
+    }
 
     struct Edge {
         Cell cell;
         int tloc = 0;
         std::array<int, 2> inc{0, 0};                  // incidences of the two cells (0: absent or cut)
         std::array<int, 6> line{-1, -1, -1, -1, -1, -1}; // cells across the edge; 2, 3 next to it
+        int out = 0;                                   // the sign of a flux out of the cell at place 2
+        std::array<int, 6> bound{-1, -1, -1, -1, -1, -1}; // that line with the cut cells
+        std::array<std::vector<int>, 2> near;             // the neighbours off the line of its cells 2 and 3
     };
     MassFluxRatioOptions opt_;
+    EdgeBoundRule rule_;
     SpacePtr t2_, t1_, s1_;
     bool mapping2_ = false;
     std::vector<Edge> edges_; // while the tables are built
@@ -414,16 +508,17 @@ public:
     }
 
 private:
-    // Rational in h, linear in G, by branch in F.
+    // Rational in h (by branch with a bound), linear in G, by branch in F.
     bool twice_differentiable() const noexcept override { return true; }
     static std::vector<Input> inputs(const MassFluxRatioCore& C, bool straight, bool frozen)
     {
-        const bool read = !C.centered();
+        const bool read = !C.trivial();
         Input h, F, G;
         h.space = C.t2();
         F.space = C.t1();
         G.space = straight ? C.s1() : C.t1();
         h.read = F.read = read;
+        h.exact = !C.bounded();
         F.flat = true;
         G.linear = true;
         return frozen ? std::vector<Input>{h, h, F, G} : std::vector<Input>{h, F, G};
@@ -439,13 +534,13 @@ struct MassFluxRatioNodes {
         for (int k = 0; k < 2; ++k) {
             const std::string of = k ? " (straight)" : "";
             ratio[k] = std::make_shared<const RatioNode>(core, k == 1, false, "mass-flux-ratio" + of);
-            frozen[k] = std::make_shared<const RatioNode>(core, k == 1, true, "mass-flux-ratio, weights frozen" + of);
+            frozen[k] = std::make_shared<const RatioNode>(core, k == 1, true, "mass-flux-ratio, limiters frozen" + of);
         }
     }
-    // dh -> (dr/dh dh) G at (h, F), the WENO weights differentiated (`exact`) or frozen.
+    // dh -> (dr/dh dh) G at (h, F), the WENO weights and the bound differentiated (`exact`) or frozen.
     OpPtr mass_derivative(const Form& h, const Form& F, const Form& G, bool straight, bool exact) const
     {
-        if (exact || core->options().reconstruction != DepthReconstruction::Weno)
+        if (exact || !core->freezes())
             return ratio[straight]->derivative(0, {&h, &F, &G});
         return frozen[straight]->derivative(0, {&h, &h, &F, &G});
     }
@@ -539,7 +634,7 @@ public:
           nodes_(std::move(nodes)), straight_(straight)
     {
     }
-    // The mass derivative with the WENO weights frozen; the approximation drops F.
+    // The mass derivative with the WENO weights and the bound frozen; the approximation drops F.
     bool has_approximate_derivative(int s) const noexcept override { return s != 1 || !depends_on(1); }
     OpPtr approximate_derivative(int s, const std::vector<const Form*>& x) const override
     {
@@ -1188,7 +1283,7 @@ bool MassFluxRatio::lower(ir::NodeBuilder& b) const
 {
     if (b.inputs() != 1) return false;
     int h = -1, F = -1;
-    if (!nodes_->core->centered()) {
+    if (!nodes_->core->trivial()) {
         // Held by reference, as the operator holds them.
         const auto held = [&](const Form* f, const char* what) {
             return b.program().add_held_form(std::shared_ptr<const Form>(std::shared_ptr<const Form>(), f), what);
