@@ -1,6 +1,9 @@
 // TRiSK PV flux Q: coefficients, wall rules, centred, APVM and WENO edge values.
 #include "common.hpp"
 #include "mapped_common.hpp"
+#include "stag/trisk_weno.hpp"
+
+#include <random>
 
 using namespace declib;
 using stag::AxisLayout;
@@ -297,6 +300,115 @@ TEST(TriskQ, CentredAndApvmEdgeValuesOfLinearData)
                 VecPointwiseMult(f->global_vec(), f->global_vec(), k);
             }
             EXPECT_LT(test::diff_max(qa, want), 1e-12) << what << " apvm";
+        }
+}
+
+TEST(TriskWeno, ReproducesPolynomialsOnCellsOfAnyWidth)
+{
+    // The means of a polynomial over cells of random widths: every candidate has a third (second) order polynomial, the
+    // linear weights (large epsilon) the whole stencil's, and the centred weights that of their cells. A first cell of
+    // width 0 holds the value at its point.
+    std::mt19937 gen(7);
+    std::uniform_real_distribution<Real> draw(0.3, 1.7);
+    using Line = std::array<Real, 6>;
+    const auto mean = [](int k, Real a, Real b) { // of x^k over [a, b]
+        return a == b ? std::pow(a, k) : (std::pow(b, k + 1) - std::pow(a, k + 1)) / ((k + 1) * (b - a));
+    };
+    for (int trial = 0; trial < 20; ++trial)
+        for (const bool point : {false, true}) {
+            Line w{};
+            for (Real& x : w) x = draw(gen);
+            const std::size_t first5 = 0, first3 = 1;
+            const auto line = [&](int k, std::size_t zero) {
+                Line v = w, q{};
+                if (point) v[zero] = 0;
+                Real x = -(v[0] + v[1] + v[2]); // the face is at 0
+                for (std::size_t m = 0; m < 6; ++m) {
+                    q[m] = mean(k, x, x + v[m]);
+                    x += v[m];
+                }
+                return std::pair{q, v};
+            };
+            for (const WenoWeights kind : {WenoWeights::JiangShu, WenoWeights::Z}) {
+                for (int k = 0; k <= 4; ++k) {
+                    const auto [q, v] = line(k, first5);
+                    EXPECT_NEAR(detail::trisk::weno_value(5, q, v, 1e16, kind), k == 0 ? 1 : 0, 1e-9) << k;
+                    if (k <= 2) EXPECT_NEAR(detail::trisk::weno_value(5, q, v, 1e-6, kind), k == 0 ? 1 : 0, 1e-12) << k;
+                }
+                for (int k = 0; k <= 2; ++k) {
+                    const auto [q, v] = line(k, first3);
+                    EXPECT_NEAR(detail::trisk::weno_value(3, q, v, 1e16, kind), k == 0 ? 1 : 0, 1e-9) << k;
+                    if (k <= 1) EXPECT_NEAR(detail::trisk::weno_value(3, q, v, 1e-6, kind), k == 0 ? 1 : 0, 1e-12) << k;
+                }
+            }
+            for (int k = 0; k <= 5; ++k) {
+                const auto [q, v] = line(k, first5);
+                const auto c6 = detail::trisk::centered_weights<3>(v);
+                Real sum = 0;
+                for (std::size_t m = 0; m < 6; ++m) sum += c6[m] * q[m];
+                if (!point) EXPECT_NEAR(sum, k == 0 ? 1 : 0, 1e-11) << k;
+                const auto c4 = detail::trisk::centered_weights<2>({v[1], v[2], v[3], v[4]});
+                sum = 0;
+                for (std::size_t m = 0; m < 4; ++m) sum += c4[m] * q[m + 1];
+                if (k <= 3) EXPECT_NEAR(sum, k == 0 ? 1 : 0, 1e-11) << k;
+            }
+        }
+    // On equal cells the indicators and weights are those of Jiang and Shu.
+    const Line q{0.3, -0.2, 0.9, 1.4, 0.1, 0.7};
+    const Real eps = 1e-3, b0 = 13.0 / 12 * std::pow(0.3 + 0.4 + 0.9, 2) + 0.25 * std::pow(0.3 + 0.8 + 2.7, 2),
+               b1 = 13.0 / 12 * std::pow(-0.2 - 1.8 + 1.4, 2) + 0.25 * std::pow(-0.2 - 1.4, 2),
+               b2 = 13.0 / 12 * std::pow(0.9 - 2.8 + 0.1, 2) + 0.25 * std::pow(2.7 - 5.6 + 0.1, 2);
+    const Real a0 = 0.1 / std::pow(eps + b0, 2), a1 = 0.6 / std::pow(eps + b1, 2), a2 = 0.3 / std::pow(eps + b2, 2);
+    const Real want = (a0 * (0.6 + 1.4 + 9.9) + a1 * (0.2 + 4.5 + 2.8) + a2 * (1.8 + 7.0 - 0.1)) / 6 / (a0 + a1 + a2);
+    EXPECT_NEAR(detail::trisk::weno_value(5, q, Line{1, 1, 1, 1, 1, 1}, eps, WenoWeights::JiangShu), want, 1e-13);
+}
+
+TEST(TriskQ, EdgeValuesConvergeOnUnequalCells)
+{
+    // As WenoEdgeValuesConverge, on y = eta + 0.06 sin(2 pi eta): the means over the straight 2-cells of f(y).
+    const auto f = [](Real y) { return std::sin(2 * M_PI * y) + 0.5 * std::cos(4 * M_PI * y); };
+    struct Scheme {
+        QEdgeReconstruction edge;
+        int order;
+        WenoWeights weights;
+        Real rate;
+    };
+    for (const auto& m : mappings)
+        for (const Scheme& c : {Scheme{QEdgeReconstruction::Weno, 5, WenoWeights::JiangShu, 4.3},
+                                Scheme{QEdgeReconstruction::Weno, 5, WenoWeights::Z, 4.5},
+                                Scheme{QEdgeReconstruction::Weno, 3, WenoWeights::Z, 1.8},
+                                Scheme{QEdgeReconstruction::Centered, 4, WenoWeights::JiangShu, 3.7},
+                                Scheme{QEdgeReconstruction::Centered, 6, WenoWeights::JiangShu, 5.5}}) {
+            std::vector<Real> err;
+            for (PetscInt N : {64, 128}) {
+                const auto M = test::mapped::analytic_manifold(2, {true, true, true}, [&](auto& o) {
+                    o.map = test::mapped::per_point(2, [](const Real* xi, Real* x) {
+                        x[0] = xi[0];
+                        x[1] = xi[1] + 0.06 * std::sin(2 * M_PI * xi[1]);
+                    }, 2);
+                    o.orthogonal = true;
+                }, {16, N, 1}, m, 3);
+                const auto S1 = M->space(1, Orientation::Straight), S2 = M->space(2, Orientation::Straight);
+                Form q = M->space(0, Orientation::Twisted)->zeros();
+                const Form mass = S2->from_function([&](auto x, auto v) { v[0] = f(x[1]); }, Quadrature{10});
+                const Form area = S2->from_function([&](auto, auto v) { v[0] = 1; }, Quadrature{10});
+                VecPointwiseDivide(q.global_vec(), mass.global_vec(), area.global_vec());
+                const Form u = S1->from_vector_field([](auto, auto v) { v[0] = 0.3; v[1] = 1; }, FieldKind::OneForm);
+                TriskQOptions o;
+                o.edge = c.edge;
+                o.velocity = &u;
+                o.weno_order = c.edge == QEdgeReconstruction::Weno ? c.order : 5;
+                if (c.edge == QEdgeReconstruction::Centered) o.centered_order = c.order;
+                o.weno_epsilon = c.weights == WenoWeights::Z ? 1e-8 : 1e-40;
+                o.weno_weights = c.weights;
+                Form qe = S1->zeros();
+                TriskQ::create(M->space(1, Orientation::Twisted), o)->edge_values(q, qe);
+                Form want = S1->from_vector_field([&](auto x, auto v) { v[0] = v[1] = f(x[1]); }, FieldKind::OneForm, Quadrature{10});
+                const Form length = S1->from_vector_field([&](auto, auto v) { v[0] = v[1] = 1; }, FieldKind::OneForm, Quadrature{10});
+                VecPointwiseDivide(want.global_vec(), want.global_vec(), length.global_vec());
+                err.push_back(test::diff_max(qe, want));
+            }
+            EXPECT_GT(std::log2(err[0] / err[1]), c.rate) << test::mapping_name(m) << " order " << c.order << " " << err[0] << " " << err[1];
         }
 }
 

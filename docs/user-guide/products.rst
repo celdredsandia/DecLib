@@ -511,8 +511,9 @@ the twisted edge across :math:`e`:
 - ``QEdgeReconstruction::Centered`` (the default): their mean; with
   ``straight_on_primal`` a wall edge takes the value of its interior cell.
   ``centered_order`` 4 and 6 use the line of four and six values through the
-  ends, with the weights :math:`(-1, 7, 7, -1)/12` and
-  :math:`(1, -8, 37, 37, -8, 1)/60` of the centered reconstructions of the
+  ends: the value at the edge of the polynomial with these means over the
+  straight 2-cells, on equal cells :math:`(-1, 7, 7, -1)/12` and
+  :math:`(1, -8, 37, 37, -8, 1)/60`, the centered reconstructions of the
   same orders (stencil width 2 and 3; the order drops by two where a line
   leaves the domain). They read no velocity and stay linear in
   :math:`\tilde q`. Use them for the part of the vorticity that must not be
@@ -532,16 +533,23 @@ the twisted edge across :math:`e`:
   edges at a wall vertex). Linear in :math:`\tilde q`; exact for linear
   data and a uniform flow; ``TriskQ::velocity_derivative`` is its exact
   derivative in :math:`u`.
-- ``QEdgeReconstruction::Weno``: Jiang-Shu WENO of order 3 or 5
-  (``weno_order``, ``weno_epsilon``) along the line of values through the two
-  ends, upwinded by :math:`v_e` (``weno_upwind``, below); with ``straight_on_primal`` the
-  boundary data at a wall-edge midpoint are the last point of a line. A line
+- ``QEdgeReconstruction::Weno``: WENO of order 3 or 5
+  (``weno_order``, ``weno_epsilon``; ``weno_weights``: those of Jiang and Shu or the Z
+  weights) along the line of values through the two
+  ends, upwinded by :math:`v_e` (``weno_upwind``, below). The values are taken as means
+  over the straight 2-cells around their points, with the measures of these cells as
+  widths, so the order holds on stretched and smoothly mapped grids (as for the centered
+  values of order 4 and 6). A point on a wall (``twisted_on_primal``) holds the value there and its half
+  cell counts twice; with ``straight_on_primal`` the
+  boundary data at a wall-edge midpoint are the last point of a line, a cell of no width. A line
   that is too short drops to order 3, then to the centred value. It needs a
   topology stencil width of 2 (order 3) or 3 (order 5). Not linear in
   :math:`\tilde q`: ``TriskQ::linearization`` freezes the weights and the
   velocity (Picard). Measured on cell means of a smooth profile (max
   norm, 32 to 128 cells): WENO5 4.7 to 5.3, WENO3 2.0 (the Jiang-Shu
-  weights lose an order at extrema), with either upwinding.
+  weights lose an order at extrema), with either upwinding. On cells that vary in width by a
+  factor of 2.2 (64 to 128 cells) WENO5 has order 4.4 and an error of
+  7.3e-6 at 128 cells; the weights of equal cells would give order 2 and 1.2e-4.
 
 ``QWenoUpwind`` weighs the two one-sided WENO values :math:`q^-_e` (upwind
 for :math:`v_e > 0`) and :math:`q^+_e`. ``Sign`` (the default) takes the one
@@ -638,8 +646,9 @@ density :math:`\tilde h / |\tilde c|` reconstructed at the twisted edge
 of :math:`\tilde F_e` (the cell whose incidence with :math:`e` is :math:`+1`
 is upwind of a positive flux). ``DepthReconstruction::Centered`` (the
 default) gives :math:`r = 1`; ``Upwind`` takes the upwind cell (first
-order); ``Weno`` is Jiang-Shu WENO of order 3 or 5 (``weno_order``,
-``weno_epsilon``, topology stencil width 2 or 3). The shallow water
+order); ``Weno`` is WENO of order 3 or 5 (``weno_order``,
+``weno_epsilon``, ``weno_weights``, topology stencil width 2 or 3) with the measures of
+the cells as their widths. The shallow water
 equations with it are
 
 .. math::
@@ -5530,7 +5539,8 @@ enclose the ratios :math:`c_0 = \tilde a_0 / \tilde h_0` of a cell and its
 neighbours, for every high-order ratio :math:`\sigma^H`. Three operators
 give the pieces; all act on scalar twisted :math:`n`- and
 :math:`(n-1)`-forms of structured grids in 1D to 3D, with either grid
-mapping, and none divides by a measure:
+mapping, and none divides by a measure (``FaceValue`` reads the volumes as the
+widths of the WENO cells):
 
 - :cpp:class:`declib::FaceValue`: the values of cells at the faces between
   them, as the mean, the donor cell (the side the flux comes from) or

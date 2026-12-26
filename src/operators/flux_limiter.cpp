@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <string>
 
 #include <petscdmstag.h>
@@ -43,6 +44,27 @@ std::shared_ptr<Form> whole_cells(const Cells& c, const SpacePtr& density, const
     return out;
 }
 
+// Whether the cells that no wall cuts (whole = 1; the others are in no WENO line) have one volume, up to round-off.
+bool equal_volumes(const Form& volumes, const Form& whole)
+{
+    PetscInt n = 0;
+    const PetscScalar *v = nullptr, *w = nullptr;
+    DECLIB_PETSC(VecGetLocalSize(volumes.global_vec(), &n));
+    DECLIB_PETSC(VecGetArrayRead(volumes.global_vec(), &v));
+    DECLIB_PETSC(VecGetArrayRead(whole.global_vec(), &w));
+    Real range[2] = {-std::numeric_limits<Real>::infinity(), -std::numeric_limits<Real>::infinity()}; // of -v and v
+    for (PetscInt i = 0; i < n; ++i)
+        if (w[i] > 0.5) {
+            range[0] = std::max(range[0], -v[i]);
+            range[1] = std::max(range[1], v[i]);
+        }
+    DECLIB_PETSC(VecRestoreArrayRead(whole.global_vec(), &w));
+    DECLIB_PETSC(VecRestoreArrayRead(volumes.global_vec(), &v));
+    DECLIB_PETSC(MPIU_Allreduce(MPI_IN_PLACE, range, 2, MPIU_REAL, MPIU_MAX,
+                                PetscObjectComm(reinterpret_cast<PetscObject>(volumes.global_vec()))));
+    return !(range[1] > 0) || range[1] + range[0] <= 1e-11 * range[1];
+}
+
 void require(const FormSpace& of, const SpacePtr& V, const char* what)
 {
     if (!of.same_type_as(*V))
@@ -63,6 +85,7 @@ std::shared_ptr<const StencilOperator> FaceValue::create(const SpacePtr& density
         if (o.weno_order != 3 && o.weno_order != 5)
             throw TypeError(who + ": the WENO order must be 3 or 5, got " + std::to_string(o.weno_order));
         if (!(o.weno_epsilon > 0)) throw TypeError(who + ": the WENO epsilon must be positive");
+        detail::trisk::require_weno_weights(o.weno_weights, who);
         const int need = o.weno_order == 5 ? 3 : 2;
         PetscInt width = 0;
         DECLIB_PETSC(DMStagGetStencilWidth(density->dm(), &width));
@@ -72,8 +95,14 @@ std::shared_ptr<const StencilOperator> FaceValue::create(const SpacePtr& density
     }
     const SpacePtr flux = fluxes_of(density);
     std::vector<std::shared_ptr<const Form>> coefficients{ones(density)};
-    if (weno) coefficients.push_back(whole_cells(c, density, flux));
-    const auto definition = [c, o, weno](Stencil& s) {
+    bool uniform = true; // the widths of the cells then need no field
+    if (weno) {
+        coefficients.push_back(whole_cells(c, density, flux));
+        const auto volumes = detail::cell_volumes(density);
+        uniform = equal_volumes(*volumes, *coefficients.back());
+        if (!uniform) coefficients.push_back(volumes);
+    }
+    const auto definition = [c, o, weno, uniform](Stencil& s) {
         for (int b = 0; b < c.n; ++b) {
             const auto value = [&](int p) { return s.read(0, c.cell(), c.cell_at(b, p)); };
             const auto there = [&](int p) { return s.coefficient(0, c.cell(), c.cell_at(b, p)) - 0.5; };
@@ -99,12 +128,20 @@ std::shared_ptr<const StencilOperator> FaceValue::create(const SpacePtr& density
                     for (int m = first + 1; m <= last; ++m) v *= s.coefficient(1, c.cell(), c.cell_at(b, place(m)));
                     return v - 0.5;
                 };
-                std::array<StencilValue, 6> q;
-                for (int m = 1; m < 4; ++m) q[static_cast<std::size_t>(m)] = value(place(m));
-                StencilValue v = sm::select(whole(1, 3), detail::trisk::weno_value(3, q, o.weno_epsilon), 0.5 * (low + high));
+                std::array<StencilValue, 6> q, w;
+                const auto read = [&](int m) {
+                    q[static_cast<std::size_t>(m)] = value(place(m));
+                    w[static_cast<std::size_t>(m)] =
+                        uniform ? s.constant(1) : s.coefficient(2, c.cell(), c.cell_at(b, place(m)));
+                };
+                for (int m = 1; m < 4; ++m) read(m);
+                const auto weno_of = [&](int order) {
+                    return detail::trisk::weno_value(order, q, w, o.weno_epsilon, o.weno_weights);
+                };
+                StencilValue v = sm::select(whole(1, 3), weno_of(3), 0.5 * (low + high));
                 if (o.weno_order == 5) {
-                    for (int m : {0, 4}) q[static_cast<std::size_t>(m)] = value(place(m));
-                    v = sm::select(whole(0, 4), detail::trisk::weno_value(5, q, o.weno_epsilon), v);
+                    for (int m : {0, 4}) read(m);
+                    v = sm::select(whole(0, 4), weno_of(5), v);
                 }
                 return v;
             };

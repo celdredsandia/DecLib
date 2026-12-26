@@ -46,7 +46,7 @@ from typing import NamedTuple
 
 from declib import _core
 from declib.forms import Form, FormSpace, GlobalSpace
-from declib.operators import RatioBounds, RatioNeighbourhood
+from declib.operators import RatioBounds, RatioNeighbourhood, WenoWeights
 from declib.stencil import StencilOperator
 
 __all__ = ["DonorCellFlux", "Extremum", "FaceReconstruction", "FaceValue", "FluxLimiter", "LimitedExchange", "LimitedFlux",
@@ -101,6 +101,8 @@ class FaceValue(StencilOperator):
         3 or 5.
     weno_epsilon : float, default 1e-6
         The epsilon of the WENO smoothness weights.
+    weno_weights : WenoWeights, default WenoWeights.JIANG_SHU
+        The WENO weights, ``JIANG_SHU`` or ``Z``.
 
     Raises
     ------
@@ -109,8 +111,9 @@ class FaceValue(StencilOperator):
     """
 
     def __init__(self, density: FormSpace, reconstruction: FaceReconstruction = FaceReconstruction.UPWIND,
-                 weno_order: int = 5, weno_epsilon: float = 1e-6):
-        self._impl = _core.face_value(density._impl, reconstruction.value, weno_order, weno_epsilon)
+                 weno_order: int = 5, weno_epsilon: float = 1e-6,
+                 weno_weights: WenoWeights = WenoWeights.JIANG_SHU):
+        self._impl = _core.face_value(density._impl, reconstruction.value, weno_order, weno_epsilon, weno_weights.value)
         self.range = density.manifold.space(density.type.degree - 1, density.type.orientation)
         self.inputs = (density, self.range)
         self.coefficients = ()
