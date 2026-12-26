@@ -1544,6 +1544,14 @@ std::vector<NaturalCondition> natural_conditions(const py::list& items)
     return out;
 }
 
+// The WENO weights of the face values of TriskQ, MassFluxRatio and FaceValue.
+WenoWeights edge_weno_weights(const std::string& w)
+{
+    if (w == "jiang_shu") return WenoWeights::JiangShu;
+    if (w == "z") return WenoWeights::Z;
+    throw TypeError("the WENO weights must be jiang_shu or z, got '" + w + "'");
+}
+
 } // namespace
 
 PYBIND11_MODULE(_core, m)
@@ -2035,7 +2043,8 @@ PYBIND11_MODULE(_core, m)
             return PyExpr{(*S.p)(es)};
         })
         .def("name", [](const PyStencilOp& S) { return S.p->name(); });
-    m.def("face_value", [](const PySpace& density, const std::string& reconstruction, int weno_order, double weno_epsilon) {
+    m.def("face_value", [](const PySpace& density, const std::string& reconstruction, int weno_order, double weno_epsilon,
+                           const std::string& weno_weights) {
         FaceValueOptions o;
         if (reconstruction == "centered") o.reconstruction = FaceReconstruction::Centered;
         else if (reconstruction == "upwind") o.reconstruction = FaceReconstruction::Upwind;
@@ -2043,6 +2052,7 @@ PYBIND11_MODULE(_core, m)
         else throw py::value_error("unknown face reconstruction " + reconstruction);
         o.weno_order = weno_order;
         o.weno_epsilon = weno_epsilon;
+        o.weno_weights = edge_weno_weights(weno_weights);
         return PyStencilOp{FaceValue::create(density.p, o), {}};
     });
     m.def("neighbour_extremum", [](const PySpace& density, bool maximum) {
@@ -2369,7 +2379,8 @@ PYBIND11_MODULE(_core, m)
         [trisk_weights](const PySpace& s, const std::string& scheme, const std::string& rule, const std::string& edge,
                         const std::string& w, const PyForm* velocity, const PyOp* star, Real apvm_c, int weno_order,
                         Real weno_epsilon, const std::vector<BoundaryRegion>& open, const std::string& upwind,
-                        int centered_order, const PyEdgeBound& bound, const PyForm* flux) {
+                        int centered_order, const PyEdgeBound& bound, const PyForm* flux,
+                        const std::string& weno_weights) {
             TriskQOptions o;
             o.centered_order = centered_order;
             if (scheme == "energy-conserving")
@@ -2406,6 +2417,7 @@ PYBIND11_MODULE(_core, m)
             o.apvm_c = apvm_c;
             o.weno_order = weno_order;
             o.weno_epsilon = weno_epsilon;
+            o.weno_weights = edge_weno_weights(weno_weights);
             o.open = open;
             o.bound = edge_bound(bound);
             o.flux = flux ? flux->p.get() : nullptr;
@@ -2417,7 +2429,8 @@ PYBIND11_MODULE(_core, m)
         py::arg("space"), py::arg("scheme"), py::arg("wall_rule"), py::arg("edge"), py::arg("weights"),
         py::arg("velocity") = nullptr, py::arg("star") = nullptr, py::arg("apvm_c") = 0.5, py::arg("weno_order") = 5,
         py::arg("weno_epsilon") = 1e-6, py::arg("open") = std::vector<BoundaryRegion>{},
-        py::arg("weno_upwind") = "sign", py::arg("centered_order") = 2, py::arg("bound"), py::arg("flux") = nullptr);
+        py::arg("weno_upwind") = "sign", py::arg("centered_order") = 2, py::arg("bound"), py::arg("flux") = nullptr,
+        py::arg("weno_weights") = "jiang_shu");
     auto as_trisk_q = [](const PyBilinear& B) -> const TriskQ& {
         const auto* q = dynamic_cast<const TriskQ*>(B.p.get());
         if (!q) throw TypeError(B.p->name() + " is not a TriskQ");
@@ -2467,7 +2480,8 @@ PYBIND11_MODULE(_core, m)
             return keep(r.p->exact_mass_derivative(*G.p), {r.h, r.F, G.p});
         });
     m.def("MassFluxRatio", [phi_scheme](const PyForm& h, const PyForm& F, const std::string& rec, const std::string& phi,
-                                        int weno_order, Real weno_epsilon, Real blend, const PyEdgeBound& bound) {
+                                        int weno_order, Real weno_epsilon, Real blend, const PyEdgeBound& bound,
+                                        const std::string& weno_weights) {
         MassFluxRatioOptions o;
         if (rec == "centered")
             o.reconstruction = DepthReconstruction::Centered;
@@ -2480,13 +2494,14 @@ PYBIND11_MODULE(_core, m)
         o.phi = phi_scheme(phi, blend);
         o.weno_order = weno_order;
         o.weno_epsilon = weno_epsilon;
+        o.weno_weights = edge_weno_weights(weno_weights);
         o.bound = edge_bound(bound);
         return PyRatio{MassFluxRatio::create(*h.p, *F.p, o), h.p, F.p};
     });
     m.def("mass_flux_ratio_node", [phi_scheme](const PyExpr& h, const PyExpr& F, const PyExpr& G,
                                                const std::string& rec, const std::string& phi, int weno_order,
                                                Real weno_epsilon, Real blend, const std::string& part,
-                                               const PyEdgeBound& bound) {
+                                               const PyEdgeBound& bound, const std::string& weno_weights) {
         MassFluxRatioOptions o;
         if (rec == "centered")
             o.reconstruction = DepthReconstruction::Centered;
@@ -2499,6 +2514,7 @@ PYBIND11_MODULE(_core, m)
         o.phi = phi_scheme(phi, blend);
         o.weno_order = weno_order;
         o.weno_epsilon = weno_epsilon;
+        o.weno_weights = edge_weno_weights(weno_weights);
         o.bound = edge_bound(bound);
         MassFluxRatioPart p;
         if (part == "flux")

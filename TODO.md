@@ -567,11 +567,11 @@ the three cup products (straight, `AdjointCup`, `WhitneyCup`) exist
   are first order (half cells, one-sided sums); the boundary data of the
   twisted argument could recover second order at the price of a boundary
   term in Frobenius. The plain variant throws on grids with walls.
-- **Fix: the reconstructions in `TriskQ` and `MassFluxRatio`.** Both use
-  their own Jiang-Shu WENO3/WENO5 in index space, not the framework of
-  `src/stag/interior.*`: no WENO variants, epsilon scaling, TENO or slope
-  limiters (they have bounds, `EdgeBoundOptions`), and on stretched or
-  mapped grids the WENO value is not the higher-order face value.
+- **New: more reconstructions in `TriskQ`, `MassFluxRatio` and
+  `FaceValue`.** They have their own WENO3/WENO5 on cells of any width
+  (`src/stag/trisk_weno.hpp`, weights of Jiang and Shu or Z), not the
+  framework of `src/stag/interior.*`: no order 7, epsilon scaling, TENO,
+  MP5 or slope limiters (they have bounds, `EdgeBoundOptions`).
 - **New: Q^PE and Q^DBL.** The potential-enstrophy and doubly conserving
   coefficients, each with its own kinetic-energy cross weight (only the
   energy-conserving Q has a matched one).

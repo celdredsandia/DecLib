@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "mapped_common.hpp"
 #include "operator_contract.hpp"
 
 #include "declib/operators/exterior_derivative.hpp"
@@ -161,6 +162,38 @@ TEST(FluxLimiter, WenoFaceValuesConvergeAtTheirOrder)
                     error[static_cast<std::size_t>(level)] = test::diff_max(y, exact);
                 }
                 EXPECT_GT(std::log2(error[0] / error[1]), order - 0.3) << order << " " << direction;
+            }
+}
+
+TEST(FluxLimiter, WenoFaceValuesConvergeOnUnequalCells)
+{
+    // As above on x = eta + 0.06 sin(2 pi eta).
+    const Real k = 2 * test::pi;
+    for (const GridMapping& m : mappings)
+        for (const WenoWeights weights : {WenoWeights::JiangShu, WenoWeights::Z})
+            for (Real direction : {1.0, -1.0}) {
+                std::array<Real, 2> error{};
+                for (int level : {0, 1}) {
+                    const auto M = test::mapped::analytic_manifold(1, {true, true, true}, [k](auto& o) {
+                        o.map = test::mapped::per_point(1, [k](const Real* xi, Real* x) { x[0] = xi[0] + 0.06 * std::sin(k * xi[0]); }, 1);
+                    }, {64 << level, 1, 1}, m, 3);
+                    const auto V = M->space(1, Orientation::Twisted);
+                    FaceValueOptions o;
+                    o.reconstruction = FaceReconstruction::Weno;
+                    o.weno_epsilon = 1;
+                    o.weno_weights = weights;
+                    const auto op = FaceValue::create(V, o);
+                    Form c = V->from_function([k](auto x, auto v) { v[0] = std::sin(k * x[0]); }, Quadrature{10});
+                    const Form volume = V->from_function([](auto, auto v) { v[0] = 1; }, Quadrature{10});
+                    VecPointwiseDivide(c.global_vec(), c.global_vec(), volume.global_vec());
+                    Form F = op->range()->zeros();
+                    F.fill(direction);
+                    const Form exact = op->range()->from_function([k](auto x, auto v) { v[0] = std::sin(k * x[0]); });
+                    Form y = op->range()->zeros();
+                    op->apply({&c, &F}, y);
+                    error[static_cast<std::size_t>(level)] = test::diff_max(y, exact);
+                }
+                EXPECT_GT(std::log2(error[0] / error[1]), 4.6) << test::mapping_name(m) << " " << direction;
             }
 }
 

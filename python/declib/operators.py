@@ -3414,6 +3414,8 @@ class TriskQ(BilinearOperator):
     flux : Form, optional
         The flux whose signs ``(W F)_e`` tell the upwind sides of ``bound``, held by reference: usually the form
         ``Q`` is applied to. Needed with a bound; :meth:`node` takes them from its input instead.
+    weno_weights : WenoWeights, default WenoWeights.JIANG_SHU
+        The WENO weights, ``JIANG_SHU`` or ``Z``.
     """
 
     def __init__(self, fluxes: FormSpace, scheme: QScheme = QScheme.ENERGY_CONSERVING,
@@ -3423,7 +3425,8 @@ class TriskQ(BilinearOperator):
                  star: LinearOperator | None = None, apvm_c: float = 0.5, weno_order: int = 5,
                  weno_epsilon: float = 1e-6, open: list[BoundaryRegion] | None = None,
                  weno_upwind: QWenoUpwind = QWenoUpwind.SIGN, centered_order: int = 2,
-                 bound: EdgeBound | EdgeBoundOptions = EdgeBound.NONE, flux: Form | None = None):
+                 bound: EdgeBound | EdgeBoundOptions = EdgeBound.NONE, flux: Form | None = None,
+                 weno_weights: WenoWeights = WenoWeights.JIANG_SHU):
         self.left = fluxes.manifold.space(0, Orientation.TWISTED)
         self.right = fluxes
         self.range = fluxes.manifold.space(1, Orientation.STRAIGHT)
@@ -3439,7 +3442,7 @@ class TriskQ(BilinearOperator):
                                   velocity._impl if velocity is not None else None,
                                   star._impl if star is not None else None, apvm_c, weno_order, weno_epsilon,
                                   [r._impl for r in (open or [])], weno_upwind.value, centered_order,
-                                  _edge_bound(bound), flux._impl if flux is not None else None)
+                                  _edge_bound(bound), flux._impl if flux is not None else None, weno_weights.value)
 
     def edge_values(self, q: Form) -> Form:
         """The edge values of ``q``, one per edge, in the layout of the straight 1-forms."""
@@ -3564,18 +3567,21 @@ class MassFluxRatio(LinearOperator):
         expansion. It covers every edge, those next to cells cut by walls and the centered rule included. Energy
         and mass stay exact. Keep a thin layer rather than none: an edge whose upwind cell is empty feels no
         pressure gradient.
+    weno_weights : WenoWeights, default WenoWeights.JIANG_SHU
+        The WENO weights, ``JIANG_SHU`` or ``Z``.
     """
 
     def __init__(self, h: Form, F: Form, reconstruction: DepthReconstruction = DepthReconstruction.CENTERED,
                  phi: PhiScheme = PhiScheme.COMBINATORIAL, weno_order: int = 5, weno_epsilon: float = 1e-6,
-                 blend: float = 0.75, bound: EdgeBound | EdgeBoundOptions = EdgeBound.NONE):
+                 blend: float = 0.75, bound: EdgeBound | EdgeBoundOptions = EdgeBound.NONE,
+                 weno_weights: WenoWeights = WenoWeights.JIANG_SHU):
         self.domain = F.space
         self.range = F.space
         self.reconstruction = reconstruction
         self.bound = bound
         self._forms = (h, F)
         self._handle = _core.MassFluxRatio(h._impl, F._impl, reconstruction.value, phi.value, weno_order,
-                                           weno_epsilon, blend, _edge_bound(bound))
+                                           weno_epsilon, blend, _edge_bound(bound), weno_weights.value)
         self._impl = self._handle.op()
 
     def pairing_adjoint(self) -> LinearOperator:
@@ -3614,7 +3620,8 @@ class MassFluxRatio(LinearOperator):
     @staticmethod
     def node(h, F, G, reconstruction: DepthReconstruction = DepthReconstruction.CENTERED,
              phi: PhiScheme = PhiScheme.COMBINATORIAL, weno_order: int = 5, weno_epsilon: float = 1e-6,
-             blend: float = 0.75, part: str = "flux", bound: EdgeBound | EdgeBoundOptions = EdgeBound.NONE):
+             blend: float = 0.75, part: str = "flux", bound: EdgeBound | EdgeBoundOptions = EdgeBound.NONE,
+             weno_weights: WenoWeights = WenoWeights.JIANG_SHU):
         """``r(h, F) * G`` as a node of expression graphs, with the mass and the flux as inputs.
 
         Mirror of :cpp:func:`declib::MassFluxRatio::node`. ``h``, ``F`` and ``G`` are
@@ -3628,7 +3635,7 @@ class MassFluxRatio(LinearOperator):
         from declib.composed import Expr
 
         impl = _core.mass_flux_ratio_node(h._impl, F._impl, G._impl, reconstruction.value, phi.value, weno_order,
-                                          weno_epsilon, blend, part, _edge_bound(bound))
+                                          weno_epsilon, blend, part, _edge_bound(bound), weno_weights.value)
         return Expr._make(impl, G.space, h._refs + F._refs + G._refs)
 
 

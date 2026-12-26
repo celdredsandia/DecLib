@@ -24,6 +24,7 @@
 #include "detail/spaces.hpp"
 #include "forms/boundary_writer.hpp"
 #include "stag/boundary.hpp"
+#include "stag/local_copy.hpp"
 #include "stag/measure_reader.hpp"
 #include "stag/stencil.hpp"
 #include "stag/trisk.hpp"
@@ -114,30 +115,6 @@ void require_form(const Form& f, const FormType& want, const std::string& who, c
         throw TypeError(who + ": TRiSK operators need a two-dimensional grid");
 }
 
-// A ghosted local copy of a global vector, read-only.
-class LocalCopy {
-public:
-    LocalCopy(DM dm, Vec global) : dm_(dm)
-    {
-        DECLIB_PETSC(DMGetLocalVector(dm_, &loc_));
-        DECLIB_PETSC(DMGlobalToLocal(dm_, global, INSERT_VALUES, loc_));
-        DECLIB_PETSC(VecGetArrayRead(loc_, &a_));
-    }
-    ~LocalCopy()
-    {
-        VecRestoreArrayRead(loc_, &a_);
-        DMRestoreLocalVector(dm_, &loc_);
-    }
-    LocalCopy(const LocalCopy&) = delete;
-    LocalCopy& operator=(const LocalCopy&) = delete;
-    PetscScalar operator[](int i) const { return a_[i]; }
-
-private:
-    DM dm_;
-    Vec loc_ = nullptr;
-    const PetscScalar* a_ = nullptr;
-};
-
 // A zeroed local vector written into (or added to) a global vector at the end.
 class LocalSum {
 public:
@@ -190,6 +167,7 @@ public:
         detail::require_phi_blend(opt_.phi, who);
         if (opt_.weno_order != 3 && opt_.weno_order != 5)
             throw TypeError(std::string(who) + ": the WENO order must be 3 or 5");
+        require_weno_weights(opt_.weno_weights, who);
         if (opt_.reconstruction == DepthReconstruction::Weno) {
             PetscInt sw = 0;
             DECLIB_PETSC(DMStagGetStencilWidth(t2_->dm(), &sw));
@@ -319,20 +297,22 @@ public:
                 if (opt_.reconstruction == DepthReconstruction::Centered) return plain;
                 const auto over = [&](ir::Ref x) { return ratio ? p.divide(x, depth) : x; };
                 const ir::Ref i0 = coef(*inc_[0], A), i1 = coef(*inc_[1], A);
-                std::array<ir::Ref, 6> val{}, wgt{}, have{};
+                std::array<ir::Ref, 6> val{}, wgt{}, wid{}, have{};
                 for (std::size_t m = 0; m < 6; ++m) {
                     val[m] = lin(*line_[m], A, of);
                     wgt[m] = by == of ? val[m] : lin(*line_[m], A, by);
+                    wid[m] = coef(*width_[m], A);
                     have[m] = there(*line_[m], A);
                 }
                 // The value from one side (up0: cell 0 of the edge is upwind).
                 const auto side = [&](bool up0) {
-                    std::array<N, 6> x, q;
+                    std::array<N, 6> x, q, w;
                     std::array<ir::Ref, 6> ok{};
                     for (std::size_t m = 0; m < 6; ++m) {
                         const std::size_t mm = up0 ? m : 5 - m;
                         x[m] = N::of(val[mm]);
                         q[m] = N::of(wgt[mm]);
+                        w[m] = N::of(wid[mm]);
                         ok[m] = have[mm];
                     }
                     const auto all = [&](std::size_t lo, std::size_t hi) {
@@ -342,9 +322,14 @@ public:
                     };
                     if (opt_.reconstruction == DepthReconstruction::Upwind)
                         return p.select(all(2, 2), over(x[2].r), plain);
-                    ir::Ref r = p.select(all(1, 3), over(weno_value<N>(3, q, x, opt_.weno_epsilon).r), plain);
+                    const bool equal = std::all_of(w.begin(), w.end(), [](const N& v) { return v.is(1); });
+                    const auto weno_of = [&](int order) {
+                        return equal ? weno_value(order, q, x, opt_.weno_epsilon, opt_.weno_weights)
+                                     : weno_value(order, q, x, w, opt_.weno_epsilon, opt_.weno_weights);
+                    };
+                    ir::Ref r = p.select(all(1, 3), over(weno_of(3).r), plain);
                     if (opt_.weno_order == 5)
-                        r = p.select(all(0, 4), over(weno_value<N>(5, q, x, opt_.weno_epsilon).r), r);
+                        r = p.select(all(0, 4), over(weno_of(5).r), r);
                     return r;
                 };
                 // Incidence +1 for outflow (F >= 0), -1 otherwise: cell 0 upwind when its incidence is the wanted one.
@@ -412,7 +397,7 @@ private:
         {
             const LocalCopy ml(t2_->dm(), measures);
             std::array<std::vector<LR>, 2> inc;
-            std::array<std::vector<LR>, 6> line, bound;
+            std::array<std::vector<LR>, 6> line, width, bound;
             std::vector<LR> out;
             const std::size_t nn = rule_.near().size();
             std::array<std::vector<std::vector<LR>>, 2> near{std::vector<std::vector<LR>>(nn),
@@ -432,6 +417,13 @@ private:
                     inc[s].back().entries.push_back({e.tloc, static_cast<Scalar>(e.inc[s])});
                 }
                 for (std::size_t m = 0; m < 6; ++m) density(line[m], r, e.line[m]);
+                // The widths of the line's cells: their measures, relative to that of a cell beside the edge.
+                const int beside = e.line[2] >= 0 ? e.line[2] : e.line[3];
+                for (std::size_t m = 0; m < 6; ++m) {
+                    const bool have = e.line[m] >= 0 && beside >= 0;
+                    width[m].push_back(r);
+                    width[m].back().entries.push_back({e.tloc, have ? relative_width(ml[e.line[m]], ml[beside]) : 1});
+                }
                 if (!rule_.active()) continue;
                 for (std::size_t m = 0; m < 6; ++m) density(bound[m], r, e.bound[m]);
                 for (std::size_t s = 0; s < 2; ++s)
@@ -441,8 +433,10 @@ private:
             }
             for (std::size_t s = 0; s < 2; ++s)
                 inc_[s] = need(MS::create_local(inc[s], t1_->dm(), t1_->dm(), 2, "mass-flux-ratio incidences"));
-            for (std::size_t m = 0; m < 6; ++m)
+            for (std::size_t m = 0; m < 6; ++m) {
                 line_[m] = need(MS::create_local(line[m], t1_->dm(), t2_->dm(), 2, "mass-flux-ratio line"));
+                width_[m] = need(MS::create_local(width[m], t1_->dm(), t1_->dm(), 2, "mass-flux-ratio widths"));
+            }
             if (rule_.active()) {
                 out_ = need(MS::create_local(out, t1_->dm(), t1_->dm(), 2, "mass-flux-ratio outflow signs"));
                 const auto f = static_cast<std::size_t>(rule_.first());
@@ -458,7 +452,7 @@ private:
 
     std::shared_ptr<const ir::MatrixStencil> depth_;
     std::array<std::shared_ptr<const ir::MatrixStencil>, 2> inc_;
-    std::array<std::shared_ptr<const ir::MatrixStencil>, 6> line_;
+    std::array<std::shared_ptr<const ir::MatrixStencil>, 6> line_, width_;
     // Of the bound: the sign of the flux out of the cell at place 2, the line and the neighbours off it.
     std::shared_ptr<const ir::MatrixStencil> out_;
     std::array<std::shared_ptr<const ir::MatrixStencil>, 6> bound_;

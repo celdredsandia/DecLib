@@ -1394,7 +1394,7 @@ cores, so entries running side by side would share them.
    ``FaceValue``, ``NeighbourExtremum`` and ``FluxLimiter`` in 1D-3D on
    periodic and bounded grids with both mappings: constants, the donor cell
    against the outflow of each cell, the signs of the exterior derivative,
-   the orders of WENO3 and WENO5 in both directions, face values next to
+   the orders of WENO3 and WENO5 in both directions, WENO5 on unequal cells, face values next to
    walls that read nothing beyond them, the neighbours each extremum sees;
    a step with a random high-order ratio, nearly empty cells and an outflow
    of 0.9 of the mass stays within local bounds and above zero to round-off
@@ -1940,7 +1940,9 @@ cores, so entries running side by side would share them.
    not under the plain coefficients; centred and APVM edge values are exact
    for linear data and a uniform flow, centred ones of order 4 and 6 have
    these rates on a periodic grid, stay linear and antisymmetric with walls,
-   WENO3 / WENO5 edge values converge at order 2 / 5 (max norm) with either upwinding, the smooth upwinding has
+   WENO3 / WENO5 edge values converge at order 2 / 5 (max norm) with either upwinding, and on cells whose widths
+   vary by a factor of 2.2, as do the centered ones of order 4 and 6; the line formula reproduces polynomials on
+   random widths and a point value at its end; the smooth upwinding has
    its weights (cosine of the flow direction, whatever the scale of the
    velocity) and does not react to round-off across the flow, fix_left, fix_right and linearization agree
    with the action (also after the fixed form changes), the velocity

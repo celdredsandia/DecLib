@@ -27,6 +27,7 @@
 #include "operators/node_helpers.hpp"
 #include "operators/statement_node.hpp"
 #include "stag/boundary.hpp"
+#include "stag/local_copy.hpp"
 #include "stag/measure_reader.hpp"
 #include "stag/stencil.hpp"
 #include "stag/trisk.hpp"
@@ -53,9 +54,10 @@ struct TriskQTables {
     using Table = std::shared_ptr<const ir::MatrixStencil>;
     // Over the potential vorticity q: its centred edge values, the APVM
     // differences across and along e, the six places of the WENO line
-    // (weight 1 where it has one).
+    // (weight 1 where it has one). The widths of the line's cells, over the
+    // straight 1-forms (the row itself): relative, and 1 where there is none.
     Table cen, g1, gw;
-    std::array<Table, 6> pen;
+    std::array<Table, 6> pen, width;
     // The velocities across and along e, over W star u's columns and over u;
     // the first is over the columns of W, so of the flux F it gives the one
     // of the straight 2-cells' mass along the line.
@@ -99,6 +101,7 @@ public:
         mapping2_ = g.mapping2();
         if (opt_.weno_order != 3 && opt_.weno_order != 5)
             throw TypeError(std::string(who) + ": the WENO order must be 3 or 5");
+        require_weno_weights(opt_.weno_weights, who);
         if (opt_.centered_order != 2 && opt_.centered_order != 4 && opt_.centered_order != 6)
             throw TypeError(std::string(who) + ": the centered order must be 2, 4 or 6");
         if (opt_.apvm_c < 0) throw TypeError(std::string(who) + ": the APVM constant must not be negative");
@@ -181,6 +184,7 @@ private:
         int loop = 0;          // its wall loop
         Real le = 1, lb = 1;   // lengths of e and of the twisted edge across it
         std::array<int, 6> pencil{-1, -1, -1, -1, -1, -1}; // q local indices; 2, 3 the ends
+        std::array<Real, 6> width{1, 1, 1, 1, 1, 1};       // of their cells, relative; 0 for a boundary datum
         std::array<std::vector<int>, 2> endavg;           // q averaged at the two ends of e
         std::array<int, 2> cen{-1, -1};
         int ncen = 0;
@@ -221,8 +225,8 @@ private:
 
     // The centered weights of edge e: the point value at e of the polynomial
     // with the means of the longest line of up to centered_order points in
-    // the domain, as Reconstruction::Centered on uniform cells. The mean of
-    // the ends where another edge value falls back to it.
+    // the domain. The mean of the ends for order 2, and where another edge
+    // value falls back to it.
     void set_centre(Edge& e, const TriskGrid& g, const std::array<Cell, 2>& ends, int axis) const
     {
         const auto inside = [&](int m) {
@@ -230,17 +234,18 @@ private:
             (axis == 0 ? c.i : c.j) += m < 3 ? m - 2 : m - 3;
             return g.present(c);
         };
-        static constexpr Real w4[2] = {Real(7) / 12, Real(-1) / 12};
-        static constexpr Real w6[3] = {Real(37) / 60, Real(-8) / 60, Real(1) / 60};
         int half = long_centered() ? opt_.centered_order / 2 : 1;
         while (half > 1 && !(inside(3 - half) && inside(2 + half))) --half;
         if (half == 1) {
             for (int m = 0; m < e.ncen; ++m) e.centre.emplace_back(e.cen[static_cast<std::size_t>(m)], Real(1) / e.ncen);
             return;
         }
-        for (int m = 3 - half; m < 3 + half; ++m) {
-            const int k = m < 3 ? 2 - m : m - 3;
-            e.centre.emplace_back(e.pencil[static_cast<std::size_t>(m)], half == 3 ? w6[k] : w4[k]);
+        if (half == 3) {
+            const std::array<Real, 6> c = centered_weights<3>(e.width);
+            for (std::size_t m = 0; m < 6; ++m) e.centre.emplace_back(e.pencil[m], c[m]);
+        } else {
+            const std::array<Real, 4> c = centered_weights<2>({e.width[1], e.width[2], e.width[3], e.width[4]});
+            for (std::size_t m = 0; m < 4; ++m) e.centre.emplace_back(e.pencil[m + 1], c[m]);
         }
     }
 
@@ -251,6 +256,19 @@ private:
         const MeasureReader ms(geo.measure(s1_->cells()), n), mt(geo.measure(t1_->cells()), n);
         const bool weno = opt_.edge == QEdgeReconstruction::Weno;
         const bool apvm = opt_.edge == QEdgeReconstruction::Apvm;
+        // The measures of the straight 2-cells, one around each q point: the widths of the cells of a line.
+        const SpacePtr s2 = t1_->manifold().space(2, Orientation::Straight);
+        const auto s2lay = stag::detail::local_layout(s2->dm());
+        const int s2slot = stag::detail::slots_of(s2->dm(), n).s[stag::detail::stratum_index(q_axes_, n)][0];
+        Vec areas = trisk_cell_measures(*s2);
+        const LocalCopy area(s2->dm(), areas);
+        DECLIB_PETSC(VecDestroy(&areas));
+        // The half cell around a q point on a wall counts as a whole one: q there is the value at the wall.
+        const auto width = [&](const Cell& c, int along) {
+            const int i = along == 0 ? c.i : c.j;
+            const bool half = !mapping2_ && !g.periodic(along) && (i == 0 || i == g.N(along));
+            return (half ? 2 : 1) * area[s2lay.index(c.i, c.j, 0, s2slot)];
+        };
         for (unsigned A = 1; A <= 2; ++A) {
             const auto box = stag::detail::owned_cells(s1_->dm(), A);
             for (int j = box.lo[1]; j < box.hi[1]; ++j)
@@ -271,7 +289,8 @@ private:
                         axis = A == 1u ? 1 : 0;
                     else
                         axis = A == 1u ? 0 : 1;
-                    // The line of q points through the ends.
+                    // The line of q points through the ends, with the widths of their cells relative to that of an end.
+                    const Cell& beside = g.present(ends[0]) ? ends[0] : ends[1];
                     for (int m = 0; m < 6; ++m) {
                         if (!weno && !long_centered() && m != 2 && m != 3) continue;
                         if (weno && opt_.weno_order == 3 && (m == 0 || m == 5)) continue; // WENO3 reads four of them
@@ -285,7 +304,12 @@ private:
                             const int ci = axis == 0 ? c.i : c.j;
                             beyond = ci < -1 || ci > g.N(axis);
                         }
-                        e.pencil[static_cast<std::size_t>(m)] = beyond ? -1 : q_point(g, c, true);
+                        const int at = beyond ? -1 : q_point(g, c, true);
+                        e.pencil[static_cast<std::size_t>(m)] = at;
+                        // A boundary datum is the value at a point of the wall: a cell of no width.
+                        if (at >= 0)
+                            e.width[static_cast<std::size_t>(m)] =
+                                g.present(c) ? relative_width(width(c, axis), width(beside, axis)) : 0;
                     }
                     if (bounded()) {
                         const auto at = [&](const Cell& c) { return g.present(c) ? q_local(c) : -1; };
@@ -365,8 +389,9 @@ private:
         Rows cen = none, g1 = none, gw = none, vv = none, vw = none, mr = none, mc = none, m3 = none, bq = none,
              slot = none;
         std::array<Rows, 2> corner_bq{none, none}, corner_slot{none, none};
-        std::array<Rows, 6> pen;
+        std::array<Rows, 6> pen, width;
         pen.fill(none);
+        width.fill(none);
         std::vector<Rows> m3_loop(nl, none), mean(nl, none);
         std::array<Rows, 6> bound;
         bound.fill(none);
@@ -387,6 +412,7 @@ private:
                 }
             for (std::size_t m = 0; m < 6; ++m)
                 if (!e.wall && e.pencil[m] >= 0) pen[m][n].entries.push_back({e.pencil[m], 1});
+            for (std::size_t m = 0; m < 6; ++m) width[m][n].entries.push_back({e.sloc, e.wall ? 1 : e.width[m]});
             for (std::size_t m = 0; m < 6; ++m)
                 if (e.bound[m] >= 0) bound[m][n].entries.push_back({e.bound[m], 1});
             for (std::size_t s = 0; s < 2; ++s)
@@ -450,7 +476,10 @@ private:
             T.gw = make(gw, t0, "APVM gradients along");
         }
         if (weno)
-            for (std::size_t m = 0; m < 6; ++m) T.pen[m] = make(pen[m], t0, "WENO lines");
+            for (std::size_t m = 0; m < 6; ++m) {
+                T.pen[m] = make(pen[m], t0, "WENO lines");
+                T.width[m] = make(width[m], s1, "WENO widths");
+            }
         if (vel) {
             T.vel_v = make(vv, t1, "velocities across");
             T.vel_w = make(vw, s1, "velocities along");
@@ -615,11 +644,14 @@ private:
     {
         using N = ir::Num;
         const TriskQOptions& o = core_->options();
-        std::array<ir::Ref, 6> val{}, by{}, ok{};
+        std::array<ir::Ref, 6> val{}, by{}, wid{}, ok{};
         for (std::size_t m = 0; m < 6; ++m) {
             const MS& P = *core_->tables().pen[m];
             val[m] = row_sum(p, P, A, x);
             by[m] = q == x ? val[m] : row_sum(p, P, A, q);
+            const MS& W = *core_->tables().width[m];
+            const MS::Row* wr = W.row(A, 0);
+            wid[m] = wr ? W.weight_at(p, *wr, A, 0, ir::Offset{0, 0, 0}) : p.constant(1);
             const MS::Row* pr = P.row(A, 0);
             // At most one term per edge; over the rows of a stratum there may be several.
             ok[m] = p.constant(0);
@@ -629,12 +661,13 @@ private:
         // Left-biased along the line when v > 0, mirrored when v < 0;
         // centered where the line is too short.
         const auto side = [&](bool up) {
-            std::array<N, 6> xs, qs;
+            std::array<N, 6> xs, qs, ws;
             std::array<ir::Ref, 6> have{};
             for (std::size_t m = 0; m < 6; ++m) {
                 const std::size_t mm = up ? m : 5 - m;
                 xs[m] = N::of(val[mm]);
                 qs[m] = N::of(by[mm]);
+                ws[m] = N::of(wid[mm]);
                 have[m] = ok[mm];
             }
             const auto all = [&](std::size_t lo, std::size_t hi) {
@@ -642,8 +675,13 @@ private:
                 for (std::size_t m = lo; m <= hi; ++m) a = p.multiply(a, have[m]);
                 return p.subtract(a, p.constant(0.5));
             };
-            ir::Ref out = p.select(all(1, 3), weno_value<N>(3, qs, xs, o.weno_epsilon).r, cen);
-            if (o.weno_order == 5) out = p.select(all(0, 4), weno_value<N>(5, qs, xs, o.weno_epsilon).r, out);
+            const bool equal = std::all_of(ws.begin(), ws.end(), [](const N& w) { return w.is(1); });
+            const auto weno_of = [&](int order) {
+                return equal ? weno_value(order, qs, xs, o.weno_epsilon, o.weno_weights)
+                             : weno_value(order, qs, xs, ws, o.weno_epsilon, o.weno_weights);
+            };
+            ir::Ref out = p.select(all(1, 3), weno_of(3).r, cen);
+            if (o.weno_order == 5) out = p.select(all(0, 4), weno_of(5).r, out);
             return out;
         };
         if (o.weno_upwind == QWenoUpwind::Sign)
