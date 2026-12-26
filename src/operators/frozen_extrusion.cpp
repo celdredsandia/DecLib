@@ -880,7 +880,11 @@ public:
             [self, sl, out](const Inputs& p, MatType type) {
                 return self->psi_->assemble(out, sl, self->point(p), {}, type);
             },
-            AtPoint::Assemble{}, "d " + name() + " / d input " + std::to_string(s), writes_data());
+            AtPoint::Assemble{}, "d " + name() + " / d input " + std::to_string(s), writes_data(),
+            has_dense_derivative(s) ? AtPoint::Pattern{}
+                                    : AtPoint::Pattern{[self, sl, out, x] {
+                                          return self->psi_->pattern(out, sl, self->point(x));
+                                      }});
     }
     OpPtr piecewise_derivative(int s, const Inputs& x) const override { return derivative(s, x); }
     OpPtr approximate_derivative(int s, const Inputs& x) const override

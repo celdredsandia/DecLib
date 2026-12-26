@@ -619,42 +619,44 @@ TEST(CutCellBounds, EveryInputOfTheGraph)
         }
 }
 
-TEST(CutCellBounds, DerivativesOfBoundedValuesNextToOutflowWalls)
+TEST(CutCellBounds, DerivativesOfBoundedValuesNextToWalls)
 {
-    // 0-forms on dual vertices with a face bound, whose velocity turns between the outflow walls and the first vertices.
+    // 0-forms on dual vertices with a face bound: a velocity that turns between the outflow walls and the first vertices,
+    // and one that enters through a wall of every axis, where the exterior values are upwind.
     for (int n : {1, 2})
-        for (AxisLayout layout : {AxisLayout::UniformPrimal, AxisLayout::UniformDual}) {
-            const PetscInt N = n == 1 ? 20 : 10;
-            const auto M = test::make_manifold(n, N, false, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 4, layout);
-            const auto V = M->space(0, Orientation::Straight), W = M->space(n - 1, Orientation::Twisted);
-            const Real at = 0.3 / Real(N);
-            const Form X = test::from_components(W, test::flux_of([n, at](std::span<const Real> x, Real* v) {
-                for (int a = 0; a < n; ++a) v[a] = std::sin(2 * test::pi * (x[a] - at) / (1 - 2 * at));
-            }, n), {2});
-            Form f = shifted(test::random_form(V), 0.2, 1.5);
-            f.set_exterior_values(wave(0.2, 0.5), FieldKind::Components);
-            ExtrusionOptions o;
-            o.reconstruction = Reconstruction::WENO;
-            o.recon.epsilon_scale = EpsilonScale::Fixed;
-            o.recon.fixed_epsilon = 1e-3;
-            o.bound = FaceBound::Monotone;
-            const auto L = LieDerivative::create(X, V, ExtrusionScheme::create(o));
-            SCOPED_TRACE(std::to_string(n) + "D " + std::to_string(static_cast<int>(layout)) + " " + L->name());
-            EXPECT_TRUE(L->has_piecewise_jacobian());
-            EXPECT_TRUE(L->has_data_derivative());
-            test::check_nonlinear_contract(*L, f, "bounded values");
-            Form v = test::random_form(V);
-            v.set_exterior_values(wave(0.3, 0.9), FieldKind::Components);
-            const Form Jv = (*L->piecewise_jacobian(f))(v), y0 = (*L)(f);
-            std::vector<Real> r;
-            Real h = 1e-6;
-            for (int k = 0; k < 4; ++k, h /= 2) {
-                Form e = minus((*L)(moved(f, h, v)), y0);
-                e.axpy(-h, Jv);
-                r.push_back(e.norm2());
+        for (AxisLayout layout : {AxisLayout::UniformPrimal, AxisLayout::UniformDual})
+            for (bool enters : {false, true}) {
+                const PetscInt N = n == 1 ? 20 : 10;
+                const auto M = test::make_manifold(n, N, false, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 4, layout);
+                const auto V = M->space(0, Orientation::Straight), W = M->space(n - 1, Orientation::Twisted);
+                const Real at = 0.3 / Real(N);
+                const Form X = test::from_components(W, test::flux_of([n, at, enters](std::span<const Real> x, Real* v) {
+                    for (int a = 0; a < n; ++a) v[a] = enters ? 1 + 0.3 * std::sin(2 * test::pi * x[a]) : std::sin(2 * test::pi * (x[a] - at) / (1 - 2 * at));
+                }, n), {2});
+                Form f = shifted(test::random_form(V), 0.2, 1.5);
+                f.set_exterior_values(wave(0.2, 0.5), FieldKind::Components);
+                ExtrusionOptions o;
+                o.reconstruction = Reconstruction::WENO;
+                o.recon.epsilon_scale = EpsilonScale::Fixed;
+                o.recon.fixed_epsilon = 1e-3;
+                o.bound = FaceBound::Monotone;
+                const auto L = LieDerivative::create(X, V, ExtrusionScheme::create(o));
+                SCOPED_TRACE(std::to_string(n) + "D " + std::to_string(static_cast<int>(layout)) + (enters ? " enters " : " ") + L->name());
+                EXPECT_TRUE(L->has_piecewise_jacobian());
+                EXPECT_TRUE(L->has_data_derivative());
+                test::check_nonlinear_contract(*L, f, "bounded values");
+                Form v = test::random_form(V);
+                v.set_exterior_values(wave(0.3, 0.9), FieldKind::Components);
+                const Form Jv = (*L->piecewise_jacobian(f))(v), y0 = (*L)(f);
+                std::vector<Real> r;
+                Real h = 1e-6;
+                for (int k = 0; k < 4; ++k, h /= 2) {
+                    Form e = minus((*L)(moved(f, h, v)), y0);
+                    e.axpy(-h, Jv);
+                    r.push_back(e.norm2());
+                }
+                test::detail::expect_quadratic(r, 1e-10 * y0.norm2(), "Taylor");
             }
-            test::detail::expect_quadratic(r, 1e-10 * y0.norm2(), "Taylor");
-        }
 }
 
 TEST(CutCellBounds, LimitersAreStencilStatements)

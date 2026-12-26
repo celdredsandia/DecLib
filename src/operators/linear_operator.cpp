@@ -811,12 +811,26 @@ public:
         for (const auto& t : fb.statements())
             if (t.region.kind != ir::Region::Kind::Owned) return b.refuse("writes boundary data");
         bool folded = false;
-        const auto st =
-            ir::adjoint_statements(p, fb.statements(), x, w, b.output(), A_->reads_boundary_data(), nullptr, &folded);
-        // A linear A has derivatives that do not read its input.
+        // Too large to write out: gathered from the partials, which the step stores first (ir::Step::stored).
+        ir::GatherLocals g{.max_expanded = ir::max_expanded_nodes};
+        const bool store = ir::too_large_to_expand(p, fb.statements(), x, g.max_expanded);
+        auto st = ir::adjoint_statements(p, fb.statements(), x, w, b.output(), A_->reads_boundary_data(),
+                                         store ? &g : nullptr, &folded);
         std::string why;
+        if (store) {
+            g.fields.insert(g.fields.end(), g.stored_fields.begin(), g.stored_fields.end());
+            g.locals.insert(g.locals.end(), g.stored_locals.begin(), g.stored_locals.end());
+            ir::relay_wide_reads(p, g.fields, g.locals, st);
+            if (!ir::reads_fit(p, g.locals, why)) return b.refuse(why);
+            const std::size_t size = ir::size(p, g.locals) + ir::size(p, st);
+            if (size > ir::max_stored_nodes)
+                return b.refuse(std::to_string(size) + " operations, too many for one kernel");
+        }
         if (!ir::reads_fit(p, st, why)) return b.refuse(why);
-        for (const auto& t : st) {
+        // A linear A has derivatives that do not read its input.
+        std::vector<ir::Statement> all = st;
+        all.insert(all.end(), g.locals.begin(), g.locals.end());
+        for (const auto& t : all) {
             bool reads_x = false;
             std::unordered_set<ir::Ref> seen;
             std::function<void(ir::Ref)> walk = [&](ir::Ref r) {
@@ -829,7 +843,12 @@ public:
             walk(t.value);
             if (reads_x) return b.refuse("its derivative reads its argument");
         }
-        for (const auto& t : st) b.add(t);
+        b.set_stored(store);
+        for (const auto& t : g.locals) b.define_local(t);
+        for (const auto& t : st) {
+            if (store) b.add(t, t.value);
+            else b.add(t);
+        }
         if (folded) {
             ir::DataWrite dw;
             dw.fold = true;

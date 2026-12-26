@@ -519,7 +519,7 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
         // values in terms of them.
         std::map<int, std::unique_ptr<Form>> stored;
         if (s.stored)
-            for (const auto& pass : stored_passes(p, s)) {
+            for (const auto& pass : p.passes_of(static_cast<int>(first))) {
                 std::map<int, std::pair<Vec, PetscScalar*>> local; // of the fields of the pass
                 std::vector<Item> items;
                 for (const auto& t : pass) {

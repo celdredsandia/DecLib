@@ -292,6 +292,35 @@ TEST(ZeroFormBounds, VelocityThatTurnsNextToAnOutflowWall)
         }
 }
 
+TEST(ZeroFormBounds, InflowValuesEnterCutCellsUnchanged)
+{
+    // A front of the data enters through inflow walls: the bound does not act on the first-order scheme, and the first
+    // vertex stays between its value and the data.
+    for (int n = 1; n <= 3; ++n)
+        for (AxisLayout layout : {AxisLayout::UniformPrimal, AxisLayout::UniformDual})
+            for (Real u : {1.0, -1.0}) {
+                const PetscInt N = n == 1 ? 20 : n == 2 ? 10 : 8;
+                const Grid g = grid(std::to_string(n) + "D layout " + std::to_string(static_cast<int>(layout)),
+                                    test::make_manifold(n, N, false, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 4, layout), true);
+                const Form X = test::from_components(g.X, test::flux_of([u, n](std::span<const Real>, Real* v) {
+                                                         for (int a = 0; a < n; ++a) v[a] = u * (a == 0 ? 1 : 0.7);
+                                                     }, n), {2});
+                for (FaceBound b : {FaceBound::Monotone, FaceBound::SmoothExtrema}) {
+                    SCOPED_TRACE(g.name + (u > 0 ? " low" : " high") + " walls, bound " + std::to_string(static_cast<int>(b)));
+                    Form f = g.V->zeros();
+                    f.set_exterior_values(constant(1), FieldKind::Components);
+                    const Form plain = (*LieDerivative::create(X, g.V, scheme(Reconstruction::Upwind, FaceBound::None)))(f);
+                    Form y = (*LieDerivative::create(X, g.V, scheme(Reconstruction::Upwind, b)))(f);
+                    EXPECT_GT(plain.norm_max(), 1);
+                    y.axpy(-1, plain);
+                    EXPECT_LT(y.norm_max(), 1e-12 * plain.norm_max());
+                    if (n < 3) {
+                        EXPECT_LT(violation(g, scheme(Reconstruction::WENO5, b), X, g.V->zeros(), 3, 0.99, 1), 1e-13);
+                    }
+                }
+            }
+}
+
 TEST(ZeroFormBounds, MappedGridsKeepTheRange)
 {
     // The bound is that of the values of f: the map changes only the velocity's components.

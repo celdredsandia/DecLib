@@ -55,6 +55,10 @@ public:
     // gather form that reaches too far.
     [[nodiscard]] Mat assemble(int out, int in, const Point& x, const std::vector<Direction>& along,
                                MatType type) const;
+    // The pattern of assemble(out, in), for assembly by coloring where that is null (assemble_in_pattern()): Psi is
+    // a sum over the rows of E, so the entries lie in that of (dE/d out)^T dE/d in. Null when `out` or `in` is Y,
+    // or E's statements give no matrix in one of them. Of the statements' reads only, thus formed once.
+    [[nodiscard]] std::shared_ptr<_p_Mat> pattern(int out, int in, const Point& x) const;
     // The matrix of what E takes at x from exterior values of beta that the rows S give from the cells of a form of
     // `from` in the boundary (ReadsExterior::exterior_matrix()).
     [[nodiscard]] Mat exterior_matrix(const Point& x, const StencilOp& S, const FormSpace& from, MatType type) const;
@@ -82,6 +86,7 @@ private:
     bool carrier_, affine_;
     mutable std::map<Key, std::unique_ptr<Map>> maps_;
     mutable std::shared_ptr<const ExteriorMatrix> exterior_;
+    mutable std::map<std::pair<int, int>, std::shared_ptr<_p_Mat>> patterns_; // by out, in
 };
 
 } // namespace declib::detail

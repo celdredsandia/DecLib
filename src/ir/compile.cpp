@@ -796,8 +796,7 @@ void CompiledProgram::store_temporaries(int s, std::vector<std::pair<int, const 
 {
     const Step& st = program.steps()[static_cast<std::size_t>(s)];
     if (!st.stored) return;
-    auto& passes = stored_statements_[s];
-    if (passes.empty()) passes = stored_passes(program, st);
+    const auto& passes = program.passes_of(s);
     const auto& kernels = partials_kernel[static_cast<std::size_t>(s)];
     for (std::size_t q = 0; q < passes.size(); ++q) {
         const DeclibStep fn = q < kernels.size() ? kernels[q] : nullptr;

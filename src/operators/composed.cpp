@@ -3507,7 +3507,7 @@ public:
         // expressions far beyond what a kernel can hold (tens of millions of operations for the second derivative
         // of a mixing ratio with block bounds in 3D) would take gigabytes to build and be dropped.
         std::function<std::size_t(const std::vector<ir::Statement>&)> expanded_size;
-        constexpr std::size_t too_large = 4000000;
+        constexpr std::size_t too_large = ir::max_expanded_nodes;
         bool written_out = true; // the statements' values in terms of the inputs are in st
         bool in_passes = false; // stored partials read the node's temporaries, which are stored before them
         // The reads beyond the ghost layers at walls that a select never picks, where the node's lowering has such.

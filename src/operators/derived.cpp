@@ -1737,7 +1737,9 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
                                                     e->options().bound == FaceBound::SmoothExtrema);
         if (cut && bounded_values && stag::axis_grids(space_->manifold().geometry())) {
             const Expr da = (*std::make_shared<const DualDerivative>(U, ik1->kernel(), d))(alpha);
-            t = rule((*ik1)(x, da + limited_outflow_traces(x, alpha, da, e->options().velocity_order)));
+            // The sum keeps the exterior values of da: i_X reads the cut cells next to inflow walls by them.
+            t = rule((*ik1)(x, detail::combination_with_data(
+                                   {1, 1}, {da, limited_outflow_traces(x, alpha, da, e->options().velocity_order)})));
         } else if (cut)
             t = rule((*std::make_shared<const BoundedInteriorDerivative>(
                 U, ik1, std::make_shared<const DualDerivative>(U, ik1->kernel(), d)))(alpha));

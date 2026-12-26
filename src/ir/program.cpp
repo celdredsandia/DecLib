@@ -17,6 +17,7 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "detail/petsc.hpp"
+#include "ir/group.hpp"
 #include <petscdmstag.h>
 
 namespace declib::ir {
@@ -215,6 +216,7 @@ Program& Program::operator=(Program&& o) noexcept
         dots_ = std::move(o.dots_);
         dot_index_ = std::move(o.dot_index_);
         steps_ = std::move(o.steps_);
+        passes_ = std::move(o.passes_);
         outputs_ = std::move(o.outputs_);
         fill_field_ = o.fill_field_;
         fill_ = std::move(o.fill_);
@@ -407,6 +409,7 @@ Ref Program::read(int field, unsigned stratum, int component, Offset offset)
 
 void Program::compact()
 {
+    passes_.clear();
     std::vector<Ref*> roots;
     const auto add = [&](Ref& r) {
         if (r >= 0) roots.push_back(&r);
@@ -712,6 +715,14 @@ void Program::add_step(Step s)
                         "] twice");
     }
     steps_.push_back(std::move(s));
+    passes_.clear();
+}
+
+const std::vector<std::vector<Statement>>& Program::passes_of(int s) const
+{
+    const auto [it, fresh] = passes_.try_emplace(s);
+    if (fresh) it->second = stored_passes(*this, steps_.at(static_cast<std::size_t>(s)));
+    return it->second;
 }
 
 void Program::order_steps(const std::vector<int>& order)
@@ -734,6 +745,7 @@ void Program::order_steps(const std::vector<int>& order)
     steps.reserve(steps_.size());
     for (int s : order) steps.push_back(std::move(steps_[static_cast<std::size_t>(s)]));
     steps_ = std::move(steps);
+    passes_.clear();
 }
 
 void Program::set_fill(int row_field, std::vector<FillRow> rows)
