@@ -1497,7 +1497,9 @@ Adjoints in gather form
    gather's own terms, the partials written out at every point they are read
    from (``GatherLocals::max_expanded``): for block stencils between walls
    in 3D 9 to 13 million operations and gigabytes, where the statements in
-   terms of the stored partials have about 50,000. Such an adjoint has
+   terms of the stored partials have about 50,000. The transpose of a
+   linear operator (``Transposed::lower()``) stores its partials only then.
+   Such an adjoint has
    its values only through what it stores, so a graph runs a derivative of
    it by itself, and it gives no matrix.
 

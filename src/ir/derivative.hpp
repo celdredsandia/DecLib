@@ -139,6 +139,13 @@ struct GatherLocals {
     std::size_t max_expanded = std::numeric_limits<std::size_t>::max();
     bool expanded = true;
 };
+// The value of max_expanded for the operators' own derivatives: more than any kernel takes, half a gigabyte.
+inline constexpr std::size_t max_expanded_nodes = 4000000;
+
+// Whether the gather form of the statements would have more than `most` operations and can do with its temporaries
+// alone: every statement in the domain, some read beside the point.
+bool too_large_to_expand(Program& p, const std::vector<Statement>& forward, int wrt, std::size_t most);
+
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out,
                                           bool outside = false, GatherLocals* locals = nullptr,
                                           bool* folded = nullptr);

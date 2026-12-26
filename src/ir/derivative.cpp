@@ -643,25 +643,6 @@ std::vector<Statement> tangent_statements(Program& p, const std::vector<Statemen
 
 namespace {
 
-// Whether the gather form of the statements would have more than `most` operations and can do with its temporaries
-// alone: every statement in the domain, some read beside the point.
-bool gathers_from_locals_only(Program& p, const std::vector<Statement>& forward, int wrt, std::size_t most)
-{
-    if (most == std::numeric_limits<std::size_t>::max()) return false;
-    // The partials that go to one offset share their operations, those at different offsets none.
-    std::map<Offset, std::vector<Statement>> at;
-    for (const auto& st : forward) {
-        if (st.region.kind != Region::Kind::Owned) return false;
-        const ReadSets sets(p, st.value, [&](const Access& b) { return b.field == wrt; });
-        for (std::size_t q = 0; q < sets.reads().size(); ++q) {
-            if (const Ref d = sets.partial(p, q); d >= 0) at[sets.reads()[q].offset].push_back(Statement{st.field, st.stratum, st.component, Region{}, d});
-        }
-    }
-    std::size_t n = 0;
-    for (const auto& [m, partials] : at) n += size(p, partials);
-    return n > most && at.size() > 1;
-}
-
 // The gather form of the statements' derivatives with respect to `wrt`:
 // cot(st, m) the cotangent of st at p + m, guard_field the field whose grid
 // tells which points st writes (-1: st's own field).
@@ -684,7 +665,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
     bool use_locals = locals && guard_field >= 0;
     // Whether the values are written out (GatherLocals::max_expanded). Otherwise `raw` below is the partial alone,
     // not moved, for terms beside the point: it tells along which axes the term reads besides those of m.
-    const bool expand = !use_locals || !gathers_from_locals_only(p, forward, wrt, locals->max_expanded);
+    const bool expand = !use_locals || !too_large_to_expand(p, forward, wrt, locals->max_expanded);
     if (locals) locals->expanded = expand;
     std::map<std::pair<unsigned, int>, Ref> sum, sum_out, sum_ext, sum_extbd;
     // The exterior reads of wrt in statements in the domain, by the covector's stratum and component.
@@ -1016,6 +997,23 @@ bool writes_exterior(const Statement& st)
 }
 
 } // namespace
+
+bool too_large_to_expand(Program& p, const std::vector<Statement>& forward, int wrt, std::size_t most)
+{
+    if (most == std::numeric_limits<std::size_t>::max()) return false;
+    // The partials that go to one offset share their operations, those at different offsets none.
+    std::map<Offset, std::vector<Statement>> at;
+    for (const auto& st : forward) {
+        if (st.region.kind != Region::Kind::Owned) return false;
+        const ReadSets sets(p, st.value, [&](const Access& b) { return b.field == wrt; });
+        for (std::size_t q = 0; q < sets.reads().size(); ++q) {
+            if (const Ref d = sets.partial(p, q); d >= 0) at[sets.reads()[q].offset].push_back(Statement{st.field, st.stratum, st.component, Region{}, d});
+        }
+    }
+    std::size_t n = 0;
+    for (const auto& [m, partials] : at) n += size(p, partials);
+    return n > most && at.size() > 1;
+}
 
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out,
                                           bool outside, GatherLocals* locals, bool* folded)
