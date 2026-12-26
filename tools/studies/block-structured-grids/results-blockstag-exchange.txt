@@ -1,0 +1,51 @@
+3 x 3 blocks, random frames, seed 0 ranks 1  blocks  9  shared faces 12  dofs   1701  checks   540  C0 5.6e-16  C1 4.4e-16  C2 4.4e-16
+cube surface (in R^3), seed 0      ranks 1  blocks  6  shared faces 12  dofs   1374  checks   600  C0 0.0e+00  C1 1.7e-16  C2 0.0e+00
+Moebius band (in R^3), seed 0      ranks 1  blocks  3  shared faces  3  dofs    447  checks    90  C0 0.0e+00  C1 2.8e-17  C2 0.0e+00
+O-grid, 5 blocks, seed 0           ranks 1  blocks  5  shared faces  8  dofs    825  checks   320  C0 0.0e+00  C1 1.7e-16  C2 0.0e+00
+3 x 3 blocks, random frames, seed 1 ranks 1  blocks  9  shared faces 12  dofs   1701  checks   540  C0 5.6e-16  C1 3.7e-16  C2 3.9e-16
+cube surface (in R^3), seed 1      ranks 1  blocks  6  shared faces 12  dofs   1374  checks   600  C0 0.0e+00  C1 1.1e-16  C2 0.0e+00
+Moebius band (in R^3), seed 1      ranks 1  blocks  3  shared faces  3  dofs    447  checks    90  C0 1.1e-16  C1 5.6e-17  C2 8.3e-17
+O-grid, 5 blocks, seed 1           ranks 1  blocks  5  shared faces  8  dofs    825  checks   320  C0 1.1e-16  C1 3.3e-16  C2 2.2e-16
+3 x 3 blocks, random frames, seed 2 ranks 1  blocks  9  shared faces 12  dofs   1701  checks   540  C0 5.6e-16  C1 2.1e-16  C2 2.2e-16
+cube surface (in R^3), seed 2      ranks 1  blocks  6  shared faces 12  dofs   1374  checks   600  C0 0.0e+00  C1 1.1e-16  C2 0.0e+00
+Moebius band (in R^3), seed 2      ranks 1  blocks  3  shared faces  3  dofs    447  checks    90  C0 5.6e-17  C1 5.6e-17  C2 5.6e-17
+O-grid, 5 blocks, seed 2           ranks 1  blocks  5  shared faces  8  dofs    825  checks   320  C0 8.9e-16  C1 2.8e-16  C2 2.2e-16
+3 x 3 blocks, random frames, seed 3 ranks 1  blocks  9  shared faces 12  dofs   1701  checks   540  C0 4.4e-16  C1 4.4e-16  C2 4.4e-16
+cube surface (in R^3), seed 3      ranks 1  blocks  6  shared faces 12  dofs   1374  checks   600  C0 0.0e+00  C1 1.1e-16  C2 0.0e+00
+Moebius band (in R^3), seed 3      ranks 1  blocks  3  shared faces  3  dofs    447  checks    90  C0 0.0e+00  C1 5.6e-17  C2 0.0e+00
+O-grid, 5 blocks, seed 3           ranks 1  blocks  5  shared faces  8  dofs    825  checks   320  C0 1.1e-16  C1 2.8e-16  C2 2.2e-16
+largest defect 8.881784197001252e-16
+3 x 3 blocks, random frames, seed 0 ranks 2  blocks  9  shared faces 12  dofs   1701  checks   540  C0 5.6e-16  C1 4.4e-16  C2 4.4e-16
+cube surface (in R^3), seed 0      ranks 2  blocks  6  shared faces 12  dofs   1374  checks   600  C0 0.0e+00  C1 1.7e-16  C2 0.0e+00
+Moebius band (in R^3), seed 0      ranks 2  blocks  3  shared faces  3  dofs    447  checks    90  C0 0.0e+00  C1 2.8e-17  C2 0.0e+00
+O-grid, 5 blocks, seed 0           ranks 2  blocks  5  shared faces  8  dofs    825  checks   320  C0 0.0e+00  C1 1.7e-16  C2 0.0e+00
+3 x 3 blocks, random frames, seed 1 ranks 2  blocks  9  shared faces 12  dofs   1701  checks   540  C0 5.6e-16  C1 3.7e-16  C2 3.9e-16
+cube surface (in R^3), seed 1      ranks 2  blocks  6  shared faces 12  dofs   1374  checks   600  C0 0.0e+00  C1 1.1e-16  C2 0.0e+00
+Moebius band (in R^3), seed 1      ranks 2  blocks  3  shared faces  3  dofs    447  checks    90  C0 1.1e-16  C1 5.6e-17  C2 8.3e-17
+O-grid, 5 blocks, seed 1           ranks 2  blocks  5  shared faces  8  dofs    825  checks   320  C0 1.1e-16  C1 3.3e-16  C2 2.2e-16
+3 x 3 blocks, random frames, seed 2 ranks 2  blocks  9  shared faces 12  dofs   1701  checks   540  C0 5.6e-16  C1 2.1e-16  C2 2.2e-16
+cube surface (in R^3), seed 2      ranks 2  blocks  6  shared faces 12  dofs   1374  checks   600  C0 0.0e+00  C1 1.1e-16  C2 0.0e+00
+Moebius band (in R^3), seed 2      ranks 2  blocks  3  shared faces  3  dofs    447  checks    90  C0 5.6e-17  C1 5.6e-17  C2 5.6e-17
+O-grid, 5 blocks, seed 2           ranks 2  blocks  5  shared faces  8  dofs    825  checks   320  C0 8.9e-16  C1 2.8e-16  C2 2.2e-16
+3 x 3 blocks, random frames, seed 3 ranks 2  blocks  9  shared faces 12  dofs   1701  checks   540  C0 4.4e-16  C1 4.4e-16  C2 4.4e-16
+cube surface (in R^3), seed 3      ranks 2  blocks  6  shared faces 12  dofs   1374  checks   600  C0 0.0e+00  C1 1.1e-16  C2 0.0e+00
+Moebius band (in R^3), seed 3      ranks 2  blocks  3  shared faces  3  dofs    447  checks    90  C0 0.0e+00  C1 5.6e-17  C2 0.0e+00
+O-grid, 5 blocks, seed 3           ranks 2  blocks  5  shared faces  8  dofs    825  checks   320  C0 1.1e-16  C1 2.8e-16  C2 2.2e-16
+largest defect 8.881784197001252e-16
+3 x 3 blocks, random frames, seed 0 ranks 4  blocks  9  shared faces 12  dofs   5886  checks  1080  C0 5.6e-16  C1 4.9e-16  C2 4.6e-16
+cube surface (in R^3), seed 0      ranks 4  blocks  6  shared faces 12  dofs   4824  checks  1200  C0 0.0e+00  C1 1.7e-16  C2 1.1e-16
+Moebius band (in R^3), seed 0      ranks 4  blocks  3  shared faces  3  dofs   1512  checks   180  C0 0.0e+00  C1 2.2e-16  C2 2.5e-16
+O-grid, 5 blocks, seed 0           ranks 4  blocks  5  shared faces  8  dofs   2820  checks   640  C0 1.1e-16  C1 8.3e-17  C2 4.2e-17
+3 x 3 blocks, random frames, seed 1 ranks 4  blocks  9  shared faces 12  dofs   5886  checks  1080  C0 7.8e-16  C1 4.1e-16  C2 3.6e-16
+cube surface (in R^3), seed 1      ranks 4  blocks  6  shared faces 12  dofs   4824  checks  1200  C0 3.3e-16  C1 1.4e-16  C2 1.1e-16
+Moebius band (in R^3), seed 1      ranks 4  blocks  3  shared faces  3  dofs   1512  checks   180  C0 1.1e-16  C1 1.4e-16  C2 1.1e-16
+O-grid, 5 blocks, seed 1           ranks 4  blocks  5  shared faces  8  dofs   2820  checks   640  C0 2.2e-16  C1 2.8e-16  C2 3.3e-16
+3 x 3 blocks, random frames, seed 2 ranks 4  blocks  9  shared faces 12  dofs   5886  checks  1080  C0 7.8e-16  C1 3.5e-16  C2 3.3e-16
+cube surface (in R^3), seed 2      ranks 4  blocks  6  shared faces 12  dofs   4824  checks  1200  C0 3.3e-16  C1 1.7e-16  C2 1.1e-16
+Moebius band (in R^3), seed 2      ranks 4  blocks  3  shared faces  3  dofs   1512  checks   180  C0 1.1e-16  C1 1.4e-16  C2 6.9e-17
+O-grid, 5 blocks, seed 2           ranks 4  blocks  5  shared faces  8  dofs   2820  checks   640  C0 8.9e-16  C1 2.8e-16  C2 3.3e-16
+3 x 3 blocks, random frames, seed 3 ranks 4  blocks  9  shared faces 12  dofs   5886  checks  1080  C0 7.8e-16  C1 4.7e-16  C2 4.6e-16
+cube surface (in R^3), seed 3      ranks 4  blocks  6  shared faces 12  dofs   4824  checks  1200  C0 3.3e-16  C1 1.7e-16  C2 9.0e-17
+Moebius band (in R^3), seed 3      ranks 4  blocks  3  shared faces  3  dofs   1512  checks   180  C0 0.0e+00  C1 2.2e-16  C2 2.2e-16
+O-grid, 5 blocks, seed 3           ranks 4  blocks  5  shared faces  8  dofs   2820  checks   640  C0 2.2e-16  C1 2.6e-16  C2 3.3e-16
+largest defect 8.881784197001252e-16

@@ -48,7 +48,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 8 | 18 | 12 | 15 |
 | [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) |  | 7 | 8 | 4 | 11 |
 | [7. Differentiability](#7-differentiability) |  | 5 | 5 | 2 | 8 |
-| [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
+| [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 2 | 6 | 5 | 3 |
 | [9. Operators, solvers and graphs](#9-operators-solvers-and-graphs) |  | 1 | 9 | 5 | 5 |
 | [10. Output](#10-output-checkpoints-and-plots) |  | 2 |  |  | 2 |
 
@@ -669,10 +669,21 @@ written as a larger coupled system (the plan's section I).
 
 Rectilinear grids with every `AxisLayout`, and mapped geometries
 (`AnalyticGeometry`, `PolynomialGeometry` of degree 1 to 5) are in.
-Embedded surfaces, multi-block grids and the cubed sphere are out of scope
-for now (Chris, curvilinear plan).
+Embedded surfaces, multi-block grids and the cubed sphere are not in yet;
+`plans/TODO-block-structured-grids.md` is the plan for them.
 
 ### Next
+
+- **New: block-structured grids, embedded manifolds and the cubed sphere.**
+  Conforming blocks coupled by conforming projections (duplicated interface
+  cells, block operators unchanged), a new PETSc DM `DMBlockStag` built on
+  `DMStag`, blocks with walls, mapped blocks, geometric dimension above the
+  topological one, one-sided and across-the-interface Hodge stars, the
+  nonlinear operators. `plans/TODO-block-structured-grids.md` has the
+  design, what was checked in prototypes
+  (`tools/studies/block-structured-grids/`), nine steps and 23 open
+  questions; proposed, waiting for Chris. Non-conforming interfaces come
+  after it.
 
 - **New: unstructured grids on DMPlex.** Nothing above the backend layer
   refers to `DMStag`; `docs/user-guide/unstructured-grids.rst` has the
