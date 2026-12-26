@@ -666,7 +666,11 @@ public:
     {
         steps_.clear();
         outputs_.clear();
+        passes_.clear();
     }
+    // The passes of step s's stored temporaries (stored_passes(), group.hpp), found once and dropped with any change
+    // of the steps.
+    const std::vector<std::vector<Statement>>& passes_of(int s) const;
 
     // ---- schedule overrides, by graph node (Schedule::Auto when not set)
     void set_schedule(int node, Schedule s)
@@ -735,6 +739,7 @@ private:
     std::vector<CallSpec> calls_;
     std::map<CallSpec, int> call_index_;
     std::vector<Step> steps_;
+    mutable std::map<int, std::vector<std::vector<Statement>>> passes_; // by step: passes_of()
     std::vector<int> outputs_;
     int fill_field_ = -1;
     std::vector<FillRow> fill_;

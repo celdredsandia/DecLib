@@ -11,6 +11,8 @@
 
 #include "operator_contract.hpp"
 #include "mapped_common.hpp"
+#include "detail/coloring.hpp"
+#include "operators/extrusion_statements.hpp"
 #include "recon_spec.hpp"
 
 using namespace declib;
@@ -1280,6 +1282,65 @@ TEST(FrozenExtrusion, FrozenApplyKeepsTheClipsInTheVelocity)
             EXPECT_NEAR(test::dot(y, d[0]), test::dot(d[1], w), 1e-9 * (y.norm2() * d[0].norm2() + d[1].norm2() * w.norm2()))
                 << "derivative of the transpose in the coefficients";
         }
+    }
+}
+
+TEST(FrozenExtrusion, WideDerivativesAssembleInTheirPattern)
+{
+    // Rows of the derivatives of the transposes can read further than the ghost layers: these have no generated
+    // matrix, and are assembled by coloring in ExtrusionStatements::pattern(). The pattern exists for every pair of
+    // inputs, holds a bounded number of columns per row whatever the grid, and no entry lies outside it.
+    using Psi = detail::ExtrusionStatements;
+    for (const auto& [n, periodic] : {std::pair{1, true}, std::pair{1, false}, std::pair{2, true}, std::pair{2, false}}) {
+        const bool line = n == 1;
+        const auto M = test::make_manifold(n, line ? 48 : 12, periodic, GridMapping::straight_on_primal(), 1,
+                                           PETSC_COMM_WORLD, 3);
+        SCOPED_TRACE(std::to_string(n) + "D " + (periodic ? "periodic" : "bounded"));
+        const auto ip = InteriorProduct::create(M->space(n - 1, Orientation::Twisted),
+                                                M->space(n, Orientation::Twisted), scheme("weno:5:z:eps=1e-2"));
+        const auto& psi = ip->statements();
+        ASSERT_TRUE(psi);
+        const Form X = positive_form(ip->left()), a = smooth_form(ip->right()), w = test::random_form(ip->left()),
+                   b = test::random_form(ip->right()), y = test::random_form(ip->range());
+        const auto Tv = ip->frozen_extrusion(Part::TransposeInVelocity), Tf = ip->frozen_extrusion(Part::TransposeInForm);
+        int by_coloring = 0;
+        const auto check = [&](const NaryPtr& T, const std::vector<const Form*>& x, const Psi::Point& at, int out, int s,
+                               int in) {
+            SCOPED_TRACE("out " + std::to_string(out) + " in " + std::to_string(in));
+            const auto P = psi->pattern(out, in, at);
+            ASSERT_TRUE(P);
+            PetscInt rows, cols, lo, hi, widest = 0;
+            MatGetSize(P.get(), &rows, &cols);
+            MatGetOwnershipRange(P.get(), &lo, &hi);
+            for (PetscInt r = lo; r < hi; ++r) {
+                PetscInt nc;
+                MatGetRow(P.get(), r, &nc, nullptr, nullptr);
+                widest = std::max(widest, nc);
+                MatRestoreRow(P.get(), r, &nc, nullptr, nullptr);
+            }
+            EXPECT_LE(widest, line ? 24 : 120);
+            const OpPtr D = T->derivative(s, x);
+            Mat C = detail::assemble_in_pattern(*D, P.get(), MATAIJ);
+            EXPECT_TRUE(detail::acts_as(*D, C));
+            Mat A = D->assemble(MATAIJ);
+            EXPECT_TRUE(detail::acts_as(*D, A));
+            Mat G = psi->assemble(out, in, at, {}, MATAIJ);
+            by_coloring += !G;
+            MatDestroy(&G);
+            MatDestroy(&A);
+            MatDestroy(&C);
+        };
+        Psi::Point v{}, f{};
+        v[Psi::Side] = f[Psi::Side] = &X;
+        v[Psi::Weights] = f[Psi::Weights] = &a;
+        v[Psi::Y] = f[Psi::Y] = &y;
+        v[Psi::Beta] = &b;
+        f[Psi::W] = &w;
+        check(Tv, {&X, &a, &b, &y}, v, Psi::W, 1, Psi::Weights);
+        check(Tv, {&X, &a, &b, &y}, v, Psi::W, 2, Psi::Beta);
+        check(Tf, {&X, &a, &w, &y}, f, Psi::Beta, 1, Psi::Weights);
+        check(Tf, {&X, &a, &w, &y}, f, Psi::Beta, 2, Psi::W);
+        EXPECT_GT(by_coloring, 0);
     }
 }
 

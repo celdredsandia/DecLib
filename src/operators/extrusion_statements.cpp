@@ -143,6 +143,22 @@ Mat ExtrusionStatements::assemble(int out, int in, const Point& x, const std::ve
     return matrix(out, in, x, along, type, false);
 }
 
+std::shared_ptr<_p_Mat> ExtrusionStatements::pattern(int out, int in, const Point& x) const
+{
+    if (out == Y || in == Y) return nullptr;
+    const auto [it, fresh] = patterns_.try_emplace({out, in});
+    if (!fresh) return it->second;
+    const auto of = [&](int slot) {
+        return std::shared_ptr<_p_Mat>(assemble(Y, slot, x, {}, MATAIJ), [](Mat m) { MatDestroy(&m); });
+    };
+    const auto a = of(out), b = in == out ? a : of(in);
+    if (!a || !b) return nullptr;
+    Mat P = nullptr;
+    DECLIB_PETSC(MatTransposeMatMult(a.get(), b.get(), MAT_INITIAL_MATRIX, PETSC_DEFAULT, &P));
+    it->second.reset(P, [](Mat m) { MatDestroy(&m); });
+    return it->second;
+}
+
 Mat ExtrusionStatements::matrix(int out, int in, Point x, const std::vector<Direction>& along, MatType type,
                                 bool reversed) const
 {

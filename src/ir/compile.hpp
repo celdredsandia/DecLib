@@ -127,7 +127,6 @@ private:
     // evaluation to the next) to `inputs`. Nothing for other steps.
     void store_temporaries(int s, std::vector<std::pair<int, const Form*>>& inputs) const;
     mutable std::map<int, std::unique_ptr<Form>> stored_;
-    mutable std::map<int, std::vector<std::vector<Statement>>> stored_statements_; // by step: stored_passes()
 
     // Computes the reductions of step s (its inputs: the forms `inputs`, by
     // field) into `scalars`: the reduce kernel on each rank, then a
