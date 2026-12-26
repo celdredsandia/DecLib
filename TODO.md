@@ -193,11 +193,15 @@ on the boundary. The items below are what the audit found left.
   exchange each) as sweeps along grid lines, several terms per exchange,
   with the pencil swaps of the distributed MGD tensor solves on distributed
   axes; the host assembly loops (0.4 to 1.9 s in 3D at 24 cells).
-- **Fix: preconditioners for mass inverses on maps.** The MGD Mass inverse
-  and the dual-sourced collocation stars solve with CG and Jacobi (0.3 s
-  per application for 1-forms at order 4 on a curved 16³ grid; about 20
-  iterations on the wavy map); the tensor-product `M` of the reference
-  grid would be a better preconditioner.
+- **Fix: mass solves on non-orthogonal maps.** The Galerkin Mass inverse is
+  preconditioned by the scaled tensor-product matrix of the reference grid
+  (`HodgeStar::mass_approximate_inverse()`), which does not couple the
+  components of a form: 6 iterations on an annulus, but 17 on the wavy map
+  of amplitude 0.04 and 35 at 0.08 (1-forms, order 4, 12³). The
+  weight-adjusted inverse, `M̂⁻¹ M[W⁻¹] M̂⁻¹`, halves the count at twice the
+  cost per iteration, so it gains nothing. The dual-sourced collocation
+  stars keep Jacobi (11 to 18 and up to 36 iterations there; the tensor
+  product gains only on orthogonal maps).
 - **Fix: MGD matrix-free and order-6 costs.** The matrix-free apply costs 5
   to 7 times the assembled product on CPUs (order 6, 3D); the assembled
   order-6 3D build is bound by the memory traffic of its dense rows (about

@@ -218,6 +218,19 @@ class LinearProblem:
         """
         self._impl.set_null_space(kernel._impl, (transpose or NullSpace())._impl)
 
+    def set_approximate_inverse(self, B: LinearOperator | None) -> None:
+        """An approximate inverse :math:`B \\approx A^{-1}`, from the range of the problem to its domain.
+
+        Applied as the preconditioner and never assembled, so it can be a
+        solve itself, such as :meth:`declib.operators.HodgeStar.mass_approximate_inverse`. It takes
+        the place of the preconditioner matrix; for CG it must be symmetric
+        positive definite. ``None`` removes it. Raises ``TypeError`` if it
+        does not map the range to the domain. See
+        :cpp:func:`declib::LinearProblem::set_approximate_inverse`.
+        """
+        self._refs += (B,)
+        self._impl.set_approximate_inverse(None if B is None else _operator_impl(B))
+
     def set_schur_preconditioner(self, S: LinearOperator) -> None:
         """The operator assembled to precondition the Schur complement of a two-component system.
 

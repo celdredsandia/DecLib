@@ -238,6 +238,25 @@ public:
     [[nodiscard]] const NullSpace& transpose_null_space() const noexcept { return tnull_; }
 
     /**
+     * @brief An approximate inverse \f$B \approx A^{-1}\f$, from the range of
+     *        the problem to its domain, applied as the preconditioner.
+     *
+     * Applied as an operator, never assembled (`PCMAT` on its shell()), so it
+     * can be a solve itself, such as HodgeStar::mass_approximate_inverse(). It takes
+     * the place of set_preconditioner(), and LinearSolverOptions::pc_type is
+     * ignored. For CG it must be symmetric positive definite. Essential
+     * conditions are not eliminated from it: it should map residuals that are
+     * zero at the constrained dofs to corrections that are zero there. Null
+     * removes it. Its coefficients must not change while a solver uses it.
+     * @throws TypeError if it does not map the range to the domain, or for a
+     *         problem of several components.
+     */
+    void set_approximate_inverse(OpPtr B);
+
+    /// @brief The approximate inverse (null when not set).
+    [[nodiscard]] const OpPtr& approximate_inverse() const noexcept { return approximate_inverse_; }
+
+    /**
      * @brief The operator assembled to precondition the Schur complement of
      *        a two-component block system (`PCFieldSplitSetSchurPre` with
      *        `PC_FIELDSPLIT_SCHUR_PRE_USER`).
@@ -273,6 +292,7 @@ private:
 
     MultiSpacePtr domain_, range_;
     MultiOpPtr op_, precond_;
+    OpPtr approximate_inverse_;
     ComposedPtr composed_;
     NonlinearPtr residual_;
     std::unique_ptr<MultiForm> rhs_, zero_;

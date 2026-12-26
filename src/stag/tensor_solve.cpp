@@ -42,25 +42,50 @@ void dense_lu(int b, std::vector<Real>& a, std::vector<int>& piv)
     }
 }
 
-void dense_solve(int b, const std::vector<Real>& a, const std::vector<int>& piv, Real* w, bool transpose)
+// Values of W systems side by side: entry i of system l is w[i * W + l]. The
+// loops over the lanes have a fixed length, so the compiler vectorizes them.
+template <int W>
+void swap_rows(Real* w, int i, int j)
+{
+    if (i == j) return;
+    for (int l = 0; l < W; ++l) std::swap(w[i * W + l], w[j * W + l]);
+}
+
+// Row i minus c times row j.
+template <int W>
+void subtract(Real* w, int i, Real c, int j)
+{
+    for (int l = 0; l < W; ++l) w[i * W + l] -= c * w[j * W + l];
+}
+
+template <int W>
+void scale(Real* w, int i, Real c)
+{
+    for (int l = 0; l < W; ++l) w[i * W + l] *= c;
+}
+
+// `inv` holds the reciprocals of the diagonal of U.
+template <int W>
+void dense_solve(int b, const std::vector<Real>& a, const std::vector<int>& piv, const std::vector<Real>& inv, Real* w,
+                 bool transpose)
 {
     auto A = [&](int i, int j) { return a[static_cast<std::size_t>(i) * b + j]; };
     if (!transpose) {
-        for (int k = 0; k < b; ++k) std::swap(w[k], w[piv[static_cast<std::size_t>(k)]]);
+        for (int k = 0; k < b; ++k) swap_rows<W>(w, k, piv[static_cast<std::size_t>(k)]);
         for (int i = 0; i < b; ++i)
-            for (int j = 0; j < i; ++j) w[i] -= A(i, j) * w[j];
+            for (int j = 0; j < i; ++j) subtract<W>(w, i, A(i, j), j);
         for (int i = b - 1; i >= 0; --i) {
-            for (int j = i + 1; j < b; ++j) w[i] -= A(i, j) * w[j];
-            w[i] /= A(i, i);
+            for (int j = i + 1; j < b; ++j) subtract<W>(w, i, A(i, j), j);
+            scale<W>(w, i, inv[static_cast<std::size_t>(i)]);
         }
     } else {
         for (int i = 0; i < b; ++i) {
-            for (int j = 0; j < i; ++j) w[i] -= A(j, i) * w[j];
-            w[i] /= A(i, i);
+            for (int j = 0; j < i; ++j) subtract<W>(w, i, A(j, i), j);
+            scale<W>(w, i, inv[static_cast<std::size_t>(i)]);
         }
         for (int i = b - 1; i >= 0; --i)
-            for (int j = i + 1; j < b; ++j) w[i] -= A(j, i) * w[j];
-        for (int k = b - 1; k >= 0; --k) std::swap(w[k], w[piv[static_cast<std::size_t>(k)]]);
+            for (int j = i + 1; j < b; ++j) subtract<W>(w, i, A(j, i), j);
+        for (int k = b - 1; k >= 0; --k) swap_rows<W>(w, k, piv[static_cast<std::size_t>(k)]);
     }
 }
 
@@ -88,33 +113,34 @@ void AxisFactor::Band::factor()
                 for (int j = k + 1; j <= jmax; ++j) at(i, j) -= f * at(k, j);
         }
     }
+    inv.resize(static_cast<std::size_t>(m));
+    for (int i = 0; i < m; ++i) inv[static_cast<std::size_t>(i)] = 1 / at(i, i);
 }
 
+template <int W>
 void AxisFactor::Band::solve(Real* b, bool transpose) const
 {
     if (!transpose) {
         for (int k = 0; k < m; ++k) {
-            std::swap(b[k], b[piv[static_cast<std::size_t>(k)]]);
+            swap_rows<W>(b, k, piv[static_cast<std::size_t>(k)]);
             const int last = std::min(m - 1, k + kl);
-            for (int i = k + 1; i <= last; ++i) b[i] -= at(i, k) * b[k];
+            for (int i = k + 1; i <= last; ++i) subtract<W>(b, i, at(i, k), k);
         }
         for (int i = m - 1; i >= 0; --i) {
             const int jmax = std::min(m - 1, i + ku + kl);
-            Real v = b[i];
-            for (int j = i + 1; j <= jmax; ++j) v -= at(i, j) * b[j];
-            b[i] = v / at(i, i);
+            for (int j = i + 1; j <= jmax; ++j) subtract<W>(b, i, at(i, j), j);
+            scale<W>(b, i, inv[static_cast<std::size_t>(i)]);
         }
     } else {
         for (int i = 0; i < m; ++i) {
             const int j0 = std::max(0, i - ku - kl);
-            Real v = b[i];
-            for (int j = j0; j < i; ++j) v -= at(j, i) * b[j];
-            b[i] = v / at(i, i);
+            for (int j = j0; j < i; ++j) subtract<W>(b, i, at(j, i), j);
+            scale<W>(b, i, inv[static_cast<std::size_t>(i)]);
         }
         for (int k = m - 1; k >= 0; --k) {
             const int last = std::min(m - 1, k + kl);
-            for (int i = k + 1; i <= last; ++i) b[k] -= at(i, k) * b[i];
-            std::swap(b[k], b[piv[static_cast<std::size_t>(k)]]);
+            for (int i = k + 1; i <= last; ++i) subtract<W>(b, k, at(i, k), i);
+            swap_rows<W>(b, k, piv[static_cast<std::size_t>(k)]);
         }
     }
 }
@@ -123,6 +149,8 @@ AxisFactor::AxisFactor(int n, const std::vector<Real>& a) : n_(n)
 {
     if (a.size() != static_cast<std::size_t>(n) * static_cast<std::size_t>(n))
         throw Error("AxisFactor: the matrix has the wrong size");
+    diag_.resize(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) diag_[static_cast<std::size_t>(i)] = a[static_cast<std::size_t>(i) * n + i];
     auto A = [&](int i, int j) { return a[static_cast<std::size_t>(i) * n + j]; };
     // Half-bandwidths with offsets folded around the corners, and whether
     // the band wraps.
@@ -167,8 +195,8 @@ AxisFactor::AxisFactor(int n, const std::vector<Real>& a) : n_(n)
     z_ = a12_;
     wt_ = a21_;
     for (int c = 0; c < b; ++c) {
-        band_.solve(&z_[static_cast<std::size_t>(c) * m_], false);
-        band_.solve(&wt_[static_cast<std::size_t>(c) * m_], true);
+        band_.solve<1>(&z_[static_cast<std::size_t>(c) * m_], false);
+        band_.solve<1>(&wt_[static_cast<std::size_t>(c) * m_], true);
     }
     s_.assign(static_cast<std::size_t>(b) * b, 0);
     for (int r = 0; r < b; ++r)
@@ -179,29 +207,40 @@ AxisFactor::AxisFactor(int n, const std::vector<Real>& a) : n_(n)
             s_[static_cast<std::size_t>(r) * b + c] = v;
         }
     dense_lu(b, s_, spiv_);
+    sinv_.resize(static_cast<std::size_t>(b));
+    for (int i = 0; i < b; ++i) sinv_[static_cast<std::size_t>(i)] = 1 / s_[static_cast<std::size_t>(i) * b + i];
 }
 
-void AxisFactor::solve(Real* x, std::ptrdiff_t stride, bool transpose, Real* w) const
+template <int W>
+void AxisFactor::solve_lanes(Real* x, const std::ptrdiff_t* starts, std::ptrdiff_t stride, bool transpose, Real* w) const
 {
     const int n = n_, b = n_ - m_;
-    for (int i = 0; i < n; ++i) w[i] = x[i * stride];
-    band_.solve(w, transpose);
+    for (int i = 0; i < n; ++i)
+        for (int l = 0; l < W; ++l) w[i * W + l] = x[starts[l] + i * stride];
+    band_.solve<W>(w, transpose);
     if (b > 0) {
         // [A11 A12; A21 A22] x = r: y1 = A11^{-1} r1, x2 = S^{-1} (r2 - A21 y1),
         // x1 = y1 - Z x2; transposed with A12^T, W and S^T.
         const std::vector<Real>& left = transpose ? a12_ : a21_;
         const std::vector<Real>& corr = transpose ? wt_ : z_;
-        Real* x2 = w + m_;
-        for (int r = 0; r < b; ++r) {
-            Real v = 0;
-            for (int i = 0; i < m_; ++i) v += left[static_cast<std::size_t>(r) * m_ + i] * w[i];
-            x2[r] -= v;
-        }
-        dense_solve(b, s_, spiv_, x2, transpose);
+        for (int r = 0; r < b; ++r)
+            for (int i = 0; i < m_; ++i) subtract<W>(w, m_ + r, left[static_cast<std::size_t>(r) * m_ + i], i);
+        dense_solve<W>(b, s_, spiv_, sinv_, w + static_cast<std::ptrdiff_t>(m_) * W, transpose);
         for (int c = 0; c < b; ++c)
-            for (int i = 0; i < m_; ++i) w[i] -= corr[static_cast<std::size_t>(c) * m_ + i] * x2[c];
+            for (int i = 0; i < m_; ++i) subtract<W>(w, i, corr[static_cast<std::size_t>(c) * m_ + i], m_ + c);
     }
-    for (int i = 0; i < n; ++i) x[i * stride] = w[i];
+    for (int i = 0; i < n; ++i)
+        for (int l = 0; l < W; ++l) x[starts[l] + i * stride] = w[i * W + l];
+}
+
+void AxisFactor::solve(Real* x, const std::vector<std::ptrdiff_t>& starts, std::ptrdiff_t stride, bool transpose,
+                       std::vector<Real>& work) const
+{
+    constexpr int W = 8;
+    work.resize(static_cast<std::size_t>(n_) * W);
+    std::size_t s = 0;
+    for (; s + W <= starts.size(); s += W) solve_lanes<W>(x, &starts[s], stride, transpose, work.data());
+    for (; s < starts.size(); ++s) solve_lanes<1>(x, &starts[s], stride, transpose, work.data());
 }
 
 namespace {
@@ -324,22 +363,23 @@ void TensorSolve::solve_split(std::vector<Real>& buf, const int e[3], int a, con
         for (std::size_t l = 0; l < len; ++l) send[pos++] = at(t, l);
     MPI_Alltoallv(send.data(), scount.data(), sdisp.data(), MPIU_REAL, recv.data(), rcount.data(), rdisp.data(),
                   MPIU_REAL, comm);
-    std::vector<Real> pencil(static_cast<std::size_t>(N)), work(static_cast<std::size_t>(N));
-    for (std::size_t tl = 0; tl < mine; ++tl) {
-        for (int p = 0; p < R; ++p) {
-            const auto ps = static_cast<std::size_t>(p);
-            for (int l = 0; l < ext[ps]; ++l)
-                pencil[static_cast<std::size_t>(off[ps] + l)] =
-                    recv[static_cast<std::size_t>(rdisp[ps]) + tl * static_cast<std::size_t>(ext[ps]) + static_cast<std::size_t>(l)];
-        }
-        f.solve(pencil.data(), 1, transpose, work.data());
-        for (int p = 0; p < R; ++p) {
-            const auto ps = static_cast<std::size_t>(p);
-            for (int l = 0; l < ext[ps]; ++l)
-                recv[static_cast<std::size_t>(rdisp[ps]) + tl * static_cast<std::size_t>(ext[ps]) + static_cast<std::size_t>(l)] =
-                    pencil[static_cast<std::size_t>(off[ps] + l)];
-        }
-    }
+    // Whole lines, one after the other.
+    const auto NN = static_cast<std::size_t>(N);
+    std::vector<Real> lines(mine * NN), work;
+    std::vector<std::ptrdiff_t> starts(mine);
+    auto each = [&](auto&& move) { // move(entry of `lines`, entry of `recv`)
+        for (std::size_t tl = 0; tl < mine; ++tl)
+            for (int p = 0; p < R; ++p) {
+                const auto ps = static_cast<std::size_t>(p), width = static_cast<std::size_t>(ext[ps]);
+                for (std::size_t l = 0; l < width; ++l)
+                    move(lines[tl * NN + static_cast<std::size_t>(off[ps]) + l],
+                         recv[static_cast<std::size_t>(rdisp[ps]) + tl * width + l]);
+            }
+    };
+    for (std::size_t tl = 0; tl < mine; ++tl) starts[tl] = static_cast<std::ptrdiff_t>(tl * NN);
+    each([](Real& line, const Real& r) { line = r; });
+    f.solve(lines.data(), starts, 1, transpose, work);
+    each([](const Real& line, Real& r) { r = line; });
     MPI_Alltoallv(recv.data(), rcount.data(), rdisp.data(), MPIU_REAL, send.data(), scount.data(), sdisp.data(),
                   MPIU_REAL, comm);
     pos = 0;
@@ -365,6 +405,7 @@ void TensorSolve::solve(const Form& x, Form& y, bool transpose) const
     DECLIB_PETSC(VecGetArrayRead(xl, &xa));
     DECLIB_PETSC(VecGetArray(yl, &ya));
     std::vector<Real> buf, work;
+    std::vector<std::ptrdiff_t> starts;
     for (std::size_t bi = 0; bi < blocks_.size(); ++bi) {
         const TensorBlock& b = blocks_[bi];
         const int si = stag::detail::stratum_index(b.axes, n);
@@ -374,7 +415,6 @@ void TensorSolve::solve(const Form& x, Form& y, bool transpose) const
         for (int a = 0; a < n; ++a) e[a] = box.hi[a] - box.lo[a];
         const std::size_t sz = static_cast<std::size_t>(e[0]) * e[1] * e[2];
         buf.resize(sz);
-        work.resize(static_cast<std::size_t>(std::max({e[0], e[1], e[2]})));
         for (int c = 0; c < ncomp; ++c) {
             std::size_t pos = 0;
             for (int k = 0; k < e[2]; ++k)
@@ -390,9 +430,11 @@ void TensorSolve::solve(const Form& x, Form& y, bool transpose) const
                     solve_split(buf, e, a, f, extents_[bi][static_cast<std::size_t>(a)], transpose);
                 } else {
                     const std::size_t inner = static_cast<std::size_t>(stride), outer = sz / (len * inner);
+                    starts.clear();
                     for (std::size_t o = 0; o < outer; ++o)
                         for (std::size_t i = 0; i < inner; ++i)
-                            f.solve(&buf[o * len * inner + i], stride, transpose, work.data());
+                            starts.push_back(static_cast<std::ptrdiff_t>(o * len * inner + i));
+                    f.solve(buf.data(), starts, stride, transpose, work);
                 }
                 stride *= static_cast<std::ptrdiff_t>(len);
             }
@@ -408,6 +450,63 @@ void TensorSolve::solve(const Form& x, Form& y, bool transpose) const
     DECLIB_PETSC(DMLocalToGlobal(out.dm(), yl, INSERT_VALUES, y.global_vec()));
     DECLIB_PETSC(DMRestoreLocalVector(in.dm(), &xl));
     DECLIB_PETSC(DMRestoreLocalVector(out.dm(), &yl));
+}
+
+Form TensorSolve::diagonal() const
+{
+    const int n = rows_->manifold().dimension();
+    const int ncomp = rows_->type().bundle.rank();
+    DM dm = rows_->dm();
+    const auto layout = stag::detail::local_layout(dm);
+    const auto slots = stag::detail::slots_of(dm, n);
+    Form d = rows_->zeros();
+    Vec loc;
+    DECLIB_PETSC(DMGetLocalVector(dm, &loc));
+    DECLIB_PETSC(VecSet(loc, 0));
+    PetscScalar* v;
+    DECLIB_PETSC(VecGetArray(loc, &v));
+    for (const TensorBlock& b : blocks_) {
+        const int s = stag::detail::stratum_index(b.axes, n);
+        const auto box = stag::detail::owned_cells(dm, b.axes);
+        auto entry = [&](int a, int i) { return a < n ? b.factor[static_cast<std::size_t>(a)]->diagonal(i) : Real(1); };
+        for (int k = box.lo[2]; k < box.hi[2]; ++k)
+            for (int j = box.lo[1]; j < box.hi[1]; ++j)
+                for (int i = box.lo[0]; i < box.hi[0]; ++i)
+                    for (int c = 0; c < ncomp; ++c)
+                        v[layout.index(i, j, k, slots.s[s][c])] = b.scale * entry(0, i) * entry(1, j) * entry(2, k);
+    }
+    DECLIB_PETSC(VecRestoreArray(loc, &v));
+    DECLIB_PETSC(DMLocalToGlobal(dm, loc, INSERT_VALUES, d.global_vec()));
+    DECLIB_PETSC(DMRestoreLocalVector(dm, &loc));
+    return d;
+}
+
+ScaledTensorSolve::ScaledTensorSolve(std::shared_ptr<const TensorSolve> solve, const Form& d)
+    : solve_(std::move(solve)), scale_(solve_->diagonal())
+{
+    // C = sqrt(diag(A) / d).
+    DECLIB_PETSC(VecPointwiseDivide(scale_.global_vec(), scale_.global_vec(), d.global_vec()));
+    PetscReal least = 0;
+    DECLIB_PETSC(VecMin(scale_.global_vec(), nullptr, &least));
+    if (!(least > 0)) throw Error("ScaledTensorSolve: the diagonal is not positive");
+    DECLIB_PETSC(VecSqrtAbs(scale_.global_vec()));
+}
+
+void ScaledTensorSolve::apply(const Form& x, Form& y) const
+{
+    check_args(x, y);
+    Form t = solve_->domain()->zeros();
+    DECLIB_PETSC(VecPointwiseMult(t.global_vec(), scale_.global_vec(), x.global_vec()));
+    solve_->apply(t, y);
+    DECLIB_PETSC(VecPointwiseMult(y.global_vec(), scale_.global_vec(), y.global_vec()));
+}
+
+void ScaledTensorSolve::apply_transpose(const Form& y, Form& x) const
+{
+    Form t = solve_->range()->zeros();
+    DECLIB_PETSC(VecPointwiseMult(t.global_vec(), scale_.global_vec(), y.global_vec()));
+    solve_->apply_transpose(t, x);
+    DECLIB_PETSC(VecPointwiseMult(x.global_vec(), scale_.global_vec(), x.global_vec()));
 }
 
 Mat TensorSolve::assemble(MatType) const
@@ -429,7 +528,7 @@ bool tensor_solvable(const FormSpace& space)
 
 bool default_inverse_solver(const KSPOptions& o)
 {
-    return o.prefix.empty() && o.ksp_type.empty() && o.pc_type.empty() && !o.preconditioner;
+    return o.prefix.empty() && o.ksp_type.empty() && o.pc_type.empty() && !o.preconditioner && !o.approximate_inverse;
 }
 
 } // namespace declib::detail

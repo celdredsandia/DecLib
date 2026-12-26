@@ -90,6 +90,13 @@ operator (:cpp:func:`declib::LinearProblem::set_preconditioner`), assembled, is
 Python (subclasses of :py:class:`declib.operators.LinearOperator` with only
 ``apply`` and ``apply_transpose``) can be solved this way.
 
+An operator that already approximates :math:`A^{-1}` is given with
+:cpp:func:`declib::LinearProblem::set_approximate_inverse` (Python
+:py:meth:`declib.solvers.LinearProblem.set_approximate_inverse`) instead: it
+is applied as the preconditioner and never assembled, so it can be a solve
+itself. :cpp:func:`declib::HodgeStar::mass_approximate_inverse` is one for the
+Galerkin mass matrices, also with essential walls.
+
 :cpp:func:`declib::inverse` is a :cpp:class:`declib::LinearSolver` inside an
 operator: exact for diagonal operators, a ``KSP`` solve otherwise.
 

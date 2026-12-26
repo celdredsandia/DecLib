@@ -111,7 +111,11 @@ the stars themselves):
   per grid line. Along an axis split between ranks, the ranks of each
   grid line swap their pieces with one all-to-all before the line solves
   and one after. Elsewhere, and whenever an ``inverse_solver`` option is
-  set, the solves are Krylov solves.
+  set, the solves are Krylov solves. With the default options CG on the
+  mass matrix of a mapped grid, or with a material, is preconditioned by
+  the same line solves on the reference grid
+  (:cpp:func:`declib::HodgeStar::mass_approximate_inverse`). The line
+  solves work on eight lines at a time.
 
 Times on one core (Xeon, 2.1 GHz), straight primal 1-forms, before these
 paths and after; "inverse" is the star from the dual side, which solves

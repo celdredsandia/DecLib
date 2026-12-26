@@ -7,8 +7,10 @@
 #include <array>
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include "declib/core/types.hpp"
+#include "declib/forms/boundary_condition.hpp"
 #include "declib/forms/form_space.hpp"
 #include "declib/geometry/material.hpp"
 #include "declib/operators/linear_operator.hpp"
@@ -26,6 +28,7 @@ namespace detail {
 struct StencilOp;
 struct HighOrderStar;
 struct GalerkinBoundary;
+class TensorSolve;
 // The star whose matrix is the mass matrix of the inner product on `space`
 // with `scheme` (src/operators/hodge_star.cpp).
 std::shared_ptr<const HodgeStar> mass_star(SpacePtr space, const HodgeOptions& scheme, MaterialPtr material,
@@ -467,8 +470,8 @@ struct HodgeOptions {
      * it. A Kokkos kernel integrates each cell by sum factorization from
      * the metric and material factors stored at its quadrature points
      * (built once). The sparse direction applies it (and its transpose);
-     * the inverse direction runs CG on it, preconditioned by Jacobi with
-     * its diagonal, unless the exact tensor-product solve applies (see
+     * the inverse direction runs CG on it, preconditioned as inverse_solver
+     * says, unless the exact tensor-product solve applies (see
      * inverse_solver) or KSPOptions::preconditioner is set. assemble()
      * still assembles the matrix. Off by default: the kernel skips the
      * assembly, which dominates the build at orders 4 and 6, but costs
@@ -489,7 +492,9 @@ struct HodgeOptions {
      * discrete geometric, metric-averaged and collocation schemes flip the
      * pairing signs and solve with their symmetric positive definite matrix
      * by CG with Jacobi, unless KSPOptions::ksp_type or KSPOptions::pc_type
-     * say otherwise. Left at its default, the Galerkin scheme solves
+     * say otherwise. Left at its default, the Galerkin scheme preconditions
+     * with the mass matrix of the reference grid
+     * (HodgeStar::mass_approximate_inverse()) instead of Jacobi, and solves
      * exactly where its matrices are tensor products: the mass matrix on a
      * rectilinear geometry without a material, and the cross pairing of
      * GalerkinVariant::CrossPaired on every geometry (one LU solve of a 1D
@@ -731,6 +736,35 @@ public:
     [[nodiscard]] OpPtr mass() const;
 
     /**
+     * @brief A symmetric positive definite approximate inverse of the matrix
+     *        \f$M\f$ in mass() \f$= D M\f$ (without the signs \f$D\f$), for
+     *        KSPOptions::approximate_inverse, or null.
+     *
+     * For HodgeScheme::Galerkin: \f$C \hat M^{-1} C\f$ from the range of
+     * mass() to its domain, where \f$\hat M\f$ is the mass matrix of the
+     * rectilinear reference grid, a tensor product solved exactly axis by
+     * axis, and the diagonal \f$C = (\mathrm{diag}\,\hat M /
+     * \mathrm{diag}\,M)^{1/2}\f$ carries the metric and the material. It is
+     * exact on rectilinear grids without a material. On mapped grids the
+     * number of CG iterations does not grow with the grid; it depends on how
+     * far the map is from orthogonal, since \f$\hat M\f$ does not couple the
+     * components of a form. The inverse direction of the pair uses it by
+     * default (HodgeOptions::inverse_solver).
+     *
+     * With @p essential faces it approximates \f$(P M P + (I - P)\,
+     * \mathrm{diag} M)^{-1}\f$, where \f$P\f$ = boundary_projection()
+     * zeroes the forms' values on the cells in those faces: a preconditioner
+     * for \f$P M P + I - P\f$, which is exact on the values that \f$P\f$
+     * keeps if \f$M\f$ is a tensor product.
+     *
+     * @return Null for the other schemes, whose matrices CG with Jacobi
+     *         solves in few iterations or that are no tensor products.
+     * @throws TypeError for label regions and for essential faces of a pair
+     *         that is sparse from the dual complex.
+     */
+    [[nodiscard]] OpPtr mass_approximate_inverse(const std::vector<BoundaryRegion>& essential = {}) const;
+
+    /**
      * @brief The cross pairing \f$P\f$ of a cross-paired pair, from the
      *        primal \f$k\f$-forms of the pair to its dual
      *        \f$(n-k)\f$-forms: \f$P_{ij} = \int \tilde W_i \wedge W_j\f$
@@ -798,7 +832,9 @@ private:
                                                               const char*);
     [[nodiscard]] Mat assemble_galerkin(MatType type) const;
     void build_cross_paired();
-    [[nodiscard]] OpPtr tensor_mass_inverse(int r, Complex source) const;
+    [[nodiscard]] std::shared_ptr<const detail::TensorSolve>
+    tensor_mass_solve(const SpacePtr& rows, const SpacePtr& cols, int r, Complex source,
+                      const std::vector<BoundaryRegion>& essential) const;
     [[nodiscard]] OpPtr tensor_cross_inverse(int ks, bool transpose) const;
     void apply_cross(const Form& x, Form& y) const;
     void apply_transpose_cross(const Form& y, Form& x) const;
