@@ -165,21 +165,6 @@ on the boundary. The items below are what the audit found left.
   options: velocity order 6 (3 to 11 times WENO5), BVD (2.3 to 2.5) and the
   block stencils (multi-resolution 23 times in 3D, directional and sector
   14 to 15 times in 2D).
-- **Fix: transport on mapped grids without a generated kernel.** Where the
-  extrusion is not lowered ([1](#1-code-generation)), one application of
-  `LieDerivative` with WENO5 takes 9 to 14 times as long as on a box (2D,
-  64² cells, one core): vector velocities, open or closed walls, and WENO on
-  a `PolynomialGeometry`, whose smoothness indicators read a table of
-  physical measures. A flux on a periodic analytic map is lowered since pull
-  request #221 and costs what the box costs, as do densities with the
-  geometric carrier. The general kernel
-  (`InteriorKernel::apply()`) spends about half of its time setting its
-  per-face scratch to zero: `IxPlan` and `IxTerms` have room for 14 velocity
-  samples, and velocity order 2 uses one. With room for 5 it runs 2.0 to 2.3
-  times faster. Two steps, the small one first: size or clear the scratch by the samples in
-  use; lower the three cases. Done when: WENO5 costs at most twice the
-  box on every mapped grid of `kform_study cost` (GEMINA-DEC,
-  `reports/advection/code`).
 
 ### Later
 
