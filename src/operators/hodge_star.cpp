@@ -234,6 +234,13 @@ public:
         DECLIB_PETSC(MatConvert(mat_, type, MAT_INITIAL_MATRIX, &A));
         return A;
     }
+    // The diagonal of the matrix, as a form of the range space.
+    Form diagonal_form() const
+    {
+        Form d = range_->zeros();
+        DECLIB_PETSC(MatGetDiagonal(mat_, d.global_vec()));
+        return d;
+    }
     std::string name() const override
     {
         const char* tag = options_.scheme == HodgeScheme::Galerkin             ? "galerkin"
@@ -434,17 +441,25 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
                 // The sparse star of the range is D M, with M the symmetric
                 // positive definite mass matrix and D = diag(+-1) the
                 // pairing signs, so its inverse is M^{-1} D: flip the signs,
-                // then solve with M by CG (Jacobi by default; the mass
-                // matrix is well conditioned).
+                // then solve with M by CG (the mass matrix is well
+                // conditioned).
                 const int r = n - k;
                 Form signs = domain_->zeros();
                 detail::galerkin_row_signs(domain_->dm(), to.complex, r, t.bundle.rank(), signs.global_vec());
                 // On a rectilinear grid without a material, on one rank and
                 // with the default inverse solver, M is the tensor product
                 // of 1D matrices per stratum: solve exactly, axis by axis.
-                OpPtr solve = tensor_mass_inverse(r, to.complex);
+                const bool default_solver = detail::default_inverse_solver(options_.inverse_solver);
+                OpPtr solve;
+                if (default_solver && !material_ && stag::axis_grids(G))
+                    solve = tensor_mass_solve(domain_, range_, r, to.complex, {});
+                // Otherwise the default preconditioner of a Galerkin mass
+                // matrix is the tensor product of the reference grid, scaled
+                // to its diagonal.
+                std::shared_ptr<const detail::TensorSolve> near;
+                if (!solve && default_solver) near = tensor_mass_solve(domain_, range_, r, to.complex, {});
                 if (ko.ksp_type.empty()) ko.ksp_type = KSPCG;
-                if (ko.pc_type.empty() && !ko.preconditioner) ko.pc_type = PCJACOBI;
+                if (ko.pc_type.empty() && !ko.preconditioner && !ko.approximate_inverse && !near) ko.pc_type = PCJACOBI;
                 // A dual-sourced Galerkin star reads natural data at walls:
                 // keep its boundary columns (without the row signs) so that
                 // apply() can use the natural data of the result.
@@ -477,13 +492,19 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
                         auto mass =
                             std::make_shared<const KernelMass>(range_, domain_, options_, back, false, b.get(), natural_walls_);
                         if (!solve) {
-                            if (!ko.preconditioner && ko.pc_type == PCJACOBI)
+                            if (near)
+                                ko.approximate_inverse =
+                                    std::make_shared<const detail::ScaledTensorSolve>(near, mass->diagonal_form());
+                            else if (!ko.preconditioner && ko.pc_type == PCJACOBI)
                                 ko.preconditioner = std::make_shared<const SidesDiagonal>(range_, mass->diagonal_form());
                             solve = inverse(mass, ko);
                         }
                     } else {
-                        const OpPtr mass =
+                        const auto mass =
                             std::make_shared<const CellMass>(range_, domain_, options_, back, b.get(), natural_walls_);
+                        if (near)
+                            ko.approximate_inverse =
+                                std::make_shared<const detail::ScaledTensorSolve>(near, mass->diagonal_form());
                         if (!solve) solve = inverse(mass, ko);
                     }
                 }
@@ -689,18 +710,21 @@ void HodgeStar::build_cross_paired()
     }
 }
 
-// The exact inverse of the Mass star's matrix M (without row signs) from
-// source r-forms on `source`, from the layout of domain_ to range_, as a
-// tensor-product solve: on a rectilinear geometry, Galerkin scheme, no
-// material and the default inverse solver.
-// Null otherwise.
-OpPtr HodgeStar::tensor_mass_inverse(int r, Complex source) const
+// The inverse of the tensor-product Galerkin mass matrix (without row
+// signs) of r-forms on `source`, from the layout of `rows` to that of
+// `cols`: the matrix of the Mass star itself on a rectilinear geometry
+// without a material, that of the reference grid on a mapped one. On the
+// `essential` faces the rows and columns of the primal cells in the wall are
+// reduced to their diagonal. Null for the other schemes and without a
+// structured grid.
+std::shared_ptr<const detail::TensorSolve> HodgeStar::tensor_mass_solve(const SpacePtr& rows, const SpacePtr& cols,
+                                                                        int r, Complex source,
+                                                                        const std::vector<BoundaryRegion>& essential) const
 {
     const DiscreteManifold& M = domain_->manifold();
-    const auto grids = stag::axis_grids(M.geometry());
-    if (options_.scheme != HodgeScheme::Galerkin || material_ || !grids ||
-        !detail::default_inverse_solver(options_.inverse_solver))
-        return nullptr;
+    auto grids = stag::axis_grids(M.geometry());
+    if (!grids) grids = stag::reference_axis_grids(M.geometry());
+    if (options_.scheme != HodgeScheme::Galerkin || !grids) return nullptr;
     const int n = M.dimension();
     const unsigned all = (1u << n) - 1u;
     const int p = options_.effective_order() - 1;
@@ -708,11 +732,33 @@ OpPtr HodgeStar::tensor_mass_inverse(int r, Complex source) const
     const int q = options_.quadrature_points > 0 ? options_.quadrature_points
                                                  : detail::galerkin_default_points(M.geometry(), p);
     const bool dual = source == Complex::Dual;
+    // The nodes that lie in an essential wall, per axis and side.
+    bool fixed[3][2] = {};
+    for (const BoundaryRegion& w : essential) {
+        if (dual)
+            throw TypeError("HodgeStar::mass_approximate_inverse: essential walls need a star that is sparse from the "
+                            "primal complex");
+        if (!w.label_name().empty())
+            throw TypeError("HodgeStar::mass_approximate_inverse: label regions are for unstructured grids");
+        if (w.axis() && (*w.axis() < 0 || *w.axis() >= n))
+            throw TypeError("HodgeStar::mass_approximate_inverse: axis " + std::to_string(*w.axis()) + " has no boundary face");
+        for (int a = 0; a < n; ++a)
+            for (int side = 0; side < 2; ++side)
+                if (!(*grids)[a].periodic && (!w.axis() || (*w.axis() == a && (w.side() == Side::High) == (side == 1))))
+                    fixed[a][side] = true;
+    }
     std::shared_ptr<const detail::AxisFactor> f[3][2];
     for (int a = 0; a < n; ++a)
         for (int e = 0; e < 2; ++e) {
             int size = 0;
-            const auto m = detail::galerkin_axis_matrix((*grids)[a], dual, p, q, natural, e != 0, size);
+            auto m = detail::galerkin_axis_matrix((*grids)[a], dual, p, q, natural, e != 0, size);
+            for (int side = 0; side < 2 && e == 0; ++side) {
+                if (!fixed[a][side]) continue;
+                const int w = side == 0 ? 0 : size - 1;
+                for (int i = 0; i < size; ++i)
+                    if (i != w)
+                        m[static_cast<std::size_t>(w) * size + i] = m[static_cast<std::size_t>(i) * size + w] = 0;
+            }
             f[a][e] = std::make_shared<const detail::AxisFactor>(size, m);
         }
     std::vector<detail::TensorBlock> blocks;
@@ -723,8 +769,27 @@ OpPtr HodgeStar::tensor_mass_inverse(int r, Complex source) const
         for (int a = 0; a < n; ++a) b.factor[static_cast<std::size_t>(a)] = f[a][(A >> a) & 1u];
         blocks.push_back(std::move(b));
     }
-    return std::make_shared<const detail::TensorSolve>(domain_, range_, std::move(blocks),
+    return std::make_shared<const detail::TensorSolve>(rows, cols, std::move(blocks),
                                                       "galerkin" + std::to_string(p + 1) + "_mass_solve");
+}
+
+OpPtr HodgeStar::mass_approximate_inverse(const std::vector<BoundaryRegion>& essential) const
+{
+    if (options_.scheme != HodgeScheme::Galerkin) return nullptr;
+    if (inverse_ || cross_mode_) {
+        const auto m = mass();
+        return dynamic_cast<const HodgeStar&>(*m).mass_approximate_inverse(essential);
+    }
+    if (!galerkin_ && !galerkin_mf_) return nullptr;
+    auto near = tensor_mass_solve(range_, domain_, domain_->type().degree, domain_->cells().complex, essential);
+    if (!near) return nullptr;
+    Form d = range_->zeros();
+    if (galerkin_)
+        DECLIB_PETSC(MatGetDiagonal(galerkin_, d.global_vec()));
+    else
+        d = dynamic_cast<const KernelMass&>(*galerkin_mf_).diagonal_form();
+    DECLIB_PETSC(VecAbs(d.global_vec())); // without the row signs
+    return std::make_shared<const detail::ScaledTensorSolve>(std::move(near), d);
 }
 
 // The exact inverse of the cross pairing as cross_x_ applies it (P^T on

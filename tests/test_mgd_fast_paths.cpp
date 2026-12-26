@@ -284,20 +284,25 @@ TEST(MgdFastPaths, AxisFactorSolves)
                             a[static_cast<std::size_t>(i * n + j)] += d == 0 ? 4 + rnd() : rnd();
                         }
                     const detail::AxisFactor f(n, a);
-                    std::vector<Real> x(static_cast<std::size_t>(2 * n)), w(static_cast<std::size_t>(n));
+                    // Ten interleaved lines: eight solved together, two alone.
+                    const int L = 10;
+                    std::vector<Real> x(static_cast<std::size_t>(L * n)), work;
+                    std::vector<std::ptrdiff_t> starts;
+                    for (int l = 0; l < L; ++l) starts.push_back(l);
                     for (bool transpose : {false, true}) {
-                        std::vector<Real> b(static_cast<std::size_t>(n));
+                        std::vector<Real> b(x.size());
                         for (auto& v : b) v = rnd();
-                        for (int i = 0; i < n; ++i) x[static_cast<std::size_t>(2 * i)] = b[static_cast<std::size_t>(i)];
-                        f.solve(x.data(), 2, transpose, w.data());
+                        x = b;
+                        f.solve(x.data(), starts, L, transpose, work);
                         Real err = 0;
-                        for (int i = 0; i < n; ++i) {
-                            Real r = -b[static_cast<std::size_t>(i)];
-                            for (int j = 0; j < n; ++j)
-                                r += (transpose ? a[static_cast<std::size_t>(j * n + i)] : a[static_cast<std::size_t>(i * n + j)]) *
-                                     x[static_cast<std::size_t>(2 * j)];
-                            err = std::max(err, std::abs(r));
-                        }
+                        for (int l = 0; l < L; ++l)
+                            for (int i = 0; i < n; ++i) {
+                                Real r = -b[static_cast<std::size_t>(L * i + l)];
+                                for (int j = 0; j < n; ++j)
+                                    r += (transpose ? a[static_cast<std::size_t>(j * n + i)] : a[static_cast<std::size_t>(i * n + j)]) *
+                                         x[static_cast<std::size_t>(L * j + l)];
+                                err = std::max(err, std::abs(r));
+                            }
                         EXPECT_LT(err, 1e-12) << "n=" << n << " kl=" << kl << " ku=" << ku << " wraps=" << wraps
                                               << " transpose=" << transpose;
                     }
@@ -407,4 +412,143 @@ TEST(MgdFastPaths, DistributedTensorSolve)
                 }
                 MatDestroy(&A);
             }
+}
+
+// The preconditioner of the Galerkin mass matrices where they are no tensor
+// products (HodgeStar::mass_approximate_inverse(), used by default): the
+// inverse star with it against Jacobi-preconditioned CG, and its transpose;
+// on a periodic wavy map and an annulus, both complexes, with a material,
+// assembled and matrix free, on 1, 2 and 4 ranks.
+TEST(MgdFastPaths, MappedInverseMatchesJacobi)
+{
+    const auto list = cases();
+    for (int order : {2, 4})
+        for (std::size_t ci : {std::size_t{4}, std::size_t{5}})
+            for (int n = 2; n <= 3; ++n)
+                for (Complex host : {Complex::Primal, Complex::Dual}) {
+                    if (n == 3 && host == Complex::Dual) continue; // cost
+                    const auto M = list[ci].make(n, GridMapping::straight_on_primal(), order + 2);
+                    const auto w = Material::from_function(
+                        M->geometry_ptr(), [](std::span<const Real> x, std::span<Real> v) { v[0] = 2 + std::sin(3 * x[0]); });
+                    for (int k = 0; k <= n; ++k) {
+                        HodgeOptions h = HodgeOptions::mgd(order);
+                        for (auto& s : h.sparse_from) s = host;
+                        HodgeOptions hj = h;
+                        hj.inverse_solver.pc_type = PCJACOBI;
+                        hj.inverse_solver.rtol = 1e-14;
+                        const auto V = M->space(k, host == Complex::Primal ? Orientation::Twisted : Orientation::Straight);
+                        const MaterialPtr m = k == 1 ? w : nullptr;
+                        const auto a = HodgeStar::create(V, h, m), b = HodgeStar::create(V, hj, m);
+                        const std::string what = std::string(list[ci].name) + " order " + std::to_string(order) +
+                                                 " n=" + std::to_string(n) + " " + a->name();
+                        ASSERT_FALSE(a->is_sparse()) << what;
+                        const Form x = test::random_form(V), y = (*a)(x);
+                        EXPECT_LT(test::diff_max(y, (*b)(x)), 1e-9 * y.norm_max()) << what;
+                        const Form z = test::random_form(a->range());
+                        Form ta = V->zeros(), tb = V->zeros();
+                        a->apply_transpose(z, ta);
+                        b->apply_transpose(z, tb);
+                        EXPECT_LT(test::diff_max(ta, tb), 1e-9 * ta.norm_max()) << what;
+                    }
+                }
+}
+
+// CG iterations for P M P + I - P (essential walls) and for M: one with the
+// approximate inverse on a box, whose matrices are tensor products, and
+// several times fewer than with Jacobi on an annulus, not growing with the
+// grid.
+TEST(MgdFastPaths, ApproximateInverseIterations)
+{
+    const auto list = cases();
+    for (int order : {2, 4})
+        for (bool annulus : {false, true})
+            for (bool walls : {false, true}) {
+                int last = 0;
+                for (PetscInt N : {8, 12}) {
+                    const auto M = list[annulus ? 5 : 1].make(2, GridMapping::straight_on_primal(), N);
+                    const auto V = M->space(1, Orientation::Straight);
+                    const auto star = std::dynamic_pointer_cast<const HodgeStar>(
+                        HodgeStar::create(V, HodgeOptions::mgd(order)));
+                    ASSERT_TRUE(star);
+                    std::vector<BoundaryRegion> faces;
+                    if (walls) faces = {BoundaryRegion::face(0, Side::Low), BoundaryRegion::face(1, Side::High)};
+                    const OpPtr near = star->mass_approximate_inverse(faces);
+                    ASSERT_TRUE(near);
+                    // M on V, without the signs of the star.
+                    Form s = V->zeros();
+                    Vec v = TopologicalPairing::signs(*V);
+                    VecCopy(v, s.global_vec());
+                    VecDestroy(&v);
+                    const OpPtr back = layout_identity(star->range(), V);
+                    OpPtr A = diagonal(std::move(s)) * back * OpPtr(star);
+                    if (walls) {
+                        const OpPtr P = boundary_projection(V, faces);
+                        A = P * A * P + (identity(V) - P);
+                    }
+                    const OpPtr B = near * layout_identity(V, star->range());
+                    // Symmetric and positive.
+                    const Form p = test::random_form(V), q = test::random_form(V);
+                    PetscScalar pq = 0, qp = 0, pp = 0;
+                    VecDot(p.global_vec(), (*B)(q).global_vec(), &pq);
+                    VecDot(q.global_vec(), (*B)(p).global_vec(), &qp);
+                    VecDot(p.global_vec(), (*B)(p).global_vec(), &pp);
+                    EXPECT_NEAR(pq, qp, 1e-12 * pp);
+                    EXPECT_GT(pp, 0);
+                    // A right-hand side that is zero in the walls, as the projected systems have.
+                    Form f = test::random_form(V);
+                    if (walls) f = (*boundary_projection(V, faces))(f);
+                    LinearSolverOptions o;
+                    o.ksp_type = KSPCG;
+                    o.rtol = 1e-10;
+                    o.strategy = SolverStrategy::Krylov;
+                    auto iterations = [&](bool tensor) {
+                        auto problem = LinearProblem::create(A, f);
+                        LinearSolverOptions oo = o;
+                        if (tensor)
+                            problem->set_approximate_inverse(B);
+                        else
+                            oo.pc_type = PCJACOBI;
+                        LinearSolver solver(PETSC_COMM_WORLD, oo);
+                        solver.set_problem(std::move(problem));
+                        Form u = V->zeros();
+                        const int it = solver.solve(f, u).iterations;
+                        Form r = (*A)(u);
+                        VecAXPY(r.global_vec(), -1, f.global_vec());
+                        EXPECT_LT(r.norm2(), 1e-8 * f.norm2());
+                        return it;
+                    };
+                    const int with = iterations(true), jacobi = iterations(false);
+                    const std::string what = "order " + std::to_string(order) + (annulus ? " annulus" : " box") +
+                                             (walls ? " walls" : "") + " N=" + std::to_string(N);
+                    if (annulus) {
+                        EXPECT_LE(2 * with, jacobi) << what << ": " << with << " against " << jacobi;
+                        if (last > 0) EXPECT_LE(with, last + 1) << what;
+                    } else {
+                        EXPECT_LE(with, 2) << what;
+                    }
+                    last = with;
+                }
+            }
+}
+
+// Where there is no approximate inverse, and what it refuses.
+TEST(MgdFastPaths, ApproximateInverseLimits)
+{
+    const auto M = test::make_manifold(2, 12, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 4);
+    const auto V = M->space(1, Orientation::Straight);
+    auto make = [&](const HodgeOptions& o) {
+        return std::dynamic_pointer_cast<const HodgeStar>(HodgeStar::create(V, o));
+    };
+    EXPECT_FALSE(make(HodgeOptions::discrete_geometric())->mass_approximate_inverse());
+    EXPECT_FALSE(make(HodgeOptions::metric_averaged())->mass_approximate_inverse());
+    HodgeOptions dual = HodgeOptions::mgd(4);
+    for (auto& s : dual.sparse_from) s = Complex::Dual;
+    EXPECT_TRUE(make(dual)->mass_approximate_inverse());
+    EXPECT_THROW((void)make(dual)->mass_approximate_inverse({BoundaryRegion::all()}), TypeError);
+    EXPECT_THROW((void)make(HodgeOptions::mgd(4))->mass_approximate_inverse({BoundaryRegion::label("wall", 1)}), TypeError);
+    // The approximate inverse replaces the other preconditioners.
+    KSPOptions k;
+    k.approximate_inverse = identity(V);
+    k.pc_type = PCJACOBI;
+    EXPECT_THROW((void)inverse(HodgeStar::create(M->space(1, Orientation::Twisted), HodgeOptions::mgd(4)), k), TypeError);
 }

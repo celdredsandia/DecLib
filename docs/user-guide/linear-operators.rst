@@ -680,9 +680,21 @@ with :math:`M` the symmetric positive definite mass matrix and
 strata (so :math:`DM` is not symmetric on non-orthogonal maps, and
 indefinite in general); the inverse direction is
 :math:`(-1)^{k(n-k)} M^{-1} D`: it flips the signs and solves with
-:math:`M` by CG with Jacobi (``HodgeOptions::inverse_solver``, relative
+:math:`M` by CG (``HodgeOptions::inverse_solver``, relative
 tolerance :math:`10^{-12}`; ``KSPOptions::ksp_type`` and ``pc_type``
-choose others). On a rectilinear geometry without a material, with the
+choose others). The default preconditioner is
+:cpp:func:`declib::HodgeStar::mass_approximate_inverse`: the mass matrix of
+the rectilinear reference grid, a tensor product solved exactly line by
+line, scaled on both sides to the diagonal of :math:`M`, which carries the
+metric and the material. Its iteration counts do not grow with the grid;
+they depend on how far the map is from orthogonal, because the reference
+matrix does not couple the components of a form. On :math:`12^3` cells at
+order 4, 1-forms need 6 iterations on an annulus (49 with Jacobi) and 17 on
+the wavy map :math:`x_a = \xi_a + 0.04 \prod_b \sin 2\pi\xi_b` (41 to 48).
+With essential faces it also preconditions :math:`P M P + I - P`, where
+:math:`P` = ``boundary_projection()`` zeroes the values in the faces; pass it as
+``KSPOptions::approximate_inverse`` or to
+:cpp:func:`declib::LinearProblem::set_approximate_inverse`. On a rectilinear geometry without a material, with the
 default ``inverse_solver``, :math:`M` is the tensor product of 1D
 matrices on each stratum, and the solve is exact instead: one LU solve of
 a 1D matrix per grid line and axis (any ``inverse_solver`` option selects
@@ -700,7 +712,7 @@ quadrature points axis by axis, apply the metric and material factors kept
 per point, integrate back against the test functions). It builds several
 times faster and holds far less memory, but each application costs about
 5 to 7 times the flops of the assembled product, and the inverse direction
-is always a CG solve with Jacobi preconditioning (the diagonal of
+is always a CG solve with the preconditioner above (the diagonal of
 :math:`M` is computed by the same kernel), unless the exact tensor-product
 solve of rectilinear grids applies. ``assemble()`` still assembles. The
 ghost layers of the topology must hold the basis functions of the cells a

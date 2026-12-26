@@ -273,6 +273,15 @@ void LinearProblem::set_preconditioner(MultiOpPtr P)
     precond_ = std::move(P);
 }
 
+void LinearProblem::set_approximate_inverse(OpPtr B)
+{
+    if (B && (domain_->size() != 1 || !B->domain() || !B->range() || !B->domain()->same_type_as(*range_->component(0)) ||
+              !B->range()->same_type_as(*domain_->component(0))))
+        throw TypeError("LinearProblem::set_approximate_inverse: " + B->name() +
+                        " does not map the range of a problem of one component to its domain");
+    approximate_inverse_ = std::move(B);
+}
+
 void LinearProblem::set_null_space(NullSpace kernel, NullSpace transpose_kernel)
 {
     if (!kernel.empty() && !kernel.space()->same_type_as(*domain_))
@@ -389,7 +398,10 @@ void LinearSolver::set_problem(LinearProblemPtr problem)
     setup_matrices();
     PC pc;
     DECLIB_PETSC(KSPGetPC(ksp_, &pc));
-    if (is_shell(pmat_)) {
+    if (problem_->approximate_inverse()) {
+        DECLIB_PETSC(PCSetType(pc, PCMAT));
+    }
+    else if (is_shell(pmat_)) {
         DECLIB_PETSC(PCSetType(pc, PCNONE));
     }
     else if (problem_->is_single() && !options_.pc_type.empty()) {
@@ -436,7 +448,9 @@ void LinearSolver::setup_matrices()
         amat_ = assemble_op(A);
         eliminate(amat_);
     }
-    if (P) {
+    if (problem_->approximate_inverse()) {
+        pmat_ = problem_->approximate_inverse()->shell();
+    } else if (P) {
         pmat_ = assemble_op(*P);
         eliminate(pmat_);
     } else {
@@ -474,7 +488,7 @@ void LinearSolver::refresh()
         grew = refill(A, amat_, mat_type()) && pmat_ == amat_;
         eliminate(amat_);
     }
-    if (P) {
+    if (P && !problem_->approximate_inverse()) {
         grew = refill(*P, pmat_, mat_type()) || grew;
         eliminate(pmat_);
     }
@@ -622,7 +636,9 @@ void LinearSolver::setup_transpose()
     } else {
         amat_t_ = assemble_t(A);
     }
-    if (P) {
+    if (problem_->approximate_inverse()) {
+        pmat_t_ = transpose(problem_->approximate_inverse())->shell();
+    } else if (P) {
         pmat_t_ = assemble_t(*P);
     } else {
         pmat_t_ = amat_t_;
@@ -636,7 +652,9 @@ void LinearSolver::setup_transpose()
     if (!options_.ksp_type.empty()) DECLIB_PETSC(KSPSetType(ksp_t_, options_.ksp_type.c_str()));
     PC pc;
     DECLIB_PETSC(KSPGetPC(ksp_t_, &pc));
-    if (is_shell(pmat_t_))
+    if (problem_->approximate_inverse())
+        DECLIB_PETSC(PCSetType(pc, PCMAT));
+    else if (is_shell(pmat_t_))
         DECLIB_PETSC(PCSetType(pc, PCNONE));
     else if (problem_->is_single() && !options_.pc_type.empty())
         DECLIB_PETSC(PCSetType(pc, options_.pc_type.c_str()));

@@ -609,6 +609,24 @@ class HodgeStar(LinearOperator):
             return _Wrapped(self.domain, self.range, impl)
         return _Wrapped(self.range, self.domain, impl)
 
+    def mass_approximate_inverse(self, essential: list[BoundaryRegion] | None = None) -> LinearOperator | None:
+        """A symmetric positive definite approximate inverse of the matrix :math:`M` of :meth:`mass`, or ``None``.
+
+        Mirror of :cpp:func:`declib::HodgeStar::mass_approximate_inverse`, for
+        :meth:`declib.solvers.LinearProblem.set_approximate_inverse`: for the Galerkin scheme, the
+        exact tensor-product inverse of the mass matrix of the reference grid, scaled to the
+        diagonal of :math:`M`, from the range of :meth:`mass` to its domain (without the signs
+        :math:`D`). With ``essential`` faces, for
+        :math:`P M P + I - P`, where :math:`P` zeroes the values in those faces. ``None`` for the
+        other schemes. Raises ``TypeError`` for ``essential`` faces of a pair that is sparse from the
+        dual complex.
+        """
+        impl, forward = _core.hodge_star_mass_approximate_inverse(self._impl, [r._impl for r in essential or []])
+        if impl is None:
+            return None
+        # From the range of mass() to its domain.
+        return _Wrapped(self.range, self.domain, impl) if forward else _Wrapped(self.domain, self.range, impl)
+
     def cross_pairing(self) -> LinearOperator:
         """The cross pairing :math:`P_{ij} = \\int \\tilde W_i \\wedge W_j` of a cross-paired star.
 

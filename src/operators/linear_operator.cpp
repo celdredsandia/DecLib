@@ -951,14 +951,20 @@ public:
             diagonal_ = true;
             return;
         }
-        // Matrix-free operator with an assembled preconditioner, or the
+        // Matrix-free operator with an assembled preconditioner or an
+        // approximate inverse, or the
         // assembled operator; one KSP code path through LinearSolver.
         auto problem = LinearProblem::create(A_, A_->range()->zeros());
         if (options_.preconditioner) problem->set_preconditioner(options_.preconditioner);
+        if (options_.approximate_inverse) {
+            if (options_.preconditioner || !options_.pc_type.empty())
+                throw TypeError("inverse: KSPOptions::approximate_inverse excludes preconditioner and pc_type");
+            problem->set_approximate_inverse(options_.approximate_inverse);
+        }
         LinearSolverOptions o;
         o.prefix = options_.prefix;
         o.rtol = options_.rtol;
-        o.matrix_free = options_.preconditioner != nullptr;
+        o.matrix_free = options_.preconditioner || options_.approximate_inverse;
         o.strategy = SolverStrategy::Krylov;
         o.essential_conditions = false;
         // A diagonal preconditioner is applied exactly by Jacobi (an

@@ -285,7 +285,9 @@ cores, so entries running side by side would share them.
    Krylov solves (1D to 3D) and the 1D band factor solves; the solves on
    grids split between ranks against the Kronecker matrix assembled with
    global indices (random banded factors, periodic and bounded, unequal
-   cell counts); whether the solves need messages; and the matrix-free star (``HodgeOptions::matrix_free``) against
+   cell counts); the scaled tensor-product preconditioner of mapped grids and
+   materials against CG with Jacobi, its symmetry, and its iteration counts
+   with and without essential walls (box and annulus); whether the solves need messages; and the matrix-free star (``HodgeOptions::matrix_free``) against
    the assembled one (forward, transpose, ``assemble()`` and the inverse,
    orders 2, 4 and 6, both hosts, every degree, rectilinear boxes, a
    periodic map and the annulus with a material), with its ``TypeError``
