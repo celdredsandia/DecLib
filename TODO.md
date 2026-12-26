@@ -744,7 +744,9 @@ for now (Chris, curvilinear plan).
   n-forms only (bundle-valued forms are integrated per component by the
   caller).
 - **New: Python access to the `EPS`** (needs slepc4py).
-- **New: more eigenproblems.** Only the nearest eigenvalues to a target;
+- **New: more eigenproblems.** Only the nearest eigenvalues to a target and
+  those with the largest real part (not for mixed pencils, nor for large
+  non-Hermitian problems with a mass operator);
   spectrum slicing (`EPSKRYLOVSCHUR` with `-eps_interval`) and polynomial
   or nonlinear eigenproblems are not wrapped.
 - **Fix: the default eigen factorization.** Without MUMPS, PETSc's LU

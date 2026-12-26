@@ -858,15 +858,24 @@ class EigenSolver:
         Raise ``RuntimeError`` when fewer than ``count`` pairs converge.
     essential_conditions : bool
         Restrict to the values that the essential conditions leave free.
+    which : {"nearest-target", "largest-real"}
+        Which eigenvalues: those nearest ``target``, or those with the
+        largest real part (growth rates), largest first.
+    dense_size : int
+        ``"largest-real"``, non-Hermitian: the largest problem solved with
+        LAPACK; larger ones use :math:`e^{\\tau A}`.
+    time : float
+        The time :math:`\\tau` of that exponential; 0 for :math:`30 / \\|A\\|`.
     """
 
     def __init__(self, comm=None, count: int = 1, target: float = 0.0, prefix: str = "", tol: float = 1e-11,
                  max_it: int = 1000, complete_eigenspaces: bool = True, check_multiplicity: bool = True,
                  max_attempts: int = 4, multiplicity_tol: float = 1e-8, check_symmetry: bool = True,
-                 throw_if_not_converged: bool = True, essential_conditions: bool = True):
+                 throw_if_not_converged: bool = True, essential_conditions: bool = True,
+                 which: str = "nearest-target", dense_size: int = 1500, time: float = 0.0):
         self._impl = _core.EigenSolver(comm, count, target, prefix, tol, max_it, complete_eigenspaces,
                                        check_multiplicity, max_attempts, multiplicity_tol, check_symmetry,
-                                       throw_if_not_converged, essential_conditions)
+                                       throw_if_not_converged, essential_conditions, which, dense_size, time)
         self._problem = None
 
     @staticmethod

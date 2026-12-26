@@ -3441,7 +3441,7 @@ PYBIND11_MODULE(_core, m)
         .def(py::init([](const py::object& comm, PetscInt count, Real target, const std::string& prefix, Real tol,
                          PetscInt max_it, bool complete_eigenspaces, bool check_multiplicity, int max_attempts,
                          Real multiplicity_tol, bool check_symmetry, bool throw_if_not_converged,
-                         bool essential_conditions) {
+                         bool essential_conditions, const std::string& which, PetscInt dense_size, Real time) {
             EigenSolverOptions o;
             o.count = count;
             o.target = target;
@@ -3455,6 +3455,11 @@ PYBIND11_MODULE(_core, m)
             o.check_symmetry = check_symmetry;
             o.throw_if_not_converged = throw_if_not_converged;
             o.essential_conditions = essential_conditions;
+            if (which == "largest-real") o.which = EigenWhich::LargestReal;
+            else if (which != "nearest-target")
+                throw py::value_error("EigenSolver: which is 'nearest-target' or 'largest-real', not '" + which + "'");
+            o.dense_size = dense_size;
+            o.time = time;
             return PyEigenSolver{std::make_shared<EigenSolver>(as_comm(comm), o)};
         }))
         .def_static("available", &EigenSolver::available)
