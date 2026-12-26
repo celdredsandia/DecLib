@@ -1,0 +1,16 @@
+
+solid torus, one interface, coarse block 3^3, fine block 6^3, expected Betti (1, 1, 0, 0)
+  interface condition                                     range       dd           Betti       ker L_k   random star
+  coarse trace = sum of the fine trace, every degree    0.0e+00  0.0e+00    (1, 1, 0, 0)  (1, 1, 0, 0)  (1, 1, 0, 0)
+  fine trace = Whitney interpolant, every degree        0.0e+00  0.0e+00    (1, 1, 0, 0)  (1, 1, 0, 0)  (1, 1, 0, 0)
+  vertices interpolated, edges and faces summed         0.0e+00  0.0e+00   (1, 31, 0, 0) (1, 31, 0, 0) (1, 31, 0, 0)
+  vertices and edges interpolated, faces summed         0.0e+00  0.0e+00   (1, 1, 27, 0) (1, 1, 27, 0) (1, 1, 27, 0)
+  z edges split by parabolas (not the partner)          1.2e-01  1.2e-01  (1, -5, -6, 0)  (1, 1, 0, 0)  (1, 0, 0, 0)
+
+thick torus, two interfaces, coarse block 3^3, fine block 6^3, expected Betti (1, 2, 1, 0)
+  interface condition                                     range       dd           Betti       ker L_k   random star
+  coarse trace = sum of the fine trace, every degree    0.0e+00  0.0e+00    (1, 2, 1, 0)  (1, 2, 1, 0)  (1, 2, 1, 0)
+  fine trace = Whitney interpolant, every degree        0.0e+00  0.0e+00    (1, 2, 1, 0)  (1, 2, 1, 0)  (1, 2, 1, 0)
+  vertices interpolated, edges and faces summed         0.0e+00  0.0e+00   (1, 62, 1, 0) (1, 62, 1, 0) (1, 62, 1, 0)
+  vertices and edges interpolated, faces summed         0.0e+00  0.0e+00   (1, 2, 55, 0) (1, 2, 55, 0) (1, 2, 55, 0)
+  z edges split by parabolas (not the partner)          1.2e-01  1.2e-01 (1, -10, -11, 0)  (1, 2, 1, 0)  (1, 0, 0, 0)

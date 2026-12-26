@@ -1,0 +1,29 @@
+N = 3 cells per block side
+layout                                                     form          dd     sub      Betti    ker L_k   expected
+rectangle, 2 blocks                                        straight 0.0e+00 0.0e+00  (1, 0, 0)  (1, 0, 0)  (1, 0, 0)
+rectangle, 2 blocks                                        twisted  0.0e+00 0.0e+00  (1, 0, 0)  (1, 0, 0)  (1, 0, 0)
+annulus, 8 blocks (3x3 minus centre)                       straight 0.0e+00 0.0e+00  (1, 1, 0)  (1, 1, 0)  (1, 1, 0)
+annulus, 8 blocks (3x3 minus centre)                       twisted  0.0e+00 0.0e+00  (1, 1, 0)  (1, 1, 0)  (1, 1, 0)
+plate with two holes, 13 blocks                            straight 0.0e+00 0.0e+00  (1, 2, 0)  (1, 2, 0)  (1, 2, 0)
+plate with two holes, 13 blocks                            twisted  0.0e+00 0.0e+00  (1, 2, 0)  (1, 2, 0)  (1, 2, 0)
+disk as an O-grid, 5 blocks (valence-3 vertices)           straight 0.0e+00 0.0e+00  (1, 0, 0)  (1, 0, 0)  (1, 0, 0)
+disk as an O-grid, 5 blocks (valence-3 vertices)           twisted  0.0e+00 0.0e+00  (1, 0, 0)  (1, 0, 0)  (1, 0, 0)
+cube surface = cubed sphere, 6 blocks (mixed handedness)   straight 0.0e+00 0.0e+00  (1, 0, 1)  (1, 0, 1)  (1, 0, 1)
+cube surface = cubed sphere, 6 blocks (mixed handedness)   twisted  0.0e+00 0.0e+00  (1, 0, 1)  (1, 0, 1)  (1, 0, 1)
+torus, 9 blocks                                            straight 0.0e+00 0.0e+00  (1, 2, 1)  (1, 2, 1)  (1, 2, 1)
+torus, 9 blocks                                            twisted  0.0e+00 0.0e+00  (1, 2, 1)  (1, 2, 1)  (1, 2, 1)
+Moebius band, 3 blocks                                     straight 0.0e+00 0.0e+00  (1, 1, 0)  (1, 1, 0)  (1, 1, 0)
+Moebius band, 3 blocks                                     twisted  0.0e+00 0.0e+00  (0, 0, 0)  (0, 0, 0)  (0, 0, 0)
+Klein bottle, 9 blocks                                     straight 0.0e+00 0.0e+00  (1, 1, 0)  (1, 1, 0)  (1, 1, 0)
+Klein bottle, 9 blocks                                     twisted  0.0e+00 0.0e+00  (0, 1, 1)  (0, 1, 1)  (0, 1, 1)
+projective plane, 3 blocks                                 straight 0.0e+00 0.0e+00  (1, 0, 0)  (1, 0, 0)  (1, 0, 0)
+projective plane, 3 blocks                                 twisted  0.0e+00 0.0e+00  (0, 0, 1)  (0, 0, 1)  (0, 0, 1)
+
+cube surface: sum of d(1-form) over all faces, a random 1-form
+  twisted rule (transition determinant)   : total = 0.00e+00
+  straight rule used for a twisted form   : total = 5.20e+00
+
+two glued blocks against one block of twice the length: largest difference of the Hodge Laplacian spectra
+  k = 0: 0.00e+00  (largest eigenvalue 72.0)
+  k = 1: 9.95e-14  (largest eigenvalue 72.0)
+  k = 2: 0.00e+00  (largest eigenvalue 72.0)
