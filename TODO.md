@@ -43,7 +43,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 |---|---|---|---|---|---|
 | [1. Code generation](#1-code-generation) | 2 | 1 | 3 | 4 | 2 |
 | [2. Performance](#2-performance) |  | 4 | 12 |  | 16 |
-| [3. Hodge stars](#3-hodge-stars) |  | 6 | 16 | 9 | 13 |
+| [3. Hodge stars](#3-hodge-stars) |  | 7 | 16 | 10 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
 | [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 8 | 18 | 12 | 15 |
 | [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) | 1 | 6 | 8 | 4 | 11 |
@@ -271,6 +271,15 @@ and `plans/TODO-dual-collocation-star.md` record Chris's decisions.
   do not commute with the stencil; a symmetric `W^{1/2} S W^{1/2}` form is
   the likely answer. `Sbp` has no material version either (the collocation
   star covers scalar and tensor materials).
+- **New: the factors of a star's mass matrix.** The Galerkin and other
+  quadrature-based stars could give out the `R` and `Q` of `M = Rᵀ Q R`: the
+  map from cochains to field values at the quadrature points, and the
+  weights there. GEMINA-DEC's `dissipative-em` bracket needs them to put its
+  forces and the temperature at the points, the only way found to keep
+  symmetry, degeneracy and Ohm's law with a non-diagonal star
+  (`plans/maxwell-study.md` there, section E.2). Done when: `R` and `Q` are
+  operators usable in expression graphs, with a test that `Rᵀ Q R` is the
+  star's mass matrix to round-off.
 - **Fix: the `Sbp` 1-form Hodge Laplacian with wall data.** With nonzero
   essential or natural data on the walls it converges at 2 (1.9 to 2.4) at
   order 4 and 3 at order 6 (`SbpAccuracy.OneFormHodgeLaplacian`); 0-form
