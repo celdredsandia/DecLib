@@ -193,18 +193,22 @@ std::string pch_flags(const KernelBuild& kb, const std::string& dir)
 // host: -O1 in place of -O2 or -O3, whose time grows much faster than the
 // code (the transposed WENO5 derivative on a 3D grid with cut cells, loops of
 // 20,000 statements: 400 s against 80) and buys nothing measurable in code
-// that is one branch after another. "" otherwise.
+// that is one branch after another. "" otherwise, also where the long loops
+// are functions of their own (long_function).
 std::string long_loop_flags(const std::string& source, const std::string& flags)
 {
-    constexpr std::size_t most = 4000;
     if (!host_kernels || (flags.find("-O2") == std::string::npos && flags.find("-O3") == std::string::npos)) return {};
-    const std::string loop = "declib_for(", value = "const Scalar v";
+    const std::string loop = "declib_for(", value = "const Scalar v", apart = long_function, end = long_function_end;
     for (std::size_t at = source.find(loop); at != std::string::npos;) {
-        const std::size_t next = source.find(loop, at + 1);
-        std::size_t n = 0;
-        for (std::size_t v = source.find(value, at); v < next && v != std::string::npos; v = source.find(value, v + 1))
-            if (++n > most) return " -O1";
-        at = next;
+        const std::size_t next = std::min(source.find(loop, at + 1), source.size());
+        int n = 0;
+        for (std::size_t from = at; from < next;) {
+            const std::size_t skip = std::min(source.find(apart, from), next);
+            for (std::size_t v = source.find(value, from); v < skip; v = source.find(value, v + 1))
+                if (++n > longest_optimized) return " -O1";
+            from = skip < next ? std::min(source.find(end, skip), next) : next;
+        }
+        at = next < source.size() ? next : std::string::npos;
     }
     return {};
 }

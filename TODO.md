@@ -41,7 +41,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 
 | Category | Now | Next | Later | New | Fix |
 |---|---|---|---|---|---|
-| [1. Code generation](#1-code-generation) |  | 3 | 5 | 4 | 4 |
+| [1. Code generation](#1-code-generation) |  | 4 | 5 | 4 | 5 |
 | [2. Performance](#2-performance) |  | 4 | 13 |  | 17 |
 | [3. Hodge stars](#3-hodge-stars) |  | 6 | 16 | 9 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
@@ -74,6 +74,13 @@ on the boundary. The items below are what the audit found left.
 
 ### Next
 
+- **Fix: large and slow kernels.** `plans/TODO-kernel-size-and-speed.md`:
+  the kernels fold their constants and vectorize; next are one function per
+  repeated formula with the wall classes in tables (the second derivatives
+  of limited reconstructions in 3D and the bounds over blocks are too large
+  to compile today), transposes between walls from the partials of
+  each face (3 to 40 times the periodic cost today), and shared
+  divisions.
 - **New: point functions on devices.** C++ functions called in statements
   (`PointFunction`) run on the host only, which keeps GEMINA-DEC's cell and
   face kernels off GPUs.

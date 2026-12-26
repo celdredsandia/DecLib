@@ -2476,9 +2476,12 @@ kernel moves its access time), strips the new ones, and saves them when the
 run compiled any. The cache key holds the
 kernel mode, the part, and a digest of the compiler version, and a kernel's file name hashes its source with the
 compiler, flags and libraries, so a restored kernel is the one the tests
-would build. The default kernel flags name no CPU, so kernels built on one
-runner run on any other; flags with ``native`` add the host's instruction set
-to the hash (``KernelBuild::target``). Run one part locally the same way. CTest prints a test's output only
+would build. CTest passes the library's default kernel flags without
+``-march=native``, so kernels built on one runner run on any other; flags with
+``native`` add the host's instruction set to the hash
+(``KernelBuild::target``). ``Kernels.OptimizedKernelsFoldConstantsAndVectorize``
+runs one flux and its adjoint with the default flags, optimization and
+instruction set included. Run one part locally the same way. CTest prints a test's output only
 when it fails, and each CTest entry runs many tests (``declib_tests_np*/<Suite>``
 a GoogleTest suite, ``python_tests`` and ``python_tests_np4`` the whole
 pytest suite). After CTest, the ``Test summaries`` step runs

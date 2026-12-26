@@ -1065,7 +1065,8 @@ element at the high wall of the first axis written after the row), as the
 stencil engine does; on devices the generated code includes Kokkos and launches an
 ``MDRangePolicy`` over cells itself. Every value of a statement is a ``const``
 local computed in the order of the scalar DAG, so the kernel performs the
-operations of the lowered expression, in that order.
+operations of the lowered expression, in that order, less the ones it can do
+without (`Folding`_).
 
 ``ir::compile`` (``src/ir/compile.hpp``) hashes the source with the
 compiler, flags and libraries (``ir::kernel_build()``, recorded by CMake in
@@ -1074,13 +1075,13 @@ compiler, flags and libraries (``ir::kernel_build()``, recorded by CMake in
 looks the shared object up in the process and then in the cache directory,
 and otherwise compiles it on rank 0 (written under a temporary name and
 renamed, so concurrent processes never load a partial file). Ranks that do
-not see the file compile their own. The default flags name no CPU (``-O3``,
-no ``-march``), so the generated code runs on any host of the architecture
-and one cache can serve several machines (a shared file system, the CI
-cache). A source with a loop body of more than 4,000 values is compiled
-with ``-O1`` instead: there the time of ``-O3`` grows much faster than the
-code, for no measurable gain. Flags that contain ``native`` (``-march=native``) make the code
-depend on the host: the key then also carries the host's instruction set
+not see the file compile their own. The default flags of host kernels are ``-O3``, the instruction
+set of the host that compiles (``-march=native``), and what lets their loops
+vectorize (`Vector loops`_). The tests compile without the instruction set,
+so that the kernels CI saves on one runner serve the others; set
+``DECLIB_KERNEL_FLAGS`` to do the same where many kinds of machine share one
+cache. Flags that contain ``native`` make the code
+depend on the host: the key of a kernel then also carries the host's instruction set
 (``KernelBuild::target``, a digest of the macros the compiler predefines with
 those flags, or of ``/proc/cpuinfo`` when it does not say), so a kernel built
 on one CPU is never loaded on another; ranks on different CPUs then build
@@ -1291,7 +1292,7 @@ faces of the extrusion at walls, the weights of its velocity samples; see
 offset beyond a wall, a guard) gets a second body for its *interior box*:
 the points where every such table holds its interior row and every point
 the statement reads is inside the domain. There the rows are constants of
-the code, so the compiler folds the branches on the wall classes away, and
+the code, the branches on the wall classes fold away (`Folding`_), and
 the conditions and the clamping of loads are dropped; the rest of each row
 runs the general body (``write_kernel`` in ``src/ir/emit.cpp``). The
 interior row of a table is the row of its longest run of equal rows, used
@@ -1313,10 +1314,58 @@ them (``interior_box()``, ``write_interior_bounds()``); a buffer is also
 filled on points beside those of the rank, so its box stops where its loads
 would leave the ghost layers. A second body of more than 200 kB of code is
 left out, because it would take minutes to compile. The loops that store
-the partials of an adjoint (``declib_partials_<step>``) are split the
-same way. The WENO5-Z interior product with walls on both axes went
+the partials of an adjoint (``declib_partials_<step>``) and the reductions
+over the cells are split the same way. The WENO5-Z interior product with walls on both axes went
 from 1.9 to 1.15 times its periodic time (``results-step6d.txt`` in
 ``tools/studies/stencil-dsl``).
+
+Folding
+^^^^^^^
+
+``Body`` (``src/ir/emit.cpp``) learns which of its values are numbers, the
+interior rows of the tables included, and writes no code for what they
+decide: operations on numbers become numbers, ``x * 1``, ``x / 1`` and
+``x + 0`` become ``x``, and of a select whose condition is known only the
+branch it takes is visited (so the loads and the conditions of the other
+do not shrink the interior box). Two values with the same operation on the
+same operands are computed once, whatever expressions and offsets they come
+from. The results are those of the operations left out, bit for bit, with
+one exception that holds in interior boxes only: a zero weight gives zero
+also where the value it multiplies is not finite. The host evaluator
+(``src/ir/evaluate.cpp``) does not fold.
+
+Vector loops
+^^^^^^^^^^^^
+
+A compiler that does not know that a kernel's outputs overlap none of its
+inputs must check at run time, and GCC gives up on more than a few arrays.
+The loops over the elements of a row are therefore marked independent
+(``DECLIB_INDEPENDENT``, a pragma of GCC or Clang), and the reductions over
+a row are ``omp simd`` loops, which sum in an order that depends on the
+width of the vectors. For the pragma to help:
+
+- A loop reads what it captured from its own copy of the function object
+  (``declib_for`` copies it), not through references, which its writes
+  could change. Kernels with more than 32 inputs capture by reference all
+  the same: the copies would take most of the compile (``few_captures()``).
+- The points beside an interior box run in two loops, below and above it,
+  so rows next to walls vectorize as well. The rows of one statement go
+  through one function (``row``) with a ``restrict`` output, called for the
+  part below, the part above and the element on the extra layer.
+- The flags are those the pragma needs in GCC: ``-fno-trapping-math`` and
+  ``-fno-math-errno`` (both branches of a select may be computed),
+  ``-fopenmp-simd``, ``-fno-tree-pre`` (that pass keeps the value read
+  at ``i + 1`` for the next iteration, which makes the iterations depend on
+  each other) and ``-fno-thread-jumps`` (that one ties the branches of
+  consecutive selects together, past what GCC can turn into masks). CMake
+  leaves out those the compiler does not know.
+
+A loop body of more than 4,000 values (``ir::longest_optimized``) is
+compiled with less optimization: the time of ``-O3`` grows much faster than
+the code, for no measurable gain in code that is one branch after another.
+Where it is the loop beside an interior box, that loop alone is a function
+at ``-O1`` (``DECLIB_LONG``; GCC only) and the interior box keeps ``-O3``;
+elsewhere the whole source gets ``-O1``.
 
 Kernels with the same code
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
