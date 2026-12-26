@@ -42,6 +42,9 @@ public:
           name_(std::move(name)), data_(data), pattern_(std::move(pattern))
     {
     }
+    ~AtPoint() override { MatDestroy(&probed_); }
+    AtPoint(const AtPoint&) = delete;
+    AtPoint& operator=(const AtPoint&) = delete;
     const SpacePtr& domain() const noexcept override { return d_; }
     const SpacePtr& range() const noexcept override { return r_; }
     void apply(const Form& x, Form& y) const override { apply_(x_, x, y); }
@@ -58,16 +61,19 @@ public:
             MatDestroy(&t);
             return A;
         }
-        // By coloring in the node's dependency pattern (one application per color), checked on a probe; else
-        // column by column.
-        if (pattern_) {
-            if (const auto P = pattern_()) {
-                Mat M = assemble_in_pattern(*this, P.get(), type);
-                if (acts_as(*this, M)) return M;
-                MatDestroy(&M);
-            }
+        // From applications, tens to hundreds of them: kept while the point stays as it is.
+        const PetscObjectState key = cache_key();
+        std::string t = type; // a matrix's own type names its number of ranks ("seqaij"), a request need not
+        if (t.rfind("seq", 0) == 0 || t.rfind("mpi", 0) == 0) t.erase(0, 3);
+        if (!probed_ || key != probed_key_ || t != type_) {
+            MatDestroy(&probed_);
+            probed_ = probe(type);
+            probed_key_ = key;
+            type_ = t;
         }
-        return LinearOperator::assemble(type);
+        Mat A;
+        DECLIB_PETSC(MatDuplicate(probed_, MAT_COPY_VALUES, &A));
+        return A;
     }
     Mat assemble_transpose(MatType type) const override
     {
@@ -83,6 +89,20 @@ public:
     std::string name() const override { return name_; }
 
 private:
+    // By coloring in the node's dependency pattern (one application per color), checked on a probe; else column by
+    // column.
+    Mat probe(MatType type) const
+    {
+        if (pattern_) {
+            if (const auto P = pattern_()) {
+                Mat M = assemble_in_pattern(*this, P.get(), type);
+                if (acts_as(*this, M)) return M;
+                MatDestroy(&M);
+            }
+        }
+        return LinearOperator::assemble(type);
+    }
+
     SpacePtr d_, r_;
     Inputs x_;
     Map apply_, transpose_;
@@ -90,6 +110,9 @@ private:
     std::string name_;
     bool data_;
     Pattern pattern_;
+    mutable Mat probed_ = nullptr; // of probe(), at the point's state probed_key_, in type_
+    mutable PetscObjectState probed_key_ = 0;
+    mutable std::string type_;
 };
 
 // The dependency patterns of the frozen extrusion nodes of one interior product i_X alpha, for assembling the

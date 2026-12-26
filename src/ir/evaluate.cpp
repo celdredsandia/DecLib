@@ -238,6 +238,7 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
         // The values of expression r at the points (i + q, j, k) with bit q of `need` set, computed on demand: a
         // guarded expression is not evaluated where its guard fails (it may read beyond the ghost layers there).
         int i = 0, j = 0, k = 0;
+        std::vector<int> access_slots(accesses.size(), -1); // the reads' slots in their cells, once found
         bool clamp = false; // below a guard_clamped
         const auto eval = [&](const auto& self, Ref r, Mask need) -> const Scalar* {
             const std::size_t base = clamp ? nodes.size() : 0;
@@ -278,7 +279,17 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                 const Reader& rd = (acc.exterior ? ext_readers : readers)[static_cast<std::size_t>(acc.field)];
                 if (!rd.a) throw Error("ir::evaluate: step " + s.name + " reads a field it does not take");
                 const auto& l = rd.layout;
-                const int slot = rd.slots.s[stag::detail::stratum_index(acc.stratum, dim)][acc.component];
+                int& slot = access_slots[static_cast<std::size_t>(n.index)];
+                if (slot < 0) slot = rd.slots.s[stag::detail::stratum_index(acc.stratum, dim)][acc.component];
+                if (!clamp) { // the whole row at once where all of it is stored
+                    const int pi = i + acc.offset[0], pj = j + acc.offset[1], pk = k + acc.offset[2];
+                    if (pi >= l.g0[0] && pi + row <= l.g0[0] + l.gn[0] && pj >= l.g0[1] && pj < l.g0[1] + l.gn[1] &&
+                        pk >= l.g0[2] && pk < l.g0[2] + l.gn[2]) {
+                        const PetscInt at = l.index(pi, pj, pk, slot), next = l.index(pi + 1, pj, pk, slot) - at;
+                        for (int q = 0; q < row; ++q) v[q] = rd.a[at + q * next];
+                        break;
+                    }
+                }
                 each([&](int q) {
                     int pi = i + q + acc.offset[0], pj = j + acc.offset[1], pk = k + acc.offset[2];
                     if (clamp) {
