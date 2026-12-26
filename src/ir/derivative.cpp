@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <bit>
 #include <functional>
+#include <limits>
 #include <map>
 #include <set>
 #include <unordered_map>
@@ -504,7 +505,7 @@ Ref rebuild(Program& p, Ref r, const Offset& o, const std::function<Ref(const Ac
     RefMemo own;
     RefMemo& memo = kept ? *kept : own;
     std::function<Ref(Ref)> walk = [&](Ref x) -> Ref {
-        if (auto it = memo.find(x); it != memo.end()) return it->second;
+        if (const Ref y = memo.find(x); y >= 0) return y;
         const Node n = p.node(x);
         auto plus = [&](const Offset& a) {
             Offset s;
@@ -564,7 +565,7 @@ Ref rebuild(Program& p, Ref r, const Offset& o, const std::function<Ref(const Ac
             break;
         }
         }
-        memo[x] = y;
+        memo.set(x, y);
         return y;
     };
     return walk(r);
@@ -642,6 +643,25 @@ std::vector<Statement> tangent_statements(Program& p, const std::vector<Statemen
 
 namespace {
 
+// Whether the gather form of the statements would have more than `most` operations and can do with its temporaries
+// alone: every statement in the domain, some read beside the point.
+bool gathers_from_locals_only(Program& p, const std::vector<Statement>& forward, int wrt, std::size_t most)
+{
+    if (most == std::numeric_limits<std::size_t>::max()) return false;
+    // The partials that go to one offset share their operations, those at different offsets none.
+    std::map<Offset, std::vector<Statement>> at;
+    for (const auto& st : forward) {
+        if (st.region.kind != Region::Kind::Owned) return false;
+        const ReadSets sets(p, st.value, [&](const Access& b) { return b.field == wrt; });
+        for (std::size_t q = 0; q < sets.reads().size(); ++q) {
+            if (const Ref d = sets.partial(p, q); d >= 0) at[sets.reads()[q].offset].push_back(Statement{st.field, st.stratum, st.component, Region{}, d});
+        }
+    }
+    std::size_t n = 0;
+    for (const auto& [m, partials] : at) n += size(p, partials);
+    return n > most && at.size() > 1;
+}
+
 // The gather form of the statements' derivatives with respect to `wrt`:
 // cot(st, m) the cotangent of st at p + m, guard_field the field whose grid
 // tells which points st writes (-1: st's own field).
@@ -662,6 +682,10 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
     };
     std::vector<LocalTerm> local_terms, exterior_terms; // of the exterior reads: only where the temporaries are stored
     bool use_locals = locals && guard_field >= 0;
+    // Whether the values are written out (GatherLocals::max_expanded). Otherwise `raw` below is the partial alone,
+    // not moved, for terms beside the point: it tells along which axes the term reads besides those of m.
+    const bool expand = !use_locals || !gathers_from_locals_only(p, forward, wrt, locals->max_expanded);
+    if (locals) locals->expanded = expand;
     std::map<std::pair<unsigned, int>, Ref> sum, sum_out, sum_ext, sum_extbd;
     // The exterior reads of wrt in statements in the domain, by the covector's stratum and component.
     struct OwnedExterior {
@@ -718,7 +742,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
             const Ref d = sets.partial(p, read);
             if (d < 0) continue;
             const Offset m{-a.offset[0], -a.offset[1], -a.offset[2]};
-            const Ref raw = p.multiply(shifted(p, d, m, &shifts), cot(st, m));
+            const Ref raw = expand || m == Offset{0, 0, 0} ? p.multiply(shifted(p, d, m, &shifts), cot(st, m)) : d;
             // Exterior values go to statements of their own, which keep their expanded values unless the
             // temporaries are stored.
             int local = -1;
@@ -780,6 +804,12 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                     continue;
                 }
             }
+            if (!expand) {
+                // (Without a temporary the reverse sweep found the partial to be zero.)
+                if (outside && local >= 0)
+                    outside_terms.push_back(OutsideTerm{{a.stratum, a.component}, raw, gf, st.stratum, m, false, local});
+                continue;
+            }
             Ref term = ext_st && m != Offset{0, 0, 0} ? p.guard(raw, gf, st.stratum, m, guard_ghosted) : raw;
             if (!ext_st && !always_inside(p.dimension(), st.stratum, a.stratum, m))
                 term = p.guard(raw, gf, st.stratum, m);
@@ -820,6 +850,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                (reads_along(t.raw) & ~along) != 0;
     }
     for (const auto& t : outside_terms) {
+        if (!expand) break;
         const unsigned owned = fold ? guard_owned : 0u;
         const bool itself = t.beyond && !fold && t.stratum == t.key.first;
         const Ref g = itself ? t.raw : p.guard(t.raw, t.gf, t.stratum, t.m, (t.beyond ? guard_outside : 7u) | owned);
@@ -854,9 +885,11 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
             beside = beside || t.written || t.m != Offset{0, 0, 0} || !pointwise(t.raw);
             stored = stored && t.local >= 0;
         }
-        if (beside && stored)
-            for (const auto& t : terms) extbd_locals[key].push_back(t.local);
+        if (beside && (stored || !expand))
+            for (const auto& t : terms)
+                if (t.local >= 0) extbd_locals[key].push_back(t.local);
         for (const auto& t : terms) {
+            if (beside && !expand) break; // from the temporaries, below
             const Ref term = beside ? p.guard(t.raw, t.gf, t.stratum, t.m, t.region | guard_owned)
                                     : p.guard(t.raw, t.gf, t.stratum, t.m);
             Ref& ae = (beside ? sum_extbd : sum_ext).try_emplace(key, -1).first->second;
@@ -868,7 +901,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
     bool offsets = false;
     for (const auto& t : local_terms) offsets = offsets || t.m != Offset{0, 0, 0};
     std::map<std::pair<unsigned, int>, Ref> local_sum, local_out, local_ext;
-    if (use_locals && offsets) {
+    if (use_locals && (offsets || !expand)) {
         int count = 0;
         for (const auto& t : local_terms) count = std::max(count, t.which + 1);
         const SpacePtr space = p.field(guard_field).space;
@@ -929,6 +962,11 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
             locals->stored_fields.assign(used.begin(), used.end());
         }
     }
+    if (!expand) {
+        sum = local_sum;
+        sum_out = local_out;
+        sum_extbd = local_ext;
+    }
     for (unsigned axes = 0; axes < 8; ++axes)
         if ((f.strata >> axes) & 1u)
             for (int c = 0; c < f.ncomp; ++c) {
@@ -982,7 +1020,7 @@ bool writes_exterior(const Statement& st)
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out,
                                           bool outside, GatherLocals* locals, bool* folded)
 {
-    if (locals) *locals = GatherLocals{};
+    if (locals) *locals = GatherLocals{.max_expanded = locals->max_expanded};
     return gather(
         p, forward, wrt, out, outside,
         [&](const Statement& st, const Offset& m) {
@@ -1063,7 +1101,7 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
                                           const std::function<Ref(const Statement&, const Offset&)>& cot,
                                           int guard_field, GatherLocals* locals, bool outside, bool* folded)
 {
-    if (locals) *locals = GatherLocals{};
+    if (locals) *locals = GatherLocals{.max_expanded = locals->max_expanded};
     return gather(p, forward, wrt, out, outside, cot, guard_field, locals, folded);
 }
 

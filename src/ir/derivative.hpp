@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -53,7 +54,6 @@ std::map<Access, Ref> gradient(Program& p, Ref r, Ref seed, const std::function<
 
 // What each node became, for callers that rewrite several expressions the same way: what these have in common is
 // rewritten once. One for each way (the arguments of the function other than r).
-using RefMemo = std::unordered_map<Ref, Ref>;
 using ShiftMemo = std::map<Offset, RefMemo>;
 
 // Expression r with every read and guard moved by offset o: its value at p
@@ -132,6 +132,12 @@ struct GatherLocals {
     std::vector<Ref> stored_values; // the same for those that read them only from storage (data, exterior values)
     std::vector<int> stored_fields; // the temporaries that only those values read
     std::vector<Statement> stored_locals; // their statements
+    // In: the most operations of the expanded values. With more, and when all of them can read temporaries, the
+    // returned statements have their values in terms of these only, and `expanded` is false: the values at every
+    // point m written out are over ten million operations for the block stencils between walls in 3D, while the
+    // temporaries take tens of thousands.
+    std::size_t max_expanded = std::numeric_limits<std::size_t>::max();
+    bool expanded = true;
 };
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out,
                                           bool outside = false, GatherLocals* locals = nullptr,
