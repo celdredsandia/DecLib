@@ -4087,15 +4087,19 @@ class LieDerivative(NonlinearOperator):
         """The Picard linearization at ``x`` (reconstruction frozen at ``x``), also when :meth:`jacobian` is exact."""
         return _Wrapped(self.domain, self.range, self._impl.approximate_jacobian(x._impl))
 
-    def vector_field_jacobian(self, x: Form) -> LinearOperator:
+    def vector_field_jacobian(self, x: Form, *, hold_switch: bool = False) -> LinearOperator:
         """The derivative :math:`w \\mapsto L_w x` in the vector field, reconstruction frozen at ``(X, x)``.
 
         Mirror of ``LieDerivative::vector_field_jacobian`` in C++: a linear map from the
         space of ``X`` to the space of ``x``; applied to ``X`` (without exterior values) it gives
         :meth:`apply` of ``x``, and its :meth:`~LinearOperator.pairing_adjoint` gives the diamond terms
         of Lie-Poisson brackets. Follows later changes of ``X`` and ``x``. Not with a density.
+
+        A smooth upwind switch adds its derivative, so that the map is the exact derivative but no longer
+        gives :meth:`apply` when applied to ``X``. ``hold_switch=True`` leaves that term out
+        (``SwitchDerivative::Held`` in C++), as Lie-Poisson brackets need.
         """
-        return _Wrapped(self._X.space, self.range, self._impl.vector_field_jacobian(x._impl))
+        return _Wrapped(self._X.space, self.range, self._impl.vector_field_jacobian(x._impl, hold_switch))
 
     def apply_jacobian(self, x: Form, v: Form, y: Form) -> None:
         """:math:`y = DL_X(x)\\, v` with :meth:`jacobian` (exact or Picard)."""

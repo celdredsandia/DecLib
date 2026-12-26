@@ -386,6 +386,14 @@ enum class LieFiber {
 };
 
 /**
+ * @brief What LieDerivative::vector_field_jacobian() does with the derivative of a smooth upwind switch.
+ */
+enum class SwitchDerivative {
+    Included, ///< The derivative of the switch is part of the map (the exact derivative in \f$X\f$; the default).
+    Held,     ///< The switch is held with the reconstruction: applied to \f$X\f$ the map gives \f$L_X \alpha\f$.
+};
+
+/**
  * @brief Options of LieDerivative.
  */
 struct LieOptions {
@@ -731,6 +739,17 @@ public:
      *         complex of a grid with a non-periodic axis.
      */
     [[nodiscard]] OpPtr vector_field_jacobian(const Form& alpha) const;
+
+    /**
+     * @brief vector_field_jacobian() with the derivative of a smooth upwind switch included or left out.
+     *
+     * SwitchDerivative::Held takes InteriorProduct::held_jacobian_left() for the interior products: applied to
+     * \f$X\f$ the map then gives apply() of \f$\alpha\f$ for every upwind switch, and frozen_apply() is
+     * differentiable in the coefficients. Brackets of moving fluids want this one.
+     * @throws TypeError as vector_field_jacobian(), and with SwitchDerivative::Held, a smooth switch and a
+     *         reference state or LieOptions::flux_limiter.
+     */
+    [[nodiscard]] OpPtr vector_field_jacobian(const Form& alpha, SwitchDerivative rule) const;
 
     /**
      * @brief The composed operator \f$\alpha \mapsto d\, i_X \alpha + i_X\, d\alpha\f$

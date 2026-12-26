@@ -1950,6 +1950,15 @@ bound, reference state or mixing ratio, and is then the exact derivative
 (``exact_jacobian_left``, see :doc:`differentiation`). It is matrix-free,
 with a matrix-free transpose, and assembled on request.
 
+Applied to :math:`X` this derivative is not :math:`i_X \alpha`: the
+derivative of the switch adds a term where :math:`|u|` is below
+:math:`\delta`. ``held_jacobian_left(X, alpha)`` leaves it out and is the
+map :math:`w \mapsto E(X, \alpha; w, \alpha)` with the face values of
+``apply()``, and ``LieDerivative::vector_field_jacobian(alpha,
+SwitchDerivative::Held)`` (``hold_switch=True`` in Python) uses it.
+Lie–Poisson brackets need this one: their transport then keeps the bounds
+of a mixing ratio, and ``frozen_apply()`` is differentiable in the state.
+
 .. code-block:: cpp
 
    ExtrusionOptions o;

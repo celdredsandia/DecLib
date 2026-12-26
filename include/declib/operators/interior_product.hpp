@@ -1588,6 +1588,23 @@ public:
      * apply().
      */
     [[nodiscard]] OpPtr approximate_jacobian_left(const Form& X, const Form& alpha) const override;
+    /**
+     * @brief The linear map \f$w \mapsto E(X, \alpha; w, \alpha)\f$ (frozen_extrusion()): the face values
+     *        of apply() at (@p X, @p alpha), times the fluxes of \f$w\f$.
+     *
+     * Applied to \f$X\f$ it gives \f$i_X \alpha\f$ for every upwind switch. With the sign switch and for
+     * bilinear schemes it is approximate_jacobian_left(). With a smooth switch it leaves out the derivative
+     * of the switch, which approximate_jacobian_left() adds where \f$|X|\f$ is below the switch width. An
+     * antisymmetric bracket \f$w \mapsto K w,\ \beta \mapsto K^T \beta\f$ needs this one: the transport keeps the
+     * face values of the scheme, with the bounds of a mixing ratio.
+     *
+     * frozen_apply() lowers it and its pairing adjoint to frozen_extrusion() for every switch, so that they
+     * are differentiable in the coefficients. With a smooth switch it reads the natural data of \f$w\f$, and
+     * its transpose leaves out the part in them (LinearOperator::has_data_transpose()). Holds both
+     * forms by reference.
+     * @throws TypeError with a smooth switch and a reference state.
+     */
+    [[nodiscard]] OpPtr held_jacobian_left(const Form& X, const Form& alpha) const;
     /// @brief True: every scheme has a Picard linearization in the form.
     [[nodiscard]] bool has_approximate_jacobian_right() const noexcept override { return true; }
     /// @brief True: every scheme has the frozen derivative in the velocity (approximate_jacobian_left()).
