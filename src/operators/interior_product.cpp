@@ -750,6 +750,72 @@ private:
     std::shared_ptr<const Deviation> dev_;
 };
 
+// w -> E(X, alpha; w, alpha): the derivative of i_X alpha in the vector field with the reconstruction held, also the
+// smooth switch (InteriorProduct::held_jacobian_left()). A partial application of the frozen extrusion node, so it
+// lowers to that node in a graph.
+class HeldInVectorOp final : public LinearOperator, public detail::Lowerable {
+public:
+    HeldInVectorOp(std::shared_ptr<const InteriorProduct> ip, const Form& X, const Form& alpha)
+        : ip_(std::move(ip)), E_(ip_->frozen_extrusion()),
+          Et_(ip_->frozen_extrusion(FrozenExtrusionPart::TransposeInVelocity)), X_(&X), alpha_(&alpha)
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return ip_->left(); }
+    const SpacePtr& range() const noexcept override { return ip_->range(); }
+    void apply(const Form& w, Form& y) const override
+    {
+        check_args(w, y);
+        E_->apply(at(w, *alpha_), y);
+        y.clear_data();
+    }
+    void apply_transpose(const Form& y, Form& w) const override
+    {
+        check_args(w, y);
+        Et_->apply(at(*alpha_, y), w);
+        w.clear_data();
+    }
+    Mat assemble(MatType type) const override { return E_->derivative(2, at(*X_, *alpha_))->assemble(type); }
+    // The node reads the natural data of w (the velocity at walls); its transpose returns the owned part alone.
+    bool reads_boundary_data() const noexcept override { return true; }
+    bool has_data_transpose() const noexcept override { return false; }
+    std::string name() const override { return "i_(.) alpha (held switch)"; }
+    std::optional<Expr> lower(const Coefficients& c, const Expr& w) const override { return lowered(c, w, false); }
+    std::optional<Expr> lower_transpose(const Coefficients& c, const Expr& y) const override
+    {
+        return lowered(c, y, true);
+    }
+
+protected:
+    PetscObjectState cache_key() const override
+    {
+        const Form* car = ip_->mixing_ratio().carrier;
+        return X_->state() + alpha_->state() + (car ? car->state() : 0);
+    }
+
+private:
+    // The inputs (X, alpha; a, b) of the node, with a mixing ratio its carrier.
+    std::vector<const Form*> at(const Form& a, const Form& b) const
+    {
+        std::vector<const Form*> in{X_, alpha_, &a, &b};
+        if (const Form* car = ip_->mixing_ratio().carrier) in.push_back(car);
+        return in;
+    }
+    std::optional<Expr> lowered(const Coefficients& c, const Expr& x, bool transposed) const
+    {
+        const Expr* eX = detail::coefficient_expr(c, X_);
+        const Expr* ea = detail::coefficient_expr(c, alpha_);
+        if (!eX || !ea) return std::nullopt;
+        std::vector<Expr> in{*eX, *ea, transposed ? *ea : x, transposed ? x : *ea};
+        if (!add_carrier_of(*ip_, c, in)) return std::nullopt;
+        // Linearization::Approximate keeps only the operand, as frozen_apply() does.
+        return (*detail::with_approximate_linear(transposed ? Et_ : E_, transposed ? 2u : 1u))(in);
+    }
+
+    std::shared_ptr<const InteriorProduct> ip_;
+    NaryPtr E_, Et_;
+    const Form *X_, *alpha_;
+};
+
 // The point of the frozen extrusion node at (X, alpha): E(X, alpha; X, alpha), with a mixing ratio its carrier as
 // input 4.
 std::vector<const Form*> node_point(const Form& X, const Form& alpha, const Form* carrier)
@@ -1823,6 +1889,17 @@ OpPtr InteriorProduct::approximate_jacobian_left(const Form& X, const Form& alph
     else
         ref = reference_product_->fix_right_at(*reference_.form, &X);
     return frozen + ref;
+}
+
+OpPtr InteriorProduct::held_jacobian_left(const Form& X, const Form& alpha) const
+{
+    const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+    if (scheme_->is_bilinear() || !e || e->options().upwind_switch == UpwindSwitch::Sign)
+        return approximate_jacobian_left(X, alpha);
+    require(X, vector_space_, name(), "vector field");
+    require(alpha, form_space_, name(), "form");
+    return std::make_shared<const HeldInVectorOp>(
+        std::static_pointer_cast<const InteriorProduct>(shared_from_this()), X, alpha);
 }
 
 const InteriorScheme& InteriorProduct::scheme() const noexcept { return *scheme_; }

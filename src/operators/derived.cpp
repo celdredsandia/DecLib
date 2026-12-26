@@ -1573,15 +1573,18 @@ public:
     // With a reference state @p ref, @p dref is d of it (kept up to date by the caller).
     LieVectorFieldJacobian(const Form& X, const Form& alpha, const std::shared_ptr<const InteriorScheme>& scheme,
                            LieFiber fiber, const MixingRatio& mixing_ratio = {}, ReferenceState ref = {},
-                           const Form* dref = nullptr)
+                           const Form* dref = nullptr, SwitchDerivative rule = SwitchDerivative::Included)
         : alpha_(&alpha), domain_(X.space_ptr()), range_(alpha.space_ptr())
     {
+        const auto frozen = [&X, rule](const InteriorProduct& ik, const Form& a) {
+            return rule == SwitchDerivative::Held ? ik.held_jacobian_left(X, a) : ik.approximate_jacobian_left(X, a);
+        };
         const int n = range_->manifold().dimension();
         const int k = range_->type().degree;
         OpPtr transport;
         if (k >= 1) {
             const auto ik = InteriorProduct::create(domain_, range_, scheme, mixing_ratio, ref);
-            transport = derivative(ik->range()) * ik->approximate_jacobian_left(X, alpha);
+            transport = derivative(ik->range()) * frozen(*ik, alpha);
         }
         if (k < n) {
             d_.emplace(derivative(range_));
@@ -1589,7 +1592,7 @@ public:
             ReferenceState dref_state{dref};
             dref_state.face_order = ref.face_order;
             const auto ik1 = InteriorProduct::create(domain_, d_->range(), scheme, dref_state);
-            const OpPtr t = ik1->approximate_jacobian_left(X, *da_);
+            const OpPtr t = frozen(*ik1, *da_);
             transport = transport ? transport + t : t;
         }
         op_ = transport;
@@ -2144,7 +2147,16 @@ void LieDerivative::apply_jacobian_transpose(const Form& alpha, const Form& w, F
 
 OpPtr LieDerivative::vector_field_jacobian(const Form& alpha) const
 {
+    return vector_field_jacobian(alpha, SwitchDerivative::Included);
+}
+
+OpPtr LieDerivative::vector_field_jacobian(const Form& alpha, SwitchDerivative rule) const
+{
     check(alpha);
+    if (const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+        rule == SwitchDerivative::Held && options_.flux_limiter && e && e->options().upwind_switch != UpwindSwitch::Sign)
+        throw TypeError("LieDerivative::vector_field_jacobian: SwitchDerivative::Held does not combine a smooth upwind "
+                        "switch with a flux limiter");
     if (options_.density || options_.advected_density)
         throw TypeError("LieDerivative::vector_field_jacobian: not defined with a density (the vector field is then a "
                         "mass flux divided by the face density)");
@@ -2164,7 +2176,7 @@ OpPtr LieDerivative::vector_field_jacobian(const Form& alpha) const
         return ComposedOperator::create(L, {x}, name() + " in X")->jacobian(*X_, Linearization::Approximate);
     }
     return std::make_shared<const LieVectorFieldJacobian>(*X_, alpha, scheme_, options_.fiber, options_.mixing_ratio,
-                                                          options_.reference, dref_.get());
+                                                          options_.reference, dref_.get(), rule);
 }
 
 const ComposedOperator& LieDerivative::composed() const noexcept { return *G_; }
