@@ -28,6 +28,7 @@
 #include "ir/compile.hpp"
 #include "ir/assemble.hpp"
 #include "ir/emit.hpp"
+#include "ir/formulas.hpp"
 #include "ir/lower.hpp"
 #include "operators/own_statements.hpp"
 #include "operators/composed_impl.hpp"
@@ -2265,6 +2266,155 @@ TEST(Kernels, WallStatementsSplitOffAnInteriorBox)
             expect_same(Cd, Rd, {&X, &h}, kernel_count(*Cd), what + ", d of the flux");
         }
     }
+}
+
+TEST(Kernels, FormulasThatRepeatAreFound)
+{
+    // The search of the emitter on graphs of its own: a polynomial at twelve
+    // points, in two bodies, among sums that occur once. What the bodies
+    // compute with calls of the formulas is what they compute without.
+    using ir::FormulaGraph;
+    using K = FormulaGraph::Kind;
+    enum Op : int { Add = 0, Times = 1, Minus = 2, Number = 100 }; // Number + q: the number q
+    constexpr int points = 6, degree = 40;
+    std::vector<FormulaGraph> graphs(2);
+    for (auto& g : graphs) {
+        std::vector<int> number, x;
+        for (int q = 0; q < degree; ++q) number.push_back(g.add(K::Literal, Number + q, {}, 0));
+        for (int q = 0; q <= points; ++q) x.push_back(g.add(K::Input, 0, {}, 0));
+        int sum = x[0];
+        for (int p = 0; p < points; ++p) {
+            const int d = g.add(K::Operation, Minus, {x[static_cast<std::size_t>(p) + 1], x[static_cast<std::size_t>(p)]}, 0);
+            int y = d;
+            for (int q = 0; q < degree; ++q)
+                y = g.add(K::Operation, Add, {g.add(K::Operation, Times, {y, d}, 0), number[static_cast<std::size_t>(q)]}, 0);
+            sum = g.add(K::Operation, Add, {sum, y}, 0);
+        }
+        g.used[static_cast<std::size_t>(sum)] = 1;
+    }
+    std::vector<std::vector<ir::FormulaCall>> calls;
+    const auto formulas = ir::find_formulas(graphs, calls);
+    ASSERT_FALSE(formulas.empty());
+    ASSERT_EQ(calls.size(), graphs.size());
+
+    const auto value = [](int op, double a, double b) {
+        return op == Add ? a + b : op == Times ? a * b : op == Minus ? a - b : static_cast<double>(op - Number);
+    };
+    for (std::size_t g = 0; g < graphs.size(); ++g) {
+        const FormulaGraph& G = graphs[g];
+        const auto n = static_cast<std::size_t>(G.size());
+        std::vector<double> plain(n, 0), shared(n, 0);
+        std::vector<char> known(n, 0), in_call(n, 0);
+        int inputs = 0, operations = 0;
+        for (std::size_t v = 0; v < n; ++v) {
+            const auto a = static_cast<std::size_t>(G.first[v]);
+            if (G.kind[v] == K::Input)
+                plain[v] = 0.1 * ++inputs * inputs;
+            else if (G.kind[v] == K::Literal)
+                plain[v] = value(G.op[v], 0, 0);
+            else
+                plain[v] = value(G.op[v], plain[static_cast<std::size_t>(G.from[a])], plain[static_cast<std::size_t>(G.from[a + 1])]);
+            if (G.kind[v] != K::Operation) shared[v] = plain[v], known[v] = 1;
+            operations += G.kind[v] == K::Operation;
+        }
+        std::size_t computed = 0;
+        for (const auto& c : calls[g])
+            for (int v : c.values) {
+                EXPECT_FALSE(in_call[static_cast<std::size_t>(v)]) << "a value of two calls";
+                in_call[static_cast<std::size_t>(v)] = 1;
+                ++computed;
+            }
+        EXPECT_GT(2 * computed, static_cast<std::size_t>(operations));
+        // The values and the calls in any order in which what they read is known.
+        std::vector<char> written(calls[g].size(), 0);
+        for (bool more = true; more;) {
+            more = false;
+            for (std::size_t v = 0; v < n; ++v) {
+                const auto a = static_cast<std::size_t>(G.first[v]);
+                if (known[v] || in_call[v]) continue;
+                const auto p = static_cast<std::size_t>(G.from[a]), q = static_cast<std::size_t>(G.from[a + 1]);
+                if (!known[p] || !known[q]) continue;
+                shared[v] = value(G.op[v], shared[p], shared[q]);
+                known[v] = more = true;
+            }
+            for (std::size_t c = 0; c < calls[g].size(); ++c) {
+                const ir::FormulaCall& call = calls[g][c];
+                if (written[c] || std::any_of(call.inputs.begin(), call.inputs.end(), [&](int v) { return !known[static_cast<std::size_t>(v)]; }))
+                    continue;
+                const ir::Formula& F = formulas[static_cast<std::size_t>(call.formula)];
+                ASSERT_EQ(call.inputs.size(), static_cast<std::size_t>(F.inputs));
+                ASSERT_EQ(call.results.size(), F.results.size());
+                std::vector<double> y;
+                for (const auto& v : F.values) {
+                    double from[2] = {0, 0};
+                    for (std::size_t q = 0; q < 2; ++q) {
+                        const int r = v.from[q];
+                        from[q] = r >= 0 ? y[static_cast<std::size_t>(r)]
+                                  : -1 - r < F.inputs
+                                      ? shared[static_cast<std::size_t>(call.inputs[static_cast<std::size_t>(-1 - r)])]
+                                      : value(F.literals[static_cast<std::size_t>(-1 - r - F.inputs)], 0, 0);
+                    }
+                    y.push_back(value(v.op, from[0], from[1]));
+                }
+                for (std::size_t q = 0; q < F.results.size(); ++q) {
+                    if (call.results[q] < 0) continue;
+                    shared[static_cast<std::size_t>(call.results[q])] = y[static_cast<std::size_t>(F.results[q])];
+                    known[static_cast<std::size_t>(call.results[q])] = 1;
+                }
+                written[c] = more = true;
+            }
+        }
+        for (std::size_t v = 0; v < n; ++v)
+            if (G.used[v]) {
+                EXPECT_TRUE(known[v]);
+                EXPECT_EQ(shared[v], plain[v]);
+            }
+    }
+}
+
+TEST(Kernels, FormulasThatRepeatAreFunctions)
+{
+    // The points next to walls run bodies with the same reconstruction many
+    // times over (host backends): one function for each formula, called by
+    // the bodies beside the interior boxes, while the boxes themselves keep
+    // their code inline, where it vectorizes. Sources that stay long are cut
+    // into files compiled at the same time. The values are those of the
+    // node-by-node evaluation, with branches of limiters inside and around
+    // the formulas, and data at the walls.
+    constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
+    const auto M = test::make_box_manifold(3, {12, 12, 12}, {1.0, 0.7, 1.3}, {false, false, false},
+                                           GridMapping::straight_on_primal(), 3);
+    const auto XS = M->space(2, Orientation::Twisted), V = M->space(3, Orientation::Twisted);
+    Form X = argument_form(XS, 0.4), h = positive_form(V);
+    (void)test::detail::give_exterior_values(X, 0.3);
+    (void)test::detail::give_exterior_values(h, 0.7);
+    const Form dX = argument_form(XS, 0.9), dh = test::random_form(V), w = test::random_form(XS);
+    bool files = false;
+    for (const auto& scheme : {ExtrusionScheme::weno(5, WenoWeights::Z), ExtrusionScheme::limited(SlopeLimiter::MonotonizedCentral)}) {
+        const auto I = InteriorProduct::create(XS, V, scheme);
+        const Expr x = Expr::argument(XS, "X"), a = Expr::argument(V, "h");
+        const auto C = compiled({(*I)(x, a)}, {x, a}, "formulas");
+        const auto R = per_node({(*I)(x, a)}, {x, a}, "formulas");
+        const auto T = C->tangent_operator({}, Linearization::Piecewise), TR = R->tangent_operator({}, Linearization::Piecewise);
+        expect_same(T, TR, {&X, &h, &dX, &dh}, kernel_count(*T), scheme->name() + ", tangent");
+        const auto A = C->adjoint_operator({a}, Linearization::Piecewise), AR = R->adjoint_operator({a}, Linearization::Piecewise);
+        expect_same(A, AR, {&X, &h, &w}, kernel_count(*A), scheme->name() + ", adjoint");
+        for (const auto& G : {T, A}) {
+            const std::string src = generated_source(*G);
+            files = files || src.find("DECLIB_PART == 2") != std::string::npos;
+            if (!host || src.empty() || scheme->name().find("weno") == std::string::npos) continue;
+            const auto calls = [&](std::size_t from, std::size_t to) {
+                int n = 0;
+                for (std::size_t at = src.find(" g0(", from); at < to; at = src.find(" g0(", at + 1)) ++n;
+                return n;
+            };
+            EXPECT_NE(src.find("DECLIB_FORMULA"), std::string::npos);
+            EXPECT_GT(calls(0, src.size()), 2) << "one definition, several calls";
+            for (std::size_t at = src.find("// interior box"); at != std::string::npos; at = src.find("// interior box", at + 1))
+                EXPECT_EQ(calls(at, src.find("DECLIB_CALLS", at)), 0) << "a call in the main loop";
+        }
+    }
+    if (host) EXPECT_TRUE(files);
 }
 
 TEST(Kernels, StoredPartialsSplitOffAnInteriorBox)

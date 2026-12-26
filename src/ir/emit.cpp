@@ -11,14 +11,17 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <set>
 #include <sstream>
+#include <string_view>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 
 #include "declib/core/error.hpp"
 #include "declib/stag/detail/layout.hpp"
+#include "ir/formulas.hpp"
 #include "ir/group.hpp"
 #include "ir/kernel_abi.hpp"
 
@@ -76,6 +79,46 @@ std::string few_captures(std::string src)
     return src;
 }
 
+// The source `src` of kernels for the host with the loops whose code is too long to optimize in functions of their own
+// (DECLIB_LONG): beyond longest_optimized values the time of -O2 and -O3 grows much faster than the code (the transposed
+// WENO5 derivative on a 3D grid with cut cells, loops of 20,000 values: 400 s against 80) and buys nothing measurable
+// in code that is one branch after another. Functions in a loop count for themselves.
+std::string long_loops(const std::string& src)
+{
+    if (!host_kernels) return src;
+    const std::string value = "const Scalar v", body = ") {\n", row = "const auto row";
+    const auto loop = [&](std::size_t from) {
+        for (std::size_t at = src.find("declib_", from); at != std::string::npos; at = src.find("declib_", at + 1))
+            if (src.compare(at, 11, "declib_for(") == 0 || src.compare(at, 14, "declib_reduce(") == 0) return at;
+        return src.size();
+    };
+    std::string r;
+    std::size_t done = 0;
+    for (std::size_t at = loop(0), next = 0; at < src.size(); at = next) {
+        next = loop(at + 1);
+        const std::string_view text(src.data(), next);
+        int n = 0;
+        for (std::size_t from = at; from < next;) {
+            const std::size_t apart = text.find(long_function, from), local = text.find(row, from);
+            const std::size_t skip = std::min({apart, local, next});
+            for (std::size_t v = text.find(value, from); v < skip; v = text.find(value, v + 1)) ++n;
+            if (skip == next) break;
+            if (skip == local) {
+                const std::size_t line = src.rfind('\n', local);
+                from = std::min(src.find(src.substr(line, local - line) + "};", local), next);
+            } else {
+                from = std::min(src.find(long_function_end, skip), next);
+            }
+        }
+        if (const std::size_t b = src.find(body, at); n > longest_optimized && b < next) {
+            r.append(src, done, b + 2 - done);
+            r += "DECLIB_LONG ";
+            done = b + 2;
+        }
+    }
+    return r.append(src, done);
+}
+
 // The start of a call of the function `name` of <cmath>.
 std::string math(const std::string& name)
 {
@@ -119,6 +162,34 @@ std::string binary_code(int code, const std::string& a, const std::string& b)
     case PointwiseBinary::Max: return "(" + a + " >= " + b + " ? " + a + " : " + b + ")";
     }
     throw Error("ir::emit: unknown pointwise binary");
+}
+
+// The value of an operation on the values x: of a node of that `op`, `index` and `value`. Of a Guard, x[1] is its
+// condition; of a Select, the operands are the condition and the values of the branches.
+std::string operation_code(Op op, int index, Scalar value, const std::array<std::string, 3>& x)
+{
+    switch (op) {
+    case Op::Guard: return x[1] + " ? " + x[0] + " : Scalar(0)";
+    case Op::Select: return x[0] + " >= Scalar(0) ? " + x[1] + " : " + x[2];
+    case Op::Negate: return "-" + x[0];
+    case Op::Add: return x[0] + " + " + x[1];
+    case Op::Subtract: return x[0] + " - " + x[1];
+    case Op::Multiply: return x[0] + " * " + x[1];
+    case Op::Divide: return x[0] + " / " + x[1];
+    case Op::Function: return function_code(index, x[0]);
+    case Op::Binary: return binary_code(index, x[0], x[1]);
+    case Op::Power: {
+        // Small whole exponents as products (libm's pow costs as much as
+        // an exp; a few products differ from it by round-off only).
+        if (value == std::floor(value) && std::abs(value) >= 2 && std::abs(value) <= 4) {
+            std::string m = x[0];
+            for (int r = 1; r < static_cast<int>(std::abs(value)); ++r) m += " * " + x[0];
+            return value > 0 ? m : "Scalar(1) / (" + m + ")";
+        }
+        return math("pow") + x[0] + ", " + literal(value) + ")";
+    }
+    default: throw Error("ir::emit: unexpected operation");
+    }
 }
 
 // The start of every translation unit of kernels.
@@ -228,9 +299,14 @@ const char* host_loops = R"code(
 #endif
 #if defined(__GNUC__) && !defined(__clang__)
 #define DECLIB_LONG __attribute__((noinline, optimize("O1")))
+#define DECLIB_CALLS __attribute__((noinline, optimize("O2")))
 #else
 #define DECLIB_LONG __attribute__((noinline))
+#define DECLIB_CALLS __attribute__((noinline))
 #endif
+#endif
+#ifndef DECLIB_FORMULA
+#define DECLIB_FORMULA static __attribute__((noinline))
 #endif
 
 template <class F>
@@ -275,6 +351,170 @@ void replace_all(std::string& s, const std::string& what, const std::string& wit
         s.replace(p, what.size(), with);
 }
 
+// The formulas that the bodies of a source share (formulas.hpp). The source is written twice where there may be some:
+// first to collect what every body computes, then with calls of the formulas found. Both times the same bodies are made
+// in the same order, which numbers them.
+class Formulas {
+public:
+    // Bodies shorter than this are left alone, and those shorter than `loop` if they are the main loop of a
+    // statement: a call keeps a loop from vectorizing.
+    static constexpr int shortest = 200, loop = longest_optimized;
+
+    explicit Formulas(bool any) : collecting_(any) {}
+    [[nodiscard]] bool collecting() const { return collecting_; }
+    // While collecting: whether the text is not needed any more.
+    [[nodiscard]] bool silent() const { return collecting_ && written_ > (1u << 20); }
+    void wrote(std::size_t bytes) { written_ += bytes; }
+
+    // The number of an operation: equal ones have the same.
+    int number(Op op, int index, Scalar value)
+    {
+        const auto [at, fresh] = numbers_.try_emplace({static_cast<int>(op), index, value}, static_cast<int>(operations_.size()));
+        if (fresh) operations_.push_back({op, index, value});
+        return at->second;
+    }
+
+    // The number of the next body, and its graph while collecting.
+    int next() { return next_++; }
+    void collect(FormulaGraph&& g, int operations)
+    {
+        graphs_.push_back(std::move(g));
+        operations_of_.push_back(operations);
+        few_points_.push_back(false);
+    }
+    // Body b runs at few points only.
+    void few_points(int b)
+    {
+        if (collecting_ && b >= 0) few_points_[static_cast<std::size_t>(b)] = true;
+    }
+    // The calls in body b.
+    [[nodiscard]] const std::vector<FormulaCall>& calls(int b) const
+    {
+        static const std::vector<FormulaCall> none;
+        return calls_.empty() ? none : calls_.at(static_cast<std::size_t>(b));
+    }
+
+    // Ends the collection. False if the text written meanwhile stands.
+    bool find()
+    {
+        bool any = false;
+        for (std::size_t b = 0; b < graphs_.size(); ++b) {
+            if (operations_of_[b] >= (few_points_[b] ? shortest : loop))
+                any = true;
+            else
+                graphs_[b] = FormulaGraph{};
+        }
+        if (any) formulas_ = find_formulas(graphs_, calls_);
+        calls_.resize(graphs_.size());
+        const bool again = silent() || !formulas_.empty();
+        graphs_ = {};
+        collecting_ = false;
+        next_ = 0;
+        return again;
+    }
+
+    // The formulas as functions.
+    [[nodiscard]] std::string code() const
+    {
+        std::ostringstream src;
+        if (formulas_.empty()) return {};
+        std::vector<int> uses(formulas_.size(), 0);
+        for (const auto& body : calls_)
+            for (const auto& c : body) ++uses[static_cast<std::size_t>(c.formula)];
+        src << "\n// Formulas that the kernels use several times.\n";
+        for (std::size_t f = 0; f < formulas_.size(); ++f) write(src, static_cast<int>(f), uses[f]);
+        return src.str();
+    }
+    static std::string name(int formula) { return "g" + std::to_string(formula); }
+
+private:
+    struct Operation {
+        Op op;
+        int index;
+        Scalar value;
+    };
+    using Path = std::vector<std::pair<int, int>>; // (select, branch) from the outside in
+
+    void write(std::ostringstream& src, int f, int uses) const
+    {
+        const Formula& F = formulas_[static_cast<std::size_t>(f)];
+        const std::size_t n = F.values.size();
+        const auto of = [&](std::size_t v) -> const Operation& { return operations_[static_cast<std::size_t>(F.values[v].op)]; };
+        // Where each value is computed: the longest common prefix of the paths of its uses, as in Body::analyse().
+        std::vector<Path> path(n);
+        std::vector<char> placed(n, 0);
+        for (int r : F.results) placed[static_cast<std::size_t>(r)] = 1;
+        for (std::size_t v = n; v-- > 0;)
+            for (std::size_t c = 0; c < F.values[v].from.size(); ++c) {
+                const int x = F.values[v].from[c];
+                if (x < 0) continue;
+                Path at = path[v];
+                if (of(v).op == Op::Select && c > 0) at.emplace_back(static_cast<int>(v), static_cast<int>(c) - 1);
+                Path& to = path[static_cast<std::size_t>(x)];
+                if (!placed[static_cast<std::size_t>(x)]) {
+                    placed[static_cast<std::size_t>(x)] = 1;
+                    to = std::move(at);
+                    continue;
+                }
+                std::size_t m = 0;
+                while (m < to.size() && m < at.size() && to[m] == at[m]) ++m;
+                to.resize(m);
+            }
+        std::map<Path, std::vector<std::size_t>> blocks;
+        for (std::size_t v = 0; v < n; ++v) blocks[path[v]].push_back(v);
+        const auto operand = [&](int x) -> std::string {
+            if (x >= 0) return "v" + std::to_string(x);
+            if (-1 - x < F.inputs) return "x" + std::to_string(-1 - x);
+            return literal(operations_[static_cast<std::size_t>(F.literals[static_cast<std::size_t>(-1 - x - F.inputs)])].value);
+        };
+        const bool one = F.results.size() == 1;
+        src << "\n// " << n << " values, used " << uses << " times\n";
+        src << "DECLIB_FORMULA " << (one ? "Scalar " : "void ") << name(f) << "(";
+        for (int q = 0; q < F.inputs; ++q) src << (q ? ", " : "") << "const Scalar x" << q;
+        src << (one ? ")" : F.inputs ? ", Scalar* const __restrict y)" : "Scalar* const __restrict y)") << "\n{\n";
+        std::function<void(const Path&, const std::string&)> block = [&](const Path& at, const std::string& indent) {
+            const auto found = blocks.find(at);
+            if (found == blocks.end()) return;
+            for (std::size_t v : found->second) {
+                std::array<std::string, 3> x;
+                const auto& from = F.values[v].from;
+                for (std::size_t c = 0; c < from.size(); ++c) x[c] = operand(from[c]);
+                const Operation& o = of(v);
+                const std::string to = "v" + std::to_string(v);
+                Path first = at, second = at;
+                first.emplace_back(static_cast<int>(v), 0);
+                second.emplace_back(static_cast<int>(v), 1);
+                if (o.op == Op::Select && (blocks.count(first) || blocks.count(second))) {
+                    const std::string in = indent.size() < 32 ? indent + "    " : indent;
+                    src << indent << "Scalar " << to << ";\n" << indent << "if (" << x[0] << " >= Scalar(0)) {\n";
+                    block(first, in);
+                    src << in << to << " = " << x[1] << ";\n" << indent << "} else {\n";
+                    block(second, in);
+                    src << in << to << " = " << x[2] << ";\n" << indent << "}\n";
+                    continue;
+                }
+                if (o.op == Op::Guard) x[1] = "(" + x[1] + " != Scalar(0))"; // (a condition comes as a number)
+                src << indent << "const Scalar " << to << " = " << operation_code(o.op, o.index, o.value, x) << ";\n";
+            }
+        };
+        block({}, "    ");
+        if (one) src << "    return v" << F.results.front() << ";\n";
+        for (std::size_t q = 0; !one && q < F.results.size(); ++q) src << "    y[" << q << "] = v" << F.results[q] << ";\n";
+        src << "}\n";
+    }
+
+    bool collecting_;
+    int next_ = 0;
+    std::size_t written_ = 0;
+    std::map<std::tuple<int, int, Scalar>, int> numbers_;
+    std::vector<Operation> operations_;
+    std::vector<FormulaGraph> graphs_;
+    std::vector<int> operations_of_;
+    std::vector<char> few_points_;
+    std::vector<Formula> formulas_;
+    std::vector<std::vector<FormulaCall>> calls_;
+};
+
 // What the code of one statement needs to know about the program.
 struct Layouts {
     std::vector<int> epe;                      // entries per element, by field
@@ -282,6 +522,7 @@ struct Layouts {
     std::vector<std::array<bool, 3>> periodic; // by field
     std::vector<int> width;                    // ghost layers, by field
     std::size_t most = 0;                      // the longest kernel, in bytes (0: any)
+    Formulas* formulas = nullptr;
 };
 
 // Thrown when a kernel grows longer than Layouts::most.
@@ -289,6 +530,7 @@ struct TooLong {};
 
 void check_length(std::ostringstream& src, const Layouts& l)
 {
+    if (l.formulas->collecting()) return; // (the text may get much shorter)
     if (l.most > 0 && static_cast<std::size_t>(src.tellp()) > l.most) throw TooLong{};
 }
 
@@ -358,11 +600,22 @@ public:
         std::vector<int> ids;
         for (Ref r : roots) ids.push_back(discover(Key{r, 0, 0, 0}));
         analyse(ids);
-        for (int id = first_new_; id < static_cast<int>(nodes_.size()); ++id) {
-            const Item& it = nodes_[static_cast<std::size_t>(id)];
-            if (it.have_path && it.name.empty()) by_path_[it.path].push_back(id);
+        join_selects(ids);
+        analyse(ids);
+        flatten_selects(ids);
+        share(ids);
+        if (l_.formulas->silent()) {
+            for (int id = first_new_; id < static_cast<int>(nodes_.size()); ++id)
+                if (Item& it = nodes_[static_cast<std::size_t>(id)]; it.name.empty()) it.name = "v";
+        } else {
+            for (int id = first_new_; id < static_cast<int>(nodes_.size()); ++id) {
+                const Item& it = nodes_[static_cast<std::size_t>(id)];
+                if (it.have_path && it.name.empty() && (it.call < 0 || it.path == calls_[static_cast<std::size_t>(it.call)].path))
+                    by_path_[it.path].push_back(id);
+            }
+            emit_block(Path{}, indent_);
+            l_.formulas->wrote(static_cast<std::size_t>(code_.tellp()));
         }
-        emit_block(Path{}, indent_);
         first_new_ = static_cast<int>(nodes_.size());
         by_path_.clear();
         std::vector<std::string> v;
@@ -376,8 +629,16 @@ public:
     }
 
     [[nodiscard]] std::string code() const { return code_.str(); }
-    // Whether the code is so long that optimizing it takes minutes (long_function).
-    [[nodiscard]] bool is_long() const { return count_ > longest_optimized; }
+    // The body runs at few points only (beside an interior box, outside the domain): it may call formulas.
+    void few_points() const { l_.formulas->few_points(number_); }
+    // Whether the code is so long that optimizing it takes minutes (long_function), or calls formulas, which keeps its
+    // loop from vectorizing.
+    [[nodiscard]] bool is_long() const { return count_ > longest_optimized || !calls_.empty(); }
+    // The attributes of the function such code is in.
+    [[nodiscard]] std::string attributes() const
+    {
+        return calls_.empty() || count_ > 3 * longest_optimized ? "DECLIB_LONG {" : "DECLIB_CALLS {";
+    }
 
     // Entries of the tables in `fixed` (by table: one row of its width) are
     // the row's constants instead of reads (the interior box of a statement,
@@ -428,6 +689,7 @@ private:
         Key key;
         Kind kind = Kind::Value;
         std::vector<int> children;  // Select: condition, then, else
+        std::array<bool, 2> flat{false, false}; // Select: the branch is computed whatever the condition
         std::vector<bool> edge_guard; // the edge to each child enters a value that is zero beyond a wall
         std::string guard;          // Read of an inlined value or Guard: the condition (empty: none)
         const BufferUse* buffer = nullptr; // Load: of a buffered value (zero beyond a wall already)
@@ -436,8 +698,18 @@ private:
         Path path;                  // where it is computed
         Conditions where;           // where its value is used (only in programs that call functions)
         std::string name;
+        int call = -1;              // computed by this call of a formula (calls_)
         bool known = false;         // a Literal whose value is `number`
         Scalar number = 0;
+    };
+
+    // A call of a formula: its arguments (items, or the text of a condition) and the items it computes.
+    struct CallOf {
+        int formula = 0;
+        Path path;
+        std::vector<std::pair<int, std::string>> inputs;
+        std::vector<int> results; // -1: not used here
+        bool written = false;
     };
 
     // Whether two items are the same value: the operation (or what is read), and the items it works on.
@@ -556,6 +828,136 @@ private:
 
     static Offset shift_of(const Key& k) { return Offset{std::get<1>(k), std::get<2>(k), std::get<3>(k)}; }
 
+    // How many operations the value of an item takes, those it shares counted each time (at most 100: also what a
+    // condition should not compute before it has to, a call of a function).
+    int length(int id)
+    {
+        if (static_cast<std::size_t>(id) < length_.size() && length_[static_cast<std::size_t>(id)] >= 0)
+            return length_[static_cast<std::size_t>(id)];
+        const Item& it = nodes_[static_cast<std::size_t>(id)];
+        const Op op = p_.node(std::get<0>(it.key)).op;
+        int n = it.kind == Kind::Literal || it.kind == Kind::Load ? 0 : op == Op::Call || op == Op::Pack ? 100 : 1;
+        for (std::size_t c = 0; c < it.children.size() && n < 100; ++c) n += length(it.children[c]);
+        if (length_.size() < nodes_.size()) length_.resize(nodes_.size(), -1);
+        return length_[static_cast<std::size_t>(id)] = std::min(n, 100);
+    }
+
+    // Whether block a is block b or one around it.
+    static bool above(const Path& a, const Path& b)
+    {
+        return a.size() <= b.size() && std::equal(a.begin(), a.end(), b.begin());
+    }
+
+    // The item of c >= 0 ? a : b in block `path`. Where one side is a number and the other a select with the same
+    // number on one side, the two become one with a condition for both (join_selects()).
+    int select(const Key& k, int c, int a, int b, const Path& path)
+    {
+        constexpr int short_condition = 12; // evaluated even where the outer condition decides
+        for (;;) {
+            if (a == b) return a;
+            if (const Item& on = nodes_[static_cast<std::size_t>(c)]; on.known) return on.number >= Scalar(0) ? a : b;
+            const bool left = nodes_[static_cast<std::size_t>(b)].known;
+            const int same = left ? b : a, inner = left ? a : b;
+            const Item& in = nodes_[static_cast<std::size_t>(inner)];
+            if (!nodes_[static_cast<std::size_t>(same)].known || in.kind != Kind::Select) break;
+            const int d = in.children[0], x = in.children[1], y = in.children[2];
+            if (x != same && y != same) break;
+            if (!above(nodes_[static_cast<std::size_t>(d)].path, path) && length(d) > short_condition) break;
+            const bool on = y == same; // the inner value is not the number where d >= 0
+            // Where the condition for both can be known: where both are.
+            const Path at = std::max(nodes_[static_cast<std::size_t>(c)].path, nodes_[static_cast<std::size_t>(d)].path,
+                                     [](const Path& p, const Path& q) { return p.size() < q.size(); });
+            const auto number = [&](Scalar v) { return add_number(k, v); };
+            if (left)
+                c = on ? select(k, c, d, number(-1), at) : select(k, d, number(-1), c, at); // c and d, or c and not d
+            else if (on)
+                c = select(k, c, number(-1), d, at); // not c, and d
+            else
+                c = select(k, c, number(1), d, at); // c or d
+            const int rest = on ? x : y;
+            a = left || on ? rest : same;
+            b = left || on ? same : rest;
+        }
+        Item it;
+        it.key = k;
+        it.kind = Kind::Select;
+        it.children = {c, a, b};
+        it.edge_guard = {false, false, false};
+        it.path = path;
+        const Identity same{static_cast<int>(Op::Select), 0, c, a, b, Scalar(0)};
+        return add(std::move(it), &same);
+    }
+
+    // Writes the items again with each chain of selects that end in the same number as one select. Such chains tell the
+    // classes of a wall apart, or skip the products with a zero weight, for every partial derivative of a stencil: they
+    // were most of the code beside walls. A condition moves in front of another only if it is computed there anyway, or
+    // is short.
+    void join_selects(std::vector<int>& roots)
+    {
+        if (first_new_ > 0) return;
+        std::vector<Item> old = std::move(nodes_);
+        nodes_.clear();
+        same_.clear();
+        length_.clear();
+        std::vector<int> now(old.size(), -1);
+        for (std::size_t id = 0; id < old.size(); ++id) {
+            Item& it = old[id];
+            if (!it.have_path && it.kind != Kind::Literal) continue;
+            for (int& c : it.children) c = now[static_cast<std::size_t>(c)];
+            if (it.kind == Kind::Select) {
+                now[id] = select(it.key, it.children[0], it.children[1], it.children[2], it.path);
+                continue;
+            }
+            if (it.known) {
+                now[id] = add_number(it.key, it.number);
+                continue;
+            }
+            now[id] = add(std::move(it));
+        }
+        for (Item& it : nodes_) {
+            it.have_path = it.guarded = false;
+            it.path.clear();
+            it.where.clear();
+        }
+        for (int& r : roots) r = now[static_cast<std::size_t>(r)];
+        for (auto& [key, id] : index_) id = now[static_cast<std::size_t>(id)];
+        std::erase_if(index_, [](const auto& known) { return known.second < 0; });
+    }
+
+    // Branches with a few additions and products in them are computed whatever the condition, which takes less code and
+    // time than a branch around them.
+    void flatten_selects(const std::vector<int>& roots)
+    {
+        constexpr int most = 4;
+        std::map<Path, int> work; // of each branch
+        for (int id = first_new_; id < static_cast<int>(nodes_.size()); ++id) {
+            const Item& it = nodes_[static_cast<std::size_t>(id)];
+            if (!it.have_path || it.path.empty() || it.kind == Kind::Literal || it.kind == Kind::Alias) continue;
+            const Op op = p_.node(std::get<0>(it.key)).op;
+            const bool simple = it.kind == Kind::Select || op == Op::Add || op == Op::Subtract || op == Op::Multiply ||
+                                op == Op::Negate || op == Op::Guard;
+            work[it.path] += simple ? 1 : most + 1;
+        }
+        bool any = false;
+        // (Inner branches come after the outer ones that hold them.)
+        for (auto it = work.rbegin(); it != work.rend(); ++it) {
+            if (it->second <= most) {
+                nodes_[static_cast<std::size_t>(it->first.back().first)].flat[static_cast<std::size_t>(it->first.back().second)] = any = true;
+            }
+            if (it->first.size() > 1)
+                if (const auto outer = work.find(Path(it->first.begin(), it->first.end() - 1)); outer != work.end())
+                    outer->second += it->second;
+        }
+        if (!any) return;
+        for (std::size_t id = static_cast<std::size_t>(first_new_); id < nodes_.size(); ++id) {
+            Item& it = nodes_[id];
+            it.have_path = it.guarded = false;
+            it.path.clear();
+            it.where.clear();
+        }
+        analyse(roots);
+    }
+
     // Builds the item of k and of everything it reads (post-order: children first).
     int discover(const Key& k)
     {
@@ -643,12 +1045,14 @@ private:
         case Op::StopGradient: return found(at(n.a, shift));
         case Op::Select: {
             // (The branch not taken is not even visited: its loads and conditions do not count.)
-            const int c = child(static_cast<Ref>(n.index), shift, false);
+            const int c = at(static_cast<Ref>(n.index), shift);
             if (nodes_[static_cast<std::size_t>(c)].known)
                 return found(at(PetscRealPart(nodes_[static_cast<std::size_t>(c)].number) >= 0 ? n.a : n.b, shift));
-            it.kind = Kind::Select;
-            const int first = child(n.a, shift, false), second = child(n.b, shift, false);
+            const int first = at(n.a, shift), second = at(n.b, shift);
             if (first == second) return found(first);
+            it.kind = Kind::Select;
+            it.children = {c, first, second};
+            it.edge_guard = {false, false, false};
             what = 0;
             break;
         }
@@ -690,7 +1094,8 @@ private:
         // Each of these is a line of the body: a body that will be too long is given up before its items, ten times
         // as large as their lines, are all there.
         constexpr std::size_t shortest_line = 32;
-        if (it.kind != Kind::Alias && n.op != Op::Entry && l_.most > 0 && ++lines_ > l_.most / shortest_line)
+        // (Formulas make the code up to ten times shorter.)
+        if (it.kind != Kind::Alias && n.op != Op::Entry && l_.most > 0 && ++lines_ > 10 * (l_.most / shortest_line))
             throw TooLong{};
         return found(add(std::move(it), shared ? &same : nullptr));
     }
@@ -713,7 +1118,7 @@ private:
             if (!it.have_path) continue;
             for (std::size_t c = 0; c < it.children.size(); ++c) {
                 Path cand = it.path;
-                if (it.kind == Kind::Select && c > 0) cand.emplace_back(id, static_cast<int>(c) - 1);
+                if (it.kind == Kind::Select && c > 0 && !it.flat[c - 1]) cand.emplace_back(id, static_cast<int>(c) - 1);
                 Item& ch = nodes_[static_cast<std::size_t>(it.children[c])];
                 ch.guarded = ch.guarded || it.guarded || it.edge_guard[c];
                 if (calls)
@@ -734,6 +1139,161 @@ private:
         }
     }
 
+    // The item whose value item id has: what an alias stands for.
+    [[nodiscard]] int resolved(int id) const
+    {
+        while (nodes_[static_cast<std::size_t>(id)].kind == Kind::Alias) id = nodes_[static_cast<std::size_t>(id)].children[0];
+        return id;
+    }
+
+    // Formulas::collect() with the new items as a graph; or the calls that take their place.
+    void share(const std::vector<int>& roots)
+    {
+        Formulas& F = *l_.formulas;
+        number_ = F.next();
+        const auto n = static_cast<int>(nodes_.size());
+        if (!F.collecting() && F.calls(number_).empty()) return;
+        FormulaGraph g;
+        std::vector<int> value_of(static_cast<std::size_t>(n), -1); // of each item, its value in the graph
+        std::vector<int> item_of;                                   // of each value, its item (-1: a condition)
+        std::map<int, std::string> conditions;                      // by value
+        std::map<std::string, int> value_of_condition;
+        std::map<Path, int> blocks{{Path{}, 0}};
+        const std::function<int(const Path&)> block = [&](const Path& p) {
+            if (const auto at = blocks.find(p); at != blocks.end()) return at->second;
+            const int parent = block(Path(p.begin(), p.end() - 1));
+            g.around.push_back(parent);
+            return blocks[p] = static_cast<int>(g.around.size()) - 1;
+        };
+        using V = FormulaGraph::Kind;
+        const auto add = [&](V kind, int op, const std::vector<int>& from, int path, int item) {
+            item_of.push_back(item);
+            return g.add(kind, op, from, path);
+        };
+        int operations = 0;
+        const std::function<int(int)> value = [&](int id) {
+            int& v = value_of[static_cast<std::size_t>(id)];
+            if (v >= 0) return v;
+            // An item that is no operation of this graph: a number, or the value of an earlier call of values().
+            const Item& it = nodes_[static_cast<std::size_t>(id)];
+            return v = it.known ? add(V::Literal, F.number(Op::Constant, 0, it.number), {}, 0, id) : add(V::Input, 0, {}, 0, id);
+        };
+        for (int id = first_new_; id < n; ++id) {
+            const Item& it = nodes_[static_cast<std::size_t>(id)];
+            if (!it.have_path || !it.name.empty() || it.kind == Kind::Alias) continue;
+            const Node& node = p_.node(std::get<0>(it.key));
+            const int path = block(it.path);
+            std::vector<int> from;
+            V kind = V::Operation;
+            int op = 0;
+            if (it.kind == Kind::Load || node.op == Op::Table) {
+                kind = V::Input;
+            } else {
+                for (int c : it.children) from.push_back(value(resolved(c)));
+                if (node.op == Op::Call || node.op == Op::Entry || node.op == Op::Pack || node.op == Op::Dot) {
+                    kind = V::Other;
+                } else if (it.kind != Kind::Select && (node.op == Op::Guard || node.op == Op::Read)) {
+                    const auto [at, fresh] = value_of_condition.try_emplace(it.guard, -1);
+                    if (fresh) {
+                        at->second = add(V::Input, 0, {}, 0, -1);
+                        conditions.emplace(at->second, it.guard);
+                    }
+                    from.push_back(at->second);
+                    op = F.number(Op::Guard, 0, 0);
+                } else {
+                    const bool indexed = node.op == Op::Function || node.op == Op::Binary;
+                    op = F.number(node.op, indexed ? node.index : 0, node.op == Op::Power ? node.value : Scalar(0));
+                }
+                ++operations;
+            }
+            value_of[static_cast<std::size_t>(id)] = add(kind, op, from, path, id);
+        }
+        for (int r : roots) g.used[static_cast<std::size_t>(value(resolved(r)))] = 1;
+        if (F.collecting()) {
+            // (A C++ function is called only where its value is used, which moving code around does not respect.)
+            const bool none = operations < Formulas::shortest || !p_.functions().empty();
+            F.collect(none ? FormulaGraph{} : std::move(g), operations);
+            return;
+        }
+        std::vector<const Path*> path_of(blocks.size());
+        for (const auto& [p, b] : blocks) path_of[static_cast<std::size_t>(b)] = &p;
+        calls_.clear();
+        for (const FormulaCall& c : F.calls(number_)) {
+            CallOf C;
+            C.formula = c.formula;
+            C.path = *path_of[static_cast<std::size_t>(c.path)];
+            for (int v : c.values) nodes_[static_cast<std::size_t>(item_of[static_cast<std::size_t>(v)])].call = static_cast<int>(calls_.size());
+            for (int v : c.results) C.results.push_back(v < 0 ? -1 : item_of[static_cast<std::size_t>(v)]);
+            for (int v : c.inputs) {
+                const int id = item_of[static_cast<std::size_t>(v)];
+                C.inputs.emplace_back(id, id < 0 ? conditions.at(v) : std::string());
+            }
+            calls_.push_back(std::move(C));
+        }
+        for (std::size_t c = 0; c < calls_.size(); ++c)
+            for (std::size_t q = 0; q < calls_[c].inputs.size(); ++q)
+                if (const int id = calls_[c].inputs[q].first; id >= 0) before(id, Path(calls_[c].path));
+    }
+
+    // Moves what item id needs out of the blocks that do not hold `path`: a call there reads its value, which before
+    // only a branch did. (Its loads are clamped: the condition of the branch may have kept them in the ghosted box.)
+    void before(int id, const Path& path)
+    {
+        const auto common = [](const Path& a, const Path& b) {
+            std::size_t m = 0;
+            while (m < a.size() && m < b.size() && a[m] == b[m]) ++m;
+            return m;
+        };
+        std::vector<std::pair<int, Path>> todo{{id, path}};
+        // What item n, now computed in the block at, reads is computed there or around it.
+        const auto operands = [&](int n) {
+            const Item& it = nodes_[static_cast<std::size_t>(n)];
+            for (std::size_t c = 0; c < it.children.size(); ++c) {
+                Path at = it.path;
+                if (it.kind == Kind::Select && c > 0 && !it.flat[c - 1]) at.emplace_back(n, static_cast<int>(c) - 1);
+                todo.emplace_back(it.children[c], std::move(at));
+            }
+        };
+        while (!todo.empty()) {
+            const auto [n, at] = std::move(todo.back());
+            todo.pop_back();
+            Item& it = nodes_[static_cast<std::size_t>(n)];
+            if (it.call >= 0) {
+                CallOf& c = calls_[static_cast<std::size_t>(it.call)];
+                const std::size_t m = common(c.path, at);
+                if (m == c.path.size()) continue;
+                c.path.resize(m);
+                it.path = c.path;
+                for (const auto& input : c.inputs)
+                    if (input.first >= 0) todo.emplace_back(input.first, c.path);
+                continue;
+            }
+            const std::size_t m = common(it.path, at);
+            if (!it.name.empty() || m == it.path.size()) continue;
+            const Path old = it.path;
+            it.path.resize(m);
+            it.guarded = true;
+            operands(n);
+            if (it.kind != Kind::Select || (it.flat[0] && it.flat[1])) continue;
+            // The blocks of its branches move with it.
+            const auto move = [&](Path& p) {
+                if (p.size() <= old.size() || p[old.size()].first != n) return false;
+                p.erase(p.begin() + static_cast<std::ptrdiff_t>(m), p.begin() + static_cast<std::ptrdiff_t>(old.size()));
+                return true;
+            };
+            for (int q = first_new_; q < n; ++q) {
+                Item& inner = nodes_[static_cast<std::size_t>(q)];
+                if (!move(inner.path)) continue;
+                inner.guarded = true;
+                if (inner.call < 0) operands(q);
+            }
+            for (CallOf& c : calls_)
+                if (move(c.path))
+                    for (const auto& input : c.inputs)
+                        if (input.first >= 0) todo.emplace_back(input.first, c.path);
+        }
+    }
+
     // Emits the items computed in the block `path` (children first), then
     // recurses into the branches of its selects.
     void emit_block(const Path& path, const std::string& indent)
@@ -742,137 +1302,186 @@ private:
         if (found == by_path_.end()) return;
         const std::vector<int> ids = found->second;
         for (int id : ids) {
-            Item& it = nodes_[static_cast<std::size_t>(id)];
-            if (!it.name.empty()) continue;
             check_length(code_, l_);
-            const Node& n = p_.node(std::get<0>(it.key));
-            auto name_of = [&](int c) { return nodes_[static_cast<std::size_t>(it.children[static_cast<std::size_t>(c)])].name; };
-            if (it.kind == Kind::Alias) {
-                it.name = name_of(0);
-                continue;
-            }
-            const std::string v = "v" + std::to_string(count_++);
-            if (it.kind == Kind::Select) {
-                Path first = path, second = path;
-                first.emplace_back(id, 0);
-                second.emplace_back(id, 1);
-                if (!by_path_.count(first) && !by_path_.count(second)) { // nothing to compute in the branches
-                    code_ << indent << "const Scalar " << v << " = " << name_of(0) << " >= Scalar(0) ? " << name_of(1)
-                          << " : " << name_of(2) << ";\n";
-                    it.name = v;
-                    continue;
-                }
-                code_ << indent << "Scalar " << v << ";\n";
-                code_ << indent << "if (" << name_of(0) << " >= Scalar(0)) {\n";
-                for (int side = 0; side < 2; ++side) {
-                    emit_block(side == 0 ? first : second, indent.size() < 32 ? indent + "    " : indent);
-                    code_ << indent << "    " << v << " = " << name_of(side + 1) << ";\n";
-                    code_ << indent << (side == 0 ? "} else {\n" : "}\n");
-                }
-                it.name = v;
-                continue;
-            }
-            if (n.op == Op::Call) {
-                // The values of the call into a local array, which the Entry nodes read.
-                const CallSpec& c = p_.calls()[static_cast<std::size_t>(n.index)];
-                const PointFunction& f = *p_.functions()[static_cast<std::size_t>(c.function)];
-                const std::string h = "call" + std::to_string(c.function);
-                // Not beyond a wall, where the arguments are no values of the
-                // fields and nothing uses the result.
-                std::string where;
-                for (const auto& all : it.where) {
-                    std::string w;
-                    for (const auto& g : all) w += (w.empty() ? "" : " && ") + g;
-                    if (w.empty()) {
-                        where.clear();
-                        break;
-                    }
-                    where += (where.empty() ? "(" : " || (") + w + ")";
-                }
-                code_ << indent << "Scalar " << v << "[" << call_shape(f, c.mode).values << "]"
-                      << (where.empty() ? "" : " = {}") << ";\n";
-                code_ << indent << (where.empty() ? "" : "if (" + where + ") ") << h << ".f(" << h << ".context, " << static_cast<int>(c.mode) << ", " << name_of(0)
-                      << ", " << v << ");\n";
-                it.name = v;
-                continue;
-            }
-            if (n.op == Op::Entry) {
-                it.name = name_of(0) + "[" + std::to_string(n.index) + "]";
-                continue;
-            }
-            if (n.op == Op::Pack) {
-                // A local array of the values, which the Dot nodes loop over.
-                code_ << indent << "const Scalar " << v << "[" << it.children.size() << "] = {";
-                for (std::size_t q = 0; q < it.children.size(); ++q)
-                    code_ << (q ? ", " : "") << name_of(static_cast<int>(q));
-                code_ << "};\n";
-                it.name = v;
-                continue;
-            }
-            std::string e;
-            switch (n.op) {
-            case Op::Dot: {
-                const DotRow& d = p_.dots()[static_cast<std::size_t>(n.index)];
-                const int w = p_.tables()[static_cast<std::size_t>(d.table)].width;
-                e = "declib_dot(T" + std::to_string(d.table) + ".v + " + std::to_string(d.row * w) + ", " + name_of(0) +
-                    ", " + std::to_string(w) + ")";
-                break;
-            }
-            case Op::Read:
-                if (it.kind == Kind::Load) {
-                    const Access& a = p_.accesses()[static_cast<std::size_t>(n.index)];
-                    Offset t;
-                    const Offset shift = shift_of(it.key);
-                    for (std::size_t ax = 0; ax < 3; ++ax) t[ax] = shift[ax] + a.offset[ax];
-                    e = it.buffer ? buffer_entry(*it.buffer, p_.dimension(), t) : load(a, t, it.guarded || anywhere_);
-                } else {
-                    e = "(" + it.guard + ") ? " + name_of(0) + " : Scalar(0)";
-                }
-                break;
-            case Op::Guard: e = "(" + it.guard + ") ? " + name_of(0) + " : Scalar(0)"; break;
-            case Op::Negate: e = "-" + name_of(0); break;
-            case Op::Add: e = name_of(0) + " + " + name_of(1); break;
-            case Op::Subtract: e = name_of(0) + " - " + name_of(1); break;
-            case Op::Multiply: e = name_of(0) + " * " + name_of(1); break;
-            case Op::Divide: e = name_of(0) + " / " + name_of(1); break;
-            case Op::Function: e = function_code(n.index, name_of(0)); break;
-            case Op::Power: {
-                // Small whole exponents as products (libm's pow costs as much as
-                // an exp; a few products differ from it by round-off only).
-                const std::string x = name_of(0);
-                const Scalar q = n.value;
-                if (q == std::floor(q) && std::abs(q) >= 2 && std::abs(q) <= 4) {
-                    std::string m = x;
-                    for (int r = 1; r < static_cast<int>(std::abs(q)); ++r) m += " * " + x;
-                    e = q > 0 ? m : "Scalar(1) / (" + m + ")";
-                } else {
-                    e = math("pow") + x + ", " + literal(q) + ")";
-                }
-                break;
-            }
-            case Op::Binary: e = binary_code(n.index, name_of(0), name_of(1)); break;
-            case Op::Table: {
-                static const char* idx[3] = {"i", "j", "k"};
-                const TableAccess& a = p_.table_accesses()[static_cast<std::size_t>(n.index)];
-                const auto ax = static_cast<std::size_t>(p_.tables()[static_cast<std::size_t>(a.table)].axis);
-                const int off = a.shift + shift_of(it.key)[ax];
-                const Table& tb = p_.tables()[static_cast<std::size_t>(a.table)];
-                const std::string T = "T" + std::to_string(a.table);
-                const std::string at = idx[ax] + (off > 0   ? " + " + std::to_string(off)
-                                                  : off < 0 ? " - " + std::to_string(-off)
-                                                            : std::string());
-                if (fixed_ && fixed_->count(a.table) && !tb.periodic) // in the interior run: an index of the table
-                    e = T + ".v[(" + at + ") * " + std::to_string(tb.width) + " + " + std::to_string(a.slot) + "]";
-                else
-                    e = std::string("declib_table<") + (tb.periodic ? "true" : "false") + ">(" + T + ", " + at + ", " +
-                        std::to_string(a.slot) + ")";
-                break;
-            }
-            default: throw Error("ir::emit: unexpected operation");
-            }
-            code_ << indent << "const Scalar " << v << " = " << e << ";\n";
-            it.name = v;
+            emit_item(id, indent);
         }
+    }
+
+    // The name of the value of item id, which is computed now if it is not yet: before the others of its block, when
+    // a call needs it.
+    const std::string& named(int id, const std::string& indent)
+    {
+        if (nodes_[static_cast<std::size_t>(id)].name.empty()) emit_item(id, indent);
+        return nodes_[static_cast<std::size_t>(id)].name;
+    }
+
+    // Emits what item id stands for if it belongs to the block of at most `depth` selects.
+    void emit_outside(int id, std::size_t depth, const std::string& indent)
+    {
+        id = resolved(id);
+        const Item& it = nodes_[static_cast<std::size_t>(id)];
+        const std::size_t at = it.call >= 0 ? calls_[static_cast<std::size_t>(it.call)].path.size() : it.path.size();
+        if (it.name.empty() && at <= depth) emit_item(id, indent);
+    }
+
+    // Emits what the block `path` and those in it read from the blocks of at most `depth` selects.
+    void emit_around(const Path& path, std::size_t depth, const std::string& indent)
+    {
+        const auto found = by_path_.find(path);
+        if (found == by_path_.end()) return;
+        const auto read = [&](int c) { emit_outside(c, depth, indent); };
+        for (int id : found->second) {
+            const Item& it = nodes_[static_cast<std::size_t>(id)];
+            if (it.call >= 0) {
+                for (const auto& input : calls_[static_cast<std::size_t>(it.call)].inputs)
+                    if (input.first >= 0) read(input.first);
+                continue;
+            }
+            for (int c : it.children) read(c);
+            if (it.kind != Kind::Select) continue;
+            Path first = path, second = path;
+            first.emplace_back(id, 0);
+            second.emplace_back(id, 1);
+            emit_around(first, depth, indent);
+            emit_around(second, depth, indent);
+        }
+    }
+
+    void emit_call(const CallOf& c, const std::string& indent)
+    {
+        std::string arguments;
+        for (const auto& [id, condition] : c.inputs)
+            arguments += (arguments.empty() ? "" : ", ") + (id < 0 ? "Scalar(" + condition + ")" : named(id, indent));
+        const std::string v = "v" + std::to_string(count_++);
+        if (c.results.size() == 1) {
+            code_ << indent << "const Scalar " << v << " = " << Formulas::name(c.formula) << "(" << arguments << ");\n";
+            nodes_[static_cast<std::size_t>(c.results.front())].name = v;
+            return;
+        }
+        code_ << indent << "Scalar " << v << "[" << c.results.size() << "];\n";
+        code_ << indent << Formulas::name(c.formula) << "(" << arguments << (arguments.empty() ? "" : ", ") << v << ");\n";
+        for (std::size_t q = 0; q < c.results.size(); ++q)
+            if (c.results[q] >= 0) nodes_[static_cast<std::size_t>(c.results[q])].name = v + "[" + std::to_string(q) + "]";
+    }
+
+    void emit_item(int id, const std::string& indent)
+    {
+        Item& it = nodes_[static_cast<std::size_t>(id)];
+        if (!it.name.empty()) return;
+        if (it.call >= 0) {
+            CallOf& c = calls_[static_cast<std::size_t>(it.call)];
+            if (!c.written) {
+                c.written = true;
+                emit_call(c, indent);
+            }
+            return; // (a value that only the formula itself uses gets no name)
+        }
+        const Node& n = p_.node(std::get<0>(it.key));
+        const auto name_of = [&](std::size_t c) { return named(it.children[c], indent); };
+        if (it.kind == Kind::Alias) {
+            it.name = name_of(0);
+            return;
+        }
+        if (it.kind == Kind::Select) {
+            const std::string condition = name_of(0);
+            const std::string v = "v" + std::to_string(count_++);
+            Path first = it.path, second = it.path;
+            first.emplace_back(id, 0);
+            second.emplace_back(id, 1);
+            if (!by_path_.count(first) && !by_path_.count(second)) { // nothing to compute in the branches
+                const std::string e = operation_code(Op::Select, 0, 0, {condition, name_of(1), name_of(2)});
+                code_ << indent << "const Scalar " << v << " = " << e << ";\n";
+                it.name = v;
+                return;
+            }
+            if (!calls_.empty()) {
+                // A call may need this value before others of its block, which the branches read.
+                emit_around(first, it.path.size(), indent);
+                emit_around(second, it.path.size(), indent);
+                emit_outside(it.children[1], it.path.size(), indent);
+                emit_outside(it.children[2], it.path.size(), indent);
+            }
+            code_ << indent << "Scalar " << v << ";\n";
+            code_ << indent << "if (" << condition << " >= Scalar(0)) {\n";
+            for (std::size_t side = 0; side < 2; ++side) {
+                emit_block(side == 0 ? first : second, indent.size() < 32 ? indent + "    " : indent);
+                const std::string branch = name_of(side + 1);
+                code_ << indent << "    " << v << " = " << branch << ";\n";
+                code_ << indent << (side == 0 ? "} else {\n" : "}\n");
+            }
+            it.name = v;
+            return;
+        }
+        std::vector<std::string> from;
+        for (std::size_t c = 0; c < it.children.size(); ++c) from.push_back(name_of(c));
+        if (n.op == Op::Entry) {
+            ++count_;
+            it.name = from[0] + "[" + std::to_string(n.index) + "]";
+            return;
+        }
+        const std::string v = "v" + std::to_string(count_++);
+        it.name = v;
+        if (n.op == Op::Call) {
+            // The values of the call into a local array, which the Entry nodes read.
+            const CallSpec& c = p_.calls()[static_cast<std::size_t>(n.index)];
+            const PointFunction& f = *p_.functions()[static_cast<std::size_t>(c.function)];
+            const std::string h = "call" + std::to_string(c.function);
+            // Not beyond a wall, where the arguments are no values of the
+            // fields and nothing uses the result.
+            std::string where;
+            for (const auto& all : it.where) {
+                std::string w;
+                for (const auto& g : all) w += (w.empty() ? "" : " && ") + g;
+                if (w.empty()) {
+                    where.clear();
+                    break;
+                }
+                where += (where.empty() ? "(" : " || (") + w + ")";
+            }
+            code_ << indent << "Scalar " << v << "[" << call_shape(f, c.mode).values << "]"
+                  << (where.empty() ? "" : " = {}") << ";\n";
+            code_ << indent << (where.empty() ? "" : "if (" + where + ") ") << h << ".f(" << h << ".context, "
+                  << static_cast<int>(c.mode) << ", " << from[0] << ", " << v << ");\n";
+            return;
+        }
+        if (n.op == Op::Pack) {
+            // A local array of the values, which the Dot nodes loop over.
+            code_ << indent << "const Scalar " << v << "[" << from.size() << "] = {";
+            for (std::size_t q = 0; q < from.size(); ++q) code_ << (q ? ", " : "") << from[q];
+            code_ << "};\n";
+            return;
+        }
+        std::string e;
+        if (it.kind == Kind::Load) {
+            const Access& a = p_.accesses()[static_cast<std::size_t>(n.index)];
+            Offset t;
+            const Offset shift = shift_of(it.key);
+            for (std::size_t ax = 0; ax < 3; ++ax) t[ax] = shift[ax] + a.offset[ax];
+            e = it.buffer ? buffer_entry(*it.buffer, p_.dimension(), t) : load(a, t, it.guarded || anywhere_);
+        } else if (n.op == Op::Read || n.op == Op::Guard) {
+            e = operation_code(Op::Guard, 0, 0, {from[0], "(" + it.guard + ")", ""});
+        } else if (n.op == Op::Dot) {
+            const DotRow& d = p_.dots()[static_cast<std::size_t>(n.index)];
+            const int w = p_.tables()[static_cast<std::size_t>(d.table)].width;
+            e = "declib_dot(T" + std::to_string(d.table) + ".v + " + std::to_string(d.row * w) + ", " + from[0] + ", " +
+                std::to_string(w) + ")";
+        } else if (n.op == Op::Table) {
+            static const char* idx[3] = {"i", "j", "k"};
+            const TableAccess& a = p_.table_accesses()[static_cast<std::size_t>(n.index)];
+            const auto ax = static_cast<std::size_t>(p_.tables()[static_cast<std::size_t>(a.table)].axis);
+            const Table& tb = p_.tables()[static_cast<std::size_t>(a.table)];
+            const std::string T = "T" + std::to_string(a.table);
+            const std::string at = plus(idx[ax], a.shift + shift_of(it.key)[ax]);
+            if (fixed_ && fixed_->count(a.table) && !tb.periodic) // in the interior run: an index of the table
+                e = T + ".v[(" + at + ") * " + std::to_string(tb.width) + " + " + std::to_string(a.slot) + "]";
+            else
+                e = std::string("declib_table<") + (tb.periodic ? "true" : "false") + ">(" + T + ", " + at + ", " +
+                    std::to_string(a.slot) + ")";
+        } else {
+            from.resize(3);
+            e = operation_code(n.op, n.index, n.value, {from[0], from[1], from[2]});
+        }
+        code_ << indent << "const Scalar " << v << " = " << e << ";\n";
     }
 
     // The distances from the walls (wall_) at which the loads of x, shifted by t, need no clamping.
@@ -1041,6 +1650,7 @@ private:
     bool anywhere_; // the point (i, j, k) itself may be outside the domain: every load clamped, both bounds checked
     const std::map<BufferKey, BufferUse>* buffers_; // inlined values read from buffers (null: none)
     std::vector<Item> nodes_;
+    std::vector<int> length_; // length()
     std::unordered_map<Key, int, KeyHash> index_;
     std::map<Identity, int> same_; // the items by what they compute
     // The numbers of what identities name: loads, entries of tables (table, slot, shift), literals and conditions.
@@ -1048,6 +1658,8 @@ private:
     std::map<std::array<int, 3>, long> entries_;
     std::map<std::string, long> names_;
     std::map<Path, std::vector<int>> by_path_;
+    std::vector<CallOf> calls_;
+    int number_ = -1; // among the bodies of the source (Formulas)
     int first_new_ = 0;
     int count_ = 0;
     std::size_t lines_ = 0; // of the items so far, at least
@@ -1351,6 +1963,7 @@ std::unique_ptr<InteriorBox> interior_box(const Body& general, const std::functi
         box->body.reset();
     }
     if (box->body && box->fixed.empty() && !box->body->wall_distance().any) box->body.reset();
+    if (box->body) general.few_points();
     return box;
 }
 
@@ -1663,6 +2276,33 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
             fill_ahead += "                fill_" + n + "(j, k);\n";
         }
     }
+    const auto uniform_stride = [&](const Field& out) {
+        const auto ol = stag::detail::owned_layout(out.dm);
+        for (int m = 1; m < 8; ++m)
+            if (ol.dofs[m] != ol.dofs[0]) return std::string("ys");
+        return std::to_string(ol.dofs[0]);
+    };
+    // The elements first <= i < last of a row of each statement, to y with stride ys: one copy of the code for the row
+    // and the element on the extra layer, a function whose y the compiler may take to overlap nothing.
+    for (std::size_t c = 0; c < sets.size(); ++c) {
+        if (sets[c].size() > 1) continue;
+        const Code& code = row_codes[c];
+        const std::size_t t = sets[c].front();
+        const auto q = std::find(owned.begin(), owned.end(), t) - owned.begin();
+        const bool apart = code.inner && code.inner->body && code.body->is_long();
+        src << "                const auto row" << q
+            << " = [=](const int j, const int k, const int first, const int last, Scalar* const __restrict y, const int ys) "
+            << (apart ? code.body->attributes() + long_function : "__attribute__((noinline)) {") << "\n";
+        src << "                    (void)j; (void)k; (void)ys;\n";
+        src << "                    const DeclibOut o = o" << q << ";\n                    (void)o;\n";
+        src << "                    DECLIB_INDEPENDENT\n";
+        src << "                    for (int i = first; i < last; ++i) {\n";
+        src << code.body->code();
+        src << "                    y[(i - first) * " << uniform_stride(p.field(statements[t]->field))
+            << "] = " << code.values.front() << ";\n";
+        src << "                    }\n";
+        src << "                };" << (apart ? long_function_end : "") << "\n";
+    }
     if (dim == 3) {
         src << prefill;
         src << "                for (int k = k0; k < k1; ++k) {\n";
@@ -1701,41 +2341,28 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
         }
         // A row of the owned part of the global vector: constant stride,
         // except the element on the extra layer of the first axis.
-        const auto ol = stag::detail::owned_layout(out.dm);
-        bool uniform = true;
-        for (int m = 1; m < 8; ++m) uniform = uniform && ol.dofs[m] == ol.dofs[0];
+        const std::string stride = uniform_stride(out), call = "row" + qs + "(j, k, ";
         src << "                if (j >= " << b << ".lo[1] && j < " << b << ".hi[1] && k >= " << b << ".lo[2] && k < "
             << b << ".hi[2] && " << b << ".hi[0] > " << b << ".lo[0]) { // " << qs << "\n";
         src << "                const int l0 = " << b << ".lo[0], li = " << b << ".hi[0] - l0;\n";
         src << "                const int nreg = l0 + li > " << o << ".lo[0] + " << o << ".n[0] ? li - 1 : li;\n";
         src << "                const unsigned m = declib_extra(" << o << ", l0, j, k);\n";
-        if (uniform)
-            src << "                constexpr int ys = " << ol.dofs[0] << ";\n";
-        else
-            src << "                const int ys = " << o << ".dofs[m];\n";
+        src << "                const int ys = " << (stride == "ys" ? o + ".dofs[m]" : stride) << ";\n";
         src << "                Scalar* const yr = " << o << ".y + declib_element(" << o << ", l0, j, k) + OS" << qs
             << "[m];\n";
         if (inner && inner->body) {
             write_interior_row(src, "                ", *inner, uniform_rows, "l0", "l0 + nreg");
             src << "                DECLIB_INDEPENDENT\n                for (int i = a0; i < a1; ++i) { // interior box\n";
             src << inner->body->code();
-            src << "                    yr[(i - l0) * ys] = " << inner->values.front() << ";\n";
+            src << "                    yr[(i - l0) * " << stride << "] = " << inner->values.front() << ";\n";
             src << "                }\n";
+            src << "                if (a0 > l0) " << call << "l0, a0, yr, ys);\n";
+            src << "                if (a1 < l0 + nreg) " << call << "a1, l0 + nreg, yr + (a1 - l0) * ys, ys);\n";
+        } else {
+            src << "                " << call << "l0, l0 + nreg, yr, ys);\n";
         }
-        if (inner && inner->body)
-            write_loop_beside(src, "                ", "l0", "l0 + nreg");
-        else
-            src << "                DECLIB_INDEPENDENT\n                for (int i = l0; i < l0 + nreg; ++i) {\n";
-        src << row.code();
-        src << "                    yr[(i - l0) * ys] = " << v.front() << ";\n";
-        src << "                }\n";
-        if (inner && inner->body) src << "                }\n";
-        src << "                if (nreg < li) {\n";
-        src << "                    const int i = l0 + nreg;\n";
-        src << row.code();
-        src << "                    " << o << ".y[declib_element(" << o << ", i, j, k) + OS" << qs << "[m | 1u]] = "
-            << v.front() << ";\n";
-        src << "                }\n";
+        src << "                if (nreg < li) " << call << "l0 + nreg, l0 + li, " << o << ".y + declib_element(" << o
+            << ", l0 + nreg, j, k) + OS" << qs << "[m | 1u], ys);\n";
         src << "                }\n";
     }
     src << "                }\n";
@@ -1853,7 +2480,7 @@ void write_partials_kernel(std::ostringstream& src, const Program& p, const Layo
                 src << "                }\n";
             }
             apart = split_off && cell->is_long();
-            if (apart) src << "                [=]() DECLIB_LONG {" << long_function << "\n";
+            if (apart) src << "                [=]() " << cell->attributes() << long_function << "\n";
             if (split_off)
                 write_loop_beside(src, "                ", "b.lo[0]", "b.hi[0]");
             else
@@ -2012,6 +2639,7 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
             src << "                const int k = lo2 + static_cast<int>(q / (static_cast<long>(ni) * nj));\n";
             Body cell(p, l, inlined, st.stratum, "                ", true);
             const std::string v = cell.value(roots[t], Offset{0, 0, 0});
+            cell.few_points();
             src << cell.code();
             src << "                o.ext[(((k - o.g0[2]) * o.gn[1] + (j - o.g0[1])) * o.gn[0] + (i - o.g0[0])) * "
                 << l.epe[uf] << " + " << slot << "] = " << v << ";\n";
@@ -2086,6 +2714,7 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
             }
             Body cell(p, l, inlined, st.stratum, "                ", true);
             const std::string v = cell.value(roots[t], Offset{0, 0, 0});
+            cell.few_points();
             src << cell.code();
             src << "                " << target
                 << "[(((k - o.g0[2]) * o.gn[1] + (j - o.g0[1])) * o.gn[0] + (i - o.g0[0])) * " << l.epe[uf] << " + "
@@ -2142,7 +2771,7 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
             const std::string stride = uniform ? std::to_string(ol.dofs[0]) : "ys";
             src << "                const auto row = [=](const int j, const int k, const int first, const int last, "
                    "Scalar* const __restrict y, const int ys) "
-                << (split && row.is_long() ? std::string("DECLIB_LONG {") + long_function : "__attribute__((noinline)) {") << "\n";
+                << (split && row.is_long() ? row.attributes() + long_function : "__attribute__((noinline)) {") << "\n";
             src << "                    (void)j; (void)k; (void)ys;\n";
             src << "                    DECLIB_INDEPENDENT\n";
             src << "                    for (int i = first; i < last; ++i) {\n";
@@ -2192,9 +2821,10 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
 // constants (the sweeps of an iteration, the stages of a repeated
 // expression) compiled once: a function of those, called by each of them.
 // `pieces`: the text of each kernel. The text of the others stays as it is.
-std::string share_kernels(const std::vector<std::string>& pieces)
+// Returns the pieces of the new text, each without the others.
+std::vector<std::string> share_kernels(const std::vector<std::string>& pieces)
 {
-    if (pieces.size() == 1) return pieces.front(); // cutting a text takes ten times its memory
+    if (pieces.size() == 1) return pieces; // cutting a text takes ten times its memory
     // The text cut at the numbers of the fields and at the constants, comments left out.
     struct Cut {
         std::string name;                // of the kernel
@@ -2254,14 +2884,14 @@ std::string share_kernels(const std::vector<std::string>& pieces)
         for (int f : cuts.back().fields) key += ' ' + std::to_string(f);
         same[key].push_back(cuts.size() - 1);
     }
-    std::string r;
+    std::vector<std::string> texts;
     int shared = 0;
     for (std::size_t i = 0; i < pieces.size(); ++i) {
         std::string key = cuts[i].text;
         for (int f : cuts[i].fields) key += ' ' + std::to_string(f);
         const auto& group = same.at(key);
         if (group.size() == 1) {
-            r += pieces[i];
+            texts.push_back(pieces[i]);
             continue;
         }
         if (group.front() != i) continue; // written with the first
@@ -2310,7 +2940,7 @@ std::string share_kernels(const std::vector<std::string>& pieces)
             q = body.find("{\n", q) + 2;
             body.insert(q, locals);
         }
-        r += "\n// the code of";
+        std::string r = "\n// the code of";
         for (std::size_t k : group) r += " " + cuts[k].name;
         r += body;
         for (std::size_t g = 0; g < group.size(); ++g) {
@@ -2326,8 +2956,99 @@ std::string share_kernels(const std::vector<std::string>& pieces)
             for (const auto& x : v) r += x + ", ";
             r += "Scalar(0)};\n    " + fn + "(*static_cast<const DeclibArgs*>(args), F, L);\n}\n";
         }
+        texts.push_back(std::move(r));
     }
+    return texts;
+}
+
+// The files that a long source is cut into, each compiled on its own at the same time as the others: what stands
+// between `#if` and `#endif` is only in the file DECLIB_PART. (In one file, which has no DECLIB_PART, are all of them.)
+struct Files {
+    static constexpr std::size_t shortest = 500'000; // of a file, in characters
+    static constexpr int most = 4;
+    int parts = 1;
+    std::map<std::string, int> part;                        // of each kernel and piece
+    std::map<std::string, std::vector<std::string>> pieces; // of the kernels that are cut: they run one after the other
+
+    static std::string only(int q) { return "\n#if !DECLIB_PART || DECLIB_PART == " + std::to_string(q) + "\n"; }
+};
+
+// A long kernel as several, each some of its loops: the text of a kernel is the names it reads, then one block for
+// each statement. The kernel itself when it is something else.
+std::vector<std::string> cut_kernel(const std::string& text, Files& files)
+{
+    const std::string head = "\nvoid declib_", from = "(const void* args)\n{\n", end = "\n}\n", open = "\n    {", close = "\n    }";
+    const std::size_t at = text.find(head), names = text.find(from, at);
+    if (text.size() < Files::shortest || at == std::string::npos || names == std::string::npos ||
+        text.find(head, at + 1) != std::string::npos || !text.ends_with(end))
+        return {text};
+    const std::string name = text.substr(at + 6, names - at - 6);
+    const std::size_t begin = names + from.size();
+    std::size_t block = text.find(open, begin);
+    if (block == std::string::npos) return {text};
+    const std::string reads = text.substr(begin, block + 1 - begin);
+    std::vector<std::string> bodies(1);
+    while (block + end.size() < text.size()) {
+        // (Nothing else stands at the depth of the blocks.)
+        if (text.compare(block, open.size(), open) != 0) return {text};
+        std::size_t last = text.find(close, block);
+        if (last == std::string::npos) return {text};
+        last = text.find('\n', last + 1);
+        if (bodies.back().size() > Files::shortest / 2) bodies.emplace_back();
+        bodies.back() += text.substr(block + 1, last - block);
+        block = last;
+    }
+    if (bodies.size() == 1) return {text};
+    std::vector<std::string> r;
+    std::string all = "\n#if !DECLIB_PART\nvoid " + name + from;
+    for (const auto& b : bodies) {
+        const std::string piece = name + "_" + std::to_string(r.size()) + "_loops";
+        r.push_back((r.empty() ? text.substr(0, at) : std::string()) + "\nvoid " + piece + from + reads + b + "}\n");
+        files.pieces[name].push_back(piece);
+        all += "    " + piece + "(args);\n";
+    }
+    r.push_back(all + "}\n#endif\n");
     return r;
+}
+
+// Divides kernels (their texts) among files of about the same length.
+std::string cut_kernels(const std::vector<std::string>& kernels, Files& files)
+{
+    std::size_t all = 0, longest = Files::shortest;
+    for (const auto& t : kernels) all += t.size();
+    std::vector<std::string> texts;
+    std::string last; // what calls the pieces
+    for (const auto& t : kernels) {
+        if (!host_kernels || all <= Files::shortest) {
+            texts.push_back(t);
+            continue;
+        }
+        std::vector<std::string> cut = cut_kernel(t, files);
+        if (cut.size() > 1) {
+            last += cut.back();
+            cut.pop_back();
+        }
+        texts.insert(texts.end(), std::make_move_iterator(cut.begin()), std::make_move_iterator(cut.end()));
+    }
+    for (const auto& t : texts) longest = std::max(longest, t.size());
+    if (host_kernels) files.parts = std::clamp(static_cast<int>((all + longest - 1) / longest), 1, Files::most);
+    std::vector<std::size_t> order(texts.size()), length(static_cast<std::size_t>(files.parts), 0);
+    std::vector<std::string> of(length.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    if (files.parts > 1)
+        std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return texts[a].size() > texts[b].size(); });
+    for (std::size_t k : order) {
+        const auto q = static_cast<std::size_t>(std::min_element(length.begin(), length.end()) - length.begin());
+        length[q] += texts[k].size();
+        of[q] += texts[k];
+        const std::string start = "\nvoid declib_";
+        for (std::size_t at = texts[k].find(start); at != std::string::npos; at = texts[k].find(start, at + 1))
+            files.part[texts[k].substr(at + 6, texts[k].find('(', at) - at - 6)] = static_cast<int>(q) + 1;
+    }
+    if (files.parts == 1) return of.front() + last;
+    std::string text;
+    for (std::size_t q = 0; q < of.size(); ++q) text += Files::only(static_cast<int>(q) + 1) + of[q] + "#endif\n";
+    return text + last;
 }
 
 // The fill kernel: the value of every term of every row of the program's
@@ -2391,6 +3112,7 @@ void write_fill_kernel(std::ostringstream& src, const Program& p, const Layouts&
         std::vector<Ref> roots;
         for (const auto& term : r.terms) roots.push_back(term.coef);
         const std::vector<std::string> v = body.values(roots);
+        body.few_points(); // (few beside what inserting them into the matrix takes)
         src << body.code();
         src << "                Scalar* const e = values + base + q * " << K << ";\n";
         for (std::size_t k = 0; k < K; ++k) src << "                e[" << k << "] = " << v[k] << ";\n";
@@ -2501,7 +3223,7 @@ void write_reduce_kernel(std::ostringstream& src, const Program& p, const Layout
                     // The rest of the row in a function of its own.
                     src << "                    if (a0 > lo0 || a1 < lo0 + ni) {\n";
                     src << "                    Scalar rest = " << identity << ";\n                    [=](Scalar& into) "
-                        << (body->is_long() ? std::string("DECLIB_LONG {") + long_function : "__attribute__((noinline)) {") << "\n";
+                        << (body->is_long() ? body->attributes() + long_function : "__attribute__((noinline)) {") << "\n";
                     src << "                    Scalar rs = " << identity << ";\n";
                     src << "                    for (int side = 0; side < 2; ++side) { // below and above the interior box\n";
                     src << "                    const int first = side ? a1 : lo0, last = side ? lo0 + ni : a0;\n";
@@ -2585,7 +3307,9 @@ std::string no_kernel(const Program& p, const Step& s)
 
 namespace {
 
-void emit(Emitted& e, const Program& p, EmitPart part, std::size_t most)
+// Writes the source of e, with the formulas found so far. False if it has to be written again with those that this
+// time found.
+bool emit(Emitted& e, const Program& p, EmitPart part, std::size_t most, Formulas& formulas)
 {
     for (const auto& s : p.steps()) {
         const std::string why = no_kernel(p, s);
@@ -2623,6 +3347,7 @@ void emit(Emitted& e, const Program& p, EmitPart part, std::size_t most)
                "int n)\n{\n    Scalar s = 0;\n    for (int q = 0; q < n; ++q) s += m[q] * x[q];\n    return s;\n}\n";
     Layouts l;
     l.most = most;
+    l.formulas = &formulas;
     l.epe.assign(p.fields().size(), 0);
     l.slots.resize(p.fields().size());
     l.periodic.assign(p.fields().size(), {true, true, true});
@@ -2641,8 +3366,9 @@ void emit(Emitted& e, const Program& p, EmitPart part, std::size_t most)
     std::ostringstream ksrc;
     std::vector<std::string> pieces; // the kernels of steps and groups, for share_kernels()
     auto end_piece = [&] {
+        if (ksrc.tellp() <= 0) return;
         check_length(ksrc, l);
-        pieces.push_back(few_captures(ksrc.str()));
+        pieces.push_back(long_loops(few_captures(ksrc.str())));
         ksrc.str({});
     };
     bool buffers = false, runs = false;
@@ -2667,6 +3393,7 @@ void emit(Emitted& e, const Program& p, EmitPart part, std::size_t most)
                                   "node " + std::to_string(s.node) + " (" + s.name + "): values stored " +
                                       (q ? "after these" : "first"),
                                   passes[q], slot_of, &runs);
+            end_piece();
         }
     };
     // One kernel per step: for evaluations that keep every node's value
@@ -2728,7 +3455,8 @@ void emit(Emitted& e, const Program& p, EmitPart part, std::size_t most)
         end_piece();
     }
     // One reduce kernel per compiled step with reductions over cells.
-    std::ostringstream reduces;
+    std::string reduce_abi;
+    std::vector<std::string> reduces;
     e.reduces.assign(p.steps().size(), false);
     for (std::size_t si = 0; part == EmitPart::Evaluation && si < p.steps().size(); ++si) {
         if (!e.compiled[si]) continue;
@@ -2739,13 +3467,16 @@ void emit(Emitted& e, const Program& p, EmitPart part, std::size_t most)
         if (!e.reduce_abi) {
             // Only in programs with reductions: the text (and the cached
             // kernels) of the others stays as it was.
-            reduces << "\nstruct DeclibReduce {\n    DeclibArgs a;\n    Scalar* result;\n    int which;\n};\n";
-            if (host_kernels) reduces << host_reduce;
+            reduce_abi = "\nstruct DeclibReduce {\n    DeclibArgs a;\n    Scalar* result;\n    int which;\n};\n";
+            if (host_kernels) reduce_abi += host_reduce;
             e.reduce_abi = true;
         }
         e.reduces[si] = true;
         e.kernels.push_back("declib_reduce_" + std::to_string(si));
-        write_reduce_kernel(reduces, p, l, s, e.kernels.back(), &runs);
+        write_reduce_kernel(ksrc, p, l, s, e.kernels.back(), &runs);
+        check_length(ksrc, l);
+        reduces.push_back(long_loops(ksrc.str()));
+        ksrc.str({});
     }
     if (buffers)
         // Per thread of the host backend, one growing array per buffer of a loop nest.
@@ -2777,13 +3508,18 @@ void emit(Emitted& e, const Program& p, EmitPart part, std::size_t most)
                "    }\n"
                "    if (t.periodic && lo == 0 && hi == t.count) {\n        lo = -(1 << 30);\n        hi = 1 << 30;\n    }\n"
                "}\n";
-    src << share_kernels(pieces) << ksrc.str();
-    src << reduces.str();
     if (part == EmitPart::Evaluation && p.fill_field() >= 0) {
-        write_fill_kernel(src, p, l);
+        write_fill_kernel(ksrc, p, l);
         e.kernels.push_back("declib_fill");
         e.fill = true;
     }
+    if (formulas.collecting() && formulas.find()) return false;
+    pieces = share_kernels(pieces);
+    pieces.insert(pieces.end(), std::make_move_iterator(reduces.begin()), std::make_move_iterator(reduces.end()));
+    if (ksrc.tellp() > 0) pieces.push_back(long_loops(ksrc.str()));
+    Files files;
+    src << formulas.code() << reduce_abi << cut_kernels(pieces, files);
+    e.parts = files.parts;
     const std::string body = src.str();
     e.linked_key = "declib_linked_" + hash_text(body);
     // Compiled at run time: the body in an unnamed namespace, with C entry
@@ -2792,8 +3528,28 @@ void emit(Emitted& e, const Program& p, EmitPart part, std::size_t most)
     if (host_kernels && buffers) includes = "#include <vector>\n"; // declib_buffer()
     std::ostringstream rt;
     rt << head << includes << "\nnamespace {\n" << body << "\n} // namespace\n\nextern \"C\" {\n\n";
-    rt << "int declib_kernel_abi() { return " << kernel_abi_version << "; }\n";
-    for (const auto& k : e.kernels) rt << "void " << k << "_entry(const void* args) { " << k << "(args); }\n";
+    const std::string end = e.parts > 1 ? "#endif\n" : "";
+    const auto entry = [&](const std::string& k) { return "void " + k + "_entry(const void* args)"; };
+    for (const auto& [k, loops] : files.pieces)
+        for (const auto& q : loops) rt << "__attribute__((visibility(\"hidden\"))) " << entry(q) << ";\n";
+    for (int q = 1; q <= e.parts; ++q) {
+        if (e.parts > 1) rt << Files::only(q);
+        if (q == 1) rt << "int declib_kernel_abi() { return " << kernel_abi_version << "; }\n";
+        for (const auto& k : e.kernels) {
+            if (const auto cut = files.pieces.find(k); cut != files.pieces.end()) {
+                if (q == 1) {
+                    rt << entry(k) << "\n{\n";
+                    for (const auto& piece : cut->second) rt << "    " << piece << "_entry(args);\n";
+                    rt << "}\n";
+                }
+                for (const auto& piece : cut->second)
+                    if (files.part.at(piece) == q) rt << entry(piece) << " { " << piece << "(args); }\n";
+            } else if (files.part.at(k) == q) {
+                rt << entry(k) << " { " << k << "(args); }\n";
+            }
+        }
+        rt << end;
+    }
     rt << "\n} // extern \"C\"\n";
     e.source = rt.str();
     // Linked into an application ahead of time: the body in a namespace named
@@ -2806,6 +3562,7 @@ void emit(Emitted& e, const Program& p, EmitPart part, std::size_t most)
     ln << "};\n\n[[maybe_unused]] const bool registered = declib::register_linked_kernels(\"" << e.linked_key << "\", "
        << kernel_abi_version << ", kernels, " << e.kernels.size() << ");\n\n} // namespace " << e.linked_key << "\n";
     e.linked_source = ln.str();
+    return true;
 }
 
 } // namespace
@@ -2814,7 +3571,11 @@ Emitted emit(const Program& p, EmitPart part, std::size_t most)
 {
     Emitted e;
     try {
-        emit(e, p, part, most);
+        Formulas formulas(host_kernels);
+        if (!emit(e, p, part, most, formulas)) {
+            e = Emitted{};
+            emit(e, p, part, most, formulas);
+        }
     } catch (const TooLong&) {
         e.too_long = true;
         e.kernels.clear();

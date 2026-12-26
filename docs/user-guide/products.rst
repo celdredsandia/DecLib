@@ -4935,10 +4935,9 @@ that runs, and machines that differ keep kernels of their own in a shared
 cache; ``DECLIB_KERNEL_FLAGS`` replaces the flags. If a kernel cannot be compiled or loaded, every rank falls back to
 node-by-node evaluation and prints why once. It does the same for kernels
 whose source is longer than ``-declib_kernels_max_source <bytes>`` (default:
-100 MB; 0: no limit). The second derivatives of limited reconstructions in 3D
-have up to 60 MB, which take minutes to compile and pay off only after many
-evaluations or on large grids; those of the bounds over blocks have hundreds
-of megabytes and are not compiled.
+100 MB; 0: no limit). The derivatives of limited reconstructions in 3D have the
+longest sources, up to 17 MB. Such a source is compiled in parts at the same
+time, in about half a minute on four cores.
 
 Compiling takes seconds the first time a graph runs on a machine: 0.9 to
 5 s for the graphs of ``benchmarks/derivative_benchmark -part startup``

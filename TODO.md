@@ -75,10 +75,8 @@ on the boundary. The items below are what the audit found left.
 ### Next
 
 - **Fix: large and slow kernels.** `plans/TODO-kernel-size-and-speed.md`:
-  the kernels fold their constants and vectorize; next are one function per
-  repeated formula with the wall classes in tables (the second derivatives
-  of limited reconstructions in 3D and the bounds over blocks are too large
-  to compile today), transposes between walls from the partials of
+  the kernels fold their constants, vectorize, and write a repeated formula
+  once; next are transposes between walls from the partials of
   each face (3 to 40 times the periodic cost today), and shared
   divisions.
 - **New: point functions on devices.** C++ functions called in statements

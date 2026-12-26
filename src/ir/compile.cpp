@@ -20,6 +20,7 @@
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <thread>
 
 #include <petsc/private/petscimpl.h> // PetscObjectStateGet
 #include <petscdmstag.h>
@@ -189,37 +190,14 @@ std::string pch_flags(const KernelBuild& kb, const std::string& dir)
     return "-include '" + header.string() + "'";
 }
 
-// The flags after `flags` for a source with a very long loop body on the
-// host: -O1 in place of -O2 or -O3, whose time grows much faster than the
-// code (the transposed WENO5 derivative on a 3D grid with cut cells, loops of
-// 20,000 statements: 400 s against 80) and buys nothing measurable in code
-// that is one branch after another. "" otherwise, also where the long loops
-// are functions of their own (long_function).
-std::string long_loop_flags(const std::string& source, const std::string& flags)
-{
-    if (!host_kernels || (flags.find("-O2") == std::string::npos && flags.find("-O3") == std::string::npos)) return {};
-    const std::string loop = "declib_for(", value = "const Scalar v", apart = long_function, end = long_function_end;
-    for (std::size_t at = source.find(loop); at != std::string::npos;) {
-        const std::size_t next = std::min(source.find(loop, at + 1), source.size());
-        int n = 0;
-        for (std::size_t from = at; from < next;) {
-            const std::size_t skip = std::min(source.find(apart, from), next);
-            for (std::size_t v = source.find(value, from); v < skip; v = source.find(value, v + 1))
-                if (++n > longest_optimized) return " -O1";
-            from = skip < next ? std::min(source.find(end, skip), next) : next;
-        }
-        at = next < source.size() ? next : std::string::npos;
-    }
-    return {};
-}
-
 std::atomic<long> rejected{0}; // rejected_kernels()
 
 // Compiles `source` into the shared object `target` (written under a
 // temporary name and renamed, so that concurrent processes never load a
-// partial file). Returns an empty string on success, else what failed.
-std::string build(const std::string& source, const std::string& dir, const std::string& name, const fs::path& target,
-                  double& seconds)
+// partial file), `parts` files of it at the same time (Emitted::parts).
+// Returns an empty string on success, else what failed.
+std::string build(const std::string& source, int parts, const std::string& dir, const std::string& name,
+                  const fs::path& target, double& seconds)
 {
     std::error_code ec;
     fs::create_directories(dir, ec);
@@ -237,10 +215,47 @@ std::string build(const std::string& source, const std::string& dir, const std::
     const KernelBuild kb = kernel_build();
     const auto t0 = std::chrono::steady_clock::now();
     const std::string pch = pch_flags(kb, dir);
-    const std::string cmd = kb.compiler + " " + kb.flags + long_loop_flags(source, kb.flags) +
-                            (pch.empty() ? "" : " " + pch) + " -o '" + tmp_so.string() +
-                            "' '" + tmp_src.string() + "' " + kb.libs + " > '" + log.string() + "' 2>&1";
-    const int rc = std::system(cmd.c_str());
+    const std::string compile = kb.compiler + " " + kb.flags + (pch.empty() ? "" : " " + pch);
+    std::string cmd = compile + " -o '" + tmp_so.string() + "' '" + tmp_src.string() + "' " + kb.libs + " > '" +
+                      log.string() + "' 2>&1";
+    int rc = 0;
+    if (parts > 1) {
+        // One compiler for each part, as many at a time as there are cores, then the linker.
+        std::vector<std::string> objects;
+        std::string all;
+        for (int q = 1; q <= parts; ++q) {
+            objects.push_back((fs::path(dir) / (tag + "." + std::to_string(q) + ".o")).string());
+            all += " '" + objects.back() + "'";
+        }
+        std::vector<int> codes(objects.size(), 0);
+        std::atomic<std::size_t> next{0};
+        const auto work = [&] {
+            for (std::size_t q = next++; q < objects.size(); q = next++)
+                codes[q] = std::system((compile + " -c -DDECLIB_PART=" + std::to_string(q + 1) + " -o '" + objects[q] +
+                                        "' '" + tmp_src.string() + "' > '" + objects[q] + ".log' 2>&1")
+                                           .c_str());
+        };
+        std::vector<std::thread> workers;
+        const auto cores = std::max<std::size_t>(std::thread::hardware_concurrency(), 1);
+        while (workers.size() + 1 < std::min(objects.size(), cores)) workers.emplace_back(work);
+        work();
+        for (auto& w : workers) w.join();
+        std::ofstream messages(log);
+        for (const auto& o : objects) {
+            if (std::ifstream part(o + ".log"); part.peek() != std::ifstream::traits_type::eof()) messages << part.rdbuf();
+            fs::remove(o + ".log", ec);
+        }
+        messages.close();
+        for (int code : codes) rc = rc != 0 ? rc : code;
+        if (rc == 0) {
+            cmd = kb.compiler + " " + kb.flags + " -o '" + tmp_so.string() + "'" + all + " " + kb.libs + " >> '" +
+                  log.string() + "' 2>&1";
+            rc = std::system(cmd.c_str());
+        }
+        for (const auto& o : objects) fs::remove(o, ec);
+    } else {
+        rc = std::system(cmd.c_str());
+    }
     seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     if (rc != 0) {
         fs::remove(tmp_so, ec);
@@ -953,7 +968,7 @@ Obtained obtain(const Emitted& e, CompiledProgram& cp, MPI_Comm comm)
     int origin = static_cast<int>(here ? Origin::Loaded : Origin::Cache);
     std::string err;
     if (rank == 0 && !here && !fs::exists(path)) {
-        err = build(e.source, dir, name, path, o.seconds);
+        err = build(e.source, e.parts, dir, name, path, o.seconds);
         origin = static_cast<int>(Origin::Compiled);
     }
     MPI_Bcast(&origin, 1, MPI_INT, 0, comm);
@@ -964,7 +979,7 @@ Obtained obtain(const Emitted& e, CompiledProgram& cp, MPI_Comm comm)
         std::string mine;
         if (!here && !fs::exists(path)) {
             double sec = 0;
-            mine = build(e.source, dir, name, path, sec);
+            mine = build(e.source, e.parts, dir, name, path, sec);
         }
         if (mine.empty()) mine = load(o.key, path, cp, e.kernels);
         err = first_error(mine, comm);
