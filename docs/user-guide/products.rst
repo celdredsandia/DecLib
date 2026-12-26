@@ -4921,7 +4921,9 @@ build (``$DECLIB_KERNEL_CACHE``, else ``$XDG_CACHE_HOME/declib/kernels``,
 else ``~/.cache/declib/kernels``), so a later run, and every operator with
 the same program, loads them; on several ranks rank 0 compiles and the
 others load its file (each rank compiles its own when they share no file
-system). If a kernel cannot be compiled or loaded, every rank falls back to
+system). On the host they are compiled for the instruction set of the machine
+that runs, and machines that differ keep kernels of their own in a shared
+cache; ``DECLIB_KERNEL_FLAGS`` replaces the flags. If a kernel cannot be compiled or loaded, every rank falls back to
 node-by-node evaluation and prints why once. It does the same for kernels
 whose source is longer than ``-declib_kernels_max_source <bytes>`` (default:
 100 MB; 0: no limit). The second derivatives of limited reconstructions in 3D

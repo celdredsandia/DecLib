@@ -1,0 +1,37 @@
+Folded and vectorized kernels (plans/TODO-kernel-size-and-speed.md, step 1)
+against the kernels before, 2026-12-26. Interior product of a density (k = n)
+or a 1-form (k = 1), velocity samples of order u; one core of an Intel Xeon
+at 2.1 GHz (AVX-512), GCC 13.3, the default flags of each. Best of up to 200
+applications, in ms. dform: the piecewise derivative in the form, ^T its
+transpose, dX the derivative in the velocity, asm the assembly of the
+linearization.
+
+2D, 128 x 128                  value  dform  dform^T    dX   dX^T    asm
+centered  k2 u2 periodic  old  0.041  0.025    0.025  0.032  0.027    2.5
+                          new  0.023  0.034    0.032  0.025  0.023    2.6
+upwind    k2 u2 periodic  old  0.140  0.153    0.044  0.144  0.148    3.7
+                          new  0.037  0.049    0.030  0.038  0.054    2.8
+weno5     k2 u2 periodic  old  0.883  1.723    6.405  0.910  1.203    7.6
+                          new  0.611  1.606    2.768  0.612  0.616    7.5
+weno:5:z  k2 u2 periodic  old  0.638  1.471    3.932  0.983  0.646    6.9
+                          new  0.280  0.875    1.867  0.274  0.271    6.8
+weno:5:z  k1 u4 periodic  old  0.776  1.629    4.159  0.925  1.500    4.1
+                          new  0.335  1.028    1.985  0.520  0.921    4.1
+centered  k2 u2 walls     old  0.079  0.101    0.228  0.100  0.122    3.9
+                          new  0.099  0.077    0.280  0.094  0.118    2.7
+weno:5:z  k2 u2 walls     old  0.911  2.611   13.257  0.925  1.325   21.7
+                          new  0.706  1.318   10.591  0.572  0.908   14.4
+weno:5:z  k1 u4 walls     old  1.541  2.928   14.789  2.460  4.365    9.4
+                          new  0.704  1.964    5.488  0.824  2.416    9.8
+
+3D, 32 x 32 x 32
+weno:5:z  k3 u2 periodic  old  3.246  6.384   12.776  2.840  2.056   24.5
+                          new  1.326  2.912    6.369  1.328  1.036   24.2
+weno:5:z  k3 u2 walls     old  5.590 12.497  302.064  5.753 18.678  134.6
+                          new  4.252 11.845  271.351  4.335 18.339  111.6
+
+The 60 sources of these ten cases: 73.2 MB before, 37.3 MB after; the
+largest (transposed derivative, 3D walls) 29.1 MB before, 14.0 MB after, both
+about 42 s to compile. The kernels of the eight 2D cases took 72 s before
+and 87 s after with everything around them: vectorizing costs what folding
+saves.

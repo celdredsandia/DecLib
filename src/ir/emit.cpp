@@ -56,22 +56,23 @@ std::string loop_begin(const std::string& count, const std::string& index)
            ">>(0, " + count + "), KOKKOS_LAMBDA(" + index + ") {\n";
 }
 
-// The kernel source `src` for the host with its loops capturing by reference if it declares many inputs and outputs
-// (the stored partials of a wide stencil: over a hundred). declib_for() copies what a loop captures so that the
-// compiler sees through it; with so many of them it spends most of its time on the copies (12 s against 4 s for 160).
+// The source `src` of kernels for the host, the loops of each kernel capturing by reference if it declares many inputs
+// (the temporaries that a wide stencil stored: over a hundred). declib_for() copies what a loop captures so that the
+// compiler sees through it, which it must to vectorize the loop; with so many of them it spends most of its time on
+// the copies (12 s against 4 s for 160).
 std::string few_captures(std::string src)
 {
     if (!host_kernels) return src;
-    const auto count = [&](const std::string& s) {
-        std::size_t n = 0;
-        for (std::size_t at = src.find(s); at != std::string::npos; at = src.find(s, at + s.size())) ++n;
-        return n;
-    };
-    constexpr std::size_t most = 32;
-    if (count("const DeclibIn f") + count("const DeclibOut o") <= most) return src;
-    const std::string copies = ", [=](", refers = ", [&](";
-    for (std::size_t at = src.find(copies); at != std::string::npos; at = src.find(copies, at))
-        src.replace(at, copies.size(), refers);
+    constexpr int most = 32;
+    const std::string kernel = "\nvoid declib_", input = "const DeclibIn f", copies = ", [=](", refers = ", [&](";
+    for (std::size_t at = src.find(kernel); at != std::string::npos;) {
+        const std::size_t next = src.find(kernel, at + 1); // (the text keeps its length)
+        int n = 0;
+        for (std::size_t i = src.find(input, at); i < next && i != std::string::npos; i = src.find(input, i + 1)) ++n;
+        for (std::size_t i = src.find(copies, at); n > most && i < next && i != std::string::npos; i = src.find(copies, i))
+            src.replace(i, copies.size(), refers);
+        at = next;
+    }
     return src;
 }
 
@@ -211,8 +212,27 @@ DECLIB_INLINE int declib_element(const DeclibOut& o, int i, int j, int k)
 
 // The loops of host kernels: the library runs them (DeclibArgs::loop), each
 // thread a range of the indices. The function object is copied, so that no
-// write of the loop can change what it holds.
-const char* host_loops = R"(
+// write of the loop can change what it holds. DECLIB_INDEPENDENT goes before
+// the loops over the elements of a row: each iteration writes elements of its
+// own, and no kernel writes what it reads, which the compiler cannot see and
+// would have to check at run time to vectorize (GCC gives up on more than a
+// few arrays).
+const char* host_loops = R"code(
+#ifndef DECLIB_INDEPENDENT
+#if defined(__clang__)
+#define DECLIB_INDEPENDENT _Pragma("clang loop vectorize(assume_safety)")
+#elif defined(__GNUC__)
+#define DECLIB_INDEPENDENT _Pragma("GCC ivdep")
+#else
+#define DECLIB_INDEPENDENT
+#endif
+#if defined(__GNUC__) && !defined(__clang__)
+#define DECLIB_LONG __attribute__((noinline, optimize("O1")))
+#else
+#define DECLIB_LONG __attribute__((noinline))
+#endif
+#endif
+
 template <class F>
 inline void declib_for(const DeclibArgs& a, long n, const F& f)
 {
@@ -221,7 +241,7 @@ inline void declib_for(const DeclibArgs& a, long n, const F& f)
         for (long t = begin; t < end; ++t) g(t);
     }, &f);
 }
-)";
+)code";
 
 // The same for reductions (op: 0 sum, 1 maximum, 2 minimum); in programs with reductions only.
 const char* host_reduce = R"(
@@ -356,6 +376,8 @@ public:
     }
 
     [[nodiscard]] std::string code() const { return code_.str(); }
+    // Whether the code is so long that optimizing it takes minutes (long_function).
+    [[nodiscard]] bool is_long() const { return count_ > longest_optimized; }
 
     // Entries of the tables in `fixed` (by table: one row of its width) are
     // the row's constants instead of reads (the interior box of a statement,
@@ -414,7 +436,74 @@ private:
         Path path;                  // where it is computed
         Conditions where;           // where its value is used (only in programs that call functions)
         std::string name;
+        bool known = false;         // a Literal whose value is `number`
+        Scalar number = 0;
     };
+
+    // Whether two items are the same value: the operation (or what is read), and the items it works on.
+    using Identity = std::tuple<int, long, int, int, int, Scalar>;
+
+    // Adds an item, or finds the one of the same identity (added by this call of values()).
+    int add(Item&& it, const Identity* same = nullptr)
+    {
+        if (same) {
+            const auto [at, fresh] = same_.try_emplace(*same, static_cast<int>(nodes_.size()));
+            if (!fresh && at->second >= first_new_) return at->second;
+            at->second = static_cast<int>(nodes_.size());
+        }
+        nodes_.push_back(std::move(it));
+        return static_cast<int>(nodes_.size()) - 1;
+    }
+    int add_literal(const Key& k, const std::string& name)
+    {
+        const Identity same{-1, number_of(names_, name), 0, 0, 0, Scalar(0)};
+        Item it;
+        it.key = k;
+        it.kind = Kind::Literal;
+        it.name = name;
+        return add(std::move(it), &same);
+    }
+    int add_number(const Key& k, Scalar v)
+    {
+        const int id = add_literal(k, literal(v));
+        nodes_[static_cast<std::size_t>(id)].known = true;
+        nodes_[static_cast<std::size_t>(id)].number = v;
+        return id;
+    }
+    template <class T>
+    static long number_of(std::map<T, long>& known, const T& what)
+    {
+        return known.try_emplace(what, static_cast<long>(known.size())).first->second;
+    }
+
+    // The item that the operation of node n on the items a and b amounts to without computing anything: one of
+    // them, or a number (-1: none). Every rule gives the value the operation would, except that a zero weight in the
+    // interior box gives zero whatever it is multiplied with or divided by (zero()).
+    int folded(const Key& k, const Node& n, int a, int b)
+    {
+        const Item x = a >= 0 ? nodes_[static_cast<std::size_t>(a)] : Item{};
+        const Item y = b >= 0 ? nodes_[static_cast<std::size_t>(b)] : Item{};
+        const auto is = [](const Item& i, Scalar c) { return i.known && i.number == c; };
+        const bool both = x.known && y.known;
+        switch (n.op) {
+        case Op::Negate: return x.known ? add_number(k, -x.number) : -1;
+        case Op::Add:
+            if (both) return add_number(k, x.number + y.number);
+            return is(x, 0) ? b : is(y, 0) ? a : -1;
+        case Op::Subtract:
+            if (both) return add_number(k, x.number - y.number);
+            return is(y, 0) ? a : -1;
+        case Op::Multiply:
+            if (both) return add_number(k, x.number * y.number);
+            if (fixed_ && (is(x, 0) || is(y, 0))) return add_number(k, 0);
+            return is(x, 1) ? b : is(y, 1) ? a : -1;
+        case Op::Divide:
+            if (both && y.number != Scalar(0)) return add_number(k, x.number / y.number);
+            if (fixed_ && is(x, 0)) return add_number(k, 0);
+            return is(y, 1) ? a : -1;
+        default: return -1;
+        }
+    }
 
     // The branch of a masked product, select(-(w * w), 0, w * v) (no terms where the weight w is zero), in the
     // interior box, where the table of w is fixed: -1 the first, 1 the second, 0 not known.
@@ -459,6 +548,12 @@ private:
         return z;
     }
 
+    [[nodiscard]] bool is_zero(int id) const
+    {
+        const Item& i = nodes_[static_cast<std::size_t>(id)];
+        return i.known && i.number == Scalar(0);
+    }
+
     static Offset shift_of(const Key& k) { return Offset{std::get<1>(k), std::get<2>(k), std::get<3>(k)}; }
 
     // Builds the item of k and of everything it reads (post-order: children first).
@@ -468,48 +563,43 @@ private:
         const auto [r, s0, s1, s2] = k;
         const Offset shift{s0, s1, s2};
         const Node n = p_.node(r);
+        const auto found = [&](int id) {
+            index_.emplace(k, id);
+            return id;
+        };
         Item it;
         it.key = k;
         auto child = [&](Ref c, const Offset& o, bool guard_edge) {
             const int id = discover(Key{c, o[0], o[1], o[2]});
             it.children.push_back(id);
             it.edge_guard.push_back(guard_edge);
+            return id;
         };
+        const auto at = [&](Ref c, const Offset& o) { return discover(Key{c, o[0], o[1], o[2]}); };
+        // The identity of the item among those of its operation, `what` naming what it reads or computes.
+        long what = n.index;
+        int op = static_cast<int>(n.op);
         // Terms with a weight that is zero in the interior rows drop out.
         const bool drop = fixed_ && zero(r);
         const bool left = !drop && fixed_ && n.op == Op::Add && zero(n.a);
         const bool right = !drop && fixed_ && (n.op == Op::Add || n.op == Op::Subtract) && zero(n.b);
         const int branch = !drop && n.op == Op::Select ? masked(n) : 0;
-        if (drop || left || right || branch != 0) {
-            it.kind = drop ? Kind::Literal : Kind::Alias;
-            if (drop)
-                it.name = literal(0);
-            else
-                child(left || branch > 0 ? n.b : n.a, shift, false);
-            nodes_.push_back(std::move(it));
-            const int id = static_cast<int>(nodes_.size()) - 1;
-            index_.emplace(k, id);
-            return id;
-        }
+        if (drop) return found(add_number(k, 0));
+        if (left || right || branch != 0) return found(at(left || branch > 0 ? n.b : n.a, shift));
         switch (n.op) {
         case Op::Constant:
-            it.kind = Kind::Literal;
-            it.name = literal(n.value);
-            break;
+            return found(add_number(k, n.value));
         case Op::Scalar:
-            it.kind = Kind::Literal;
-            it.name = "s" + std::to_string(n.index);
-            break;
+            return found(add_literal(k, "s" + std::to_string(n.index)));
         case Op::Read: {
             const Access& a = p_.accesses()[static_cast<std::size_t>(n.index)];
             if (const int u = a.exterior ? -1 : p_.uniform_scalar(a.field, a.stratum, a.component); u >= 0) {
                 // A uniform coefficient: its run-time scalar (G.4).
-                it.kind = Kind::Literal;
-                it.name = "s" + std::to_string(u);
-                break;
+                return found(add_literal(k, "s" + std::to_string(u)));
             }
             Offset t;
             for (std::size_t ax = 0; ax < 3; ++ax) t[ax] = shift[ax] + a.offset[ax];
+            what = number_of(loads_, Access{a.field, a.stratum, a.component, t, a.exterior});
             if (auto m = inlined_.find(a.field); m != inlined_.end() && !a.exterior && buffers_) {
                 if (auto b = buffers_->find(BufferKey{a.field, a.stratum, a.component}); b != buffers_->end()) {
                     it.kind = Kind::Load;
@@ -520,9 +610,12 @@ private:
             if (auto m = inlined_.find(a.field); m != inlined_.end() && !a.exterior) {
                 // Beyond a wall the value is zero; it is computed anyway (no
                 // branch), from loads clamped to the ghosted box.
+                const Ref value = m->second.at({a.stratum, a.component});
                 it.guard = inside(a.field, a.stratum, t);
-                it.kind = it.guard.empty() ? Kind::Alias : Kind::Value;
-                child(m->second.at({a.stratum, a.component}), t, !it.guard.empty());
+                if (it.guard.empty()) return found(at(value, t));
+                if (const int c = child(value, t, true); is_zero(c)) return found(c);
+                op = static_cast<int>(Op::Guard);
+                what = number_of(names_, it.guard);
             } else {
                 it.kind = Kind::Load;
             }
@@ -535,26 +628,30 @@ private:
             if (g.axes & guard_clamped) {
                 if (deep_) loads_below(n.a, shift);
                 it.kind = Kind::Alias;
-                child(n.a, shift, true);
+                if (const int c = child(n.a, shift, true); nodes_[static_cast<std::size_t>(c)].kind == Kind::Literal)
+                    return found(c);
                 break;
             }
             Offset t;
             for (std::size_t ax = 0; ax < 3; ++ax) t[ax] = shift[ax] + g.offset[ax];
             it.guard = inside(g.field, g.stratum, t, g.axes);
-            it.kind = it.guard.empty() ? Kind::Alias : Kind::Value;
-            child(n.a, shift, !it.guard.empty());
+            if (it.guard.empty()) return found(at(n.a, shift));
+            if (const int c = child(n.a, shift, true); is_zero(c)) return found(c);
+            what = number_of(names_, it.guard);
             break;
         }
-        case Op::StopGradient:
-            it.kind = Kind::Alias;
-            child(n.a, shift, false);
-            break;
-        case Op::Select:
+        case Op::StopGradient: return found(at(n.a, shift));
+        case Op::Select: {
+            // (The branch not taken is not even visited: its loads and conditions do not count.)
+            const int c = child(static_cast<Ref>(n.index), shift, false);
+            if (nodes_[static_cast<std::size_t>(c)].known)
+                return found(at(PetscRealPart(nodes_[static_cast<std::size_t>(c)].number) >= 0 ? n.a : n.b, shift));
             it.kind = Kind::Select;
-            child(static_cast<Ref>(n.index), shift, false);
-            child(n.a, shift, false);
-            child(n.b, shift, false);
+            const int first = child(n.a, shift, false), second = child(n.b, shift, false);
+            if (first == second) return found(first);
+            what = 0;
             break;
+        }
         case Op::Table: {
             const TableAccess& a = p_.table_accesses()[static_cast<std::size_t>(n.index)];
             const auto ax = static_cast<std::size_t>(p_.tables()[static_cast<std::size_t>(a.table)].axis);
@@ -563,11 +660,11 @@ private:
                 if (auto f = fixed_->find(a.table); f != fixed_->end()) {
                     const Scalar v = f->second[static_cast<std::size_t>(a.slot)];
                     const bool known = !std::isnan(PetscRealPart(v));
-                    if (known || uniform_->count(a.table)) {
-                        it.kind = Kind::Literal;
-                        it.name = known ? literal(v) : "c" + std::to_string(a.table) + "_" + std::to_string(a.slot);
-                    }
+                    if (known) return found(add_number(k, v));
+                    if (uniform_->count(a.table))
+                        return found(add_literal(k, "c" + std::to_string(a.table) + "_" + std::to_string(a.slot)));
                 }
+            what = number_of(entries_, std::array<int, 3>{a.table, a.slot, a.shift + shift[ax]});
             break;
         }
         case Op::Pack:
@@ -578,16 +675,24 @@ private:
             if (n.b >= 0) child(n.b, shift, false);
             break;
         }
+        const auto operand = [&](std::size_t c) { return c < it.children.size() ? it.children[c] : -1; };
+        if (it.kind == Kind::Value && n.op != Op::Read && n.op != Op::Guard)
+            if (const int id = folded(k, n, operand(0), operand(1)); id >= 0) return found(id);
+        // Equal values are computed once: the same operation on the same items (in either order where that does not
+        // matter), whatever expressions and offsets they come from.
+        Identity same{op, what, operand(0), operand(1), operand(2), n.op == Op::Power ? n.value : Scalar(0)};
+        if ((n.op == Op::Add || n.op == Op::Multiply) && std::get<2>(same) > std::get<3>(same))
+            std::swap(std::get<2>(same), std::get<3>(same));
+        const bool shared = it.kind != Kind::Alias && n.op != Op::Call && n.op != Op::Pack;
+        if (shared)
+            if (const auto known = same_.find(same); known != same_.end() && known->second >= first_new_)
+                return found(known->second);
         // Each of these is a line of the body: a body that will be too long is given up before its items, ten times
         // as large as their lines, are all there.
         constexpr std::size_t shortest_line = 32;
-        if (it.kind != Kind::Literal && it.kind != Kind::Alias && n.op != Op::Entry && l_.most > 0 &&
-            ++lines_ > l_.most / shortest_line)
+        if (it.kind != Kind::Alias && n.op != Op::Entry && l_.most > 0 && ++lines_ > l_.most / shortest_line)
             throw TooLong{};
-        nodes_.push_back(std::move(it));
-        const int id = static_cast<int>(nodes_.size()) - 1;
-        index_.emplace(k, id);
-        return id;
+        return found(add(std::move(it), shared ? &same : nullptr));
     }
 
     // Where each item is computed (the longest common prefix of the paths of
@@ -648,12 +753,19 @@ private:
             }
             const std::string v = "v" + std::to_string(count_++);
             if (it.kind == Kind::Select) {
+                Path first = path, second = path;
+                first.emplace_back(id, 0);
+                second.emplace_back(id, 1);
+                if (!by_path_.count(first) && !by_path_.count(second)) { // nothing to compute in the branches
+                    code_ << indent << "const Scalar " << v << " = " << name_of(0) << " >= Scalar(0) ? " << name_of(1)
+                          << " : " << name_of(2) << ";\n";
+                    it.name = v;
+                    continue;
+                }
                 code_ << indent << "Scalar " << v << ";\n";
                 code_ << indent << "if (" << name_of(0) << " >= Scalar(0)) {\n";
                 for (int side = 0; side < 2; ++side) {
-                    Path inner = path;
-                    inner.emplace_back(id, side);
-                    emit_block(inner, indent + "    ");
+                    emit_block(side == 0 ? first : second, indent.size() < 32 ? indent + "    " : indent);
                     code_ << indent << "    " << v << " = " << name_of(side + 1) << ";\n";
                     code_ << indent << (side == 0 ? "} else {\n" : "}\n");
                 }
@@ -930,6 +1042,11 @@ private:
     const std::map<BufferKey, BufferUse>* buffers_; // inlined values read from buffers (null: none)
     std::vector<Item> nodes_;
     std::unordered_map<Key, int, KeyHash> index_;
+    std::map<Identity, int> same_; // the items by what they compute
+    // The numbers of what identities name: loads, entries of tables (table, slot, shift), literals and conditions.
+    std::map<Access, long> loads_;
+    std::map<std::array<int, 3>, long> entries_;
+    std::map<std::string, long> names_;
     std::map<Path, std::vector<int>> by_path_;
     int first_new_ = 0;
     int count_ = 0;
@@ -1313,6 +1430,17 @@ void write_interior_row(std::ostringstream& src, const std::string& indent, cons
     }
 }
 
+// The loops over the elements begin <= i < end of a row that are outside its
+// interior box a0 <= i < a1 (write_interior_row()): below it, then above it.
+// (The caller closes two braces.)
+void write_loop_beside(std::ostringstream& src, const std::string& indent, const std::string& begin, const std::string& end)
+{
+    src << indent << "for (int side = 0; side < 2; ++side) { // below and above the interior box\n";
+    src << indent << "const int first = side ? a1 : " << begin << ", last = side ? " << end << " : a0;\n";
+    src << indent << "DECLIB_INDEPENDENT\n";
+    src << indent << "for (int i = first; i < last; ++i) {\n";
+}
+
 // The owned statements `owned` (indices into statements) of a kernel in
 // one loop nest on a host backend: tiles of rows over the union of their
 // boxes, the buffers of `bp` filled one row (2D) or plane (3D) ahead of the
@@ -1508,16 +1636,19 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
         };
         if (fill.inner && fill.inner->body) {
             write_interior_row(src, "                    ", *fill.inner, uniform_rows, "i0", "i1");
-            src << "                    for (int i = a0; i < a1; ++i) { // interior box\n";
+            src << "                    DECLIB_INDEPENDENT\n                    for (int i = a0; i < a1; ++i) { // interior box\n";
             src << fill.inner->body->code();
             store(fill.inner->values, "");
             src << "                    }\n";
         }
-        src << "                    for (int i = i0; i < i1; ++i) {\n";
-        if (fill.inner && fill.inner->body) src << "                        if (i >= a0 && i < a1) { i = a1 - 1; continue; }\n";
+        if (fill.inner && fill.inner->body)
+            write_loop_beside(src, "                    ", "i0", "i1");
+        else
+            src << "                    DECLIB_INDEPENDENT\n                    for (int i = i0; i < i1; ++i) {\n";
         src << fill.body->code();
         store(fill.values, guard);
         src << "                    }\n";
+        if (fill.inner && fill.inner->body) src << "                    }\n";
         src << "                    }\n";
         src << "                };\n";
         if (dim == 3) {
@@ -1586,16 +1717,19 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
             << "[m];\n";
         if (inner && inner->body) {
             write_interior_row(src, "                ", *inner, uniform_rows, "l0", "l0 + nreg");
-            src << "                for (int i = a0; i < a1; ++i) { // interior box\n";
+            src << "                DECLIB_INDEPENDENT\n                for (int i = a0; i < a1; ++i) { // interior box\n";
             src << inner->body->code();
             src << "                    yr[(i - l0) * ys] = " << inner->values.front() << ";\n";
             src << "                }\n";
         }
-        src << "                for (int i = l0; i < l0 + nreg; ++i) {\n";
-        if (inner && inner->body) src << "                    if (i >= a0 && i < a1) { i = a1 - 1; continue; }\n";
+        if (inner && inner->body)
+            write_loop_beside(src, "                ", "l0", "l0 + nreg");
+        else
+            src << "                DECLIB_INDEPENDENT\n                for (int i = l0; i < l0 + nreg; ++i) {\n";
         src << row.code();
         src << "                    yr[(i - l0) * ys] = " << v.front() << ";\n";
         src << "                }\n";
+        if (inner && inner->body) src << "                }\n";
         src << "                if (nreg < li) {\n";
         src << "                    const int i = l0 + nreg;\n";
         src << row.code();
@@ -1680,8 +1814,10 @@ void write_partials_kernel(std::ostringstream& src, const Program& p, const Layo
         src << "        constexpr int OS[8] = {";
         for (int m = 0; m < 8; ++m) src << (m ? ", " : "") << os.s[m][key.second];
         src << "};\n";
+        // (One grid, one layout: the others are their pointers, which keeps what the loop captures small.)
+        src << "        const DeclibOut o0 = a.out[" << slot_of.at(locals[ts.front()].field) << "];\n";
         for (std::size_t q = 0; q < ts.size(); ++q)
-            src << "        const DeclibOut o" << q << " = a.out[" << slot_of.at(locals[ts[q]].field) << "];\n";
+            src << "        Scalar* const y" << q << " = a.out[" << slot_of.at(locals[ts[q]].field) << "].y;\n";
         src << "        const DeclibBox b = a.box[" << ts.front() << "];\n";
         src << "        if (b.hi[0] > b.lo[0] && b.hi[1] > b.lo[1] && b.hi[2] > b.lo[2]) {\n";
         std::vector<Ref> roots;
@@ -1692,14 +1828,15 @@ void write_partials_kernel(std::ostringstream& src, const Program& p, const Layo
         const auto store = [&](const std::vector<std::string>& values) {
             src << "                const int e = declib_element(o0, i, j, k) + OS[declib_extra(o0, i, j, k)];\n";
             for (std::size_t q = 0; q < ts.size(); ++q)
-                src << "                o" << q << ".y[e] = " << values[q] << ";\n";
+                src << "                y" << q << "[e] = " << values[q] << ";\n";
         };
         constexpr bool host = host_kernels;
+        bool split_off = false, apart = false;
         if (host) {
             // Rows along the first axis, one per iteration (on host the reverse sweeps' branches keep the
             // three-dimensional range policy from vectorizing; rows measured faster).
             const auto inner = interior_box(*cell, make, roots, "I", rows, uniform_rows);
-            const bool split_off = inner->body != nullptr;
+            split_off = inner->body != nullptr;
             if (split_off) {
                 std::set<int> constants;
                 if (!inner->fixed.empty()) *runs = true;
@@ -1710,13 +1847,17 @@ void write_partials_kernel(std::ostringstream& src, const Program& p, const Layo
             src << "                const int j = b.lo[1] + t % nj, k = b.lo[2] + t / nj;\n";
             if (split_off) {
                 write_interior_row(src, "                ", *inner, uniform_rows, "b.lo[0]", "b.hi[0]");
-                src << "                for (int i = a0; i < a1; ++i) { // interior box\n";
+                src << "                DECLIB_INDEPENDENT\n                for (int i = a0; i < a1; ++i) { // interior box\n";
                 src << inner->body->code();
                 store(inner->values);
                 src << "                }\n";
             }
-            src << "                for (int i = b.lo[0]; i < b.hi[0]; ++i) {\n";
-            if (split_off) src << "                if (i >= a0 && i < a1) { i = a1 - 1; continue; }\n";
+            apart = split_off && cell->is_long();
+            if (apart) src << "                [=]() DECLIB_LONG {" << long_function << "\n";
+            if (split_off)
+                write_loop_beside(src, "                ", "b.lo[0]", "b.hi[0]");
+            else
+                src << "                DECLIB_INDEPENDENT\n                for (int i = b.lo[0]; i < b.hi[0]; ++i) {\n";
         } else {
             src << "            Kokkos::parallel_for(\"declib::generated\", Kokkos::MDRangePolicy<Exec, "
                    "Kokkos::Rank<3>>({b.lo[0], b.lo[1], b.lo[2]}, {b.hi[0], b.hi[1], b.hi[2]}), KOKKOS_LAMBDA(int "
@@ -1725,6 +1866,8 @@ void write_partials_kernel(std::ostringstream& src, const Program& p, const Layo
         src << cell->code();
         store(v);
         if (host) src << "                }\n";
+        if (split_off) src << "                }\n";
+        if (apart) src << "                }();" << long_function_end << "\n";
         src << "            });\n";
         src << "        }\n";
         src << "    }\n";
@@ -1765,7 +1908,7 @@ void write_joined_loop(std::ostringstream& src, const Program& p, const Layouts&
     src << "        if (b.hi[0] > b.lo[0] && nj > 0 && nk > 0)\n";
     src << "            " << loop_begin("nj * nk", "int t");
     src << "                const int j = b.lo[1] + t % nj, k = b.lo[2] + t / nj;\n";
-    src << "                for (int i = b.lo[0]; i < b.hi[0]; ++i) {\n";
+    src << "                DECLIB_INDEPENDENT\n                for (int i = b.lo[0]; i < b.hi[0]; ++i) {\n";
     src << row.code();
     for (std::size_t s = 0; s < set.size(); ++s)
         src << "                    o" << s << ".y[declib_element(o" << s << ", i, j, k) + OS" << s << "[declib_extra(o" << s
@@ -1992,40 +2135,39 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
             src << "                const int j0 = lo1 + (t % ntj) * tj, k0 = lo2 + (t / ntj) * tk;\n";
             src << "                const int j1 = j0 + tj < lo1 + nj ? j0 + tj : lo1 + nj;\n";
             src << "                const int k1 = k0 + tk < lo2 + nk ? k0 + tk : lo2 + nk;\n";
+            // The elements first <= i < last of a row, to y with stride ys: one
+            // copy of the code for the row and the element on the extra layer, a
+            // function of its own whose y the compiler may take to overlap
+            // nothing (what the function object holds included).
+            const std::string stride = uniform ? std::to_string(ol.dofs[0]) : "ys";
+            src << "                const auto row = [=](const int j, const int k, const int first, const int last, "
+                   "Scalar* const __restrict y, const int ys) "
+                << (split && row.is_long() ? std::string("DECLIB_LONG {") + long_function : "__attribute__((noinline)) {") << "\n";
+            src << "                    (void)j; (void)k; (void)ys;\n";
+            src << "                    DECLIB_INDEPENDENT\n";
+            src << "                    for (int i = first; i < last; ++i) {\n";
+            src << row.code();
+            src << "                    y[(i - first) * " << stride << "] = " << v << ";\n";
+            src << "                    }\n";
+            src << "                };" << (split && row.is_long() ? long_function_end : "") << "\n";
             src << "                for (int k = k0; k < k1; ++k)\n";
             src << "                for (int j = j0; j < j1; ++j) {\n";
             src << "                const unsigned m = declib_extra(o, lo0, j, k);\n";
-            if (uniform)
-                src << "                constexpr int ys = " << ol.dofs[0] << ";\n";
-            else
-                src << "                const int ys = o.dofs[m];\n";
+            src << "                const int ys = " << (uniform ? stride : "o.dofs[m]") << ";\n";
             src << "                Scalar* const yr = o.y + declib_element(o, lo0, j, k) + OS[m];\n";
             if (!split) {
-                src << "                for (int i = lo0; i < lo0 + nreg; ++i) {\n";
-                src << row.code();
-                src << "                    yr[(i - lo0) * ys] = " << v << ";\n";
-                src << "                }\n";
-                src << "                if (nreg < ni) {\n";
-                src << "                    const int i = lo0 + nreg;\n";
-                src << row.code();
-                src << "                    o.y[declib_element(o, i, j, k) + OS[m | 1u]] = " << v << ";\n";
-                src << "                }\n";
+                src << "                row(j, k, lo0, lo0 + nreg, yr, ys);\n";
             } else {
-                src << "                auto general = [&](const int i) -> Scalar {\n";
-                src << row.code();
-                src << "                    return " << v << ";\n";
-                src << "                };\n";
                 write_interior_row(src, "                ", *inner, uniform_rows, "lo0", "lo0 + nreg");
+                src << "                DECLIB_INDEPENDENT\n";
                 src << "                for (int i = a0; i < a1; ++i) { // interior box\n";
                 src << inner->body->code();
-                src << "                    yr[(i - lo0) * ys] = " << inner->values.front() << ";\n";
+                src << "                    yr[(i - lo0) * " << stride << "] = " << inner->values.front() << ";\n";
                 src << "                }\n";
-                src << "                for (int i = lo0; i < lo0 + ni; ++i) {\n";
-                src << "                    if (i >= a0 && i < a1) { i = a1 - 1; continue; }\n";
-                src << "                    (i < lo0 + nreg ? yr[(i - lo0) * ys] : o.y[declib_element(o, i, j, k) + OS[m | 1u]]) = "
-                       "general(i);\n";
-                src << "                }\n";
+                src << "                if (a0 > lo0) row(j, k, lo0, a0, yr, ys);\n";
+                src << "                if (a1 < lo0 + nreg) row(j, k, a1, lo0 + nreg, yr + (a1 - lo0) * ys, ys);\n";
             }
+            src << "                if (nreg < ni) row(j, k, lo0 + nreg, lo0 + ni, o.y + declib_element(o, lo0 + nreg, j, k) + OS[m | 1u], ys);\n";
             src << "                }\n";
             src << "            });\n";
         } else {
@@ -2263,11 +2405,14 @@ void write_fill_kernel(std::ostringstream& src, const Program& p, const Layouts&
 // The reduce kernel of step si: the local part of reduction `which` of the
 // step (the sum, maximum or minimum of the values of its terms over their
 // boxes a.box[0], a.box[1], ...) into result[0] (kernel_abi.hpp, DeclibReduce).
+// `runs` is set if a loop looks for the runs of its tables (declib_run()).
 void write_reduce_kernel(std::ostringstream& src, const Program& p, const Layouts& l, const Step& s,
-                         const std::string& fn)
+                         const std::string& fn, bool* runs)
 {
     constexpr bool host = host_kernels;
     const std::map<int, std::map<std::pair<unsigned, int>, Ref>> none;
+    std::set<int> uniform_rows;
+    const std::map<int, std::vector<Scalar>> rows = interior_rows(p, uniform_rows);
     std::set<int> fields, scalars;
     RefSet seen;
     std::function<void(Ref)> walk = [&](Ref r) {
@@ -2316,45 +2461,75 @@ void write_reduce_kernel(std::ostringstream& src, const Program& p, const Layout
             src << "            const int lo0 = b.lo[0], lo1 = b.lo[1], lo2 = b.lo[2];\n";
             src << "            const int ni = b.hi[0] - lo0, nj = b.hi[1] - lo1, nk = b.hi[2] - lo2;\n";
             src << "            Scalar part = " << identity << ";\n";
-            src << "            if (ni > 0 && nj > 0 && nk > 0)\n";
             // Host backends: one parallel iteration per grid row, the
             // elements of the row in an inner loop (no division per element).
             // Device backends: one per cell.
             const std::string ind = host ? "                        " : "                    ";
+            const char* cmp = r.op == Reduce::Max ? ">" : "<";
+            const auto accumulate = [&](const std::string& in, const std::string& into, const std::string& v) {
+                if (r.op == Reduce::Sum)
+                    src << in << into << " += " << v << ";\n";
+                else
+                    src << in << "{ const Scalar w = " << v << "; if (w " << cmp << " " << into << ") " << into << " = w; }\n";
+            };
+            const auto make = [&] { return std::make_unique<Body>(p, l, none, st.stratum, ind); };
+            const std::unique_ptr<Body> body = make();
+            const std::string v = body->value(st.value, Offset{0, 0, 0});
             if (host) {
+                const auto inner = interior_box(*body, make, {st.value}, "I", rows, uniform_rows);
+                const bool split = inner->body != nullptr;
+                if (split) {
+                    if (!inner->fixed.empty()) *runs = true;
+                    std::set<int> constants;
+                    write_interior_bounds(src, p, *inner, uniform_rows, constants);
+                }
+                src << "            if (ni > 0 && nj > 0 && nk > 0)\n";
                 src << "                declib_reduce(a, nj * nk, "
                     << (r.op == Reduce::Sum ? 0 : r.op == Reduce::Max ? 1 : 2) << ", part, [=](int t, Scalar& acc) {\n";
                 src << "                    const int j = lo1 + t % nj, k = lo2 + t / nj;\n";
+                src << "                    (void)j; (void)k;\n";
+                const std::string simd = std::string("#pragma omp simd reduction(") +
+                                         (r.op == Reduce::Sum ? "+" : r.op == Reduce::Max ? "max" : "min") + " : ";
                 // The row's own accumulator (a local, not the reducer's reference).
                 src << "                    Scalar racc = " << identity << ";\n";
-                src << "                    for (int i = lo0; i < lo0 + ni; ++i) {\n";
+                if (split) {
+                    write_interior_row(src, "                    ", *inner, uniform_rows, "lo0", "lo0 + ni");
+                    src << simd << "racc)\n                    for (int i = a0; i < a1; ++i) { // interior box\n";
+                    src << inner->body->code();
+                    accumulate(ind, "racc", inner->values.front());
+                    src << "                    }\n";
+                    // The rest of the row in a function of its own.
+                    src << "                    if (a0 > lo0 || a1 < lo0 + ni) {\n";
+                    src << "                    Scalar rest = " << identity << ";\n                    [=](Scalar& into) "
+                        << (body->is_long() ? std::string("DECLIB_LONG {") + long_function : "__attribute__((noinline)) {") << "\n";
+                    src << "                    Scalar rs = " << identity << ";\n";
+                    src << "                    for (int side = 0; side < 2; ++side) { // below and above the interior box\n";
+                    src << "                    const int first = side ? a1 : lo0, last = side ? lo0 + ni : a0;\n";
+                    src << simd << "rs)\n                    for (int i = first; i < last; ++i) {\n";
+                    src << body->code();
+                    accumulate(ind, "rs", v);
+                    src << "                    }\n                    }\n                    into = rs;\n";
+                    src << "                    }(rest);" << (body->is_long() ? long_function_end : "") << "\n";
+                    accumulate("                    ", "racc", "rest");
+                    src << "                    }\n";
+                } else {
+                    src << simd << "racc)\n                    for (int i = lo0; i < lo0 + ni; ++i) {\n";
+                    src << body->code();
+                    accumulate(ind, "racc", v);
+                    src << "                    }\n";
+                }
+                accumulate("                    ", "acc", "racc");
+                src << "                });\n";
             } else {
+                src << "            if (ni > 0 && nj > 0 && nk > 0)\n";
                 src << "                Kokkos::parallel_reduce(\"declib::reduce\", Kokkos::MDRangePolicy<Exec, "
                        "Kokkos::Rank<3>>({lo0, lo1, lo2}, {b.hi[0], b.hi[1], b.hi[2]}), KOKKOS_LAMBDA(int i, int j, "
                        "int k, Scalar& acc) {\n";
-            }
-            src << ind << "(void)i; (void)j; (void)k;\n";
-            Body body(p, l, none, st.stratum, ind);
-            const std::string v = body.value(st.value, Offset{0, 0, 0});
-            src << body.code();
-            const std::string into = host ? "racc" : "acc";
-            const char* cmp = r.op == Reduce::Max ? ">" : "<";
-            if (r.op == Reduce::Sum)
-                src << ind << into << " += " << v << ";\n";
-            else
-                src << ind << "const Scalar w = " << v << ";\n" << ind << "if (w " << cmp << " " << into << ") " << into
-                    << " = w;\n";
-            if (host) {
-                src << "                    }\n";
-                if (r.op == Reduce::Sum)
-                    src << "                    acc += racc;\n";
-                else
-                    src << "                    if (racc " << cmp << " acc) acc = racc;\n";
-            }
-            if (host)
-                src << "                });\n";
-            else
+                src << ind << "(void)i; (void)j; (void)k;\n";
+                src << body->code();
+                accumulate(ind, "acc", v);
                 src << "                }, Kokkos::" << reducer << "<Scalar>(part));\n";
+            }
             if (r.op == Reduce::Sum)
                 src << "            total += part;\n";
             else
@@ -2552,6 +2727,26 @@ void emit(Emitted& e, const Program& p, EmitPart part, std::size_t most)
                   buffers;
         end_piece();
     }
+    // One reduce kernel per compiled step with reductions over cells.
+    std::ostringstream reduces;
+    e.reduces.assign(p.steps().size(), false);
+    for (std::size_t si = 0; part == EmitPart::Evaluation && si < p.steps().size(); ++si) {
+        if (!e.compiled[si]) continue;
+        const Step& s = p.steps()[si];
+        bool cells = false;
+        for (const auto& r : s.reductions) cells = cells || r.op != Reduce::Component;
+        if (!cells) continue;
+        if (!e.reduce_abi) {
+            // Only in programs with reductions: the text (and the cached
+            // kernels) of the others stays as it was.
+            reduces << "\nstruct DeclibReduce {\n    DeclibArgs a;\n    Scalar* result;\n    int which;\n};\n";
+            if (host_kernels) reduces << host_reduce;
+            e.reduce_abi = true;
+        }
+        e.reduces[si] = true;
+        e.kernels.push_back("declib_reduce_" + std::to_string(si));
+        write_reduce_kernel(reduces, p, l, s, e.kernels.back(), &runs);
+    }
     if (buffers)
         // Per thread of the host backend, one growing array per buffer of a loop nest.
         src << "\nstatic Scalar* declib_buffer(int which, long n)\n{\n"
@@ -2583,25 +2778,7 @@ void emit(Emitted& e, const Program& p, EmitPart part, std::size_t most)
                "    if (t.periodic && lo == 0 && hi == t.count) {\n        lo = -(1 << 30);\n        hi = 1 << 30;\n    }\n"
                "}\n";
     src << share_kernels(pieces) << ksrc.str();
-    // One reduce kernel per compiled step with reductions over cells.
-    e.reduces.assign(p.steps().size(), false);
-    for (std::size_t si = 0; part == EmitPart::Evaluation && si < p.steps().size(); ++si) {
-        if (!e.compiled[si]) continue;
-        const Step& s = p.steps()[si];
-        bool cells = false;
-        for (const auto& r : s.reductions) cells = cells || r.op != Reduce::Component;
-        if (!cells) continue;
-        if (!e.reduce_abi) {
-            // Only in programs with reductions: the text (and the cached
-            // kernels) of the others stays as it was.
-            src << "\nstruct DeclibReduce {\n    DeclibArgs a;\n    Scalar* result;\n    int which;\n};\n";
-            if (host_kernels) src << host_reduce;
-            e.reduce_abi = true;
-        }
-        e.reduces[si] = true;
-        e.kernels.push_back("declib_reduce_" + std::to_string(si));
-        write_reduce_kernel(src, p, l, s, e.kernels.back());
-    }
+    src << reduces.str();
     if (part == EmitPart::Evaluation && p.fill_field() >= 0) {
         write_fill_kernel(src, p, l);
         e.kernels.push_back("declib_fill");

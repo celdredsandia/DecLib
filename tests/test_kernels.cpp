@@ -27,6 +27,7 @@
 #include "forms/boundary_space_data.hpp"
 #include "ir/compile.hpp"
 #include "ir/assemble.hpp"
+#include "ir/emit.hpp"
 #include "ir/lower.hpp"
 #include "operators/own_statements.hpp"
 #include "operators/composed_impl.hpp"
@@ -2210,16 +2211,15 @@ TEST(Kernels, WallExtrusionsRunGeneratedKernels)
 }
 
 // The generated source of a compiled operator's evaluation kernels, from
-// the cache path that explain() names ("" when it was not compiled from
-// the cache, e.g. linked).
+// the cache path that explain() names ("" when it names none, e.g. of a
+// linked one).
 std::string generated_source(const ComposedOperator& G)
 {
     const std::string e = G.explain();
-    const auto a = e.find("cache (");
-    if (a == std::string::npos) return "";
-    const auto b = e.find(".so)", a);
+    const auto b = e.find(".so)");
     if (b == std::string::npos) return "";
-    std::ifstream in(e.substr(a + 7, b - a - 7) + ".cpp");
+    const auto a = e.rfind('(', b);
+    std::ifstream in(e.substr(a + 1, b - a - 1) + ".cpp");
     std::stringstream ss;
     ss << in.rdbuf();
     return ss.str();
@@ -2299,6 +2299,41 @@ TEST(Kernels, StoredPartialsSplitOffAnInteriorBox)
         EXPECT_NE(src.substr(at, src.find("void declib_group_", at) - at).find("// interior box"), std::string::npos);
     else if (host && !src.empty())
         ADD_FAILURE() << "the adjoint stores no partials\n" << A->explain();
+}
+
+TEST(Kernels, OptimizedKernelsFoldConstantsAndVectorize)
+{
+    // The tests compile kernels with -O0; the library's default is -O3 for the host's instruction set, with the
+    // loops over a row marked independent and the wall loops of a long kernel in functions of their own. The value
+    // of a WENO5-Z flux between walls and its adjoint in the density with those flags, against the nodes.
+    if (!std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>) GTEST_SKIP() << "host kernels";
+    std::string flags = ir::kernel_build().flags;
+    if (const auto at = flags.find("-O0"); at != std::string::npos) flags.replace(at, 3, "-O3");
+    if (flags.find("native") == std::string::npos) flags += " -march=native";
+    ScopedEnv env("DECLIB_KERNEL_FLAGS", flags);
+    const auto M = test::make_box_manifold(2, {32, 24, 1}, {1.0, 0.7, 1.0}, {false, false, false},
+                                           GridMapping::straight_on_primal(), 3);
+    const auto XS = M->space(1, Orientation::Twisted), V = M->space(2, Orientation::Twisted);
+    const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::weno(5, WenoWeights::Z));
+    const Expr x = Expr::argument(XS, "X"), h = Expr::argument(V, "h");
+    const Form X = argument_form(XS, 0.4), hf = positive_form(V);
+    const auto C = compiled({(*I)(x, h)}, {x, h}, "optimized"), R = per_node({(*I)(x, h)}, {x, h}, "optimized");
+    expect_same(C, R, {&X, &hf}, 1, "value");
+    const auto A = C->adjoint_operator({h}, Linearization::Piecewise), B = R->adjoint_operator({h}, Linearization::Piecewise);
+    const Form w = test::random_form(I->range());
+    Form g = V->zeros(), r = V->zeros();
+    A->apply({&X, &hf, &w}, {&g});
+    B->apply({&X, &hf, &w}, {&r});
+    g.axpy(-1.0, r);
+    EXPECT_LT(g.norm2(), 1e-12 * (1 + r.norm2()));
+    // The wall classes are constants in the interior box: no condition on them is left there or anywhere.
+    for (const std::string& src : {generated_source(*C), generated_source(*A)}) {
+        ASSERT_FALSE(src.empty());
+        EXPECT_EQ(src.find("if (Scalar("), std::string::npos);
+        EXPECT_EQ(src.find("= Scalar(1.0) * "), std::string::npos);
+        EXPECT_NE(src.find("DECLIB_INDEPENDENT\n"), std::string::npos);
+    }
+    EXPECT_NE(generated_source(*A).find(ir::long_function), std::string::npos);
 }
 
 TEST(Kernels, UniformCoefficientsBecomeRunTimeScalars)
