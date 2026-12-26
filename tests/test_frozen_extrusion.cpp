@@ -995,6 +995,48 @@ TEST(FrozenExtrusion, FrozenApplyLowersToTheNode)
         }
 }
 
+TEST(FrozenExtrusion, HeldSwitchLowersToTheNode)
+{
+    // held_jacobian_left() with a smooth switch: at w = X it gives i_X alpha, which approximate_jacobian_left() does
+    // not, and frozen_apply() of it and of its pairing adjoint is differentiable in X and alpha.
+    for (const auto& S : setups(2)) {
+        SCOPED_TRACE(S.where);
+        ExtrusionOptions o;
+        o.reconstruction = Reconstruction::WENO;
+        o.recon.weights = WenoWeights::JiangShu;
+        o.recon.order = 3;
+        o.recon.epsilon_scale = EpsilonScale::Fixed;
+        o.recon.fixed_epsilon = 1e-2;
+        o.upwind_switch = UpwindSwitch::Tanh;
+        o.switch_width = 0.5;
+        const auto ip = InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(o));
+        Form Xc = test::random_form(S.XS), ac = smooth_form(S.V);
+        Form iX = ip->range()->zeros();
+        ip->apply(Xc, ac, iX);
+        const OpPtr K = ip->held_jacobian_left(Xc, ac);
+        EXPECT_LT(rel((*K)(Xc), iX), 1e-13);
+        EXPECT_GT(rel((*ip->approximate_jacobian_left(Xc, ac))(Xc), iX), 1e-6);
+        const Expr X = Expr::argument(S.XS, "X"), a = Expr::argument(S.V, "alpha"), w = Expr::argument(S.XS, "w");
+        const OpPtr Kd = K->pairing_adjoint();
+        const Expr y = Expr::argument(Kd->domain(), "y");
+        const std::vector<std::pair<Form*, Expr>> coef = {{&Xc, X}, {&ac, a}};
+        const auto G = ComposedOperator::create({frozen_apply(K, coef, w), frozen_apply(Kd, coef, y)}, {X, a, w, y}, "held");
+        MultiForm x(G->domains()), v(G->domains());
+        for (int j = 0; j < 4; ++j) {
+            x[static_cast<std::size_t>(j)] = j == 1 ? smooth_form(S.V) : test::random_form(G->domain(j));
+            v[static_cast<std::size_t>(j)] = test::random_form(G->domain(j));
+        }
+        MultiForm out(G->ranges());
+        G->apply(x, out);
+        VecCopy(x[0].global_vec(), Xc.global_vec());
+        VecCopy(x[1].global_vec(), ac.global_vec());
+        EXPECT_LT(rel(out[0], (*K)(x[2])), 1e-13);
+        EXPECT_LT(rel(out[1], (*Kd)(x[3])), 1e-12);
+        test::detail::expect_quadratic(taylor(*G, x, v, 1e-4, Linearization::Exact),
+                                       1e-11 * std::max<Real>(1, x.norm_max()), "Taylor");
+    }
+}
+
 namespace {
 
 // A square wave with jumps at sin(2 pi (x_q + phase_q)) = 0, between lo and hi, plus noise of 0.004 lo-scaled.
