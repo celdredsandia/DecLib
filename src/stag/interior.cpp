@@ -1101,7 +1101,9 @@ KOKKOS_INLINE_FUNCTION void recon_side_cand(const IxGrid& g, Num eps, const IxCe
             for (int q2 = 0; q2 < r; ++q2) row += T.B[k][q][q2] * cell.v[S(cs.lo[k] + q2)];
             b += cell.v[S(cs.lo[k] + q)] * row;
         }
-        beta[k] = b;
+        // A quadratic form of the densities: round-off makes it negative where they are constant, and then every
+        // C + tau / (beta + eps) can be negative, which leaves no largest one to divide by.
+        beta[k] = ad::max(b, Num(0));
     }
     Num tau;
     if (g.cset == CandTeno5) {
@@ -1115,7 +1117,7 @@ KOKKOS_INLINE_FUNCTION void recon_side_cand(const IxGrid& g, Num eps, const IxCe
             bb += cell.v[S(cs.blo + q)] * row;
         }
         tau = ad::abs(bb - (beta[cs.up] + beta[cs.down] + 4 * beta[cs.cen]) / 6);
-        if (g.cset == CandCU6) beta[3] = bb;
+        if (g.cset == CandCU6) beta[3] = ad::max(bb, Num(0));
     }
     Num x[cs_max_k], xmax = 0;
     for (int k = 0; k < cs.nc; ++k) {
