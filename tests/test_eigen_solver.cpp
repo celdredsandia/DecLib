@@ -286,6 +286,70 @@ TEST(EigenSolver, ComplexEigenvaluesOfANonHermitianProblem)
     EXPECT_NEAR(S.result().imaginary[0] + S.result().imaginary[1], 0, 1e-10);
 }
 
+TEST(EigenSolver, LargestRealPartAmongFastWaves)
+{
+    SKIP_WITHOUT_SLEPC();
+    // [G, W; -W, G] with G = diag(g), W = diag(w) has the eigenvalues g_j +- i w_j. Frequencies up to 100 and
+    // damping, but for two slow growing modes and a fast one.
+    const PetscInt N = 48;
+    const auto M = test::make_manifold(1, N, true);
+    const auto V = M->space(0, Orientation::Straight);
+    const auto at = [N](Real x) { return static_cast<int>(std::lround(x * N)); };
+    const auto growth = [at](Real x) {
+        const int j = at(x);
+        return j == 7 ? 0.8 : j == 20 ? 0.5 : j == 41 ? 0.65 : -0.2 * x;
+    };
+    const auto frequency = [at](Real x) { return at(x) == 7 ? 3.0 : 100 * x; };
+    const OpPtr G = diagonal(V->from_function([&](auto x, auto v) { v[0] = growth(x[0]); }));
+    const OpPtr W = diagonal(V->from_function([&](auto x, auto v) { v[0] = frequency(x[0]); }));
+    const auto X = MultiFormSpace::create({V, V}, {"p", "q"});
+    const OpPtr A = MultiOperator::create({{G, W}, {-1.0 * W, G}}, X);
+    const auto P = EigenProblem::create(A, nullptr, EigenProblemType::NonHermitian);
+    for (const PetscInt dense : {1000, 10}) {
+        SCOPED_TRACE(dense);
+        EigenSolver S(PETSC_COMM_WORLD, {.count = 5, .which = EigenWhich::LargestReal, .dense_size = dense});
+        S.set_problem(P);
+        S.solve();
+        ASSERT_EQ(S.size(), 6u); // the last with its conjugate
+        const Real re[] = {0.8, 0.65, 0.5}, im[] = {3, 100 * 41. / N, 100 * 20. / N};
+        for (std::size_t i = 0; i < 6; ++i) {
+            const Real a = S.eigenvalue(i), b = S.result().imaginary[i];
+            EXPECT_NEAR(a, re[i / 2], 1e-8);
+            EXPECT_NEAR(std::abs(b), im[i / 2], 1e-7);
+            MultiForm xr(X), xi(X), y(X);
+            S.eigenvector(i, xr, &xi);
+            A->apply(xr, y);
+            VecAXPY(y.global_vec(), -a, xr.global_vec());
+            VecAXPY(y.global_vec(), b, xi.global_vec());
+            PetscReal r, nx;
+            VecNorm(y.global_vec(), NORM_2, &r);
+            VecNorm(xr.global_vec(), NORM_2, &nx);
+            EXPECT_GT(nx, 0.1);
+            EXPECT_LT(r, 1e-5);
+        }
+        EXPECT_NEAR(S.result().imaginary[0] + S.result().imaginary[1], 0, 1e-7);
+    }
+}
+
+TEST(EigenSolver, LargestEigenvaluesOfAHermitianPencil)
+{
+    SKIP_WITHOUT_SLEPC();
+    // The upper end of the periodic Laplacian's spectrum: 4 N^2 sin^2(m pi / N), the largest once, the next twice.
+    const PetscInt N = 16;
+    const auto V = test::make_manifold(1, N, true)->space(0, Orientation::Straight);
+    const OpPtr d = ExteriorDerivative::create(V);
+    const auto P = EigenProblem::create(transpose(d) * diagonal(d->range()->from_function([N](auto, auto v) { v[0] = N * N; })) * d,
+                                        diagonal(V->from_function([N](auto, auto v) { v[0] = 1.0 / N; })));
+    EigenSolver S(PETSC_COMM_WORLD, {.count = 2, .which = EigenWhich::LargestReal});
+    S.set_problem(P);
+    S.solve();
+    ASSERT_EQ(S.size(), 3u);
+    const Real pi = std::acos(-1.0), next = 4.0 * N * N * std::pow(std::sin(7 * pi / N), 2);
+    EXPECT_NEAR(S.eigenvalue(0), 4.0 * N * N, 1e-8 * N * N);
+    EXPECT_NEAR(S.eigenvalue(1), next, 1e-8 * N * N);
+    EXPECT_NEAR(S.eigenvalue(2), next, 1e-8 * N * N);
+}
+
 TEST(EigenSolver, MixedPencilMatchesPrimalAndExact)
 {
     SKIP_WITHOUT_SLEPC();
