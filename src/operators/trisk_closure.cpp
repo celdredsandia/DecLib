@@ -322,9 +322,14 @@ public:
                     };
                     if (opt_.reconstruction == DepthReconstruction::Upwind)
                         return p.select(all(2, 2), over(x[2].r), plain);
-                    ir::Ref r = p.select(all(1, 3), over(weno_value<N>(3, q, x, w, opt_.weno_epsilon, opt_.weno_weights).r), plain);
+                    const bool equal = std::all_of(w.begin(), w.end(), [](const N& v) { return v.is(1); });
+                    const auto weno_of = [&](int order) {
+                        return equal ? weno_value(order, q, x, opt_.weno_epsilon, opt_.weno_weights)
+                                     : weno_value(order, q, x, w, opt_.weno_epsilon, opt_.weno_weights);
+                    };
+                    ir::Ref r = p.select(all(1, 3), over(weno_of(3).r), plain);
                     if (opt_.weno_order == 5)
-                        r = p.select(all(0, 4), over(weno_value<N>(5, q, x, w, opt_.weno_epsilon, opt_.weno_weights).r), r);
+                        r = p.select(all(0, 4), over(weno_of(5).r), r);
                     return r;
                 };
                 // Incidence +1 for outflow (F >= 0), -1 otherwise: cell 0 upwind when its incidence is the wanted one.

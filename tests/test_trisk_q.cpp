@@ -332,13 +332,13 @@ TEST(TriskWeno, ReproducesPolynomialsOnCellsOfAnyWidth)
             for (const WenoWeights kind : {WenoWeights::JiangShu, WenoWeights::Z}) {
                 for (int k = 0; k <= 4; ++k) {
                     const auto [q, v] = line(k, first5);
-                    EXPECT_NEAR(detail::trisk::weno_value(5, q, v, 1e16, kind), k == 0 ? 1 : 0, 1e-9) << k;
-                    if (k <= 2) EXPECT_NEAR(detail::trisk::weno_value(5, q, v, 1e-6, kind), k == 0 ? 1 : 0, 1e-12) << k;
+                    EXPECT_NEAR(detail::trisk::weno_value(5, q, q, v, 1e16, kind), k == 0 ? 1 : 0, 1e-9) << k;
+                    if (k <= 2) EXPECT_NEAR(detail::trisk::weno_value(5, q, q, v, 1e-6, kind), k == 0 ? 1 : 0, 1e-12) << k;
                 }
                 for (int k = 0; k <= 2; ++k) {
                     const auto [q, v] = line(k, first3);
-                    EXPECT_NEAR(detail::trisk::weno_value(3, q, v, 1e16, kind), k == 0 ? 1 : 0, 1e-9) << k;
-                    if (k <= 1) EXPECT_NEAR(detail::trisk::weno_value(3, q, v, 1e-6, kind), k == 0 ? 1 : 0, 1e-12) << k;
+                    EXPECT_NEAR(detail::trisk::weno_value(3, q, q, v, 1e16, kind), k == 0 ? 1 : 0, 1e-9) << k;
+                    if (k <= 1) EXPECT_NEAR(detail::trisk::weno_value(3, q, q, v, 1e-6, kind), k == 0 ? 1 : 0, 1e-12) << k;
                 }
             }
             for (int k = 0; k <= 5; ++k) {
@@ -360,7 +360,11 @@ TEST(TriskWeno, ReproducesPolynomialsOnCellsOfAnyWidth)
                b2 = 13.0 / 12 * std::pow(0.9 - 2.8 + 0.1, 2) + 0.25 * std::pow(2.7 - 5.6 + 0.1, 2);
     const Real a0 = 0.1 / std::pow(eps + b0, 2), a1 = 0.6 / std::pow(eps + b1, 2), a2 = 0.3 / std::pow(eps + b2, 2);
     const Real want = (a0 * (0.6 + 1.4 + 9.9) + a1 * (0.2 + 4.5 + 2.8) + a2 * (1.8 + 7.0 - 0.1)) / 6 / (a0 + a1 + a2);
-    EXPECT_NEAR(detail::trisk::weno_value(5, q, Line{1, 1, 1, 1, 1, 1}, eps, WenoWeights::JiangShu), want, 1e-13);
+    const Line one{1, 1, 1, 1, 1, 1};
+    EXPECT_NEAR(detail::trisk::weno_value(5, q, q, one, eps, WenoWeights::JiangShu), want, 1e-13);
+    for (const WenoWeights kind : {WenoWeights::JiangShu, WenoWeights::Z}) // the formula for equal cells
+        for (int order : {3, 5})
+            EXPECT_NEAR(detail::trisk::weno_value(order, q, q, eps, kind), detail::trisk::weno_value(order, q, q, one, eps, kind), 1e-13);
 }
 
 TEST(TriskQ, EdgeValuesConvergeOnUnequalCells)

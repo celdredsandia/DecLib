@@ -30,6 +30,44 @@ inline void require_weno_weights(WenoWeights w, const std::string& who)
         throw TypeError(who + ": the WENO weights must be those of Jiang and Shu or the Z weights");
 }
 
+// The weights alpha_k from the linear weights g, eps + the indicators e, and
+// the square of the difference tau of the first and the last indicator.
+template <class Num, class Weight>
+Num weno_alpha(const Weight& g, const Num& e, const Num& tau2, WenoWeights weights)
+{
+    return weights == WenoWeights::Z ? g * (Real(1) + tau2 / (e * e)) : g / (e * e);
+}
+
+// As the next function, on cells of one width.
+template <class Num>
+Num weno_value(int order, const std::array<Num, 6>& q, const std::array<Num, 6>& p, Real eps, WenoWeights weights)
+{
+    if (order == 5) {
+        const Num &a = q[0], &b = q[1], &c = q[2], &d = q[3], &e = q[4];
+        const Num t0 = a - 2 * b + c, u0 = a - 4 * b + 3 * c;
+        const Num t1 = b - 2 * c + d, u1 = b - d;
+        const Num t2 = c - 2 * d + e, u2 = 3 * c - 4 * d + e;
+        const Num b0 = Real(13.0 / 12) * t0 * t0 + Real(0.25) * u0 * u0;
+        const Num b1 = Real(13.0 / 12) * t1 * t1 + Real(0.25) * u1 * u1;
+        const Num b2 = Real(13.0 / 12) * t2 * t2 + Real(0.25) * u2 * u2;
+        const Num e0 = eps + b0, e1 = eps + b1, e2 = eps + b2;
+        const Num tau2 = weights == WenoWeights::Z ? (b0 - b2) * (b0 - b2) : b0;
+        const Num a0 = weno_alpha(Real(0.1), e0, tau2, weights), a1 = weno_alpha(Real(0.6), e1, tau2, weights),
+                  a2 = weno_alpha(Real(0.3), e2, tau2, weights);
+        const Num p0 = (2 * p[0] - 7 * p[1] + 11 * p[2]) / Real(6);
+        const Num p1 = (-1 * p[1] + 5 * p[2] + 2 * p[3]) / Real(6);
+        const Num p2 = (2 * p[2] + 5 * p[3] - p[4]) / Real(6);
+        return (a0 * p0 + a1 * p1 + a2 * p2) / (a0 + a1 + a2);
+    }
+    const Num d0 = q[2] - q[1], d1 = q[3] - q[2];
+    const Num b0 = d0 * d0, b1 = d1 * d1;
+    const Num e0 = eps + b0, e1 = eps + b1;
+    const Num tau2 = weights == WenoWeights::Z ? (b0 - b1) * (b0 - b1) : b0;
+    const Num a0 = weno_alpha(Real(1.0 / 3), e0, tau2, weights), a1 = weno_alpha(Real(2.0 / 3), e1, tau2, weights);
+    const Num p0 = Real(-0.5) * p[1] + Real(1.5) * p[2], p1 = Real(0.5) * p[2] + Real(0.5) * p[3];
+    return (a0 * p0 + a1 * p1) / (a0 + a1);
+}
+
 // WENO reconstruction at the face between positions 2 and 3 of a line of six
 // cells, biased to the left (upwind side 2), for any number type with
 // + - * / (the stencil representation's expressions): the order-5 (positions
@@ -49,9 +87,8 @@ inline void require_weno_weights(WenoWeights w, const std::string& who)
 // the squared derivatives.
 template <class Num>
 Num weno_value(int order, const std::array<Num, 6>& q, const std::array<Num, 6>& p, const std::array<Num, 6>& w, Real eps,
-               WenoWeights weights = WenoWeights::JiangShu)
+               WenoWeights weights)
 {
-    const bool z = weights == WenoWeights::Z;
     const Num w12 = w[1] + w[2], w23 = w[2] + w[3], w123 = w12 + w[3];
     const Num i12 = Real(1) / w12, i23 = Real(1) / w23;
     // d_12, d_23 of the values f.
@@ -76,9 +113,9 @@ Num weno_value(int order, const std::array<Num, 6>& q, const std::array<Num, 6>&
         const Num all = w012 + w34;
         const Num g0 = w[3] * w34 / ((w012 + w[3]) * all), g2 = w12 * w012 / ((w12 + w34) * all), g1 = Real(1) - g0 - g2;
         const Num e0 = eps + b0, e1 = eps + b1, e2 = eps + b2;
-        const Num tau = (b0 - b2) * (b0 - b2);
-        const auto alpha = [&](const Num& g, const Num& e) { return z ? g * (Real(1) + tau / (e * e)) : g / (e * e); };
-        const Num a0 = alpha(g0, e0), a1 = alpha(g1, e1), a2 = alpha(g2, e2);
+        const Num tau2 = weights == WenoWeights::Z ? (b0 - b2) * (b0 - b2) : b0;
+        const Num a0 = weno_alpha(g0, e0, tau2, weights), a1 = weno_alpha(g1, e1, tau2, weights),
+                  a2 = weno_alpha(g2, e2, tau2, weights);
         const Num p0 = d12(p) + s012(p) * w12, p1 = d23(p) - s123(p) * w[3], p2 = d23(p) - s234(p) * w[3];
         return p[2] + w[2] * (a0 * p0 + a1 * p1 + a2 * p2) / (a0 + a1 + a2);
     }
@@ -86,16 +123,9 @@ Num weno_value(int order, const std::array<Num, 6>& q, const std::array<Num, 6>&
     const Num b0 = t0 * t0, b1 = t1 * t1;
     const Num g0 = w[3] / w123, g1 = w12 / w123;
     const Num e0 = eps + b0, e1 = eps + b1;
-    const Num tau = (b0 - b1) * (b0 - b1);
-    const auto alpha = [&](const Num& g, const Num& e) { return z ? g * (Real(1) + tau / (e * e)) : g / (e * e); };
-    const Num a0 = alpha(g0, e0), a1 = alpha(g1, e1);
+    const Num tau2 = weights == WenoWeights::Z ? (b0 - b1) * (b0 - b1) : b0;
+    const Num a0 = weno_alpha(g0, e0, tau2, weights), a1 = weno_alpha(g1, e1, tau2, weights);
     return p[2] + w[2] * (a0 * d12(p) + a1 * d23(p)) / (a0 + a1);
-}
-
-template <class Num>
-Num weno_value(int order, const std::array<Num, 6>& q, const std::array<Num, 6>& w, Real eps, WenoWeights weights)
-{
-    return weno_value(order, q, q, w, eps, weights);
 }
 
 // The weights of the means of 2 K cells of widths w in the value at the face

@@ -675,8 +675,13 @@ private:
                 for (std::size_t m = lo; m <= hi; ++m) a = p.multiply(a, have[m]);
                 return p.subtract(a, p.constant(0.5));
             };
-            ir::Ref out = p.select(all(1, 3), weno_value<N>(3, qs, xs, ws, o.weno_epsilon, o.weno_weights).r, cen);
-            if (o.weno_order == 5) out = p.select(all(0, 4), weno_value<N>(5, qs, xs, ws, o.weno_epsilon, o.weno_weights).r, out);
+            const bool equal = std::all_of(ws.begin(), ws.end(), [](const N& w) { return w.is(1); });
+            const auto weno_of = [&](int order) {
+                return equal ? weno_value(order, qs, xs, o.weno_epsilon, o.weno_weights)
+                             : weno_value(order, qs, xs, ws, o.weno_epsilon, o.weno_weights);
+            };
+            ir::Ref out = p.select(all(1, 3), weno_of(3).r, cen);
+            if (o.weno_order == 5) out = p.select(all(0, 4), weno_of(5).r, out);
             return out;
         };
         if (o.weno_upwind == QWenoUpwind::Sign)

@@ -131,12 +131,12 @@ std::shared_ptr<const StencilOperator> FaceValue::create(const SpacePtr& density
                 std::array<StencilValue, 6> q, w;
                 const auto read = [&](int m) {
                     q[static_cast<std::size_t>(m)] = value(place(m));
-                    w[static_cast<std::size_t>(m)] =
-                        uniform ? s.constant(1) : s.coefficient(2, c.cell(), c.cell_at(b, place(m)));
+                    if (!uniform) w[static_cast<std::size_t>(m)] = s.coefficient(2, c.cell(), c.cell_at(b, place(m)));
                 };
                 for (int m = 1; m < 4; ++m) read(m);
                 const auto weno_of = [&](int order) {
-                    return detail::trisk::weno_value(order, q, w, o.weno_epsilon, o.weno_weights);
+                    return uniform ? detail::trisk::weno_value(order, q, q, o.weno_epsilon, o.weno_weights)
+                                   : detail::trisk::weno_value(order, q, q, w, o.weno_epsilon, o.weno_weights);
                 };
                 StencilValue v = sm::select(whole(1, 3), weno_of(3), 0.5 * (low + high));
                 if (o.weno_order == 5) {
