@@ -67,4 +67,5 @@ src/operators/essential.cpp 1 data rows of constrained entries
 src/io/checkpoint.cpp 4 io checkpoints
 src/io/stag_dmda.cpp 12 io conversion to and from DMDA layouts
 src/stag/tensor_solve.cpp 2 solver exact tensor-product solve of a mass matrix, line by line along the axes
+src/stag/tensor_solve.cpp 1 setup the diagonal of that tensor-product matrix, the products of its 1D diagonals
 src/solvers/eigen_solver.cpp 1 solver copies eigenvectors into forms
