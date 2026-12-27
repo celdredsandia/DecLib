@@ -6,7 +6,6 @@
 #include <array>
 #include <cmath>
 #include <functional>
-#include <limits>
 #include <string>
 
 #include <petscdmstag.h>
@@ -44,25 +43,20 @@ std::shared_ptr<Form> whole_cells(const Cells& c, const SpacePtr& density, const
     return out;
 }
 
-// Whether the cells that no wall cuts (whole = 1; the others are in no WENO line) have one volume, up to round-off.
+// Whether the cells that no wall cuts (whole = 1; the others have 0 and are in no WENO line) have one volume, up to
+// round-off.
 bool equal_volumes(const Form& volumes, const Form& whole)
 {
-    PetscInt n = 0;
-    const PetscScalar *v = nullptr, *w = nullptr;
-    DECLIB_PETSC(VecGetLocalSize(volumes.global_vec(), &n));
-    DECLIB_PETSC(VecGetArrayRead(volumes.global_vec(), &v));
-    DECLIB_PETSC(VecGetArrayRead(whole.global_vec(), &w));
-    Real range[2] = {-std::numeric_limits<Real>::infinity(), -std::numeric_limits<Real>::infinity()}; // of -v and v
-    for (PetscInt i = 0; i < n; ++i)
-        if (w[i] > 0.5) {
-            range[0] = std::max(range[0], -v[i]);
-            range[1] = std::max(range[1], v[i]);
-        }
-    DECLIB_PETSC(VecRestoreArrayRead(whole.global_vec(), &w));
-    DECLIB_PETSC(VecRestoreArrayRead(volumes.global_vec(), &v));
-    DECLIB_PETSC(MPIU_Allreduce(MPI_IN_PLACE, range, 2, MPIU_REAL, MPIU_MAX,
-                                PetscObjectComm(reinterpret_cast<PetscObject>(volumes.global_vec()))));
-    return !(range[1] > 0) || range[1] + range[0] <= 1e-11 * range[1];
+    Vec x = nullptr;
+    Real largest = 0, below = 0;
+    DECLIB_PETSC(VecDuplicate(volumes.global_vec(), &x));
+    DECLIB_PETSC(VecPointwiseMult(x, volumes.global_vec(), whole.global_vec()));
+    DECLIB_PETSC(VecMax(x, nullptr, &largest));
+    // The volumes less the largest one, 0 for cut cells.
+    DECLIB_PETSC(VecAXPY(x, -largest, whole.global_vec()));
+    DECLIB_PETSC(VecMin(x, nullptr, &below));
+    DECLIB_PETSC(VecDestroy(&x));
+    return !(largest > 0) || -below <= 1e-11 * largest;
 }
 
 void require(const FormSpace& of, const SpacePtr& V, const char* what)
