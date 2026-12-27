@@ -321,7 +321,7 @@ struct RatioLimitedFluxOptions {
     /// How the bounds of a cell follow from the ratios around it.
     RatioBounds bounds = RatioBounds::Local;
     /// The cells that bound a cell; RatioNeighbourhood::Axis takes those along the axis that the face crosses.
-    RatioNeighbourhood neighbourhood = RatioNeighbourhood::Axis;
+    RatioNeighbourhood neighbourhood = RatioNeighbourhood::Star;
     /// The width \f$c\f$ of the interval that a cell's own range allows to what leaves it (ExtrusionOptions::ratio_band).
     Real band = 1;
     /// The factor of the widening of RatioBounds::Relaxed and RatioBounds::SmoothExtrema.

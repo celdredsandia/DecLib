@@ -1,0 +1,80 @@
+# thickness, one evaluation, N = 256
+bound                         ms
+none                        2.42
+positive                    2.72
+local, axis                 3.89
+local, star                 4.91
+local, block                7.54
+smooth, axis                7.01
+smooth, star               12.20
+smooth, block              10.56
+# potential vorticity, one evaluation, N = 256
+bound                         ms
+none                        3.53
+positive                    4.58
+local, axis                 6.20
+local, star                 7.79
+local, block               12.09
+smooth, axis                7.37
+smooth, star               10.97
+smooth, block              14.50
+# thickness, one evaluation, N = 256
+bound                         ms
+none                        2.36
+positive                    2.68
+local, axis                 3.67
+local, star                 4.81
+local, block                7.52
+smooth, axis                6.94
+smooth, star               18.59
+smooth, block              10.92
+# potential vorticity, one evaluation, N = 256
+bound                         ms
+none                        2.21
+positive                    2.64
+local, axis                 3.60
+local, star                 6.89
+local, block               10.79
+smooth, axis                6.88
+smooth, star               11.20
+smooth, block              15.67
+# thickness, one evaluation, N = 256
+bound                         ms
+none                        2.41
+positive                    2.66
+local, axis                 5.23
+local, star                 6.61
+local, block               10.39
+smooth, axis                6.92
+smooth, star                7.86
+smooth, block              10.80
+# potential vorticity, one evaluation, N = 256
+bound                         ms
+none                        2.14
+positive                    2.62
+local, axis                 3.62
+local, star                 4.73
+local, block                7.45
+smooth, axis                7.04
+smooth, star                7.83
+smooth, block              17.26
+# thickness, one evaluation, N = 256
+bound                         ms
+none                        2.38
+positive                    2.49
+local, axis                 3.74
+local, star                 4.94
+local, block               10.89
+smooth, axis               10.07
+smooth, star                7.87
+smooth, block              10.87
+# potential vorticity, one evaluation, N = 256
+bound                         ms
+none                        2.23
+positive                    2.82
+local, axis                 3.59
+local, star                 6.91
+local, block                7.41
+smooth, axis                6.85
+smooth, star                8.33
+smooth, block              10.24

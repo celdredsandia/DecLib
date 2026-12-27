@@ -16,7 +16,7 @@ ratio) a local bound exists already, in a restricted form.
 
 **Status: decided; steps 1 (pull request #219), 2 (pull request #220), 3
 (pull request #221), 4 (pull requests #227, #228 and #229), 5 (pull request
-#235) and 6 (pull request #238) done, steps 7 and 8 left.** Chris answered the 16 questions
+#235), 6 (pull request #238) and 7 (pull request #@@PR@@) done, step 8 left.** Chris answered the 16 questions
 of section N on 2026-12-23, all as suggested, and gave the go for step 1
 the same day. Steps run one at a time on Chris's go.
 
@@ -848,7 +848,18 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
      admissible step vanishes (`TODO.md`).
 7. **Conclusions.** Defaults (neighbourhood, relaxation), "Choosing a
    limiter", the cost table, the theory page completed, `TODO.md`
-   narrowed to what stays open.
+   narrowed to what stays open. *Done in pull request #@@PR@@*, with these notes:
+   - the default neighbourhood is `Star` in the extrusion, `EdgeBoundOptions` and
+     `RatioLimitedFluxOptions`, as it was in `LimitedFluxOptions`: the guarantee and time step
+     of `Axis` with 9 to 11% less error in every run, TRiSK fields included. Scheme
+     names now mark `-ratio-axis` and `-ratio-block`. Models that use a mixing ratio with local bounds
+     get other numbers;
+   - `RatioBounds::Local` and the relaxation 0.5 stay the defaults;
+   - decision 14's test is `VolumeCarrier.BackwardEulerStepsMakeNoNewExtrema`, and the theory page has the proof: with an
+     interval limiter a converged backward Euler step makes no new extrema at any step size;
+   - the study was run again on the `main` of 2026-12-26 with the same tables; section 5 of
+     `FINDINGS.md` adds the TRiSK operators and all costs from one build;
+   - the theory page is `docs/theory/bound-preserving-limiting.md`.
 8. **The gaps the earlier steps left** (Chris, 2026-12-25: "make the gaps
    part of a separate final step"). Each is a case that throws or
    falls back today; this file is marked finished and kept when they are closed or

@@ -743,6 +743,7 @@ void check_limited_transport(int n, Wanted wanted)
                 o.reconstruction = Reconstruction::WENO5;
                 o.bound = FaceBound::Positive;
                 o.ratio_bounds = rb;
+                o.ratio_neighbourhood = RatioNeighbourhood::Axis; // the star and the block below
                 o.velocity_order = vo;
                 const auto scheme = ExtrusionScheme::create(o);
                 const std::string base = label(n, GridMapping::twisted_on_primal(), periodic, scheme->name());
@@ -767,12 +768,11 @@ void check_limited_transport(int n, Wanted wanted)
                 test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme, lo), a,
                                                base + " mixing-ratio Lie derivative");
             }
-        // The bounds over the block of a cell, with the carrier stored and with the volume form as the carrier
+        // The bounds over the star and the block of a cell, with the carrier stored and with the volume form as the carrier
         // (the derivatives of the active branch too).
         ExtrusionScheme::Options o;
         test::apply_recon_spec("weno:5:jiang_shu:eps=1e-2", o);
         o.velocity_order = n == 1 ? 2 : 4;
-        o.ratio_neighbourhood = RatioNeighbourhood::Block;
         // A smooth density with a little noise: on rough data every face value is clipped, and the operator
         // piecewise linear (second derivatives of round-off only).
         Form s = test::from_components(V, [](std::span<const Real> x, std::span<Scalar> v) {
@@ -783,13 +783,16 @@ void check_limited_transport(int n, Wanted wanted)
         struct Limit {
             ExtrusionStencil st;
             RatioBounds rb;
+            RatioNeighbourhood near = RatioNeighbourhood::Block;
         };
-        for (const auto& [st, rb] : {Limit{ExtrusionStencil::Pencil, RatioBounds::Local},
-                                     Limit{ExtrusionStencil::Block, RatioBounds::Local},
-                                     Limit{ExtrusionStencil::Pencil, RatioBounds::SmoothExtrema}}) {
+        for (const auto& [st, rb, near] :
+             {Limit{ExtrusionStencil::Pencil, RatioBounds::Local, RatioNeighbourhood::Star},
+              Limit{ExtrusionStencil::Pencil, RatioBounds::Local}, Limit{ExtrusionStencil::Block, RatioBounds::Local},
+              Limit{ExtrusionStencil::Pencil, RatioBounds::SmoothExtrema}}) {
             if (st == ExtrusionStencil::Block && layout != stag::AxisLayout::UniformPrimal) continue;
             o.stencil = st;
             o.ratio_bounds = rb;
+            o.ratio_neighbourhood = near;
             o.ratio_relaxation = rb == RatioBounds::SmoothExtrema ? 0.2 : 0.5; // little: the widened bounds clip
             // Block stencils are hand written next to walls.
             const test::ContractOptions c{.kernels = periodic || st == ExtrusionStencil::Pencil};
@@ -2071,6 +2074,7 @@ void check_frozen_extrusion_node(int n, Select select)
                     o.bound_kappa = 1.2;
                     o.velocity_order = 4;
                 }
+                if (mixing) o.ratio_neighbourhood = RatioNeighbourhood::Axis;
                 if (volume) {
                     o.velocity_order = 4;
                     o.ratio_neighbourhood = RatioNeighbourhood::Block;

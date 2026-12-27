@@ -84,8 +84,10 @@ def limited(neighbourhood, **options):
 
 
 def test_neighbourhood_names_and_volume_refusals():
-    assert limited(dl.RatioNeighbourhood.AXIS).name == "extrusion-weno5"
-    assert limited(dl.RatioNeighbourhood.STAR).name == "extrusion-weno5-ratio-star"
+    assert limited(dl.RatioNeighbourhood.AXIS).name == "extrusion-weno5-ratio-axis"
+    assert limited(dl.RatioNeighbourhood.STAR).name == "extrusion-weno5"  # the default is not named
+    assert dl.ExtrusionScheme().ratio_neighbourhood == dl.RatioNeighbourhood.STAR
+    assert dl.EdgeBoundOptions().neighbourhood == dl.RatioNeighbourhood.STAR
     assert limited(dl.RatioNeighbourhood.BLOCK, stencil=dl.ExtrusionStencil.BLOCK).name == (
         "extrusion-weno5-ratio-block-block")
     M, V, X = setup()
