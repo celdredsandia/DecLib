@@ -16,7 +16,7 @@ ratio) a local bound exists already, in a restricted form.
 
 **Status: finished. Steps 1 (pull request #219), 2 (pull request #220), 3
 (pull request #221), 4 (pull requests #227, #228 and #229), 5 (pull request
-#235), 6 (pull request #238), 7 (pull request #247) and 8 (pull request #NNN) are done.** Chris answered the 16 questions
+#235), 6 (pull request #238), 7 (pull request #247) and 8 (pull request #248) are done.** Chris answered the 16 questions
 of section N on 2026-12-23, all as suggested, and gave the go for step 1
 the same day. Steps run one at a time on Chris's go.
 
@@ -862,7 +862,7 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
    - the theory page is `docs/theory/bound-preserving-limiting.md`.
 8. **The gaps the earlier steps left** (Chris, 2026-12-25: "make the gaps
    part of a separate final step"). Each was a case that threw or
-   fell back. *Done in pull request #NNN*, all five closed:
+   fell back. *Done in pull request #248*, all five closed:
    - *Open walls on mapped grids.* `WallFlux` extrapolates the physical fluxes in the coordinates of the
      reference grid and measures the inflow data by the volumes outside. The geometric carrier works on cut cells, and
      limits there use it whether it is set or not. This also corrects step 5: on mapped grids its limited fluxes of cut
