@@ -101,7 +101,7 @@ class FaceValue(StencilOperator):
         3 or 5.
     weno_epsilon : float, default 1e-6
         The epsilon of the WENO smoothness weights.
-    weno_weights : WenoWeights, default WenoWeights.JIANG_SHU
+    weno_weights : :class:`~declib.operators.WenoWeights`, default :attr:`~declib.operators.WenoWeights.JIANG_SHU`
         The WENO weights, ``JIANG_SHU`` or ``Z``.
 
     Raises
