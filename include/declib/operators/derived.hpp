@@ -434,7 +434,9 @@ struct LieOptions {
      *        \f$L_X \alpha = d\,\bigl(F^L + \theta \odot (F^H - F^L)\bigr)\f$ with \f$F^H = i_X \alpha\f$ of the
      *        scheme, \f$F^L\f$ the upwind flux of the physical densities and \f$\theta\f$ the factors of this
      *        LimitedFlux, whose options are the bounds. Needs time_step. Twisted scalar \f$n\f$-forms
-     *        and a flux \f$X\f$; not with a mixing ratio or a reference state.
+     *        and a flux \f$X\f$; not with a mixing ratio. With a reference state (an offset one) the local bounds
+     *        are those of the deviation, see FluxReference, and \f$F^L\f$ is the reference's own flux plus the
+     *        upwind flux of the deviation.
      */
     std::shared_ptr<const LimitedFlux> flux_limiter;
     /// @brief The size \f$\Delta t\f$ of the Euler step for flux_limiter: a number of LimitedFlux::steps(), held by reference.
@@ -592,14 +594,16 @@ struct LieOptions {
  * method made of such steps, keeps the bounds of the LimitedFlux up to the full upwind Courant number, for
  * any scheme. jacobian() then holds the factors fixed, piecewise_jacobian() differentiates through them,
  * and vector_field_jacobian() is the blend of those of the two fluxes. The upwind flux reads
- * inflow data; the bounds do not where the forms are on primal cells.
+ * inflow data, and the range of a cell at a wall covers those that enter there. With LieOptions::reference
+ * the bounds are those of the deviation, and the reference state itself moves as without a limiter.
  *
  * **Bounds in cells cut by walls.** On the dual complex of a grid with walls LieOptions::mixing_ratio and
  * LieOptions::flux_limiter also limit the fluxes that inflow data send through the walls (WallFlux): with
  * RatioLimitedFlux for the ratios, whose bounds are those of the extrusion, and with LimitedFlux inside a time step.
  * The value of a cut cell is its content over the volume, or the carrier, inside the domain, and its range covers the
  * exterior values beside a wall that lets something in. A carrier needs exterior values where the form has them.
- * Without inflow data the walls are closed; mapped grids have closed walls only.
+ * Without inflow data the walls are closed. On mapped grids the scheme runs there with
+ * ExtrusionOptions::geometric_carrier, whether it is set or not: the bounds are those of the physical density.
  *
  * Holds @p X by reference: later changes of @p X are seen by apply() and by
  * Jacobians.
@@ -799,7 +803,6 @@ private:
     mutable PetscObjectState dref_seen_ = -1;
     std::shared_ptr<const WallFlux> walls_;                // cut cells that inflow data may open
     std::shared_ptr<const Form> inverse_volume_;           // 1 / |c|, with limits on cut cells
-    std::shared_ptr<const Form> to_reference_;             // reference over physical volumes, on mapped grids
 };
 
 } // namespace declib

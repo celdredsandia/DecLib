@@ -2358,7 +2358,8 @@ next vertex :math:`v_1`,
    \hat T = \min(\max(T, \min(0, D)), \max(0, D)), \qquad D = \pm (f_{v_0} - f_{v_1}),
 
 so :math:`f_{v_0}` moves towards :math:`f_{v_1}` at most and stays in the range.
-Without a face bound, for the plain upwind scheme too, and on mapped grids the
+On mapped grids :math:`D` is taken along the coordinate line of the reference grid.
+Without a face bound, for the plain upwind scheme too, the
 extrapolated value is used as it is, and :math:`f` can leave its range at such a
 vertex.
 
@@ -3078,6 +3079,8 @@ vertex grids; a free-stream preserving reconstruction is listed in
 ``TODO.md``. For densities (:math:`n`-forms) carried by a divergence-free
 flux, the geometric carrier below keeps uniform states for every rule.
 
+.. _geometric-carrier:
+
 Uniform states on mapped grids: the geometric carrier
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -3106,8 +3109,9 @@ a constant :math:`\sigma` exactly, so :math:`\alpha = c\,|c|` (``c`` times
 the de Rham map of 1) under a flux with :math:`dF = 0` is steady to
 round-off, and the face bound and ratio bounds act on the physical density.
 It applies to scalar :math:`n`-forms on mapped geometries; on rectilinear
-geometries and for lower degrees it changes nothing, and on forms with cut
-cells it is not implemented yet (``TypeError``). Supplied face values and
+geometries and for lower degrees it changes nothing. In a cell that a wall cuts
+:math:`|c|` is the volume inside the domain, and the inflow data are measured by the
+volume of the part outside. Supplied face values and
 limiters of an offset reference on a mapped geometry need it: their face
 values are physical densities.
 
@@ -5198,7 +5202,8 @@ fewer than the stratum it is assigned to (the cell at the index of the last
 vertex); periodic axes wrap. ``read(..., Beyond::NaturalData)`` (Python
 ``beyond="natural"``) reads the natural boundary data of the form there
 instead, and ``exterior(s, ...)`` its exterior values, with
-``has_exterior(s)`` 1 where the form carries some and 0 otherwise. The
+``has_exterior(s)`` 1 where the form carries some and 0 otherwise;
+``coefficient_exterior(k, ...)`` reads those of a coefficient. The
 derivatives then carry these data: a transpose writes the data part of the
 covector, as that of :math:`d` does. The operator writes no data itself.
 Offsets must stay within the grid's ghost layers (``TypeError`` otherwise;
@@ -5814,11 +5819,31 @@ Without a carrier, in a flow that compresses, a cell whose low-order step leaves
 range gets no flux that moves it further out, which can clip more than wanted;
 ``low_order_range`` widens the bounds by what the low-order flux does.
 
-*Walls.* A cell at a wall has fewer neighbours, and the value of inflow data is
-not one of them: where an inflow brings a new extremum the low-order flux still
-carries it in, without a correction. ``apply()`` refuses forms with boundary
-data. Dual cells that a wall cuts have fluxes through it that are no values of
+*Walls.* A cell at a wall has fewer neighbours. Where the flow enters through the wall the
+exterior value of the density, over that of the carrier where there is one, is one of them, so
+data that continue the density inside are not clipped at the wall and a new extremum in the data comes in with
+the accurate flux. The side is that of the carrier's flux, or of the low-order flux without a carrier. A density with
+exterior values needs a carrier that has them too (``TypeError``). ``apply()`` refuses natural boundary data and
+exterior values of the fluxes. Dual cells that a wall cuts have fluxes through it that are no values of
 :math:`F`: see :ref:`below <bounds-in-cut-cells>`.
+
+*Reference states.* A stratified or balanced state :math:`\bar\alpha` has extrema of its own that a limiter
+would clip. :cpp:struct:`declib::FluxReference` gives the limiter that state and the flux :math:`\bar F` that moves it. The
+bounds are then those of the deviation: with :math:`\delta = \alpha - \bar\alpha`,
+
+.. math::
+
+   \min_{N(c)} \frac{\delta}{\mu} \le
+   \frac{\delta_c - \Delta t\, (d (F - \bar F))_c}{\mu_c - \Delta t\, (d G)_c} \le \max_{N(c)} \frac{\delta}{\mu} ,
+
+so :math:`F^L` has to be :math:`\bar F` plus the upwind flux of :math:`\delta`. In a Lie derivative
+``LieOptions::reference`` beside the limiter does this; :math:`L_X \bar\alpha` is then that of the scheme with
+the reference and no limiter, to round-off. ``lower`` and ``upper`` still bound the density, not the deviation.
+
+.. code-block:: python
+
+   L = dl.LieDerivative(X, V, weno, reference=ref, flux_limiter=dl.LimitedFlux(V), time_step=dt)
+   flux = limited(alpha, low, high, dt, carrier_flux=X, reference=ref, reference_flux=balanced)
 
 *Derivatives.* The operator expands into stencil statements, so it compiles with
 the graph around it, and it is differentiable in all its arguments, the carrier and its
@@ -5857,9 +5882,11 @@ is differentiable in :math:`X`, :math:`\tilde\alpha` and :math:`F`, exterior val
 The ratio of a cut cell is its content over the carrier it holds, :math:`\tilde\alpha_c / |c|` with
 the volume of the half cell, and the bounds follow as in any other cell once the
 fluxes through the wall are limited with the others. The range of a cell that inflow enters
-covers the ratio of the exterior values too, unlike that of a whole cell. In a Lie derivative nothing
+covers the ratio of the exterior values too. In a Lie derivative nothing
 changes in the call: a carrier, ``MixingRatio::volume()``, and
-``LieOptions::flux_limiter`` work on cut cells as elsewhere.
+``LieOptions::flux_limiter`` work on cut cells as elsewhere, on mapped grids too. There the scheme runs with
+the :ref:`geometric carrier <geometric-carrier>` even where that is not set, because the ratios are those of physical
+densities.
 
 .. code-block:: cpp
 
@@ -5908,9 +5935,12 @@ velocity, one leaving through two walls while another enters through the others 
 SSP-RK3), stay between 0 and 1 to round-off with ``MixingRatio::volume()`` at half the full CFL number and with
 ``LimitedFlux`` up to 0.98 of it; without a limiter the values reach -0.8 and 1.8.
 
-*Limits.* An interior product alone still refuses a mixing ratio on these grids, because the
-fluxes through the walls are no part of its result. On mapped grids the walls have
-to be closed: exterior values throw ``TypeError``. ``WallFlux`` needs a
+*An interior product alone* with a mixing ratio returns the limited flux through the faces inside. The fluxes through the
+walls enter its bounds, but they are no part of its result, so :math:`d` of it closes the walls: take the Lie
+derivative, or ``RatioLimitedFlux`` with ``WallFlux``, for a step with open walls. The vector field has to be a flux here,
+and ``frozen_extrusion()``, ``fix_left()`` and the smooth switch of ``held_jacobian_left()`` throw ``TypeError``.
+
+*Limits.* There is no mixing ratio, flux limiter or face bound with a reference state in these cells. ``WallFlux`` needs a
 stencil width of 3, and three cells along each bounded axis; ``FaceBound::Monotone`` on a density with a carrier
 is ``Positive`` here. Tests: ``WallFlux.*``, ``RatioLimitedFlux.*``, ``CutCellBounds.*``.
 

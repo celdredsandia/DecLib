@@ -1436,18 +1436,20 @@ cores, so entries running side by side would share them.
    ``LieOptions::flux_limiter`` in 1D-3D with both mappings: steps at 0.95 of the
    full Courant number of random flows that compress stay in the range for WENO5, a
    centered flux, velocity order 6, block and sector stencils; mapped grids with and without
-   walls; inflow data; smooth data get the operator of the scheme, unlimited; the graph
+   walls; inflow data, whose values count in the bounds of the cells they enter; reference states that move as without
+   a limiter, and deviations from them that keep their range; smooth data get the operator of the scheme, unlimited; the graph
    written out with ``LimitedFlux``; the contract of the Jacobians, a Taylor test, the
    derivative in the vector field and its pairing adjoint, all inputs of the graph; refusals.
 ``test_wall_flux.cpp``
-   Densities on dual cells cut by walls, in 1D-3D, uniform and irregular layouts, open and
+   Densities on dual cells cut by walls, in 1D-3D, uniform and irregular layouts, mapped grids, open and
    closed walls: ``WallFlux`` closes the cells as the unlimited ``LieDerivative`` does;
    ``RatioLimitedFlux`` without walls against the extrusion with a ``MixingRatio``, for every
    rule of bounds and every neighbourhood; Euler steps with random fluxes that leave and enter keep the
    ratios to a mass and to the moving volume in the range of the cell, its neighbours and the
    exterior values, with the interval limiter and with the time step, as graphs and through
    ``LieDerivative``; densities that jump, entering and leaving through walls in runs of SSP Runge-Kutta
-   steps; uniform ratios stay uniform; the contract of the Jacobians and Taylor tests
+   steps; uniform ratios stay uniform; a stretched map against the stretched grid, and wide bounds that change nothing;
+   interior products with a mixing ratio against the fluxes inside of the Lie derivative; the contract of the Jacobians and Taylor tests
    in the density with its exterior values, the vector field, the carrier and the time step; the
    derivatives of the 0-forms whose traces on outflow walls are limited.
 ``test_graph_derivatives.cpp``

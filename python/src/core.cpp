@@ -1960,6 +1960,7 @@ PYBIND11_MODULE(_core, m)
                  return s.coefficient(k, stratum, offset, component, natural ? Beyond::NaturalData : Beyond::Zero);
              })
         .def("exterior", &Stencil::exterior)
+        .def("coefficient_exterior", &Stencil::coefficient_exterior)
         .def("has_exterior", &Stencil::has_exterior)
         .def("constant", &Stencil::constant)
         .def("table", &Stencil::table)
@@ -2106,6 +2107,20 @@ PYBIND11_MODULE(_core, m)
         .def("blend_node", [](const PyLimitedFlux& L, const PyExpr& alpha, const PyExpr& low, const PyExpr& high,
                               const PyScalarExpr& dt, const std::optional<PyExpr>& flux, const std::optional<PyExpr>& carrier) {
             return PyExpr{L.p->blend(alpha.e, low.e, high.e, dt.s, {flux ? flux->e : Expr(), carrier ? carrier->e : Expr()})};
+        })
+        .def("node_reference", [](const PyLimitedFlux& L, const PyExpr& alpha, const PyExpr& low, const PyExpr& high,
+                                  const PyScalarExpr& dt, const std::optional<PyExpr>& flux,
+                                  const std::optional<PyExpr>& carrier, const PyExpr& reference,
+                                  const PyExpr& reference_flux) {
+            return PyExpr{(*L.p)(alpha.e, low.e, high.e, dt.s, flux_carrier(flux, carrier),
+                                 FluxReference{reference.e, reference_flux.e})};
+        })
+        .def("blend_node_reference", [](const PyLimitedFlux& L, const PyExpr& alpha, const PyExpr& low,
+                                        const PyExpr& high, const PyScalarExpr& dt, const std::optional<PyExpr>& flux,
+                                        const std::optional<PyExpr>& carrier, const PyExpr& reference,
+                                        const PyExpr& reference_flux) {
+            return PyExpr{L.p->blend(alpha.e, low.e, high.e, dt.s, flux_carrier(flux, carrier),
+                                     FluxReference{reference.e, reference_flux.e})};
         })
         .def("apply", [](const PyLimitedFlux& L, const PyForm& alpha, const PyForm& low, const PyForm& high, double dt,
                          const std::optional<PyForm>& flux, const std::optional<PyForm>& carrier, PyForm& out) {

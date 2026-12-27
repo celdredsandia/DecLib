@@ -172,6 +172,9 @@ public:
      */
     [[nodiscard]] StencilValue exterior(int s, unsigned stratum, std::array<int, 3> offset = {0, 0, 0},
                                         int component = 0);
+    /// @brief The exterior value of coefficient @p k there, as exterior().
+    [[nodiscard]] StencilValue coefficient_exterior(int k, unsigned stratum, std::array<int, 3> offset = {0, 0, 0},
+                                                    int component = 0);
     /// @brief 1 when input @p s carries exterior values, else 0 (for select(): shift it by a half).
     [[nodiscard]] StencilValue has_exterior(int s);
     /// @brief A constant.

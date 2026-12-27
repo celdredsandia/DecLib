@@ -17,6 +17,7 @@
 #include "declib/operators/pointwise.hpp"
 #include "declib/stag/orientation.hpp"
 #include "detail/petsc.hpp"
+#include "operators/frozen_extrusion.hpp"
 #include "operators/limiter_cells.hpp"
 #include "stag/trisk_weno.hpp"
 
@@ -380,7 +381,8 @@ LimitedFlux::LimitedFlux(const SpacePtr& density, const LimitedFluxOptions& opti
         if (width < 2) throw TypeError(who + ": the prelimiter needs a topology stencil width of at least 2, got " + std::to_string(width));
         steepening_ = prelimiter(c, density);
     }
-    volume_ = detail::cell_volumes(density);
+    volume_ = detail::cell_volumes_outside(density);
+    outside_ = detail::has_whole_cells_at_walls(density);
     if (options_.bounds == RatioBounds::Global) {
         if (!std::isfinite(options_.lower) && !std::isfinite(options_.upper))
             throw TypeError(who + ": RatioBounds::Global needs a finite lower or upper bound");
@@ -396,6 +398,7 @@ LimitedFlux::LimitedFlux(const SpacePtr& density, const LimitedFluxOptions& opti
         }
         detail::LocalRange range{options_.bounds, options_.neighbourhood, options_.relaxation, options_.lower,
                                  options_.upper,  options_.low_order_range};
+        range.outside = outside_;
         const auto bound = [&](Extremum side, bool carried) {
             return detail::local_bound(c, density, volume_, side, range, carried);
         };
@@ -407,6 +410,14 @@ LimitedFlux::LimitedFlux(const SpacePtr& density, const LimitedFluxOptions& opti
             range.entering = true;
             open_lower_[carried] = bound(Extremum::Minimum, carried);
             open_upper_[carried] = bound(Extremum::Maximum, carried);
+        }
+        // Of deviations, whose ranges the bounds of the values do not cut.
+        range.entering = false;
+        range.lower = -std::numeric_limits<Real>::infinity();
+        range.upper = std::numeric_limits<Real>::infinity();
+        for (bool carried : {false, true}) {
+            deviation_lower_[carried] = bound(Extremum::Minimum, carried);
+            deviation_upper_[carried] = bound(Extremum::Maximum, carried);
         }
     }
     steps_ = GlobalSpace::create(density->manifold_ptr(), 1);
@@ -433,7 +444,8 @@ std::shared_ptr<const LimitedFlux> LimitedFlux::create(const SpacePtr& density, 
 }
 
 std::pair<LimitedFluxes, Expr> LimitedFlux::limit(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt,
-                                                  const FluxCarrier& carrier, const WallFluxes& walls) const
+                                                  const FluxCarrier& carrier, const WallFluxes& walls,
+                                                  const FluxReference& reference) const
 {
     require(*alpha.space(), densities(), "the density");
     require(*low.space(), fluxes(), "the low-order flux");
@@ -483,23 +495,45 @@ std::pair<LimitedFluxes, Expr> LimitedFlux::limit(const Expr& alpha, const Expr&
         after = before - dt * divergence(carrier.flux, leaving);
     }
     Expr state = alpha - dt * divergence(low, upwind);
+    // With a reference state the local bounds are those of the deviation: its values before the step and after the
+    // low-order step, the upwind flux of it, and the reference after the step, which moves the bounds.
+    Expr values = alpha, low_values = state, low_flux = low, balanced;
+    if (reference.density) {
+        if (!reference.flux) throw TypeError("LimitedFlux: a reference state needs its flux");
+        if (axes > 0)
+            throw TypeError("LimitedFlux: a reference state with fluxes through the walls that cut cells is not supported");
+        require(*reference.density.space(), densities(), "the reference state");
+        require(*reference.flux.space(), fluxes(), "the flux of the reference state");
+        balanced = reference.density - dt * (*d_)(reference.flux);
+        values = detail::combination_with_data({1, -1}, {alpha, reference.density});
+        low_values = state - balanced;
+        low_flux = low - reference.flux;
+    } else if (reference.flux) {
+        throw TypeError("LimitedFlux: the flux of a reference state needs its density");
+    }
     // The bound of one side as a density, empty for none.
-    const auto bound = [&](const std::array<std::shared_ptr<const StencilOperator>, 2>& local, Real global) -> Expr {
+    const auto bound = [&](Extremum side, const std::array<std::shared_ptr<const StencilOperator>, 2>& local) -> Expr {
+        const Real global = side == Extremum::Minimum ? options_.lower : options_.upper;
         if (const auto& op = local[carried]) {
-            std::vector<Expr> inputs{alpha};
+            std::vector<Expr> inputs{values};
             if (carried) inputs.insert(inputs.end(), {before, after});
-            if (options_.low_order_range) inputs.push_back(state);
+            if (options_.low_order_range) inputs.push_back(low_values);
             if (axes > 0) inputs.insert(inputs.end(), {walls.entering.back(), walls.entering_carrier.back()});
-            return (*op)(inputs);
+            if (outside_) inputs.push_back(carried ? carrier.flux : low_flux);
+            const Expr b = (*op)(inputs);
+            if (!balanced) return b;
+            const Expr moved = b + balanced;
+            if (!std::isfinite(global)) return moved;
+            return side == Extremum::Minimum ? valuewise::max(moved, global * after) : valuewise::min(moved, global * after);
         }
         return std::isfinite(global) ? global * after : Expr();
     };
-    const Expr least = bound(axes > 0 ? open_lower_ : lower_, options_.lower),
-               most = bound(axes > 0 ? open_upper_ : upper_, options_.upper);
+    const Expr least = bound(Extremum::Minimum, balanced ? deviation_lower_ : axes > 0 ? open_lower_ : lower_),
+               most = bound(Extremum::Maximum, balanced ? deviation_upper_ : axes > 0 ? open_upper_ : upper_);
     Expr A = dt * (high - low), theta, W;
     if (axes > 0) W = dt * (through - upwind);
     if (steepening_) {
-        theta = (*steepening_)({A, state, after});
+        theta = (*steepening_)({A, low_values, after});
         A = valuewise::multiply(theta, A);
     }
     // Each pass limits the rest A of the corrections (W through the walls) from the state that the passes before reached.
@@ -529,13 +563,13 @@ std::pair<LimitedFluxes, Expr> LimitedFlux::limit(const Expr& alpha, const Expr&
 LimitedFluxes LimitedFlux::blend(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt,
                                  const FluxCarrier& carrier, const WallFluxes& walls) const
 {
-    return limit(alpha, low, high, dt, carrier, walls).first;
+    return limit(alpha, low, high, dt, carrier, walls, {}).first;
 }
 
 LimitedFluxes LimitedFlux::operator()(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt,
                                       const FluxCarrier& carrier, const WallFluxes& walls) const
 {
-    const auto [theta, upwind] = limit(alpha, low, high, dt, carrier, walls);
+    const auto [theta, upwind] = limit(alpha, low, high, dt, carrier, walls, {});
     LimitedFluxes F;
     F.flux = low + valuewise::multiply(theta.flux, high - low);
     if (upwind) {
@@ -548,7 +582,19 @@ LimitedFluxes LimitedFlux::operator()(const Expr& alpha, const Expr& low, const 
 
 Expr LimitedFlux::blend(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt, const FluxCarrier& carrier) const
 {
-    return limit(alpha, low, high, dt, carrier, {}).first.flux;
+    return limit(alpha, low, high, dt, carrier, {}, {}).first.flux;
+}
+
+Expr LimitedFlux::blend(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt, const FluxCarrier& carrier,
+                        const FluxReference& reference) const
+{
+    return limit(alpha, low, high, dt, carrier, {}, reference).first.flux;
+}
+
+Expr LimitedFlux::operator()(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt,
+                             const FluxCarrier& carrier, const FluxReference& reference) const
+{
+    return low + valuewise::multiply(blend(alpha, low, high, dt, carrier, reference), high - low);
 }
 
 Expr LimitedFlux::blend(const Expr& alpha, const Expr& low, const Expr& high, const Expr& dt, const FluxCarrier& carrier) const
@@ -585,10 +631,15 @@ void LimitedFlux::run(const std::array<ComposedPtr, 3>& ops, const Form& alpha, 
         require(*carrier, densities(), "the carrier");
         x.push_back(carrier);
     }
-    for (const Form* f : x)
-        if (f->has_data())
-            throw TypeError("LimitedFlux: natural boundary data and exterior values do not enter the limited flux; pass "
-                            "forms without them");
+    for (const Form* f : x) {
+        // The exterior values of whole cells: inflow data, whose range the bounds of the cells at the wall cover.
+        const bool inflow = outside_ && (f == &alpha || f == carrier) && !f->has_boundary_values();
+        if (f->has_data() && !inflow)
+            throw TypeError("LimitedFlux: natural boundary data, exterior values of fluxes and those of cells that walls cut "
+                            "do not enter the limited flux; pass forms without them");
+    }
+    if (carrier && alpha.has_exterior_values() && !carrier->has_exterior_values())
+        throw TypeError("LimitedFlux: the density has exterior values and its carrier none; what enters has no ratio");
     ops[x.size() - 4]->apply(x, y);
 }
 

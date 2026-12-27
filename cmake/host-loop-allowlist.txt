@@ -17,7 +17,7 @@
 
 # --- Operator kernels -----------------------------------------------------------------------------
 src/stag/interior.cpp 42 kernel block, directional and sector stencils at walls and cut cells: a statement per class of a face times every cell of its block is too large to generate
-src/stag/interior.cpp 12 kernel fluxes and traces through the walls of dual-hosted forms, a closure on the entries outside
+src/stag/interior.cpp 14 kernel fluxes and traces through the walls of dual-hosted forms, a closure on the entries outside
 src/stag/galerkin.cpp 3 kernel matrix-free Galerkin mass matrix, opt-in; the default star runs generated rows
 src/operators/hodge_star.cpp 3 kernel the operator around that matrix-free kernel
 src/stag/galerkin.cpp 4 kernel natural boundary data of the Galerkin star and its transpose
@@ -35,7 +35,7 @@ src/operators/material_star.cpp 2 function weights of a material given as a func
 src/detail/coloring.cpp 4 function matrices of operators that are only given by their action
 
 # --- Setup ----------------------------------------------------------------------------------------
-src/stag/interior.cpp 10 setup tables of measures and inverse Jacobians on curved grids
+src/stag/interior.cpp 12 setup tables of measures and inverse Jacobians on curved grids
 src/stag/interior.cpp 6 setup smoothness scale of the WENO weights, a norm over the grid
 src/stag/galerkin.cpp 3 setup rows of the Galerkin matrices, and an eigenvalue estimate
 src/stag/collocation.cpp 1 setup cell sizes on the points

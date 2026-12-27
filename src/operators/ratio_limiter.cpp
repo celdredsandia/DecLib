@@ -6,7 +6,9 @@
 
 #include <petscdmstag.h>
 
+#include "declib/geometry/geometry.hpp"
 #include "declib/operators/pointwise.hpp"
+#include "declib/stag/grid_mapped_geometry.hpp"
 #include "detail/petsc.hpp"
 #include "operators/limiter_cells.hpp"
 
@@ -20,6 +22,38 @@ std::shared_ptr<Form> cell_volumes(const SpacePtr& density)
 {
     return std::make_shared<Form>(
         density->from_function([](std::span<const Real>, std::span<Scalar> v) { v[0] = 1; }, FieldKind::Components));
+}
+
+bool has_whole_cells_at_walls(const SpacePtr& density)
+{
+    if (density->cells().complex != Complex::Primal) return false;
+    DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    DECLIB_PETSC(DMStagGetBoundaryTypes(density->dm(), &bt[0], &bt[1], &bt[2]));
+    for (int a = 0; a < density->manifold().dimension(); ++a)
+        if (bt[a] != DM_BOUNDARY_PERIODIC) return true;
+    return false;
+}
+
+std::shared_ptr<Form> cell_volumes_outside(const SpacePtr& density)
+{
+    auto volume = cell_volumes(density);
+    if (has_whole_cells_at_walls(density))
+        volume->set_exterior_values([](std::span<const Real>, std::span<Scalar> v) { v[0] = 1; }, FieldKind::Components);
+    return volume;
+}
+
+std::shared_ptr<Form> exterior_reference_volumes(const SpacePtr& density)
+{
+    const Geometry* reference = stag::reference_geometry(density->manifold().geometry());
+    if (!reference) throw TypeError("exterior_reference_volumes: needs a structured mapped geometry");
+    const FormFunction one = [](std::span<const Real>, std::span<Scalar> v) { v[0] = 1; };
+    Form physical = density->zeros();
+    physical.set_exterior_values(one, FieldKind::Components);
+    auto ratio = std::make_shared<Form>(density->zeros());
+    reference->de_rham_exterior(one, *ratio, ratio->exterior_vec_mut());
+    // Entries without a cell outside the domain hold zero in both, and VecPointwiseDivide gives zero there.
+    DECLIB_PETSC(VecPointwiseDivide(ratio->exterior_vec_mut(), ratio->exterior_vec(), physical.exterior_vec()));
+    return ratio;
 }
 
 void check_walls(const WallFluxes& w, const SpacePtr& density, const std::string& who)
@@ -80,6 +114,30 @@ std::shared_ptr<const StencilOperator> local_bound(const Cells& c, const SpacePt
             bound = sm::select(gone, bound, carried ? sm::select(none, v, wider_of(bound, v)) : wider_of(bound, v));
             if (carried) none = sm::min(none, gone);
         }
+        if (o.outside) {
+            const int flux = (carried ? 3 : 1) + (o.low_order_range ? 1 : 0) + (o.entering ? 2 : 0);
+            const StencilValue closed = 0.5 - s.has_exterior(0);
+            for (int b = 0; b < c.n; ++b) {
+                if (o.axis >= 0 && b != o.axis) continue;
+                for (int p = 0; p < 2; ++p) {
+                    const std::array<int, 3> beyond = Cells::along(b, p == 0 ? -1 : 1);
+                    // Zero where there is no wall.
+                    const StencilValue measure = carried ? s.exterior(1, c.cell(), beyond) : s.coefficient_exterior(0, c.cell(), beyond);
+                    const StencilValue content = s.exterior(0, c.cell(), beyond);
+                    const StencilValue v = content / sm::select(-measure, s.constant(1), measure);
+                    const StencilValue leaving = (p == 0 ? -1.0 : 1.0) * c.sign(b) * s.read(flux, c.face(b), c.face_at(b, p));
+                    // >= 0 where nothing enters. The flux of alpha itself has the sign of what enters times -1, or of what
+                    // leaves; without either, zeros may enter.
+                    const StencilValue one = s.constant(1);
+                    const StencilValue stays =
+                        carried ? leaving
+                                : sm::select(-content * content, sm::select(-leaving * s.read(0, c.cell()), -one, one), leaving * content);
+                    const StencilValue gone = sm::select(closed, one, sm::select(-measure, one, sm::select(stays, one, -one)));
+                    bound = sm::select(gone, bound, carried ? sm::select(none, v, wider_of(bound, v)) : wider_of(bound, v));
+                    if (carried) none = sm::min(none, gone);
+                }
+            }
+        }
         if (o.bounds == RatioBounds::Relaxed || o.bounds == RatioBounds::SmoothExtrema) {
             const StencilValue zero = s.constant(0);
             StencilValue wider = zero;
@@ -122,8 +180,9 @@ std::shared_ptr<const StencilOperator> local_bound(const Cells& c, const SpacePt
     };
     std::vector<std::shared_ptr<const Form>> coefficients;
     if (!carried) coefficients = {volume, std::make_shared<Form>(valuewise::divide(1, *volume))};
-    return StencilOperator::create(std::vector<SpacePtr>((carried ? 3 : 1) + (o.low_order_range ? 1 : 0) + (o.entering ? 2 : 0), density), density,
-                                   definition, side == Extremum::Minimum ? "lower-bound" : "upper-bound",
+    std::vector<SpacePtr> inputs((carried ? 3 : 1) + (o.low_order_range ? 1 : 0) + (o.entering ? 2 : 0), density);
+    if (o.outside) inputs.push_back(fluxes_of(density));
+    return StencilOperator::create(inputs, density, definition, side == Extremum::Minimum ? "lower-bound" : "upper-bound",
                                    std::move(coefficients));
 }
 
@@ -160,7 +219,8 @@ RatioLimitedFlux::RatioLimitedFlux(SpacePtr density, const RatioLimitedFluxOptio
     if (!(options_.lower < options_.upper)) throw TypeError(who + ": the lower bound must be below the upper bound");
     if (!(options_.relaxation >= 0)) throw TypeError(who + ": the relaxation must not be negative");
     if (!(options_.band >= 0)) throw TypeError(who + ": the band must not be negative");
-    volume_ = detail::cell_volumes(density_);
+    volume_ = detail::cell_volumes_outside(density_);
+    outside_ = detail::has_whole_cells_at_walls(density_);
     one_ = detail::ones(density_);
     const bool global = options_.bounds == RatioBounds::Global;
     if (global) {
@@ -179,7 +239,8 @@ RatioLimitedFlux::RatioLimitedFlux(SpacePtr density, const RatioLimitedFluxOptio
         for (int b = 0; b < (axis ? c.n : 1); ++b)
             for (bool entering : {false, true}) {
                 const detail::LocalRange range{options_.bounds, options_.neighbourhood, options_.relaxation, options_.lower,
-                                               options_.upper,  false,                  axis ? b : -1,       entering};
+                                               options_.upper,  false,                  axis ? b : -1,       entering,
+                                               outside_};
                 lower_[entering].push_back(detail::local_bound(c, density_, nullptr, Extremum::Minimum, range, true));
                 upper_[entering].push_back(detail::local_bound(c, density_, nullptr, Extremum::Maximum, range, true));
             }
@@ -254,6 +315,7 @@ LimitedFluxes RatioLimitedFlux::operator()(const Expr& alpha, const Expr& high, 
                 carried = walls.entering_carrier[j];
             }
         if (content) x.insert(x.end(), {content, carried});
+        if (outside_) x.push_back(carrier.flux);
         ranges.push_back((*lower_[content ? 1 : 0][b])(x));
         ranges.push_back((*upper_[content ? 1 : 0][b])(x));
     }
