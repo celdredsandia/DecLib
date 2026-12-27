@@ -1274,7 +1274,7 @@ cores, so entries running side by side would share them.
    bounds, MC with relaxed bounds, WENO5 with global bounds and the
    carrier's domain-mean epsilon): every step a kernel, the tangent and
    adjoint operators, and the generated Jacobian in the form; the same in 2D
-   for the volume form as the carrier with the bounds over the block of a cell
+   for the volume form as the carrier with the bounds over the star or the block of a cell
    (WENO-Z5, the limited block; also on a perturbed periodic map) and for the
    star with a stored carrier (MC). Reference
    states in 1D and 2D (offset in one and two passes, supplied faces, with
