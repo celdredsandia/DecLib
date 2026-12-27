@@ -360,7 +360,14 @@ public:
     // statement: a call keeps a loop from vectorizing.
     static constexpr int shortest = 200, loop = longest_optimized;
 
-    explicit Formulas(bool any) : collecting_(any) {}
+    // What an operation adds to a source at least, also where most of them are in formulas (24 bytes in the shortest
+    // of the test suites). Tells a source that will be too long before the search for formulas, which takes seconds
+    // for a million operations.
+    static constexpr std::size_t bytes = 20;
+
+    explicit Formulas(bool any) : any_(any), collecting_(any) {}
+    // Whether the source may have formulas.
+    [[nodiscard]] bool any() const { return any_; }
     [[nodiscard]] bool collecting() const { return collecting_; }
     // While collecting: whether the text is not needed any more.
     [[nodiscard]] bool silent() const { return collecting_ && written_ > (1u << 20); }
@@ -378,10 +385,14 @@ public:
     int next() { return next_++; }
     void collect(FormulaGraph&& g, int operations)
     {
+        // (Bodies that compute the same are written once: share_kernels().)
+        if (bodies_.insert(g.hash()).second) collected_ += static_cast<std::size_t>(operations);
         graphs_.push_back(std::move(g));
         operations_of_.push_back(operations);
         few_points_.push_back(false);
     }
+    // The operations of the different bodies collected so far.
+    [[nodiscard]] std::size_t collected() const { return collected_; }
     // Body b runs at few points only.
     void few_points(int b)
     {
@@ -503,12 +514,14 @@ private:
         src << "}\n";
     }
 
-    bool collecting_;
+    bool any_, collecting_;
     int next_ = 0;
     std::size_t written_ = 0;
     std::map<std::tuple<int, int, Scalar>, int> numbers_;
     std::vector<Operation> operations_;
     std::vector<FormulaGraph> graphs_;
+    std::unordered_set<std::uint64_t> bodies_; // the different graphs
+    std::size_t collected_ = 0;
     std::vector<int> operations_of_;
     std::vector<char> few_points_;
     std::vector<Formula> formulas_;
@@ -1094,8 +1107,8 @@ private:
         // Each of these is a line of the body: a body that will be too long is given up before its items, ten times
         // as large as their lines, are all there.
         constexpr std::size_t shortest_line = 32;
-        // (Formulas make the code up to ten times shorter.)
-        if (it.kind != Kind::Alias && n.op != Op::Entry && l_.most > 0 && ++lines_ > 10 * (l_.most / shortest_line))
+        // (With formulas the lines are fewer.)
+        if (it.kind != Kind::Alias && n.op != Op::Entry && l_.most > 0 && ++lines_ > l_.most / (l_.formulas->any() ? Formulas::bytes : shortest_line))
             throw TooLong{};
         return found(add(std::move(it), shared ? &same : nullptr));
     }
@@ -1213,6 +1226,7 @@ private:
             // (A C++ function is called only where its value is used, which moving code around does not respect.)
             const bool none = operations < Formulas::shortest || !p_.functions().empty();
             F.collect(none ? FormulaGraph{} : std::move(g), operations);
+            if (l_.most > 0 && F.collected() > l_.most / Formulas::bytes) throw TooLong{};
             return;
         }
         std::vector<const Path*> path_of(blocks.size());

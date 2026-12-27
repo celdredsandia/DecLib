@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <unordered_map>
-#include <unordered_set>
 
 namespace declib::ir {
 
@@ -88,6 +87,7 @@ public:
             groups_.push_back(std::move(G));
         }
         group_count_ = std::max<std::size_t>(groups_.size(), 1);
+        visited_.assign(groups_.size(), 0);
         for (int g = 0; g < static_cast<int>(groups_.size()); ++g) {
             // A select whose branches compute something is not merged before it can take in all of them.
             const int v = groups_[static_cast<std::size_t>(g)].values.front();
@@ -432,7 +432,7 @@ private:
     bool around(int a, int b, std::vector<int>& after, std::vector<int>& before, std::size_t most = 1000)
     {
         const long low = rank_[static_cast<std::size_t>(a)], high = rank_[static_cast<std::size_t>(b)];
-        visited_.clear();
+        ++visit_;
         after.clear();
         before.clear();
         bool both = false;
@@ -441,7 +441,7 @@ private:
                 each_user(v, [&](int u) {
                     const int w = group_of_[static_cast<std::size_t>(u)];
                     if (w == b) both = both || g != a;
-                    if (w != g && rank_[static_cast<std::size_t>(w)] < high && visited_.insert(w).second) after.push_back(w);
+                    if (w != g && rank_[static_cast<std::size_t>(w)] < high && fresh(w)) after.push_back(w);
                 });
         };
         users(a);
@@ -451,12 +451,21 @@ private:
             for (int v : groups_[static_cast<std::size_t>(g)].values)
                 for (int q = begin(v); q < end(v); ++q) {
                     const int w = group_of_[static_cast<std::size_t>(from_[static_cast<std::size_t>(q)])];
-                    if (w >= 0 && w != g && rank_[static_cast<std::size_t>(w)] > low && visited_.insert(w).second) before.push_back(w);
+                    if (w >= 0 && w != g && rank_[static_cast<std::size_t>(w)] > low && fresh(w)) before.push_back(w);
                 }
         };
         needed(b);
         for (std::size_t q = 0; q < before.size() && before.size() <= most; ++q) needed(before[q]);
         return before.size() <= most;
+    }
+
+    // Whether this visit sees group g for the first time.
+    bool fresh(int g)
+    {
+        int& last = visited_[static_cast<std::size_t>(g)];
+        const bool r = last != visit_;
+        last = visit_;
+        return r;
     }
 
     // Merges group a into group b, which reads it. The order of the groups stays one in which each comes after those it
@@ -535,11 +544,22 @@ private:
     std::unordered_map<Hash, int> class_of_;
     std::vector<Hash> down_, shape_, whole_; // hash()
     std::unordered_map<int, Hash> inputs_;   // hash()
-    std::unordered_set<int> visited_;        // around()
+    std::vector<int> visited_;               // around(): the last visit that saw a group
+    int visit_ = 0;
     std::vector<long> rank_;                 // of the groups, in an order in which each comes after those it needs
 };
 
 } // namespace
+
+std::uint64_t FormulaGraph::hash() const
+{
+    Hash h = kind.size();
+    for (std::size_t v = 0; v < kind.size(); ++v) {
+        h = mix(h, mix(static_cast<Hash>(op[v]), static_cast<Hash>(path[v])));
+        for (int q = first[v]; q < first[v + 1]; ++q) h = mix(h, static_cast<Hash>(from[static_cast<std::size_t>(q)]));
+    }
+    return h;
+}
 
 std::vector<Formula> find_formulas(const std::vector<FormulaGraph>& graphs, std::vector<std::vector<FormulaCall>>& calls)
 {

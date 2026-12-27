@@ -1375,6 +1375,11 @@ clamps their loads to the ghosted box. Programs that call C++ functions
 (``Stencil::call``) share nothing, because their calls run only where the
 value is used.
 
+The search takes about 10 seconds for a million values. A source that will be
+longer than ``-declib_kernels_max_source`` in any case is given up before it:
+an operation adds at least 20 bytes (``Formulas::bytes``), counted once for
+bodies that compute the same.
+
 The kernels of a source of more than 500 kB are divided among up to four
 files of about the same length (``cut_kernels()`` in ``src/ir/emit.cpp``):
 one text, in which ``#if`` keeps in each file the kernels of its number

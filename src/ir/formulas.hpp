@@ -39,6 +39,8 @@ struct FormulaGraph {
         return static_cast<int>(kind.size()) - 1;
     }
     [[nodiscard]] int size() const { return static_cast<int>(kind.size()); }
+    // Equal for graphs that compute the same in the same order (from values read anywhere).
+    [[nodiscard]] std::uint64_t hash() const;
 };
 
 // A formula: values made from inputs and from each other, some of them its results.
