@@ -415,6 +415,43 @@ TEST(TriskShallowWater, EnergyMassAndCirculation)
         }
 }
 
+TEST(TriskShallowWater, BoundsKeepEnergyAndMass)
+{
+    // Layers with nearly dry cells and a bound on the thickness: the gradient takes the same ratio, so energy and mass
+    // stay exact, and so does the total circulation with twisted_on_primal(), whose walls carry no ratio. The bound of
+    // the potential vorticity changes the edge values only, so the product still does no work.
+    for (const auto& m : mappings)
+        for (const auto& c : cases(m)) {
+            const bool m1 = mapping1(*c.M), walls = has_walls(*c.M);
+            if (m1 && walls && !c.M->geometry().is_orthogonal()) continue;
+            for (EdgeBound bound : {EdgeBound::Positive, EdgeBound::Local}) {
+                const std::string what = c.label + (bound == EdgeBound::Positive ? " positive" : " local");
+                Swe s(c.M, QWallRule::BoundaryData, DepthReconstruction::Weno);
+                s.ratio.bound = bound;
+                Form h = positive_mass(s.T2, 0.95);
+                VecAbs(h.global_vec());
+                Form u = test::random_form(s.S1);
+                zero_walls(u);
+                if (s.closure) u.set_boundary_values(test::random_form(s.S1->boundary_space()));
+                const Form f = test::random_form(s.S2), F = (*s.MF)(h, u);
+                TriskQOptions qo;
+                qo.star = s.star;
+                qo.bound = bound;
+                qo.flux = &F;
+                s.Q = TriskQ::create(s.T1, qo);
+                Form ht = s.T2->zeros(), ut = s.S1->zeros();
+                std::optional<Form> ubt;
+                if (s.closure) ubt = s.closure->wall_circulation_space()->zeros();
+                s.tendency(h, u, f, ht, ut, ubt ? &*ubt : nullptr);
+                const Real work = test::dot(s.bernoulli(h, u), ht), dE = work + pair(ut, F);
+                EXPECT_LT(std::abs(dE), 1e-12 * (1 + 2 * std::abs(work))) << what;
+                EXPECT_LT(std::abs(vsum(ht)), 1e-12) << what;
+                if (s.closure) ut.set_boundary_values(*ubt);
+                if (m1 || !walls) EXPECT_LT(std::abs(vsum((*s.d1)(ut))), 1e-11) << what;
+            }
+        }
+}
+
 TEST(TriskShallowWater, PotentialVorticityStaysOne)
 {
     // With f = R h - d u (so q = 1) and r = 1: d u_t = R h_t, the discrete

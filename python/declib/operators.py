@@ -3253,6 +3253,62 @@ class MassFlux(BilinearOperator):
         return he
 
 
+class EdgeBound(enum.Enum):
+    """The bound that the edge values of :class:`TriskQ` and :class:`MassFluxRatio` keep.
+
+    Mirror of :cpp:enum:`declib::EdgeBound`.
+    """
+
+    NONE = "none"
+    """No limiter."""
+    POSITIVE = "positive"
+    """Between 0 and ``kappa`` times the upwind value: nonnegative values stay nonnegative."""
+    LOCAL = "local"
+    """Within the local bounds of the two cells, a local minimum and maximum principle."""
+
+
+@dataclasses.dataclass(frozen=True)
+class EdgeBoundOptions:
+    """The bound of the edge values of a TRiSK operator, with its parameters.
+
+    Mirror of :cpp:struct:`declib::EdgeBoundOptions`, which has the bounds and the time steps they hold
+    under. An operator also takes a bare :class:`EdgeBound`, with the defaults for the rest.
+
+    Parameters
+    ----------
+    bound : EdgeBound, default EdgeBound.LOCAL
+        The bound.
+    kappa : float, default 2
+        The largest ratio of an edge value to its upwind value, for :attr:`EdgeBound.POSITIVE`.
+    ratio_bounds : RatioBounds, default RatioBounds.LOCAL
+        Which bounds a cell has, for :attr:`EdgeBound.LOCAL`. ``RatioBounds.LOCAL`` needs a stencil width of
+        2, ``RELAXED`` and ``SMOOTH_EXTREMA`` one of 3.
+    neighbourhood : RatioNeighbourhood, default RatioNeighbourhood.AXIS
+        The neighbours whose values bound that of a cell.
+    band : float, default 1
+        How far an edge value may lie from its upwind cell's, relative to that cell's distance to its bounds.
+    relaxation : float, default 0.5
+        The factor of the second differences in ``RatioBounds.RELAXED`` and ``RatioBounds.SMOOTH_EXTREMA``.
+    lower, upper : float, optional
+        Global bounds on top of the local ones (:class:`MassFluxRatio` takes at least 0 for ``lower``).
+    """
+
+    bound: EdgeBound = EdgeBound.LOCAL
+    kappa: float = 2.0
+    ratio_bounds: RatioBounds = RatioBounds.LOCAL
+    neighbourhood: RatioNeighbourhood = RatioNeighbourhood.AXIS
+    band: float = 1.0
+    relaxation: float = 0.5
+    lower: float = -math.inf
+    upper: float = math.inf
+
+
+def _edge_bound(bound: EdgeBound | EdgeBoundOptions) -> tuple:
+    o = EdgeBoundOptions(bound) if isinstance(bound, EdgeBound) else bound
+    return (o.bound.value, o.kappa, o.ratio_bounds.value, o.neighbourhood.value, o.band, o.relaxation, o.lower,
+            o.upper)
+
+
 class QScheme(enum.Enum):
     """Coefficients of the TRiSK PV flux :class:`TriskQ`. Mirror of :cpp:enum:`declib::QScheme`."""
 
@@ -3351,6 +3407,13 @@ class TriskQ(BilinearOperator):
         faces. With ``GridMapping.straight_on_primal`` the action reads the
         slot fluxes with the boundary data of ``q`` at the midpoint of each
         wall edge as the coefficient (see :class:`TriskOpenBoundary`).
+    bound : EdgeBound or EdgeBoundOptions, default EdgeBound.NONE
+        The bound of the edge values. With :attr:`EdgeBound.LOCAL`, :attr:`QScheme.ACCURATE` and a mass moved by the
+        same flux ``q`` stays in its local bounds (with walls and ``GridMapping.straight_on_primal`` under
+        :attr:`QWallRule.PLAIN`); with :attr:`QScheme.ENERGY_CONSERVING` it only damps.
+    flux : Form, optional
+        The flux whose signs ``(W F)_e`` tell the upwind sides of ``bound``, held by reference: usually the form
+        ``Q`` is applied to. Needed with a bound; :meth:`node` takes them from its input instead.
     """
 
     def __init__(self, fluxes: FormSpace, scheme: QScheme = QScheme.ENERGY_CONSERVING,
@@ -3359,7 +3422,8 @@ class TriskQ(BilinearOperator):
                  weights: TriskWeights = TriskWeights.METRIC, velocity: Form | None = None,
                  star: LinearOperator | None = None, apvm_c: float = 0.5, weno_order: int = 5,
                  weno_epsilon: float = 1e-6, open: list[BoundaryRegion] | None = None,
-                 weno_upwind: QWenoUpwind = QWenoUpwind.SIGN, centered_order: int = 2):
+                 weno_upwind: QWenoUpwind = QWenoUpwind.SIGN, centered_order: int = 2,
+                 bound: EdgeBound | EdgeBoundOptions = EdgeBound.NONE, flux: Form | None = None):
         self.left = fluxes.manifold.space(0, Orientation.TWISTED)
         self.right = fluxes
         self.range = fluxes.manifold.space(1, Orientation.STRAIGHT)
@@ -3367,12 +3431,15 @@ class TriskQ(BilinearOperator):
         self.wall_rule = wall_rule
         self.edge = edge
         self.weno_upwind = weno_upwind
+        self.bound = bound
         self._velocity = velocity
+        self._flux = flux
         self._star = star
         self._impl = _core.TriskQ(fluxes._impl, scheme.value, wall_rule.value, edge.value, weights.value,
                                   velocity._impl if velocity is not None else None,
                                   star._impl if star is not None else None, apvm_c, weno_order, weno_epsilon,
-                                  [r._impl for r in (open or [])], weno_upwind.value, centered_order)
+                                  [r._impl for r in (open or [])], weno_upwind.value, centered_order,
+                                  _edge_bound(bound), flux._impl if flux is not None else None)
 
     def edge_values(self, q: Form) -> Form:
         """The edge values of ``q``, one per edge, in the layout of the straight 1-forms."""
@@ -3381,7 +3448,10 @@ class TriskQ(BilinearOperator):
         return qe
 
     def linearization(self, q: Form, F: Form) -> LinearOperator:
-        """``p -> Q(p) F`` with the WENO weights frozen at ``q`` (``fix_right(F)`` otherwise)."""
+        """``p -> Q(p) F`` with the WENO weights and the blends of the bound frozen at ``q``.
+
+        ``fix_right(F)`` for the centered and APVM edge values without a bound.
+        """
         return _Wrapped(self.left, self.range, _core.trisk_q_linearization(self._impl, q._impl, F._impl))
 
     def exact_jacobian_left(self, q: Form, F: Form) -> LinearOperator:
@@ -3389,8 +3459,13 @@ class TriskQ(BilinearOperator):
 
         Mirror of :cpp:func:`declib::TriskQ::exact_jacobian_left`. For the WENO edge values the
         nonlinear weights are differentiated (the velocity is held); for the centered and APVM edge values it is :meth:`linearization`.
+        With a bound the derivative is piecewise: use :meth:`piecewise_jacobian_left`.
         """
         return _Wrapped(self.left, self.range, _core.trisk_q_exact_jacobian_left(self._impl, q._impl, F._impl))
+
+    def piecewise_jacobian_left(self, q: Form, F: Form) -> LinearOperator:
+        """``p -> d/dq (Q(q) F) p``: :meth:`exact_jacobian_left`, or with a bound that of the active branch."""
+        return _Wrapped(self.left, self.range, _core.trisk_q_piecewise_jacobian_left(self._impl, q._impl, F._impl))
 
     def velocity_derivative(self, q: Form, F: Form) -> LinearOperator | None:
         """The derivative of ``Q(q) F`` in the velocity, or ``None`` where it is zero.
@@ -3408,7 +3483,8 @@ class TriskQ(BilinearOperator):
         ``right`` and the straight 1-forms. Derivatives: exact in ``F`` and in ``q`` (for WENO the weights
         are differentiated, :meth:`exact_jacobian_left`); in ``u``
         :meth:`velocity_derivative` for APVM and WENO with :attr:`QWenoUpwind.SMOOTH`, zero for WENO with
-        :attr:`QWenoUpwind.SIGN` (derivatives of the active branch). With the compiled
+        :attr:`QWenoUpwind.SIGN` (derivatives of the active branch). With a bound its upwind sides come from
+        ``F``, and the derivatives in ``q`` and ``F`` are those of the active branch. With the compiled
         evaluation the node runs as a generated kernel.
         """
         from declib.composed import Expr
@@ -3483,17 +3559,23 @@ class MassFluxRatio(LinearOperator):
         The epsilon of the WENO smoothness weights.
     blend : float, default 0.75
         ``alpha`` of ``PhiScheme.BLENDED``.
+    bound : EdgeBound or EdgeBoundOptions, default EdgeBound.NONE
+        The bound of the face density: a layer that stays nonnegative, or keeps local bounds up to compression and
+        expansion. It covers every edge, those next to cells cut by walls and the centered rule included. Energy
+        and mass stay exact. Keep a thin layer rather than none: an edge whose upwind cell is empty feels no
+        pressure gradient.
     """
 
     def __init__(self, h: Form, F: Form, reconstruction: DepthReconstruction = DepthReconstruction.CENTERED,
                  phi: PhiScheme = PhiScheme.COMBINATORIAL, weno_order: int = 5, weno_epsilon: float = 1e-6,
-                 blend: float = 0.75):
+                 blend: float = 0.75, bound: EdgeBound | EdgeBoundOptions = EdgeBound.NONE):
         self.domain = F.space
         self.range = F.space
         self.reconstruction = reconstruction
+        self.bound = bound
         self._forms = (h, F)
         self._handle = _core.MassFluxRatio(h._impl, F._impl, reconstruction.value, phi.value, weno_order,
-                                           weno_epsilon, blend)
+                                           weno_epsilon, blend, _edge_bound(bound))
         self._impl = self._handle.op()
 
     def pairing_adjoint(self) -> LinearOperator:
@@ -3512,8 +3594,8 @@ class MassFluxRatio(LinearOperator):
 
         ``G`` is a twisted 1-form (the flux) or a straight one (the gradient factor
         :meth:`pairing_adjoint`). Exact for :attr:`DepthReconstruction.UPWIND` (and zero for
-        :attr:`DepthReconstruction.CENTERED`); with frozen weights for
-        :attr:`DepthReconstruction.WENO`. ``G`` is held by reference.
+        :attr:`DepthReconstruction.CENTERED`) without a bound; with frozen weights for
+        :attr:`DepthReconstruction.WENO` and frozen blends with a bound. ``G`` is held by reference.
         """
         T2 = self.domain.manifold.space(2, Orientation.TWISTED)
         return _Wrapped(T2, G.space, self._handle.mass_derivative(G._impl))
@@ -3523,8 +3605,8 @@ class MassFluxRatio(LinearOperator):
 
         Mirror of :cpp:func:`declib::MassFluxRatio::exact_mass_derivative`: the exact derivative in the
         mass for every reconstruction (the upwind side, fixed by the signs of the flux, is held). It
-        equals :meth:`mass_derivative` except for :attr:`DepthReconstruction.WENO`. ``G`` is held by
-        reference.
+        equals :meth:`mass_derivative` except for :attr:`DepthReconstruction.WENO` and with a bound (then the
+        derivative of the active branch). ``G`` is held by reference.
         """
         T2 = self.domain.manifold.space(2, Orientation.TWISTED)
         return _Wrapped(T2, G.space, self._handle.exact_mass_derivative(G._impl))
@@ -3532,7 +3614,7 @@ class MassFluxRatio(LinearOperator):
     @staticmethod
     def node(h, F, G, reconstruction: DepthReconstruction = DepthReconstruction.CENTERED,
              phi: PhiScheme = PhiScheme.COMBINATORIAL, weno_order: int = 5, weno_epsilon: float = 1e-6,
-             blend: float = 0.75, part: str = "flux"):
+             blend: float = 0.75, part: str = "flux", bound: EdgeBound | EdgeBoundOptions = EdgeBound.NONE):
         """``r(h, F) * G`` as a node of expression graphs, with the mass and the flux as inputs.
 
         Mirror of :cpp:func:`declib::MassFluxRatio::node`. ``h``, ``F`` and ``G`` are
@@ -3540,13 +3622,13 @@ class MassFluxRatio(LinearOperator):
         ``part="flux"``, the twisted 1-forms (``part="gradient"``: the straight 1-forms, the factor of the
         gradient term). Derivatives: exact in ``G`` and in ``h`` (for :attr:`DepthReconstruction.WENO` the
         weights are differentiated, :meth:`exact_mass_derivative`); zero in ``F`` (its signs only, the
-        derivative of the active branch). With the compiled evaluation the node runs as a generated kernel.
-        The other parameters are those of the constructor.
+        derivative of the active branch); with a ``bound`` that in ``h`` is of the active branch too. With the
+        compiled evaluation the node runs as a generated kernel. The other parameters are those of the constructor.
         """
         from declib.composed import Expr
 
         impl = _core.mass_flux_ratio_node(h._impl, F._impl, G._impl, reconstruction.value, phi.value, weno_order,
-                                          weno_epsilon, blend, part)
+                                          weno_epsilon, blend, part, _edge_bound(bound))
         return Expr._make(impl, G.space, h._refs + F._refs + G._refs)
 
 

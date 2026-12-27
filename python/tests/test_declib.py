@@ -565,6 +565,69 @@ def test_trisk_q(mapping, boundary):
         dl.TriskQ(S1)
 
 
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
+def test_trisk_edge_bounds(mapping, boundary):
+    topo = dl.StagTopology((8, 8), boundary=boundary, stencil_width=3)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), mapping)
+    S1, T0, T1, T2 = (M.space(1, dl.Orientation.STRAIGHT), M.space(0, dl.Orientation.TWISTED),
+                      M.space(1, dl.Orientation.TWISTED), M.space(2, dl.Orientation.TWISTED))
+    F, G, q, dq = random_form(T1, 1), random_form(T1, 2), random_form(T0, 3), random_form(T0, 4)
+    if mapping == dl.GridMapping.twisted_on_primal() and boundary == dl.Boundary.GHOSTED:
+        idx = T1.boundary_indices(dl.BoundaryRegion.all()).getIndices()
+        for f in (F, G):
+            f.vec.setValues(idx, np.zeros(len(idx)))
+            f.vec.assemble()
+    meas = dl.trisk_cell_measures(T2)
+    # The thickness: random and nonnegative, with dry cells. A step at the limit kappa dt (volume out) = |c|.
+    h = random_form(T2, 5)
+    h.vec.array = np.maximum(h.vec.array, 1e-6) * meas.vec.array
+    d = dl.ExteriorDerivative(T1)
+    volume = F.copy()  # the volume flux; the mass flux is it times the edge depth
+    mass = F.copy()
+    mass.vec.pointwiseMult(volume.vec, dl.MassFlux(S1).edge_depth(h).vec)
+    # The volume out of a cell: the half sum of |d| |volume| and d volume.
+    A = d.assemble("aij")
+    ia, ja, values = A.getValuesCSR()
+    A.setValuesCSR(ia, ja, np.abs(values))
+    A.assemble()
+    size = volume.copy()
+    size.vec.abs()
+    out = d(volume)
+    A.multAdd(size.vec, out.vec, out.vec)
+    out.vec.pointwiseDivide(out.vec, meas.vec)
+    dt = 1 / out.vec.max()[1]  # kappa = 2 times the half of the sum
+
+    def least(bound):
+        r = dl.MassFluxRatio(h, mass, dl.DepthReconstruction.WENO, bound=bound)
+        new = h.copy()
+        new.axpy(-dt, d(r(mass)))
+        return new.vec.min()[1]
+
+    assert least(dl.EdgeBound.POSITIVE) > -1e-14
+    assert least(dl.EdgeBoundOptions(kappa=1.0, neighbourhood=dl.RatioNeighbourhood.STAR)) > -1e-14
+    assert least(dl.EdgeBound.NONE) < -1e-6
+
+    # The potential vorticity: antisymmetric and linear in the flux, derivatives of the active branch.
+    Q = dl.TriskQ(T1, edge=dl.QEdgeReconstruction.WENO, velocity=random_form(S1, 6), bound=dl.EdgeBound.LOCAL, flux=F)
+    free = dl.TriskQ(T1, edge=dl.QEdgeReconstruction.WENO, velocity=random_form(S1, 6))
+    pairing = dl.TopologicalPairing(S1)
+    assert abs(pairing(Q(q, F), G) + pairing(Q(q, G), F)) < 1e-12
+    assert (Q(q, F) - free(q, F)).norm("max") > 1e-6
+    eps = 1e-6
+    want = Q.piecewise_jacobian_left(q, F)(dq)
+    plus, minus = q.copy(), q.copy()
+    plus.axpy(eps, dq)
+    minus.axpy(-eps, dq)
+    fd = Q(plus, F) - Q(minus, F)
+    fd.vec.scale(1 / (2 * eps))
+    assert (fd - want).norm("max") < 1e-5 * (1 + want.norm("max"))
+    with pytest.raises(TypeError):
+        dl.TriskQ(T1, bound=dl.EdgeBound.LOCAL)  # no flux
+    with pytest.raises(TypeError):
+        dl.MassFluxRatio(h, mass, bound=dl.EdgeBoundOptions(dl.EdgeBound.POSITIVE, kappa=0.5))
+
+
 def _swe_tendency(M, h, u, f, rec, closure=None):
     """The TRiSK shallow water tendencies (h_t, u_t, du_b/dt) with a depth reconstruction."""
     S0, S1 = M.space(0, dl.Orientation.STRAIGHT), M.space(1, dl.Orientation.STRAIGHT)

@@ -43,10 +43,10 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 |---|---|---|---|---|---|
 | [1. Code generation](#1-code-generation) |  | 4 | 5 | 4 | 5 |
 | [2. Performance](#2-performance) |  | 4 | 13 |  | 17 |
-| [3. Hodge stars](#3-hodge-stars) |  | 6 | 16 | 9 | 13 |
+| [3. Hodge stars](#3-hodge-stars) |  | 7 | 16 | 10 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
 | [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 8 | 18 | 12 | 15 |
-| [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) |  | 7 | 8 | 4 | 11 |
+| [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) |  | 8 | 8 | 4 | 12 |
 | [7. Differentiability](#7-differentiability) |  | 5 | 5 | 2 | 8 |
 | [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
 | [9. Operators, solvers and graphs](#9-operators-solvers-and-graphs) |  | 1 | 9 | 5 | 5 |
@@ -263,6 +263,15 @@ and `plans/TODO-dual-collocation-star.md` record Chris's decisions.
   do not commute with the stencil; a symmetric `W^{1/2} S W^{1/2}` form is
   the likely answer. `Sbp` has no material version either (the collocation
   star covers scalar and tensor materials).
+- **New: the factors of a star's mass matrix.** The Galerkin and other
+  quadrature-based stars could give out the `R` and `Q` of `M = Rᵀ Q R`: the
+  map from cochains to field values at the quadrature points, and the
+  weights there. GEMINA-DEC's `dissipative-em` bracket needs them to put its
+  forces and the temperature at the points, the only way found to keep
+  symmetry, degeneracy and Ohm's law with a non-diagonal star
+  (`plans/maxwell-study.md` there, section E.2). Done when: `R` and `Q` are
+  operators usable in expression graphs, with a test that `Rᵀ Q R` is the
+  star's mass matrix to round-off.
 - **Fix: the `Sbp` 1-form Hodge Laplacian with wall data.** With nonzero
   essential or natural data on the walls it converges at 2 (1.9 to 2.4) at
   order 4 and 3 at order 6 (`SbpAccuracy.OneFormHodgeLaplacian`); 0-form
@@ -404,9 +413,14 @@ WENO5 measures fifth order for every degree in
   `FluxLimiter::limit()`, which counts sources in the cells with the fluxes, with `DonorCellFlux` for steps
   beyond the full CFL number.
   `LieOptions::flux_limiter` puts it into the Lie derivative of a density. Cells cut by
-  walls have all of it, open walls included (`WallFlux`, `RatioLimitedFlux`).
-  Left: inflow data in the bounds of `LimitedFlux` on whole cells at walls, the flux limiter with a
-  reference state, and the TRiSK operators. Every operator is written in the stencil representation
+  walls have all of it, open walls included (`WallFlux`, `RatioLimitedFlux`), and
+  `EdgeBoundOptions` limits the thickness of `MassFluxRatio` and the potential
+  vorticity of `TriskQ`.
+  Left: the conclusions (defaults, "Choosing a limiter", the theory page), then the
+  gaps: open walls on mapped grids, the flux limiter with a reference state,
+  inflow data in the bounds of `LimitedFlux` on whole cells at walls,
+  `InteriorProduct` alone with a mixing ratio on cut cells, and the limited
+  outflow trace of 0-forms on mapped grids. Every operator is written in the stencil representation
   and differentiable (Chris, 2026-12-23).
 
 ### Next
@@ -569,8 +583,8 @@ the three cup products (straight, `AdjointCup`, `WhitneyCup`) exist
   term in Frobenius. The plain variant throws on grids with walls.
 - **Fix: the reconstructions in `TriskQ` and `MassFluxRatio`.** Both use
   their own Jiang-Shu WENO3/WENO5 in index space, not the framework of
-  `src/stag/interior.*`: no WENO variants, epsilon scaling, TENO, limiters,
-  `FaceBound::Positive` or exact WENO derivatives, and on stretched or
+  `src/stag/interior.*`: no WENO variants, epsilon scaling, TENO or slope
+  limiters (they have bounds, `EdgeBoundOptions`), and on stretched or
   mapped grids the WENO value is not the higher-order face value.
 - **New: Q^PE and Q^DBL.** The potential-enstrophy and doubly conserving
   coefficients, each with its own kinetic-energy cross weight (only the
@@ -583,6 +597,12 @@ the three cup products (straight, `AdjointCup`, `WhitneyCup`) exist
   It makes the energy-conserving `TriskQ` neutrally stable there; stretched
   and mapped grids and walls (where the cross average replaces a missing
   neighbour by the edge itself) are not measured.
+
+- **Fix: nearly dry cells with rotation.** The bounds keep the thickness
+  nonnegative, but `q = f/h` of a thin layer can accelerate the fluid until
+  the admissible time step vanishes (a column on a layer of 1e-3; worst with
+  the energy-conserving `TriskQ` on `straight_on_primal`). Candidates: a
+  limit of `q` that depends on the thickness, friction in thin layers.
 
 ### Later
 

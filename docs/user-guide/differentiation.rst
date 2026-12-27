@@ -695,6 +695,14 @@ make them inputs of graph nodes, with the derivatives the operators have:
        them), none for centered (:math:`r = 1`); zero in :math:`\tilde F`,
        which enters through its signs only (piecewise)
 
+With a bound of the edge values (:ref:`TRiSK edge bounds <trisk-edge-bounds>`) the derivatives in
+:math:`\tilde q`, :math:`u` and :math:`\tilde h` are those of the active branch
+of the limiter (piecewise; ``TriskQ::piecewise_jacobian_left()`` for the
+operator alone), and :math:`Q`'s derivative in :math:`\tilde F` is
+piecewise too, because the signs of :math:`W\tilde F` choose the upwind side.
+``Linearization::Approximate`` freezes how far the limiter moves each edge
+value, together with the WENO weights.
+
 ``MassFluxRatioPart::Gradient`` scales a straight 1-form, the factor of the
 gradient term :math:`r \odot dB` of the shallow water equations, so both
 uses of the ratio share its inputs. ``Linearization::Approximate`` freezes

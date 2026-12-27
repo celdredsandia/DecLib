@@ -6,6 +6,7 @@
 #include <cmath>
 #include <functional>
 #include <map>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -22,6 +23,7 @@
 #include "ir/derivative.hpp"
 #include "ir/matrix.hpp"
 #include "ir/num.hpp"
+#include "operators/edge_bounds.hpp"
 #include "operators/node_helpers.hpp"
 #include "operators/statement_node.hpp"
 #include "stag/boundary.hpp"
@@ -54,8 +56,14 @@ struct TriskQTables {
     // (weight 1 where it has one).
     Table cen, g1, gw;
     std::array<Table, 6> pen;
-    // The velocities across and along e, over W star u's columns and over u.
+    // The velocities across and along e, over W star u's columns and over u;
+    // the first is over the columns of W, so of the flux F it gives the one
+    // of the straight 2-cells' mass along the line.
     Table vel_v, vel_w;
+    // The cells that the bound of the edge values reads: the line and the
+    // neighbours off it of the two ends (weight 1 where there is one).
+    std::array<Table, 6> bound;
+    std::array<std::vector<Table>, 2> near;
     // The flux: the weights of the columns t that go with the edge value of
     // the row (mr), of the column (mc), and with the wall rule (m3).
     Table mr, mc, m3;
@@ -74,7 +82,8 @@ struct TriskQTables {
 // The grid data of Q: checks the options and builds the tables.
 class TriskQCore {
 public:
-    TriskQCore(SpacePtr t1, TriskQOptions o) : t1_(std::move(t1)), opt_(std::move(o))
+    TriskQCore(SpacePtr t1, TriskQOptions o)
+        : t1_(std::move(t1)), opt_(std::move(o)), bound_(opt_.bound, "TriskQ")
     {
         const char* who = "TriskQ";
         require_domain_space(*t1_, who);
@@ -109,6 +118,7 @@ public:
                                 std::to_string(order) + " need a topology stencil width of at least " +
                                 std::to_string(need) + ", got " + std::to_string(sw));
         }
+        bound_.require_width(t0_->dm(), who);
         rule_ = (mapping2_ && g.wall_loops() > 0) ? opt_.wall_rule : QWallRule::Plain;
         nloops_ = g.wall_loops();
         slots_ = trisk_has_slots(*t1_, opt_.open);
@@ -146,7 +156,9 @@ public:
     bool needs_velocity() const noexcept { return opt_.edge != QEdgeReconstruction::Centered; }
     // Centered edge values on lines of four or six points.
     bool long_centered() const noexcept { return opt_.edge == QEdgeReconstruction::Centered && opt_.centered_order > 2; }
-    bool linear_in_q() const noexcept { return opt_.edge != QEdgeReconstruction::Weno; }
+    const EdgeBoundRule& bound() const noexcept { return bound_; }
+    bool bounded() const noexcept { return bound_.active(); }
+    bool linear_in_q() const noexcept { return opt_.edge != QEdgeReconstruction::Weno && !bounded(); }
     // Whether the edge values have a derivative in the velocity other than
     // zero: not the centred ones, which do not read it, nor WENO by its sign.
     bool smooth_in_velocity() const noexcept
@@ -173,6 +185,8 @@ private:
         std::array<int, 2> cen{-1, -1};
         int ncen = 0;
         std::vector<std::pair<int, Real>> centre;          // the weights of the centered edge value
+        std::array<int, 6> bound{-1, -1, -1, -1, -1, -1}; // cells of the bound: the line, off it
+        std::array<std::vector<int>, 2> near;
         int bq = -1; // q local index of its boundary datum (straight_on_primal wall edges)
     };
 
@@ -273,6 +287,21 @@ private:
                         }
                         e.pencil[static_cast<std::size_t>(m)] = beyond ? -1 : q_point(g, c, true);
                     }
+                    if (bounded()) {
+                        const auto at = [&](const Cell& c) { return g.present(c) ? q_local(c) : -1; };
+                        for (int m = bound_.first(); m <= 5 - bound_.first(); ++m) {
+                            Cell c = m < 3 ? ends[0] : ends[1];
+                            (axis == 0 ? c.i : c.j) += m < 3 ? m - 2 : m - 3;
+                            e.bound[static_cast<std::size_t>(m)] = at(c);
+                        }
+                        for (std::size_t s = 0; s < 2; ++s)
+                            for (const auto& off : bound_.near()) {
+                                Cell c = ends[s];
+                                (axis == 0 ? c.i : c.j) += off[0];
+                                (axis == 0 ? c.j : c.i) += off[1];
+                                e.near[s].push_back(at(c));
+                            }
+                    }
                     // Centred: the ends in the domain.
                     for (const Cell& c : ends)
                         if (g.present(c)) e.cen[static_cast<std::size_t>(e.ncen++)] = q_local(c);
@@ -321,7 +350,7 @@ private:
         using Rows = std::vector<MS::LocalRow>;
         const bool ec = opt_.scheme == QScheme::EnergyConserving;
         const bool apvm = opt_.edge == QEdgeReconstruction::Apvm, weno = opt_.edge == QEdgeReconstruction::Weno;
-        const bool vel = needs_velocity(), loops = rule_ == QWallRule::LoopMean;
+        const bool vel = needs_velocity() || bounded(), loops = rule_ == QWallRule::LoopMean;
         Rows none;
         std::map<int, std::size_t> row_at; // by local index in the straight 1-form layout
         for (const Edge& e : edges_) {
@@ -339,6 +368,10 @@ private:
         std::array<Rows, 6> pen;
         pen.fill(none);
         std::vector<Rows> m3_loop(nl, none), mean(nl, none);
+        std::array<Rows, 6> bound;
+        bound.fill(none);
+        std::array<std::vector<Rows>, 2> near;
+        near.fill(std::vector<Rows>(bound_.near().size(), none));
         for (std::size_t n = 0; n < edges_.size(); ++n) {
             const Edge& e = edges_[n];
             for (const auto& [i, c] : e.centre) cen[n].entries.push_back({i, c});
@@ -354,6 +387,11 @@ private:
                 }
             for (std::size_t m = 0; m < 6; ++m)
                 if (!e.wall && e.pencil[m] >= 0) pen[m][n].entries.push_back({e.pencil[m], 1});
+            for (std::size_t m = 0; m < 6; ++m)
+                if (e.bound[m] >= 0) bound[m][n].entries.push_back({e.bound[m], 1});
+            for (std::size_t s = 0; s < 2; ++s)
+                for (std::size_t k = 0; k < e.near[s].size(); ++k)
+                    if (e.near[s][k] >= 0) near[s][k][n].entries.push_back({e.near[s][k], 1});
             // u_e / |e| is the velocity along +e.
             vw[n].entries.push_back({e.sloc, 1 / e.le});
             if (e.bq >= 0) bq[n].entries.push_back({e.bq, 1});
@@ -417,6 +455,12 @@ private:
             T.vel_v = make(vv, t1, "velocities across");
             T.vel_w = make(vw, s1, "velocities along");
         }
+        if (bounded()) {
+            const auto f = static_cast<std::size_t>(bound_.first());
+            for (std::size_t m = f; m < 6 - f; ++m) T.bound[m] = make(bound[m], t0, "cells of the bound");
+            for (std::size_t s = 0; s < 2; ++s)
+                for (const Rows& r : near[s]) T.near[s].push_back(make(r, t0, "cells of the bound"));
+        }
         T.mr = make(mr, t1, "row coefficients");
         T.mc = make(mc, t1, "column coefficients");
         T.m3 = make(m3, t1, "wall coefficients");
@@ -446,6 +490,7 @@ private:
 
     SpacePtr t1_, s1_, t0_;
     TriskQOptions opt_;
+    EdgeBoundRule bound_;
     bool mapping2_ = false;
     QWallRule rule_ = QWallRule::Plain;
     int nloops_ = 0;
@@ -486,9 +531,10 @@ ir::Ref row_sum(ir::Program& p, const MS& S, unsigned A, int f)
     return row_sum(p, S, A, f, [&](const MS::Term& t) { return p.read(f, t.stratum, t.component, t.offset); });
 }
 
-// The edge values of q: (q[, u, star u]) -> qhat, one per straight edge; or,
-// with `frozen`, (p, q[, u, star u]) -> the edge values of p with the WENO
-// weights that q gives, linear in p.
+// The edge values of q: (q[, u, star u][, F]) -> qhat, one per straight edge; or,
+// with `frozen`, (p, q[, u, star u][, F]) -> the edge values of p with the WENO
+// weights and the blends of the bound that q gives, linear in p. F, whose
+// signs tell the upwind sides of the bound, is there with a bound only.
 class QEdgeValues final : public StatementNode {
 public:
     QEdgeValues(QCorePtr core, bool frozen)
@@ -504,42 +550,64 @@ public:
         const int x = b.input(0), q = b.input(frozen_ ? 1 : 0);
         const int u = frozen_ ? 2 : 1;
         ir::NumScope scope(p);
+        using N = ir::Num;
         for (const auto& r : T.cen->rows()) {
             const unsigned A = r.stratum;
-            const ir::Ref cen = row_sum(p, *T.cen, A, x);
-            if (!core_->needs_velocity()) {
-                b.assign(A, r.component, cen);
+            ir::Ref v = -1, w = -1;
+            if (core_->needs_velocity()) {
+                v = row_sum(p, *T.vel_v, A, b.input(u + 1));
+                w = row_sum(p, *T.vel_w, A, b.input(u));
+            }
+            // The edge value of the field f with the WENO weights of the field g.
+            const auto edge = [&](int f, int g) {
+                const ir::Ref cen = row_sum(p, *T.cen, A, f);
+                if (o.edge == QEdgeReconstruction::Weno) return weno(p, A, f, g, cen, v, w);
+                if (o.edge == QEdgeReconstruction::Centered || o.apvm_c == 0) return cen;
+                const ir::Ref s2 = p.add(p.multiply(v, v), p.multiply(w, w));
+                const ir::Ref k = p.divide(p.constant(o.apvm_c), p.function(PointwiseFunction::Sqrt, s2));
+                const ir::Ref d = p.add(p.multiply(v, row_sum(p, *T.g1, A, f)), p.multiply(w, row_sum(p, *T.gw, A, f)));
+                return p.select(p.negate(s2), cen, p.subtract(cen, p.multiply(k, d))); // centered at rest
+            };
+            if (!core_->bounded()) {
+                b.assign(A, r.component, edge(x, q));
                 continue;
             }
-            const ir::Ref v = row_sum(p, *T.vel_v, A, b.input(u + 1)), w = row_sum(p, *T.vel_w, A, b.input(u));
-            if (o.edge == QEdgeReconstruction::Apvm) {
-                ir::Ref h = cen;
-                if (o.apvm_c != 0) {
-                    const ir::Ref s2 = p.add(p.multiply(v, v), p.multiply(w, w));
-                    const ir::Ref k = p.divide(p.constant(o.apvm_c), p.function(PointwiseFunction::Sqrt, s2));
-                    const ir::Ref d = p.add(p.multiply(v, row_sum(p, *T.g1, A, x)), p.multiply(w, row_sum(p, *T.gw, A, x)));
-                    h = p.select(p.negate(s2), cen, p.subtract(cen, p.multiply(k, d))); // centered at rest
-                }
-                b.assign(A, r.component, h);
-                continue;
-            }
-            b.assign(A, r.component, weno(p, A, x, q, cen, v, w));
+            const EdgeBoundRule& rule = core_->bound();
+            const N flux = N::of(row_sum(p, *T.vel_v, A, b.input(b.inputs() - 1)));
+            const auto cells = [&](int f) {
+                const auto value = [&](const MS& S) {
+                    ir::Ref have = p.constant(0); // one cell per place
+                    if (const MS::Row* sr = S.row(A, 0))
+                        for (const auto& t : sr->terms) have = p.add(have, S.weight(p, *sr, t));
+                    return EdgeBoundRule::Value{N::of(row_sum(p, S, A, f)), N::of(have)};
+                };
+                EdgeBoundRule::Cells c;
+                for (std::size_t m = 0; m < 6; ++m)
+                    if (T.bound[m]) c.line[m] = value(*T.bound[m]);
+                for (std::size_t s = 0; s < 2; ++s)
+                    for (const auto& S : T.near[s]) c.near[s].push_back(value(*S));
+                return c;
+            };
+            const N hat = frozen_ ? rule.frozen(cells(q), flux, N::of(edge(q, q)), cells(x), N::of(edge(x, q)))
+                                  : rule.value(cells(q), flux, N::of(edge(q, q)));
+            b.assign(A, r.component, hat.r);
         }
         return true;
     }
 
 private:
-    // Rational in q; by branch in the velocity.
+    // Rational in q (by branch with a bound); by branch in the velocity.
     bool twice_differentiable() const noexcept override { return true; }
     static std::vector<Input> inputs(const TriskQCore& C, bool frozen)
     {
-        std::vector<Input> in{{C.t0(), frozen || C.linear_in_q(), true, C.edges_read_data(), true}};
-        if (frozen) in.push_back({C.t0(), false, true, C.edges_read_data(), true});
+        std::vector<Input> in{{C.t0(), frozen || C.linear_in_q(), !C.bounded(), C.edges_read_data(), true}};
+        if (frozen) in.push_back({C.t0(), false, !C.bounded(), C.edges_read_data(), true});
         if (C.needs_velocity()) {
             const bool flat = !C.smooth_in_velocity(); // WENO by the sign of the velocity
             in.push_back({C.s1(), false, false, false, true, flat});
             in.push_back({C.t1(), false, false, false, true, flat});
         }
+        if (C.bounded()) in.push_back({C.t1(), false, false, false, true, true});
         return in;
     }
 
@@ -662,40 +730,55 @@ private:
 
 } // namespace
 
-// Q as graphs of its nodes. The arguments of `value` are (q, F[, u]).
+// Q as graphs of its nodes. The arguments of `value` are (q, F[, u][, S]): S, with a bound, is the flux whose
+// signs tell its upwind sides, and u is then there whether the edge values read it or not.
 struct TriskQGraphs {
     explicit TriskQGraphs(QCorePtr c) : core(std::move(c))
     {
-        const bool vel = core->needs_velocity();
+        const bool vel = core->needs_velocity(), bound = core->bounded();
         const Expr q = Expr::argument(core->t0(), "q"), F = Expr::argument(core->t1(), "F"),
                    u = Expr::argument(core->s1(), "u"), qh = Expr::argument(core->s1(), "qhat"),
-                   x = Expr::argument(core->t0(), "p");
+                   x = Expr::argument(core->t0(), "p"), S = Expr::argument(core->t1(), "S");
         const auto edges = std::make_shared<const QEdgeValues>(core, false);
         const auto Q = std::make_shared<const QFlux>(core);
-        std::vector<Expr> of_q{q}, fa{q, F}, ea{q}, za{x, q, F, u};
+        std::vector<Expr> of_q{q}, fa{q, F}, ea{q};
         if (vel) {
             const Expr su = (*core->options().star)(u);
             of_q.push_back(u);
             of_q.push_back(su);
-            fa.push_back(u);
-            ea.push_back(u);
         }
+        if (bound) of_q.push_back(S);
+        if (vel || bound) fa.push_back(u);
+        if (bound) fa.push_back(S);
+        if (vel) ea.push_back(u);
+        if (bound) ea.push_back(S);
         const Expr e = (*edges)(of_q);
         value = ComposedOperator::create((*Q)({e, q, F}), fa, "trisk-q");
         edge = ComposedOperator::create(e, ea, "trisk-q edge values");
         flux = ComposedOperator::create((*Q)({qh, q, F}), {qh, q, F}, "trisk-q flux");
         if (!core->linear_in_q()) {
             const auto frozen_edges = std::make_shared<const QEdgeValues>(core, true);
-            std::vector<Expr> of_x = of_q;
+            std::vector<Expr> of_x = of_q, za = fa;
             of_x.insert(of_x.begin(), x);
-            frozen = ComposedOperator::create((*Q)({(*frozen_edges)(of_x), x, F}), za, "trisk-q with frozen weights");
+            za.insert(za.begin(), x);
+            frozen = ComposedOperator::create((*Q)({(*frozen_edges)(of_x), x, F}), za, "trisk-q with frozen limiters");
         }
+        if (bound && !vel) rest.emplace(core->s1()->zeros());
     }
-    // The arguments of `value` and of `edge`.
-    std::vector<const Form*> at(const Form* q, const Form* F, const Form* u) const
+    // The arguments of `value`, and of `edge`.
+    std::vector<const Form*> at(const Form* q, const Form* F, const Form* u, const Form* S) const
     {
         std::vector<const Form*> x{q, F};
         if (core->needs_velocity()) x.push_back(u);
+        else if (core->bounded()) x.push_back(&*rest);
+        if (core->bounded()) x.push_back(S);
+        return x;
+    }
+    std::vector<const Form*> edge_at(const Form* q, const Form* u, const Form* S) const
+    {
+        std::vector<const Form*> x{q};
+        if (core->needs_velocity()) x.push_back(u);
+        if (core->bounded()) x.push_back(S);
         return x;
     }
     // The second derivative of Q(q; u) F in arguments s and t at x (of `value`), along v and u; the transpose
@@ -723,21 +806,22 @@ struct TriskQGraphs {
     }
 
     QCorePtr core;
-    ComposedPtr value; // (q, F[, u]) -> Q(q; u) F
-    ComposedPtr edge;  // (q[, u]) -> qhat
+    ComposedPtr value; // (q, F[, u][, S]) -> Q(q; u) F
+    ComposedPtr edge;  // (q[, u][, S]) -> qhat
     ComposedPtr flux;  // (qhat, q, F) -> the flux with those edge values
-    ComposedPtr frozen; // WENO: (p, q, F, u) -> Q(p; u) F with the weights at q
+    ComposedPtr frozen; // not linear in q: (p, q, F[, u][, S]) -> Q(p; u) F with the WENO weights and blends at q
+    std::optional<Form> rest;  // the velocity that a bound without one passes
 };
 
 namespace {
 
 using GraphsPtr = std::shared_ptr<const TriskQGraphs>;
 
-// F -> Q(q; u) F, the edge values kept until q or u change.
+// F -> Q(q; u) F, the edge values kept until q, u or S change (S: the upwind sides of the bound).
 class FixedQ final : public LinearOperator {
 public:
-    FixedQ(GraphsPtr G, const Form& q, const Form* u)
-        : G_(std::move(G)), q_(&q), u_(u), edges_(G_->core->s1()->zeros()),
+    FixedQ(GraphsPtr G, const Form& q, const Form* u, const Form* S)
+        : G_(std::move(G)), q_(&q), u_(u), S_(S), edges_(G_->core->s1()->zeros()),
           map_(graph_argument(G_->flux, 2, {&edges_, q_, nullptr}, false, "trisk-q(fixed, .)"))
     {
     }
@@ -764,28 +848,30 @@ public:
     // In a graph the edge values are computed from q and u.
     bool lower(ir::NodeBuilder& b) const override
     {
-        if (!whole_) whole_ = graph_argument(G_->value, 1, G_->at(q_, nullptr, u_), false, name(),
+        if (!whole_) whole_ = graph_argument(G_->value, 1, G_->at(q_, nullptr, u_, S_), false, name(),
                                               Linearization::Piecewise);
         return whole_->lower(b);
     }
 
 protected:
-    PetscObjectState cache_key() const override { return q_->state() + (u_ ? u_->state() : 0); }
+    PetscObjectState cache_key() const override
+    {
+        return q_->state() + (u_ ? u_->state() : 0) + (G_->core->bounded() ? S_->state() : 0);
+    }
 
 private:
     void refresh() const
     {
         const PetscObjectState key = cache_key();
         if (have_ && key == key_) return;
-        std::vector<const Form*> x{q_};
-        if (G_->core->needs_velocity()) x.push_back(u_);
-        G_->edge->apply(x, edges_);
+        G_->edge->apply(G_->edge_at(q_, u_, S_), edges_);
         have_ = true;
         key_ = key;
     }
     GraphsPtr G_;
     const Form* q_;
     const Form* u_;
+    const Form* S_;
     mutable Form edges_;
     OpPtr map_;
     mutable OpPtr whole_; // the same with the edge values computed from q and u, for lower()
@@ -793,21 +879,28 @@ private:
     mutable PetscObjectState key_ = 0;
 };
 
-// The derivatives of Q(q; u) F. Those in q are exact, under the rule by branch: the graphs also take the
-// velocity, in which the edge values are smooth by branch only.
-OpPtr in_flux(const GraphsPtr& G, const Form& q, const Form* u) { return std::make_shared<const FixedQ>(G, q, u); }
-OpPtr in_vorticity(const GraphsPtr& G, const Form& q, const Form& F, const Form* u, bool exact)
+// The derivatives of Q(q; u) F with the upwind sides of the bound by S. Those in q are exact (by branch with a
+// bound), under the rule by branch: the graphs also take the velocity, in which the edge values are smooth by
+// branch only.
+OpPtr in_flux(const GraphsPtr& G, const Form& q, const Form* u, const Form* S)
+{
+    return std::make_shared<const FixedQ>(G, q, u, S);
+}
+OpPtr in_vorticity(const GraphsPtr& G, const Form& q, const Form& F, const Form* u, const Form* S, bool exact)
 {
     const TriskQCore& C = *G->core;
-    if (C.linear_in_q()) return graph_argument(G->value, 0, G->at(nullptr, &F, u), false, "trisk-q(., fixed)",
+    if (C.linear_in_q()) return graph_argument(G->value, 0, G->at(nullptr, &F, u, S), false, "trisk-q(., fixed)",
                                                Linearization::Piecewise);
     if (exact)
-        return graph_argument(G->value, 0, G->at(&q, &F, u), true, "trisk-q jacobian in q", Linearization::Piecewise);
-    return graph_argument(G->frozen, 0, {nullptr, &q, &F, u}, false, "trisk-q(., fixed)", Linearization::Piecewise);
+        return graph_argument(G->value, 0, G->at(&q, &F, u, S), true, "trisk-q jacobian in q", Linearization::Piecewise);
+    std::vector<const Form*> x = G->at(&q, &F, u, S);
+    x.insert(x.begin(), nullptr);
+    return graph_argument(G->frozen, 0, std::move(x), false, "trisk-q(., fixed)", Linearization::Piecewise);
 }
-OpPtr in_velocity(const GraphsPtr& G, const Form& q, const Form& F, const Form& u)
+OpPtr in_velocity(const GraphsPtr& G, const Form& q, const Form& F, const Form& u, const Form* S)
 {
-    return graph_argument(G->value, 2, G->at(&q, &F, &u), true, "trisk-q velocity derivative", Linearization::Piecewise);
+    return graph_argument(G->value, 2, G->at(&q, &F, &u, S), true, "trisk-q velocity derivative",
+                          Linearization::Piecewise);
 }
 
 // Q(q; u) F with the velocity as an input.
@@ -832,26 +925,32 @@ public:
     std::string name() const override { return "trisk-q node"; }
     void apply(const std::vector<const Form*>& x, Form& y) const override
     {
-        G_->value->apply(G_->at(x[0], x[1], x[2]), y);
+        G_->value->apply(at(x), y);
     }
-    bool lower(ir::NodeBuilder& b) const override { return b.inputs() == 3 && ir::lower_subgraph(b, *G_->value); }
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (b.inputs() != 3) return false;
+        if (C_.bounded()) b.add_input(b.input(1));
+        return ir::lower_subgraph(b, *G_->value);
+    }
     bool depends_on(int s) const noexcept override { return s != 2 || C_.needs_velocity(); }
     bool is_linear_in(int s) const noexcept override
     {
         if (s == 0) return C_.linear_in_q();
-        return s == 1 || !depends_on(s);
+        return s == 1 ? !C_.bounded() : !depends_on(s); // the bound reads the signs of the flux
     }
-    // In q exact for every edge reconstruction (WENO: the weights differentiated, at a fixed velocity).
-    bool has_exact_derivative(int s) const noexcept override { return s == 0 || is_linear_in(s); }
+    // In q exact for every edge reconstruction (WENO: the weights differentiated, at a fixed velocity), by branch
+    // with a bound.
+    bool has_exact_derivative(int s) const noexcept override { return (s == 0 && !C_.bounded()) || is_linear_in(s); }
     bool has_piecewise_derivative(int) const noexcept override { return true; }
     bool has_approximate_derivative(int s) const noexcept override { return s != 2 || !depends_on(2); }
     OpPtr derivative(int s, const std::vector<const Form*>& x) const override
     {
         switch (s) {
-        case 0: return in_vorticity(G_, *x[0], *x[1], x[2], true);
-        case 1: return in_flux(G_, *x[0], x[2]);
+        case 0: return in_vorticity(G_, *x[0], *x[1], x[2], x[1], true);
+        case 1: return in_flux(G_, *x[0], x[2], x[1]);
         case 2:
-            if (C_.smooth_in_velocity()) return in_velocity(G_, *x[0], *x[1], *x[2]);
+            if (C_.smooth_in_velocity()) return in_velocity(G_, *x[0], *x[1], *x[2], x[1]);
             return std::make_shared<const ZeroMap>(C_.s1(), C_.s1());
         default: break;
         }
@@ -863,23 +962,24 @@ public:
                                  Form& y) const override
     {
         if (!depends_on(s) || !depends_on(t)) y.fill(0);
-        else G_->second(s, t, G_->at(x[0], x[1], x[2]), v, u, y, false);
+        else G_->second(s, t, at(x), v, u, y, false);
     }
     void apply_second_derivative_transpose(int s, int t, const std::vector<const Form*>& x, const Form& v,
                                            const Form& w, Form& z) const override
     {
         if (!depends_on(s) || !depends_on(t)) z.fill(0);
-        else G_->second(s, t, G_->at(x[0], x[1], x[2]), v, w, z, true);
+        else G_->second(s, t, at(x), v, w, z, true);
     }
     OpPtr piecewise_derivative(int s, const std::vector<const Form*>& x) const override { return derivative(s, x); }
     OpPtr approximate_derivative(int s, const std::vector<const Form*>& x) const override
     {
-        if (s == 0) return in_vorticity(G_, *x[0], *x[1], x[2], false);
+        if (s == 0) return in_vorticity(G_, *x[0], *x[1], x[2], x[1], false);
         if (s == 2 && depends_on(2)) throw TypeError(name() + ": the approximation freezes the velocity");
         return derivative(s, x);
     }
 
 private:
+    std::vector<const Form*> at(const std::vector<const Form*>& x) const { return G_->at(x[0], x[1], x[2], x[1]); }
     const TriskQCore& C_; // held by G_
     GraphsPtr G_;
 };
@@ -898,6 +998,10 @@ std::shared_ptr<const TriskQ> TriskQ::create(SpacePtr fluxes, const TriskQOption
     if (core->needs_velocity()) {
         if (!options.velocity) throw TypeError("TriskQ: the APVM and WENO edge values need a velocity");
         detail::require_form(*options.velocity, core->s1(), "TriskQ", "velocity");
+    }
+    if (core->bounded()) {
+        if (!options.flux) throw TypeError("TriskQ: the bound of the edge values needs a flux for its upwind sides");
+        detail::require_form(*options.flux, core->t1(), "TriskQ", "flux of the upwind sides");
     }
     return std::shared_ptr<const TriskQ>(new TriskQ(std::make_shared<const detail::TriskQGraphs>(core)));
 }
@@ -919,49 +1023,59 @@ void TriskQ::apply(const Form& a, const Form& b, Form& c) const
     detail::require_form(a, left(), name(), "first argument");
     detail::require_form(b, right(), name(), "second argument");
     detail::require_form(c, range(), name(), "output");
-    graphs_->value->apply(graphs_->at(&a, &b, options().velocity), c);
+    graphs_->value->apply(graphs_->at(&a, &b, options().velocity, options().flux), c);
 }
 
 OpPtr TriskQ::fix_left(const Form& a) const
 {
     detail::require_form(a, left(), name(), "fixed argument");
-    return detail::in_flux(graphs_, a, options().velocity);
+    return detail::in_flux(graphs_, a, options().velocity, options().flux);
 }
 
 OpPtr TriskQ::fix_right(const Form& b) const
 {
     if (!is_linear_in_left())
-        throw TypeError(name() + ": WENO edge values are not linear in the potential vorticity; use linearization(q, F)");
+        throw TypeError(name() + ": WENO edge values and bounded ones are not linear in the potential vorticity; use linearization(q, F)");
     detail::require_form(b, right(), name(), "fixed argument");
-    return detail::in_vorticity(graphs_, b, b, options().velocity, true);
+    return detail::in_vorticity(graphs_, b, b, options().velocity, options().flux, true);
 }
 
 OpPtr TriskQ::linearization(const Form& q, const Form& F) const
 {
     detail::require_form(q, left(), name(), "potential vorticity");
     detail::require_form(F, right(), name(), "flux");
-    return detail::in_vorticity(graphs_, q, F, options().velocity, false);
+    return detail::in_vorticity(graphs_, q, F, options().velocity, options().flux, false);
 }
 
 OpPtr TriskQ::approximate_jacobian_left(const Form& a, const Form& b) const { return linearization(a, b); }
 
+bool TriskQ::has_exact_jacobian_left() const noexcept { return !graphs_->core->bounded(); }
+
 OpPtr TriskQ::exact_jacobian_left(const Form& a, const Form& b) const
+{
+    if (!has_exact_jacobian_left())
+        throw TypeError(name() + ": with a bound the derivative in the potential vorticity is piecewise; use "
+                                 "piecewise_jacobian_left()");
+    return piecewise_jacobian_left(a, b);
+}
+
+OpPtr TriskQ::piecewise_jacobian_left(const Form& a, const Form& b) const
 {
     detail::require_form(a, left(), name(), "potential vorticity");
     detail::require_form(b, right(), name(), "flux");
-    return detail::in_vorticity(graphs_, a, b, options().velocity, true);
+    return detail::in_vorticity(graphs_, a, b, options().velocity, options().flux, true);
 }
 
 void TriskQ::apply_second_derivative(int s, int t, const Form& a, const Form& b, const Form& v, const Form& u,
                                      Form& y) const
 {
-    graphs_->second(s, t, graphs_->at(&a, &b, options().velocity), v, u, y, false);
+    graphs_->second(s, t, graphs_->at(&a, &b, options().velocity, options().flux), v, u, y, false);
 }
 
 void TriskQ::apply_second_derivative_transpose(int s, int t, const Form& a, const Form& b, const Form& v,
                                                const Form& w, Form& z) const
 {
-    graphs_->second(s, t, graphs_->at(&a, &b, options().velocity), v, w, z, true);
+    graphs_->second(s, t, graphs_->at(&a, &b, options().velocity, options().flux), v, w, z, true);
 }
 
 OpPtr TriskQ::velocity_derivative(const Form& q, const Form& F) const
@@ -969,16 +1083,20 @@ OpPtr TriskQ::velocity_derivative(const Form& q, const Form& F) const
     detail::require_form(q, left(), name(), "potential vorticity");
     detail::require_form(F, right(), name(), "flux");
     if (!graphs_->core->smooth_in_velocity()) return nullptr;
-    return detail::in_velocity(graphs_, q, F, *options().velocity);
+    return detail::in_velocity(graphs_, q, F, *options().velocity, options().flux);
 }
 
 bool TriskQ::lower(ir::NodeBuilder& b) const
 {
     if (b.inputs() != 2) return false;
-    // The velocity is held by reference, as the operator holds it.
-    if (graphs_->core->needs_velocity())
-        b.add_input(b.program().add_held_form(
-            std::shared_ptr<const Form>(std::shared_ptr<const Form>(), options().velocity), "trisk-q velocity"));
+    // The velocity and the flux of the upwind sides are held by reference, as the operator holds them.
+    const auto held = [&](const Form* f, const char* what) {
+        b.add_input(b.program().add_held_form(std::shared_ptr<const Form>(std::shared_ptr<const Form>(), f), what));
+    };
+    const bool bound = graphs_->core->bounded();
+    if (graphs_->core->needs_velocity()) held(options().velocity, "trisk-q velocity");
+    else if (bound) held(&*graphs_->rest, "trisk-q velocity (not read)");
+    if (bound) held(options().flux, "trisk-q upwind sides");
     return ir::lower_subgraph(b, *graphs_->value);
 }
 
@@ -986,6 +1104,7 @@ NaryPtr TriskQ::node(SpacePtr fluxes, TriskQOptions options)
 {
     if (!fluxes) throw Error("TriskQ::node: null space");
     options.velocity = nullptr;
+    options.flux = nullptr;
     return std::make_shared<const detail::TriskQNode>(
         std::make_shared<const detail::TriskQCore>(std::move(fluxes), std::move(options)));
 }
@@ -994,9 +1113,7 @@ void TriskQ::edge_values(const Form& q, Form& qe) const
 {
     detail::require_form(q, left(), name(), "potential vorticity");
     detail::require_form(qe, range(), name(), "edge values");
-    std::vector<const Form*> x{&q};
-    if (graphs_->core->needs_velocity()) x.push_back(options().velocity);
-    graphs_->edge->apply(x, qe);
+    graphs_->edge->apply(graphs_->edge_at(&q, options().velocity, options().flux), qe);
 }
 
 } // namespace declib

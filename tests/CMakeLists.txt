@@ -64,6 +64,7 @@ add_executable(declib_tests
     test_trisk.cpp
     test_trisk_q.cpp
     test_trisk_closure.cpp
+    test_trisk_bounds.cpp
     test_trisk_open.cpp
     test_trisk_kinetic.cpp
     test_whitney_cup.cpp
