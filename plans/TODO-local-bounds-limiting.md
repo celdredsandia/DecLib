@@ -16,7 +16,7 @@ ratio) a local bound exists already, in a restricted form.
 
 **Status: decided; steps 1 (pull request #219), 2 (pull request #220), 3
 (pull request #221), 4 (pull requests #227, #228 and #229), 5 (pull request
-#235), 6 (pull request #238) and 7 (pull request #@@PR@@) done, step 8 left.** Chris answered the 16 questions
+#235), 6 (pull request #238) and 7 (pull request #247) done, step 8 left.** Chris answered the 16 questions
 of section N on 2026-12-23, all as suggested, and gave the go for step 1
 the same day. Steps run one at a time on Chris's go.
 
@@ -848,7 +848,7 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
      admissible step vanishes (`TODO.md`).
 7. **Conclusions.** Defaults (neighbourhood, relaxation), "Choosing a
    limiter", the cost table, the theory page completed, `TODO.md`
-   narrowed to what stays open. *Done in pull request #@@PR@@*, with these notes:
+   narrowed to what stays open. *Done in pull request #247*, with these notes:
    - the default neighbourhood is `Star` in the extrusion, `EdgeBoundOptions` and
      `RatioLimitedFluxOptions`, as it was in `LimitedFluxOptions`: the guarantee and time step
      of `Axis` with 9 to 11% less error in every run, TRiSK fields included. Scheme
