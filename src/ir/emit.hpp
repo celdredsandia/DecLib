@@ -23,6 +23,17 @@ struct Emitted {
     bool fill = false;                // the program has a fill: kernel declib_fill, last
 };
 
+// A loop body with more values than this is not worth a full optimization:
+// its time grows much faster than the code and buys nothing measurable in
+// code that is one branch after another (the points next to walls). The
+// emitter puts the loops beside an interior box into a function of their own
+// with less of it, between these two comments, so that the interior box is
+// optimized in full; compile() lowers the level of the whole source for
+// longer loops elsewhere.
+inline constexpr int longest_optimized = 4000;
+inline constexpr const char* long_function = " // long loop";
+inline constexpr const char* long_function_end = " // end of the long loop";
+
 // Which kernels a translation unit holds: those that evaluation runs (one
 // per group, the reduce kernels, the fill), or one per lowered step, which
 // the evaluations that keep every node's value (the linearizations) run and

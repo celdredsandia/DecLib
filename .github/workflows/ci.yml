@@ -138,7 +138,7 @@ jobs:
       # main's), keyed by the kernel mode, the job's part and the compiler's
       # version. A kernel's file name is a hash
       # of its source, compiler, flags and libraries (and of the host's
-      # instruction set when the flags ask for native code; the default
+      # instruction set when the flags ask for native code; the tests'
       # flags do not, so kernels built on one runner's CPU run on any other),
       # so a restored kernel is the one the tests would build.
       - name: Identify the kernel build
