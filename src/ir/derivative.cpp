@@ -682,7 +682,12 @@ std::map<Access, Ref> gradient(Program& p, Ref r, Ref seed, const std::function<
             for (const auto& [a, v] : g) s.push_back(Statement{-1, 0, 0, Region{}, v});
             return size(p, s);
         };
-        if (size_of(*by_class) <= 3 * size_of(all)) return *by_class;
+        // By class a point computes less, for more code in all: up to three times as much where that is little. Large
+        // ones (second derivatives of limited reconstructions, over 100,000 operations by statement) take the
+        // smaller, or their kernels would be too large to build (max_stored_nodes).
+        constexpr std::size_t large = 50000;
+        const std::size_t split = size_of(*by_class), whole = size_of(all);
+        if (split <= whole || (split <= large && split <= 3 * whole)) return *by_class;
         return all;
     }
     return sweep(p, r, seed, wanted, nullptr);
