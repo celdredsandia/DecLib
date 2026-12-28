@@ -48,7 +48,9 @@ Progress (section D):
   - The largest kernel of the test suite has 17 MB (derivatives with smooth
     upwind switches in 3D). Long sources, and kernels, are cut into up to four
     files compiled at the same time: 27 s for that one with `-O3`, 18 s for
-    the next, of 9 MB. The tests compile up to 20 MB now, so all of them.
+    the next, of 9 MB. The tests compile up to 20 MB now: all of them but a
+    second derivative of the Lie derivative with bounds over blocks in 3D,
+    on one of the wall layouts, whose graph then runs node by node.
   - A kernel with a long loop is no longer compiled at `-O1` as a whole, only
     that loop is. The transposed derivative with walls in 2D takes 7.8 in
     place of 10.2 ms.
@@ -73,6 +75,9 @@ Progress (section D):
     differently (both corrected). No table of offsets was needed.
   - Kept partials cost one more stored value per face, for the sums over the
     grid; the storage of the others existed.
+  - The formulas by class are used where they are not longer in all, or
+    short. In second derivatives of limited reconstructions they would double
+    the largest kernel, to 2.2 million operations.
   - Slower than the rest: with boundary data in 3D, 96 ms at a new state (241
     before) and 44 applied again. Most of that gathers the exterior values.
 
