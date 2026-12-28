@@ -748,6 +748,35 @@ bool chain_pays(const FormSpace& V)
     return dim < 3 || !walls;
 }
 
+int steps_that_store(const ir::Program& p)
+{
+    return static_cast<int>(std::count_if(p.steps().begin(), p.steps().end(), [](const ir::Step& s) { return s.stored; }));
+}
+
+// The arguments and parameters that the derivatives in g are taken at, by node: what these read apart from their
+// directions. Empty when no derivative would gain from storing its partials.
+std::vector<int> points_of_derivatives(const Impl& g)
+{
+    std::vector<char> seen(g.nodes.size(), 0);
+    std::vector<int> stack, points;
+    const ir::Program& p = g.compiled->program;
+    for (const auto& s : p.steps())
+        if (s.lowered && !s.stored && s.direction >= 0)
+            for (int f : s.inputs)
+                if (f != s.direction) stack.push_back(p.field(f).node);
+    while (!stack.empty()) {
+        const int n = stack.back();
+        stack.pop_back();
+        if (n < 0 || seen[static_cast<std::size_t>(n)]) continue;
+        seen[static_cast<std::size_t>(n)] = 1;
+        const NodeKind k = g.nodes[static_cast<std::size_t>(n)]->kind;
+        if (k == NodeKind::Argument || k == NodeKind::Parameter) points.push_back(n);
+        for (int c : g.inputs[static_cast<std::size_t>(n)]) stack.push_back(c);
+    }
+    std::sort(points.begin(), points.end());
+    return points;
+}
+
 // Evaluation::Compiled: lowers the graph and builds its kernels, once.
 // Collective on the communicator of the output space.
 void ensure_compiled(const Impl& g)
@@ -759,6 +788,7 @@ void ensure_compiled(const Impl& g)
     DM dm = g.nodes[static_cast<std::size_t>(g.out)]->space->dm();
     const MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(dm));
     ir::Program prog = ir::lower(*self, false);
+    if (g.keeps_partials && steps_that_store(prog) <= g.stored_without) return; // nothing gained
     for (const auto& [node, sc] : g.schedule)
         prog.set_schedule(node, sc == Schedule::Inline        ? ir::Schedule::Inline
                                 : sc == Schedule::Materialize ? ir::Schedule::Materialize
@@ -789,6 +819,38 @@ void ensure_compiled(const Impl& g)
             c->kernels() == static_cast<int>(c->program.steps().size()))
             g.chains[i] = chain;
     }
+    if (g.compiled->grouped() && !g.keeps_partials) g.state = points_of_derivatives(g);
+}
+
+// The graph to evaluate at x in place of g: with the partials of its derivatives stored, once these are applied again
+// and again at one state (StateWatch); null: g itself.
+const ComposedOperator* storing_partials(const Impl& g, const std::vector<const Form*>& x)
+{
+    if (g.keeps_partials || g.evaluation != Evaluation::Compiled) return nullptr;
+    ensure_compiled(g);
+    if (!g.compiled || !g.compiled->grouped() || g.state.empty()) return nullptr;
+    std::vector<const Form*> at;
+    for (int n : g.state) {
+        const auto i = static_cast<std::size_t>(n);
+        at.push_back(g.arg_of[i] >= 0 ? x[static_cast<std::size_t>(g.arg_of[i])] : g.nodes[i]->form);
+    }
+    if (!g.watch.repeated(at)) return nullptr;
+    if (!g.storing_tried) {
+        g.storing_tried = true;
+        ComposedOptions o;
+        o.evaluation = g.evaluation;
+        o.row_tile = g.row_tile;
+        const ComposedPtr K = ComposedOperator::create(g.out_exprs, g.arg_exprs, g.name + ", partials stored", o);
+        // The same graph: its nodes have the same numbers.
+        const Impl& k = K->impl();
+        k.schedule = g.schedule;
+        k.keeps_partials = true;
+        k.stored_without = steps_that_store(g.compiled->program);
+        ensure_compiled(k);
+        if (k.compiled && k.compiled->grouped() && k.nodes.size() == g.nodes.size()) g.storing = K;
+        else g.state.clear();
+    }
+    return g.storing.get();
 }
 
 // Forms handed out by space and returned when dead, so that nodes whose
@@ -2525,6 +2587,9 @@ std::string ComposedOperator::explain() const
             o << "node by node" << (c.reason[s].empty() ? "" : " (" + c.reason[s] + ")");
         o << "\n";
     }
+    if (!impl_->state.empty())
+        o << "derivatives: " << (impl_->storing ? "partials stored" : "partials can be stored")
+          << " when applied again and again at one state (-declib_keep_partials)\n";
     if (c.grouped()) {
         // The fused kernels that evaluation runs (the node kernels above serve
         // the evaluations of the linearizations, which keep every value).
@@ -2842,6 +2907,7 @@ void ComposedOperator::apply(const std::vector<const Form*>& x, Form& y) const
     check_arguments(*impl_, x);
     if (!y.space().same_type_as(*range()))
         throw TypeError(name() + ": output is a " + to_string(y.type()) + ", expected a " + to_string(range()->type()));
+    if (const ComposedOperator* K = storing_partials(*impl_, x)) return K->apply(x, y);
     auto& ws = *static_cast<Workspace*>(impl_->ws.get());
     ws.evaluate(*impl_, x);
     copy_output(*ws.val[static_cast<std::size_t>(impl_->out)], y);
@@ -2904,6 +2970,7 @@ void ComposedOperator::apply(const std::vector<const Form*>& x, const std::vecto
         if (y[i] && !y[i]->space().same_type_as(*range(static_cast<int>(i))))
             throw TypeError(name() + ": output " + std::to_string(i) + " is a " + to_string(y[i]->type()) +
                             ", expected a " + to_string(range(static_cast<int>(i))->type()));
+    if (const ComposedOperator* K = storing_partials(*impl_, x)) return K->apply(x, y);
     auto& ws = *static_cast<Workspace*>(impl_->ws.get());
     ws.evaluate(*impl_, x);
     for (std::size_t i = 0; i < y.size(); ++i)
@@ -3425,6 +3492,19 @@ public:
     // stand-in renamed back.
     bool lower(ir::NodeBuilder& b) const override
     {
+        if (!b.keeps_partials()) return lower_as(b, false);
+        std::vector<int> inputs;
+        for (int r = 0; r < b.inputs(); ++r) inputs.push_back(b.input(r));
+        ir::NodeBuilder storing(b.program(), inputs, b.output());
+        if (!lower_as(storing, true)) return lower_as(b, false);
+        b.take(storing);
+        return true;
+    }
+
+private:
+    // lower(), or with keep_partials with the partials stored where that makes a second application at a state faster.
+    bool lower_as(ir::NodeBuilder& b, bool keep_partials) const
+    {
         if (rule_ == Linearization::Approximate || b.inputs() != k_ + 1) return false;
         // With data, the derivative carries those of the direction (or the covector).
         const bool data = node_reads_data(*node_, s_) || node_writes_data(*node_);
@@ -3433,10 +3513,9 @@ public:
         if (node_->kind == NodeKind::Nary && !node_->nary->lowers_derivative(s_)) return false;
         if (transpose_ && node_->kind == NodeKind::Nary && !node_->nary->lowers_adjoint(s_)) return false;
         if (transpose_ && node_->kind == NodeKind::Bilinear && !node_->bilinear->lowers_adjoint(s_)) return false;
-        const bool must_store = transpose_ && ((node_->kind == NodeKind::Bilinear &&
-                                                node_->bilinear->stores_adjoint_partials(s_)) ||
-                                               (node_->kind == NodeKind::Nary &&
-                                                node_->nary->stores_adjoint_partials(s_)));
+        bool must_store =
+            transpose_ && ((node_->kind == NodeKind::Bilinear && node_->bilinear->stores_adjoint_partials(s_)) ||
+                           (node_->kind == NodeKind::Nary && node_->nary->stores_adjoint_partials(s_)));
         const int field_s = b.input(s_), v = b.input(k_);
         ir::Program& p = b.program();
         bool shared = false;
@@ -3519,6 +3598,7 @@ public:
         std::function<std::size_t(const std::vector<ir::Statement>&)> expanded_size;
         constexpr std::size_t too_large = ir::max_expanded_nodes;
         bool written_out = true; // the statements' values in terms of the inputs are in st
+        std::optional<ir::StoredTangent> from_partials; // a tangent whose partials are stored
         bool in_passes = false; // stored partials read the node's temporaries, which are stored before them
         // The reads beyond the ghost layers at walls that a select never picks, where the node's lowering has such.
         std::map<unsigned, ir::RefMemo> clamped;
@@ -3674,6 +3754,7 @@ public:
                     Part q;
                     q.folded = fold;
                     q.locals.max_expanded = too_large;
+                    q.locals.at_point = keep_partials;
                     if (k == 0)
                         q.statements = ir::adjoint_statements(p, values, xs, v, b.output(), data, &q.locals, &q.folded);
                     else
@@ -3792,7 +3873,9 @@ public:
         };
         if (transpose_) {
             if (!chained()) {
-                gl = ir::GatherLocals{.max_expanded = too_large};
+                gl = {};
+                gl.max_expanded = too_large;
+                gl.at_point = keep_partials;
                 in_passes = false;
                 bool folded = false;
                 st = ir::adjoint_statements(p, fb.statements(), xs, v, b.output(),
@@ -3902,6 +3985,11 @@ public:
                 dr[r.scalar] = d;
             }
             st = ir::tangent_statements(p, fb.statements(), b.output(), dot, scalar_dot);
+            if (keep_partials) {
+                std::vector<int> active;
+                for (const auto& [q, d] : dr) active.push_back(q);
+                from_partials = ir::stored_tangent(p, fb.statements(), st, xs, v, node_->space, active, scalar_dot);
+            }
             // A lowering with temporaries (Step::locals): their tangents as temporaries too, computed once per
             // point of the temporary, and the statements' tangents in terms of both (forward mode through the
             // temporaries, where the expanded statements recompute them at every read).
@@ -4003,6 +4091,14 @@ public:
                     b.set_data_write(std::move(w));
                 }
             }
+            if (from_partials && from_partials->values.size() == st.size()) {
+                gl = {};
+                gl.fields = std::move(from_partials->fields);
+                gl.locals = std::move(from_partials->locals);
+                gl.values = std::move(from_partials->values);
+            } else {
+                from_partials.reset();
+            }
         }
         if (shared) {
             st = fix_all(std::move(st));
@@ -4016,6 +4112,25 @@ public:
         std::string why;
         for (const auto& r : b.reductions())
             if (!ir::reads_fit(p, r.terms, why)) return b.refuse(name() + ": " + why);
+        if (from_partials) {
+            std::vector<ir::Statement> gathered = st;
+            for (std::size_t k = 0; k < st.size(); ++k)
+                if (gl.values[k] >= 0) gathered[k].value = gl.values[k];
+            if (ir::reads_fit(p, st, why) && ir::reads_fit(p, gl.locals, why) && ir::reads_fit(p, gathered, why) &&
+                ir::size(p, gl.locals) + ir::size(p, gathered) <= ir::max_stored_nodes) {
+                b.set_stored(true);
+                b.set_direction(v);
+                for (const auto& t : gl.locals) b.define_local(t);
+                for (std::size_t k = 0; k < st.size(); ++k) {
+                    if (gl.values[k] >= 0) b.add(st[k], gl.values[k]);
+                    else b.add(st[k]);
+                }
+                return true;
+            }
+        }
+        if (keep_partials && !transpose_) return false;
+        const bool pays = written_out && ir::worth_storing(p, st);
+        must_store = must_store || (keep_partials && pays);
         bool stored = false;
         const bool reach = written_out && ir::reads_fit(p, st, why);
         if (!written_out) why = "more than " + std::to_string(too_large) + " operations";
@@ -4120,6 +4235,7 @@ public:
             stored = true;
         }
         b.set_stored(stored);
+        if (!stored && pays) b.set_direction(v); // may be applied again at the same state
         if (!gl.fields.empty()) {
             for (const auto& t : gl.locals) b.define_local(t);
             for (std::size_t k = 0; k < st.size(); ++k) {
@@ -4134,7 +4250,6 @@ public:
         return true;
     }
 
-private:
     const OpPtr& local(const std::vector<const Form*>& x) const
     {
         const std::vector<const Form*> xs(x.begin(), x.begin() + k_);

@@ -31,12 +31,14 @@ ir::Program program_of(const LinearOperator& op, bool transpose)
     return std::move(*p);
 }
 
-ir::Program program_of(const std::shared_ptr<const ExprNode>& n, OwnStatements::Part part, int s, Linearization rule)
+ir::Program program_of(const std::shared_ptr<const ExprNode>& n, OwnStatements::Part part, int s, Linearization rule,
+                       bool keep_partials = false)
 {
     using Part = OwnStatements::Part;
     std::string why;
     std::optional<ir::Program> p =
-        ir::lower_call(part == Part::Value ? *n : *derivative_node(n, s, rule, part == Part::Adjoint, true), &why);
+        ir::lower_call(part == Part::Value ? *n : *derivative_node(n, s, rule, part == Part::Adjoint, true), &why,
+                       keep_partials);
     if (!p)
         throw Error(n->name + ": " +
                     (part == Part::Value ? std::string("it")
@@ -73,6 +75,11 @@ std::vector<const Form*> filled(const ir::Program& p, const std::vector<const Fo
 struct OwnStatements::Run {
     std::shared_ptr<const ir::CompiledProgram> kernels; // not grouped(): the host evaluator runs its program
     std::map<int, std::unique_ptr<Form>> zeros; // by node: arguments given as null that the kernel opens
+    // Of a derivative that would gain from it: the kernels with its partials stored, for applications again and again at
+    // one state.
+    bool may_store = false;
+    StateWatch watch;
+    std::shared_ptr<const ir::CompiledProgram> storing;
 };
 
 OwnStatements::OwnStatements() = default;
@@ -83,22 +90,35 @@ void OwnStatements::run(const Key& k, const MakeProgram& program, const std::vec
     std::unique_ptr<Run>& r = runs_[k];
     if (!r) {
         auto run = std::make_unique<Run>();
-        run->kernels = ir::compile(program(), PetscObjectComm(reinterpret_cast<PetscObject>(y.space().dm())));
+        run->kernels = ir::compile(program(false), PetscObjectComm(reinterpret_cast<PetscObject>(y.space().dm())));
+        const ir::Step& step = run->kernels->program.steps().front();
+        run->may_store = run->kernels->grouped() && k.part != Part::Value && !step.stored && step.direction >= 0;
         r = std::move(run);
     }
-    if (r->kernels->grouped()) {
+    if (r->may_store && r->watch.repeated({x.begin(), x.end() - 1}) && !r->storing) {
+        ir::Program p = program(true);
+        if (p.steps().front().stored)
+            r->storing = ir::compile(std::move(p), PetscObjectComm(reinterpret_cast<PetscObject>(y.space().dm())));
+        if (!r->storing || !r->storing->grouped()) {
+            r->may_store = false;
+            r->storing.reset();
+        }
+    }
+    // What runs: these, or the direct ones.
+    const auto& kernels = r->storing && r->watch.repeating() ? r->storing : r->kernels;
+    if (kernels->grouped()) {
         // By node: the arguments, the operator.
         std::vector<Form*> own(x.size() + 1, nullptr);
         own.back() = &y;
         std::vector<const Form*> in = x;
-        for (const auto& [f, reach] : r->kernels->plan.groups.front().reads) {
-            const ir::Field& fd = r->kernels->program.field(f);
+        for (const auto& [f, reach] : kernels->plan.groups.front().reads) {
+            const ir::Field& fd = kernels->program.field(f);
             if (fd.role != ir::Role::Argument || in.at(static_cast<std::size_t>(fd.node))) continue;
             auto& zero = r->zeros[fd.node];
             if (!zero) zero = std::make_unique<Form>(fd.space->zeros());
             in[static_cast<std::size_t>(fd.node)] = zero.get();
         }
-        r->kernels->run_group(0, in, own);
+        kernels->run_group(0, in, own);
         return;
     }
     std::vector<std::unique_ptr<Form>> zeros;
@@ -109,7 +129,7 @@ void OwnStatements::run(const Key& k, const MakeProgram& program, const std::vec
 
 void OwnStatements::run(const LinearOperator& op, bool transpose, const Form& x, Form& y)
 {
-    run({transpose ? Part::Adjoint : Part::Value, 0, Linearization::Exact}, [&] { return program_of(op, transpose); },
+    run({transpose ? Part::Adjoint : Part::Value, 0, Linearization::Exact}, [&](bool) { return program_of(op, transpose); },
         {&x}, y);
 }
 
@@ -120,7 +140,7 @@ void OwnStatements::run(const MakeNode& node, Part part, int s, Linearization ru
         s = 0;
         rule = Linearization::Exact;
     }
-    run({part, s, rule}, [&] { return program_of(node(), part, s, rule); }, x, y);
+    run({part, s, rule}, [&](bool keep) { return program_of(node(), part, s, rule, keep); }, x, y);
 }
 
 bool OwnStatements::compiled(Part part, int s, Linearization rule) const

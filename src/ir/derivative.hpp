@@ -7,6 +7,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -135,6 +136,9 @@ struct GatherLocals {
     // temporaries take tens of thousands.
     std::size_t max_expanded = std::numeric_limits<std::size_t>::max();
     bool expanded = true;
+    // In: temporaries also where every value is read at the point alone. Computed on the spot they save nothing;
+    // stored they do, when the derivative is applied again at the same state.
+    bool at_point = false;
 };
 // The value of max_expanded for the operators' own derivatives: more than any kernel takes, half a gigabyte.
 inline constexpr std::size_t max_expanded_nodes = 4000000;
@@ -181,6 +185,24 @@ void take_out_cotangent(Program& p, int cot, std::vector<Statement>& locals, std
 // -1 for a term of another form.
 Ref store_reduced_term(Program& p, int cot, const Statement& term, std::vector<int>& more, std::vector<int>& fields,
                        std::vector<Statement>& locals);
+
+// The tangent statements `direct` of `forward` along `dir`, the direction of the reads of `wrt`, in terms of the partials
+// of `forward`: temporaries on `space` (Program::add_temporary()) that depend on the state alone, one by read, which a
+// step stores (Step::stored) and keeps from one application at a state to the next. A statement multiplies them by the
+// direction at the points it reads; short partials are written out. The scalars `active` are the reductions that
+// depend on `wrt`, with the tangents scalar_dot(). The exterior values of the direction, seldom there, are multiplied by
+// partials computed on the spot. Nothing where storing saves little.
+struct StoredTangent {
+    std::vector<int> fields;       // the temporaries
+    std::vector<Statement> locals; // their statements
+    std::vector<Ref> values;       // by statement: its value in terms of them (-1: the direct one)
+};
+std::optional<StoredTangent> stored_tangent(Program& p, const std::vector<Statement>& forward,
+                                            const std::vector<Statement>& direct, int wrt, int dir, const SpacePtr& space,
+                                            const std::vector<int>& active, const std::function<Ref(int)>& scalar_dot);
+
+// Whether statements of a derivative compute enough at each point for their partials to be worth storing.
+bool worth_storing(const Program& p, const std::vector<Statement>& statements);
 
 // For a step that stores its temporaries (Step::stored): the reads in `gathered` of the temporaries `fields` and of the
 // cotangent `cot` beyond the ghost layers (one-sided stencils at walls are longer than those of the interior) made of

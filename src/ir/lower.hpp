@@ -32,8 +32,9 @@ Program lower(const ComposedOperator& op, bool keep_alive = true);
 std::optional<Program> lower_operator(const LinearOperator& op, bool transpose, std::string* why = nullptr);
 
 // The program of one graph node applied to arguments in place of its
-// inputs: a single step. Nothing when the node has no statements.
-std::optional<Program> lower_call(const detail::ExprNode& n, std::string* why = nullptr);
+// inputs: a single step. Nothing when the node has no statements. With `keep_partials` a derivative stores its
+// partials where that pays when it is applied again at the same state (NodeBuilder::set_keeps_partials()).
+std::optional<Program> lower_call(const detail::ExprNode& n, std::string* why = nullptr, bool keep_partials = false);
 
 class NodeBuilder;
 

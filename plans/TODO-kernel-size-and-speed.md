@@ -75,6 +75,19 @@ Progress (section D):
     grid; the storage of the others existed.
   - Slower than the rest: with boundary data in 3D, 96 ms at a new state (241
     before) and 44 applied again. Most of that gathers the exterior values.
+- Derivatives keep their partials too (after step 3;
+  `tools/studies/stencil-dsl/results-kept-derivatives.txt`), WENO5-Z in the density:
+  - Applied again at one state the derivative takes 0.16 in place of 1.5 ms
+    between walls in 2D, 1.1 in place of 8.3 ms in 3D (32^3), 0.13 in place of 1.0
+    and 0.86 in place of 3.1 ms on periodic grids. In the velocity it is 5 to 18
+    times faster, and its transpose 13 to 17.
+  - Storing costs up to 1.7 times one direct application (1.9 with boundary
+    data in 3D), so an operator
+    stores only from the third application at one state on. A state that
+    changes every time costs what it did.
+  - Left: between walls in 3D the transpose in the velocity is faster stored
+    even once (3.0 against 8.1 ms on 32^3), since a loop per wall class
+    computes the partials. It is not stored at once yet.
 
 ## A. What was measured
 
@@ -200,6 +213,10 @@ A.2.)
   (asked by Chris, 2026-12-28). Every vector carries a counter of its
   changes, which tells. Sums over the grid that the partials need
   are kept too, and those that depend on the covector read stored partials.
+- **The derivative as well** (Chris, 2026-12-28). The derivative of a formula
+  is the sum of the same partials times the direction. Where a derivative is
+  applied again and again at one state, a second kernel stores them, and the
+  direct one stays for single applications.
 
 ### B.6 Divisions
 
@@ -241,4 +258,6 @@ and its documentation (`docs/developer/stencil-representation.rst`).
 2. Kernels are compiled for the host's instruction set by default (Chris,
    2026-12-26, as part of the first step).
 3. Step 3 keeps the partials between applications at one state (Chris,
+   2026-12-28).
+4. The derivatives keep their partials as the transposes do (Chris,
    2026-12-28).

@@ -332,7 +332,9 @@ std::map<Access, Ref> sweep(Program& p, Ref r, Ref seed, const std::function<boo
     // taken. Products with it keep that zero as a branch, select(c, x, 0) * f
     // = select(c, x * f, 0), so that a factor that is not finite where the
     // branch is not taken (1 / sqrt(0) of a bound or a norm) multiplies
-    // nothing, and sums of the adjoints of one branch stay one select.
+    // nothing, and sums of the adjoints of one branch stay one select. The
+    // same for the adjoint of a guarded value, zero where a read lies beyond
+    // the walls: a coefficient that is zero there divides nothing.
     const auto zero = [&](Ref x) { return p.node(x).op == Op::Constant && p.node(x).value == Scalar(0); };
     // Whether x is zero where some select's branch is not taken: such a
     // select, or a sum of them.
@@ -351,6 +353,10 @@ std::map<Access, Ref> sweep(Program& p, Ref r, Ref seed, const std::function<boo
         if (n.op == Op::Select) {
             if (zero(n.b)) return p.select(n.index, scaled(n.a, by), n.b);
             if (zero(n.a)) return p.select(n.index, n.a, scaled(n.b, by));
+        }
+        if (n.op == Op::Guard) {
+            const GuardSpec g = p.guards()[static_cast<std::size_t>(n.index)];
+            if (!(g.axes & guard_clamped)) return p.guard(scaled(n.a, by), g.field, g.stratum, g.offset, g.axes);
         }
         // A sum of them (the adjoints of the branches of several selects) is
         // zero where none is taken: its products are zero there too.
@@ -977,7 +983,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
     bool offsets = false;
     for (const auto& t : local_terms) offsets = offsets || t.m != Offset{0, 0, 0};
     std::map<std::pair<unsigned, int>, Ref> local_sum, local_out, local_ext;
-    if (use_locals && (offsets || !expand)) {
+    if (use_locals && (offsets || !expand || (locals->at_point && !local_terms.empty()))) {
         int count = 0;
         for (const auto& t : local_terms) count = std::max(count, t.which + 1);
         const SpacePtr space = p.field(guard_field).space;
@@ -1110,10 +1116,23 @@ bool too_large_to_expand(Program& p, const std::vector<Statement>& forward, int 
     return n > most && at.size() > 1;
 }
 
+namespace {
+
+// What the caller asked of `l`, without results.
+GatherLocals cleared(const GatherLocals& l)
+{
+    GatherLocals r;
+    r.max_expanded = l.max_expanded;
+    r.at_point = l.at_point;
+    return r;
+}
+
+} // namespace
+
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out,
                                           bool outside, GatherLocals* locals, bool* folded)
 {
-    if (locals) *locals = GatherLocals{.max_expanded = locals->max_expanded};
+    if (locals) *locals = cleared(*locals);
     return gather(
         p, forward, wrt, out, outside,
         [&](const Statement& st, const Offset& m) {
@@ -1199,6 +1218,72 @@ Ref store_reduced_term(Program& p, int cot, const Statement& term, std::vector<i
     return p.multiply(p.read(*it, a.stratum, a.component), p.read(cot, a.stratum, a.component));
 }
 
+bool worth_storing(const Program& p, const std::vector<Statement>& statements)
+{
+    constexpr std::size_t least = 40; // operations by statement
+    return !statements.empty() && size(p, statements) >= least * statements.size();
+}
+
+std::optional<StoredTangent> stored_tangent(Program& p, const std::vector<Statement>& forward,
+                                            const std::vector<Statement>& direct, int wrt, int dir, const SpacePtr& space,
+                                            const std::vector<int>& active, const std::function<Ref(int)>& scalar_dot)
+{
+    constexpr std::size_t written_out = 6; // the most operations of a partial that is not stored
+    constexpr std::size_t most = 64;       // the most partials of a statement
+    if (!worth_storing(p, direct)) return std::nullopt;
+    const auto size_of = [&](Ref r) { return size(p, {Statement{-1, 0, 0, Region{}, r}}); };
+    StoredTangent out;
+    out.values.assign(forward.size(), -1);
+    int group = -1;
+    std::vector<Statement> gathered, replaced;
+    std::map<unsigned, RefMemo> clamped;
+    for (std::size_t k = 0; k < forward.size(); ++k) {
+        const Statement& st = forward[k];
+        if (st.region.kind != Region::Kind::Owned) continue;
+        std::vector<std::pair<Ref, Ref>> terms; // a partial, and what it is multiplied by
+        for (const auto& [a, d] : gradient(p, st.value, p.constant(1), [&](const Access& x) { return x.field == wrt; }))
+            if (!a.exterior) terms.emplace_back(d, p.read_like(a, dir));
+        for (int s : active) {
+            const Ref d = tangent(p, st.value, [](const Access&) { return Ref(-1); },
+                                  [&](int q) { return q == s ? p.constant(1) : Ref(-1); });
+            if (d >= 0) terms.emplace_back(d, scalar_dot(s));
+        }
+        std::size_t used = 0;
+        Ref sum = -1;
+        std::vector<Statement> mine;
+        for (const auto& [partial, along] : terms) {
+            Ref d = partial;
+            if (size_of(partial) > written_out) {
+                if (used == out.fields.size()) {
+                    if (group < 0) group = p.new_local_group();
+                    out.fields.push_back(p.add_temporary(space, "partial " + std::to_string(used), group));
+                }
+                const int f = out.fields[used++];
+                mine.push_back(Statement{f, st.stratum, st.component, Region{}, partial});
+                d = p.read(f, st.stratum, st.component);
+            }
+            const Ref t = p.multiply(d, along);
+            sum = sum < 0 ? t : p.add(sum, t);
+        }
+        if (used == 0) continue;
+        if (used > most) return std::nullopt;
+        gathered.push_back(Statement{st.field, st.stratum, st.component, st.region, sum});
+        replaced.push_back(direct[k]);
+        const Ref beyond = tangent(p, st.value, [&](const Access& a) {
+            return a.field == wrt && a.exterior ? p.read_like(a, dir) : Ref(-1);
+        });
+        if (beyond >= 0) {
+            const Ref has = p.exterior_flag(dir);
+            sum = p.add(sum, p.select(p.subtract(has, p.constant(0.5)), beyond, p.constant(0)));
+        }
+        // The stencils of all wall classes are read here: beyond the ghost layers only with a partial of zero.
+        out.values[k] = clamped_at_walls(p, sum, st.stratum, &clamped[st.stratum]);
+        out.locals.insert(out.locals.end(), mine.begin(), mine.end());
+    }
+    if (gathered.empty() || size(p, replaced) < 3 * size(p, gathered)) return std::nullopt;
+    return out;
+}
+
 void relay_wide_reads(Program& p, int cot, std::vector<int>& fields, std::vector<Statement>& locals,
                       std::vector<Statement>& gathered)
 {
@@ -1277,7 +1362,7 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
                                           const std::function<Ref(const Statement&, const Offset&)>& cot,
                                           int guard_field, GatherLocals* locals, bool outside, bool* folded)
 {
-    if (locals) *locals = GatherLocals{.max_expanded = locals->max_expanded};
+    if (locals) *locals = cleared(*locals);
     return gather(p, forward, wrt, out, outside, cot, guard_field, locals, folded);
 }
 

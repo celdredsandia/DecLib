@@ -726,8 +726,8 @@ void take_statements(Program& p, Step& s, const NodeBuilder& b)
     if (!s.local_values.empty()) {
         s.locals = b.locals();
         s.stored = b.stored();
-        s.direction = b.direction();
     }
+    s.direction = b.direction();
     check_temporaries(p, s);
     bool exterior = false;
     for (const auto& st : s.statements) {
@@ -757,7 +757,7 @@ void take_statements(Program& p, Step& s, const NodeBuilder& b)
 
 } // namespace
 
-std::optional<Program> lower_call(const detail::ExprNode& n, std::string* why)
+std::optional<Program> lower_call(const detail::ExprNode& n, std::string* why, bool keep_partials)
 {
     Program p(n.name, n.space->manifold().dimension());
     if (!on_grid(p, n.space)) return std::nullopt;
@@ -772,6 +772,7 @@ std::optional<Program> lower_call(const detail::ExprNode& n, std::string* why)
     }
     s.output = p.add_form_field(Role::Value, n.space, -1, s.node, describe(n.space));
     NodeBuilder b(p, s.inputs, s.output);
+    b.set_keeps_partials(keep_partials);
     const bool ok = lower_node(b, n);
     if (ok) take_statements(p, s, b);
     if (!s.lowered) {
@@ -845,6 +846,7 @@ Program lower(const ComposedOperator& op, bool keep_alive)
         }
         if (grid) {
             NodeBuilder b(p, s.inputs, f);
+            b.set_keeps_partials(g.keeps_partials);
             bool lowered = false;
             try {
                 lowered = lower_node(b, n);

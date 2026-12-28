@@ -94,7 +94,7 @@ private:
         }
     };
     struct Run;
-    using MakeProgram = std::function<ir::Program()>;
+    using MakeProgram = std::function<ir::Program(bool keep_partials)>;
     void run(const Key& k, const MakeProgram& program, const std::vector<const Form*>& x, Form& y);
 
     std::map<Key, std::unique_ptr<Run>> runs_;

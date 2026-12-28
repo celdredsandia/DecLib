@@ -2426,6 +2426,179 @@ TEST(Kernels, StoredPartialsStayWhileTheStateDoes)
             }
 }
 
+// -declib_keep_partials for the operators whose derivatives are first applied while this lives.
+class KeepPartials {
+public:
+    explicit KeepPartials(const char* policy)
+    {
+        EXPECT_EQ(PetscOptionsGetString(nullptr, nullptr, "-declib_keep_partials", before_.data(), before_.size(), &set_),
+                  PETSC_SUCCESS);
+        EXPECT_EQ(PetscOptionsSetValue(nullptr, "-declib_keep_partials", policy), PETSC_SUCCESS);
+    }
+    ~KeepPartials()
+    {
+        (void)(set_ ? PetscOptionsSetValue(nullptr, "-declib_keep_partials", before_.data())
+                    : PetscOptionsClearValue(nullptr, "-declib_keep_partials"));
+    }
+    KeepPartials(const KeepPartials&) = delete;
+    KeepPartials& operator=(const KeepPartials&) = delete;
+
+private:
+    std::array<char, 32> before_{};
+    PetscBool set_ = PETSC_FALSE;
+};
+
+TEST(Kernels, DerivativesStoreTheirPartialsWhenAskedTo)
+{
+    // The derivatives of the WENO5-Z flux in each input, and the transposed
+    // one in X (which multiplies the values at a face by one partial there, and
+    // stores nothing otherwise), with their partials stored, against the direct kernels and the node-by-node derivative:
+    // on periodic grids and between walls, without exterior values and with
+    // those of the state, of the direction, and of both; at one state in
+    // several directions, and at states that change.
+    for (int n = 1; n <= 3; ++n)
+        for (const bool periodic : {true, false}) {
+            if (n == 3 && periodic) continue;
+            const PetscInt N = n == 1 ? 24 : n == 2 ? 12 : 10;
+            const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {periodic, periodic, n == 3 || periodic},
+                                                   GridMapping::straight_on_primal(), 3);
+            const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(n, Orientation::Twisted);
+            const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::weno(5, WenoWeights::Z));
+            const Expr x = Expr::argument(XS, "X"), h = Expr::argument(V, "h");
+            enum { InDensity, InVelocity, TransposedInVelocity };
+            for (const int which : {InDensity, InVelocity, TransposedInVelocity}) {
+                const bool in_h = which == InDensity, transposed = which == TransposedInVelocity;
+                const std::string what = std::to_string(n) + "D, " + (periodic ? "periodic" : "walls") +
+                                         (in_h ? ", in h" : transposed ? ", transposed in X" : ", in X");
+                const std::vector<Expr> in{in_h ? h : x};
+                const auto of = [&](const ComposedPtr& F) {
+                    return transposed ? F->adjoint_operator(in, Linearization::Piecewise)
+                                      : F->tangent_operator(in, Linearization::Piecewise);
+                };
+                const auto P = of(per_node({(*I)(x, h)}, {x, h}, "derivative"));
+                const auto derivative = [&](const char* policy) {
+                    return std::pair{of(compiled({(*I)(x, h)}, {x, h}, "derivative")), std::make_unique<KeepPartials>(policy)};
+                };
+                Form X = argument_form(XS, 0.4), hf = positive_form(V);
+                const SpacePtr D = transposed ? I->range() : in_h ? V : XS, to = transposed ? XS : I->range();
+                Form v = test::random_form(D);
+                std::shared_ptr<const ComposedOperator> S, C;
+                const auto same = [&](const std::string& when) {
+                    Form a = to->zeros(), b = to->zeros(), c = to->zeros();
+                    // The option is read at the first application.
+                    if (!S) {
+                        const auto [op, option] = derivative("always");
+                        S = op;
+                        S->apply({&X, &hf, &v}, {&a});
+                    } else {
+                        S->apply({&X, &hf, &v}, {&a});
+                    }
+                    if (!C) {
+                        const auto [op, option] = derivative("never");
+                        C = op;
+                        C->apply({&X, &hf, &v}, {&b});
+                    } else {
+                        C->apply({&X, &hf, &v}, {&b});
+                    }
+                    P->apply({&X, &hf, &v}, {&c});
+                    const Real scale = std::max<Real>(1, test::detail::full_norm(c));
+                    EXPECT_LE(test::detail::full_norm(test::detail::full_diff(a, c)), 10 * tol * scale) << what << ", " << when;
+                    EXPECT_LE(test::detail::full_norm(test::detail::full_diff(b, c)), 10 * tol * scale) << what << ", " << when;
+                };
+                same("first");
+                ASSERT_NE(S->explain().find("derivatives: partials stored"), std::string::npos) << what << "\n" << S->explain();
+                ASSERT_NE(C->explain().find("derivatives: partials can be stored"), std::string::npos) << what;
+                v = test::random_form(D);
+                same("another direction");
+                VecScale(hf.global_vec(), 1.25);
+                same("h changed");
+                VecShift(X.global_vec(), 0.5);
+                same("X changed");
+                if (periodic) continue;
+                if (!transposed) (void)test::detail::give_exterior_values(v, 0.4);
+                same("exterior values of the direction");
+                (void)test::detail::give_exterior_values(hf, 0.7);
+                same("exterior values of h and the direction");
+                (void)test::detail::give_exterior_values(X, 0.3);
+                same("exterior values of all");
+                v.clear_exterior_values();
+                same("exterior values of the state");
+                hf.clear_exterior_values();
+                X.clear_exterior_values();
+                same("without exterior values again");
+            }
+        }
+}
+
+TEST(Kernels, RepeatedDerivativesSwitchToStoredPartials)
+{
+    // Unless told otherwise a derivative runs its direct kernel until it is
+    // applied a third time at one state, and stores its partials from then
+    // on; at the next state at once, and again directly once a state was
+    // applied only once or twice. As the derivative of a graph, and as the
+    // linearization that an operator gives itself. An application at a kept
+    // state starts one kernel, the first one at a state more.
+    const KeepPartials unless_told("auto");
+    const auto M = test::make_box_manifold(2, {12, 12, 1}, {1.0, 0.7, 1.0}, {true, true, true},
+                                           GridMapping::straight_on_primal(), 3);
+    const auto XS = M->space(1, Orientation::Twisted), V = M->space(2, Orientation::Twisted);
+    const auto scheme = ExtrusionScheme::weno(5, WenoWeights::Z);
+    const auto I = InteriorProduct::create(XS, V, scheme);
+    const Expr x = Expr::argument(XS, "X"), h = Expr::argument(V, "h");
+    const auto T = compiled({(*I)(x, h)}, {x, h}, "switch")->tangent_operator({h}, Linearization::Piecewise);
+    // Its own operator: the node-by-node derivative applies that of the operator.
+    const auto P = per_node({(*InteriorProduct::create(XS, V, scheme))(x, h)}, {x, h}, "switch")
+                       ->tangent_operator({h}, Linearization::Piecewise);
+    const Form X = argument_form(XS, 0.4);
+    Form hf = positive_form(V);
+    const OpPtr J = I->piecewise_jacobian_right(X, hf);
+    const auto change = [&] { VecScale(hf.global_vec(), 1.01); };
+    for (const bool graph : {true, false}) {
+        const std::string what = graph ? "graph" : "linearization";
+        const auto launches = [&] {
+            const Form v = test::random_form(V);
+            Form a = I->range()->zeros(), b = I->range()->zeros();
+            const long before = ir::kernel_launches();
+            if (graph) T->apply({&X, &hf, &v}, {&a});
+            else J->apply(v, a);
+            const long n = ir::kernel_launches() - before;
+            P->apply({&X, &hf, &v}, {&b});
+            EXPECT_LE(test::diff_max(a, b), 10 * tol * std::max<Real>(1, b.norm_max())) << what;
+            return n;
+        };
+        change();
+        const long direct = launches();
+        change();
+        EXPECT_EQ(launches(), direct) << what << ": a new state every time";
+        (void)launches();
+        const long third = launches(), fourth = launches();
+        EXPECT_GT(third, fourth) << what << ": the partials are stored at the third application";
+        EXPECT_EQ(launches(), fourth) << what;
+        if (graph) {
+            EXPECT_NE(T->explain().find("derivatives: partials stored"), std::string::npos);
+        }
+        change();
+        EXPECT_EQ(launches(), third) << what << ": stored at once after a state that was applied often";
+        EXPECT_EQ(launches(), fourth) << what;
+        change();
+        EXPECT_EQ(launches(), direct) << what << ": directly after a state that was not";
+    }
+}
+
+TEST(Kernels, KeepPartialsOptionTakesItsValues)
+{
+    const auto M = test::make_box_manifold(1, {24, 1, 1}, {1.0, 1.0, 1.0}, {true, true, true},
+                                           GridMapping::straight_on_primal(), 3);
+    const auto XS = M->space(0, Orientation::Twisted), V = M->space(1, Orientation::Twisted);
+    const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::weno(5, WenoWeights::Z));
+    const Expr x = Expr::argument(XS, "X"), h = Expr::argument(V, "h");
+    const auto T = compiled({(*I)(x, h)}, {x, h}, "option")->tangent_operator({h}, Linearization::Piecewise);
+    const Form X = argument_form(XS, 0.4), hf = positive_form(V), v = test::random_form(V);
+    Form y = I->range()->zeros();
+    const KeepPartials wrong("sometimes");
+    EXPECT_THROW(T->apply({&X, &hf, &v}, {&y}), Error);
+}
+
 TEST(Kernels, TransposedSecondDerivativesStoreTheirOwnPartials)
 {
     // The transposed second derivative of a WENO flux is the derivative of

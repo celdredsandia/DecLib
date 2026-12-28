@@ -498,8 +498,9 @@ struct Step {
     // these are too large to write out (GatherLocals::max_expanded): then
     // the values in terms of the temporaries.
     bool stored = false;
-    // Of a stored derivative: the field of its direction, which changes from one application at a state to the next
-    // (-1: none). The temporaries that do not depend on it stay in storage between these (stored_passes()).
+    // Of a derivative that stores its partials, or would gain from it when applied again at the same state: the field
+    // of its direction, which changes from one application at a state to the next (-1: none). The temporaries that do
+    // not depend on it stay in storage between these (stored_passes()).
     int direction = -1;
 };
 

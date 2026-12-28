@@ -104,6 +104,11 @@ public:
     void set_direction(int field) { direction_ = field; }
     [[nodiscard]] int direction() const noexcept { return direction_; }
 
+    // Asks a derivative for the form that applies again fast at one state: its partials stored, where that pays
+    // (Program::steps() then have Step::stored).
+    void set_keeps_partials(bool k) { keeps_partials_ = k; }
+    [[nodiscard]] bool keeps_partials() const noexcept { return keeps_partials_; }
+
     // The reads beyond the ghost layers at a wall are in branches that are not taken there, since the lowering
     // picks its stencil by the distance to the walls: they may be clamped (clamped_at_walls()), in the node's
     // derivatives too.
@@ -169,6 +174,7 @@ private:
     std::map<std::size_t, Ref> local_values_;
     bool stored_ = false;
     int direction_ = -1;
+    bool keeps_partials_ = false;
     bool clamps_ = false;
     std::string why_;
 };

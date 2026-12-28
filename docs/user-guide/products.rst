@@ -5036,6 +5036,20 @@ memory of a vector through a pointer it kept has to raise it
 (``PetscObjectStateIncrease``). ``explain()`` lists what is stored and whether it
 is kept.
 
+The derivative itself, and the transposes that need no stored partials, start with
+a kernel that stores nothing, the fastest for one application. At the third
+application at one state the operator builds a second kernel that stores the
+partials, and uses it from then on while the state stays the same; after a
+state at which this happened it stores them at the next one at once. A
+Krylov solve at one state then takes 0.16 in place of 1.5 ms for each
+application of the derivative in the density of WENO5-Z between walls on
+:math:`128^2` cells, and 1.1 in place of 8.3 ms on :math:`32^3`. The stored partials
+take the memory of a form per point of the stencil (6 values per face for
+WENO5), and building the second kernel takes seconds the first time it is not in the
+cache. The PETSc option ``-declib_keep_partials always`` stores them from
+the first application, ``never`` not at all for these derivatives; ``auto`` is
+the rule above. ``explain()`` says for which operators this applies.
+
 ``ComposedOptions::schedule`` (Python: ``schedule=``) overrides the cost
 model for chosen nodes with :cpp:enumerator:`declib::Schedule::Inline`,
 :cpp:enumerator:`declib::Schedule::Materialize` or

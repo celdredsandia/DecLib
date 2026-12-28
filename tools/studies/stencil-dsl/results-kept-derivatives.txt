@@ -1,0 +1,49 @@
+Derivatives that keep their partials between applications at one state
+(plans/TODO-kernel-size-and-speed.md), 2026-12-28. WENO5-Z interior product, one
+core of an Intel Xeon at 2.1 GHz (AVX-512), GCC 13.3, the default flags. Best of
+many applications, in ms; every application has a new direction.
+
+"direct": nothing stored (-declib_keep_partials never). "storing": the first
+application at a state with the partials stored, "again": the next ones
+(-declib_keep_partials always). By default an operator runs the direct kernel
+twice at a state and stores at the third application.
+
+Derivative in the density:
+                                 direct   storing    again
+2D, 128 x 128, periodic            1.00      1.28     0.13
+2D, 128 x 128, walls               1.52      1.55     0.16
+3D, 32^3, periodic                 3.1       5.1      0.86
+3D, 32^3, walls                    8.3       7.3      1.1
+3D, 64^3, periodic                26.7      45.2      6.7
+3D, 64^3, walls                   53.0      63.7      7.9
+2D, walls, with boundary data      1.60      1.79     0.26
+3D, 32^3, walls, boundary data     8.8      16.3      3.6
+
+Derivative in the velocity (density as above):
+2D, 128 x 128, periodic            0.43      0.48     0.033
+2D, 128 x 128, walls               0.68      0.67     0.037
+3D, 32^3, periodic                 1.42      1.80     0.31
+3D, 32^3, walls                    3.8       2.9      0.35
+3D, 64^3, periodic                12.3      16.3      2.8
+3D, 64^3, walls                   23.6      22.1      2.8
+3D, 32^3, walls, boundary data     4.1       8.4      3.0
+
+Transposed derivative in the velocity (one partial by face, which the direct
+kernel computes where it uses it):
+2D, 128 x 128, periodic            0.43      0.51     0.034
+2D, 128 x 128, walls               0.80      0.70     0.046
+3D, 32^3, walls                    8.1       3.0      0.56
+
+Of a 1-form, 2D, 128 x 128, velocity samples of order 4:
+in the form, periodic              1.21      1.40     0.12
+in the form, walls                 1.62      2.26     0.15
+in the velocity, periodic          0.67      1.10     0.15
+in the velocity, walls             1.06      1.57     0.18
+
+A new state at every application costs the same as before, since nothing is
+stored then: 1.04 (2D periodic), 1.57 (2D walls), 3.4 (3D periodic), 8.3 (3D walls)
+in the density. The centered schemes on periodic grids store nothing: their
+partials are a few operations. The values agree with the direct ones to 4e-15.
+
+With boundary data the exterior values of the direction are multiplied by
+partials computed on the spot, which is most of the 3.6 ms and 3.0 ms in 3D.
