@@ -1144,7 +1144,7 @@ std::string ExtrusionScheme::name() const
     if (options_.ratio_bounds == RatioBounds::Global) s += "-ratio-global";
     if (options_.ratio_bounds == RatioBounds::Relaxed) s += "-ratio-relaxed";
     if (options_.ratio_bounds == RatioBounds::SmoothExtrema) s += "-ratio-smooth";
-    if (options_.ratio_neighbourhood == RatioNeighbourhood::Star) s += "-ratio-star";
+    if (options_.ratio_neighbourhood == RatioNeighbourhood::Axis) s += "-ratio-axis";
     if (options_.ratio_neighbourhood == RatioNeighbourhood::Block) s += "-ratio-block";
     if (options_.stencil == ExtrusionStencil::Block) s += "-block";
     if (options_.stencil == ExtrusionStencil::Directional) s += "-directional";

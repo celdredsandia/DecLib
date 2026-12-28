@@ -1,0 +1,20 @@
+# cost, 3D periodic, N = 48 (110592 cells), best of repeated runs; ratio to the first apply
+recon                              apply[ms]  ratio   picard[ms]   ratio   exact[ms]    ratio  
+weno:5:z:eps=1e-40/zero            6.721      1.00    165.401      24.61   167.554      24.93  
+weno:5:z:eps=1e-40/zero/mono       7.197      1.07    186.446      27.74   -            -      
+weno:5:z:eps=1e-40/zero/peaks      10.136     1.51    179.428      26.70   -            -      
+# cost, 3D periodic, N = 48 (110592 cells), best of repeated runs; ratio to the first apply
+recon                              apply[ms]  ratio   picard[ms]   ratio   exact[ms]    ratio  
+weno:5:z:eps=1e-40/zero/peaks      17.985     1.00    262.535      14.60   -            -      
+weno:5:z:eps=1e-40/zero/mono       12.151     0.68    248.916      13.84   -            -      
+weno:5:z:eps=1e-40/zero            10.462     0.58    236.018      13.12   256.759      14.28  
+# cost, 3D periodic, N = 48 (110592 cells), best of repeated runs; ratio to the first apply
+recon                              apply[ms]  ratio   picard[ms]   ratio   exact[ms]    ratio  
+weno:5:z:eps=1e-40/zero            9.406      1.00    228.487      24.29   250.744      26.66  
+weno:5:z:eps=1e-40/zero/mono       12.409     1.32    251.931      26.78   -            -      
+weno:5:z:eps=1e-40/zero/peaks      10.151     1.08    180.800      19.22   -            -      
+# cost, 3D periodic, N = 48 (110592 cells), best of repeated runs; ratio to the first apply
+recon                              apply[ms]  ratio   picard[ms]   ratio   exact[ms]    ratio  
+weno:5:z:eps=1e-40/zero/peaks      10.102     1.00    179.094      17.73   -            -      
+weno:5:z:eps=1e-40/zero/mono       6.312      0.62    172.478      17.07   -            -      
+weno:5:z:eps=1e-40/zero            6.674      0.66    165.499      16.38   159.596      15.80  
