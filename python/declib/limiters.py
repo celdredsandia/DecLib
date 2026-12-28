@@ -443,7 +443,7 @@ class RatioLimitedFlux:
         Scalar twisted :math:`n`-forms of a structured grid.
     bounds : ~declib.operators.RatioBounds, default ``RatioBounds.LOCAL``
         How the bounds of a cell follow from the ratios around it.
-    neighbourhood : ~declib.operators.RatioNeighbourhood, default ``RatioNeighbourhood.AXIS``
+    neighbourhood : ~declib.operators.RatioNeighbourhood, default ``RatioNeighbourhood.STAR``
         The cells that bound a cell.
     band : float, default 1
         The width :math:`c` of the interval that a cell's own range allows to what leaves it.
@@ -454,7 +454,7 @@ class RatioLimitedFlux:
     """
 
     def __init__(self, density: FormSpace, bounds: RatioBounds = RatioBounds.LOCAL,
-                 neighbourhood: RatioNeighbourhood = RatioNeighbourhood.AXIS, band: float = 1.0,
+                 neighbourhood: RatioNeighbourhood = RatioNeighbourhood.STAR, band: float = 1.0,
                  relaxation: float = 0.5, lower: float = -math.inf, upper: float = math.inf):
         self._impl = _core.RatioLimitedFlux(density._impl, bounds.value, neighbourhood.value, band, relaxation, lower,
                                             upper)

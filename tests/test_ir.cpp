@@ -1728,6 +1728,8 @@ std::vector<MixingCase> mixing_extrusions()
         u.velocity_order = 4;
         s.push_back({"upwind local u4", u});
     }
+    // The range along each axis: the default, the star, is in RatioNeighbourhoodsMatchTheNodeByNodeEvaluation.
+    for (auto& c : s) c.o.ratio_neighbourhood = RatioNeighbourhood::Axis;
     return s;
 }
 

@@ -1,0 +1,20 @@
+# thickness, rotation, N = 100
+bound                         L1         min       max   excursion
+none                      0.1959   -1.19e-03    1.0073    2.33e-02
+positive                  0.1959   -1.19e-03    1.0073    2.32e-02
+local, axis               0.2508   -5.86e-16    0.9662    3.08e-17
+local, star               0.2237   -1.60e-15    0.9698    3.08e-17
+local, block              0.2145   -1.63e-15    0.9730    5.27e-03
+smooth, axis              0.2209   -8.33e-16    0.9728    1.51e-02
+smooth, star              0.2055   -2.28e-15    0.9740    1.51e-02
+smooth, block             0.2023   -3.20e-11    0.9751    1.55e-02
+# potential vorticity, rotation, N = 100
+bound                         L1         min       max   excursion
+none                      0.2049   -1.14e-03    1.0091    1.78e-02
+positive                  0.2062    3.82e-27    1.0090    1.42e-02
+local, axis               0.2653    8.67e-28    0.9623    2.22e-16
+local, star               0.2358    1.63e-28    0.9660    2.22e-16
+local, block              0.2260    3.49e-28    0.9692    5.20e-03
+smooth, axis              0.2568    6.40e-28    0.9624    2.28e-03
+smooth, star              0.2187   -1.87e-10    0.9682    7.70e-03
+smooth, block             0.2143   -3.55e-09    0.9705    9.04e-03

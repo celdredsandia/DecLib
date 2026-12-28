@@ -429,7 +429,7 @@ struct EdgeBoundOptions {
     /// RatioBounds::Relaxed and RatioBounds::SmoothExtrema one of 3.
     RatioBounds ratio_bounds = RatioBounds::Local;
     /// The neighbours whose values bound that of a cell (EdgeBound::Local, but for RatioBounds::Global).
-    RatioNeighbourhood neighbourhood = RatioNeighbourhood::Axis;
+    RatioNeighbourhood neighbourhood = RatioNeighbourhood::Star;
     /// \f$c > 0\f$ of EdgeBound::Local.
     Real band = 1;
     /// The factor of the second differences in RatioBounds::Relaxed and RatioBounds::SmoothExtrema.

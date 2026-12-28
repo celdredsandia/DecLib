@@ -953,7 +953,7 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     o.bound_kappa = kappa;
     // "<bounds>[/<neighbourhood>]".
     const auto cut = ratio.find('/');
-    const std::string bounds = ratio.substr(0, cut), near = cut == std::string::npos ? "axis" : ratio.substr(cut + 1);
+    const std::string bounds = ratio.substr(0, cut), near = cut == std::string::npos ? "star" : ratio.substr(cut + 1);
     o.ratio_bounds = ratio_bounds(bounds);
     o.ratio_neighbourhood = ratio_neighbourhood(near);
     o.ratio_band = band;

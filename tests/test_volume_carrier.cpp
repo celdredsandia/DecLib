@@ -4,7 +4,7 @@
 // a cell, relative to the transported volume, in the range of its neighbours
 // at the stated time step, on pencil and block stencils, with walls and inflow
 // data and on mapped grids; the same for a stored carrier; uniform densities
-// are steady; without clipping the operator is the form's own reconstruction;
+// are steady; a backward Euler step of any size makes no new extrema; without clipping the operator is the form's own reconstruction;
 // and it is affine covariant and conservative. RatioBounds::SmoothExtrema:
 // the range widened at resolved extrema only, which it does not clip.
 #include <algorithm>
@@ -330,11 +330,14 @@ TEST(VolumeCarrier, NamesAndOptions)
     auto name = [&](Near near, RatioBounds rb = RatioBounds::Local) {
         return ExtrusionScheme::create(options(St::Pencil, Reconstruction::WENO5, near, 2, rb))->name();
     };
-    EXPECT_EQ(name(Near::Axis).find("ratio"), std::string::npos); // the default is not named
-    EXPECT_NE(name(Near::Star).find("-ratio-star"), std::string::npos);
+    EXPECT_EQ(name(Near::Star).find("ratio"), std::string::npos); // the default is not named
+    EXPECT_NE(name(Near::Axis).find("-ratio-axis"), std::string::npos);
     EXPECT_NE(name(Near::Block).find("-ratio-block"), std::string::npos);
-    EXPECT_NE(name(Near::Star, RatioBounds::SmoothExtrema).find("-ratio-smooth-ratio-star"), std::string::npos);
-    EXPECT_EQ(ExtrusionOptions{}.ratio_neighbourhood, Near::Axis);
+    EXPECT_NE(name(Near::Block, RatioBounds::SmoothExtrema).find("-ratio-smooth-ratio-block"), std::string::npos);
+    EXPECT_EQ(ExtrusionOptions{}.ratio_neighbourhood, Near::Star);
+    EXPECT_EQ(EdgeBoundOptions{}.neighbourhood, Near::Star);
+    EXPECT_EQ(RatioLimitedFluxOptions{}.neighbourhood, Near::Star);
+    EXPECT_EQ(LimitedFluxOptions{}.neighbourhood, Near::Star);
     // The widening reads two cells beyond those of the face.
     EXPECT_EQ(ExtrusionScheme::create(options(St::Pencil, Reconstruction::WENO3, Near::Axis, 2))->stencil_width(), 2);
     EXPECT_EQ(ExtrusionScheme::create(options(St::Pencil, Reconstruction::WENO3, Near::Axis, 2,
@@ -447,6 +450,61 @@ TEST(VolumeCarrier, StoredCarriersKeepTheBoundsOfEveryNeighbourhood)
                             << g.name << " " << sc->name() << ", ratio reference";
                 }
         }
+}
+
+TEST(VolumeCarrier, BackwardEulerStepsMakeNoNewExtrema)
+{
+    // A converged backward Euler step under a divergence-free flux: a cell that is the largest or the smallest of
+    // its neighbourhood after the step lies below or above its value before it, for every size of the step (here
+    // 2 and 6 times the content of a cell through it), so that the global range is kept.
+    for (int n = 1; n <= 2; ++n) {
+        const auto g = box(n, n == 1 ? 32 : 12, true, 4);
+        const Form X = free_flux(g), a = rough_density(g, 0.1, 3, 5), q0 = over(a, g.mu);
+        const Real unit = courant_step(g, X, g.mu);
+        // By how much an extremum of the step's result lies beyond the cell's old value.
+        const auto beyond = [&](Near near, bool limited, Real courant) {
+            const auto sc = ExtrusionScheme::create(options(St::Pencil, Reconstruction::WENO5, near, 2));
+            LieOptions lo;
+            if (limited) lo.mixing_ratio = MixingRatio::volume();
+            const auto L = LieDerivative::create(X, g.V, sc, lo);
+            // b + dt L b = a, by steps of a pseudo-time that are small enough for the bounds.
+            Form b = a.copy(), r = g.V->zeros();
+            Real residual = 1;
+            for (int it = 0; it < 8000 && residual > 1e-13; ++it) {
+                L->apply(b, r);
+                r.scale(-courant * unit).axpy(1, a).axpy(-1, b);
+                residual = r.norm_max() / a.norm_max();
+                b.axpy(1 / (1 + 2 * courant), r);
+            }
+            EXPECT_LE(residual, 1e-13);
+            const Form q1 = over(b, g.mu);
+            Form lo1 = g.V->zeros(), hi1 = g.V->zeros();
+            neighbour_range(g, q1, near == Near::Block, 0, lo1, hi1);
+            PetscInt size;
+            VecGetLocalSize(q1.global_vec(), &size);
+            const PetscScalar *before, *after, *l, *h;
+            VecGetArrayRead(q0.global_vec(), &before);
+            VecGetArrayRead(q1.global_vec(), &after);
+            VecGetArrayRead(lo1.global_vec(), &l);
+            VecGetArrayRead(hi1.global_vec(), &h);
+            Real worst = 0;
+            for (PetscInt i = 0; i < size; ++i) {
+                if (after[i] == h[i]) worst = std::max(worst, PetscRealPart(after[i] - before[i]));
+                if (after[i] == l[i]) worst = std::max(worst, PetscRealPart(before[i] - after[i]));
+            }
+            VecRestoreArrayRead(hi1.global_vec(), &h);
+            VecRestoreArrayRead(lo1.global_vec(), &l);
+            VecRestoreArrayRead(q1.global_vec(), &after);
+            VecRestoreArrayRead(q0.global_vec(), &before);
+            MPI_Allreduce(MPI_IN_PLACE, &worst, 1, MPIU_REAL, MPI_MAX, PETSC_COMM_WORLD);
+            return worst;
+        };
+        for (Real courant : {2, 6}) {
+            const std::string what = g.name + ", Courant number " + std::to_string(courant);
+            for (Near near : all_near) EXPECT_LT(beyond(near, true, courant), 1e-11) << what;
+            EXPECT_GT(beyond(Near::Star, false, courant), 1e-3) << what << ": WENO5 without a limiter";
+        }
+    }
 }
 
 TEST(VolumeCarrier, SmoothExtremaKeepTheWidenedRange)

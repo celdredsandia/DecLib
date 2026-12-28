@@ -683,7 +683,7 @@ value is moved toward :math:`\sigma_i` until it lies in
 - ``EdgeBound::Local``: :math:`[m_j, M_j] \cap [\sigma_i - c\,(M_i - \sigma_i),\;
   \sigma_i + c\,(\sigma_i - m_i)]` (``band`` :math:`c`, default 1), with the
   bounds of a cell taken from it and its neighbours as for a mixing ratio
-  (``ratio_bounds``, ``neighbourhood``, ``relaxation``) and the global
+  (``ratio_bounds``, ``neighbourhood``, by default ``Star``, ``relaxation``) and the global
   ``lower`` and ``upper``. The thickness has a lower bound of at least 0.
 
 What this proves holds for a forward Euler step, hence for a step of an SSP
@@ -734,6 +734,35 @@ edge values, so the bound limits what enters but proves nothing about
   of 2 (``RatioBounds::Local``) or 3 (``Relaxed``, ``SmoothExtrema``).
 - Derivatives follow the active branch of the limiter
   (:doc:`differentiation`).
+
+Measured (``tools/studies/local-bounds/FINDINGS.md``, section 5): the shapes of
+`Choosing a limiter`_ in a solid-body rotation, as the thickness (``Weno`` depths) and as the
+potential vorticity of a uniform thickness, on :math:`100^2` cells. Relative L1 errors:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Bound
+     - Thickness
+     - Potential vorticity
+   * - ``None``
+     - 0.196
+     - 0.205
+   * - ``Local``, ``Axis``
+     - 0.251
+     - 0.265
+   * - ``Local``, ``Star``
+     - 0.224
+     - 0.236
+   * - ``Local``, ``Block``
+     - 0.215
+     - 0.226
+   * - ``Local`` with ``RatioBounds::SmoothExtrema``, ``Star``
+     - 0.206
+     - 0.219
+
+With ``RatioBounds::Local`` and ``Axis`` or ``Star`` no stage left the range of a cell and its face
+neighbours by more than round-off.
 
 How thin a layer the equations bear is a question of the time step more
 than of the bound: the condition contains :math:`|\tilde F_e|/h_e`, the
@@ -2185,11 +2214,11 @@ The neighbours of all but ``Global`` are chosen by
 ``ExtrusionOptions::ratio_neighbourhood``
 (:cpp:enum:`declib::RatioNeighbourhood`):
 
-- ``Axis`` (the default): the cell and its two neighbours along the
-  reconstruction axis;
-- ``Star``: the :math:`2n + 1` cells that share a face with the cell, and
-  the cell;
-- ``Block``: the :math:`3^n` cells that share a vertex with it, and the cell.
+- ``Star`` (the default): the cell and the :math:`2n` cells that share a
+  face with it;
+- ``Axis``: the cell and its two neighbours along the reconstruction axis;
+- ``Block``: the :math:`3^n` cells around the cell that share a vertex with
+  it, and the cell itself.
 
 The guarantee and its time step are the same for every choice: after a forward
 Euler step the ratio of a cell lies in the range of its neighbourhood (with
@@ -2197,9 +2226,10 @@ Euler step the ratio of a cell lies in the range of its neighbourhood (with
 by the amount above with ``Relaxed`` and ``SmoothExtrema``. The
 proof needs only that the face ratio lies in the interval above, whatever
 cells :math:`m` and :math:`M` come from: what a cell imports lies in its
-range, and what it exports leaves behind a ratio inside it. A larger
-neighbourhood clips less and admits more, so ``Axis`` is the strictest and
-the most dissipative. In 1D the three are the same. ``Relaxed`` and
+range, and what it exports leaves behind a ratio inside it
+(:doc:`../theory/bound-preserving-limiting`). A larger
+neighbourhood clips less and admits more. ``Axis`` is the strictest and
+the most dissipative, and guarantees no more than ``Star``. In 1D the three are the same. ``Relaxed`` and
 ``SmoothExtrema`` take their second differences along the axis in each. With exterior values the cells
 beyond an inflow boundary count as neighbours.
 
@@ -2212,7 +2242,7 @@ cells the stencils read; cells where it is not are left out of the ratio
 stencils. Twisted scalar :math:`n`-forms only (not hosted on the dual
 complex of a grid with a non-periodic axis), with an upwind or WENO scheme.
 The scheme name gets ``-positive``, ``-ratio-global``, ``-ratio-relaxed`` or
-``-ratio-smooth``, and ``-ratio-star`` or ``-ratio-block``.
+``-ratio-smooth``, and ``-ratio-axis`` or ``-ratio-block``.
 
 **Local bounds of a density.** A density with no mass density to carry it
 (the mass density itself, a tracer density in a divergence-free flow) is
@@ -2445,7 +2475,8 @@ hold strictly in every step: ``SmoothExtrema`` let one Euler stage leave the
 strict range by up to 0.04 in these runs, at extrema that look resolved over
 five cells. ``Relaxed`` without global bounds hardly limits, and with them
 it gives the results of ``Global``. ``SmoothExtrema`` costs about 1.4 times
-``Local`` per application (compiled, 2D and 3D).
+``Local`` per application (compiled, 2D and 3D). `Choosing a limiter`_ compares
+these bounds with the other limiters of the library.
 
 **Derivatives.** ``jacobian()`` of an operator with a limiter is the Picard
 linearization, with the limiter's factors frozen like the WENO weights. The
@@ -2489,10 +2520,9 @@ weights. Measured: velocity orders 4 and 6 keep the bounds to round-off in
    auto Ls = LieDerivative::create(u, V, s, lo); // s carried by rho
 
    // A density bounded by the cells around it, and nonnegative.
-   o.bound               = FaceBound::None;
-   o.ratio_bounds        = RatioBounds::SmoothExtrema;
-   o.ratio_neighbourhood = RatioNeighbourhood::Star;
-   lo.mixing_ratio       = MixingRatio::volume(0);
+   o.bound         = FaceBound::None;
+   o.ratio_bounds  = RatioBounds::SmoothExtrema;
+   lo.mixing_ratio = MixingRatio::volume(0);
    auto La = LieDerivative::create(u, V, ExtrusionScheme::create(o), lo);
 
 .. code-block:: python
@@ -2502,9 +2532,7 @@ weights. Measured: velocity orders 4 and 6 keep the bounds to round-off in
    Ls = dl.LieDerivative(u, V, s, carrier=rho, lower=sigma_min, upper=sigma_max)
 
    # A density bounded by the cells around it, and nonnegative.
-   t = dl.ExtrusionScheme(dl.Reconstruction.WENO5,
-                          ratio_bounds=dl.RatioBounds.SMOOTH_EXTREMA,
-                          ratio_neighbourhood=dl.RatioNeighbourhood.STAR)
+   t = dl.ExtrusionScheme(dl.Reconstruction.WENO5, ratio_bounds=dl.RatioBounds.SMOOTH_EXTREMA)
    La = dl.LieDerivative(u, V, t, volume=True, lower=0)
 
 Convergence
@@ -2698,9 +2726,9 @@ the face value and the product correction written over the block's cells:
 * ``MixingRatio`` reconstructs the carrier on the same block first
   (bounded likewise), then the form; its face ratio is clipped toward the
   upwind ratio into the ratio interval, which reads the pencil cells
-  along :math:`b` (``RatioBounds``) and with ``RatioNeighbourhood::Star`` or
-  ``Block`` those beside them (``Block`` matches the cells the blocks
-  reconstruct from), and the ratio's part of the product
+  along :math:`b` (``RatioBounds``) and with ``RatioNeighbourhood::Star`` (the
+  default) or ``Block`` those beside them (``Block`` matches the cells the
+  blocks reconstruct from), and the ratio's part of the product
   correction is scaled to keep the effective ratio inside it. Where the
   face carrier is a small difference of large terms (beside a near-vacuum
   cell whose block reaches dense cells, amplification
@@ -3889,7 +3917,7 @@ default, see `Defaults`_):
    * - Positive densities, bounded mixing ratios
      - Any scheme with ``FaceBound::Positive`` for densities and
        a :cpp:struct:`declib::MixingRatio` with bounds for ratios; PPM for the cleanest mixing;
-       TVD MC or superbee where no face bound is wanted
+       TVD MC or superbee where no face bound is wanted. Which bound: `Choosing a limiter`_
      - The face bounds keep every scheme in range under the SSP CFL
        condition at a few per cent in L1 (MP5 0.116 to 0.127). PPM has the
        smallest real mixing without overshooting (:math:`l_r` 7.2e-5,
@@ -5887,3 +5915,185 @@ fluxes through the walls are no part of its result. On mapped grids the walls ha
 to be closed: exterior values throw ``TypeError``. ``WallFlux`` needs a
 stencil width of 3, and three cells along each bounded axis; ``FaceBound::Monotone`` on a density with a carrier
 is ``Positive`` here. Tests: ``WallFlux.*``, ``RatioLimitedFlux.*``, ``CutCellBounds.*``.
+
+.. _choosing-a-limiter:
+
+Choosing a limiter
+------------------
+
+The reconstruction decides how accurate a transport is, and the limiter which values it cannot
+produce. Start from the field that has to stay in bounds:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 32 38 30
+
+   * - Field
+     - Limiter
+     - Options
+   * - Mass or layer thickness that must not turn negative
+     - ``FaceBound::Positive``; in TRiSK models ``MassFluxRatioOptions::bound = EdgeBound::Positive``
+     - none
+   * - Tracer, entropy or moisture carried by a mass
+     - ``MixingRatio`` with the mass as the carrier (and ``FaceBound::Positive`` for it)
+     - ``RatioBounds::SmoothExtrema``, with ``lower`` and ``upper`` where the ratio has physical limits
+   * - The same, only the physical limits matter
+     - ``MixingRatio`` with a carrier
+     - ``RatioBounds::Global``, ``lower``, ``upper``
+   * - Density without a carrier
+     - ``MixingRatio::volume()``
+     - ``RatioBounds::SmoothExtrema``, ``lower = 0`` if it must not turn negative
+   * - Either of these, explicit SSP method, long steps or the smallest error
+     - ``LieOptions::flux_limiter`` or :cpp:class:`declib::LimitedFlux`
+     - ``low_order_range = true`` above half the full CFL number
+   * - No value outside those around it, in every step
+     - Any of the above
+     - ``RatioBounds::Local``
+   * - 0-form
+     - ``FaceBound::SmoothExtrema``; ``FaceBound::Monotone`` for the strict bound
+     - none
+   * - Potential vorticity of a TRiSK model
+     - ``TriskQOptions::bound = EdgeBound::Local`` with ``QScheme::Accurate``
+     - none
+   * - Steady states and implicit steps
+     - ``MixingRatio`` or an ``EdgeBound``: they know no time step
+     - ``RatioBounds::Local`` or ``Global``
+   * - Fluxes of your own in a graph
+     - :cpp:class:`declib::LimitedFlux`, or :cpp:class:`declib::RatioLimitedFlux` without a time step
+     - as above
+   * - Velocities, momenta, forms of degree :math:`1 \le k < n`
+     - none: they have no maximum principle
+     -
+
+The defaults are ``RatioBounds::Local`` over ``RatioNeighbourhood::Star`` for every limiter: the strict
+principle, for the smallest neighbourhood that the proof can use. ``Local`` clips smooth extrema, so ask for
+``SmoothExtrema`` where accuracy at extrema matters more than the strict bound.
+``RatioNeighbourhood::Block`` suits block stencils, which reconstruct from those cells.
+
+**What holds after a step.** The statements are about a forward Euler step and pass to strong-stability-preserving
+Runge-Kutta methods, whose stages are averages of such steps. :math:`C_i` is the part of its volume (of its carrier for a ratio) that the cell :math:`i` gives away
+in the step, :math:`\kappa` = ``bound_kappa`` (default 2) and :math:`c` = ``ratio_band`` (default 1). Proofs:
+:doc:`../theory/bound-preserving-limiting`.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 40 30
+
+   * - Limiter
+     - Guarantee
+     - Time step
+   * - ``FaceBound::Positive``, ``EdgeBound::Positive``
+     - nonnegative
+     - :math:`\kappa\, C_i \le 1`
+   * - ``MixingRatio::volume()``, ``EdgeBound::Local``
+     - in the range of the neighbourhood, up to compression
+     - :math:`(1 + c)\, C_i \le 1`
+   * - ``MixingRatio`` with a carrier
+     - the ratio in the range of the neighbourhood
+     - :math:`(1 + c)\, C_i \le 1` with the mass flux; :math:`(1 + c)\, \kappa\, C_i \le 1` with the volume
+       flux and ``FaceBound::Positive``
+   * - ``LimitedFlux``, ``LieOptions::flux_limiter``
+     - in the range of the neighbourhood; with ``low_order_range`` in that of the neighbours' neighbours
+     - :math:`C_i \le 1`
+   * - ``FaceBound::Monotone``
+     - in the range of the vertex and its upwind neighbours
+     - :math:`\kappa\, \Delta t \sum_b |u^b| / h_b \le 1`
+
+``SmoothExtrema`` and ``Relaxed`` widen the range by their amount, and ``lower`` and ``upper`` hold strictly with every choice.
+A converged backward Euler step with a ``MixingRatio`` or ``EdgeBound::Local`` makes no new extrema, whatever its size
+(``VolumeCarrier.BackwardEulerStepsMakeNoNewExtrema``).
+
+**What it costs.** Milliseconds for one :math:`L_X` of a density, or of a 0-form in the last rows, on one core with compiled
+kernels: WENO5-Z with a fixed :math:`\epsilon`, velocity order 2, :math:`256^2` and :math:`48^3` cells
+(``tools/studies/local-bounds/run_conclusions.sh``, section 5 of ``FINDINGS.md``). The error is the relative L1 error of WENO5
+for LeVeque's shapes on :math:`100^2` cells after one rotation at about half the full CFL number.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 15 15 15 15
+
+   * - Limiter
+     - 2D
+     - 3D
+     - Relative cost
+     - Error
+   * - No limiter
+     - 2.7
+     - 6.9
+     - 1.0, 1.0
+     - 0.177
+   * - ``FaceBound::Positive``
+     - 2.8
+     - 7.6
+     - 1.1, 1.1
+     -
+   * - ``Global`` in [0, 1]
+     - 5.8
+     - 15.6
+     - 2.2, 2.3
+     - 0.177
+   * - ``Local``, ``Axis``
+     - 6.0
+     - 15.5
+     - 2.2, 2.3
+     - 0.229
+   * - ``Local``, ``Star``
+     - 6.9
+     - 20.6
+     - 2.6, 3.0
+     - 0.204
+   * - ``Local``, ``Block``
+     - 8.1
+     - 59.2
+     - 3.0, 8.6
+     - 0.195
+   * - ``SmoothExtrema``, ``Star``
+     - 10.4
+     - 29.8
+     - 3.9, 4.3
+     - 0.187
+   * - ``SmoothExtrema``, ``Block``
+     - 12.1
+     - 70.1
+     - 4.5, 10.2
+     - 0.183
+   * - ``LimitedFlux``
+     - 8.4
+     - 25.8
+     - 3.1, 3.7
+     - 0.183
+   * - ``LimitedFlux``, ``SmoothExtrema``
+     - 11.0
+     - 35.4
+     - 4.1, 5.1
+     - 0.175
+   * - ``LimitedFlux``, ``low_order_range``
+     - 9.7
+     - 30.1
+     - 3.6, 4.4
+     - 0.183
+   * - ``LimitedFlux``, two passes
+     - 11.3
+     - 33.7
+     - 4.2, 4.9
+     - 0.182
+   * - 0-form, no limiter
+     - 2.4
+     - 6.7
+     - 1.0, 1.0
+     - 0.264
+   * - 0-form, ``Monotone``
+     - 2.4
+     - 6.3
+     - 1.0, 0.9
+     - 0.358
+   * - 0-form, ``SmoothExtrema``
+     - 3.9
+     - 10.1
+     - 1.6, 1.5
+     - 0.310
+
+(The interval limiters have the volume form as their carrier.) A bound over the 27 cells of a block is dear in 3D, and ``Star`` costs
+1.1 times ``Axis`` in 2D and 1.3 times in 3D. The flux limiter evaluates the upwind flux as well and still costs only 1.2
+times the interval limiter with ``Star``. In TRiSK models a ``Local`` bound over ``Star`` makes ``MassFluxRatio`` and ``TriskQ`` 2.0 and 2.2 times
+as expensive.

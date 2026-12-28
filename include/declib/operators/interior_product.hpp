@@ -749,8 +749,9 @@ enum class RatioBounds {
  * The bounds hold for any choice, under the same time step: after a forward
  * Euler step the ratio of a cell lies in the range of its neighbourhood (for
  * Axis, in that of Star, since every axis has its own). A larger one clips
- * less and allows more: Axis is the strictest and the most dissipative, and
- * Block the natural choice with ExtrusionStencil::Block, Directional and
+ * less and allows more: Axis is the strictest and the most dissipative, Star
+ * (the default) the largest one whose range is that of the cells a step takes
+ * from, and Block the natural choice with ExtrusionStencil::Block, Directional and
  * Sector, whose reconstructions read those cells. Cells without a positive
  * carrier and cells beyond an outflow boundary are left out; the exterior
  * values of inflow data count, on every side of the cell.
@@ -824,7 +825,7 @@ struct ExtrusionOptions {
     /// @brief The bounds of a mixing-ratio reconstruction (used with a MixingRatio only).
     RatioBounds ratio_bounds = RatioBounds::Local;
     /// @brief The neighbours that every RatioBounds but RatioBounds::Global reads (used with a MixingRatio only).
-    RatioNeighbourhood ratio_neighbourhood = RatioNeighbourhood::Axis;
+    RatioNeighbourhood ratio_neighbourhood = RatioNeighbourhood::Star;
     /// @brief \f$c > 0\f$ of RatioBounds: how far an exported ratio may lie from its upwind cell's, relative to
     ///        that cell's distance to its bounds.
     Real ratio_band = 1;

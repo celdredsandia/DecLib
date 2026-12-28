@@ -3105,6 +3105,8 @@ TEST(Kernels, MixingRatioExtrusionsRunGeneratedKernels)
         d.reconstruction = Reconstruction::WENO5;
         d.ratio_bounds = RatioBounds::Global;
         cases.push_back({"weno5 global", d, -1.0, 1.5});
+        // The range along each axis: the star and the block are in LocalDensityBoundsRunGeneratedKernels.
+        for (auto& c : cases) c.o.ratio_neighbourhood = RatioNeighbourhood::Axis;
     }
     for (int n = 1; n <= 2; ++n) {
         const PetscInt N = n == 1 ? 24 : 10;
