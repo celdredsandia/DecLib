@@ -6,7 +6,8 @@ many applications, in ms; every application has a new direction.
 "direct": nothing stored (-declib_keep_partials never). "storing": the first
 application at a state with the partials stored, "again": the next ones
 (-declib_keep_partials always). By default an operator runs the direct kernel
-twice at a state and stores at the third application.
+twice at a state and stores at the third application, the first time at the
+tenth (its kernel takes 3 to 5 s to compile).
 
 Derivative in the density:
                                  direct   storing    again

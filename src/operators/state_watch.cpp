@@ -40,7 +40,8 @@ bool StateWatch::repeated(const std::vector<const Form*>& state)
         last_ = std::move(now);
     }
     count_ = std::min(count_ + 1, often);
-    return repeating_ = before_ || count_ >= often;
+    if (count_ >= often) gained_ = std::min(gained_ + 1, enough);
+    return repeating_ = gained_ >= enough && (before_ || count_ >= often);
 }
 
 } // namespace declib::detail

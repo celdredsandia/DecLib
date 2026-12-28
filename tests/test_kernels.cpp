@@ -2532,10 +2532,11 @@ TEST(Kernels, DerivativesStoreTheirPartialsWhenAskedTo)
 
 TEST(Kernels, RepeatedDerivativesSwitchToStoredPartials)
 {
-    // Unless told otherwise a derivative runs its direct kernel until it is
-    // applied a third time at one state, and stores its partials from then
-    // on; at the next state at once, and again directly once a state was
-    // applied only once or twice. As the derivative of a graph, and as the
+    // Unless told otherwise a derivative runs its direct kernel until eight
+    // applications were the third or a later one at their state, here the
+    // tenth at the first state. From then on it stores its partials at the
+    // third application at a state, at once if the last state had three, and
+    // not otherwise. As the derivative of a graph, and as the
     // linearization that an operator gives itself. An application at a kept
     // state starts one kernel, the first one at a state more.
     const KeepPartials unless_told("auto");
@@ -2570,18 +2571,21 @@ TEST(Kernels, RepeatedDerivativesSwitchToStoredPartials)
         const long direct = launches();
         change();
         EXPECT_EQ(launches(), direct) << what << ": a new state every time";
-        (void)launches();
-        const long third = launches(), fourth = launches();
-        EXPECT_GT(third, fourth) << what << ": the partials are stored at the third application";
-        EXPECT_EQ(launches(), fourth) << what;
+        for (int k = 2; k < 10; ++k) EXPECT_EQ(launches(), direct) << what << ": application " << k << " at a state";
+        const long storing = launches(), kept = launches();
+        EXPECT_GT(storing, kept) << what << ": the partials are stored at the tenth application";
+        EXPECT_EQ(launches(), kept) << what;
         if (graph) {
             EXPECT_NE(T->explain().find("derivatives: partials stored"), std::string::npos);
         }
         change();
-        EXPECT_EQ(launches(), third) << what << ": stored at once after a state that was applied often";
-        EXPECT_EQ(launches(), fourth) << what;
+        EXPECT_EQ(launches(), storing) << what << ": stored at once after a state with many applications";
+        EXPECT_EQ(launches(), kept) << what;
         change();
-        EXPECT_EQ(launches(), direct) << what << ": directly after a state that was not";
+        EXPECT_EQ(launches(), direct) << what << ": directly after a state with two";
+        EXPECT_EQ(launches(), direct) << what;
+        EXPECT_EQ(launches(), storing) << what << ": stored at the third application";
+        EXPECT_EQ(launches(), kept) << what;
     }
 }
 

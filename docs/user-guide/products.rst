@@ -5037,10 +5037,11 @@ memory of a vector through a pointer it kept has to raise it
 is kept.
 
 The derivative itself, and the transposes that need no stored partials, start with
-a kernel that stores nothing, the fastest for one application. At the third
-application at one state the operator builds a second kernel that stores the
-partials, and uses it from then on while the state stays the same; after a
-state at which this happened it stores them at the next one at once. A
+a kernel that stores nothing, the fastest for one application. An operator
+that is applied again and again at one state, ten times or a few times at each of
+several states, builds a second kernel that stores the partials. From then
+on it uses that one from the third application at a state on, and at once
+if the last state had three. A
 Krylov solve at one state then takes 0.16 in place of 1.5 ms for each
 application of the derivative in the density of WENO5-Z between walls on
 :math:`128^2` cells, and 1.1 in place of 8.3 ms on :math:`32^3`. The stored partials

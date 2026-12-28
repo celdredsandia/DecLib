@@ -88,7 +88,9 @@ Progress (section D):
     times faster, and its transpose 13 to 17.
   - Storing costs up to 1.7 times one direct application (1.9 with boundary
     data in 3D), so an operator
-    stores only from the third application at one state on. A state that
+    stores only from the third application at one state on, and the first
+    time once eight applications would have gained (the tenth at one state),
+    since its kernel takes 3 to 5 s to compile. A state that
     changes every time costs what it did.
   - Left: between walls in 3D the transpose in the velocity is faster stored
     even once (3.0 against 8.1 ms on 32^3), since a loop per wall class

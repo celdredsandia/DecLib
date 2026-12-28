@@ -1612,7 +1612,8 @@ Adjoints in gather form
    both programs exist side by side: ``detail::StateWatch`` counts the
    applications at one state (the identities and ``PetscObjectState`` of
    what the derivative is taken at), and from the third on, or at once after a
-   state that had three, the graph (``storing_partials()`` in ``composed.cpp``) or the
+   state that had three, but not before eight applications would have
+   gained from it (at one state, the tenth: the kernels take seconds to compile), the graph (``storing_partials()`` in ``composed.cpp``) or the
    operator's own statements (``OwnStatements::run()``) run the storing program,
    built at that moment. ``Step::direction`` of a step that is not stored marks
    those worth it. The choice affects speed alone: whether the stored values are current is
