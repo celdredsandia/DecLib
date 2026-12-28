@@ -24,6 +24,7 @@
 #include "ir/formulas.hpp"
 #include "ir/group.hpp"
 #include "ir/kernel_abi.hpp"
+#include "ir/known.hpp"
 
 namespace declib::ir {
 
@@ -664,6 +665,8 @@ public:
         fixed_ = fixed;
         uniform_ = uniform;
     }
+    // The body runs only where these conditions are decided so.
+    void assume(const Known* known) { known_ = known; }
     // The tables read so far, with the shift of the index of each read.
     [[nodiscard]] const std::set<std::pair<int, int>>& table_reads() const { return table_reads_; }
     // Deep in the domain: every point the body reads is inside it, so the
@@ -1058,6 +1061,8 @@ private:
         case Op::StopGradient: return found(at(n.a, shift));
         case Op::Select: {
             // (The branch not taken is not even visited: its loads and conditions do not count.)
+            if (const int d = known_ && shift == Offset{0, 0, 0} ? known_->decided(static_cast<Ref>(n.index)) : -1; d >= 0)
+                return found(at(d ? n.a : n.b, shift));
             const int c = at(static_cast<Ref>(n.index), shift);
             if (nodes_[static_cast<std::size_t>(c)].known)
                 return found(at(PetscRealPart(nodes_[static_cast<std::size_t>(c)].number) >= 0 ? n.a : n.b, shift));
@@ -1649,6 +1654,7 @@ private:
     }
 
     const Program& p_;
+    const Known* known_ = nullptr;
     const std::map<int, std::vector<Scalar>>* fixed_ = nullptr;
     const std::set<int>* uniform_ = nullptr;
     std::unordered_map<Ref, bool> zero_; // zero()
@@ -1954,14 +1960,15 @@ struct InteriorBox {
 
 // That of `general`, the body of `roots` made by make(). `f` >= 0: the values
 // are used only where the point is in the domain of that field's stratum.
-std::unique_ptr<InteriorBox> interior_box(const Body& general, const std::function<std::unique_ptr<Body>()>& make,
+std::unique_ptr<InteriorBox> interior_box(const std::set<std::pair<int, int>>& reads,
+                                          const std::function<std::unique_ptr<Body>()>& make,
                                           const std::vector<Ref>& roots, const std::string& name,
                                           const std::map<int, std::vector<Scalar>>& rows,
                                           const std::set<int>& uniform_rows, int f = -1, unsigned stratum = 0)
 {
     auto box = std::make_unique<InteriorBox>();
     box->name = name;
-    box->reads = general.table_reads(); // (the interior body leaves out the terms its fixed rows drop)
+    box->reads = reads; // (the interior body leaves out the terms its fixed rows drop)
     for (const auto& [tb, off] : box->reads)
         if (auto r = rows.find(tb); r != rows.end()) box->fixed.emplace(tb, r->second);
     // Deep in the domain the conditions of the walls hold too, unless the
@@ -1977,8 +1984,81 @@ std::unique_ptr<InteriorBox> interior_box(const Body& general, const std::functi
         box->body.reset();
     }
     if (box->body && box->fixed.empty() && !box->body->wall_distance().any) box->body.reset();
+    return box;
+}
+std::unique_ptr<InteriorBox> interior_box(const Body& general, const std::function<std::unique_ptr<Body>()>& make,
+                                          const std::vector<Ref>& roots, const std::string& name,
+                                          const std::map<int, std::vector<Scalar>>& rows,
+                                          const std::set<int>& uniform_rows, int f = -1, unsigned stratum = 0)
+{
+    auto box = interior_box(general.table_reads(), make, roots, name, rows, uniform_rows, f, stratum);
     if (box->body) general.few_points();
     return box;
+}
+
+// The body of `roots` for the points beside an interior box, by class (classes_of()): each class has a loop of its own
+// over the elements of a row that are next to each other, without the formulas of the other classes. Along a wall
+// these are whole rows, which vectorize as the interior does.
+struct ClassLoops {
+    ClassTree tree; // empty: one body for all classes is as good
+    std::vector<std::unique_ptr<Body>> bodies;
+    std::vector<std::vector<std::string>> values;
+    std::unique_ptr<Body> conditions;
+    std::map<Ref, std::string> name_of;
+    std::set<std::pair<int, int>> reads; // the tables they all read
+};
+
+ClassLoops class_loops(const Program& p, const std::vector<Ref>& roots, const std::function<std::unique_ptr<Body>()>& make)
+{
+    ClassLoops c;
+    c.tree = classes_of(p, roots);
+    if (c.tree.nodes.empty()) return c;
+    std::vector<Ref> subjects;
+    for (const auto& n : c.tree.nodes)
+        if (n.subject >= 0) subjects.push_back(n.subject);
+    c.conditions = make();
+    const std::vector<std::string> names = c.conditions->values(subjects);
+    for (std::size_t q = 0; q < subjects.size(); ++q) c.name_of[subjects[q]] = names[q];
+    c.reads = c.conditions->table_reads();
+    for (const Known& k : c.tree.cases) {
+        c.bodies.push_back(make());
+        c.bodies.back()->assume(&k);
+        c.values.push_back(c.bodies.back()->values(roots));
+        c.reads.insert(c.bodies.back()->table_reads().begin(), c.bodies.back()->table_reads().end());
+    }
+    return c;
+}
+
+// Those loops over begin <= i < end; store(values) writes the values at element i.
+void write_class_loops(std::ostringstream& src, const std::string& indent, const ClassLoops& c, const std::string& begin,
+                       const std::string& end, const std::function<void(const std::vector<std::string>&)>& store)
+{
+    src << indent << "const auto class_of = [=](int i) -> int {\n" << indent << "    (void)i;\n" << c.conditions->code();
+    const std::function<std::string(int)> number = [&](int at) -> std::string {
+        const ClassTree::Node& n = c.tree.nodes[static_cast<std::size_t>(at)];
+        if (n.subject < 0) return std::to_string(n.which);
+        std::string r;
+        for (std::size_t q = 0; q + 1 < n.next.size(); ++q)
+            r += "(" + c.name_of.at(n.subject) + " == " + literal(n.next[q].first) + " ? " + number(n.next[q].second) + " : ";
+        return r + number(n.next.back().second) + std::string(n.next.size() - 1, ')');
+    };
+    src << indent << "    return " << number(0) << ";\n" << indent << "};\n";
+    src << indent << "for (int next = " << begin << "; next < " << end << ";) {\n";
+    src << indent << "const int from = next, wall_class = class_of(from);\n";
+    src << indent << "for (++next; next < " << end << " && class_of(next) == wall_class;) ++next;\n";
+    src << indent << "const int to = next;\n";
+    for (std::size_t q = 0; q < c.bodies.size(); ++q) {
+        const Body& body = *c.bodies[q];
+        src << indent << (q ? "else " : "") << "if (wall_class == " << q << ") {\n";
+        // (A function each: together they are too long to optimize.)
+        src << indent << "[=]() " << (body.is_long() ? body.attributes() : "__attribute__((noinline)) {") << long_function << "\n";
+        src << indent << "DECLIB_INDEPENDENT\n" << indent << "for (int i = from; i < to; ++i) {\n";
+        src << body.code();
+        store(c.values[q]);
+        src << indent << "}\n";
+        src << indent << "}();" << long_function_end << "\n" << indent << "}\n";
+    }
+    src << indent << "}\n";
 }
 
 // The bounds of an interior box, and the entries of the uniform tables it
@@ -2464,19 +2544,26 @@ void write_partials_kernel(std::ostringstream& src, const Program& p, const Layo
         std::vector<Ref> roots;
         for (std::size_t t : ts) roots.push_back(locals[t].value);
         const auto make = [&] { return std::make_unique<Body>(p, l, none, key.first, "                "); };
-        const std::unique_ptr<Body> cell = make();
-        const std::vector<std::string> v = cell->values(roots);
-        const auto store = [&](const std::vector<std::string>& values) {
+        constexpr bool host = host_kernels;
+        const ClassLoops classes = host ? class_loops(p, roots, make) : ClassLoops{};
+        const bool by_class = !classes.bodies.empty();
+        const std::unique_ptr<Body> cell = by_class ? nullptr : make();
+        const std::vector<std::string> v = by_class ? std::vector<std::string>{} : cell->values(roots);
+        const std::string zero = literal(Scalar(0));
+        const auto all_zero = [&](const std::vector<std::string>& values) {
+            return std::all_of(values.begin(), values.end(), [&](const std::string& x) { return x == zero; });
+        };
+        const auto store = [&](const std::vector<std::string>& values, bool leave_zeros = false) {
             src << "                const int e = declib_element(o0, i, j, k) + OS[declib_extra(o0, i, j, k)];\n";
             for (std::size_t q = 0; q < ts.size(); ++q)
-                src << "                y" << q << "[e] = " << values[q] << ";\n";
+                if (!leave_zeros || values[q] != zero) src << "                y" << q << "[e] = " << values[q] << ";\n";
         };
-        constexpr bool host = host_kernels;
         bool split_off = false, apart = false;
         if (host) {
             // Rows along the first axis, one per iteration (on host the reverse sweeps' branches keep the
             // three-dimensional range policy from vectorizing; rows measured faster).
-            const auto inner = interior_box(*cell, make, roots, "I", rows, uniform_rows);
+            const auto inner = by_class ? interior_box(classes.reads, make, roots, "I", rows, uniform_rows)
+                                        : interior_box(*cell, make, roots, "I", rows, uniform_rows);
             split_off = inner->body != nullptr;
             if (split_off) {
                 std::set<int> constants;
@@ -2488,10 +2575,24 @@ void write_partials_kernel(std::ostringstream& src, const Program& p, const Layo
             src << "                const int j = b.lo[1] + t % nj, k = b.lo[2] + t / nj;\n";
             if (split_off) {
                 write_interior_row(src, "                ", *inner, uniform_rows, "b.lo[0]", "b.hi[0]");
-                src << "                DECLIB_INDEPENDENT\n                for (int i = a0; i < a1; ++i) { // interior box\n";
-                src << inner->body->code();
-                store(inner->values);
-                src << "                }\n";
+                // (Zeros stay there from when the storage was made: store_temporaries(). The partials in the
+                // exterior values are zero away from the walls.)
+                if (!all_zero(inner->values)) {
+                    src << "                DECLIB_INDEPENDENT\n                for (int i = a0; i < a1; ++i) { // interior box\n";
+                    src << inner->body->code();
+                    store(inner->values, true);
+                    src << "                }\n";
+                }
+            }
+            if (by_class && split_off)
+                for (const auto& body : classes.bodies) body->few_points();
+            if (by_class) {
+                if (split_off) src << "                for (int side = 0; side < 2; ++side) { // below and above the interior box\n"
+                                   << "                const int first = side ? a1 : b.lo[0], last = side ? b.hi[0] : a0;\n";
+                write_class_loops(src, "                ", classes, split_off ? "first" : "b.lo[0]", split_off ? "last" : "b.hi[0]",
+                                  [&](const std::vector<std::string>& values) { store(values); });
+                src << (split_off ? "                }\n" : "") << "            });\n        }\n    }\n";
+                continue;
             }
             apart = split_off && cell->is_long();
             if (apart) src << "                [=]() " << cell->attributes() << long_function << "\n";
@@ -3167,7 +3268,7 @@ void write_reduce_kernel(std::ostringstream& src, const Program& p, const Layout
             if (c >= 0) walk(c);
     };
     for (const auto& r : s.reductions)
-        for (const auto& t : r.terms) walk(t.value);
+        for (std::size_t t = 0; t < r.terms.size(); ++t) walk(term_value(s, r, t));
     src << "\n// reductions of node " << s.node << " (" << s.name << ")\n";
     src << "void " << fn << "(const void* args)\n{\n";
     src << "    const DeclibReduce ra = *static_cast<const DeclibReduce*>(args);\n";
@@ -3190,7 +3291,8 @@ void write_reduce_kernel(std::ostringstream& src, const Program& p, const Layout
         src << "    case " << ri << ": { // s" << r.scalar << "\n";
         src << "        Scalar total = " << identity << ";\n";
         for (std::size_t t = 0; t < r.terms.size(); ++t) {
-            const Statement& st = r.terms[t];
+            Statement st = r.terms[t];
+            st.value = term_value(s, r, t);
             src << "        { // " << p.print(st.value, {}, 48) << " for p in owned(" << p.field(st.field).name << "["
                 << stratum_name(st.stratum) << "])\n";
             src << "            const DeclibBox b = a.box[" << t << "];\n";
@@ -3401,12 +3503,12 @@ bool emit(Emitted& e, const Program& p, EmitPart part, std::size_t most, Formula
         const auto passes = stored_passes(p, s);
         for (std::size_t q = 0; q < passes.size(); ++q) {
             std::map<int, int> slot_of;
-            for (const auto& t : passes[q]) slot_of.emplace(t.field, static_cast<int>(slot_of.size()));
+            for (const auto& t : passes[q].statements) slot_of.emplace(t.field, static_cast<int>(slot_of.size()));
             e.kernels.push_back("declib_partials_" + std::to_string(si) + (q ? "_" + std::to_string(q) : ""));
             write_partials_kernel(ksrc, p, l, e.kernels.back(),
                                   "node " + std::to_string(s.node) + " (" + s.name + "): values stored " +
                                       (q ? "after these" : "first"),
-                                  passes[q], slot_of, &runs);
+                                  passes[q].statements, slot_of, &runs);
             end_piece();
         }
     };

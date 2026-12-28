@@ -76,9 +76,9 @@ on the boundary. The items below are what the audit found left.
 
 - **Fix: large and slow kernels.** `plans/TODO-kernel-size-and-speed.md`:
   the kernels fold their constants, vectorize, and write a repeated formula
-  once; next are transposes between walls from the partials of
-  each face (3 to 40 times the periodic cost today), and shared
-  divisions.
+  once, and transposes keep the partials of each face while the state stays
+  the same. Next are shared divisions. Transposes with boundary data in 3D
+  still take ten times those without.
 - **New: point functions on devices.** C++ functions called in statements
   (`PointFunction`) run on the host only, which keeps GEMINA-DEC's cell and
   face kernels off GPUs.

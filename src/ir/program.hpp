@@ -428,6 +428,9 @@ struct Reduction {
     std::vector<Statement> terms;
     int field = -1; // Component: the GlobalSpace field
     int index = 0;  // Component: the entry
+    // By term, its value in terms of the temporaries that the step stores (Step::stored; -1 or empty: it reads none).
+    // Such a reduction, and those after it, are computed once these are stored.
+    std::vector<Ref> stored_terms;
 };
 
 // The value of entry `slot` of table `t` at element index `i` along its
@@ -495,6 +498,24 @@ struct Step {
     // these are too large to write out (GatherLocals::max_expanded): then
     // the values in terms of the temporaries.
     bool stored = false;
+    // Of a stored derivative: the field of its direction, which changes from one application at a state to the next
+    // (-1: none). The temporaries that do not depend on it stay in storage between these (stored_passes()).
+    int direction = -1;
+};
+
+// The value that the kernels compute for term t of reduction r of step s (Reduction::stored_terms).
+Ref term_value(const Step& s, const Reduction& r, std::size_t t);
+// The number of reductions of step s that are computed before its temporaries are stored.
+std::size_t reductions_first(const Step& s);
+
+// Temporaries of a step that are stored together before its statements run (stored_passes(), group.hpp).
+struct StoredPass {
+    enum : unsigned { Owned = 1, Outside = 2, Exterior = 4 };
+    std::vector<Statement> statements;
+    // The values of the output that need them: Owned, or else those of the outside cells (Region::Kind::Outside), the
+    // exterior values or both.
+    unsigned serves = Owned;
+    bool varies = false; // they depend on the direction of the derivative (Step::direction)
 };
 
 class Program {
@@ -670,7 +691,7 @@ public:
     }
     // The passes of step s's stored temporaries (stored_passes(), group.hpp), found once and dropped with any change
     // of the steps.
-    const std::vector<std::vector<Statement>>& passes_of(int s) const;
+    const std::vector<StoredPass>& passes_of(int s) const;
 
     // ---- schedule overrides, by graph node (Schedule::Auto when not set)
     void set_schedule(int node, Schedule s)
@@ -739,7 +760,7 @@ private:
     std::vector<CallSpec> calls_;
     std::map<CallSpec, int> call_index_;
     std::vector<Step> steps_;
-    mutable std::map<int, std::vector<std::vector<Statement>>> passes_; // by step: passes_of()
+    mutable std::map<int, std::vector<StoredPass>> passes_; // by step: passes_of()
     std::vector<int> outputs_;
     int fill_field_ = -1;
     std::vector<FillRow> fill_;

@@ -100,6 +100,10 @@ public:
     void set_stored(bool s) { stored_ = s; }
     [[nodiscard]] bool stored() const noexcept { return stored_; }
 
+    // The input that changes from one application at a state to the next (Step::direction).
+    void set_direction(int field) { direction_ = field; }
+    [[nodiscard]] int direction() const noexcept { return direction_; }
+
     // The reads beyond the ghost layers at a wall are in branches that are not taken there, since the lowering
     // picks its stencil by the distance to the walls: they may be clamped (clamped_at_walls()), in the node's
     // derivatives too.
@@ -109,6 +113,13 @@ public:
     // A reduction computed before the statements (Reduction).
     void reduce(Reduction r) { reductions_.push_back(std::move(r)); }
     [[nodiscard]] const std::vector<Reduction>& reductions() const noexcept { return reductions_; }
+    // The value of term `term` of reduction `k` in terms of stored temporaries (Reduction::stored_terms).
+    void store_term(std::size_t k, std::size_t term, Ref value)
+    {
+        Reduction& r = reductions_.at(k);
+        r.stored_terms.resize(r.terms.size(), -1);
+        r.stored_terms.at(term) = value;
+    }
 
     // All that `from` collected for the same output.
     // `value` maps the values of the statements and temporaries (as they are when empty).
@@ -127,6 +138,7 @@ public:
         for (const auto& t : from.locals()) define_local(mapped(t));
         for (const auto& r : from.reductions()) reduce(r);
         set_stored(from.stored());
+        set_direction(from.direction());
         clamps_ = clamps_ || from.clamps_;
         set_data_write(from.data_write());
         keep_exterior_with(from.exterior_with());
@@ -156,6 +168,7 @@ private:
     std::vector<Statement> locals_;
     std::map<std::size_t, Ref> local_values_;
     bool stored_ = false;
+    int direction_ = -1;
     bool clamps_ = false;
     std::string why_;
 };
@@ -199,11 +212,12 @@ void pass_data(NodeBuilder& b, int x, bool natural, bool exterior);
 // Whether the statements on Region::Kind::Exterior of a step are pointwise
 // (every read and guard at offset 0) or cut off at the ghosted box
 // (guard_ghosted; `beside` is set then), with `always` set when
-// one of them is nonzero with the exterior values it reads zero, and
-// `triggers` the fields it reads exterior values of: the output keeps its
-// exterior values when `always` or a trigger has some.
-bool exterior_write(Program& p, const std::vector<Statement>& statements, bool& always, std::vector<int>& triggers,
-                    bool& beside);
+// one of them (or of those on Region::Kind::ExteriorBoundary) may be
+// nonzero with the exterior values it reads zero, and `triggers` the fields
+// it reads exterior values of, or one of them alone when the values are
+// zero without its: the output keeps its exterior values when `always` or a
+// trigger has some.
+bool exterior_write(Program& p, const Step& s, bool& always, std::vector<int>& triggers, bool& beside);
 
 // output = m f(input0 / m) on every value, with f the built-in function
 // `builtin` (a PointwiseFunction, or -2 for the power with `exponent`) and

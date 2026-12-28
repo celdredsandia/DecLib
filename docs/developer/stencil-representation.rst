@@ -1315,9 +1315,34 @@ filled on points beside those of the rank, so its box stops where its loads
 would leave the ghost layers. A second body of more than 200 kB of code is
 left out, because it would take minutes to compile. The loops that store
 the partials of an adjoint (``declib_partials_<step>``) and the reductions
-over the cells are split the same way. The WENO5-Z interior product with walls on both axes went
+over the cells are split the same way. There the interior box leaves out the
+partials that are zero in it (the storage starts as zeros), and the rest of
+a row runs a loop for each wall class (`Wall classes`_). The WENO5-Z interior product with walls on both axes went
 from 1.9 to 1.15 times its periodic time (``results-step6d.txt`` in
 ``tools/studies/stencil-dsl``).
+
+Wall classes
+^^^^^^^^^^^^
+
+The formula of a face next to a wall depends on its class: a chain of
+selects compares an entry of a table of small whole numbers, or the flag
+that a form has exterior values. ``Known`` (``src/ir/known.hpp``) holds what
+is known of such entries and decides the conditions on them. Two places use
+it:
+
+- ``ir::gradient()`` differentiates the branches of these selects apart, in
+  each with the later conditions on the same entry decided, so that a point
+  computes the partials of its own class and not of all. It keeps the sweep
+  over all branches where the classes together take more than three times its
+  operations.
+- The kernels that store partials (``class_loops()`` in ``src/ir/emit.cpp``)
+  find the class of the points along a row and run a loop for each stretch
+  of one class, with a body that holds the formulas of this class only. Along
+  a wall such a stretch is a whole row, which vectorizes. The class is
+  that of the one entry that leaves out the most operations
+  (``ir::classes_of()``); points near two walls keep the conditions of the
+  second one. These bodies call shared formulas as the other loops next to
+  walls do (`Shared formulas`_).
 
 Folding
 ^^^^^^^
@@ -1550,19 +1575,50 @@ Adjoints in gather form
    (``declib_partials_<step>_1``) after another exchange. A stored step runs
    alone in its group, and ``explain()`` lists the temporaries::
 
-      stores u0 u1 u2 u3 u4 u5 first (kernel declib_partials_1)
+      stores u0 u1 u2 u3 u4 u5 first (kernel declib_partials_1, kept while the state stays the same)
+
+   Stored partials leave the cotangent out (``ir::take_out_cotangent()``):
+   :math:`u_j(q) = \partial e_{\sigma,c}/\partial a_j`, and the gather
+   multiplies them by :math:`w_{\sigma,c}` where it reads them. They then
+   depend on the state alone, and a launch computes them again only when
+   something they are read from has changed (``CompiledProgram::revision()``:
+   the identities and ``PetscObjectState`` of the vectors, and the values
+   of the run-time scalars; a value that the graph itself computes counts as
+   its arguments, and partials that call a C++ function are always computed
+   again). A transpose applied many times at one state, as in a
+   Krylov solve or a backward sweep, runs the gather alone; the ghost layers
+   of the partials are not exchanged again either, only those of the
+   cotangent. The storage is that of the forms the partials were written
+   to anyway. A temporary that reads the cotangent beside the point, or the
+   adjoint of another temporary, keeps it and is computed every time.
+   Reductions are kept the same way. The adjoint of a sum over the grid that the
+   values are scaled by (the size of the density in the WENO weights) is
+   itself a sum of the cotangent times partials: these are stored with the
+   others (``ir::store_reduced_term()``, ``Reduction::stored_terms``), one
+   more value per point, and such reductions run after the temporaries are
+   stored.
+
+   The temporaries are stored in passes (``ir::stored_passes()``), a kernel
+   each: those that others read before these, those that depend on the
+   cotangent apart from the others, and those that only the covector's
+   exterior values or data part need apart from the rest. A launch leaves the
+   last ones out when the output keeps no such values. The exterior values of a
+   covector are kept only at a state that has some, where the derivative in
+   them is zero otherwise (``ir::exterior_write()`` finds the forms it
+   depends on, through the stored temporaries too).
 
    The expanded statements stay in ``Step::statements`` for the other
    consumers (they check the reach: generated assembly refuses a step whose
    expanded statements read beyond the ghost layers). The covector's
-   exterior values and data part keep their expanded expressions: at walls
-   with three ghost layers the adjoint of WENO-Z5 in the density stays the
-   node's own.
+   exterior values and data part keep their expanded expressions unless the
+   partials are stored; then they are gathered from temporaries too.
 
    The reverse sweep routes the adjoint of a select into both branches
    (:math:`\operatorname{select}(c, \bar e, 0)` and
    :math:`\operatorname{select}(c, 0, \bar e)`), so the kernel computes both
-   branches' values. Differentiating the branches apart and selecting their
+   branches' values. The selects on wall classes and exterior flags are the
+   exception (`Wall classes`_): their conditions hold along whole rows. For
+   the others, differentiating the branches apart and selecting their
    partials computes only the branch taken, but measured 2.5 to 10 times
    slower (the positive bound, the mixing ratio, PPM): the loops branch and
    no longer vectorize. Products with such an adjoint keep its zero as a

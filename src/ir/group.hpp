@@ -72,8 +72,12 @@ inline constexpr double buffer_cost = 2.0;
 // passes they are computed in: a temporary that reads others of them
 // (relay_wide_reads()) comes in a pass after these, whose ghost layers are
 // exchanged in between. Each pass has a kernel (declib_partials_<step>,
-// declib_partials_<step>_<pass> from the second one on).
-std::vector<std::vector<Statement>> stored_passes(const Program& p, const Step& s);
+// declib_partials_<step>_<pass> from the second one on). The temporaries
+// that only the statements for exterior values or outside cells need are
+// passes of their own, which a launch leaves out when the output keeps no
+// such values; so are those that depend on the direction of a derivative,
+// since a launch leaves out the others while what they read stays the same.
+std::vector<StoredPass> stored_passes(const Program& p, const Step& s);
 
 // The weighted operations of one evaluation of expression `root`, each
 // distinct node counted once; a read of a field in `inlined` (field ->

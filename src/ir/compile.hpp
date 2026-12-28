@@ -3,8 +3,11 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -122,16 +125,47 @@ private:
     mutable std::vector<char> exterior_read_;
     mutable std::map<DM, Vec> zero_exterior_;
 
-    // Runs the kernel of the stored temporaries of step s (Step::stored) on
-    // `inputs` and adds their storage (forms of their spaces, kept from one
-    // evaluation to the next) to `inputs`. Nothing for other steps.
-    void store_temporaries(int s, std::vector<std::pair<int, const Form*>>& inputs) const;
+    // The form of a field that a graph node writes or stands for, in the current evaluation.
+    using FormOf = std::function<const Form*(int field)>;
+
+    // Runs the kernels of the stored temporaries of step s (Step::stored)
+    // on `inputs` and adds their storage (forms of their spaces, kept from
+    // one evaluation to the next) to `inputs`. Nothing for other steps.
+    // Temporaries that nothing they are computed from has changed for since
+    // they were stored stay as they are (Revision): the partials of a
+    // transpose applied again at one state. value_of: as for revision().
+    void store_temporaries(int s, std::vector<std::pair<int, const Form*>>& inputs, const FormOf& value_of) const;
     mutable std::map<int, std::unique_ptr<Form>> stored_;
 
     // Computes the reductions of step s (its inputs: the forms `inputs`, by
     // field) into `scalars`: the reduce kernel on each rank, then a
-    // reduction over the ranks. Collective.
-    void reduce(int s, const std::vector<std::pair<int, const Form*>>& inputs) const;
+    // reduction over the ranks. Collective. Not again while what they read
+    // stays the same. `stored`: those that come after the step's stored
+    // temporaries, or else those before (reductions_first()).
+    void reduce(int s, const std::vector<std::pair<int, const Form*>>& inputs, const FormOf& value_of,
+                bool stored) const;
+
+    // What some expressions are computed from: the identities and states
+    // (PetscObjectState) of the vectors, and the values of the scalars. Equal
+    // revisions give equal values. The states change alike on all ranks, as
+    // the ghost exchanges of forms need too (Form::local_vec()).
+    using Revision = std::vector<std::uint64_t>;
+    // The fields and scalars that expressions read (Reads).
+    struct Reads {
+        std::set<int> fields, scalars;
+        bool calls = false; // a PointFunction too, which may depend on anything: no two revisions are equal
+    };
+    Reads reads_of(const std::vector<Statement>& statements) const;
+    // The revision of `reads`, given the forms `inputs` of an evaluation. A
+    // field that an earlier step computes counts as what it is computed from
+    // where value_of gives the forms of the graph's nodes (evaluation
+    // computes these values again every time), otherwise by its own state.
+    Revision revision(const Reads& reads, const std::vector<std::pair<int, const Form*>>& inputs,
+                      const FormOf& value_of) const;
+    mutable std::map<std::pair<int, std::size_t>, std::pair<Reads, Revision>> stored_at_;  // by step and pass
+    mutable std::map<std::pair<int, std::size_t>, std::pair<Reads, Revision>> reduced_at_; // by step and reduction
+    mutable std::uint64_t launch_with_calls_ = 0;
+    mutable std::map<int, Reads> step_reads_;                                              // by step
 
     void launch(DeclibStep fn, const std::vector<std::pair<int, const Form*>>& inputs,
                 const std::vector<std::pair<int, Form*>>& outs, const std::vector<const Statement*>& statements,

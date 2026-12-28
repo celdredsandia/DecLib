@@ -1164,7 +1164,14 @@ cores, so entries running side by side would share them.
    ranks where the velocity samples reach across it), and
    ``Kernels.AdjointsOfUntakenBranchesStayFinite`` the compiled adjoint of the TRiSK PV
    flux with APVM edge values in a walled box, where the branch not taken
-   divides by a zero velocity norm. Interior boxes at walls
+   divides by a zero velocity norm. What a transpose stores
+   (``Kernels.TransposesAtWallsKeepToTheirClass``,
+   ``Kernels.StoredPartialsStayWhileTheStateDoes``,
+   ``Kernels.TransposedSecondDerivativesStoreTheirOwnPartials``): the
+   partials that only exterior values need are not computed without them, a
+   second application at one state starts the gather alone, and after every
+   change of an input (its values, its exterior values, another form in its
+   place) the result is that of an operator built afresh. Interior boxes at walls
    (``Kernels.WallStatementsSplitOffAnInteriorBox``, 2D with walls on both
    axes and 3D with walls on two, WENO5-Z and MC interior products with and
    without exterior values, and d of their fluxes): the values agree with
