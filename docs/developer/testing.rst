@@ -2516,5 +2516,6 @@ suites on ``main`` every Sunday in the two ways the usual run does not. Its
 ``cold`` jobs start with an empty kernel cache, so every kernel is generated
 and compiled again, with the library's own ``-O3`` (``parts: 32``). Its ``pernode`` jobs configure with
 ``-DDECLIB_TEST_KERNELS=pernode``: composed operators run node by node, one
-kernel per operator. Both call the ``CI`` workflow and keep their CTest
+kernel per operator (16 parts, as every operator compiles kernels of its
+own). Both call the ``CI`` workflow and keep their CTest
 timings apart; both can be started by hand (``workflow_dispatch``).

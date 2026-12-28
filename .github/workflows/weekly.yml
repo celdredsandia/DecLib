@@ -25,4 +25,3 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       kernels: pernode
-      parts: 4
