@@ -748,33 +748,13 @@ bool chain_pays(const FormSpace& V)
     return dim < 3 || !walls;
 }
 
-int steps_that_store(const ir::Program& p)
+// Whether p has no kernel for a derivative that stores its partials, whose direct form may have one.
+bool refuses_stored(const ir::CompiledProgram& p)
 {
-    return static_cast<int>(std::count_if(p.steps().begin(), p.steps().end(), [](const ir::Step& s) { return s.stored; }));
-}
-
-// The arguments and parameters that the derivatives in g are taken at, by node: what these read apart from their
-// directions. Empty when no derivative would gain from storing its partials.
-std::vector<int> points_of_derivatives(const Impl& g)
-{
-    std::vector<char> seen(g.nodes.size(), 0);
-    std::vector<int> stack, points;
-    const ir::Program& p = g.compiled->program;
-    for (const auto& s : p.steps())
-        if (s.lowered && !s.stored && s.direction >= 0)
-            for (int f : s.inputs)
-                if (f != s.direction) stack.push_back(p.field(f).node);
-    while (!stack.empty()) {
-        const int n = stack.back();
-        stack.pop_back();
-        if (n < 0 || seen[static_cast<std::size_t>(n)]) continue;
-        seen[static_cast<std::size_t>(n)] = 1;
-        const NodeKind k = g.nodes[static_cast<std::size_t>(n)]->kind;
-        if (k == NodeKind::Argument || k == NodeKind::Parameter) points.push_back(n);
-        for (int c : g.inputs[static_cast<std::size_t>(n)]) stack.push_back(c);
-    }
-    std::sort(points.begin(), points.end());
-    return points;
+    const auto& steps = p.program.steps();
+    for (std::size_t s = 0; s < steps.size(); ++s)
+        if (steps[s].stored && (p.too_long || !p.lowered[s])) return true;
+    return false;
 }
 
 // Evaluation::Compiled: lowers the graph and builds its kernels, once.
@@ -787,14 +767,19 @@ void ensure_compiled(const Impl& g)
     if (!self) return;
     DM dm = g.nodes[static_cast<std::size_t>(g.out)]->space->dm();
     const MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(dm));
-    ir::Program prog = ir::lower(*self, false);
-    if (g.keeps_partials && steps_that_store(prog) <= g.stored_without) return; // nothing gained
-    for (const auto& [node, sc] : g.schedule)
-        prog.set_schedule(node, sc == Schedule::Inline        ? ir::Schedule::Inline
-                                : sc == Schedule::Materialize ? ir::Schedule::Materialize
-                                : sc == Schedule::Buffer      ? ir::Schedule::Buffer
-                                                              : ir::Schedule::Auto);
-    g.compiled = ir::compile(std::move(prog), comm);
+    const auto kernels = [&](bool keep_partials) {
+        ir::Program prog = ir::lower(*self, false, keep_partials);
+        for (const auto& [node, sc] : g.schedule)
+            prog.set_schedule(node, sc == Schedule::Inline        ? ir::Schedule::Inline
+                                    : sc == Schedule::Materialize ? ir::Schedule::Materialize
+                                    : sc == Schedule::Buffer      ? ir::Schedule::Buffer
+                                                                  : ir::Schedule::Auto);
+        return ir::compile(std::move(prog), comm);
+    };
+    // The derivatives store their partials, for the next application at the same state.
+    const bool keep = ir::keeps_partials();
+    g.compiled = kernels(keep);
+    if (keep && refuses_stored(*g.compiled)) g.compiled = kernels(false);
     g.compiled->tile = g.row_tile;
     if (g.compiled->origin == ir::Origin::Fallback && g.compiled->kernel.size() > 0 &&
         g.compiled->message != "no step has a kernel")
@@ -819,38 +804,6 @@ void ensure_compiled(const Impl& g)
             c->kernels() == static_cast<int>(c->program.steps().size()))
             g.chains[i] = chain;
     }
-    if (g.compiled->grouped() && !g.keeps_partials) g.state = points_of_derivatives(g);
-}
-
-// The graph to evaluate at x in place of g: with the partials of its derivatives stored, once these are applied again
-// and again at one state (StateWatch); null: g itself.
-const ComposedOperator* storing_partials(const Impl& g, const std::vector<const Form*>& x)
-{
-    if (g.keeps_partials || g.evaluation != Evaluation::Compiled) return nullptr;
-    ensure_compiled(g);
-    if (!g.compiled || !g.compiled->grouped() || g.state.empty()) return nullptr;
-    std::vector<const Form*> at;
-    for (int n : g.state) {
-        const auto i = static_cast<std::size_t>(n);
-        at.push_back(g.arg_of[i] >= 0 ? x[static_cast<std::size_t>(g.arg_of[i])] : g.nodes[i]->form);
-    }
-    if (!g.watch.repeated(at)) return nullptr;
-    if (!g.storing_tried) {
-        g.storing_tried = true;
-        ComposedOptions o;
-        o.evaluation = g.evaluation;
-        o.row_tile = g.row_tile;
-        const ComposedPtr K = ComposedOperator::create(g.out_exprs, g.arg_exprs, g.name + ", partials stored", o);
-        // The same graph: its nodes have the same numbers.
-        const Impl& k = K->impl();
-        k.schedule = g.schedule;
-        k.keeps_partials = true;
-        k.stored_without = steps_that_store(g.compiled->program);
-        ensure_compiled(k);
-        if (k.compiled && k.compiled->grouped() && k.nodes.size() == g.nodes.size()) g.storing = K;
-        else g.state.clear();
-    }
-    return g.storing.get();
 }
 
 // Forms handed out by space and returned when dead, so that nodes whose
@@ -2587,9 +2540,6 @@ std::string ComposedOperator::explain() const
             o << "node by node" << (c.reason[s].empty() ? "" : " (" + c.reason[s] + ")");
         o << "\n";
     }
-    if (!impl_->state.empty())
-        o << "derivatives: " << (impl_->storing ? "partials stored" : "partials can be stored")
-          << " when applied again and again at one state (-declib_keep_partials)\n";
     if (c.grouped()) {
         // The fused kernels that evaluation runs (the node kernels above serve
         // the evaluations of the linearizations, which keep every value).
@@ -2907,7 +2857,6 @@ void ComposedOperator::apply(const std::vector<const Form*>& x, Form& y) const
     check_arguments(*impl_, x);
     if (!y.space().same_type_as(*range()))
         throw TypeError(name() + ": output is a " + to_string(y.type()) + ", expected a " + to_string(range()->type()));
-    if (const ComposedOperator* K = storing_partials(*impl_, x)) return K->apply(x, y);
     auto& ws = *static_cast<Workspace*>(impl_->ws.get());
     ws.evaluate(*impl_, x);
     copy_output(*ws.val[static_cast<std::size_t>(impl_->out)], y);
@@ -2970,7 +2919,6 @@ void ComposedOperator::apply(const std::vector<const Form*>& x, const std::vecto
         if (y[i] && !y[i]->space().same_type_as(*range(static_cast<int>(i))))
             throw TypeError(name() + ": output " + std::to_string(i) + " is a " + to_string(y[i]->type()) +
                             ", expected a " + to_string(range(static_cast<int>(i))->type()));
-    if (const ComposedOperator* K = storing_partials(*impl_, x)) return K->apply(x, y);
     auto& ws = *static_cast<Workspace*>(impl_->ws.get());
     ws.evaluate(*impl_, x);
     for (std::size_t i = 0; i < y.size(); ++i)
@@ -4129,8 +4077,7 @@ private:
             }
         }
         if (keep_partials && !transpose_) return false;
-        const bool pays = written_out && ir::worth_storing(p, st);
-        must_store = must_store || (keep_partials && pays);
+        must_store = must_store || (keep_partials && written_out && ir::worth_storing(p, st));
         bool stored = false;
         const bool reach = written_out && ir::reads_fit(p, st, why);
         if (!written_out) why = "more than " + std::to_string(too_large) + " operations";
@@ -4235,7 +4182,6 @@ private:
             stored = true;
         }
         b.set_stored(stored);
-        if (!stored && pays) b.set_direction(v); // may be applied again at the same state
         if (!gl.fields.empty()) {
             for (const auto& t : gl.locals) b.define_local(t);
             for (std::size_t k = 0; k < st.size(); ++k) {

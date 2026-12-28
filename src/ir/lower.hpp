@@ -23,7 +23,14 @@ namespace declib::ir {
 // With keep_alive the program holds the operator (and so the operators of
 // its nodes); the operator's own compiled program does not, which would be
 // a cycle.
-Program lower(const ComposedOperator& op, bool keep_alive = true);
+//
+// With keep_partials the derivatives among the nodes store their partials
+// where that pays when they are applied again at the same state
+// (NodeBuilder::set_keeps_partials()).
+Program lower(const ComposedOperator& op, bool keep_alive = true, bool keep_partials = false);
+
+// Whether kernels are built from the programs with keep_partials: the PETSc option -declib_keep_partials (true).
+bool keeps_partials();
 
 // The program of one linear operator, or with `transpose` of its transpose
 // (its gather form, Transposed::lower()), applied to one argument: a single
@@ -32,8 +39,7 @@ Program lower(const ComposedOperator& op, bool keep_alive = true);
 std::optional<Program> lower_operator(const LinearOperator& op, bool transpose, std::string* why = nullptr);
 
 // The program of one graph node applied to arguments in place of its
-// inputs: a single step. Nothing when the node has no statements. With `keep_partials` a derivative stores its
-// partials where that pays when it is applied again at the same state (NodeBuilder::set_keeps_partials()).
+// inputs: a single step. Nothing when the node has no statements. `keep_partials` as for lower().
 std::optional<Program> lower_call(const detail::ExprNode& n, std::string* why = nullptr, bool keep_partials = false);
 
 class NodeBuilder;

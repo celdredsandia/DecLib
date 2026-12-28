@@ -86,15 +86,11 @@ Progress (section D):
     between walls in 2D, 1.1 in place of 8.3 ms in 3D (32^3), 0.13 in place of 1.0
     and 0.86 in place of 3.1 ms on periodic grids. In the velocity it is 5 to 18
     times faster, and its transpose 13 to 17.
-  - Storing costs up to 1.7 times one direct application (1.9 with boundary
-    data in 3D), so an operator
-    stores only from the third application at one state on, and the first
-    time once eight applications would have gained (the tenth at one state),
-    since its kernel takes 3 to 5 s to compile. A state that
-    changes every time costs what it did.
-  - Left: between walls in 3D the transpose in the velocity is faster stored
-    even once (3.0 against 8.1 ms on 32^3), since a loop per wall class
-    computes the partials. It is not stored at once yet.
+  - The first application at a state stores them (Chris, 2026-12-28), which costs
+    0.8 to 1.7 times one direct application (up to twice with boundary data in 3D). The
+    transpose in the velocity between walls in 3D is faster stored even once
+    (3.0 against 8.1 ms on 32^3). Where every state sees one application,
+    `-declib_keep_partials false` gives the direct kernels back.
 
 ## A. What was measured
 
@@ -221,9 +217,8 @@ A.2.)
   changes, which tells. Sums over the grid that the partials need
   are kept too, and those that depend on the covector read stored partials.
 - **The derivative as well** (Chris, 2026-12-28). The derivative of a formula
-  is the sum of the same partials times the direction. Where a derivative is
-  applied again and again at one state, a second kernel stores them, and the
-  direct one stays for single applications.
+  is the sum of the same partials times the direction. The
+  first application at a state stores them, and the next ones multiply.
 
 ### B.6 Divisions
 
@@ -266,5 +261,7 @@ and its documentation (`docs/developer/stencil-representation.rst`).
    2026-12-26, as part of the first step).
 3. Step 3 keeps the partials between applications at one state (Chris,
    2026-12-28).
-4. The derivatives keep their partials as the transposes do (Chris,
-   2026-12-28).
+4. The derivatives keep their partials as the transposes do, from the first
+   application at a state on (Chris, 2026-12-28). Rejected: a direct kernel for
+   the first applications and a storing one once a state repeats, which
+   compiles two kernels.

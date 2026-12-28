@@ -1173,16 +1173,14 @@ cores, so entries running side by side would share them.
    second application at one state starts the gather alone, and after every
    change of an input (its values, its exterior values, another form in its
    place) the result is that of an operator built afresh. Derivatives that
-   store their partials for repeated applications
-   (``Kernels.DerivativesStoreTheirPartialsWhenAskedTo``,
-   ``Kernels.RepeatedDerivativesSwitchToStoredPartials``,
-   ``Kernels.KeepPartialsOptionTakesItsValues``): the WENO5-Z
-   derivatives in both inputs, with ``-declib_keep_partials always`` and ``never``, against
+   store their partials (``Kernels.DerivativesStoreTheirPartials``,
+   ``Kernels.RepeatedDerivativesReuseTheirPartials``): the WENO5-Z
+   derivatives in both inputs, with ``-declib_keep_partials`` true and false, against
    the node-by-node ones in 1D to 3D, as the state, the direction and their
-   exterior values change; and the number of kernels started shows when the
-   default switches, for a graph and for an operator's own linearization.
-   ``PETSC_OPTIONS="-declib_keep_partials always"`` runs any suite with
-   stored partials throughout. Interior boxes at walls
+   exterior values change; and the number of kernels started shows that only
+   the first application at a state stores, for a graph and for an
+   operator's own linearization. ``PETSC_OPTIONS="-declib_keep_partials false"``
+   runs any suite with the direct derivatives. Interior boxes at walls
    (``Kernels.WallStatementsSplitOffAnInteriorBox``, 2D with walls on both
    axes and 3D with walls on two, WENO5-Z and MC interior products with and
    without exterior values, and d of their fluxes): the values agree with

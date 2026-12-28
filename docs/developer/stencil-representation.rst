@@ -1598,27 +1598,22 @@ Adjoints in gather form
    more value per point, and such reductions run after the temporaries are
    stored.
 
-   Derivatives that need no stored partials have a second form that stores
-   them, asked for with ``NodeBuilder::set_keeps_partials()``: ``ir::stored_tangent()``
+   Kernels store the partials of the derivatives that could do without, too
+   (``NodeBuilder::set_keeps_partials()``): ``ir::stored_tangent()``
    writes the tangent of a statement as the sum of its partials (one reverse
    sweep) times the direction at the points it reads, plus those in the sums
    over the grid times their tangents, and an adjoint that would be buffered or
    inlined stores its partials instead. Partials of a few operations stay
    written out, and a node whose derivative computes little (``ir::worth_storing()``)
    keeps its direct form. The exterior values of the direction, which it
-   seldom has, are multiplied by partials computed on the spot. The
-   first application at a state costs 0.9 to 1.7 times a direct one (WENO5-Z,
-   without boundary data), the next ones a quarter to a twentieth, so
-   both programs exist side by side: ``detail::StateWatch`` counts the
-   applications at one state (the identities and ``PetscObjectState`` of
-   what the derivative is taken at), and from the third on, or at once after a
-   state that had three, but not before eight applications would have
-   gained from it (at one state, the tenth: the kernels take seconds to compile), the graph (``storing_partials()`` in ``composed.cpp``) or the
-   operator's own statements (``OwnStatements::run()``) run the storing program,
-   built at that moment. ``Step::direction`` of a step that is not stored marks
-   those worth it. The choice affects speed alone: whether the stored values are current is
-   decided by ``revision()`` as before. It is the same on every rank, since PETSc
-   changes the state of a vector collectively.
+   seldom has, are multiplied by partials computed on the spot. For WENO5-Z the
+   first application at a state costs 0.8 to 1.7 times a direct one, up to twice
+   with boundary data, and the next ones a twentieth to a quarter.
+   A graph (``ensure_compiled()`` in ``composed.cpp``) and an operator's own
+   statements (``OwnStatements::run()``) build this form alone, and the direct one
+   where the source of the storing form is too long or the PETSc option
+   ``-declib_keep_partials false`` (``ir::keeps_partials()``) asks for it.
+   Generated assembly and the node-by-node evaluation use the direct form.
 
    The temporaries are stored in passes (``ir::stored_passes()``), a kernel
    each: those that others read before these, those that depend on the

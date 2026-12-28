@@ -801,7 +801,14 @@ std::optional<Program> lower_operator(const LinearOperator& op, bool transpose, 
     return lower_call(n, why);
 }
 
-Program lower(const ComposedOperator& op, bool keep_alive)
+bool keeps_partials()
+{
+    PetscBool on = PETSC_TRUE;
+    DECLIB_PETSC(PetscOptionsGetBool(nullptr, nullptr, "-declib_keep_partials", &on, nullptr));
+    return on == PETSC_TRUE;
+}
+
+Program lower(const ComposedOperator& op, bool keep_alive, bool keep_partials)
 {
     const auto& g = op.impl();
     const auto& out_space = g.nodes[static_cast<std::size_t>(g.out)]->space;
@@ -846,7 +853,7 @@ Program lower(const ComposedOperator& op, bool keep_alive)
         }
         if (grid) {
             NodeBuilder b(p, s.inputs, f);
-            b.set_keeps_partials(g.keeps_partials);
+            b.set_keeps_partials(keep_partials);
             bool lowered = false;
             try {
                 lowered = lower_node(b, n);

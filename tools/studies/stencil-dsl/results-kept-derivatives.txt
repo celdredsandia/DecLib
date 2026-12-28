@@ -3,11 +3,9 @@ Derivatives that keep their partials between applications at one state
 core of an Intel Xeon at 2.1 GHz (AVX-512), GCC 13.3, the default flags. Best of
 many applications, in ms; every application has a new direction.
 
-"direct": nothing stored (-declib_keep_partials never). "storing": the first
+"direct": nothing stored (-declib_keep_partials false). "storing": the first
 application at a state with the partials stored, "again": the next ones
-(-declib_keep_partials always). By default an operator runs the direct kernel
-twice at a state and stores at the third application, the first time at the
-tenth (its kernel takes 3 to 5 s to compile).
+(the default).
 
 Derivative in the density:
                                  direct   storing    again
@@ -41,9 +39,7 @@ in the form, walls                 1.62      2.26     0.15
 in the velocity, periodic          0.67      1.10     0.15
 in the velocity, walls             1.06      1.57     0.18
 
-A new state at every application costs the same as before, since nothing is
-stored then: 1.04 (2D periodic), 1.57 (2D walls), 3.4 (3D periodic), 8.3 (3D walls)
-in the density. The centered schemes on periodic grids store nothing: their
+A new state at every application costs the "storing" column. The centered schemes on periodic grids store nothing: their
 partials are a few operations. The values agree with the direct ones to 4e-15.
 
 With boundary data the exterior values of the direction are multiplied by

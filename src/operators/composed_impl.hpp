@@ -14,7 +14,6 @@
 
 #include "declib/operators/composed.hpp"
 #include "declib/operators/pointwise.hpp"
-#include "operators/state_watch.hpp"
 
 namespace declib {
 
@@ -113,18 +112,10 @@ struct ComposedOperator::Impl {
     // Evaluation::Compiled: the kernels, built at the first evaluation.
     Evaluation evaluation = Evaluation::PerNode;
     std::array<int, 2> row_tile{1, 1};
-    mutable std::vector<std::pair<int, Schedule>> schedule; // ComposedOptions::schedule, by graph node
+    std::vector<std::pair<int, Schedule>> schedule; // ComposedOptions::schedule, by graph node
     std::weak_ptr<const ComposedOperator> self;
     mutable bool compile_tried = false;
     mutable std::shared_ptr<ir::CompiledProgram> compiled;
-    // A graph with derivatives, applied again and again at one state: the same graph with the partials of these stored,
-    // which stay while the state does.
-    mutable detail::StateWatch watch;
-    mutable std::vector<int> state; // the arguments and parameters that its derivatives are taken at
-    mutable bool storing_tried = false;
-    mutable std::shared_ptr<const ComposedOperator> storing;
-    mutable bool keeps_partials = false; // this is that graph (set when it is made, before it is compiled)
-    mutable int stored_without = 0;      // then: the steps that store partials in any case
     // By graph node: the graph whose kernels run in place of a linear
     // operator without statements (LinearOperator::kernel_chain()), or null.
     mutable std::vector<std::shared_ptr<const ComposedOperator>> chains;

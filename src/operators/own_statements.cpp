@@ -75,11 +75,6 @@ std::vector<const Form*> filled(const ir::Program& p, const std::vector<const Fo
 struct OwnStatements::Run {
     std::shared_ptr<const ir::CompiledProgram> kernels; // not grouped(): the host evaluator runs its program
     std::map<int, std::unique_ptr<Form>> zeros; // by node: arguments given as null that the kernel opens
-    // Of a derivative that would gain from it: the kernels with its partials stored, for applications again and again at
-    // one state.
-    bool may_store = false;
-    StateWatch watch;
-    std::shared_ptr<const ir::CompiledProgram> storing;
 };
 
 OwnStatements::OwnStatements() = default;
@@ -90,35 +85,27 @@ void OwnStatements::run(const Key& k, const MakeProgram& program, const std::vec
     std::unique_ptr<Run>& r = runs_[k];
     if (!r) {
         auto run = std::make_unique<Run>();
-        run->kernels = ir::compile(program(false), PetscObjectComm(reinterpret_cast<PetscObject>(y.space().dm())));
-        const ir::Step& step = run->kernels->program.steps().front();
-        run->may_store = run->kernels->grouped() && k.part != Part::Value && !step.stored && step.direction >= 0;
+        const MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(y.space().dm()));
+        // A derivative stores its partials, for the next application at the same state.
+        const bool keep = ir::keeps_partials();
+        run->kernels = ir::compile(program(keep), comm);
+        if (keep && run->kernels->program.steps().front().stored && !run->kernels->grouped())
+            run->kernels = ir::compile(program(false), comm);
         r = std::move(run);
     }
-    if (r->may_store && r->watch.repeated({x.begin(), x.end() - 1}) && !r->storing) {
-        ir::Program p = program(true);
-        if (p.steps().front().stored)
-            r->storing = ir::compile(std::move(p), PetscObjectComm(reinterpret_cast<PetscObject>(y.space().dm())));
-        if (!r->storing || !r->storing->grouped()) {
-            r->may_store = false;
-            r->storing.reset();
-        }
-    }
-    // What runs: these, or the direct ones.
-    const auto& kernels = r->storing && r->watch.repeating() ? r->storing : r->kernels;
-    if (kernels->grouped()) {
+    if (r->kernels->grouped()) {
         // By node: the arguments, the operator.
         std::vector<Form*> own(x.size() + 1, nullptr);
         own.back() = &y;
         std::vector<const Form*> in = x;
-        for (const auto& [f, reach] : kernels->plan.groups.front().reads) {
-            const ir::Field& fd = kernels->program.field(f);
+        for (const auto& [f, reach] : r->kernels->plan.groups.front().reads) {
+            const ir::Field& fd = r->kernels->program.field(f);
             if (fd.role != ir::Role::Argument || in.at(static_cast<std::size_t>(fd.node))) continue;
             auto& zero = r->zeros[fd.node];
             if (!zero) zero = std::make_unique<Form>(fd.space->zeros());
             in[static_cast<std::size_t>(fd.node)] = zero.get();
         }
-        kernels->run_group(0, in, own);
+        r->kernels->run_group(0, in, own);
         return;
     }
     std::vector<std::unique_ptr<Form>> zeros;
