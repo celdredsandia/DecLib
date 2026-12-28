@@ -769,7 +769,7 @@ CompiledProgram::Revision CompiledProgram::revision(const Reads& reads,
                                                     const std::vector<std::pair<int, const Form*>>& inputs,
                                                     const FormOf& value_of) const
 {
-    Revision out;
+    Revision out{1}; // not empty: values that read nothing (a count of the points) are computed once too
     const auto add_vec = [&](Vec v) {
         PetscObjectId id = 0;
         PetscObjectState state = 0;
