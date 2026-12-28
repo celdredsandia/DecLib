@@ -1,0 +1,56 @@
+# cost, 3D periodic, N = 48 (110592 cells), best of repeated runs; ratio to the first apply
+recon                              apply[ms]  ratio   picard[ms]   ratio   exact[ms]    ratio  
+weno:5:z:eps=1e-40                 11.730     1.00    260.152      22.18   312.226      26.62  
+weno:5:z:eps=1e-40/pos             12.250     1.04    267.029      22.76   -            -      
+weno:5:z:eps=1e-40/vol/global/01   25.808     2.20    287.808      24.54   -            -      
+weno:5:z:eps=1e-40/vol/axis        26.186     2.23    291.667      24.87   -            -      
+weno:5:z:eps=1e-40/vol/star        33.928     2.89    305.444      26.04   -            -      
+weno:5:z:eps=1e-40/vol/cube        81.594     6.96    404.124      34.45   -            -      
+weno:5:z:eps=1e-40/vol/star/smooth 48.555     4.14    341.125      29.08   -            -      
+weno:5:z:eps=1e-40/vol/cube/smooth 100.027    8.53    317.593      27.08   -            -      
+weno:5:z:eps=1e-40/fct             25.834     2.20    334.116      28.48   -            -      
+weno:5:z:eps=1e-40/fct/smooth      35.382     3.02    354.172      30.19   -            -      
+weno:5:z:eps=1e-40/fct/classic     30.866     2.63    340.725      29.05   -            -      
+weno:5:z:eps=1e-40/fct/pass2       34.421     2.93    361.225      30.79   -            -      
+# cost, 3D periodic, N = 48 (110592 cells), best of repeated runs; ratio to the first apply
+recon                              apply[ms]  ratio   picard[ms]   ratio   exact[ms]    ratio  
+weno:5:z:eps=1e-40/fct/pass2       55.422     1.00    503.715      9.09    -            -      
+weno:5:z:eps=1e-40/fct/classic     48.041     0.87    411.913      7.43    -            -      
+weno:5:z:eps=1e-40/fct/smooth      62.612     1.13    439.264      7.93    -            -      
+weno:5:z:eps=1e-40/fct             44.721     0.81    412.831      7.45    -            -      
+weno:5:z:eps=1e-40/vol/cube/smooth 71.877     1.30    272.617      4.92    -            -      
+weno:5:z:eps=1e-40/vol/star/smooth 29.863     0.54    195.945      3.54    -            -      
+weno:5:z:eps=1e-40/vol/cube        60.944     1.10    329.858      5.95    -            -      
+weno:5:z:eps=1e-40/vol/star        29.857     0.54    240.154      4.33    -            -      
+weno:5:z:eps=1e-40/vol/axis        23.328     0.42    225.732      4.07    -            -      
+weno:5:z:eps=1e-40/vol/global/01   23.477     0.42    223.326      4.03    -            -      
+weno:5:z:eps=1e-40/pos             8.008      0.14    179.925      3.25    -            -      
+weno:5:z:eps=1e-40                 7.239      0.13    158.944      2.87    246.375      4.45   
+# cost, 3D periodic, N = 48 (110592 cells), best of repeated runs; ratio to the first apply
+recon                              apply[ms]  ratio   picard[ms]   ratio   exact[ms]    ratio  
+weno:5:z:eps=1e-40                 7.165      1.00    189.820      26.49   188.701      26.34  
+weno:5:z:eps=1e-40/pos             7.556      1.05    194.510      27.15   -            -      
+weno:5:z:eps=1e-40/vol/global/01   15.639     2.18    271.020      37.82   -            -      
+weno:5:z:eps=1e-40/vol/axis        15.891     2.22    210.377      29.36   -            -      
+weno:5:z:eps=1e-40/vol/star        20.711     2.89    231.151      32.26   -            -      
+weno:5:z:eps=1e-40/vol/cube        59.155     8.26    299.367      41.78   -            -      
+weno:5:z:eps=1e-40/vol/star/smooth 43.423     6.06    241.326      33.68   -            -      
+weno:5:z:eps=1e-40/vol/cube/smooth 70.069     9.78    318.928      44.51   -            -      
+weno:5:z:eps=1e-40/fct             26.186     3.65    337.224      47.06   -            -      
+weno:5:z:eps=1e-40/fct/smooth      35.989     5.02    350.423      48.90   -            -      
+weno:5:z:eps=1e-40/fct/classic     31.030     4.33    352.965      49.26   -            -      
+weno:5:z:eps=1e-40/fct/pass2       34.074     4.76    356.706      49.78   -            -      
+# cost, 3D periodic, N = 48 (110592 cells), best of repeated runs; ratio to the first apply
+recon                              apply[ms]  ratio   picard[ms]   ratio   exact[ms]    ratio  
+weno:5:z:eps=1e-40/fct/pass2       33.652     1.00    372.886      11.08   -            -      
+weno:5:z:eps=1e-40/fct/classic     30.062     0.89    337.464      10.03   -            -      
+weno:5:z:eps=1e-40/fct/smooth      50.645     1.50    475.824      14.14   -            -      
+weno:5:z:eps=1e-40/fct             41.014     1.22    440.881      13.10   -            -      
+weno:5:z:eps=1e-40/vol/cube/smooth 70.682     2.10    273.747      8.13    -            -      
+weno:5:z:eps=1e-40/vol/star/smooth 29.764     0.88    196.808      5.85    -            -      
+weno:5:z:eps=1e-40/vol/cube        59.600     1.77    248.558      7.39    -            -      
+weno:5:z:eps=1e-40/vol/star        20.635     0.61    178.320      5.30    -            -      
+weno:5:z:eps=1e-40/vol/axis        15.545     0.46    167.367      4.97    -            -      
+weno:5:z:eps=1e-40/vol/global/01   15.792     0.47    168.424      5.00    -            -      
+weno:5:z:eps=1e-40/pos             7.599      0.23    155.218      4.61    -            -      
+weno:5:z:eps=1e-40                 6.895      0.20    149.595      4.45    159.608      4.74   

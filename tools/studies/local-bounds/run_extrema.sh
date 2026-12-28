@@ -29,6 +29,6 @@ shapes=$all,weno5/vol/axis,weno5/vol/cube,weno5/vol/smooth/axis,weno5/vol/smooth
 } | xargs -P "$jobs" -I{} bash -c '{}'
 # A fixed epsilon: the exact Jacobian of a domain-mean one is dense.
 z=weno:5:z:eps=1e-40
-c=$z,$z/vol,$z/vol/star,$z/vol/star/relaxed,$z/vol/star/smooth,$z/vol/cube/smooth
+c=$z,$z/vol/axis,$z/vol/star,$z/vol/star/relaxed,$z/vol/star/smooth,$z/vol/cube/smooth
 "$study" cost $c 256 2 > "$out/cost-2d.txt" 2>/dev/null
 "$study" cost $z,$z/vol/star,$z/vol/star/smooth 48 3 > "$out/cost-3d.txt" 2>/dev/null

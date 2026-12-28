@@ -662,8 +662,9 @@ cores, so entries running side by side would share them.
    steady under a divergence-free flux; the volume form equal to a stored
    carrier that holds the cell volumes; without bounds the scheme's own
    reconstruction (mapped: that of the geometric carrier); covariance under
-   scaling and shift, conservation, equal neighbourhoods in 1D, names and
-   the ``TypeError`` cases.
+   scaling and shift, conservation, equal neighbourhoods in 1D, names,
+   defaults and the ``TypeError`` cases. A converged backward Euler step at 2 and
+   6 times the CFL number makes no new extrema, and does without a limiter.
 ``test_zero_form_bounds.cpp``
    Local bounds of 0-forms in :math:`L_X f = i_X df`
    (``FaceBound::Monotone`` and ``SmoothExtrema``): random 0-forms and
@@ -1280,7 +1281,7 @@ cores, so entries running side by side would share them.
    bounds, MC with relaxed bounds, WENO5 with global bounds and the
    carrier's domain-mean epsilon): every step a kernel, the tangent and
    adjoint operators, and the generated Jacobian in the form; the same in 2D
-   for the volume form as the carrier with the bounds over the block of a cell
+   for the volume form as the carrier with the bounds over the star or the block of a cell
    (WENO-Z5, the limited block; also on a perturbed periodic map) and for the
    star with a stored carrier (MC). Reference
    states in 1D and 2D (offset in one and two passes, supplied faces, with
@@ -2122,7 +2123,8 @@ cores, so entries running side by side would share them.
    ``tools/studies/local-bounds/`` the same for the bounds of a density or a
    ratio, and of a 0-form (spec tokens ``vol``, ``star``, ``smooth``,
    ``zero``, ``mono``, ``peaks`` and others, listed at the top of the file;
-   mode ``smooth`` for the rates on smooth data).
+   mode ``smooth`` for the rates on smooth data), with ``trisk_bounds.py`` for the
+   edge values of the TRiSK operators.
 
 ``well_balanced_study.cpp``
    Not a test: ``build/tests/declib_well_balanced_study`` runs shallow water

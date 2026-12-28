@@ -1076,6 +1076,7 @@ std::shared_ptr<const InteriorProduct> mixing_product(const Setup& S, const char
     o.bound = bound;
     o.bound_kappa = 1.2;
     o.velocity_order = vo;
+    o.ratio_neighbourhood = RatioNeighbourhood::Axis; // the others: FrozenExtrusion.RatioNeighbourhoods
     if (!carrier) return InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(o));
     return InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(o), MixingRatio{carrier, 0, 1});
 }

@@ -52,6 +52,7 @@ forms, on top of:
 
    theory/hodge-star-constructions
    theory/well-balanced-reconstruction
+   theory/bound-preserving-limiting
 
 .. toctree::
    :maxdepth: 2

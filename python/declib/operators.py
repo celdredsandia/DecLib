@@ -2096,7 +2096,7 @@ class ExtrusionScheme:
                  ratio_relaxation: float = 0.5, stencil: ExtrusionStencil = ExtrusionStencil.PENCIL,
                  recon: ReconstructionOptions | None = None, indicators: IndicatorSpace = IndicatorSpace.AUTO,
                  centered_order: int = 2, geometric_carrier: bool = False,
-                 ratio_neighbourhood: RatioNeighbourhood = RatioNeighbourhood.AXIS):
+                 ratio_neighbourhood: RatioNeighbourhood = RatioNeighbourhood.STAR):
         if velocity_order not in (2, 4, 6):
             raise ValueError("velocity_order must be 2, 4 or 6")
         if centered_order not in (2, 4, 6):
@@ -2182,7 +2182,8 @@ class ExtrusionScheme:
         with ``-u4`` or ``-u6`` for a higher velocity order, ``-tanh`` or ``-algebraic`` for a smooth
         upwind switch (not for centered), ``-positive``, ``-monotone`` or ``-monotone-smooth`` for a
         :class:`FaceBound`, ``-ratio-global`` or ``-ratio-relaxed`` or ``-ratio-smooth`` for those
-        ratio bounds, ``-ratio-star`` or ``-ratio-block`` for those neighbourhoods, ``-block``, ``-directional`` or ``-sector`` for block stencils,
+        ratio bounds, ``-ratio-axis`` or ``-ratio-block`` for those neighbourhoods,
+        ``-block``, ``-directional`` or ``-sector`` for block stencils,
         ``-reference-indicators`` or ``-physical-indicators`` for an explicit :class:`IndicatorSpace` and
         ``-geometric`` for the geometric carrier."""
         suffix = "" if self.velocity_order == 2 else f"-u{self.velocity_order}"
@@ -2192,7 +2193,7 @@ class ExtrusionScheme:
             suffix += "-" + self.bound.value
         if self.ratio_bounds != RatioBounds.LOCAL:
             suffix += "-ratio-" + self.ratio_bounds.value
-        if self.ratio_neighbourhood != RatioNeighbourhood.AXIS:
+        if self.ratio_neighbourhood != RatioNeighbourhood.STAR:
             suffix += "-ratio-" + self.ratio_neighbourhood.value
         if self.stencil != ExtrusionStencil.PENCIL:
             suffix += "-" + self.stencil.value
@@ -3283,7 +3284,7 @@ class EdgeBoundOptions:
     ratio_bounds : RatioBounds, default RatioBounds.LOCAL
         Which bounds a cell has, for :attr:`EdgeBound.LOCAL`. ``RatioBounds.LOCAL`` needs a stencil width of
         2, ``RELAXED`` and ``SMOOTH_EXTREMA`` one of 3.
-    neighbourhood : RatioNeighbourhood, default RatioNeighbourhood.AXIS
+    neighbourhood : RatioNeighbourhood, default RatioNeighbourhood.STAR
         The neighbours whose values bound that of a cell.
     band : float, default 1
         How far an edge value may lie from its upwind cell's, relative to that cell's distance to its bounds.
@@ -3296,7 +3297,7 @@ class EdgeBoundOptions:
     bound: EdgeBound = EdgeBound.LOCAL
     kappa: float = 2.0
     ratio_bounds: RatioBounds = RatioBounds.LOCAL
-    neighbourhood: RatioNeighbourhood = RatioNeighbourhood.AXIS
+    neighbourhood: RatioNeighbourhood = RatioNeighbourhood.STAR
     band: float = 1.0
     relaxation: float = 0.5
     lower: float = -math.inf

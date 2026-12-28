@@ -416,8 +416,9 @@ WENO5 measures fifth order for every degree in
   walls have all of it, open walls included (`WallFlux`, `RatioLimitedFlux`), and
   `EdgeBoundOptions` limits the thickness of `MassFluxRatio` and the potential
   vorticity of `TriskQ`.
-  Left: the conclusions (defaults, "Choosing a limiter", the theory page), then the
-  gaps: open walls on mapped grids, the flux limiter with a reference state,
+  The bounds default to a cell and its face neighbours; "Choosing a limiter" in the user guide
+  and the theory page on bound-preserving limiting compare the limiters.
+  Left, the gaps: open walls on mapped grids, the flux limiter with a reference state,
   inflow data in the bounds of `LimitedFlux` on whole cells at walls,
   `InteriorProduct` alone with a mixing ratio on cut cells, and the limited
   outflow trace of 0-forms on mapped grids. Every operator is written in the stencil representation

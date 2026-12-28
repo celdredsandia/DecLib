@@ -3,9 +3,10 @@
 Study of the local bounds of transported densities and ratios
 (`MixingRatio`, `RatioBounds`, `RatioNeighbourhood`). Driver:
 `tests/extrusion_study.cpp` (`build/tests/declib_extrusion_study`, one rank,
-Release build). Scripts: `run_extrema.sh` (sections 1 and 2) and
-`run_zero_forms.sh` (section 3) and `run_flux_limiter.sh` (section 4),
-results in `results/`. Spec tokens:
+Release build). Scripts: `run_extrema.sh` (sections 1 and 2),
+`run_zero_forms.sh` (section 3), `run_flux_limiter.sh` (section 4) and
+`run_conclusions.sh` (section 5, with `trisk_bounds.py` for the TRiSK
+operators), results in `results/`. Spec tokens:
 `vol` is the volume form as the carrier (no global bounds unless `01` gives
 `[0, 1]`), `axis`, `star`, `cube` the neighbourhood, and `local` (the
 default), `global`, `relaxed`, `smooth` the bounds.
@@ -363,12 +364,81 @@ good to about 20%):
 | `fct`, prelimited | 17.6 | |
 
 The flux limiter evaluates two fluxes and four more loops, and costs 4 to 5
-times the unlimited scheme, twice the interval limiter.
+times the unlimited scheme, twice the interval limiter. (Section 5 has the later, smaller numbers.)
 
 **Recommendation.** Where the time step is known and is a forward Euler step or
 a stage of an SSP method, `fct` is the more accurate limiter and the only one whose local bounds
 hold up to the full CFL number. Keep the strict range for steps up to half the full number,
 and set `low_order_range` above. `SmoothExtrema` with
 `lower` and `upper` keeps the order on smooth data. `passes` and `prelimit` stay
-off by default. The interval limiter costs half as much and works without a time step
+off by default. The interval limiter costs less and works without a time step
 (steady states, implicit methods).
+
+## 5. TRiSK edge values, costs and conclusions
+
+**The bounds of the TRiSK operators** (`trisk-rotation.txt`; `trisk_bounds.py shapes 100`): the shapes of section 1
+in one solid-body rotation, SSP-RK3 with at most 0.45 of a cell's content leaving it in a step, as the thickness that `MassFluxRatio` (`Weno`, order 5) moves and as
+the potential vorticity that `TriskQ` (`Accurate`, WENO5) moves over a uniform thickness. The excursion is the one of section 1.
+
+| | Thickness L1 | max | excursion | Potential vorticity L1 | max | excursion |
+|---|---|---|---|---|---|---|
+| no bound | 0.1959 | 1.007 | 2.3e-2 | 0.2049 | 1.009 | 1.8e-2 |
+| `Positive` | 0.1959 | 1.007 | 2.3e-2 | 0.2062 | 1.009 | 1.4e-2 |
+| `Local`, `Axis` | 0.2508 | 0.966 | 3e-17 | 0.2653 | 0.962 | 2e-16 |
+| `Local`, `Star` | 0.2237 | 0.970 | 3e-17 | 0.2358 | 0.966 | 2e-16 |
+| `Local`, `Block` | 0.2145 | 0.973 | 5.3e-3 | 0.2260 | 0.969 | 5.2e-3 |
+| `SmoothExtrema`, `Axis` | 0.2209 | 0.973 | 1.5e-2 | 0.2568 | 0.962 | 2.3e-3 |
+| `SmoothExtrema`, `Star` | 0.2055 | 0.974 | 1.5e-2 | 0.2187 | 0.968 | 7.7e-3 |
+| `SmoothExtrema`, `Block` | 0.2023 | 0.975 | 1.5e-2 | 0.2143 | 0.971 | 9.0e-3 |
+
+The order is that of the densities in section 1. With no bound the values reach -1.2e-3 and -1.1e-3; the thickness has a layer of 0.1 below the shapes
+(the table is relative to it), so that `Positive` has nothing to do there.
+
+**Costs side by side** (`all-cost-*.txt`, `trisk-cost.txt`; WENO5-Z with a fixed epsilon, compiled kernels, one core of an idle machine,
+milliseconds per application, all from one build, the smallest of four rounds):
+
+| | 2D, 256^2 | 3D, 48^3 | relative |
+|---|---|---|---|
+| No limiter | 2.7 | 6.9 | 1.0, 1.0 |
+| `FaceBound::Positive` | 2.8 | 7.6 | 1.1, 1.1 |
+| `Global` in [0, 1] | 5.8 | 15.6 | 2.2, 2.3 |
+| `Local`, `Axis` | 6.0 | 15.5 | 2.2, 2.3 |
+| `Local`, `Star` | 6.9 | 20.6 | 2.6, 3.0 |
+| `Local`, `Block` | 8.1 | 59.2 | 3.0, 8.6 |
+| `SmoothExtrema`, `Star` | 10.4 | 29.8 | 3.9, 4.3 |
+| `SmoothExtrema`, `Block` | 12.1 | 70.1 | 4.5, 10.2 |
+| `LimitedFlux` | 8.4 | 25.8 | 3.1, 3.7 |
+| `LimitedFlux`, `SmoothExtrema` | 11.0 | 35.4 | 4.1, 5.1 |
+| `LimitedFlux`, `low_order_range` | 9.7 | 30.1 | 3.6, 4.4 |
+| `LimitedFlux`, two passes | 11.3 | 33.7 | 4.2, 4.9 |
+| 0-form, no limiter | 2.4 | 6.7 | 1.0, 1.0 |
+| 0-form, `Monotone` | 2.4 | 6.3 | 1.0, 0.9 |
+| 0-form, `SmoothExtrema` | 3.9 | 10.1 | 1.6, 1.5 |
+
+| `trisk-cost.txt`, 256^2 | thickness | potential vorticity |
+|---|---|---|
+| no bound | 2.4 | 2.1 |
+| `Positive` | 2.5 | 2.6 |
+| `Local`, `Axis` | 3.7 | 3.6 |
+| `Local`, `Star` | 4.8 | 4.7 |
+| `Local`, `Block` | 7.5 | 7.4 |
+| `SmoothExtrema`, `Axis` | 6.9 | 6.8 |
+| `SmoothExtrema`, `Star` | 7.9 | 7.8 |
+| `SmoothExtrema`, `Block` | 10.6 | 10.2 |
+
+The interval limiters have the volume form as their carrier. The flux limiter
+takes 3.1 and 3.7 times as long as the unlimited scheme and 1.2 times as long as the interval limiter, less than section 4 found on a
+busy machine and an older version (4 to 5 times, and twice); we did not look for the share of each.
+The 27 cells of the block make it 8.6 times as expensive as no limiter in 3D.
+
+**Conclusions.**
+
+- *Neighbourhood.* `Star` is the default of every limiter. It has the guarantee and the time step of `Axis` and a smaller error in every
+  run (rotation 0.204 against 0.229, deformation 0.246 against 0.271, thickness 0.224 against 0.251, potential vorticity 0.236 against 0.265)
+  for 1.15 times the cost in 2D and 1.3 times in 3D. `Block` is more accurate again by 3 to 5%, but what it guarantees is the wider range of the block: values left the
+  range of the star by 5e-3 in the rotation of the TRiSK fields.
+- *Bounds.* `RatioBounds::Local` stays the default: it is the only one whose local range holds strictly. `SmoothExtrema` is the recommendation for
+  fields with smooth extrema, and `Relaxed` keeps its definition.
+- *Relaxation.* The factor 0.5 stays (section 2.3).
+- *Time step.* `LimitedFlux` where the operator may know the time step: it is the more accurate one, for 1.2 times the cost. The interval limiter elsewhere
+  (implicit steps, steady states, TRiSK).

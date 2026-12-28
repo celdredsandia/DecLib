@@ -720,6 +720,30 @@ TEST(Contract, BoundedZeroForms)
             }
 }
 
+// A density s with the volume form as its carrier, and with rho: the linearization, the derivatives of the active
+// branch and the Lie derivative.
+void check_ratio_bounds(const Form& X, const Form& rho, const Form& s,
+                        const std::shared_ptr<const ExtrusionScheme>& scheme, const std::string& base,
+                        const test::ContractOptions& c)
+{
+    const auto V = s.space_ptr();
+    const auto iv = InteriorProduct::create(X.space_ptr(), V, scheme, MixingRatio::volume(0));
+    check_linear_contract(iv->linearization(X, s), base + " volume-carrier linearization", c);
+    if (V->manifold().dimension() < 3) {
+        check_linear_contract(iv->piecewise_jacobian_right(X, s),
+                              base + " volume-carrier derivative in alpha", c);
+        check_linear_contract(iv->piecewise_jacobian_left(X, s),
+                              base + " volume-carrier derivative in X", c);
+        check_linear_contract(
+            InteriorProduct::create(X.space_ptr(), V, scheme, MixingRatio{&rho})->linearization(X, s),
+            base + " mixing-ratio linearization", c);
+    }
+    LieOptions lo;
+    lo.mixing_ratio = MixingRatio::volume(0);
+    test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme, lo), s,
+                                   base + " volume-carrier Lie derivative", c);
+}
+
 // FaceBound and MixingRatio limiters: the frozen linearizations and the
 // Lie derivative of twisted n-forms, on positive data and a carrier, with
 // the limited product correction of velocity order 4 in 2D and 3D. In
@@ -743,6 +767,7 @@ void check_limited_transport(int n, Wanted wanted)
                 o.reconstruction = Reconstruction::WENO5;
                 o.bound = FaceBound::Positive;
                 o.ratio_bounds = rb;
+                o.ratio_neighbourhood = RatioNeighbourhood::Axis; // the block below, the star in LocalBoundsOverTheStar
                 o.velocity_order = vo;
                 const auto scheme = ExtrusionScheme::create(o);
                 const std::string base = label(n, GridMapping::twisted_on_primal(), periodic, scheme->name());
@@ -795,21 +820,7 @@ void check_limited_transport(int n, Wanted wanted)
             const test::ContractOptions c{.kernels = periodic || st == ExtrusionStencil::Pencil};
             const auto scheme = ExtrusionScheme::create(o);
             const std::string base = label(n, GridMapping::twisted_on_primal(), periodic, scheme->name());
-            const auto iv = InteriorProduct::create(XS, V, scheme, MixingRatio::volume(0));
-            check_linear_contract(iv->linearization(X, s), base + " volume-carrier linearization", c);
-            if (n < 3) {
-                check_linear_contract(iv->piecewise_jacobian_right(X, s),
-                                      base + " volume-carrier derivative in alpha", c);
-                check_linear_contract(iv->piecewise_jacobian_left(X, s),
-                                      base + " volume-carrier derivative in X", c);
-                check_linear_contract(
-                    InteriorProduct::create(XS, V, scheme, MixingRatio{&rho})->linearization(X, s),
-                    base + " mixing-ratio linearization", c);
-            }
-            LieOptions lo;
-            lo.mixing_ratio = MixingRatio::volume(0);
-            test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme, lo), s,
-                                           base + " volume-carrier Lie derivative", c);
+            check_ratio_bounds(X, rho, s, scheme, base, c);
         }
     }
 }
@@ -817,6 +828,33 @@ void check_limited_transport(int n, Wanted wanted)
 TEST(Contract, LimitedTransport)
 {
     for (int n = 1; n <= 2; ++n) check_limited_transport(n, [](bool, stag::AxisLayout) { return true; });
+}
+
+TEST(Contract, LocalBoundsOverTheStar)
+{
+    // The default neighbourhood of the bounds, on data that a few faces clip (as in LimitedTransport).
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& [periodic, layout] : test::grid_kinds) {
+            if (n == 3 && !periodic) continue;
+            const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, GridMapping::twisted_on_primal(), 1,
+                                               PETSC_COMM_WORLD, 3, layout);
+            const auto XS = M->space(n - 1, Orientation::Twisted);
+            const auto V = M->space(n, Orientation::Twisted);
+            const Form X = test::random_form(XS);
+            Form rho = test::random_form(V);
+            VecShift(rho.global_vec(), 2);
+            ExtrusionScheme::Options o;
+            test::apply_recon_spec("weno:5:jiang_shu:eps=1e-2", o);
+            o.velocity_order = n == 1 ? 2 : 4;
+            ASSERT_EQ(o.ratio_neighbourhood, RatioNeighbourhood::Star);
+            Form s = test::from_components(V, [](std::span<const Real> x, std::span<Scalar> v) {
+                v[0] = 1;
+                for (const Real y : x) v[0] += 0.3 * std::sin(2 * test::pi * y);
+            });
+            s.axpy(1e-2 * std::pow(Real(1) / (n == 1 ? 12 : 6), n), test::random_form(V));
+            const auto scheme = ExtrusionScheme::create(o);
+            check_ratio_bounds(X, rho, s, scheme, label(n, GridMapping::twisted_on_primal(), periodic, scheme->name()), {});
+        }
 }
 
 TEST(Contract, ReferenceStates)
@@ -2071,6 +2109,7 @@ void check_frozen_extrusion_node(int n, Select select)
                     o.bound_kappa = 1.2;
                     o.velocity_order = 4;
                 }
+                if (mixing) o.ratio_neighbourhood = RatioNeighbourhood::Axis;
                 if (volume) {
                     o.velocity_order = 4;
                     o.ratio_neighbourhood = RatioNeighbourhood::Block;
