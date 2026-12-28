@@ -1783,6 +1783,15 @@ PYBIND11_MODULE(_core, m)
         const OpPtr ms = h->mass();
         return py::make_tuple(PyOp{ms}, ms->domain()->cells().complex == h->domain()->cells().complex);
     });
+    m.def("hodge_star_mass_approximate_inverse",
+          [](const PyOp& s, const std::vector<BoundaryRegion>& essential) -> py::tuple {
+              const auto h = std::dynamic_pointer_cast<const HodgeStar>(s.p);
+              if (!h) throw py::type_error("hodge_star_mass_approximate_inverse: not a HodgeStar");
+              const OpPtr B = h->mass_approximate_inverse(essential);
+              if (!B) return py::make_tuple(py::none(), false);
+              // True when it maps back to the domain of the star.
+              return py::make_tuple(PyOp{B}, B->range()->cells().complex == h->domain()->cells().complex);
+          });
     m.def("hodge_star_cross_pairing", [](const PyOp& s) {
         const auto h = std::dynamic_pointer_cast<const HodgeStar>(s.p);
         if (!h) throw py::type_error("hodge_star_cross_pairing: not a HodgeStar");
@@ -3376,6 +3385,8 @@ PYBIND11_MODULE(_core, m)
         })
         .def("set_preconditioner", [](PyProblem& P, const PyOp& A) { P.p->set_preconditioner(A.p); })
         .def("set_preconditioner_multi", [](PyProblem& P, const PyMultiOp& A) { P.p->set_preconditioner(A.p); })
+        .def("set_approximate_inverse",
+             [](PyProblem& P, const std::optional<PyOp>& B) { P.p->set_approximate_inverse(B ? B->p : nullptr); })
         .def("set_null_space", [](PyProblem& P, const PyNullSpace& N, const PyNullSpace& T) { P.p->set_null_space(N.n, T.n); })
         .def("set_schur_preconditioner", [](PyProblem& P, const PyOp& S) { P.p->set_schur_preconditioner(S.p); });
 
