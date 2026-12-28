@@ -927,7 +927,10 @@ struct ExtrusionOptions {
  * its content over the carrier that it holds inside the domain. What passes the walls (WallFlux) counts in the bounds,
  * but it is no value of the result; \f$d\f$ of the product alone treats the walls as closed. LieDerivative adds it, and the
  * steps that keep the ratios in their range are those with it. The vector field has to be a flux, the exterior
- * values of the form need those of the carrier, and there is no reference state.
+ * values of the form need those of the carrier, and there is no reference state. In a composed operator the product
+ * is one step where the ghost layers reach its whole stencil (up to 8 in 2D) and otherwise a graph of its own, compiled
+ * like the one around it; InteriorProduct::with_carrier() puts its steps into the graph around it, with any stencil
+ * width that the extrusion takes.
  */
 struct MixingRatio {
     const Form* carrier = nullptr;                               ///< The density \f$\rho\f$, or null (no mixing ratio).
@@ -1359,7 +1362,8 @@ public:
      * With the volume form as the carrier (MixingRatio::volume()) there is no fifth
      * input.
      *
-     * @throws TypeError with a reference state.
+     * @throws TypeError with a reference state, and with a mixing ratio on
+     *         cells that walls cut.
      */
     [[nodiscard]] NaryPtr frozen_extrusion(FrozenExtrusionPart part = FrozenExtrusionPart::Value) const;
 

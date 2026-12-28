@@ -2073,8 +2073,8 @@ detail::IxLowerFaces InteriorProduct::lowered_faces() const
 bool InteriorProduct::lower(ir::NodeBuilder& b) const
 {
     if (!kernel_) return false;
-    if (limited_) return ir::lower_subgraph(b, *limited_);
     std::string why;
+    if (limited_) return ir::lower_subgraph(b, *limited_, &why) || b.refuse(why);
     if (!reference_.form) return kernel_->lower(b, why) || b.refuse(why);
     // With a reference state, the passes of apply(): the kernel on the deviation (which reads the reference
     // and its face values in one pass), plus the reference's part where the kernel does not add it.
