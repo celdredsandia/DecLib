@@ -13,8 +13,11 @@
 #include "operator_contract.hpp"
 
 #include "declib/operators/exterior_derivative.hpp"
+#include "declib/operators/kernel_function.hpp"
 #include "declib/operators/stencil.hpp"
 #include "ir/assemble.hpp"
+#include "kernels/cubic_root.hpp"
+#include "test_kernel_headers.hpp"
 
 using namespace declib;
 
@@ -435,6 +438,21 @@ private:
     }
 };
 
+// The same from code that generated kernels contain, or call (`iterates`).
+std::shared_ptr<const PointFunction> cubic_root_code(bool iterates)
+{
+    const KernelTable t({0.25, 0.625, 0.125});
+    KernelFunctionOptions o;
+    o.headers = {test_kernels::cubic_root_header()};
+    o.type = "test_kernels::CubicRoot";
+    o.iterates = iterates;
+    o.message = [](int, const Scalar*) { return std::string("no root wanted here"); };
+    o.tables = {t};
+    using test_kernels::CubicRoot;
+    return std::make_shared<const KernelFunction<CubicRoot>>("cubic root", CubicRoot{1e6, t.host(), t.size()},
+                                                             CubicRoot{1e6, t.device(), t.size()}, std::move(o));
+}
+
 // A logarithm that throws outside its domain.
 class PositiveLogarithm final : public PointFunction {
 public:
@@ -493,10 +511,13 @@ TEST(StencilOperator, CallsAFunctionAtEachPoint)
 {
     // A root found by an iteration, as a function that the loops call, against the same root in closed form
     // as statements: values, derivatives, transposes, assembled Jacobians and second derivatives in both
-    // inputs, by the host evaluator and by generated kernels.
-    const auto f = std::make_shared<const CubicRoot>();
+    // inputs, by the host evaluator and by generated kernels, which call the function or contain its code.
+    const std::shared_ptr<const PointFunction> functions[] = {std::make_shared<const CubicRoot>(), cubic_root_code(false),
+                                                              cubic_root_code(true)};
+    int k = 0;
     for (int n = 1; n <= 3; ++n)
         for (bool periodic : {true, false}) {
+            std::shared_ptr<const PointFunction> f;
             const auto M = test::make_manifold(n, 4, periodic);
             const auto V = M->space(0, Orientation::Straight);
             const auto def = [&](bool call) {
@@ -508,8 +529,13 @@ TEST(StencilOperator, CallsAFunctionAtEachPoint)
             };
             const Form u = test::random_form(V), q = test::random_form(V), v = test::random_form(V),
                        w = test::random_form(V), z = test::random_form(V);
-            for (Evaluation e : evaluations) {
-                const std::string what = std::to_string(n) + (periodic ? "D periodic " : "D bounded ") + evaluation_name(e);
+            // The code on every grid, the calls on every other one.
+            const int calls = 2 * (k++ % 2);
+            for (const auto& [which, e] : {std::pair{1, Evaluation::PerNode}, {1, Evaluation::Compiled}, {calls, Evaluation::PerNode},
+                                           {calls, Evaluation::Compiled}}) {
+                f = functions[which];
+                const std::string what = std::to_string(n) + (periodic ? "D periodic " : "D bounded ") + evaluation_name(e) +
+                                         ", function " + std::to_string(which);
                 SCOPED_TRACE(what);
                 const auto F = StencilOperator::create({V, V}, V, def(true), "call", {}, with(e));
                 const auto S = StencilOperator::create({V, V}, V, def(false), "statements", {}, with(e));
@@ -549,12 +575,15 @@ TEST(StencilOperator, CallsAFunctionAtEachPoint)
 TEST(StencilOperator, FunctionsFailOnEveryRank)
 {
     // A function that throws at one point of one rank: the application throws its message there and an error
-    // on the other ranks, and the next application, with a value it takes, works.
-    const auto f = std::make_shared<const CubicRoot>();
+    // on the other ranks, and the next application, with a value it takes, works. So does code that returns an error.
+    const std::shared_ptr<const PointFunction> functions[] = {std::make_shared<const CubicRoot>(), cubic_root_code(false),
+                                                              cubic_root_code(true)};
     const auto M = test::make_manifold(2, 6, true);
     const auto V = M->space(0, Orientation::Straight);
-    for (Evaluation e : evaluations) {
-        SCOPED_TRACE(evaluation_name(e));
+    for (int k = 0; k < 6; ++k) {
+        const std::shared_ptr<const PointFunction> f = functions[k % 3];
+        const Evaluation e = evaluations[k / 3];
+        SCOPED_TRACE(std::string(evaluation_name(e)) + ", function " + std::to_string(k % 3));
         const auto F = StencilOperator::create({V}, V, [&f](Stencil& s) {
             s.assign(0, s.call(f, {s.read(0, 0), s.constant(1)})[0]);
         }, "root", {}, with(e));

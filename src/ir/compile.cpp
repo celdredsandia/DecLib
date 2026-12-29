@@ -37,6 +37,7 @@
 #include "ir/emit.hpp"
 #include "ir/evaluate.hpp"
 #include "ir/fingerprint.hpp"
+#include "ir/kernel_target.hpp"
 
 namespace declib::ir {
 
@@ -148,8 +149,6 @@ std::string write_once(const fs::path& path, const std::string& text)
 // The loops of kernels on the host (DeclibArgs::loop and reduce): Kokkos runs
 // one iteration per thread, each a range of the indices, as its static
 // schedule divides them.
-constexpr bool host_kernels = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
-
 using HostSpace = Kokkos::DefaultHostExecutionSpace;
 
 struct Ranges {

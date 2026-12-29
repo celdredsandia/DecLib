@@ -2,7 +2,27 @@
 
 #include <vector>
 
+#include "declib/operators/kernel_function.hpp"
+
 namespace declib {
+
+struct KernelTable::Data {
+    Kokkos::View<Scalar*, Kokkos::HostSpace> host;
+    Kokkos::View<Scalar*, MemSpace> device;
+};
+
+KernelTable::KernelTable(const std::vector<Scalar>& values)
+{
+    auto d = std::make_shared<Data>();
+    d->host = Kokkos::View<Scalar*, Kokkos::HostSpace>("declib::table", values.size());
+    for (std::size_t i = 0; i < values.size(); ++i) d->host(i) = values[i];
+    d->device = Kokkos::create_mirror_view_and_copy(MemSpace(), d->host);
+    data_ = std::move(d);
+}
+
+const Scalar* KernelTable::host() const noexcept { return data_->host.data(); }
+const Scalar* KernelTable::device() const noexcept { return data_->device.data(); }
+int KernelTable::size() const noexcept { return static_cast<int>(data_->host.extent(0)); }
 
 void PointFunction::jacobian(const Scalar* x, Scalar* J) const
 {

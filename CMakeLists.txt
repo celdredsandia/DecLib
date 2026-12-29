@@ -15,6 +15,12 @@ set_property(CACHE DECLIB_ENABLE_HDF5 PROPERTY STRINGS AUTO ON OFF)
 set(DECLIB_ENABLE_SLEPC AUTO CACHE STRING
     "SLEPc eigensolvers (EigenSolver): AUTO uses SLEPc when pkg-config finds it, ON requires it, OFF disables it")
 set_property(CACHE DECLIB_ENABLE_SLEPC PROPERTY STRINGS AUTO ON OFF)
+set(DECLIB_KERNEL_TARGET auto CACHE STRING
+    "What generated kernels are written for: auto (the backend of Kokkos) or device (as for a device, also on a host backend: a check of that code without a device)")
+set_property(CACHE DECLIB_KERNEL_TARGET PROPERTY STRINGS auto device)
+if(NOT DECLIB_KERNEL_TARGET MATCHES "^(auto|device)$")
+  message(FATAL_ERROR "DECLIB_KERNEL_TARGET must be auto or device, not '${DECLIB_KERNEL_TARGET}'")
+endif()
 set(DECLIB_TEST_KERNELS pernode CACHE STRING
     "Default evaluation of composed operators in the test suites: pernode (node by node) or compiled (generated kernels)")
 set_property(CACHE DECLIB_TEST_KERNELS PROPERTY STRINGS pernode compiled)
@@ -224,7 +230,15 @@ if(DECLIB_BUILD_LIBRARY)
   endif()
   set(_declib_kernel_flags "-std=c++20 -O3 -DNDEBUG -fPIC -shared")
   set(_declib_kernel_native "")
-  if(NOT Kokkos_DEVICES MATCHES "CUDA|HIP|SYCL|OPENMPTARGET|OPENACC")
+  # Which kernels the library writes: rows of loops for the host, or Kokkos functors for a device.
+  set(_declib_device_kernels OFF)
+  if(DECLIB_KERNEL_TARGET STREQUAL "device")
+    target_compile_definitions(declib PUBLIC DECLIB_DEVICE_KERNELS)
+    set(_declib_device_kernels ON)
+  elseif(Kokkos_DEVICES MATCHES "CUDA|HIP|SYCL|OPENMPTARGET|OPENACC")
+    set(_declib_device_kernels ON)
+  endif()
+  if(NOT _declib_device_kernels)
     # Kernels for the host vectorize: no operation of a kernel traps or sets
     # errno, the reductions over a row may be summed in any order, and two
     # passes of GCC that keep a loop from vectorizing are off: -ftree-pre
@@ -246,7 +260,7 @@ if(DECLIB_BUILD_LIBRARY)
   endif()
   set(_declib_kernel_libs "")
   set(_declib_kernel_available 1)
-  if(Kokkos_DEVICES MATCHES "CUDA|HIP|SYCL|OPENMPTARGET|OPENACC")
+  if(_declib_device_kernels)
     if(Kokkos_ENABLE_OPENMP)
       find_package(OpenMP COMPONENTS CXX)
       if(OpenMP_CXX_FOUND)
@@ -286,7 +300,8 @@ if(DECLIB_BUILD_LIBRARY)
   file(GLOB _declib_emitter CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/ir/*.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ir/*.hpp)
   list(APPEND _declib_emitter ${CMAKE_CURRENT_SOURCE_DIR}/include/declib/operators/pointwise.hpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/stag/layout.cpp)
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/stag/layout.cpp ${CMAKE_CURRENT_SOURCE_DIR}/include/declib/kernel/config.hpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/declib/kernel/dual.hpp ${CMAKE_CURRENT_SOURCE_DIR}/include/declib/kernel/call.hpp)
   string(REPLACE ";" "|" _declib_emitter_files "${_declib_emitter}")
   set(_declib_digest ${PROJECT_BINARY_DIR}/generated/ir/emitter_digest.hpp)
   add_custom_command(OUTPUT ${_declib_digest}
@@ -324,10 +339,17 @@ if(DECLIB_BUILD_LIBRARY)
   install(FILES ${CMAKE_CURRENT_BINARY_DIR}/DecLibConfig.cmake
                 ${CMAKE_CURRENT_BINARY_DIR}/DecLibConfigVersion.cmake
                 cmake/DecLibKernels.cmake
+                cmake/embed_kernel_headers.cmake
           DESTINATION ${DECLIB_CMAKE_INSTALL_DIR})
-  # declib_add_kernels(), for this build tree's package and its own targets.
+  # declib_add_kernels() and declib_embed_kernel_headers(), for this build tree's package and its own targets.
   configure_file(cmake/DecLibKernels.cmake ${CMAKE_CURRENT_BINARY_DIR}/DecLibKernels.cmake COPYONLY)
+  configure_file(cmake/embed_kernel_headers.cmake ${CMAKE_CURRENT_BINARY_DIR}/embed_kernel_headers.cmake COPYONLY)
   include(cmake/DecLibKernels.cmake)
+  # The headers that the code of point functions uses (src/ir/emit.cpp).
+  set(_declib_kernel_headers include/declib/kernel/config.hpp include/declib/kernel/dual.hpp
+    include/declib/kernel/call.hpp)
+  declib_embed_kernel_headers(declib NAMESPACE declib::kernel_text OUTPUT declib_kernel_headers.hpp
+    HEADERS ${_declib_kernel_headers})
   export(EXPORT DecLibTargets NAMESPACE DecLib::
          FILE ${CMAKE_CURRENT_BINARY_DIR}/DecLibTargets.cmake)
 

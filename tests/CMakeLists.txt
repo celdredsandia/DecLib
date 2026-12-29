@@ -113,6 +113,8 @@ add_executable(declib_tests
   test_shared_budget.cpp
 )
 target_link_libraries(declib_tests PRIVATE DecLib::declib GTest::gtest)
+declib_embed_kernel_headers(declib_tests NAMESPACE test_kernels OUTPUT test_kernel_headers.hpp
+  HEADERS kernels/cubic_root.hpp)
 # test_checkpoint.cpp checks the internal DMStag-to-DMDA copies.
 target_include_directories(declib_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 # test_ir.cpp reads its golden files from the source tree.
