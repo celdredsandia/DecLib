@@ -12,6 +12,8 @@ find_package(DecLib 0.1 REQUIRED)
 
 add_executable(kernels_demo main.cpp)
 target_link_libraries(kernels_demo PRIVATE DecLib::declib)
+# The function of cube.hpp, whose code the kernels contain.
+declib_embed_kernel_headers(kernels_demo NAMESPACE consumer OUTPUT consumer_kernels.hpp HEADERS cube.hpp)
 if(DECLIB_KERNEL_DIR)
   declib_add_kernels(kernels_demo ${DECLIB_KERNEL_DIR})
 endif()
