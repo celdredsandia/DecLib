@@ -8,8 +8,9 @@ Asked by Chris on 2026-12-29: "make a plan for tackling the remaining DecLib
 and gemina pieces. Can we inline the eos and face value calculations so that
 they run on GPU?"
 
-**Status: proposed.** The questions in section G have a suggested answer each.
-Steps run one at a time on Chris's go.
+**Status: decided, not started.** Chris approved the plan on 2026-12-29 and took
+the suggested answer to every question; section G records them. The order of
+work is section H.
 
 It continues `plans/TODO-stencil-dsl.md` (finished): every operator is written
 as statements, from which `src/ir/` generates kernels for its action,
@@ -31,7 +32,7 @@ Contents
 - D. Closures and data at walls
 - E. Hodge stars: Galerkin and collocation
 - F. GEMINA-DEC's own loops
-- G. Questions
+- G. Decisions
 - H. Order of work
 
 ## A. What is left
@@ -238,7 +239,7 @@ node-by-node step but the solves.
   transposed rows are the ones missing.
 - **Matrix-free Galerkin mass matrix** (6 lines, opt-in): a sum over
   quadrature points or tensor factors. The default star runs generated rows,
-  whose weights on mapped grids are loaded per point. Suggested: measure once
+  whose weights on mapped grids are loaded per point. Measure once
   against the generated rows on 64³; if the opt-in is not faster, remove it,
   else write it as a chain of three one-dimensional steps, as the collocation
   star has.
@@ -267,26 +268,26 @@ node-by-node step but the solves.
 - **The audit** (`cmake/check_host_loops.cmake`) covers `src/discrete/` too at
   the end, with an empty list.
 
-## G. Questions
+## G. Decisions
 
-1. **Order: the equation of state first (B), or the wall pieces (C, D)?**
-   Suggested: B. It answers a need GEMINA-DEC has today; C and D are a matter
-   of completeness.
-2. **Function text in the kernel, or a path to headers?** Suggested: the text
-   (B.2), for the cache and for installed applications.
-3. **Which GPU is the target** (CUDA, HIP, SYCL)? The generator writes Kokkos
-   and does not care; the script of B.4 and the compiler flags do. Suggested:
-   CUDA first.
-4. **Do `Dual` and `HyperDual` move to DecLib++?** Suggested: yes, as
-   `declib/kernel/dual.hpp`, a public header.
-5. **On the host, inline as well or keep the call?** Suggested: inline where
-   the function says it has no iteration, else keep the call, and decide by
-   the measurement.
-6. **The matrix-free Galerkin mass matrix**: remove it if it is not faster
-   than the generated rows? Suggested: yes.
-7. **Block rules at walls** (C) are the largest piece, and all of them run
-   today, part of them on the host. Do it, or leave it until someone needs them
-   on a device? Suggested: do it last.
+All by Chris, 2026-12-29.
+
+1. **The equation of state comes first (B)**, before the wall pieces (C, D).
+   It answers a need GEMINA-DEC has today; C and D are a matter of
+   completeness.
+2. **A kernel holds the text of its point functions**, not a path to headers
+   (B.2): the cache then notices a changed function, and installed
+   applications compile kernels without their headers.
+3. **CUDA is the first GPU target.** The generator writes Kokkos and does not
+   depend on it; the script and the compiler checks of B.4 do.
+4. **`Dual` and `HyperDual` move to DecLib++** as a public header,
+   `declib/kernel/dual.hpp`.
+5. **On the host, a function is inlined where it says it has no iteration.**
+   Elsewhere the call stays. The measurement of B.5 can change this.
+6. **The matrix-free Galerkin mass matrix is removed** if it is not faster than
+   the generated rows on 64³ (E).
+7. **The block rules at walls (C) come last.** They are the largest piece, and
+   all of them run today.
 
 ## H. Order of work
 
