@@ -708,7 +708,7 @@ stag::detail::Box outside_box(const Field& out)
         b.lo[a] = static_cast<int>(l.g0[a]);
         b.hi[a] = static_cast<int>(l.g0[a] + l.gn[a]);
     }
-    if (!out.outside_faces && !out.outside_owned && out.outside_layers == 0) return b;
+    if (out.outside_fold && !out.outside_owned && out.outside_layers == 0) return b;
     PetscInt dim;
     PetscInt x[3] = {0, 0, 0}, m[3] = {1, 1, 1}, N[3] = {1, 1, 1};
     DECLIB_PETSC(DMGetDimension(out.dm, &dim));
@@ -718,8 +718,7 @@ stag::detail::Box outside_box(const Field& out)
     const auto per = periodic_axes(out.dm);
     for (int a = 0; a < dim; ++a) {
         // (Copies along a periodic axis count as ghosts: they are summed, or filled by finish_data_part().)
-        const bool cut = (out.outside_owned || out.outside_faces) && per[static_cast<std::size_t>(a)];
-        const bool own = out.outside_faces || out.outside_owned;
+        const bool own = !out.outside_fold || out.outside_owned, cut = own && per[static_cast<std::size_t>(a)];
         if ((x[a] > 0 && own) || cut) b.lo[a] = static_cast<int>(x[a]);
         if ((x[a] + m[a] < N[a] && own) || cut) b.hi[a] = static_cast<int>(x[a] + m[a]);
         if (out.outside_layers > 0) {
@@ -752,10 +751,13 @@ void finish_data_part(const Field& out, Form& y, const std::function<const Form*
 {
     const bool keep = keeps_data_part(out, form_of);
     if (!out.outside_faces) {
-        if (keep)
-            detail::FormBoundaryWriter::mark_gathered(y);
-        else
+        if (!keep) {
             y.clear_boundary_values();
+            return;
+        }
+        // Computed next to the rank's own cells (outside_box()); a fold gave the copies their values.
+        if (!out.outside_fold) stag::detail::share_outside(out.dm, y.local_vec());
+        detail::FormBoundaryWriter::mark_gathered(y);
         return;
     }
     if (keep)

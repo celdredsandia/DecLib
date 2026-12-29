@@ -46,9 +46,10 @@ public:
     }
 
     // output[stratum, component](p) = value on the cells outside the domain
-    // (its data part, Region::Kind::Outside).
+    // (its data part, Region::Kind::Outside; a form on the boundary has none).
     void assign_outside(unsigned stratum, int component, Ref value)
     {
+        if (on_boundary(field(output_))) return;
         statements_.push_back(Statement{output_, stratum, component, Region{Region::Kind::Outside}, value});
     }
 
@@ -59,6 +60,7 @@ public:
     // from has some (ir::exterior_write()).
     void assign_exterior(unsigned stratum, int component, Ref value)
     {
+        if (on_boundary(field(output_))) return;
         statements_.push_back(Statement{output_, stratum, component, Region{Region::Kind::Exterior}, value});
     }
 
@@ -70,6 +72,7 @@ public:
     // A statement as it is (its region included; of an output on the boundary, as assign() writes it).
     void add(const Statement& s)
     {
+        if (on_boundary(field(output_)) && s.region.kind != Region::Kind::Owned) return; // it has no data
         statements_.push_back(Statement{output_, s.stratum, s.component, s.region, in_place(s.stratum, s.value)});
     }
 
@@ -77,8 +80,9 @@ public:
     // that define_local() defines (Step::local_values).
     void add(const Statement& s, Ref local_value)
     {
+        const std::size_t before = statements_.size();
         add(s);
-        local_values_[statements_.size() - 1] = local_value >= 0 ? in_place(s.stratum, local_value) : local_value;
+        if (statements_.size() > before) local_values_[before] = local_value >= 0 ? in_place(s.stratum, local_value) : local_value;
     }
 
     [[nodiscard]] const std::vector<Statement>& statements() const noexcept { return statements_; }

@@ -1093,9 +1093,8 @@ The circulation tendency node takes the velocity tendency
 (as :cpp:func:`declib::Form::axpy` does), so the data go on last. The upwind choices (the side of :math:`q_w` and of :math:`q_e`) are
 picked by the sign of the flux, so in :math:`\tilde F` those nodes give
 the derivative of the active branch (``Linearization::Piecewise``); every
-other derivative is exact. The nodes run node by node: the generated
-kernels do not compute them yet (the wall sites would be statements on the
-outside cells).
+other derivative is exact. In compiled graphs they run in generated kernels
+(:doc:`../developer/stencil-representation`).
 
 .. code-block:: cpp
 

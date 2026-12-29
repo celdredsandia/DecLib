@@ -389,9 +389,10 @@ struct Region {
 };
 
 // How a step writes the data part of its value (its statements on
-// Region::Kind::Outside). By default every copy of a cell outside the
-// domain in the ghosted box gets its full value (gather form; the data
-// part of a covector). With `faces`, the values are natural boundary data
+// Region::Kind::Outside). By default each cell outside the domain gets its
+// full value (gather form; the data part of a covector) on the rank whose
+// cells it is next to, and the copies on other ranks and periodic images
+// get that value (stag::detail::share_outside()). With `faces`, the values are natural boundary data
 // on the face sites (one layer beyond one wall); afterwards the ghost
 // copies are exchanged and the corner cells derived from the faces
 // (FormBoundaryWriter::mark()). The data are kept only when `always` or
@@ -404,9 +405,9 @@ struct DataWrite {
     // copies of each cell outside the domain are then summed over the ranks
     // (stag::detail::fold_outside()).
     bool fold = false;
-    // Only the outside cells next to the rank's own cells are computed (not
-    // the ghost copies, whose reads may lie beyond the ghost layers); with
-    // `fold` the copies then get the owner's value.
+    // With `fold`: only the outside cells next to the rank's own cells are
+    // computed, as without it (not the ghost copies, whose reads may lie
+    // beyond the ghost layers), and the copies then get the owner's value.
     bool owned = false;
     // Of the cells beyond a wall only those of the first `layers` layers are
     // computed (0: all of the ghosted box); the others hold no data.

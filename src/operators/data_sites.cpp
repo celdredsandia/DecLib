@@ -128,7 +128,7 @@ void write_sites(const DataSiteSpec& spec, const std::vector<Real>& v, Form& y)
     DECLIB_PETSC(VecGetArray(loc, &a));
     for (std::size_t k = 0; k < spec.sites.size(); ++k) a[spec.sites[k].index] = v[k];
     DECLIB_PETSC(VecRestoreArray(loc, &a));
-    stag::detail::exchange_boundary_ghosts(spec.range->dm(), loc);
+    stag::detail::share_outside(spec.range->dm(), loc);
     FormBoundaryWriter::mark(y);
 }
 
@@ -423,7 +423,7 @@ private:
         DECLIB_PETSC(VecGetArray(loc, &a));
         for (const auto& [i, x] : v) a[i] = x;
         DECLIB_PETSC(VecRestoreArray(loc, &a));
-        stag::detail::exchange_boundary_ghosts(range_->dm(), loc);
+        stag::detail::share_outside(range_->dm(), loc);
         FormBoundaryWriter::mark_gathered(*f);
         return f;
     }

@@ -990,7 +990,7 @@ public:
             DECLIB_PETSC(VecGetArray(loc, &a));
             for (std::size_t k = 0; k < walls_.size(); ++k) a[walls_[k].point] = static_cast<Real>(first + k + 1);
             DECLIB_PETSC(VecRestoreArray(loc, &a));
-            stag::detail::exchange_boundary_ghosts(dm0, loc);
+            stag::detail::share_outside(dm0, loc);
             const PetscScalar* r;
             PetscInt m = 0;
             DECLIB_PETSC(VecGetLocalSize(loc, &m));
