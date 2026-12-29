@@ -96,6 +96,67 @@ bool MemberData::any() const
     });
 }
 
+void MemberData::drop_unread(const std::vector<bool>& compiled)
+{
+    const std::size_t n = p_.steps().size();
+    for (std::size_t i = n; i-- > 0;) {
+        const Step before = p_.steps()[i];
+        const Field was = p_.field(before.output);
+        if (!compiled[i] || !(was.written_outside || was.written_exterior)) continue;
+        const auto& outs = p_.outputs();
+        if (std::find(outs.begin(), outs.end(), before.output) != outs.end()) continue;
+        bool read = false;
+        for (std::size_t r = i + 1; r < n && !read; ++r) {
+            const Step& s = p_.steps()[r];
+            if (std::find(s.inputs.begin(), s.inputs.end(), before.output) == s.inputs.end()) continue;
+            read = !compiled[r] || reads_data_of(p_, s, before.output);
+            for (const auto& q : s.reductions)
+                for (const auto& t : q.terms)
+                    read = read || !ReadSets(p_, t.value, [&](const Access& a) { return a.field == before.output; }).reads().empty();
+        }
+        if (read) continue;
+        Step s = before;
+        s.statements.clear();
+        s.local_values.clear();
+        for (std::size_t k = 0; k < before.statements.size(); ++k) {
+            if (before.statements[k].region.kind != Region::Kind::Owned) continue;
+            s.statements.push_back(before.statements[k]);
+            if (k < before.local_values.size()) s.local_values.push_back(before.local_values[k]);
+        }
+        // What is left reads: temporaries, and by their statements others; the fields.
+        std::set<int> reads;
+        std::vector<Ref> roots;
+        for (const auto& t : s.statements) roots.push_back(t.value);
+        for (const Ref r : s.local_values) roots.push_back(r);
+        for (const auto& q : s.reductions) {
+            if (q.field >= 0) reads.insert(q.field);
+            for (const auto& t : q.terms) roots.push_back(t.value);
+            for (const Ref r : q.stored_terms) roots.push_back(r);
+        }
+        while (!roots.empty()) {
+            const Ref r = roots.back();
+            roots.pop_back();
+            if (r < 0) continue;
+            const ReadSets sets(p_, r, [](const Access&) { return true; });
+            for (const auto& a : sets.reads())
+                if (reads.insert(a.field).second)
+                    for (const auto& t : before.locals)
+                        if (t.field == a.field) roots.push_back(t.value);
+        }
+        std::erase_if(s.locals, [&](const Statement& t) { return !reads.count(t.field); });
+        std::erase_if(s.inputs, [&](int f) { return !reads.count(f); });
+        Field out = was;
+        out.exterior = Exterior::Zero;
+        out.written_outside = out.outside_faces = out.outside_fold = out.outside_owned = out.outside_always = false;
+        out.outside_layers = 0;
+        out.written_exterior = out.exterior_beside = out.exterior_always = false;
+        out.outside_triggers.clear();
+        out.exterior_triggers.clear();
+        joined_.emplace(static_cast<int>(i), std::pair{before, was});
+        p_.replace_step(i, std::move(s), std::move(out));
+    }
+}
+
 std::optional<MemberData::Source> MemberData::source(int f)
 {
     const auto it = step_of_.find(f);
@@ -267,17 +328,16 @@ bool MemberData::join(std::size_t i, const std::set<int>& fields)
     for (int t : out.outside_triggers) reads(t);
     for (int t : out.exterior_triggers) reads(t);
     last_ = static_cast<int>(i);
-    joined_.emplace(last_, std::pair{before, p_.field(s.output)});
+    before_ = {before, p_.field(s.output)};
+    joined_.emplace(last_, before_); // unless drop_unread() rewrote it first
     p_.replace_step(i, std::move(s), std::move(out));
     return true;
 }
 
 void MemberData::undo()
 {
-    const auto it = joined_.find(last_);
-    if (it == joined_.end()) return;
-    p_.replace_step(static_cast<std::size_t>(last_), std::move(it->second.first), std::move(it->second.second));
-    joined_.erase(it);
+    if (last_ < 0) return;
+    p_.replace_step(static_cast<std::size_t>(last_), std::move(before_.first), std::move(before_.second));
     last_ = -1;
 }
 

@@ -42,7 +42,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | Category | Now | Next | Later | New | Fix |
 |---|---|---|---|---|---|
 | [1. Code generation](#1-code-generation) |  | 3 | 5 | 4 | 4 |
-| [2. Performance](#2-performance) |  | 4 | 13 |  | 17 |
+| [2. Performance](#2-performance) |  | 4 | 12 |  | 16 |
 | [3. Hodge stars](#3-hodge-stars) |  | 7 | 16 | 10 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
 | [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 8 | 18 | 12 | 15 |
@@ -204,12 +204,6 @@ boundary stars with several entries per row. The items below are what the audit 
   3 300 nonzeros per row for 1-forms).
 - **Fix: matrix-free transpose of the sparse high-order star.** It uses the
   assembled matrix (`LinearOperator`'s default).
-- **Fix: derivatives of the TRiSK operators at walls.** Applied one at a
-  time they take 1.5 times, and transposed 4.4 times, as long as the stored
-  matrices they replaced (medians in 2D; on 128 x 128 cells the transpose of
-  `TriskQ` in the flux takes 1.8 ms instead of 0.2). `assemble()` is cheap
-  now, so a linear operator could keep its matrix after a few applications at
-  a fixed state.
 - **Fix: transposed WENO derivatives near walls.** In 3D with cut cells
   the kernel takes 73 s to compile the first time, and 450 ms on 32^3
   cells (23 ms on the periodic grid): every point near a wall evaluates the

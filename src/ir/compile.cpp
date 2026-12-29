@@ -1059,11 +1059,15 @@ void CompiledProgram::run_group(int g, const std::vector<const Form*>& val, cons
         if (std::find(G.writes.begin(), G.writes.end(), st.output) != G.writes.end())
             for (const auto& t : st.statements) sts.push_back(&t);
         std::vector<std::pair<int, const Form*>> rin;
-        // Only the first step of a group computes reductions (plan_groups). An argument that nothing reads may be
-        // null (OwnStatements).
+        // The reductions of all steps run before the kernel: they read no value of the group (plan_groups). An
+        // argument that nothing reads may be null (OwnStatements).
         if (!st.reductions.empty())
             for (int f : st.inputs)
-                if (const Form* x = val[static_cast<std::size_t>(fields[static_cast<std::size_t>(f)].node)])
+                if (std::any_of(G.steps.begin(), G.steps.end(), [&](int m) {
+                        return program.steps()[static_cast<std::size_t>(m)].output == f;
+                    }))
+                    continue;
+                else if (const Form* x = val[static_cast<std::size_t>(fields[static_cast<std::size_t>(f)].node)])
                     rin.emplace_back(f, x);
         reduce(s, rin, value_of, false);
         const auto graph_inputs = static_cast<std::ptrdiff_t>(inputs.size());

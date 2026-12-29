@@ -37,12 +37,15 @@ public:
 
     // Whether some step has a data part or exterior values that others may read.
     [[nodiscard]] bool any() const;
+    // Leaves out the statements that write the data part or the exterior values of a value nobody reads them of: neither
+    // a later step nor the program's caller. `compiled`: the steps with kernels; the others read their inputs whole.
+    void drop_unread(const std::vector<bool>& compiled);
     // Rewrites step s so that it reads no data of `fields`, values of steps before it. False where it cannot (the step
     // stays as it was).
     bool join(std::size_t s, const std::set<int>& fields);
     // Takes the last join() back.
     void undo();
-    // The steps that join() rewrote, as they were, with the fields they write.
+    // The steps that drop_unread() and join() rewrote, as they were, with the fields they write.
     [[nodiscard]] std::map<int, std::pair<Step, Field>> take_joined() { return std::move(joined_); }
 
 private:
@@ -60,7 +63,8 @@ private:
     std::map<int, std::unique_ptr<detail::CornerValues>> corners_; // by field
     std::map<Offset, ShiftMemo> shifts_;
     std::map<int, std::pair<Step, Field>> joined_;
-    int last_ = -1;
+    int last_ = -1; // the step that join() rewrote last, and what it was before
+    std::pair<Step, Field> before_;
 };
 
 } // namespace declib::ir

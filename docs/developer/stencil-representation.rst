@@ -363,8 +363,9 @@ scalar::
 
 A generated program gets a reduce kernel per such step
 (``declib_reduce_<step>``, a Kokkos parallel reduction per term), run before
-the step's kernel or its group's, and an ``MPI_Allreduce``; a step with
-reductions starts a group. A program has a generated matrix in an argument
+the step's kernel or its group's, and an ``MPI_Allreduce``. A step whose
+reductions read stored values joins the group of the steps before it; one that reduces a
+value of that group starts a new one, since the value has to exist first. A program has a generated matrix in an argument
 only if no reduction depends on that argument (a value scaled by a
 reduction of it is not a fixed stencil); the other reductions are numbers
 to the matrix, reduced again at every fill (`Generated assembly`_).
@@ -1264,10 +1265,13 @@ derives from the faces are read as that sum over the faces
 (``detail::corner_values()``). Away from the walls no point is outside, so the
 interior box of the kernel (`Interior boxes at walls`_) leaves the second term
 out. GEMINA-DEC's curl form runs one kernel between walls instead of seven.
+Data and exterior values that no later step reads, of values that are no outputs, are
+left out of the kernels (``MemberData::drop_unread()``); ``explain()`` prints the graph's
+program, with them.
 A step still starts a new group when the data it reads are summed over the
 ranks, lie on the first layer alone or are those of
 ``Region::Kind::ExteriorBoundary``, when the step that writes them stores values
-first, and when the step itself stores values or has reductions. An evaluation that keeps the value of
+first, and when the step itself stores values. An evaluation that keeps the value of
 every node (at the state of a linearization, for example) runs the steps one by
 one, as they were before the rewrite (``CompiledProgram::separate``).
 
@@ -1315,7 +1319,8 @@ operation counts of the expressions with the members inlined
 (``ir::expression_cost``): 1 for an addition, multiplication, load or table
 entry, 4 for a division or square root, 8 for a select (a branch keeps the
 row loop from vectorizing), 16 for a transcendental function, 2K for a dot
-of K values. When materializing is cheaper over the members the step
+of K values. Of a select by the class of a point next to a wall only the branch away from
+the walls counts, which most points take. When materializing is cheaper over the members the step
 reads, the step starts a new group. ``Program::set_schedule`` (from
 ``ComposedOptions::schedule``, by graph node) overrides it per member:
 ``Schedule::Materialize`` starts a new group at any reader in the group,
@@ -1566,7 +1571,11 @@ compiled with less optimization: the time of ``-O3`` grows much faster than
 the code, for no measurable gain in code that is one branch after another.
 Such a loop is a function at ``-O1`` (``DECLIB_LONG``; GCC only), and the
 others of its kernel keep ``-O3`` (``long_loops()``), among them the interior
-box where the long loop is the one beside it. Loops beside an interior box
+box where the long loop is the one beside it. The attribute holds for the functions
+inside as well, so a loop over tiles is judged without the functions in it: the fills of
+rolling buffers, the rows, and the interior boxes, which get functions once they are too long
+together. (GEMINA-DEC's velocity-gradient advection between walls, one kernel of 14,000
+values: 13 ms with the attribute on the tiles, 4.5 without.) Loops beside an interior box
 that call shared formulas do not vectorize and are functions at ``-O2``
 (``DECLIB_CALLS``).
 
