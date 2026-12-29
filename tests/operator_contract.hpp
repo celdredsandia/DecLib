@@ -215,7 +215,6 @@ inline const char* reason_without_kernel(const std::string& name)
         {"_inv|_cross|inverse\\(", "a solve"},
         {"star_boundary\\d_", "a boundary star with a matrix of several entries per row"},
         {"d\\d+ Trisk(WallClosure|OpenBoundary)", "the derivative of a list of boundary sites alone (graphs differentiate its statements)"},
-        {"_mf", "the opt-in matrix-free Galerkin mass matrix"},
         {"velocity_gradient", "a matrix with rows of hundreds of weights, on curved grids in 3D with walls"},
     };
     for (const Known& k : known)

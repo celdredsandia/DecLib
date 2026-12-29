@@ -65,8 +65,8 @@ cores, so entries running side by side would share them.
    starts one (``ir::kernel_launches()``), or the operator has statements as
    a node of a graph, whose values (host evaluator) agree with ``apply()``
    with the data parts. ``reason_without_kernel()`` lists the exceptions
-   with a reason each: solves, forms on the boundary, lists of boundary
-   sites and the opt-in matrix-free mass matrix;
+   with a reason each: solves, forms on the boundary and lists of boundary
+   sites;
    ``check_nonlinear_contract`` adds
    the Jacobian and approximate Jacobian, ``apply_jacobian``,
    ``apply_jacobian_transpose``, ``check_adjoint``, the declared
@@ -89,9 +89,9 @@ cores, so entries running side by side would share them.
    the mass-flux ratio). A test that asks for the node-by-node evaluation
    says so (``ContractOptions::kernels``). The contract runs
    over every operator: d, stars, mass, Laplacians, codifferentials, the
-   algebra, covariant d, Krylov inverses, the matrix-free Galerkin star,
+   algebra, covariant d, Krylov inverses,
    the sparse stars from dual forms (``sparse_from`` Dual: Galerkin and MGD,
-   assembled and matrix-free, discrete geometric, metric-averaged and the
+   discrete geometric, metric-averaged and the
    cross-paired MGD star, whose wall columns read natural data),
    trace, projections, boundary stars and d, proxies, both cup products (of
    straight forms on either complex), the straight × twisted products
@@ -297,11 +297,8 @@ cores, so entries running side by side would share them.
    global indices (random banded factors, periodic and bounded, unequal
    cell counts); the scaled tensor-product preconditioner of mapped grids and
    materials against CG with Jacobi, its symmetry, and its iteration counts
-   with and without essential walls (box and annulus); whether the solves need messages; and the matrix-free star (``HodgeOptions::matrix_free``) against
-   the assembled one (forward, transpose, ``assemble()`` and the inverse,
-   orders 2, 4 and 6, both hosts, every degree, rectilinear boxes, a
-   periodic map and the annulus with a material), with its ``TypeError``
-   cases (ghost layers too narrow, other schemes).
+   with and without essential walls (box and annulus);
+   and whether the solves need messages.
 ``test_mgd_boundary.cpp``
    The boundary star of the Galerkin scheme in the MGD basis: the degree-1
    basis against the Whitney boundary star entry by entry (2D and 3D, every

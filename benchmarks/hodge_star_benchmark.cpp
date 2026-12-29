@@ -14,8 +14,6 @@
 //   -stencil averaged  averaged | collocated | split (collocation)
 //   -geom rect      rect (rectilinear) | wavy (smooth non-orthogonal map)
 //   -periodic 0     periodic axes
-//   -mf 0           matrix-free Galerkin mass matrix (HodgeOptions::matrix_free;
-//                   sets the topology's stencil width to order + 1)
 //   -krylov 0       Krylov solves (CG or GMRES with Jacobi) instead of the
 //                   exact tensor-product solves of the Galerkin star
 //   -compiled 0     also the star as a compiled graph (ComposedOperator, its
@@ -87,9 +85,8 @@ int main(int argc, char** argv)
         const bool periodic = get_int("-periodic", 0) != 0;
         const std::string scheme = get_string("-scheme", "galerkin"), variant = get_string("-variant", "mass");
         const bool wavy = get_string("-geom", "rect") == "wavy";
-        const bool mf = get_int("-mf", 0) != 0;
         const bool compiled = get_int("-compiled", 0) != 0;
-        const int sw = get_int("-sw", mf ? order + 1 : compiled ? order / 2 : 1);
+        const int sw = get_int("-sw", compiled ? order / 2 : 1);
         const auto M = n == 1   ? box<1>(N, periodic, wavy, sw)
                        : n == 2 ? box<2>(N, periodic, wavy, sw)
                                 : box<3>(N, periodic, wavy, sw);
@@ -106,7 +103,6 @@ int main(int argc, char** argv)
                                                                                ms)
                                                    : HodgeOptions::mgd(order, variant == "cross" ? GalerkinVariant::CrossPaired
                                                                                                  : GalerkinVariant::Mass);
-        h.matrix_free = mf;
         const bool krylov = get_int("-krylov", 0) != 0;
         if (krylov) h.inverse_solver.pc_type = PCJACOBI; // any option selects the Krylov solve
         const auto V = M->space(k, Orientation::Straight);
@@ -169,9 +165,9 @@ int main(int argc, char** argv)
             int size = 1;
             MPI_Comm_size(PETSC_COMM_WORLD, &size);
             PetscPrintf(PETSC_COMM_WORLD,
-                        "%s dim=%d N=%d k=%d order=%d %s%s%s ranks=%d dofs=%lld: build %.3f s, apply %.4f s, inverse build %.3f s, "
+                        "%s dim=%d N=%d k=%d order=%d %s%s ranks=%d dofs=%lld: build %.3f s, apply %.4f s, inverse build %.3f s, "
                         "inverse apply %.4f s\n",
-                        S->name().c_str(), n, N, k, order, wavy ? "wavy" : "rect", mf ? " mf" : "", krylov ? " krylov" : "", size,
+                        S->name().c_str(), n, N, k, order, wavy ? "wavy" : "rect", krylov ? " krylov" : "", size,
                         static_cast<long long>(V->global_size()), t_build, t_apply, t_build_inv, t_inv);
         }
     }
