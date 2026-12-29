@@ -2481,7 +2481,7 @@ The test suites run with compiled evaluation, the library's default
 through the generated kernels and is checked against the tests' references.
 32 jobs share them, each on its own runner: each builds DecLib++ and runs
 the 1-, 2- and 4-rank entries of the same suites (``tools/ctest-part.py``,
-``ctest -j 4``; the runners have four cores), and the 2- and 4-rank entries
+``ctest -j 4``; the runners GitHub gives private repositories have two cores), and the 2- and 4-rank entries
 of a suite wait for its 1-rank entry (``DEPENDS``) and find the kernels it
 compiled in the build's kernel cache. The tests compile kernels with ``-O0``
 (``DECLIB_TEST_KERNEL_OPTIMIZATION``): their grids are small, and it takes a
@@ -2490,10 +2490,10 @@ longest sources, derivatives of 3D reconstructions with smooth switches, have
 17 MB. The tests would run what has more than 20 MB
 (``DECLIB_TEST_KERNEL_SOURCE``, the PETSc option
 ``-declib_kernels_max_source``) with the host evaluator, which reads the same
-statements. With the kernels of the last run
-restored the tests take about 100 minutes in all; with none, tens of hours. That
-happens in the first run after a change to what every kernel contains
-(``src/ir/emit.cpp``, the compiler). A run on ``main`` finishes also when
+statements. The full sweeps with no kernels restored take about 40
+runner-hours, two thirds of it in the ``Contract`` suite; that happens in the
+first run after a change to what every kernel contains (``src/ir/emit.cpp``,
+the compiler). Restored kernels cut a job to about 40 % of that. A run on ``main`` finishes also when
 ``main`` moves on meanwhile, so that the branches find its kernels.
 A test whose fixture another test requires also runs in that
 test's job. Each job caches its
@@ -2506,7 +2506,7 @@ way): it restores the last run's (its branch's, else ``main``'s), marks them
 unused (``tools/prune-kernel-cache.sh mark``), and after the tests, also after
 a failure or a timeout, drops the ones no test loaded (``prune``: loading a
 kernel moves its access time), strips the new ones, and saves them when the
-run compiled any. The cache key holds the
+run compiled any and ran the reduced sweeps (below). The cache key holds the
 kernel mode, the part, and a digest of the compiler version, and a kernel's file name hashes its source with the
 compiler, flags and libraries, so a restored kernel is the one the tests
 would build. CTest passes the library's default kernel flags without
@@ -2522,6 +2522,35 @@ pytest suite). After CTest, the ``Test summaries`` step runs
 ``build/Testing/Temporary/LastTest.log`` how many tests each entry ran,
 passed, skipped or failed, with the names of skipped tests and pytest's skip
 reasons (``-rs``). Run it locally after ``ctest`` the same way.
+
+Reduced sweeps: the contract checks (``check_linear_contract()`` and the other checkers
+of ``operator_contract.hpp``) and the loops of the longest sweeps in
+``test_frozen_extrusion.cpp`` and ``test_reference_jacobians.cpp``
+(``DECLIB_SWEEP_COMBINATION()``) ask ``test::sweep_sample()``
+(``tests/sweep.hpp``) whether the next combination runs. With
+``DECLIB_TEST_SWEEP=reduced`` (CMake ``-DDECLIB_TEST_SWEEP=reduced``,
+default ``full``) every 7th combination of each test runs, counted from
+its first, which always runs; a whole number ``m`` runs every ``m``-th.
+The count restarts at every test (``tests/main.cpp``) and is the same on
+every rank, and a check called by another check runs whenever its caller
+does. 7 shares no factor with the lengths of the nested loops (2 to 6), so
+every value of every loop variable still comes up, though not every
+combination. A new sweep with a loop of 7 or 14 values should pick another
+stride. Put ``DECLIB_SWEEP_COMBINATION()`` after the ``continue``\ s that
+filter a loop, so that it samples only combinations that run.
+
+The CI runs pushes to a pull request and to ``main`` with the reduced
+sweeps, and the full sweeps every night on ``main``, in the weekly runs,
+when a pull request is marked ready for review, on every run of a pull
+request labelled ``full-tests`` (add the label before merging a change
+that a reduced run may not cover), and when started by hand. Only reduced
+runs save their kernels: a part's kernels then take about a seventh of the
+space of a full run's, so ``main``'s and those of a few pull requests fit
+in the 10 GB that all the caches of a repository share, where one full set
+(about 12 GB) does not; a full run starts with the reduced run's kernels.
+Draft pull requests, and pull requests that change only ``docs/``,
+``plans/`` or Markdown files, run no tests (the ``Docs`` workflow still
+builds the docs).
 
 The ``CI (weekly)`` workflow (``.github/workflows/weekly.yml``) runs the
 suites on ``main`` every Sunday in the two ways the usual run does not. Its
