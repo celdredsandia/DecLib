@@ -205,6 +205,7 @@ public:
         // vector, where the ghost exchange after the new owned values keeps
         // them.
         Vec l = y.local_vec();
+        stag::detail::outside_scale(y.space().dm(), l, 0);
         ops_->forward(x.global_vec(), y.global_vec(), l);
         FormBoundaryWriter::mark_with_corners(y);
     }

@@ -664,11 +664,26 @@ struct CollocationOperators::Impl {
         std::vector<Solve> solves;
     };
     std::vector<Stratum> strata;
-    // Owned points copied to y: interior points to the global vector, wall
-    // points (faces, edges and corners of the box) to the cells outside the
-    // domain in the local vector.
-    std::vector<PetscInt> int_e, int_y, face_e, face_y;
-    std::vector<Scalar> int_s, face_s;
+    // The points off the walls to y with their signs (rows: the layout of
+    // ydm), and the wall points (faces, edges and corners of the box, the
+    // rows) from the cells outside the domain that hold them in the ghosted
+    // local vector of y.
+    Mat owned = nullptr;
+    GalerkinBoundary walls;
+    std::vector<PetscInt> owned_rows, owned_cols; // until `owned` is built
+    std::vector<PetscScalar> owned_vals;
+    void add_wall(PetscInt point, PetscInt cell, Scalar sign)
+    {
+        walls.rows.push_back(point);
+        walls.cols.push_back(cell);
+        walls.vals.push_back(sign);
+    }
+    void add_owned(PetscInt row, PetscInt point, Scalar sign)
+    {
+        owned_rows.push_back(row);
+        owned_cols.push_back(point);
+        owned_vals.push_back(sign);
+    }
     // Metric on the dual side: G~ on the wall points along A (from the wall
     // points, whose values are the natural data), and the forward star.
     bool dual = false;
@@ -681,6 +696,7 @@ struct CollocationOperators::Impl {
         MatDestroy(&T);
         MatDestroy(&HT);
         MatDestroy(&Gw);
+        MatDestroy(&owned);
         VecDestroy(&diag);
         VecDestroy(&signs);
         VecDestroy(&wg);
@@ -1038,13 +1054,6 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
     const stag::detail::GlobalIndex gy(ydm);
     const auto yl = stag::detail::local_layout(ydm);
     const auto ys = stag::detail::slots_of(ydm, n);
-    PetscInt y0 = 0;
-    {
-        Vec v;
-        DECLIB_PETSC(DMGetGlobalVector(ydm, &v));
-        DECLIB_PETSC(VecGetOwnershipRange(v, &y0, nullptr));
-        DECLIB_PETSC(DMRestoreGlobalVector(ydm, &v));
-    }
 
     if (dual) {
         // The wall points along A carry the natural data of the dual form
@@ -1058,11 +1067,7 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
                 if (walls(A, q) == 0) return;
                 int e[3];
                 element(A, q, e);
-                for (int c = 0; c < ncomp; ++c) {
-                    I.face_e.push_back(E(A, q, c) - E.rstart());
-                    I.face_y.push_back(dl.index(e[0], e[1], e[2], dsl.s[si][c]));
-                    I.face_s.push_back(sign);
-                }
+                for (int c = 0; c < ncomp; ++c) I.add_wall(E(A, q, c), dl.index(e[0], e[1], e[2], dsl.s[si][c]), sign);
             });
         }
         // The data part of the mass matrix, L = G~^T (H T~) Gw J: its
@@ -1073,8 +1078,8 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
             DECLIB_PETSC(MatMatMult(I.HT, I.G, MAT_INITIAL_MATRIX, PETSC_DEFAULT, &HTG));
             DECLIB_PETSC(MatTransposeMatMult(I.Gw, HTG, MAT_INITIAL_MATRIX, PETSC_DEFAULT, &Lt));
             MatDestroy(&HTG);
-            for (std::size_t t = 0; t < I.face_e.size(); ++t) {
-                const PetscInt row = E.rstart() + I.face_e[t];
+            for (std::size_t t = 0; t < I.walls.rows.size(); ++t) {
+                const PetscInt row = I.walls.rows[t];
                 PetscInt nc = 0;
                 const PetscInt* cols = nullptr;
                 const PetscScalar* v = nullptr;
@@ -1082,8 +1087,8 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
                 for (PetscInt j = 0; j < nc; ++j) {
                     if (v[j] == PetscScalar(0)) continue;
                     lift_.rows.push_back(cols[j]);
-                    lift_.cols.push_back(I.face_y[t]);
-                    lift_.vals.push_back(v[j] * I.face_s[t]);
+                    lift_.cols.push_back(I.walls.cols[t]);
+                    lift_.vals.push_back(v[j] * I.walls.vals[t]);
                 }
                 DECLIB_PETSC(MatRestoreRow(Lt, row, &nc, &cols, &v));
             }
@@ -1141,11 +1146,7 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
                     if (walls(A, q) != 0) return;
                     int e[3];
                     element(A, q, e);
-                    for (int c = 0; c < ncomp; ++c) {
-                        I.int_e.push_back(E(A, q, c) - E.rstart());
-                        I.int_y.push_back(gy(A, e[0], e[1], e[2], c) - y0);
-                        I.int_s.push_back(sigma);
-                    }
+                    for (int c = 0; c < ncomp; ++c) I.add_owned(gy(A, e[0], e[1], e[2], c), E(A, q, c), sigma);
                 });
             }
         }
@@ -1201,16 +1202,10 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
                 int e[3];
                 element(A, q, e);
                 for (int c = 0; c < ncomp; ++c) {
-                    const PetscInt le = E(A, q, c) - E.rstart();
-                    if (w == 0) {
-                        I.int_e.push_back(le);
-                        I.int_y.push_back(gy(A, e[0], e[1], e[2], c) - y0);
-                        I.int_s.push_back(sign);
-                    } else {
-                        I.face_e.push_back(le);
-                        I.face_y.push_back(yl.index(e[0], e[1], e[2], ys.s[si][c]));
-                        I.face_s.push_back(sign);
-                    }
+                    if (w == 0)
+                        I.add_owned(gy(A, e[0], e[1], e[2], c), E(A, q, c), sign);
+                    else
+                        I.add_wall(E(A, q, c), yl.index(e[0], e[1], e[2], ys.s[si][c]), sign);
                 }
             });
         }
@@ -1295,6 +1290,25 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
     to_kokkos(I.T);
     to_kokkos(I.HT);
     to_kokkos(I.Gw);
+    if (I.forward || I.dual_forward) {
+        PetscInt rows = 0, points = 0;
+        DECLIB_PETSC(MatGetLocalSize(I.T, &points, nullptr));
+        Vec v;
+        DECLIB_PETSC(DMGetGlobalVector(ydm, &v));
+        DECLIB_PETSC(VecGetLocalSize(v, &rows));
+        DECLIB_PETSC(DMRestoreGlobalVector(ydm, &v));
+        DECLIB_PETSC(MatCreate(comm, &I.owned));
+        DECLIB_PETSC(MatSetSizes(I.owned, rows, points, PETSC_DETERMINE, PETSC_DETERMINE));
+        DECLIB_PETSC(MatSetType(I.owned, MATAIJKOKKOS));
+        DECLIB_PETSC(MatSetPreallocationCOO(I.owned, static_cast<PetscCount>(I.owned_vals.size()), I.owned_rows.data(),
+                                            I.owned_cols.data()));
+        DECLIB_PETSC(MatSetValuesCOO(I.owned, I.owned_vals.data(), INSERT_VALUES));
+        int any = I.walls.vals.empty() ? 0 : 1;
+        DECLIB_PETSC(MPI_Allreduce(MPI_IN_PLACE, &any, 1, MPI_INT, MPI_MAX, comm));
+        I.walls.any = any != 0;
+    }
+    I.owned_rows = I.owned_cols = {};
+    I.owned_vals = {};
     for (auto& st : I.strata)
         for (auto& sol : st.solves) to_kokkos(sol.S);
     // Vectors of the points (left) and of the cochains (right) to match.
@@ -1398,19 +1412,8 @@ void CollocationOperators::forward(Vec x, Vec y, Vec ylocal) const
         }
         DECLIB_PETSC(VecRestoreSubVector(e, s.is, &v));
     }
-    const PetscScalar* ea;
-    PetscScalar* ya;
-    DECLIB_PETSC(VecGetArrayRead(e, &ea));
-    DECLIB_PETSC(VecGetArray(y, &ya));
-    for (std::size_t t = 0; t < I.int_e.size(); ++t) ya[I.int_y[t]] = I.int_s[t] * ea[I.int_e[t]];
-    DECLIB_PETSC(VecRestoreArray(y, &ya));
-    if (ylocal) {
-        PetscScalar* la;
-        DECLIB_PETSC(VecGetArray(ylocal, &la));
-        for (std::size_t t = 0; t < I.face_e.size(); ++t) la[I.face_y[t]] = I.face_s[t] * ea[I.face_e[t]];
-        DECLIB_PETSC(VecRestoreArray(ylocal, &la));
-    }
-    DECLIB_PETSC(VecRestoreArrayRead(e, &ea));
+    DECLIB_PETSC(MatMult(I.owned, e, y));
+    if (ylocal) apply_galerkin_boundary_transpose(I.walls, e, ylocal);
     VecDestroy(&e);
 }
 
@@ -1420,22 +1423,8 @@ void CollocationOperators::forward_transpose(Vec y, Vec ylocal, Vec x) const
     if (!I.forward) throw Error("CollocationOperators: the forward star was not built");
     Vec e;
     DECLIB_PETSC(MatCreateVecs(I.G, nullptr, &e));
-    DECLIB_PETSC(VecSet(e, 0));
-    {
-        PetscScalar* ea;
-        const PetscScalar* ya;
-        DECLIB_PETSC(VecGetArray(e, &ea));
-        DECLIB_PETSC(VecGetArrayRead(y, &ya));
-        for (std::size_t t = 0; t < I.int_e.size(); ++t) ea[I.int_e[t]] = I.int_s[t] * ya[I.int_y[t]];
-        DECLIB_PETSC(VecRestoreArrayRead(y, &ya));
-        if (ylocal) {
-            const PetscScalar* la;
-            DECLIB_PETSC(VecGetArrayRead(ylocal, &la));
-            for (std::size_t t = 0; t < I.face_e.size(); ++t) ea[I.face_e[t]] += I.face_s[t] * la[I.face_y[t]];
-            DECLIB_PETSC(VecRestoreArrayRead(ylocal, &la));
-        }
-        DECLIB_PETSC(VecRestoreArray(e, &ea));
-    }
+    DECLIB_PETSC(MatMultTranspose(I.owned, y, e));
+    if (ylocal) apply_galerkin_boundary(I.walls, ylocal, e);
     for (const auto& s : I.strata) {
         Vec v;
         DECLIB_PETSC(VecGetSubVector(e, s.is, &v));
@@ -1467,13 +1456,7 @@ void CollocationOperators::dual_forward(Vec y, Vec ylocal, Vec x) const
     if (ylocal) {
         // The natural data at the wall points, then S~ along the other axes.
         DECLIB_PETSC(VecSet(e, 0));
-        PetscScalar* ea;
-        const PetscScalar* la;
-        DECLIB_PETSC(VecGetArray(e, &ea));
-        DECLIB_PETSC(VecGetArrayRead(ylocal, &la));
-        for (std::size_t t = 0; t < I.face_e.size(); ++t) ea[I.face_e[t]] = I.face_s[t] * la[I.face_y[t]];
-        DECLIB_PETSC(VecRestoreArrayRead(ylocal, &la));
-        DECLIB_PETSC(VecRestoreArray(e, &ea));
+        apply_galerkin_boundary(I.walls, ylocal, e);
         DECLIB_PETSC(MatMultAdd(I.Gw, e, g, g));
     }
     DECLIB_PETSC(MatMult(I.T, g, e));
@@ -1487,13 +1470,7 @@ void CollocationOperators::dual_forward(Vec y, Vec ylocal, Vec x) const
         }
         DECLIB_PETSC(VecRestoreSubVector(e, s.is, &v));
     }
-    const PetscScalar* ea;
-    PetscScalar* xa;
-    DECLIB_PETSC(VecGetArrayRead(e, &ea));
-    DECLIB_PETSC(VecGetArray(x, &xa));
-    for (std::size_t t = 0; t < I.int_e.size(); ++t) xa[I.int_y[t]] = I.int_s[t] * ea[I.int_e[t]];
-    DECLIB_PETSC(VecRestoreArray(x, &xa));
-    DECLIB_PETSC(VecRestoreArrayRead(e, &ea));
+    DECLIB_PETSC(MatMult(I.owned, e, x));
     VecDestroy(&e);
 }
 
@@ -1504,16 +1481,7 @@ void CollocationOperators::dual_forward_transpose(Vec x, Vec y, Vec ylocal) cons
     Vec e, g;
     DECLIB_PETSC(MatCreateVecs(I.G, nullptr, &e));
     DECLIB_PETSC(VecDuplicate(e, &g));
-    DECLIB_PETSC(VecSet(e, 0));
-    {
-        PetscScalar* ea;
-        const PetscScalar* xa;
-        DECLIB_PETSC(VecGetArray(e, &ea));
-        DECLIB_PETSC(VecGetArrayRead(x, &xa));
-        for (std::size_t t = 0; t < I.int_e.size(); ++t) ea[I.int_e[t]] = I.int_s[t] * xa[I.int_y[t]];
-        DECLIB_PETSC(VecRestoreArrayRead(x, &xa));
-        DECLIB_PETSC(VecRestoreArray(e, &ea));
-    }
+    DECLIB_PETSC(MatMultTranspose(I.owned, x, e));
     for (const auto& s : I.strata) {
         Vec v;
         DECLIB_PETSC(VecGetSubVector(e, s.is, &v));
@@ -1528,13 +1496,7 @@ void CollocationOperators::dual_forward_transpose(Vec x, Vec y, Vec ylocal) cons
     DECLIB_PETSC(MatMultTranspose(I.G, g, y));
     if (ylocal) {
         DECLIB_PETSC(MatMultTranspose(I.Gw, g, e));
-        const PetscScalar* ea;
-        PetscScalar* la;
-        DECLIB_PETSC(VecGetArrayRead(e, &ea));
-        DECLIB_PETSC(VecGetArray(ylocal, &la));
-        for (std::size_t t = 0; t < I.face_e.size(); ++t) la[I.face_y[t]] += I.face_s[t] * ea[I.face_e[t]];
-        DECLIB_PETSC(VecRestoreArray(ylocal, &la));
-        DECLIB_PETSC(VecRestoreArrayRead(e, &ea));
+        apply_galerkin_boundary_transpose(I.walls, e, ylocal);
     }
     VecDestroy(&e);
     VecDestroy(&g);

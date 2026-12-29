@@ -17,7 +17,6 @@
 
 # --- Operator kernels -----------------------------------------------------------------------------
 src/stag/interior.cpp 42 kernel block, directional and sector stencils at walls and cut cells: a statement per class of a face times every cell of its block is too large to generate
-src/stag/collocation.cpp 14 kernel collocation star as a product of assembled matrices with its boundary data, chosen where the generated chain is slower
 
 # --- Functions of the user ------------------------------------------------------------------------
 include/declib/operators/pointwise.hpp 5 function value-wise functors given as C++ lambdas

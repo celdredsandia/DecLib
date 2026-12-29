@@ -161,8 +161,8 @@ public:
     void mass_diagonal(Vec d, bool row_signs) const;
 
     // y = s star x (Parts::Forward): x and y global vectors; the values on
-    // the extended dual boundary cells go to the ghosted local vector
-    // `ylocal` of y (no ghost exchange) unless it is null.
+    // the extended dual boundary cells are added to the ghosted local vector
+    // `ylocal` of y (no ghost exchange; zero there before) unless it is null.
     void forward(Vec x, Vec y, Vec ylocal) const;
     // x = (s star)^T y: the owned values of y (global) and, unless `ylocal`
     // is null, the data of y on the extended dual boundary cells that this
