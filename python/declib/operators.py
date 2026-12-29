@@ -2372,8 +2372,8 @@ class InteriorProduct(BilinearOperator):
         \\alpha_{\\mathrm{ref}}`. Every :math:`\\alpha_{\\mathrm{ref}} + c\\mu` (:math:`\\mu` of constant
         density) then gets the centered face values from either upwind side. The map is affine in
         :math:`\\alpha`: ``fix_left`` raises, :meth:`linearization` is its linear part and
-        :meth:`linearization_lift` the rest. Extrusion schemes; with a face bound (:math:`n`-forms) the limiter bounds the total face value and blends toward the balanced
-        low-order value :math:`r_f + w_u`, clamped into :math:`[0, \\kappa a_u]` (the hydrostatic
+        :meth:`linearization_lift` the rest. Extrusion schemes; with a face bound (:math:`n`-forms) the
+        limiter bounds the total face value and blends toward the balanced low-order value :math:`r_f + w_u`, clamped into :math:`[0, \\kappa a_u]` (the hydrostatic
         reconstruction with :math:`\\alpha_{\\mathrm{ref}} = -b`), see
         :cpp:struct:`declib::ReferenceState`. With a ``carrier`` it must be a ratio reference
         (``reference_carrier`` set). Held by reference.
@@ -2393,7 +2393,8 @@ class InteriorProduct(BilinearOperator):
         Supplied face values (:cpp:enumerator:`declib::ReferenceFace::Supplied`), :math:`n`-forms
         only: a form in the range space whose value on each face is the reference face density
         :math:`r_f` (offset reference) or face ratio :math:`\\sigma_{\\mathrm{ref},f}` (ratio reference)
-        itself, for example the secant ratio a discrete equilibrium asks for. Held by reference.
+        itself, for example the secant ratio a discrete equilibrium asks for. In cells cut by walls they
+        are the values of the faces inside the domain. Held by reference.
     reference_face_order : int
         Order of the centered reference face values (without ``reference_face_values``): 2, 4 or 6, see
         :cpp:member:`declib::ReferenceState::face_order`. The topology needs a ``stencil_width`` of at

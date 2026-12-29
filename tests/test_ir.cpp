@@ -2492,10 +2492,7 @@ TEST(IR, ReferencesAndCarriersAtWallsMatchTheNodeByNodeEvaluation)
             };
             std::vector<Case> cases;
             auto add = [&](const std::string& name, auto&& make) {
-                try {
-                    cases.push_back({name, make()});
-                } catch (const Error&) { // not on this grid (supplied faces, or a bounded carrier with a reference, on cut cells)
-                }
+                cases.push_back({name, make()});
             };
             for (const auto& mc : mixing_extrusions()) {
                 if (n == 2 && mc.name != "weno5 positive relaxed u4" && mc.name != "mc positive kappa local u4") continue;

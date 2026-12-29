@@ -489,6 +489,18 @@ def test_deviations_from_a_reference_in_cells_cut_by_open_walls():
     inside = dl.InteriorProduct(W, V, positive, reference=ref)(X, alpha)
     assert minus(inside, dl.InteriorProduct(W, V, weno, reference=ref)(X, alpha)).norm("max") < 1e-12 * inside.norm("max")
 
+    # The centered face values, supplied: of the density, and as ratios to a mass whose face values stay positive.
+    unit = W.zeros()
+    unit.vec.set(1.0)
+    centered = dl.InteriorProduct(W, V, dl.ExtrusionScheme(dl.Reconstruction.CENTERED))
+    faces = centered(unit, ref)
+    faces.vec.pointwiseDivide(faces.vec, centered(unit, mass).vec)
+    supplied = dl.LieDerivative(X, V, weno, reference=ref, reference_face_values=faces)
+    assert minus(supplied(alpha), plain(alpha)).norm("max") < 1e-11 * plain(alpha).norm("max")
+    both = dl.LieDerivative(X, V, positive, carrier=mass, lower=0.0, reference=ref, reference_carrier=mass,
+                            reference_face_values=faces)
+    assert minus(both(alpha), bounded(alpha)).norm("max") < 1e-11 * bounded(alpha).norm("max")
+
 
 def test_interior_products_limit_ratios_in_cells_cut_by_walls():
     # The interior product with the volume as the carrier is the flux inside of the Lie derivative, whose rate adds what

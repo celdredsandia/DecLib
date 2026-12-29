@@ -636,7 +636,7 @@ public:
      *         boundary data, with a scheme that is not an ExtrusionScheme or has
      *         a face bound on degrees other than \f$n\f$, with LieFiber::Adjoint, a mixing ratio without a ratio
      *         reference (or a ratio reference without a mixing ratio), or supplied face
-     *         values on degrees other than \f$n\f$ or on forms with cut cells; for a flux limiter
+     *         values on degrees other than \f$n\f$; for a flux limiter
      *         without a time step, of another space, or with one of the options it excludes; and as
      *         InteriorProduct::create() with a MixingRatio and a ReferenceState.
      */

@@ -3251,8 +3251,8 @@ balance and the motion matters.
 
 Face bounds and ratio bounds with a reference are described under
 `Limiters with a reference`_ below. Not implemented yet (``TypeError``): the Lie derivative with a
-reference and the adjoint fiber term, limiters with a reference on
-forms other than :math:`n`-forms, and supplied faces on forms with cut cells. The
+reference and the adjoint fiber term, and limiters with a reference on
+forms other than :math:`n`-forms. The
 reference is held by reference, without natural boundary data.
 
 Measured on shallow water in the velocity form
@@ -5959,13 +5959,33 @@ of the reference, through open walls too. Give the reference exterior values whe
 densities the limits go with it:
 
 - finite bounds of a ratio reference, ``MixingRatio::lower`` or ``upper``, clip the ratio of the whole flux to that of the
-  carrier into the interval of the ratios. The carrier takes no ``FaceBound`` here;
+  carrier into the interval of the ratios. ``FaceBound::Positive`` then bounds the face values of the carrier: where it reduces
+  one, the deviation is blended toward its upwind value by the same factor, as on whole cells;
 - ``FaceBound::Positive`` keeps the flux between zero and :math:`\kappa` times the density that leaves, whatever the
   reference is: a step that takes at most :math:`1 / \kappa` of a cell, through its walls included, leaves no negative density;
 - ``LieOptions::flux_limiter`` keeps the *deviation* in its range. The reference passes the walls with its own fluxes,
   :math:`\bar W_b`, and the low-order flux through a wall is :math:`\bar W_b` plus the upwind flux of the deviation there. What
   bounds a cell that inflow enters is the difference of the exterior values. The reference state itself moves as without the limiter,
   to the last digit.
+
+Supplied face values (``ReferenceFace::Supplied``) go with all of these. They are numbers on the faces inside the domain: a
+wall that cuts cells has no face of its own, so what the reference sends out there is extrapolated from the fluxes inside, and
+what enters is its exterior value. At the reference state every face passes its value times the volume that crosses it, or times
+the flux of the carrier:
+
+.. code-block:: cpp
+
+   ExtrusionOptions o;                       // WENO, and a carrier that stays positive
+   o.bound = FaceBound::Positive;
+   LieOptions options;
+   options.reference = ReferenceState{&S_ref, ReferenceFace::Supplied, &h_ref, &secant};
+   options.mixing_ratio = MixingRatio{&h, 0.0};
+   const auto L = LieDerivative::create(X, V, ExtrusionScheme::create(o), options);
+
+.. code-block:: python
+
+   L = dl.LieDerivative(X, V, scheme, carrier=h, lower=0.0, reference=S_ref, reference_carrier=h_ref,
+                        reference_face_values=secant)
 
 In a graph ``WallFlux::reference()`` gives :math:`\bar W_b`, through the walls that are open to the density:
 
@@ -5991,8 +6011,7 @@ interpolates the velocity between the faces, and the step that keeps a density n
 Where walls meet on those layouts the limited closure takes the velocity of the cut faces themselves, so there it differs
 from the closure without a limiter.
 
-*Limits.* Not in these cells (``TypeError``): supplied reference faces, a ``FaceBound`` of the carrier of a ratio reference, and
-``MixingRatio::volume()`` with a reference (as elsewhere). ``WallFlux`` needs a
+*Limits.* ``MixingRatio::volume()`` with a reference throws ``TypeError``, as elsewhere. ``WallFlux`` needs a
 stencil width of 3, and three cells along each bounded axis; ``FaceBound::Monotone`` on a density with a carrier
 is ``Positive`` here. Tests: ``WallFlux.*``, ``RatioLimitedFlux.*``, ``CutCellBounds.*``, ``CutCellReferences.*``.
 
