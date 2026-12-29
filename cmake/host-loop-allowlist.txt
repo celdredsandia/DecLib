@@ -54,7 +54,7 @@ src/operators/collocation_chain.cpp 2 setup coefficients of the generated chain
 src/operators/derived.cpp 1 setup reads the constant signs of a pairing
 src/operators/trisk.cpp 3 setup scaling of the matrix of the Hollingsworth average
 src/operators/trisk_closure.cpp 1 setup matrix of the mass flux ratio
-src/operators/data_sites.cpp 1 setup coefficients of the TRiSK closures as natural data
+src/operators/data_sites.cpp 2 setup coefficients of the TRiSK closures as natural data and in the transposes
 
 # --- Storage, boundary data, input and output, solvers --------------------------------------------
 src/forms/form.cpp 2 storage values of a form
