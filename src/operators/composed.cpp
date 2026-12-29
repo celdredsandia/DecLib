@@ -3847,12 +3847,14 @@ private:
                 // In every read of the covector, which the statements then compute from without temporaries.
                 if (!written_out) return b.refuse(name() + ": the transpose of corner data in a derivative this large");
                 gl = {};
-                const auto shares = detail::corner_covector(p, node_->space, v);
+                bool fits = true;
+                const auto shares = detail::corner_covector(p, node_->space, v, fits);
                 ir::RefMemo done;
                 for (auto& t : st)
                     t.value = ir::substituted(
                         p, t.value,
                         [&](const ir::Access& a) { return a.field == v ? shares(a) : ir::Ref(-1); }, &done);
+                if (!fits) return b.refuse(name() + ": the corner data reach beyond the ghost layers");
             }
             // Which reductions depend on input s, themselves or through an earlier one that their terms read.
             std::vector<char> active(red.size(), 0);
