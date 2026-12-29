@@ -104,6 +104,12 @@ Progress (section D):
     1.39 for 1.2, since it now stores its partials for the next application.
   - The generator shares only equal denominators and numbers. The compiler
     flags of that column also reorder sums, which is not done.
+- Step 5, cached kernels found without their source:
+  - With its kernels in the cache, `Contract.InteriorProducts1D` with compiled
+    kernels takes 32 in place of 122 s. Writing the source to hash it was three
+    quarters of such a test. `Contract.WedgeProducts`, whose sources are
+    small, gains nothing (2.64 for 2.74 s).
+  - Users gain the same at start-up, once per operator and dimension.
 
 ## A. What was measured
 
@@ -265,6 +271,10 @@ and its documentation (`docs/developer/stencil-representation.rst`).
    between walls costs at most 1.5 times the periodic one.
 4. **Shared divisions** (B.6). Done when the times are at the third column
    of A.2 without the flags that reorder arithmetic.
+5. **Cached kernels without their source.** An index of the kernel cache by a
+   hash of the lowered program, so that a source is written on a miss only
+   (asked for by Chris on 2026-12-29, for the test suite). Done when a warm run
+   writes no source and finds the kernels that writing it would find.
 
 ## E. Decisions
 
@@ -282,3 +292,6 @@ and its documentation (`docs/developer/stencil-representation.rst`).
    an option: the results change by round-off once, and the same way with every
    compiler (step 4). Rejected: `-freciprocal-math`, which gives each compiler its own
    arithmetic.
+6. The index is on by default and holds a digest of the generator's own sources, so
+   a changed generator never finds the kernels of an older one (step 5).
+   `-declib_kernels_index verify` writes the sources all the same and compares.
