@@ -6,11 +6,13 @@
 // local indices, optionally picked between two branches by the sign of a
 // linear combination of input values (the upwind side of a closure).
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "declib/operators/composed.hpp"
+#include "ir/program.hpp"
 
 namespace declib::detail {
 
@@ -55,6 +57,9 @@ struct DataSiteSpec {
     // The inputs whose natural data the sites read.
     std::vector<bool> reads_data;
     std::vector<DataSite> sites;
+    // The sites are cells of the domain too, and may be copies of cells that other ranks own: the coefficients of the
+    // copies are summed.
+    bool gathered = false;
 };
 
 // The node of `spec` (exact derivatives in every input the conditions do
@@ -65,5 +70,10 @@ struct DataSiteSpec {
 
 // The values of the sites of `spec` at `x` (one per site, in order).
 [[nodiscard]] std::vector<Real> data_site_values(const DataSiteSpec& spec, const std::vector<const Form*>& x);
+
+// The covector in field v (of the space V, whose natural data have derived corners) as written_data_covector() gives
+// it, by read of v: the value there and what the cells where walls meet pass back to it, read next to it. -1 for the
+// strata that receive nothing. Collective.
+[[nodiscard]] std::function<ir::Ref(const ir::Access&)> corner_covector(ir::Program& p, const SpacePtr& V, int v);
 
 } // namespace declib::detail

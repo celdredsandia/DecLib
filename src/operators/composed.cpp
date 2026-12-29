@@ -32,6 +32,7 @@
 #include "ir/lower.hpp"
 #include "operators/exterior_channel.hpp"
 #include "operators/composed_impl.hpp"
+#include "operators/data_sites.hpp"
 #include "operators/frozen_extrusion.hpp"
 #include "operators/statement_node.hpp"
 
@@ -3511,13 +3512,12 @@ private:
             for (const auto& t : fb.statements())
                 if (!ir::ReadSets(p, t.value, of_the_node).reads().empty())
                     return b.refuse(node_->name + " has values only through stored temporaries");
-        // Natural data written on the faces have corners derived from them, whose transpose is not lowered
-        // (written_data_covector() applies it to the covector).
+        // Natural data written on the faces have corners derived from them: the covector takes in what those pass back.
         bool outside = false;
         for (const auto& t : fb.statements())
             if (t.region.kind == ir::Region::Kind::Outside) outside = true;
-        if (outside && transpose_ && fb.data_write().faces && !data_covector_ && detail::has_derived_corners(*node_->space))
-            return b.refuse(name() + ": the transpose of corner data derived from the faces");
+        const bool corners = outside && transpose_ && fb.data_write().faces && !data_covector_ &&
+                             detail::has_derived_corners(*node_->space);
         const ir::DataWrite& dw = fb.data_write();
         if (transpose_ && !ir::adjoint_fits(p, fb.statements(), xs, !dw.fold && !dw.owned && dw.layers == 0))
             return b.refuse(name() + ": the gather form reads beyond the ghost layers");
@@ -3842,6 +3842,17 @@ private:
                     w.fold = true;
                     b.set_data_write(std::move(w));
                 }
+            }
+            if (corners) {
+                // In every read of the covector, which the statements then compute from without temporaries.
+                if (!written_out) return b.refuse(name() + ": the transpose of corner data in a derivative this large");
+                gl = {};
+                const auto shares = detail::corner_covector(p, node_->space, v);
+                ir::RefMemo done;
+                for (auto& t : st)
+                    t.value = ir::substituted(
+                        p, t.value,
+                        [&](const ir::Access& a) { return a.field == v ? shares(a) : ir::Ref(-1); }, &done);
             }
             // Which reductions depend on input s, themselves or through an earlier one that their terms read.
             std::vector<char> active(red.size(), 0);

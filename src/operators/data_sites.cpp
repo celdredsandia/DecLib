@@ -290,7 +290,8 @@ struct SiteStatements {
     std::vector<std::shared_ptr<const Form>> coefficients;      // their data parts
     int off_sites = -1; // the field that is 1 on the cells outside the domain without a site; -1: there are no sites
 
-    explicit SiteStatements(const DataSiteSpec& spec) : range_(spec.range), dim_(spec.range->manifold().dimension())
+    explicit SiteStatements(const DataSiteSpec& spec)
+        : range_(spec.range), dim_(spec.range->manifold().dimension()), gathered_(spec.gathered)
     {
         const Layout out(range_->dm(), dim_);
         std::vector<Layout> in;
@@ -419,11 +420,29 @@ private:
             DECLIB_PETSC(VecSet(all, 0));
             DECLIB_PETSC(DMRestoreLocalVector(range_->dm(), &all));
         }
+        DM dm = range_->dm();
+        if (gathered_) {
+            Vec t;
+            DECLIB_PETSC(DMGetLocalVector(dm, &t));
+            DECLIB_PETSC(VecSet(t, 0));
+            PetscScalar* a;
+            DECLIB_PETSC(VecGetArray(t, &a));
+            for (const auto& [i, x] : v) a[i] += x;
+            DECLIB_PETSC(VecRestoreArray(t, &a));
+            DECLIB_PETSC(DMLocalToGlobal(dm, t, ADD_VALUES, f->global_vec()));
+            stag::detail::fold_outside(dm, t);
+            loc = f->local_vec(); // with the owned values
+            stag::detail::outside_axpy(dm, loc, 1, t);
+            DECLIB_PETSC(VecSet(t, 0));
+            DECLIB_PETSC(DMRestoreLocalVector(dm, &t));
+            FormBoundaryWriter::mark_gathered(*f);
+            return f;
+        }
         PetscScalar* a;
         DECLIB_PETSC(VecGetArray(loc, &a));
         for (const auto& [i, x] : v) a[i] = x;
         DECLIB_PETSC(VecRestoreArray(loc, &a));
-        stag::detail::share_outside(range_->dm(), loc);
+        stag::detail::share_outside(dm, loc);
         FormBoundaryWriter::mark_gathered(*f);
         return f;
     }
@@ -462,6 +481,7 @@ private:
 
     SpacePtr range_;
     int dim_;
+    bool gathered_;
 };
 
 class DataSiteNode final : public NaryOperator {
@@ -658,6 +678,44 @@ NaryPtr data_site_node(std::shared_ptr<const DataSiteSpec> spec)
     if (!spec || !spec->range || spec->reads_data.size() != spec->inputs.size())
         throw Error("data_site_node: incomplete specification (internal error)");
     return std::make_shared<const DataSiteNode>(std::move(spec));
+}
+
+std::function<ir::Ref(const ir::Access&)> corner_covector(ir::Program& p, const SpacePtr& V, int v)
+{
+    DataSiteSpec spec;
+    spec.name = "the corners";
+    spec.inputs = {V};
+    spec.range = V;
+    spec.reads_data = {true};
+    spec.gathered = true;
+    const int k = V->type().degree;
+    std::map<PetscInt, DataSite> sites;
+    for (const auto& e : stag::detail::corner_ghosts_transpose(
+             V->dm(), k, V->manifold().geometry().measure(CellSet{Complex::Dual, k + 1}).local_vec())) {
+        DataSite& site = sites[e.row];
+        site.index = static_cast<int>(e.row);
+        if (site.parts.empty()) site.parts.emplace_back();
+        site.parts[0].terms.push_back({e.coef, {0, static_cast<int>(e.column)}, {}});
+    }
+    for (auto& kv : sites) spec.sites.push_back(std::move(kv.second));
+    const SiteStatements t(spec);
+    std::vector<int> fields;
+    for (std::size_t i = 0; i + 1 < t.coefficients.size(); ++i) // without that of the cells that are no sites
+        fields.push_back(p.add_held_form(t.coefficients[i], "corner shares"));
+    return [&p, v, fields, sums = t.sums](const ir::Access& a) -> ir::Ref {
+        const auto it = sums.find({a.stratum, a.component});
+        if (a.exterior || it == sums.end()) return -1;
+        ir::Ref sum = p.read(v, a.stratum, a.component, a.offset);
+        for (const auto& [m, c] : it->second.at(0).terms) {
+            const SiteStatements::Read& r = m.at(0);
+            ir::Offset at = a.offset;
+            for (std::size_t x = 0; x < 3; ++x) at[x] += r.offset[x];
+            const ir::Ref w = p.multiply(p.read(fields.at(static_cast<std::size_t>(c)), a.stratum, a.component, a.offset),
+                                         p.read(v, r.stratum, r.component, at));
+            sum = p.add(sum, p.guard(w, v, r.stratum, at, ir::guard_outside));
+        }
+        return sum;
+    };
 }
 
 } // namespace declib::detail

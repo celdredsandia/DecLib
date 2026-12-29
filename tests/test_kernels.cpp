@@ -1201,8 +1201,8 @@ TEST(Kernels, CupProductsRunGeneratedKernels)
     // the natural data the products write at walls equal to the node-by-node
     // ones. Then the operator B of the benchmark,
     // star0^-1 d star1 ((u u + 1) cup d u): its derivative operators and
-    // Jacobian products are compiled (where its cups touch no data) and its
-    // Jacobian is assembled by a generated kernel.
+    // Jacobian products are compiled and its Jacobian is assembled by a
+    // generated kernel (where its cups touch no data).
     for (int n = 1; n <= 3; ++n)
         for (const bool periodic : {true, false})
             for (const auto& m : mappings) {
@@ -1275,9 +1275,7 @@ TEST(Kernels, CupProductsRunGeneratedKernels)
                     const auto& [Cd, Rd] = pairs[i];
                     const int k = kernel_count(*Cd);
                     const auto st = static_cast<int>(ir::lower(*Cd, false).steps().size());
-                    // On the primal complex the cup touches no data; on the dual one at walls its derivatives
-                    // stay opaque.
-                    if (periodic || V0->cells().complex == Complex::Primal) EXPECT_EQ(k, st) << what << "\n" << Cd->explain();
+                    EXPECT_EQ(k, st) << what << "\n" << Cd->explain();
                     expect_same(Cd, Rd, dargs[i], k, what + (i ? ", B adjoint" : ", B tangent"));
                 }
                 if (periodic || V0->cells().complex == Complex::Primal) {
@@ -1290,6 +1288,42 @@ TEST(Kernels, CupProductsRunGeneratedKernels)
                     MatDestroy(&Bm);
                 }
             }
+}
+
+TEST(Kernels, TransposesOfWrittenDataRunGeneratedKernels)
+{
+    // The transposes of operators that write natural boundary data at walls (the adjoint and Whitney cups, bilinear and
+    // with one argument held, and TriskQ): they read the data part of the covector on the cells beyond the walls.
+    for (int n = 2; n <= 3; ++n)
+        for (const auto& m : mappings) {
+            const PetscInt N = n == 2 ? 6 : 4;
+            const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {false, false, false}, m, 2);
+            const std::string what = std::to_string(n) + "D, " + test::mapping_name(m);
+            const auto s = [&](int k) { return M->space(k, Orientation::Straight); };
+            const auto t = [&](int k) { return M->space(k, Orientation::Twisted); };
+            std::vector<BilinearPtr> ops{Wedge::create(s(0), t(1), AdjointCup::create()),
+                                         Wedge::create(s(1), t(0), AdjointCup::create()),
+                                         Wedge::create(t(0), t(1), WhitneyCup::create()),
+                                         Wedge::create(s(0), s(1), CupProduct::create())};
+            if (n == 2) {
+                TriskQOptions o;
+                o.edge = QEdgeReconstruction::Centered;
+                ops.push_back(TriskQ::create(t(1), o));
+            }
+            for (const BilinearPtr& B : ops) {
+                const Form a = argument_form(B->left(), 0.3), b = argument_form(B->right(), 0.5);
+                Form w = argument_form(B->range(), 0.7);
+                if (!B->writes_data()) w.clear_data();
+                const Expr xa = Expr::argument(B->left(), "a"), xb = Expr::argument(B->right(), "b"),
+                           xw = Expr::argument(B->range(), "w");
+                const std::vector<Expr> outs{(*transpose_left(B))(xb, xw), (*transpose_right(B))(xa, xw),
+                                             (*transpose(B->fix_left(a)))(xw), (*transpose(B->fix_right(b)))(xw)};
+                const auto C = compiled(outs, {xa, xb, xw}, "transposes");
+                const auto R = per_node(outs, {xa, xb, xw}, "transposes");
+                const auto steps = static_cast<int>(ir::lower(*C, false).steps().size());
+                expect_same(C, R, {&a, &b, &w}, steps, what + ", " + B->name());
+            }
+        }
 }
 
 TEST(Kernels, HighOrderStarsRunGeneratedKernels)

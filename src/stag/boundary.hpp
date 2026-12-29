@@ -51,6 +51,14 @@ void fill_corner_ghosts(DM dm, Vec local, int k, Vec measure);
 // cells. Fold the result with fold_outside() and DMLocalToGlobal(ADD_VALUES).
 void fill_corner_ghosts_transpose(DM dm, Vec local, int k, Vec measure);
 
+// The same as entries: local[row] += coef * (the covector before) [column], the columns the corner cells this rank owns
+// (their own entries take them to zero).
+struct CornerEntry {
+    PetscInt row = 0, column = 0;
+    Real coef = 0;
+};
+std::vector<CornerEntry> corner_ghosts_transpose(DM dm, int k, Vec measure);
+
 // Cells of a ghosted local vector outside the domain (natural boundary data
 // one layer out, exterior values on the ghost layers beyond the walls). Each
 // such cell is owned by one rank (the rank that owns its neighbour inside

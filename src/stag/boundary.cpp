@@ -8,6 +8,8 @@
 #include "declib/stag/orientation.hpp"
 #include "detail/petsc.hpp"
 #include <array>
+#include <map>
+#include <utility>
 #include <vector>
 
 namespace declib::stag::detail {
@@ -408,6 +410,27 @@ void fill_corner_ghosts_transpose(DM dm, Vec local, int k, Vec measure)
         for (const auto& [j, c] : it->src) l[j] += c * w;
     }
     DECLIB_PETSC(VecRestoreArray(local, &l));
+}
+
+std::vector<CornerEntry> corner_ghosts_transpose(DM dm, int k, Vec measure)
+{
+    const std::vector<CornerTerm> terms = record_corner_fill(dm, k, measure);
+    std::vector<CornerEntry> entries;
+    for (std::size_t c = 0; c < terms.size(); ++c) {
+        // What the corner cell of term c alone passes back, through the corner cells it was computed from (terms
+        // before it).
+        std::map<PetscInt, Real> l{{terms[c].dst, 1}};
+        for (std::size_t t = c + 1; t-- > 0;) {
+            const auto it = l.find(terms[t].dst);
+            if (it == l.end()) continue;
+            const Real w = std::exchange(it->second, 0);
+            for (const auto& [j, a] : terms[t].src) l[j] += a * w;
+        }
+        l[terms[c].dst] -= 1;
+        for (const auto& [j, a] : l)
+            if (a != 0) entries.push_back({j, terms[c].dst, a});
+    }
+    return entries;
 }
 
 // ---------------------------------------------------------------- cells outside the domain

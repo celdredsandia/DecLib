@@ -182,7 +182,7 @@ public:
         if (corners_) natural_faces(b, nullptr, "");
         return true;
     }
-    // The transpose of the derived corners sums them into the faces (natural_data_transpose()): not lowered.
+    // With derived corners, the transpose of the statements above.
     bool lower_transpose(ir::NodeBuilder& b) const override { return !corners_ && lower(b); }
 
 private:
@@ -214,7 +214,7 @@ public:
         natural_faces_of(b, V_, b.input(0));
         return true;
     }
-    // The transpose of the derived corners is not lowered (natural_data_transpose()).
+    // With derived corners, the transpose of the statements above.
     bool lower_transpose(ir::NodeBuilder& b) const override
     {
         if (b.inputs() != 1 || detail::has_derived_corners(*V_)) return false;

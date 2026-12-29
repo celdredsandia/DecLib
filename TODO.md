@@ -123,8 +123,10 @@ boundary stars with several entries per row. The items below are what the audit 
   and sector stencils next to walls and cut cells (a statement per class of
   a face times every cell of its block is too large to generate; tables of
   weights per class would do), the closures of dual-hosted forms at walls,
-  the opt-in matrix-free Galerkin mass matrix, and the penalties, inflow
-  data and boundary sites of `SkewLieDerivative` and the TRiSK closures.
+  the opt-in matrix-free Galerkin mass matrix, the penalties and inflow
+  data of `SkewLieDerivative`, and the derivatives of the TRiSK closures
+  applied on their own. `plans/TODO-remaining-stencil-pieces.md` says how each
+  of them goes.
 - **New: data parts in the user stencil language.** `StencilOperator` reads
   natural boundary data, exterior values, tables and sums over the grid; it
   cannot write natural data yet (the internal statements can).
