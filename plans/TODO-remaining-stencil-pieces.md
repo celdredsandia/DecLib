@@ -144,8 +144,10 @@ class PointFunction { /* ... */ virtual const PointCode* code() const { return n
 - The kernels become `CellThermodynamics<Eos>` and so on. `EquationOfState`
   names its type and hands over its bytes for `PointCode`. A type that a user adds
   without a kernel struct runs on the host as today.
-- **The Mie-Grüneisen cold curve** is a table of Hermite cells: a table
-  argument.
+- **The Mie-Grüneisen cold curve** is a table of Hermite cells: a
+  `KernelTable`. The energy as an expression reads it through a chain of
+  value-wise maps with functors of their own (`e_c`, `e_c'`, `e_c''`), which
+  the generated loops do not contain: a step of its own, on a device too.
 - **The inversion** (density from chemical potential and temperature) is a
   safeguarded Newton iteration of up to 200 steps, usually below ten. Loops
   with a data-dependent count run on a GPU; the slowest point of a warp

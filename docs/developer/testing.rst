@@ -2176,7 +2176,9 @@ cores, so entries running side by side would share them.
    CMake project that calls ``find_package(DecLib)``, once against a copy
    installed with ``cmake --install`` and once against the build tree. It
    clears ``PKG_CONFIG_PATH`` and ``Kokkos_DIR`` first, so the package
-   configuration must find PETSc and Kokkos on its own.
+   configuration must find PETSc and Kokkos on its own. The project also
+   embeds a kernel header of its own (``declib_embed_kernel_headers()``) and
+   builds a ``KernelFunction`` from it.
    ``declib_package_kernels`` runs ``package/kernels/run_kernels.cmake``:
    it builds ``package/kernels`` against the build tree, runs it with a
    compiler that always fails and ``DECLIB_KERNEL_COLLECT`` (the operator
@@ -2184,7 +2186,9 @@ cores, so entries running side by side would share them.
    star, which run statements of their own), adds the collected
    sources with ``declib_add_kernels()``, builds again and runs with the
    failing compiler and an empty cache: the kernels must come linked, with
-   nothing compiled, and agree with node-by-node evaluation. Run them alone with
+   nothing compiled, and agree with node-by-node evaluation. One of its nodes
+   calls a function of the program, whose code the kernels contain. Run them
+   alone with
    ``ctest -L package``.
 
 Python tests
