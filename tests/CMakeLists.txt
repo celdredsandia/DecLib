@@ -109,6 +109,7 @@ add_executable(declib_tests
   test_flux_limiter.cpp
   test_lie_flux_limiter.cpp
   test_wall_flux.cpp
+  test_cut_cell_references.cpp
   test_limited_flux.cpp
   test_shared_budget.cpp
 )
