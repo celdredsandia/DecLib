@@ -31,8 +31,13 @@ namespace declib {
  * - zero where the density has no exterior values (Form::has_exterior_values()): walls are closed without inflow data.
  *
  * The velocity \f$X\f$ is a flux, a twisted \f$(n-1)\f$-form; its exterior values, if it has any, complete the
- * faces cut at edges and corners. Needs a rectilinear geometry, a stencil width of 3, and three cells along each bounded
+ * faces cut at edges and corners. Needs a stencil width of 3, and three cells along each bounded
  * axis, two of them on each rank.
+ *
+ * On a mapped geometry the densities are physical, the value of a cell over its volume, and \f$X\f$ and \f$t\f$ the
+ * physical fluxes, extrapolated in the coordinates of the reference grid: the closure of a LieDerivative with
+ * ExtrusionOptions::geometric_carrier. With it a uniform density stays uniform through the walls too (on grids
+ * that are uniform along the bounded axes). A stored carrier of fluxes() needs its flux \f$G\f$ from the same option.
  */
 class WallFlux final {
 public:
@@ -41,8 +46,8 @@ public:
      * @param density Scalar twisted \f$n\f$-forms on the dual complex.
      * @param outflow_points The faces that extrapolate the flux to an outflow wall: 3 (quadratic) or 2 (linear, what
      *        LieDerivative takes for the upwind reconstruction).
-     * @throws TypeError for other spaces, a grid without walls, a geometry that is not rectilinear, a stencil
-     *         width below 3, or another number of points.
+     * @throws TypeError for other spaces, a grid without walls, a stencil width below 3, or another
+     *         number of points.
      */
     [[nodiscard]] static std::shared_ptr<const WallFlux> create(const SpacePtr& density, int outflow_points = 3);
 

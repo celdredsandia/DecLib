@@ -210,9 +210,18 @@ struct EigenSolver::Impl {
     Mat shell = nullptr;
     Vec rhs = nullptr, sol = nullptr, bu = nullptr, tu = nullptr;
 
+    // Largest real part of a large non-Hermitian problem: e^{tau A}, as `segments` Taylor polynomials of tau A / segments,
+    // whose norm is at most 4 (truncated at 4^25 / 25! = 7e-11). A polynomial of A has the eigenvectors of A exactly.
+    static constexpr int taylor_degree = 24;
+    Mat exponential = nullptr;
+    Vec term = nullptr, next = nullptr;
+    PetscReal norm = 0;
+    Real segment = 0;
+    PetscInt segments = 1;
+
     EPS eps = nullptr;
     struct Pair {
-        Real re, im, dist;
+        Real re, im, dist; // dist: the order of the wanted ones, from the target or -re
         PetscInt index;
     };
     std::vector<Pair> pairs; // the returned pairs of eps, in order
@@ -230,6 +239,9 @@ struct EigenSolver::Impl {
         MatDestroy(&S);
         KSPDestroy(&ksp);
         MatDestroy(&shell);
+        MatDestroy(&exponential);
+        VecDestroy(&term);
+        VecDestroy(&next);
         VecDestroy(&rhs);
         VecDestroy(&sol);
         VecDestroy(&bu);
@@ -246,6 +258,25 @@ struct EigenSolver::Impl {
         PetscCall(MatShellGetContext(M, &m));
         PetscCall(m->apply_t(y, m->hermitian ? m->tu : z));
         if (m->hermitian) PetscCall(MatMult(m->Buu, m->tu, z));
+        PetscFunctionReturn(PETSC_SUCCESS);
+    }
+
+    // z = e^{tau A} y.
+    static PetscErrorCode propagate(Mat M, Vec y, Vec z)
+    {
+        Impl* m;
+        PetscFunctionBeginUser;
+        PetscCall(MatShellGetContext(M, &m));
+        PetscCall(VecCopy(y, z));
+        for (PetscInt s = 0; s < m->segments; ++s) {
+            PetscCall(VecCopy(z, m->term));
+            for (int k = 1; k <= taylor_degree; ++k) {
+                PetscCall(MatMult(m->A, m->term, m->next));
+                PetscCall(VecScale(m->next, m->segment / k));
+                PetscCall(VecAXPY(z, 1, m->next));
+                std::swap(m->term, m->next);
+            }
+        }
         PetscFunctionReturn(PETSC_SUCCESS);
     }
 
@@ -285,6 +316,8 @@ void EigenSolver::set_problem(EigenProblemPtr problem)
     m.hermitian = P.hermitian();
     m.mixed = P.is_mixed();
     m.sigma = options_.target;
+    const bool rightmost = options_.which == EigenWhich::LargestReal;
+    if (rightmost && m.mixed) throw TypeError("EigenSolver: LargestReal does not take a mixed pencil (B vanishes on a component)");
 
     Mat A = plain_aij(P.op()->assemble(MATAIJ));
     m.key_a = P.op()->cache_key();
@@ -323,6 +356,22 @@ void EigenSolver::set_problem(EigenProblemPtr problem)
     result_.size = n;
     result_.solver_size = n;
     result_.mixed = m.mixed;
+
+    if (rightmost && !m.hermitian && n > options_.dense_size) {
+        if (m.B)
+            throw TypeError("EigenSolver: LargestReal takes a non-Hermitian problem with an operator B only up to dense_size (" +
+                            std::to_string(options_.dense_size) + ") values; this one has " + std::to_string(n));
+        DECLIB_PETSC(MatNorm(m.A, NORM_INFINITY, &m.norm));
+        const Real time = options_.time > 0 ? options_.time : (m.norm > 0 ? 30 / m.norm : 1);
+        m.segments = std::max<PetscInt>(1, static_cast<PetscInt>(std::ceil(time * m.norm / 4)));
+        m.segment = time / static_cast<Real>(m.segments);
+        DECLIB_PETSC(MatCreateVecs(m.A, &m.term, nullptr));
+        DECLIB_PETSC(VecDuplicate(m.term, &m.next));
+        PetscInt nl;
+        DECLIB_PETSC(MatGetLocalSize(m.A, &nl, nullptr));
+        DECLIB_PETSC(MatCreateShell(comm_, nl, nl, n, n, &m, &m.exponential));
+        DECLIB_PETSC(MatShellSetOperation(m.exponential, MATOP_MULT, reinterpret_cast<void (*)(void)>(&Impl::propagate)));
+    }
 
     if (m.mixed) {
         // The free values of the components where B is nonzero, in the
@@ -396,6 +445,7 @@ const EigenResult& EigenSolver::solve()
                     std::to_string(nmax) + " values");
     const Real sigma = options_.target;
     const Real tol = options_.multiplicity_tol;
+    const bool rightmost = options_.which == EigenWhich::LargestReal;
 
     auto make_eps = [&](PetscInt nev) {
         EPS e;
@@ -423,15 +473,24 @@ const EigenResult& EigenSolver::solve()
             } else {
                 direct_defaults(k, true);
             }
+        } else if (m.exponential) {
+            DECLIB_PETSC(EPSSetOperators(e, m.exponential, nullptr));
+            DECLIB_PETSC(EPSSetProblemType(e, EPS_NHEP));
+            DECLIB_PETSC(EPSSetWhichEigenpairs(e, EPS_LARGEST_MAGNITUDE));
         } else {
             DECLIB_PETSC(EPSSetOperators(e, m.A, m.B));
             EPSProblemType type =
                 m.hermitian ? (m.B ? EPS_GHEP : EPS_HEP) : (m.B ? EPS_GNHEP : EPS_NHEP);
             DECLIB_PETSC(EPSSetProblemType(e, type));
-            DECLIB_PETSC(EPSSetWhichEigenpairs(e, EPS_TARGET_MAGNITUDE));
-            DECLIB_PETSC(EPSSetTarget(e, sigma));
-            DECLIB_PETSC(STSetType(st, STSINVERT));
-            direct_defaults(k, m.hermitian);
+            if (rightmost) {
+                DECLIB_PETSC(EPSSetWhichEigenpairs(e, EPS_LARGEST_REAL));
+                if (!m.hermitian) DECLIB_PETSC(EPSSetType(e, EPSLAPACK));
+            } else {
+                DECLIB_PETSC(EPSSetWhichEigenpairs(e, EPS_TARGET_MAGNITUDE));
+                DECLIB_PETSC(EPSSetTarget(e, sigma));
+                DECLIB_PETSC(STSetType(st, STSINVERT));
+            }
+            if (!rightmost || m.B) direct_defaults(k, m.hermitian);
         }
         DECLIB_PETSC(EPSSetDimensions(e, nev, PETSC_DETERMINE, PETSC_DETERMINE));
         DECLIB_PETSC(EPSSetTolerances(e, options_.tol, options_.max_it));
@@ -450,8 +509,35 @@ const EigenResult& EigenSolver::solve()
             re = sigma + re / r2;
             im = -im / r2;
         }
+        if (m.exponential) {
+            // The Rayleigh quotient of A: the eigenvalue e^{tau lambda} leaves Im lambda open up to 2 pi / tau.
+            Vec x[4]; // x_r, x_i, A x_r, A x_i
+            DECLIB_PETSC(MatCreateVecs(m.A, &x[0], nullptr));
+            for (int j = 1; j < 4; ++j) DECLIB_PETSC(VecDuplicate(x[0], &x[j]));
+            DECLIB_PETSC(EPSGetEigenvector(e, i, x[0], x[1]));
+            PetscScalar rr, ii, ar, ai, br, bi;
+            DECLIB_PETSC(VecDot(x[0], x[0], &rr));
+            DECLIB_PETSC(VecDot(x[1], x[1], &ii));
+            DECLIB_PETSC(MatMult(m.A, x[0], x[2]));
+            DECLIB_PETSC(MatMult(m.A, x[1], x[3]));
+            DECLIB_PETSC(VecDot(x[2], x[0], &ar));
+            DECLIB_PETSC(VecDot(x[3], x[1], &ai));
+            DECLIB_PETSC(VecDot(x[3], x[0], &br));
+            DECLIB_PETSC(VecDot(x[2], x[1], &bi));
+            const Real size = PetscRealPart(rr + ii);
+            re = PetscRealPart(ar + ai) / size;
+            im = PetscRealPart(br - bi) / size;
+            // A x - lambda x
+            DECLIB_PETSC(VecAXPBYPCZ(x[2], -re, im, 1, x[0], x[1]));
+            DECLIB_PETSC(VecAXPBYPCZ(x[3], -im, -re, 1, x[0], x[1]));
+            PetscReal r0, r1;
+            DECLIB_PETSC(VecNorm(x[2], NORM_2, &r0));
+            DECLIB_PETSC(VecNorm(x[3], NORM_2, &r1));
+            for (Vec& v : x) DECLIB_PETSC(VecDestroy(&v));
+            if (!(std::hypot(r0, r1) <= std::max<Real>(1e-7, 100 * options_.tol) * m.norm * std::sqrt(size))) return false;
+        }
         if (m.hermitian) im = 0;
-        p = {re, im, std::hypot(re - sigma, im), i};
+        p = {re, im, rightmost ? -re : std::hypot(re - sigma, im), i};
         return std::isfinite(re) && std::isfinite(im);
     };
     auto collect = [&](EPS e) {

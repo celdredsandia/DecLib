@@ -218,6 +218,19 @@ class LinearProblem:
         """
         self._impl.set_null_space(kernel._impl, (transpose or NullSpace())._impl)
 
+    def set_approximate_inverse(self, B: LinearOperator | None) -> None:
+        """An approximate inverse :math:`B \\approx A^{-1}`, from the range of the problem to its domain.
+
+        Applied as the preconditioner and never assembled, so it can be a
+        solve itself, such as :meth:`declib.operators.HodgeStar.mass_approximate_inverse`. It takes
+        the place of the preconditioner matrix; for CG it must be symmetric
+        positive definite. ``None`` removes it. Raises ``TypeError`` if it
+        does not map the range to the domain. See
+        :cpp:func:`declib::LinearProblem::set_approximate_inverse`.
+        """
+        self._refs += (B,)
+        self._impl.set_approximate_inverse(None if B is None else _operator_impl(B))
+
     def set_schur_preconditioner(self, S: LinearOperator) -> None:
         """The operator assembled to precondition the Schur complement of a two-component system.
 
@@ -858,15 +871,24 @@ class EigenSolver:
         Raise ``RuntimeError`` when fewer than ``count`` pairs converge.
     essential_conditions : bool
         Restrict to the values that the essential conditions leave free.
+    which : {"nearest-target", "largest-real"}
+        Which eigenvalues: those nearest ``target``, or those with the
+        largest real part (growth rates), largest first.
+    dense_size : int
+        ``"largest-real"``, non-Hermitian: the largest problem solved with
+        LAPACK; larger ones use :math:`e^{\\tau A}`.
+    time : float
+        The time :math:`\\tau` of that exponential; 0 for :math:`30 / \\|A\\|`.
     """
 
     def __init__(self, comm=None, count: int = 1, target: float = 0.0, prefix: str = "", tol: float = 1e-11,
                  max_it: int = 1000, complete_eigenspaces: bool = True, check_multiplicity: bool = True,
                  max_attempts: int = 4, multiplicity_tol: float = 1e-8, check_symmetry: bool = True,
-                 throw_if_not_converged: bool = True, essential_conditions: bool = True):
+                 throw_if_not_converged: bool = True, essential_conditions: bool = True,
+                 which: str = "nearest-target", dense_size: int = 1500, time: float = 0.0):
         self._impl = _core.EigenSolver(comm, count, target, prefix, tol, max_it, complete_eigenspaces,
                                        check_multiplicity, max_attempts, multiplicity_tol, check_symmetry,
-                                       throw_if_not_converged, essential_conditions)
+                                       throw_if_not_converged, essential_conditions, which, dense_size, time)
         self._problem = None
 
     @staticmethod

@@ -10,6 +10,7 @@
 #include <memory>
 #include <bit>
 #include <cmath>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -5753,6 +5754,33 @@ void InteriorKernel::boundary_walk(const Form& X, bool trace, const Form* data, 
     // Whole width along a of the cells at index j that extend along a (dual
     // cells): h with uniform primal cells.
     auto width = [&](int a, int j) { return g.ax[a].irregular() ? whole_dual_width(g.ax[a], j) : g.h[a]; };
+    // The reference over the physical measure of the exterior value at the local index idx (the geometric carrier).
+    struct ExteriorMeasures {
+        Vec physical, reference;
+        const PetscScalar *p = nullptr, *r = nullptr;
+        ExteriorMeasures(Vec a, Vec b) : physical(a), reference(b)
+        {
+            if (!a) return;
+            DECLIB_PETSC(VecGetArrayRead(a, &p));
+            DECLIB_PETSC(VecGetArrayRead(b, &r));
+        }
+        ExteriorMeasures(const ExteriorMeasures&) = delete;
+        ExteriorMeasures& operator=(const ExteriorMeasures&) = delete;
+        ~ExteriorMeasures()
+        {
+            if (!physical) return;
+            VecRestoreArrayRead(reference, &r);
+            VecRestoreArrayRead(physical, &p);
+        }
+    } const outer(mae_.get(), mae_ ? mar_ : nullptr);
+    const auto measured = [&](int idx) -> Scalar {
+        if (!outer.p) return 1;
+        // The scalar n-form has one entry per element, and so have the measures of its cells.
+        const stag::detail::LocalLayout& l = g.al;
+        const int e = idx / l.epe, i = e % l.gn[0], j = e / l.gn[0] % l.gn[1], k = e / l.gn[0] / l.gn[1];
+        const int m = g.mal.index(l.g0[0] + i, l.g0[1] + j, l.g0[2] + k, groups_.front().dirs[0].ma_slot);
+        return outer.r[m] / outer.p[m];
+    };
     for (const auto& grp : groups_) {
         for (int nu = 0; nu < g.n; ++nu) {
             if (g.periodic[nu] || !((grp.dst_axes >> nu) & 1u)) continue;
@@ -5952,6 +5980,7 @@ void InteriorKernel::boundary_walk(const Form& X, bool trace, const Form* data, 
                                     const PetscInt row = g.al.index(ps[0], ps[1], ps[2], dnu.a_slot[c]);
                                     const Scalar K = inc * tm * d.sign * u / meas;
                                     auto term = [&](int idx, Scalar wt) {
+                                        wt *= measured(idx);
                                         if (inflow) inflow->push_back({row, idx, K * wt});
                                         else yloc[row] += K * wt * h.ae[idx];
                                     };
@@ -7416,41 +7445,63 @@ std::shared_ptr<_p_Vec> flux_measure_table(const MappedGeometry& geom, const IxG
 // physical space, read from the de Rham map of the unit density (and its
 // exterior values beyond the walls), so that alpha / measure is the physical
 // density and alpha = c times that map is uniform exactly.
-std::shared_ptr<_p_Vec> physical_measure_table(const FormSpace& aspace, const IxGrid& g, Vec mref, int a_slot,
-                                               int m_slot)
+//
+// Dual cells that a wall cuts (`cut`) hold a value, the part inside the
+// domain, and an exterior value, the part outside. The first table then has
+// the measures of the values and the second one those of the exterior values
+// in the convention of the reference measures, by which the kernel divides the
+// exterior value of a cut cell as if it had the extent of the part inside:
+// with m the reference measure of an entry and |c| and |c^| the physical and
+// the reference cell integral of 1 over what its exterior value covers, that
+// is m |c| / |c^|. Cells inside the domain have no exterior value and hold -1
+// there: a coefficient whose owned values all agree is compiled as one number,
+// which the values outside need not have. Without cut cells there is no second
+// table.
+std::pair<std::shared_ptr<_p_Vec>, std::shared_ptr<_p_Vec>>
+physical_measure_tables(const FormSpace& aspace, const Geometry& reference, const IxGrid& g, Vec mref, bool cut,
+                        int a_slot, int m_slot)
 {
     const FormFunction one = [](std::span<const Real>, std::span<Scalar> v) {
         for (auto& x : v) x = 1;
     };
-    Form unit = aspace.from_function(one, FieldKind::Components);
+    Form unit = aspace.from_function(one, FieldKind::Components), flat = aspace.zeros();
     bool open = false;
     for (int a = 0; a < g.n; ++a)
         if (!g.periodic[a]) open = true;
     if (open) unit.set_exterior_values(one, FieldKind::Components);
-    Vec v;
-    DECLIB_PETSC(VecDuplicate(mref, &v));
-    DECLIB_PETSC(VecCopy(mref, v));
-    const PetscScalar *u, *ue = nullptr;
-    PetscScalar* t;
+    if (cut) reference.de_rham_exterior(one, flat, flat.exterior_vec_mut());
+    Vec in, out = nullptr;
+    DECLIB_PETSC(VecDuplicate(mref, &in));
+    DECLIB_PETSC(VecCopy(mref, in));
+    if (cut) DECLIB_PETSC(VecDuplicate(mref, &out));
+    if (cut) DECLIB_PETSC(VecCopy(mref, out));
+    const PetscScalar *u, *ue = nullptr, *fe = nullptr;
+    PetscScalar *ti, *to = nullptr;
     DECLIB_PETSC(VecGetArrayRead(unit.local_vec(), &u));
-    if (unit.exterior_vec()) DECLIB_PETSC(VecGetArrayRead(unit.exterior_vec(), &ue));
-    DECLIB_PETSC(VecGetArray(v, &t));
+    if (open) DECLIB_PETSC(VecGetArrayRead(unit.exterior_vec(), &ue));
+    if (cut) DECLIB_PETSC(VecGetArrayRead(flat.exterior_vec(), &fe));
+    DECLIB_PETSC(VecGetArray(in, &ti));
+    if (cut) DECLIB_PETSC(VecGetArray(out, &to));
     const stag::detail::LocalLayout& al = g.al;
     for (int k = al.g0[2]; k < al.g0[2] + al.gn[2]; ++k)
         for (int j = al.g0[1]; j < al.g0[1] + al.gn[1]; ++j)
             for (int i = al.g0[0]; i < al.g0[0] + al.gn[0]; ++i) {
                 const int p[3] = {i, j, k};
                 if (!in_box(g.mal, p)) continue;
-                const int ia = al.index(i, j, k, a_slot);
-                const Real m = Real(u[ia]) + (ue ? Real(ue[ia]) : Real(0));
+                const int ia = al.index(i, j, k, a_slot), im = g.mal.index(i, j, k, m_slot);
+                const Real m = Real(u[ia]) + (ue && !cut ? Real(ue[ia]) : Real(0));
                 // Cells with neither a value nor an exterior value keep the reference measure (never read as
                 // a density).
-                if (m > 0) t[g.mal.index(i, j, k, m_slot)] = m;
+                if (m > 0) ti[im] = m;
+                if (cut) to[im] = Real(ue[ia]) > 0 && Real(fe[ia]) > 0 ? to[im] * ue[ia] / fe[ia] : PetscScalar(-1);
             }
-    DECLIB_PETSC(VecRestoreArray(v, &t));
-    if (ue) DECLIB_PETSC(VecRestoreArrayRead(unit.exterior_vec(), &ue));
+    if (cut) DECLIB_PETSC(VecRestoreArray(out, &to));
+    DECLIB_PETSC(VecRestoreArray(in, &ti));
+    if (cut) DECLIB_PETSC(VecRestoreArrayRead(flat.exterior_vec(), &fe));
+    if (open) DECLIB_PETSC(VecRestoreArrayRead(unit.exterior_vec(), &ue));
     DECLIB_PETSC(VecRestoreArrayRead(unit.local_vec(), &u));
-    return std::shared_ptr<_p_Vec>(v, [](Vec x) { VecDestroy(&x); });
+    const auto held = [](Vec v) { return std::shared_ptr<_p_Vec>(v, [](Vec x) { VecDestroy(&x); }); };
+    return {held(in), cut ? held(out) : nullptr};
 }
 
 } // namespace
@@ -7650,7 +7701,7 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
         }
         groups.push_back(grp);
     }
-    std::shared_ptr<_p_Vec> jinv, flux_measures, physical_ma;
+    std::shared_ptr<_p_Vec> jinv, flux_measures, physical_ma, exterior_ma;
     // The geometric carrier: physical densities of scalar n-forms moved by the physical flux.
     const bool geom_on = geometric && reference && k == n && ncomp == 1;
     if (reference && velocity == VelocityVector) {
@@ -7661,7 +7712,10 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
     if (geom_on) {
         const unsigned MS = storage_of((1u << n) - 1u, ac, n);
         const int ss = stag::detail::stratum_index(MS, n);
-        physical_ma = physical_measure_table(aspace, g, fa.local_vec(), as.s[ss][0], mas.s[ss][0]);
+        bool cut = false;
+        for (int a = 0; a < n; ++a) cut = cut || (ac == Complex::Dual && !g.periodic[a]);
+        std::tie(physical_ma, exterior_ma) =
+            physical_measure_tables(aspace, geom, g, fa.local_vec(), cut, as.s[ss][0], mas.s[ss][0]);
     }
     if (reference && velocity == VelocityFlux && !geom_on) {
         std::vector<std::pair<unsigned, int>> strata;
@@ -7771,6 +7825,7 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
                           std::move(physical_ma));
     if (indicator_table) kernel.set_indicator_table(std::move(indicator_table));
     kernel.set_measure_grids(fx.dm(), fa.dm());
+    if (exterior_ma) kernel.set_exterior_measures(std::move(exterior_ma), fa.local_vec());
     return kernel;
 }
 
@@ -7912,6 +7967,8 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     const int cmx = p.add_coefficient(mx_, mxdm, true, "measures of the cells of the vector field");
     const int cma = p.add_coefficient(ma_, madm, true, "measures of the cells of the form");
     const int cmt = p.add_coefficient(mt_, mtdm, true, "measures of the cells of the result");
+    // Of the exterior values, where they differ (set_exterior_measures()).
+    const int cmae = mae_ ? p.add_coefficient(mae_.get(), madm, true, "measures of the exterior values of the form") : cma;
     // On a mapped geometry: the measures of a flux beyond the walls (IxGrid::mxe), the inverse Jacobians that take a
     // vector 0-form to its component along b (IxGrid::jinv), and the ratios of the reference and the physical
     // measures that the indicators read (IxGrid::ind).
@@ -8396,7 +8453,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                 if (!ext) continue;
                 for (const auto& [q, w] : out.out[m]) {
                     const ir::Offset o = off(q.data());
-                    cell.v[m] += D.ex(d.a_mask, c, o) * (LNum(w) / LNum::of(p.read(cma, d.a_mask, 0, o)));
+                    cell.v[m] += D.ex(d.a_mask, c, o) * (LNum(w) / LNum::of(p.read(cmae, d.a_mask, 0, o)));
                 }
             }
         };

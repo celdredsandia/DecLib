@@ -100,6 +100,12 @@ private:
     std::vector<std::size_t> constraints_;
 };
 
+/// @brief Which eigenvalues an EigenSolver finds.
+enum class EigenWhich {
+    NearestTarget, ///< Those nearest EigenSolverOptions::target.
+    LargestReal    ///< Those with the largest real part, the growth rates of the modes of \f$x_t = A x\f$.
+};
+
 /// @brief Options of an EigenSolver.
 struct EigenSolverOptions {
     PetscInt count = 1; ///< Number of wanted eigenpairs: those nearest target.
@@ -129,11 +135,18 @@ struct EigenSolverOptions {
     bool check_symmetry = true;    ///< For Hermitian problems, check that the restricted matrices are symmetric (TypeError otherwise).
     bool throw_if_not_converged = true; ///< Throw Error when fewer than count pairs converge; otherwise return those found.
     bool essential_conditions = true;   ///< Restrict to the values the essential conditions of the domain spaces leave free.
+    EigenWhich which = EigenWhich::NearestTarget; ///< Which eigenvalues; target is not read for EigenWhich::LargestReal.
+    PetscInt dense_size = 1500; ///< EigenWhich::LargestReal, non-Hermitian: the largest problem solved with LAPACK (all eigenvalues).
+    /**
+     * @brief EigenWhich::LargestReal, larger non-Hermitian problems: the time \f$\tau\f$ of the exponential
+     *        \f$e^{\tau A}\f$ whose largest eigenvalues are found; 0 for \f$30 / \|A\|_\infty\f$.
+     */
+    Real time = 0;
 };
 
 /// @brief What an eigensolve found.
 struct EigenResult {
-    std::vector<Real> eigenvalues; ///< Real parts, nearest the target first (increasing when the target is below the spectrum).
+    std::vector<Real> eigenvalues; ///< Real parts, nearest the target first (increasing when the target is below the spectrum), or largest first (EigenWhich::LargestReal).
     std::vector<Real> imaginary;   ///< Imaginary parts (zero for Hermitian problems).
     PetscInt size = 0;             ///< Free values of the problem (after the essential conditions).
     PetscInt solver_size = 0;      ///< Size of the problem SLEPc solved: size(), or its values on the components where \f$B\f$ is nonzero for a mixed pencil.
@@ -177,6 +190,18 @@ struct EigenResult {
  * Laplacian, whose spectrum is non-negative with harmonic forms at zero, a
  * target of \f$-1\f$ gives the smallest eigenvalues, zero modes first.
  *
+ * **EigenWhich::LargestReal** finds the eigenvalues with the largest real part, without a factorization of a shifted matrix:
+ *
+ * - Hermitian problems: the upper end of the spectrum, by Krylov-Schur;
+ * - non-Hermitian ones up to EigenSolverOptions::dense_size: all eigenvalues, with LAPACK (`EPSLAPACK`);
+ * - larger ones (without \f$B\f$): the eigenvalues of largest magnitude of \f$e^{\tau A}\f$, which are the
+ *   \f$e^{\tau\lambda}\f$ of largest \f$\mathrm{Re}\,\lambda\f$, wherever their imaginary parts are. The exponential is applied
+ *   as a product of Taylor polynomials of \f$A\f$ (which have its eigenvectors exactly), and \f$\lambda\f$ is the Rayleigh quotient of
+ *   \f$A\f$ with the eigenvector, kept if its residual is small. This converges when the wanted modes grow faster than the
+ *   others: many modes with the same growth rate, such as neutral waves, do not separate.
+ *
+ * Mixed pencils are not supported there.
+ *
  * Eigenvectors of Hermitian problems are normalized in the \f$B\f$ inner
  * product (of \f$B_{uu}\f$ for a mixed pencil; the Euclidean one without
  * \f$B\f$), those of non-Hermitian problems to unit Euclidean norm.
@@ -201,7 +226,8 @@ public:
     /**
      * @brief Set the problem: assembles and restricts the matrices.
      * @throws TypeError if the problem is declared Hermitian and the restricted
-     *         matrices are not symmetric (EigenSolverOptions::check_symmetry);
+     *         matrices are not symmetric (EigenSolverOptions::check_symmetry), or for a mixed or a large generalized
+     *         non-Hermitian problem with EigenWhich::LargestReal;
      *         Error without SLEPc.
      */
     void set_problem(EigenProblemPtr problem);

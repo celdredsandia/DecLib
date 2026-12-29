@@ -8,9 +8,11 @@
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "detail/petsc.hpp"
+#include "operators/cut_cell_limits.hpp"
 #include "operators/exterior_channel.hpp"
 #include "operators/frozen_extrusion.hpp"
 #include "ir/builder.hpp"
+#include "ir/lower.hpp"
 #include "operators/composed_impl.hpp"
 #include "operators/extrusion_statements.hpp"
 #include "stag/interior.hpp"
@@ -1250,15 +1252,6 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
     }
     // The volume form as the carrier of a mixing ratio takes the path of the geometric carrier.
     const bool geometric = (e && e->options().geometric_carrier) || mixing_ratio_.volume_form;
-    if (geometric && t.degree == n && stag::reference_geometry(M.geometry()) &&
-        form_space_->cells().complex != Complex::Primal) {
-        DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
-        DECLIB_PETSC(DMStagGetBoundaryTypes(form_space_->dm(), &bt[0], &bt[1], &bt[2]));
-        for (int a = 0; a < n; ++a)
-            if (bt[a] != DM_BOUNDARY_PERIODIC)
-                throw TypeError("InteriorProduct: the geometric carrier on forms hosted on the dual complex of a grid "
-                                "with a non-periodic axis (cut cells) is not implemented yet");
-    }
     const int velocity = rep == VectorRepresentation::Flux ? detail::VelocityFlux : detail::VelocityVector;
     auto kernel = std::make_shared<detail::InteriorKernel>(detail::make_interior_kernel(
         *vector_space_, *form_space_, *range_, velocity, recon_kind(*scheme_),
@@ -1381,17 +1374,6 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
         const int n = form_space->manifold().dimension();
         if (t.degree != n || t.orientation != Orientation::Twisted || t.bundle.kind() != BundleKind::Scalar)
             throw TypeError("InteriorProduct: a mixing ratio needs twisted scalar n-forms, not " + to_string(t));
-        bool open = false;
-        {
-            DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
-            DECLIB_PETSC(DMStagGetBoundaryTypes(form_space->dm(), &bt[0], &bt[1], &bt[2]));
-            for (int a = 0; a < n; ++a)
-                if (bt[a] != DM_BOUNDARY_PERIODIC) open = true;
-        }
-        if (form_space->cells().complex != Complex::Primal && open)
-            throw TypeError("InteriorProduct: a mixing ratio of forms hosted on the dual complex of a grid with a "
-                            "non-periodic axis (cut cells) needs the fluxes through the walls, which are no values "
-                            "of i_X alpha: use LieDerivative, or RatioLimitedFlux with the fluxes of WallFlux");
         if (mixing_ratio.carrier && (!mixing_ratio.carrier->space().same_type_as(*form_space) ||
                                      &mixing_ratio.carrier->space().manifold() != &form_space->manifold()))
             throw TypeError("InteriorProduct: the carrier of a mixing ratio must be in the space of the form, " +
@@ -1401,9 +1383,43 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
             throw TypeError("InteriorProduct: a mixing ratio needs an upwind-biased ExtrusionScheme (any but the centered one)");
         if (!(mixing_ratio.lower <= mixing_ratio.upper))
             throw Error("InteriorProduct: the bounds of a mixing ratio must satisfy lower <= upper");
+        if (detail::has_cut_cells(*form_space)) {
+            const FormType& x = vector_space->type();
+            if (x.degree != n - 1 || x.orientation != Orientation::Twisted || x.bundle.kind() != BundleKind::Scalar)
+                throw TypeError("InteriorProduct: a mixing ratio of forms hosted on the dual complex of a grid with a "
+                                "non-periodic axis (cut cells) needs the vector field as a flux, a twisted scalar "
+                                "(n-1)-form, not " + to_string(x));
+            // The plain product, for its spaces and its scheme, and the graph that gives the values.
+            std::shared_ptr<InteriorProduct> ik(
+                new InteriorProduct(std::move(vector_space), std::move(form_space), std::move(scheme), MixingRatio{}));
+            ik->mixing_ratio_ = mixing_ratio;
+            ik->limit_cut_cells();
+            return ik;
+        }
     }
     return std::shared_ptr<const InteriorProduct>(
         new InteriorProduct(std::move(vector_space), std::move(form_space), std::move(scheme), mixing_ratio));
+}
+
+Expr InteriorProduct::limited_flux(const Expr& X, const Expr& alpha, const Expr& carrier) const
+{
+    return detail::ratio_limited_fluxes(X, alpha, carrier, mixing_ratio_, scheme_,
+                                        detail::wall_fluxes(form_space_, *scheme_), !scheme_->is_linear_in_form())
+        .flux;
+}
+
+void InteriorProduct::limit_cut_cells()
+{
+    const Expr X = Expr::argument(vector_space_, "X"), alpha = Expr::argument(form_space_, "alpha");
+    const Expr mu = mixing_ratio_.carrier ? Expr::parameter(*mixing_ratio_.carrier, "carrier") : Expr();
+    limited_ = ComposedOperator::create(limited_flux(X, alpha, mu), {X, alpha}, name());
+}
+
+OpPtr InteriorProduct::limited_jacobian(int s, const Form& X, const Form& alpha, Linearization kind) const
+{
+    require(X, vector_space_, name(), "vector field");
+    require(alpha, form_space_, name(), "form");
+    return limited_->jacobian({&X, &alpha}, s, kind);
 }
 
 std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_space, SpacePtr form_space,
@@ -1533,7 +1549,7 @@ bool InteriorProduct::is_linear_in_left() const noexcept { return scheme_->is_bi
 
 bool InteriorProduct::is_linear_in_right() const noexcept
 {
-    return scheme_->is_linear_in_form() && !reference_.form;
+    return scheme_->is_linear_in_form() && !reference_.form && !limited_;
 }
 
 OpPtr InteriorProduct::approximate_jacobian_right(const Form& a, const Form& b) const { return linearization(a, b); }
@@ -1541,7 +1557,7 @@ OpPtr InteriorProduct::approximate_jacobian_right(const Form& a, const Form& b) 
 bool InteriorProduct::has_exact_jacobian_right() const noexcept
 {
     // A limiter that reads the reference limits the upwind reconstruction too.
-    if (limited_reference_) return false;
+    if (limited_reference_ || limited_) return false;
     // A mixing ratio limits the face ratio; with an unbounded ratio reference the deviation is reconstructed
     // on its own (the carrier's part does not depend on the form).
     return scheme_->is_linear_in_form() ||
@@ -1551,6 +1567,7 @@ bool InteriorProduct::has_exact_jacobian_right() const noexcept
 
 bool InteriorProduct::has_dense_jacobian_right() const noexcept
 {
+    if (limited_) return limited_->has_dense_jacobian();
     return epsilon_chain() || (statements() && reads_domain_mean());
 }
 
@@ -1603,6 +1620,7 @@ OpPtr InteriorProduct::derivative_in_form(const Form& X, const Form& alpha) cons
 {
     require(X, vector_space_, name(), "vector field");
     require(alpha, form_space_, name(), "form");
+    if (limited_) return limited_jacobian(1, X, alpha, Linearization::Piecewise);
     if (scheme_->is_linear_in_form()) return linearization(X, alpha);
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     if (!e) throw TypeError(name() + "::derivative_in_form: needs an extrusion scheme");
@@ -1635,6 +1653,8 @@ NaryPtr InteriorProduct::frozen_extrusion(FrozenExtrusionPart part) const
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     if (!e) throw TypeError(name() + "::frozen_extrusion: needs an extrusion scheme");
     if (reference_.form) throw TypeError(name() + "::frozen_extrusion: reference states are not supported");
+    if (limited_)
+        throw TypeError(name() + "::frozen_extrusion: a mixing ratio on cells that walls cut is not supported");
     const auto& o = e->options();
     // The statements carry the chain rule through an epsilon scaled by the domain mean of the data; the block
     // kernel at walls holds it fixed, which is not the derivative of any branch.
@@ -1672,6 +1692,7 @@ NaryPtr InteriorProduct::frozen_extrusion(FrozenExtrusionPart part) const
 Expr InteriorProduct::with_carrier(const Expr& X, const Expr& alpha, const Expr& carrier) const
 {
     if (!mixing_ratio_.carrier) throw TypeError(name() + "::with_carrier: needs a mixing ratio whose carrier is a form");
+    if (limited_) return limited_flux(X, alpha, carrier);
     return (*frozen_extrusion())({X, alpha, X, alpha, carrier});
 }
 
@@ -1695,6 +1716,10 @@ void require_no_data(const Form& X, const Form& alpha, const char* what)
 bool InteriorProduct::has_second_derivative(int s, int t) const noexcept
 {
     if (s < 0 || s > 1 || t < 0 || t > 1) return false;
+    if (limited_) {
+        const DerivativeQuality q = limited_->derivative_quality(2);
+        return q == DerivativeQuality::Exact || q == DerivativeQuality::Piecewise;
+    }
     if (scheme_->is_bilinear() && !reference_.form) return BilinearOperator::has_second_derivative(s, t);
     if (statements()) return true;
     try {
@@ -1714,6 +1739,15 @@ void InteriorProduct::apply_second_derivative(int s, int t, const Form& X, const
     if (!has_second_derivative(s, t))
         throw TypeError(name() + "::apply_second_derivative: no second derivative in arguments " + std::to_string(s) +
                         " and " + std::to_string(t));
+    if (limited_) {
+        const Form no_x = vector_space_->zeros(), no_a = form_space_->zeros();
+        const auto along = [&](int i, const Form& f) {
+            return i == 0 ? std::vector<const Form*>{&f, &no_a} : std::vector<const Form*>{&no_x, &f};
+        };
+        limited_->apply_second_derivative({&X, &alpha}, along(s, v), along(t, u), std::vector<Form*>{&y}, Linearization::Piecewise);
+        y.clear_data();
+        return;
+    }
     if (scheme_->is_bilinear() && !reference_.form) {
         BilinearOperator::apply_second_derivative(s, t, X, alpha, v, u, y);
         return;
@@ -1748,6 +1782,14 @@ void InteriorProduct::apply_second_derivative_transpose(int s, int t, const Form
     if (!has_second_derivative(s, t))
         throw TypeError(name() + "::apply_second_derivative_transpose: no second derivative in arguments " +
                         std::to_string(s) + " and " + std::to_string(t));
+    if (limited_) {
+        const Form no_x = vector_space_->zeros(), no_a = form_space_->zeros();
+        const std::vector<const Form*> along = s == 0 ? std::vector<const Form*>{&v, &no_a} : std::vector<const Form*>{&no_x, &v};
+        limited_->apply_second_derivative_transpose({&X, &alpha}, along, std::vector<const Form*>{&w},
+                                                    t == 0 ? std::vector<Form*>{&z, nullptr} : std::vector<Form*>{nullptr, &z},
+                                                    Linearization::Piecewise);
+        return;
+    }
     if (scheme_->is_bilinear() && !reference_.form) {
         BilinearOperator::apply_second_derivative_transpose(s, t, X, alpha, v, w, z);
         return;
@@ -1802,6 +1844,7 @@ bool InteriorProduct::limited_derivative(int s) const noexcept
 
 bool InteriorProduct::has_piecewise_jacobian_right() const noexcept
 {
+    if (limited_) return true;
     if (has_exact_jacobian_right() || statements()) return true;
     if ((limits_ratio() && !reference_.carrier) || block_bound()) return limited_derivative(1);
     if (limited_reference_ && reference_.carrier) return false;
@@ -1823,6 +1866,7 @@ OpPtr InteriorProduct::piecewise_jacobian_right(const Form& X, const Form& alpha
 
 bool InteriorProduct::has_exact_jacobian_left() const noexcept
 {
+    if (limited_) return false;
     if (scheme_->is_bilinear()) return true;
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     if (!e) return false;
@@ -1843,6 +1887,7 @@ OpPtr InteriorProduct::exact_jacobian_left(const Form& X, const Form& alpha) con
 
 bool InteriorProduct::has_piecewise_jacobian_left() const noexcept
 {
+    if (limited_) return true;
     if (has_exact_jacobian_left() || statements()) return true;
     // A mixing ratio: the frozen extrusion node's derivatives in s (the clips of the product correction under the
     // sign switch) and w.
@@ -1854,6 +1899,7 @@ bool InteriorProduct::has_piecewise_jacobian_left() const noexcept
 
 OpPtr InteriorProduct::piecewise_jacobian_left(const Form& X, const Form& alpha) const
 {
+    if (limited_) return limited_jacobian(0, X, alpha, Linearization::Piecewise);
     if (has_exact_jacobian_left()) return exact_jacobian_left(X, alpha);
     if (!has_piecewise_jacobian_left())
         throw TypeError(name() + "::piecewise_jacobian_left: on block stencils next to walls the derivative in "
@@ -1868,6 +1914,7 @@ OpPtr InteriorProduct::piecewise_jacobian_left(const Form& X, const Form& alpha)
 
 OpPtr InteriorProduct::approximate_jacobian_left(const Form& X, const Form& alpha) const
 {
+    if (limited_) return limited_jacobian(0, X, alpha, Linearization::Approximate);
     if (scheme_->is_bilinear()) return fix_right_at(alpha, &X);
     require(X, vector_space_, name(), "vector field");
     require(alpha, form_space_, name(), "form");
@@ -1896,6 +1943,8 @@ OpPtr InteriorProduct::held_jacobian_left(const Form& X, const Form& alpha) cons
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     if (scheme_->is_bilinear() || !e || e->options().upwind_switch == UpwindSwitch::Sign)
         return approximate_jacobian_left(X, alpha);
+    if (limited_)
+        throw TypeError(name() + "::held_jacobian_left: a mixing ratio on cells that walls cut needs UpwindSwitch::Sign");
     require(X, vector_space_, name(), "vector field");
     require(alpha, form_space_, name(), "form");
     return std::make_shared<const HeldInVectorOp>(
@@ -1912,6 +1961,11 @@ void InteriorProduct::apply(const Form& X, const Form& alpha, Form& out) const
     require(X, vector_space_, name(), "vector field");
     require(alpha, form_space_, name(), "form");
     require(out, range_, name(), "output");
+    if (limited_) {
+        limited_->apply({&X, &alpha}, out);
+        out.clear_data();
+        return;
+    }
     if (!statements() && !kernel_->on_blocks()) throw Error(name() + ": no statements: " + no_statements_);
     if (statements()) {
         if (reference_.form)
@@ -1941,6 +1995,8 @@ void InteriorProduct::apply(const Form& X, const Form& alpha, Form& out) const
 
 const std::shared_ptr<const detail::ExtrusionStatements>& InteriorProduct::statements() const noexcept
 {
+    // The values are those of the graph limited_, not of the kernel.
+    if (!statements_known_ && limited_) statements_known_ = true;
     if (!statements_known_) {
         statements_known_ = true;
         try {
@@ -2018,6 +2074,7 @@ bool InteriorProduct::lower(ir::NodeBuilder& b) const
 {
     if (!kernel_) return false;
     std::string why;
+    if (limited_) return ir::lower_subgraph(b, *limited_, &why) || b.refuse(why);
     if (!reference_.form) return kernel_->lower(b, why) || b.refuse(why);
     // With a reference state, the passes of apply(): the kernel on the deviation (which reads the reference
     // and its face values in one pass), plus the reference's part where the kernel does not add it.
@@ -2062,7 +2119,7 @@ std::string InteriorProduct::name() const
 
 OpPtr InteriorProduct::fix_left(const Form& X) const
 {
-    if (!scheme_->is_linear_in_form())
+    if (!scheme_->is_linear_in_form() || limited_)
         throw TypeError(name() + ": the scheme is not linear in the form; use linearization(X, alpha)");
     if (reference_.form)
         throw TypeError(name() + ": with a reference state the map is affine in the form; use linearization(X, alpha)");
@@ -2108,6 +2165,7 @@ OpPtr InteriorProduct::fix_right_at(const Form& alpha, const Form* X) const
 
 bool InteriorProduct::has_data_derivative(int) const noexcept
 {
+    if (limited_) return limited_->has_data_derivative();
     // The block kernel at walls reads owned values only.
     return dynamic_cast<const ExtrusionScheme*>(scheme_.get()) && statements();
 }
@@ -2116,6 +2174,7 @@ OpPtr InteriorProduct::linearization(const Form& X, const Form& alpha) const
 {
     require(X, vector_space_, name(), "vector field");
     require(alpha, form_space_, name(), "form");
+    if (limited_) return limited_jacobian(1, X, alpha, Linearization::Approximate);
     auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
     if (reference_.form) {
         auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);

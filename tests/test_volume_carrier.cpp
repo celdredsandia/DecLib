@@ -387,10 +387,12 @@ TEST(VolumeCarrier, Refusals)
     const auto ip = InteriorProduct::create(g.XS, g.V, sc, vol);
     const Expr eX = Expr::argument(g.XS, "X"), ea = Expr::argument(g.V, "alpha"), er = Expr::argument(g.V, "rho");
     EXPECT_THROW((void)ip->with_carrier(eX, ea, er), std::exception);
-    // Cut cells at walls (cells of the dual complex).
+    // Cut cells at walls (cells of the dual complex) need the velocity as a flux.
     const auto M = test::make_manifold(2, 8, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
-    EXPECT_THROW((void)InteriorProduct::create(M->space(1, Orientation::Twisted), M->space(2, Orientation::Twisted), sc,
-                                               vol),
+    EXPECT_NO_THROW((void)InteriorProduct::create(M->space(1, Orientation::Twisted), M->space(2, Orientation::Twisted), sc,
+                                                  vol));
+    EXPECT_THROW((void)InteriorProduct::create(M->space(0, Orientation::Straight, Bundle::tangent(2)),
+                                               M->space(2, Orientation::Twisted), sc, vol),
                  TypeError);
 }
 

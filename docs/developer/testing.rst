@@ -295,7 +295,9 @@ cores, so entries running side by side would share them.
    Krylov solves (1D to 3D) and the 1D band factor solves; the solves on
    grids split between ranks against the Kronecker matrix assembled with
    global indices (random banded factors, periodic and bounded, unequal
-   cell counts); whether the solves need messages; and the matrix-free star (``HodgeOptions::matrix_free``) against
+   cell counts); the scaled tensor-product preconditioner of mapped grids and
+   materials against CG with Jacobi, its symmetry, and its iteration counts
+   with and without essential walls (box and annulus); whether the solves need messages; and the matrix-free star (``HodgeOptions::matrix_free``) against
    the assembled one (forward, transpose, ``assemble()`` and the inverse,
    orders 2, 4 and 6, both hosts, every degree, rectilinear boxes, a
    periodic map and the annulus with a material), with its ``TypeError``
@@ -1424,7 +1426,7 @@ cores, so entries running side by side would share them.
    ``FaceValue``, ``NeighbourExtremum`` and ``FluxLimiter`` in 1D-3D on
    periodic and bounded grids with both mappings: constants, the donor cell
    against the outflow of each cell, the signs of the exterior derivative,
-   the orders of WENO3 and WENO5 in both directions, face values next to
+   the orders of WENO3 and WENO5 in both directions, WENO5 on unequal cells, face values next to
    walls that read nothing beyond them, the neighbours each extremum sees;
    a step with a random high-order ratio, nearly empty cells and an outflow
    of 0.9 of the mass stays within local bounds and above zero to round-off
@@ -1465,18 +1467,20 @@ cores, so entries running side by side would share them.
    ``LieOptions::flux_limiter`` in 1D-3D with both mappings: steps at 0.95 of the
    full Courant number of random flows that compress stay in the range for WENO5, a
    centered flux, velocity order 6, block and sector stencils; mapped grids with and without
-   walls; inflow data; smooth data get the operator of the scheme, unlimited; the graph
+   walls; inflow data, whose values count in the bounds of the cells they enter; reference states that move as without
+   a limiter, and deviations from them that keep their range; smooth data get the operator of the scheme, unlimited; the graph
    written out with ``LimitedFlux``; the contract of the Jacobians, a Taylor test, the
    derivative in the vector field and its pairing adjoint, all inputs of the graph; refusals.
 ``test_wall_flux.cpp``
-   Densities on dual cells cut by walls, in 1D-3D, uniform and irregular layouts, open and
+   Densities on dual cells cut by walls, in 1D-3D, uniform and irregular layouts, mapped grids, open and
    closed walls: ``WallFlux`` closes the cells as the unlimited ``LieDerivative`` does;
    ``RatioLimitedFlux`` without walls against the extrusion with a ``MixingRatio``, for every
    rule of bounds and every neighbourhood; Euler steps with random fluxes that leave and enter keep the
    ratios to a mass and to the moving volume in the range of the cell, its neighbours and the
    exterior values, with the interval limiter and with the time step, as graphs and through
    ``LieDerivative``; densities that jump, entering and leaving through walls in runs of SSP Runge-Kutta
-   steps; uniform ratios stay uniform; the contract of the Jacobians and Taylor tests
+   steps; uniform ratios stay uniform; a stretched map against the stretched grid, and wide bounds that change nothing;
+   interior products with a mixing ratio against the fluxes inside of the Lie derivative; the contract of the Jacobians and Taylor tests
    in the density with its exterior values, the vector field, the carrier and the time step; the
    derivatives of the 0-forms whose traces on outflow walls are limited.
 ``test_graph_derivatives.cpp``
@@ -1970,7 +1974,9 @@ cores, so entries running side by side would share them.
    not under the plain coefficients; centred and APVM edge values are exact
    for linear data and a uniform flow, centred ones of order 4 and 6 have
    these rates on a periodic grid, stay linear and antisymmetric with walls,
-   WENO3 / WENO5 edge values converge at order 2 / 5 (max norm) with either upwinding, the smooth upwinding has
+   WENO3 / WENO5 edge values converge at order 2 / 5 (max norm) with either upwinding, and on cells whose widths
+   vary by a factor of 2.2, as do the centered ones of order 4 and 6; the line formula reproduces polynomials on
+   random widths and a point value at its end; the smooth upwinding has
    its weights (cosine of the flow direction, whatever the scale of the
    velocity) and does not react to round-off across the flow, fix_left, fix_right and linearization agree
    with the action (also after the fixed form changes), the velocity

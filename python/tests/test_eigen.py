@@ -74,3 +74,17 @@ def test_mixed_pencils_and_checks():
         dl.EigenProblem(dl.ExteriorDerivative(V1))  # not square
     with pytest.raises(RuntimeError):
         dl.EigenSolver().solve()
+
+
+def test_largest_real_part():
+    N = 8
+    M = manifold(2, N)
+    V0 = M.space(0, dl.Orientation.STRAIGHT)
+    problem = dl.EigenProblem(dl.hodge_laplacian(V0), type=dl.EigenProblemType.NON_HERMITIAN)
+    want = periodic_spectrum(N, N * N)[-1]
+    solver = dl.EigenSolver(count=1, which="largest-real")
+    solver.problem = problem
+    solver.solve()
+    assert solver.eigenvalues[0] == pytest.approx(want, rel=1e-9)
+    with pytest.raises(ValueError, match="largest-real"):
+        dl.EigenSolver(which="rightmost")
