@@ -18,10 +18,10 @@ entry on 1, 2 and 4 MPI ranks, ``declib_tests_np<N>/<Suite>`` (labels
 ``build/tests/suites/``. ``tests/cmake/MpiGTestSuites.cmake`` lists the
 suites after every link of ``declib_tests`` (``--gtest_list_tests``) and
 writes the entries, so a new suite needs no CMake change. The longest
-suites are split into GoogleTest shards (``SHARDS Contract=32 ...`` in
+suites are split into GoogleTest shards (``SHARDS Contract=92 ...`` in
 ``tests/CMakeLists.txt``): ``Contract`` becomes
-``declib_tests_np<N>/Contract/1of32`` to ``32of32``, each running every 32nd
-test of the suite (``GTEST_TOTAL_SHARDS``, ``GTEST_SHARD_INDEX``). Shard a
+``declib_tests_np<N>/Contract/1of92`` to ``92of92``, each running every 92nd
+test of the suite, so one test each (``GTEST_TOTAL_SHARDS``, ``GTEST_SHARD_INDEX``). Shard a
 suite there when one of its entries runs for many minutes. ``ctest -L np4``
 runs one rank count, ``ctest -R '/HodgeStar$'`` one suite on every rank
 count, ``ctest -R '/Contract/'`` all shards of a suite. Pass ``-DDECLIB_MPIEXEC_PREFLAGS=--oversubscribe`` on machines with
@@ -1180,7 +1180,10 @@ cores, so entries running side by side would share them.
    exterior values change; and the number of kernels started shows that only
    the first application at a state stores, for a graph and for an
    operator's own linearization. ``PETSC_OPTIONS="-declib_keep_partials false"``
-   runs any suite with the direct derivatives. Interior boxes at walls
+   runs any suite with the direct derivatives. The transposed second derivative
+   of a transport with a ratio reference between walls
+   (``Kernels.PartialsBeyondWallsStayFinite``): the partials beyond the walls
+   are zero, and stay so next to a ratio that is 0 / 0 there. Interior boxes at walls
    (``Kernels.WallStatementsSplitOffAnInteriorBox``, 2D with walls on both
    axes and 3D with walls on two, WENO5-Z and MC interior products with and
    without exterior values, and d of their fluxes): the values agree with
@@ -2476,7 +2479,7 @@ petsc4py, caches the installation, then builds DecLib++ with the bindings
 The test suites run with compiled evaluation, the library's default
 (``-DDECLIB_TEST_KERNELS=compiled``), so every graph the tests build goes
 through the generated kernels and is checked against the tests' references.
-Sixteen jobs share them, each on its own runner: each builds DecLib++ and runs
+32 jobs share them, each on its own runner: each builds DecLib++ and runs
 the 1-, 2- and 4-rank entries of the same suites (``tools/ctest-part.py``,
 ``ctest -j 4``; the runners have four cores), and the 2- and 4-rank entries
 of a suite wait for its 1-rank entry (``DEPENDS``) and find the kernels it
@@ -2490,7 +2493,8 @@ longest sources, derivatives of 3D reconstructions with smooth switches, have
 statements. With the kernels of the last run
 restored the tests take about 100 minutes in all; with none, tens of hours. That
 happens in the first run after a change to what every kernel contains
-(``src/ir/emit.cpp``, the compiler).
+(``src/ir/emit.cpp``, the compiler). A run on ``main`` finishes also when
+``main`` moves on meanwhile, so that the branches find its kernels.
 A test whose fixture another test requires also runs in that
 test's job. Each job caches its
 ``build/Testing/Temporary/CTestCostData.txt`` between runs so that CTest
@@ -2522,8 +2526,7 @@ reasons (``-rs``). Run it locally after ``ctest`` the same way.
 The ``CI (weekly)`` workflow (``.github/workflows/weekly.yml``) runs the
 suites on ``main`` every Sunday in the two ways the usual run does not. Its
 ``cold`` jobs start with an empty kernel cache, so every kernel is generated
-and compiled again, with the library's own ``-O3`` (``parts: 32``). Its ``pernode`` jobs configure with
+and compiled again, with the library's own ``-O3``. Its ``pernode`` jobs configure with
 ``-DDECLIB_TEST_KERNELS=pernode``: composed operators run node by node, one
-kernel per operator (16 parts, as every operator compiles kernels of its
-own). Both call the ``CI`` workflow and keep their CTest
+kernel per operator. Both call the ``CI`` workflow and keep their CTest
 timings apart; both can be started by hand (``workflow_dispatch``).

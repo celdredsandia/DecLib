@@ -951,26 +951,30 @@ TEST(Kernels, BuffersMatchTheNodeByNodeEvaluation)
         }
 }
 
-// -declib_keep_partials for the operators whose derivatives are first applied while this lives.
-class KeepPartials {
+// A PETSc option for the operators that are first applied while this lives.
+class PetscOption {
 public:
-    explicit KeepPartials(const char* value)
+    PetscOption(const char* name, const char* value) : name_(name)
     {
-        EXPECT_EQ(PetscOptionsGetString(nullptr, nullptr, "-declib_keep_partials", before_.data(), before_.size(), &set_),
-                  PETSC_SUCCESS);
-        EXPECT_EQ(PetscOptionsSetValue(nullptr, "-declib_keep_partials", value), PETSC_SUCCESS);
+        EXPECT_EQ(PetscOptionsGetString(nullptr, nullptr, name, before_.data(), before_.size(), &set_), PETSC_SUCCESS);
+        EXPECT_EQ(PetscOptionsSetValue(nullptr, name, value), PETSC_SUCCESS);
     }
-    ~KeepPartials()
+    ~PetscOption()
     {
-        (void)(set_ ? PetscOptionsSetValue(nullptr, "-declib_keep_partials", before_.data())
-                    : PetscOptionsClearValue(nullptr, "-declib_keep_partials"));
+        (void)(set_ ? PetscOptionsSetValue(nullptr, name_, before_.data()) : PetscOptionsClearValue(nullptr, name_));
     }
-    KeepPartials(const KeepPartials&) = delete;
-    KeepPartials& operator=(const KeepPartials&) = delete;
+    PetscOption(const PetscOption&) = delete;
+    PetscOption& operator=(const PetscOption&) = delete;
 
 private:
+    const char* name_;
     std::array<char, 32> before_{};
     PetscBool set_ = PETSC_FALSE;
+};
+
+// Whether derivatives store their partials.
+struct KeepPartials : PetscOption {
+    explicit KeepPartials(const char* value) : PetscOption("-declib_keep_partials", value) {}
 };
 
 TEST(Kernels, GatherAdjointsBufferOrStoreTheirPartials)
@@ -2610,6 +2614,37 @@ TEST(Kernels, TransposedSecondDerivativesStoreTheirOwnPartials)
             EXPECT_GT(b.norm_max(), 0) << what;
             EXPECT_LT(test::diff_max(a, b), 1e-10 * b.norm_max()) << what;
         }
+}
+
+TEST(Kernels, PartialsBeyondWallsStayFinite)
+{
+    // The transposed second derivative of a mixing ratio's Lie derivative
+    // with a ratio reference, in 1D between walls. The partials of the faces
+    // beyond a wall are guarded, zero there, and so are their sums; the
+    // reference's ratio, 0 / 0 at the cells beyond, must not multiply them.
+    const PetscOption compiled_kernels("-declib_kernels", "compiled");
+    const auto M = test::make_manifold(1, 16, false, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 4);
+    const auto XS = M->space(0, Orientation::Twisted), V = M->space(1, Orientation::Twisted);
+    const Form X = test::random_form(XS), reference = test::random_form(V);
+    const Form carrier = positive_form(V), reference_carrier = positive_form(V);
+    const Form a = test::random_form(V), v = test::random_form(V), w = test::random_form(V);
+    LieOptions options;
+    options.mixing_ratio = MixingRatio{&carrier};
+    options.reference = ReferenceState{&reference, ReferenceFace::Centered, &reference_carrier};
+    const auto product = [&](const char* keep) {
+        const KeepPartials option(keep);
+        const auto L = LieDerivative::create(X, V, ExtrusionScheme::weno(5), options);
+        Form z = V->zeros();
+        L->apply_second_derivative_transpose(a, v, w, z);
+        return z;
+    };
+    const Form stored = product("true"), direct = product("false");
+    // (The largest entry of a vector passes over NaN; its 2-norm does not.)
+    PetscReal norm = 0;
+    PetscCallVoid(VecNorm(stored.global_vec(), NORM_2, &norm));
+    EXPECT_TRUE(std::isfinite(norm)) << norm;
+    EXPECT_GT(direct.norm_max(), 0);
+    EXPECT_LT(test::diff_max(stored, direct), 1e-10 * direct.norm_max());
 }
 
 TEST(Kernels, FormulasThatRepeatAreFound)

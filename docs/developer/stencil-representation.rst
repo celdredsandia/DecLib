@@ -1605,7 +1605,9 @@ Adjoints in gather form
    over the grid times their tangents, and an adjoint that would be buffered or
    inlined stores its partials instead. Partials of a few operations stay
    written out, and a node whose derivative computes little (``ir::worth_storing()``)
-   keeps its direct form. The exterior values of the direction, which it
+   keeps its direct form. So does the derivative of a derivative :math:`D n(x)[v]` in :math:`x`,
+   whose partials depend on the direction :math:`v`, which seldom stays; those
+   of :math:`D n(x)^T w` do stay in the products of a Hessian at one state. The exterior values of the direction, which it
    seldom has, are multiplied by partials computed on the spot. For WENO5-Z the
    first application at a state costs 0.8 to 1.7 times a direct one, up to twice
    with boundary data, and the next ones a twentieth to a quarter.

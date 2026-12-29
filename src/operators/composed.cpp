@@ -3440,7 +3440,7 @@ public:
     // stand-in renamed back.
     bool lower(ir::NodeBuilder& b) const override
     {
-        if (!b.keeps_partials()) return lower_as(b, false);
+        if (!b.keeps_partials() || varies_with_a_direction()) return lower_as(b, false);
         std::vector<int> inputs;
         for (int r = 0; r < b.inputs(); ++r) inputs.push_back(b.input(r));
         ir::NodeBuilder storing(b.program(), inputs, b.output());
@@ -3450,6 +3450,13 @@ public:
     }
 
 private:
+    // Whether the partials depend on the direction of a first derivative, which seldom stays from one application to
+    // the next: those of D n(x)[v] in x. (Those of D n(x)^T w stay in the products of a Hessian at one state.)
+    bool varies_with_a_direction() const
+    {
+        const auto* first = dynamic_cast<const LocalDerivative*>(node_->nary.get());
+        return first && !first->transpose_ && s_ < first->k_;
+    }
     // lower(), or with keep_partials with the partials stored where that makes a second application at a state faster.
     bool lower_as(ir::NodeBuilder& b, bool keep_partials) const
     {

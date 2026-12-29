@@ -3,6 +3,7 @@
 #include <petscdmstag.h>
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <functional>
 #include <limits>
 #include <map>
@@ -15,10 +16,13 @@
 #include "detail/petsc.hpp"
 #include "ir/group.hpp"
 #include "ir/known.hpp"
+#include "operators/pointwise_functions.hpp"
 
 namespace declib::ir {
 
 namespace {
+
+namespace pf = detail::pointwise_functions;
 
 bool same(const Access& a, const Access& b) { return !(a < b) && !(b < a); }
 
@@ -282,6 +286,50 @@ namespace {
 // Of a select whose adjoint is `a`: its reverse sweeps by branch, added to `out`; false: swept with the rest.
 using SelectSweep = std::function<bool(const Node&, Ref a, std::map<Access, Ref>& out)>;
 
+// The value of x beyond the walls, where the fields, the tables and what is guarded are zero (and 1 for the run-time
+// scalars): not finite where x divides by one of them, whatever it takes of the result (the smaller of two values, a
+// branch), since beside a wall only some of the values are zero.
+Scalar beyond_walls(const Program& p, Ref x, std::unordered_map<Ref, Scalar>& memo)
+{
+    if (auto it = memo.find(x); it != memo.end()) return it->second;
+    const Node& n = p.node(x);
+    bool finite = true;
+    const auto at = [&](Ref c) {
+        const Scalar y = beyond_walls(p, c, memo);
+        finite = finite && std::isfinite(PetscRealPart(y));
+        return y;
+    };
+    Scalar v = 0;
+    switch (n.op) {
+    case Op::Constant: v = n.value; break;
+    case Op::Scalar: v = 1; break;
+    case Op::Negate: v = -at(n.a); break;
+    case Op::Add: v = at(n.a) + at(n.b); break;
+    case Op::Subtract: v = at(n.a) - at(n.b); break;
+    case Op::Multiply: v = at(n.a) * at(n.b); break;
+    case Op::Divide: v = at(n.a) / at(n.b); break;
+    case Op::Function: {
+        Scalar d;
+        pf::unary_eval(n.index, at(n.a), v, d);
+        break;
+    }
+    case Op::Power: v = pf::PowF{n.value}(at(n.a)); break;
+    case Op::Binary: {
+        Scalar da, db;
+        pf::binary_eval(n.index, at(n.a), at(n.b), v, da, db);
+        break;
+    }
+    case Op::StopGradient: v = at(n.a); break;
+    case Op::Select: {
+        const Scalar c = at(static_cast<Ref>(n.index)), a = at(n.a), b = at(n.b);
+        v = PetscRealPart(c) >= 0 ? a : b;
+        break;
+    }
+    default: break; // reads, tables, guards, and sums over them
+    }
+    return memo[x] = finite ? v : std::numeric_limits<PetscReal>::quiet_NaN();
+}
+
 // gradient(), with the selects that `apart` takes over.
 std::map<Access, Ref> sweep(Program& p, Ref r, Ref seed, const std::function<bool(const Access&)>& wanted,
                             const SelectSweep& apart)
@@ -348,6 +396,37 @@ std::map<Access, Ref> sweep(Program& p, Ref r, Ref seed, const std::function<boo
         masked_memo[x] = m;
         return m;
     };
+    // Whether x is zero beyond the walls: a guarded value, a sum of such, or one times a factor that is finite there.
+    std::unordered_map<Ref, Scalar> beyond;
+    const auto finite = [&](Ref x) { return std::isfinite(PetscRealPart(beyond_walls(p, x, beyond))); };
+    std::unordered_map<Ref, bool> guarded_memo;
+    std::function<bool(Ref)> guarded = [&](Ref x) -> bool {
+        if (auto it = guarded_memo.find(x); it != guarded_memo.end()) return it->second;
+        const Node n = p.node(x);
+        bool m = false;
+        switch (n.op) {
+        case Op::Constant: m = n.value == Scalar(0); break;
+        case Op::Guard: m = !(p.guards()[static_cast<std::size_t>(n.index)].axes & guard_clamped); break;
+        case Op::Negate: m = guarded(n.a); break;
+        case Op::Add:
+        case Op::Subtract: m = guarded(n.a) && guarded(n.b); break;
+        case Op::Select: {
+            m = guarded(n.a) && guarded(n.b);
+            // The products of scaled(), select(-(a * a), 0, a * f), with such an a.
+            const Node c = p.node(static_cast<Ref>(n.index));
+            if (!m && zero(n.a) && c.op == Op::Negate) {
+                const Node q = p.node(c.a);
+                m = q.op == Op::Multiply && q.a == q.b && guarded(q.a);
+            }
+            break;
+        }
+        case Op::Multiply: m = (guarded(n.a) && finite(n.b)) || (guarded(n.b) && finite(n.a)); break;
+        case Op::Divide: m = guarded(n.a) && finite(p.divide(p.constant(1), n.b)); break;
+        default: break;
+        }
+        guarded_memo[x] = m;
+        return m;
+    };
     std::function<Ref(Ref, const std::function<Ref(Ref)>&)> scaled = [&](Ref a, const std::function<Ref(Ref)>& by) {
         const Node n = p.node(a);
         if (n.op == Op::Select) {
@@ -360,7 +439,9 @@ std::map<Access, Ref> sweep(Program& p, Ref r, Ref seed, const std::function<boo
         }
         // A sum of them (the adjoints of the branches of several selects) is
         // zero where none is taken: its products are zero there too.
-        if (n.op == Op::Add && masked(a)) return p.select(p.negate(p.multiply(a, a)), p.constant(0), by(a));
+        // For what is zero beyond the walls only with a factor that is not finite there.
+        if ((n.op == Op::Add && masked(a)) || (guarded(a) && !finite(by(p.constant(1)))))
+            return p.select(p.negate(p.multiply(a, a)), p.constant(0), by(a));
         return by(a);
     };
     const auto times = [&](Ref a, Ref f) { return scaled(a, [&](Ref x) { return p.multiply(x, f); }); };
