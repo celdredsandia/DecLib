@@ -8,16 +8,26 @@
  */
 #pragma once
 
-#include <cmath>
-
-// Alone, with DECLIB_KERNEL_CHECK, the headers include nothing but <cmath>: the check of declib_embed_kernel_headers()
-// that they hold nothing that a device lacks.
+// Alone, with DECLIB_KERNEL_CHECK, the headers include nothing, so that a function of the standard library does not
+// compile: the check of declib_embed_kernel_headers() that they hold nothing that a device lacks.
 #ifdef DECLIB_KERNEL_CHECK
 namespace declib {
 using Real = double;
 using Scalar = double;
+namespace kernel_check {
+double sqrt(double);
+double exp(double);
+double log(double);
+double pow(double, double);
+double sin(double);
+double cos(double);
+double tanh(double);
+} // namespace kernel_check
 } // namespace declib
+#define DECLIB_KERNEL_MATH declib::kernel_check
 #else
+#include <cmath>
+
 #include "declib/core/types.hpp"
 #endif
 

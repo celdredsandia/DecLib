@@ -41,7 +41,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 
 | Category | Now | Next | Later | New | Fix |
 |---|---|---|---|---|---|
-| [1. Code generation](#1-code-generation) |  | 3 | 5 | 4 | 4 |
+| [1. Code generation](#1-code-generation) |  | 2 | 5 | 3 | 4 |
 | [2. Performance](#2-performance) |  | 4 | 12 |  | 16 |
 | [3. Hodge stars](#3-hodge-stars) |  | 7 | 16 | 10 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
@@ -79,9 +79,6 @@ boundary stars with several entries per row. The items below are what the audit 
   once and share their divisions, and derivatives and transposes keep the
   partials of each face while the state stays the same. Transposes with
   boundary data in 3D still take ten times those without.
-- **New: point functions on devices.** C++ functions called in statements
-  (`PointFunction`) run on the host only, which keeps GEMINA-DEC's cell and
-  face kernels off GPUs.
 
 - **Fix: operators that do not fuse in compiled graphs.** They run
   generated kernels of their own, one after the other

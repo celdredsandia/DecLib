@@ -34,11 +34,11 @@ endfunction()
 # text of each <header>, for the code that generated kernels contain
 # (declib::PointCode::headers, declib::KernelFunction):
 # `<namespace>::<name>_header()` for <name>.hpp. The build writes it again
-# when a header changes. A header includes others of the list, those of
-# declib/kernel and <cmath> only; its `#include` lines are left out of the
-# text. CHECK adds the CTest test kernel-headers/<namespace>, which compiles
-# each header without exceptions, run-time types and the headers of the
-# library: what it accepts allocates nothing and throws nothing.
+# when a header changes. A header includes others of the list and those of
+# declib/kernel only; its `#include` lines are left out of the text. CHECK
+# adds the CTest test kernel-headers/<namespace>, which compiles each header
+# without exceptions, run-time types and the standard library: what it
+# accepts allocates nothing, throws nothing and calls no host function.
 set(_declib_embed_script "${CMAKE_CURRENT_LIST_DIR}/embed_kernel_headers.cmake")
 function(declib_embed_kernel_headers target)
   cmake_parse_arguments(_e "CHECK" "NAMESPACE;OUTPUT" "HEADERS" ${ARGN})

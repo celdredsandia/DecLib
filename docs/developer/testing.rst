@@ -41,6 +41,16 @@ cores, so entries running side by side would share them.
 ``operators-have-contract-tests`` (label ``lint``)
    ``cmake/check_operator_tests.cmake``: every public operator class has a
    line in ``cmake/operator-tests.txt`` with its contract test.
+``kernel-headers/<namespace>`` (label ``lint``)
+   ``declib_embed_kernel_headers(... CHECK)`` compiles each header whose text
+   goes into generated kernels without exceptions, run-time types and the
+   standard library, so that nothing in it is missing on a device.
+``-DDECLIB_KERNEL_TARGET=device``
+   A CMake option that writes the kernels as for a device, on the CPU:
+   ``MDRangePolicy`` loops and ``KOKKOS_LAMBDA`` bodies, with the code of point
+   functions in them. The suites ``Kernels`` and ``StencilOperator`` run in such a build and
+   find what the generator gets wrong for devices without having one; what only a
+   device compiler rejects, they do not find.
 ``test_contract.cpp`` and ``operator_contract.hpp``
    The capability contract: ``check_linear_contract`` compares the action
    with the ``MATSHELL`` and the assembled matrix, the matrix-free transpose
