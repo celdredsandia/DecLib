@@ -1906,7 +1906,9 @@ cores, so entries running side by side would share them.
    (the linear operator and the Jacobian are the linear part); dual-hosted
    forms closed by boundary fluxes (rates for every reconstruction, the
    Jacobian is the linear part, the densities telescope to the boundary
-   flux); narrow stencils rejected. The rates are checked on every axis
+   flux, and operators and Jacobians that follow the form when it gets
+   inflow data and the velocity when it changes); narrow stencils
+   rejected. The rates are checked on every axis
    layout, with the thresholds of the cells that are irregular at the wall
    on each (half dual cells, :math:`3h/2` primal cells, or the moved
    vertices of the shifted layouts).

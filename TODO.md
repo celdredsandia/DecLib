@@ -109,10 +109,8 @@ boundary stars with several entries per row. The items below are what the audit 
   (`cmake/host-loop-allowlist.txt`, category `kernel`): block, directional
   and sector stencils next to walls and cut cells (a statement per class of
   a face times every cell of its block is too large to generate; tables of
-  weights per class would do), the closures of dual-hosted forms at walls,
-  the opt-in matrix-free Galerkin mass matrix, the penalties and inflow
-  data of `SkewLieDerivative`, and the derivatives of the TRiSK closures
-  applied on their own. `plans/TODO-remaining-stencil-pieces.md` says how each
+  weights per class would do), the opt-in matrix-free Galerkin mass
+  matrix, and the derivatives of the TRiSK closures applied on their own. `plans/TODO-remaining-stencil-pieces.md` says how each
   of them goes.
 - **New: data parts in the user stencil language.** `StencilOperator` reads
   natural boundary data, exterior values, tables and sums over the grid; it

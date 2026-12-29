@@ -468,15 +468,6 @@ struct IxWeights {
     const Form* dir = nullptr;
 };
 
-// A term of the boundary fluxes or traces that reads the exterior values ae of the transported form
-// (InteriorKernel::inflow_fluxes(), add_trace_data_transpose()): y[row] += v ae[col], in the owned values of y or
-// (`outer`) in its exterior values; local indices in the layouts of the cut cells and of the form.
-struct IxInflowTerm {
-    PetscInt row, col;
-    PetscScalar v;
-    bool outer = false;
-};
-
 class InteriorKernel;
 
 // How InteriorProduct::lower() composes kernels into statements (InteriorKernel::lower_passes()).
@@ -575,47 +566,6 @@ public:
     Mat assemble_in_vector(const Form& alpha, MatType type, const Form* Xdir = nullptr) const;
     // Its matrix-free action x -> y, and apply_transpose_in_vector() its transpose.
     void apply_in_vector(const Form& alpha, const Form& x, Form& y, const Form* Xdir = nullptr) const;
-
-    // Boundary fluxes for alpha hosted on the dual complex on a grid with
-    // non-periodic axes. A dual k-cell cut in half by the boundary has a
-    // face in the boundary: a boundary (k-1)-piece tau, where t = i_X alpha
-    // is not a degree of freedom. d t on the cut cell needs t(tau), so these
-    // add s t(tau) to y on each cut cell (s its incidence with tau):
-    //
-    // - Outflow pieces (u.n > 0 at tau, n the outward normal): t(tau)
-    //   extrapolated from the parallel targets at h/2, 3h/2, 5h/2 inside
-    //   (quadratic; linear for the upwind reconstruction). Linear in t.
-    // - Inflow pieces: t(tau) = |tau| sum_b sign_b u^b(tau) a_b(tau), with
-    //   the densities a_b at the boundary extrapolated from the exterior
-    //   values of alpha (up to three ghost layers deep). Independent of the
-    //   owned values of alpha.
-    //
-    // u^b(tau) is extrapolated linearly from the two nearest targets.
-    // add_boundary_fluxes() adds both parts to y; assemble_boundary_closure()
-    // gives the matrix of the outflow part, t -> y. Rectilinear geometries only.
-    //
-    // The same pieces carry the trace of a dual-hosted form, for its
-    // derivative: in this kernel for d alpha (targets: the cells of alpha,
-    // cells T + b: those of d alpha), d on a cut cell misses the piece of
-    // alpha in the boundary. add_boundary_traces() adds it to the inner part
-    // of d alpha (owned values) and takes the trace from the exterior values
-    // off the outer part (exterior values), so that d alpha holds the parts
-    // of d of alpha inside and outside the domain on each cut cell. The trace
-    // on inflow and in the outer part comes from the exterior values of
-    // alpha, on outflow pieces from alpha inside (quadratic extrapolation
-    // from the cells 1/2, 3/2, 5/2 away, as above); with trace true,
-    // assemble_boundary_closure() gives the matrix of that outflow part,
-    // alpha -> d alpha.
-    void add_boundary_fluxes(const Form& X, const Form& alpha, const Form& t, Form& y) const;
-    // The inflow part of add_boundary_fluxes() as a linear map of the exterior values of the form: out = the
-    // inflow pieces of the exterior values of `in` (owned values ignored); with transpose, the exterior part of
-    // the covector `in` (a form of alpha's space) into out, whose owned values are zero.
-    void inflow_fluxes(const Form& X, const Form& in, Form& out, bool transpose) const;
-    void add_boundary_traces(const Form& X, const Form& alpha, Form& da) const;
-    // The transpose of the part of add_boundary_traces() that reads alpha's exterior values: adds the exterior part
-    // of the covector of alpha, from the owned and exterior parts of the covector `da`, to `alpha`.
-    void add_trace_data_transpose(const Form& X, const Form& da, Form& alpha) const;
-    [[nodiscard]] Mat assemble_boundary_closure(const Form& X, bool trace, MatType type) const;
 
     // Matrix-free apply of the first matrix: y = A x, with the reconstruction
     // weights frozen at (X, alpha_ref); exterior_layout as for apply().
@@ -726,16 +676,6 @@ private:
     // The grid with `range` set from alpha (WENO reconstructions only), and
     // the WENO scales of the carrier and the ratio with a carrier.
     IxGrid grid_for(const Form* alpha) const;
-    // Shared walk over the boundary pieces: outflow entries go to (ri, ci, v),
-    // inflow values are added to yloc (local layout of the cut cells), and
-    // for traces the outer-part correction to extloc. `data` holds the
-    // exterior values read (alpha's for fluxes, the traced form's for
-    // traces), or is null.
-    // With `inflow`, what reads the exterior values is recorded there as terms instead.
-    void boundary_walk(const Form& X, bool trace, const Form* data, std::vector<PetscInt>& ri,
-                       std::vector<PetscInt>& ci, std::vector<PetscScalar>& v, PetscScalar* yloc,
-                       PetscScalar* extloc, std::vector<IxInflowTerm>* inflow = nullptr) const;
-
     IxGrid grid_;
     std::vector<IxGroup> groups_;
     DM xdm_, adm_, tdm_;

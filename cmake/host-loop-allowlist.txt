@@ -17,12 +17,10 @@
 
 # --- Operator kernels -----------------------------------------------------------------------------
 src/stag/interior.cpp 42 kernel block, directional and sector stencils at walls and cut cells: a statement per class of a face times every cell of its block is too large to generate
-src/stag/interior.cpp 14 kernel fluxes and traces through the walls of dual-hosted forms, a closure on the entries outside
 src/stag/galerkin.cpp 3 kernel matrix-free Galerkin mass matrix, opt-in; the default star runs generated rows
 src/operators/hodge_star.cpp 3 kernel the operator around that matrix-free kernel
 src/stag/galerkin.cpp 4 kernel natural boundary data of the Galerkin star and its transpose
 src/stag/collocation.cpp 14 kernel collocation star as a product of assembled matrices with its boundary data, chosen where the generated chain is slower
-src/operators/skew.cpp 17 kernel boundary penalties, inflow data and energy rate of the skew-symmetric Lie derivative, over boundary entries only
 src/stag/trisk.cpp 4 kernel TRiSK boundary slots as lists of entries, over boundary entries only
 src/operators/trisk_closure.cpp 13 kernel TRiSK wall and open-boundary closures as lists of boundary sites
 src/stag/local_copy.hpp 1 kernel ghosted values read by those lists of boundary sites and by the tables of the TRiSK operators
@@ -50,6 +48,7 @@ src/stag/trisk.cpp 1 setup cell measures of the TRiSK weights
 src/operators/hodge_star.cpp 6 setup factors of the diagonal and SBP stars
 src/operators/linear_operator.cpp 1 setup matrix of a diagonal operator
 src/operators/composed_functional.cpp 1 setup matrix of a diagonal operator
+src/operators/skew.cpp 4 setup weights of the boundary closure of the skew-symmetric Lie derivative, found by applying i_X to unit densities
 src/operators/pairing.cpp 1 setup signs of the topological pairing
 src/operators/collocation_chain.cpp 2 setup coefficients of the generated chain
 src/operators/derived.cpp 1 setup reads the constant signs of a pairing

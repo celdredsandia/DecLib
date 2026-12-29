@@ -351,7 +351,6 @@ TEST(Inflow, RejectsWhatItCannotDo)
     }
 }
 
-
 TEST(Inflow, LieDerivativeOfDualHostedForms)
 {
     // A dual-hosted form's boundary cells are cut by the boundary, and their
@@ -402,6 +401,43 @@ TEST(Inflow, LieDerivativeOfDualHostedForms)
                             if (test::is_shifted(layout) && k > 0 && c.s->name() == "extrusion-weno3") min_rate = 0.6;
                             EXPECT_GT(rate, min_rate) << what << " errors " << e1 << " " << e2;
                         }
+}
+
+TEST(Inflow, DualHostedOperatorsFollowTheDataOfTheForm)
+{
+    // The terms of cut cells are only there for forms with exterior values: without them composed() gives the same
+    // values, and a Jacobian that was made without them has them once the form does.
+    for (int n = 1; n <= 2; ++n)
+        for (int k = 0; k <= n; ++k)
+            for (const auto& s : {ExtrusionScheme::centered(), ExtrusionScheme::upwind(), ExtrusionScheme::weno(3)}) {
+                const std::string what = std::to_string(n) + "D k=" + std::to_string(k) + " " + s->name();
+                const auto M = test::make_manifold(n, 8, false, dual_for(Orientation::Straight), 1, PETSC_COMM_WORLD, 3);
+                const auto V = M->space(k, Orientation::Straight);
+                const auto XS = vector_space(M, Rep::Flux);
+                Form X = velocity(XS, Constant{}.field(), Rep::Flux, true);
+                const auto L = LieDerivative::create(X, V, s);
+                Form a = test::random_form(V);
+                Form y = V->zeros();
+                L->composed().apply(a, y);
+                EXPECT_LT(test::diff_max(y, lie_apply(*L, a)), 1e-12 * (1 + y.norm_max())) << what;
+                const Form v = test::random_form(V), w = test::random_form(V);
+                const OpPtr J = L->jacobian(a);
+                const Form closed = (*J)(v);
+                a.set_exterior_values(test::TrigForm{n, k}.value(), test::components_kind(*V), {6});
+                const OpPtr K = L->jacobian(a);
+                const Form open = (*K)(v);
+                EXPECT_LT(test::diff_max((*J)(v), open), 1e-12 * (1 + open.norm_max())) << what;
+                EXPECT_GT(test::diff_max(closed, open), 1e-3 * open.norm_max()) << what;
+                Form p = V->zeros(), q = V->zeros();
+                J->apply_transpose(w, p);
+                K->apply_transpose(w, q);
+                EXPECT_LT(test::diff_max(p, q), 1e-12 * (1 + q.norm_max())) << what;
+                // The velocities at the walls follow the field.
+                X.scale(-1);
+                Form z = lie_apply(*L, a);
+                const auto fresh = LieDerivative::create(X, V, s);
+                EXPECT_LT(test::diff_max(z, lie_apply(*fresh, a)), 1e-12 * (1 + z.norm_max())) << what;
+            }
 }
 
 TEST(Inflow, DualHostedJacobianIsTheLinearPart)

@@ -43,8 +43,8 @@ test keeps exact:
 | Piece | File | Lines | Runs | Section |
 |---|---|---|---|---|
 | Block, directional and sector stencils at walls and cut cells | `src/stag/interior.cpp` | 42 | hand-written loops, some in Kokkos, some on the host | C |
-| Fluxes and traces through the walls of dual-hosted forms | `src/stag/interior.cpp` | 12 | hand-written, wall entries only | D |
-| Penalties, inflow data and energy rate of `SkewLieDerivative` | `src/operators/skew.cpp` | 17 | host, wall entries only | D |
+| Fluxes and traces through the walls of dual-hosted forms | `src/stag/interior.cpp` | none left (14) | statements | D |
+| Penalties, inflow data and energy rate of `SkewLieDerivative` | `src/operators/skew.cpp` | none left (17) | statements | D |
 | TRiSK wall and open-boundary closures | `src/stag/trisk.cpp`, `src/operators/trisk_closure.cpp`, `trisk_open.cpp`, `data_sites.cpp` | 25 | host, lists of boundary sites | D |
 | Natural data of the Galerkin star and of its transpose | `src/stag/galerkin.cpp` | 4 | host | E |
 | Matrix-free Galerkin mass matrix (opt-in) | `src/stag/galerkin.cpp`, `src/operators/hodge_star.cpp` | 6 | Kokkos | E |
@@ -222,10 +222,10 @@ Where a block rule at walls stays slower, the plan records by how much.
 All of these write or read values on the boundary. Once boundary spaces have
 fields in the representation, each is a statement on a face stratum:
 
-- **Traces and fluxes of dual-hosted forms** (12 lines): the value outside is
+- **Traces and fluxes of dual-hosted forms** (14 lines, done): the value outside is
   a sum over the row next to the wall, the statement kind `Region::Outside`
   that natural data use.
-- **`SkewLieDerivative`** (17 lines): penalties are `tau * (trace(u) - g)` on
+- **`SkewLieDerivative`** (17 lines, done): penalties are `tau * (trace(u) - g)` on
   inflow faces, picked by the sign of the normal flux: a select. The energy
   rate is a reduction over the boundary.
 - **TRiSK closures** (25 lines): `DataSite` lists the terms of each site by

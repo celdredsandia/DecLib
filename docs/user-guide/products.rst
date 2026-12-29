@@ -4485,7 +4485,9 @@ from the face; that is bounded, and first order once integrated in time).
 face bounds and the outflow trace: :ref:`Local bounds of a 0-form
 <local-bounds-of-a-0-form>`). The
 extrapolations read three cells beyond the boundary, so dual-hosted forms
-need a ``stencil_width`` of at least 3.
+need a ``stencil_width`` of at least 3. The
+operators keep the velocities at the walls until the velocity field changes,
+and leave these terms out for forms without exterior values.
 
 Mixing ratios, local bounds and the flux limiter work on the cut cells too:
 :ref:`Cells cut by walls <bounds-in-cut-cells>`. :cpp:class:`declib::WallFlux` gives
