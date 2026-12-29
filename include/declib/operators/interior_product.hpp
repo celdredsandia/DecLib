@@ -16,6 +16,8 @@
 
 namespace declib {
 
+class ComposedOperator;
+
 class NaryOperator;
 /// @brief Shared pointer to an immutable NaryOperator.
 using NaryPtr = std::shared_ptr<const NaryOperator>;
@@ -865,8 +867,8 @@ struct ExtrusionOptions {
      *
      * MixingRatio::volume() takes this path whether it is set or not. Changes nothing on rectilinear geometries or
      * for forms of degree below \f$n\f$ (they keep the reference
-     * path). On forms hosted on the dual complex of a grid with a non-periodic axis (cut cells) it is not
-     * implemented yet (InteriorProduct::create throws TypeError). Supplied face values of an offset reference
+     * path). In a cell that a wall cuts \f$|c|\f$ is the volume inside the domain, and the exterior values
+     * are taken over the volume of the part outside. Supplied face values of an offset reference
      * and limiters with an offset reference on a mapped geometry need it (they are physical face densities).
      */
     bool geometric_carrier = false;
@@ -919,6 +921,16 @@ struct ExtrusionOptions {
  * density nonnegative), and with velocity order 6 the product correction is of
  * fourth order, as with a face bound. Reconstruction::Upwind has no limiter: it
  * keeps the bounds at velocity order 2, without the product correction.
+ *
+ * **Cells cut by walls** (twisted \f$n\f$-forms on the dual complex of a grid with walls). The product is the
+ * extrusion of the scheme without a carrier, with its fluxes clipped by RatioLimitedFlux: the ratio of a cut cell is
+ * its content over the carrier that it holds inside the domain. What passes the walls (WallFlux) counts in the bounds,
+ * but it is no value of the result; \f$d\f$ of the product alone treats the walls as closed. LieDerivative adds it, and the
+ * steps that keep the ratios in their range are those with it. The vector field has to be a flux, the exterior
+ * values of the form need those of the carrier, and there is no reference state. In a composed operator the product
+ * is one step where the ghost layers reach its whole stencil (up to 8 in 2D) and otherwise a graph of its own, compiled
+ * like the one around it; InteriorProduct::with_carrier() puts its steps into the graph around it, with any stencil
+ * width that the extrusion takes.
  */
 struct MixingRatio {
     const Form* carrier = nullptr;                               ///< The density \f$\rho\f$, or null (no mixing ratio).
@@ -1237,10 +1249,11 @@ public:
 
     /**
      * @brief Build \f$i_X\f$ with a mixing-ratio reconstruction of the form (see MixingRatio).
-     * @throws TypeError unless @p form_space holds twisted scalar \f$n\f$-forms
-     *         without cut cells, the carrier is in @p form_space (or is the volume
+     * @throws TypeError unless @p form_space holds twisted scalar \f$n\f$-forms,
+     *         the carrier is in @p form_space (or is the volume
      *         form, MixingRatio::volume(); not both), and the scheme is an
-     *         upwind-biased ExtrusionScheme.
+     *         upwind-biased ExtrusionScheme; in cells cut by walls also unless @p vector_space holds fluxes,
+     *         twisted scalar \f$(n-1)\f$-forms.
      */
     [[nodiscard]] static std::shared_ptr<const InteriorProduct>
     create(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
@@ -1349,7 +1362,8 @@ public:
      * With the volume form as the carrier (MixingRatio::volume()) there is no fifth
      * input.
      *
-     * @throws TypeError with a reference state.
+     * @throws TypeError with a reference state, and with a mixing ratio on
+     *         cells that walls cut.
      */
     [[nodiscard]] NaryPtr frozen_extrusion(FrozenExtrusionPart part = FrozenExtrusionPart::Value) const;
 
@@ -1641,6 +1655,11 @@ private:
     [[nodiscard]] OpPtr fix_right_at(const Form& alpha, const Form* X) const;
     InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
                     MixingRatio mixing_ratio, ReferenceState reference = {});
+    // The flux through the faces inside, limited by the ratio to the carrier (empty: the volume), and limited_ of it.
+    [[nodiscard]] Expr limited_flux(const Expr& X, const Expr& alpha, const Expr& carrier) const;
+    void limit_cut_cells();
+    // The derivative of limited_ in argument s (0: X, 1: alpha).
+    [[nodiscard]] OpPtr limited_jacobian(int s, const Form& X, const Form& alpha, Linearization kind) const;
 
     SpacePtr vector_space_;
     SpacePtr form_space_;
@@ -1650,6 +1669,9 @@ private:
     std::shared_ptr<const detail::InteriorKernel> kernel_;
     MixingRatio mixing_ratio_;
     ReferenceState reference_;
+    // With a mixing ratio on cells that walls cut: (X, alpha) -> limited_flux(), which gives every value and
+    // derivative in the place of kernel_.
+    std::shared_ptr<const ComposedOperator> limited_;
     // With a reference: the centered transport of its face values, and scratch forms for apply().
     std::shared_ptr<const InteriorProduct> reference_product_;
     mutable std::shared_ptr<const detail::ExtrusionStatements> statements_;

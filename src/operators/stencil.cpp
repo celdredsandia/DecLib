@@ -249,6 +249,13 @@ StencilValue Stencil::exterior(int s, unsigned stratum, std::array<int, 3> offse
                              "the exterior values of input " + std::to_string(s)));
 }
 
+StencilValue Stencil::coefficient_exterior(int k, unsigned stratum, std::array<int, 3> offset, int component)
+{
+    const int f = coefficient_field(k);
+    return wrap(checked_read(b_, f, stratum, offset, component, Beyond::Zero, true,
+                             "the exterior values of coefficient " + std::to_string(k)));
+}
+
 StencilValue Stencil::has_exterior(int s)
 {
     if (s < 0 || s >= num_inputs()) throw TypeError("Stencil: no input " + std::to_string(s));

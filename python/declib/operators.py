@@ -2360,7 +2360,8 @@ class InteriorProduct(BilinearOperator):
         (:cpp:struct:`declib::MixingRatio`): the face values are
         :math:`\\hat\\rho_f \\hat\\sigma_f` with :math:`\\hat\\sigma_f` the limited reconstruction of
         :math:`\\alpha / \\rho`. Twisted scalar :math:`n`-forms and upwind or WENO schemes only. Held by
-        reference.
+        reference. On cells cut by walls the velocity has to be a flux, and the result is the limited flux through
+        the faces inside; what passes the walls (:class:`~declib.limiters.WallFlux`) limits it but is not in it.
     lower, upper : float
         Global bounds of the ratio (with ``volume`` of the density).
     reference : Form, optional
@@ -4125,7 +4126,8 @@ class LieDerivative(NonlinearOperator):
         Limit the scheme's flux inside a time step (:cpp:member:`declib::LieOptions::flux_limiter`): an Euler
         step of the size ``time_step``, and every SSP Runge-Kutta method made of such steps, keeps the bounds
         of the limiter up to the full upwind Courant number, for any scheme. Twisted scalar :math:`n`-forms and
-        ``X`` a flux; not with a ``carrier``, ``volume`` or ``reference``.
+        ``X`` a flux; not with a ``carrier`` or ``volume``. With a ``reference`` the bounds are those of the
+        deviation from it.
     time_step : float or Form, optional
         The step for ``flux_limiter``, a number or a form of its ``steps``, held by reference: the attribute
         ``time_step`` is that form, and ``time_step.fill(dt)`` changes the step.

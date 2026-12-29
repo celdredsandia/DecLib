@@ -45,17 +45,14 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | [2. Performance](#2-performance) |  | 4 | 13 |  | 17 |
 | [3. Hodge stars](#3-hodge-stars) |  | 7 | 16 | 10 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
-| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 8 | 18 | 12 | 15 |
+| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) |  | 8 | 17 | 11 | 14 |
 | [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) |  | 8 | 8 | 4 | 12 |
 | [7. Differentiability](#7-differentiability) |  | 5 | 5 | 2 | 8 |
 | [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
 | [9. Operators, solvers and graphs](#9-operators-solvers-and-graphs) |  | 1 | 9 | 5 | 5 |
 | [10. Output](#10-output-checkpoints-and-plots) |  | 2 |  |  | 2 |
 
-The items marked Now, across the whole file:
-
-- **New**: local bounds-preserving limiting, the steps after the first:
-  [5](#5-transport-interior-product-lie-derivative-reconstructions).
+No item is marked Now.
 
 ---
 
@@ -389,32 +386,6 @@ reference" give the recommendations. Done when, for the accuracy items:
 WENO5 measures fifth order for every degree in
 `declib_interior_convergence` on grids up to 128 cells (64 in 3D).
 
-### Now
-
-- **New: local bounds-preserving limiting.** Plan pull request #210
-  (`plans/TODO-local-bounds-limiting.md`, decided on 2026-12-23; its steps
-  run on Chris's go). In: local bounds of plain densities
-  (`MixingRatio::volume()`), wider neighbourhoods (`RatioNeighbourhood`),
-  bounds that keep smooth extrema (`RatioBounds::SmoothExtrema`), the local
-  bounds of 0-forms (`FaceBound::Monotone` and `SmoothExtrema`), and
-  `FluxLimiter` (Zalesak) for a density moved by given face fluxes
-  inside a time step, with `FaceValue` and `NeighbourExtremum`, and
-  `LimitedFlux`, the differentiable blend of two fluxes of a density, plain or
-  carried by another (tracers, and the volume in flows that compress), and
-  `FluxLimiter::limit()`, which counts sources in the cells with the fluxes, with `DonorCellFlux` for steps
-  beyond the full CFL number.
-  `LieOptions::flux_limiter` puts it into the Lie derivative of a density. Cells cut by
-  walls have all of it, open walls included (`WallFlux`, `RatioLimitedFlux`), and
-  `EdgeBoundOptions` limits the thickness of `MassFluxRatio` and the potential
-  vorticity of `TriskQ`.
-  The bounds default to a cell and its face neighbours; "Choosing a limiter" in the user guide
-  and the theory page on bound-preserving limiting compare the limiters.
-  Left, the gaps: open walls on mapped grids, the flux limiter with a reference state,
-  inflow data in the bounds of `LimitedFlux` on whole cells at walls,
-  `InteriorProduct` alone with a mixing ratio on cut cells, and the limited
-  outflow trace of 0-forms on mapped grids. Every operator is written in the stencil representation
-  and differentiable (Chris, 2026-12-23).
-
 ### Next
 
 - **Fix: full WENO order for every degree.** The Lie derivative of a
@@ -459,14 +430,14 @@ WENO5 measures fifth order for every degree in
   fiber term on dual-hosted forms of an open grid, and with velocity
   interpolation of order 4 or 6 there; the fourth-order face density and
   the advected density for densities hosted on the dual complex of an open
-  grid. Local bounds there (`MixingRatio`, `LieOptions::flux_limiter`) with open walls on
-  mapped grids, whose `WallFlux` is rectilinear, and with a reference state.
+  grid. Local bounds there (`MixingRatio`, `LieOptions::flux_limiter`) with a
+  reference state, which no Lie derivative takes on these cells yet.
 
 ### Later
 
 - **New: well-balanced references in more places.** Limiters with a
   reference on degrees below `n` and on forms with cut cells; supplied
-  faces, the geometric carrier and Lie derivatives with a reference on cut
+  faces and Lie derivatives with a reference on cut
   cells or with the adjoint fiber term.
 - **New: partially dry cells.** A shore inside a cell: the face rule keeps
   positivity and the lake at rest, not the sub-cell shoreline (the study's
@@ -502,12 +473,6 @@ WENO5 measures fifth order for every degree in
   in 2D. A limiter of the whole of `i_X df` at a vertex could use the range
   of all its neighbours, as `RatioNeighbourhood` does for densities. Done
   when: it is measured against `SmoothExtrema`.
-- **Fix: bounded 0-forms on the dual complex next to an outflow wall of a
-  mapped grid.** Where the normal velocity changes sign between the wall and
-  the first vertex inside, the edge cut by the wall is upwind and its value on
-  the wall is extrapolated from inside. On rectilinear grids that value is
-  limited; on mapped grids `f` can leave its range there. Done when:
-  `limited_outflow_traces()` reads the reference grid's layout.
 - **Fix: the upwind reconstruction above velocity order 2 with a limiter.**
   No limiter runs for it and its fourth-order product correction is not
   clipped, so `FaceBound` and `MixingRatio` do not bound it there (they do

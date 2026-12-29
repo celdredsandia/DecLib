@@ -369,3 +369,76 @@ def test_ratio_limited_flux_is_the_mixing_ratio_of_the_extrusion():
         want = dl.InteriorProduct(W, V, weno, carrier=mass)(X, alpha)
         assert minus(got, want).norm("max") < 1e-12 * want.norm("max")
         assert minus(got, free(X, alpha)).norm("max") > 1e-3 * want.norm("max")
+
+
+def test_the_deviation_from_a_reference_keeps_its_range():
+    V = manifold(stencil_width=4).space(2, dl.Orientation.TWISTED)
+    W = V.manifold.space(1, dl.Orientation.TWISTED)
+    P, d = dl.Expr.parameter, dl.ExteriorDerivative(W)
+    X = W.from_vector_field(lambda x, y: (1.0 + 0.3 * y, 0.6 - 0.2 * x), dl.FieldKind.N_MINUS_ONE_FORM)
+    volume = V.from_function(lambda *x: 1.0)
+    out = dl.FluxLimiter(V).outflow(X)
+    out.vec.pointwiseDivide(out.vec, volume.vec)
+    dt = 0.9 / out.vec.max()[1]
+
+    def profile(x, y):
+        return 1.0 + 3.0 * y * y
+
+    ref = V.from_function(profile)
+    ref.set_exterior_values(profile)
+    weno = dl.ExtrusionScheme(dl.Reconstruction.WENO5)
+    limited = dl.LimitedFlux(V)
+    # The reference alone moves as without a limiter, which would clip its profile next to the walls.
+    plain = dl.LieDerivative(X, V, weno, reference=ref)
+    L = dl.LieDerivative(X, V, weno, reference=ref, flux_limiter=limited, time_step=dt)
+    assert minus(L(ref), plain(ref)).norm("max") < 1e-13 * plain(ref).norm("max")
+    without = dl.LieDerivative(X, V, weno, flux_limiter=limited, time_step=dt)
+    assert minus(without(ref), dl.LieDerivative(X, V, weno)(ref)).norm("max") > 1e-4 * plain(ref).norm("max")
+
+    # The same limiter in a graph: the deviation after the step stays in its range, 0 to 1, the exterior value 0 included.
+    alpha = ref.copy()
+    alpha.vec.axpy(1.0, product(random(V, 51), volume).vec)
+    alpha.set_exterior_values(profile)
+    a = dl.Expr.argument(V, "a")
+    balanced = dl.InteriorProduct(W, V, dl.ExtrusionScheme(dl.Reconstruction.CENTERED))(P(X), P(ref))
+    high = dl.InteriorProduct(W, V, weno, reference=ref)(P(X), a)
+    low = dl.InteriorProduct(W, V, dl.ExtrusionScheme(dl.Reconstruction.UPWIND), reference=ref)(P(X), a)
+    state = {"reference": P(ref), "reference_flux": balanced}
+    after = minus(volume, d(X) * dt)
+
+    def outside(flux):
+        rate = dl.ComposedOperator(d(flux - balanced), [a], evaluation="pernode")
+        r = ratio_to(minus(minus(alpha, ref), rate(alpha) * dt), after)
+        return max(-r.vec.min()[1], r.vec.max()[1] - 1.0)
+
+    flux = limited(a, low, high, dt, carrier_flux=P(X), **state)
+    theta = dl.ComposedOperator(limited.blend(a, low, high, dt, carrier_flux=P(X), **state), [a], evaluation="pernode")
+    assert outside(high) > 1e-3
+    assert outside(flux) < 1e-11
+    assert 0.0 <= theta(alpha).vec.min()[1] and theta(alpha).vec.max()[1] <= 1.0
+    with pytest.raises(TypeError, match="needs its flux"):
+        limited(a, low, high, dt, reference=P(ref))
+    with pytest.raises(TypeError, match="expressions"):
+        limited(alpha, X, X, dt, reference=ref, reference_flux=X)
+
+
+def test_interior_products_limit_ratios_in_cells_cut_by_walls():
+    # The interior product with the volume as the carrier is the flux inside of the Lie derivative, whose rate adds what
+    # passes the walls: the two agree in every cell that no wall cuts.
+    V = manifold(mapping=dl.GridMapping.straight_on_primal(), stencil_width=4).space(2, dl.Orientation.TWISTED)
+    W = V.manifold.space(1, dl.Orientation.TWISTED)
+    X = W.from_vector_field(lambda x, y: (1.0 + 0.3 * y, 0.6 - 0.2 * x), dl.FieldKind.N_MINUS_ONE_FORM)
+    alpha = product(random(V, 61, 1, 2), V.from_function(lambda *x: 1.0))
+    alpha.set_exterior_values(lambda x, y: 1.5 + 0.4 * np.sin(9 * x + 7 * y))
+    weno = dl.ExtrusionScheme(dl.Reconstruction.WENO5)
+    flux = dl.InteriorProduct(W, V, weno, volume=True)(X, alpha)
+    rate = dl.LieDerivative(X, V, weno, volume=True)(alpha)
+    # A form that is 1 inside: d of ones of the fluxes vanishes there, the cut cells hold half the volume.
+    volume = V.from_function(lambda *x: 1.0)
+    whole = volume.copy()
+    whole.vec.setArray((volume.vec.getArray(readonly=True) > 0.75 / 12**2).astype(float))
+    gap = minus(rate, dl.ExteriorDerivative(W)(flux))
+    assert product(gap, whole).norm("max") < 1e-13 * rate.norm("max")
+    assert gap.norm("max") > 1e-3 * rate.norm("max")
+    unlimited = dl.InteriorProduct(W, V, weno)(X, alpha)
+    assert minus(flux, unlimited).norm("max") > 1e-4 * flux.norm("max")

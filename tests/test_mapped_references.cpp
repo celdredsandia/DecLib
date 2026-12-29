@@ -156,12 +156,12 @@ TEST(GeometricCarrier, UniformStateIsKept)
         for (const auto& mapping : {GridMapping::twisted_on_primal(), GridMapping::straight_on_primal()})
             for (const Grid& g : grids(n, mapping, n == 1 ? 16 : n == 3 ? 6 : 8)) {
                 const auto V = g.M->space(n, Orientation::Twisted);
-                if (V->cells().complex == Complex::Dual && g.name == "terrain") continue; // cut cells
                 const auto XS = g.M->space(n - 1, Orientation::Twisted);
                 const Form X = free_flux(g);
                 ASSERT_LT((*ExteriorDerivative::create(XS))(X).norm_max(), 1e-12 * X.norm_max()) << g.name;
                 Form alpha = unit_density(V);
                 alpha.scale(1.7);
+                alpha.scale_data(1.7);
                 const std::string where = std::to_string(n) + "D " + g.name + " " + test::mapping_name(mapping);
                 for (const auto& [name, s] : rules()) {
                     EXPECT_LT(divergence(XS, V, geometric(s), X, alpha), 1e-12) << where << " " << name;
@@ -420,7 +420,7 @@ TEST(GeometricCarrier, Validation)
             o.jacobian = P.jacobian();
         }, {8, 8, 8}, m, 3);
     };
-    // Cut cells: dual-hosted n-forms with walls.
+    // Dual-hosted n-forms with walls: limiters with a reference state are refused in the cells that the walls cut.
     {
         const mp::Terrain T{n};
         const auto M = mp::analytic_manifold(n, {true, false, true}, [&](auto& o) {
@@ -429,8 +429,12 @@ TEST(GeometricCarrier, Validation)
         }, {8, 8, 8}, GridMapping::straight_on_primal(), 3);
         const auto V = M->space(n, Orientation::Twisted);
         ASSERT_EQ(V->cells().complex, Complex::Dual);
+        const Form ref = unit_density(V);
+        EXPECT_NO_THROW((void)InteriorProduct::create(M->space(n - 1, Orientation::Twisted), V,
+                                                      geometric(ExtrusionScheme::weno(5)), ReferenceState{&ref}));
         EXPECT_THROW((void)InteriorProduct::create(M->space(n - 1, Orientation::Twisted), V,
-                                                   geometric(ExtrusionScheme::weno(5))),
+                                                   geometric(ExtrusionScheme::weno(5), true, FaceBound::Positive),
+                                                   ReferenceState{&ref}),
                      TypeError);
         // Lower degrees keep the reference path: no error.
         EXPECT_NO_THROW((void)InteriorProduct::create(M->space(n - 1, Orientation::Twisted), M->space(1, Orientation::Twisted),
