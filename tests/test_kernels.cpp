@@ -3741,7 +3741,7 @@ TEST(Kernels, StepsThatReadDataJoinTheirKernel)
     // the boundary, their corner cells derived from the faces and the owned values, passed on by a sum, read by d and by
     // a cup product with its own data; exterior values passed on. One kernel computes the graph, with the values and
     // data of the node-by-node evaluation, and so do its derivative operators; evaluations that keep every node's value
-    // run the steps by themselves.
+    // run the steps by themselves. Device kernels, which recompute instead of keeping rows, may take two.
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
             for (const bool channel : {false, true}) {
@@ -3763,12 +3763,14 @@ TEST(Kernels, StepsThatReadDataJoinTheirKernel)
                 ev.set_exterior_values(argument_form(V, 1.1));
                 const auto steps = [&](const ComposedPtr& G) { return static_cast<int>(ir::lower(*G, false).steps().size()); };
                 expect_same(C, R, {&xv, &ev, &gv}, steps(C), what);
-                EXPECT_NE(C->explain().find("groups: 1\n"), std::string::npos) << what << "\n" << C->explain();
+                if (ir::host_kernels)
+                    EXPECT_NE(C->explain().find("groups: 1\n"), std::string::npos) << what << "\n" << C->explain();
                 // The value with its data as an output, the cells where walls meet too.
                 ys.push_back(z);
                 const auto Cz = compiled(ys, {x, e, g}, "data out"), Rz = per_node(ys, {x, e, g}, "data out");
                 expect_same(Cz, Rz, {&xv, &ev, &gv}, steps(Cz), what + ", data out");
-                EXPECT_NE(Cz->explain().find("groups: 1\n"), std::string::npos) << what << "\n" << Cz->explain();
+                if (ir::host_kernels)
+                    EXPECT_NE(Cz->explain().find("groups: 1\n"), std::string::npos) << what << "\n" << Cz->explain();
                 const Form dx = argument_form(V, 0.5), de = argument_form(V, 1.7), dg = test::random_form(V->boundary_space());
                 expect_same(Cz->tangent_operator(), Rz->tangent_operator(), {&xv, &ev, &gv, &dx, &de, &dg},
                             steps(Cz->tangent_operator()), what + ", tangent");
