@@ -38,4 +38,16 @@ struct CubicRoot {
     }
 };
 
+// The largest of N values, with no derivatives.
+template <int N>
+struct Largest {
+    static constexpr int inputs = N, outputs = 1;
+    DECLIB_KERNEL_FUNCTION int operator()(const declib::Real* in, declib::Real* out) const
+    {
+        out[0] = in[0];
+        for (int i = 1; i < N; ++i) out[0] = declib::kernel::max(out[0], in[i]);
+        return 0;
+    }
+};
+
 } // namespace test_kernels

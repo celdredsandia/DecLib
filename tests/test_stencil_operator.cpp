@@ -445,7 +445,6 @@ std::shared_ptr<const PointFunction> cubic_root_code(bool iterates)
     const KernelTable t({0.25, 0.625, 0.125});
     KernelFunctionOptions o;
     o.headers = {test_kernels::cubic_root_header()};
-    o.type = "test_kernels::CubicRoot";
     o.iterates = iterates;
     o.message = [](int, const Scalar*) { return std::string("no root wanted here"); };
     o.tables = {t};
@@ -571,6 +570,50 @@ TEST(StencilOperator, CallsAFunctionAtEachPoint)
                 }
             }
         }
+}
+
+TEST(StencilOperator, FunctionsWithValuesOnly)
+{
+    // Code of a template type, whose name the function finds by itself, that takes numbers but no dual numbers; and the
+    // Jacobian of a function as code.
+    using test_kernels::CubicRoot, test_kernels::Largest;
+    std::string name = kernel_type_name<kernel::JacobianOf<Largest<3>>>();
+    std::erase(name, ' ');
+    EXPECT_EQ(name, "declib::kernel::JacobianOf<test_kernels::Largest<3>>");
+    KernelFunctionOptions o;
+    o.headers = {test_kernels::cubic_root_header()};
+    const std::shared_ptr<const PointFunction> largest = std::make_shared<const KernelFunction<Largest<2>>>("largest", Largest<2>{}, o);
+    const KernelTable t({0.25, 0.625, 0.125});
+    o.tables = {t};
+    using J = kernel::JacobianOf<CubicRoot>;
+    const auto jacobian = std::make_shared<const KernelFunction<J>>("Jacobian", J{{1e6, t.host(), t.size()}},
+                                                                    J{{1e6, t.device(), t.size()}}, o);
+    const auto V = test::make_manifold(2, 6, true)->space(0, Orientation::Straight);
+    const Form u = test::random_form(V), v = test::random_form(V);
+    for (const Evaluation e : evaluations) {
+        SCOPED_TRACE(evaluation_name(e));
+        Form a = V->zeros(), b = V->zeros();
+        const auto F = StencilOperator::create({V, V}, V, [&](Stencil& s) {
+            s.assign(0, s.call(largest, {s.read(0, 0), s.read(1, 0)})[0]);
+        }, "largest", {}, with(e));
+        F->apply({&u, &v}, a);
+        VecPointwiseMax(b.global_vec(), u.global_vec(), v.global_vec());
+        EXPECT_EQ(test::diff_max(a, b), 0);
+        // d(r b)/dx + d(r b)/db + dr/db = r' b + r + 0 with r' = 1 / (3 r^2 + 1).
+        StencilOperator::create({V, V}, V, [&](Stencil& s) {
+            const auto d = s.call(jacobian, {s.read(0, 0), s.read(1, 0)});
+            s.assign(0, d[2] + d[3] + d[1]);
+        }, "Jacobian", {}, with(e))->apply({&u, &v}, a);
+        StencilOperator::create({V, V}, V, [](Stencil& s) {
+            const auto r = cubic_statements(s.read(0, 0), s.read(1, 0))[0];
+            s.assign(0, s.read(1, 0) / (3.0 * r * r + 1.0) + r);
+        }, "statements", {}, with(e))->apply({&u, &v}, b);
+        EXPECT_LT(test::diff_max(a, b), 1e-12);
+    }
+    const Scalar x[] = {1, 2};
+    Scalar y[2];
+    EXPECT_THROW(largest->jacobian(x, y), Error);
+    EXPECT_THROW(largest->second_derivative(x, x, x, y), Error);
 }
 
 TEST(StencilOperator, FunctionsFailOnEveryRank)

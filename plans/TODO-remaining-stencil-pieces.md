@@ -98,7 +98,7 @@ the same with less.
 struct PointCode {
     std::vector<KernelHeader> headers; // the C++ text of the headers it needs, in order
     std::string type;                  // "gemina::kernels::CellThermodynamics<gemina::kernels::Nasg>"
-    std::vector<unsigned char> object; // the bytes of an object of that type: its parameters
+    std::vector<std::byte> object;     // the bytes of an object of that type: its parameters
     bool iterates = false;             // loops until convergence: called in kernels for the host
 };
 class PointFunction { /* ... */ virtual const PointCode* code() const { return nullptr; } };
