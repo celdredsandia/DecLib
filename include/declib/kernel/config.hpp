@@ -31,9 +31,13 @@ double tanh(double);
 #include "declib/core/types.hpp"
 #endif
 
-/// The attribute of every function that a kernel calls.
+/// The attribute of every function that a kernel calls; in the library that of Kokkos, for its loops on devices.
 #ifndef DECLIB_KERNEL_FUNCTION
+#ifdef KOKKOS_INLINE_FUNCTION
+#define DECLIB_KERNEL_FUNCTION KOKKOS_INLINE_FUNCTION
+#else
 #define DECLIB_KERNEL_FUNCTION inline
+#endif
 #endif
 
 /// The namespace with the elementary functions.
