@@ -6,6 +6,7 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "detail/petsc.hpp"
 #include "forms/boundary_space_data.hpp"
+#include "ir/builder.hpp"
 
 namespace declib {
 
@@ -56,6 +57,8 @@ Mat Trace::assemble(MatType type) const
     DECLIB_PETSC(MatSetValuesCOO(A, ones.data(), INSERT_VALUES));
     return A;
 }
+
+bool Trace::lower(ir::NodeBuilder& b) const { return ir::lower_layout_identity(b); }
 
 std::string Trace::name() const { return "tr" + std::to_string(domain_->type().degree); }
 

@@ -18,6 +18,7 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "detail/petsc.hpp"
+#include "forms/boundary_grid.hpp"
 #include "ir/group.hpp"
 #include <petscdmstag.h>
 
@@ -233,15 +234,15 @@ int Program::add_form_field(Role role, const SpacePtr& space, int argument, int 
     Field f;
     f.role = role;
     f.space = space;
-    f.dm = space->dm();
+    f.dm = grid_of(*space);
     f.ncomp = space->type().bundle.rank();
-    // Forms of other spaces (on the boundary, global scalars) are only read and written by opaque steps.
+    // Forms of other spaces (global scalars) are only read and written by opaque steps.
     PetscInt dmdim = -1;
     if (is_stag(f.dm)) DECLIB_PETSC(DMGetDimension(f.dm, &dmdim));
-    if (!space->is_boundary() && dmdim == dim_) f.strata = strata_of(f.dm, dim_);
+    if (dmdim == dim_) f.strata = strata_of(f.dm, dim_);
     f.argument = argument;
     f.node = node;
-    f.exterior = role == Role::Value ? Exterior::Zero : Exterior::Data;
+    f.exterior = role == Role::Value || space->is_boundary() ? Exterior::Zero : Exterior::Data;
     f.what = std::move(what);
     int count = 0;
     for (const auto& g : fields_)
@@ -334,8 +335,16 @@ Ref Program::scalar(Scalar value)
     return intern(Node{Op::Scalar, -1, -1, static_cast<int>(scalars_.size()) - 1, 0});
 }
 
+bool on_boundary(const Field& f) { return f.space && f.space->is_boundary(); }
+
+DM grid_of(const FormSpace& space)
+{
+    return space.is_boundary() ? detail::boundary_grid_space(space)->dm() : space.dm();
+}
+
 bool may_have_exterior_values(const Field& f)
 {
+    if (on_boundary(f)) return false;
     switch (f.role) {
     case Role::Argument: return true;
     case Role::Parameter: return !f.fixed || !f.form || f.form->has_exterior_values();
@@ -545,6 +554,30 @@ Ref Program::guard(Ref a, int field, unsigned stratum, Offset offset, unsigned a
         it = guard_index_.emplace(g, static_cast<int>(guards_.size()) - 1).first;
     }
     return intern(Node{Op::Guard, a, -1, it->second, 0});
+}
+
+Ref Program::at_walls(Ref a, int field, unsigned stratum)
+{
+    DM dm = this->field(field).dm;
+    PetscInt N[3] = {1, 1, 1};
+    DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    DECLIB_PETSC(DMStagGetGlobalSizes(dm, &N[0], &N[1], &N[2]));
+    DECLIB_PETSC(DMStagGetBoundaryTypes(dm, &bt[0], &bt[1], &bt[2]));
+    std::vector<Ref> conditions; // from the first axis on
+    for (int ax = 0; ax < dim_; ++ax) {
+        if (((stratum >> ax) & 1u) || bt[ax] == DM_BOUNDARY_PERIODIC) continue;
+        std::vector<Scalar> ends(static_cast<std::size_t>(N[ax]) + 1, 0);
+        ends.front() = ends.back() = 1;
+        conditions.push_back(subtract(table(add_table(ax, 1, false, std::move(ends), "1 at the walls"), 0), constant(0.5)));
+    }
+    // Zero away from the walls already?
+    Ref rest = a;
+    std::size_t k = 0;
+    for (; k < conditions.size() && node(rest).op == Op::Select && node(rest).index == conditions[k]; ++k) rest = node(rest).b;
+    if (k == conditions.size() && rest == constant(0)) return a;
+    Ref r = constant(0);
+    for (std::size_t c = conditions.size(); c-- > 0;) r = select(conditions[c], a, r);
+    return r;
 }
 
 int Program::add_table(int axis, int width, bool periodic, std::vector<Scalar> values, std::string what)

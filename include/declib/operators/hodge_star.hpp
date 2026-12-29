@@ -990,6 +990,8 @@ public:
     [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
     [[nodiscard]] bool is_diagonal() const noexcept override { return diagonal_ != nullptr; }
     [[nodiscard]] std::string name() const override;
+    // The statements of a diagonal star; forms on the boundary are fields on the primal cells of the grid there.
+    [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
 
 private:
     BoundaryHodgeStar(SpacePtr domain, HodgeOptions options);

@@ -120,6 +120,8 @@ public:
     void apply_transpose(const Form& y, Form& x) const override;
     [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
     [[nodiscard]] std::string name() const override;
+    // Its statements; forms on the boundary are fields on the primal cells of the grid there.
+    [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
 
 private:
     explicit BoundaryExteriorDerivative(SpacePtr domain);
@@ -170,6 +172,8 @@ public:
     void apply_transpose(const Form& y, Form& x) const override;
     [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
     [[nodiscard]] std::string name() const override;
+    // Its statements; forms on the boundary are fields on the primal cells of the grid there.
+    [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
 
 private:
     explicit BoundaryMean(SpacePtr domain);

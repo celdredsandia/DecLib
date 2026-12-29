@@ -28,6 +28,10 @@ struct BoundaryPair {
     Scalar sign = 1;
 };
 
+// The orientation of such a piece (BoundaryPair::sign), of a primal cell spanning `axes` beyond the low or high wall
+// across `nb`.
+Scalar boundary_piece_sign(unsigned axes, int nb, bool high, int n);
+
 // The pairs whose cells this rank owns, for primal k-cells (0 <= k < n), on
 // every non-periodic face. `dm` is any DMStag of the topology.
 std::vector<BoundaryPair> boundary_pairs(DM dm, int n, int k);

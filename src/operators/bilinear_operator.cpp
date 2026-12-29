@@ -296,7 +296,7 @@ public:
     {
         const int s = first_ ? 0 : 1;
         if (b.inputs() != 2 || !B_->lowers_adjoint(s) || B_->stores_adjoint_partials(s)) return false;
-        DM dm = range()->is_boundary() ? nullptr : range()->dm();
+        DM dm = ir::grid_of(*range());
         if (!ir::is_stag(dm)) return false;
         if (touches() && !ir::is_periodic(dm)) return b.refuse("the transpose of data at walls");
         ir::Program& p = b.program();

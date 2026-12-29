@@ -151,7 +151,10 @@ struct Field {
     Exterior exterior = Exterior::Zero;
     std::string what;           // description: the type of the form, or what a coefficient is
     SpacePtr space;             // the form's space (null for coefficients)
-    DM dm = nullptr;            // the DMStag of the values
+    // The DMStag of the values. The values of a form on the boundary are those of a field on the primal cells of the
+    // domain here, zero away from the boundary; the form itself holds the boundary values only
+    // (forms/boundary_grid.hpp), and the evaluators convert where they read and write it.
+    DM dm = nullptr;
     int ncomp = 1;              // fiber components
     unsigned strata = 0;        // bit `axes` set for every stratum (axis mask) that carries values
     int argument = -1;          // Argument: its number
@@ -186,6 +189,12 @@ struct Field {
     bool exterior_always = false;
     std::vector<int> exterior_triggers;
 };
+
+// Whether f holds a form on the boundary.
+bool on_boundary(const Field& f);
+
+// The DMStag of the fields that hold forms of `space` (Field::dm).
+DM grid_of(const FormSpace& space);
 
 // Whether the exterior values of field f may be nonzero: arguments, the
 // parameters that may have them, the values of opaque steps, and the
@@ -610,6 +619,8 @@ public:
     // a where p + offset is in the domain of `stratum` of `field`'s grid
     // along the axes in `axes` (GuardSpec), else 0.
     Ref guard(Ref a, int field, unsigned stratum, Offset offset, unsigned axes = 7);
+    // a where the point is a cell of `stratum` in a boundary plane of `field`'s grid (a cell of the boundary), else 0.
+    Ref at_walls(Ref a, int field, unsigned stratum);
     // a, whose derivative is zero.
     Ref stop_gradient(Ref a);
     // cond >= 0 ? a : b (Op::Select).

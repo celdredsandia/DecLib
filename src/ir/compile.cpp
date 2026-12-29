@@ -1,6 +1,7 @@
 // petscvec_kokkos.hpp must precede every other PETSc header.
 #include <petscvec_kokkos.hpp>
 
+#include "forms/boundary_grid.hpp"
 #include "forms/boundary_writer.hpp"
 #include "ir/compile.hpp"
 
@@ -458,6 +459,27 @@ CompiledProgram::~CompiledProgram()
         if (v) VecDestroy(&v);
     for (auto& [dm, v] : zero_exterior_)
         if (v) VecDestroy(&v);
+    for (auto& [f, s] : spread_) VecDestroy(&s.vec);
+}
+
+Vec CompiledProgram::local_of(int f, const Form& x) const
+{
+    const Field& fd = program.field(f);
+    if (!on_boundary(fd)) return x.local_vec();
+    Spread& s = spread_[f];
+    PetscObjectId id = 0;
+    PetscObjectState state = 0;
+    DECLIB_PETSC(PetscObjectGetId(reinterpret_cast<PetscObject>(x.global_vec()), &id));
+    DECLIB_PETSC(PetscObjectStateGet(reinterpret_cast<PetscObject>(x.global_vec()), &state));
+    if (s.vec && s.id == id && s.state == state) return s.vec;
+    if (!s.vec) {
+        DECLIB_PETSC(DMCreateLocalVector(fd.dm, &s.vec));
+        DECLIB_PETSC(VecSet(s.vec, 0));
+    }
+    detail::spread_boundary(*fd.space, x.global_vec(), s.vec);
+    s.id = id;
+    s.state = state;
+    return s.vec;
 }
 
 bool CompiledProgram::exterior_read(int f) const
@@ -556,11 +578,12 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
         std::copy(l.first.begin(), l.first.end(), d.g0);
         std::copy(l.second.begin(), l.second.end(), d.gn);
     }
-    for (const auto& [f, x] : inputs) open(f, x->local_vec(), x->exterior_vec());
+    for (const auto& [f, x] : inputs)
+        if (is_stag(fields[static_cast<std::size_t>(f)].dm)) open(f, local_of(f, *x), x->exterior_vec());
     // Forms the lowerings hold (Program::add_held_form()).
     for (std::size_t f = 0; f < fields.size(); ++f)
         if (fields[f].role == Role::Parameter && fields[f].node == -1 && fields[f].form)
-            open(static_cast<int>(f), fields[f].form->local_vec(), fields[f].form->exterior_vec());
+            open(static_cast<int>(f), local_of(static_cast<int>(f), *fields[f].form), fields[f].form->exterior_vec());
     for (std::size_t f = 0; f < fields.size(); ++f) {
         if (fields[f].role != Role::Coefficient) continue;
         if (uniform_state[f] != -1) {
@@ -647,8 +670,12 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
             }
         }
     }
+    std::vector<Vec> yvec(outs.size(), nullptr); // their global values; those of a form on the boundary on the grid
     for (std::size_t o = 0; o < outs.size(); ++o) {
-        DM dm = fields[static_cast<std::size_t>(outs[o].first)].dm;
+        const Field& fd = fields[static_cast<std::size_t>(outs[o].first)];
+        DM dm = fd.dm;
+        if (on_boundary(fd)) DECLIB_PETSC(DMGetGlobalVector(dm, &yvec[o]));
+        else yvec[o] = outs[o].second->global_vec();
         const auto ol = stag::detail::owned_layout(dm);
         for (int i = 0; i < 3; ++i) {
             out[o].lo[i] = ol.lo[i];
@@ -658,7 +685,7 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
         out[o].row[0] = ol.row[0];
         out[o].row[1] = ol.row[1];
         out[o].plane = ol.plane;
-        DECLIB_PETSC(VecGetKokkosViewWrite(outs[o].second->global_vec(), &yv[o]));
+        DECLIB_PETSC(VecGetKokkosViewWrite(yvec[o], &yv[o]));
         out[o].y = yv[o].data();
     }
     a.out = out.data();
@@ -747,7 +774,12 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
                     break;
                 }
         }
-        DECLIB_PETSC(VecRestoreKokkosViewWrite(outs[o].second->global_vec(), &yv[o]));
+        DECLIB_PETSC(VecRestoreKokkosViewWrite(yvec[o], &yv[o]));
+        const Field& fd = fields[static_cast<std::size_t>(outs[o].first)];
+        if (on_boundary(fd)) {
+            detail::gather_boundary(*fd.space, yvec[o], outs[o].second->global_vec());
+            DECLIB_PETSC(DMRestoreGlobalVector(fd.dm, &yvec[o]));
+        }
     }
     for (auto& pv : views) DECLIB_PETSC(VecRestoreKokkosView(pv.first, &pv.second));
     views.clear();

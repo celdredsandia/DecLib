@@ -1,5 +1,10 @@
 #include "operators/data_sites.hpp"
 
+#include <algorithm>
+#include <array>
+#include <map>
+#include <numeric>
+#include <tuple>
 #include <utility>
 
 #include "declib/core/error.hpp"
@@ -7,6 +12,9 @@
 #include "detail/petsc.hpp"
 #include "forms/boundary_space_data.hpp"
 #include "forms/boundary_writer.hpp"
+#include "declib/manifold/discrete_manifold.hpp"
+#include "declib/stag/detail/layout.hpp"
+#include "ir/builder.hpp"
 #include "stag/boundary.hpp"
 
 namespace declib::detail {
@@ -260,6 +268,202 @@ private:
     std::vector<const Form*> x_;
 };
 
+// The sites as statements that hold on every cell outside the domain: the products of values that some site (of any rank)
+// has a term of, by where the values are relative to the site, with the coefficients of each product as a field.
+struct SiteStatements {
+    struct Read {
+        int slot = 0;
+        unsigned stratum = 0;
+        int component = 0;
+        std::array<int, 3> offset{0, 0, 0};
+        bool outside = false; // natural boundary data
+        auto key() const { return std::tie(slot, stratum, component, offset, outside); }
+        bool operator<(const Read& o) const { return key() < o.key(); }
+    };
+    using Product = std::vector<Read>; // of no value, one or two
+    // Products and the number of their coefficient field.
+    using Sum = std::vector<std::pair<Product, int>>;
+    struct Part {
+        Sum terms, cond, alt; // as in SitePart
+    };
+    std::map<std::pair<unsigned, int>, std::vector<Part>> sums; // by stratum and component of the site
+    std::vector<std::shared_ptr<const Form>> coefficients;      // their data parts
+    int off_sites = -1; // the field that is 1 on the cells outside the domain without a site; -1: there are no sites
+
+    explicit SiteStatements(const DataSiteSpec& spec) : range_(spec.range), dim_(spec.range->manifold().dimension())
+    {
+        const Layout out(range_->dm(), dim_);
+        std::vector<Layout> in;
+        for (const auto& V : spec.inputs) in.emplace_back(V->dm(), dim_);
+        // By stratum and component, part (0: the unconditional ones) and list: the products and their coefficient at
+        // each site of this rank.
+        using Coefficients = std::map<Product, std::map<int, Real>>;
+        std::map<std::array<int, 4>, Coefficients> found;
+        for (const DataSite& site : spec.sites) {
+            const Place at = out.place(site.index);
+            const auto product = [&](const SiteTerm& t) {
+                Product m;
+                for (const SiteRead& r : {t.a, t.b}) {
+                    if (r.slot < 0) continue;
+                    const Place q = in[static_cast<std::size_t>(r.slot)].place(r.index);
+                    m.push_back({r.slot, q.stratum, q.component, out.offset(at, q), q.outside});
+                }
+                std::sort(m.begin(), m.end());
+                return m;
+            };
+            const auto add = [&](int part, int list, const std::vector<SiteTerm>& terms) {
+                Coefficients& c = found[{static_cast<int>(at.stratum), at.component, part, list}];
+                for (const SiteTerm& t : terms) c[product(t)][site.index] += t.coef;
+            };
+            if (site.constant != 0) found[{static_cast<int>(at.stratum), at.component, 0, 0}][Product{}][site.index] = site.constant;
+            int conditional = 0;
+            for (const SitePart& part : site.parts) {
+                if (part.cond.empty()) {
+                    add(0, 0, part.terms);
+                    continue;
+                }
+                ++conditional;
+                add(conditional, 0, part.terms);
+                add(conditional, 1, part.cond);
+                add(conditional, 2, part.alt);
+            }
+        }
+        // The same products on every rank.
+        share(found);
+        std::vector<std::vector<std::pair<int, Real>>> values; // of each coefficient field: at the sites
+        std::map<std::pair<int, int>, int> used;               // by stratum and component: the fields taken
+        for (const auto& [key, products] : found) {
+            auto& parts = sums[{static_cast<unsigned>(key[0]), key[1]}];
+            if (parts.size() <= static_cast<std::size_t>(key[2])) parts.resize(static_cast<std::size_t>(key[2]) + 1);
+            Part& part = parts[static_cast<std::size_t>(key[2])];
+            Sum& sum = key[3] == 0 ? part.terms : key[3] == 1 ? part.cond : part.alt;
+            for (const auto& [m, at] : products) {
+                const int k = used[{key[0], key[1]}]++;
+                sum.emplace_back(m, k);
+                if (values.size() <= static_cast<std::size_t>(k)) values.resize(static_cast<std::size_t>(k) + 1);
+                values[static_cast<std::size_t>(k)].insert(values[static_cast<std::size_t>(k)].end(), at.begin(), at.end());
+            }
+        }
+        for (const auto& v : values) coefficients.push_back(field(0, v));
+        std::vector<std::pair<int, Real>> none;
+        for (const DataSite& site : spec.sites) none.emplace_back(site.index, 0);
+        if (!values.empty()) {
+            off_sites = static_cast<int>(coefficients.size());
+            coefficients.push_back(field(1, none));
+        }
+    }
+
+private:
+    struct Place {
+        unsigned stratum = 0;
+        int component = 0;
+        std::array<int, 3> p{0, 0, 0};
+        bool outside = false;
+    };
+    // Where an entry of a ghosted local vector sits.
+    struct Layout {
+        Layout(DM dm, int n) : dim(n), l(stag::detail::local_layout(dm))
+        {
+            const auto slots = stag::detail::slots_of(dm, dim);
+            for (unsigned axes = 0; axes < (1u << dim); ++axes)
+                for (int c = 0; c < stag::detail::max_components; ++c)
+                    if (const int s = slots.s[stag::detail::stratum_index(axes, dim)][c]; s >= 0) of_slot[s] = {axes, c};
+            DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+            DECLIB_PETSC(DMStagGetBoundaryTypes(dm, &bt[0], &bt[1], &bt[2]));
+            DECLIB_PETSC(DMStagGetGlobalSizes(dm, &N[0], &N[1], &N[2]));
+            for (int a = 0; a < 3; ++a) wall[a] = bt[a] != DM_BOUNDARY_PERIODIC;
+        }
+        [[nodiscard]] Place place(int index) const
+        {
+            Place r;
+            const int cell = index / static_cast<int>(l.epe);
+            std::tie(r.stratum, r.component) = of_slot.at(index % static_cast<int>(l.epe));
+            r.p = {static_cast<int>(cell % l.gn[0] + l.g0[0]), static_cast<int>(cell / l.gn[0] % l.gn[1] + l.g0[1]),
+                   static_cast<int>(cell / l.gn[0] / l.gn[1] + l.g0[2])};
+            for (int a = 0; a < dim; ++a) {
+                const int top = static_cast<int>(N[a]) - ((r.stratum >> a) & 1u ? 1 : 0), at = r.p[static_cast<std::size_t>(a)];
+                r.outside = r.outside || (wall[a] && (at < 0 || at > top));
+            }
+            return r;
+        }
+        // Where q is seen from p: the nearest of its copies along a periodic axis (the site may name another one).
+        [[nodiscard]] std::array<int, 3> offset(const Place& p, const Place& q) const
+        {
+            std::array<int, 3> d{0, 0, 0};
+            for (std::size_t a = 0; a < static_cast<std::size_t>(dim); ++a) {
+                const int n = static_cast<int>(N[a]);
+                d[a] = q.p[a] - p.p[a];
+                if (wall[a]) continue;
+                while (2 * d[a] > n) d[a] -= n;
+                while (2 * d[a] < -n) d[a] += n;
+            }
+            return d;
+        }
+        int dim;
+        stag::detail::LocalLayout l;
+        std::map<int, std::pair<unsigned, int>> of_slot;
+        PetscInt N[3] = {1, 1, 1};
+        bool wall[3] = {false, false, false};
+    };
+
+    // The form whose natural data are `rest` but for those at the entries `v` (its corner cells are not read).
+    std::shared_ptr<const Form> field(Real rest, const std::vector<std::pair<int, Real>>& v) const
+    {
+        auto f = std::make_shared<Form>(range_->zeros());
+        Vec loc = f->local_vec();
+        if (rest != 0) {
+            Vec all;
+            DECLIB_PETSC(DMGetLocalVector(range_->dm(), &all));
+            DECLIB_PETSC(VecSet(all, rest));
+            stag::detail::outside_axpy(range_->dm(), loc, 1, all);
+            DECLIB_PETSC(VecSet(all, 0));
+            DECLIB_PETSC(DMRestoreLocalVector(range_->dm(), &all));
+        }
+        PetscScalar* a;
+        DECLIB_PETSC(VecGetArray(loc, &a));
+        for (const auto& [i, x] : v) a[i] = x;
+        DECLIB_PETSC(VecRestoreArray(loc, &a));
+        stag::detail::exchange_boundary_ghosts(range_->dm(), loc);
+        FormBoundaryWriter::mark_gathered(*f);
+        return f;
+    }
+
+    // Adds to `found` the products that other ranks have.
+    void share(std::map<std::array<int, 4>, std::map<Product, std::map<int, Real>>>& found) const
+    {
+        std::vector<int> mine;
+        for (const auto& [key, products] : found)
+            for (const auto& [m, at] : products) {
+                mine.insert(mine.end(), key.begin(), key.end());
+                mine.push_back(static_cast<int>(m.size()));
+                for (const Read& r : m)
+                    mine.insert(mine.end(), {r.slot, static_cast<int>(r.stratum), r.component, r.offset[0], r.offset[1],
+                                             r.offset[2], r.outside ? 1 : 0});
+            }
+        const MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(range_->dm()));
+        int ranks = 1, n = static_cast<int>(mine.size());
+        MPI_Comm_size(comm, &ranks);
+        std::vector<int> sizes(static_cast<std::size_t>(ranks)), first(static_cast<std::size_t>(ranks) + 1, 0);
+        MPI_Allgather(&n, 1, MPI_INT, sizes.data(), 1, MPI_INT, comm);
+        std::partial_sum(sizes.begin(), sizes.end(), first.begin() + 1);
+        std::vector<int> all(static_cast<std::size_t>(first.back()));
+        MPI_Allgatherv(mine.data(), n, MPI_INT, all.data(), sizes.data(), first.data(), MPI_INT, comm);
+        for (std::size_t i = 0; i < all.size();) {
+            std::array<int, 4> key{all[i], all[i + 1], all[i + 2], all[i + 3]};
+            Product m(static_cast<std::size_t>(all[i + 4]));
+            i += 5;
+            for (Read& r : m) {
+                r = {all[i], static_cast<unsigned>(all[i + 1]), all[i + 2], {all[i + 3], all[i + 4], all[i + 5]}, all[i + 6] != 0};
+                i += 7;
+            }
+            (void)found[key][m];
+        }
+    }
+
+    SpacePtr range_;
+    int dim_;
+};
+
 class DataSiteNode final : public NaryOperator {
 public:
     // The structure (which inputs pick branches or are read, linearity) is
@@ -376,8 +580,59 @@ public:
     bool has_data_derivative(int) const noexcept override { return true; }
     bool injects_data(int s) const noexcept override { return depends_on(s); }
     std::string name() const override { return spec_->name; }
+    // The values of the base, and on the cells outside the domain the sum over all sites' terms, each with a coefficient
+    // that is zero at the sites without it (SiteStatements).
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (b.inputs() != num_inputs()) return false;
+        ir::Program& p = b.program();
+        const auto& t = tables();
+        const auto read = [&](const SiteStatements::Read& r) {
+            const int f = b.input(r.slot);
+            const ir::Offset at{r.offset[0], r.offset[1], r.offset[2]};
+            return p.guard(p.read(f, r.stratum, r.component, at), f, r.stratum, at, r.outside ? ir::guard_outside : 7u);
+        };
+        std::vector<int> fields;
+        for (const auto& form : t.coefficients) fields.push_back(p.add_held_form(form, "coefficients of " + spec_->name));
+        const ir::Field out = b.field(b.output());
+        for (unsigned axes = 0; axes < 8; ++axes)
+            for (int c = 0; c < ((out.strata >> axes) & 1u ? out.ncomp : 0); ++c) {
+                const int base = spec_->base;
+                b.assign(axes, c, base < 0 ? p.constant(0) : p.read(b.input(base), axes, c));
+                const auto coefficient = [&](int k) { return p.read(fields[static_cast<std::size_t>(k)], axes, c); };
+                ir::Ref v = p.constant(0);
+                if (const auto it = t.sums.find({axes, c}); it != t.sums.end()) {
+                    const auto sum = [&](const std::vector<std::pair<SiteStatements::Product, int>>& terms) {
+                        ir::Ref s = p.constant(0);
+                        for (const auto& [m, k] : terms) {
+                            ir::Ref x = coefficient(k);
+                            for (const auto& r : m) x = p.multiply(x, read(r));
+                            s = p.add(s, x);
+                        }
+                        return s;
+                    };
+                    for (const auto& part : it->second)
+                        v = p.add(v, part.cond.empty() ? sum(part.terms) : p.select(sum(part.cond), sum(part.terms), sum(part.alt)));
+                }
+                if (base >= 0 && spec_->keep_data)
+                    v = p.add(v, t.off_sites < 0 ? p.read(b.input(base), axes, c)
+                                                 : p.multiply(coefficient(t.off_sites), p.read(b.input(base), axes, c)));
+                b.assign_outside(axes, c, v);
+            }
+        ir::DataWrite w;
+        w.faces = true;
+        w.always = true;
+        b.set_data_write(std::move(w));
+        return true;
+    }
 
 private:
+    const SiteStatements& tables() const
+    {
+        if (!tables_) tables_ = std::make_shared<const SiteStatements>(*spec_);
+        return *tables_;
+    }
+    mutable std::shared_ptr<const SiteStatements> tables_;
     [[nodiscard]] static std::size_t idx(int s) { return static_cast<std::size_t>(s); }
     std::shared_ptr<const DataSiteSpec> spec_;
     std::vector<bool> cond_, read_;

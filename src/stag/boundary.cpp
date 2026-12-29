@@ -10,6 +10,14 @@
 
 namespace declib::stag::detail {
 
+Scalar boundary_piece_sign(unsigned axes, int nb, bool high, int n)
+{
+    // (-1)^k s_A from <a, d b>, times the sign of the boundary term of
+    // the dual derivative: -s on the low side, +s on the high side.
+    const Scalar s = ((std::popcount(axes) % 2) ? -1 : 1) * complement_sign(axes, n) * boundary_sign(complement(axes, n), nb);
+    return high ? s : -s;
+}
+
 std::vector<BoundaryPair> boundary_pairs(DM dm, int n, int k)
 {
     DMBoundaryType bt[3] = {DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE};
@@ -21,10 +29,6 @@ std::vector<BoundaryPair> boundary_pairs(DM dm, int n, int k)
         if (bt[nb] == DM_BOUNDARY_PERIODIC) continue;
         for (unsigned axes = 0; axes < (1u << n); ++axes) {
             if (std::popcount(axes) != k || ((axes >> nb) & 1u)) continue;
-            // (-1)^k s_A from <a, d b>, times the sign of the boundary term of
-            // the dual derivative: -s on the low side, +s on the high side.
-            const Scalar s0 = ((k % 2) ? -1 : 1) * complement_sign(axes, n) *
-                              boundary_sign(complement(axes, n), nb);
             const Box box = owned_cells(dm, axes);
             for (bool high : {false, true}) {
                 const int plane = high ? static_cast<int>(N[nb]) : 0;
@@ -42,7 +46,7 @@ std::vector<BoundaryPair> boundary_pairs(DM dm, int n, int k)
                             bp.p[0] = i, bp.p[1] = j, bp.p[2] = kk;
                             for (int a = 0; a < 3; ++a) bp.q[a] = bp.p[a];
                             if (!high) bp.q[nb] = -1;
-                            bp.sign = high ? s0 : -s0;
+                            bp.sign = boundary_piece_sign(axes, nb, high, n);
                             pairs.push_back(bp);
                         }
             }
