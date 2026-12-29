@@ -150,7 +150,7 @@ if(DECLIB_TEST_KERNELS STREQUAL "compiled")
   set(_declib_rank_order DEPEND_ON_FIRST_RANK)
 endif()
 add_mpi_gtest_suites(declib_tests PREFIX declib_tests RANKS 1 2 4 PREFLAGS ${_declib_preflags}
-                     ENVIRONMENT "OMP_NUM_THREADS=1" "OMP_PROC_BIND=false" "PETSC_OPTIONS=-declib_kernels ${DECLIB_TEST_KERNELS} -declib_kernels_max_source ${DECLIB_TEST_KERNEL_SOURCE}"
+                     ENVIRONMENT "OMP_NUM_THREADS=1" "OMP_PROC_BIND=false" "PETSC_OPTIONS=-declib_kernels ${DECLIB_TEST_KERNELS} -declib_kernels_max_source ${DECLIB_TEST_KERNEL_SOURCE} -declib_kernels_index ${DECLIB_TEST_KERNEL_INDEX}"
                                  "DECLIB_KERNEL_CACHE=${CMAKE_CURRENT_BINARY_DIR}/kernel-cache"
                                  "DECLIB_KERNEL_FLAGS=${DECLIB_TEST_KERNEL_FLAGS}" LABELS unit
                      SHARDS Contract=92 SinglePass=8 FrozenExtrusion=21 AdaptiveOrder=4 Reconstructions=4 IR=3

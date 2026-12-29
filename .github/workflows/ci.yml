@@ -118,7 +118,8 @@ jobs:
             -DCMAKE_C_COMPILER=mpicc -DCMAKE_CXX_COMPILER=mpicxx \
             -DDECLIB_BUILD_PYTHON=ON -DPython_EXECUTABLE="$(which python)" \
             -DDECLIB_MPIEXEC_PREFLAGS="--oversubscribe --bind-to none" -DDECLIB_ENABLE_HDF5=ON -DDECLIB_ENABLE_SLEPC=ON \
-            -DDECLIB_TEST_KERNELS="$TEST_KERNELS" -DDECLIB_TEST_KERNEL_OPTIMIZATION="$TEST_KERNEL_OPTIMIZATION"
+            -DDECLIB_TEST_KERNELS="$TEST_KERNELS" -DDECLIB_TEST_KERNEL_OPTIMIZATION="$TEST_KERNEL_OPTIMIZATION" \
+            -DDECLIB_TEST_KERNEL_INDEX="${{ inputs.cold && 'verify' || 'on' }}"
 
       - name: Build
         run: cmake --build build -j

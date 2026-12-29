@@ -5082,7 +5082,8 @@ can be changed for a whole run with the PETSc option ``-declib_kernels
 pernode``. Kernels are cached on disk by a hash of their source and the
 build (``$DECLIB_KERNEL_CACHE``, else ``$XDG_CACHE_HOME/declib/kernels``,
 else ``~/.cache/declib/kernels``), so a later run, and every operator with
-the same program, loads them; on several ranks rank 0 compiles and the
+the same program, loads them (an index in the same directory finds the
+kernels of a known program without writing their source); on several ranks rank 0 compiles and the
 others load its file (each rank compiles its own when they share no file
 system). On the host they are compiled for the instruction set of the machine
 that runs, and machines that differ keep kernels of their own in a shared

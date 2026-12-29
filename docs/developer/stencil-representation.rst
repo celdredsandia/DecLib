@@ -1094,6 +1094,31 @@ message in ``explain()``. A compiled program keeps ghosted copies of the
 coefficients given as global vectors and refreshes them when a
 coefficient's PETSc state changes.
 
+Writing the source takes longer than everything else once the kernels are in
+the cache: three quarters of the time of a test that builds thousands of
+graphs. So the cache has an index. ``ir::fingerprint``
+(``src/ir/fingerprint.cpp``) hashes what the emitter reads, 128 bits of it:
+the program (nodes, statements, tables, guards, schedules, names), the entries
+per element, slots, ghost layers and periodic axes of the fields' grids, the
+build of the kernels, and a digest of the files in ``src/ir/`` that CMake takes when it
+builds the library (``cmake/emitter_digest.cmake``). The file
+``index_<fingerprint>.txt`` beside the kernels names the cache key, the key among linked
+kernels and the kernels' names, or says that the source is longer than
+``-declib_kernels_max_source``. Where the entry and its kernels are there on
+every rank, ``ir::compile`` loads them and writes no source; the groups
+come from ``ir::outline``. Otherwise the source is written as before,
+found in the cache by its own hash or compiled, and the entry added. A change of
+``src/ir/`` therefore writes every source once more, and still finds the kernels
+whose text did not change. The values of run-time scalars do not count, and the
+extents of the grid only where tables along an axis depend on them (walls).
+
+What the emitter or ``plan_groups()`` read has to be in the fingerprint, or
+a program could get the kernels of another. The PETSc option
+``-declib_kernels_index verify`` writes the source all the same and throws where it differs
+from the one the index names; the weekly test run sets it. ``off`` does
+without the index, as does collecting sources for linking
+(`Kernels linked ahead of time`_), which needs the text.
+
 A kernel of one operator compiles in 0.2 to 0.7 s on the host (d, the
 diagonal stars, the cup products, the TRiSK operators and the simple
 extrusions in 2D; about 1 s per component of the form for a high-order star

@@ -187,6 +187,10 @@ void count_launch_left_out() noexcept;
 // host evaluator, so the test driver fails the test that such a kernel is of.
 long rejected_kernels() noexcept;
 
+// How many times this process found the kernels of a program by the index of the kernel cache, without writing their
+// source (obtain_kernels(), src/ir/compile.cpp).
+long indexed_kernels() noexcept;
+
 // The build used for run-time compilation: the compiler, its flags and the
 // libraries linked after the source (DECLIB_KERNEL_CXX, DECLIB_KERNEL_FLAGS
 // and DECLIB_KERNEL_LIBS override the configured ones).

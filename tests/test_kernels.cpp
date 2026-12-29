@@ -2616,6 +2616,87 @@ TEST(Kernels, TransposedSecondDerivativesStoreTheirOwnPartials)
         }
 }
 
+TEST(Kernels, IndexFindsKernelsWithoutTheirSource)
+{
+    // The kernel cache has an index from the lowered program (ir::fingerprint()) to its kernels: a program it knows
+    // runs without its source being written. Any change of the program, the schedule or the build gives another entry, and
+    // an entry without its kernel does not count.
+    const auto M = test::make_manifold(2, 6, false);
+    const auto V0 = M->space(0, Orientation::Straight);
+    const auto d0 = ExteriorDerivative::create(V0);
+    const auto s1 = HodgeStar::create(d0->range());
+    const Expr u = Expr::argument(V0, "u");
+    const Form x = argument_form(V0, 0.2);
+    const auto outs = [&](const Expr& du, double c, double power) {
+        return std::vector<Expr>{(*s1)(du) + c * (*s1)((*d0)(pointwise::pow(u, power)))};
+    };
+    int rank = 0;
+    MPI_Comm_rank(PETSC_COMM_WORLD, &rank);
+    const std::string dir = fresh_cache("index");
+    const auto files = [&](const std::string& start) {
+        std::vector<std::filesystem::path> out;
+        MPI_Barrier(PETSC_COMM_WORLD);
+        if (!std::filesystem::exists(dir)) return out;
+        for (const auto& f : std::filesystem::directory_iterator(dir))
+            if (f.path().filename().string().rfind(start, 0) == 0) out.push_back(f.path());
+        MPI_Barrier(PETSC_COMM_WORLD);
+        return out;
+    };
+    {
+        ScopedEnv cache("DECLIB_KERNEL_CACHE", dir);
+        // A flag of its own: no earlier run loaded these kernels.
+        const std::string flags = ir::kernel_build().flags + " -DDECLIB_TEST_STAMP=" + dir.substr(dir.rfind('-') + 1);
+        ScopedEnv stamp("DECLIB_KERNEL_FLAGS", flags);
+        bool added = false; // the last run added an entry
+        const auto runs = [&](double c, double power, const std::string& what, bool stored = false) {
+            const Expr du = (*d0)(u);
+            ComposedOptions o{Evaluation::Compiled};
+            if (stored) o.schedule = {{du, Schedule::Materialize}};
+            const auto C = ComposedOperator::create(outs(du, c, power), {u}, "index", o);
+            // The kernels of C alone: d and the star, evaluated on their own below, have some too.
+            const long before = ir::indexed_kernels();
+            const std::size_t entries = files("index_").size();
+            const int kernels = kernel_count(*C); // (compiles)
+            const long found = ir::indexed_kernels() - before;
+            EXPECT_LE(files("index_").size() - entries, 1u) << what;
+            added = files("index_").size() > entries;
+            expect_same(C, per_node(outs(du, c, power), {u}, "index"), {&x}, kernels, what);
+            return found;
+        };
+        {
+            const PetscOption use("-declib_kernels_index", "on");
+            EXPECT_EQ(runs(0.125, 3, "first"), 0);
+            EXPECT_TRUE(added);
+            EXPECT_EQ(runs(0.125, 3, "again"), 1);
+            EXPECT_FALSE(added);
+            // A factor is a run-time scalar, an exponent a number of the code.
+            EXPECT_EQ(runs(0.25, 3, "another factor"), 1);
+            EXPECT_FALSE(added);
+            EXPECT_EQ(runs(0.125, 5, "another exponent"), 0);
+            EXPECT_TRUE(added);
+            EXPECT_EQ(runs(0.125, 3, "another schedule", true), 0);
+            EXPECT_TRUE(added);
+            ScopedEnv other("DECLIB_KERNEL_FLAGS", flags + "1");
+            EXPECT_EQ(runs(0.125, 3, "other flags"), 0);
+            EXPECT_TRUE(added);
+            EXPECT_EQ(runs(0.125, 3, "other flags, again"), 1);
+        }
+        {
+            // The source written all the same and compared, as the weekly run does.
+            const PetscOption use("-declib_kernels_index", "verify");
+            EXPECT_EQ(runs(0.125, 3, "verified"), 1);
+        }
+        {
+            const PetscOption use("-declib_kernels_index", "off");
+            EXPECT_EQ(runs(0.5, 7, "without the index"), 0);
+            EXPECT_FALSE(added);
+            EXPECT_EQ(runs(0.5, 7, "without the index, again"), 0);
+        }
+    }
+    MPI_Barrier(PETSC_COMM_WORLD);
+    if (rank == 0) std::filesystem::remove_all(dir);
+}
+
 TEST(Kernels, PartialsBeyondWallsStayFinite)
 {
     // The transposed second derivative of a mixing ratio's Lie derivative
