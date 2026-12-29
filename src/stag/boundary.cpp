@@ -433,6 +433,24 @@ std::vector<CornerEntry> corner_ghosts_transpose(DM dm, int k, Vec measure)
     return entries;
 }
 
+std::vector<CornerEntry> corner_ghosts(DM dm, int k, Vec measure)
+{
+    std::map<PetscInt, std::map<PetscInt, Real>> rows;
+    for (const CornerTerm& t : record_corner_fill(dm, k, measure)) {
+        std::map<PetscInt, Real> l;
+        for (const auto& [j, a] : t.src) {
+            if (const auto it = rows.find(j); it != rows.end())
+                for (const auto& [i, b] : it->second) l[i] += a * b;
+            else l[j] += a;
+        }
+        rows[t.dst] = std::move(l);
+    }
+    std::vector<CornerEntry> entries;
+    for (const auto& [i, l] : rows)
+        for (const auto& [j, a] : l) entries.push_back({i, j, a});
+    return entries;
+}
+
 // ---------------------------------------------------------------- cells outside the domain
 
 namespace {

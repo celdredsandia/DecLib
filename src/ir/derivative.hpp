@@ -69,6 +69,11 @@ Ref renamed(Program& p, Ref r, int from, int to, RefMemo* memo = nullptr);
 // as it is where read() returns -1).
 Ref substituted(Program& p, Ref r, const std::function<Ref(const Access&)>& read, RefMemo* memo = nullptr);
 
+// The same, with the run-time scalars replaced by scalar(x) too, and the operand of a guard by guarded(guard, operand)
+// where that is not -1. Both reads and scalars: x itself where nothing changes.
+Ref rewritten(Program& p, Ref r, const std::function<Ref(const Access&)>& read, const std::function<Ref(Ref)>& scalar,
+              const std::function<Ref(const GuardSpec&, Ref)>& guarded, RefMemo& memo);
+
 // Whether the guard of a value of `stratum` at p + o is true for every point
 // p that a statement on `reader` writes (no condition needed).
 bool always_inside(int dim, unsigned stratum, unsigned reader, const Offset& o);

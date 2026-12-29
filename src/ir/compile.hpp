@@ -87,6 +87,14 @@ public:
     // that evaluation runs. Collective on `comm`. On a failure the steps run
     // node by node (step_message says why).
     void ensure_step_kernels();
+    // The steps that read no data of the values computed with them (join_member_data()), as they are by themselves:
+    // what their kernels of their own compute, from the values of the node's inputs alone.
+    struct Separate {
+        int output = -1;
+        Step step;
+        Field out;
+    };
+    std::map<int, Separate> separate; // by step
     bool steps_tried = false;
     Origin step_origin = Origin::Fallback;
     std::string step_message;
@@ -179,7 +187,7 @@ private:
     void launch(DeclibStep fn, const std::vector<std::pair<int, const Form*>>& inputs,
                 const std::vector<std::pair<int, Form*>>& outs, const std::vector<const Statement*>& statements,
                 Scalar* fill_values = nullptr, const long* fill_base = nullptr, Scalar* reduce_result = nullptr,
-                int reduce_which = 0) const;
+                int reduce_which = 0, const Separate* alone = nullptr) const;
 };
 
 // How many times this process has started a generated kernel (the tests

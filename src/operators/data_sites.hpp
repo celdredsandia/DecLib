@@ -7,8 +7,10 @@
 // linear combination of input values (the upwind side of a closure).
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "declib/operators/composed.hpp"
@@ -75,5 +77,21 @@ struct DataSiteSpec {
 // it, by read of v: the value there and what the cells where walls meet pass back to it, read next to it. -1 for the
 // strata that receive nothing. Collective.
 [[nodiscard]] std::function<ir::Ref(const ir::Access&)> corner_covector(ir::Program& p, const SpacePtr& V, int v);
+
+// The natural data of a form of V as Form::set_boundary_values() completes them, by stratum and component of a cell
+// outside the domain: the value on the face sites and zero on the cells where walls meet (keep times it), and what these
+// are made of, the values of the form next to them (share times each).
+struct CornerValues {
+    struct Term {
+        int share = 0; // a field of coefficients
+        unsigned stratum = 0;
+        int component = 0;
+        ir::Offset offset{0, 0, 0};
+        bool outside = false;
+    };
+    int keep = -1; // a field of ones and zeros; -1: there are no such cells
+    std::map<std::pair<unsigned, int>, std::vector<Term>> terms;
+};
+[[nodiscard]] CornerValues corner_values(ir::Program& p, const SpacePtr& V);
 
 } // namespace declib::detail

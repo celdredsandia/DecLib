@@ -58,6 +58,9 @@ struct CornerEntry {
     Real coef = 0;
 };
 std::vector<CornerEntry> corner_ghosts_transpose(DM dm, int k, Vec measure);
+// fill_corner_ghosts() as entries: local[row] = the sum of coef * local[column], the rows the corner cells this rank owns
+// and the columns other cells.
+std::vector<CornerEntry> corner_ghosts(DM dm, int k, Vec measure);
 
 // Cells of a ghosted local vector outside the domain (natural boundary data
 // one layer out, exterior values on the ghost layers beyond the walls). Each

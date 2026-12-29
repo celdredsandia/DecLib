@@ -548,7 +548,7 @@ const Form* form_among(const Program& p, const std::vector<std::pair<int, const 
 void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, const Form*>>& inputs,
                              const std::vector<std::pair<int, Form*>>& outs,
                              const std::vector<const Statement*>& statements, Scalar* fill_values,
-                             const long* fill_base, Scalar* reduce_result, int reduce_which) const
+                             const long* fill_base, Scalar* reduce_result, int reduce_which, const Separate* alone) const
 {
     ++launches;
     const auto& fields = program.fields();
@@ -622,10 +622,13 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
     // into the ghosted local vector (an owned-value scatter leaves them).
     // Opened before the global vectors (refreshing the local vector reads them).
     const auto input_of = [&](int f) { return form_among(program, inputs, f); };
+    const auto field_of = [&](int f) -> const Field& {
+        return alone && alone->output == f ? alone->out : fields[static_cast<std::size_t>(f)];
+    };
     std::vector<View> dv(outs.size());
     std::vector<Vec> dvec(outs.size(), nullptr);
     for (std::size_t o = 0; o < outs.size(); ++o) {
-        const Field& fd = fields[static_cast<std::size_t>(outs[o].first)];
+        const Field& fd = field_of(outs[o].first);
         out[o].data = nullptr;
         if (!fd.written_outside) continue;
         if (!keeps_data_part(fd, input_of)) {
@@ -646,7 +649,7 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
     std::vector<View> ev(outs.size());
     std::vector<Vec> evec(outs.size(), nullptr);
     for (std::size_t o = 0; o < outs.size(); ++o) {
-        const Field& fd = fields[static_cast<std::size_t>(outs[o].first)];
+        const Field& fd = field_of(outs[o].first);
         out[o].ext = nullptr;
         if (!fd.written_exterior) continue;
         if (!keeps_exterior(fd, input_of)) {
@@ -791,7 +794,7 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
         // (ir::finish_data_part).
         if (fields[static_cast<std::size_t>(outs[o].first)].outside_fold)
             stag::detail::fold_outside(fields[static_cast<std::size_t>(outs[o].first)].dm, dvec[o]);
-        finish_data_part(fields[static_cast<std::size_t>(outs[o].first)], *outs[o].second, input_of);
+        finish_data_part(field_of(outs[o].first), *outs[o].second, input_of);
     }
     calls.check(comm);
 }
@@ -1021,7 +1024,9 @@ bool CompiledProgram::run(int node, const std::vector<const Form*>& x, Form& y) 
     if (node < 0 || static_cast<std::size_t>(node) >= step_of_node.size()) return false;
     const int s = step_of_node[static_cast<std::size_t>(node)];
     if (s < 0 || !kernel[static_cast<std::size_t>(s)]) return false;
-    const Step& st = program.steps()[static_cast<std::size_t>(s)];
+    const auto single = separate.find(s);
+    const Separate* alone = single == separate.end() ? nullptr : &single->second;
+    const Step& st = alone ? alone->step : program.steps()[static_cast<std::size_t>(s)];
     std::vector<std::pair<int, const Form*>> inputs;
     for (std::size_t c = 0; c < st.inputs.size(); ++c) inputs.emplace_back(st.inputs[c], x[c]);
     std::vector<const Statement*> sts;
@@ -1029,7 +1034,7 @@ bool CompiledProgram::run(int node, const std::vector<const Form*>& x, Form& y) 
     reduce(s, inputs, nullptr, false);
     store_temporaries(s, inputs, nullptr);
     reduce(s, inputs, nullptr, true);
-    launch(kernel[static_cast<std::size_t>(s)], inputs, {{st.output, &y}}, sts);
+    launch(kernel[static_cast<std::size_t>(s)], inputs, {{st.output, &y}}, sts, nullptr, nullptr, nullptr, 0, alone);
     return true;
 }
 
@@ -1422,7 +1427,9 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
 {
     find_uniform_coefficients(p, comm);
     const bool moved = gather_calls(p);
+    auto separate = join_member_data(p);
     auto cp = std::make_shared<CompiledProgram>(std::move(p));
+    for (auto& [s, x] : separate) cp->separate[s] = {x.first.output, std::move(x.first), std::move(x.second)};
     const Program& prog = cp->program;
     const std::size_t nsteps = prog.steps().size();
     cp->comm = comm;
@@ -1455,7 +1462,9 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
     if (moved)
         for (const auto& s : prog.steps()) cp->node_order.push_back(s.node);
     // Before emit(), which takes as much memory again: a second derivative leaves gigabytes behind.
-    cp->program.compact(true);
+    std::vector<Step*> also;
+    for (auto& [s, x] : cp->separate) also.push_back(&x.step);
+    cp->program.compact(true, also);
     const Emitted e = outline(prog, EmitPart::Evaluation);
     cp->reason = e.reasons;
     cp->lowered = e.compiled;
@@ -1518,7 +1527,19 @@ void CompiledProgram::ensure_step_kernels()
     bool any = false;
     for (bool c : lowered) any = any || c;
     if (!any) return;
+    // Each step by itself, as the node's operator gives it.
+    std::map<int, Separate> joined;
+    const auto exchange = [&](std::map<int, Separate>& to) {
+        for (auto& [s, x] : to) {
+            const auto i = static_cast<std::size_t>(s);
+            joined[s] = {x.output, program.steps()[i], program.field(x.output)};
+            program.replace_step(i, x.step, x.out);
+        }
+    };
+    exchange(separate);
     const Obtained o = obtain_kernels(*this, EmitPart::Steps, comm);
+    const std::map<int, Separate> back = joined;
+    for (const auto& [s, x] : back) program.replace_step(static_cast<std::size_t>(s), x.step, x.out);
     step_origin = o.origin;
     step_message = o.message;
     step_seconds = o.seconds;

@@ -2812,6 +2812,36 @@ TEST(IR, QuotientsShareTheirReciprocals)
     EXPECT_LT(z.norm2(), 1e-14 * y.norm2());
 }
 
+TEST(IR, ConditionsKeepTheirQuotients)
+{
+    // x / x is 1 and x * (1 / x) is not always: a quotient that a condition depends on stays a division, so that every
+    // program (a value, its derivative, its transpose, its matrix) takes the same branch.
+    const auto M = test::make_box_manifold(2, {16, 16, 6}, {1.0, 0.7, 1.3}, {true, true, true},
+                                           GridMapping::straight_on_primal(), 1);
+    const auto V = M->space(2, Orientation::Straight);
+    ir::Program p("conditions", 2);
+    const int a = p.add_form_field(ir::Role::Argument, V, 0, -1, "x"), b = p.add_form_field(ir::Role::Argument, V, 1, -1, "y");
+    const ir::Ref x = p.read(a, 3u, 0), y = p.read(b, 3u, 0), one = p.constant(1);
+    // Of two forms with the same values; the other quotients by y share their division.
+    const ir::Ref at_least_one = p.select(p.subtract(p.divide(x, y), one), one, p.constant(0));
+    const ir::Ref rest = p.add(p.divide(one, y), p.divide(p.multiply(x, x), y));
+    add_lowered_step(p, V, {a, b}, 1, [&](int o) {
+        return std::vector<ir::Statement>{{o, 3u, 0, {}, at_least_one}};
+    });
+    add_lowered_step(p, V, {a, b}, 2, [&](int o) { return std::vector<ir::Statement>{{o, 3u, 0, {}, rest}}; });
+    p.compact(true);
+    int divisions = 0;
+    for (const ir::Node& v : p.nodes()) divisions += v.op == ir::Op::Divide;
+    EXPECT_EQ(divisions, 2); // x / y and 1 / y
+    Form v = test::random_form(V);
+    Form one_everywhere = V->zeros(), other = V->zeros();
+    const Form w = v.copy();
+    ir::evaluate(p, {&v, &w}, {&one_everywhere, &other});
+    PetscReal least = 0;
+    VecMin(one_everywhere.global_vec(), nullptr, &least);
+    EXPECT_EQ(least, 1);
+}
+
 TEST(IR, GuardsAndStopGradientsPrintAndEvaluate)
 {
     // inside(a0[x](p-x), a0[x](p-x)) on the vertices of a bounded 2D grid:

@@ -680,25 +680,55 @@ NaryPtr data_site_node(std::shared_ptr<const DataSiteSpec> spec)
     return std::make_shared<const DataSiteNode>(std::move(spec));
 }
 
-std::function<ir::Ref(const ir::Access&)> corner_covector(ir::Program& p, const SpacePtr& V, int v)
+namespace {
+
+// The entries (row, column, coefficient) of a map of the values of a form of V, by row.
+DataSiteSpec corner_spec(const SpacePtr& V, const std::vector<stag::detail::CornerEntry>& entries, bool gathered)
 {
     DataSiteSpec spec;
     spec.name = "the corners";
     spec.inputs = {V};
     spec.range = V;
     spec.reads_data = {true};
-    spec.gathered = true;
-    const int k = V->type().degree;
+    spec.gathered = gathered;
     std::map<PetscInt, DataSite> sites;
-    for (const auto& e : stag::detail::corner_ghosts_transpose(
-             V->dm(), k, V->manifold().geometry().measure(CellSet{Complex::Dual, k + 1}).local_vec())) {
+    for (const auto& e : entries) {
         DataSite& site = sites[e.row];
         site.index = static_cast<int>(e.row);
         if (site.parts.empty()) site.parts.emplace_back();
         site.parts[0].terms.push_back({e.coef, {0, static_cast<int>(e.column)}, {}});
     }
     for (auto& kv : sites) spec.sites.push_back(std::move(kv.second));
-    const SiteStatements t(spec);
+    return spec;
+}
+
+Vec corner_measure(const SpacePtr& V)
+{
+    return V->manifold().geometry().measure(CellSet{Complex::Dual, V->type().degree + 1}).local_vec();
+}
+
+} // namespace
+
+CornerValues corner_values(ir::Program& p, const SpacePtr& V)
+{
+    const SiteStatements t(corner_spec(V, stag::detail::corner_ghosts(V->dm(), V->type().degree, corner_measure(V)), false));
+    CornerValues c;
+    std::vector<int> fields;
+    for (const auto& f : t.coefficients) fields.push_back(p.add_held_form(f, "corner shares"));
+    if (t.off_sites >= 0) c.keep = fields[static_cast<std::size_t>(t.off_sites)];
+    for (const auto& [at, parts] : t.sums)
+        for (const auto& [m, k] : parts.at(0).terms) {
+            const SiteStatements::Read& r = m.at(0);
+            c.terms[at].push_back({fields.at(static_cast<std::size_t>(k)), r.stratum, r.component,
+                                   {r.offset[0], r.offset[1], r.offset[2]}, r.outside});
+        }
+    return c;
+}
+
+std::function<ir::Ref(const ir::Access&)> corner_covector(ir::Program& p, const SpacePtr& V, int v)
+{
+    const SiteStatements t(
+        corner_spec(V, stag::detail::corner_ghosts_transpose(V->dm(), V->type().degree, corner_measure(V)), true));
     std::vector<int> fields;
     for (std::size_t i = 0; i + 1 < t.coefficients.size(); ++i) // without that of the cells that are no sites
         fields.push_back(p.add_held_form(t.coefficients[i], "corner shares"));

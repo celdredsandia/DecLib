@@ -23,6 +23,7 @@
 #include "declib/stag/detail/layout.hpp"
 #include "ir/formulas.hpp"
 #include "ir/group.hpp"
+#include "ir/member_data.hpp"
 #include "ir/kernel_abi.hpp"
 #include "ir/known.hpp"
 
@@ -3419,6 +3420,17 @@ std::string no_kernel(const Program& p, const Step& s)
             for (int c = 0; c < out.ncomp; ++c)
                 if (!written.count({axes, c})) return "does not write every value of its output";
     return {};
+}
+
+std::map<int, std::pair<Step, Field>> join_member_data(Program& p)
+{
+    std::map<int, std::pair<Step, Field>> before;
+    MemberData data(p);
+    if (!data.any()) return before;
+    std::vector<bool> compiled;
+    for (const auto& s : p.steps()) compiled.push_back(no_kernel(p, s).empty());
+    (void)plan_groups(p, compiled, host_kernels, &data);
+    return data.take_joined();
 }
 
 Emitted outline(const Program& p, EmitPart part)

@@ -686,6 +686,9 @@ public:
     // The steps in another order: `order` lists their indices, each once, every
     // step after those whose values it reads.
     void order_steps(const std::vector<int>& order);
+    // Step i with other statements for the same values, and with the fields that say whether its value has a data part
+    // and exterior values (Field::outside_triggers, exterior_triggers) given by `out`. (member_data.hpp)
+    void replace_step(std::size_t i, Step s, Field out);
     void add_output(int field) { outputs_.push_back(field); }
     [[nodiscard]] const std::vector<int>& outputs() const noexcept { return outputs_; }
 
@@ -724,8 +727,8 @@ public:
     // tables that find equal nodes. Refs change; their order does not. For a program that is complete.
     // With `share_divisions`, quotients with one denominator b become products with one reciprocal 1 / b, and those
     // by a number products with its reciprocal: a division takes as long as several products. Values change by
-    // round-off.
-    void compact(bool share_divisions = false);
+    // round-off. `also`: steps kept outside the program (replace_step()), whose Refs change with it.
+    void compact(bool share_divisions = false, const std::vector<Step*>& also = {});
 
     // Keeps `p` alive as long as the program (the operators the steps refer to).
     void hold(std::shared_ptr<const void> p) { held_.push_back(std::move(p)); }
