@@ -75,8 +75,8 @@ void replace_data(const NaryOperator& node, const std::vector<const Form*>& x, F
 
 // The covector in field v (of the space V, whose natural data have derived corners) as written_data_covector() gives
 // it, by read of v: the value there and what the cells where walls meet pass back to it, read next to it. -1 for the
-// strata that receive nothing. Collective.
-[[nodiscard]] std::function<ir::Ref(const ir::Access&)> corner_covector(ir::Program& p, const SpacePtr& V, int v);
+// strata that receive nothing. `fits` becomes false where such a cell can lie beyond the ghost layers. Collective.
+[[nodiscard]] std::function<ir::Ref(const ir::Access&)> corner_covector(ir::Program& p, const SpacePtr& V, int v, bool& fits);
 
 // The natural data of a form of V as Form::set_boundary_values() completes them, by stratum and component of a cell
 // outside the domain: the value on the face sites and zero on the cells where walls meet (keep times it), and what these

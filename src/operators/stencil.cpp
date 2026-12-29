@@ -23,10 +23,12 @@
 #include "detail/petsc.hpp"
 #include "ir/assemble.hpp"
 #include "ir/builder.hpp"
+#include "ir/derivative.hpp"
 #include "ir/evaluate.hpp"
 #include "ir/lower.hpp"
 #include "ir/program.hpp"
 #include "operators/composed_impl.hpp"
+#include "operators/exterior_channel.hpp"
 #include "operators/statement_node.hpp"
 
 namespace declib {
@@ -160,6 +162,17 @@ PetscInt stencil_width(DM dm)
 
 } // namespace
 
+namespace {
+
+bool periodic_axis(DM dm, int axis)
+{
+    DMBoundaryType bt[3] = {DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE};
+    DECLIB_PETSC(DMStagGetBoundaryTypes(dm, &bt[0], &bt[1], &bt[2]));
+    return bt[axis] == DM_BOUNDARY_PERIODIC;
+}
+
+} // namespace
+
 Stencil::Stencil(ir::NodeBuilder& b, const std::vector<std::shared_ptr<const Form>>& coefficients)
     : b_(b), coefficients_(coefficients), coefficient_fields_(coefficients.size(), -1)
 {
@@ -269,10 +282,8 @@ StencilValue Stencil::table(int axis, const std::vector<Scalar>& values, int shi
     if (axis < 0 || axis >= dimension()) throw TypeError("Stencil: table: no axis " + std::to_string(axis));
     const DM dm = b_.field(b_.output()).dm;
     PetscInt N[3] = {1, 1, 1};
-    DMBoundaryType bt[3] = {DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE};
     DECLIB_PETSC(DMStagGetGlobalSizes(dm, &N[0], &N[1], &N[2]));
-    DECLIB_PETSC(DMStagGetBoundaryTypes(dm, &bt[0], &bt[1], &bt[2]));
-    const bool periodic = bt[axis] == DM_BOUNDARY_PERIODIC;
+    const bool periodic = periodic_axis(dm, axis);
     const auto n = static_cast<std::size_t>(N[axis]);
     if (values.size() != n && (periodic || values.size() != n + 1))
         throw TypeError("Stencil: table: " + std::to_string(values.size()) + " entries for the " + std::to_string(n) +
@@ -330,7 +341,15 @@ bool reads_data_of(const ir::Program& p, const std::vector<ir::Ref>& roots, cons
             const bool inside = a.stratum == 0 && a.offset == ir::Offset{0, 0, 0};
             if (of(a.field) && a.exterior == exterior && (exterior || !inside)) return true;
         }
-        if (n.op == ir::Op::Guard && !exterior) continue;
+        if (n.op == ir::Op::Guard && !exterior) {
+            // The guard of a read cuts off what lies beyond a wall; the one of a value (write_data()) does not.
+            const ir::GuardSpec& g = p.guards()[static_cast<std::size_t>(n.index)];
+            const ir::Node& of_it = p.node(n.a);
+            if (of_it.op == ir::Op::Read) {
+                const ir::Access& a = p.accesses()[static_cast<std::size_t>(of_it.index)];
+                if (a.field == g.field && a.stratum == g.stratum && a.offset == g.offset) continue;
+            }
+        }
         for (ir::Ref x : ir::operands(n))
             if (x >= 0) stack.push_back(x);
     }
@@ -422,9 +441,61 @@ void Stencil::assign(unsigned stratum, const StencilValue& value, int component)
     b_.assign(stratum, component, value.ref());
 }
 
+void Stencil::write_data(int axis, Side side, unsigned stratum, const StencilValue& value, int component)
+{
+    check(value, "write_data");
+    const ir::Field& out = b_.field(b_.output());
+    if (out.space->is_boundary() || out.space->cells().complex != Complex::Dual)
+        throw TypeError("Stencil: write_data: only forms hosted on the dual complex carry natural boundary data");
+    if (axis < 0 || axis >= dimension()) throw TypeError("Stencil: write_data: no axis " + std::to_string(axis));
+    if (stratum > 7 || !(out.strata & (1u << stratum)))
+        throw TypeError("Stencil: write_data: the range has no values on stratum " + std::to_string(stratum));
+    if (!((stratum >> axis) & 1u))
+        throw TypeError("Stencil: write_data: stratum " + std::to_string(stratum) + " does not extend along axis " +
+                        std::to_string(axis) + ": it has no elements across that wall");
+    if (component < 0 || component >= out.ncomp)
+        throw TypeError("Stencil: write_data: the range has no component " + std::to_string(component));
+    if (reads_data_of(b_.program(), {value.ref()}, [](int) { return true; }, true))
+        throw TypeError("Stencil: write_data: a value that reads exterior values");
+    const int s = side == Side::High ? 1 : 0;
+    for (const Data& d : data_)
+        if (d.axis == axis && d.side == s && d.stratum == stratum && d.component == component)
+            throw TypeError("Stencil: write_data: stratum " + std::to_string(stratum) + ", component " +
+                            std::to_string(component) + " has a value at that wall already");
+    if (periodic_axis(out.dm, axis)) return;
+    data_.push_back({axis, s, stratum, component, value.ref()});
+}
+
 void Stencil::finish()
 {
-    const ir::Field& out = b_.field(b_.output());
+    const ir::Field out = b_.field(b_.output());
+    if (!data_.empty()) {
+        ir::Program& p = b_.program();
+        std::map<std::pair<unsigned, int>, ir::Ref> sum;
+        for (const Data& d : data_) {
+            // read() leaves the vertex at offset 0 as it is: in the domain, but not from beyond a wall.
+            const ir::Ref v = ir::substituted(p, d.value, [&](const ir::Access& a) {
+                return a.stratum == 0 && a.offset == ir::Offset{0, 0, 0} && !a.exterior
+                           ? p.guard(p.read_like(a, a.field), a.field, a.stratum, a.offset)
+                           : ir::Ref(-1);
+            });
+            // Beyond this wall: one step back along the axis is in the domain (and the element itself is not).
+            ir::Offset back{0, 0, 0};
+            back[static_cast<std::size_t>(d.axis)] = d.side == 0 ? 1 : -1;
+            const ir::Ref here = p.guard(v, b_.output(), d.stratum, back);
+            ir::Ref& s = sum.try_emplace({d.stratum, d.component}, p.constant(0)).first->second;
+            s = p.add(s, here);
+        }
+        for (unsigned m : strata_of(out))
+            for (int c = 0; c < out.ncomp; ++c) {
+                const auto it = sum.find({m, c});
+                b_.assign_outside(m, c, it == sum.end() ? p.constant(0) : it->second);
+            }
+        ir::DataWrite w;
+        w.faces = true;
+        w.always = true;
+        b_.set_data_write(std::move(w));
+    }
     for (unsigned m : strata_of(out))
         for (int c = 0; c < out.ncomp; ++c)
             if (std::find(assigned_.begin(), assigned_.end(), std::pair<unsigned, int>{m, c}) == assigned_.end())
@@ -453,6 +524,8 @@ public:
     bool has_approximate_derivative(int s) const noexcept override { return op_->has_approximate_derivative(s); }
     bool has_dense_derivative(int s) const noexcept override { return op_->has_dense_derivative(s); }
     bool reads_data(int s) const noexcept override { return op_->reads_data(s); }
+    bool writes_data() const noexcept override { return op_->writes_data(); }
+    bool injects_data(int s) const noexcept override { return op_->injects_data(s); }
     bool has_data_derivative(int s) const noexcept override { return op_->has_data_derivative(s); }
     OpPtr derivative(int s, const std::vector<const Form*>& x) const override { return op_->derivative(s, x); }
     OpPtr piecewise_derivative(int s, const std::vector<const Form*>& x) const override
@@ -532,9 +605,13 @@ struct StencilOperator::Graphs {
     void run(int kind, int s, int t, const std::string& name, const std::vector<const Form*>& x, Form& y) const
     {
         Run& r = run_of(kind, s, t);
-        if (std::find(running.begin(), running.end(), r.C.get()) != running.end())
-            throw Error(name + ": a derivative of its statements did not lower (the stencil representation "
-                               "has no statements for it)");
+        if (std::find(running.begin(), running.end(), r.C.get()) != running.end()) {
+            std::string why = "the stencil representation has no statements for it";
+            const ir::Program p = ir::lower(*r.C, false);
+            for (const auto& step : p.steps())
+                if (!step.lowered && !step.why.empty()) why = step.why;
+            throw Error(name + ": a derivative of its statements did not lower (" + why + ")");
+        }
         Running guard(r.C.get());
         if (compiled) {
             if (!r.checked) {
@@ -746,7 +823,7 @@ bool piecewise_in(const ir::Program& p, const std::vector<ir::Ref>& roots, const
 
 // The derivative of the operator in input s at x, with its transpose: the
 // tangent and adjoint graphs of the operator's statements.
-class StencilDerivative final : public LinearOperator {
+class StencilDerivative final : public LinearOperator, public detail::InjectsData {
 public:
     StencilDerivative(std::shared_ptr<const StencilOperator> op, int s, std::vector<const Form*> x)
         : op_(std::move(op)), s_(s), x_(std::move(x)), domain_(op_->input(s)), range_(op_->range())
@@ -770,6 +847,8 @@ public:
     }
     bool reads_boundary_data() const noexcept override { return op_->natural_[static_cast<std::size_t>(s_)]; }
     bool reads_exterior_values() const noexcept override { return op_->exterior_[static_cast<std::size_t>(s_)]; }
+    bool writes_boundary_data() const noexcept override { return op_->writes_data(); }
+    bool injects_data() const override { return op_->injects_data(s_); }
     bool has_data_transpose() const noexcept override { return true; }
     Mat assemble(MatType type) const override { return assembled(type, false); }
     Mat assemble_transpose(MatType type) const override { return assembled(type, true); }
@@ -871,6 +950,7 @@ void StencilOperator::analyze(ComposedOptions options)
     dense_.assign(static_cast<std::size_t>(k), 0);
     natural_.assign(static_cast<std::size_t>(k), 0);
     exterior_.assign(static_cast<std::size_t>(k), 0);
+    injects_.assign(static_cast<std::size_t>(k), 0);
     // The statements, once, on a graph of the operator built for the analysis (the graphs read its structure
     // when they are built).
     const ComposedPtr G0 = ComposedOperator::create((*g->node)(g->args), g->args, name_, options);
@@ -887,7 +967,12 @@ void StencilOperator::analyze(ComposedOptions options)
             field_of[static_cast<std::size_t>(fd.argument)] = f;
     }
     std::vector<ir::Ref> roots;
-    for (const auto& st : step->statements) roots.push_back(st.value);
+    std::vector<ir::Ref> data; // of the result, beyond the walls
+    for (const auto& st : step->statements) {
+        roots.push_back(st.value);
+        if (st.region.kind == ir::Region::Kind::Outside) data.push_back(st.value);
+    }
+    writes_data_ = !data.empty();
     const std::vector<ir::Reduction>& reductions = step->reductions;
     const std::vector<ir::Ref> values = with_reduction_terms(p, reductions, roots);
     const std::vector<ir::Ref> terms(values.begin() + static_cast<std::ptrdiff_t>(roots.size()), values.end());
@@ -919,6 +1004,7 @@ void StencilOperator::analyze(ComposedOptions options)
         const auto of = [fs](int f) { return f == fs; };
         natural_[static_cast<std::size_t>(s)] = reads_data_of(p, roots, of, false);
         exterior_[static_cast<std::size_t>(s)] = reads_data_of(p, roots, of, true);
+        for (ir::Ref r : data) injects_[static_cast<std::size_t>(s)] = injects_[static_cast<std::size_t>(s)] || deg(r).depends();
     }
     DegreeOf joint(p, reductions, is_input, [](int) { return false; });
     linear_all_ = linear_statements(joint, false);
@@ -976,6 +1062,10 @@ bool StencilOperator::reads_data(int s) const noexcept
     return s >= 0 && s < num_inputs() &&
            (natural_[static_cast<std::size_t>(s)] || exterior_[static_cast<std::size_t>(s)]);
 }
+bool StencilOperator::injects_data(int s) const noexcept
+{
+    return s >= 0 && s < num_inputs() && injects_[static_cast<std::size_t>(s)];
+}
 bool StencilOperator::has_data_derivative(int s) const noexcept
 {
     (void)s;
@@ -1022,6 +1112,7 @@ void StencilOperator::apply_second_derivative(int s, int t, const std::vector<co
     (void)input(t);
     if (second_is_zero(*this, s, t)) {
         y.fill(0);
+        y.clear_data();
         return;
     }
     std::vector<const Form*> a = x;
@@ -1037,6 +1128,7 @@ void StencilOperator::apply_second_derivative_transpose(int s, int t, const std:
     (void)input(t);
     if (second_is_zero(*this, s, t)) {
         z.fill(0);
+        z.clear_data();
         return;
     }
     std::vector<const Form*> a = x;

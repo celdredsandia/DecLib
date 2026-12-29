@@ -837,9 +837,6 @@ std::vector<Statement> tangent_statements(Program& p, const std::vector<Statemen
     return s;
 }
 
-namespace {
-
-// The cells along an axis of the ranks at its two ends, the fewer of them.
 int wall_cells(DM dm, int axis)
 {
     const PetscInt* l[3] = {nullptr, nullptr, nullptr};
@@ -851,7 +848,21 @@ int wall_cells(DM dm, int axis)
     return static_cast<int>(std::min(l[a][0], l[a][ranks[a] - 1]));
 }
 
-// Whether offset o along some non-periodic axis reaches beyond the ghost layers of the field.
+namespace {
+
+// Whether offset o from a point of the domain on `stratum` reaches beyond the ghost layers behind a high wall, whose
+// last vertex lies next to them.
+bool beyond_last_ghosts(const Field& f, unsigned stratum, const Offset& o)
+{
+    const auto per = periodic_axes(f.dm);
+    const int w = stencil_width(f);
+    for (std::size_t ax = 0; ax < 3; ++ax)
+        if (!per[ax] && o[ax] > w - ((stratum >> ax) & 1u ? 0 : 1)) return true;
+    return false;
+}
+
+} // namespace
+
 bool beyond_ghosts(const Field& f, const Offset& o)
 {
     const auto per = periodic_axes(f.dm);
@@ -860,6 +871,8 @@ bool beyond_ghosts(const Field& f, const Offset& o)
         if (!per[ax] && std::abs(o[ax]) > w) return true;
     return false;
 }
+
+namespace {
 
 // The gather form of the statements' derivatives with respect to `wrt`:
 // cot(st, m) the cotangent of st at p + m, guard_field the field whose grid
@@ -960,7 +973,9 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                 if (beyond_ghosts(p.field(gf), m))
                     raw = p.guard(p.guard(raw, gf, st.stratum, {0, 0, 0}, guard_clamped), gf, st.stratum, m, guard_ghosted);
                 if (!always_inside(p.dimension(), st.stratum, a.stratum, m)) {
-                    const Ref term = p.guard(raw, gf, st.stratum, m, guard_outside);
+                    // (From the last vertex the next cell but one beyond the wall, which is not written.)
+                    const Ref read = beyond_last_ghosts(p.field(gf), a.stratum, m) ? p.guard(raw, gf, st.stratum, m, guard_ghosted) : raw;
+                    const Ref term = p.guard(read, gf, st.stratum, m, guard_outside);
                     Ref& acc = sum.try_emplace({a.stratum, a.component}, -1).first->second;
                     acc = acc < 0 ? term : p.add(acc, term);
                 }

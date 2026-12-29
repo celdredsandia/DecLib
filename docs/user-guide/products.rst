@@ -5240,7 +5240,7 @@ instead, and ``exterior(s, ...)`` its exterior values, with
 ``has_exterior(s)`` 1 where the form carries some and 0 otherwise;
 ``coefficient_exterior(k, ...)`` reads those of a coefficient. The
 derivatives then carry these data: a transpose writes the data part of the
-covector, as that of :math:`d` does. The operator writes no data itself.
+covector, as that of :math:`d` does.
 Offsets must stay within the grid's ghost layers (``TypeError`` otherwise;
 raise the stencil width of the manifold).
 The inputs, the range and the coefficients are forms on the same structured
@@ -5287,6 +5287,42 @@ the stencil of :math:`d` agrees with ``ExteriorDerivative`` exactly
    J = reaction.derivative(0, u, q)
    x = dl.Expr.argument(V0, "u")
    G = dl.ComposedOperator(laplacian(x) + reaction(x, q_expr), [x])
+
+**Boundary data of the result.** ``write_data(axis, side, stratum, value,
+component)`` gives a result hosted on the dual complex natural boundary data
+at one wall: ``value`` on the elements of ``stratum`` just beyond it, for a
+stratum that extends along ``axis``. The point is the element beyond the
+wall, so its neighbour in the domain is at offset :math:`+1` along the axis
+on the low side and :math:`-1` on the high side, and
+``Beyond::NaturalData`` reads the data of an input at offset 0. Walls the
+definition does not name get zero, the elements beyond two walls follow from
+the others as ``Form::set_boundary_values()`` derives them, and on a
+periodic axis the call does nothing. The operator cannot write exterior
+values. A closure for the value at a wall is a few lines:
+
+.. code-block:: cpp
+
+   // At the low wall of the x axis the value of the cell next to it, at the high one that of the data of g.
+   auto close = StencilOperator::create({T0, T0}, T0, [](Stencil& s) {
+       const unsigned cell = s.range_strata().front();
+       s.assign(cell, s.read(0, cell));
+       s.write_data(0, Side::Low, cell, s.read(0, cell, {1, 0, 0}));
+       s.write_data(0, Side::High, cell, s.read(1, cell, {0, 0, 0}, 0, Beyond::NaturalData));
+   });
+   auto G = ComposedOperator::create((*d)((*close)({x, g})), {x, g});   // d reads what close writes
+
+.. code-block:: python
+
+   @dl.stencil_operator([T0, T0], T0)
+   def close(s):
+       cell = s.range_strata[0]
+       s.assign(cell, s.read(0, cell))
+       s.write_data(0, dl.Side.LOW, cell, s.read(0, cell, (1,)))
+       s.write_data(0, dl.Side.HIGH, cell, s.read(1, cell, beyond="natural"))
+
+The derivatives carry these data, and the Jacobian of a graph holds the
+values that reach its result through them: in the example the row of the low
+wall is zero, since the two values that :math:`d` subtracts there are equal.
 
 **Tables, combinations and sums over the grid.** ``table(axis, values,
 shift)`` is a coefficient that varies along one axis only, given as one

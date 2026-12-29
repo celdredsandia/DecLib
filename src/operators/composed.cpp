@@ -1075,6 +1075,38 @@ const ExprNode* data_offender(const ComposedOperator::Impl& g)
     return nullptr;
 }
 
+// Whether output node `out` depends on argument j also through boundary data or exterior values that a node derives
+// from the values of its inputs and another one reads (a product of the nodes' matrices, which hold owned values only,
+// leaves that part out), and whether its own data depend on the values of argument j.
+struct DataPaths {
+    bool through = false, own = false;
+};
+
+DataPaths data_paths(const ComposedOperator::Impl& g, std::size_t out, int j)
+{
+    std::vector<char> dep(out + 1, 0), dact(out + 1, 0), through(out + 1, 0);
+    for (std::size_t i = 0; i <= out; ++i) {
+        const ExprNode& n = *g.nodes[i];
+        if (n.kind == NodeKind::Argument) {
+            dep[i] = g.arg_of[i] == j;
+            continue;
+        }
+        for (std::size_t s = 0; s < g.inputs[i].size(); ++s) {
+            const auto c = static_cast<std::size_t>(g.inputs[i][s]);
+            const int si = static_cast<int>(s);
+            if (!dep[c] || (n.kind == NodeKind::Nary && !n.nary->depends_on(si))) continue;
+            dep[i] = 1;
+            through[i] = through[i] || through[c];
+            if (n.kind == NodeKind::Combination) dact[i] = dact[i] || dact[c];
+            if (n.kind == NodeKind::Nary && n.nary->injects_data(si)) dact[i] = 1;
+            if (!dact[c] || !node_reads_data(n, si)) continue;
+            through[i] = 1;
+            if (node_writes_data(n)) dact[i] = 1;
+        }
+    }
+    return {through[out] != 0, dact[out] != 0};
+}
+
 // An output of the graph: the values and the data of the node.
 void copy_output(const Form& src, Form& dst)
 {
@@ -1299,7 +1331,7 @@ public:
         last_ = last_use(g);
         // Data that depend on the arguments and reach a node without a derivative in them: the exact and
         // active-branch Jacobians do not exist, the approximate one freezes the data.
-        bool freeze_data = false;
+        bool& freeze_data = freezes_data_;
         if (const ExprNode* bad = data_offender(g)) {
             if (kind != Linearization::Approximate)
                 throw TypeError(g.name + ": node " + bad->name +
@@ -1598,6 +1630,9 @@ public:
         return d ? d : std::make_shared<const Zero>(g_.domains[static_cast<std::size_t>(j)], g_.nodes[o]->space);
     }
 
+    // Whether data that depend on the arguments are held fixed.
+    [[nodiscard]] bool freezes_data() const noexcept { return freezes_data_; }
+
     // How many times the products of assemble() the matrix of symbolic(oi, j) takes: the derivative of a value that
     // several nodes read is built once per path there. 1 when no part is shared.
     [[nodiscard]] double repeated_products(std::size_t oi, int j) const
@@ -1778,6 +1813,7 @@ private:
     const Impl& g_;
     Linearization kind_;
     Workspace ws_;
+    bool freezes_data_ = false;
     std::vector<std::uint64_t> act_;
     std::vector<std::vector<bool>> edge_;
     std::vector<std::vector<Local>> local_;
@@ -1856,8 +1892,9 @@ struct LinPoint {
 };
 
 // Block (i, j) of a Jacobian: d output_i / d argument_j at a LinPoint.
-class ComposedJacobian final : public LinearOperator {
+class ComposedJacobian final : public LinearOperator, public detail::InjectsData {
 public:
+    bool injects_data() const override { return paths().own; }
     ComposedJacobian(std::shared_ptr<LinPoint> P, std::size_t i, int j) : P_(std::move(P)), i_(i), j_(j) {}
     const SpacePtr& domain() const noexcept override
     {
@@ -1890,6 +1927,7 @@ public:
     Mat assemble(MatType type) const override
     {
         if (const auto* J = generated()) return J->assemble(P_->x, type, false);
+        if (through_data()) return LinearOperator::assemble(type);
         if (repeated() <= 1) return op()->assemble(type);
         P_->refresh();
         return P_->lin.assemble(i_, j_, type);
@@ -1898,13 +1936,13 @@ public:
     {
         if (const auto* J = generated(); J && J->refill(P_->x, A)) return;
         // (The operator keeps the symbolic phases of its products, which outweighs a few repeated ones.)
-        if (repeated() > 4) return LinearOperator::assemble_into(A);
+        if (through_data() || repeated() > 4) return LinearOperator::assemble_into(A);
         op()->assemble_into(A);
     }
     Mat assemble_transpose(MatType type) const override
     {
         if (const auto* J = generated()) return J->assemble(P_->x, type, true);
-        if (repeated() > 1) return LinearOperator::assemble_transpose(type);
+        if (through_data() || repeated() > 1) return LinearOperator::assemble_transpose(type);
         return op()->assemble_transpose(type);
     }
     std::size_t symbolic_products() const noexcept override { return sym_ ? sym_->symbolic_products() : 0; }
@@ -1982,9 +2020,24 @@ private:
     {
         if (gen_tried_) return gen_.get();
         gen_tried_ = true;
-        if (P_->G->impl().evaluation != Evaluation::Compiled || !of_statements()) return nullptr;
-        gen_ = ir::GeneratedJacobian::build(*P_->G, i_, j_, gen_why_);
+        const bool compiled = P_->G->impl().evaluation == Evaluation::Compiled;
+        if (!(compiled || through_data()) || !of_statements()) return nullptr;
+        if (compiled) gen_ = ir::GeneratedJacobian::build(*P_->G, i_, j_, gen_why_);
+        if (!gen_ && through_data()) gen_ = ir::GeneratedJacobian::build(*P_->G, i_, j_, gen_why_, false);
         return gen_.get();
+    }
+
+    // Whether the block has a part that the products of the nodes' matrices leave out. Its matrix then comes from the
+    // statements, by the host evaluator without a kernel, and without either from the action, column by column.
+    bool through_data() const { return paths().through; }
+
+    const DataPaths& paths() const
+    {
+        if (!paths_) {
+            const auto& g = P_->G->impl();
+            paths_ = P_->lin.freezes_data() ? DataPaths{} : data_paths(g, static_cast<std::size_t>(g.outs[i_]), j_);
+        }
+        return *paths_;
     }
 
     std::shared_ptr<LinPoint> P_;
@@ -1996,6 +2049,7 @@ private:
     mutable OpPtr sym_;
     mutable std::optional<GraphData> data_;
     mutable std::optional<double> repeated_;
+    mutable std::optional<DataPaths> paths_;
     mutable ComposedPtr at_; // the block as a graph, for lower()
 };
 
@@ -2052,8 +2106,9 @@ private:
 };
 
 // as_linear(): applies by evaluating the graph; everything else from the Jacobian.
-class LinearView final : public LinearOperator {
+class LinearView final : public LinearOperator, public detail::InjectsData {
 public:
+    bool injects_data() const override { return detail::injects_data(*J_); }
     explicit LinearView(ComposedPtr G) : G_(std::move(G))
     {
         zero_ = std::make_shared<Form>(G_->domain(0)->zeros());
@@ -3847,12 +3902,14 @@ private:
                 // In every read of the covector, which the statements then compute from without temporaries.
                 if (!written_out) return b.refuse(name() + ": the transpose of corner data in a derivative this large");
                 gl = {};
-                const auto shares = detail::corner_covector(p, node_->space, v);
+                bool fits = true;
+                const auto shares = detail::corner_covector(p, node_->space, v, fits);
                 ir::RefMemo done;
                 for (auto& t : st)
                     t.value = ir::substituted(
                         p, t.value,
                         [&](const ir::Access& a) { return a.field == v ? shares(a) : ir::Ref(-1); }, &done);
+                if (!fits) return b.refuse(name() + ": the corner data reach beyond the ranks at the walls");
             }
             // Which reductions depend on input s, themselves or through an earlier one that their terms read.
             std::vector<char> active(red.size(), 0);

@@ -20,6 +20,7 @@
 #include "ir/evaluate.hpp"
 #include "ir/group.hpp"
 #include "ir/lower.hpp"
+#include "ir/member_data.hpp"
 #include "operators/composed_impl.hpp"
 #include "stag/global_index.hpp"
 
@@ -149,6 +150,33 @@ void add_entry_steps(Program& p)
     }
 }
 
+// The steps that read natural boundary data other steps compute read them from the statements that write them
+// (member_data.hpp): inline_values() takes the values of a step as zero outside the domain. False, with the reason,
+// where that is not possible.
+bool join_data(Program& p, std::string& why)
+{
+    MemberData data(p);
+    for (std::size_t i = 0; i < p.steps().size(); ++i) {
+        std::set<int> fields;
+        for (int f : p.steps()[i].inputs)
+            if (p.field(f).role == Role::Value && p.field(f).written_outside && reads_data_of(p, p.steps()[i], f)) fields.insert(f);
+        if (fields.empty() || data.join(i, fields)) continue;
+        why = "node " + std::to_string(p.steps()[i].node) + " (" + p.steps()[i].name +
+              ") reads boundary data that another node computes in a way that the matrix cannot follow";
+        return false;
+    }
+    return true;
+}
+
+// Whether the partial d counts only where the point that `a` reads lies outside the domain, which has no column.
+bool beyond_walls(const Program& p, Ref d, const Access& a)
+{
+    const Node& n = p.node(d);
+    if (n.op != Op::Guard) return false;
+    const GuardSpec& g = p.guards()[static_cast<std::size_t>(n.index)];
+    return (g.axes & guard_outside) != 0 && g.stratum == a.stratum && g.offset == a.offset;
+}
+
 } // namespace
 
 long generated_assemblies() { return generated.load(); }
@@ -193,6 +221,7 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program
         why = "the output or the argument is a form on the boundary, whose entries are not numbered along the grid";
         return nullptr;
     }
+    if (!join_data(p, why)) return nullptr;
     const Field& Y = p.field(yf);
     const Field& X = p.field(xf);
     // The statements of the output, inlined: one expression per value.
@@ -249,7 +278,7 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program
         for (std::size_t q = 0; q < sets.reads().size(); ++q) {
             const Access& a = sets.reads()[q];
             const Ref d = sets.partial(p, q);
-            if (d < 0) continue;
+            if (d < 0 || beyond_walls(p, d, a)) continue;
             r.terms.push_back(FillTerm{a, d});
             coefs.push_back(Statement{yf, r.stratum, r.component, Region{}, d});
             // The column too: inlined exterior values may read farther than the statements they are read by.

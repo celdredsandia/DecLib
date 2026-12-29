@@ -15,6 +15,7 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "ir/builder.hpp"
+#include "ir/derivative.hpp"
 #include "operators/statement_node.hpp"
 #include "stag/boundary.hpp"
 
@@ -471,14 +472,14 @@ CornerValues corner_values(ir::Program& p, const SpacePtr& V)
     return c;
 }
 
-std::function<ir::Ref(const ir::Access&)> corner_covector(ir::Program& p, const SpacePtr& V, int v)
+std::function<ir::Ref(const ir::Access&)> corner_covector(ir::Program& p, const SpacePtr& V, int v, bool& fits)
 {
     const SiteStatements t(
         corner_spec(V, stag::detail::corner_ghosts_transpose(V->dm(), V->type().degree, corner_measure(V)), true));
     std::vector<int> fields;
     for (std::size_t i = 0; i + 1 < t.coefficients.size(); ++i) // without that of the cells that are no sites
         fields.push_back(p.add_held_form(t.coefficients[i], "corner shares"));
-    return [&p, v, fields, sums = t.sums](const ir::Access& a) -> ir::Ref {
+    return [&p, v, fields, sums = t.sums, &fits](const ir::Access& a) -> ir::Ref {
         const auto it = sums.find({a.stratum, a.component});
         if (a.exterior || it == sums.end()) return -1;
         ir::Ref sum = p.read(v, a.stratum, a.component, a.offset);
@@ -486,8 +487,14 @@ std::function<ir::Ref(const ir::Access&)> corner_covector(ir::Program& p, const 
             const SiteStatements::Read& r = m.at(0);
             ir::Offset at = a.offset;
             for (std::size_t x = 0; x < 3; ++x) at[x] += r.offset[x];
-            const ir::Ref w = p.multiply(p.read(fields.at(static_cast<std::size_t>(c)), a.stratum, a.component, a.offset),
-                                         p.read(v, r.stratum, r.component, at));
+            ir::Ref w = p.multiply(p.read(fields.at(static_cast<std::size_t>(c)), a.stratum, a.component, a.offset),
+                                   p.read(v, r.stratum, r.component, at));
+            // A cell where walls meet that lies beyond the ghost layers here is one of the ghost layers of its walls'
+            // rank; where there is none (its share is zero), the read may lie outside them.
+            w = p.guard(w, v, r.stratum, at, ir::guard_ghosted);
+            if (ir::beyond_ghosts(p.field(v), at))
+                for (int x = 0; x < p.dimension(); ++x)
+                    fits = fits && std::abs(at[static_cast<std::size_t>(x)]) <= ir::wall_cells(p.field(v).dm, x);
             sum = p.add(sum, p.guard(w, v, r.stratum, at, ir::guard_outside));
         }
         return sum;

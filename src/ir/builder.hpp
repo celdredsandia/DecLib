@@ -214,8 +214,9 @@ bool lower_zero(NodeBuilder& b);
 // as coefficient fields (the forms they hold, followed as they change), and
 // the output's statements written with the temporaries inlined
 // (inline_values()), the nodes' reductions likewise. False (the reason in
-// `why`, when given) when a node of G is opaque, writes data, is off the
-// grid, or the inlined reads go beyond the ghost layers.
+// `why`, when given) when a node of G is opaque or off the grid, when one
+// other than the output writes boundary data or one writes exterior values,
+// or when the inlined reads go beyond the ghost layers.
 bool lower_subgraph(NodeBuilder& b, const ComposedOperator& G, std::string* why = nullptr);
 
 // output = sum_s a[s] input_s on every value, with the data: the natural

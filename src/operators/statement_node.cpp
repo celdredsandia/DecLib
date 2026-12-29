@@ -9,6 +9,7 @@
 #include "forms/boundary_space_data.hpp"
 #include "ir/builder.hpp"
 #include "operators/composed_impl.hpp"
+#include "operators/exterior_channel.hpp"
 #include "operators/node_helpers.hpp"
 
 namespace declib::detail {
@@ -54,7 +55,7 @@ ComposedPtr argument_graph(const ComposedOperator& G, std::size_t i, int s, cons
 }
 
 // The derivative of a StatementNode in input s at the forms x (by reference).
-class StatementDerivative final : public LinearOperator {
+class StatementDerivative final : public LinearOperator, public InjectsData {
 public:
     StatementDerivative(std::shared_ptr<const StatementNode> node, int s, std::vector<const Form*> x)
         : node_(std::move(node)), s_(s), x_(std::move(x)),
@@ -85,6 +86,7 @@ public:
     }
     bool reads_boundary_data() const noexcept override { return node_->reads_data(s_); }
     bool writes_boundary_data() const noexcept override { return node_->writes_data(); }
+    bool injects_data() const override { return node_->injects_data(s_); }
     bool has_data_transpose() const noexcept override { return true; }
     std::string name() const override { return "d(" + node_->name() + ")"; }
     // In a graph: the derivative of the node with the forms of the point as parameters.

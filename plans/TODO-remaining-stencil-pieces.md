@@ -233,10 +233,11 @@ fields in the representation, each is a statement on a face stratum:
   the open faces all run the statements that these lists give: one per
   product of values, with its coefficients as a field. The derivatives come
   from the statements, so the lists are read at set-up only.
-- **Writing data in the user's language**: `Stencil::write_data(axis, side,
-  value)` and `StencilOperator` gives its result natural data. The internal
-  statement exists (`DataWrite`); what is missing is the interface, its Python
-  binding and a test per orientation.
+- **Writing data in the user's language** (done): `Stencil::write_data(axis,
+  side, stratum, value)` gives the result of a `StencilOperator` natural data,
+  in C++ and Python. Its test found that matrices left out what one node of a
+  graph writes as data and the next one reads: also for the closures above. The
+  generated assembly now reads such data from the statements that write them.
 
 Done when `explain()` of GEMINA-DEC's curl form between walls shows no
 node-by-node step but the solves.

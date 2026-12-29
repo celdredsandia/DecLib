@@ -41,7 +41,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 
 | Category | Now | Next | Later | New | Fix |
 |---|---|---|---|---|---|
-| [1. Code generation](#1-code-generation) |  | 2 | 5 | 3 | 4 |
+| [1. Code generation](#1-code-generation) |  | 2 | 4 | 2 | 4 |
 | [2. Performance](#2-performance) |  | 3 | 12 |  | 15 |
 | [3. Hodge stars](#3-hodge-stars) |  | 7 | 16 | 10 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
@@ -112,9 +112,6 @@ boundary stars with several entries per row. The items below are what the audit 
   weights per class would do), and the opt-in matrix-free Galerkin mass
   matrix. `plans/TODO-remaining-stencil-pieces.md` says how each of them
   goes.
-- **New: data parts in the user stencil language.** `StencilOperator` reads
-  natural boundary data, exterior values, tables and sums over the grid; it
-  cannot write natural data yet (the internal statements can).
 - **New: MLIR and XLA.** The xDSL `stencil` dialect as an exchange format
   or backend, LAPIS as an emitter of Kokkos source, a JAX export as an
   independent oracle for derivatives. Left out of the plan by Chris; its
