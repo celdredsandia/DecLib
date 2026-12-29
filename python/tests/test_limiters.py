@@ -75,7 +75,9 @@ def test_face_values_are_nodes_and_functions():
         node = dl.ComposedOperator(op(ec, dl.Expr.parameter(F, "F")), [ec], evaluation="pernode")
         assert minus(node(c), y).norm("max") < 1e-14
     c.fill(2.0)
-    assert abs(dl.FaceValue(V, dl.FaceReconstruction.WENO, weno_order=3)(c, F).vec.min()[1] - 2) < 1e-13
+    for weights in (dl.WenoWeights.JIANG_SHU, dl.WenoWeights.Z):
+        weno = dl.FaceValue(V, dl.FaceReconstruction.WENO, weno_order=3, weno_weights=weights)
+        assert abs(weno(c, F).vec.min()[1] - 2) < 1e-13
 
 
 @pytest.mark.parametrize("mapping", [dl.GridMapping.straight_on_primal(), dl.GridMapping.twisted_on_primal()])

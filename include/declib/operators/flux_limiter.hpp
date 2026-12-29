@@ -46,8 +46,9 @@ enum class FaceReconstruction {
     Centered,
     /// The cell the flux comes from (first order).
     Upwind,
-    /// Jiang-Shu WENO (order 3 or 5) of the values along the line of cells
-    /// across the face, biased to the side the flux comes from.
+    /// WENO (order 3 or 5) of the values along the line of cells across the
+    /// face, biased to the side the flux comes from, with the cells'
+    /// volumes as their widths (as QEdgeReconstruction::Weno).
     Weno
 };
 
@@ -59,6 +60,8 @@ struct FaceValueOptions {
     int weno_order = 5;
     /// The \f$\epsilon\f$ of the WENO smoothness weights, against squared differences of the cell values.
     Real weno_epsilon = 1e-6;
+    /// The WENO weights, WenoWeights::JiangShu or WenoWeights::Z.
+    WenoWeights weno_weights = WenoWeights::JiangShu;
 };
 
 /**
