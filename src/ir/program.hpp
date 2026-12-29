@@ -710,7 +710,10 @@ public:
 
     // Drops the nodes that no step uses (the terms that derivatives and rewrites left behind, most of them) and the
     // tables that find equal nodes. Refs change; their order does not. For a program that is complete.
-    void compact();
+    // With `share_divisions`, quotients with one denominator b become products with one reciprocal 1 / b, and those
+    // by a number products with its reciprocal: a division takes as long as several products. Values change by
+    // round-off.
+    void compact(bool share_divisions = false);
 
     // Keeps `p` alive as long as the program (the operators the steps refer to).
     void hold(std::shared_ptr<const void> p) { held_.push_back(std::move(p)); }

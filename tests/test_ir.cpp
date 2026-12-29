@@ -2776,6 +2776,42 @@ TEST(IR, DotsOfPacksPrintFoldDifferentiateAndEvaluate)
     EXPECT_NE(p.print().find("T0: matrix, 2 rows of 3, a test matrix"), std::string::npos);
 }
 
+TEST(IR, QuotientsShareTheirReciprocals)
+{
+    // Quotients with one denominator divide once (compact(true), before kernels are written), a number in the
+    // denominator never; a single quotient stays a division. The values change by round-off.
+    const auto M = test::make_box_manifold(2, {6, 6, 6}, {1.0, 0.7, 1.3}, {true, true, true},
+                                           GridMapping::straight_on_primal(), 2);
+    const auto V = M->space(2, Orientation::Straight);
+    const auto build = [&](bool share) {
+        ir::Program p("quotients", 2);
+        const int a = p.add_form_field(ir::Role::Argument, V, 0, -1, "cells");
+        const ir::Ref x = p.read(a, 3u, 0), y = p.read(a, 3u, 0, {1, 0, 0}), one = p.constant(1);
+        const ir::Ref d = p.add(p.constant(2), p.multiply(x, x)), e = p.add(p.constant(3), p.multiply(y, y));
+        const ir::Ref shared = p.add(p.add(p.divide(x, d), p.divide(y, d)), p.divide(one, d));
+        const ir::Ref rest = p.add(p.divide(y, e), p.divide(p.multiply(x, y), p.constant(3)));
+        add_lowered_step(p, V, {a}, 1,
+                         [&](int o) { return std::vector<ir::Statement>{{o, 3u, 0, {}, p.add(shared, rest)}}; });
+        p.compact(share);
+        return p;
+    };
+    const auto divisions = [](const ir::Program& p) {
+        int n = 0;
+        for (const ir::Node& v : p.nodes()) n += v.op == ir::Op::Divide;
+        return n;
+    };
+    const ir::Program plain = build(false), shared = build(true);
+    EXPECT_EQ(divisions(plain), 5);
+    EXPECT_EQ(divisions(shared), 2); // 1 / d and y / e
+    const Form x = test::random_form(V);
+    Form y = V->zeros(), z = V->zeros();
+    ir::evaluate(plain, {&x}, {&y});
+    ir::evaluate(shared, {&x}, {&z});
+    EXPECT_GT(y.norm2(), 0.1);
+    z.axpy(-1.0, y);
+    EXPECT_LT(z.norm2(), 1e-14 * y.norm2());
+}
+
 TEST(IR, GuardsAndStopGradientsPrintAndEvaluate)
 {
     // inside(a0[x](p-x), a0[x](p-x)) on the vertices of a bounded 2D grid:

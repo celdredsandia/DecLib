@@ -1,0 +1,37 @@
+Shared divisions (plans/TODO-kernel-size-and-speed.md, B.6), 2026-12-29. WENO5-Z interior product
+of a density, one core of an Intel Xeon at 2.1 GHz (AVX-512), GCC 13.3, the
+default flags. In ms, the best of up to 200 applications and of three runs, before and after
+taken in turns (one run on 64^3). The machine is shared with others: differences under
+10 % say nothing in 2D, under 20 % in 3D.
+
+                                       before    after
+2D, 128 x 128, periodic
+  value                                 0.28     0.24
+  derivative in the form, direct        0.87     0.56
+  derivative, partials stored first     1.68     1.33    (medians)
+  transpose at a new state              1.59     1.39    (medians)
+2D, 128 x 128, walls
+  value                                 0.55     0.45
+  derivative in the form, direct        1.21     0.70
+  derivative, partials stored first     1.75     1.35
+  transpose at a new state              1.74     1.39
+  derivative in the velocity, direct    0.49     0.36
+3D, 32^3, periodic
+  value                                 0.92     0.94
+  derivative in the form, direct        2.72     1.68
+  derivative, partials stored first     5.27     4.52
+  transpose at a new state              5.0      4.2
+3D, 32^3, walls
+  value                                 3.6      3.1     (within the noise)
+  derivative in the form, direct        8.2      6.7
+  derivative, partials stored first     8.9      6.9
+  transpose at a new state             10.6      9.0
+3D, 64^3, periodic
+  value                                 6.2      5.5     (within the noise)
+  derivative in the form, direct       18.5     15.1
+3D, 64^3, walls
+  value                                17.3     20.4     (within the noise)
+  derivative in the form, direct       50.3     40.9
+
+"direct": -declib_keep_partials false. Applied again at the same state, derivatives and transposes
+only multiply stored partials: unchanged.
