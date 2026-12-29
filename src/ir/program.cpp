@@ -447,10 +447,37 @@ void Program::compact(bool share_divisions)
         for (Ref c : operands(nodes_[static_cast<std::size_t>(r)]))
             if (c >= 0 && used.insert(c)) stack.push_back(c);
     }
+    // The values that a condition depends on, through the temporaries of the steps too.
+    std::vector<bool> decides(share_divisions ? nodes_.size() : 0, false);
+    if (share_divisions) {
+        std::map<int, std::vector<Ref>> locals; // values by temporary
+        const auto locals_of = [&](const Step& s) {
+            for (const auto& t : s.locals) locals[t.field].push_back(t.value);
+        };
+        for (const auto& s : steps_) locals_of(s);
+        const auto push = [&](Ref r) {
+            if (r < 0 || decides[static_cast<std::size_t>(r)]) return;
+            decides[static_cast<std::size_t>(r)] = true;
+            stack.push_back(r);
+        };
+        for (std::size_t r = 0; r < nodes_.size(); ++r)
+            if (to[r] == 0 && nodes_[r].op == Op::Select) push(nodes_[r].index);
+        while (!stack.empty()) {
+            const Node& n = nodes_[static_cast<std::size_t>(stack.back())];
+            stack.pop_back();
+            for (Ref c : operands(n)) push(c);
+            if (n.op != Op::Read) continue;
+            if (const auto it = locals.find(accesses_[static_cast<std::size_t>(n.index)].field); it != locals.end())
+                for (Ref c : it->second) push(c);
+        }
+    }
+    const auto shares = [&](std::size_t r) {
+        return share_divisions && nodes_[r].op == Op::Divide && !decides[r];
+    };
     // By denominator: how many quotients have it.
     std::vector<int> quotients(share_divisions ? nodes_.size() : 0, 0);
     for (std::size_t r = 0; r < quotients.size(); ++r)
-        if (to[r] == 0 && nodes_[r].op == Op::Divide) ++quotients[static_cast<std::size_t>(nodes_[r].b)];
+        if (to[r] == 0 && shares(r)) ++quotients[static_cast<std::size_t>(nodes_[r].b)];
     std::vector<Node> kept;
     std::unordered_map<Ref, Ref> reciprocals; // by denominator, both in `kept`
     const auto moved = [&](Ref r) { return r >= 0 ? to[static_cast<std::size_t>(r)] : r; };
@@ -463,7 +490,7 @@ void Program::compact(bool share_divisions)
         if (n.op == Op::Select) n.index = moved(n.index);
         if (n.op == Op::Pack)
             for (Ref& c : packs_[static_cast<std::size_t>(n.index)]) c = moved(c); // where n.list points
-        if (n.op == Op::Divide && share_divisions) {
+        if (shares(r)) {
             const Node& d = kept[static_cast<std::size_t>(n.b)];
             const bool number = d.op == Op::Constant && std::isnormal(PetscRealPart(Scalar(1) / d.value));
             const bool reciprocal = kept[static_cast<std::size_t>(n.a)].op == Op::Constant && kept[static_cast<std::size_t>(n.a)].value == Scalar(1);
