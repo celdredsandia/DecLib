@@ -233,6 +233,9 @@ bool adjoint_fits(const Program& p, const std::vector<Statement>& forward, int w
 // false, with the reason in `why`.
 bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::string& why);
 
+// Whether offset o along some non-periodic axis reaches beyond the ghost layers of the field.
+bool beyond_ghosts(const Field& f, const Offset& o);
+
 // Expression r, the value of a statement on `stratum`, with the reads that
 // reach beyond the ghost layers at a wall (from the last point) clamped
 // (guard_clamped): where a select picks them they are inside.
