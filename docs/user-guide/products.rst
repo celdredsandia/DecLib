@@ -1066,10 +1066,10 @@ term :math:`N^\dagger Q P\tilde F` at :math:`v`.
 **The closures as graph nodes.** Each closure function that writes natural
 data has a node form for composed operators, so a model whose tendency
 uses the closures is one ``ComposedOperator`` with exact tangents,
-adjoints and Jacobians (see :doc:`differentiation`). Each node returns its
-last input with the data the function would write; its derivatives and
-their transposes carry the data parts, and inputs whose data the closure
-reads take derivatives in those data too.
+adjoints and Jacobians (see :doc:`differentiation`). The functions evaluate
+these nodes. Each node returns its last input with the data that the
+function writes; its derivatives and their transposes carry the data parts,
+and inputs whose data the closure reads take derivatives in those data too.
 
 .. list-table::
    :header-rows: 1
@@ -1102,8 +1102,8 @@ The circulation tendency node takes the velocity tendency
 (as :cpp:func:`declib::Form::axpy` does), so the data go on last. The upwind choices (the side of :math:`q_w` and of :math:`q_e`) are
 picked by the sign of the flux, so in :math:`\tilde F` those nodes give
 the derivative of the active branch (``Linearization::Piecewise``); every
-other derivative is exact. In compiled graphs they run in generated kernels
-(:doc:`../developer/stencil-representation`).
+other derivative is exact. They run in generated kernels, on their own and in
+compiled graphs (:doc:`../developer/stencil-representation`).
 
 .. code-block:: cpp
 

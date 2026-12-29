@@ -76,18 +76,6 @@ TriskSlotLift trisk_slot_lift(const FormSpace& t1, const FormSpace& s1, const st
 // open face); the same on every rank.
 bool trisk_has_slots(const FormSpace& t1, const std::vector<BoundaryRegion>& open);
 
-// y += the slot columns applied to the natural data of `x` (y global, rows
-// owned), each entry scaled by `coef` (one per entry; null: 1). Collective:
-// every rank calls it when trisk_has_slots(), also with no entries.
-void add_slot_lift(const FormSpace& s1, const std::vector<int>& row, const std::vector<int>& col,
-                   const std::vector<Real>& w, const Form& x, Vec y, const std::vector<PetscScalar>* coef = nullptr);
-
-// The transpose of the slot columns: the natural-data part of the covector
-// x (its owned values already set) from the covector y of the straight
-// 1-forms. Collective, as add_slot_lift().
-void slot_lift_transpose(const std::vector<int>& row, const std::vector<int>& col, const std::vector<Real>& w,
-                         const Form& y, Form& x, const std::vector<PetscScalar>* coef = nullptr);
-
 // TriskHalfCellFlux: twisted 2-forms (columns, `t2`) to twisted 1-forms
 // (rows, `t1`), straight_on_primal. The rows of the first three edges of a
 // line inward from a boundary vertex v have the weights -1, 2, -1 (uniform

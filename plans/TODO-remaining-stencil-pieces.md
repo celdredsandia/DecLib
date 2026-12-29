@@ -45,7 +45,7 @@ test keeps exact:
 | Block, directional and sector stencils at walls and cut cells | `src/stag/interior.cpp` | 42 | hand-written loops, some in Kokkos, some on the host | C |
 | Fluxes and traces through the walls of dual-hosted forms | `src/stag/interior.cpp` | none left (14) | statements | D |
 | Penalties, inflow data and energy rate of `SkewLieDerivative` | `src/operators/skew.cpp` | none left (17) | statements | D |
-| TRiSK wall and open-boundary closures | `src/stag/trisk.cpp`, `src/operators/trisk_closure.cpp`, `trisk_open.cpp`, `data_sites.cpp` | 25 | host, lists of boundary sites | D |
+| TRiSK wall and open-boundary closures | `src/stag/trisk.cpp`, `src/operators/trisk_closure.cpp`, `trisk_open.cpp`, `data_sites.cpp` | none left (25) | statements | D |
 | Natural data of the Galerkin star and of its transpose | `src/stag/galerkin.cpp` | 4 | host | E |
 | Matrix-free Galerkin mass matrix (opt-in) | `src/stag/galerkin.cpp`, `src/operators/hodge_star.cpp` | 6 | Kokkos | E |
 | Collocation star in 3D between walls | `src/stag/collocation.cpp` | 14 | products of matrices; the generated chain is 1.2 to 2.6 times slower | E |
@@ -228,10 +228,11 @@ fields in the representation, each is a statement on a face stratum:
 - **`SkewLieDerivative`** (17 lines, done): penalties are `tau * (trace(u) - g)` on
   inflow faces, picked by the sign of the normal flux: a select. The energy
   rate is a reduction over the boundary.
-- **TRiSK closures** (25 lines): `DataSite` lists the terms of each site by
-  local index. Written as statements by class of boundary edge, they get exact
-  derivatives and run where the rest runs. The corners are classes of their
-  own.
+- **TRiSK closures** (25 lines, done): `DataSite` lists the terms of each site by
+  local index, and the closure functions, their graph nodes and the sums over
+  the open faces all run the statements that these lists give: one per
+  product of values, with its coefficients as a field. The derivatives come
+  from the statements, so the lists are read at set-up only.
 - **Writing data in the user's language**: `Stencil::write_data(axis, side,
   value)` and `StencilOperator` gives its result natural data. The internal
   statement exists (`DataWrite`); what is missing is the interface, its Python

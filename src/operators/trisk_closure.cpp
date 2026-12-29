@@ -115,37 +115,6 @@ void require_form(const Form& f, const FormType& want, const std::string& who, c
         throw TypeError(who + ": TRiSK operators need a two-dimensional grid");
 }
 
-// A zeroed local vector written into (or added to) a global vector at the end.
-class LocalSum {
-public:
-    explicit LocalSum(DM dm) : dm_(dm)
-    {
-        DECLIB_PETSC(DMGetLocalVector(dm_, &loc_));
-        DECLIB_PETSC(VecSet(loc_, 0));
-        DECLIB_PETSC(VecGetArray(loc_, &a_));
-    }
-    ~LocalSum()
-    {
-        if (a_) VecRestoreArray(loc_, &a_);
-        DMRestoreLocalVector(dm_, &loc_);
-    }
-    LocalSum(const LocalSum&) = delete;
-    LocalSum& operator=(const LocalSum&) = delete;
-    PetscScalar& operator[](int i) { return a_[i]; }
-    void add_to(Vec global, bool insert = false)
-    {
-        DECLIB_PETSC(VecRestoreArray(loc_, &a_));
-        a_ = nullptr;
-        if (!insert) DECLIB_PETSC(VecSet(global, 0));
-        DECLIB_PETSC(DMLocalToGlobal(dm_, loc_, insert ? INSERT_VALUES : ADD_VALUES, global));
-    }
-
-private:
-    DM dm_;
-    Vec loc_ = nullptr;
-    PetscScalar* a_ = nullptr;
-};
-
 } // namespace
 
 // ------------------------------------------------------------------ ratio
@@ -760,7 +729,7 @@ public:
         }
         // The coefficient of each wall value in dB on its wall-crossing edge.
         Form one = s0_->zeros();
-        write_walls(one, std::vector<Real>(walls_.size(), 1), false);
+        write_walls(one, std::vector<Real>(walls_.size(), 1));
         Form d1 = s1_->zeros();
         d0_->apply(one, d1);
         const LocalCopy dl(s1_->dm(), d1.global_vec());
@@ -780,9 +749,11 @@ public:
             const OpPtr d1op = ExteriorDerivative::create(s1_);
             Form du = d1op->range()->zeros();
             d1op->apply(u, du);
-            inc_.emplace(t0_->zeros());
-            DECLIB_PETSC(VecCopy(du.global_vec(), inc_->global_vec()));
-            const Form trace = inc_->boundary_values();
+            // Zero off the boundary, and there it stays zero.
+            per_vertex_.emplace(t0_->zeros());
+            DECLIB_PETSC(VecCopy(du.global_vec(), per_vertex_->global_vec()));
+            DECLIB_PETSC(VecReciprocal(per_vertex_->global_vec()));
+            const Form trace = per_vertex_->boundary_values();
             PetscInt nb = 0, nt = 0;
             DECLIB_PETSC(VecGetLocalSize(trace.global_vec(), &nt));
             DECLIB_PETSC(VecGetLocalSize(ones.global_vec(), &nb));
@@ -797,43 +768,32 @@ public:
     const SpacePtr& bs1() const noexcept { return bs1_; }
     const std::vector<BoundaryRegion>& open() const noexcept { return open_; }
 
-    void set_wall_bernoulli(const Form& QF, Form& B) const
+    // The nodes of the closure (below), made at the first use.
+    const NaryPtr& bernoulli() const
     {
-        // The open values are data: keep them.
-        std::vector<Real> bw(walls_.size(), 0);
-        {
-            Vec loc = B.local_vec();
-            const PetscScalar* a;
-            DECLIB_PETSC(VecGetArrayRead(loc, &a));
-            for (std::size_t k = 0; k < walls_.size(); ++k)
-                if (walls_[k].open) bw[k] = PetscRealPart(a[walls_[k].point]);
-            DECLIB_PETSC(VecRestoreArrayRead(loc, &a));
-        }
-        // r = QF + dB with zero wall values; B_w = -r / sign on each closed wall-crossing edge.
-        Form b0 = s0_->zeros();
-        DECLIB_PETSC(VecCopy(B.global_vec(), b0.global_vec()));
-        Form r = s1_->zeros();
-        d0_->apply(b0, r);
-        DECLIB_PETSC(VecAXPY(r.global_vec(), 1, QF.global_vec()));
-        const LocalCopy rl(s1_->dm(), r.global_vec());
-        for (std::size_t k = 0; k < walls_.size(); ++k)
-            if (!walls_[k].open) bw[k] = -PetscRealPart(rl[walls_[k].edge]) / walls_[k].sign;
-        B.clear_boundary_values();
-        write_walls(B, bw, false);
+        if (!bernoulli_) bernoulli_ = data_site_node(bernoulli_spec());
+        return bernoulli_;
     }
+    const NaryPtr& tendency() const
+    {
+        if (!tendency_) tendency_ = data_site_node(tendency_spec());
+        return tendency_;
+    }
+    // Of the last gravity and depth.
+    const NaryPtr& radiation(Real gravity, Real depth) const
+    {
+        if (!radiation_ || radiation_of_ != std::pair(gravity, depth)) {
+            radiation_ = data_site_node(radiation_spec(gravity, depth));
+            radiation_of_ = {gravity, depth};
+        }
+        return radiation_;
+    }
+
+    void set_wall_bernoulli(const Form& QF, Form& B) const { replace_data(*bernoulli(), {&QF, &B}, B); }
 
     void set_radiation_bernoulli(const Form& F, Real gravity, Real depth, Form& B) const
     {
-        const Real c = std::sqrt(gravity * depth);
-        const LocalCopy Fl(t1_->dm(), F.global_vec());
-        std::vector<Real> bw(walls_.size(), 0);
-        for (std::size_t k = 0; k < walls_.size(); ++k) {
-            const Wall& w = walls_[k];
-            if (!w.open) continue;
-            const Real lam = w.length * c / gravity;
-            bw[k] = gravity * depth + w.outward * PetscRealPart(Fl[w.flux]) / lam;
-        }
-        write_walls(B, bw, true);
+        replace_data(*radiation(gravity, depth), {&F, &B}, B);
     }
 
     void wall_circulation_tendency(const Form& B, Form& ub_t) const
@@ -850,43 +810,24 @@ public:
         return out;
     }
 
-    // ub_t -= the PV flux of the open edges: each sends - q_w F_out / 2 into
-    // the vorticity of the dual cells of its two end vertices.
-    void add_open_circulation(const Form& q, const Form& F, const Form& q_in, Form& ub_t) const
+    // The same with the PV flux of the open edges.
+    void open_circulation_tendency(const Form& B, const Form& q, const Form& F, const Form& q_in, Form& ub_t) const
     {
-        if (!any_open_) return;
-        const LocalCopy Fl(t1_->dm(), F.global_vec()), ql(t0_->dm(), q.global_vec()),
-            qil(t0_->dm(), q_in.global_vec());
-        LocalSum P(t0_->dm());
-        for (const Wall& w : walls_) {
-            if (!w.open) continue;
-            const PetscScalar Fout = static_cast<Real>(w.outward) * Fl[w.flux];
-            const LocalCopy& src = PetscRealPart(Fout) < 0 ? qil : ql;
-            const PetscScalar qw = Real(0.5) * (src[w.ends[0]] + src[w.ends[1]]);
-            for (int e : w.ends) P[e] += -Real(0.5) * qw * Fout;
-        }
-        Form p = t0_->zeros();
-        P.add_to(p.global_vec());
-        add_vertex_values(p, ub_t);
+        const Form zero = s1_->zeros();
+        Form y = s1_->zeros();
+        tendency()->apply({&zero, &B, &q, &F, &q_in}, y);
+        const Form data = y.boundary_values();
+        DECLIB_PETSC(VecCopy(data.global_vec(), ub_t.global_vec()));
     }
+    [[nodiscard]] bool any_open() const noexcept { return any_open_; }
 
-    // ub_t += the trace of p divided by the coefficient of u_b in the
-    // vorticity of each boundary vertex (zero off the boundary).
-    void add_vertex_values(Form& p, Form& ub_t) const
+    // ub_t = the trace of p divided by the coefficient of u_b in the
+    // vorticity of each boundary vertex.
+    void vertex_values(Form& p, Form& ub_t) const
     {
-        {
-            PetscScalar* pa;
-            const PetscScalar* ia;
-            PetscInt n = 0;
-            DECLIB_PETSC(VecGetLocalSize(p.global_vec(), &n));
-            DECLIB_PETSC(VecGetArray(p.global_vec(), &pa));
-            DECLIB_PETSC(VecGetArrayRead(inc_->global_vec(), &ia));
-            for (PetscInt i = 0; i < n; ++i) pa[i] = std::abs(ia[i]) > 0.5 ? pa[i] / ia[i] : PetscScalar(0);
-            DECLIB_PETSC(VecRestoreArrayRead(inc_->global_vec(), &ia));
-            DECLIB_PETSC(VecRestoreArray(p.global_vec(), &pa));
-        }
+        DECLIB_PETSC(VecPointwiseMult(p.global_vec(), p.global_vec(), per_vertex_->global_vec()));
         const Form trace = p.boundary_values();
-        DECLIB_PETSC(VecAXPY(ub_t.global_vec(), 1, trace.global_vec()));
+        DECLIB_PETSC(VecCopy(trace.global_vec(), ub_t.global_vec()));
     }
 
     // ---- graph nodes (data_sites.hpp): the closure's natural data as sites.
@@ -999,7 +940,7 @@ public:
         // The response of the data of a straight 1-form to wall values v of the midpoints of colour c.
         const auto respond = [&](const std::vector<Real>& v) {
             Form B = s0_->zeros();
-            write_walls(B, v, false);
+            write_walls(B, v);
             Form y = s1_->zeros();
             y.set_boundary_values(core_tendency(B));
             std::vector<Real> out(sites.size());
@@ -1060,7 +1001,7 @@ public:
             for (PetscInt i = lo; i < hi; ++i) a[i - lo] = ids ? static_cast<Real>(i + 1) : Real(1);
             DECLIB_PETSC(VecRestoreArray(p.global_vec(), &a));
             Form ub = bs1_->zeros();
-            add_vertex_values(p, ub);
+            vertex_values(p, ub);
             Form y = s1_->zeros();
             y.set_boundary_values(ub);
             std::vector<Real> out(sites.size());
@@ -1147,15 +1088,13 @@ private:
         Real length = 0;             // open: the length of the primal edge
     };
 
-    // Writes the values of a straight 0-form at wall-edge midpoints into its
-    // natural data: every wall, or (`open_only`) the open ones.
-    void write_walls(Form& f, const std::vector<Real>& v, bool open_only) const
+    // Writes the values of a straight 0-form at the wall-edge midpoints into its natural data.
+    void write_walls(Form& f, const std::vector<Real>& v) const
     {
         Vec loc = f.local_vec();
         PetscScalar* a;
         DECLIB_PETSC(VecGetArray(loc, &a));
-        for (std::size_t k = 0; k < walls_.size(); ++k)
-            if (!open_only || walls_[k].open) a[walls_[k].point] = v[k];
+        for (std::size_t k = 0; k < walls_.size(); ++k) a[walls_[k].point] = v[k];
         DECLIB_PETSC(VecRestoreArray(loc, &a));
         FormBoundaryWriter::mark(f);
     }
@@ -1178,7 +1117,9 @@ private:
     std::shared_ptr<const BoundaryExteriorDerivative> dbd_;
     std::vector<Wall> walls_;
     bool any_open_ = false;
-    std::optional<Form> inc_;
+    std::optional<Form> per_vertex_; // see vertex_values()
+    mutable NaryPtr bernoulli_, tendency_, radiation_;
+    mutable std::pair<Real, Real> radiation_of_{0, 0};
 };
 
 } // namespace detail
@@ -1367,23 +1308,27 @@ void TriskWallClosure::wall_circulation_tendency(const Form& B, const Form& q, c
     require_closure_form(q, core_->t0(), "q");
     require_closure_form(q_in, core_->t0(), "the inflow q");
     require_closure_form(F, core_->t1(), "the flux");
-    wall_circulation_tendency(B, ub_t);
-    core_->add_open_circulation(q, F, q_in, ub_t);
+    if (!core_->any_open()) {
+        wall_circulation_tendency(B, ub_t);
+        return;
+    }
+    require_closure_form(B, core_->s0(), "B");
+    if (!ub_t.space().same_type_as(*core_->bs1()))
+        throw TypeError("TriskWallClosure: the tendency is a " + to_string(ub_t.type()) +
+                        ", expected a form of the velocity's boundary space");
+    core_->open_circulation_tendency(B, q, F, q_in, ub_t);
 }
 
-NaryPtr TriskWallClosure::wall_bernoulli_node() const { return detail::data_site_node(core_->bernoulli_spec()); }
+NaryPtr TriskWallClosure::wall_bernoulli_node() const { return core_->bernoulli(); }
 
 NaryPtr TriskWallClosure::radiation_bernoulli_node(Real gravity, Real depth) const
 {
     if (!(gravity > 0) || !(depth > 0))
         throw TypeError("TriskWallClosure::radiation_bernoulli_node: needs a positive gravity and external depth");
-    return detail::data_site_node(core_->radiation_spec(gravity, depth));
+    return core_->radiation(gravity, depth);
 }
 
-NaryPtr TriskWallClosure::circulation_tendency_node() const
-{
-    return detail::data_site_node(core_->tendency_spec());
-}
+NaryPtr TriskWallClosure::circulation_tendency_node() const { return core_->tendency(); }
 
 Form TriskWallClosure::wall_circulation_tendency(const Form& B, const Form& q, const Form& F, const Form& q_in) const
 {
