@@ -277,11 +277,19 @@ private:
     bool gathered_;
 };
 
-bool beyond_ghost_layers(const FormSpace& V, const std::array<int, 3>& offset)
+// Whether a cell outside the domain may read past the ghosted box at this offset. `outside`: a read of data. The sum
+// over all sites' terms reads them at every such cell, also one layer beyond the other walls.
+bool beyond_ghost_layers(const FormSpace& V, const std::array<int, 3>& offset, bool outside)
 {
     PetscInt w = 0;
+    DMBoundaryType wall[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
     DECLIB_PETSC(DMStagGetStencilWidth(V.dm(), &w));
-    return std::any_of(offset.begin(), offset.end(), [w](int o) { return std::abs(o) > w; });
+    DECLIB_PETSC(DMStagGetBoundaryTypes(V.dm(), &wall[0], &wall[1], &wall[2]));
+    for (std::size_t a = 0; a < 3; ++a) {
+        const int o = std::abs(offset[a]);
+        if (o > w || (outside && o > 0 && wall[a] != DM_BOUNDARY_PERIODIC && o + 1 > w)) return true;
+    }
+    return false;
 }
 
 // What the sites of every rank read (each rank lists only its own sites).
@@ -344,7 +352,7 @@ public:
             ir::Ref v = p.read(f, r.stratum, r.component, at);
             // Further from the cell than the ghost layers reach, between ranks and at walls: the value is in the ghosted
             // box of the ranks that have the site, and elsewhere its coefficient is zero.
-            if (beyond_ghost_layers(*input(r.slot), r.offset))
+            if (beyond_ghost_layers(*input(r.slot), r.offset, r.outside))
                 v = p.guard(p.guard(v, f, r.stratum, {0, 0, 0}, ir::guard_clamped), f, r.stratum, at, ir::guard_ghosted);
             return p.guard(v, f, r.stratum, at, r.outside ? ir::guard_outside : 7u);
         };
