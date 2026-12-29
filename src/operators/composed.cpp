@@ -2028,8 +2028,9 @@ private:
     }
 
     // Whether the block has a part that the products of the nodes' matrices leave out. Its matrix then comes from the
-    // statements, by the host evaluator without a kernel, and without either from the action, column by column.
-    bool through_data() const { return paths().through; }
+    // statements, by the host evaluator without a kernel, and without either from the action, column by column. (An
+    // approximate Jacobian that is not the derivative of the statements keeps the products.)
+    bool through_data() const { return paths().through && of_statements(); }
 
     const DataPaths& paths() const
     {

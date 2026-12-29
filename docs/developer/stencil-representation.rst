@@ -711,7 +711,9 @@ another one reads (``NaryOperator::injects_data()``: a closure at a wall,
 then :math:`d`) are different, since the result depends on the argument's own
 values through them. The generated assembly therefore reads them from the
 statements that write them (``MemberData::join()``, as fused kernels do)
-before it inlines the owned statements. A product of the two nodes' matrices
+before it inlines the owned statements, and cuts reads that then go beyond the
+ghost layers off at the ghosted box: they hold next to a wall, on the rank
+there. A product of the two nodes' matrices
 leaves them out, so a block with such a path (``data_paths()`` in
 ``src/operators/composed.cpp``) takes the generated assembly also with
 node-by-node evaluation, and the probe of its action where that has no

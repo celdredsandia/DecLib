@@ -237,6 +237,8 @@ bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::
 // of the ranks at its two ends, the fewer of them: a read that far from a cell next to a wall stays on the wall's rank
 // where they have as many.
 bool beyond_ghosts(const Field& f, const Offset& o);
+// The same from a point of the domain on `stratum` behind a high wall, whose last vertex lies next to the ghost layers.
+bool beyond_last_ghosts(const Field& f, unsigned stratum, const Offset& o);
 int wall_cells(DM dm, int axis);
 
 // Expression r, the value of a statement on `stratum`, with the reads that

@@ -27,8 +27,34 @@ void each_value(S& s, F&& f)
     for (auto& t : s.locals) f(t.value, t.region.kind, t.stratum);
 }
 
-// The axes with walls along which the point p + o of `stratum` can lie outside the domain, p a point of the domain that a
-// statement on `reader` writes.
+// Expression v, read where q = p + a.offset lies outside the domain (p a point of the domain on `reader`), without the
+// parts that hold beyond walls that q cannot lie beyond: those under a guard that takes q back into the domain from there.
+Ref within_reach(Program& p, Ref v, const Access& a, unsigned reader)
+{
+    const auto periodic = periodic_axes(p.field(a.field).dm);
+    RefMemo memo;
+    const std::function<Ref(Ref)> walk = [&](Ref r) -> Ref {
+        const auto read = [&](const Access& x) { return p.read_like(x, x.field); };
+        const auto guarded = [&](const GuardSpec& c, Ref x) -> Ref {
+            if (c.axes == guard_inside && c.stratum == a.stratum) {
+                bool possible = false;
+                for (int ax = 0; ax < p.dimension(); ++ax) {
+                    const auto u = static_cast<std::size_t>(ax);
+                    const int back = c.offset[u] - a.offset[u], hi = (a.stratum >> ax) & 1u ? 1 : 0, rd = (reader >> ax) & 1u ? 1 : 0;
+                    if (periodic[u]) continue;
+                    possible = possible || (back > 0 && a.offset[u] < 0) || (back < 0 && a.offset[u] - rd > -hi);
+                }
+                if (!possible) return p.constant(0);
+            }
+            return p.guard(walk(x), c.field, c.stratum, c.offset, c.axes);
+        };
+        return rewritten(p, r, read, [](Ref x) { return x; }, guarded, memo);
+    };
+    return walk(v);
+}
+
+} // namespace
+
 unsigned ways_out(int dim, const std::array<bool, 3>& periodic, unsigned stratum, unsigned reader, const Offset& o)
 {
     unsigned out = 0;
@@ -39,8 +65,6 @@ unsigned ways_out(int dim, const std::array<bool, 3>& periodic, unsigned stratum
     }
     return out;
 }
-
-} // namespace
 
 bool reads_data_of(const Program& p, const Step& s, int f)
 {
@@ -96,7 +120,7 @@ bool MemberData::any() const
     });
 }
 
-void MemberData::drop_unread(const std::vector<bool>& compiled)
+void MemberData::drop_unread(const std::vector<bool>& compiled, bool returned)
 {
     const std::size_t n = p_.steps().size();
     for (std::size_t i = n; i-- > 0;) {
@@ -104,7 +128,7 @@ void MemberData::drop_unread(const std::vector<bool>& compiled)
         const Field was = p_.field(before.output);
         if (!compiled[i] || !(was.written_outside || was.written_exterior)) continue;
         const auto& outs = p_.outputs();
-        if (std::find(outs.begin(), outs.end(), before.output) != outs.end()) continue;
+        if (returned && std::find(outs.begin(), outs.end(), before.output) != outs.end()) continue;
         bool read = false;
         for (std::size_t r = i + 1; r < n && !read; ++r) {
             const Step& s = p_.steps()[r];
@@ -275,7 +299,7 @@ bool MemberData::join(std::size_t i, const std::set<int>& fields)
                 const auto periodic = periodic_axes(p_.field(a.field).dm);
                 const unsigned out = ways_out(dim, periodic, a.stratum, stratum, a.offset);
                 if (!out) return v;
-                const Ref d = data_at(a.field, x, a, (out & (out - 1u)) != 0);
+                const Ref d = within_reach(p_, data_at(a.field, x, a, (out & (out - 1u)) != 0), a, stratum);
                 if (beyond) return d;
                 return p_.add(p_.guard(v, a.field, a.stratum, a.offset, guard_inside),
                               p_.guard(d, a.field, a.stratum, a.offset, guard_beyond));

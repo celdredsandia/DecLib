@@ -848,10 +848,6 @@ int wall_cells(DM dm, int axis)
     return static_cast<int>(std::min(l[a][0], l[a][ranks[a] - 1]));
 }
 
-namespace {
-
-// Whether offset o from a point of the domain on `stratum` reaches beyond the ghost layers behind a high wall, whose
-// last vertex lies next to them.
 bool beyond_last_ghosts(const Field& f, unsigned stratum, const Offset& o)
 {
     const auto per = periodic_axes(f.dm);
@@ -860,8 +856,6 @@ bool beyond_last_ghosts(const Field& f, unsigned stratum, const Offset& o)
         if (!per[ax] && o[ax] > w - ((stratum >> ax) & 1u ? 0 : 1)) return true;
     return false;
 }
-
-} // namespace
 
 bool beyond_ghosts(const Field& f, const Offset& o)
 {

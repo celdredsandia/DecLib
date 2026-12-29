@@ -2050,7 +2050,8 @@ cores, so entries running side by side would share them.
    (the circulation tendency on ``d0(B_r) + QF``, whose value carries the
    wall data, the open PV and
    radiation flux feeding ``-dT1`` and Q) pass a tangent/adjoint test that
-   pairs the data parts.
+   pairs the data parts,
+   and the matrices of the first graph match its action (what d reads of the walls' data included).
 ``test_trisk_kinetic.cpp``
    The TRiSK kinetic energies against the Hollingsworth instability, on
    periodic, box, channel and stretched grids and a perturbed periodic map
