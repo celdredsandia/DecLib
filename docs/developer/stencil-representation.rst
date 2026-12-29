@@ -1548,6 +1548,12 @@ Adjoints in gather form
    in 3D 9 to 13 million operations and gigabytes, where the statements in
    terms of the stored partials have about 50,000. The transpose of a
    linear operator (``Transposed::lower()``) stores its partials only then.
+   Partials are also stored where the covector's data part, written out,
+   takes more than ``ir::max_outside_nodes`` operations. It runs on the
+   cells beyond the walls only, but recomputes there what the rows in the
+   domain read from buffers: with WENO5 and velocities of order 4 in 2D
+   90,000 operations a cell, more than the rest of the kernel on a grid of
+   64 by 64 cells, which stored partials make three times faster.
    Such an adjoint has
    its values only through what it stores, so a graph runs a derivative of
    it by itself, and it gives no matrix.
