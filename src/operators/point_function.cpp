@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "declib/operators/kernel_function.hpp"
+#include "detail/petsc.hpp"
 
 namespace declib {
 
@@ -13,6 +14,7 @@ struct KernelTable::Data {
 
 KernelTable::KernelTable(const std::vector<Scalar>& values)
 {
+    DECLIB_PETSC(PetscKokkosInitializeCheck());
     auto d = std::make_shared<Data>();
     d->host = Kokkos::View<Scalar*, Kokkos::HostSpace>("declib::table", values.size());
     for (std::size_t i = 0; i < values.size(); ++i) d->host(i) = values[i];

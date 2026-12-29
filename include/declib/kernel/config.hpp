@@ -10,7 +10,16 @@
 
 #include <cmath>
 
+// Alone, with DECLIB_KERNEL_CHECK, the headers include nothing but <cmath>: the check of declib_embed_kernel_headers()
+// that they hold nothing that a device lacks.
+#ifdef DECLIB_KERNEL_CHECK
+namespace declib {
+using Real = double;
+using Scalar = double;
+} // namespace declib
+#else
 #include "declib/core/types.hpp"
+#endif
 
 /// The attribute of every function that a kernel calls.
 #ifndef DECLIB_KERNEL_FUNCTION

@@ -16,6 +16,7 @@
 #include "declib/operators/kernel_function.hpp"
 #include "declib/operators/stencil.hpp"
 #include "ir/assemble.hpp"
+#include "ir/kernel_target.hpp"
 #include "kernels/cubic_root.hpp"
 #include "test_kernel_headers.hpp"
 
@@ -669,7 +670,7 @@ TEST(StencilOperator, FunctionsAreNotCalledBeyondWalls)
 TEST(StencilOperator, OutputsShareTheCallsOfAFunction)
 {
     // Three outputs of a graph from the two values of one call: a generated kernel makes the call once per
-    // point, also in a loop nest with a rolling buffer.
+    // point, also in a loop nest with a rolling buffer. (Kernels for a device make no calls: the steps run on the host.)
     for (int n = 1; n <= 3; ++n)
         for (bool periodic : {true, false}) {
             SCOPED_TRACE(std::to_string(n) + (periodic ? "D periodic" : "D bounded"));
@@ -704,7 +705,7 @@ TEST(StencilOperator, OutputsShareTheCallsOfAFunction)
             for (const auto how : {Schedule::Auto, Schedule::Buffer}) {
                 std::vector<Form> yc;
                 const PetscInt64 calls = run(Evaluation::Compiled, how, yc);
-                EXPECT_EQ(calls, static_cast<PetscInt64>(V->local_size()));
+                if (ir::host_kernels) EXPECT_EQ(calls, static_cast<PetscInt64>(V->local_size()));
                 for (std::size_t k = 0; k < 3; ++k)
                     EXPECT_LT(test::diff_max(yc[k], yp[k]), 1e-12 * std::max<Real>(1, yp[k].norm_max())) << k;
             }
@@ -754,7 +755,8 @@ TEST(StencilOperator, OutputsReadAtSeveralPointsShareTheirCalls)
             run(P, yp);
             for (int repeat = 0; repeat < 2; ++repeat) { // the second time with the storage of the first
                 std::vector<Form> yc;
-                EXPECT_EQ(run(C, yc), 2 * static_cast<PetscInt64>(V->local_size()));
+                const PetscInt64 calls = run(C, yc);
+                if (ir::host_kernels) EXPECT_EQ(calls, 2 * static_cast<PetscInt64>(V->local_size()));
                 for (std::size_t k = 0; k < 4; ++k)
                     EXPECT_LT(test::diff_max(yc[k], yp[k]), 1e-12 * std::max<Real>(1, yp[k].norm_max())) << k;
             }

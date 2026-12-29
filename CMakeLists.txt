@@ -232,10 +232,7 @@ if(DECLIB_BUILD_LIBRARY)
   set(_declib_kernel_native "")
   # Which kernels the library writes: rows of loops for the host, or Kokkos functors for a device.
   set(_declib_device_kernels OFF)
-  if(DECLIB_KERNEL_TARGET STREQUAL "device")
-    target_compile_definitions(declib PUBLIC DECLIB_DEVICE_KERNELS)
-    set(_declib_device_kernels ON)
-  elseif(Kokkos_DEVICES MATCHES "CUDA|HIP|SYCL|OPENMPTARGET|OPENACC")
+  if(DECLIB_KERNEL_TARGET STREQUAL "device" OR Kokkos_DEVICES MATCHES "CUDA|HIP|SYCL|OPENMPTARGET|OPENACC")
     set(_declib_device_kernels ON)
   endif()
   if(NOT _declib_device_kernels)
@@ -293,6 +290,7 @@ if(DECLIB_BUILD_LIBRARY)
 #define DECLIB_KERNEL_FLAGS \"${_declib_kernel_flags}\"
 #define DECLIB_KERNEL_LIBS \"${_declib_kernel_libs}\"
 #define DECLIB_KERNEL_AVAILABLE ${_declib_kernel_available}
+#define DECLIB_DEVICE_KERNELS $<BOOL:${_declib_device_kernels}>
 ")
   target_include_directories(declib PRIVATE ${PROJECT_BINARY_DIR}/generated)
   # The files that decide what the kernels of a program look like, by which the
@@ -349,7 +347,7 @@ if(DECLIB_BUILD_LIBRARY)
   set(_declib_kernel_headers include/declib/kernel/config.hpp include/declib/kernel/dual.hpp
     include/declib/kernel/call.hpp)
   declib_embed_kernel_headers(declib NAMESPACE declib::kernel_text OUTPUT declib_kernel_headers.hpp
-    HEADERS ${_declib_kernel_headers})
+    HEADERS ${_declib_kernel_headers} CHECK)
   export(EXPORT DecLibTargets NAMESPACE DecLib::
          FILE ${CMAKE_CURRENT_BINARY_DIR}/DecLibTargets.cmake)
 

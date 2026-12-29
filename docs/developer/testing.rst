@@ -1391,7 +1391,8 @@ cores, so entries running side by side would share them.
    ``PointFunction`` (the real root of a cubic by Newton's method) against
    the same root written as statements (Cardano's formula): values, both
    derivatives, transposes, second derivatives and assembled Jacobians, by
-   the host evaluator and by generated kernels; a function that throws at
+   the host evaluator and by generated kernels, which call it or contain its code
+   (``KernelFunction``, with a table); a function that throws, or whose code returns an error, at
    one point throws its message on every rank; a function of positive
    arguments is not called beyond a wall when its values are recomputed,
    buffered or stored in a graph (values, Jacobian, transpose);

@@ -114,9 +114,9 @@ add_executable(declib_tests
 )
 target_link_libraries(declib_tests PRIVATE DecLib::declib GTest::gtest)
 declib_embed_kernel_headers(declib_tests NAMESPACE test_kernels OUTPUT test_kernel_headers.hpp
-  HEADERS kernels/cubic_root.hpp)
+  HEADERS kernels/cubic_root.hpp CHECK)
 # test_checkpoint.cpp checks the internal DMStag-to-DMDA copies.
-target_include_directories(declib_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(declib_tests PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR}/generated)
 # test_ir.cpp reads its golden files from the source tree.
 target_compile_definitions(declib_tests PRIVATE DECLIB_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 

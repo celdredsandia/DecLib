@@ -28,7 +28,7 @@ function(declib_add_kernels target)
 endfunction()
 
 # declib_embed_kernel_headers(<target> NAMESPACE <namespace> OUTPUT <file>
-#                             HEADERS <header>...)
+#                             HEADERS <header>... [CHECK])
 #
 # Gives <target> the generated header <file> (`#include "<file>"`) with the
 # text of each <header>, for the code that generated kernels contain
@@ -36,10 +36,12 @@ endfunction()
 # `<namespace>::<name>_header()` for <name>.hpp. The build writes it again
 # when a header changes. A header includes others of the list, those of
 # declib/kernel and <cmath> only; its `#include` lines are left out of the
-# text.
+# text. CHECK adds the CTest test kernel-headers/<namespace>, which compiles
+# each header without exceptions, run-time types and the headers of the
+# library: what it accepts allocates nothing and throws nothing.
 set(_declib_embed_script "${CMAKE_CURRENT_LIST_DIR}/embed_kernel_headers.cmake")
 function(declib_embed_kernel_headers target)
-  cmake_parse_arguments(_e "" "NAMESPACE;OUTPUT" "HEADERS" ${ARGN})
+  cmake_parse_arguments(_e "CHECK" "NAMESPACE;OUTPUT" "HEADERS" ${ARGN})
   if(NOT TARGET ${target} OR NOT _e_NAMESPACE OR NOT _e_OUTPUT OR NOT _e_HEADERS)
     message(FATAL_ERROR "declib_embed_kernel_headers: needs a target, NAMESPACE, OUTPUT and HEADERS")
   endif()
@@ -57,4 +59,11 @@ function(declib_embed_kernel_headers target)
     VERBATIM)
   target_sources(${target} PRIVATE "${dir}/${_e_OUTPUT}")
   target_include_directories(${target} PRIVATE "${dir}")
+  if(_e_CHECK)
+    add_test(NAME "kernel-headers/${_e_NAMESPACE}"
+      COMMAND ${CMAKE_CXX_COMPILER} -std=c++20 -fsyntax-only -fno-exceptions -fno-rtti -DDECLIB_KERNEL_CHECK
+        "-I$<JOIN:$<TARGET_PROPERTY:${target},INCLUDE_DIRECTORIES>,;-I>" -x c++ ${files}
+      COMMAND_EXPAND_LISTS)
+    set_tests_properties("kernel-headers/${_e_NAMESPACE}" PROPERTIES LABELS lint)
+  endif()
 endfunction()
