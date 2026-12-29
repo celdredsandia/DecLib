@@ -8,7 +8,8 @@
 # 2. configure it again with DECLIB_KERNEL_DIR, which adds the collected
 #    sources with declib_add_kernels(), build and run it with the failing
 #    compiler and an empty cache: the kernels must come linked, those of the
-#    operators too (nothing is compiled, which would leave files in the cache).
+#    operators too. Nothing is compiled: the cache then holds no file but the
+#    index of the kernels.
 #
 # Variables (passed with -D): DECLIB_BINARY, SOURCE_DIR, WORK_DIR,
 # CXX_COMPILER, GENERATOR (as in run_consumer.cmake).
@@ -43,6 +44,7 @@ run(${CMAKE_COMMAND} --build "${WORK_DIR}/build")
 file(REMOVE_RECURSE "${WORK_DIR}/cache")
 run("${WORK_DIR}/build/kernels_demo" linked)
 file(GLOB compiled "${WORK_DIR}/cache/*")
+list(FILTER compiled EXCLUDE REGEX "/index_[0-9a-f]+\\.txt$")
 if(compiled)
   message(FATAL_ERROR "the linked run compiled kernels: ${compiled}")
 endif()
