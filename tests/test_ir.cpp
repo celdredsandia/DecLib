@@ -521,8 +521,7 @@ TEST(IR, CupProductsMatchTheNodeByNodeEvaluation)
 TEST(IR, TransposedProductsMatchTheNodeByNodeEvaluation)
 {
     // The transposes of products in either argument (transpose_left(), transpose_right()), the nodes of brackets
-    // B(., x)^T D B(., x): the gather form of the products' rows. At walls those of products that touch natural
-    // boundary data stay opaque.
+    // B(., x)^T D B(., x): the gather form of the products' rows, at walls those of their natural boundary data too.
     for (int n = 1; n <= 3; ++n)
         for (const auto& g : test::grid_kinds)
             for (const auto& m : mappings) {
@@ -531,7 +530,6 @@ TEST(IR, TransposedProductsMatchTheNodeByNodeEvaluation)
                 const std::string at = label(n, g, m, Orientation::Straight);
                 std::vector<Expr> args, outs;
                 std::vector<Form> forms;
-                int opaque = 0;
                 const auto arg = [&](const SpacePtr& V) {
                     args.push_back(Expr::argument(V, "a" + std::to_string(args.size())));
                     forms.push_back(argument_form(V, 0.1 * static_cast<Real>(args.size())));
@@ -541,7 +539,6 @@ TEST(IR, TransposedProductsMatchTheNodeByNodeEvaluation)
                     const Expr a = arg(B->left()), b = arg(B->right()), w = arg(B->range());
                     outs.push_back((*transpose_left(B))(b, w));
                     outs.push_back((*transpose_right(B))(a, w));
-                    if (!g.periodic && (B->reads_data(0) || B->reads_data(1) || B->writes_data())) opaque += 2;
                 };
                 const auto S = Orientation::Straight, T = Orientation::Twisted;
                 for (int k = 0; k <= n; ++k) {
@@ -555,7 +552,7 @@ TEST(IR, TransposedProductsMatchTheNodeByNodeEvaluation)
                 const auto G = ComposedOperator::create(outs, args, "transposed products");
                 std::vector<const Form*> x;
                 for (const auto& f : forms) x.push_back(&f);
-                expect_equivalent(G, x, opaque, at);
+                expect_equivalent(G, x, 0, at);
             }
 }
 
@@ -2686,7 +2683,7 @@ TEST(IR, BoundaryDataNodesMatchTheNodeByNodeEvaluation)
                     expect_equivalent(N, {&xs}, 0, what + ", d(with_natural_values)");
                     const auto NW = ComposedOperator::create(with_natural_values(xn), {xn}, "natural values");
                     expect_equivalent(NW, {&xs}, 0, what + ", with_natural_values");
-                    // with_boundary_values(x, g): constant data lower, a parameter stays opaque.
+                    // with_boundary_values(x, g): data that are constant, and those of a parameter.
                     const Form gb = test::random_form(V->boundary_space());
                     const Expr xb = Expr::argument(V, "x");
                     const auto B = ComposedOperator::create(with_boundary_values(xb, Expr::constant(gb.copy(), "g")),
@@ -2694,7 +2691,7 @@ TEST(IR, BoundaryDataNodesMatchTheNodeByNodeEvaluation)
                     expect_equivalent(B, {&xv}, 0, what + ", with_boundary_values (constant)");
                     const auto BP = ComposedOperator::create(with_boundary_values(xb, Expr::parameter(gb, "g")), {xb},
                                                              "parameter data");
-                    expect_equivalent(BP, {&xv}, 1, what + ", with_boundary_values (parameter)");
+                    expect_equivalent(BP, {&xv}, 0, what + ", with_boundary_values (parameter)");
                 }
             // impose_inflow on 0-forms with the inflow data of a parameter, and its derivatives (the skew
             // Lie derivative needs three ghost layers for its exterior values).
