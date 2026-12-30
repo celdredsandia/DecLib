@@ -138,7 +138,8 @@ separate_arguments(_declib_preflags UNIX_COMMAND "${DECLIB_MPIEXEC_PREFLAGS}")
 # (declib_tests_np<N>/<Suite>), so `ctest -j 4` runs suites side by side.
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/MpiGTestSuites.cmake)
 # The suites that compile the most kernels take most of the test time (hours with a
-# cold cache), so they run as GoogleTest shards. Composed operators
+# cold cache), so they run as GoogleTest shards, those with the longest tests
+# one test at a time. Composed operators
 # evaluate node by node in the tests unless a test asks for compiled kernels
 # (compiling every graph the suites build would take hours with a cold cache);
 # -DDECLIB_TEST_KERNELS=compiled runs them compiled (the weekly CI run); the
@@ -153,9 +154,9 @@ add_mpi_gtest_suites(declib_tests PREFIX declib_tests RANKS 1 2 4 PREFLAGS ${_de
                      ENVIRONMENT "OMP_NUM_THREADS=1" "OMP_PROC_BIND=false" "PETSC_OPTIONS=-declib_kernels ${DECLIB_TEST_KERNELS} -declib_kernels_max_source ${DECLIB_TEST_KERNEL_SOURCE}"
                                  "DECLIB_KERNEL_CACHE=${CMAKE_CURRENT_BINARY_DIR}/kernel-cache"
                                  "DECLIB_KERNEL_FLAGS=${DECLIB_TEST_KERNEL_FLAGS}" LABELS unit
-                     SHARDS Contract=32 SinglePass=8 FrozenExtrusion=18 AdaptiveOrder=4 Reconstructions=4 IR=3
-                            InteriorProduct=6 Bvd=2 GraphDerivatives=4 LieDerivative=4 SlopeLimiters=2 Teno=2
-                            WellBalanced=4 ${_declib_rank_order})
+                     SHARDS Contract=92 SinglePass=8 FrozenExtrusion=21 AdaptiveOrder=4 Reconstructions=4 IR=3
+                            InteriorProduct=6 Bvd=2 GraphDerivatives=4 LieDerivative=4 SlopeLimiters=7 Teno=2
+                            WellBalanced=15 ${_declib_rank_order})
 
 # Operators are written as statements that run generated kernels: no source loops over field entries
 # by hand outside the allowlist cmake/host-loop-allowlist.txt, which states a reason for each file.

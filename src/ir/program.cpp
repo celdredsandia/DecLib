@@ -419,6 +419,8 @@ void Program::compact()
             for (auto& t : *statements) add(t.value);
         for (auto& r : s.reductions)
             for (auto& t : r.terms) add(t.value);
+        for (auto& r : s.reductions)
+            for (Ref& t : r.stored_terms) add(t);
         for (auto& r : s.local_values) add(r);
     }
     for (auto& row : fill_)
@@ -718,7 +720,22 @@ void Program::add_step(Step s)
     passes_.clear();
 }
 
-const std::vector<std::vector<Statement>>& Program::passes_of(int s) const
+Ref term_value(const Step& s, const Reduction& r, std::size_t t)
+{
+    return s.stored && t < r.stored_terms.size() && r.stored_terms[t] >= 0 ? r.stored_terms[t] : r.terms[t].value;
+}
+
+std::size_t reductions_first(const Step& s)
+{
+    std::size_t n = 0;
+    while (n < s.reductions.size() &&
+           (!s.stored || std::all_of(s.reductions[n].stored_terms.begin(), s.reductions[n].stored_terms.end(),
+                                     [](Ref r) { return r < 0; })))
+        ++n;
+    return n;
+}
+
+const std::vector<StoredPass>& Program::passes_of(int s) const
 {
     const auto [it, fresh] = passes_.try_emplace(s);
     if (fresh) it->second = stored_passes(*this, steps_.at(static_cast<std::size_t>(s)));

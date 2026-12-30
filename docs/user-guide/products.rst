@@ -5124,6 +5124,29 @@ the loop that reads it (buffered), without a form of its own or a second
 kernel. The values inside a Lie derivative composite and the TRiSK PV
 flux's edge values are buffered or inlined the same way.
 
+The transpose of a derivative with a wide stencil (WENO, limited
+reconstructions) first stores the partial derivatives of every face, then sums
+them against the covector. The stored partials do not depend on the covector and
+are kept until the state changes, so further applications at one state, as in a
+Krylov solve or an adjoint sweep, run the sums alone: 0.2 in place of 1.6 ms for
+WENO5-Z between walls on :math:`128^2` cells. What counts as a change is the
+state counter that PETSc keeps for each vector. Code that writes into the
+memory of a vector through a pointer it kept has to raise it
+(``PetscObjectStateIncrease``). ``explain()`` lists what is stored and whether it
+is kept.
+
+The derivative itself, and the transposes that could do without, store their
+partials at the first application at a state in the same way. A Krylov solve at one
+state then takes 0.16 in place of 1.5 ms for each further application of the
+derivative in the density of WENO5-Z between walls on :math:`128^2` cells, and
+1.1 in place of 8.3 ms on :math:`32^3`. The first application costs about what
+one without stored partials does between walls, up to 1.7 times as much on
+periodic grids, and up to twice as much with boundary data. The stored partials
+take the memory of a form per point of the stencil (6 values per face for
+WENO5). Where each state sees one application, as in a tangent-linear run
+along a trajectory, the PETSc option ``-declib_keep_partials false`` is faster:
+these derivatives then store nothing. Derivatives of a few operations never do.
+
 ``ComposedOptions::schedule`` (Python: ``schedule=``) overrides the cost
 model for chosen nodes with :cpp:enumerator:`declib::Schedule::Inline`,
 :cpp:enumerator:`declib::Schedule::Materialize` or
@@ -5165,10 +5188,9 @@ that runs, and machines that differ keep kernels of their own in a shared
 cache; ``DECLIB_KERNEL_FLAGS`` replaces the flags. If a kernel cannot be compiled or loaded, every rank falls back to
 node-by-node evaluation and prints why once. It does the same for kernels
 whose source is longer than ``-declib_kernels_max_source <bytes>`` (default:
-100 MB; 0: no limit). The second derivatives of limited reconstructions in 3D
-have up to 60 MB, which take minutes to compile and pay off only after many
-evaluations or on large grids; those of the bounds over blocks have hundreds
-of megabytes and are not compiled.
+100 MB; 0: no limit). The derivatives of limited reconstructions in 3D have the
+longest sources, up to 17 MB. Such a source is compiled in parts at the same
+time, in about half a minute on four cores.
 
 Compiling takes seconds the first time a graph runs on a machine: 0.9 to
 5 s for the graphs of ``benchmarks/derivative_benchmark -part startup``

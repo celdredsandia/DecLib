@@ -20,6 +20,7 @@
 #include "detail/petsc.hpp"
 #include "ir/builder.hpp"
 #include "ir/derivative.hpp"
+#include "ir/known.hpp"
 #include "operators/composed_impl.hpp"
 #include "stag/stencil.hpp"
 
@@ -376,6 +377,7 @@ bool lower_subgraph(NodeBuilder& b, const ComposedOperator& G, std::string* why)
         return refuse("the output is an argument or a parameter");
     // The reductions, their terms inlined.
     for (auto r : reductions) {
+        r.stored_terms.clear();
         for (auto& t : r.terms) {
             Ref e;
             if (!inline_values(p, steps, t.value, e, reason)) return refuse(reason);
@@ -599,33 +601,27 @@ bool lower_binary(NodeBuilder& b, PointwiseBinary op, Vec measures)
     return true;
 }
 
-bool exterior_write(Program& p, const std::vector<Statement>& statements, bool& always, std::vector<int>& triggers,
-                    bool& beside)
+bool exterior_write(Program& p, const Step& s, bool& always, std::vector<int>& triggers, bool& beside)
 {
     always = beside = false;
     std::set<int> read;
     const auto flags = p.exterior_flags();
-    RefMemo without;
-    for (const auto& st : statements) {
+    std::vector<Ref> values; // of the exterior statements, in terms of the step's temporaries where they have them
+    for (std::size_t k = 0; k < s.statements.size(); ++k) {
+        const Statement& st = s.statements[k];
         if (st.region.kind != Region::Kind::Exterior && st.region.kind != Region::Kind::ExteriorBoundary) continue;
+        values.push_back(k < s.local_values.size() && s.local_values[k] >= 0 ? s.local_values[k] : st.value);
         // Exterior: the statement covers the whole ghosted box, so its reads and guards are at the point or
         // under a guard that cuts them off at the box. ExteriorBoundary: the cells outside the domain, whose
         // reads reads_fit() checks.
-        const bool whole = st.region.kind == Region::Kind::Exterior;
+        if (st.region.kind == Region::Kind::ExteriorBoundary) continue;
         std::array<RefSet, 2> seen;
         bool fits = true;
         std::function<void(Ref, bool)> walk = [&](Ref x, bool cut) {
             if (!seen[cut].insert(x)) return;
             const Node& n = p.node(x);
-            if (n.op == Op::Read) {
-                const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
-                if (a.offset != Offset{0, 0, 0}) (cut ? beside : fits) = cut;
-                if (a.exterior) read.insert(a.field);
-            }
-            // An exterior flag: the values are zero where the form it reads has none.
-            if (n.op == Op::Scalar)
-                for (const auto& [i, f] : flags)
-                    if (i == n.index) read.insert(f);
+            if (n.op == Op::Read && p.accesses()[static_cast<std::size_t>(n.index)].offset != Offset{0, 0, 0})
+                (cut ? beside : fits) = cut;
             if (n.op == Op::Guard) {
                 const GuardSpec& g = p.guards()[static_cast<std::size_t>(n.index)];
                 cut = cut || (g.axes & guard_ghosted);
@@ -634,17 +630,56 @@ bool exterior_write(Program& p, const std::vector<Statement>& statements, bool& 
             for (Ref c : operands(n))
                 if (c >= 0) walk(c, cut);
         };
-        const bool before = beside;
         walk(st.value, false);
-        if (!whole) beside = before;
-        if (!fits && whole) return false;
-        // Zero when the exterior values it reads are: written only from forms that have them.
-        if (!always) {
-            const Ref z = without_exterior(p, st.value, &without);
-            const Node& n = p.node(z);
-            always = !(n.op == Op::Constant && n.value == Scalar(0));
-        }
+        if (!fits) return false;
     }
+    // The fields whose exterior values, or the flag that they have some, these values read.
+    std::map<int, std::vector<const Statement*>> locals;
+    for (const auto& t : s.locals) locals[t.field].push_back(&t);
+    RefSet seen;
+    std::vector<Ref> next = values;
+    while (!next.empty()) {
+        const Ref x = next.back();
+        next.pop_back();
+        if (!seen.insert(x)) continue;
+        const Node& n = p.node(x);
+        if (n.op == Op::Read) {
+            const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
+            if (a.exterior) read.insert(a.field);
+            if (const auto it = locals.find(a.field); it != locals.end())
+                for (const Statement* t : it->second) next.push_back(t->value);
+        }
+        if (n.op == Op::Scalar)
+            for (const auto& [i, f] : flags)
+                if (i == n.index) read.insert(f);
+        for (Ref c : operands(n))
+            if (c >= 0) next.push_back(c);
+    }
+    // Whether the values are zero where none of the forms `none` has exterior values.
+    const auto zero_without = [&](const std::set<int>& none) {
+        Known known(p);
+        for (const auto& [i, f] : flags)
+            if (none.count(f)) known = known.where(p.exterior_flag(f), Scalar(0));
+        std::map<int, bool> zero_local;
+        std::function<bool(const Access&)> zero;
+        const auto zero_field = [&](int f) {
+            const auto it = locals.find(f);
+            if (it == locals.end()) return false;
+            if (const auto z = zero_local.find(f); z != zero_local.end()) return z->second;
+            const bool is = std::all_of(it->second.begin(), it->second.end(),
+                                        [&](const Statement* t) { return vanishes(p, t->value, known, zero); });
+            return zero_local[f] = is;
+        };
+        zero = [&](const Access& a) { return a.exterior ? none.count(a.field) != 0 : zero_field(a.field); };
+        return std::all_of(values.begin(), values.end(), [&](Ref v) { return vanishes(p, v, known, zero); });
+    };
+    // Written only from forms that have such values: from one alone where the values are zero without its.
+    for (int f : read)
+        if (zero_without({f})) {
+            triggers = {f};
+            return true;
+        }
+    always = !zero_without(read);
     triggers.assign(read.begin(), read.end());
     return true;
 }
@@ -692,6 +727,7 @@ void take_statements(Program& p, Step& s, const NodeBuilder& b)
         s.locals = b.locals();
         s.stored = b.stored();
     }
+    s.direction = b.direction();
     check_temporaries(p, s);
     bool exterior = false;
     for (const auto& st : s.statements) {
@@ -702,7 +738,7 @@ void take_statements(Program& p, Step& s, const NodeBuilder& b)
     if (!exterior) return;
     bool always = false, beside = false;
     std::vector<int> triggers;
-    if (exterior_write(p, s.statements, always, triggers, beside)) {
+    if (exterior_write(p, s, always, triggers, beside)) {
         if (b.exterior_with() >= 0) {
             always = false;
             triggers = {b.exterior_with()};
@@ -716,11 +752,12 @@ void take_statements(Program& p, Step& s, const NodeBuilder& b)
     s.locals.clear();
     s.local_values.clear();
     s.stored = false;
+    s.direction = -1;
 }
 
 } // namespace
 
-std::optional<Program> lower_call(const detail::ExprNode& n, std::string* why)
+std::optional<Program> lower_call(const detail::ExprNode& n, std::string* why, bool keep_partials)
 {
     Program p(n.name, n.space->manifold().dimension());
     if (!on_grid(p, n.space)) return std::nullopt;
@@ -735,6 +772,7 @@ std::optional<Program> lower_call(const detail::ExprNode& n, std::string* why)
     }
     s.output = p.add_form_field(Role::Value, n.space, -1, s.node, describe(n.space));
     NodeBuilder b(p, s.inputs, s.output);
+    b.set_keeps_partials(keep_partials);
     const bool ok = lower_node(b, n);
     if (ok) take_statements(p, s, b);
     if (!s.lowered) {
@@ -763,7 +801,14 @@ std::optional<Program> lower_operator(const LinearOperator& op, bool transpose, 
     return lower_call(n, why);
 }
 
-Program lower(const ComposedOperator& op, bool keep_alive)
+bool keeps_partials()
+{
+    PetscBool on = PETSC_TRUE;
+    DECLIB_PETSC(PetscOptionsGetBool(nullptr, nullptr, "-declib_keep_partials", &on, nullptr));
+    return on == PETSC_TRUE;
+}
+
+Program lower(const ComposedOperator& op, bool keep_alive, bool keep_partials)
 {
     const auto& g = op.impl();
     const auto& out_space = g.nodes[static_cast<std::size_t>(g.out)]->space;
@@ -808,6 +853,7 @@ Program lower(const ComposedOperator& op, bool keep_alive)
         }
         if (grid) {
             NodeBuilder b(p, s.inputs, f);
+            b.set_keeps_partials(keep_partials);
             bool lowered = false;
             try {
                 lowered = lower_node(b, n);
