@@ -659,8 +659,7 @@ TEST(NonlinearSolver, PiecewiseNewtonOnLimitedAdvection)
     // with frozen weights): the same solution; Newton (with full steps) takes fewer steps for WENO-Z. With a
     // direct solve of the assembled Jacobian (preonly LU), each Newton step is exact although the Jacobian's
     // sparsity changes between steps (upwind sides, limiter branches), so the iterations match those of GMRES
-    // to within the last step. A Lie derivative with a
-    // domain-mean epsilon and the MP clip has no active-branch Jacobian and refuses the mode.
+    // to within the last step.
     for (int n = 1; n <= 2; ++n) {
         SCOPED_TRACE(std::to_string(n) + "D");
         const PetscInt N = n == 1 ? 32 : 12;
@@ -731,8 +730,7 @@ TEST(NonlinearSolver, PiecewiseNewtonOnLimitedAdvection)
                 EXPECT_LT(its[1], its[0]) << "Picard " << its[0] << ", Newton " << its[1];
         }
         // WENO5 with its domain-mean epsilon has an exact Jacobian (the chain rule through the epsilon), and with
-        // the MP clip, which picks branches, an active-branch one; on blocks next to walls the epsilon is held
-        // fixed: neither.
+        // the MP clip, which picks branches, an active-branch one; so has a face bound on blocks next to walls.
         EXPECT_TRUE(LieDerivative::create(*X, V, ExtrusionScheme::weno(5))->has_exact_jacobian());
         ExtrusionScheme::Options mp;
         mp.reconstruction = Reconstruction::WENO;
@@ -750,7 +748,8 @@ TEST(NonlinearSolver, PiecewiseNewtonOnLimitedAdvection)
         mp.stencil = ExtrusionStencil::Block;
         const auto blocks = LieDerivative::create(test::random_form(Mw->space(1, Orientation::Twisted)), Vw,
                                                   ExtrusionScheme::create(mp));
-        EXPECT_THROW(NonlinearProblem::create(blocks, Vw->zeros())->set_jacobian(JacobianMode::Piecewise), TypeError);
+        EXPECT_THROW(NonlinearProblem::create(blocks, Vw->zeros())->set_jacobian(JacobianMode::Exact), TypeError);
+        EXPECT_NO_THROW(NonlinearProblem::create(blocks, Vw->zeros())->set_jacobian(JacobianMode::Piecewise));
     }
 }
 

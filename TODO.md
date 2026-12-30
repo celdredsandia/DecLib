@@ -41,13 +41,13 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 
 | Category | Now | Next | Later | New | Fix |
 |---|---|---|---|---|---|
-| [1. Code generation](#1-code-generation) |  | 2 | 4 | 2 | 4 |
+| [1. Code generation](#1-code-generation) |  | 2 | 3 | 2 | 3 |
 | [2. Performance](#2-performance) |  | 3 | 12 |  | 15 |
 | [3. Hodge stars](#3-hodge-stars) |  | 7 | 16 | 10 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
 | [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) |  | 8 | 17 | 11 | 14 |
 | [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) |  | 8 | 8 | 6 | 10 |
-| [7. Differentiability](#7-differentiability) |  | 5 | 5 | 2 | 8 |
+| [7. Differentiability](#7-differentiability) |  | 4 | 5 | 2 | 7 |
 | [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
 | [9. Operators, solvers and graphs](#9-operators-solvers-and-graphs) |  | 1 | 9 | 5 | 5 |
 | [10. Output](#10-output-checkpoints-and-plots) |  | 2 |  |  | 2 |
@@ -105,12 +105,6 @@ boundary stars with several entries per row. The items below are what the audit 
 
 ### Later
 
-- **Fix: the operator kernels still written by hand**
-  (`cmake/host-loop-allowlist.txt`, category `kernel`): block, directional
-  and sector stencils next to walls and cut cells (a statement per class of
-  a face times every cell of its block is too large to generate; tables of
-  weights per class would do). `plans/TODO-remaining-stencil-pieces.md`
-  says how each of them goes.
 - **New: MLIR and XLA.** The xDSL `stencil` dialect as an exchange format
   or backend, LAPIS as an emitter of Kokkos source, a JAX export as an
   independent oracle for derivatives. Left out of the plan by Chris; its
@@ -576,11 +570,6 @@ written as a larger coupled system (the plan's section I).
 
 ### Next
 
-- **Fix: the derivatives that block stencils refuse next to walls**, where
-  the hand-written kernel runs them: in the side of a smooth upwind switch,
-  through an epsilon scaled by the domain mean, in the exterior values, of
-  reference states in the vector field, and of a bounded ratio reference or
-  a face bound with an offset reference.
 - **Fix: data parts kept out of transport derivatives.** In the cut-cell
   interior derivative of k < n forms and the adjoint interior product, and
   in the lowering of linearizations to the frozen extrusion node.

@@ -77,10 +77,9 @@ Linear and multilinear graphs and the smooth pointwise functions
 (:math:`\operatorname{atan2}` and powers of two forms included) are exact
 to any order; :math:`|x|`, :math:`\min` and :math:`\max` are piecewise to
 any order. A node that only applies a Jacobian at the point and has no
-second derivative (a nonlinear operator that declares none, or an interior
-product with a smooth upwind switch on block stencils of a grid with walls)
-makes the second order approximate, since the Jacobian of that
-node is not available (see `Second derivatives`_).
+second derivative (a nonlinear operator that declares none) makes the second
+order approximate, since the Jacobian of that node is not available (see
+`Second derivatives`_).
 
 .. code-block:: cpp
 
@@ -161,15 +160,6 @@ operators:
   (:cpp:func:`declib::InteriorProduct::exact_jacobian_left`): it adds the
   derivative of the switch at every target of the product correction.
   ``approximate_jacobian_left()`` is the same operator.
-- **Blocks at walls.** Block, directional and sector stencils on a grid with
-  walls or cut cells run a hand-written kernel (see
-  :doc:`../developer/stencil-representation`), which has fewer derivatives:
-  none in the velocity with a smooth switch, none of a face bound with a
-  reference state, and in the form an epsilon of
-  ``EpsilonScale::DomainMean`` is held fixed, which is not the derivative of
-  any branch. Block stencils resolve ``EpsilonScale::Auto`` to the domain
-  mean: set ``ReconstructionOptions::epsilon_scale`` to ``Fixed`` there for
-  the derivative of the active branch.
 - **Lie derivatives** (:cpp:func:`declib::LieDerivative::piecewise_jacobian`):
   the graph's Jacobian with ``Linearization::Piecewise``, also on forms with
   cut cells.
@@ -416,8 +406,6 @@ the stencil and the limiters:
   derivatives of the pair (piecewise for the sharp TENO cutoff, the limiters
   and the clips, exact for the smooth rules).
 
-Blocks at walls keep the limits listed under `Linearization kinds`_.
-
 Epsilon scaled by the domain mean
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -576,9 +564,7 @@ values of the forms and of the directions included: the sums of those of
 :math:`E` over the inputs each argument fills. So interior-product nodes of
 graphs and Lie derivatives with nonlinear reconstructions (their cut-cell
 nodes on bounded grids included) are twice differentiable on every stencil,
-with face bounds, mixing ratios and reference states; blocks at walls where
-the limits under `Linearization kinds`_ allow it, in pairs with :math:`X`
-only for forms without exterior values (``TypeError``).
+with face bounds, mixing ratios and reference states.
 
 .. code-block:: cpp
 

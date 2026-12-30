@@ -938,7 +938,7 @@ TEST(FrozenExtrusion, DomainMeanEpsilonOfEveryRuleAndDegree)
     o.stencil = ExtrusionStencil::Block;
     const auto ipb = InteriorProduct::create(M->space(1, Orientation::Twisted), M->space(2, Orientation::Twisted),
                                              ExtrusionScheme::create(o));
-    EXPECT_EQ(ipb->differentiability(1), Q::Approximate) << "blocks next to walls";
+    EXPECT_EQ(ipb->differentiability(1), Q::Exact) << "blocks next to walls";
 }
 
 TEST(FrozenExtrusion, FrozenApplyLowersToTheNode)

@@ -245,8 +245,7 @@ What is lowered
   MP clip and THINC-BVD, blocks), upwind switch and epsilon, the face
   bounds (:cpp:enum:`declib::FaceBound`), mixing ratios
   (:cpp:struct:`declib::MixingRatio`) and reference states
-  (:cpp:struct:`declib::ReferenceState`), at walls and on curvilinear grids,
-  except the block, directional and sector stencils on grids with walls;
+  (:cpp:struct:`declib::ReferenceState`), at walls and on curvilinear grids;
   see `Extrusions`_.
 
 - A form scaled by a scalar of forms (``ScalarExpr * Expr``): pairs, inner
@@ -631,12 +630,30 @@ layers where no branch does at a rank's edge; the statements are then marked
 the loads below it clamp their index to the local array, and the value of a
 clamped load is never used.
 
-One family keeps its hand-written kernel: block, directional and sector
-stencils on grids with walls or cut cells. Every class of a face has a
-least-squares fit of its own, over up to hundreds of cells, and the classes
-multiply over the axes, so the statement would be the size of the tables the
-kernel looks up. :cpp:class:`declib::InteriorProduct` runs the kernel there,
-with the derivatives listed in :doc:`../user-guide/differentiation`.
+Block, directional and sector stencils fit a polynomial of total degree
+:math:`2L` to the :math:`(2L + 1)^n` cells of a block, and every shift of the
+block at a wall has a fit of its own: as rows of weights over the block these
+would be tables of hundreds of numbers per class, and the classes multiply
+over the axes. The least-squares fit factors, though. In polynomials
+orthonormal over the :math:`2L + 1` cells of each axis (``AxisFit``) the
+coefficient of a product is the sum over the block of the densities times the
+polynomials along the axes, so the sums go one axis after the other:
+
+.. math::
+
+   S_i(j) = \sum_{q} P^{s(j_x)}_i(q)\, v(j + (s - L + q) e_x), \qquad
+   u_{ik} = \sum_{r} P^{s_y}_k(r)\, S_i(j_C + (s_y - L + r) e_y) ,
+
+for a face normal to :math:`y`. The sums along the axes other than the
+reconstruction's are temporaries on the cells of the form, whose statements
+branch on the shift :math:`s` of one axis only; the last sum is in the face's
+statement, where the shift is a constant of its class. The cell of the block
+that the polynomial must match exactly adds
+:math:`\varphi(C)\,(v_C - u(C)) / |\varphi(C)|^2`, with :math:`\varphi(C)` the
+products at that cell, and tables along the axes take the coefficients to
+monomials, on which the smoothness indicators are quadratic forms. The exterior
+values upstream of a wall have sums too, kept on the cells inside the domain
+that lie a ghost width further in.
 
 Regions at walls
 ----------------
@@ -1832,8 +1849,18 @@ Adjoints in gather form
    the transpose of a mixing ratio's Jacobian with block bounds and
    velocities of order 4 in 3D drops from 32,000 operations to 16,000 on a
    periodic grid and from 859,000 to 474,000 between walls.
-   Its second derivative has 1.1 million in passes. Expanded partials are
-   counted before they are written out, and beyond four million operations
+   Its second derivative has 1.1 million in passes. The covectors of the
+   node's temporaries can be stored as well, one pass after the partials in
+   the reads of each: otherwise the partials of a temporary's own reads take
+   its covector in at every point, and that gathers the partials of all
+   statements around the point again. This is used where it saves another
+   quarter of the operations and the reads fit. The transpose of the
+   Jacobian of WENO5 on blocks between walls, whose sums over the cells
+   along one axis are temporaries that ten faces read, drops from 166,000
+   operations to 32,000 in 2D, and from 94 to 21 ms at a new state on
+   64 x 64 cells. Expanded partials are
+   counted before they are written out, and beyond 300,000 operations for
+   an adjoint through temporaries, four million otherwise,
    they are not: the passes are used where they fit. The same holds for the
    gather's own terms, the partials written out at every point they are read
    from (``GatherLocals::max_expanded``): for block stencils between walls

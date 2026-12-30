@@ -15,9 +15,6 @@
 #
 # <path relative to the source tree> <lines> <category> <what the loops are>
 
-# --- Operator kernels -----------------------------------------------------------------------------
-src/stag/interior.cpp 42 kernel block, directional and sector stencils at walls and cut cells: a statement per class of a face times every cell of its block is too large to generate
-
 # --- Functions of the user ------------------------------------------------------------------------
 include/declib/operators/pointwise.hpp 5 function value-wise functors given as C++ lambdas
 src/operators/pointwise.cpp 9 function value-wise expressions evaluated node by node (-declib_kernels pernode); compiled graphs generate them
@@ -26,7 +23,6 @@ src/detail/coloring.cpp 4 function matrices of operators that are only given by 
 
 # --- Setup ----------------------------------------------------------------------------------------
 src/stag/interior.cpp 12 setup tables of measures and inverse Jacobians on curved grids
-src/stag/interior.cpp 6 setup smoothness scale of the WENO weights, a norm over the grid
 src/stag/galerkin.cpp 5 setup rows and row signs of the Galerkin matrices
 src/stag/collocation.cpp 1 setup cell sizes on the points
 src/stag/grid_mapped_geometry.cpp 2 setup measures and coordinates

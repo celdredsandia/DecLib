@@ -179,9 +179,9 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
                                           bool* folded = nullptr);
 
 // For a step that stores its temporaries (Step::stored): the partials in `locals` without the cotangent `cot` they are
-// multiplied by, which the statements `gathered` multiply them by instead, at the point they read them at. The partials
-// then depend on the state alone, and stay in storage from one application at it to the next. Temporaries that others
-// read, or that read the cotangent beside the point or adjoints of other temporaries, keep it.
+// multiplied by, which the statements `gathered` and the other temporaries multiply them by instead, at the point they
+// read them at. The partials then depend on the state alone, and stay in storage from one application at it to the next.
+// Temporaries that read the cotangent beside the point or adjoints of other temporaries keep it.
 void take_out_cotangent(Program& p, int cot, std::vector<Statement>& locals, std::vector<Statement>& gathered);
 
 // The same for a term of a reduction that is linear in the cotangent (the adjoint of a sum over the grid that the node's

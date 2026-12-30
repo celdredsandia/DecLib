@@ -3729,9 +3729,7 @@ selections), face bounds and mixing ratios, with a reference state too (see
 :doc:`differentiation`). The absolute
 values in the Z rules' :math:`\tau` (and in the global indicator of every
 block rule, including :math:`\beta_1`) have kinks where two indicators
-cross, where the derivative is that of one side. Block, directional and
-sector stencils on grids with walls run a hand-written kernel, whose
-derivative holds a domain-mean epsilon fixed.
+cross, where the derivative is that of one side.
 
 :cpp:func:`declib::InteriorProduct::has_exact_jacobian_right` is true for
 differentiable schemes without a mixing ratio (an unbounded ratio reference

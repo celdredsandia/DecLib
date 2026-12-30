@@ -39,7 +39,6 @@ class ExteriorMatrix;
 class InteriorKernel;
 struct StencilOp;
 class OwnStatements;
-class ReferenceFaces;
 struct IxLowerFaces;
 } // namespace detail
 
@@ -1337,12 +1336,6 @@ public:
      * gradients of derivatives of the one scalar \f$\langle y, E \rangle\f$,
      * whose statements the generated kernels run.
      *
-     * Block, directional and sector stencils on a grid with a non-periodic
-     * axis are the exception: a hand-written kernel evaluates them, with no
-     * derivative in \f$s\f$ of a smooth switch, none in \f$\omega\f$ with an
-     * epsilon of EpsilonScale::DomainMean, and the second derivatives of the
-     * inputs whose first derivatives exist.
-     *
      * frozen_apply() of linearization(), of approximate_jacobian_left() with
      * the sign switch and of their pairing adjoints lowers to these nodes, so
      * that their coefficients are differentiable.
@@ -1474,11 +1467,6 @@ public:
      * product correction, with a MixingRatio that of the clips of the face ratios, the carrier \f$\rho\f$ held
      * fixed (with_carrier() differentiates in it). Holds both forms
      * by reference and follows their changes.
-     *
-     * On block stencils of a grid with a non-periodic axis an epsilon of EpsilonScale::DomainMean is held fixed,
-     * which leaves out the derivative of the domain mean (has_piecewise_jacobian_right() is then false).
-     * @throws TypeError on block stencils of a grid with a non-periodic axis for a face bound with a reference
-     *         state, a bounded ratio reference, and a limiter with an epsilon of EpsilonScale::DomainMean.
      */
     [[nodiscard]] OpPtr derivative_in_form(const Form& X, const Form& alpha) const;
 
@@ -1494,9 +1482,7 @@ public:
     [[nodiscard]] OpPtr exact_jacobian_right(const Form& X, const Form& alpha) const override;
     /**
      * @brief True when derivative_in_form() is the exact derivative of the smooth schemes or the derivative
-     *        of the active branch of the piecewise-smooth ones (Linearization::Piecewise): for every scheme, but
-     *        for block stencils on a grid with a non-periodic axis with an epsilon of EpsilonScale::DomainMean
-     *        or a limiter that reads a reference state.
+     *        of the active branch of the piecewise-smooth ones (Linearization::Piecewise): for every scheme.
      */
     [[nodiscard]] bool has_piecewise_jacobian_right() const noexcept override;
     /// @brief exact_jacobian_right() where there is one, else derivative_in_form(X, alpha).
@@ -1507,8 +1493,7 @@ public:
      *        smooth upwind switch (UpwindSwitch::Tanh, UpwindSwitch::Algebraic), without a face bound or
      *        mixing ratio: approximate_jacobian_left() then holds the derivative of the
      *        switch at every target of the product correction, and is the exact derivative in \f$X\f$
-     *        (the reconstruction weights depend on the form only). Not on block stencils of a grid with a
-     *        non-periodic axis.
+     *        (the reconstruction weights depend on the form only).
      */
     [[nodiscard]] bool has_exact_jacobian_left() const noexcept override;
     /// @brief fix_right(alpha) for bilinear schemes, else approximate_jacobian_left(X, alpha).
@@ -1520,8 +1505,7 @@ public:
      *        face, the reconstructed face values do not depend on \f$X\f$ there, and
      *        approximate_jacobian_left() is the derivative of the active branch; with a face bound or a mixing
      *        ratio it holds the derivative of the active branch of the clips of the product correction in the
-     *        velocities. On block stencils of a grid with a non-periodic axis only with the sign switch and
-     *        without a reference state.
+     *        velocities.
      */
     [[nodiscard]] bool has_piecewise_jacobian_left() const noexcept override;
     /// @brief exact_jacobian_left() where there is one, else approximate_jacobian_left().
@@ -1529,10 +1513,7 @@ public:
     [[nodiscard]] OpPtr piecewise_jacobian_left(const Form& X, const Form& alpha) const override;
 
     /**
-     * @brief True for every scheme (of the active branch where the first derivative is), but for block stencils
-     *        on a grid with a non-periodic axis: there where the frozen extrusion node has the second
-     *        derivatives the pair needs (no reference state, no epsilon of EpsilonScale::DomainMean in
-     *        \f$(\alpha, \alpha)\f$, the sign switch in pairs with \f$X\f$).
+     * @brief True for every scheme (of the active branch where the first derivative is).
      *
      * A mixing ratio's carrier is held fixed.
      */
@@ -1571,9 +1552,7 @@ public:
      * exact derivative (exact_jacobian_left()), since the weights depend on
      * \f$\alpha\f$ only. With a face bound or a mixing ratio it holds the
      * derivative of the clips of the product correction in the velocities
-     * (the active branch). On block stencils of a grid with a non-periodic
-     * axis the derivative of the switch is that at the face only, none with a
-     * limiter. With the sign switch it is the derivative of the
+     * (the active branch). With the sign switch it is the derivative of the
      * active branch. The derivative is in the owned values of \f$X\f$: where
      * @p X has exterior values the velocity is sampled on the stencils that
      * read them, as in apply(), and they are held fixed. Holds both forms by
@@ -1613,8 +1592,7 @@ public:
     ///        False when every axis is periodic (no cells outside the domain).
     [[nodiscard]] bool reads_data(int) const noexcept override { return walls_; }
     /**
-     * @brief True if the derivatives in either argument carry the exterior values: for every extrusion scheme, but
-     *        for block stencils on a grid with a non-periodic axis.
+     * @brief True if the derivatives in either argument carry the exterior values: for every extrusion scheme.
      *
      * The derivatives read the exterior values of a direction as data where the point has them (those of
      * \f$\alpha\f$ in the reconstruction, those of \f$X\f$ on the velocity stencils that read them), and
@@ -1634,15 +1612,12 @@ public:
     /// @endcond
 
 private:
-    // True if the frozen extrusion node of a limiter (a mixing ratio, or a face bound on block stencils; no
-    // reference state) has the derivative of the active branch in its input s.
-    [[nodiscard]] bool limited_derivative(int s) const noexcept;
     // True for a face bound on block stencils with a nonlinear scheme.
     [[nodiscard]] bool block_bound() const noexcept;
     // True if the bounds of a mixing ratio limit the face values.
     [[nodiscard]] bool limits_ratio() const noexcept;
     // True if the weights are smooth in the form through an epsilon scaled by the domain mean of the form, whose
-    // chain rule the derivatives carry (no limiter; not where the kernel runs them, block stencils at walls).
+    // chain rule the derivatives carry (no limiter).
     [[nodiscard]] bool epsilon_chain() const noexcept;
     // True if the reconstruction reads an epsilon scaled by the domain mean of the form.
     [[nodiscard]] bool reads_domain_mean() const noexcept;
@@ -1672,17 +1647,14 @@ private:
     // With a mixing ratio on cells that walls cut: (X, alpha) -> limited_flux(), which gives every value and
     // derivative in the place of kernel_.
     std::shared_ptr<const ComposedOperator> limited_;
-    // With a reference: the centered transport of its face values, and scratch forms for apply().
+    // With an offset reference: the centered transport of its face values.
     std::shared_ptr<const InteriorProduct> reference_product_;
     mutable std::shared_ptr<const detail::ExtrusionStatements> statements_;
-    mutable bool statements_known_ = false;
-    mutable std::string no_statements_; // why there are none
     mutable std::array<std::shared_ptr<detail::OwnStatements>, 2> tangent_statements_; // by argument
     mutable std::shared_ptr<const detail::ExteriorMatrix> exterior_matrix_; // assemble_exterior()
-    mutable std::unique_ptr<Form> deviation_, shift_;
-    // With a ratio reference, supplied faces or a limiter with a reference: the reference's face values (one
-    // number per face), and the unit density whose transport the supplied offset multiplies.
-    std::shared_ptr<const detail::ReferenceFaces> faces_;
+    // With supplied faces or a limiter with an offset reference: the unit density, whose transport the face values of
+    // the reference multiply or are divided by.
+    std::unique_ptr<const Form> unit_;
     // True if a limiter reads the reference (FaceBound with an offset reference, bounds of a ratio reference).
     bool limited_reference_ = false;
     // True if the grid has a wall (cells outside the domain that hold data).
@@ -1695,15 +1667,14 @@ public:
     /// @cond INTERNAL
     // The structured-grid kernel (used by LieDerivative's boundary closure).
     [[nodiscard]] const std::shared_ptr<const detail::InteriorKernel>& kernel() const noexcept { return kernel_; }
-    // The statements of the frozen extrusion and its derivatives (null where the kernel runs them: block stencils
-    // at walls).
-    [[nodiscard]] const std::shared_ptr<const detail::ExtrusionStatements>& statements() const noexcept;
-    // With statements(): the derivative of i_X alpha in argument s (0: X, 1: alpha) at (X, alpha) along v, or its
+    // The statements of the frozen extrusion and its derivatives.
+    [[nodiscard]] const std::shared_ptr<const detail::ExtrusionStatements>& statements() const;
+    // The derivative of i_X alpha in argument s (0: X, 1: alpha) at (X, alpha) along v, or its
     // transpose of the covector v, by the product's own statements; an argument that they do not read may be null.
     void run_derivative(int s, bool transpose, const Form* X, const Form* alpha, const Form& v, Form& y) const;
     // Its matrix; null where it is dense.
     [[nodiscard]] Mat assemble_derivative(int s, const Form* X, const Form* alpha, MatType type) const;
-    // With statements(): what the derivative in alpha takes from exterior values of its direction that the rows S
+    // What the derivative in alpha takes from exterior values of its direction that the rows S
     // give from the cells of a form of `from` in the boundary (detail::ReadsExterior::exterior_matrix()).
     [[nodiscard]] Mat assemble_exterior(const Form* X, const Form* alpha, const detail::StencilOp& S,
                                         const FormSpace& from, MatType type) const;

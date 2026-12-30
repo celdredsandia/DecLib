@@ -43,9 +43,6 @@ public:
     ExtrusionStatements(const InteriorProduct& ip, std::shared_ptr<const InteriorKernel> kernel, bool carrier,
                         IxLowerFaces faces);
 
-    // Whether E has statements; `why` says why not.
-    [[nodiscard]] bool lowers(std::string& why) const;
-
     // z = the gradient in slot `out` of the derivative of Psi at x along
     // the directions `along` (at most two, in any slots but `out` Y). A
     // direction in a slot that E is linear in takes that slot's place in x.

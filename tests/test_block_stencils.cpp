@@ -82,48 +82,91 @@ Real error(const std::shared_ptr<const DiscreteManifold>& M, int k, Rep rep,
 
 } // namespace
 
+// The coefficients of the block polynomial of level l from its cell data (axis 0 fastest over the offsets s_a - l ..
+// s_a + l), through the fits along each axis (AxisFit) as the statements of the blocks add them up: the projection
+// onto the products of total degree <= 2l, corrected to match the cell C, in the monomials t.exps.
+std::vector<Real> block_fit(const detail::BlockTables& t, unsigned mask, int l, const int* s, const std::vector<Real>& data)
+{
+    const int w = 2 * l + 1, D = 2 * l;
+    int size = 1, centre = 0;
+    std::vector<detail::AxisFit> fit;
+    for (int a = 0, f = 1; a < t.n; ++a, f *= w) {
+        fit.push_back(detail::make_axis_fit(l, s[a], (mask >> a) & 1u));
+        size *= w;
+        centre += (l - s[a]) * f;
+    }
+    auto at = [&](int q, int a) {
+        for (int b = 0; b < a; ++b) q /= w;
+        return static_cast<std::size_t>(q % w);
+    };
+    std::vector<Real> u(static_cast<std::size_t>(size), 0), phi(u);
+    Real uC = 0, norm = 0;
+    for (int i = 0; i < size; ++i) {
+        int degree = 0;
+        for (int a = 0; a < t.n; ++a) degree += static_cast<int>(at(i, a));
+        if (degree > D) continue;
+        Real c = 1, sum = 0;
+        for (int a = 0; a < t.n; ++a) c *= fit[a].centre[at(i, a)];
+        for (int q = 0; q < size; ++q) {
+            Real p = data[q];
+            for (int a = 0; a < t.n; ++a) p *= fit[a].at[at(i, a) * w + at(q, a)];
+            sum += p;
+        }
+        u[i] = sum;
+        phi[i] = c;
+        uC += c * sum;
+        norm += c * c;
+    }
+    for (int i = 0; i < size; ++i) u[i] += phi[i] * (data[centre] - uC) / norm;
+    std::vector<Real> c(static_cast<std::size_t>(t.ncoef[l]), 0);
+    for (int m = 0; m < t.ncoef[l]; ++m)
+        for (int i = 0; i < size; ++i) {
+            Real p = u[i];
+            for (int a = 0; a < t.n; ++a) p *= fit[a].monomial[static_cast<std::size_t>(t.exps[m][a] * w) + at(i, a)];
+            c[m] += p;
+        }
+    return c;
+}
+
 TEST(BlockTables, OneDimensionalWeightsAreTheClassicalOnes)
 {
     // Face value at x = 1/2 of the cell averages: (-1, 5, 2) / 6 and (2, -13, 47, 27, -3) / 60.
-    const int periodic[3] = {1, 1, 1};
-    const auto t = detail::make_block_tables(1, 2, 0b10u, periodic);
+    const auto t = detail::make_block_tables(1, 2);
     const int s0[1] = {0};
-    const int code = detail::block_code(s0, 1);
     const Real want3[3] = {-1.0 / 6, 5.0 / 6, 2.0 / 6};
     const Real want5[5] = {2.0 / 60, -13.0 / 60, 47.0 / 60, 27.0 / 60, -3.0 / 60};
-    for (int l = 1; l <= 2; ++l) {
-        const int off = t.offsets[(1 * 3 + l) * detail::ix_block_codes + code];
-        ASSERT_GE(off, 0);
-        for (int q = 0; q < t.ncell[l]; ++q) {
+    for (int l = 1; l <= 2; ++l)
+        for (int q = 0; q < 2 * l + 1; ++q) {
+            std::vector<Real> unit(static_cast<std::size_t>(2 * l + 1), 0);
+            unit[q] = 1;
+            const auto c = block_fit(t, 1u, l, s0, unit);
             Real f = 0;
-            for (int i = 0; i < t.ncoef[l]; ++i) f += std::pow(0.5, t.exps[i][0]) * t.data[off + i * t.ncell[l] + q];
+            for (int i = 0; i < t.ncoef[l]; ++i) f += std::pow(0.5, t.exps[i][0]) * c[i];
             EXPECT_NEAR(f, l == 1 ? want3[q] : want5[q], 1e-13) << "level " << l << " cell " << q;
         }
-    }
 }
 
 TEST(BlockTables, ReproducePolynomialsOnShiftedBlocks)
 {
-    // The least-squares map recovers every polynomial of its degree from
+    // The least-squares fit recovers every polynomial of its degree from
     // its cell data, for every averaged mask and every wall shift.
     std::mt19937 gen(7);
     std::uniform_real_distribution<Real> u(-1, 1);
-    const int bounded[3] = {0, 0, 0};
     for (int n = 1; n <= 3; ++n) {
-        const auto t = detail::make_block_tables(n, 2, (1u << (1u << n)) - 1u, bounded);
+        const auto t = detail::make_block_tables(n, 2);
         for (unsigned mask = 0; mask < (1u << n); ++mask)
             for (int l = 1; l <= 2; ++l) {
                 const int w = 2 * l + 1;
+                int cells = 1;
+                for (int a = 0; a < n; ++a) cells *= w;
                 for (int trial = 0; trial < 6; ++trial) {
                     int s[3] = {0, 0, 0};
                     for (int a = 0; a < n; ++a) s[a] = static_cast<int>(gen() % w) - l;
-                    const int off = t.offsets[(mask * 3 + l) * detail::ix_block_codes + detail::block_code(s, n)];
-                    ASSERT_GE(off, 0);
                     std::vector<Real> c(t.ncoef[l]);
                     for (auto& x : c) x = u(gen);
                     // Cell data of the polynomial: exact averages along the masked axes.
-                    std::vector<Real> data(t.ncell[l]);
-                    for (int q = 0; q < t.ncell[l]; ++q) {
+                    std::vector<Real> data(cells);
+                    for (int q = 0; q < cells; ++q) {
                         int o[3] = {0, 0, 0}, rest = q;
                         for (int a = 0; a < n; ++a) {
                             o[a] = s[a] - l + rest % w;
@@ -142,11 +185,9 @@ TEST(BlockTables, ReproducePolynomialsOnShiftedBlocks)
                         }
                         data[q] = v;
                     }
-                    for (int i = 0; i < t.ncoef[l]; ++i) {
-                        Real got = 0;
-                        for (int q = 0; q < t.ncell[l]; ++q) got += t.data[off + i * t.ncell[l] + q] * data[q];
-                        EXPECT_NEAR(got, c[i], 1e-10) << n << "D mask " << mask << " level " << l;
-                    }
+                    const auto got = block_fit(t, mask, l, s, data);
+                    for (int i = 0; i < t.ncoef[l]; ++i)
+                        EXPECT_NEAR(got[i], c[i], 1e-10) << n << "D mask " << mask << " level " << l;
                 }
             }
     }
@@ -156,12 +197,11 @@ TEST(BlockTables, IndicatorMatricesAreSemidefinite)
 {
     std::mt19937 gen(3);
     std::uniform_real_distribution<Real> u(-1, 1);
-    const int periodic[3] = {1, 1, 1};
     for (int n = 1; n <= 3; ++n) {
-        const auto t = detail::make_block_tables(n, 2, 1u, periodic);
+        const auto t = detail::make_block_tables(n, 2);
         for (int l = 1; l <= 2; ++l) {
             const int m = t.ncoef[l];
-            const Real* H = t.data.data() + t.h_off[l];
+            const Real* H = t.indicator[l].data();
             // beta(x_0) = int 1 = 1; constants are smooth.
             EXPECT_NEAR(H[1 * m + 1], 1, 1e-14);
             EXPECT_NEAR(H[0], 0, 1e-14);

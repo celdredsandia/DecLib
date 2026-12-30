@@ -591,7 +591,7 @@ TEST(Contract, BlockInteriorProducts)
                 if (geom > 0 && n == 1) continue;
                 const bool periodic = geom != 1;
                 // Next to walls the block kernel is still hand written.
-                const test::ContractOptions c0{.kernels = periodic};
+                const test::ContractOptions c0;
                 std::shared_ptr<const DiscreteManifold> M;
                 if (geom < 2)
                     M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3);
@@ -629,7 +629,7 @@ TEST(Contract, BlockInteriorProducts)
                             test::check_nonlinear_contract(
                                 *LieDerivative::create(X, V, with_block(Reconstruction::WENO5, 2)), test::random_form(V),
                                 "block " + label(n, m, periodic, "Lie derivative k=" + std::to_string(k)),
-                                {.kernels = periodic, .taylor_step = 1e-4});
+                                {.taylor_step = 1e-4});
                         }
                 }
             }
@@ -660,13 +660,12 @@ TEST(Contract, DirectionalInteriorProducts)
                     for (Reconstruction r : {Reconstruction::WENO3, Reconstruction::WENO5})
                         check_linear_contract(InteriorProduct::create(XS, V, with_dir(r))->linearization(X, a),
                                               "directional " + label(n, m, periodic, kname("i_X on ", k, o)) + " " +
-                                                  with_dir(r)->name(),
-                                              {.kernels = periodic}); // hand written next to walls
+                                                  with_dir(r)->name());
                 }
             const auto V = M->space(1, primal_of(m));
             test::check_nonlinear_contract(*LieDerivative::create(X, V, with_dir(Reconstruction::WENO5)),
                                            test::random_form(V),
-                                           "directional " + label(n, m, periodic, "Lie derivative k=1"), {.kernels = periodic});
+                                           "directional " + label(n, m, periodic, "Lie derivative k=1"));
         }
 }
 
@@ -816,8 +815,7 @@ void check_limited_transport(int n, Wanted wanted)
             o.stencil = st;
             o.ratio_bounds = rb;
             o.ratio_relaxation = rb == RatioBounds::SmoothExtrema ? 0.2 : 0.5; // little: the widened bounds clip
-            // Block stencils are hand written next to walls.
-            const test::ContractOptions c{.kernels = periodic || st == ExtrusionStencil::Pencil};
+            const test::ContractOptions c;
             const auto scheme = ExtrusionScheme::create(o);
             const std::string base = label(n, GridMapping::twisted_on_primal(), periodic, scheme->name());
             check_ratio_bounds(X, rho, s, scheme, base, c);
@@ -2125,8 +2123,7 @@ void check_frozen_extrusion_node(int n, Select select)
                         check_linear_contract(E->piecewise_derivative(k, at[p]),
                                               label(n, m, periodic,
                                                     std::string("frozen extrusion ") + spec + " part " +
-                                                        std::to_string(p) + " input " + std::to_string(k)),
-                                              {.kernels = periodic || !block}); // blocks at walls: hand-written
+                                                        std::to_string(p) + " input " + std::to_string(k)));
                 }
             }
         }

@@ -160,7 +160,7 @@ TEST(Differentiability, InteriorProducts)
     EXPECT_EQ(up->differentiability(1), Q::Exact);
     EXPECT_EQ(up->differentiability(0), Q::Piecewise);
     // A smooth switch: the velocity derivative holds the derivative of the switch, exact on pencils and on
-    // periodic blocks, approximate on blocks next to walls (the switch at the face only).
+    // blocks, next to walls too.
     ExtrusionScheme::Options so;
     so.reconstruction = Reconstruction::Upwind;
     so.upwind_switch = UpwindSwitch::Tanh;
@@ -175,7 +175,7 @@ TEST(Differentiability, InteriorProducts)
     const auto Mb = test::make_manifold(n, 8, false, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 4);
     const auto XSb = Mb->space(n - 1, Orientation::Twisted);
     const auto Vb = Mb->space(n, Orientation::Twisted);
-    EXPECT_EQ(InteriorProduct::create(XSb, Vb, ExtrusionScheme::create(so))->differentiability(0), Q::Approximate);
+    EXPECT_EQ(InteriorProduct::create(XSb, Vb, ExtrusionScheme::create(so))->differentiability(0), Q::Exact);
     // Block stencils with the sign switch: the side is piecewise constant, as on pencils.
     ExtrusionScheme::Options bo;
     bo.reconstruction = Reconstruction::Upwind;
@@ -212,7 +212,7 @@ TEST(Differentiability, InteriorProducts)
     bounded.upwind_switch = UpwindSwitch::Tanh;
     bounded.switch_width = 0.3;
     EXPECT_EQ(InteriorProduct::create(XS, V, ExtrusionScheme::create(bounded))->differentiability(0), Q::Piecewise);
-    EXPECT_EQ(InteriorProduct::create(XSb, Vb, ExtrusionScheme::create(bounded))->differentiability(0), Q::Approximate)
+    EXPECT_EQ(InteriorProduct::create(XSb, Vb, ExtrusionScheme::create(bounded))->differentiability(0), Q::Piecewise)
         << "blocks next to walls";
 }
 

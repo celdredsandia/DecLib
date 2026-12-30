@@ -337,8 +337,8 @@ TEST(ExactJacobians, Errors)
     o.stencil = ExtrusionStencil::Block;
     EXPECT_NO_THROW((void)InteriorProduct::create(XS, V, ExtrusionScheme::create(o))->derivative_in_form(X, a));
     {
-        // With a reference state on blocks: the derivative of the active branch on periodic grids, compared with
-        // central differences; none next to walls.
+        // With a reference state on blocks: the derivative of the active branch, compared with central
+        // differences, on a periodic grid and next to walls.
         const Form ref = smooth_form(V);
         const auto ipr = InteriorProduct::create(XS, V, ExtrusionScheme::create(o), ReferenceState{&ref});
         EXPECT_FALSE(ipr->has_exact_jacobian_right());
@@ -350,8 +350,10 @@ TEST(ExactJacobians, Errors)
         const auto Vw = Mw->space(2, Orientation::Straight);
         const Form refw = smooth_form(Vw);
         const auto ipw = InteriorProduct::create(Xw, Vw, ExtrusionScheme::create(o), ReferenceState{&refw});
-        EXPECT_FALSE(ipw->has_piecewise_jacobian_right());
-        EXPECT_THROW((void)ipw->derivative_in_form(test::random_form(Xw), test::random_form(Vw)), TypeError);
+        EXPECT_FALSE(ipw->has_exact_jacobian_right());
+        ASSERT_TRUE(ipw->has_piecewise_jacobian_right());
+        const Form Xr = test::random_form(Xw), atw = smooth_form(Vw);
+        EXPECT_LT(fd_error(*ipw, Xr, atw, ipw->derivative_in_form(Xr, atw), test::random_form(Vw), 1e-5), 1e-6);
     }
     o.stencil = ExtrusionStencil::Pencil;
     o.bound = FaceBound::None;

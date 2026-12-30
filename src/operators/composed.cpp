@@ -3607,10 +3607,16 @@ private:
         // expressions far beyond what a kernel can hold (tens of millions of operations for the second derivative
         // of a mixing ratio with block bounds in 3D) would take gigabytes to build and be dropped.
         std::function<std::size_t(const std::vector<ir::Statement>&)> expanded_size;
-        constexpr std::size_t too_large = ir::max_expanded_nodes;
+        // An adjoint through temporaries has a form to store, and is written out only where one kernel might hold it.
+        const std::size_t too_large =
+            transpose_ && !fb.locals().empty() ? 2 * ir::max_derivative_nodes : ir::max_expanded_nodes;
         bool written_out = true; // the statements' values in terms of the inputs are in st
         std::optional<ir::StoredTangent> from_partials; // a tangent whose partials are stored
         bool in_passes = false; // stored partials read the node's temporaries, which are stored before them
+        // The adjoint with the covectors of the node's temporaries stored too, each gathered once from the partials in
+        // the reads of that temporary (null: not chained()). Those of the temporaries' own reads otherwise take in the
+        // covector at every point, which gathers the partials of all statements that read the temporary again.
+        std::function<std::optional<ir::GatherLocals>()> covectors;
         // The reads beyond the ghost layers at walls that a select never picks, where the node's lowering has such.
         std::map<unsigned, ir::RefMemo> clamped;
         const auto clamp = [&](std::vector<ir::Statement>& sts) {
@@ -3801,7 +3807,7 @@ private:
             }
             for (const auto& q : parts) {
                 const ir::GatherLocals& g = q.locals;
-                const bool has = !g.fields.empty();
+                const bool has = !g.fields.empty() || !g.stored_fields.empty();
                 for (std::size_t k = 0; k < q.statements.size(); ++k) {
                     const ir::Statement& t = q.statements[k];
                     const auto [it, added] = place.try_emplace({t.region.kind, t.stratum, t.component}, sum.size());
@@ -3829,6 +3835,64 @@ private:
                 }
             }
             if (missing) return false;
+            covectors = [&, of, order, read_by, values, data, place, count = sum.size(), fold = parts.front().folded,
+                         direct = parts.front()]() -> std::optional<ir::GatherLocals> {
+                ir::GatherLocals out = direct.locals;
+                std::vector<ir::Ref> total(count, -1);
+                const auto collect = [&](const std::vector<ir::Statement>& sts, const ir::GatherLocals* g) {
+                    const bool has = g && (!g->fields.empty() || !g->stored_fields.empty());
+                    for (std::size_t k = 0; k < sts.size(); ++k) {
+                        ir::Ref v = sts[k].value;
+                        if (has && g->values[k] >= 0) v = g->values[k];
+                        else if (has && g->stored_values[k] >= 0) v = g->stored_values[k];
+                        const auto it = place.find({sts[k].region.kind, sts[k].stratum, sts[k].component});
+                        if (it == place.end()) return false;
+                        ir::Ref& acc = total[it->second];
+                        acc = acc < 0 ? v : p.add(acc, v);
+                    }
+                    return true;
+                };
+                if (!collect(direct.statements, &direct.locals)) return std::nullopt;
+                std::map<int, int> covector; // by temporary: the one that holds its covector
+                const int group = p.new_local_group();
+                const auto cotangent = [&](int u) {
+                    return [&p, c = covector.at(u)](const ir::Statement& t, const ir::Offset& m) {
+                        return p.read(c, t.stratum, t.component, m);
+                    };
+                };
+                for (int u : order) {
+                    std::map<Key, ir::Ref> at;
+                    const auto add = [&](const ir::Statement& t, ir::Ref v) {
+                        ir::Ref& acc = at.try_emplace({t.stratum, t.component}, -1).first->second;
+                        acc = acc < 0 ? v : p.add(acc, v);
+                    };
+                    ir::GatherLocals g;
+                    g.at_point = true;
+                    g.max_expanded = 0;
+                    const auto from_values = ir::adjoint_statements(p, values, u, v, u, false, &g);
+                    for (std::size_t k = 0; k < from_values.size(); ++k)
+                        add(from_values[k], k < g.values.size() && g.values[k] >= 0 ? g.values[k] : from_values[k].value);
+                    out.fields.insert(out.fields.end(), g.fields.begin(), g.fields.end());
+                    out.locals.insert(out.locals.end(), g.locals.begin(), g.locals.end());
+                    if (const auto readers = read_by.find(u); readers != read_by.end())
+                        for (int w : readers->second)
+                            for (const auto& t : ir::adjoint_statements(p, of.at(w), u, u, cotangent(w), w, nullptr))
+                                add(t, t.value);
+                    const SpacePtr space = p.field(u).space;
+                    covector[u] = p.add_temporary(space, "the covector of " + p.field(u).what, group);
+                    out.fields.push_back(covector[u]);
+                    for (const auto& [key, v] : at)
+                        out.locals.push_back(ir::Statement{covector[u], key.first, key.second, ir::Region{}, v});
+                    bool folded = fold;
+                    if (!collect(ir::adjoint_statements(p, of.at(u), xs, b.output(), cotangent(u), u, nullptr, data, &folded),
+                                 nullptr) ||
+                        folded != fold)
+                        return std::nullopt;
+                }
+                out.values = std::move(total);
+                out.stored_values.clear();
+                return out;
+            };
             if (forward_temps) {
                 // The derivative's statements read the node's temporaries: computed by the derivative too.
                 any_locals = true;
@@ -3875,6 +3939,7 @@ private:
                     if (!in_passes) {
                         forward_fields.clear();
                         expand_temporaries = nullptr;
+                        covectors = nullptr;
                         b.set_data_write({});
                         return false;
                     }
@@ -3885,7 +3950,7 @@ private:
         if (transpose_) {
             if (!chained()) {
                 gl = {};
-                gl.max_expanded = too_large;
+                gl.max_expanded = ir::max_expanded_nodes;
                 gl.at_point = keep_partials;
                 in_passes = false;
                 bool folded = false;
@@ -4212,6 +4277,24 @@ private:
                     clamp(gl.locals);
                 }
             }
+            if (covectors && !no_partials)
+                if (std::optional<ir::GatherLocals> c = covectors()) {
+                    c->fields.insert(c->fields.end(), c->stored_fields.begin(), c->stored_fields.end());
+                    c->locals.insert(c->locals.end(), c->stored_locals.begin(), c->stored_locals.end());
+                    c->locals = fix_all(std::move(c->locals));
+                    for (ir::Ref& r : c->values)
+                        if (r >= 0) r = fix(r);
+                    for (const auto& t : fix_all(fb.locals())) {
+                        c->locals.push_back(t);
+                        if (std::find(c->fields.begin(), c->fields.end(), t.field) == c->fields.end())
+                            c->fields.push_back(t.field);
+                    }
+                    clamp(c->locals);
+                    if (4 * ir::size(p, c->locals) < 3 * ir::size(p, gl.locals) && ir::reads_fit(p, c->locals, why)) {
+                        gl = std::move(*c);
+                        in_passes = true;
+                    }
+                }
             // The partials kernel computes each temporary from the inputs alone, unless they are stored in passes.
             const std::set<int> tf(gl.fields.begin(), gl.fields.end());
             for (const auto& t : gl.locals) {

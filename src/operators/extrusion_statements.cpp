@@ -78,18 +78,6 @@ ExtrusionStatements::ExtrusionStatements(const InteriorProduct& ip, std::shared_
     value_ = std::make_shared<const ExtrusionValue>(ip, std::move(kernel), carrier, faces, affine_);
 }
 
-bool ExtrusionStatements::lowers(std::string& why) const
-{
-    const NaryOperator& E = *value_;
-    ir::Program p(E.name(), E.range()->manifold().dimension());
-    std::vector<int> in;
-    for (int s = 0; s < E.num_inputs(); ++s) in.push_back(p.add_form_field(ir::Role::Argument, E.input(s), s, s, ""));
-    ir::NodeBuilder b(p, in, p.add_form_field(ir::Role::Value, E.range(), -1, E.num_inputs(), ""));
-    if (E.lower(b)) return true;
-    why = b.why();
-    return false;
-}
-
 ExtrusionStatements::Map& ExtrusionStatements::map(int out, const std::vector<int>& slots) const
 {
     auto& m = maps_[{out, slots}];
