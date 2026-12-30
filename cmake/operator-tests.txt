@@ -28,4 +28,5 @@ TriskR tests/test_contract.cpp TriskR::create
 TriskW tests/test_contract.cpp TriskW::create
 VelocityGradient tests/test_contract.cpp VelocityGradient::create
 Wedge tests/test_contract.cpp Wedge::create
+WeightedMass tests/test_weighted_mass.cpp WeightedMass::create
 MultiOperator tests/test_composed.cpp check_multi_contract
