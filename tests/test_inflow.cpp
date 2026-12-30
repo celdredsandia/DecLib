@@ -411,7 +411,7 @@ TEST(Inflow, DualHostedOperatorsFollowTheDataOfTheForm)
         for (int k = 0; k <= n; ++k)
             for (const auto& s : {ExtrusionScheme::centered(), ExtrusionScheme::upwind(), ExtrusionScheme::weno(3)}) {
                 const std::string what = std::to_string(n) + "D k=" + std::to_string(k) + " " + s->name();
-                const auto M = test::make_manifold(n, 8, false, dual_for(Orientation::Straight), 1, PETSC_COMM_WORLD, 3);
+                const auto M = test::make_manifold(n, 12, false, dual_for(Orientation::Straight), 1, PETSC_COMM_WORLD, 3);
                 const auto V = M->space(k, Orientation::Straight);
                 const auto XS = vector_space(M, Rep::Flux);
                 Form X = velocity(XS, Constant{}.field(), Rep::Flux, true);
