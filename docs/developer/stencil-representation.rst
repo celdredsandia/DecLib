@@ -1854,11 +1854,15 @@ Adjoints in gather form
    the reads of each: otherwise the partials of a temporary's own reads take
    its covector in at every point, and that gathers the partials of all
    statements around the point again. This is used where it saves another
-   quarter of the operations and the reads fit. The transpose of the
-   Jacobian of WENO5 on blocks between walls, whose sums over the cells
-   along one axis are temporaries that ten faces read, drops from 166,000
-   operations to 32,000 in 2D, and from 94 to 21 ms at a new state on
-   64 x 64 cells. Expanded partials are
+   quarter of the operations, counted away from the walls, and the reads
+   fit. The transpose of the Jacobian of WENO5 on blocks between walls,
+   whose sums over the cells along one axis are temporaries that ten faces
+   read, drops from 94 to 28 ms at a new state on 64 x 64 cells.
+   The coefficients and values of the candidates of a block rule are
+   temporaries at the faces for the same reason: a face then stores its
+   derivatives in those few numbers, not in each sum that they read, up to
+   1,120 per face for the sectors of WENO5 with a limiter and a reference
+   state. Expanded partials are
    counted before they are written out, and beyond 300,000 operations for
    an adjoint through temporaries, four million otherwise,
    they are not: the passes are used where they fit. The same holds for the
