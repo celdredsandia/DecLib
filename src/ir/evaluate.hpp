@@ -33,6 +33,9 @@ stag::detail::Box outside_box(const Field& out);
 // or when a field of its triggers carries natural boundary data (DataWrite).
 bool keeps_data_part(const Field& out, const std::function<const Form*(int)>& form_of);
 
+// Whether an output of exterior values gets them: always, or because a form that they are copied from has some.
+bool keeps_exterior(const Field& out, const std::function<const Form*(int)>& form_of);
+
 // After the outside statements of the step that writes `out` have written
 // the cells outside the domain of y's ghosted local vector: records the
 // data part as its DataWrite says (gather form: as written; faces: ghost

@@ -5038,6 +5038,17 @@ the loop that reads it (buffered), without a form of its own or a second
 kernel. The values inside a Lie derivative composite and the TRiSK PV
 flux's edge values are buffered or inlined the same way.
 
+The transpose of a derivative with a wide stencil (WENO, limited
+reconstructions) first stores the partial derivatives of every face, then sums
+them against the covector. The stored partials do not depend on the covector and
+are kept until the state changes, so further applications at one state, as in a
+Krylov solve or an adjoint sweep, run the sums alone: 0.2 in place of 1.6 ms for
+WENO5-Z between walls on :math:`128^2` cells. What counts as a change is the
+state counter that PETSc keeps for each vector. Code that writes into the
+memory of a vector through a pointer it kept has to raise it
+(``PetscObjectStateIncrease``). ``explain()`` lists what is stored and whether it
+is kept.
+
 ``ComposedOptions::schedule`` (Python: ``schedule=``) overrides the cost
 model for chosen nodes with :cpp:enumerator:`declib::Schedule::Inline`,
 :cpp:enumerator:`declib::Schedule::Materialize` or

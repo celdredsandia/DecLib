@@ -1167,7 +1167,14 @@ cores, so entries running side by side would share them.
    ranks where the velocity samples reach across it), and
    ``Kernels.AdjointsOfUntakenBranchesStayFinite`` the compiled adjoint of the TRiSK PV
    flux with APVM edge values in a walled box, where the branch not taken
-   divides by a zero velocity norm. Interior boxes at walls
+   divides by a zero velocity norm. What a transpose stores
+   (``Kernels.TransposesAtWallsKeepToTheirClass``,
+   ``Kernels.StoredPartialsStayWhileTheStateDoes``,
+   ``Kernels.TransposedSecondDerivativesStoreTheirOwnPartials``): the
+   partials that only exterior values need are not computed without them, a
+   second application at one state starts the gather alone, and after every
+   change of an input (its values, its exterior values, another form in its
+   place) the result is that of an operator built afresh. Interior boxes at walls
    (``Kernels.WallStatementsSplitOffAnInteriorBox``, 2D with walls on both
    axes and 3D with walls on two, WENO5-Z and MC interior products with and
    without exterior values, and d of their fluxes): the values agree with
@@ -2515,5 +2522,6 @@ suites on ``main`` every Sunday in the two ways the usual run does not. Its
 ``cold`` jobs start with an empty kernel cache, so every kernel is generated
 and compiled again, with the library's own ``-O3`` (``parts: 32``). Its ``pernode`` jobs configure with
 ``-DDECLIB_TEST_KERNELS=pernode``: composed operators run node by node, one
-kernel per operator. Both call the ``CI`` workflow and keep their CTest
+kernel per operator (16 parts, as every operator compiles kernels of its
+own). Both call the ``CI`` workflow and keep their CTest
 timings apart; both can be started by hand (``workflow_dispatch``).

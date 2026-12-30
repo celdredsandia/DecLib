@@ -280,7 +280,7 @@ std::vector<int> bottom_up(const std::map<int, std::set<int>>& reads)
 
 } // namespace
 
-std::vector<std::vector<Statement>> stored_passes(const Program& p, const Step& s)
+std::vector<StoredPass> stored_passes(const Program& p, const Step& s)
 {
     const MemberValues defs = local_definitions(s);
     std::map<int, std::size_t> pass;
@@ -293,9 +293,54 @@ std::vector<std::vector<Statement>> stored_passes(const Program& p, const Step& 
         pass[f] = n;
         passes = std::max(passes, n + 1);
     }
-    std::vector<std::vector<Statement>> out(passes);
-    for (const auto& t : s.locals)
-        if (const auto it = pass.find(t.field); it != pass.end()) out[it->second].push_back(t);
+    // The statements that need each temporary, directly or through others (StoredPass::serves).
+    std::map<int, unsigned> serves;
+    const std::function<void(int, unsigned)> need = [&](int f, unsigned what) {
+        if (serves[f] & what) return;
+        serves[f] |= what;
+        for (int g : reads.at(f)) need(g, what);
+    };
+    for (std::size_t k = 0; k < s.statements.size(); ++k) {
+        const Region::Kind kind = s.statements[k].region.kind;
+        const unsigned what = kind == Region::Kind::Owned     ? StoredPass::Owned
+                              : kind == Region::Kind::Outside ? StoredPass::Outside
+                                                              : StoredPass::Exterior;
+        const Ref root =
+            k < s.local_values.size() && s.local_values[k] >= 0 ? s.local_values[k] : s.statements[k].value;
+        for (const auto& [f, refs] : direct_reads(p, root))
+            if (defs.count(f)) need(f, what);
+    }
+    for (const auto& r : s.reductions)
+        for (std::size_t t = 0; t < r.terms.size(); ++t)
+            for (const auto& [f, refs] : direct_reads(p, term_value(s, r, t))) {
+                if (defs.count(f)) need(f, StoredPass::Owned);
+                else if (p.field(f).node <= -2)
+                    throw Error("ir::stored_passes: a reduction of " + s.name + " reads " + p.field(f).name +
+                                ", which the step does not store");
+            }
+    for (auto& kv : serves)
+        if (kv.second & StoredPass::Owned) kv.second = StoredPass::Owned;
+    // Those that depend on the direction (StoredPass::varies), themselves or through others.
+    std::set<int> varies;
+    for (int f : bottom_up(reads)) {
+        bool is = std::any_of(reads.at(f).begin(), reads.at(f).end(), [&](int g) { return varies.count(g) > 0; });
+        for (const auto& kv : defs.at(f)) is = is || direct_reads(p, kv.second).count(s.direction) > 0;
+        if (is) varies.insert(f);
+    }
+    std::vector<StoredPass> out;
+    for (std::size_t n = 0; n < passes; ++n)
+        for (unsigned what = StoredPass::Owned; what < 8; ++what)
+            for (const bool direction : {false, true}) {
+                StoredPass at{{}, what, direction};
+                for (const auto& t : s.locals) {
+                    const auto level = pass.find(t.field);
+                    const auto use = serves.find(t.field);
+                    if (level != pass.end() && level->second == n && use != serves.end() && use->second == what &&
+                        (varies.count(t.field) > 0) == direction)
+                        at.statements.push_back(t);
+                }
+                if (!at.statements.empty()) out.push_back(std::move(at));
+            }
     return out;
 }
 

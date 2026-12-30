@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -485,6 +486,19 @@ void count_launch_left_out() noexcept { ++left_out; }
 
 long rejected_kernels() noexcept { return rejected; }
 
+namespace {
+
+// The form of field f: one of `inputs`, or one the lowerings hold (Program::add_held_form()). Null: neither.
+const Form* form_among(const Program& p, const std::vector<std::pair<int, const Form*>>& inputs, int f)
+{
+    for (const auto& [g, x] : inputs)
+        if (g == f) return x;
+    const Field& fd = p.field(f);
+    return fd.role == Role::Parameter && fd.node == -1 ? fd.form : nullptr;
+}
+
+} // namespace
+
 void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, const Form*>>& inputs,
                              const std::vector<std::pair<int, Form*>>& outs,
                              const std::vector<const Statement*>& statements, Scalar* fill_values,
@@ -560,11 +574,7 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
     // Outputs with a data part: their cells outside the domain are written
     // into the ghosted local vector (an owned-value scatter leaves them).
     // Opened before the global vectors (refreshing the local vector reads them).
-    const auto input_of = [&](int f) -> const Form* {
-        for (const auto& [g, x] : inputs)
-            if (g == f) return x;
-        return nullptr;
-    };
+    const auto input_of = [&](int f) { return form_among(program, inputs, f); };
     std::vector<View> dv(outs.size());
     std::vector<Vec> dvec(outs.size(), nullptr);
     for (std::size_t o = 0; o < outs.size(); ++o) {
@@ -592,11 +602,7 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
         const Field& fd = fields[static_cast<std::size_t>(outs[o].first)];
         out[o].ext = nullptr;
         if (!fd.written_exterior) continue;
-        bool keep = fd.exterior_always;
-        for (int f : fd.exterior_triggers)
-            for (const auto& [g, x] : inputs)
-                if (g == f && x->has_exterior_values()) keep = true;
-        if (!keep) {
+        if (!keeps_exterior(fd, input_of)) {
             outs[o].second->clear_exterior_values();
             continue;
         }
@@ -734,13 +740,104 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
     calls.check(comm);
 }
 
-void CompiledProgram::reduce(int s, const std::vector<std::pair<int, const Form*>>& inputs) const
+CompiledProgram::Reads CompiledProgram::reads_of(const std::vector<Statement>& statements) const
+{
+    Reads r;
+    std::map<int, int> field_of; // the scalars that launch() sets from fields
+    for (const auto& [s, f] : program.exterior_flags()) field_of[s] = f;
+    for (const auto& [k, s] : program.uniforms()) field_of[s] = std::get<0>(k);
+    RefSet seen;
+    std::vector<Ref> next;
+    for (const auto& t : statements) next.push_back(t.value);
+    while (!next.empty()) {
+        const Ref x = next.back();
+        next.pop_back();
+        if (x < 0 || !seen.insert(x)) continue;
+        const Node& n = program.node(x);
+        if (n.op == Op::Read) r.fields.insert(program.accesses()[static_cast<std::size_t>(n.index)].field);
+        if (n.op == Op::Scalar) {
+            if (const auto it = field_of.find(n.index); it != field_of.end()) r.fields.insert(it->second);
+            else r.scalars.insert(n.index);
+        }
+        r.calls = r.calls || n.op == Op::Call;
+        for (Ref c : operands(n)) next.push_back(c);
+    }
+    return r;
+}
+
+CompiledProgram::Revision CompiledProgram::revision(const Reads& reads,
+                                                    const std::vector<std::pair<int, const Form*>>& inputs,
+                                                    const FormOf& value_of) const
+{
+    Revision out{1}; // not empty: values that read nothing (a count of the points) are computed once too
+    const auto add_vec = [&](Vec v) {
+        PetscObjectId id = 0;
+        PetscObjectState state = 0;
+        DECLIB_PETSC(PetscObjectGetId(reinterpret_cast<PetscObject>(v), &id));
+        DECLIB_PETSC(PetscObjectStateGet(reinterpret_cast<PetscObject>(v), &state));
+        out.push_back(static_cast<std::uint64_t>(id));
+        out.push_back(static_cast<std::uint64_t>(state));
+    };
+    const auto add_form = [&](const Form& x) {
+        add_vec(x.global_vec());
+        out.push_back(static_cast<std::uint64_t>(x.state())); // with its boundary data and exterior values
+        out.push_back((x.has_boundary_values() ? 1u : 0u) | (x.has_exterior_values() ? 2u : 0u));
+    };
+    std::set<int> fields, scalars;
+    const std::function<void(const Reads&)> visit = [&](const Reads& r) {
+        scalars.insert(r.scalars.begin(), r.scalars.end());
+        if (r.calls) out.push_back(++launch_with_calls_);
+        for (int f : r.fields) {
+            if (!fields.insert(f).second) continue;
+            const Field& fd = program.field(f);
+            if (fd.role == Role::Coefficient) {
+                add_vec(fd.vec);
+                continue;
+            }
+            const int s = value_of && fd.role == Role::Value && fd.node >= 0
+                              ? step_of_node[static_cast<std::size_t>(fd.node)]
+                              : -1;
+            if (s >= 0 && program.steps()[static_cast<std::size_t>(s)].lowered) {
+                // Computed by an earlier step: what its statements and reductions read.
+                const auto [it, fresh] = step_reads_.try_emplace(s);
+                if (fresh) {
+                    const Step& st = program.steps()[static_cast<std::size_t>(s)];
+                    std::vector<Statement> all = st.statements;
+                    all.insert(all.end(), st.locals.begin(), st.locals.end());
+                    for (const auto& q : st.reductions) all.insert(all.end(), q.terms.begin(), q.terms.end());
+                    it->second = reads_of(all);
+                    for (const auto& q : st.reductions) {
+                        it->second.scalars.erase(q.scalar);
+                        if (q.op == Reduce::Component) it->second.fields.insert(q.field);
+                    }
+                    std::erase_if(it->second.fields, [&](int g) { return program.field(g).node <= -2; });
+                }
+                visit(it->second);
+                continue;
+            }
+            const Form* x = form_among(program, inputs, f);
+            if (!x) {
+                const auto it = stored_.find(f);
+                x = it != stored_.end() ? it->second.get() : value_of && fd.node >= 0 ? value_of(f) : nullptr;
+            }
+            if (x) add_form(*x);
+            else out.push_back(static_cast<std::uint64_t>(f));
+        }
+    };
+    visit(reads);
+    for (int k : scalars) out.push_back(std::bit_cast<std::uint64_t>(static_cast<double>(PetscRealPart(this->scalars[static_cast<std::size_t>(k)]))));
+    return out;
+}
+
+void CompiledProgram::reduce(int s, const std::vector<std::pair<int, const Form*>>& inputs, const FormOf& value_of,
+                             bool stored) const
 {
     const Step& st = program.steps()[static_cast<std::size_t>(s)];
     if (st.reductions.empty()) return;
     const auto& fields = program.fields();
     MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(fields[static_cast<std::size_t>(st.output)].dm));
-    for (std::size_t ri = 0; ri < st.reductions.size(); ++ri) {
+    const std::size_t first = reductions_first(st);
+    for (std::size_t ri = stored ? first : 0; ri < (stored ? st.reductions.size() : first); ++ri) {
         const Reduction& r = st.reductions[ri];
         Scalar v = 0;
         if (static_cast<std::size_t>(s) < same_reduction.size() && same_reduction[static_cast<std::size_t>(s)][ri].first >= 0) {
@@ -761,6 +858,15 @@ void CompiledProgram::reduce(int s, const std::vector<std::pair<int, const Form*
             v = a[r.index];
             DECLIB_PETSC(VecRestoreArrayRead(x->local_vec(), &a));
         } else {
+            auto& [reads, at] = reduced_at_[{s, ri}];
+            if (at.empty()) {
+                std::vector<Statement> values = r.terms;
+                for (std::size_t t = 0; t < values.size(); ++t) values[t].value = term_value(st, r, t);
+                reads = reads_of(values);
+            }
+            Revision now = revision(reads, inputs, value_of);
+            if (now == at) continue; // `scalars` has it
+            at = std::move(now);
             std::vector<const Statement*> terms;
             for (const auto& t : r.terms) terms.push_back(&t);
             if (terms.empty()) {
@@ -811,28 +917,45 @@ void CompiledProgram::share_reductions()
     }
 }
 
-void CompiledProgram::store_temporaries(int s, std::vector<std::pair<int, const Form*>>& inputs) const
+void CompiledProgram::store_temporaries(int s, std::vector<std::pair<int, const Form*>>& inputs,
+                                        const FormOf& value_of) const
 {
     const Step& st = program.steps()[static_cast<std::size_t>(s)];
     if (!st.stored) return;
     const auto& passes = program.passes_of(s);
     const auto& kernels = partials_kernel[static_cast<std::size_t>(s)];
+    // The temporaries that serve only exterior values or outside cells are left out when the output keeps none:
+    // launch() then leaves out the statements that read them.
+    const Field& out = program.field(st.output);
+    const auto input_of = [&](int f) { return form_among(program, inputs, f); };
+    const unsigned kept = StoredPass::Owned |
+                          (out.written_outside && keeps_data_part(out, input_of) ? StoredPass::Outside : 0u) |
+                          (out.written_exterior && keeps_exterior(out, input_of) ? StoredPass::Exterior : 0u);
     for (std::size_t q = 0; q < passes.size(); ++q) {
+        if (!(passes[q].serves & kept)) continue;
         const DeclibStep fn = q < kernels.size() ? kernels[q] : nullptr;
         if (!fn) throw Error("ir::CompiledProgram: no kernel for the values node " + std::to_string(st.node) + " (" +
                              st.name + ") stores first");
         // In the order of the kernel's output slots (emit()).
         std::vector<std::pair<int, Form*>> outs;
         std::vector<const Statement*> sts;
-        for (const auto& t : passes[q]) {
+        for (const auto& t : passes[q].statements) {
             sts.push_back(&t);
             if (std::find_if(outs.begin(), outs.end(), [&](const auto& o) { return o.first == t.field; }) != outs.end())
                 continue;
             auto& form = stored_[t.field];
-            if (!form) form = std::make_unique<Form>(program.field(t.field).space);
+            if (!form) {
+                form = std::make_unique<Form>(program.field(t.field).space);
+                DECLIB_PETSC(VecZeroEntries(form->global_vec())); // the kernels leave out zeros away from walls
+            }
             outs.emplace_back(t.field, form.get());
         }
-        launch(fn, inputs, outs, sts);
+        auto& [reads, at] = stored_at_[{s, q}];
+        if (at.empty()) reads = reads_of(passes[q].statements);
+        if (Revision now = revision(reads, inputs, value_of); now != at) {
+            launch(fn, inputs, outs, sts);
+            at = std::move(now);
+        }
         for (const auto& [f, form] : outs) inputs.emplace_back(f, form);
     }
 }
@@ -847,8 +970,9 @@ bool CompiledProgram::run(int node, const std::vector<const Form*>& x, Form& y) 
     for (std::size_t c = 0; c < st.inputs.size(); ++c) inputs.emplace_back(st.inputs[c], x[c]);
     std::vector<const Statement*> sts;
     for (const auto& t : st.statements) sts.push_back(&t);
-    reduce(s, inputs);
-    store_temporaries(s, inputs);
+    reduce(s, inputs, nullptr, false);
+    store_temporaries(s, inputs, nullptr);
+    reduce(s, inputs, nullptr, true);
     launch(kernel[static_cast<std::size_t>(s)], inputs, {{st.output, &y}}, sts);
     return true;
 }
@@ -857,6 +981,7 @@ void CompiledProgram::run_group(int g, const std::vector<const Form*>& val, cons
 {
     const Group& G = plan.groups[static_cast<std::size_t>(g)];
     const auto& fields = program.fields();
+    const FormOf value_of = [&](int f) { return val[static_cast<std::size_t>(fields[static_cast<std::size_t>(f)].node)]; };
     std::vector<std::pair<int, const Form*>> inputs;
     for (const auto& [f, r] : G.reads) {
         const Field& fd = fields[static_cast<std::size_t>(f)];
@@ -872,16 +997,18 @@ void CompiledProgram::run_group(int g, const std::vector<const Form*>& val, cons
         const Step& st = program.steps()[static_cast<std::size_t>(s)];
         if (std::find(G.writes.begin(), G.writes.end(), st.output) != G.writes.end())
             for (const auto& t : st.statements) sts.push_back(&t);
-        if (!st.reductions.empty()) {
-            // Only the first step of a group computes reductions (plan_groups).
-            std::vector<std::pair<int, const Form*>> rin;
-            // An argument that nothing reads may be null (OwnStatements).
+        std::vector<std::pair<int, const Form*>> rin;
+        // Only the first step of a group computes reductions (plan_groups). An argument that nothing reads may be
+        // null (OwnStatements).
+        if (!st.reductions.empty())
             for (int f : st.inputs)
                 if (const Form* x = val[static_cast<std::size_t>(fields[static_cast<std::size_t>(f)].node)])
                     rin.emplace_back(f, x);
-            reduce(s, rin);
-        }
-        store_temporaries(s, inputs);
+        reduce(s, rin, value_of, false);
+        const auto graph_inputs = static_cast<std::ptrdiff_t>(inputs.size());
+        store_temporaries(s, inputs, value_of);
+        rin.insert(rin.end(), inputs.begin() + graph_inputs, inputs.end());
+        reduce(s, rin, value_of, true);
     }
     launch(group_kernel[static_cast<std::size_t>(g)], inputs, outs, sts);
 }
@@ -891,7 +1018,7 @@ bool CompiledProgram::run_fill(const std::vector<std::pair<int, const Form*>>& i
 {
     if (!fill_kernel) return false;
     // The reductions the entries read (GeneratedJacobian::build()).
-    for (std::size_t s = 0; s < program.steps().size(); ++s) reduce(static_cast<int>(s), inputs);
+    for (std::size_t s = 0; s < program.steps().size(); ++s) reduce(static_cast<int>(s), inputs, nullptr, false);
     launch(fill_kernel, inputs, {}, {}, values, base.data());
     return true;
 }

@@ -2541,16 +2541,25 @@ std::string ComposedOperator::explain() const
             for (int s : G.steps) o << " " << c.program.steps()[static_cast<std::size_t>(s)].node;
             o << "\n    writes" << names(G.writes) << "\n    inlines" << names(G.inlined);
             if (!G.buffered.empty()) o << "\n    buffers" << names(G.buffered);
-            // Temporaries computed into storage by a kernel of their own first (ir::Step::stored).
-            std::vector<int> stored;
+            // Temporaries computed into storage by kernels of their own first (ir::Step::stored).
             for (int s : G.steps) {
-                const auto& st = c.program.steps()[static_cast<std::size_t>(s)];
-                if (!st.stored) continue;
-                for (const auto& t : st.locals)
-                    if (std::find(stored.begin(), stored.end(), t.field) == stored.end()) stored.push_back(t.field);
+                if (!c.program.steps()[static_cast<std::size_t>(s)].stored) continue;
+                const auto& passes = c.program.passes_of(s);
+                for (std::size_t q = 0; q < passes.size(); ++q) {
+                    std::vector<int> stored;
+                    for (const auto& t : passes[q].statements)
+                        if (std::find(stored.begin(), stored.end(), t.field) == stored.end()) stored.push_back(t.field);
+                    const unsigned serves = passes[q].serves;
+                    o << "\n    stores" << names(stored) << " first (kernel declib_partials_" << s;
+                    if (q > 0) o << "_" << q;
+                    o << (passes[q].varies ? "" : ", kept while the state stays the same");
+                    if (serves != ir::StoredPass::Owned)
+                        o << (serves == ir::StoredPass::Exterior  ? ", only for exterior values"
+                              : serves == ir::StoredPass::Outside ? ", only for boundary data"
+                                                                  : ", only for boundary data and exterior values");
+                    o << ")";
+                }
             }
-            if (!stored.empty())
-                o << "\n    stores" << names(stored) << " first (kernel declib_partials_" << G.steps.front() << ")";
             o << "\n    reads";
             for (const auto& [f, r] : G.reads) {
                 o << " " << fields[static_cast<std::size_t>(f)].name;
@@ -3487,6 +3496,7 @@ public:
         for (const auto& r : red) {
             ir::Reduction fr = r;
             fr.terms = fix_all(fr.terms);
+            fr.stored_terms.clear(); // of the temporaries that the node stores itself, which this one does not have
             if (shared && fr.field == xs) fr.field = field_s;
             b.reduce(std::move(fr));
         }
@@ -4086,7 +4096,18 @@ public:
             for (std::size_t k = 0; k < st.size(); ++k)
                 if (k < gl.values.size() && gl.values[k] >= 0) gathered[k].value = gl.values[k];
             if (!gl.fields.empty()) {
-                ir::relay_wide_reads(p, gl.fields, gl.locals, gathered);
+                if (transpose_) {
+                    ir::take_out_cotangent(p, v, gl.locals, gathered);
+                    std::vector<int> more;
+                    for (std::size_t k = 0; k < b.reductions().size(); ++k)
+                        for (std::size_t t = 0; t < b.reductions()[k].terms.size(); ++t)
+                            if (const ir::Ref r = ir::store_reduced_term(p, v, b.reductions()[k].terms[t], more,
+                                                                         gl.fields, gl.locals);
+                                r >= 0)
+                                b.store_term(k, t, r);
+                }
+                ir::relay_wide_reads(p, v, gl.fields, gl.locals, gathered);
+                b.set_direction(v);
                 for (std::size_t k = 0; k < st.size(); ++k)
                     if (k < gl.values.size() && gl.values[k] >= 0) gl.values[k] = gathered[k].value;
             }

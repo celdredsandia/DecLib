@@ -153,6 +153,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/ir/host_calls.cpp
     src/ir/emit.cpp
     src/ir/formulas.cpp
+    src/ir/known.cpp
     src/ir/group.cpp
     src/ir/derivative.cpp
     src/ir/assemble.cpp

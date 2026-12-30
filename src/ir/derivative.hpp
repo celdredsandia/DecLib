@@ -60,9 +60,6 @@ using ShiftMemo = std::map<Offset, RefMemo>;
 // is the value of r at p + o.
 Ref shifted(Program& p, Ref r, const Offset& o, ShiftMemo* memo = nullptr);
 
-// Expression r with its reads of exterior values (Access::exterior) zero.
-Ref without_exterior(Program& p, Ref r, RefMemo* memo = nullptr);
-
 // Expression r with every read of field `from` a read of field `to` (same
 // stratum, component, offset and exterior flag).
 Ref renamed(Program& p, Ref r, int from, int to, RefMemo* memo = nullptr);
@@ -172,11 +169,24 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
                                           int guard_field, GatherLocals* locals, bool outside = false,
                                           bool* folded = nullptr);
 
-// For a step that stores its temporaries (Step::stored): the reads in `gathered` of the temporaries `fields` beyond
-// the ghost layers (one-sided stencils at walls are longer than those of the interior) made of further temporaries,
-// copies of these shifted towards the reader (stored after them, stored_passes()). `locals`: the statements of the
-// temporaries.
-void relay_wide_reads(Program& p, std::vector<int>& fields, std::vector<Statement>& locals,
+// For a step that stores its temporaries (Step::stored): the partials in `locals` without the cotangent `cot` they are
+// multiplied by, which the statements `gathered` multiply them by instead, at the point they read them at. The partials
+// then depend on the state alone, and stay in storage from one application at it to the next. Temporaries that others
+// read, or that read the cotangent beside the point or adjoints of other temporaries, keep it.
+void take_out_cotangent(Program& p, int cot, std::vector<Statement>& locals, std::vector<Statement>& gathered);
+
+// The same for a term of a reduction that is linear in the cotangent (the adjoint of a sum over the grid that the node's
+// values are scaled by): its partial as one more temporary, added to `fields` and `locals`, or on a stratum and
+// component that one of `more`, the temporaries of earlier terms, does not have yet. Returns the term in terms of it, or
+// -1 for a term of another form.
+Ref store_reduced_term(Program& p, int cot, const Statement& term, std::vector<int>& more, std::vector<int>& fields,
+                       std::vector<Statement>& locals);
+
+// For a step that stores its temporaries (Step::stored): the reads in `gathered` of the temporaries `fields` and of the
+// cotangent `cot` beyond the ghost layers (one-sided stencils at walls are longer than those of the interior) made of
+// further temporaries, copies of these shifted towards the reader (stored after them, stored_passes()). `locals`: the
+// statements of the temporaries.
+void relay_wide_reads(Program& p, int cot, std::vector<int>& fields, std::vector<Statement>& locals,
                       std::vector<Statement>& gathered);
 
 // Whether adjoint_statements() can transpose `forward` in `wrt`: every read

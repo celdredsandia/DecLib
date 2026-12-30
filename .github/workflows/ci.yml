@@ -14,7 +14,7 @@ on:
         type: string
         default: compiled
       parts:
-        description: "Number of jobs the CTest entries are split into (4, 16 or 32)"
+        description: "Number of jobs the CTest entries are split into (16 or 32)"
         type: number
         default: 16
       cold:
@@ -53,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(inputs.parts == 32 && '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]' || inputs.parts == 4 && '[1, 2, 3, 4]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]') }}
+        part: ${{ fromJSON(inputs.parts == 32 && '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]') }}
     env:
       OMP_NUM_THREADS: "1"
       OMP_PROC_BIND: "false"

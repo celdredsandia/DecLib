@@ -2315,6 +2315,146 @@ TEST(Kernels, WallStatementsSplitOffAnInteriorBox)
     }
 }
 
+TEST(Kernels, TransposesAtWallsKeepToTheirClass)
+{
+    // The transpose of the WENO5-Z flux in the density between walls, with
+    // ghost layers for the flux alone: its partials are stored first. On
+    // host backends their kernel has a loop for each wall class of the
+    // faces. The partials in the exterior values are stored by a kernel of
+    // their own, which runs only at densities that have such values: the
+    // covector has some there, and none otherwise. Against the
+    // node-by-node adjoint, on 1, 2 and 4 ranks.
+    constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
+    for (int n = 1; n <= 3; ++n) {
+        const PetscInt N = n == 1 ? 24 : n == 2 ? 16 : 10;
+        const std::string what = std::to_string(n) + "D";
+        const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {false, false, n == 3},
+                                               GridMapping::straight_on_primal(), 3);
+        const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(n, Orientation::Twisted);
+        const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::weno(5, WenoWeights::Z));
+        const Expr x = Expr::argument(XS, "X"), h = Expr::argument(V, "h");
+        const auto C = compiled({(*I)(x, h)}, {x, h}, "wall transpose")->adjoint_operator({h}, Linearization::Piecewise);
+        const auto R = per_node({(*I)(x, h)}, {x, h}, "wall transpose")->adjoint_operator({h}, Linearization::Piecewise);
+        const Form X = argument_form(XS, 0.4), hf = positive_form(V), w = test::random_form(I->range());
+        Form Xe = X.copy(), he = hf.copy();
+        (void)test::detail::give_exterior_values(Xe, 0.3);
+        (void)test::detail::give_exterior_values(he, 0.7);
+        ASSERT_NE(C->explain().find("    stores "), std::string::npos) << what << "\n" << C->explain();
+        expect_same(C, R, {&X, &hf, &w}, kernel_count(*C), what);
+        expect_same(C, R, {&Xe, &he, &w}, kernel_count(*C), what + ", exterior values");
+        expect_same(C, R, {&Xe, &hf, &w}, kernel_count(*C), what + ", exterior values of X");
+        expect_same(C, R, {&X, &he, &w}, kernel_count(*C), what + ", exterior values of h");
+        // At new densities, for which nothing is stored yet.
+        std::array<long, 2> launches{};
+        for (const bool exterior : {false, true}) {
+            const Form at = exterior ? he.copy() : hf.copy();
+            Form y = V->zeros();
+            const long before = ir::kernel_launches();
+            C->apply({&X, &at, &w}, {&y});
+            launches[exterior] = ir::kernel_launches() - before;
+            EXPECT_EQ(y.has_exterior_values(), exterior) << what;
+        }
+        EXPECT_LT(launches[0], launches[1]) << what;
+        if (const std::string src = generated_source(*C); host && n > 1 && !src.empty()) {
+            EXPECT_NE(src.find("wall_class == 1"), std::string::npos) << what;
+        }
+    }
+}
+
+TEST(Kernels, StoredPartialsStayWhileTheStateDoes)
+{
+    // The stored partials of a transpose do not depend on the vector it is
+    // applied to, and stay in storage while nothing that they are computed
+    // from changes: nor do the reductions they read (the scale of h in the
+    // weights). An application at the same state starts one kernel, the
+    // gather (and those of the graph's other nodes); the values are those of
+    // an operator that starts afresh after every change of an input: its
+    // values, its exterior values, and its place in the arguments. The state
+    // of a value that the graph itself computes (the density e^h here) is that
+    // of its arguments, though it is computed again.
+    for (int n = 1; n <= 2; ++n)
+        for (const bool periodic : {true, false})
+            for (const bool inner : {false, true}) {
+                const PetscInt N = n == 1 ? 24 : 12;
+                const std::string what = std::to_string(n) + "D, " + (periodic ? "periodic" : "walls") +
+                                         (inner ? ", a density of the graph" : "");
+                const auto M = test::make_box_manifold(n, {N, N, 1}, {1.0, 0.7, 1.0}, {periodic, periodic, true},
+                                                       GridMapping::straight_on_primal(), 3);
+                const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(n, Orientation::Twisted);
+                const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::weno(5, WenoWeights::Z));
+                const Expr x = Expr::argument(XS, "X"), h = Expr::argument(V, "h");
+                const Expr flux = (*I)(x, inner ? pointwise::exp(h) : h);
+                const auto make = [&] {
+                    return compiled({flux}, {x, h}, "kept partials")->adjoint_operator({h}, Linearization::Piecewise);
+                };
+                const auto C = make();
+                ASSERT_NE(C->explain().find("    stores "), std::string::npos) << what << "\n" << C->explain();
+                EXPECT_NE(C->explain().find("kept while the state stays the same"), std::string::npos)
+                    << what << "\n" << C->explain();
+                // The values of a density of the graph have no exterior values.
+                EXPECT_EQ(C->explain().find("only for") != std::string::npos, !periodic && !inner)
+                    << what << "\n" << C->explain();
+                Form X = argument_form(XS, 0.4), hf = positive_form(V), other = positive_form(V);
+                const auto launches_at = [&](const Form& at, const std::string& when) {
+                    const Form w = test::random_form(I->range());
+                    Form got = V->zeros(), ref = V->zeros();
+                    const long before = ir::kernel_launches();
+                    C->apply({&X, &at, &w}, {&got});
+                    const long launches = ir::kernel_launches() - before;
+                    make()->apply({&X, &at, &w}, {&ref});
+                    EXPECT_LE(test::detail::full_norm(test::detail::full_diff(got, ref)),
+                              tol * std::max<Real>(1, test::detail::full_norm(ref)))
+                        << what << ", " << when;
+                    return launches;
+                };
+                const long first = launches_at(hf, "first"), again = launches_at(hf, "again");
+                EXPECT_LT(again, first) << what;
+                EXPECT_LE(again, inner ? 3 : 1) << what << "\n" << C->explain();
+                VecScale(hf.global_vec(), 1.25);
+                EXPECT_EQ(launches_at(hf, "h changed"), first) << what;
+                VecShift(X.global_vec(), 0.5);
+                EXPECT_GT(launches_at(hf, "X changed"), again) << what;
+                EXPECT_EQ(launches_at(hf, "again after X changed"), again) << what;
+                EXPECT_EQ(launches_at(other, "another h"), first) << what;
+                EXPECT_EQ(launches_at(hf, "the first h"), first) << what;
+                if (periodic) continue;
+                (void)test::detail::give_exterior_values(hf, 0.7);
+                EXPECT_GT(launches_at(hf, "with exterior values"), again) << what;
+                (void)launches_at(hf, "again with exterior values");
+                hf.clear_exterior_values();
+                EXPECT_GT(launches_at(hf, "without them"), again) << what;
+            }
+}
+
+TEST(Kernels, TransposedSecondDerivativesStoreTheirOwnPartials)
+{
+    // The transposed second derivative of a WENO flux is the derivative of
+    // its transposed derivative, a node that stores partials itself, some for
+    // the sums over the grid that its weights are scaled by. The step of the
+    // second derivative computes those sums from the arguments, or from
+    // temporaries of its own.
+    for (const bool periodic : {true, false})
+        for (const auto weights : {WenoWeights::JiangShu, WenoWeights::Z}) {
+            const std::string what = std::string(periodic ? "periodic" : "walls") +
+                                     (weights == WenoWeights::Z ? ", Z" : ", Jiang and Shu");
+            const auto M = test::make_box_manifold(2, {12, 12, 1}, {1.0, 0.7, 1.0}, {periodic, periodic, true},
+                                                   GridMapping::straight_on_primal(), 3);
+            const auto XS = M->space(1, Orientation::Twisted), V = M->space(2, Orientation::Twisted);
+            const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::weno(5, weights));
+            const Form X = argument_form(XS, 0.4);
+            const Expr h = Expr::argument(V, "h");
+            const std::vector<Expr> y{(*I)(Expr::parameter(X), h)};
+            const auto C = compiled(y, {h}, "second"), P = per_node(y, {h}, "second");
+            const Form hf = positive_form(V), v = test::random_form(V), w = test::random_form(I->range());
+            Form a = V->zeros(), b = V->zeros();
+            const std::vector<const Form*> at{&hf}, along{&v}, with{&w};
+            C->apply_second_derivative_transpose(at, along, with, std::vector<Form*>{&a}, Linearization::Piecewise);
+            P->apply_second_derivative_transpose(at, along, with, std::vector<Form*>{&b}, Linearization::Piecewise);
+            EXPECT_GT(b.norm_max(), 0) << what;
+            EXPECT_LT(test::diff_max(a, b), 1e-10 * b.norm_max()) << what;
+        }
+}
+
 TEST(Kernels, FormulasThatRepeatAreFound)
 {
     // The search of the emitter on graphs of its own: a polynomial at twelve
