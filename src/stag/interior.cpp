@@ -4607,8 +4607,8 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     // that is shifted by sb along b and leans by lean[a] along the others: the least-squares one with the density of
     // jC matched exactly. That is the unconstrained one u plus phi(C) (v_C - u(C)) / |phi(C)|^2, phi the orthonormal
     // products.
-    auto block_coefs = [&](const IxDir& d, int c, const int* jC, int L, int sb, const int* lean, BlockValues kind,
-                           std::vector<LNum>& coef) {
+    auto fit_block = [&](const IxDir& d, int c, const int* jC, int L, int sb, const int* lean, BlockValues kind,
+                         std::vector<LNum>& coef) {
         const std::vector<int> other = other_axes(d);
         const int w = 2 * L + 1, D = 2 * L;
         const AxisFit& fb = axis_fit(L, sb, averaged_along(d, d.b));
@@ -4699,6 +4699,26 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             coef.push_back(u[at(i, k, g.blk_exp[q][d.b])]);
         }
     };
+    // What the weights and the face values of a face are functions of are temporaries at the face (candidates_of()): the
+    // coefficients of its candidate polynomials, and the values these give for data of their own (the frozen node's).
+    // They are few, so an adjoint stores its derivatives in them and not in every sum that the polynomials read.
+    // `fitted` lists them in the order the face asks for them, `candidates` has the reads that stand for them.
+    std::vector<LNum>* fitted = nullptr;
+    const std::vector<LNum>* candidates = nullptr;
+    std::size_t candidate = 0; // the next one of `candidates`
+    auto of_candidate = [&](const std::function<LNum()>& value) {
+        if (candidates) return (*candidates)[candidate++];
+        const LNum v = value();
+        if (fitted) fitted->push_back(v);
+        return v;
+    };
+    // fit_block(), of the densities of the weights.
+    auto block_coefs = [&](const IxDir& d, int c, const int* jC, int L, int sb, const int* lean,
+                           std::vector<LNum>& coef) {
+        if (!candidates) fit_block(d, c, jC, L, sb, lean, BlockIndicated, coef);
+        else coef.resize(static_cast<std::size_t>(g.blk_ncoef[L]));
+        for (LNum& x : coef) x = of_candidate([&] { return x; });
+    };
     // The mean of the absolute densities of that block: the size of what its face value may cancel.
     auto block_size = [&](const IxDir& d, int c, const int* jC, int L, int sb, const int* lean) {
         const std::vector<int> other = other_axes(d);
@@ -4736,22 +4756,28 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         }
         return s;
     };
-    // block_coefs() of the densities the weights are applied to, where they differ from those of the indicators.
-    auto block_data_coefs = [&](const IxDir& d, int c, const int* jC, int L, int sb, const int* lean,
-                                const std::vector<LNum>& wcoef, std::vector<LNum>& coef) {
-        if (!block_split && cind < 0) {
-            coef = wcoef;
-            return;
+    // block_apply() of the polynomials of the densities the weights are applied to, whose coefficients are `wcoef` where
+    // these are the densities of the indicators.
+    auto block_data_apply = [&](const IxDir& d, int c, const int* jC, int face, int L, int sb, const int* lean,
+                                const std::vector<LNum>& wcoef) -> std::function<LNum(int)> {
+        if (!block_split && cind < 0) return [&, face](int dax) { return block_apply(d, face, dax, wcoef); };
+        std::vector<LNum> coef;
+        if (!candidates) {
+            const Density* keep = block_read;
+            const int id = block_id;
+            if (block_split) {
+                block_read = &data;
+                block_id = 1;
+            }
+            fit_block(d, c, jC, L, sb, lean, BlockPlain, coef);
+            block_read = keep;
+            block_id = id;
         }
-        const Density* keep = block_read;
-        const int id = block_id;
-        if (block_split) {
-            block_read = &data;
-            block_id = 1;
-        }
-        block_coefs(d, c, jC, L, sb, lean, BlockPlain, coef);
-        block_read = keep;
-        block_id = id;
+        // All of them, whether or not the faces of this wall class have a product correction.
+        std::map<int, LNum> values;
+        for (int dax = -1; dax < n; ++dax)
+            if (dax != d.b) values.emplace(dax, of_candidate([&] { return block_apply(d, face, dax, coef); }));
+        return [values = std::move(values)](int dax) { return values.at(dax); };
     };
     auto block_data_value = [&](const IxDir& d, int c, const int* j) {
         return block_density(block_split ? data : *block_read, d, c, j);
@@ -4792,11 +4818,12 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         const int s1 = block_shift(range, d.b, jC[d.b], 1), sb = block_shift(range, d.b, jC[d.b], 2);
         const int central[3] = {0, 0, 0};
         const bool fifth = mode == BlockWeno5;
-        std::vector<LNum> c2, c3, c2d, c3d;
-        block_coefs(d, c, jC, 1, s1, central, BlockIndicated, c2);
-        if (fifth) block_coefs(d, c, jC, 2, sb, central, BlockIndicated, c3);
-        block_data_coefs(d, c, jC, 1, s1, central, c2, c2d);
-        if (fifth) block_data_coefs(d, c, jC, 2, sb, central, c3, c3d);
+        std::vector<LNum> c2, c3;
+        block_coefs(d, c, jC, 1, s1, central, c2);
+        if (fifth) block_coefs(d, c, jC, 2, sb, central, c3);
+        const auto p2 = block_data_apply(d, c, jC, sigma, 1, s1, central, c2);
+        std::function<LNum(int)> p3;
+        if (fifth) p3 = block_data_apply(d, c, jC, sigma, 2, sb, central, c3);
         const LNum vcd = block_data_value(d, c, jC);
         LNum W[3] = {0, 0, 0}, Wd[3] = {0, 0, 0};
         const LNum vc = block_density(*block_read, d, c, jC);
@@ -4840,11 +4867,11 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             mr_block_combination(g, fifth ? 3 : 2, block_beta1(sl, corners, eps), b2, b3, eps, W);
             for (int l = 0; l < 3; ++l) Wd[l] = W[l];
         }
-        F.a0 = W[0] * vcd + W[1] * block_apply(d, sigma, -1, c2d);
-        if (fifth) F.a0 += W[2] * block_apply(d, sigma, -1, c3d);
+        F.a0 = W[0] * vcd + W[1] * p2(-1);
+        if (fifth) F.a0 += W[2] * p3(-1);
         for (int t = 0; t < nax; ++t) {
-            F.at[t] = Wd[1] * block_apply(d, sigma, pax[t], c2d);
-            if (fifth) F.at[t] += Wd[2] * block_apply(d, sigma, pax[t], c3d);
+            F.at[t] = Wd[1] * p2(pax[t]);
+            if (fifth) F.at[t] += Wd[2] * p3(pax[t]);
         }
         if (block_sizes) {
             F.size = ad::abs(W[0] * vc);
@@ -4875,7 +4902,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             // Clamped to the shifts that stay in range.
             const int e = d.b, lo = std::max(-L, range.lo[e] - jC[e] + L), hi = std::min(L, range.hi[e] - jC[e] - L);
             sb[s] = lean[s][e] == 0 ? block_shift(range, e, jC[e], L) : std::min(std::max(lean[s][e] * L, lo), hi);
-            block_coefs(d, c, jC, L, sb[s], lean[s], BlockIndicated, coef[s]);
+            block_coefs(d, c, jC, L, sb[s], lean[s], coef[s]);
             ind[s] = block_quadratic(L, coef[s]);
         }
         dk_block_weights(g, ns, ind, eps, omega);
@@ -4883,10 +4910,9 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         F.size = 0;
         for (int t = 0; t < nax; ++t) F.at[t] = 0;
         for (int s = 0; s < ns; ++s) {
-            std::vector<LNum> cd;
-            block_data_coefs(d, c, jC, L, sb[s], lean[s], coef[s], cd);
-            F.a0 += omega[s] * block_apply(d, sigma, -1, cd);
-            for (int t = 0; t < nax; ++t) F.at[t] += omega[s] * block_apply(d, sigma, pax[t], cd);
+            const auto value = block_data_apply(d, c, jC, sigma, L, sb[s], lean[s], coef[s]);
+            F.a0 += omega[s] * value(-1);
+            for (int t = 0; t < nax; ++t) F.at[t] += omega[s] * value(pax[t]);
             if (block_sizes) F.size += ad::abs(omega[s]) * block_size(d, c, jC, L, sb[s], lean[s]);
         }
     };
@@ -5578,6 +5604,48 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         return V;
     };
 
+    // What of_candidate() gives the faces of direction dd with a nonlinear rule on blocks: reads of temporaries there, in
+    // the order block_flux() asks for them, and the statements of these.
+    std::map<std::pair<int, std::size_t>, int> candidate_fields; // by direction and place in the list
+    auto candidates_of = [&](const IxGroup& gr, int dd, int c) {
+        if (g.kind < ReconWeno3 || g.kind == ReconLimited)
+            return std::make_pair(std::vector<LNum>{}, std::vector<ir::Statement>{});
+        const IxDir& d = gr.dirs[dd];
+        std::vector<LNum> v = at_walls(
+            d, [&](const int* q, std::vector<Real>& f) { block_facts(gr, d, q, f); },
+            [&] {
+                std::vector<LNum> w;
+                fitted = &w;
+                block_flux(gr, d, c);
+                fitted = nullptr;
+                return w;
+            });
+        int group = -1;
+        std::vector<ir::Statement> statements;
+        std::map<ir::Ref, std::size_t> same; // by value: the first place in the list
+        for (std::size_t j = 0; j < v.size(); ++j) {
+            if (v[j].constant()) continue;
+            // (A frozen node asks for the weights' polynomials twice.)
+            const auto [known, added] = same.try_emplace(v[j].r, j);
+            if (!added) {
+                v[j] = v[known->second];
+                continue;
+            }
+            auto at = candidate_fields.find({dd, j});
+            if (at == candidate_fields.end()) {
+                if (group < 0) group = p.new_local_group();
+                at = candidate_fields.emplace(std::make_pair(dd, j),
+                                              p.add_temporary(target_space, "value " + std::to_string(j) +
+                                                                                " of the candidates at the faces of direction " +
+                                                                                std::to_string(dd), group)).first;
+            }
+            statements.push_back(ir::Statement{at->second, gr.dst_axes, c, ir::Region{},
+                                               ir::clamped_at_walls(p, v[j].r, gr.dst_axes)});
+            v[j] = LNum::of(p.read(at->second, gr.dst_axes, c));
+        }
+        return std::make_pair(std::move(v), std::move(statements));
+    };
+
     for (const auto& gr : groups_) {
         for (int a = 0; a < 3; ++a)
             target_count[a] = a < n && !g.periodic[a] && !((gr.dst_axes >> a) & 1u) ? g.N[a] + 1 : (a < n ? g.N[a] : 1);
@@ -5586,13 +5654,25 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             for (int dd = 0; dd < gr.ndir; ++dd) {
                 const IxDir& d = gr.dirs[dd];
                 if (g.block) {
-                    acc += at_walls(
+                    const auto [values, statements] = candidates_of(gr, dd, c);
+                    const std::vector<LNum>& given = values;
+                    const LNum all = at_walls(
                         d, [&](const int* q, std::vector<Real>& f) { block_facts(gr, d, q, f); },
                         [&] {
+                            candidates = given.empty() ? nullptr : &given;
+                            candidate = 0;
                             LNum flux = block_flux(gr, d, c);
+                            candidates = nullptr;
                             if (scaled) flux *= face_at(d, gr, c, prep);
                             return std::vector<LNum>{LNum(d.sign) * LNum::of(p.read(cmt, gr.dst_axes, 0)) * flux};
                         })[0];
+                    acc += all;
+                    // Those it reads: no wall class may have a product correction.
+                    const ir::ReadSets reads(p, all.r, [](const ir::Access&) { return true; });
+                    for (const auto& t : statements)
+                        if (std::any_of(reads.reads().begin(), reads.reads().end(),
+                                        [&](const ir::Access& a) { return a.field == t.field; }))
+                            b.define_local(t);
                     continue;
                 }
                 // The plan of the face prep: its layout and the

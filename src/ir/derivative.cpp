@@ -873,7 +873,7 @@ namespace {
 // tells which points st writes (-1: st's own field).
 std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward, int wrt, int out, bool outside,
                               const std::function<Ref(const Statement&, const Offset&)>& cot, int guard_field,
-                              GatherLocals* locals = nullptr, bool* folded = nullptr)
+                              GatherLocals* locals = nullptr, bool* folded = nullptr, bool sum_exterior = false)
 {
     bool fold = folded && *folded;
     if (folded) *folded = false;
@@ -1105,7 +1105,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
     };
     std::map<std::pair<unsigned, int>, std::vector<int>> extbd_locals; // the terms of sum_extbd in exterior_terms
     for (const auto& [key, terms] : owned_ext) {
-        bool beside = false, stored = true;
+        bool beside = sum_exterior, stored = true;
         for (const auto& t : terms) {
             beside = beside || t.written || t.m != Offset{0, 0, 0} || !pointwise(t.raw);
             stored = stored && t.local >= 0;
@@ -1529,10 +1529,11 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
 
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int out,
                                           const std::function<Ref(const Statement&, const Offset&)>& cot,
-                                          int guard_field, GatherLocals* locals, bool outside, bool* folded)
+                                          int guard_field, GatherLocals* locals, bool outside, bool* folded,
+                                          bool sum_exterior)
 {
     if (locals) *locals = cleared(*locals);
-    return gather(p, forward, wrt, out, outside, cot, guard_field, locals, folded);
+    return gather(p, forward, wrt, out, outside, cot, guard_field, locals, folded, sum_exterior);
 }
 
 std::size_t size(const Program& p, const std::vector<Statement>& statements)

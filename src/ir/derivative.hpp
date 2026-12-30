@@ -172,11 +172,13 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
 // The same with the points p + m checked on the grid of `guard_field`, and
 // the partials times the cotangent as temporaries on its space (GatherLocals):
 // for the statements of a step's temporaries (Step::locals), whose
-// cotangent is the adjoint of the temporary.
+// cotangent is the adjoint of the temporary. With `sum_exterior` what adds to the exterior values goes to
+// Region::Kind::ExteriorBoundary also where every read of them is at the point: it can then be added to other parts of
+// the covector there.
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int out,
                                           const std::function<Ref(const Statement&, const Offset&)>& cot,
                                           int guard_field, GatherLocals* locals, bool outside = false,
-                                          bool* folded = nullptr);
+                                          bool* folded = nullptr, bool sum_exterior = false);
 
 // For a step that stores its temporaries (Step::stored): the partials in `locals` without the cotangent `cot` they are
 // multiplied by, which the statements `gathered` and the other temporaries multiply them by instead, at the point they

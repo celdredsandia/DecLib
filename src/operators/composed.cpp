@@ -3684,6 +3684,15 @@ private:
             for (std::size_t k = order.size(); k-- > 0;)
                 for (const auto& t : of[order[k]])
                     full[{t.field, t.stratum, t.component}] = expanded(t.value);
+            // Those that do not depend on input s (the weights of a frozen reconstruction) have no part in its adjoint.
+            std::set<int> depend;
+            for (std::size_t k = order.size(); k-- > 0;)
+                for (const auto& t : of[order[k]]) {
+                    const ir::ReadSets reads(
+                        p, t.value, [&](const ir::Access& a) { return a.field == xs || depend.count(a.field) > 0; });
+                    if (!reads.reads().empty()) depend.insert(order[k]);
+                }
+            std::erase_if(order, [&](int u) { return !depend.count(u); });
             // Every read of a temporary at another offset is another copy of its value.
             struct Copies {
                 std::map<Key3, std::pair<std::size_t, std::set<std::pair<Key3, ir::Offset>>>> of; // size, reads
@@ -3854,6 +3863,9 @@ private:
                     return true;
                 };
                 if (!collect(direct.statements, &direct.locals)) return std::nullopt;
+                const bool sum_exterior = std::any_of(place.begin(), place.end(), [](const auto& kv) {
+                    return std::get<0>(kv.first) == ir::Region::Kind::ExteriorBoundary;
+                });
                 std::map<int, int> covector; // by temporary: the one that holds its covector
                 const int group = p.new_local_group();
                 const auto cotangent = [&](int u) {
@@ -3885,7 +3897,8 @@ private:
                     for (const auto& [key, v] : at)
                         out.locals.push_back(ir::Statement{covector[u], key.first, key.second, ir::Region{}, v});
                     bool folded = fold;
-                    if (!collect(ir::adjoint_statements(p, of.at(u), xs, b.output(), cotangent(u), u, nullptr, data, &folded),
+                    if (!collect(ir::adjoint_statements(p, of.at(u), xs, b.output(), cotangent(u), u, nullptr, data, &folded,
+                                                        sum_exterior),
                                  nullptr) ||
                         folded != fold)
                         return std::nullopt;
@@ -4298,8 +4311,10 @@ private:
                         if (std::find(c->fields.begin(), c->fields.end(), t.field) == c->fields.end())
                             c->fields.push_back(t.field);
                     }
+                    inline_at_point(p, *c);
                     clamp(c->locals);
-                    // What the statements compute from the partials counts too: with the derivative of a temporary that
+                    // By the operations away from the walls (each wall class has loops of its own). What the statements
+                    // compute from the partials counts too: with the derivative of a temporary that
                     // is not linear (a limited or weighted face value) they take it at every read.
                     const auto from = [&](const ir::GatherLocals& g) {
                         std::vector<ir::Statement> out = st;
@@ -4310,8 +4325,27 @@ private:
                         return out;
                     };
                     const auto theirs = from(*c), ours = from(gl);
-                    if (4 * (ir::size(p, c->locals) + ir::size(p, theirs)) < 3 * (ir::size(p, gl.locals) + ir::size(p, ours)) &&
-                        ir::reads_fit(p, c->locals, why) && ir::reads_fit(p, theirs, why)) {
+                    // Without the reads of temporaries and of the covector, which relay_wide_reads() brings near.
+                    const auto inputs_of = [&](std::vector<ir::Statement> gathered) {
+                        ir::RefMemo memo;
+                        for (auto& t : gathered)
+                            t.value = ir::substituted(
+                                p, t.value,
+                                [&](const ir::Access& a) {
+                                    return a.field == v || ir::is_temporary(p, a.field) ? p.constant(1) : ir::Ref(-1);
+                                },
+                                &memo);
+                        return gathered;
+                    };
+                    const auto cost = [&](const ir::GatherLocals& g, const std::vector<ir::Statement>& gathered) {
+                        std::vector<ir::Ref> roots;
+                        for (const auto* part : {&g.locals, &gathered})
+                            for (const auto& t : *part)
+                                if (t.region.kind == ir::Region::Kind::Owned) roots.push_back(t.value);
+                        return ir::expression_cost(p, roots, {});
+                    };
+                    if (4 * cost(*c, theirs) < 3 * cost(gl, ours) &&
+                        ir::reads_fit(p, c->locals, why) && ir::reads_fit(p, inputs_of(theirs), why)) {
                         gl = std::move(*c);
                         in_passes = true;
                     }
@@ -4379,6 +4413,60 @@ private:
         }
         for (const auto& t : st) b.add(t);
         return true;
+    }
+
+    // Replaces the reads of the temporaries that all statements of `g` read at their own point only by what these hold:
+    // the statements of a pass share it there, while a temporary of a pass of its own takes storage.
+    static void inline_at_point(ir::Program& p, ir::GatherLocals& g)
+    {
+        using Key = std::tuple<int, unsigned, int>;
+        const std::set<int> fields(g.fields.begin(), g.fields.end());
+        for (bool more = true; more;) {
+            std::map<Key, ir::Ref> of;
+            for (const auto& t : g.locals)
+                if (t.region.kind == ir::Region::Kind::Owned) of.emplace(Key{t.field, t.stratum, t.component}, t.value);
+            std::set<int> beside, read;
+            const auto look = [&](ir::Ref r, unsigned stratum) {
+                if (r < 0) return;
+                const ir::ReadSets sets(p, r, [&](const ir::Access& a) { return fields.count(a.field) > 0; });
+                for (const auto& a : sets.reads()) {
+                    read.insert(a.field);
+                    if (a.offset != ir::Offset{0, 0, 0} || a.stratum != stratum || a.exterior ||
+                        !of.count({a.field, a.stratum, a.component}))
+                        beside.insert(a.field);
+                }
+            };
+            for (const auto& t : g.locals) look(t.value, t.stratum);
+            for (ir::Ref r : g.values) {
+                if (r < 0) continue;
+                const ir::ReadSets sets(p, r, [&](const ir::Access& a) { return fields.count(a.field) > 0; });
+                for (const auto& a : sets.reads()) beside.insert(a.field);
+            }
+            std::set<int> gone;
+            for (int f : read)
+                if (!beside.count(f)) gone.insert(f);
+            more = !gone.empty();
+            if (!more) break;
+            // One layer after the other: those that no other one of them reads.
+            std::set<int> inner;
+            for (const auto& t : g.locals) {
+                if (!gone.count(t.field)) continue;
+                const ir::ReadSets sets(p, t.value, [&](const ir::Access& a) { return gone.count(a.field) > 0; });
+                for (const auto& a : sets.reads()) inner.insert(a.field);
+            }
+            for (int f : inner) gone.erase(f);
+            if (gone.empty()) break;
+            std::erase_if(g.locals, [&](const ir::Statement& t) { return gone.count(t.field) > 0; });
+            std::erase_if(g.fields, [&](int f) { return gone.count(f) > 0; });
+            ir::RefMemo memo;
+            for (auto& t : g.locals)
+                t.value = ir::substituted(
+                    p, t.value,
+                    [&](const ir::Access& a) {
+                        return gone.count(a.field) ? of.at({a.field, a.stratum, a.component}) : ir::Ref(-1);
+                    },
+                    &memo);
+        }
     }
 
     const OpPtr& local(const std::vector<const Form*>& x) const
