@@ -1334,6 +1334,66 @@ one exception that holds in interior boxes only: a zero weight gives zero
 also where the value it multiplies is not finite. The host evaluator
 (``src/ir/evaluate.cpp``) does not fold.
 
+A chain of selects that end in the same number (the cases of a wall row,
+one after the other) becomes one select with a joint condition, and a
+branch of at most four additions and products is computed whatever the
+condition, which takes less code and time than a branch around it.
+
+Shared formulas
+^^^^^^^^^^^^^^^
+
+A point next to a wall runs the same reconstruction once for each class of
+the faces around it, each upwind side and each face that reads the point: a
+source holds hundreds of copies of a few formulas, equal up to what they
+read. On host backends the emitter writes such a formula once, as a function
+(``DECLIB_FORMULA``, named ``g0``, ``g1``, ...), and a call for each copy.
+
+The formulas are found in the values of the loop bodies, not in their
+text (``ir::find_formulas()`` in ``src/ir/formulas.cpp``). The source is
+written twice. The first time each body hands its values to ``Formulas`` as a
+graph; then the search merges neighboring values into groups, always the
+pair that occurs most profitably as often as its two halves do, the way
+byte-pair encoding shortens a text, so that all copies of a formula grow
+together until they reach what they do not have in common. The second time
+the bodies write calls for the groups that pay. A group
+
+- is computed in one block, with the whole branches of the selects it holds,
+- never both feeds and needs another value, so that one call can compute it,
+- has at most 48 arguments (the values it reads, and the conditions of its
+  guards) and 800 lines; numbers are part of the formula.
+
+A formula is worth a function when the calls and the function are shorter
+than the copies. A call counts more in a short source than in a long one:
+calls take time (what they pass goes through memory), and only the
+compile of long sources needs them. Calls also keep a loop from
+vectorizing, so interior boxes and the loops of periodic grids keep their
+code inline unless they have more than 4,000 values; the points beside
+the boxes, those outside the domain and the rows of a fill take the calls.
+A call reads its arguments before it runs, also those that only one branch
+of the formula uses: the emitter computes these ahead of the branch and
+clamps their loads to the ghosted box. Programs that call C++ functions
+(``Stencil::call``) share nothing, because their calls run only where the
+value is used.
+
+The search takes about 10 seconds for a million values. A source that will be
+longer than ``-declib_kernels_max_source`` in any case is given up before it:
+an operation adds at least 20 bytes (``Formulas::bytes``), counted once for
+bodies that compute the same.
+
+The kernels of a source of more than 500 kB are divided among up to four
+files of about the same length (``cut_kernels()`` in ``src/ir/emit.cpp``):
+one text, in which ``#if`` keeps in each file the kernels of its number
+``DECLIB_PART``. They are compiled at the same time, as many as the machine
+has cores, and linked into the kernel's library. A kernel that is longer than
+500 kB itself is cut between its statements into kernels that run one
+after the other.
+
+The WENO5-Z interior product in 3D with walls, its derivatives and their
+transposes have a third of the code they had without shared formulas, the
+largest source a quarter (3.3 instead of 14 MB), and take 32 instead of 82
+seconds to compile, at about the same speed (``results-formulas.txt`` in
+``tools/studies/stencil-dsl``).
+
 Vector loops
 ^^^^^^^^^^^^
 
@@ -1363,9 +1423,11 @@ width of the vectors. For the pragma to help:
 A loop body of more than 4,000 values (``ir::longest_optimized``) is
 compiled with less optimization: the time of ``-O3`` grows much faster than
 the code, for no measurable gain in code that is one branch after another.
-Where it is the loop beside an interior box, that loop alone is a function
-at ``-O1`` (``DECLIB_LONG``; GCC only) and the interior box keeps ``-O3``;
-elsewhere the whole source gets ``-O1``.
+Such a loop is a function at ``-O1`` (``DECLIB_LONG``; GCC only), and the
+others of its kernel keep ``-O3`` (``long_loops()``), among them the interior
+box where the long loop is the one beside it. Loops beside an interior box
+that call shared formulas do not vectorize and are functions at ``-O2``
+(``DECLIB_CALLS``).
 
 Kernels with the same code
 ^^^^^^^^^^^^^^^^^^^^^^^^^^

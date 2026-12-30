@@ -35,6 +35,30 @@ Progress (section D):
     keeps `-O3`.
   - Not vectorized: most loops beside interior boxes, whose wall classes are
     read from tables at every point.
+- Step 2, one function per formula
+  (`tools/studies/stencil-dsl/results-formulas.txt`):
+  - The formulas are found by merging neighboring values as long as the pair
+    repeats (byte-pair encoding on the graph of values), over all loops
+    of a source, in place of comparing statements as B.4 planned: that finds
+    parts that no statement names, and needs no wall classes in tables. A
+    formula is called next to walls only; the main loops stay inline.
+  - The WENO5-Z interior product with walls in 3D, its derivatives and
+    transposes: a third of the source, the largest one 3.3 in place of 14 MB, and
+    32 s in place of 82 s for everything the first time.
+  - The largest kernel of the test suite has 17 MB (derivatives with smooth
+    upwind switches in 3D). Long sources, and kernels, are cut into up to four
+    files compiled at the same time: 27 s for that one with `-O3`, 18 s for
+    the next, of 9 MB. The tests compile up to 20 MB now, so all of them.
+  - A kernel with a long loop is no longer compiled at `-O1` as a whole, only
+    that loop is. The transposed derivative with walls in 2D takes 7.8 in
+    place of 10.2 ms.
+  - Otherwise speed is unchanged on periodic grids and in 2D. In 3D with walls,
+    where most points of a small grid call the functions, the value, the
+    derivative in the velocity and its transpose are 6 to 18 % faster and
+    the derivative in the form 3 % slower; its transpose is about 10 %
+    slower, which step 3 rewrites.
+  - Finding the formulas and writing the source twice takes 0.1 to 1.8 s for
+    the sources above 1 MB, also when the kernel is in the cache.
 
 ## A. What was measured
 

@@ -12,6 +12,7 @@ namespace declib::ir {
 struct Emitted {
     bool too_long = false;            // longer than emit() was asked for: no source
     std::string source;               // the translation unit compiled at run time (C entry points <kernel>_entry)
+    int parts = 1;                    // the files source is cut into: with DECLIB_PART = 1, ..., parts, compiled at the same time
     std::string linked_source;        // the translation unit linked into an application ahead of time
     std::string linked_key;           // the name under which linked_source registers its kernels
     std::vector<std::string> kernels; // the kernels' names: declib_step_<step>, declib_group_<group>, declib_reduce_<step>
@@ -26,10 +27,9 @@ struct Emitted {
 // A loop body with more values than this is not worth a full optimization:
 // its time grows much faster than the code and buys nothing measurable in
 // code that is one branch after another (the points next to walls). The
-// emitter puts the loops beside an interior box into a function of their own
-// with less of it, between these two comments, so that the interior box is
-// optimized in full; compile() lowers the level of the whole source for
-// longer loops elsewhere.
+// emitter puts such code into functions with less of it, so that the
+// interior boxes are optimized in full; beside those the functions stand
+// between these two comments.
 inline constexpr int longest_optimized = 4000;
 inline constexpr const char* long_function = " // long loop";
 inline constexpr const char* long_function_end = " // end of the long loop";
