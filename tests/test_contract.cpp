@@ -624,12 +624,28 @@ static void check_block_products(int n, int geom, std::span<const GridMapping> m
             if (flux && lie)
                 for (int k = 0; k <= n; ++k) {
                     const auto V = M->space(k, primal_of(m));
+                    const std::string what = "block " + label(n, m, periodic, "Lie derivative k=" + std::to_string(k));
+                    const auto L = LieDerivative::create(X, V, with_block(Reconstruction::WENO5, 2));
                     // Small steps for the Taylor tests: the block rule's tau has kinks where two of its
                     // indicators cross.
-                    test::check_nonlinear_contract(
-                        *LieDerivative::create(X, V, with_block(Reconstruction::WENO5, 2)), test::random_form(V),
-                        "block " + label(n, m, periodic, "Lie derivative k=" + std::to_string(k)),
-                        {.taylor_step = 1e-4});
+                    const test::ContractOptions small{.taylor_step = 1e-4};
+                    if (periodic || n < 3) {
+                        test::check_nonlinear_contract(*L, test::random_form(V), what, small);
+                        continue;
+                    }
+                    // The epsilon averaged over the domain makes the Jacobian dense: its matrix alone takes a
+                    // hundred applications of the longest kernels for each check. In 3D at walls that one is
+                    // checked by its action, and all else with a fixed epsilon.
+                    test::check_linear_contract(L->jacobian(test::random_form(V)), what + " Jacobian", {.assembled = false});
+                    ExtrusionScheme::Options fixed;
+                    fixed.reconstruction = Reconstruction::WENO;
+                    fixed.recon.order = 5;
+                    fixed.recon.epsilon_scale = EpsilonScale::Fixed;
+                    fixed.recon.fixed_epsilon = 1e-2;
+                    fixed.velocity_order = 2;
+                    fixed.stencil = ExtrusionStencil::Block;
+                    test::check_nonlinear_contract(*LieDerivative::create(X, V, ExtrusionScheme::create(fixed)),
+                                                   test::random_form(V), what + ", fixed epsilon", small);
                 }
         }
     }
