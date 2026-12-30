@@ -1859,6 +1859,11 @@ Adjoints in gather form
    fit. The transpose of the Jacobian of WENO5 on blocks between walls,
    whose sums over the cells along one axis are temporaries that ten faces
    read, drops from 94 to 26 ms at a new state on 64 x 64 cells.
+   Where the covectors written out in the cotangent take more than two
+   million operations, which no kernel holds, only this form is built, and
+   the others only if its reads do not fit: for the exact Jacobian of WENO5
+   on blocks in 3D between walls the generator then goes through 6 million
+   operations instead of 39 million, and takes 1.5 GB instead of 3.7 GB.
    The coefficients and values of the candidates of a block rule are
    temporaries at the faces for the same reason, where a rule is written
    to be transposed (``NodeBuilder::for_adjoint()``): a face then stores its
