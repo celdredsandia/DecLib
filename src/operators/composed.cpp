@@ -3950,8 +3950,8 @@ private:
                     q.locals.max_expanded = expand ? too_large : 0;
                     q.locals.at_point = keep_partials;
                     if (k == 0)
-                        q.statements = ir::adjoint_statements(p, values, xs, b.output(), cot_v, v, &q.locals, data, &q.folded,
-                                                              sum_exterior);
+                        q.statements = ir::adjoint_statements(p, values, xs, b.output(), cot_v, v, &q.locals, data,
+                                                              &q.folded, sum_exterior);
                     else
                         q.statements = ir::adjoint_statements(p, of[order[k - 1]], xs, b.output(), cotangent(order[k - 1]),
                                                               order[k - 1], &q.locals, data, &q.folded, sum_exterior);
