@@ -499,7 +499,8 @@ void SkewLieDerivative::impose_inflow(Form& alpha) const
         throw TypeError(name() + ": form does not match the space " + to_string(space_->type()));
     Form g = space_->zeros();
     inflow_data(alpha, g, false, false);
-    g.axpy(-1, times(inflow_mask_, alpha));
+    // The values become the data exactly: zero, then the data. Adding the difference would round.
+    alpha.axpy(-1, times(inflow_mask_, alpha));
     alpha.axpy(1, g);
 }
 
