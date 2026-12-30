@@ -3562,6 +3562,7 @@ private:
         ir::NodeBuilder fb(p, inputs, transpose_ ? v : b.output());
         fb.set_for_adjoint(transpose_ || b.for_adjoint());
         if (!ir::lower_node(fb, *node_)) return b.refuse(fb.why());
+        if (fb.clamps_at_walls()) b.set_clamps_at_walls();
         // An adjoint too large to write out in terms of its inputs (below) has no derivatives here.
         const auto of_the_node = [&](const ir::Access& a) {
             return ir::is_temporary(p, a.field) && std::find(inputs.begin(), inputs.end(), a.field) == inputs.end();

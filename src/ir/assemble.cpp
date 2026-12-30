@@ -307,6 +307,8 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program
     // derivative as the coefficient.
     std::vector<FillRow> rows;
     std::vector<Statement> coefs;
+    const bool clamps = std::any_of(p.steps().begin(), p.steps().end(), [](const Step& s) { return s.clamps; });
+    std::map<unsigned, RefMemo> clamped; // by the stratum of the row
     for (const auto& [sc, e] : value) {
         FillRow r;
         r.stratum = sc.first;
@@ -315,13 +317,17 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program
         const ReadSets sets(p, e, [&](const Access& a) { return a.field == xf && !a.exterior; });
         for (std::size_t q = 0; q < sets.reads().size(); ++q) {
             const Access& a = sets.reads()[q];
-            const Ref d = sets.partial(p, q);
+            Ref d = sets.partial(p, q);
             if (d < 0 || beyond_walls(p, d, a)) continue;
+            // From the row's point, a stencil of another wall class reaches farther than from the temporaries' points.
+            if (clamps) d = clamped_at_walls(p, d, r.stratum, &clamped[r.stratum]);
             r.terms.push_back(FillTerm{a, d});
             coefs.push_back(Statement{yf, r.stratum, r.component, Region{}, d});
             // The column too: inlined exterior values may read farther than the statements they are read by.
-            if (exterior)
-                coefs.push_back(Statement{yf, r.stratum, r.component, Region{}, p.read(a.field, a.stratum, a.component, a.offset)});
+            if (!exterior) continue;
+            const Ref column = p.read(a.field, a.stratum, a.component, a.offset);
+            coefs.push_back(Statement{yf, r.stratum, r.component, Region{},
+                                      clamps ? clamped_at_walls(p, column, r.stratum, &clamped[r.stratum]) : column});
         }
         rows.push_back(std::move(r));
     }

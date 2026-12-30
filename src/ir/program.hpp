@@ -512,6 +512,9 @@ struct Step {
     // Of a stored derivative: the field of its direction, which changes from one application at a state to the next
     // (-1: none). The temporaries that do not depend on it stay in storage between these (stored_passes()).
     int direction = -1;
+    // The statements read beyond the ghost layers next to walls only (NodeBuilder::set_clamps_at_walls()): what is
+    // derived from their expanded values, a matrix, may clamp its reads as well.
+    bool clamps = false;
 };
 
 // The value that the kernels compute for term t of reduction r of step s (Reduction::stored_terms).
