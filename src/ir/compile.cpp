@@ -1075,6 +1075,8 @@ void CompiledProgram::run_group(int g, const std::vector<const Form*>& val, cons
         rin.insert(rin.end(), inputs.begin() + graph_inputs, inputs.end());
         reduce(s, rin, value_of, true);
     }
+    // Nothing reads the values of a step whose data the steps after it compute themselves (MemberData).
+    if (outs.empty()) return;
     launch(group_kernel[static_cast<std::size_t>(g)], inputs, outs, sts);
 }
 
