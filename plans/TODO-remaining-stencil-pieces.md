@@ -248,18 +248,19 @@ the same statements, faster than before.
 
   | Scheme | Derivative | Transpose, new state | Transpose, again |
   |---|---|---|---|
-  | WENO3 blocks, weights held | 0.38 / 3.6 | 0.74 / 3.8 | 0.12 / 3.8 |
-  | WENO3 blocks, Jacobian | 0.18 / 8.6 | 2.1 / 8.7 | 0.31 / 8.7 |
-  | WENO5 blocks, weights held | 2.6 / 10 | 8.4 / 11 | 1.3 / 11 |
-  | WENO5 blocks, Jacobian | 3.7 / 21 | 28 / 22 | 2.6 / 22 |
+  | WENO3 blocks, weights held | 0.32 / 3.6 | 0.70 / 3.8 | 0.13 / 3.8 |
+  | WENO3 blocks, Jacobian | 0.17 / 8.6 | 2.0 / 8.7 | 0.31 / 8.7 |
+  | WENO5 blocks, weights held | 2.1 / 10 | 8.3 / 11 | 1.3 / 11 |
+  | WENO5 blocks, Jacobian | 3.3 / 21 | 26 / 22 | 2.6 / 22 |
 
   The transposes store the covectors of the sums, and before them the
   derivatives in the coefficients and values of a face's candidates, which are
-  temporaries too. Without the first a new state took 55 and 94 ms for WENO5.
+  temporaries too (in transposes only: evaluations are up to a third shorter
+  and faster without). Without the first a new state took 55 and 94 ms for WENO5.
   Without the second the transpose of the frozen sector WENO5 with a limiter
   and a reference state stored 1,120 numbers per face and wrote 73 MB of
   source; now it writes 8. WENO5 on 3D blocks writes 11 MB for its frozen
-  transpose, sectors in 3D 9 MB for one evaluation.
+  transpose, sectors in 3D 8 MB for one evaluation.
 - The derivatives are those of the statements, so the limits that blocks had at
   walls are gone (the switch, a domain-mean epsilon, exterior values and
   reference states).

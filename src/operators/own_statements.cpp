@@ -239,6 +239,7 @@ bool lower_fixed(const BilinearOperator& B, int s, const Form& fixed, ir::NodeBu
                                             "the fixed argument", false);
     ir::NodeBuilder whole(b.program(), s == 0 ? std::vector<int>{f, b.input(0)} : std::vector<int>{b.input(0), f},
                           b.output());
+    whole.set_for_adjoint(b.for_adjoint());
     if (!B.lower(whole)) return false;
     b.take(whole);
     return true;

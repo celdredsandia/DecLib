@@ -3501,6 +3501,7 @@ public:
         std::vector<int> inputs;
         for (int r = 0; r < b.inputs(); ++r) inputs.push_back(b.input(r));
         ir::NodeBuilder storing(b.program(), inputs, b.output());
+        storing.set_for_adjoint(b.for_adjoint());
         if (!lower_as(storing, true)) return lower_as(b, false);
         b.take(storing);
         return true;
@@ -3559,6 +3560,7 @@ private:
         // The node's statements, written as if into the field of its value
         // (the tangent's output, or the covector, which have its space).
         ir::NodeBuilder fb(p, inputs, transpose_ ? v : b.output());
+        fb.set_for_adjoint(transpose_ || b.for_adjoint());
         if (!ir::lower_node(fb, *node_)) return b.refuse(fb.why());
         // An adjoint too large to write out in terms of its inputs (below) has no derivatives here.
         const auto of_the_node = [&](const ir::Access& a) {

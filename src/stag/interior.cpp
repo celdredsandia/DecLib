@@ -4701,7 +4701,8 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     };
     // What the weights and the face values of a face are functions of are temporaries at the face (candidates_of()): the
     // coefficients of its candidate polynomials, and the values these give for data of their own (the frozen node's).
-    // They are few, so an adjoint stores its derivatives in them and not in every sum that the polynomials read.
+    // They are few, so an adjoint (NodeBuilder::for_adjoint()) stores its derivatives in them and not in every sum that
+    // the polynomials read.
     // `fitted` lists them in the order the face asks for them, `candidates` has the reads that stand for them.
     std::vector<LNum>* fitted = nullptr;
     const std::vector<LNum>* candidates = nullptr;
@@ -5608,7 +5609,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     // the order block_flux() asks for them, and the statements of these.
     std::map<std::pair<int, std::size_t>, int> candidate_fields; // by direction and place in the list
     auto candidates_of = [&](const IxGroup& gr, int dd, int c) {
-        if (g.kind < ReconWeno3 || g.kind == ReconLimited)
+        if (!b.for_adjoint() || g.kind < ReconWeno3 || g.kind == ReconLimited)
             return std::make_pair(std::vector<LNum>{}, std::vector<ir::Statement>{});
         const IxDir& d = gr.dirs[dd];
         std::vector<LNum> v = at_walls(

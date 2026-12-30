@@ -828,6 +828,7 @@ public:
             p.set_exterior(x, ir::Exterior::Data);
         }
         ir::NodeBuilder fb(p, {x}, w);
+        fb.set_for_adjoint(true);
         if (!A_->lower(fb)) return b.refuse(fb.why());
         for (const auto& [i, f] : p.exterior_flags())
             if (f == x) return b.refuse("it depends on whether its argument has exterior values");
