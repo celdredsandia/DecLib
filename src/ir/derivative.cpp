@@ -1555,7 +1555,7 @@ std::size_t size(const Program& p, const std::vector<Statement>& statements)
 
 bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::string& why)
 {
-    // The most cells between a wall and a point whose stencil is picked by its distance to the wall.
+    // The most cells of a stencil that is picked by the distance to a wall, so of a point that has one to the wall.
     constexpr int near_wall = 8;
     // The nodes checked, by the stratum of the statement and the guards around them (walk() below).
     std::map<std::tuple<unsigned, unsigned, Offset, Offset>, RefSet> seen;
@@ -1584,7 +1584,9 @@ bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::
                     else if (!per[ua] && (guarded & guard_clamped)) {
                         const int beside = std::abs(clamped[ua] - (guarded & guard_owned ? owned[ua] : 0));
                         const int cells = wall_cells(fd.dm, ax);
-                        if (beside == 0 || cells >= near_wall + beside) need -= std::min(need, cells - 1);
+                        // A stencil that reaches this far from its point ends at the wall there.
+                        const int far = std::min(near_wall, std::abs(off - clamped[ua]));
+                        if (beside == 0 || cells >= near_wall - far + beside) need -= std::min(need, cells - 1);
                     }
                     else if (!per[ua] && !((guarded >> ax) & 1u) && !(guarded & guard_clamped)) {
                         const int top = (st.stratum >> ax) & 1u ? 1 : 0;
