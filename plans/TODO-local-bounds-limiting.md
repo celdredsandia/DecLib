@@ -14,9 +14,9 @@ current limiters only positivity or global bounds? Section A answers it:
 for a plain density yes, for a density carried by another (a mixing
 ratio) a local bound exists already, in a restricted form.
 
-**Status: decided; steps 1 (pull request #219), 2 (pull request #220), 3
+**Status: finished. Steps 1 (pull request #219), 2 (pull request #220), 3
 (pull request #221), 4 (pull requests #227, #228 and #229), 5 (pull request
-#235), 6 (pull request #238) and 7 (pull request #247) done, step 8 left.** Chris answered the 16 questions
+#235), 6 (pull request #238), 7 (pull request #247) and 8 (pull request #248) are done.** Chris answered the 16 questions
 of section N on 2026-12-23, all as suggested, and gave the go for step 1
 the same day. Steps run one at a time on Chris's go.
 
@@ -861,19 +861,22 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
      `FINDINGS.md` adds the TRiSK operators and all costs from one build;
    - the theory page is `docs/theory/bound-preserving-limiting.md`.
 8. **The gaps the earlier steps left** (Chris, 2026-12-25: "make the gaps
-   part of a separate final step"). Each is a case that throws or
-   falls back today; this file is marked finished and kept when they are closed or
-   moved to `TODO.md` with the reason.
-   - *Open walls on mapped grids.* The limited fluxes of cut cells and the
-     mixing ratios there cover closed walls only.
-   - *Reference states with `FluxLimiter`* and `LimitedFlux`: the
-     deviation is limited, the balanced part passes.
-   - *Inflow data in the bounds of `LimitedFlux`* on whole cells next to walls;
-     cut cells have it since step 5.
-   - *`InteriorProduct` alone with a mixing ratio on cut cells*, which
-     refuses because the wall fluxes are not in its result.
-   - *The outflow trace of a limited 0-form on mapped grids*, closed on
-     rectilinear grids in step 5.
+   part of a separate final step"). Each was a case that threw or
+   fell back. *Done in pull request #248*, all five closed:
+   - *Open walls on mapped grids.* `WallFlux` extrapolates the physical fluxes in the coordinates of the
+     reference grid and measures the inflow data by the volumes outside. The geometric carrier works on cut cells, and
+     limits there use it whether it is set or not. This also corrects step 5: on mapped grids its limited fluxes of cut
+     cells were off by `1 / det J`. The bounds held, but the values were wrong even where no limiter acted;
+   - *Reference states with `LimitedFlux`* (`FluxReference`) and `LieOptions::flux_limiter`: the local bounds are those
+     of the deviation, the flux of the reference passes whole, and at the reference state the limited
+     operator is the unlimited one to round-off. Not on cut cells, where no Lie derivative took a reference then; that
+     case (limits with a reference state in cells that walls cut) was done afterwards, on 2026-12-29;
+   - *Inflow data in the bounds of `LimitedFlux`* and `RatioLimitedFlux` on whole cells next to walls: the exterior
+     value counts where the carrier's flux enters. `LimitedFlux` on forms takes exterior values of the density and its carrier;
+   - *`InteriorProduct` alone with a mixing ratio on cut cells* returns the limited flux through the faces inside, with
+     what passes the walls in its bounds. The vector field has to be a flux;
+   - *The outflow trace of a limited 0-form on mapped grids* is limited along the lines of the reference grid;
+   - the stencil language gained `Stencil::coefficient_exterior()`, the exterior values of a coefficient.
 
 ## N. Decisions
 

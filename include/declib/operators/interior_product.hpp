@@ -16,6 +16,8 @@
 
 namespace declib {
 
+class ComposedOperator;
+
 class NaryOperator;
 /// @brief Shared pointer to an immutable NaryOperator.
 using NaryPtr = std::shared_ptr<const NaryOperator>;
@@ -865,8 +867,8 @@ struct ExtrusionOptions {
      *
      * MixingRatio::volume() takes this path whether it is set or not. Changes nothing on rectilinear geometries or
      * for forms of degree below \f$n\f$ (they keep the reference
-     * path). On forms hosted on the dual complex of a grid with a non-periodic axis (cut cells) it is not
-     * implemented yet (InteriorProduct::create throws TypeError). Supplied face values of an offset reference
+     * path). In a cell that a wall cuts \f$|c|\f$ is the volume inside the domain, and the exterior values
+     * are taken over the volume of the part outside. Supplied face values of an offset reference
      * and limiters with an offset reference on a mapped geometry need it (they are physical face densities).
      */
     bool geometric_carrier = false;
@@ -919,6 +921,16 @@ struct ExtrusionOptions {
  * density nonnegative), and with velocity order 6 the product correction is of
  * fourth order, as with a face bound. Reconstruction::Upwind has no limiter: it
  * keeps the bounds at velocity order 2, without the product correction.
+ *
+ * **Cells cut by walls** (twisted \f$n\f$-forms on the dual complex of a grid with walls). The product is the
+ * extrusion of the scheme without a carrier, with its fluxes clipped by RatioLimitedFlux: the ratio of a cut cell is
+ * its content over the carrier that it holds inside the domain. What passes the walls (WallFlux) counts in the bounds,
+ * but it is no value of the result; \f$d\f$ of the product alone treats the walls as closed. LieDerivative adds it, and the
+ * steps that keep the ratios in their range are those with it. The vector field has to be a flux, and the exterior
+ * values of the form need those of the carrier. In a composed operator the product
+ * is one step where the ghost layers reach its whole stencil (up to 8 in 2D) and otherwise a graph of its own, compiled
+ * like the one around it; InteriorProduct::with_carrier() puts its steps into the graph around it, with any stencil
+ * width that the extrusion takes.
  */
 struct MixingRatio {
     const Form* carrier = nullptr;                               ///< The density \f$\rho\f$, or null (no mixing ratio).
@@ -1004,7 +1016,7 @@ enum class ReferenceFace {
  * minus \f$\sigma_{\mathrm{ref}}\rho\f$ from the exterior values of the three other forms, which must then
  * have them.
  *
- * **Limiters with a reference** (\f$n\f$-forms on pencil and block stencils, without cut cells). The limiters
+ * **Limiters with a reference** (\f$n\f$-forms on pencil and block stencils). The limiters
  * bound the face values of the total, not of the deviation, and their low-order values are balanced:
  *
  * - FaceBound::Positive with an offset reference: the low-order value is the upwind deviation carried to the
@@ -1036,6 +1048,13 @@ enum class ReferenceFace {
  * difference of its face values at the neighbours along each product axis (its centered correction); for a
  * ratio reference the reference's face ratio times the carrier's terms.
  *
+ * In cells cut by walls (twisted scalar \f$n\f$-forms and a flux as the vector field) the same intervals clip the
+ * whole flux of the unlimited product with the reference, as RatioLimitedFlux does without one (see MixingRatio):
+ * between zero and \f$\kappa\f$ times the density that leaves, or in the interval of the ratio, what passes the walls
+ * included. Where FaceBound::Positive reduces a face value of the carrier, the deviation there is blended toward its upwind
+ * value by the same factor, as in the kernel on whole cells. The product is then a graph of statements, with the
+ * derivatives of the active branch in both arguments.
+ *
  * The structure the extrusion keeps for any face values (\f$d L_X = L_X d\f$, conservation of
  * \f$n\f$-forms, \f$L_X f = i_X df\f$) is kept. A reference is useful where a rest state is balanced by
  * its face values; see the user guide (well-balanced reconstruction) for which states need one.
@@ -1050,7 +1069,9 @@ struct ReferenceState {
     const Form* carrier = nullptr;
     /// The face values with ReferenceFace::Supplied: a form in the range space of the interior product
     /// (twisted scalar \f$(n-1)\f$-forms) used as an array, its value on each face being the number \f$r_f\f$
-    /// or \f$\sigma_{\mathrm{ref},f}\f$ itself (not multiplied by the measure of the face). Held by reference.
+    /// or \f$\sigma_{\mathrm{ref},f}\f$ itself (not multiplied by the measure of the face). Cells cut by walls have no
+    /// face in the wall: what leaves there is extrapolated from the fluxes of the faces inside, and what enters is the
+    /// exterior value of ReferenceState::form. Held by reference.
     const Form* face_values = nullptr;
     /// Order of the centered face values with ReferenceFace::Centered: 2, 4 or 6 (see Reconstruction::Centered).
     /// At rest the order does not matter; in motion the reference is carried with these face values, so they
@@ -1237,10 +1258,11 @@ public:
 
     /**
      * @brief Build \f$i_X\f$ with a mixing-ratio reconstruction of the form (see MixingRatio).
-     * @throws TypeError unless @p form_space holds twisted scalar \f$n\f$-forms
-     *         without cut cells, the carrier is in @p form_space (or is the volume
+     * @throws TypeError unless @p form_space holds twisted scalar \f$n\f$-forms,
+     *         the carrier is in @p form_space (or is the volume
      *         form, MixingRatio::volume(); not both), and the scheme is an
-     *         upwind-biased ExtrusionScheme.
+     *         upwind-biased ExtrusionScheme; in cells cut by walls also unless @p vector_space holds fluxes,
+     *         twisted scalar \f$(n-1)\f$-forms.
      */
     [[nodiscard]] static std::shared_ptr<const InteriorProduct>
     create(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
@@ -1255,8 +1277,8 @@ public:
      *
      * @throws TypeError if @p scheme is not an ExtrusionScheme, if it has FaceBound::Monotone or
      *         FaceBound::SmoothExtrema (FaceBound::Positive bounds the total density), if it has a FaceBound on
-     *         forms other than \f$n\f$-forms or on forms with cut cells (limiters with a
-     *         reference, see ReferenceState), if the reference is not in @p form_space or has natural boundary
+     *         forms other than \f$n\f$-forms, or with cut cells other than twisted scalar ones with a flux as the
+     *         vector field (limiters with a reference, see ReferenceState), if the reference is not in @p form_space or has natural boundary
      *         data, or if
      *         ReferenceState::carrier is set (a ratio reference needs the overload with a MixingRatio); and for
      *         the face values as the overload with a MixingRatio. A null ReferenceState::form gives the operator
@@ -1267,7 +1289,7 @@ public:
            ReferenceState reference);
 
     /**
-     * @brief Build $i_X$ with a mixing ratio and a reference state: a ratio reference when
+     * @brief Build \f$i_X\f$ with a mixing ratio and a reference state: a ratio reference when
      *        ReferenceState::carrier is set (see ReferenceState).
      *
      * A null carrier of @p mixing_ratio gives the overload with a reference only, a null ReferenceState::form
@@ -1277,11 +1299,11 @@ public:
      * @throws TypeError as the two overloads, if the carrier of the mixing ratio is the volume form (not
      *         implemented yet with a reference), and if ReferenceState::carrier is set without a mixing ratio or
      *         is not in @p form_space, if a mixing ratio comes with an offset reference, if the bounds of the
-     *         mixing ratio are finite with the centered reconstruction, on block stencils or with cut cells, if
+     *         mixing ratio are finite with the centered reconstruction, if
      *         the scheme has a FaceBound while both bounds are infinite (it bounds the carrier's face values,
      *         which only matters with bounds of the ratio), or for
-     *         ReferenceFace::Supplied on degrees other than $n$, without face values, with face values not
-     *         in range(), or on forms with cut cells; and for face values given with ReferenceFace::Centered.
+     *         ReferenceFace::Supplied on degrees other than \f$n\f$, without face values, or with face values not
+     *         in range(); and for face values given with ReferenceFace::Centered.
      */
     [[nodiscard]] static std::shared_ptr<const InteriorProduct>
     create(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
@@ -1349,7 +1371,8 @@ public:
      * With the volume form as the carrier (MixingRatio::volume()) there is no fifth
      * input.
      *
-     * @throws TypeError with a reference state.
+     * @throws TypeError with a reference state, and with a mixing ratio on
+     *         cells that walls cut.
      */
     [[nodiscard]] NaryPtr frozen_extrusion(FrozenExtrusionPart part = FrozenExtrusionPart::Value) const;
 
@@ -1641,6 +1664,11 @@ private:
     [[nodiscard]] OpPtr fix_right_at(const Form& alpha, const Form* X) const;
     InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
                     MixingRatio mixing_ratio, ReferenceState reference = {});
+    // The flux through the faces inside, limited by the ratio to the carrier (empty: the volume), and limited_ of it.
+    [[nodiscard]] Expr limited_flux(const Expr& X, const Expr& alpha, const Expr& carrier) const;
+    void limit_cut_cells();
+    // The derivative of limited_ in argument s (0: X, 1: alpha).
+    [[nodiscard]] OpPtr limited_jacobian(int s, const Form& X, const Form& alpha, Linearization kind) const;
 
     SpacePtr vector_space_;
     SpacePtr form_space_;
@@ -1650,6 +1678,9 @@ private:
     std::shared_ptr<const detail::InteriorKernel> kernel_;
     MixingRatio mixing_ratio_;
     ReferenceState reference_;
+    // With a mixing ratio on cells that walls cut: (X, alpha) -> limited_flux(), which gives every value and
+    // derivative in the place of kernel_.
+    std::shared_ptr<const ComposedOperator> limited_;
     // With a reference: the centered transport of its face values, and scratch forms for apply().
     std::shared_ptr<const InteriorProduct> reference_product_;
     mutable std::shared_ptr<const detail::ExtrusionStatements> statements_;

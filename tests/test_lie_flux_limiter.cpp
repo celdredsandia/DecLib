@@ -213,6 +213,434 @@ TEST(LieFluxLimiter, InflowEntersWithTheUpwindFlux)
     }
 }
 
+namespace {
+
+// Whole cells between walls, on a box or on the image of a stretched and perturbed one.
+std::shared_ptr<const DiscreteManifold> between_walls(int n, bool mapped)
+{
+    const PetscInt N = n == 1 ? 20 : n == 2 ? 12 : 8;
+    if (!mapped) return test::make_manifold(n, N, false, mappings[1], 1, PETSC_COMM_WORLD, 4);
+    const auto wavy = mp::Perturbed{n, 0.04}.map();
+    return mp::analytic_manifold(n, {false, false, false}, [&]<class O>(O& o) {
+        o.map = [wavy](std::span<const Real> in, std::span<Real> out) {
+            wavy(in, out);
+            for (Real& x : out) x *= 1.7;
+        };
+    }, {N, N, N}, mappings[1], 4);
+}
+
+FormFunction ripple(Real c, Real a)
+{
+    return [c, a](std::span<const Real> x, std::span<Scalar> v) {
+        Real t = 0.4;
+        for (std::size_t b = 0; b < x.size(); ++b) t += Real(5 + 3 * b) * x[b];
+        v[0] = c + a * std::sin(t);
+    };
+}
+
+// Densities between 0.5 and 1.5 inside, and between 1.8 and 2.6 or 0 and 0.4 outside, in a random flow through the walls;
+// a mass between 0.8 and 1.2.
+struct Inflow {
+    Form volume, mass, X, alpha;
+
+    Inflow(const std::shared_ptr<const DiscreteManifold>& M, bool heavy)
+        : volume(M->space(M->dimension(), Orientation::Twisted)->from_function(ripple(1, 0), FieldKind::Components)),
+          mass(valuewise::multiply(shifted(test::random_form(volume.space_ptr()), 1, 0.2), volume)),
+          X(test::random_form(M->space(M->dimension() - 1, Orientation::Twisted))),
+          alpha(valuewise::multiply(shifted(test::random_form(volume.space_ptr()), 1, 0.5), volume))
+    {
+        volume.set_exterior_values(ripple(1, 0), FieldKind::Components);
+        mass.set_exterior_values(ripple(1, 0.2), FieldKind::Components);
+        alpha.set_exterior_values(heavy ? ripple(2.2, 0.4) : ripple(0.2, 0.2), FieldKind::Components);
+    }
+};
+
+// How far after / carrier_after leaves the range of alpha / carrier over each cell, its neighbours, and the cells beyond the
+// walls through which `flux` enters.
+Real leaves_range(const Form& alpha, const Form& carrier, const Form& flux, const Form& after, const Form& carrier_after)
+{
+    const SpacePtr& V = alpha.space_ptr();
+    const int n = V->manifold().dimension();
+    const auto op = StencilOperator::create({V, V, flux.space_ptr(), V, V}, V, [n](Stencil& s) {
+        const unsigned full = (1u << n) - 1u;
+        const StencilValue r = s.read(3, full) / s.read(4, full);
+        StencilValue low = s.read(0, full) / s.read(1, full), high = low;
+        for (int b = 0; b < n; ++b)
+            for (int side : {-1, 1}) {
+                std::array<int, 3> at{0, 0, 0}, face{0, 0, 0};
+                at[static_cast<std::size_t>(b)] = side;
+                face[static_cast<std::size_t>(b)] = side > 0 ? 1 : 0;
+                const StencilValue mu = s.read(1, full, at), out = s.exterior(1, full, at);
+                const StencilValue leaving = Real(side) * stag::boundary_sign(full, b) * s.read(2, full ^ (1u << b), face);
+                const StencilValue own = s.read(0, full) / s.read(1, full);
+                const StencilValue v = stencil_math::select(-mu, stencil_math::select(-out, own, stencil_math::select(leaving, own, s.exterior(0, full, at) / out)),
+                                                            s.read(0, full, at) / mu);
+                low = stencil_math::min(low, v);
+                high = stencil_math::max(high, v);
+            }
+        s.assign(full, stencil_math::max(low - r, r - high));
+    });
+    Form y = V->zeros();
+    op->apply({&alpha, &carrier, &flux, &after, &carrier_after}, y);
+    return maximum(y);
+}
+
+Form after_step(const Form& x, Real dt, const Form& change)
+{
+    Form y = x.copy();
+    y.clear_data();
+    y.axpy(-dt, change);
+    return y;
+}
+
+} // namespace
+
+TEST(LieFluxLimiter, WhatEntersThroughWallsBoundsTheCellsThere)
+{
+    // Densities outside that lie beyond those inside: every value stays in the range of its cell, its neighbours and what
+    // enters, up to the full Courant number, and more enters than the range inside would let in.
+    for (int n : {1, 2, 3})
+        for (bool mapped : {false, true})
+            for (bool heavy : {false, true}) {
+                SCOPED_TRACE(std::to_string(n) + "D" + (mapped ? " mapped" : "") + (heavy ? " heavy" : " light"));
+                const Inflow p(between_walls(n, mapped), heavy);
+                const SpacePtr &V = p.alpha.space_ptr(), &W = p.X.space_ptr();
+                const auto d = ExteriorDerivative::create(W);
+                const auto limiter = LimitedFlux::create(V);
+                Form out = V->zeros();
+                FluxLimiter::create(V)->outflow(p.X, out);
+                const Real dt = 0.95 / maximum(valuewise::divide(out, p.volume));
+                const Form step = limiter->steps()->form(std::vector<Scalar>{dt});
+                LieOptions o;
+                o.flux_limiter = limiter;
+                o.time_step = &step;
+                ExtrusionOptions weno = scheme(Reconstruction::WENO), upwind = scheme(Reconstruction::Upwind);
+                weno.geometric_carrier = upwind.geometric_carrier = mapped;
+                const Form volume_after = after_step(p.volume, dt, (*d)(p.X));
+                const auto L = LieDerivative::create(p.X, V, ExtrusionScheme::create(weno), o);
+                EXPECT_LT(leaves_range(p.alpha, p.volume, p.X, after_step(p.alpha, dt, (*L)(p.alpha)), volume_after), 1e-12);
+                // The same limiter on forms, by the volume and by a mass with exterior values.
+                const auto high = InteriorProduct::create(W, V, ExtrusionScheme::create(weno)),
+                           low = InteriorProduct::create(W, V, ExtrusionScheme::create(upwind));
+                Form F = W->zeros();
+                limiter->apply(p.alpha, (*low)(p.X, p.alpha), (*high)(p.X, p.alpha), dt, p.X, nullptr, F);
+                EXPECT_LT(minus((*d)(F), (*L)(p.alpha)).norm_max(), 1e-11 * (*d)(F).norm_max());
+                const Form G = (*low)(p.X, p.mass);
+                FluxLimiter::create(V)->outflow(G, out);
+                const Real mass_dt = 0.95 / maximum(valuewise::divide(out, p.mass));
+                const Form up = (*low)(p.X, p.alpha); // what the upwind mass flux carries: G times the ratio upwind
+                limiter->apply(p.alpha, up, (*high)(p.X, p.alpha), mass_dt, G, &p.mass, F);
+                EXPECT_LT(leaves_range(p.alpha, p.mass, G, after_step(p.alpha, mass_dt, (*d)(F)), after_step(p.mass, mass_dt, (*d)(G))), 1e-12);
+                Form bare = p.mass.copy();
+                bare.clear_exterior_values();
+                EXPECT_THROW(limiter->apply(p.alpha, up, up, mass_dt, G, &bare, F), TypeError);
+                // The interval limiter at half of that step.
+                const auto clip = RatioLimitedFlux::create(V);
+                const Expr a = Expr::argument(V, "alpha"), x = Expr::argument(W, "X");
+                const auto clipped = ComposedOperator::create((*clip)(a, (*high)(x, a), FluxCarrier{x, {}}), {a, x});
+                clipped->apply({&p.alpha, &p.X}, F);
+                EXPECT_LT(leaves_range(p.alpha, p.volume, p.X, after_step(p.alpha, dt / 2, (*d)(F)),
+                                       after_step(p.volume, dt / 2, (*d)(p.X))), 1e-12);
+            }
+}
+
+TEST(LieFluxLimiter, DataThatContinueThroughAWallAreNotClipped)
+{
+    // A linear density that rises towards the wall it enters through: the cell there takes values above all those inside.
+    // The limiters leave the high-order fluxes alone, with the volume, a mass, and no carrier.
+    for (int n : {1, 2}) {
+        SCOPED_TRACE(n);
+        const auto M = between_walls(n, false);
+        const auto V = M->space(n, Orientation::Twisted), W = M->space(n - 1, Orientation::Twisted);
+        const FormFunction line = [](std::span<const Real> x, std::span<Scalar> v) { v[0] = 1 + x[0]; };
+        const Form X = W->from_function([](std::span<const Real>, std::span<Scalar> v) {
+            for (std::size_t a = 0; a < v.size(); ++a) v[a] = a == 0 ? -1 : 0;
+        }, FieldKind::NMinusOneForm);
+        Form alpha = V->from_function(line, FieldKind::Components), one = V->from_function(ripple(1, 0), FieldKind::Components);
+        alpha.set_exterior_values(line, FieldKind::Components);
+        one.set_exterior_values(ripple(1, 0), FieldKind::Components);
+        const auto high = InteriorProduct::create(W, V, ExtrusionScheme::weno(5)),
+                   low = InteriorProduct::create(W, V, ExtrusionScheme::create(scheme(Reconstruction::Upwind)));
+        const Form H = (*high)(X, alpha), L = (*low)(X, alpha);
+        const Real dt = 0.5 / (n == 1 ? 20 : 12);
+        const auto limiter = LimitedFlux::create(V);
+        Form F = W->zeros();
+        limiter->apply(alpha, L, H, dt, F);
+        EXPECT_LT(minus(F, H).norm_max(), 1e-12 * H.norm_max());
+        limiter->apply(alpha, L, H, dt, X, nullptr, F);
+        EXPECT_LT(minus(F, H).norm_max(), 1e-12 * H.norm_max());
+        limiter->apply(alpha, L, H, dt, X, &one, F);
+        EXPECT_LT(minus(F, H).norm_max(), 1e-12 * H.norm_max());
+        for (RatioNeighbourhood near : {RatioNeighbourhood::Axis, RatioNeighbourhood::Star}) {
+            RatioLimitedFluxOptions r;
+            r.neighbourhood = near;
+            const Expr a = Expr::argument(V, "alpha");
+            const Expr f = (*RatioLimitedFlux::create(V, r))(a, Expr::parameter(H, "F"), FluxCarrier{Expr::parameter(X, "X"), {}});
+            ComposedOperator::create(f, {a})->apply(alpha, F);
+            EXPECT_LT(minus(F, H).norm_max(), 1e-12 * H.norm_max());
+            ExtrusionOptions o = scheme(Reconstruction::WENO);
+            o.ratio_neighbourhood = near;
+            const Form K = (*InteriorProduct::create(W, V, ExtrusionScheme::create(o), MixingRatio::volume()))(X, alpha);
+            EXPECT_LT(minus(K, H).norm_max(), 1e-9 * H.norm_max()) << "the mixing ratio of the extrusion";
+        }
+        // Closed to data, the range is that of the cells inside.
+        Form closed = alpha.copy();
+        closed.clear_exterior_values();
+        limiter->apply(closed, L, H, dt, X, nullptr, F);
+        EXPECT_GT(minus(F, H).norm_max(), 1e-3 * H.norm_max());
+    }
+}
+
+TEST(LieFluxLimiter, InflowWithoutACarrier)
+{
+    // A flow without divergence needs no carrier: the upwind flux tells what enters, zeros too.
+    for (int n : {1, 2})
+        for (Real outside : {0.0, 0.2, 2.5}) {
+            SCOPED_TRACE(std::to_string(n) + "D " + std::to_string(outside));
+            const auto M = between_walls(n, false);
+            const Inflow p(M, true);
+            const SpacePtr &V = p.alpha.space_ptr(), &W = p.X.space_ptr();
+            const Form X = W->from_function([](std::span<const Real>, std::span<Scalar> v) {
+                for (std::size_t a = 0; a < v.size(); ++a) v[a] = a == 0 ? 1 : -0.6;
+            }, FieldKind::NMinusOneForm);
+            Form alpha = p.alpha.copy();
+            alpha.set_exterior_values([outside](std::span<const Real>, std::span<Scalar> v) { v[0] = outside; }, FieldKind::Components);
+            const auto d = ExteriorDerivative::create(W);
+            const auto limiter = LimitedFlux::create(V);
+            const auto high = InteriorProduct::create(W, V, ExtrusionScheme::create(scheme(Reconstruction::WENO))),
+                       low = InteriorProduct::create(W, V, ExtrusionScheme::create(scheme(Reconstruction::Upwind)));
+            Form out = V->zeros(), F = W->zeros();
+            FluxLimiter::create(V)->outflow(X, out);
+            const Real dt = 0.95 / maximum(valuewise::divide(out, p.volume));
+            const Form L = (*low)(X, alpha);
+            limiter->apply(alpha, L, (*high)(X, alpha), dt, F);
+            EXPECT_LT(leaves_range(alpha, p.volume, X, after_step(alpha, dt, (*d)(F)), after_step(p.volume, 0, (*d)(X))), 1e-12);
+            // With the volume that the same flow carries, the same bounds: the outflow walls count for neither.
+            Form G = W->zeros();
+            limiter->apply(alpha, L, (*high)(X, alpha), dt, X, nullptr, G);
+            EXPECT_LT(minus(F, G).norm_max(), 1e-12 * F.norm_max());
+        }
+}
+
+TEST(LieFluxLimiter, DerivativesWithInflow)
+{
+    for (int n : {1, 2})
+        for (bool mapped : {false, true}) {
+            if (n == 2 && mapped) continue; // second derivatives compile for long
+            const Inflow p(between_walls(n, mapped), true);
+            const SpacePtr& V = p.alpha.space_ptr();
+            const auto limiter = LimitedFlux::create(V);
+            Form out = V->zeros();
+            FluxLimiter::create(V)->outflow(p.X, out);
+            const Form step = limiter->steps()->form(std::vector<Scalar>{0.8 / maximum(valuewise::divide(out, p.volume))});
+            LieOptions o;
+            o.flux_limiter = limiter;
+            o.time_step = &step;
+            const auto L = LieDerivative::create(p.X, V, ExtrusionScheme::create(scheme(Reconstruction::WENO)), o);
+            SCOPED_TRACE(std::to_string(n) + "D " + L->name());
+            EXPECT_TRUE(L->has_piecewise_jacobian());
+            EXPECT_TRUE(L->has_data_derivative());
+            test::check_nonlinear_contract(*L, p.alpha, "inflow in the bounds");
+            Form v = test::random_form(V);
+            v.set_exterior_values(ripple(0.3, 0.9), FieldKind::Components);
+            const Form Jv = (*L->piecewise_jacobian(p.alpha))(v), y = (*L)(p.alpha);
+            std::vector<Real> r;
+            Real h = 1e-6;
+            for (int k = 0; k < 4; ++k, h /= 2) {
+                Form a = p.alpha.copy();
+                a.axpy(h, v);
+                a.add_data(h, v);
+                Form e = minus((*L)(a), y);
+                e.axpy(-h, Jv);
+                r.push_back(e.norm2());
+            }
+            test::detail::expect_quadratic(r, 1e-10 * y.norm2(), "Taylor");
+        }
+}
+
+namespace {
+
+// A steep profile along the last axis, with a small random deviation in part of the domain.
+struct Stratified {
+    Form volume, X, ref, alpha;
+
+    explicit Stratified(const std::shared_ptr<const DiscreteManifold>& M, bool data = false)
+        : volume(M->space(M->dimension(), Orientation::Twisted)->from_function(ripple(1, 0), FieldKind::Components)),
+          X(test::random_form(M->space(M->dimension() - 1, Orientation::Twisted))),
+          ref(volume.space_ptr()->from_function(profile(), FieldKind::Components)),
+          alpha(ref.copy())
+    {
+        alpha.axpy(1, valuewise::multiply(shifted(test::random_form(volume.space_ptr()), 0, 0.02), volume));
+        if (!data) return;
+        volume.set_exterior_values(ripple(1, 0), FieldKind::Components);
+        ref.set_exterior_values(profile(), FieldKind::Components);
+        alpha.set_exterior_values([](std::span<const Real> x, std::span<Scalar> v) {
+            profile()(x, v);
+            v[0] += 0.05;
+        }, FieldKind::Components);
+    }
+    static FormFunction profile()
+    {
+        return [](std::span<const Real> x, std::span<Scalar> v) { v[0] = 0.2 + 3 * std::exp(-2 * x[x.size() - 1]); };
+    }
+};
+
+std::shared_ptr<const DiscreteManifold> hill(int n, const GridMapping& m)
+{
+    const mp::Terrain h{n};
+    return mp::polynomial_manifold(n, {true, n == 3, false}, h.map(), [](auto& q) { q.degree = 2; }, {12, 10, 8}, m, 4);
+}
+
+} // namespace
+
+TEST(LieFluxLimiter, AReferenceStateMovesAsWithoutALimiter)
+{
+    // At the reference state the limited transport is the plain one with that reference, to the last digits, for any
+    // reconstruction, on boxes and over a hill: a balance of the scheme survives the limiter.
+    for (int n : {1, 2, 3})
+        for (int grid : {0, 1, 2}) { // periodic, walls, mapped
+            if (grid == 2 && n == 1) continue;
+            const auto M = grid == 0 ? test::make_manifold(n, n == 1 ? 16 : 10, true, mappings[0], 1, PETSC_COMM_WORLD, 4)
+                           : grid == 1 ? between_walls(n, false) : hill(n, mappings[1]);
+            const Stratified p(M);
+            const SpacePtr& V = p.ref.space_ptr();
+            const auto limiter = LimitedFlux::create(V);
+            const Form step = limiter->steps()->form(std::vector<Scalar>{0.01});
+            for (Reconstruction r : {Reconstruction::WENO, Reconstruction::Centered, Reconstruction::Upwind}) {
+                SCOPED_TRACE(std::to_string(n) + "D grid " + std::to_string(grid) + " " + ExtrusionScheme::create(scheme(r))->name());
+                LieOptions o;
+                o.reference = ReferenceState{&p.ref};
+                const Form plain = (*LieDerivative::create(p.X, V, ExtrusionScheme::create(scheme(r)), o))(p.ref);
+                o.flux_limiter = limiter;
+                o.time_step = &step;
+                const Form L = (*LieDerivative::create(p.X, V, ExtrusionScheme::create(scheme(r)), o))(p.ref);
+                EXPECT_LT(minus(L, plain).norm_max(), 1e-13 * plain.norm_max());
+                // Without the reference the limiter clips the profile.
+                o.reference = {};
+                EXPECT_GT(minus((*LieDerivative::create(p.X, V, ExtrusionScheme::create(scheme(r)), o))(p.ref), plain).norm_max(),
+                          1e-4 * plain.norm_max());
+            }
+        }
+}
+
+TEST(LieFluxLimiter, DeviationsFromAReferenceKeepTheirRange)
+{
+    // The deviation after the step, from the reference moved by its own flux, stays in the range of the deviations of the
+    // cell, its neighbours and what enters, up to the full Courant number. Without inflow data nothing passes the walls.
+    for (int n : {1, 2, 3})
+        for (bool mapped : {false, true})
+            for (bool data : {false, true}) {
+                SCOPED_TRACE(std::to_string(n) + "D" + (mapped ? " mapped" : "") + (data ? " inflow" : " closed"));
+                const Stratified p(between_walls(n, mapped), data);
+                const SpacePtr &V = p.ref.space_ptr(), &W = p.X.space_ptr();
+                Form X = p.X.copy();
+                if (!data) {
+                    const auto at_wall = StencilOperator::create({V}, W, [n](Stencil& s) {
+                        const unsigned full = (1u << n) - 1u;
+                        for (int b = 0; b < n; ++b) {
+                            std::array<int, 3> before{0, 0, 0};
+                            before[static_cast<std::size_t>(b)] = -1;
+                            s.assign(full ^ (1u << b), s.read(0, full) * s.read(0, full, before));
+                        }
+                    });
+                    Form ones = V->zeros(), inside = W->zeros();
+                    ones.fill(1);
+                    at_wall->apply({&ones}, inside);
+                    X = valuewise::multiply(X, inside);
+                }
+                const auto d = ExteriorDerivative::create(W);
+                const auto limiter = LimitedFlux::create(V);
+                Form out = V->zeros();
+                FluxLimiter::create(V)->outflow(X, out);
+                const Real dt = 0.95 / maximum(valuewise::divide(out, p.volume));
+                const Form step = limiter->steps()->form(std::vector<Scalar>{dt});
+                LieOptions o;
+                o.reference = ReferenceState{&p.ref};
+                const auto s = ExtrusionScheme::create(scheme(Reconstruction::WENO));
+                const auto plain = LieDerivative::create(X, V, s, o);
+                o.flux_limiter = limiter;
+                o.time_step = &step;
+                const auto L = LieDerivative::create(X, V, s, o);
+                const Form ref_after = after_step(p.ref, dt, (*plain)(p.ref)), volume_after = after_step(p.volume, dt, (*d)(X));
+                Form deviation = p.alpha.copy();
+                deviation.axpy(-1, p.ref);
+                if (data) deviation.add_data(-1, p.ref);
+                const auto worst = [&](const LieDerivative& op) {
+                    return leaves_range(deviation, p.volume, X, minus(after_step(p.alpha, dt, op(p.alpha)), ref_after), volume_after);
+                };
+                EXPECT_LT(worst(*L), 1e-11);
+                EXPECT_GT(worst(*plain), 1e-4);
+            }
+}
+
+TEST(LieFluxLimiter, AUniformReferenceChangesNothing)
+{
+    // The range of the deviation from a uniform density is that of the density, shifted: the same limited flux, with bounds
+    // of the whole density too.
+    for (int n : {1, 2}) {
+        SCOPED_TRACE(n);
+        const Inflow p(between_walls(n, false), true);
+        const SpacePtr& V = p.alpha.space_ptr();
+        for (Real lower : {-std::numeric_limits<Real>::infinity(), 0.7}) {
+            LimitedFluxOptions b;
+            b.lower = lower;
+            b.upper = std::isfinite(lower) ? 2.0 : -lower;
+            const auto limiter = LimitedFlux::create(V, b);
+            Form out = V->zeros();
+            FluxLimiter::create(V)->outflow(p.X, out);
+            const Form step = limiter->steps()->form(std::vector<Scalar>{0.9 / maximum(valuewise::divide(out, p.volume))});
+            LieOptions o;
+            o.flux_limiter = limiter;
+            o.time_step = &step;
+            const auto s = ExtrusionScheme::create(scheme(Reconstruction::WENO));
+            const Form want = (*LieDerivative::create(p.X, V, s, o))(p.alpha);
+            o.reference = ReferenceState{&p.volume};
+            EXPECT_LT(minus((*LieDerivative::create(p.X, V, s, o))(p.alpha), want).norm_max(), 1e-10 * want.norm_max());
+        }
+    }
+}
+
+TEST(LieFluxLimiter, DerivativesWithAReference)
+{
+    for (int n : {1, 2}) {
+        const Stratified p(between_walls(n, false), true);
+        const SpacePtr& V = p.ref.space_ptr();
+        LimitedFluxOptions b;
+        b.lower = 0.1;
+        const auto limiter = LimitedFlux::create(V, b);
+        Form out = V->zeros();
+        FluxLimiter::create(V)->outflow(p.X, out);
+        const Form step = limiter->steps()->form(std::vector<Scalar>{0.8 / maximum(valuewise::divide(out, p.volume))});
+        LieOptions o;
+        o.reference = ReferenceState{&p.ref};
+        o.flux_limiter = limiter;
+        o.time_step = &step;
+        const auto L = LieDerivative::create(p.X, V, ExtrusionScheme::create(scheme(Reconstruction::WENO)), o);
+        SCOPED_TRACE(std::to_string(n) + "D " + L->name());
+        EXPECT_TRUE(L->has_piecewise_jacobian());
+        EXPECT_TRUE(L->has_second_derivative());
+        test::check_nonlinear_contract(*L, p.alpha, "deviation bounds");
+        const OpPtr in_x = L->vector_field_jacobian(p.alpha);
+        test::check_linear_contract(in_x, "vector field Jacobian");
+        // Of degree one in X with the reconstruction held.
+        EXPECT_LT(minus((*in_x)(p.X), (*L)(p.alpha)).norm_max(), 1e-11 * (*L)(p.alpha).norm_max());
+        Form v = test::random_form(V);
+        v.set_exterior_values(ripple(0.3, 0.9), FieldKind::Components);
+        const Form Jv = (*L->piecewise_jacobian(p.alpha))(v), y = (*L)(p.alpha);
+        std::vector<Real> r;
+        Real h = 1e-7;
+        for (int k = 0; k < 4; ++k, h /= 2) {
+            Form a = p.alpha.copy();
+            a.axpy(h, v);
+            a.add_data(h, v);
+            Form e = minus((*L)(a), y);
+            e.axpy(-h, Jv);
+            r.push_back(e.norm2());
+        }
+        test::detail::expect_quadratic(r, 1e-10 * y.norm2(), "Taylor");
+    }
+}
+
 TEST(LieFluxLimiter, SmoothDataKeepTheOrderOfTheScheme)
 {
     // A resolved wave in a flow that varies and compresses, velocity order 6: with the bounds that keep smooth extrema
@@ -377,16 +805,15 @@ TEST(LieFluxLimiter, Refusals)
     o.mixing_ratio = MixingRatio::volume();
     refuse(o, s.V, s.X);
     o = limited(s);
-    o.reference = ReferenceState{&s.alpha};
-    refuse(o, s.V, s.X);
-    // Exterior values where the walls stay closed: cut cells of a mapped grid.
-    const mp::Terrain hill{2};
-    const auto M = mp::polynomial_manifold(2, {true, false, true}, hill.map(), [](auto& q) { q.degree = 2; },
-                                           std::array<PetscInt, 3>{12, 10, 0}, mappings[0], 4);
-    const Problem c = setup(M, 0.5);
-    const auto L = LieDerivative::create(c.X, c.V, e, limited(c));
-    EXPECT_NO_THROW((void)(*L)(c.alpha));
-    Form a = c.alpha.copy();
-    (void)a.exterior_vec_mut();
-    EXPECT_THROW((void)(*L)(a), TypeError);
+    MixingRatio mass;
+    mass.carrier = &s.volume;
+    ReferenceState ratio{&s.alpha};
+    ratio.carrier = &s.volume;
+    o.mixing_ratio = mass;
+    o.reference = ratio;
+    refuse(o, s.V, s.X); // a ratio reference, which needs the mixing ratio
+    // A reference state in a graph needs both of its parts.
+    const Expr a = Expr::argument(s.V, "alpha"), F = Expr::argument(s.W, "F"), dt = Expr::argument(s.limiter->steps(), "dt");
+    EXPECT_THROW((void)(*s.limiter)(a, F, F, component(dt, 0), FluxCarrier{}, FluxReference{a, {}}), TypeError);
+    EXPECT_THROW((void)(*s.limiter)(a, F, F, component(dt, 0), FluxCarrier{}, FluxReference{{}, F}), TypeError);
 }

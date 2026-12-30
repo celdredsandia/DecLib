@@ -285,7 +285,9 @@ cores, so entries running side by side would share them.
    Krylov solves (1D to 3D) and the 1D band factor solves; the solves on
    grids split between ranks against the Kronecker matrix assembled with
    global indices (random banded factors, periodic and bounded, unequal
-   cell counts); whether the solves need messages; and the matrix-free star (``HodgeOptions::matrix_free``) against
+   cell counts); the scaled tensor-product preconditioner of mapped grids and
+   materials against CG with Jacobi, its symmetry, and its iteration counts
+   with and without essential walls (box and annulus); whether the solves need messages; and the matrix-free star (``HodgeOptions::matrix_free``) against
    the assembled one (forward, transpose, ``assemble()`` and the inverse,
    orders 2, 4 and 6, both hosts, every degree, rectilinear boxes, a
    periodic map and the annulus with a material), with its ``TypeError``
@@ -1413,7 +1415,7 @@ cores, so entries running side by side would share them.
    ``FaceValue``, ``NeighbourExtremum`` and ``FluxLimiter`` in 1D-3D on
    periodic and bounded grids with both mappings: constants, the donor cell
    against the outflow of each cell, the signs of the exterior derivative,
-   the orders of WENO3 and WENO5 in both directions, face values next to
+   the orders of WENO3 and WENO5 in both directions, WENO5 on unequal cells, face values next to
    walls that read nothing beyond them, the neighbours each extremum sees;
    a step with a random high-order ratio, nearly empty cells and an outflow
    of 0.9 of the mass stays within local bounds and above zero to round-off
@@ -1454,18 +1456,20 @@ cores, so entries running side by side would share them.
    ``LieOptions::flux_limiter`` in 1D-3D with both mappings: steps at 0.95 of the
    full Courant number of random flows that compress stay in the range for WENO5, a
    centered flux, velocity order 6, block and sector stencils; mapped grids with and without
-   walls; inflow data; smooth data get the operator of the scheme, unlimited; the graph
+   walls; inflow data, whose values count in the bounds of the cells they enter; reference states that move as without
+   a limiter, and deviations from them that keep their range; smooth data get the operator of the scheme, unlimited; the graph
    written out with ``LimitedFlux``; the contract of the Jacobians, a Taylor test, the
    derivative in the vector field and its pairing adjoint, all inputs of the graph; refusals.
 ``test_wall_flux.cpp``
-   Densities on dual cells cut by walls, in 1D-3D, uniform and irregular layouts, open and
+   Densities on dual cells cut by walls, in 1D-3D, uniform and irregular layouts, mapped grids, open and
    closed walls: ``WallFlux`` closes the cells as the unlimited ``LieDerivative`` does;
    ``RatioLimitedFlux`` without walls against the extrusion with a ``MixingRatio``, for every
    rule of bounds and every neighbourhood; Euler steps with random fluxes that leave and enter keep the
    ratios to a mass and to the moving volume in the range of the cell, its neighbours and the
    exterior values, with the interval limiter and with the time step, as graphs and through
    ``LieDerivative``; densities that jump, entering and leaving through walls in runs of SSP Runge-Kutta
-   steps; uniform ratios stay uniform; the contract of the Jacobians and Taylor tests
+   steps; uniform ratios stay uniform; a stretched map against the stretched grid, and wide bounds that change nothing;
+   interior products with a mixing ratio against the fluxes inside of the Lie derivative; the contract of the Jacobians and Taylor tests
    in the density with its exterior values, the vector field, the carrier and the time step; the
    derivatives of the 0-forms whose traces on outflow walls are limited.
 ``test_graph_derivatives.cpp``
@@ -1959,7 +1963,9 @@ cores, so entries running side by side would share them.
    not under the plain coefficients; centred and APVM edge values are exact
    for linear data and a uniform flow, centred ones of order 4 and 6 have
    these rates on a periodic grid, stay linear and antisymmetric with walls,
-   WENO3 / WENO5 edge values converge at order 2 / 5 (max norm) with either upwinding, the smooth upwinding has
+   WENO3 / WENO5 edge values converge at order 2 / 5 (max norm) with either upwinding, and on cells whose widths
+   vary by a factor of 2.2, as do the centered ones of order 4 and 6; the line formula reproduces polynomials on
+   random widths and a point value at its end; the smooth upwinding has
    its weights (cosine of the flow direction, whatever the scale of the
    velocity) and does not react to round-off across the flow, fix_left, fix_right and linearization agree
    with the action (also after the fixed form changes), the velocity
@@ -2481,7 +2487,7 @@ The test suites run with compiled evaluation, the library's default
 through the generated kernels and is checked against the tests' references.
 32 jobs share them, each on its own runner: each builds DecLib++ and runs
 the 1-, 2- and 4-rank entries of the same suites (``tools/ctest-part.py``,
-``ctest -j 4``; the runners have four cores), and the 2- and 4-rank entries
+``ctest -j 4``; the runners GitHub gives private repositories have two cores), and the 2- and 4-rank entries
 of a suite wait for its 1-rank entry (``DEPENDS``) and find the kernels it
 compiled in the build's kernel cache. The tests compile kernels with ``-O0``
 (``DECLIB_TEST_KERNEL_OPTIMIZATION``): their grids are small, and it takes a
@@ -2490,10 +2496,10 @@ longest sources, derivatives of 3D reconstructions with smooth switches, have
 17 MB. The tests would run what has more than 20 MB
 (``DECLIB_TEST_KERNEL_SOURCE``, the PETSc option
 ``-declib_kernels_max_source``) with the host evaluator, which reads the same
-statements. With the kernels of the last run
-restored the tests take about 100 minutes in all; with none, tens of hours. That
-happens in the first run after a change to what every kernel contains
-(``src/ir/emit.cpp``, the compiler). A run on ``main`` finishes also when
+statements. The full sweeps with no kernels restored take about 40
+runner-hours, two thirds of it in the ``Contract`` suite; that happens in the
+first run after a change to what every kernel contains (``src/ir/emit.cpp``,
+the compiler). Restored kernels cut a job to about 40 % of that. A run on ``main`` finishes also when
 ``main`` moves on meanwhile, so that the branches find its kernels.
 A test whose fixture another test requires also runs in that
 test's job. Each job caches its
@@ -2506,7 +2512,7 @@ way): it restores the last run's (its branch's, else ``main``'s), marks them
 unused (``tools/prune-kernel-cache.sh mark``), and after the tests, also after
 a failure or a timeout, drops the ones no test loaded (``prune``: loading a
 kernel moves its access time), strips the new ones, and saves them when the
-run compiled any. The index of the cache, which finds the kernels of a program without
+run compiled any and ran the reduced sweeps (below). The index of the cache, which finds the kernels of a program without
 writing their source, is kept the same way (:doc:`stencil-representation`): with the
 kernels of the last run most of the time went to those sources. The cache key holds the
 kernel mode, the part, and a digest of the compiler version, and a kernel's file name hashes its source with the
@@ -2524,6 +2530,35 @@ pytest suite). After CTest, the ``Test summaries`` step runs
 ``build/Testing/Temporary/LastTest.log`` how many tests each entry ran,
 passed, skipped or failed, with the names of skipped tests and pytest's skip
 reasons (``-rs``). Run it locally after ``ctest`` the same way.
+
+Reduced sweeps: the contract checks (``check_linear_contract()`` and the other checkers
+of ``operator_contract.hpp``) and the loops of the longest sweeps in
+``test_frozen_extrusion.cpp`` and ``test_reference_jacobians.cpp``
+(``DECLIB_SWEEP_COMBINATION()``) ask ``test::sweep_sample()``
+(``tests/sweep.hpp``) whether the next combination runs. With
+``DECLIB_TEST_SWEEP=reduced`` (CMake ``-DDECLIB_TEST_SWEEP=reduced``,
+default ``full``) every 7th combination of each test runs, counted from
+its first, which always runs; a whole number ``m`` runs every ``m``-th.
+The count restarts at every test (``tests/main.cpp``) and is the same on
+every rank, and a check called by another check runs whenever its caller
+does. 7 shares no factor with the lengths of the nested loops (2 to 6), so
+every value of every loop variable still comes up, though not every
+combination. A new sweep with a loop of 7 or 14 values should pick another
+stride. Put ``DECLIB_SWEEP_COMBINATION()`` after the ``continue``\ s that
+filter a loop, so that it samples only combinations that run.
+
+The CI runs pushes to a pull request and to ``main`` with the reduced
+sweeps, and the full sweeps every night on ``main``, in the weekly runs,
+when a pull request is marked ready for review, on every run of a pull
+request labelled ``full-tests`` (add the label before merging a change
+that a reduced run may not cover), and when started by hand. Only reduced
+runs save their kernels: a part's kernels then take about a seventh of the
+space of a full run's, so ``main``'s and those of a few pull requests fit
+in the 10 GB that all the caches of a repository share, where one full set
+(about 12 GB) does not; a full run starts with the reduced run's kernels.
+Draft pull requests, and pull requests that change only ``docs/``,
+``plans/`` or Markdown files, run no tests (the ``Docs`` workflow still
+builds the docs).
 
 The ``CI (weekly)`` workflow (``.github/workflows/weekly.yml``) runs the
 suites on ``main`` every Sunday in the two ways the usual run does not. Its

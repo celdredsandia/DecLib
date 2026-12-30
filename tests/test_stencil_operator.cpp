@@ -882,6 +882,47 @@ TEST(StencilOperator, ReadsExteriorValues)
         }
 }
 
+TEST(StencilOperator, ReadsExteriorValuesOfCoefficients)
+{
+    // x times the neighbours of a coefficient, beyond the walls too: the same numbers as with the coefficient as an input,
+    // also when it is uniform inside and only its values outside vary.
+    for (int n = 1; n <= 3; ++n) {
+        const auto M = test::make_manifold(n, 4, false);
+        const auto V = M->space(0, Orientation::Twisted);
+        const auto def = [](bool stored) {
+            return [stored](Stencil& s) {
+                const unsigned cell = (1u << s.dimension()) - 1;
+                auto y = s.constant(0);
+                for (int a = 0; a < s.dimension(); ++a)
+                    for (int side : {-1, 1}) {
+                        auto at = unit(a);
+                        at[static_cast<std::size_t>(a)] *= side;
+                        y += stored ? s.coefficient(0, cell, at) + s.coefficient_exterior(0, cell, at)
+                                    : s.read(1, cell, at) + s.exterior(1, cell, at);
+                    }
+                s.assign(cell, y * s.read(0, cell));
+            };
+        };
+        const Form x = test::random_form(V);
+        for (bool uniform : {false, true}) {
+            SCOPED_TRACE(std::to_string(n) + (uniform ? "D uniform inside" : "D"));
+            const auto c = std::make_shared<Form>(test::random_form(V));
+            if (uniform) c->fill(2);
+            test::detail::give_exterior_values(*c, 0.4);
+            for (Evaluation e : {Evaluation::PerNode, Evaluation::Compiled}) {
+                const auto K = StencilOperator::create({V}, V, def(true), "stored", {c}, with(e));
+                const auto L = StencilOperator::create({V, V}, V, def(false), "read", {}, with(e));
+                Form y = V->zeros(), z = V->zeros();
+                K->apply({&x}, y);
+                L->apply({&x, c.get()}, z);
+                EXPECT_GT(z.norm_max(), 1e-2);
+                y.axpy(-1, z);
+                EXPECT_LT(y.norm_max(), 1e-13 * z.norm_max());
+            }
+        }
+    }
+}
+
 TEST(StencilOperator, TablesAndCombinations)
 {
     // Coefficients along an axis and a matrix of combinations against the same values written out by hand.
