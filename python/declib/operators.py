@@ -2372,8 +2372,7 @@ class InteriorProduct(BilinearOperator):
         \\alpha_{\\mathrm{ref}}`. Every :math:`\\alpha_{\\mathrm{ref}} + c\\mu` (:math:`\\mu` of constant
         density) then gets the centered face values from either upwind side. The map is affine in
         :math:`\\alpha`: ``fix_left`` raises, :meth:`linearization` is its linear part and
-        :meth:`linearization_lift` the rest. Extrusion schemes; with a face bound (:math:`n`-forms
-        without cut cells) the limiter bounds the total face value and blends toward the balanced
+        :meth:`linearization_lift` the rest. Extrusion schemes; with a face bound (:math:`n`-forms) the limiter bounds the total face value and blends toward the balanced
         low-order value :math:`r_f + w_u`, clamped into :math:`[0, \\kappa a_u]` (the hydrostatic
         reconstruction with :math:`\\alpha_{\\mathrm{ref}} = -b`), see
         :cpp:struct:`declib::ReferenceState`. With a ``carrier`` it must be a ratio reference
@@ -4105,10 +4104,11 @@ class LieDerivative(NonlinearOperator):
         (:cpp:member:`declib::LieOptions::reference`): both interior products reconstruct the
         deviation and add the reference's centered face values (the second one with
         :math:`d\\alpha_{\\mathrm{ref}}`), so :math:`L_X \\alpha_{\\mathrm{ref}}` is the centered Lie
-        derivative of the reference for every scheme. Not with ``fiber="adjoint"`` or forms with cut
-        cells (not implemented yet); a face bound on :math:`n`-forms only; with a ``carrier`` only as a
-        ratio reference (finite ``lower`` or ``upper`` limit the ratio). A limiter that reads the
-        reference makes the Jacobian approximate, the upwind scheme's too. Held by reference.
+        derivative of the reference for every scheme. Not with ``fiber="adjoint"``; a face bound on
+        :math:`n`-forms only; with a ``carrier`` only as a ratio reference (finite ``lower`` or ``upper``
+        limit the ratio). A limiter that reads the reference makes the Jacobian approximate, the upwind
+        scheme's too. In cells cut by walls the reference needs exterior values where the form has them, and the
+        limits are those of :class:`InteriorProduct`, with the derivatives of their active branch. Held by reference.
     reference_carrier : Form, optional
         :math:`\\rho_{\\mathrm{ref}}` of a ratio reference (needs ``carrier``), as for
         :class:`InteriorProduct`. Held by reference.

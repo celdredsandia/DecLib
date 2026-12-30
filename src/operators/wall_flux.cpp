@@ -277,11 +277,16 @@ std::shared_ptr<const WallFlux> WallFlux::create(const SpacePtr& density, int ou
     return std::shared_ptr<const WallFlux>(new WallFlux(density, outflow_points));
 }
 
-std::vector<Expr> WallFlux::operator()(const Expr& X, const Expr& alpha, const Expr& t) const
+std::vector<Expr> WallFlux::through(const Expr& X, const Expr& alpha, const Expr& t, const Expr& open) const
 {
     std::vector<Expr> W;
-    for (std::size_t k = 0; k < axes_.size(); ++k) W.push_back((*flux_[k])({X, (*outside_[k])({alpha}), t, alpha}));
+    for (std::size_t k = 0; k < axes_.size(); ++k) W.push_back((*flux_[k])({X, (*outside_[k])({alpha}), t, open}));
     return W;
+}
+
+std::vector<Expr> WallFlux::operator()(const Expr& X, const Expr& alpha, const Expr& t) const
+{
+    return through(X, alpha, t, alpha);
 }
 
 std::vector<Expr> WallFlux::volume(const Expr& X, const Expr& alpha) const
@@ -323,6 +328,20 @@ WallFluxes WallFlux::fluxes(const Expr& X, const Expr& alpha, const Expr& t, con
     for (const Expr& across : w.carrier) enter({across});
     if (axes_.size() > 1) enter(w.carrier);
     return w;
+}
+
+FluxReference WallFlux::reference(const Expr& X, const Expr& alpha, FluxReference reference, const WallFluxes& walls) const
+{
+    if (!reference.density || !reference.flux) throw TypeError("WallFlux: a reference state needs its density and its flux");
+    if (walls.axes != axes_ || walls.carrier.size() != axes_.size())
+        throw TypeError("WallFlux: the fluxes through the walls are not those of this operator");
+    WallFluxes w = walls;
+    w.high = through(X, reference.density, reference.flux, alpha);
+    w.entering.clear();
+    for (const Expr& across : w.carrier) w.entering.push_back(entering(reference.density, {across}));
+    if (axes_.size() > 1) w.entering.push_back(entering(reference.density, w.carrier));
+    reference.walls = std::move(w);
+    return reference;
 }
 
 } // namespace declib

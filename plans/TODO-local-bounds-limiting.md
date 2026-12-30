@@ -869,7 +869,8 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
      cells were off by `1 / det J`. The bounds held, but the values were wrong even where no limiter acted;
    - *Reference states with `LimitedFlux`* (`FluxReference`) and `LieOptions::flux_limiter`: the local bounds are those
      of the deviation, the flux of the reference passes whole, and at the reference state the limited
-     operator is the unlimited one to round-off. Not on cut cells, where no Lie derivative takes a reference (`TODO.md`);
+     operator is the unlimited one to round-off. Not on cut cells, where no Lie derivative took a reference then; that
+     case (limits with a reference state in cells that walls cut) was done afterwards, on 2026-12-29;
    - *Inflow data in the bounds of `LimitedFlux`* and `RatioLimitedFlux` on whole cells next to walls: the exterior
      value counts where the carrier's flux enters. `LimitedFlux` on forms takes exterior values of the density and its carrier;
    - *`InteriorProduct` alone with a mixing ratio on cut cells* returns the limited flux through the faces inside, with

@@ -475,9 +475,9 @@ TEST(ReferenceLimiters, Validation)
     const auto T2 = M->space(2, Orientation::Twisted); // dual hosted: cut cells on this bounded grid
     const Form r1 = test::random_form(S1), r2 = test::random_form(S2), t2 = test::random_form(T2);
     const auto bounded = scheme(Reconstruction::WENO5, FaceBound::Positive);
-    // FaceBound with an offset reference: n-forms without cut cells.
+    // FaceBound with an offset reference: n-forms, with cut cells twisted ones (tests/test_cut_cell_references.cpp).
     EXPECT_THROW((void)InteriorProduct::create(XS, S1, bounded, ReferenceState{&r1}), TypeError);
-    EXPECT_THROW((void)InteriorProduct::create(XS, T2, bounded, ReferenceState{&t2}), TypeError);
+    EXPECT_NO_THROW((void)InteriorProduct::create(XS, T2, bounded, ReferenceState{&t2}));
     EXPECT_NO_THROW((void)InteriorProduct::create(XS, S2, bounded, ReferenceState{&r2}));
     // The upwind reconstruction is limited with a reference: no longer linear in the form.
     const auto up = InteriorProduct::create(XS, S2, scheme(Reconstruction::Upwind, FaceBound::Positive),
