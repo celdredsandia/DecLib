@@ -7788,6 +7788,9 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
         if (const auto* p3 = dynamic_cast<const stag::PolynomialGeometry<3>*>(&physical)) degree = p3->degree();
         physical_indicators = degree == 1;
     }
+    // With the geometric carrier the reconstruction reads physical densities already: the table would scale them
+    // twice, and the indicators of a uniform physical density would see the grid.
+    if (geom_on) physical_indicators = false;
     if (reference && nonlinear && physical_indicators) {
         const auto& fp = stag_field(physical.measure(aspace.cells()));
         const auto pl = stag::detail::local_layout(fp.dm());

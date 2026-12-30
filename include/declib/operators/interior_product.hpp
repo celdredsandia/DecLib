@@ -603,6 +603,9 @@ enum class ExtrusionStencil {
  * the frozen linearizations, transposes and conservation are unchanged;
  * exterior data beyond a wall take the ratio
  * \f$|C|_{\text{ref}} / |C|_{\text{phys}}\f$ of the nearest cell inside.
+ * With ExtrusionOptions::geometric_carrier (or a volume-form carrier) the
+ * reconstruction reads the physical densities itself, so the choice has no
+ * effect there.
  * Limiter decisions (Reconstruction::Limited, MP5, PPM and the
  * monotonicity-preserving clip) always read the reference densities: with
  * physical ones, a uniform state makes every slope ratio 0/0 and the limiters
