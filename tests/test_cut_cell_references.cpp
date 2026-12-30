@@ -15,6 +15,7 @@
 #include "declib/operators/pointwise.hpp"
 #include "declib/operators/wall_flux.hpp"
 #include "ir/lower.hpp"
+#include "operators/cut_cell_limits.hpp"
 #include "operators/frozen_extrusion.hpp"
 
 using namespace declib;
@@ -101,6 +102,41 @@ std::shared_ptr<const InteriorScheme> positive(Reconstruction r, bool mapped, Re
     o.bound = FaceBound::Positive;
     o.bound_kappa = kappa;
     return ExtrusionScheme::create(o);
+}
+
+// The scheme `s` with a velocity interpolation of order q.
+std::shared_ptr<const InteriorScheme> of_velocity_order(const std::shared_ptr<const InteriorScheme>& s, int q)
+{
+    ExtrusionOptions o = dynamic_cast<const ExtrusionScheme&>(*s).options();
+    o.velocity_order = q;
+    return ExtrusionScheme::create(o);
+}
+
+// The centered face values of f over those of g: the transports by a unit flux.
+Form centered_quotient(const SpacePtr& W, const Form& f, const Form& g, bool geometric)
+{
+    const Form one = valuewise::constant(W, 1);
+    const auto ik = InteriorProduct::create(W, f.space_ptr(), scheme(Reconstruction::Centered, RatioNeighbourhood::Axis, RatioBounds::Local, geometric));
+    return valuewise::divide((*ik)(one, f), (*ik)(one, g));
+}
+
+// d F and what the density a passes through the walls with the flux F inside.
+Form closed_transport(const Form& X, const Form& a, const Form& F)
+{
+    Form L = (*ExteriorDerivative::create(F.space_ptr()))(F);
+    const Expr x = Expr::argument(X.space_ptr(), "X");
+    for (const Expr& w : (*WallFlux::create(a.space_ptr()))(x, Expr::parameter(a, "a"), Expr::parameter(F, "F"))) {
+        Form y = a.space().zeros();
+        ComposedOperator::create(w, {x})->apply(X, y);
+        L.axpy(1, y);
+    }
+    return L;
+}
+
+// Densities with nearly empty cells beside full ones: a carrier whose bound acts.
+Form patchy(const Problem& p)
+{
+    return valuewise::multiply(valuewise::max(shifted(test::random_form(p.V), 0.2, 1), 0.01), p.volume);
 }
 
 } // namespace
@@ -368,19 +404,22 @@ namespace {
 
 // The operators of a density with a reference state on cut cells: the reference alone, the bounds of a ratio reference, a
 // nonnegative total density, and the flux limiter.
-enum class Kind { Plain, Ratio, Positive, Step };
+// FaceValues is an offset reference with supplied faces, Carrier a ratio reference whose carrier has a FaceBound, and
+// Faces both that and supplied ratios, with a velocity of order four.
+enum class Kind { Plain, Ratio, Positive, Step, FaceValues, Carrier, Faces };
 constexpr Kind kinds[] = {Kind::Plain, Kind::Ratio, Kind::Positive, Kind::Step};
 
 struct Transport {
     Stratified s;
     Form rref; // the carrier of the ratio reference
+    Form faces;
     std::shared_ptr<const LimitedFlux> limiter;
     Form step;
     std::shared_ptr<const InteriorScheme> scheme_of;
     LieOptions options;
 
     Transport(const Grid& g, Kind k, bool open = true, int width = 4)
-        : s(g, open, width), rref(s.p.volume.copy()), limiter(LimitedFlux::create(s.p.V)), step(limiter->steps()->zeros()),
+        : s(g, open, width), rref(s.p.volume.copy()), faces(s.p.W->zeros()), limiter(LimitedFlux::create(s.p.V)), step(limiter->steps()->zeros()),
           scheme_of(scheme(Reconstruction::WENO, RatioNeighbourhood::Axis, RatioBounds::Local, g.mapped))
     {
         options.reference = {&s.ref};
@@ -394,10 +433,23 @@ struct Transport {
             if (!open) rref.clear_exterior_values();
             options.reference = {&s.ref, ReferenceFace::Centered, &rref};
             options.mixing_ratio = MixingRatio{&s.p.rho, 0.0};
+        } else if (k == Kind::Carrier || k == Kind::Faces) {
+            scheme_of = of_velocity_order(positive(Reconstruction::WENO, g.mapped, 1.5), k == Kind::Faces ? 4 : 2);
+            const Form rho = patchy(s.p), a = valuewise::multiply(s.p.alpha, rho);
+            VecCopy(rho.global_vec(), s.p.rho.global_vec());
+            VecCopy(a.global_vec(), s.p.alpha.global_vec());
+            if (!open) rref.clear_exterior_values();
+            options.reference = {&s.ref, ReferenceFace::Centered, &rref};
+            options.mixing_ratio = MixingRatio{&s.p.rho, 0.0};
         } else if (k == Kind::Step) {
             step = limiter->steps()->form(std::vector<Scalar>{0.8 / carry(s.p, false, scheme(Reconstruction::WENO)).outflow});
             options.flux_limiter = limiter;
             options.time_step = &step;
+        }
+        if (k == Kind::FaceValues || k == Kind::Faces) {
+            faces = shifted(test::random_form(s.p.W), 1, 0.3);
+            options.reference.face = ReferenceFace::Supplied;
+            options.reference.face_values = &faces;
         }
     }
     Transport(const Transport&) = delete;
@@ -411,10 +463,20 @@ struct Transport {
 // Steps short enough that no clip switches on the way, and the round-off of an operator's value that goes with them.
 constexpr Real first_step = 4e-9, round_off = 1e-11;
 
-// A Taylor test of the active branch at @p a in the owned and, with @p data, the exterior values together.
-void expect_taylor(const NonlinearOperator& L, const Form& a, bool data)
+// The owned values of a density alone.
+Form content_of(const Form& f)
+{
+    Form g = f.copy();
+    g.clear_data();
+    return g;
+}
+
+// A Taylor test of the active branch at @p a in the owned and, with @p data, the exterior values together; the direction
+// in proportion to @p content where cells are nearly empty.
+void expect_taylor(const NonlinearOperator& L, const Form& a, bool data, const Form* content = nullptr)
 {
     Form v = test::random_form(a.space_ptr());
+    if (content) v = valuewise::multiply(v, content_of(*content));
     if (data) v.set_exterior_values(wave(0.3, 0.9), FieldKind::Components);
     const Form Jv = (*L.piecewise_jacobian(a))(v), y0 = L(a);
     std::vector<Real> r;
@@ -446,6 +508,75 @@ TEST(CutCellReferences, DerivativesInTheForm)
             EXPECT_TRUE(L->has_data_derivative());
             test::check_nonlinear_contract(*L, t.s.p.alpha, what);
             expect_taylor(*L, t.s.p.alpha, true);
+        }
+}
+
+TEST(CutCellReferences, DerivativesWithSuppliedFacesAndBoundedCarriers)
+{
+    for (const Grid& g : {Grid{1, AxisLayout::UniformPrimal, false}, Grid{1, AxisLayout::UniformDual, false, true},
+                          Grid{2, AxisLayout::UniformPrimal, true}})
+        for (Kind k : {Kind::FaceValues, Kind::Carrier, Kind::Faces}) {
+            Transport t(g, k);
+            if (k == Kind::FaceValues) t.s.p.alpha.axpy(1, test::random_form(t.s.p.V));
+            const auto L = t.lie();
+            const std::string what = describe(g) + " " + L->name();
+            SCOPED_TRACE(what);
+            EXPECT_EQ(L->has_exact_jacobian(), k == Kind::FaceValues);
+            EXPECT_TRUE(L->has_piecewise_jacobian());
+            EXPECT_TRUE(L->has_second_derivative());
+            EXPECT_TRUE(L->has_data_derivative());
+            test::check_nonlinear_contract(*L, t.s.p.alpha, what);
+            expect_taylor(*L, t.s.p.alpha, true, &t.s.p.rho);
+            if (k != Kind::FaceValues) {
+                const OpPtr J = L->vector_field_jacobian(t.s.p.alpha);
+                const Form y = (*L)(t.s.p.alpha);
+                EXPECT_LT(distance((*J)(t.s.p.X), y), 1e-11 * y.norm_max());
+                test::check_linear_contract(J, "vector field Jacobian");
+            }
+            const auto ik = t.product();
+            EXPECT_TRUE(ik->has_piecewise_jacobian_right());
+            EXPECT_TRUE(ik->has_piecewise_jacobian_left());
+            test::check_bilinear_contract(ik, t.s.p.X, t.s.p.alpha, "product " + what);
+        }
+}
+
+TEST(CutCellReferences, TheCarriersBoundInEveryInput)
+{
+    // The velocity, the density and the carrier, whose bound acts, as arguments with exterior values. The products with the
+    // reference hold the carrier of their mixing ratio.
+    for (const Grid& g : {Grid{1, AxisLayout::UniformPrimal, false}, Grid{2, AxisLayout::UniformPrimal, false}})
+        for (Kind kind : {Kind::Carrier, Kind::Faces}) {
+            SCOPED_TRACE(describe(g) + (kind == Kind::Faces ? " supplied" : " centered"));
+            const Transport t(g, kind);
+            const Problem& p = t.s.p;
+            const Expr X = Expr::argument(p.W, "X"), a = Expr::argument(p.V, "alpha"), mu = Expr::argument(p.V, "rho");
+            const LimitedFluxes f = detail::ratio_limited_fluxes(X, a, mu, t.options.mixing_ratio, t.scheme_of,
+                                                                 WallFlux::create(p.V), false, t.options.reference);
+            const auto op = ComposedOperator::create((*ExteriorDerivative::create(p.W))(f.flux) + f.walls, {X, a, mu}, "transport");
+            EXPECT_EQ(ir::lower(*op, false).opaque_steps(), 0) << op->explain();
+            MultiForm x(op->domains()), v(op->domains()), y(op->ranges()), Jv(op->ranges());
+            x[0] = p.X.copy();
+            test::detail::give_exterior_values(x[0], 0.4);
+            x[1] = p.alpha.copy();
+            x[2] = p.rho.copy();
+            for (std::size_t i = 0; i < 3; ++i) {
+                v[i] = test::random_form(op->domains()->component(i));
+                if (i > 0) v[i] = valuewise::multiply(v[i], content_of(x[2]));
+                test::detail::give_exterior_values(v[i], 0.5 + 0.3 * i);
+            }
+            op->apply(x, y);
+            op->jacobian(x, Linearization::Piecewise)->apply(v, Jv);
+            std::vector<Real> q;
+            Real h = first_step;
+            for (int k = 0; k < 4; ++k, h /= 2) {
+                MultiForm z = x.copy(), e(op->ranges());
+                for (std::size_t i = 0; i < 3; ++i) z[i] = moved(x[i], h, v[i]);
+                op->apply(z, e);
+                e.axpy(-1, y);
+                e.axpy(-h, Jv);
+                q.push_back(e.norm2());
+            }
+            test::detail::expect_quadratic(q, round_off * y.norm2(), "Taylor");
         }
 }
 
@@ -584,11 +715,171 @@ TEST(CutCellReferences, TheIntervalsAreThoseOfTheExtrusion)
     }
 }
 
+TEST(CutCellReferences, SuppliedFacesOfTheCenteredScheme)
+{
+    // The centered face values, supplied, give the operator that takes them itself: alone and under every limit (in 3D
+    // alone and with a bounded carrier).
+    for (const Grid& g : all_grids())
+        for (bool open : {false, true}) {
+            SCOPED_TRACE(describe(g) + (open ? " open" : " closed"));
+            const Stratified s(g, open);
+            const auto& [V, W, volume, rho, X, alpha] = s.p;
+            const Form faces = centered_quotient(W, s.ref, volume, true);
+            Form rref = plus(volume, 0.5, rho);
+            if (!open) rref.clear_exterior_values();
+            const Form ratios = centered_quotient(W, s.ref, rref, g.mapped);
+            const auto weno = scheme(Reconstruction::WENO, RatioNeighbourhood::Axis, RatioBounds::Local, g.mapped);
+            const auto same = [&](const std::shared_ptr<const InteriorScheme>& e, LieOptions o, const Form& values) {
+                const Form want = (*LieDerivative::create(X, V, e, o))(alpha);
+                o.reference.face = ReferenceFace::Supplied;
+                o.reference.face_values = &values;
+                EXPECT_LT(distance((*LieDerivative::create(X, V, e, o))(alpha), want), 1e-11 * want.norm_max()) << e->name();
+            };
+            LieOptions o = with_reference({&s.ref});
+            same(weno, o, faces);
+            const LieOptions ratio = with_reference({&s.ref, ReferenceFace::Centered, &rref});
+            if (g.n == 3) {
+                o = ratio;
+                o.mixing_ratio = MixingRatio{&rho, 0};
+                same(positive(Reconstruction::WENO, g.mapped), o, ratios);
+                continue;
+            }
+            same(positive(Reconstruction::WENO, g.mapped), o, faces);
+            const auto limiter = LimitedFlux::create(V);
+            const Form step = limiter->steps()->form(std::vector<Scalar>{0.02});
+            o.flux_limiter = limiter;
+            o.time_step = &step;
+            same(weno, o, faces);
+            o = ratio;
+            for (Real lower : {-infinity, Real(0)}) {
+                o.mixing_ratio = MixingRatio{&rho, lower};
+                same(weno, o, ratios);
+                same(of_velocity_order(weno, 4), o, ratios);
+            }
+            same(positive(Reconstruction::WENO, g.mapped), o, ratios);
+            same(of_velocity_order(positive(Reconstruction::WENO, g.mapped), 4), o, ratios);
+        }
+}
+
+TEST(CutCellReferences, TheReferenceMovesWithItsSuppliedFaces)
+{
+    // Whatever the face values are: at the reference the flux is each of them times the volume that crosses the face, or
+    // the flux of the carrier, with the closure at the walls that goes with it.
+    for (const Grid& g : all_grids())
+        for (bool open : {false, true}) {
+            SCOPED_TRACE(describe(g) + (open ? " open" : " closed"));
+            const Stratified s(g, open);
+            const auto& [V, W, volume, rho, X, alpha] = s.p;
+            const Form faces = shifted(test::random_form(W), 1, 0.4);
+            const auto weno = scheme(Reconstruction::WENO, RatioNeighbourhood::Axis, RatioBounds::Local, g.mapped),
+                       centered = scheme(Reconstruction::Centered, RatioNeighbourhood::Axis, RatioBounds::Local, g.mapped);
+            LieOptions o = with_reference({&s.ref, ReferenceFace::Supplied, nullptr, &faces});
+            const Form crossing = (*InteriorProduct::create(W, V, centered))(X, volume);
+            Form want = closed_transport(X, s.ref, valuewise::multiply(faces, crossing));
+            EXPECT_LT(distance(g, (*LieDerivative::create(X, V, weno, o))(s.ref), want), 1e-11 * want.norm_max());
+            const auto limiter = LimitedFlux::create(V);
+            const Form step = limiter->steps()->form(std::vector<Scalar>{0.02});
+            o.flux_limiter = limiter;
+            o.time_step = &step;
+            EXPECT_LT(distance(g, (*LieDerivative::create(X, V, weno, o))(s.ref), want), 1e-11 * want.norm_max());
+
+            // The reference ratio of a carrier other than the one that moves.
+            Form rref = plus(volume, 0.5, rho);
+            if (!open) rref.clear_exterior_values();
+            Form carrier = patchy(s.p), rest = valuewise::multiply(valuewise::divide(s.ref, rref), carrier);
+            if (open) {
+                carrier.clear_data();
+                carrier.add_data(1, rref);
+                rest.clear_data();
+                rest.add_data(1, s.ref);
+            }
+            const auto global = scheme(Reconstruction::WENO, RatioNeighbourhood::Axis, RatioBounds::Global, g.mapped);
+            for (bool bounded : {false, true})
+                for (int q : {2, 4}) {
+                    ExtrusionOptions e = dynamic_cast<const ExtrusionScheme&>(*global).options();
+                    e.velocity_order = q;
+                    if (bounded) e.bound = FaceBound::Positive;
+                    const auto sch = ExtrusionScheme::create(e);
+                    o = with_reference({&s.ref, ReferenceFace::Supplied, &rref, &faces});
+                    // Out of reach: a lower bound m also keeps a ratio r from leaving with more than 2 r - m, and an
+                    // extrapolated outflow of the carrier near zero makes that ratio large.
+                    o.mixing_ratio = MixingRatio{&carrier, bounded ? Real(-1e12) : -infinity};
+                    want = closed_transport(X, rest, valuewise::multiply(faces, (*InteriorProduct::create(W, V, sch))(X, carrier)));
+                    EXPECT_LT(distance(g, (*LieDerivative::create(X, V, sch, o))(rest), want), 1e-11 * want.norm_max()) << bounded << q;
+                }
+        }
+}
+
+TEST(CutCellReferences, TheCarriersBoundIsThatOfTheExtrusion)
+{
+    // On whole cells, with a carrier that has nearly empty ones: the ratio of the kernel, whose carrier FaceBound::Positive
+    // bounds, for centered and supplied face ratios.
+    for (int n : {1, 2, 3}) {
+        SCOPED_TRACE(std::to_string(n) + "D");
+        const auto M = test::make_manifold(n, n == 1 ? 16 : 8, true, twisted_dual(), 1, PETSC_COMM_WORLD, 3);
+        const auto V = M->space(n, Orientation::Twisted), W = M->space(n - 1, Orientation::Twisted);
+        const Form volume = V->from_function(wave(1, 0), FieldKind::Components), X = test::random_form(W);
+        const Problem p{V, W, volume.copy(), volume.copy(), X.copy(), volume.copy()};
+        const Form rho = patchy(p), rref = valuewise::multiply(shifted(test::random_form(V), 1, 0.3), volume),
+                   ref = valuewise::multiply(shifted(test::random_form(V), 1, 0.4), volume),
+                   a = valuewise::multiply(shifted(test::random_form(V), 0.5, 0.5), rho),
+                   faces = shifted(test::random_form(W), 1, 0.3);
+        const Expr x = Expr::parameter(X, "X"), y = Expr::argument(V, "a"), mu = Expr::parameter(rho, "rho");
+        const auto bounded = positive(Reconstruction::WENO, false, 1.5), weno = scheme(Reconstruction::WENO);
+        const Form G = (*InteriorProduct::create(W, V, weno))(X, rho);
+        EXPECT_GT(distance((*InteriorProduct::create(W, V, bounded))(X, rho), G), 1e-2 * G.norm_max());
+        for (bool supplied : {false, true}) {
+            const ReferenceState r{&ref, supplied ? ReferenceFace::Supplied : ReferenceFace::Centered, &rref, supplied ? &faces : nullptr};
+            const MixingRatio m{&rho, 0.0};
+            const Form want = (*InteriorProduct::create(W, V, bounded, m, r))(X, a);
+            const Expr F = detail::ratio_limited_fluxes(x, y, mu, m, bounded, nullptr, false, r).flux;
+            Form got = W->zeros();
+            ComposedOperator::create(F, {y})->apply(a, got);
+            EXPECT_LT(distance(got, want), 1e-12 * want.norm_max()) << supplied;
+        }
+    }
+}
+
+TEST(CutCellReferences, BoundedCarriersKeepTheRatiosInTheirRange)
+{
+    // The carrier's face values stay nonnegative beside nearly empty cells, and the ratios to it in their range.
+    for (const Grid& g : all_grids())
+        for (bool open : {false, true}) {
+            SCOPED_TRACE(describe(g) + (open ? " open" : " closed"));
+            Real unlimited = 0;
+            for (int draw = 0; draw < 6 && unlimited <= 1e-3; ++draw) {
+                Problem p = setup(g, true);
+                Form rref = plus(p.volume, 0.5, p.rho), rho = patchy(p), ref = valuewise::multiply(shifted(test::random_form(p.V), 1, 0.3), p.volume);
+                rho.clear_data();
+                Form alpha = valuewise::multiply(shifted(test::random_form(p.V), 1, 0.5), rho);
+                if (open) {
+                    ref.clear_data();
+                    ref.set_exterior_values(wave(1.1, 0.1), FieldKind::Components);
+                    rho.set_exterior_values(wave(1, 0.2), FieldKind::Components);
+                    alpha.set_exterior_values(wave(1, 0.8), FieldKind::Components);
+                } else {
+                    for (Form* f : {&rref, &ref}) f->clear_exterior_values();
+                }
+                p.rho = std::move(rho);
+                p.alpha = std::move(alpha);
+                const auto bounded = positive(Reconstruction::WENO, g.mapped);
+                const Carrier c = carry(p, true, bounded);
+                const Real dt = 0.5 / c.outflow;
+                LieOptions o = with_reference({&ref, ReferenceFace::Centered, &rref});
+                o.mixing_ratio = MixingRatio{&p.rho, 0.0};
+                EXPECT_LT(violation_of_step(p, c, *LieDerivative::create(p.X, p.V, bounded, o), dt), 1e-11);
+                o.mixing_ratio.lower = -infinity;
+                unlimited = violation_of_step(p, c, *LieDerivative::create(p.X, p.V, scheme(Reconstruction::WENO, RatioNeighbourhood::Axis, RatioBounds::Local, g.mapped), o), dt);
+            }
+            EXPECT_GT(unlimited, 1e-3);
+        }
+}
+
 TEST(CutCellReferences, LimitersAreStencilStatements)
 {
     // The transport and its tangent are generated loops throughout.
     for (int n : {1, 2, 3})
-        for (Kind k : {Kind::Ratio, Kind::Positive, Kind::Step}) {
+        for (Kind k : {Kind::Ratio, Kind::Positive, Kind::Step, Kind::Carrier, Kind::Faces}) {
             const Transport t({n, AxisLayout::UniformPrimal, false}, k, true, 3);
             const auto L = t.lie();
             SCOPED_TRACE(std::to_string(n) + "D " + L->name());
@@ -603,7 +894,7 @@ TEST(CutCellReferences, InteriorProductsGiveTheFluxesInside)
 {
     // With closed walls the derivative of the limited flux is L_X alpha; open walls add what passes them.
     for (const Grid& g : all_grids())
-        for (Kind k : {Kind::Ratio, Kind::Positive})
+        for (Kind k : {Kind::Ratio, Kind::Positive, Kind::Carrier, Kind::Faces})
             for (bool open : {false, true}) {
                 const Transport t(g, k, open, 3);
                 const auto ik = t.product();
@@ -628,7 +919,7 @@ TEST(CutCellReferences, InteriorProductDerivatives)
             EXPECT_TRUE(ik->has_piecewise_jacobian_left());
             EXPECT_THROW((void)ik->fix_left(t.s.p.X), TypeError);
             EXPECT_THROW((void)ik->frozen_extrusion(), TypeError);
-            if (k == Kind::Ratio)
+            if (k == Kind::Ratio) // its carrier is held
                 EXPECT_THROW((void)ik->with_carrier(Expr::argument(t.s.p.W, "X"), Expr::argument(t.s.p.V, "a"), Expr::argument(t.s.p.V, "m")), TypeError);
             test::check_bilinear_contract(ik, t.s.p.X, t.s.p.alpha, "limited product with a reference");
         }
@@ -653,9 +944,11 @@ TEST(CutCellReferences, Refusals)
     refuse(weno, o); // needs a ratio reference
     o.reference.carrier = &t.rref;
     bounded.bound = FaceBound::Positive;
-    refuse(ExtrusionScheme::create(bounded), o); // face values of the carrier
-    const Form faces = test::random_form(p.W);
-    refuse(weno, with_reference({&t.s.ref, ReferenceFace::Supplied, nullptr, &faces}));
+    EXPECT_NO_THROW((void)LieDerivative::create(p.X, p.V, ExtrusionScheme::create(bounded), o));
+    o.mixing_ratio.lower = -infinity;
+    refuse(ExtrusionScheme::create(bounded), o); // the carrier's bound goes with bounds of the ratio
+    refuse(weno, with_reference({&t.s.ref, ReferenceFace::Supplied})); // no face values
+    o.mixing_ratio.lower = 0;
     const auto vectors = p.V->manifold().space(0, Orientation::Straight, Bundle::tangent(2));
     EXPECT_THROW((void)InteriorProduct::create(vectors, p.V, weno, o.mixing_ratio, o.reference), TypeError);
 

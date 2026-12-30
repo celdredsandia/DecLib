@@ -1051,7 +1051,8 @@ enum class ReferenceFace {
  * In cells cut by walls (twisted scalar \f$n\f$-forms and a flux as the vector field) the same intervals clip the
  * whole flux of the unlimited product with the reference, as RatioLimitedFlux does without one (see MixingRatio):
  * between zero and \f$\kappa\f$ times the density that leaves, or in the interval of the ratio, what passes the walls
- * included. The carrier of a ratio reference takes no FaceBound there. The product is then a graph of statements, with the
+ * included. Where FaceBound::Positive reduces a face value of the carrier, the deviation there is blended toward its upwind
+ * value by the same factor, as in the kernel on whole cells. The product is then a graph of statements, with the
  * derivatives of the active branch in both arguments.
  *
  * The structure the extrusion keeps for any face values (\f$d L_X = L_X d\f$, conservation of
@@ -1068,7 +1069,9 @@ struct ReferenceState {
     const Form* carrier = nullptr;
     /// The face values with ReferenceFace::Supplied: a form in the range space of the interior product
     /// (twisted scalar \f$(n-1)\f$-forms) used as an array, its value on each face being the number \f$r_f\f$
-    /// or \f$\sigma_{\mathrm{ref},f}\f$ itself (not multiplied by the measure of the face). Held by reference.
+    /// or \f$\sigma_{\mathrm{ref},f}\f$ itself (not multiplied by the measure of the face). Cells cut by walls have no
+    /// face in the wall: what leaves there is extrapolated from the fluxes of the faces inside, and what enters is the
+    /// exterior value of ReferenceState::form. Held by reference.
     const Form* face_values = nullptr;
     /// Order of the centered face values with ReferenceFace::Centered: 2, 4 or 6 (see Reconstruction::Centered).
     /// At rest the order does not matter; in motion the reference is carried with these face values, so they
@@ -1286,7 +1289,7 @@ public:
            ReferenceState reference);
 
     /**
-     * @brief Build $i_X$ with a mixing ratio and a reference state: a ratio reference when
+     * @brief Build \f$i_X\f$ with a mixing ratio and a reference state: a ratio reference when
      *        ReferenceState::carrier is set (see ReferenceState).
      *
      * A null carrier of @p mixing_ratio gives the overload with a reference only, a null ReferenceState::form
@@ -1298,9 +1301,9 @@ public:
      *         is not in @p form_space, if a mixing ratio comes with an offset reference, if the bounds of the
      *         mixing ratio are finite with the centered reconstruction, if
      *         the scheme has a FaceBound while both bounds are infinite (it bounds the carrier's face values,
-     *         which only matters with bounds of the ratio) or with cut cells, or for
-     *         ReferenceFace::Supplied on degrees other than $n$, without face values, with face values not
-     *         in range(), or on forms with cut cells; and for face values given with ReferenceFace::Centered.
+     *         which only matters with bounds of the ratio), or for
+     *         ReferenceFace::Supplied on degrees other than \f$n\f$, without face values, or with face values not
+     *         in range(); and for face values given with ReferenceFace::Centered.
      */
     [[nodiscard]] static std::shared_ptr<const InteriorProduct>
     create(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,

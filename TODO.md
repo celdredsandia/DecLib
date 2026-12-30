@@ -435,9 +435,9 @@ WENO5 measures fifth order for every degree in
 ### Later
 
 - **New: well-balanced references in more places.** Limiters with a
-  reference on degrees below `n`; supplied faces, and a face bound of the
-  carrier of a ratio reference, on cut cells; Lie derivatives with a
-  reference and the adjoint fiber term.
+  reference on degrees below `n`; Lie derivatives with a reference and the
+  adjoint fiber term; the carrier of a ratio reference as an input of a
+  graph (`InteriorProduct::with_carrier`).
 - **New: partially dry cells.** A shore inside a cell: the face rule keeps
   positivity and the lake at rest, not the sub-cell shoreline (the study's
   wet/dry momentum switch lives in its driver).

@@ -1510,9 +1510,6 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
             throw TypeError("InteriorProduct: limiters with a reference state on forms hosted on the dual complex of a "
                             "grid with a non-periodic axis (cut cells) need twisted scalar n-forms and the vector field "
                             "as a flux, a twisted scalar (n-1)-form, not " + to_string(t) + " and " + to_string(x));
-        if (reference.carrier && e->options().bound != FaceBound::None)
-            throw TypeError("InteriorProduct: with a ratio reference on forms hosted on the dual complex of a grid with a "
-                            "non-periodic axis (cut cells) a FaceBound of the carrier is not supported; leave it out");
     }
     if (reference.face == ReferenceFace::Supplied) {
         if (t.degree != n)
@@ -1525,9 +1522,6 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
             &reference.face_values->space().manifold() != &form_space->manifold())
             throw TypeError("InteriorProduct: the supplied face values must be in the range space, " +
                             to_string(range->type()));
-        if (cut)
-            throw TypeError("InteriorProduct: supplied reference face values on forms hosted on the dual complex of "
-                            "a grid with a non-periodic axis (cut cells) are not implemented yet");
         if (!reference.carrier && stag::reference_geometry(form_space->manifold().geometry()) &&
             !e->options().geometric_carrier)
             throw TypeError("InteriorProduct: supplied face values of an offset reference on a mapped geometry are "

@@ -4,9 +4,11 @@
 
 #include "declib/geometry/geometry.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
+#include "declib/operators/stencil.hpp"
 #include "declib/stag/grid_mapped_geometry.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "detail/petsc.hpp"
+#include "operators/limiter_cells.hpp"
 
 namespace declib::detail {
 
@@ -44,6 +46,68 @@ std::shared_ptr<const InteriorScheme> with_physical_densities(const std::shared_
     return ExtrusionScheme::create(o);
 }
 
+namespace {
+
+// The part of a face value of the carrier that its FaceBound::Positive leaves, against the upwind value: the largest theta
+// in [0, 1] that keeps G_up + theta (G - G_up) between zero and kappa G_up. In the inputs G and G_up, the fluxes.
+std::shared_ptr<const StencilOperator> kept_by_positive_bound(const SpacePtr& density, Real kappa)
+{
+    const Cells c(density, "FaceBound::Positive");
+    const SpacePtr flux = fluxes_of(density);
+    return StencilOperator::create({flux, flux}, flux, [c, kappa](Stencil& s) {
+        namespace sm = stencil_math;
+        for (int b = 0; b < c.n; ++b) {
+            const StencilValue G = s.read(0, c.face(b)), up = s.read(1, c.face(b)), one = s.constant(1);
+            const StencilValue base = sm::abs(up), value = sm::select(up, G, -G);
+            s.assign(c.face(b), sm::select(value, sm::select(kappa * base - value, one, (kappa - 1) * base / (value - base)),
+                                           base / (base - value)));
+        }
+    }, "kept by the carrier's bound");
+}
+
+// The flux of alpha with a ratio `reference` before the clip, where the scheme `s` bounds the face values of the carrier
+// (FaceBound::Positive), whose flux is G: the face ratio of the reference times G, and the deviation blended toward its
+// upwind value as the carrier's is. That is what the kernel of the extrusion has on whole cells.
+template <class Transport>
+Expr with_bounded_carrier(const Expr& x, const Expr& alpha, const Expr& mu, const Expr& G, const MixingRatio& mr,
+                          const ReferenceState& reference, const ExtrusionOptions& bounded, const Transport& transport)
+{
+    const SpacePtr V = alpha.space();
+    ExtrusionOptions o = bounded, u;
+    o.bound = FaceBound::None;
+    u.reconstruction = Reconstruction::Upwind;
+    u.velocity_order = o.velocity_order;
+    u.geometric_carrier = o.geometric_carrier;
+    const auto high = ExtrusionScheme::create(o), upwind = ExtrusionScheme::create(u);
+    const auto product = [&](const std::shared_ptr<const InteriorScheme>& s, const Expr& a) {
+        return transport(*InteriorProduct::create(x.space(), V, s), a);
+    };
+    const auto with_reference = [&](const std::shared_ptr<const InteriorScheme>& s) {
+        return transport(*InteriorProduct::create(x.space(), V, s, MixingRatio{mr.carrier}, reference), alpha);
+    };
+    const Expr Gh = product(high, mu), Gu = product(upwind, mu), Fh = with_reference(high), Fu = with_reference(upwind);
+    const Expr theta = (*kept_by_positive_bound(V, o.bound_kappa))({Gh, Gu});
+    const auto blended = [&](const Expr& h, const Expr& l) { return l + valuewise::multiply(theta, h - l); };
+    const Expr F = blended(Fh, Fu);
+    if (o.velocity_order == 2) return F;
+    // The bound clips the product correction of the carrier on its own: the reference moves with the flux that is left.
+    Expr ratio;
+    if (reference.face == ReferenceFace::Supplied) {
+        ratio = Expr::parameter(*reference.face_values, "face ratios");
+    } else {
+        ExtrusionOptions c;
+        c.centered_order = reference.face_order;
+        c.geometric_carrier = o.geometric_carrier;
+        const auto ik = InteriorProduct::create(x.space(), V, ExtrusionScheme::create(c));
+        const Expr one = Expr::parameter(std::shared_ptr<const Form>(ones(x.space())), "unit flux");
+        ratio = valuewise::divide((*ik)(one, Expr::parameter(*reference.form, "reference")),
+                                  (*ik)(one, Expr::parameter(*reference.carrier, "reference carrier")));
+    }
+    return F + valuewise::multiply(ratio, G - blended(Gh, Gu));
+}
+
+} // namespace
+
 LimitedFluxes ratio_limited_fluxes(const Expr& x, const Expr& alpha, const Expr& mu, const MixingRatio& mr,
                                    const std::shared_ptr<const InteriorScheme>& scheme,
                                    const std::shared_ptr<const WallFlux>& walls, bool picard,
@@ -72,9 +136,14 @@ LimitedFluxes ratio_limited_fluxes(const Expr& x, const Expr& alpha, const Expr&
     r.relaxation = o.ratio_relaxation;
     r.lower = mr.lower;
     r.upper = mr.upper;
-    const Expr high = reference.form ? transport(*InteriorProduct::create(x.space(), V, s, MixingRatio{mr.carrier}, reference), alpha)
-                                     : flux(alpha);
     const FluxCarrier carrier{mu ? flux(mu) : x, mu};
+    Expr high;
+    if (!reference.form)
+        high = flux(alpha);
+    else if (o.bound != FaceBound::None)
+        high = with_bounded_carrier(x, alpha, mu, carrier.flux, mr, reference, o, transport);
+    else
+        high = transport(*InteriorProduct::create(x.space(), V, s, MixingRatio{mr.carrier}, reference), alpha);
     const WallFluxes w = !walls ? WallFluxes{}
                          : mu   ? walls->fluxes(x, alpha, high, mu, carrier.flux)
                                 : walls->fluxes(x, alpha, high);
