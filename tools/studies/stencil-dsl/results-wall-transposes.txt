@@ -1,0 +1,47 @@
+Transposes at walls and partials kept between applications
+(plans/TODO-kernel-size-and-speed.md, step 3) against the kernels of step 2,
+2026-12-28. WENO5-Z interior product of a density, one core of an Intel Xeon at
+2.1 GHz (AVX-512), GCC 13.3, the default flags. Best of many applications, in ms.
+Every application has a new covector. "new state": the state changed too, so the
+partials of the faces are computed; "applied again": the state is the same, so
+they are kept.
+
+Transposed derivative in the density (dform^T), velocity samples of order 2:
+
+                                 before   new state   applied again
+2D, 128 x 128, periodic            1.73        1.31            0.12
+2D, 128 x 128, walls               6.6         1.58            0.21
+3D, 32^3, periodic                 5.9         4.6             0.57
+3D, 32^3, walls                  223           8.8             2.07
+3D, 64^3, periodic                   -        48.0             6.0
+3D, 64^3, walls                      -        71.2            13.0
+2D, walls, with boundary data      7.2         3.2             0.59
+3D, 32^3, walls, boundary data   241          96              44
+
+Between walls against periodic at a new state: 1.2 in 2D, 1.49 on 64^3, 1.9 on
+32^3. The derivative itself takes 8.0 ms on 32^3 between walls.
+
+Of a 1-form, 2D, 128 x 128, velocity samples of order 4 (dX^T: the transposed
+derivative in the velocity):
+
+                                 before   new state   applied again
+dform^T, periodic                  1.92        1.36            0.095
+dform^T, walls                     4.5         2.27            0.19
+dX^T, periodic                     1.09        1.12            0.14
+dX^T, walls                        3.4         1.73            0.26
+
+dX^T of the density on 32^3 between walls: 13.4 before, 7.9 at a new state.
+
+Where the time went before (the density between walls):
+
+- 26 of the 32 values stored per face in 2D (62 of about 89 in 3D) are partials
+  in the exterior values of the density, or copies of them. They are zero when it
+  has none, and were computed and stored all the same. 6 serve the covector
+  inside the domain, as on a periodic grid.
+- A face next to a wall computed the formulas of every wall class and kept one.
+- Three sums over the grid (the adjoints of the size of the density that the
+  weights are scaled by) recomputed the partials: 5.6 ms of each application on
+  32^3.
+
+With boundary data in 3D, about 30 ms of the 44 are the sums for the
+exterior values themselves.

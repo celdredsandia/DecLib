@@ -1447,9 +1447,14 @@ TEST(IR, WideStencilsAtWallsFitTheGhostLayers)
                 const std::string what = std::to_string(n) + "D, layout " + std::to_string(static_cast<int>(layout)) +
                                          ", velocity order " + std::to_string(order);
                 const ir::Program p = ir::lower(*A);
+                // The most passes one after the other: those for the exterior values and those for the values in the
+                // domain do not wait for each other, nor do those of the partials and of the cotangent.
                 std::size_t passes = 0;
-                for (const auto& s : p.steps())
-                    if (s.stored) passes = std::max(passes, ir::stored_passes(p, s).size());
+                for (const auto& s : p.steps()) {
+                    if (!s.stored) continue;
+                    std::map<std::pair<unsigned, bool>, std::size_t> n;
+                    for (const auto& q : ir::stored_passes(p, s)) passes = std::max(passes, ++n[{q.serves, q.varies}]);
+                }
                 EXPECT_EQ(passes, 2u) << what << "\n" << p.print();
                 expect_equivalent(G, {&X, &hf}, 0, what);
                 expect_equivalent(A, {&X, &hf, &w}, 0, what + ", adjoint");

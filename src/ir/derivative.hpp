@@ -7,6 +7,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -59,9 +60,6 @@ using ShiftMemo = std::map<Offset, RefMemo>;
 // Expression r with every read and guard moved by offset o: its value at p
 // is the value of r at p + o.
 Ref shifted(Program& p, Ref r, const Offset& o, ShiftMemo* memo = nullptr);
-
-// Expression r with its reads of exterior values (Access::exterior) zero.
-Ref without_exterior(Program& p, Ref r, RefMemo* memo = nullptr);
 
 // Expression r with every read of field `from` a read of field `to` (same
 // stratum, component, offset and exterior flag).
@@ -138,6 +136,9 @@ struct GatherLocals {
     // temporaries take tens of thousands.
     std::size_t max_expanded = std::numeric_limits<std::size_t>::max();
     bool expanded = true;
+    // In: temporaries also where every value is read at the point alone. Computed on the spot they save nothing;
+    // stored they do, when the derivative is applied again at the same state.
+    bool at_point = false;
 };
 // The value of max_expanded for the operators' own derivatives: more than any kernel takes, half a gigabyte.
 inline constexpr std::size_t max_expanded_nodes = 4000000;
@@ -172,11 +173,42 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
                                           int guard_field, GatherLocals* locals, bool outside = false,
                                           bool* folded = nullptr);
 
-// For a step that stores its temporaries (Step::stored): the reads in `gathered` of the temporaries `fields` beyond
-// the ghost layers (one-sided stencils at walls are longer than those of the interior) made of further temporaries,
-// copies of these shifted towards the reader (stored after them, stored_passes()). `locals`: the statements of the
-// temporaries.
-void relay_wide_reads(Program& p, std::vector<int>& fields, std::vector<Statement>& locals,
+// For a step that stores its temporaries (Step::stored): the partials in `locals` without the cotangent `cot` they are
+// multiplied by, which the statements `gathered` multiply them by instead, at the point they read them at. The partials
+// then depend on the state alone, and stay in storage from one application at it to the next. Temporaries that others
+// read, or that read the cotangent beside the point or adjoints of other temporaries, keep it.
+void take_out_cotangent(Program& p, int cot, std::vector<Statement>& locals, std::vector<Statement>& gathered);
+
+// The same for a term of a reduction that is linear in the cotangent (the adjoint of a sum over the grid that the node's
+// values are scaled by): its partial as one more temporary, added to `fields` and `locals`, or on a stratum and
+// component that one of `more`, the temporaries of earlier terms, does not have yet. Returns the term in terms of it, or
+// -1 for a term of another form.
+Ref store_reduced_term(Program& p, int cot, const Statement& term, std::vector<int>& more, std::vector<int>& fields,
+                       std::vector<Statement>& locals);
+
+// The tangent statements `direct` of `forward` along `dir`, the direction of the reads of `wrt`, in terms of the partials
+// of `forward`: temporaries on `space` (Program::add_temporary()) that depend on the state alone, one by read, which a
+// step stores (Step::stored) and keeps from one application at a state to the next. A statement multiplies them by the
+// direction at the points it reads; short partials are written out. The scalars `active` are the reductions that
+// depend on `wrt`, with the tangents scalar_dot(). The exterior values of the direction, seldom there, are multiplied by
+// partials computed on the spot. Nothing where storing saves little.
+struct StoredTangent {
+    std::vector<int> fields;       // the temporaries
+    std::vector<Statement> locals; // their statements
+    std::vector<Ref> values;       // by statement: its value in terms of them (-1: the direct one)
+};
+std::optional<StoredTangent> stored_tangent(Program& p, const std::vector<Statement>& forward,
+                                            const std::vector<Statement>& direct, int wrt, int dir, const SpacePtr& space,
+                                            const std::vector<int>& active, const std::function<Ref(int)>& scalar_dot);
+
+// Whether statements of a derivative compute enough at each point for their partials to be worth storing.
+bool worth_storing(const Program& p, const std::vector<Statement>& statements);
+
+// For a step that stores its temporaries (Step::stored): the reads in `gathered` of the temporaries `fields` and of the
+// cotangent `cot` beyond the ghost layers (one-sided stencils at walls are longer than those of the interior) made of
+// further temporaries, copies of these shifted towards the reader (stored after them, stored_passes()). `locals`: the
+// statements of the temporaries.
+void relay_wide_reads(Program& p, int cot, std::vector<int>& fields, std::vector<Statement>& locals,
                       std::vector<Statement>& gathered);
 
 // Whether adjoint_statements() can transpose `forward` in `wrt`: every read

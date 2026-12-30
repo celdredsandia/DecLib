@@ -820,7 +820,9 @@ public:
         if (store) {
             g.fields.insert(g.fields.end(), g.stored_fields.begin(), g.stored_fields.end());
             g.locals.insert(g.locals.end(), g.stored_locals.begin(), g.stored_locals.end());
-            ir::relay_wide_reads(p, g.fields, g.locals, st);
+            ir::take_out_cotangent(p, w, g.locals, st);
+            ir::relay_wide_reads(p, w, g.fields, g.locals, st);
+            b.set_direction(w);
             if (!ir::reads_fit(p, g.locals, why)) return b.refuse(why);
             const std::size_t size = ir::size(p, g.locals) + ir::size(p, st);
             if (size > ir::max_stored_nodes)
