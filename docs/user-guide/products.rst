@@ -5103,7 +5103,8 @@ cache; ``DECLIB_KERNEL_FLAGS`` replaces the flags. If a kernel cannot be compile
 node-by-node evaluation and prints why once. It does the same for kernels
 whose source is longer than ``-declib_kernels_max_source <bytes>`` (default:
 100 MB; 0: no limit). The derivatives of limited reconstructions in 3D have the
-longest sources, up to 17 MB. Such a source is compiled in parts at the same
+longest sources, up to 17 MB, and the kernel that assembles the matrix of
+WENO5 on 3D blocks next to walls has 27 MB. Such a source is compiled in parts at the same
 time, in about half a minute on four cores.
 
 Compiling takes seconds the first time a graph runs on a machine: 0.9 to

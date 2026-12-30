@@ -2515,7 +2515,8 @@ compiled in the build's kernel cache. The tests compile kernels with ``-O0``
 (``DECLIB_TEST_KERNEL_OPTIMIZATION``): their grids are small, and it takes a
 third of the time of ``-O1`` and up to a tenth of the library's ``-O3``. The
 longest sources, derivatives of 3D reconstructions with smooth switches, have
-17 MB. The tests would run what has more than 20 MB
+17 MB, and the kernel that fills the matrix of WENO5 on 3D blocks at walls
+has 27 MB. The tests run what has more than 20 MB
 (``DECLIB_TEST_KERNEL_SOURCE``, the PETSc option
 ``-declib_kernels_max_source``) with the host evaluator, which reads the same
 statements. With the kernels of the last run
