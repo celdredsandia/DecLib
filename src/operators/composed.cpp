@@ -3781,10 +3781,15 @@ private:
             for (bool fold = false;; fold = true) {
                 parts.clear();
                 bool any = false;
+                // Each part may be small enough and their sum far too large: then the others are not written out.
+                const std::size_t before = p.nodes().size();
+                std::vector<ir::Statement> so_far;
+                bool expand = true;
                 for (std::size_t k = 0; k <= order.size(); ++k) {
                     Part q;
                     q.folded = fold;
-                    q.locals.max_expanded = too_large;
+                    expand = expand && (p.nodes().size() - before <= too_large || ir::size(p, so_far) <= too_large);
+                    q.locals.max_expanded = expand ? too_large : 0;
                     q.locals.at_point = keep_partials;
                     if (k == 0)
                         q.statements = ir::adjoint_statements(p, values, xs, v, b.output(), data, &q.locals, &q.folded);
@@ -3792,6 +3797,8 @@ private:
                         q.statements = ir::adjoint_statements(p, of[order[k - 1]], xs, b.output(), cotangent(order[k - 1]),
                                                               order[k - 1], &q.locals, data, &q.folded);
                     any = any || q.folded;
+                    expand = expand && q.locals.expanded;
+                    so_far.insert(so_far.end(), q.statements.begin(), q.statements.end());
                     parts.push_back(std::move(q));
                 }
                 if (!any || fold) {
