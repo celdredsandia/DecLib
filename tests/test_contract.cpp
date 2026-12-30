@@ -633,19 +633,13 @@ static void check_block_products(int n, int geom, std::span<const GridMapping> m
                         test::check_nonlinear_contract(*L, test::random_form(V), what, small);
                         continue;
                     }
-                    // The epsilon averaged over the domain makes the Jacobian dense: its matrix alone takes a
-                    // hundred applications of the longest kernels for each check. In 3D at walls that one is
-                    // checked by its action, and all else with a fixed epsilon.
-                    test::check_linear_contract(L->jacobian(test::random_form(V)), what + " Jacobian", {.assembled = false});
-                    ExtrusionScheme::Options fixed;
-                    fixed.reconstruction = Reconstruction::WENO;
-                    fixed.recon.order = 5;
-                    fixed.recon.epsilon_scale = EpsilonScale::Fixed;
-                    fixed.recon.fixed_epsilon = 1e-2;
-                    fixed.velocity_order = 2;
-                    fixed.stencil = ExtrusionStencil::Block;
-                    test::check_nonlinear_contract(*LieDerivative::create(X, V, ExtrusionScheme::create(fixed)),
-                                                   test::random_form(V), what + ", fixed epsilon", small);
+                    // In 3D at walls the Jacobian by its action and that of its transpose: its matrix is dense (the
+                    // epsilon averages over the domain), and the second derivatives take an hour to compile. The
+                    // tests in 1D and 2D have both.
+                    const Form a = test::random_form(V), v = test::random_form(V);
+                    test::check_linear_contract(L->jacobian(a), what + " Jacobian", {.assembled = false});
+                    test::detail::expect_quadratic(L->check_jacobian(a, v, small.taylor_step), 1e-11 * a.norm_max(),
+                                                   "Taylor test");
                 }
         }
     }
