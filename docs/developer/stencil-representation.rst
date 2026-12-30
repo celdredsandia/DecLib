@@ -1961,7 +1961,13 @@ from the statements instead (``ir::GeneratedJacobian`` in
    point of the owned part and writes them in place, the columns of a row
    next to each other, with the operations of the inlined expressions in
    the order of the scalar DAG. Coefficients whose reads leave the ghost
-   layers keep the block on the products.
+   layers keep the block on the products. Between walls, a read that is
+   far only in a branch for another distance to the wall does not count.
+   Next to another rank the branch is taken, so the build follows the
+   branches at the rows of every rank; where one of them reads a cell that
+   its rank does not hold, the block keeps the products (or the coloring)
+   on every rank. The generated path can therefore depend on the number of
+   ranks; the matrix does not.
 4. The global row and column indices of the entries are computed once on
    the host from the ownership ranges (periodic axes wrap; a column outside
    a non-periodic domain gets index -1, which PETSc drops), and the matrix
