@@ -58,6 +58,7 @@ nitpick_ignore = [
     ("py:class", "petsc4py.PETSc.Comm"),
     # Breathe does not emit namespace targets for qualified names.
     ("cpp:identifier", "declib"),
+    ("cpp:identifier", "declib::kernel"),
     ("cpp:identifier", "declib::pointwise"),
     ("cpp:identifier", "declib::scalar"),
     ("cpp:identifier", "declib::stencil_math"),
