@@ -7,13 +7,18 @@
 #include <string>
 
 #include "ir/compile.hpp"
+#include "sweep.hpp"
 
 namespace {
 
 // Fails a test whose generated kernels do not compile: the operators fall back to the host evaluator, so nothing
 // else would show it.
 class KernelsCompile final : public ::testing::EmptyTestEventListener {
-    void OnTestStart(const ::testing::TestInfo&) override { before_ = declib::ir::rejected_kernels(); }
+    void OnTestStart(const ::testing::TestInfo&) override
+    {
+        before_ = declib::ir::rejected_kernels();
+        declib::test::restart_sweep(); // a reduced sweep counts the combinations of each test from its first
+    }
     void OnTestEnd(const ::testing::TestInfo&) override
     {
         EXPECT_EQ(declib::ir::rejected_kernels(), before_) << "generated kernels that the compiler refuses";
