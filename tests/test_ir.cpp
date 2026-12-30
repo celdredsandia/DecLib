@@ -66,12 +66,13 @@ Form positive_form(const SpacePtr& V)
     return x;
 }
 
-// The lowered program of G has `opaque` opaque steps, and its host
-// evaluation equals G's node-by-node evaluation to round-off, data included.
+// The lowered program of G has `opaque` opaque steps (not checked if
+// negative), and its host evaluation equals G's node-by-node evaluation to
+// round-off, data included.
 void expect_equivalent(const ComposedPtr& G, const std::vector<const Form*>& x, int opaque, const std::string& what)
 {
     const ir::Program p = ir::lower(*G);
-    EXPECT_EQ(p.opaque_steps(), opaque) << what << "\n" << p.print();
+    if (opaque >= 0) EXPECT_EQ(p.opaque_steps(), opaque) << what << "\n" << G->explain() << "\n" << p.print();
     std::vector<Form> ref, got;
     std::vector<Form*> rp, gp;
     for (int i = 0; i < G->num_outputs(); ++i) {
@@ -2496,10 +2497,7 @@ TEST(IR, ReferencesAndCarriersAtWallsMatchTheNodeByNodeEvaluation)
             };
             std::vector<Case> cases;
             auto add = [&](const std::string& name, auto&& make) {
-                try {
-                    cases.push_back({name, make()});
-                } catch (const Error&) { // not on this grid (a mixing ratio of cut cells)
-                }
+                cases.push_back({name, make()});
             };
             for (const auto& mc : mixing_extrusions()) {
                 if (n == 2 && mc.name != "weno5 positive relaxed u4" && mc.name != "mc positive kappa local u4") continue;
@@ -2538,10 +2536,33 @@ TEST(IR, ReferencesAndCarriersAtWallsMatchTheNodeByNodeEvaluation)
             const Expr x = Expr::argument(XS, "X"), y = Expr::argument(V, "a");
             for (const auto& c : cases) {
                 const auto G = ComposedOperator::create({(*c.I)(x, y)}, {x, y}, "held forms at walls");
+                // In 2D a mixing ratio on cells that walls cut (fluxes, bounds and clip) reads up to eight cells away
+                // as one step, and is a graph of its own where the ghost layers do not reach: its steps, which
+                // with_carrier() gives, are statements.
+                // So are the limits with a reference state, whose steps the graph of a Lie derivative has
+                // (tests/test_cut_cell_references.cpp).
+                const bool cut = n == 2 && V->cells().complex == Complex::Dual;
+                const bool referenced = c.I->reference().form != nullptr;
+                const bool steps = cut && c.I->mixing_ratio().carrier && !referenced;
+                const bool own_graph = cut && referenced && c.name.ends_with(" bounded");
+                const auto S = steps ? ComposedOperator::create({c.I->with_carrier(x, y, Expr::parameter(rho, "rho"))},
+                                                                {x, y}, "steps at walls")
+                                     : nullptr;
+                auto check = [&](const std::vector<const Form*>& in, const std::string& data) {
+                    expect_equivalent(G, in, steps || own_graph ? -1 : 0, grid_name + ", " + c.name + data);
+                    if (!steps) return;
+                    expect_equivalent(S, in, 0, grid_name + ", " + c.name + ", steps" + data);
+                    Form one_step = G->range()->zeros(), many = G->range()->zeros();
+                    G->apply(in, one_step);
+                    S->apply(in, many);
+                    EXPECT_LE(test::detail::full_norm(test::detail::full_diff(one_step, many)),
+                              tol * std::max<Real>(1, test::detail::full_norm(many)))
+                        << grid_name << ", " << c.name << data;
+                };
                 for (Form* f : {&ref, &rho, &rref, &rcar}) f->clear_exterior_values();
-                expect_equivalent(G, {&X, &a}, 0, grid_name + ", " + c.name);
+                check({&X, &a}, "");
                 for (Form* f : {&ref, &rho, &rref, &rcar}) f->set_exterior_values(one, FieldKind::Components);
-                expect_equivalent(G, {&Xe, &ae}, 0, grid_name + ", " + c.name + ", exterior values");
+                check({&Xe, &ae}, ", exterior values");
             }
             // The frozen node E(s, omega; w, beta; rho).
             for (Form* f : {&ref, &rho, &rref, &rcar}) f->clear_exterior_values();
@@ -2553,11 +2574,11 @@ TEST(IR, ReferencesAndCarriersAtWallsMatchTheNodeByNodeEvaluation)
                 if (name == "mc") o.reconstruction = Reconstruction::Limited;
                 if (name == "weno5 positive u4" || name == "mixing") o.bound = FaceBound::Positive;
                 const auto scheme = ExtrusionScheme::create(o);
-                std::shared_ptr<const InteriorProduct> I;
-                try {
-                    I = name == "mixing" ? InteriorProduct::create(XS, V, scheme, MixingRatio{&rho})
-                                         : InteriorProduct::create(XS, V, scheme);
-                } catch (const Error&) { // a mixing ratio of cut cells
+                const auto I = name == "mixing" ? InteriorProduct::create(XS, V, scheme, MixingRatio{&rho})
+                                                : InteriorProduct::create(XS, V, scheme);
+                if (name == "mixing" && V->cells().complex == Complex::Dual) {
+                    // On cells that walls cut the product limits the fluxes with a graph of its own: no frozen node.
+                    EXPECT_THROW((void)I->frozen_extrusion(FrozenExtrusionPart::Value), TypeError);
                     continue;
                 }
                 const auto E = I->frozen_extrusion(FrozenExtrusionPart::Value);

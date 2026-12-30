@@ -246,6 +246,11 @@ class Stencil:
         plane, zero where the form has none."""
         return StencilValue(self._impl.exterior(s, stratum, self._offset(offset), component))
 
+    def coefficient_exterior(self, k: int, stratum: int, offset: Sequence[int] = (0, 0, 0),
+                             component: int = 0) -> StencilValue:
+        """The exterior value of coefficient ``k`` there, as :meth:`exterior`."""
+        return StencilValue(self._impl.coefficient_exterior(k, stratum, self._offset(offset), component))
+
     def has_exterior(self, s: int) -> StencilValue:
         """1 when input ``s`` carries exterior values, else 0 (for a :func:`~declib.stencil.select` condition,
         subtract a half)."""

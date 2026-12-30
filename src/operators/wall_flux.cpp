@@ -8,6 +8,7 @@
 #include <petscdmstag.h>
 
 #include "declib/geometry/geometry.hpp"
+#include "declib/stag/grid_mapped_geometry.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "detail/petsc.hpp"
 #include "operators/limiter_cells.hpp"
@@ -120,8 +121,12 @@ WallFlux::WallFlux(SpacePtr density, int points) : density_(std::move(density))
                               "values of their fluxes");
     if (points != 2 && points != 3) throw TypeError(who + ": the outflow is extrapolated from 2 or 3 faces");
     flux_space_ = detail::fluxes_of(density_);
-    const auto grids = stag::axis_grids(density_->manifold().geometry());
-    if (!grids) throw TypeError(who + ": needs a rectilinear geometry");
+    // On a mapped geometry the axes of the reference grid, and densities per physical volume there.
+    const Geometry& geometry = density_->manifold().geometry();
+    auto grids = stag::axis_grids(geometry);
+    const bool mapped = !grids.has_value();
+    if (mapped) grids = stag::reference_axis_grids(geometry);
+    if (!grids) throw TypeError(who + ": needs a rectilinear or structured mapped geometry");
     PetscInt width = 0;
     DECLIB_PETSC(DMStagGetStencilWidth(density_->dm(), &width));
     if (width < 3) throw TypeError(who + ": needs a topology stencil width of at least 3, got " + std::to_string(width));
@@ -137,9 +142,14 @@ WallFlux::WallFlux(SpacePtr density, int points) : density_(std::move(density))
     const std::vector<int> axes = axes_;
 
     // The density of the exterior values of input 0 at the wall across b, on the pieces of the cut cells.
-    const auto outside = [c, walls, axes, grids](int b) {
+    const auto outside = [c, walls, axes, grids, mapped](int b) {
         return [=](Stencil& s) {
             const WallAxis& W = *walls[static_cast<std::size_t>(b)];
+            // The exterior value at an offset, times the reference over the physical volume on a mapped geometry.
+            const auto content = [&](const std::array<int, 3>& at) {
+                const StencilValue v = s.exterior(0, c.cell(), at);
+                return mapped ? v * s.coefficient_exterior(0, c.cell(), at) : v;
+            };
             // Over the extent of the cells along the axes a other than b; cut there too, the density in the part inside.
             StencilValue widths = s.constant(1), cut = s.constant(0);
             std::vector<int> others;
@@ -158,7 +168,7 @@ WallFlux::WallFlux(SpacePtr density, int points) : density_(std::move(density))
                 const int out = k == 0 ? -1 : 1;
                 StencilValue straight = s.constant(0), corner = s.constant(0);
                 for (int q = 0; q < 3; ++q) {
-                    straight += W.half[k][static_cast<std::size_t>(q)] * s.exterior(0, c.cell(), along(b, out * q));
+                    straight += W.half[k][static_cast<std::size_t>(q)] * content(along(b, out * q));
                     if (W.whole[k][static_cast<std::size_t>(q)] == 0) continue;
                     // The cell beyond and, along each axis that cuts it, the next one inward.
                     int terms = 1;
@@ -175,8 +185,7 @@ WallFlux::WallFlux(SpacePtr density, int points) : density_(std::move(density))
                             at[static_cast<std::size_t>(a)] += step == 0 ? 0 : step == 1 ? 1 : -1;
                             w *= s.table(a, step == 0 ? A.own : step == 1 ? A.up : A.down);
                         }
-                        v += t == 0 ? w * s.exterior(0, c.cell(), at)
-                                    : sm::select(w - 1e-300, w * s.exterior(0, c.cell(), at), s.constant(0));
+                        v += t == 0 ? w * content(at) : sm::select(w - 1e-300, w * content(at), s.constant(0));
                     }
                     corner += W.whole[k][static_cast<std::size_t>(q)] * v;
                 }
@@ -229,9 +238,11 @@ WallFlux::WallFlux(SpacePtr density, int points) : density_(std::move(density))
                                           zero));
         };
     };
+    std::vector<std::shared_ptr<const Form>> to_reference;
+    if (mapped) to_reference.push_back(detail::exterior_reference_volumes(density_));
     for (int b : axes_) {
         const std::string at = " across axis " + std::to_string(b);
-        outside_.push_back(StencilOperator::create({density_}, density_, outside(b), "density outside the wall" + at));
+        outside_.push_back(StencilOperator::create({density_}, density_, outside(b), "density outside the wall" + at, to_reference));
         flux_.push_back(StencilOperator::create({flux_space_, density_, flux_space_, density_}, density_, passing(b, false),
                                                 "wall flux" + at));
         volume_.push_back(StencilOperator::create({flux_space_, density_}, density_, passing(b, true), "wall volume flux" + at));
@@ -266,11 +277,16 @@ std::shared_ptr<const WallFlux> WallFlux::create(const SpacePtr& density, int ou
     return std::shared_ptr<const WallFlux>(new WallFlux(density, outflow_points));
 }
 
-std::vector<Expr> WallFlux::operator()(const Expr& X, const Expr& alpha, const Expr& t) const
+std::vector<Expr> WallFlux::through(const Expr& X, const Expr& alpha, const Expr& t, const Expr& open) const
 {
     std::vector<Expr> W;
-    for (std::size_t k = 0; k < axes_.size(); ++k) W.push_back((*flux_[k])({X, (*outside_[k])({alpha}), t, alpha}));
+    for (std::size_t k = 0; k < axes_.size(); ++k) W.push_back((*flux_[k])({X, (*outside_[k])({alpha}), t, open}));
     return W;
+}
+
+std::vector<Expr> WallFlux::operator()(const Expr& X, const Expr& alpha, const Expr& t) const
+{
+    return through(X, alpha, t, alpha);
 }
 
 std::vector<Expr> WallFlux::volume(const Expr& X, const Expr& alpha) const
@@ -312,6 +328,20 @@ WallFluxes WallFlux::fluxes(const Expr& X, const Expr& alpha, const Expr& t, con
     for (const Expr& across : w.carrier) enter({across});
     if (axes_.size() > 1) enter(w.carrier);
     return w;
+}
+
+FluxReference WallFlux::reference(const Expr& X, const Expr& alpha, FluxReference reference, const WallFluxes& walls) const
+{
+    if (!reference.density || !reference.flux) throw TypeError("WallFlux: a reference state needs its density and its flux");
+    if (walls.axes != axes_ || walls.carrier.size() != axes_.size())
+        throw TypeError("WallFlux: the fluxes through the walls are not those of this operator");
+    WallFluxes w = walls;
+    w.high = through(X, reference.density, reference.flux, alpha);
+    w.entering.clear();
+    for (const Expr& across : w.carrier) w.entering.push_back(entering(reference.density, {across}));
+    if (axes_.size() > 1) w.entering.push_back(entering(reference.density, w.carrier));
+    reference.walls = std::move(w);
+    return reference;
 }
 
 } // namespace declib

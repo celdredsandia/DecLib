@@ -317,7 +317,7 @@ TEST(WellBalanced, LieDerivativeStructure)
     // With a reference: L_X alpha_ref is the centered Lie derivative of the
     // reference for every rule; d L_X = L_X d (the form's reference and d of
     // it); L_X f = i_X df for 0-forms; n-forms are conserved on periodic
-    // grids. Forms without cut cells.
+    // grids. Forms with cut cells too, between closed walls.
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
             for (const auto& [periodic, layout] : test::grid_kinds) {
@@ -328,7 +328,6 @@ TEST(WellBalanced, LieDerivativeStructure)
                 for (int k = 0; k <= n; ++k)
                     for (Orientation O : {Orientation::Straight, Orientation::Twisted}) {
                         const auto V = M->space(k, O);
-                        if (cut_cells(*V, periodic)) continue;
                         const Form ref = test::random_form(V), a = test::random_form(V);
                         const auto Lc = LieDerivative::create(X, V, ExtrusionScheme::centered());
                         for (const auto& s : {ExtrusionScheme::upwind(), ExtrusionScheme::weno(5)}) {
@@ -453,7 +452,7 @@ TEST(WellBalanced, Validation)
     const Form tref = test::random_form(T);
     LieOptions cut;
     cut.reference.form = &tref;
-    EXPECT_THROW((void)LieDerivative::create(X, T, ExtrusionScheme::weno(5), cut), TypeError);
+    EXPECT_NO_THROW((void)LieDerivative::create(X, T, ExtrusionScheme::weno(5), cut));
     const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::weno(5), ReferenceState{&ref});
     EXPECT_NE(ip->name().find("reference"), std::string::npos);
 }
