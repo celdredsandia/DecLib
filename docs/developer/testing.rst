@@ -1906,7 +1906,10 @@ cores, so entries running side by side would share them.
    on covector-valued 0-forms, Jacobians and the linear operator agree on
    tangent and cotangent bundles, and the velocity gradient is exact for
    affine fields (on bounded grids with every layout) and second order for
-   smooth ones.
+   smooth ones. The fiber term of ``gradient_order = 4`` converges at order 4
+   against exact integrals (periodic and mapped grids, every degree; 2.5 or
+   more in the mean square with walls), with exact derivatives, and refuses
+   grids that are too small and fluxes on mapped grids.
 ``test_wedge.cpp``
    The cup product: exact Leibniz rule, associativity of the plain variant,
    graded commutativity of the symmetrized one, convergence rates (1 and 2),

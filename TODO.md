@@ -389,10 +389,9 @@ WENO5 measures fifth order for every degree in
 - **Fix: full WENO order for every degree.** The Lie derivative of a
   top-degree form, d i_X α, converges more slowly than i_X α on coarse
   grids, because it differences the WENO error (try another splitting).
-  The fiber term on tangent and cotangent bundles (`VelocityGradient` at
-  the cell centre times the cochain value) is second order, which caps
-  WENO there for non-affine velocities; a fourth-order cell average of G T
-  is left.
+  The fiber term on tangent and cotangent bundles is fourth order with
+  `gradient_order = 4`; a flux velocity on mapped grids, the cells next to
+  walls and the adjoint fiber term are left at second order.
 - **Fix: inflow and outflow closures.** On dual-hosted forms the cut
   boundary cells are closed by boundary fluxes and are first order relative
   to the values of k-forms, k ≥ 1 (one-sided stencils on the cut cells
