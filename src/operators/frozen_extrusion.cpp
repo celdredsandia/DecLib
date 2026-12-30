@@ -840,7 +840,11 @@ public:
     void apply(const Inputs& x, Form& y) const override { psi_->run(out_slot_, point(x), {}, y); }
     bool lower(ir::NodeBuilder& b) const override { return psi_->lower(out_slot_, b); }
 
-    bool is_linear_in(int s) const noexcept override { return s == 2 || s == 3 || !depends_on(s); }
+    bool is_linear_in(int s) const noexcept override
+    {
+        if (s == 2 || s == 3) return !(t_.affine && slot(s) == Psi::Beta);
+        return !depends_on(s);
+    }
     bool depends_on(int s) const noexcept override
     {
         if (s == 0) return t_.reads_side;
@@ -1002,6 +1006,7 @@ NaryPtr make_limited_extrusion(std::shared_ptr<const InteriorProduct> ip, std::s
 {
     if (const auto& psi = ip->statements()) {
         traits.side_clip = true;
+        traits.affine = kernel->reads_reference();
         return std::make_shared<const StatementExtrusion>(*ip, psi, part, traits, carrier, kernel->periodic(),
                                                           carrier                    ? "mixing ratio"
                                                           : kernel->volume_carrier() ? "volume carrier"
@@ -1013,8 +1018,10 @@ NaryPtr make_limited_extrusion(std::shared_ptr<const InteriorProduct> ip, std::s
 NaryPtr make_frozen_extrusion(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const InteriorKernel> kernel,
                               FrozenExtrusionPart part, FrozenExtrusionTraits traits)
 {
-    if (const auto& psi = ip->statements())
+    if (const auto& psi = ip->statements()) {
+        traits.affine = kernel->reads_reference();
         return std::make_shared<const StatementExtrusion>(*ip, psi, part, traits, false, kernel->periodic(), "");
+    }
     return std::make_shared<const FrozenExtrusion>(std::move(ip), std::move(kernel), part, traits);
 }
 

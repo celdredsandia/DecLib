@@ -1441,10 +1441,9 @@ private:
 //   <K_m w, u>_V = (S_V D A_m w) . u = w . A_m^T c,   c = D^T (S_V u),
 //
 // so K_m^dagger u = S_W A_m^T c: A_m^T is the transpose in the velocity of the frozen extrusion E(u, m; ., m).
-// Its derivatives in m are those of E, the weights included; `rule` marks the node that Picard linearizations
-// freeze.
-Expr adjoint_fiber(const Expr& u, const Expr& m, const SpacePtr& V, const InteriorProduct& ik, const OpPtr& d,
-                   const std::function<Expr(const Expr&)>& rule)
+// Its derivatives in m are those of E, the weights included; with `picard` Picard linearizations freeze them. A
+// reference state is part of A_m, which is then affine in m.
+Expr adjoint_fiber(const Expr& u, const Expr& m, const SpacePtr& V, const InteriorProduct& ik, const OpPtr& d, bool picard)
 {
     const SpacePtr& U = u.space();
     const Form sv = pairing_signs(V);
@@ -1453,11 +1452,7 @@ Expr adjoint_fiber(const Expr& u, const Expr& m, const SpacePtr& V, const Interi
     Expr c = (*transpose(d))((*diagonal(sv.copy()))((*layout_identity(U, V))(u)));
     // The cells beyond the boundary come from the exterior values of u.
     if (has_open_axis(*V)) c = c + (*std::make_shared<const OuterCells>(U, sv, ik.range()))(u);
-    // The approximation keeps the part linear in the form.
-    const NaryPtr E = detail::with_approximate_linear(ik.frozen_extrusion(FrozenExtrusionPart::TransposeInVelocity), 1u);
-    std::vector<Expr> in{u, m, m, c};
-    if (ik.mixing_ratio().carrier) in.push_back(Expr::parameter(*ik.mixing_ratio().carrier, "carrier"));
-    return (*layout_identity(U, V))((*diagonal(std::move(sw)))(rule((*E)(in))));
+    return (*layout_identity(U, V))((*diagonal(std::move(sw)))(ik.transpose_in_velocity(u, m, c, picard)));
 }
 
 } // namespace
@@ -1585,7 +1580,7 @@ public:
             da_ = std::make_unique<Form>(d_->range()->zeros());
             ReferenceState dref_state{dref};
             dref_state.face_order = ref.face_order;
-            const auto ik1 = InteriorProduct::create(domain_, d_->range(), scheme, dref_state);
+            const auto ik1 = InteriorProduct::create_for_derivative(domain_, d_->range(), scheme, dref_state);
             const OpPtr t = frozen(*ik1, *da_);
             transport = transport ? transport + t : t;
         }
@@ -1729,13 +1724,13 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
             L = (*d)(limited_flux(x, alpha, rule((*ik)(x, alpha))));
         else
             L = (*d)(rule((*ik)(x, alpha)));
-        if (options_.fiber == LieFiber::Adjoint) adjoint = adjoint_fiber(x, alpha, space_, *ik, d, rule);
+        if (options_.fiber == LieFiber::Adjoint) adjoint = adjoint_fiber(x, alpha, space_, *ik, d, picard);
     }
     if (k < n) {
         const OpPtr d = derivative(space_);
         ReferenceState dref_state{dref_.get(), options_.reference.face};
         dref_state.face_order = options_.reference.face_order;
-        const auto ik1 = InteriorProduct::create(U.space_ptr(), d->range(), scheme_, dref_state);
+        const auto ik1 = InteriorProduct::create_for_derivative(U.space_ptr(), d->range(), scheme_, dref_state);
         Expr t;
         const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
         const bool bounded_values = k == 0 && e && (e->options().bound == FaceBound::Monotone ||
@@ -1794,7 +1789,11 @@ bool limits_ratio(const LieOptions& o)
 bool LieDerivative::limits_cut_cells() const
 {
     if (!has_cut_cells(*space_)) return false;
-    return limits_ratio(options_) || options_.flux_limiter || detail::positive_with_reference(*scheme_, options_.reference);
+    const FormType& t = space_->type();
+    const bool density = t.degree == space_->manifold().dimension() && t.orientation == Orientation::Twisted &&
+                         t.bundle.kind() == BundleKind::Scalar;
+    return limits_ratio(options_) || options_.flux_limiter ||
+           (density && detail::positive_with_reference(*scheme_, options_.reference));
 }
 
 void LieDerivative::prepare_cut_cells()
@@ -1878,16 +1877,11 @@ std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpaceP
     if (const Form* ref = options.reference.form) {
         const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme.get());
         if (!e) throw TypeError("LieDerivative: a reference state needs an ExtrusionScheme, not " + scheme->name());
-        if (e->options().bound != FaceBound::None && space->type().degree != n)
-            throw TypeError("LieDerivative: a FaceBound with a reference state is for n-forms only, not " +
-                            to_string(space->type()));
         if (!ref->space().same_type_as(*space) || &ref->space().manifold() != &space->manifold())
             throw TypeError("LieDerivative: the reference state must be in the space of the form, " +
                             to_string(space->type()));
         if (ref->has_boundary_values())
             throw TypeError("LieDerivative: a reference state with natural boundary data is not supported");
-        if (options.fiber == LieFiber::Adjoint)
-            throw TypeError("LieDerivative: the adjoint fiber term with a reference state is not implemented yet");
         if (options.mixing_ratio.volume_form)
             throw TypeError("LieDerivative: the volume form as the carrier of a mixing ratio (MixingRatio::volume()) "
                             "with a reference state is not implemented yet");
@@ -2011,21 +2005,8 @@ bool LieDerivative::lower(ir::NodeBuilder& b) const
     return ir::lower_subgraph(b, *G_);
 }
 
-bool LieDerivative::limited_by_reference() const noexcept
-{
-    // A limiter that reads a reference state limits the upwind
-    // reconstruction too, and has no exact derivative.
-    // On cut cells the limits are graphs of their own, with their derivatives.
-    if (!options_.reference.form || limits_cut_cells()) return false;
-    const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
-    const MixingRatio& mr = options_.mixing_ratio;
-    return options_.reference.carrier ? std::isfinite(double(mr.lower)) || std::isfinite(double(mr.upper))
-                                      : e && e->options().bound != FaceBound::None;
-}
-
 bool LieDerivative::has_piecewise_jacobian() const noexcept
 {
-    if (limited_by_reference()) return false;
     const DerivativeQuality q = differentiability(1);
     return q == DerivativeQuality::Exact || q == DerivativeQuality::Piecewise;
 }
@@ -2035,26 +2016,23 @@ OpPtr LieDerivative::piecewise_jacobian(const Form& alpha) const
     check(alpha);
     if (has_exact_jacobian()) return G_->jacobian(alpha, Linearization::Exact);
     if (!has_piecewise_jacobian())
-        throw TypeError(name() + "::piecewise_jacobian: no derivative of the active branch (a limiter reads the "
-                                 "reference state, or an interior product has none)");
+        throw TypeError(name() + "::piecewise_jacobian: no derivative of the active branch (an interior product "
+                                 "has none: block stencils next to walls)");
     return G_->jacobian(alpha, Linearization::Piecewise);
 }
 
 DerivativeQuality LieDerivative::differentiability(int order) const noexcept
 {
     if (order <= 0) return DerivativeQuality::Exact;
-    DerivativeQuality q = DerivativeQuality::None;
     try {
-        q = G_->derivative_quality(order);
+        return G_->derivative_quality(order);
     } catch (...) {
         return DerivativeQuality::None;
     }
-    return limited_by_reference() ? weakest(q, DerivativeQuality::Approximate) : q;
 }
 
 bool LieDerivative::has_exact_jacobian() const noexcept
 {
-    if (limited_by_reference()) return false;
     // The graph's: with an advected density the velocity depends on alpha,
     // and i_X alpha is linear in X for the centered reconstruction only; the
     // interior products need their exact derivative in the form

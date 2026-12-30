@@ -432,10 +432,8 @@ WENO5 measures fifth order for every degree in
 
 ### Later
 
-- **New: well-balanced references in more places.** Limiters with a
-  reference on degrees below `n`; Lie derivatives with a reference and the
-  adjoint fiber term; the carrier of a ratio reference as an input of a
-  graph (`InteriorProduct::with_carrier`).
+- **New: well-balanced references in more places.** The carrier of a ratio
+  reference as an input of a graph (`InteriorProduct::with_carrier`).
 - **New: partially dry cells.** A shore inside a cell: the face rule keeps
   positivity and the lake at rest, not the sub-cell shoreline (the study's
   wet/dry momentum switch lives in its driver).
@@ -600,7 +598,8 @@ written as a larger coupled system (the plan's section I).
   the hand-written kernel runs them: in the side of a smooth upwind switch,
   through an epsilon scaled by the domain mean, in the exterior values, of
   reference states in the vector field, and of a bounded ratio reference or
-  a face bound with an offset reference.
+  a face bound with an offset reference (whose adjoint fiber term is refused
+  there, and which takes reference faces of order 2 only below degree n).
 - **Fix: data parts kept out of transport derivatives.** In the cut-cell
   interior derivative of k < n forms and the adjoint interior product, and
   in the lowering of linearizations to the frozen extrusion node.

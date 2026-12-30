@@ -2351,8 +2351,8 @@ It has the order of the reconstruction on smooth data, and the bound of
 ``Monotone`` where the four slopes have one sign or their differences are not
 steady, and where one of the four edges has no value. It needs the 1-forms of
 :math:`L_X f` (or an interior product of 1-forms); other degrees, and a mixing
-ratio, throw ``TypeError``. Neither bound works with a reference state. The
-names get ``-monotone`` and ``-monotone-smooth``.
+ratio, throw ``TypeError``. With a reference state see `Limiters with a
+reference`_. The names get ``-monotone`` and ``-monotone-smooth``.
 
 Next to a wall the inflow data count among the neighbours, and the edges they
 sit on in the time step. On the dual complex of a bounded grid the edge between
@@ -3250,10 +3250,8 @@ offset and ratio references of face order 2, 4 and 6. Use ``face_order``
 balance and the motion matters.
 
 Face bounds and ratio bounds with a reference are described under
-`Limiters with a reference`_ below. Not implemented yet (``TypeError``): the Lie derivative with a
-reference and the adjoint fiber term, and limiters with a reference on
-forms other than :math:`n`-forms. The
-reference is held by reference, without natural boundary data.
+`Limiters with a reference`_ below, the reference in the `Adjoint fiber
+term`_ there. The reference is held by reference, without natural boundary data.
 
 Measured on shallow water in the velocity form
 (:math:`h_t = -d\, i_{\star u} h`, :math:`u_t = -d(g(\star h + b) + K)`,
@@ -3433,7 +3431,7 @@ The limiters of the extrusion blend a face value toward a low-order one,
 the upwind cell's value, which is not an equilibrium face value on a
 varying reference: an active limiter would undo the balance. With a
 reference they bound the face value of the total and blend toward a
-balanced low-order value (:math:`n`-forms on pencil and block stencils; in cells cut by
+balanced low-order value (on pencil and block stencils; for densities in cells cut by
 walls as :ref:`described there <references-in-cut-cells>`):
 
 - ``FaceBound::Positive`` with an offset reference. The low-order value is
@@ -3457,6 +3455,23 @@ walls as :ref:`described there <references-in-cut-cells>`):
   :math:`\eta - b_f` wherever its stencil is wet and zero behind dry
   cells. The upwind reconstruction is limited too, since :math:`r_f + w_u`
   is not bounded by the upwind cell.
+- ``FaceBound::Monotone`` and ``SmoothExtrema`` with an offset reference: the
+  same with the interval of either sign, between 0 and :math:`\kappa\, a_u`,
+  widened for ``SmoothExtrema`` by the differences of the total slopes. In
+  :math:`L_X f = i_X\, df` of a 0-form with the reference
+  :math:`f_{\mathrm{ref}}`, :math:`a_u` is the slope of :math:`f` itself, so
+  its new values stay in the range of their neighbours under the time step of
+  `Local bounds of a 0-form <local-bounds-of-a-0-form_>`_, while the reconstruction reads the deviation.
+  A state :math:`f_{\mathrm{ref}} + c` is transported as the centered scheme
+  transports :math:`f_{\mathrm{ref}}` wherever the centered slope at a vertex
+  lies between 0 and :math:`\kappa` times that of the upwind edge (with
+  ``SmoothExtrema`` also at the extrema that the grid resolves); elsewhere the bound acts
+  on the reference too, which the centered scheme would carry out of its range.
+
+  Forms of every degree take these bounds and ``Positive``, component by
+  component. Below degree :math:`n` a target has one face value per swept axis,
+  so the reference has too. On block stencils of a grid with walls these need
+  ``face_order`` 2 (``TypeError`` otherwise).
 - Bounds of a ratio reference (a finite ``MixingRatio::lower`` or
   ``upper`` turns them on, with the ``RatioBounds`` of the scheme). The
   bounds stay bounds of the ratio :math:`\sigma = \alpha / \rho` itself (the
@@ -3646,8 +3661,8 @@ epsilon are named as such. Recommendations by situation:
        and the exact Jacobian (`Exact Jacobians`_)
      - Newton 2.3 to 8 iterations per step against Picard's 3.2 to 24.5
        (Picard fails steps from CFL 4); the reference itself cuts Picard's
-       iterations by 10 to 39 %. Limiters that read the reference keep the
-       Picard Jacobian.
+       iterations by 10 to 39 %. Limiters that read the reference have the
+       derivative of their active branch (``Linearization::Piecewise``).
    * - Block stencils
      - The same options as on pencils (centered faces of order 2 only)
      - Bounds and positivity as on pencils; ``Directional`` and
@@ -3664,9 +3679,7 @@ a limited mixing ratio).
 What a reference does not do: moving equilibria (moving water,
 geostrophic balance) involve the kinetic energy and potential vorticity
 operators and are not balanced by a reconstruction; partially dry cells
-(a shoreline inside a cell) are left to the model; forms with cut cells,
-the adjoint fiber term and limiters on degrees below :math:`n` keep the
-restrictions listed in ``TODO.md``.
+(a shoreline inside a cell) are left to the model.
 
 Exact adjoint
 ~~~~~~~~~~~~~
@@ -4253,6 +4266,18 @@ too, and ``approximate_jacobian()`` freezes them. It converges at
 second order for centered and WENO (first for upwind) and needs no uniform
 grid.
 
+With ``LieOptions::reference`` the reconstruction in :math:`K_m` is that of the
+transport term: the face values of the deviation plus those of the reference
+(centered of any ``face_order``, or supplied), limited together where a face
+bound reads both. So the operator does no work on :math:`u` whatever the
+reference, its face values and the limiter are, and at
+:math:`m = m_{\mathrm{ref}}` without a limiter it is the centered operator for
+every scheme. Its derivatives in :math:`m` are exact without a limiter that
+reads the reference, else those of the active branch.
+``tests/test_adjoint_fiber_reference.cpp`` checks this in 1D to 3D. Only on
+block stencils of a grid with walls a face bound with a reference throws
+``TypeError`` here.
+
 On a grid with a non-periodic axis the form must be hosted on the primal
 complex (``GridMapping::twisted_on_primal()``, no cut cells) and the scheme
 must use second-order velocity interpolation. The frozen reconstruction
@@ -4295,7 +4320,9 @@ vectors) with ``LieFiber::Gradient``, and :math:`-K_m^\dagger` with
 ``LieFiber::Adjoint``, so that the map is then :math:`K_m - K_m^\dagger`,
 skew in the pairing. Applied to :math:`X` (without exterior values) it gives
 :math:`L_X \alpha` exactly for the centered reconstruction and for upwind and
-WENO with the sign switch; a smooth upwind switch is differentiated as well.
+WENO with the sign switch; a smooth upwind switch is differentiated as well,
+and so are the clips of a face bound at velocity orders above 2, which the
+adjoint fiber term of :math:`L_X` holds fixed.
 Its pairing adjoint is the "diamond" term of Lie–Poisson brackets,
 :math:`\langle L_w \alpha, \beta \rangle = \langle w, J^\dagger \beta \rangle`,
 so a bracket built from the map and its adjoint is skew for every scheme.

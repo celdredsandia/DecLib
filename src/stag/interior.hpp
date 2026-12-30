@@ -140,7 +140,8 @@ struct IxLimiter {
 // w = alpha - ref, face values r_f of the reference; RefRatio: w = alpha -
 // sigma_ref rho with sigma_ref = ref / carrier cell by cell, face ratios
 // sigma_ref,f. `faces` brings the face values (a form in the range of the
-// kernel) up to date and returns them.
+// kernel) up to date and returns them; without it (an offset reference below degree n, whose targets have a face
+// value along each of their axes) the kernel takes the centered ones of order 2.
 enum ReferenceKind : int { RefNone = 0, RefOffset = 1, RefRatio = 2 };
 struct IxReference {
     int kind = RefNone;
@@ -385,7 +386,7 @@ struct IxGrid {
     // A reference state read by the limiters (IxReference): its kind, the
     // reference's values (ghosted local layout of alpha) and exterior
     // values, those of its carrier (RefRatio), and the face values (ghosted
-    // local layout of the result). Bound per call.
+    // local layout of the result), or null (IxReference::faces). Bound per call.
     int refkind = RefNone;
     const Scalar* rref = nullptr;
     const Scalar* rrefe = nullptr;
@@ -492,7 +493,8 @@ struct IxLowerDensity {
     const Form* ratio_mul = nullptr;
 };
 // The reference's face values (ReferenceFaces): supplied (a form of the range, one number per face) or
-// the centered reconstruction of order `order` of num's densities over that of den's, at each face.
+// the centered reconstruction of order `order` of num's densities over that of den's (null: of num's alone), at
+// each face along each axis.
 struct IxLowerFaces {
     const Form* supplied = nullptr;
     const Form* num = nullptr;
