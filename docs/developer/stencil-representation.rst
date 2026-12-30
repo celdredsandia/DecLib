@@ -277,15 +277,15 @@ version 7) read them from ``DeclibArgs::tables``, copied once to the memory
 of the default execution space when the program is compiled.
 
 A *matrix table* (``Program::add_matrix()``) holds rows of coefficients
-that do not depend on the point: the least-squares maps and smoothness
-indicator matrices of the block reconstructions. The loop node reads it:
+that do not depend on the point: the smoothness indicator matrices and the
+limited slopes of the block reconstructions. The loop node reads it:
 ``Program::pack()`` makes one node of a list of values (a ``Pack``, not a
 scalar itself), and ``Program::dot(T, r, pack)`` is
 :math:`\sum_q T_{rq} v_q` (a ``Dot``). A generated kernel writes the pack
 as a local array and the dot as a loop over the table's row
-(``declib_dot``, emitted only in programs with matrix tables), so a block
-of 125 cells and its 35 coefficients are a few dozen nodes and loops rather
-than thousands of products. A dot folds where it can: over constants it is
+(``declib_dot``, emitted only in programs with matrix tables), so the 35
+coefficients of a block in 3D and their indicator are a few dozen nodes and
+loops rather than thousands of products. A dot folds where it can: over constants it is
 a constant, over a single value that is not a constant ``w x + c``, so
 that the unit-seed tangents of the gather-form adjoints and of assembly
 fold to the table's coefficients. Its tangent is the dot of the tangents;
