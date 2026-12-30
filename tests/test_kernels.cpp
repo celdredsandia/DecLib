@@ -2955,6 +2955,42 @@ TEST(Kernels, StoredPartialsSplitOffAnInteriorBox)
         ADD_FAILURE() << "the adjoint stores no partials\n" << A->explain();
 }
 
+TEST(Kernels, AdjointsWithLongDataPartsStoreTheirPartials)
+{
+    // The covector of a vector field has a data part on the cells beyond the walls. Written out, that of a WENO5 flux along a vector field in the cells with
+    // fourth-order velocities takes tens of thousands of operations a cell there, so this adjoint stores its partials
+    // (max_outside_nodes); with second-order velocities it is short, and a single application reads partials from
+    // buffers. The compiled operators store them in both cases, to keep them between applications at one state. Both
+    // against the nodes, and the transpose against the derivative.
+    const auto M = test::make_box_manifold(2, {16, 14, 1}, {1.0, 0.7, 1.0}, {false, false, false},
+                                           GridMapping::twisted_on_primal(), 3);
+    const auto XS = M->space(FormType{0, Orientation::Straight, Bundle::tangent(2)}), V = M->space(2, Orientation::Twisted);
+    const Form X = argument_form(XS, 0.4), hf = positive_form(V), v = test::random_form(XS);
+    for (const int order : {2, 4}) {
+        ExtrusionOptions o = ExtrusionScheme::weno(5)->options();
+        o.velocity_order = order;
+        const std::string what = "velocities of order " + std::to_string(order);
+        const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
+        const Expr x = Expr::argument(XS, "X"), h = Expr::argument(V, "h");
+        const auto C = compiled({(*I)(x, h)}, {x, h}, "flux"), R = per_node({(*I)(x, h)}, {x, h}, "flux");
+        const auto A = C->adjoint_operator({x}, Linearization::Piecewise), B = R->adjoint_operator({x}, Linearization::Piecewise);
+        const ir::Program once = ir::lower(*A, false), kept = ir::lower(*A, false, true);
+        const auto stores = [](const ir::Program& p) {
+            return std::any_of(p.steps().begin(), p.steps().end(), [](const auto& s) { return s.stored; });
+        };
+        EXPECT_EQ(stores(once), order == 4) << what << "\n" << A->explain();
+        EXPECT_TRUE(stores(kept)) << what << "\n" << A->explain();
+        EXPECT_NE(A->explain().find("    stores "), std::string::npos) << what << "\n" << A->explain();
+        const Form w = test::random_form(I->range());
+        expect_same(A, B, {&X, &hf, &w}, static_cast<int>(ir::lower(*A, false).steps().size()), what);
+        Form g = XS->zeros(), Iv = I->range()->zeros();
+        A->apply({&X, &hf, &w}, {&g});
+        I->piecewise_jacobian_left(X, hf)->apply(v, Iv);
+        const Scalar a = test::dot(w, Iv);
+        EXPECT_NEAR(a, test::dot(g, v), 1e-11 * (1 + std::abs(a))) << what;
+    }
+}
+
 TEST(Kernels, OptimizedKernelsFoldConstantsAndVectorize)
 {
     // The tests compile kernels with -O0; the library's default is -O3 for the host's instruction set, with the

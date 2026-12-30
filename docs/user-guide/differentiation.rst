@@ -134,7 +134,7 @@ operators:
 - **Bounds in cells cut by walls** (:cpp:class:`declib::WallFlux`,
   :cpp:class:`declib::RatioLimitedFlux`, and ``LimitedFlux`` with ``WallFluxes``): in every
   input, the exterior values of the velocity, the density and the carrier included; a
-  ``LieDerivative`` with a mixing ratio or a flux limiter there in the density, its
+  ``LieDerivative`` with a mixing ratio, a flux limiter or a bound with a reference state there in the density, its
   exterior values and the vector field.
 - **Interior products in the form**
   (:cpp:func:`declib::InteriorProduct::piecewise_jacobian_right`): the

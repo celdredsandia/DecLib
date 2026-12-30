@@ -146,6 +146,14 @@ def test_boundary_data_tables_and_sums(evaluation):
     u.set_exterior_values(lambda *c: 3.0)
     assert E(u).vec.sum() == pytest.approx(n - 1 + 3)
 
+    # The same values of a coefficient.
+    C = dl.StencilOperator(
+        [T0], T0, lambda s: s.assign(1, s.read(0, 1) * (s.coefficient(0, 1, (1,)) + s.coefficient_exterior(0, 1, (1,)))),
+        coefficients=[u], evaluation=evaluation)
+    ones = T0.zeros()
+    ones.vec.set(1.0)
+    assert C(ones).vec.sum() == pytest.approx(n - 1 + 3)
+
     # A table along the axis, combinations, and sums over the grid.
     V = M.space(0, dl.Orientation.STRAIGHT)
     weights = [1.0 + i for i in range(n + 1)]

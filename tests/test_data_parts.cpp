@@ -1020,10 +1020,14 @@ TEST(DataParts, LimitedAndReferencedTransportTakesInflowData)
             ob.bound = FaceBound::Positive;
             std::vector<std::shared_ptr<const InteriorProduct>> ips = {
                 InteriorProduct::create(XS, V, ExtrusionScheme::create(o), ReferenceState{&ref}),
-                InteriorProduct::create(XS, V, ExtrusionScheme::create(ob))};
-            // (A mixing ratio on cut cells is refused.)
-            if (V->cells().complex == Complex::Primal)
-                ips.push_back(InteriorProduct::create(XS, V, ExtrusionScheme::create(o), MixingRatio{&rho}));
+                InteriorProduct::create(XS, V, ExtrusionScheme::create(ob)),
+                InteriorProduct::create(XS, V, ExtrusionScheme::create(o), MixingRatio{&rho})};
+            // On cut cells local bounds clip every face that reads the data in 1D, so take bounds that no ratio reaches.
+            if (V->cells().complex == Complex::Dual) {
+                ExtrusionScheme::Options wide = o;
+                wide.ratio_bounds = RatioBounds::Global;
+                ips.back() = InteriorProduct::create(XS, V, ExtrusionScheme::create(wide), MixingRatio{&rho, -100, 100});
+            }
             for (const auto& ip : ips) {
                 SCOPED_TRACE(std::to_string(n) + "D " + mname + " " + ip->name());
                 ASSERT_TRUE(ip->has_data_derivative(1));

@@ -31,8 +31,13 @@ namespace declib {
  * - zero where the density has no exterior values (Form::has_exterior_values()): walls are closed without inflow data.
  *
  * The velocity \f$X\f$ is a flux, a twisted \f$(n-1)\f$-form; its exterior values, if it has any, complete the
- * faces cut at edges and corners. Needs a rectilinear geometry, a stencil width of 3, and three cells along each bounded
+ * faces cut at edges and corners. Needs a stencil width of 3, and three cells along each bounded
  * axis, two of them on each rank.
+ *
+ * On a mapped geometry the densities are physical, the value of a cell over its volume, and \f$X\f$ and \f$t\f$ the
+ * physical fluxes, extrapolated in the coordinates of the reference grid: the closure of a LieDerivative with
+ * ExtrusionOptions::geometric_carrier. With it a uniform density stays uniform through the walls too (on grids
+ * that are uniform along the bounded axes). A stored carrier of fluxes() needs its flux \f$G\f$ from the same option.
  */
 class WallFlux final {
 public:
@@ -41,8 +46,8 @@ public:
      * @param density Scalar twisted \f$n\f$-forms on the dual complex.
      * @param outflow_points The faces that extrapolate the flux to an outflow wall: 3 (quadratic) or 2 (linear, what
      *        LieDerivative takes for the upwind reconstruction).
-     * @throws TypeError for other spaces, a grid without walls, a geometry that is not rectilinear, a stencil
-     *         width below 3, or another number of points.
+     * @throws TypeError for other spaces, a grid without walls, a stencil width below 3, or another
+     *         number of points.
      */
     [[nodiscard]] static std::shared_ptr<const WallFlux> create(const SpacePtr& density, int outflow_points = 3);
 
@@ -88,8 +93,24 @@ public:
     /// @brief The same with the carrier @p mu, a density with exterior values, and its flux @p G through the faces inside.
     [[nodiscard]] WallFluxes fluxes(const Expr& X, const Expr& alpha, const Expr& t, const Expr& mu, const Expr& G) const;
 
+    /**
+     * @brief The state @p reference with its fluxes through the walls (FluxReference::walls), for LimitedFlux.
+     *
+     * They are the statements of operator() for the reference and its flux, through the walls that are open to the density
+     * @p alpha, so at \f$\alpha = \bar\alpha\f$ they are its fluxes to the last digit. Where @p alpha has exterior values
+     * the reference needs its own there: without them the range of the deviation covers all of @p alpha outside.
+     * @param X         The velocity as a flux.
+     * @param alpha     The density.
+     * @param reference The reference state and its flux through the faces inside.
+     * @param walls     The fluxes of the density, from fluxes().
+     * @throws TypeError for a reference without its density or its flux, and for @p walls of other axes.
+     */
+    [[nodiscard]] FluxReference reference(const Expr& X, const Expr& alpha, FluxReference reference, const WallFluxes& walls) const;
+
 private:
     WallFlux(SpacePtr density, int points);
+    // The fluxes of alpha, through the walls that are open where `open` has exterior values.
+    std::vector<Expr> through(const Expr& X, const Expr& alpha, const Expr& t, const Expr& open) const;
 
     SpacePtr density_, flux_space_;
     std::vector<int> axes_;
