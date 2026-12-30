@@ -2822,21 +2822,27 @@ TEST(IR, ConditionsKeepTheirQuotients)
     // Of two forms with the same values; the other quotients by y share their division.
     const ir::Ref at_least_one = p.select(p.subtract(p.divide(x, y), one), one, p.constant(0));
     const ir::Ref rest = p.add(p.divide(one, y), p.divide(p.multiply(x, x), y));
-    add_lowered_step(p, V, {a, b}, 1, [&](int o) {
-        return std::vector<ir::Statement>{{o, 3u, 0, {}, at_least_one}};
-    });
-    add_lowered_step(p, V, {a, b}, 2, [&](int o) { return std::vector<ir::Statement>{{o, 3u, 0, {}, rest}}; });
+    // The derivatives of max(2 x / y, 2) and of |3 x / y - 3| jump there too, through the functions Step and Sign.
+    const ir::Ref two = p.constant(2), three = p.constant(3);
+    const ir::Ref step = p.function(PointwiseFunction::Step, p.subtract(p.divide(p.multiply(two, x), y), two));
+    const ir::Ref sign = p.function(PointwiseFunction::Sign, p.subtract(p.divide(p.multiply(three, x), y), three));
+    int node = 0;
+    for (const ir::Ref e : {at_least_one, step, sign, rest})
+        add_lowered_step(p, V, {a, b}, ++node, [&](int o) { return std::vector<ir::Statement>{{o, 3u, 0, {}, e}}; });
     p.compact(true);
     int divisions = 0;
     for (const ir::Node& v : p.nodes()) divisions += v.op == ir::Op::Divide;
-    EXPECT_EQ(divisions, 2); // x / y and 1 / y
+    EXPECT_EQ(divisions, 4); // x / y, 2 x / y, 3 x / y and 1 / y
     Form v = test::random_form(V);
-    Form one_everywhere = V->zeros(), other = V->zeros();
+    std::vector<Form> out;
+    for (int i = 0; i < 4; ++i) out.push_back(V->zeros());
     const Form w = v.copy();
-    ir::evaluate(p, {&v, &w}, {&one_everywhere, &other});
-    PetscReal least = 0;
-    VecMin(one_everywhere.global_vec(), nullptr, &least);
-    EXPECT_EQ(least, 1);
+    ir::evaluate(p, {&v, &w}, {&out[0], &out[1], &out[2], &out[3]});
+    for (int i = 0; i < 3; ++i) {
+        PetscReal least = 0;
+        VecMin(out[static_cast<std::size_t>(i)].global_vec(), nullptr, &least);
+        EXPECT_EQ(least, 1) << i;
+    }
 }
 
 TEST(IR, GuardsAndStopGradientsPrintAndEvaluate)

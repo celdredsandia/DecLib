@@ -463,8 +463,15 @@ void Program::compact(bool share_divisions, const std::vector<Step*>& also)
             decides[static_cast<std::size_t>(r)] = true;
             stack.push_back(r);
         };
-        for (std::size_t r = 0; r < nodes_.size(); ++r)
-            if (to[r] == 0 && nodes_[r].op == Op::Select) push(nodes_[r].index);
+        for (std::size_t r = 0; r < nodes_.size(); ++r) {
+            if (to[r] != 0) continue;
+            const Node& n = nodes_[r];
+            if (n.op == Op::Select) push(n.index);
+            // The jumps of Step and Sign, the derivatives of a minimum, a maximum and an absolute value.
+            if (n.op == Op::Function && (n.index == static_cast<int>(PointwiseFunction::Step) ||
+                                         n.index == static_cast<int>(PointwiseFunction::Sign)))
+                push(n.a);
+        }
         while (!stack.empty()) {
             const Node& n = nodes_[static_cast<std::size_t>(stack.back())];
             stack.pop_back();
