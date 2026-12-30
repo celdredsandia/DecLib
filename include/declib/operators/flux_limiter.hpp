@@ -300,20 +300,6 @@ struct FluxCarrier {
 };
 
 /**
- * @brief A state that LimitedFlux takes away from the density before it looks for bounds, in an expression graph: a
- *        density \f$\bar\alpha\f$ and the flux \f$\bar F\f$ that moves it in the same step.
- *
- * Such as a stratified or balanced state and its flux with an extrusion that has it as ReferenceState::form. The limited
- * flux keeps the deviation \f$\alpha - \bar\alpha\f$ in its local range and passes \f$\bar F\f$ whole.
- */
-struct FluxReference {
-    /// The reference state, with its exterior values where the density has any.
-    Expr density;
-    /// Its flux.
-    Expr flux;
-};
-
-/**
  * @brief What passes through the walls of the cells that they cut, in an expression graph: the fluxes of WallFlux.
  *
  * On dual cells a wall is no face of the fluxes. Each form is a density that holds, in the cells beside a wall across one
@@ -331,6 +317,23 @@ struct WallFluxes {
     std::vector<Expr> entering;
     /// The carrier there, WallFlux::entering() of its density or WallFlux::entering_volume().
     std::vector<Expr> entering_carrier;
+};
+
+/**
+ * @brief A state that LimitedFlux takes away from the density before it looks for bounds, in an expression graph: a
+ *        density \f$\bar\alpha\f$ and the flux \f$\bar F\f$ that moves it in the same step.
+ *
+ * Such as a stratified or balanced state and its flux with an extrusion that has it as ReferenceState::form. The limited
+ * flux keeps the deviation \f$\alpha - \bar\alpha\f$ in its local range and passes \f$\bar F\f$ whole.
+ */
+struct FluxReference {
+    /// The reference state, with its exterior values where the density has any.
+    Expr density;
+    /// Its flux.
+    Expr flux;
+    /// What it passes through the walls of the cells that they cut, WallFlux::reference(); none where the density
+    /// goes without WallFluxes.
+    WallFluxes walls{};
 };
 
 /// @brief Options of RatioLimitedFlux: the bounds of the ratios \f$\alpha_c / \mu_c\f$.
@@ -543,7 +546,8 @@ private:
  * with \f$[m'_c, M'_c]\f$ the range of \f$\alpha'\f$ over the volumes, or over the carrier. A profile such as a stratified
  * density has no local range that its own transport would keep; its deviation has one. LimitedFluxOptions::lower and
  * LimitedFluxOptions::upper still bound the whole density. Take \f$F^L\f$ as \f$\bar F\f$ plus the upwind flux of
- * \f$\alpha'\f$: at \f$\alpha = \bar\alpha\f$ the limited flux is then \f$\bar F\f$ to the last digit.
+ * \f$\alpha'\f$: at \f$\alpha = \bar\alpha\f$ the limited flux is then \f$\bar F\f$ to the last digit. With
+ * WallFluxes the reference has fluxes through the walls too, FluxReference::walls.
  *
  * **Walls.** The flux through a wall is a value of the fluxes where the densities are on primal cells. Where the
  * density has exterior values (Form::set_exterior_values()) that enter there, the range of the cell at the wall covers their
@@ -631,6 +635,19 @@ public:
     /// @brief The factors that go with it, one per face and one per cell for its walls.
     [[nodiscard]] LimitedFluxes blend(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt,
                                       const FluxCarrier& carrier, const WallFluxes& walls) const;
+    /**
+     * @brief The same with the local bounds of the deviation from a reference state.
+     *
+     * The reference needs its own fluxes through the walls, FluxReference::walls. The low-order flux through a wall is
+     * theirs plus the upwind flux of the deviation there, and the range of a cell covers the deviation that enters.
+     * @throws TypeError as both overloads, and for a reference without its fluxes through the walls.
+     */
+    [[nodiscard]] LimitedFluxes operator()(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt,
+                                           const FluxCarrier& carrier, const WallFluxes& walls,
+                                           const FluxReference& reference) const;
+    /// @brief The factors that go with it.
+    [[nodiscard]] LimitedFluxes blend(const Expr& alpha, const Expr& low, const Expr& high, const ScalarExpr& dt,
+                                      const FluxCarrier& carrier, const WallFluxes& walls, const FluxReference& reference) const;
 
     /**
      * @brief The limited flux as an operator of the arguments `alpha`, `low`, `high` and `dt` (in
@@ -685,6 +702,7 @@ private:
     std::array<std::shared_ptr<const StencilOperator>, 2> lower_, upper_;
     std::array<std::shared_ptr<const StencilOperator>, 2> open_lower_, open_upper_; // with what enters through walls
     std::array<std::shared_ptr<const StencilOperator>, 2> deviation_lower_, deviation_upper_; // from a reference state
+    std::array<std::shared_ptr<const StencilOperator>, 2> open_deviation_lower_, open_deviation_upper_;
     std::shared_ptr<const StencilOperator> steepening_; // 1 where a correction passes the prelimiter, else 0
     OpPtr d_;
     std::array<ComposedPtr, 3> flux_, blend_; // by FluxCarrierKind

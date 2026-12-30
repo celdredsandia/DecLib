@@ -106,7 +106,8 @@ boundary stars with several entries per row. The items below are what the audit 
 ### Later
 
 - **Fix: the operator kernels still written by hand**
-  (`cmake/host-loop-allowlist.txt`, category `kernel`): block, directional
+  (`cmake/host-loop-allowlist.txt`, category `kernel`; plan:
+  `plans/TODO-remaining-stencil-pieces.md`, sections C to E): block, directional
   and sector stencils next to walls and cut cells (a statement per class of
   a face times every cell of its block is too large to generate; tables of
   weights per class would do), and the opt-in matrix-free Galerkin mass
@@ -409,15 +410,14 @@ WENO5 measures fifth order for every degree in
   fiber term on dual-hosted forms of an open grid, and with velocity
   interpolation of order 4 or 6 there; the fourth-order face density and
   the advected density for densities hosted on the dual complex of an open
-  grid. Local bounds there (`MixingRatio`, `LieOptions::flux_limiter`) with a
-  reference state, which no Lie derivative takes on these cells yet.
+  grid.
 
 ### Later
 
 - **New: well-balanced references in more places.** Limiters with a
-  reference on degrees below `n` and on forms with cut cells; supplied
-  faces and Lie derivatives with a reference on cut
-  cells or with the adjoint fiber term.
+  reference on degrees below `n`; Lie derivatives with a reference and the
+  adjoint fiber term; the carrier of a ratio reference as an input of a
+  graph (`InteriorProduct::with_carrier`).
 - **New: partially dry cells.** A shore inside a cell: the face rule keeps
   positivity and the lake at rest, not the sub-cell shoreline (the study's
   wet/dry momentum switch lives in its driver).

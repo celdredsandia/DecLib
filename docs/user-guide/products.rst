@@ -3249,11 +3249,10 @@ offset and ratio references of face order 2, 4 and 6. Use ``face_order``
 balance and the motion matters.
 
 Face bounds and ratio bounds with a reference are described under
-`Limiters with a reference`_ below. Not implemented yet: the Lie derivative with a
-reference on forms with cut cells or with the adjoint fiber term, and limiters with a reference on
-forms other than :math:`n`-forms or on forms with cut cells (all
-throw ``TypeError``). The reference is held by reference, without natural
-boundary data.
+`Limiters with a reference`_ below. Not implemented yet (``TypeError``): the Lie derivative with a
+reference and the adjoint fiber term, and limiters with a reference on
+forms other than :math:`n`-forms. The
+reference is held by reference, without natural boundary data.
 
 Measured on shallow water in the velocity form
 (:math:`h_t = -d\, i_{\star u} h`, :math:`u_t = -d(g(\star h + b) + K)`,
@@ -3433,8 +3432,8 @@ The limiters of the extrusion blend a face value toward a low-order one,
 the upwind cell's value, which is not an equilibrium face value on a
 varying reference: an active limiter would undo the balance. With a
 reference they bound the face value of the total and blend toward a
-balanced low-order value (:math:`n`-forms on pencil and block stencils, without
-cut cells):
+balanced low-order value (:math:`n`-forms on pencil and block stencils; in cells cut by
+walls as :ref:`described there <references-in-cut-cells>`):
 
 - ``FaceBound::Positive`` with an offset reference. The low-order value is
   the upwind deviation carried to the face,
@@ -6061,9 +6060,69 @@ walls enter its bounds, but they are no part of its result, so :math:`d` of it c
 derivative, or ``RatioLimitedFlux`` with ``WallFlux``, for a step with open walls. The vector field has to be a flux here,
 and ``frozen_extrusion()``, ``fix_left()`` and the smooth switch of ``held_jacobian_left()`` throw ``TypeError``.
 
-*Limits.* There is no mixing ratio, flux limiter or face bound with a reference state in these cells. ``WallFlux`` needs a
+.. _references-in-cut-cells:
+
+*Reference states.* A Lie derivative takes a reference state (`Reference states`_) on cut cells as elsewhere,
+for forms of every degree: at :math:`\tilde\alpha = \tilde\alpha_{\mathrm{ref}}` it is the centered transport
+of the reference, through open walls too. Give the reference exterior values where the form has them. For
+densities the limits go with it:
+
+- finite bounds of a ratio reference, ``MixingRatio::lower`` or ``upper``, clip the ratio of the whole flux to that of the
+  carrier into the interval of the ratios. ``FaceBound::Positive`` then bounds the face values of the carrier: where it reduces
+  one, the deviation is blended toward its upwind value by the same factor, as on whole cells;
+- ``FaceBound::Positive`` keeps the flux between zero and :math:`\kappa` times the density that leaves, whatever the
+  reference is: a step that takes at most :math:`1 / \kappa` of a cell, through its walls included, leaves no negative density;
+- ``LieOptions::flux_limiter`` keeps the *deviation* in its range. The reference passes the walls with its own fluxes,
+  :math:`\bar W_b`, and the low-order flux through a wall is :math:`\bar W_b` plus the upwind flux of the deviation there. What
+  bounds a cell that inflow enters is the difference of the exterior values. The reference state itself moves as without the limiter,
+  to the last digit.
+
+Supplied face values (``ReferenceFace::Supplied``) go with all of these. They are numbers on the faces inside the domain: a
+wall that cuts cells has no face of its own, so what the reference sends out there is extrapolated from the fluxes inside, and
+what enters is its exterior value. At the reference state every face passes its value times the volume that crosses it, or times
+the flux of the carrier:
+
+.. code-block:: cpp
+
+   ExtrusionOptions o;                       // WENO, and a carrier that stays positive
+   o.bound = FaceBound::Positive;
+   LieOptions options;
+   options.reference = ReferenceState{&S_ref, ReferenceFace::Supplied, &h_ref, &secant};
+   options.mixing_ratio = MixingRatio{&h, 0.0};
+   const auto L = LieDerivative::create(X, V, ExtrusionScheme::create(o), options);
+
+.. code-block:: python
+
+   L = dl.LieDerivative(X, V, scheme, carrier=h, lower=0.0, reference=S_ref, reference_carrier=h_ref,
+                        reference_face_values=secant)
+
+In a graph ``WallFlux::reference()`` gives :math:`\bar W_b`, through the walls that are open to the density:
+
+.. code-block:: cpp
+
+   const auto walls = WallFlux::create(V);
+   const Expr r = Expr::parameter(ref, "ref"), balanced = (*centered)(X, r);
+   const Expr F = (*with_reference)(X, a);                        // InteriorProduct::create(W, V, weno, ReferenceState{&ref})
+   const WallFluxes w = walls->fluxes(X, a, F);
+   const FluxReference reference = walls->reference(X, a, {r, balanced}, w);
+   const LimitedFluxes f = (*limited)(a, low, F, dt, {X, {}}, w, reference);
+
+.. code-block:: python
+
+   walls = dl.WallFlux(V)
+   w = walls.fluxes(X, a, F)
+   f = limited(a, low, F, dt, carrier_flux=X, walls=w, reference=r, reference_flux=balanced,
+               reference_walls=walls.reference(X, a, r, balanced, w))
+
+All of them are stencil statements with the derivatives of the active branch in the density and its exterior values, and in
+such a graph in the velocity, the reference and the time step. On layouts with irregular cells next to the walls the extrusion
+interpolates the velocity between the faces, and the step that keeps a density nonnegative is that of the interpolated velocity.
+Where walls meet on those layouts the limited closure takes the velocity of the cut faces themselves, so there it differs
+from the closure without a limiter.
+
+*Limits.* ``MixingRatio::volume()`` with a reference throws ``TypeError``, as elsewhere. ``WallFlux`` needs a
 stencil width of 3, and three cells along each bounded axis; ``FaceBound::Monotone`` on a density with a carrier
-is ``Positive`` here. Tests: ``WallFlux.*``, ``RatioLimitedFlux.*``, ``CutCellBounds.*``.
+is ``Positive`` here. Tests: ``WallFlux.*``, ``RatioLimitedFlux.*``, ``CutCellBounds.*``, ``CutCellReferences.*``.
 
 .. _choosing-a-limiter:
 
