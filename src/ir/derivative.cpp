@@ -16,6 +16,7 @@
 #include "detail/petsc.hpp"
 #include "ir/group.hpp"
 #include "ir/known.hpp"
+#include "ir/lower.hpp"
 #include "operators/pointwise_functions.hpp"
 
 namespace declib::ir {
@@ -1087,14 +1088,18 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
     // exterior values everywhere in the ghosted box, where the forward statement writes. Otherwise (the inflow
     // data of a stencil): at the cells outside the domain and in boundary planes, over the forward points the
     // rank owns, the copies summed afterwards.
-    // Whether r reads only at the point (reads, guards and tables at offset 0).
+    // Whether r reads only at the point (reads, guards and tables at offset 0; not the temporaries of the statements,
+    // whose values may read beside it).
     auto pointwise = [&](Ref r) {
         RefSet seen;
         bool ok = true;
         std::function<void(Ref)> walk = [&](Ref x) {
             if (!ok || !seen.insert(x)) return;
             const Node& n = p.node(x);
-            if (n.op == Op::Read && p.accesses()[static_cast<std::size_t>(n.index)].offset != Offset{0, 0, 0}) ok = false;
+            if (n.op == Op::Read) {
+                const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
+                if (a.offset != Offset{0, 0, 0} || (a.field != wrt && is_temporary(p, a.field))) ok = false;
+            }
             if (n.op == Op::Guard && p.guards()[static_cast<std::size_t>(n.index)].offset != Offset{0, 0, 0}) ok = false;
             if (n.op == Op::Table && p.table_accesses()[static_cast<std::size_t>(n.index)].shift != 0) ok = false;
             for (Ref c : operands(n))
@@ -1104,12 +1109,12 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         return ok;
     };
     std::map<std::pair<unsigned, int>, std::vector<int>> extbd_locals; // the terms of sum_extbd in exterior_terms
+    // One kind for all strata and components: the sum over the copies takes in all exterior values of the field.
+    bool beside = sum_exterior;
+    for (const auto& [key, terms] : owned_ext)
+        for (const auto& t : terms) beside = beside || t.written || t.m != Offset{0, 0, 0} || !pointwise(t.raw);
     for (const auto& [key, terms] : owned_ext) {
-        bool beside = sum_exterior, stored = true;
-        for (const auto& t : terms) {
-            beside = beside || t.written || t.m != Offset{0, 0, 0} || !pointwise(t.raw);
-            stored = stored && t.local >= 0;
-        }
+        const bool stored = std::all_of(terms.begin(), terms.end(), [](const OwnedExterior& t) { return t.local >= 0; });
         if (beside && (stored || !expand))
             for (const auto& t : terms)
                 if (t.local >= 0) extbd_locals[key].push_back(t.local);
