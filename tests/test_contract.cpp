@@ -7,6 +7,8 @@
 #include "stag/collocation_tables.hpp"
 #include "stag/hodge_sbp_tables.hpp"
 
+#include <span>
+
 using namespace declib;
 using test::check_linear_contract;
 
@@ -576,7 +578,8 @@ DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(3)
 // the Lie derivative on periodic grids (geom 0), with walls (1; forms hosted on
 // the primal complex there) and on curved ones (2). One test each in 3D, where
 // the kernels take long to compile.
-static void check_block_products(int n, int geom)
+static void check_block_products(int n, int geom, std::span<const GridMapping> maps = mappings, bool products = true,
+                                 bool lie = true)
 {
     auto with_block = [](Reconstruction r, int vo) {
         ExtrusionScheme::Options o;
@@ -586,7 +589,7 @@ static void check_block_products(int n, int geom)
         return ExtrusionScheme::create(o);
     };
     namespace mp = test::mapped;
-    for (const auto& m : mappings) {
+    for (const auto& m : maps) {
         const bool periodic = geom != 1;
         const test::ContractOptions c0;
         std::shared_ptr<const DiscreteManifold> M;
@@ -602,7 +605,7 @@ static void check_block_products(int n, int geom)
             const auto XS = flux ? M->space(n - 1, Orientation::Twisted)
                                  : M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
             const Form X = test::random_form(XS);
-            for (int k = 1; k <= n; ++k)
+            for (int k = 1; products && k <= n; ++k)
                 for (Orientation o : orientations) {
                     const auto V = M->space(k, o);
                     if (!periodic && V->cells().complex == Complex::Dual) continue;
@@ -618,7 +621,7 @@ static void check_block_products(int n, int geom)
                         check_linear_contract(InteriorProduct::create(XS, V, with_block(r, 4))->linearization(X, a),
                                               base + " weno linearization", c0);
                 }
-            if (flux)
+            if (flux && lie)
                 for (int k = 0; k <= n; ++k) {
                     const auto V = M->space(k, primal_of(m));
                     // Small steps for the Taylor tests: the block rule's tau has kinks where two of its
@@ -639,7 +642,12 @@ TEST(Contract, BlockInteriorProducts)
 }
 
 TEST(Contract, BlockInteriorProductsIn3D) { check_block_products(3, 0); }
-TEST(Contract, BlockInteriorProductsAtWallsIn3D) { check_block_products(3, 1); }
+// Between walls every wall class has a stencil of its own, whose kernels take long to compile: one grid each.
+static std::span<const GridMapping> grid(std::size_t i) { return std::span(mappings).subspan(i, 1); }
+TEST(Contract, BlockInteriorProductsAtWallsIn3D) { check_block_products(3, 1, grid(0), true, false); }
+TEST(Contract, BlockInteriorProductsAtWallsOfTwistedGridsIn3D) { check_block_products(3, 1, grid(1), true, false); }
+TEST(Contract, BlockLieDerivativesAtWallsIn3D) { check_block_products(3, 1, grid(0), false, true); }
+TEST(Contract, BlockLieDerivativesAtWallsOfTwistedGridsIn3D) { check_block_products(3, 1, grid(1), false, true); }
 TEST(Contract, BlockInteriorProductsOnCurvedGridsIn3D) { check_block_products(3, 2); }
 
 TEST(Contract, DirectionalInteriorProducts)

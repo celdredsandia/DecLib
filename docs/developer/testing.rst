@@ -18,7 +18,7 @@ entry on 1, 2 and 4 MPI ranks, ``declib_tests_np<N>/<Suite>`` (labels
 ``build/tests/suites/``. ``tests/cmake/MpiGTestSuites.cmake`` lists the
 suites after every link of ``declib_tests`` (``--gtest_list_tests``) and
 writes the entries, so a new suite needs no CMake change. The longest
-suites are split into GoogleTest shards (``SHARDS Contract=92 ...`` in
+suites are split into GoogleTest shards (``SHARDS Contract=98 ...`` in
 ``tests/CMakeLists.txt``): ``Contract`` becomes
 ``declib_tests_np<N>/Contract/1of92`` to ``92of92``, each running every 92nd
 test of the suite, so one test each (``GTEST_TOTAL_SHARDS``, ``GTEST_SHARD_INDEX``). Shard a
