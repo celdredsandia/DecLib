@@ -170,6 +170,12 @@ on the boundary. The items below are what the audit found left.
 
 ### Later
 
+- **Fix: limiters that choose between cell weights.** The generated kernels
+  of PPM, the TVD limiters, the MP clip after a family, and MP5 with a face
+  bound select the five weights of a face with every comparison, though most
+  of them only need the face value. MP5 without a bound lowers to minima and
+  maxima of values (`lower_mp_value()`), which made it 3.5 to 6 times faster:
+  the loops vectorize. The others can go the same way.
 - **Fix: the `Sbp` star's fused sweep.** It applies its tensor product over
   the full stencil (9³ source cells per 3D cell at order 6, up to 15³ near
   `UniformDual` corners; Pam 5³): 4 to 5 times slower to apply and 9 to 20

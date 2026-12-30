@@ -1244,6 +1244,18 @@ std::vector<std::pair<std::string, ExtrusionOptions>> limited_extrusions()
         add(r == Reconstruction::MP5 ? "mp5" : "ppm", o);
     }
     {
+        // MP5 lowers to its value, except where its weights are needed (the face bound).
+        ExtrusionOptions o;
+        o.reconstruction = Reconstruction::MP5;
+        o.bound = FaceBound::Positive;
+        add("mp5 positive", o);
+        o.bound = FaceBound::None;
+        o.recon.mp_alpha = 2;
+        o.upwind_switch = UpwindSwitch::Tanh;
+        o.switch_width = 0.3;
+        add("mp5 tanh", o);
+    }
+    {
         ExtrusionOptions o;
         o.reconstruction = Reconstruction::WENO;
         o.recon.order = 5;
@@ -1333,6 +1345,40 @@ TEST(IR, ExtrusionsMatchTheNodeByNodeEvaluation)
             expect_equivalent(G, x, 0, std::to_string(n) + "D, " + name);
         }
     }
+}
+
+TEST(IR, Mp5ClipsRoughDataAsItsKernelDoes)
+{
+    // Random densities, where most face values are clipped into the monotonicity-preserving interval, and densities
+    // of zeros and ones, whose limiters meet ties: the statements, minima and maxima of the values, give the face
+    // values and (away from ties) the derivatives of the kernel, which picks cell weights by comparisons.
+    for (int n = 1; n <= 2; ++n)
+        for (const bool periodic : {true, false}) {
+            const PetscInt N = n == 1 ? 24 : 12;
+            const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {periodic, periodic, periodic},
+                                                   GridMapping::straight_on_primal(), 4);
+            const auto XS = M->space(n - 1, Orientation::Twisted);
+            const Form X = test::random_form(XS);
+            for (int k = 1; k <= n; ++k) {
+                const auto V = M->space(k, k == n ? Orientation::Twisted : Orientation::Straight);
+                const auto I = InteriorProduct::create(XS, V, ExtrusionScheme::mp5());
+                const Expr x = Expr::argument(XS, "X"), a = Expr::argument(V, "a");
+                const auto G = ComposedOperator::create({(*I)(x, a)}, {x, a}, "mp5", ComposedOptions{Evaluation::PerNode});
+                const std::string what = std::to_string(n) + "D " + std::to_string(k) + (periodic ? "-form" : "-form, walls");
+                const Form rough = test::random_form(V);
+                expect_equivalent(G, {&X, &rough}, 0, what);
+                Form steps = rough.copy();
+                PetscScalar* v = nullptr;
+                PetscInt m = 0;
+                PetscCallAbort(PETSC_COMM_WORLD, VecGetLocalSize(steps.global_vec(), &m));
+                PetscCallAbort(PETSC_COMM_WORLD, VecGetArray(steps.global_vec(), &v));
+                for (PetscInt i = 0; i < m; ++i) v[i] = PetscRealPart(v[i]) > 0 ? 1 : 0;
+                PetscCallAbort(PETSC_COMM_WORLD, VecRestoreArray(steps.global_vec(), &v));
+                expect_equivalent(G, {&X, &steps}, 0, what + ", steps");
+                const Form dX = test::random_form(XS), da = test::random_form(V);
+                expect_equivalent(G->tangent_operator({}, Linearization::Piecewise), {&X, &rough, &dX, &da}, 0, what + ", tangent");
+            }
+        }
 }
 
 TEST(IR, StoredPartialsMatchTheNodeByNodeAdjoint)

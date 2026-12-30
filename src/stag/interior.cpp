@@ -1408,6 +1408,37 @@ KOKKOS_INLINE_FUNCTION LimFormT<Num> mp_limit(const LimFormT<Num>& f, const Num*
     }
 }
 
+// minmod(x_0, ..., x_{m-1}) = max(0, min x) + min(0, max x): one of the two is
+// zero, both where the signs differ. (Zero comes first: the derivative is
+// zero where every argument is, as lf_minmod() has it.)
+inline LNum lower_minmod(std::initializer_list<LNum> x)
+{
+    LNum lo = *x.begin(), hi = lo;
+    for (auto y = x.begin() + 1; y != x.end(); ++y) {
+        lo = ad::min(lo, *y);
+        hi = ad::max(hi, *y);
+    }
+    return ad::max(LNum(0), lo) + ad::min(LNum(0), hi);
+}
+
+// The value of mp_limit() alone, without the weights of the cells, as
+// statements: minima and maxima, whose operands are all computed, so the loops
+// of a kernel have no branches in it. The interval between v_0 and f_mp lies in
+// [f_min, f_max], so clipping into the latter gives what mp_limit() does.
+inline LNum lower_mp_value(const LNum& f, const LNum* v5, Real alpha)
+{
+    const LNum &vm2 = v5[0], &vm = v5[1], &v0 = v5[2], &vp = v5[3], &vp2 = v5[4];
+    const LNum dm = vm2 - LNum(2) * vm + v0, d0 = vm - LNum(2) * v0 + vp, dp = v0 - LNum(2) * vp + vp2;
+    const LNum dm4r = lower_minmod({LNum(4) * d0 - dp, LNum(4) * dp - d0, d0, dp});
+    const LNum dm4l = lower_minmod({LNum(4) * dm - d0, LNum(4) * d0 - dm, dm, d0});
+    const LNum f_ul = v0 + LNum(alpha) * (v0 - vm);
+    const LNum f_md = LNum(0.5) * (v0 + vp) - LNum(0.5) * dm4r;
+    const LNum f_lc = LNum(1.5) * v0 - LNum(0.5) * vm + LNum(Real(4) / 3) * dm4l;
+    const LNum f_min = ad::max(ad::min(ad::min(v0, vp), f_md), ad::min(ad::min(v0, f_ul), f_lc));
+    const LNum f_max = ad::min(ad::max(ad::max(v0, vp), f_md), ad::max(ad::max(v0, f_ul), f_lc));
+    return ad::max(ad::min(f, f_max), f_min);
+}
+
 // The face value of the piecewise parabolic method with the extremum-
 // preserving limiter of Colella and Sekora (J. Comput. Phys. 227, 2008), in
 // the form of McCorquodale and Colella (Commun. Appl. Math. Comput. Sci. 6,
@@ -1518,6 +1549,24 @@ KOKKOS_INLINE_FUNCTION bool recon_side_mp_ppm(const IxGrid& g, const IxCellT<Num
     }
     bool clipped;
     lf_store(mp_limit(f, v5, g.mp_alpha, clipped), right, lam);
+    return true;
+}
+
+// The face value of ReconMP5 on uniform cells with -2..2 usable
+// (recon_side_mp_ppm()) as statements, without its weights; false elsewhere.
+inline bool lower_mp5(const IxGrid& g, const IxCellT<LNum>& cell, bool right, LNum& value)
+{
+    if (cell.irregular) return false;
+    LNum v5[5];
+    for (int j = -2; j <= 2; ++j) {
+        const int m = right ? ix_right - j : ix_left + j;
+        if (!((cell.valid >> m) & 1u) && !(j <= 0 && ((cell.ext >> m) & 1u))) return false;
+        v5[j + 2] = cell.v[m];
+    }
+    const Real c[5] = {Real(2) / 60, Real(-13) / 60, Real(47) / 60, Real(27) / 60, Real(-3) / 60};
+    LNum f = 0;
+    for (int q = 0; q < 5; ++q) f += LNum(c[q]) * v5[q];
+    value = lower_mp_value(f, v5, g.mp_alpha);
     return true;
 }
 
@@ -8474,20 +8523,24 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     };
     // The reconstruction weights for the upwind slot of either sign of u
     // (lam[0]: u >= 0, the left cell upwind; lam[1]: u < 0): the side's rule
-    // with the sign switch, the blend of both sides with a smooth one.
-    auto recon_layout = [&](const IxCellT<LNum>& cell, const LNum& eps, const LNum& u, LNum (*lam)[ix_slots]) {
+    // with the sign switch, the blend of both sides with a smooth one. Where
+    // the weights are only applied to the densities they come from, a rule may
+    // give its face value in `add` instead (MP5, whose choices between forms
+    // are many times as long as those between values), with zero weights.
+    auto recon_layout = [&](const IxCellT<LNum>& cell, const LNum& eps, const LNum& u, LNum (*lam)[ix_slots], LNum* add) {
         if (g.kind == ReconCentered) {
             recon_centered(g, cell, lam[0]);
             for (int m = 0; m < ix_slots; ++m) lam[1][m] = lam[0][m];
             return;
         }
-        LNum ll[ix_slots], lr[ix_slots];
-        recon_side(g, eps, cell, false, ll);
-        recon_side(g, eps, cell, true, lr);
+        LNum side[2][ix_slots], value[2] = {0, 0};
+        for (int s = 0; s < 2; ++s)
+            if (!(add && g.kind == ReconMP5 && !g.bvd && lower_mp5(g, cell, s == 1, value[s])))
+                recon_side(g, eps, cell, s == 1, side[s]);
         if (g.upwind_switch == UpwindSign) {
-            for (int m = 0; m < ix_slots; ++m) {
-                lam[0][m] = ll[m];
-                lam[1][m] = lr[m];
+            for (int s = 0; s < 2; ++s) {
+                for (int m = 0; m < ix_slots; ++m) lam[s][m] = side[s][m];
+                if (add) add[s] = value[s];
             }
             return;
         }
@@ -8499,15 +8552,18 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             const LNum r = u * u + LNum(delta * delta);
             th = LNum(0.5) * (LNum(1) + u / LNum::of(p.function(PointwiseFunction::Sqrt, r.r)));
         }
-        for (int m = 0; m < ix_slots; ++m) lam[0][m] = lam[1][m] = th * ll[m] + (LNum(1) - th) * lr[m];
+        for (int m = 0; m < ix_slots; ++m) lam[0][m] = lam[1][m] = th * side[0][m] + (LNum(1) - th) * side[1][m];
+        if (add) add[0] = add[1] = th * value[0] + (LNum(1) - th) * value[1];
     };
-    auto recon_both = [&](const Pencil& cell, const LNum& eps, const LNum& u, LNum (*lam)[ix_slots]) {
-        recon_layout(cell.plain, eps, u, lam);
+    auto recon_both = [&](const Pencil& cell, const LNum& eps, const LNum& u, LNum (*lam)[ix_slots], LNum* add) {
+        recon_layout(cell.plain, eps, u, lam, add);
         if (!cell.two) return;
-        LNum le[2][ix_slots];
-        recon_layout(cell.with, eps, u, le);
-        for (int s = 0; s < 2; ++s)
+        LNum le[2][ix_slots], ae[2] = {0, 0};
+        recon_layout(cell.with, eps, u, le, add ? ae : nullptr);
+        for (int s = 0; s < 2; ++s) {
             for (int m = 0; m < ix_slots; ++m) lam[s][m] = ad::select(cell.flag - LNum(0.5), le[s][m], lam[s][m]);
+            if (add) add[s] = ad::select(cell.flag - LNum(0.5), ae[s], add[s]);
+        }
     };
     // The widening of the interval of a 0-form's face value (face_widening()).
     auto widening = [&](const Pencil& cell) {
@@ -8595,8 +8651,9 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         const LNum k0 = offset_ref ? rf : LNum(0);
         const LNum eps = reads_eps ? epsilon(d.b, c) : LNum(0);
         LNum lam[2][ix_slots];
-        recon_both(wc, eps, u, lam);
-        LNum k[2] = {k0, k0};
+        LNum add[2] = {0, 0};
+        recon_both(wc, eps, u, lam, frozen || bounded ? nullptr : add);
+        LNum k[2] = {k0 + add[0], k0 + add[1]};
         // The face bound (limit_face()): the weights blended toward the
         // upwind cell, which the sign of u picks (with an offset reference
         // toward the upwind total, bound_positive_ref()).
@@ -8802,9 +8859,9 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         }
         const LNum eps = reads_eps ? epsilon(d.b, c) : LNum(0);
         LNum lam[2][ix_slots], lrc[2][ix_slots];
-        recon_both(cell, eps, u, lam);
+        recon_both(cell, eps, u, lam, nullptr);
         // The volume form's face value is 1: no reconstruction and no face bound.
-        if (!g.car_unit) recon_both(rc, reads_eps ? carrier_epsilon(d.b) : LNum(0), u, lrc);
+        if (!g.car_unit) recon_both(rc, reads_eps ? carrier_epsilon(d.b) : LNum(0), u, lrc, nullptr);
         Mix M[2];
         for (int s = 0; s < 2; ++s) {
             const int up = ups[s];
