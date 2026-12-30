@@ -2416,6 +2416,7 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
             src << "                    (void)j; (void)k;\n                    {\n";
         }
         src << "                    const int i0 = " << n << "_i0, i1 = " << n << "_i0 + " << n << "_ni;\n";
+        if (fill.body->wall_distance().owned_guard) src << "                    const DeclibOut o = o0;\n";
         const auto store = [&](const std::vector<std::string>& v, const std::string& where) {
             for (std::size_t q = 0; q < ks.size(); ++q) {
                 src << "                        " << buffer_entry(uses.at(ks[q]), dim, Offset{0, 0, 0}) << " = ";
