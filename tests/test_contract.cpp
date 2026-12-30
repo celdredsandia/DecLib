@@ -572,11 +572,12 @@ DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(1)
 DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(2)
 DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(3)
 
-TEST(Contract, BlockInteriorProducts)
+// ExtrusionStencil::Block in n dimensions: the frozen and linear operators and
+// the Lie derivative on periodic grids (geom 0), with walls (1; forms hosted on
+// the primal complex there) and on curved ones (2). One test each in 3D, where
+// the kernels take long to compile.
+static void check_block_products(int n, int geom)
 {
-    // ExtrusionStencil::Block: the frozen and linear operators and the Lie
-    // derivative, periodic and with walls (forms hosted on the primal
-    // complex there), rectilinear and curved.
     auto with_block = [](Reconstruction r, int vo) {
         ExtrusionScheme::Options o;
         o.reconstruction = r;
@@ -585,55 +586,61 @@ TEST(Contract, BlockInteriorProducts)
         return ExtrusionScheme::create(o);
     };
     namespace mp = test::mapped;
-    for (int n = 1; n <= 3; ++n)
-        for (const auto& m : mappings)
-            for (int geom = 0; geom < 3; ++geom) {
-                if (geom > 0 && n == 1) continue;
-                const bool periodic = geom != 1;
-                // Next to walls the block kernel is still hand written.
-                const test::ContractOptions c0;
-                std::shared_ptr<const DiscreteManifold> M;
-                if (geom < 2)
-                    M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3);
-                else
-                    M = mp::analytic_manifold(n, {true, true, true}, [&](auto& o) {
-                        const mp::Perturbed P{n, Real(0.1)};
-                        o.map = P.map();
-                        o.jacobian = P.jacobian();
-                    }, {6, 6, 6}, m, 3);
-                for (bool flux : {true, false}) {
-                    const auto XS = flux ? M->space(n - 1, Orientation::Twisted)
-                                         : M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
-                    const Form X = test::random_form(XS);
-                    for (int k = 1; k <= n; ++k)
-                        for (Orientation o : orientations) {
-                            const auto V = M->space(k, o);
-                            if (!periodic && V->cells().complex == Complex::Dual) continue;
-                            const Form a = test::random_form(V);
-                            const std::string base = std::string(geom == 2 ? "curved " : "") + "block " +
-                                                     label(n, m, periodic, (flux ? "flux " : "vector ") +
-                                                                               kname("i_X on ", k, o));
-                            const auto c = InteriorProduct::create(XS, V, with_block(Reconstruction::Centered, 4));
-                            test::check_bilinear_contract(c, X, a, base + " centered", c0);
-                            test::check_bilinear_contract(InteriorProduct::create(XS, V, with_block(Reconstruction::Upwind, 2)),
-                                                          X, a, base + " upwind", c0);
-                            for (Reconstruction r : {Reconstruction::WENO3, Reconstruction::WENO5})
-                                check_linear_contract(InteriorProduct::create(XS, V, with_block(r, 4))->linearization(X, a),
-                                                      base + " weno linearization", c0);
-                        }
-                    if (flux)
-                        for (int k = 0; k <= n; ++k) {
-                            const auto V = M->space(k, primal_of(m));
-                            // Small steps for the Taylor tests: the block rule's tau has kinks where two of its
-                            // indicators cross.
-                            test::check_nonlinear_contract(
-                                *LieDerivative::create(X, V, with_block(Reconstruction::WENO5, 2)), test::random_form(V),
-                                "block " + label(n, m, periodic, "Lie derivative k=" + std::to_string(k)),
-                                {.taylor_step = 1e-4});
-                        }
+    for (const auto& m : mappings) {
+        const bool periodic = geom != 1;
+        const test::ContractOptions c0;
+        std::shared_ptr<const DiscreteManifold> M;
+        if (geom < 2)
+            M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3);
+        else
+            M = mp::analytic_manifold(n, {true, true, true}, [&](auto& o) {
+                const mp::Perturbed P{n, Real(0.1)};
+                o.map = P.map();
+                o.jacobian = P.jacobian();
+            }, {6, 6, 6}, m, 3);
+        for (bool flux : {true, false}) {
+            const auto XS = flux ? M->space(n - 1, Orientation::Twisted)
+                                 : M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
+            const Form X = test::random_form(XS);
+            for (int k = 1; k <= n; ++k)
+                for (Orientation o : orientations) {
+                    const auto V = M->space(k, o);
+                    if (!periodic && V->cells().complex == Complex::Dual) continue;
+                    const Form a = test::random_form(V);
+                    const std::string base = std::string(geom == 2 ? "curved " : "") + "block " +
+                                             label(n, m, periodic, (flux ? "flux " : "vector ") +
+                                                                       kname("i_X on ", k, o));
+                    const auto c = InteriorProduct::create(XS, V, with_block(Reconstruction::Centered, 4));
+                    test::check_bilinear_contract(c, X, a, base + " centered", c0);
+                    test::check_bilinear_contract(InteriorProduct::create(XS, V, with_block(Reconstruction::Upwind, 2)),
+                                                  X, a, base + " upwind", c0);
+                    for (Reconstruction r : {Reconstruction::WENO3, Reconstruction::WENO5})
+                        check_linear_contract(InteriorProduct::create(XS, V, with_block(r, 4))->linearization(X, a),
+                                              base + " weno linearization", c0);
                 }
-            }
+            if (flux)
+                for (int k = 0; k <= n; ++k) {
+                    const auto V = M->space(k, primal_of(m));
+                    // Small steps for the Taylor tests: the block rule's tau has kinks where two of its
+                    // indicators cross.
+                    test::check_nonlinear_contract(
+                        *LieDerivative::create(X, V, with_block(Reconstruction::WENO5, 2)), test::random_form(V),
+                        "block " + label(n, m, periodic, "Lie derivative k=" + std::to_string(k)),
+                        {.taylor_step = 1e-4});
+                }
+        }
+    }
 }
+
+TEST(Contract, BlockInteriorProducts)
+{
+    check_block_products(1, 0);
+    for (int geom = 0; geom < 3; ++geom) check_block_products(2, geom);
+}
+
+TEST(Contract, BlockInteriorProductsIn3D) { check_block_products(3, 0); }
+TEST(Contract, BlockInteriorProductsAtWallsIn3D) { check_block_products(3, 1); }
+TEST(Contract, BlockInteriorProductsOnCurvedGridsIn3D) { check_block_products(3, 2); }
 
 TEST(Contract, DirectionalInteriorProducts)
 {
