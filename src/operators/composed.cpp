@@ -3617,6 +3617,7 @@ private:
         // the reads of that temporary (null: not chained()). Those of the temporaries' own reads otherwise take in the
         // covector at every point, which gathers the partials of all statements that read the temporary again.
         std::function<std::optional<ir::GatherLocals>()> covectors;
+        std::vector<std::pair<std::size_t, ir::Ref>> from_reductions; // by statement of the adjoint: added to its value
         // The reads beyond the ghost layers at walls that a select never picks, where the node's lowering has such.
         std::map<unsigned, ir::RefMemo> clamped;
         const auto clamp = [&](std::vector<ir::Statement>& sts) {
@@ -4042,6 +4043,7 @@ private:
                     });
                     if (it == st.end()) return b.refuse(name() + ": a reduction over cells without a statement");
                     it->value = p.add(it->value, t.value);
+                    from_reductions.emplace_back(static_cast<std::size_t>(it - st.begin()), t.value);
                     if (!gl.fields.empty()) {
                         ir::Ref& lv = gl.values[static_cast<std::size_t>(it - st.begin())];
                         lv = lv < 0 ? ir::Ref(-1) : p.add(lv, t.value);
@@ -4282,6 +4284,8 @@ private:
                     c->fields.insert(c->fields.end(), c->stored_fields.begin(), c->stored_fields.end());
                     c->locals.insert(c->locals.end(), c->stored_locals.begin(), c->stored_locals.end());
                     c->locals = fix_all(std::move(c->locals));
+                    for (const auto& [k, r] : from_reductions)
+                        if (c->values[k] >= 0) c->values[k] = p.add(c->values[k], r);
                     for (ir::Ref& r : c->values)
                         if (r >= 0) r = fix(r);
                     for (const auto& t : fix_all(fb.locals())) {
@@ -4295,7 +4299,7 @@ private:
                         in_passes = true;
                     }
                 }
-            // The partials kernel computes each temporary from the inputs alone, unless they are stored in passes.
+            // The partials kernel computes each temporary from the inputs alone, or they are stored in passes.
             const std::set<int> tf(gl.fields.begin(), gl.fields.end());
             for (const auto& t : gl.locals) {
                 if (in_passes) break;
@@ -4309,7 +4313,12 @@ private:
                     for (ir::Ref c : ir::operands(n)) walk(c);
                 };
                 walk(t.value);
-                if (found) return b.refuse(name() + ": partials computed from other temporaries");
+                if (found) {
+                    // Temporaries of temporaries (the sums that blocks in 3D take axis by axis, and their tangents).
+                    if (!ir::reads_fit(p, gl.locals, why))
+                        return b.refuse(name() + ": partials computed from other temporaries: " + why);
+                    in_passes = true;
+                }
             }
             for (std::size_t k = 0; k < gl.stored_values.size() && k < gl.values.size(); ++k)
                 if (gl.values[k] < 0) gl.values[k] = gl.stored_values[k];
