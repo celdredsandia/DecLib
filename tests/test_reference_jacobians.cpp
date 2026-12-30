@@ -169,6 +169,7 @@ static void compare_on_rectilinear_grids(int n, bool walls, const GridMapping& m
                 for (const char* spec : specs)
                     for (int vo : {2, 4}) {
                         if (n == 3 && vo == 4) continue;
+                        DECLIB_SWEEP_COMBINATION();
                         const auto s = spec_scheme(spec, vo);
                         const std::string what = std::to_string(n) + "D " + test::mapping_name(m) + " " +
                                                  test::grid_label(periodic, layout) + " k=" +

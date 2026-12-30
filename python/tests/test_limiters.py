@@ -422,6 +422,86 @@ def test_the_deviation_from_a_reference_keeps_its_range():
         limited(alpha, X, X, dt, reference=ref, reference_flux=X)
 
 
+def test_deviations_from_a_reference_in_cells_cut_by_open_walls():
+    V = manifold(mapping=dl.GridMapping.straight_on_primal(), stencil_width=4).space(2, dl.Orientation.TWISTED)
+    W = V.manifold.space(1, dl.Orientation.TWISTED)
+    P, d = dl.Expr.parameter, dl.ExteriorDerivative(W)
+    X = W.from_vector_field(lambda x, y: (1.0 + 0.3 * y, 0.6 - 0.2 * x), dl.FieldKind.N_MINUS_ONE_FORM)
+    volume = V.from_function(lambda *x: 1.0)
+    dt = 0.2 / 12
+
+    def profile(x, y):
+        return 1.0 + 3.0 * y * y
+
+    ref = V.from_function(profile)
+    ref.set_exterior_values(profile)
+    alpha = ref.copy()
+    alpha.vec.axpy(1.0, product(random(V, 71), volume).vec)
+    alpha.set_exterior_values(lambda x, y: profile(x, y) + 0.5)
+    weno = dl.ExtrusionScheme(dl.Reconstruction.WENO5)
+    limited = dl.LimitedFlux(V)
+    plain = dl.LieDerivative(X, V, weno, reference=ref)
+    L = dl.LieDerivative(X, V, weno, reference=ref, flux_limiter=limited, time_step=dt)
+    assert minus(L(ref), plain(ref)).norm("max") < 1e-13 * plain(ref).norm("max")
+
+    # The limiter in a graph: the deviation after the step stays in its range, 0 to 1, of the density without a limiter not.
+    walls = dl.WallFlux(V)
+    a, x = dl.Expr.argument(V, "a"), P(X)
+    balanced = dl.InteriorProduct(W, V, dl.ExtrusionScheme(dl.Reconstruction.CENTERED))(x, P(ref))
+    high = dl.InteriorProduct(W, V, weno, reference=ref)(x, a)
+    inverse = V.from_function(lambda *x: 1.0)
+    inverse.vec.reciprocal()
+    ratio = dl.valuewise.multiply(a - P(ref), P(inverse))
+    low = balanced + dl.valuewise.multiply(x, dl.FaceValue(V)(ratio, x))
+    passing = walls.fluxes(x, a, high)
+    state = {"walls": passing, "reference": P(ref), "reference_flux": balanced,
+             "reference_walls": walls.reference(x, a, P(ref), balanced, passing)}
+
+    def operator(e):
+        return dl.ComposedOperator(e, [a], evaluation="pernode")
+
+    flux = limited(a, low, high, dt, carrier_flux=x, **state)
+    assert isinstance(flux, dl.LimitedFluxes)
+    assert minus(operator(d(flux.flux) + flux.walls)(alpha), L(alpha)).norm("max") < 1e-11 * L(alpha).norm("max")
+    after = minus(volume, operator(d(x) + sum(walls.volume(x, a)[1:], walls.volume(x, a)[0]) + 0.0 * a)(alpha) * dt)
+
+    def outside(rate):
+        r = ratio_to(minus(minus(alpha, ref), minus(rate(alpha), plain(ref)) * dt), after)
+        return max(-r.vec.min()[1], r.vec.max()[1] - 1.0)
+
+    assert outside(L) < 1e-11
+    assert outside(plain) > 1e-4
+    theta = limited.blend(a, low, high, dt, carrier_flux=x, **state)
+    assert -1e-15 < operator(theta.walls)(alpha).vec.min()[1] and operator(theta.flux)(alpha).vec.max()[1] < 1 + 1e-15
+    with pytest.raises(TypeError, match="reference_walls"):
+        limited(a, low, high, dt, walls=passing, reference=P(ref), reference_flux=balanced)
+
+    # The other limits: ratios to a mass with a ratio reference, and a density that stays positive.
+    mass = V.from_function(lambda *x: 1.0)
+    mass.set_exterior_values(lambda *x: 1.0)
+    free = dl.LieDerivative(X, V, weno, carrier=mass, reference=ref, reference_carrier=mass)
+    bounded = dl.LieDerivative(X, V, weno, carrier=mass, lower=0.0, reference=ref, reference_carrier=mass)
+    assert minus(free(alpha), plain(alpha)).norm("max") < 1e-11 * plain(alpha).norm("max")
+    assert minus(bounded(alpha), free(alpha)).norm("max") > 1e-4 * free(alpha).norm("max")
+    positive = dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound=dl.FaceBound.POSITIVE, bound_kappa=4.0)
+    kept = dl.LieDerivative(X, V, positive, reference=ref)
+    assert minus(kept(alpha), plain(alpha)).norm("max") < 1e-11 * plain(alpha).norm("max")
+    inside = dl.InteriorProduct(W, V, positive, reference=ref)(X, alpha)
+    assert minus(inside, dl.InteriorProduct(W, V, weno, reference=ref)(X, alpha)).norm("max") < 1e-12 * inside.norm("max")
+
+    # The centered face values, supplied: of the density, and as ratios to a mass whose face values stay positive.
+    unit = W.zeros()
+    unit.vec.set(1.0)
+    centered = dl.InteriorProduct(W, V, dl.ExtrusionScheme(dl.Reconstruction.CENTERED))
+    faces = centered(unit, ref)
+    faces.vec.pointwiseDivide(faces.vec, centered(unit, mass).vec)
+    supplied = dl.LieDerivative(X, V, weno, reference=ref, reference_face_values=faces)
+    assert minus(supplied(alpha), plain(alpha)).norm("max") < 1e-11 * plain(alpha).norm("max")
+    both = dl.LieDerivative(X, V, positive, carrier=mass, lower=0.0, reference=ref, reference_carrier=mass,
+                            reference_face_values=faces)
+    assert minus(both(alpha), bounded(alpha)).norm("max") < 1e-11 * bounded(alpha).norm("max")
+
+
 def test_interior_products_limit_ratios_in_cells_cut_by_walls():
     # The interior product with the volume as the carrier is the flux inside of the Lie derivative, whose rate adds what
     # passes the walls: the two agree in every cell that no wall cuts.
