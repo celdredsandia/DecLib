@@ -1112,7 +1112,9 @@ struct ReferenceState {
  * only: they are inflow data. Stencils that would read beyond the boundary
  * on the downwind side fall back to what stays inside: the WENO5
  * substencils that do (linear weights renormalized), then WENO3's linear
- * extrapolation from the upwind side, then the upwind cell. The centered
+ * extrapolation from the upwind side, then the upwind cell. WENO of order 7
+ * and more goes down to the candidates of order 5 also where the form has no
+ * exterior values and fewer than three upwind cells lie inside. The centered
  * reconstruction reads the cells on both sides of every face. The velocity
  * interpolation reads the exterior values of X on both sides; without them
  * it falls back to lower orders near the boundary.
