@@ -3,6 +3,7 @@
 #include <petscdmstag.h>
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <functional>
 #include <limits>
 #include <map>
@@ -15,10 +16,13 @@
 #include "detail/petsc.hpp"
 #include "ir/group.hpp"
 #include "ir/known.hpp"
+#include "operators/pointwise_functions.hpp"
 
 namespace declib::ir {
 
 namespace {
+
+namespace pf = detail::pointwise_functions;
 
 bool same(const Access& a, const Access& b) { return !(a < b) && !(b < a); }
 
@@ -282,6 +286,50 @@ namespace {
 // Of a select whose adjoint is `a`: its reverse sweeps by branch, added to `out`; false: swept with the rest.
 using SelectSweep = std::function<bool(const Node&, Ref a, std::map<Access, Ref>& out)>;
 
+// The value of x beyond the walls, where the fields, the tables and what is guarded are zero (and 1 for the run-time
+// scalars): not finite where x divides by one of them, whatever it takes of the result (the smaller of two values, a
+// branch), since beside a wall only some of the values are zero.
+Scalar beyond_walls(const Program& p, Ref x, std::unordered_map<Ref, Scalar>& memo)
+{
+    if (auto it = memo.find(x); it != memo.end()) return it->second;
+    const Node& n = p.node(x);
+    bool finite = true;
+    const auto at = [&](Ref c) {
+        const Scalar y = beyond_walls(p, c, memo);
+        finite = finite && std::isfinite(PetscRealPart(y));
+        return y;
+    };
+    Scalar v = 0;
+    switch (n.op) {
+    case Op::Constant: v = n.value; break;
+    case Op::Scalar: v = 1; break;
+    case Op::Negate: v = -at(n.a); break;
+    case Op::Add: v = at(n.a) + at(n.b); break;
+    case Op::Subtract: v = at(n.a) - at(n.b); break;
+    case Op::Multiply: v = at(n.a) * at(n.b); break;
+    case Op::Divide: v = at(n.a) / at(n.b); break;
+    case Op::Function: {
+        Scalar d;
+        pf::unary_eval(n.index, at(n.a), v, d);
+        break;
+    }
+    case Op::Power: v = pf::PowF{n.value}(at(n.a)); break;
+    case Op::Binary: {
+        Scalar da, db;
+        pf::binary_eval(n.index, at(n.a), at(n.b), v, da, db);
+        break;
+    }
+    case Op::StopGradient: v = at(n.a); break;
+    case Op::Select: {
+        const Scalar c = at(static_cast<Ref>(n.index)), a = at(n.a), b = at(n.b);
+        v = PetscRealPart(c) >= 0 ? a : b;
+        break;
+    }
+    default: break; // reads, tables, guards, and sums over them
+    }
+    return memo[x] = finite ? v : std::numeric_limits<PetscReal>::quiet_NaN();
+}
+
 // gradient(), with the selects that `apart` takes over.
 std::map<Access, Ref> sweep(Program& p, Ref r, Ref seed, const std::function<bool(const Access&)>& wanted,
                             const SelectSweep& apart)
@@ -332,7 +380,9 @@ std::map<Access, Ref> sweep(Program& p, Ref r, Ref seed, const std::function<boo
     // taken. Products with it keep that zero as a branch, select(c, x, 0) * f
     // = select(c, x * f, 0), so that a factor that is not finite where the
     // branch is not taken (1 / sqrt(0) of a bound or a norm) multiplies
-    // nothing, and sums of the adjoints of one branch stay one select.
+    // nothing, and sums of the adjoints of one branch stay one select. The
+    // same for the adjoint of a guarded value, zero where a read lies beyond
+    // the walls: a coefficient that is zero there divides nothing.
     const auto zero = [&](Ref x) { return p.node(x).op == Op::Constant && p.node(x).value == Scalar(0); };
     // Whether x is zero where some select's branch is not taken: such a
     // select, or a sum of them.
@@ -346,15 +396,52 @@ std::map<Access, Ref> sweep(Program& p, Ref r, Ref seed, const std::function<boo
         masked_memo[x] = m;
         return m;
     };
+    // Whether x is zero beyond the walls: a guarded value, a sum of such, or one times a factor that is finite there.
+    std::unordered_map<Ref, Scalar> beyond;
+    const auto finite = [&](Ref x) { return std::isfinite(PetscRealPart(beyond_walls(p, x, beyond))); };
+    std::unordered_map<Ref, bool> guarded_memo;
+    std::function<bool(Ref)> guarded = [&](Ref x) -> bool {
+        if (auto it = guarded_memo.find(x); it != guarded_memo.end()) return it->second;
+        const Node n = p.node(x);
+        bool m = false;
+        switch (n.op) {
+        case Op::Constant: m = n.value == Scalar(0); break;
+        case Op::Guard: m = !(p.guards()[static_cast<std::size_t>(n.index)].axes & guard_clamped); break;
+        case Op::Negate: m = guarded(n.a); break;
+        case Op::Add:
+        case Op::Subtract: m = guarded(n.a) && guarded(n.b); break;
+        case Op::Select: {
+            m = guarded(n.a) && guarded(n.b);
+            // The products of scaled(), select(-(a * a), 0, a * f), with such an a.
+            const Node c = p.node(static_cast<Ref>(n.index));
+            if (!m && zero(n.a) && c.op == Op::Negate) {
+                const Node q = p.node(c.a);
+                m = q.op == Op::Multiply && q.a == q.b && guarded(q.a);
+            }
+            break;
+        }
+        case Op::Multiply: m = (guarded(n.a) && finite(n.b)) || (guarded(n.b) && finite(n.a)); break;
+        case Op::Divide: m = guarded(n.a) && finite(p.divide(p.constant(1), n.b)); break;
+        default: break;
+        }
+        guarded_memo[x] = m;
+        return m;
+    };
     std::function<Ref(Ref, const std::function<Ref(Ref)>&)> scaled = [&](Ref a, const std::function<Ref(Ref)>& by) {
         const Node n = p.node(a);
         if (n.op == Op::Select) {
             if (zero(n.b)) return p.select(n.index, scaled(n.a, by), n.b);
             if (zero(n.a)) return p.select(n.index, n.a, scaled(n.b, by));
         }
+        if (n.op == Op::Guard) {
+            const GuardSpec g = p.guards()[static_cast<std::size_t>(n.index)];
+            if (!(g.axes & guard_clamped)) return p.guard(scaled(n.a, by), g.field, g.stratum, g.offset, g.axes);
+        }
         // A sum of them (the adjoints of the branches of several selects) is
         // zero where none is taken: its products are zero there too.
-        if (n.op == Op::Add && masked(a)) return p.select(p.negate(p.multiply(a, a)), p.constant(0), by(a));
+        // For what is zero beyond the walls only with a factor that is not finite there.
+        if ((n.op == Op::Add && masked(a)) || (guarded(a) && !finite(by(p.constant(1)))))
+            return p.select(p.negate(p.multiply(a, a)), p.constant(0), by(a));
         return by(a);
     };
     const auto times = [&](Ref a, Ref f) { return scaled(a, [&](Ref x) { return p.multiply(x, f); }); };
@@ -982,7 +1069,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
     bool offsets = false;
     for (const auto& t : local_terms) offsets = offsets || t.m != Offset{0, 0, 0};
     std::map<std::pair<unsigned, int>, Ref> local_sum, local_out, local_ext;
-    if (use_locals && (offsets || !expand)) {
+    if (use_locals && (offsets || !expand || (locals->at_point && !local_terms.empty()))) {
         int count = 0;
         for (const auto& t : local_terms) count = std::max(count, t.which + 1);
         const SpacePtr space = p.field(guard_field).space;
@@ -1115,10 +1202,23 @@ bool too_large_to_expand(Program& p, const std::vector<Statement>& forward, int 
     return n > most && at.size() > 1;
 }
 
+namespace {
+
+// What the caller asked of `l`, without results.
+GatherLocals cleared(const GatherLocals& l)
+{
+    GatherLocals r;
+    r.max_expanded = l.max_expanded;
+    r.at_point = l.at_point;
+    return r;
+}
+
+} // namespace
+
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int cot, int out,
                                           bool outside, GatherLocals* locals, bool* folded)
 {
-    if (locals) *locals = GatherLocals{.max_expanded = locals->max_expanded};
+    if (locals) *locals = cleared(*locals);
     return gather(
         p, forward, wrt, out, outside,
         [&](const Statement& st, const Offset& m) {
@@ -1204,6 +1304,72 @@ Ref store_reduced_term(Program& p, int cot, const Statement& term, std::vector<i
     return p.multiply(p.read(*it, a.stratum, a.component), p.read(cot, a.stratum, a.component));
 }
 
+bool worth_storing(const Program& p, const std::vector<Statement>& statements)
+{
+    constexpr std::size_t least = 40; // operations by statement
+    return !statements.empty() && size(p, statements) >= least * statements.size();
+}
+
+std::optional<StoredTangent> stored_tangent(Program& p, const std::vector<Statement>& forward,
+                                            const std::vector<Statement>& direct, int wrt, int dir, const SpacePtr& space,
+                                            const std::vector<int>& active, const std::function<Ref(int)>& scalar_dot)
+{
+    constexpr std::size_t written_out = 6; // the most operations of a partial that is not stored
+    constexpr std::size_t most = 64;       // the most partials of a statement
+    if (!worth_storing(p, direct)) return std::nullopt;
+    const auto size_of = [&](Ref r) { return size(p, {Statement{-1, 0, 0, Region{}, r}}); };
+    StoredTangent out;
+    out.values.assign(forward.size(), -1);
+    int group = -1;
+    std::vector<Statement> gathered, replaced;
+    std::map<unsigned, RefMemo> clamped;
+    for (std::size_t k = 0; k < forward.size(); ++k) {
+        const Statement& st = forward[k];
+        if (st.region.kind != Region::Kind::Owned) continue;
+        std::vector<std::pair<Ref, Ref>> terms; // a partial, and what it is multiplied by
+        for (const auto& [a, d] : gradient(p, st.value, p.constant(1), [&](const Access& x) { return x.field == wrt; }))
+            if (!a.exterior) terms.emplace_back(d, p.read_like(a, dir));
+        for (int s : active) {
+            const Ref d = tangent(p, st.value, [](const Access&) { return Ref(-1); },
+                                  [&](int q) { return q == s ? p.constant(1) : Ref(-1); });
+            if (d >= 0) terms.emplace_back(d, scalar_dot(s));
+        }
+        std::size_t used = 0;
+        Ref sum = -1;
+        std::vector<Statement> mine;
+        for (const auto& [partial, along] : terms) {
+            Ref d = partial;
+            if (size_of(partial) > written_out) {
+                if (used == out.fields.size()) {
+                    if (group < 0) group = p.new_local_group();
+                    out.fields.push_back(p.add_temporary(space, "partial " + std::to_string(used), group));
+                }
+                const int f = out.fields[used++];
+                mine.push_back(Statement{f, st.stratum, st.component, Region{}, partial});
+                d = p.read(f, st.stratum, st.component);
+            }
+            const Ref t = p.multiply(d, along);
+            sum = sum < 0 ? t : p.add(sum, t);
+        }
+        if (used == 0) continue;
+        if (used > most) return std::nullopt;
+        gathered.push_back(Statement{st.field, st.stratum, st.component, st.region, sum});
+        replaced.push_back(direct[k]);
+        const Ref beyond = tangent(p, st.value, [&](const Access& a) {
+            return a.field == wrt && a.exterior ? p.read_like(a, dir) : Ref(-1);
+        });
+        if (beyond >= 0) {
+            const Ref has = p.exterior_flag(dir);
+            sum = p.add(sum, p.select(p.subtract(has, p.constant(0.5)), beyond, p.constant(0)));
+        }
+        // The stencils of all wall classes are read here: beyond the ghost layers only with a partial of zero.
+        out.values[k] = clamped_at_walls(p, sum, st.stratum, &clamped[st.stratum]);
+        out.locals.insert(out.locals.end(), mine.begin(), mine.end());
+    }
+    if (gathered.empty() || size(p, replaced) < 3 * size(p, gathered)) return std::nullopt;
+    return out;
+}
+
 void relay_wide_reads(Program& p, int cot, std::vector<int>& fields, std::vector<Statement>& locals,
                       std::vector<Statement>& gathered)
 {
@@ -1282,7 +1448,7 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
                                           const std::function<Ref(const Statement&, const Offset&)>& cot,
                                           int guard_field, GatherLocals* locals, bool outside, bool* folded)
 {
-    if (locals) *locals = GatherLocals{.max_expanded = locals->max_expanded};
+    if (locals) *locals = cleared(*locals);
     return gather(p, forward, wrt, out, outside, cot, guard_field, locals, folded);
 }
 
