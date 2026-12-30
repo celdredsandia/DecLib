@@ -3618,6 +3618,7 @@ private:
         // The adjoint with the covectors of the node's temporaries stored too, each gathered once from the partials in
         // the reads of that temporary (null: not chained()). Those of the temporaries' own reads otherwise take in the
         // covector at every point, which gathers the partials of all statements that read the temporary again.
+        std::set<int> covector_fields; // those that hold them
         std::function<std::optional<ir::GatherLocals>()> covectors;
         std::vector<std::pair<std::size_t, ir::Ref>> from_reductions; // by statement of the adjoint: added to its value
         // The reads beyond the ghost layers at walls that a select never picks, where the node's lowering has such.
@@ -3895,6 +3896,7 @@ private:
                                 add(t, t.value);
                     const SpacePtr space = p.field(u).space;
                     covector[u] = p.add_temporary(space, "the covector of " + p.field(u).what, group);
+                    covector_fields.insert(covector[u]);
                     out.fields.push_back(covector[u]);
                     for (const auto& [key, v] : at)
                         out.locals.push_back(ir::Statement{covector[u], key.first, key.second, ir::Region{}, v});
@@ -4314,7 +4316,16 @@ private:
                             c->fields.push_back(t.field);
                     }
                     inline_at_point(p, *c);
+                    // The covectors gather, so what they read beyond the ghost layers is brought near (a cell in front
+                    // of a wall takes back what a face of that wall reads five cells away). The others only read there
+                    // in the branches of other wall classes.
+                    std::vector<ir::Statement> gathers;
+                    for (const auto& t : c->locals)
+                        if (covector_fields.count(t.field)) gathers.push_back(t);
+                    ir::relay_wide_reads(p, v, c->fields, c->locals, gathers);
+                    std::erase_if(c->locals, [&](const ir::Statement& t) { return covector_fields.count(t.field) > 0; });
                     clamp(c->locals);
+                    c->locals.insert(c->locals.end(), gathers.begin(), gathers.end());
                     // By the operations away from the walls (each wall class has loops of its own). What the statements
                     // compute from the partials counts too: with the derivative of a temporary that
                     // is not linear (a limited or weighted face value) they take it at every read.
