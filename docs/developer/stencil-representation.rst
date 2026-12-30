@@ -1301,7 +1301,11 @@ program, with them.
 A step still starts a new group when the data it reads are summed over the
 ranks, lie on the first layer alone or are those of
 ``Region::Kind::ExteriorBoundary``, when the step that writes them stores values
-first, and when the step itself stores values. An evaluation that keeps the value of
+first, and when the step itself stores values. So does a step that writes
+exterior values on the whole ghosted box (``Region::Kind::Exterior``) from a value
+of the group that reads beside its point: on the outermost ghost layer these
+reads would lie beyond the box, while the stored value comes from the rank that
+owns the cell. An evaluation that keeps the value of
 every node (at the state of a linearization, for example) runs the steps one by
 one, as they were before the rewrite (``CompiledProgram::separate``).
 
