@@ -20,9 +20,11 @@ enum class Mode {
 /// @brief The error of a derivative of code that takes `const Real*` only.
 inline constexpr int no_derivatives = -1;
 
+namespace detail {
 /// @brief True for code that runs in dual numbers too.
 template <class K>
 inline constexpr bool differentiable = requires(const K& k, const HyperDual* x, HyperDual* y) { k(x, y); };
+} // namespace detail
 
 /**
  * @brief Runs @p k, a type with the constants `inputs` and `outputs` and the member template
@@ -36,7 +38,7 @@ DECLIB_KERNEL_FUNCTION int call(const K& k, const Real* x, Real* y)
     constexpr int n = K::inputs, m = K::outputs;
     if constexpr (mode == Mode::Value) {
         return k(x, y);
-    } else if constexpr (!differentiable<K>) {
+    } else if constexpr (!detail::differentiable<K>) {
         return no_derivatives;
     } else if constexpr (mode == Mode::Derivative) {
         Dual in[n], out[m];
