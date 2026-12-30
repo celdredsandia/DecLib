@@ -215,6 +215,7 @@ inline const char* reason_without_kernel(const std::string& name)
         {"_inv|_cross|inverse\\(", "a solve"},
         {"_boundary\\d|^tr\\d|boundary mean", "forms on the boundary have no grid to write statements on"},
         {"Trisk(WallClosure|OpenBoundary)", "a list of boundary sites"},
+        {"weighted_(colloc|galerkin)", "squares at quadrature points, which are no cells"},
         {"_mf", "the opt-in matrix-free Galerkin mass matrix"},
         {"velocity_gradient", "a matrix with rows of hundreds of weights, on curved grids in 3D with walls"},
     };

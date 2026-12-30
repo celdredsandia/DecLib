@@ -1916,6 +1916,14 @@ cores, so entries running side by side would share them.
    (commutes with d; the TRiSK R and C-grid average weights in 2D),
    convergence rates for every degree pair in 2D, fixed-argument assembly,
    the ``BoundaryValues`` policy and validation.
+``test_weighted_mass.cpp``
+   Mass matrices with a weight at every vertex (``WeightedMass``) for every
+   star, on uniform and wavy grids, periodic and with walls, in 1D–3D: the
+   weight 1 gives the star's mass matrix, symmetry, a density that is the
+   transpose in the weight, sums to the mass matrix and is nonnegative,
+   materials and twisted forms, the operator contract, tangent and adjoint
+   sweeps in a graph against central differences, second-order convergence to
+   the weighted integral, and the grids and stars it refuses.
 ``test_trisk.cpp``
    TRiSK operators in 2D with both mappings, on periodic grids, box and
    channel grids with every wall layout, a stretched box, a perturbed
