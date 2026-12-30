@@ -45,17 +45,14 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | [2. Performance](#2-performance) |  | 4 | 13 |  | 17 |
 | [3. Hodge stars](#3-hodge-stars) |  | 7 | 16 | 10 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
-| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) | 1 | 8 | 18 | 12 | 15 |
+| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) |  | 8 | 17 | 11 | 14 |
 | [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) |  | 8 | 8 | 4 | 12 |
 | [7. Differentiability](#7-differentiability) |  | 5 | 5 | 2 | 8 |
 | [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
 | [9. Operators, solvers and graphs](#9-operators-solvers-and-graphs) |  | 1 | 9 | 5 | 5 |
 | [10. Output](#10-output-checkpoints-and-plots) |  | 2 |  |  | 2 |
 
-The items marked Now, across the whole file:
-
-- **New**: local bounds-preserving limiting, the steps after the first:
-  [5](#5-transport-interior-product-lie-derivative-reconstructions).
+No item is marked Now.
 
 ---
 
@@ -81,7 +78,8 @@ on the boundary. The items below are what the audit found left.
   boundary data in 3D still take ten times those without.
 - **New: point functions on devices.** C++ functions called in statements
   (`PointFunction`) run on the host only, which keeps GEMINA-DEC's cell and
-  face kernels off GPUs.
+  face kernels off GPUs. Plan: `plans/TODO-remaining-stencil-pieces.md`,
+  section B.
 
 - **Fix: operators that do not fuse in compiled graphs.** They run
   generated kernels of their own, one after the other
@@ -119,7 +117,8 @@ on the boundary. The items below are what the audit found left.
 ### Later
 
 - **Fix: the operator kernels still written by hand**
-  (`cmake/host-loop-allowlist.txt`, category `kernel`): block, directional
+  (`cmake/host-loop-allowlist.txt`, category `kernel`; plan:
+  `plans/TODO-remaining-stencil-pieces.md`, sections C to E): block, directional
   and sector stencils next to walls and cut cells (a statement per class of
   a face times every cell of its block is too large to generate; tables of
   weights per class would do), the closures of dual-hosted forms at walls,
@@ -170,21 +169,6 @@ on the boundary. The items below are what the audit found left.
   options: velocity order 6 (3 to 11 times WENO5), BVD (2.3 to 2.5) and the
   block stencils (multi-resolution 23 times in 3D, directional and sector
   14 to 15 times in 2D).
-- **Fix: transport on mapped grids without a generated kernel.** Where the
-  extrusion is not lowered ([1](#1-code-generation)), one application of
-  `LieDerivative` with WENO5 takes 9 to 14 times as long as on a box (2D,
-  64² cells, one core): vector velocities, open or closed walls, and WENO on
-  a `PolynomialGeometry`, whose smoothness indicators read a table of
-  physical measures. A flux on a periodic analytic map is lowered since pull
-  request #221 and costs what the box costs, as do densities with the
-  geometric carrier. The general kernel
-  (`InteriorKernel::apply()`) spends about half of its time setting its
-  per-face scratch to zero: `IxPlan` and `IxTerms` have room for 14 velocity
-  samples, and velocity order 2 uses one. With room for 5 it runs 2.0 to 2.3
-  times faster. Two steps, the small one first: size or clear the scratch by the samples in
-  use; lower the three cases. Done when: WENO5 costs at most twice the
-  box on every mapped grid of `kform_study cost` (GEMINA-DEC,
-  `reports/advection/code`).
 
 ### Later
 
@@ -198,11 +182,15 @@ on the boundary. The items below are what the audit found left.
   exchange each) as sweeps along grid lines, several terms per exchange,
   with the pencil swaps of the distributed MGD tensor solves on distributed
   axes; the host assembly loops (0.4 to 1.9 s in 3D at 24 cells).
-- **Fix: preconditioners for mass inverses on maps.** The MGD Mass inverse
-  and the dual-sourced collocation stars solve with CG and Jacobi (0.3 s
-  per application for 1-forms at order 4 on a curved 16³ grid; about 20
-  iterations on the wavy map); the tensor-product `M` of the reference
-  grid would be a better preconditioner.
+- **Fix: mass solves on non-orthogonal maps.** The Galerkin Mass inverse is
+  preconditioned by the scaled tensor-product matrix of the reference grid
+  (`HodgeStar::mass_approximate_inverse()`), which does not couple the
+  components of a form: 6 iterations on an annulus, but 17 on the wavy map
+  of amplitude 0.04 and 35 at 0.08 (1-forms, order 4, 12³). The
+  weight-adjusted inverse, `M̂⁻¹ M[W⁻¹] M̂⁻¹`, halves the count at twice the
+  cost per iteration, so it gains nothing. The dual-sourced collocation
+  stars keep Jacobi (11 to 18 and up to 36 iterations there; the tensor
+  product gains only on orthogonal maps).
 - **Fix: MGD matrix-free and order-6 costs.** The matrix-free apply costs 5
   to 7 times the assembled product on CPUs (order 6, 3D); the assembled
   order-6 3D build is bound by the memory traffic of its dense rows (about
@@ -398,32 +386,6 @@ reference" give the recommendations. Done when, for the accuracy items:
 WENO5 measures fifth order for every degree in
 `declib_interior_convergence` on grids up to 128 cells (64 in 3D).
 
-### Now
-
-- **New: local bounds-preserving limiting.** Plan pull request #210
-  (`plans/TODO-local-bounds-limiting.md`, decided on 2026-12-23; its steps
-  run on Chris's go). In: local bounds of plain densities
-  (`MixingRatio::volume()`), wider neighbourhoods (`RatioNeighbourhood`),
-  bounds that keep smooth extrema (`RatioBounds::SmoothExtrema`), the local
-  bounds of 0-forms (`FaceBound::Monotone` and `SmoothExtrema`), and
-  `FluxLimiter` (Zalesak) for a density moved by given face fluxes
-  inside a time step, with `FaceValue` and `NeighbourExtremum`, and
-  `LimitedFlux`, the differentiable blend of two fluxes of a density, plain or
-  carried by another (tracers, and the volume in flows that compress), and
-  `FluxLimiter::limit()`, which counts sources in the cells with the fluxes, with `DonorCellFlux` for steps
-  beyond the full CFL number.
-  `LieOptions::flux_limiter` puts it into the Lie derivative of a density. Cells cut by
-  walls have all of it, open walls included (`WallFlux`, `RatioLimitedFlux`), and
-  `EdgeBoundOptions` limits the thickness of `MassFluxRatio` and the potential
-  vorticity of `TriskQ`.
-  The bounds default to a cell and its face neighbours; "Choosing a limiter" in the user guide
-  and the theory page on bound-preserving limiting compare the limiters.
-  Left, the gaps: open walls on mapped grids, the flux limiter with a reference state,
-  inflow data in the bounds of `LimitedFlux` on whole cells at walls,
-  `InteriorProduct` alone with a mixing ratio on cut cells, and the limited
-  outflow trace of 0-forms on mapped grids. Every operator is written in the stencil representation
-  and differentiable (Chris, 2026-12-23).
-
 ### Next
 
 - **Fix: full WENO order for every degree.** The Lie derivative of a
@@ -468,15 +430,14 @@ WENO5 measures fifth order for every degree in
   fiber term on dual-hosted forms of an open grid, and with velocity
   interpolation of order 4 or 6 there; the fourth-order face density and
   the advected density for densities hosted on the dual complex of an open
-  grid. Local bounds there (`MixingRatio`, `LieOptions::flux_limiter`) with open walls on
-  mapped grids, whose `WallFlux` is rectilinear, and with a reference state.
+  grid.
 
 ### Later
 
 - **New: well-balanced references in more places.** Limiters with a
-  reference on degrees below `n` and on forms with cut cells; supplied
-  faces, the geometric carrier and Lie derivatives with a reference on cut
-  cells or with the adjoint fiber term.
+  reference on degrees below `n`; Lie derivatives with a reference and the
+  adjoint fiber term; the carrier of a ratio reference as an input of a
+  graph (`InteriorProduct::with_carrier`).
 - **New: partially dry cells.** A shore inside a cell: the face rule keeps
   positivity and the lake at rest, not the sub-cell shoreline (the study's
   wet/dry momentum switch lives in its driver).
@@ -511,12 +472,6 @@ WENO5 measures fifth order for every degree in
   in 2D. A limiter of the whole of `i_X df` at a vertex could use the range
   of all its neighbours, as `RatioNeighbourhood` does for densities. Done
   when: it is measured against `SmoothExtrema`.
-- **Fix: bounded 0-forms on the dual complex next to an outflow wall of a
-  mapped grid.** Where the normal velocity changes sign between the wall and
-  the first vertex inside, the edge cut by the wall is upwind and its value on
-  the wall is extrapolated from inside. On rectilinear grids that value is
-  limited; on mapped grids `f` can leave its range there. Done when:
-  `limited_outflow_traces()` reads the reference grid's layout.
 - **Fix: the upwind reconstruction above velocity order 2 with a limiter.**
   No limiter runs for it and its fourth-order product correction is not
   clipped, so `FaceBound` and `MixingRatio` do not bound it there (they do
@@ -582,11 +537,11 @@ the three cup products (straight, `AdjointCup`, `WhitneyCup`) exist
   are first order (half cells, one-sided sums); the boundary data of the
   twisted argument could recover second order at the price of a boundary
   term in Frobenius. The plain variant throws on grids with walls.
-- **Fix: the reconstructions in `TriskQ` and `MassFluxRatio`.** Both use
-  their own Jiang-Shu WENO3/WENO5 in index space, not the framework of
-  `src/stag/interior.*`: no WENO variants, epsilon scaling, TENO or slope
-  limiters (they have bounds, `EdgeBoundOptions`), and on stretched or
-  mapped grids the WENO value is not the higher-order face value.
+- **New: more reconstructions in `TriskQ`, `MassFluxRatio` and
+  `FaceValue`.** They have their own WENO3/WENO5 on cells of any width
+  (`src/stag/trisk_weno.hpp`, weights of Jiang and Shu or Z), not the
+  framework of `src/stag/interior.*`: no order 7, epsilon scaling, TENO,
+  MP5 or slope limiters (they have bounds, `EdgeBoundOptions`).
 - **New: Q^PE and Q^DBL.** The potential-enstrophy and doubly conserving
   coefficients, each with its own kinetic-energy cross weight (only the
   energy-conserving Q has a matched one).
@@ -759,7 +714,9 @@ for now (Chris, curvilinear plan).
   n-forms only (bundle-valued forms are integrated per component by the
   caller).
 - **New: Python access to the `EPS`** (needs slepc4py).
-- **New: more eigenproblems.** Only the nearest eigenvalues to a target;
+- **New: more eigenproblems.** Only the nearest eigenvalues to a target and
+  those with the largest real part (not for mixed pencils, nor for large
+  non-Hermitian problems with a mass operator);
   spectrum slicing (`EPSKRYLOVSCHUR` with `-eps_interval`) and polynomial
   or nonlinear eigenproblems are not wrapped.
 - **Fix: the default eigen factorization.** Without MUMPS, PETSc's LU

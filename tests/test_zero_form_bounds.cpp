@@ -292,6 +292,65 @@ TEST(ZeroFormBounds, VelocityThatTurnsNextToAnOutflowWall)
         }
 }
 
+TEST(ZeroFormBounds, VelocityThatTurnsNextToAnOutflowWallOfAMappedGrid)
+{
+    // The same on the images of the unit box under a stretching and a perturbed map: the fluxes through the faces are
+    // those of the box, whose velocity in the coordinates of the reference grid turns next to the walls.
+    for (int n = 1; n <= 3; ++n)
+        for (AxisLayout layout : {AxisLayout::UniformPrimal, AxisLayout::UniformDual})
+            for (bool wavy : {false, true}) {
+                if (n == 3 && (!wavy || layout == AxisLayout::UniformDual)) continue;
+                const PetscInt N = n == 1 ? 40 : n == 2 ? 16 : 10;
+                const auto flat = test::make_manifold(n, N, false, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 4, layout);
+                const auto wave = mp::Perturbed{n, wavy ? Real(0.03) : Real(0)}.map();
+                const Grid g = grid(std::to_string(n) + "D layout " + std::to_string(static_cast<int>(layout)) + (wavy ? " wavy" : " stretched"),
+                                    mp::analytic_manifold(n, {false, false, false}, [&]<class O>(O& o) {
+                                        o.map = [wave](std::span<const Real> in, std::span<Real> out) {
+                                            wave(in, out);
+                                            for (Real& x : out) x *= 1.8;
+                                        };
+                                        for (int a = 0; a < n; ++a) o.layout[static_cast<std::size_t>(a)] = layout;
+                                    }, {N, N, N}, GridMapping::twisted_on_primal(), 4), true);
+                const Real at = 0.3 / Real(N);
+                const auto velocity = [n, at](std::span<const Real> x, Real* v) {
+                    for (int a = 0; a < n; ++a) v[a] = std::sin(2 * test::pi * (x[a] - at) / (1 - 2 * at)) * (a == 0 ? 1 : 0.8);
+                };
+                const Form there = test::from_components(flat->space(n - 1, Orientation::Twisted), test::flux_of(velocity, n), {2});
+                Form X = g.X->zeros();
+                VecCopy(there.global_vec(), X.global_vec());
+                const Form f = rough(g, 0.2, 1.5);
+                if (!wavy) {
+                    const Form U = g.M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)})
+                                       ->from_function([velocity, n](std::span<const Real> x, std::span<Scalar> v) {
+                                           Real xi[3] = {0, 0, 0};
+                                           for (int a = 0; a < n; ++a) xi[a] = x[static_cast<std::size_t>(a)] / 1.8;
+                                           velocity(std::span<const Real>(xi, static_cast<std::size_t>(n)), v.data());
+                                       });
+                    EXPECT_LT(violation(g, scheme(Reconstruction::WENO3, FaceBound::Monotone), U, f.copy(), 1, 0.9, 0.2), 1e-13)
+                        << g.name << " vector field";
+                }
+                for (Reconstruction r : {Reconstruction::WENO5, Reconstruction::Upwind})
+                    for (FaceBound b : {FaceBound::Monotone, FaceBound::SmoothExtrema}) {
+                        const auto s = scheme(r, b, St::Pencil, r == Reconstruction::Upwind ? 2 : 4);
+                        EXPECT_LT(violation(g, s, X, f.copy(), 1, 0.9, 0.2), 1e-13) << g.name << " " << s->name();
+                    }
+                if (n > 1) // in 1D two vertices alone, whose random values may lie well
+                    EXPECT_GT(violation(g, scheme(Reconstruction::Upwind, FaceBound::None, St::Pencil, 2), X, f.copy(), 1, 0.9, 0.2), 1e-3)
+                        << g.name;
+                // Where nothing turns the bound does not act on the first-order scheme.
+                const Form Y = test::from_components(flat->space(n - 1, Orientation::Twisted), test::flux_of([n](std::span<const Real>, Real* v) {
+                    for (int a = 0; a < n; ++a) v[a] = a == 0 ? 1 : -0.7;
+                }, n), {2});
+                VecCopy(Y.global_vec(), X.global_vec());
+                Form c = f.copy();
+                c.set_exterior_values(constant(0.2), FieldKind::Components);
+                const Form plain = (*LieDerivative::create(X, g.V, scheme(Reconstruction::Upwind, FaceBound::None)))(c);
+                Form y = (*LieDerivative::create(X, g.V, scheme(Reconstruction::Upwind, FaceBound::Monotone)))(c);
+                y.axpy(-1, plain);
+                EXPECT_LT(y.norm_max(), 1e-12 * plain.norm_max()) << g.name;
+            }
+}
+
 TEST(ZeroFormBounds, InflowValuesEnterCutCellsUnchanged)
 {
     // A front of the data enters through inflow walls: the bound does not act on the first-order scheme, and the first

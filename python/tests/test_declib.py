@@ -2120,6 +2120,48 @@ def test_mgd_hodge_star():
     assert math.log2(error(16) / error(32)) > 3.5
 
 
+def test_mass_approximate_inverse():
+    m, jac = _perturbed()
+    topo = dl.StagTopology((12, 12), boundary=dl.Boundary.GHOSTED)
+    M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m, jacobian=jac))
+    h = dl.HodgeOptions.galerkin()
+    V = M.space(0, dl.Orientation.STRAIGHT)  # degree 0: no pairing signs, so mass() is definite
+    star = dl.HodgeStar(V, h)
+    B = star.mass_approximate_inverse()
+    assert B.domain.type == star.range.type and B.range.type == star.domain.type
+    # The other star of the pair gives the same operator.
+    other = dl.HodgeStar(star.range, h).mass_approximate_inverse()
+    b = random_form(star.range, 5)
+    d = B(b)
+    d -= other(b)
+    assert d.norm("max") < 1e-12 * B(b).norm("max")
+
+    # M x = b with CG, far below the count of Jacobi.
+    A = dl.mass(V, h)
+    x = random_form(V, 7)
+
+    def iterations(tensor):
+        problem = dl.LinearProblem(A, A(x))
+        if tensor:
+            problem.set_approximate_inverse(B)
+        solver = dl.LinearSolver(rtol=1e-12)
+        solver.problem = problem
+        solver.ksp.setType("cg")
+        if not tensor:
+            solver.ksp.getPC().setType("jacobi")
+        y = dl.Form(V)
+        r = solver.solve(y)
+        y -= x
+        assert r.converged and y.norm("max") < 1e-8
+        return r.iterations
+
+    assert iterations(True) < iterations(False) / 2
+    assert star.mass_approximate_inverse([dl.BoundaryRegion.all()]) is not None
+    assert dl.HodgeStar(V, dl.HodgeOptions.collocation(4)).mass_approximate_inverse() is None
+    with pytest.raises(TypeError):
+        dl.LinearProblem(A, A(x)).set_approximate_inverse(dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), h))
+
+
 def test_mgd_matrix_free():
     # The matrix-free mass star applies the same matrix as the assembled one.
     m, jac = _perturbed()

@@ -344,6 +344,9 @@ struct KSPOptions {
     Real rtol = 1e-10;              ///< Relative tolerance.
     OpPtr preconditioner = nullptr; ///< Operator assembled for the preconditioner (Jacobi when it is diagonal); null
                                     ///< uses the operator itself.
+    /// Approximate inverse \f$B \approx A^{-1}\f$, from the range of the operator to its domain, applied as the
+    /// preconditioner without a matrix (symmetric positive definite for CG); excludes preconditioner and pc_type.
+    OpPtr approximate_inverse = nullptr;
     std::string ksp_type;           ///< Default `KSPType` (for example `KSPCG` for an SPD operator); empty: GMRES.
     std::string pc_type;            ///< Default `PCType`; empty: Jacobi for a diagonal preconditioner, else PETSc's default.
 };

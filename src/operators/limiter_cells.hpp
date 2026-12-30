@@ -68,6 +68,10 @@ struct Cells {
 // The cells |c|, as a density.
 [[nodiscard]] std::shared_ptr<Form> cell_volumes(const SpacePtr& density);
 
+// On a structured mapped geometry with walls: a density whose exterior values are the volumes of the reference grid over
+// the physical ones, of the cells outside the domain and the parts of the cut cells there.
+[[nodiscard]] std::shared_ptr<Form> exterior_reference_volumes(const SpacePtr& density);
+
 // Refuses incomplete WallFluxes, and forms that are not densities of `density`.
 void check_walls(const WallFluxes& walls, const SpacePtr& density, const std::string& who);
 
@@ -80,13 +84,22 @@ struct LocalRange {
     bool low_order_range = false; // cover the ratios of the low-order update too
     int axis = -1;         // the axis whose second differences widen the range, -1 for the widest of all
     bool entering = false; // cover the ratio of what enters through the walls of the cell too
+    bool outside = false;  // whole cells: cover the ratios of the exterior values where they enter through a wall
 };
+
+// True if cells of `density` that no wall cuts have a wall beside them: whole cells of a grid with a bounded axis.
+[[nodiscard]] bool has_whole_cells_at_walls(const SpacePtr& density);
+
+// The cells |c| with, on whole cells at walls, the volumes of the cells beyond as exterior values.
+[[nodiscard]] std::shared_ptr<Form> cell_volumes_outside(const SpacePtr& density);
 
 // The local bound of a cell on one side, as a density: m |c| or M |c| from (alpha[, alpha_L]) with the cells' measures
 // `volume` and their inverses as coefficients, zero where there is no cell; or, `carried`, m mu_1 or M mu_1 from
 // (alpha, mu_0, mu_1[, alpha_L]) with the carrier mu before and after the step. A cell without a positive carrier has
 // no ratio and bounds nothing; a cell that finds no ratio at all gets the bound 0. With `entering` two more inputs,
-// densities whose ratio is that of what enters through the walls (nothing enters where the second is not positive).
+// densities whose ratio is that of what enters through the walls (nothing enters where the second is not positive). With
+// `outside` a last input, a flux: that of the carrier, whose sign says where the exterior values enter, or without
+// `carried` the upwind flux of alpha itself, and the exterior values of mu_0, or of `volume`, are their measures.
 [[nodiscard]] std::shared_ptr<const StencilOperator> local_bound(const Cells& c, const SpacePtr& density,
                                                                  const std::shared_ptr<const Form>& volume, Extremum side,
                                                                  const LocalRange& range, bool carried);

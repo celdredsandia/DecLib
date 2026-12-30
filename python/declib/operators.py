@@ -609,6 +609,24 @@ class HodgeStar(LinearOperator):
             return _Wrapped(self.domain, self.range, impl)
         return _Wrapped(self.range, self.domain, impl)
 
+    def mass_approximate_inverse(self, essential: list[BoundaryRegion] | None = None) -> LinearOperator | None:
+        """A symmetric positive definite approximate inverse of the matrix :math:`M` of :meth:`mass`, or ``None``.
+
+        Mirror of :cpp:func:`declib::HodgeStar::mass_approximate_inverse`, for
+        :meth:`declib.solvers.LinearProblem.set_approximate_inverse`: for the Galerkin scheme, the
+        exact tensor-product inverse of the mass matrix of the reference grid, scaled to the
+        diagonal of :math:`M`, from the range of :meth:`mass` to its domain (without the signs
+        :math:`D`). With ``essential`` faces, for
+        :math:`P M P + I - P`, where :math:`P` zeroes the values in those faces. ``None`` for the
+        other schemes. Raises ``TypeError`` for ``essential`` faces of a pair that is sparse from the
+        dual complex.
+        """
+        impl, forward = _core.hodge_star_mass_approximate_inverse(self._impl, [r._impl for r in essential or []])
+        if impl is None:
+            return None
+        # From the range of mass() to its domain.
+        return _Wrapped(self.range, self.domain, impl) if forward else _Wrapped(self.domain, self.range, impl)
+
     def cross_pairing(self) -> LinearOperator:
         """The cross pairing :math:`P_{ij} = \\int \\tilde W_i \\wedge W_j` of a cross-paired star.
 
@@ -2342,7 +2360,8 @@ class InteriorProduct(BilinearOperator):
         (:cpp:struct:`declib::MixingRatio`): the face values are
         :math:`\\hat\\rho_f \\hat\\sigma_f` with :math:`\\hat\\sigma_f` the limited reconstruction of
         :math:`\\alpha / \\rho`. Twisted scalar :math:`n`-forms and upwind or WENO schemes only. Held by
-        reference.
+        reference. On cells cut by walls the velocity has to be a flux, and the result is the limited flux through
+        the faces inside; what passes the walls (:class:`~declib.limiters.WallFlux`) limits it but is not in it.
     lower, upper : float
         Global bounds of the ratio (with ``volume`` of the density).
     reference : Form, optional
@@ -2353,9 +2372,8 @@ class InteriorProduct(BilinearOperator):
         \\alpha_{\\mathrm{ref}}`. Every :math:`\\alpha_{\\mathrm{ref}} + c\\mu` (:math:`\\mu` of constant
         density) then gets the centered face values from either upwind side. The map is affine in
         :math:`\\alpha`: ``fix_left`` raises, :meth:`linearization` is its linear part and
-        :meth:`linearization_lift` the rest. Extrusion schemes; with a face bound (:math:`n`-forms
-        without cut cells) the limiter bounds the total face value and blends toward the balanced
-        low-order value :math:`r_f + w_u`, clamped into :math:`[0, \\kappa a_u]` (the hydrostatic
+        :meth:`linearization_lift` the rest. Extrusion schemes; with a face bound (:math:`n`-forms) the
+        limiter bounds the total face value and blends toward the balanced low-order value :math:`r_f + w_u`, clamped into :math:`[0, \\kappa a_u]` (the hydrostatic
         reconstruction with :math:`\\alpha_{\\mathrm{ref}} = -b`), see
         :cpp:struct:`declib::ReferenceState`. With a ``carrier`` it must be a ratio reference
         (``reference_carrier`` set). Held by reference.
@@ -2375,7 +2393,8 @@ class InteriorProduct(BilinearOperator):
         Supplied face values (:cpp:enumerator:`declib::ReferenceFace::Supplied`), :math:`n`-forms
         only: a form in the range space whose value on each face is the reference face density
         :math:`r_f` (offset reference) or face ratio :math:`\\sigma_{\\mathrm{ref},f}` (ratio reference)
-        itself, for example the secant ratio a discrete equilibrium asks for. Held by reference.
+        itself, for example the secant ratio a discrete equilibrium asks for. In cells cut by walls they
+        are the values of the faces inside the domain. Held by reference.
     reference_face_order : int
         Order of the centered reference face values (without ``reference_face_values``): 2, 4 or 6, see
         :cpp:member:`declib::ReferenceState::face_order`. The topology needs a ``stencil_width`` of at
@@ -3415,6 +3434,8 @@ class TriskQ(BilinearOperator):
     flux : Form, optional
         The flux whose signs ``(W F)_e`` tell the upwind sides of ``bound``, held by reference: usually the form
         ``Q`` is applied to. Needed with a bound; :meth:`node` takes them from its input instead.
+    weno_weights : WenoWeights, default WenoWeights.JIANG_SHU
+        The WENO weights, ``JIANG_SHU`` or ``Z``.
     """
 
     def __init__(self, fluxes: FormSpace, scheme: QScheme = QScheme.ENERGY_CONSERVING,
@@ -3424,7 +3445,8 @@ class TriskQ(BilinearOperator):
                  star: LinearOperator | None = None, apvm_c: float = 0.5, weno_order: int = 5,
                  weno_epsilon: float = 1e-6, open: list[BoundaryRegion] | None = None,
                  weno_upwind: QWenoUpwind = QWenoUpwind.SIGN, centered_order: int = 2,
-                 bound: EdgeBound | EdgeBoundOptions = EdgeBound.NONE, flux: Form | None = None):
+                 bound: EdgeBound | EdgeBoundOptions = EdgeBound.NONE, flux: Form | None = None,
+                 weno_weights: WenoWeights = WenoWeights.JIANG_SHU):
         self.left = fluxes.manifold.space(0, Orientation.TWISTED)
         self.right = fluxes
         self.range = fluxes.manifold.space(1, Orientation.STRAIGHT)
@@ -3440,7 +3462,7 @@ class TriskQ(BilinearOperator):
                                   velocity._impl if velocity is not None else None,
                                   star._impl if star is not None else None, apvm_c, weno_order, weno_epsilon,
                                   [r._impl for r in (open or [])], weno_upwind.value, centered_order,
-                                  _edge_bound(bound), flux._impl if flux is not None else None)
+                                  _edge_bound(bound), flux._impl if flux is not None else None, weno_weights.value)
 
     def edge_values(self, q: Form) -> Form:
         """The edge values of ``q``, one per edge, in the layout of the straight 1-forms."""
@@ -3565,18 +3587,21 @@ class MassFluxRatio(LinearOperator):
         expansion. It covers every edge, those next to cells cut by walls and the centered rule included. Energy
         and mass stay exact. Keep a thin layer rather than none: an edge whose upwind cell is empty feels no
         pressure gradient.
+    weno_weights : WenoWeights, default WenoWeights.JIANG_SHU
+        The WENO weights, ``JIANG_SHU`` or ``Z``.
     """
 
     def __init__(self, h: Form, F: Form, reconstruction: DepthReconstruction = DepthReconstruction.CENTERED,
                  phi: PhiScheme = PhiScheme.COMBINATORIAL, weno_order: int = 5, weno_epsilon: float = 1e-6,
-                 blend: float = 0.75, bound: EdgeBound | EdgeBoundOptions = EdgeBound.NONE):
+                 blend: float = 0.75, bound: EdgeBound | EdgeBoundOptions = EdgeBound.NONE,
+                 weno_weights: WenoWeights = WenoWeights.JIANG_SHU):
         self.domain = F.space
         self.range = F.space
         self.reconstruction = reconstruction
         self.bound = bound
         self._forms = (h, F)
         self._handle = _core.MassFluxRatio(h._impl, F._impl, reconstruction.value, phi.value, weno_order,
-                                           weno_epsilon, blend, _edge_bound(bound))
+                                           weno_epsilon, blend, _edge_bound(bound), weno_weights.value)
         self._impl = self._handle.op()
 
     def pairing_adjoint(self) -> LinearOperator:
@@ -3615,7 +3640,8 @@ class MassFluxRatio(LinearOperator):
     @staticmethod
     def node(h, F, G, reconstruction: DepthReconstruction = DepthReconstruction.CENTERED,
              phi: PhiScheme = PhiScheme.COMBINATORIAL, weno_order: int = 5, weno_epsilon: float = 1e-6,
-             blend: float = 0.75, part: str = "flux", bound: EdgeBound | EdgeBoundOptions = EdgeBound.NONE):
+             blend: float = 0.75, part: str = "flux", bound: EdgeBound | EdgeBoundOptions = EdgeBound.NONE,
+             weno_weights: WenoWeights = WenoWeights.JIANG_SHU):
         """``r(h, F) * G`` as a node of expression graphs, with the mass and the flux as inputs.
 
         Mirror of :cpp:func:`declib::MassFluxRatio::node`. ``h``, ``F`` and ``G`` are
@@ -3629,7 +3655,7 @@ class MassFluxRatio(LinearOperator):
         from declib.composed import Expr
 
         impl = _core.mass_flux_ratio_node(h._impl, F._impl, G._impl, reconstruction.value, phi.value, weno_order,
-                                          weno_epsilon, blend, part, _edge_bound(bound))
+                                          weno_epsilon, blend, part, _edge_bound(bound), weno_weights.value)
         return Expr._make(impl, G.space, h._refs + F._refs + G._refs)
 
 
@@ -4079,10 +4105,11 @@ class LieDerivative(NonlinearOperator):
         (:cpp:member:`declib::LieOptions::reference`): both interior products reconstruct the
         deviation and add the reference's centered face values (the second one with
         :math:`d\\alpha_{\\mathrm{ref}}`), so :math:`L_X \\alpha_{\\mathrm{ref}}` is the centered Lie
-        derivative of the reference for every scheme. Not with ``fiber="adjoint"`` or forms with cut
-        cells (not implemented yet); a face bound on :math:`n`-forms only; with a ``carrier`` only as a
-        ratio reference (finite ``lower`` or ``upper`` limit the ratio). A limiter that reads the
-        reference makes the Jacobian approximate, the upwind scheme's too. Held by reference.
+        derivative of the reference for every scheme. Not with ``fiber="adjoint"``; a face bound on
+        :math:`n`-forms only; with a ``carrier`` only as a ratio reference (finite ``lower`` or ``upper``
+        limit the ratio). A limiter that reads the reference makes the Jacobian approximate, the upwind
+        scheme's too. In cells cut by walls the reference needs exterior values where the form has them, and the
+        limits are those of :class:`InteriorProduct`, with the derivatives of their active branch. Held by reference.
     reference_carrier : Form, optional
         :math:`\\rho_{\\mathrm{ref}}` of a ratio reference (needs ``carrier``), as for
         :class:`InteriorProduct`. Held by reference.
@@ -4100,7 +4127,8 @@ class LieDerivative(NonlinearOperator):
         Limit the scheme's flux inside a time step (:cpp:member:`declib::LieOptions::flux_limiter`): an Euler
         step of the size ``time_step``, and every SSP Runge-Kutta method made of such steps, keeps the bounds
         of the limiter up to the full upwind Courant number, for any scheme. Twisted scalar :math:`n`-forms and
-        ``X`` a flux; not with a ``carrier``, ``volume`` or ``reference``.
+        ``X`` a flux; not with a ``carrier`` or ``volume``. With a ``reference`` the bounds are those of the
+        deviation from it.
     time_step : float or Form, optional
         The step for ``flux_limiter``, a number or a form of its ``steps``, held by reference: the attribute
         ``time_step`` is that form, and ``time_step.fill(dt)`` changes the step.

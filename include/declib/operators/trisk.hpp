@@ -496,10 +496,11 @@ enum class QEdgeReconstruction {
     /// The mean of \f$\tilde q\f$ at the two ends of \f$\tilde e\f$
     /// (the default). With GridMapping::straight_on_primal() a wall edge
     /// takes the value of its interior cell. TriskQOptions::centered_order 4
-    /// and 6 take four and six points on the line through the ends, with the
-    /// weights of Reconstruction::Centered on uniform cells,
-    /// \f$(-1, 7, 7, -1)/12\f$ and \f$(1, -8, 37, 37, -8, 1)/60\f$: the part
-    /// without upwinding of the linear WENO values. The order drops by two
+    /// and 6 take four and six points on the line through the ends: the
+    /// value at the edge of the polynomial whose means over the straight
+    /// 2-cells are \f$\tilde q\f$ (the widths of Weno),
+    /// \f$(-1, 7, 7, -1)/12\f$ and \f$(1, -8, 37, 37, -8, 1)/60\f$ on cells of
+    /// one size. The order drops by two
     /// where the line leaves the domain. Linear in \f$\tilde q\f$, keeps
     /// constants, and reads neither the velocity nor boundary data.
     Centered,
@@ -522,11 +523,17 @@ enum class QEdgeReconstruction {
     /// non-orthogonal maps \f$b\f$ and \f$e\f$ are not perpendicular and
     /// the two terms are the along-direction parts only.
     Apvm,
-    /// One-dimensional WENO face reconstruction (Jiang and Shu, order 3 or
+    /// One-dimensional WENO face reconstruction (order 3 or
     /// 5) of \f$\tilde q\f$ to the edge along the line of cells through
-    /// the ends of \f$\tilde e\f$, upwinded by \f$v_e\f$ (QWenoUpwind). With
+    /// the ends of \f$\tilde e\f$, upwinded by \f$v_e\f$ (QWenoUpwind). The
+    /// points of \f$\tilde q\f$ are means over the straight 2-cells around
+    /// them, whose measures are the widths of the cells: the order holds on
+    /// stretched and smoothly mapped grids. With
+    /// GridMapping::twisted_on_primal() the points on a wall hold the value
+    /// there: their half cells count twice. With
     /// GridMapping::straight_on_primal() the boundary data at a wall-edge
-    /// midpoint are the last point of a line, and wall edges take the value
+    /// midpoint are the last point of a line (a value at the wall, a cell of
+    /// no width), and wall edges take the value
     /// of their interior cell. Where a line is too short the order drops to
     /// 3, then to Centered. Keeps constants; not linear in \f$\tilde q\f$.
     Weno
@@ -574,6 +581,8 @@ struct TriskQOptions {
     int weno_order = 5;
     /// The \f$\epsilon\f$ of the WENO smoothness weights.
     Real weno_epsilon = 1e-6;
+    /// The WENO weights, WenoWeights::JiangShu or WenoWeights::Z (with the power 2).
+    WenoWeights weno_weights = WenoWeights::JiangShu;
     /// The weights of the two one-sided WENO values.
     QWenoUpwind weno_upwind = QWenoUpwind::Sign;
     /// The open faces: Q is built on the W of TriskW::create() with these
@@ -969,8 +978,9 @@ enum class DepthReconstruction {
     Centered,
     /// The density of the twisted 2-cell upwind of the edge (first order).
     Upwind,
-    /// Jiang-Shu WENO (order 3 or 5) of the densities along the line of
-    /// twisted 2-cells across the edge, upwinded by the sign of the flux.
+    /// WENO (order 3 or 5) of the densities along the line of twisted
+    /// 2-cells across the edge, upwinded by the sign of the flux, with the
+    /// measures of the cells as their widths (as QEdgeReconstruction::Weno).
     Weno
 };
 
@@ -984,6 +994,8 @@ struct MassFluxRatioOptions {
     int weno_order = 5;
     /// The \f$\epsilon\f$ of the WENO smoothness weights.
     Real weno_epsilon = 1e-6;
+    /// The WENO weights, WenoWeights::JiangShu or WenoWeights::Z (with the power 2).
+    WenoWeights weno_weights = WenoWeights::JiangShu;
     /// The open faces (GridMapping::twisted_on_primal()): Q is built on
     /// the W of TriskW::create() with these faces, so the fluxes through
     /// their wall edges enter like interior fluxes, with the same

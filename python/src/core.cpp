@@ -1544,6 +1544,14 @@ std::vector<NaturalCondition> natural_conditions(const py::list& items)
     return out;
 }
 
+// The WENO weights of the face values of TriskQ, MassFluxRatio and FaceValue.
+WenoWeights edge_weno_weights(const std::string& w)
+{
+    if (w == "jiang_shu") return WenoWeights::JiangShu;
+    if (w == "z") return WenoWeights::Z;
+    throw TypeError("the WENO weights must be jiang_shu or z, got '" + w + "'");
+}
+
 } // namespace
 
 PYBIND11_MODULE(_core, m)
@@ -1783,6 +1791,15 @@ PYBIND11_MODULE(_core, m)
         const OpPtr ms = h->mass();
         return py::make_tuple(PyOp{ms}, ms->domain()->cells().complex == h->domain()->cells().complex);
     });
+    m.def("hodge_star_mass_approximate_inverse",
+          [](const PyOp& s, const std::vector<BoundaryRegion>& essential) -> py::tuple {
+              const auto h = std::dynamic_pointer_cast<const HodgeStar>(s.p);
+              if (!h) throw py::type_error("hodge_star_mass_approximate_inverse: not a HodgeStar");
+              const OpPtr B = h->mass_approximate_inverse(essential);
+              if (!B) return py::make_tuple(py::none(), false);
+              // True when it maps back to the domain of the star.
+              return py::make_tuple(PyOp{B}, B->range()->cells().complex == h->domain()->cells().complex);
+          });
     m.def("hodge_star_cross_pairing", [](const PyOp& s) {
         const auto h = std::dynamic_pointer_cast<const HodgeStar>(s.p);
         if (!h) throw py::type_error("hodge_star_cross_pairing: not a HodgeStar");
@@ -1960,6 +1977,7 @@ PYBIND11_MODULE(_core, m)
                  return s.coefficient(k, stratum, offset, component, natural ? Beyond::NaturalData : Beyond::Zero);
              })
         .def("exterior", &Stencil::exterior)
+        .def("coefficient_exterior", &Stencil::coefficient_exterior)
         .def("has_exterior", &Stencil::has_exterior)
         .def("constant", &Stencil::constant)
         .def("table", &Stencil::table)
@@ -2035,7 +2053,8 @@ PYBIND11_MODULE(_core, m)
             return PyExpr{(*S.p)(es)};
         })
         .def("name", [](const PyStencilOp& S) { return S.p->name(); });
-    m.def("face_value", [](const PySpace& density, const std::string& reconstruction, int weno_order, double weno_epsilon) {
+    m.def("face_value", [](const PySpace& density, const std::string& reconstruction, int weno_order, double weno_epsilon,
+                           const std::string& weno_weights) {
         FaceValueOptions o;
         if (reconstruction == "centered") o.reconstruction = FaceReconstruction::Centered;
         else if (reconstruction == "upwind") o.reconstruction = FaceReconstruction::Upwind;
@@ -2043,6 +2062,7 @@ PYBIND11_MODULE(_core, m)
         else throw py::value_error("unknown face reconstruction " + reconstruction);
         o.weno_order = weno_order;
         o.weno_epsilon = weno_epsilon;
+        o.weno_weights = edge_weno_weights(weno_weights);
         return PyStencilOp{FaceValue::create(density.p, o), {}};
     });
     m.def("neighbour_extremum", [](const PySpace& density, bool maximum) {
@@ -2107,6 +2127,34 @@ PYBIND11_MODULE(_core, m)
                               const PyScalarExpr& dt, const std::optional<PyExpr>& flux, const std::optional<PyExpr>& carrier) {
             return PyExpr{L.p->blend(alpha.e, low.e, high.e, dt.s, {flux ? flux->e : Expr(), carrier ? carrier->e : Expr()})};
         })
+        .def("node_reference", [](const PyLimitedFlux& L, const PyExpr& alpha, const PyExpr& low, const PyExpr& high,
+                                  const PyScalarExpr& dt, const std::optional<PyExpr>& flux,
+                                  const std::optional<PyExpr>& carrier, const PyExpr& reference,
+                                  const PyExpr& reference_flux) {
+            return PyExpr{(*L.p)(alpha.e, low.e, high.e, dt.s, flux_carrier(flux, carrier),
+                                 FluxReference{reference.e, reference_flux.e})};
+        })
+        .def("blend_node_reference", [](const PyLimitedFlux& L, const PyExpr& alpha, const PyExpr& low,
+                                        const PyExpr& high, const PyScalarExpr& dt, const std::optional<PyExpr>& flux,
+                                        const std::optional<PyExpr>& carrier, const PyExpr& reference,
+                                        const PyExpr& reference_flux) {
+            return PyExpr{L.p->blend(alpha.e, low.e, high.e, dt.s, flux_carrier(flux, carrier),
+                                     FluxReference{reference.e, reference_flux.e})};
+        })
+        .def("node_walls_reference", [](const PyLimitedFlux& L, const PyExpr& alpha, const PyExpr& low, const PyExpr& high,
+                                        const PyScalarExpr& dt, const std::optional<PyExpr>& flux,
+                                        const std::optional<PyExpr>& carrier, const WallFluxes& walls, const PyExpr& reference,
+                                        const PyExpr& reference_flux, const WallFluxes& reference_walls) {
+            return fluxes_tuple((*L.p)(alpha.e, low.e, high.e, dt.s, flux_carrier(flux, carrier), walls,
+                                       FluxReference{reference.e, reference_flux.e, reference_walls}));
+        })
+        .def("blend_node_walls_reference",
+             [](const PyLimitedFlux& L, const PyExpr& alpha, const PyExpr& low, const PyExpr& high, const PyScalarExpr& dt,
+                const std::optional<PyExpr>& flux, const std::optional<PyExpr>& carrier, const WallFluxes& walls,
+                const PyExpr& reference, const PyExpr& reference_flux, const WallFluxes& reference_walls) {
+            return fluxes_tuple(L.p->blend(alpha.e, low.e, high.e, dt.s, flux_carrier(flux, carrier), walls,
+                                           FluxReference{reference.e, reference_flux.e, reference_walls}));
+        })
         .def("apply", [](const PyLimitedFlux& L, const PyForm& alpha, const PyForm& low, const PyForm& high, double dt,
                          const std::optional<PyForm>& flux, const std::optional<PyForm>& carrier, PyForm& out) {
             if (flux) L.p->apply(*alpha.p, *low.p, *high.p, dt, *flux->p, carrier ? carrier->p.get() : nullptr, *out.p);
@@ -2165,6 +2213,10 @@ PYBIND11_MODULE(_core, m)
         .def("fluxes", [](const PyWallFlux& W, const PyExpr& X, const PyExpr& alpha, const PyExpr& t,
                           const std::optional<PyExpr>& carrier, const std::optional<PyExpr>& flux) {
             return carrier ? W.p->fluxes(X.e, alpha.e, t.e, carrier->e, flux->e) : W.p->fluxes(X.e, alpha.e, t.e);
+        })
+        .def("reference", [](const PyWallFlux& W, const PyExpr& X, const PyExpr& alpha, const PyExpr& reference,
+                             const PyExpr& reference_flux, const WallFluxes& walls) {
+            return W.p->reference(X.e, alpha.e, FluxReference{reference.e, reference_flux.e}, walls).walls;
         });
     m.def("apply_essential", [](const PySpace& s, const py::object& A, PyForm& x, PyForm& b) {
         apply_essential(*s.p, as_mat(A), *x.p, *b.p);
@@ -2369,7 +2421,8 @@ PYBIND11_MODULE(_core, m)
         [trisk_weights](const PySpace& s, const std::string& scheme, const std::string& rule, const std::string& edge,
                         const std::string& w, const PyForm* velocity, const PyOp* star, Real apvm_c, int weno_order,
                         Real weno_epsilon, const std::vector<BoundaryRegion>& open, const std::string& upwind,
-                        int centered_order, const PyEdgeBound& bound, const PyForm* flux) {
+                        int centered_order, const PyEdgeBound& bound, const PyForm* flux,
+                        const std::string& weno_weights) {
             TriskQOptions o;
             o.centered_order = centered_order;
             if (scheme == "energy-conserving")
@@ -2406,6 +2459,7 @@ PYBIND11_MODULE(_core, m)
             o.apvm_c = apvm_c;
             o.weno_order = weno_order;
             o.weno_epsilon = weno_epsilon;
+            o.weno_weights = edge_weno_weights(weno_weights);
             o.open = open;
             o.bound = edge_bound(bound);
             o.flux = flux ? flux->p.get() : nullptr;
@@ -2417,7 +2471,8 @@ PYBIND11_MODULE(_core, m)
         py::arg("space"), py::arg("scheme"), py::arg("wall_rule"), py::arg("edge"), py::arg("weights"),
         py::arg("velocity") = nullptr, py::arg("star") = nullptr, py::arg("apvm_c") = 0.5, py::arg("weno_order") = 5,
         py::arg("weno_epsilon") = 1e-6, py::arg("open") = std::vector<BoundaryRegion>{},
-        py::arg("weno_upwind") = "sign", py::arg("centered_order") = 2, py::arg("bound"), py::arg("flux") = nullptr);
+        py::arg("weno_upwind") = "sign", py::arg("centered_order") = 2, py::arg("bound"), py::arg("flux") = nullptr,
+        py::arg("weno_weights") = "jiang_shu");
     auto as_trisk_q = [](const PyBilinear& B) -> const TriskQ& {
         const auto* q = dynamic_cast<const TriskQ*>(B.p.get());
         if (!q) throw TypeError(B.p->name() + " is not a TriskQ");
@@ -2467,7 +2522,8 @@ PYBIND11_MODULE(_core, m)
             return keep(r.p->exact_mass_derivative(*G.p), {r.h, r.F, G.p});
         });
     m.def("MassFluxRatio", [phi_scheme](const PyForm& h, const PyForm& F, const std::string& rec, const std::string& phi,
-                                        int weno_order, Real weno_epsilon, Real blend, const PyEdgeBound& bound) {
+                                        int weno_order, Real weno_epsilon, Real blend, const PyEdgeBound& bound,
+                                        const std::string& weno_weights) {
         MassFluxRatioOptions o;
         if (rec == "centered")
             o.reconstruction = DepthReconstruction::Centered;
@@ -2480,13 +2536,14 @@ PYBIND11_MODULE(_core, m)
         o.phi = phi_scheme(phi, blend);
         o.weno_order = weno_order;
         o.weno_epsilon = weno_epsilon;
+        o.weno_weights = edge_weno_weights(weno_weights);
         o.bound = edge_bound(bound);
         return PyRatio{MassFluxRatio::create(*h.p, *F.p, o), h.p, F.p};
     });
     m.def("mass_flux_ratio_node", [phi_scheme](const PyExpr& h, const PyExpr& F, const PyExpr& G,
                                                const std::string& rec, const std::string& phi, int weno_order,
                                                Real weno_epsilon, Real blend, const std::string& part,
-                                               const PyEdgeBound& bound) {
+                                               const PyEdgeBound& bound, const std::string& weno_weights) {
         MassFluxRatioOptions o;
         if (rec == "centered")
             o.reconstruction = DepthReconstruction::Centered;
@@ -2499,6 +2556,7 @@ PYBIND11_MODULE(_core, m)
         o.phi = phi_scheme(phi, blend);
         o.weno_order = weno_order;
         o.weno_epsilon = weno_epsilon;
+        o.weno_weights = edge_weno_weights(weno_weights);
         o.bound = edge_bound(bound);
         MassFluxRatioPart p;
         if (part == "flux")
@@ -3376,6 +3434,8 @@ PYBIND11_MODULE(_core, m)
         })
         .def("set_preconditioner", [](PyProblem& P, const PyOp& A) { P.p->set_preconditioner(A.p); })
         .def("set_preconditioner_multi", [](PyProblem& P, const PyMultiOp& A) { P.p->set_preconditioner(A.p); })
+        .def("set_approximate_inverse",
+             [](PyProblem& P, const std::optional<PyOp>& B) { P.p->set_approximate_inverse(B ? B->p : nullptr); })
         .def("set_null_space", [](PyProblem& P, const PyNullSpace& N, const PyNullSpace& T) { P.p->set_null_space(N.n, T.n); })
         .def("set_schur_preconditioner", [](PyProblem& P, const PyOp& S) { P.p->set_schur_preconditioner(S.p); });
 
@@ -3441,7 +3501,7 @@ PYBIND11_MODULE(_core, m)
         .def(py::init([](const py::object& comm, PetscInt count, Real target, const std::string& prefix, Real tol,
                          PetscInt max_it, bool complete_eigenspaces, bool check_multiplicity, int max_attempts,
                          Real multiplicity_tol, bool check_symmetry, bool throw_if_not_converged,
-                         bool essential_conditions) {
+                         bool essential_conditions, const std::string& which, PetscInt dense_size, Real time) {
             EigenSolverOptions o;
             o.count = count;
             o.target = target;
@@ -3455,6 +3515,11 @@ PYBIND11_MODULE(_core, m)
             o.check_symmetry = check_symmetry;
             o.throw_if_not_converged = throw_if_not_converged;
             o.essential_conditions = essential_conditions;
+            if (which == "largest-real") o.which = EigenWhich::LargestReal;
+            else if (which != "nearest-target")
+                throw py::value_error("EigenSolver: which is 'nearest-target' or 'largest-real', not '" + which + "'");
+            o.dense_size = dense_size;
+            o.time = time;
             return PyEigenSolver{std::make_shared<EigenSolver>(as_comm(comm), o)};
         }))
         .def_static("available", &EigenSolver::available)

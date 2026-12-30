@@ -749,6 +749,8 @@ private:
     std::shared_ptr<_p_Vec> owned_mx_; // mx_ when the kernel made it (fluxes on mapped geometries)
     std::shared_ptr<_p_Vec> ind_;      // the table of IxGrid::ind (local layout of alpha), or null
     std::shared_ptr<_p_Vec> owned_ma_; // ma_ when the kernel made it (physical measures: geometric carrier)
+    std::shared_ptr<_p_Vec> mae_;      // the measures of the exterior values where those are not ma_, or null
+    Vec mar_ = nullptr;                // with mae_, the reference measures of the cells
     const Form* carrier_ = nullptr;
     IxReference reference_;
     struct BlockStore;
@@ -777,6 +779,14 @@ public:
     {
         mxdm_ = mx;
         madm_ = ma;
+    }
+    // The measures by which the exterior values of the form are divided (layout of ma) where they are not those of
+    // the values: a cut cell has two, of its parts inside and outside, on a mapped geometry with the geometric
+    // carrier. `reference` holds the measures of the reference grid.
+    void set_exterior_measures(std::shared_ptr<_p_Vec> measures, Vec reference)
+    {
+        mae_ = std::move(measures);
+        mar_ = reference;
     }
     // True if the indicators read physical densities.
     [[nodiscard]] bool physical_indicators() const noexcept { return grid_.ind_phys != 0; }

@@ -90,6 +90,13 @@ operator (:cpp:func:`declib::LinearProblem::set_preconditioner`), assembled, is
 Python (subclasses of :py:class:`declib.operators.LinearOperator` with only
 ``apply`` and ``apply_transpose``) can be solved this way.
 
+An operator that already approximates :math:`A^{-1}` is given with
+:cpp:func:`declib::LinearProblem::set_approximate_inverse` (Python
+:py:meth:`declib.solvers.LinearProblem.set_approximate_inverse`) instead: it
+is applied as the preconditioner and never assembled, so it can be a solve
+itself. :cpp:func:`declib::HodgeStar::mass_approximate_inverse` is one for the
+Galerkin mass matrices, also with essential walls.
+
 :cpp:func:`declib::inverse` is a :cpp:class:`declib::LinearSolver` inside an
 operator: exact for diagonal operators, a ``KSP`` solve otherwise.
 
@@ -807,6 +814,24 @@ modes first. A target inside the spectrum gives the nearest eigenvalues on
 both sides. PETSc's own LU does not pivot, so without MUMPS
 :math:`A - \sigma B` also needs nonzero pivots (definite and symmetric
 quasi-definite matrices have them).
+
+**Growth rates.** With ``which``
+:cpp:enumerator:`declib::EigenWhich::LargestReal` (Python: ``which="largest-real"``) the solver
+finds the eigenvalues with the largest real part, largest first: the growth
+rates of the modes of :math:`x_t = A x`, whatever their frequencies. A
+non-Hermitian problem with at most ``dense_size`` (1500) values is solved
+completely with LAPACK. For a larger one the solver finds the eigenvalues of
+largest magnitude of :math:`e^{\tau A}`, applied as a product of
+Taylor polynomials of :math:`A`; :math:`\tau` is ``time``,
+by default :math:`30/\|A\|_\infty`. Fast neutral waves do not get in the way
+there, as they would for a target on the real axis, but modes with equal
+growth rates do not separate: ask for few eigenvalues, and only of operators
+with growing modes. Such a problem takes no :math:`B`.
+
+.. code-block:: cpp
+
+   auto problem = EigenProblem::create(J, nullptr, EigenProblemType::NonHermitian);
+   EigenSolver solver(PETSC_COMM_WORLD, {.count = 2, .which = EigenWhich::LargestReal});
 
 **Repeated eigenvalues.** Krylov-Schur finds copies of an exactly repeated
 eigenvalue only through rounding errors, and box spectra have many. The
