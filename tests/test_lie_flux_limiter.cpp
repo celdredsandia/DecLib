@@ -620,7 +620,10 @@ TEST(LieFluxLimiter, DerivativesWithAReference)
         EXPECT_TRUE(L->has_piecewise_jacobian());
         EXPECT_TRUE(L->has_second_derivative());
         test::check_nonlinear_contract(*L, p.alpha, "deviation bounds");
-        test::check_linear_contract(L->vector_field_jacobian(p.alpha), "vector field Jacobian");
+        const OpPtr in_x = L->vector_field_jacobian(p.alpha);
+        test::check_linear_contract(in_x, "vector field Jacobian");
+        // Of degree one in X with the reconstruction held.
+        EXPECT_LT(minus((*in_x)(p.X), (*L)(p.alpha)).norm_max(), 1e-11 * (*L)(p.alpha).norm_max());
         Form v = test::random_form(V);
         v.set_exterior_values(ripple(0.3, 0.9), FieldKind::Components);
         const Form Jv = (*L->piecewise_jacobian(p.alpha))(v), y = (*L)(p.alpha);
