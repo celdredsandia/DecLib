@@ -3847,9 +3847,23 @@ private:
                     folded = folded || this_folded;
                     if (!collect(from_u, nullptr)) return std::nullopt;
                 }
+                for (ir::Ref& r : total)
+                    if (r < 0) r = p.constant(0);
                 out.values = std::move(total);
                 out.stored_values.clear();
                 return out;
+            };
+            // What adds to the exterior values is written to all of them at the point, or gathered at the boundary and
+            // summed over the ranks (sum_exterior): one kind for all parts, since one would write over the other.
+            const auto mixes_exterior = [](const auto& statements) {
+                const auto writes = [&](ir::Region::Kind kind) {
+                    return std::any_of(statements.begin(), statements.end(),
+                                       [&](const ir::Statement& t) { return t.region.kind == kind; });
+                };
+                return writes(ir::Region::Kind::Exterior) && writes(ir::Region::Kind::ExteriorBoundary);
+            };
+            const auto cot_v = [&](const ir::Statement& t, const ir::Offset& m) {
+                return p.read(v, t.stratum, t.component, m);
             };
             // The adjoint of each temporary at a point, by its stratum and component (in terms of the
             // temporaries).
@@ -3888,9 +3902,6 @@ private:
                     return of.count(a.field) && (a.exterior || !full.count({a.field, a.stratum, a.component}));
                 };
                 for (const auto& t : values) missing = missing || !ir::ReadSets(p, t.value, undefined).reads().empty();
-                const auto cot_v = [&](const ir::Statement& t, const ir::Offset& m) {
-                    return p.read(v, t.stratum, t.component, m);
-                };
                 for (bool fold = false, sum_exterior = false; !missing;) {
                     Part direct;
                     direct.locals.max_expanded = 0;
@@ -3905,13 +3916,7 @@ private:
                         fold = true;
                         continue;
                     }
-                    // Exterior values are added at the boundary where one of the parts adds them there.
-                    const auto writes = [&](ir::Region::Kind kind) {
-                        return std::any_of(to.statements.begin(), to.statements.end(),
-                                           [&](const ir::Statement& t) { return t.region.kind == kind; });
-                    };
-                    if (writes(ir::Region::Kind::Exterior) && writes(ir::Region::Kind::ExteriorBoundary)) {
-                        if (sum_exterior) break;
+                    if (!sum_exterior && mixes_exterior(to.statements)) {
                         sum_exterior = true;
                         continue;
                     }
@@ -3931,13 +3936,13 @@ private:
                 return false;
             }
             std::vector<Part> parts;
-            for (bool fold = false;; fold = true) {
+            bool expand = true;
+            for (bool fold = false, sum_exterior = false;;) {
                 parts.clear();
                 bool any = false;
                 // Each part may be small enough and their sum far too large: then the others are not written out.
                 const std::size_t before = p.nodes().size();
                 std::vector<ir::Statement> so_far;
-                bool expand = true;
                 for (std::size_t k = 0; k <= order.size(); ++k) {
                     Part q;
                     q.folded = fold;
@@ -3945,14 +3950,19 @@ private:
                     q.locals.max_expanded = expand ? too_large : 0;
                     q.locals.at_point = keep_partials;
                     if (k == 0)
-                        q.statements = ir::adjoint_statements(p, values, xs, v, b.output(), data, &q.locals, &q.folded);
+                        q.statements = ir::adjoint_statements(p, values, xs, b.output(), cot_v, v, &q.locals, data, &q.folded,
+                                                              sum_exterior);
                     else
                         q.statements = ir::adjoint_statements(p, of[order[k - 1]], xs, b.output(), cotangent(order[k - 1]),
-                                                              order[k - 1], &q.locals, data, &q.folded);
+                                                              order[k - 1], &q.locals, data, &q.folded, sum_exterior);
                     any = any || q.folded;
                     expand = expand && q.locals.expanded;
                     so_far.insert(so_far.end(), q.statements.begin(), q.statements.end());
                     parts.push_back(std::move(q));
+                }
+                if (!sum_exterior && mixes_exterior(so_far)) {
+                    sum_exterior = true;
+                    continue;
                 }
                 if (!any || fold) {
                     if (fold) {
@@ -3962,6 +3972,7 @@ private:
                     }
                     break;
                 }
+                fold = true;
             }
             std::vector<ir::Statement> sum;
             std::vector<ir::Ref> kept, stored; // in terms of the partials: always, and where these are stored
