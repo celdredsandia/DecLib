@@ -779,47 +779,88 @@ void GridMappedGeometry<Dim>::grid_jacobian(std::span<const Real> xi, std::span<
     const std::size_t P = xi.size() / Dim;
     if (xi.size() % Dim != 0 || J.size() != P * Dim * Dim)
         throw Error(std::string(who_) + "::grid_jacobian: need n coordinates per point and n x n entries per point");
-    constexpr int pts = 7;
-    std::vector<Real> y(P * pts * Dim), x(P * pts * Dim);
-    std::vector<Real> w(P * pts);
-    for (int b = 0; b < Dim; ++b) {
-        const AxisGrid& g = axes_[b];
-        const Real h = g.h, lo = g.origin, hi = g.origin + g.length, tol = Real(1e-10) * h;
-        for (std::size_t p = 0; p < P; ++p) {
-            const Real s = xi[p * Dim + b];
-            // Offsets m0 .. m0 + 6 of h from s, inside [lo, hi] on a non-periodic axis.
-            Real m0 = -3;
-            if (!g.periodic) {
-                if (s + m0 * h < lo - tol) m0 = std::ceil((lo - tol - s) / h);
-                if (s + (m0 + pts - 1) * h > hi + tol) m0 = std::floor((hi + tol - s) / h) - (pts - 1);
-                if (s + m0 * h < lo - tol) m0 = (lo - s) / h; // fewer than 7 cells: from the wall
-            }
-            Real t[pts];
-            for (int m = 0; m < pts; ++m) {
-                t[m] = m0 + m;
-                for (int a = 0; a < Dim; ++a) y[(p * pts + m) * Dim + a] = xi[p * Dim + a];
-                y[(p * pts + m) * Dim + b] = s + t[m] * h;
-            }
-            // d/ds of the Lagrange polynomial through the offsets, at offset 0.
-            for (int m = 0; m < pts; ++m) {
-                Real sum = 0;
-                for (int q = 0; q < pts; ++q) {
-                    if (q == m) continue;
-                    Real prod = 1 / (t[m] - t[q]);
-                    for (int r = 0; r < pts; ++r)
-                        if (r != m && r != q) prod *= (0 - t[r]) / (t[m] - t[r]);
-                    sum += prod;
+    constexpr int most = 7;
+    // The columns of J at the points `at`, from seven points along an axis
+    // whose centred stencil lies inside, else from `pts` points (one-sided).
+    std::vector<char> one_sided(P, 0);
+    const auto differences = [&](const std::vector<std::size_t>& at, int one_sided_pts, std::vector<Real>& out) {
+        const std::size_t Q = at.size();
+        out.assign(Q * Dim * Dim, 0);
+        std::vector<Real> y(Q * most * Dim), x(Q * most * Dim), w(Q * most);
+        for (int b = 0; b < Dim; ++b) {
+            const AxisGrid& g = axes_[b];
+            const Real h = g.h, lo = g.origin, hi = g.origin + g.length, tol = Real(1e-10) * h;
+            for (std::size_t p = 0; p < Q; ++p) {
+                const Real* point = &xi[at[p] * Dim];
+                const Real s = point[b];
+                // Offsets m0 .. m0 + pts - 1 of h from s, inside [lo, hi] on a non-periodic axis.
+                int pts = most;
+                Real m0 = -3;
+                if (!g.periodic && (s + m0 * h < lo - tol || s + (m0 + most - 1) * h > hi + tol)) {
+                    one_sided[at[p]] = 1;
+                    pts = one_sided_pts;
+                    m0 = -(pts / 2);
+                    if (s + m0 * h < lo - tol) m0 = std::ceil((lo - tol - s) / h);
+                    if (s + (m0 + pts - 1) * h > hi + tol) m0 = std::floor((hi + tol - s) / h) - (pts - 1);
+                    if (s + m0 * h < lo - tol) m0 = (lo - s) / h; // fewer than pts cells: from the wall
                 }
-                w[p * pts + m] = sum / h;
+                Real t[most];
+                for (int m = 0; m < most; ++m) {
+                    t[m] = m < pts ? m0 + m : Real(0); // the points past pts have no weight
+                    for (int a = 0; a < Dim; ++a) y[(p * most + m) * Dim + a] = point[a];
+                    y[(p * most + m) * Dim + b] = s + t[m] * h;
+                }
+                // d/ds of the Lagrange polynomial through the offsets, at offset 0.
+                for (int m = 0; m < most; ++m) {
+                    Real sum = 0;
+                    for (int q = 0; q < pts && m < pts; ++q) {
+                        if (q == m) continue;
+                        Real prod = 1 / (t[m] - t[q]);
+                        for (int r = 0; r < pts; ++r)
+                            if (r != m && r != q) prod *= (0 - t[r]) / (t[m] - t[r]);
+                        sum += prod;
+                    }
+                    w[p * most + m] = sum / h;
+                }
             }
+            map(y, x);
+            for (std::size_t p = 0; p < Q; ++p)
+                for (int a = 0; a < Dim; ++a) {
+                    Real d = 0;
+                    for (int m = 0; m < most; ++m) d += w[p * most + m] * x[(p * most + m) * Dim + a];
+                    out[p * Dim * Dim + a * Dim + b] = d;
+                }
         }
-        map(y, x);
-        for (std::size_t p = 0; p < P; ++p)
-            for (int a = 0; a < Dim; ++a) {
-                Real d = 0;
-                for (int m = 0; m < pts; ++m) d += w[p * pts + m] * x[(p * pts + m) * Dim + a];
-                J[p * Dim * Dim + a * Dim + b] = d;
-            }
+    };
+
+    std::vector<std::size_t> open(P);
+    for (std::size_t p = 0; p < P; ++p) open[p] = p;
+    std::vector<Real> d;
+    differences(open, most, d);
+    std::copy(d.begin(), d.end(), J.begin());
+
+    // One-sided differences of high order have large weights (they sum to 28
+    // in absolute value for seven points): on a mesh whose vertices are not
+    // samples of a smooth map they can turn det J over. Where det J is far
+    // from that of the edges next to the point, take fewer points.
+    std::erase_if(open, [&](std::size_t p) { return !one_sided[p]; });
+    if (open.empty()) return;
+    const unsigned all = (1u << Dim) - 1u;
+    std::vector<Real> edges;
+    differences(open, 2, edges);
+    std::vector<Real> det(P);
+    for (std::size_t q = 0; q < open.size(); ++q) det[open[q]] = minor_det(&edges[q * Dim * Dim], Dim, all, all);
+    const auto close = [&](const Real* M, std::size_t p) {
+        const Real ratio = minor_det(M, Dim, all, all) / det[p];
+        return ratio > Real(0.5) && ratio < Real(2);
+    };
+    std::erase_if(open, [&](std::size_t p) { return close(&J[p * Dim * Dim], p); });
+    for (const int pts : {5, 3, 2}) {
+        if (open.empty()) return;
+        differences(open, pts, d);
+        for (std::size_t q = 0; q < open.size(); ++q)
+            std::copy_n(&d[q * Dim * Dim], Dim * Dim, &J[open[q] * Dim * Dim]);
+        std::erase_if(open, [&](std::size_t p) { return close(&J[p * Dim * Dim], p); });
     }
 }
 
