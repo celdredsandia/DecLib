@@ -3928,16 +3928,21 @@ private:
                 for (const auto* part : {&gl.locals, &gl.stored_locals})
                     for (const auto& t : *part)
                         if (!forward_fields.count(t.field)) stored_partials.push_back(t);
-                const bool large = expanded_size(stored_partials) > too_large;
-                if (!large)
+                const std::size_t expanded_partials = expanded_size(stored_partials);
+                const auto in_inputs = [&] {
+                    if (expanded_partials > ir::max_expanded_nodes) return false;
                     for (auto& t : stored_partials) t.value = expand_temporaries(t.value);
-                if (large || !ir::reads_fit(p, stored_partials, why)) {
+                    return ir::reads_fit(p, stored_partials, why);
+                };
+                // From the temporaries first where the expanded partials are large.
+                const bool large = expanded_partials > too_large;
+                if (large || !in_inputs()) {
                     std::vector<ir::Statement> passes = locals;
                     for (const auto* part : {&gl.locals, &gl.stored_locals})
                         passes.insert(passes.end(), part->begin(), part->end());
                     clamp(passes);
                     in_passes = ir::reads_fit(p, passes, why);
-                    if (!in_passes) {
+                    if (!in_passes && !(large && in_inputs())) {
                         forward_fields.clear();
                         expand_temporaries = nullptr;
                         covectors = nullptr;
@@ -4294,7 +4299,19 @@ private:
                             c->fields.push_back(t.field);
                     }
                     clamp(c->locals);
-                    if (4 * ir::size(p, c->locals) < 3 * ir::size(p, gl.locals) && ir::reads_fit(p, c->locals, why)) {
+                    // What the statements compute from the partials counts too: with the derivative of a temporary that
+                    // is not linear (a limited or weighted face value) they take it at every read.
+                    const auto from = [&](const ir::GatherLocals& g) {
+                        std::vector<ir::Statement> out = st;
+                        for (std::size_t k = 0; k < st.size(); ++k) {
+                            if (k < g.values.size() && g.values[k] >= 0) out[k].value = g.values[k];
+                            else if (k < g.stored_values.size() && g.stored_values[k] >= 0) out[k].value = g.stored_values[k];
+                        }
+                        return out;
+                    };
+                    const auto theirs = from(*c), ours = from(gl);
+                    if (4 * (ir::size(p, c->locals) + ir::size(p, theirs)) < 3 * (ir::size(p, gl.locals) + ir::size(p, ours)) &&
+                        ir::reads_fit(p, c->locals, why) && ir::reads_fit(p, theirs, why)) {
                         gl = std::move(*c);
                         in_passes = true;
                     }
