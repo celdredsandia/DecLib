@@ -78,7 +78,8 @@ on the boundary. The items below are what the audit found left.
   still take ten times those without.
 - **New: point functions on devices.** C++ functions called in statements
   (`PointFunction`) run on the host only, which keeps GEMINA-DEC's cell and
-  face kernels off GPUs.
+  face kernels off GPUs. Plan: `plans/TODO-remaining-stencil-pieces.md`,
+  section B.
 
 - **Fix: operators that do not fuse in compiled graphs.** They run
   generated kernels of their own, one after the other
@@ -116,7 +117,8 @@ on the boundary. The items below are what the audit found left.
 ### Later
 
 - **Fix: the operator kernels still written by hand**
-  (`cmake/host-loop-allowlist.txt`, category `kernel`): block, directional
+  (`cmake/host-loop-allowlist.txt`, category `kernel`; plan:
+  `plans/TODO-remaining-stencil-pieces.md`, sections C to E): block, directional
   and sector stencils next to walls and cut cells (a statement per class of
   a face times every cell of its block is too large to generate; tables of
   weights per class would do), the closures of dual-hosted forms at walls,
