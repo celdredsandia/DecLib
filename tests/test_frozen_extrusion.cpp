@@ -1337,10 +1337,13 @@ TEST(FrozenExtrusion, FrozenApplyKeepsTheClipsInTheVelocity)
 
 TEST(FrozenExtrusion, WideDerivativesAssembleInTheirPattern)
 {
-    // Rows of the derivatives of the transposes can read further than the ghost layers: these have no generated
-    // matrix, and are assembled by coloring in ExtrusionStatements::pattern(). The pattern exists for every pair of
-    // inputs, holds a bounded number of columns per row whatever the grid, and no entry lies outside it.
+    // Rows of the derivatives of the transposes can read further than the ghost layers. Where the rank does not hold
+    // such a cell (next to another rank, or across a periodic axis) these have no generated matrix, and are assembled by
+    // coloring in ExtrusionStatements::pattern(); one rank holds all cells between walls. The pattern exists for every
+    // pair of inputs, holds a bounded number of columns per row whatever the grid, and no entry lies outside it.
     using Psi = detail::ExtrusionStatements;
+    PetscMPIInt ranks = 1;
+    MPI_Comm_size(PETSC_COMM_WORLD, &ranks);
     for (const auto& [n, periodic] : {std::pair{1, true}, std::pair{1, false}, std::pair{2, true}, std::pair{2, false}}) {
         const bool line = n == 1;
         const auto M = test::make_manifold(n, line ? 48 : 12, periodic, GridMapping::straight_on_primal(), 1,
@@ -1376,6 +1379,7 @@ TEST(FrozenExtrusion, WideDerivativesAssembleInTheirPattern)
             EXPECT_TRUE(detail::acts_as(*D, A));
             Mat G = psi->assemble(out, in, at, {}, MATAIJ);
             by_coloring += !G;
+            if (G) EXPECT_TRUE(detail::acts_as(*D, G));
             MatDestroy(&G);
             MatDestroy(&A);
             MatDestroy(&C);
@@ -1390,7 +1394,8 @@ TEST(FrozenExtrusion, WideDerivativesAssembleInTheirPattern)
         check(Tv, {&X, &a, &b, &y}, v, Psi::W, 2, Psi::Beta);
         check(Tf, {&X, &a, &w, &y}, f, Psi::Beta, 1, Psi::Weights);
         check(Tf, {&X, &a, &w, &y}, f, Psi::Beta, 2, Psi::W);
-        EXPECT_GT(by_coloring, 0);
+        if (periodic || ranks > 1) EXPECT_GT(by_coloring, 0);
+        else EXPECT_EQ(by_coloring, 0);
     }
 }
 
