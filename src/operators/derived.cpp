@@ -1236,13 +1236,6 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     // With a density the operator transports by the velocity F / rho_bar,
     // a form of its own that check() refreshes.
     // With an advected density it is a node of the graph, in alpha.
-    if (options_.reference.form && k < n) {
-        // d alpha_ref, the reference of the i_X d alpha term; check() refreshes it.
-        const DerivativeNode D(derivative(space_));
-        dref_from_ = [D](const Form& ref, Form& dref) { D.apply(ref, dref); };
-        dref_ = std::make_shared<Form>(D.range()->zeros());
-        refresh_reference();
-    }
     if (options_.density || options_.advected_density) {
         weight_ = DensityWeightedVelocity::create(
             X.space_ptr(), options_.advected_density ? space_ : options_.density->space_ptr(), options_.density_order);
@@ -1260,6 +1253,28 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     // cells (cut_cell_closure.hpp), and primal-hosted ones read their cells in
     // the boundary (WallDerivative).
     const bool cut = has_cut_cells(*space_);
+    if (options_.reference.form && k < n) {
+        // d alpha_ref, the reference of the i_X d alpha term; check() refreshes it. On cut cells with the traces of the
+        // reference on the outflow walls of the velocity, as d alpha has those of alpha.
+        const OpPtr d = derivative(space_);
+        dref_ = std::make_shared<Form>(d->range()->zeros());
+        if (cut) {
+            const auto plain = std::make_shared<const DerivativeWithExterior>(d);
+            ComposedPtr traced;
+            if (detail::has_cut_cell_closure(*space_)) {
+                const Expr ref = Expr::argument(space_, "reference");
+                traced = ComposedOperator::create(detail::derivative_with_traces(Expr::parameter(U, "X"), ref, *scheme_), {ref},
+                                                  "d of the reference state");
+            }
+            dref_from_ = [plain, traced](const Form& ref, Form& dref) {
+                if (traced && ref.has_exterior_values()) traced->apply(ref, dref);
+                else plain->apply(ref, dref);
+            };
+        } else {
+            dref_from_ = [D = DerivativeNode(d)](const Form& ref, Form& dref) { D.apply(ref, dref); };
+        }
+        refresh_reference();
+    }
     // approximate_jacobian() is the Picard linearization also where the
     // interior products have an exact derivative: their nodes carry the
     // approximate rule (Linearization::Exact ignores it).
@@ -1274,7 +1289,8 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
         Expr L;
         Expr adjoint;
         if (k >= 1) {
-            const auto ik = InteriorProduct::create(U.space_ptr(), space_, scheme_, cut ? MixingRatio{} : options_.mixing_ratio,
+            const auto ik = InteriorProduct::create(U.space_ptr(), space_, scheme_,
+                                                    cut && !options_.reference.form ? MixingRatio{} : options_.mixing_ratio,
                                                     options_.reference);
             const OpPtr d = derivative(ik->range());
             if (limits_cut_cells())
@@ -1342,9 +1358,21 @@ Expr LieDerivative::limited_flux(const Expr& x, const Expr& alpha, const Expr& h
     return (*options_.flux_limiter)(alpha, (*low)(x, deviation) + balanced, high, dt, carrier, FluxReference{ref, balanced});
 }
 
+namespace {
+
+// Whether the bounds of a mixing ratio act: a ratio reference without finite bounds has no limiter.
+bool limits_ratio(const LieOptions& o)
+{
+    const MixingRatio& m = o.mixing_ratio;
+    return m.active() && (!o.reference.carrier || std::isfinite(double(m.lower)) || std::isfinite(double(m.upper)));
+}
+
+} // namespace
+
 bool LieDerivative::limits_cut_cells() const
 {
-    return (options_.mixing_ratio.active() || options_.flux_limiter) && has_cut_cells(*space_);
+    if (!has_cut_cells(*space_)) return false;
+    return limits_ratio(options_) || options_.flux_limiter || detail::positive_with_reference(*scheme_, options_.reference);
 }
 
 void LieDerivative::prepare_cut_cells()
@@ -1360,19 +1388,32 @@ Expr LieDerivative::limited_divergence(const Expr& x, const Expr& alpha, bool pi
     LimitedFluxes F;
     if (mr.active()) {
         F = detail::ratio_limited_fluxes(x, alpha, mr.carrier ? Expr::parameter(*mr.carrier, "carrier") : Expr(), mr,
-                                         scheme_, walls_, picard);
+                                         scheme_, walls_, picard, options_.reference);
+    } else if (!options_.flux_limiter) {
+        F = detail::positive_fluxes(x, alpha, scheme_, walls_, picard, options_.reference);
     } else {
         // The bounds are those of the physical densities, on mapped grids too.
         const auto ik = InteriorProduct::create(
-            x.space(), space_, detail::with_physical_densities(scheme_, space_->manifold().geometry()));
+            x.space(), space_, detail::with_physical_densities(scheme_, space_->manifold().geometry()), options_.reference);
         Expr high = (*ik)(x, alpha);
         if (picard) high = high.linearized(Linearization::Approximate);
         // The upwind flux of the ratios to the volumes, cut or not.
-        const Expr ratio = valuewise::multiply(alpha, Expr::parameter(inverse_volume_, "1/volume"));
-        const Expr low = valuewise::multiply(x, (*FaceValue::create(space_))({ratio, x}));
-        F = (*options_.flux_limiter)(alpha, low, high, component(Expr::parameter(*options_.time_step, "dt"), 0),
-                                     options_.moving_volume ? FluxCarrier{x, {}} : FluxCarrier{},
-                                     walls_ ? walls_->fluxes(x, alpha, high) : WallFluxes{});
+        const auto upwind = [&](const Expr& a) {
+            const Expr ratio = valuewise::multiply(a, Expr::parameter(inverse_volume_, "1/volume"));
+            return valuewise::multiply(x, (*FaceValue::create(space_))({ratio, x}));
+        };
+        const ScalarExpr dt = component(Expr::parameter(*options_.time_step, "dt"), 0);
+        const FluxCarrier carrier = options_.moving_volume ? FluxCarrier{x, {}} : FluxCarrier{};
+        const WallFluxes walls = walls_ ? walls_->fluxes(x, alpha, high) : WallFluxes{};
+        if (options_.reference.form) {
+            // As in limited_flux(), with the reference's own fluxes through the walls.
+            const Expr ref = Expr::parameter(*options_.reference.form, "reference");
+            FluxReference balanced{ref, (*ik)(x, ref)};
+            if (walls_) balanced = walls_->reference(x, alpha, balanced, walls);
+            F = (*options_.flux_limiter)(alpha, upwind(alpha - ref) + balanced.flux, high, dt, carrier, walls, balanced);
+        } else {
+            F = (*options_.flux_limiter)(alpha, upwind(alpha), high, dt, carrier, walls);
+        }
     }
     const Expr L = (*derivative(x.space()))(F.flux);
     return F.walls ? L + F.walls : L;
@@ -1436,9 +1477,6 @@ std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpaceP
         if (options.reference.face == ReferenceFace::Supplied && space->type().degree != n)
             throw TypeError("LieDerivative: supplied reference face values are for n-forms only, not " +
                             to_string(space->type()));
-        if (has_cut_cells(*space))
-            throw TypeError("LieDerivative: a reference state on forms hosted on the dual complex of a grid with a "
-                            "non-periodic axis (cut cells) is not implemented yet");
     }
     if (options.advected_density) {
         const FormType& t = space->type();
@@ -1467,7 +1505,7 @@ std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpaceP
             throw TypeError("LieDerivative: a flux limiter with a mixing ratio is not supported; call LimitedFlux with "
                             "the mass and its flux as the carrier");
     }
-    if (const MixingRatio& mr = options.mixing_ratio; mr.active() && has_cut_cells(*space)) {
+    if (const MixingRatio& mr = options.mixing_ratio; limits_ratio(options) && has_cut_cells(*space)) {
         // The checks of InteriorProduct for its flux inside, which limited_divergence() forms with those through the walls.
         const FormType& t = space->type();
         if (mr.carrier && mr.volume_form)
@@ -1514,7 +1552,8 @@ void LieDerivative::refresh_reference() const
 {
     if (!dref_) return;
     const Form& ref = *options_.reference.form;
-    const PetscObjectState s = ref.state();
+    // On cut cells the traces at outflow walls follow the velocity too.
+    const PetscObjectState s = ref.state() + (has_cut_cells(*space_) ? velocity().state() : 0);
     if (s == dref_seen_) return;
     dref_from_(ref, *dref_);
     dref_seen_ = s;
@@ -1554,7 +1593,8 @@ bool LieDerivative::limited_by_reference() const noexcept
 {
     // A limiter that reads a reference state limits the upwind
     // reconstruction too, and has no exact derivative.
-    if (!options_.reference.form) return false;
+    // On cut cells the limits are graphs of their own, with their derivatives.
+    if (!options_.reference.form || limits_cut_cells()) return false;
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     const MixingRatio& mr = options_.mixing_ratio;
     return options_.reference.carrier ? std::isfinite(double(mr.lower)) || std::isfinite(double(mr.upper))
@@ -1695,7 +1735,7 @@ OpPtr LieDerivative::vector_field_jacobian(const Form& alpha, SwitchDerivative r
     if (options_.flux_limiter) {
         // The same graph with the vector field as its argument.
         const Expr x = Expr::argument(X_->space_ptr(), "X"), a = Expr::parameter(alpha, "alpha");
-        const auto ik = InteriorProduct::create(X_->space_ptr(), space_, scheme_);
+        const auto ik = InteriorProduct::create(X_->space_ptr(), space_, scheme_, options_.reference);
         const Expr L = (*derivative(ik->range()))(limited_flux(x, a, (*ik)(x, a)));
         return ComposedOperator::create(L, {x}, name() + " in X")->jacobian(*X_, Linearization::Approximate);
     }

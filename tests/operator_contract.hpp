@@ -15,6 +15,7 @@
 #include <string>
 
 #include "common.hpp"
+#include "sweep.hpp"
 #include "ir/compile.hpp"
 #include "ir/evaluate.hpp"
 #include "ir/lower.hpp"
@@ -278,6 +279,7 @@ inline void check_statements(const OpPtr& A, const ContractOptions& o)
 
 inline void check_linear_contract(const OpPtr& A, const std::string& what, ContractOptions o = {})
 {
+    DECLIB_SWEEP_CHECK();
     SCOPED_TRACE(what + " (" + A->name() + ")");
     detail::check_statements(A, o);
     const Form x = random_form(A->domain());
@@ -375,6 +377,7 @@ inline void check_linear_contract(const OpPtr& A, const std::string& what, Contr
 inline void check_nonlinear_contract(const NonlinearOperator& F, const Form& x, const std::string& what,
                                      ContractOptions o = {})
 {
+    DECLIB_SWEEP_CHECK();
     SCOPED_TRACE(what + " (" + F.name() + ")");
     const OpPtr J = F.jacobian(x);
     check_linear_contract(J, what + " Jacobian", o);
@@ -451,6 +454,7 @@ inline void check_nonlinear_contract(const NonlinearOperator& F, const Form& x, 
 inline void check_bilinear_contract(const BilinearPtr& B, const Form& a, const Form& b, const std::string& what,
                                     ContractOptions o = {})
 {
+    DECLIB_SWEEP_CHECK();
     SCOPED_TRACE(what + " (" + B->name() + ")");
     const Form c = (*B)(a, b);
     const Real cs = std::max<Real>(1, c.norm_max());
@@ -558,6 +562,7 @@ inline void check_bilinear_contract(const BilinearPtr& B, const Form& a, const F
 inline void check_second_derivatives(const NaryOperator& N, const std::vector<const Form*>& x, const std::string& what,
                                      Real tol = 1e-10, Real step = 1e-3)
 {
+    DECLIB_SWEEP_CHECK();
     const Form w = random_form(N.range());
     for (int s = 0; s < N.num_inputs(); ++s)
         for (int t = 0; t < N.num_inputs(); ++t) {
@@ -627,6 +632,7 @@ inline Real mat_action_diff(Mat M, const MultiForm& x, const MultiForm& y, bool 
 // for a block operator.
 inline void check_multi_contract(const MultiOpPtr& A, const std::string& what, ContractOptions o = {})
 {
+    DECLIB_SWEEP_CHECK();
     SCOPED_TRACE(what + " (" + A->name() + ")");
     const MultiForm x = random_multi(A->domains());
     const MultiForm w = random_multi(A->ranges());

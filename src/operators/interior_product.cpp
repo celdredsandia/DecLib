@@ -1245,9 +1245,11 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
 
 Expr InteriorProduct::limited_flux(const Expr& X, const Expr& alpha, const Expr& carrier) const
 {
-    return detail::ratio_limited_fluxes(X, alpha, carrier, mixing_ratio_, scheme_,
-                                        detail::wall_fluxes(form_space_, *scheme_), !scheme_->is_linear_in_form())
-        .flux;
+    const auto walls = detail::wall_fluxes(form_space_, *scheme_);
+    const bool picard = !scheme_->is_linear_in_form();
+    if (detail::positive_with_reference(*scheme_, reference_))
+        return detail::positive_fluxes(X, alpha, scheme_, walls, picard, reference_).flux;
+    return detail::ratio_limited_fluxes(X, alpha, carrier, mixing_ratio_, scheme_, walls, picard, reference_).flux;
 }
 
 void InteriorProduct::limit_cut_cells()
@@ -1326,9 +1328,6 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
         // The checks of a mixing ratio other than its scheme (any ExtrusionScheme here, the centered one too).
         if (t.degree != n || t.orientation != Orientation::Twisted || t.bundle.kind() != BundleKind::Scalar)
             throw TypeError("InteriorProduct: a mixing ratio needs twisted scalar n-forms, not " + to_string(t));
-        if (cut)
-            throw TypeError("InteriorProduct: a mixing ratio of forms hosted on the dual complex of a grid with a "
-                            "non-periodic axis (cut cells) is not supported with a reference state");
         if (!in_space(*mixing_ratio.carrier))
             throw TypeError("InteriorProduct: the carrier of a mixing ratio must be in the space of the form, " +
                             to_string(t));
@@ -1345,9 +1344,15 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
         stag::reference_geometry(form_space->manifold().geometry()))
         throw TypeError("InteriorProduct: a FaceBound with an offset reference on a mapped geometry bounds physical "
                         "densities; it needs ExtrusionOptions::geometric_carrier");
-    if ((reference.carrier ? bounded(mixing_ratio) : e->options().bound != FaceBound::None) && cut)
-        throw TypeError("InteriorProduct: limiters with a reference state on forms hosted on the dual complex of a "
-                        "grid with a non-periodic axis (cut cells) are not implemented yet");
+    const bool limited_in_cut_cells = cut && (reference.carrier ? bounded(mixing_ratio) : e->options().bound != FaceBound::None);
+    if (limited_in_cut_cells) {
+        const FormType& x = vector_space->type();
+        if (t.orientation != Orientation::Twisted || t.bundle.kind() != BundleKind::Scalar || x.degree != n - 1 ||
+            x.orientation != Orientation::Twisted || x.bundle.kind() != BundleKind::Scalar)
+            throw TypeError("InteriorProduct: limiters with a reference state on forms hosted on the dual complex of a "
+                            "grid with a non-periodic axis (cut cells) need twisted scalar n-forms and the vector field "
+                            "as a flux, a twisted scalar (n-1)-form, not " + to_string(t) + " and " + to_string(x));
+    }
     if (reference.face == ReferenceFace::Supplied) {
         if (t.degree != n)
             throw TypeError("InteriorProduct: supplied reference face values are for n-forms only, not " +
@@ -1359,9 +1364,6 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
             &reference.face_values->space().manifold() != &form_space->manifold())
             throw TypeError("InteriorProduct: the supplied face values must be in the range space, " +
                             to_string(range->type()));
-        if (cut)
-            throw TypeError("InteriorProduct: supplied reference face values on forms hosted on the dual complex of "
-                            "a grid with a non-periodic axis (cut cells) are not implemented yet");
         if (!reference.carrier && stag::reference_geometry(form_space->manifold().geometry()) &&
             !e->options().geometric_carrier)
             throw TypeError("InteriorProduct: supplied face values of an offset reference on a mapped geometry are "
@@ -1377,6 +1379,15 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
         throw TypeError("InteriorProduct: centered reference faces of order " + std::to_string(reference.face_order) +
                         " need a stencil width of at least " + std::to_string(reference.face_order / 2) +
                         "; create the topology with a wider stencil_width");
+    if (limited_in_cut_cells && (reference.carrier || e->options().bound == FaceBound::Positive)) {
+        // As without a reference: the plain product, and the graph that gives the values.
+        std::shared_ptr<InteriorProduct> ik(
+            new InteriorProduct(std::move(vector_space), std::move(form_space), std::move(scheme), MixingRatio{}));
+        ik->mixing_ratio_ = mixing_ratio;
+        ik->reference_ = reference;
+        ik->limit_cut_cells();
+        return ik;
+    }
     return std::shared_ptr<const InteriorProduct>(new InteriorProduct(
         std::move(vector_space), std::move(form_space), std::move(scheme), mixing_ratio, reference));
 }
@@ -1504,6 +1515,7 @@ NaryPtr InteriorProduct::frozen_extrusion(FrozenExtrusionPart part) const
 Expr InteriorProduct::with_carrier(const Expr& X, const Expr& alpha, const Expr& carrier) const
 {
     if (!mixing_ratio_.carrier) throw TypeError(name() + "::with_carrier: needs a mixing ratio whose carrier is a form");
+    if (limited_ && reference_.form) throw TypeError(name() + "::with_carrier: reference states are not supported");
     if (limited_) return limited_flux(X, alpha, carrier);
     return (*frozen_extrusion())({X, alpha, X, alpha, carrier});
 }

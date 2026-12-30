@@ -216,6 +216,7 @@ TEST(FrozenExtrusion, AgreesWithTheInteriorProduct)
     for (const auto& S : setups())
         for (const char* spec : {"centered", "centered4", "upwind", "weno:5:jiang_shu:eps=1e-6", "teno:5:eps=1e-6",
                                  "limited:mc", "weno5"}) {
+            DECLIB_SWEEP_COMBINATION();
             SCOPED_TRACE(S.where + " " + spec);
             const auto ip = InteriorProduct::create(S.XS, S.V, scheme(spec));
             const auto E = ip->frozen_extrusion(), Tv = ip->frozen_extrusion(Part::TransposeInVelocity),
@@ -324,6 +325,7 @@ TEST(FrozenExtrusion, DerivativesInEveryInput)
             // (dense kinks): their active-branch derivatives are checked in 1D and 2D.
             const std::string sp = spec;
             if (S.M->dimension() == 3 && (sp.rfind("teno", 0) == 0 || sp.rfind("limited", 0) == 0)) continue;
+            DECLIB_SWEEP_COMBINATION();
             const auto ip = InteriorProduct::create(S.XS, S.V, scheme(spec));
             const Form X = positive_form(S.XS), w = positive_form(S.XS);
             const Form a = smooth_form(S.V), b = smooth_form(S.V), y = test::random_form(ip->range());
@@ -365,6 +367,7 @@ TEST(FrozenExtrusion, SideDerivativeUnderSmoothSwitches)
                     const std::string sp = spec;
                     if (sw == UpwindSwitch::Algebraic && sp != "upwind") continue;
                     if (sp.rfind("limited", 0) == 0 && (S.M->dimension() == 3 || vo != 2)) continue;
+                    DECLIB_SWEEP_COMBINATION();
                     ExtrusionScheme::Options o;
                     test::apply_recon_spec(spec, o);
                     o.upwind_switch = sw;
@@ -444,6 +447,7 @@ TEST(FrozenExtrusion, FaceBounds)
     for (const auto& S : setups())
         for (int vo : {2, 4})
             for (const char* spec : {"weno:5:jiang_shu:eps=1e-2", "weno:3:jiang_shu:eps=1e-2"}) {
+                DECLIB_SWEEP_COMBINATION();
                 // Smooth weights: the kinks are those of the bound (a limiter's own kinks are dense at the
                 // jumps of the data).
                 const auto ip = bounded_product(S, spec, vo);
@@ -588,6 +592,7 @@ TEST(FrozenExtrusion, InteriorProductSecondDerivatives)
                           {"weno:5:z:eps=1e-2", UpwindSwitch::Algebraic, 4}};
     for (const auto& S : setups())
         for (const Case& c : cases) {
+            DECLIB_SWEEP_COMBINATION();
             ExtrusionScheme::Options o;
             test::apply_recon_spec(c.spec, o);
             o.upwind_switch = c.sw;
@@ -839,6 +844,7 @@ TEST(FrozenExtrusion, DomainMeanEpsilonChainRule)
         for (const char* spec : {"weno3", "weno5", "weno:5:jiang_shu", "weno:5:z", "weno:3:z:auto", "teno:5:smooth"}) {
             const std::string sp = spec;
             if (S.M->dimension() == 3 && sp != "weno5") continue; // 3D: one rule (the cost of the second derivatives)
+            DECLIB_SWEEP_COMBINATION();
             const auto ip = InteriorProduct::create(S.XS, S.V, scheme(spec));
             const Form X = positive_form(S.XS), w = positive_form(S.XS);
             const Form a = smooth_form(S.V), b = smooth_form(S.V), y = test::random_form(ip->range());
@@ -1202,6 +1208,7 @@ static void check_mixing_ratios(int n)
                 // No mixing ratio on cut cells. In 3D (slow) velocity order 4 on two grids.
                 if (S.where.find("bounded") != std::string::npos && S.V->cells().complex != Complex::Primal) continue;
                 if (S.M->dimension() == 3 && (vo != 4 || S.where == "3D periodic twisted_on_primal")) continue;
+                DECLIB_SWEEP_COMBINATION();
                 const char* spec = "weno:5:jiang_shu:eps=1e-2";
                 const Form rho = carrier_form(S.V);
                 const auto ip = mixing_product(S, spec, vo, bound, &rho);
@@ -1414,6 +1421,7 @@ TEST(FrozenExtrusion, BlockLimiters)
                             if (n == 3 && (vo != 4 || std::string(spec) != "weno:5:jiang_shu:eps=1e-2")) continue;
                             if (st != ExtrusionStencil::Block && std::string(spec) != "weno:3:jiang_shu:eps=1e-2")
                                 continue;
+                            DECLIB_SWEEP_COMBINATION();
                             ExtrusionScheme::Options o;
                             test::apply_recon_spec(spec, o);
                             o.stencil = st;

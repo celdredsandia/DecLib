@@ -93,8 +93,24 @@ public:
     /// @brief The same with the carrier @p mu, a density with exterior values, and its flux @p G through the faces inside.
     [[nodiscard]] WallFluxes fluxes(const Expr& X, const Expr& alpha, const Expr& t, const Expr& mu, const Expr& G) const;
 
+    /**
+     * @brief The state @p reference with its fluxes through the walls (FluxReference::walls), for LimitedFlux.
+     *
+     * They are the statements of operator() for the reference and its flux, through the walls that are open to the density
+     * @p alpha, so at \f$\alpha = \bar\alpha\f$ they are its fluxes to the last digit. Where @p alpha has exterior values
+     * the reference needs its own there: without them the range of the deviation covers all of @p alpha outside.
+     * @param X         The velocity as a flux.
+     * @param alpha     The density.
+     * @param reference The reference state and its flux through the faces inside.
+     * @param walls     The fluxes of the density, from fluxes().
+     * @throws TypeError for a reference without its density or its flux, and for @p walls of other axes.
+     */
+    [[nodiscard]] FluxReference reference(const Expr& X, const Expr& alpha, FluxReference reference, const WallFluxes& walls) const;
+
 private:
     WallFlux(SpacePtr density, int points);
+    // The fluxes of alpha, through the walls that are open where `open` has exterior values.
+    std::vector<Expr> through(const Expr& X, const Expr& alpha, const Expr& t, const Expr& open) const;
 
     SpacePtr density_, flux_space_;
     std::vector<int> axes_;

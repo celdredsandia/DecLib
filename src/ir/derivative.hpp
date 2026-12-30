@@ -259,6 +259,13 @@ std::size_t size(const Program& p, const std::vector<Statement>& statements);
 // partials into storage first (Step::stored, ir::GatherLocals).
 inline constexpr std::size_t max_derivative_nodes = 150000;
 
+// The most nodes that the statements of an adjoint outside the domain (the data part of the covector) may have where
+// its partials could be stored instead. They are written out with everything they read, also where the rows in the
+// domain read partials from buffers, so on the few cells beyond the walls they can cost more than the whole domain
+// (WENO5 with fourth-order velocities in 2D: 90,000 operations a cell). Above it the step stores its partials, and
+// these statements gather from them too.
+inline constexpr std::size_t max_outside_nodes = 10000;
+
 // The most nodes of the partials that a step stores and of the gathers from
 // them, and of a step without partials to store. The operators whose own
 // statements these are have no other kernel,

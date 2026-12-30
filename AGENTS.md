@@ -245,6 +245,12 @@ adjoints matter for future differentiability work, so:
 - Loop new tests over dimensions 1–3, both grid mappings, both orientations,
   and periodic and bounded grids where that makes sense.
 - Never weaken, skip or delete a test to make CI pass.
+- CI runs every 7th combination of the contract sweeps on pushes to a pull
+  request (`DECLIB_TEST_SWEEP=reduced`, `tests/sweep.hpp`) and the full
+  sweeps nightly on `main`, weekly, when a pull request is marked ready for
+  review, and when it carries the `full-tests` label. Local runs are full by
+  default; `-DDECLIB_TEST_SWEEP=reduced` matches the push runs. Draft pull
+  requests and changes to only `docs/`, `plans/` or Markdown run no tests.
 
 ## Git
 

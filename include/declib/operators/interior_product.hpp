@@ -925,8 +925,8 @@ struct ExtrusionOptions {
  * extrusion of the scheme without a carrier, with its fluxes clipped by RatioLimitedFlux: the ratio of a cut cell is
  * its content over the carrier that it holds inside the domain. What passes the walls (WallFlux) counts in the bounds,
  * but it is no value of the result; \f$d\f$ of the product alone treats the walls as closed. LieDerivative adds it, and the
- * steps that keep the ratios in their range are those with it. The vector field has to be a flux, the exterior
- * values of the form need those of the carrier, and there is no reference state. In a composed operator the product
+ * steps that keep the ratios in their range are those with it. The vector field has to be a flux, and the exterior
+ * values of the form need those of the carrier. In a composed operator the product
  * is one step where the ghost layers reach its whole stencil (up to 8 in 2D) and otherwise a graph of its own, compiled
  * like the one around it; InteriorProduct::with_carrier() puts its steps into the graph around it, with any stencil
  * width that the extrusion takes.
@@ -1015,7 +1015,7 @@ enum class ReferenceFace {
  * minus \f$\sigma_{\mathrm{ref}}\rho\f$ from the exterior values of the three other forms, which must then
  * have them.
  *
- * **Limiters with a reference** (\f$n\f$-forms on pencil and block stencils, without cut cells). The limiters
+ * **Limiters with a reference** (\f$n\f$-forms on pencil and block stencils). The limiters
  * bound the face values of the total, not of the deviation, and their low-order values are balanced:
  *
  * - FaceBound::Positive with an offset reference: the low-order value is the upwind deviation carried to the
@@ -1047,6 +1047,13 @@ enum class ReferenceFace {
  * difference of its face values at the neighbours along each product axis (its centered correction); for a
  * ratio reference the reference's face ratio times the carrier's terms.
  *
+ * In cells cut by walls (twisted scalar \f$n\f$-forms and a flux as the vector field) the same intervals clip the
+ * whole flux of the unlimited product with the reference, as RatioLimitedFlux does without one (see MixingRatio):
+ * between zero and \f$\kappa\f$ times the density that leaves, or in the interval of the ratio, what passes the walls
+ * included. Where FaceBound::Positive reduces a face value of the carrier, the deviation there is blended toward its upwind
+ * value by the same factor, as in the kernel on whole cells. The product is then a graph of statements, with the
+ * derivatives of the active branch in both arguments.
+ *
  * The structure the extrusion keeps for any face values (\f$d L_X = L_X d\f$, conservation of
  * \f$n\f$-forms, \f$L_X f = i_X df\f$) is kept. A reference is useful where a rest state is balanced by
  * its face values; see the user guide (well-balanced reconstruction) for which states need one.
@@ -1061,7 +1068,9 @@ struct ReferenceState {
     const Form* carrier = nullptr;
     /// The face values with ReferenceFace::Supplied: a form in the range space of the interior product
     /// (twisted scalar \f$(n-1)\f$-forms) used as an array, its value on each face being the number \f$r_f\f$
-    /// or \f$\sigma_{\mathrm{ref},f}\f$ itself (not multiplied by the measure of the face). Held by reference.
+    /// or \f$\sigma_{\mathrm{ref},f}\f$ itself (not multiplied by the measure of the face). Cells cut by walls have no
+    /// face in the wall: what leaves there is extrapolated from the fluxes of the faces inside, and what enters is the
+    /// exterior value of ReferenceState::form. Held by reference.
     const Form* face_values = nullptr;
     /// Order of the centered face values with ReferenceFace::Centered: 2, 4 or 6 (see Reconstruction::Centered).
     /// At rest the order does not matter; in motion the reference is carried with these face values, so they
@@ -1267,8 +1276,8 @@ public:
      *
      * @throws TypeError if @p scheme is not an ExtrusionScheme, if it has FaceBound::Monotone or
      *         FaceBound::SmoothExtrema (FaceBound::Positive bounds the total density), if it has a FaceBound on
-     *         forms other than \f$n\f$-forms or on forms with cut cells (limiters with a
-     *         reference, see ReferenceState), if the reference is not in @p form_space or has natural boundary
+     *         forms other than \f$n\f$-forms, or with cut cells other than twisted scalar ones with a flux as the
+     *         vector field (limiters with a reference, see ReferenceState), if the reference is not in @p form_space or has natural boundary
      *         data, or if
      *         ReferenceState::carrier is set (a ratio reference needs the overload with a MixingRatio); and for
      *         the face values as the overload with a MixingRatio. A null ReferenceState::form gives the operator
@@ -1279,7 +1288,7 @@ public:
            ReferenceState reference);
 
     /**
-     * @brief Build $i_X$ with a mixing ratio and a reference state: a ratio reference when
+     * @brief Build \f$i_X\f$ with a mixing ratio and a reference state: a ratio reference when
      *        ReferenceState::carrier is set (see ReferenceState).
      *
      * A null carrier of @p mixing_ratio gives the overload with a reference only, a null ReferenceState::form
@@ -1289,11 +1298,11 @@ public:
      * @throws TypeError as the two overloads, if the carrier of the mixing ratio is the volume form (not
      *         implemented yet with a reference), and if ReferenceState::carrier is set without a mixing ratio or
      *         is not in @p form_space, if a mixing ratio comes with an offset reference, if the bounds of the
-     *         mixing ratio are finite with the centered reconstruction, on block stencils or with cut cells, if
+     *         mixing ratio are finite with the centered reconstruction, if
      *         the scheme has a FaceBound while both bounds are infinite (it bounds the carrier's face values,
      *         which only matters with bounds of the ratio), or for
-     *         ReferenceFace::Supplied on degrees other than $n$, without face values, with face values not
-     *         in range(), or on forms with cut cells; and for face values given with ReferenceFace::Centered.
+     *         ReferenceFace::Supplied on degrees other than \f$n\f$, without face values, or with face values not
+     *         in range(); and for face values given with ReferenceFace::Centered.
      */
     [[nodiscard]] static std::shared_ptr<const InteriorProduct>
     create(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
