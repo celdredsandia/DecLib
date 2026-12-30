@@ -839,6 +839,30 @@ std::vector<Statement> tangent_statements(Program& p, const std::vector<Statemen
 
 namespace {
 
+// Whether offset o from a point of the domain on `stratum` reaches beyond the ghost layers behind a high wall, whose
+// last vertex lies next to them.
+bool beyond_last_ghosts(const Field& f, unsigned stratum, const Offset& o)
+{
+    const auto per = periodic_axes(f.dm);
+    const int w = stencil_width(f);
+    for (std::size_t ax = 0; ax < 3; ++ax)
+        if (!per[ax] && o[ax] > w - ((stratum >> ax) & 1u ? 0 : 1)) return true;
+    return false;
+}
+
+} // namespace
+
+bool beyond_ghosts(const Field& f, const Offset& o)
+{
+    const auto per = periodic_axes(f.dm);
+    const int w = stencil_width(f);
+    for (std::size_t ax = 0; ax < 3; ++ax)
+        if (!per[ax] && std::abs(o[ax]) > w) return true;
+    return false;
+}
+
+namespace {
+
 // The gather form of the statements' derivatives with respect to `wrt`:
 // cot(st, m) the cotangent of st at p + m, guard_field the field whose grid
 // tells which points st writes (-1: st's own field).
@@ -935,7 +959,9 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                 if (a.exterior)
                     throw Error("ir::adjoint_statements: exterior values read outside the domain (adjoint_fits())");
                 if (!always_inside(p.dimension(), st.stratum, a.stratum, m)) {
-                    const Ref term = p.guard(raw, gf, st.stratum, m, guard_outside);
+                    // (From the last vertex the next cell but one beyond the wall, which is not written.)
+                    const Ref read = beyond_last_ghosts(p.field(gf), a.stratum, m) ? p.guard(raw, gf, st.stratum, m, guard_ghosted) : raw;
+                    const Ref term = p.guard(read, gf, st.stratum, m, guard_outside);
                     Ref& acc = sum.try_emplace({a.stratum, a.component}, -1).first->second;
                     acc = acc < 0 ? term : p.add(acc, term);
                 }

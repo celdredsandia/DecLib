@@ -15,6 +15,7 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "ir/builder.hpp"
+#include "ir/derivative.hpp"
 #include "stag/boundary.hpp"
 
 namespace declib::detail {
@@ -725,14 +726,14 @@ CornerValues corner_values(ir::Program& p, const SpacePtr& V)
     return c;
 }
 
-std::function<ir::Ref(const ir::Access&)> corner_covector(ir::Program& p, const SpacePtr& V, int v)
+std::function<ir::Ref(const ir::Access&)> corner_covector(ir::Program& p, const SpacePtr& V, int v, bool& fits)
 {
     const SiteStatements t(
         corner_spec(V, stag::detail::corner_ghosts_transpose(V->dm(), V->type().degree, corner_measure(V)), true));
     std::vector<int> fields;
     for (std::size_t i = 0; i + 1 < t.coefficients.size(); ++i) // without that of the cells that are no sites
         fields.push_back(p.add_held_form(t.coefficients[i], "corner shares"));
-    return [&p, v, fields, sums = t.sums](const ir::Access& a) -> ir::Ref {
+    return [&p, v, fields, sums = t.sums, &fits](const ir::Access& a) -> ir::Ref {
         const auto it = sums.find({a.stratum, a.component});
         if (a.exterior || it == sums.end()) return -1;
         ir::Ref sum = p.read(v, a.stratum, a.component, a.offset);
@@ -742,7 +743,9 @@ std::function<ir::Ref(const ir::Access&)> corner_covector(ir::Program& p, const 
             for (std::size_t x = 0; x < 3; ++x) at[x] += r.offset[x];
             const ir::Ref w = p.multiply(p.read(fields.at(static_cast<std::size_t>(c)), a.stratum, a.component, a.offset),
                                          p.read(v, r.stratum, r.component, at));
-            sum = p.add(sum, p.guard(w, v, r.stratum, at, ir::guard_outside));
+            // Where there is no such cell (its share is zero) the read may lie beyond the ghosted box.
+            fits = fits && !ir::beyond_ghosts(p.field(v), at);
+            sum = p.add(sum, p.guard(p.guard(w, v, r.stratum, at, ir::guard_ghosted), v, r.stratum, at, ir::guard_outside));
         }
         return sum;
     };
