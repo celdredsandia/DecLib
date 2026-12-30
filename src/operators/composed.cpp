@@ -4093,7 +4093,11 @@ private:
                                              [&](int f) { return forward_fields.count(f) > 0; });
         // Without partials to store, one large kernel.
         const bool fits = reach && nodes <= (no_partials ? ir::max_stored_nodes : ir::max_derivative_nodes);
-        if (!fits || (must_store && !gl.fields.empty())) {
+        std::vector<ir::Statement> beyond; // the data part, where it could gather from stored partials
+        for (std::size_t k = 0; transpose_ && k < st.size() && k < gl.stored_values.size(); ++k)
+            if (st[k].region.kind == ir::Region::Kind::Outside && gl.stored_values[k] >= 0) beyond.push_back(st[k]);
+        const bool heavy_outside = !gl.fields.empty() && !beyond.empty() && ir::size(p, beyond) > ir::max_outside_nodes;
+        if (!fits || heavy_outside || (must_store && !gl.fields.empty())) {
             // A gather-form adjoint reads further than the node, and
             // recomputes the node's expression at every point that reads a
             // value: its partials computed into storage first, their ghost
