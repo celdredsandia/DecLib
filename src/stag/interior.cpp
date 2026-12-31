@@ -4904,7 +4904,25 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             const int e = d.b, lo = std::max(-L, range.lo[e] - jC[e] + L), hi = std::min(L, range.hi[e] - jC[e] - L);
             sb[s] = lean[s][e] == 0 ? block_shift(range, e, jC[e], L) : std::min(std::max(lean[s][e] * L, lo), hi);
             block_coefs(d, c, jC, L, sb[s], lean[s], coef[s]);
-            ind[s] = block_quadratic(L, coef[s]);
+            // Where the walls leave a block that leans no other shift than the central one's, the two are one block. Its
+            // indicator is that of the central block itself: the weights take |sigma_s - sigma_0|, and the sign of a
+            // difference that is only rounding need not be the same in all parts of an adjoint.
+            const LNum own = block_quadratic(L, coef[s]);
+            std::vector<int> leaning;
+            for (int a : other_axes(d))
+                if (lean[s][a] != 0) leaning.push_back(a);
+            const std::function<LNum(std::size_t)> indicator = [&](std::size_t k) -> LNum {
+                if (k == leaning.size()) return ind[0];
+                const int a = leaning[k];
+                if (g.periodic[a]) return own;
+                const int count = cells_along(d, a);
+                return by_case(a, count,
+                               [&](int j) { return axis_shift(a, count, j, L, lean[s][a]) == axis_shift(a, count, j, L, 0); },
+                               std::string("the cells whose leaning block along ") + axis_names[a] + " is the central one",
+                               [&](int same) { return std::vector<LNum>{same ? indicator(k + 1) : own}; })
+                    .front();
+            };
+            ind[s] = s == 0 || sb[s] != sb[0] ? own : indicator(0);
         }
         dk_block_weights(g, ns, ind, eps, omega);
         F.a0 = 0;
