@@ -43,17 +43,23 @@ inline void gauss_legendre(int npts, std::vector<double>& x, std::vector<double>
     w.assign(npts, 0);
     for (int i = 0; i < npts; ++i) {
         double z = std::cos(M_PI * (i + 0.75) / (npts + 0.5));
-        double dp = 0;
-        for (int it = 0; it < 100; ++it) {
+        double p = 0, dp = 0;
+        const auto evaluate = [&] {
             double p0 = 1, p1 = 0;
             for (int j = 1; j <= npts; ++j) {
                 const double p2 = p1;
                 p1 = p0;
                 p0 = ((2.0 * j - 1) * z * p1 - (j - 1.0) * p2) / j;
             }
+            p = p0;
             dp = npts * (z * p0 - p1) / (z * z - 1);
-            const double dz = p0 / dp;
+        };
+        // The weights need the derivative at the final node: with that of the step before they sum to 1 - 3e-15.
+        evaluate();
+        for (int it = 0; it < 100; ++it) {
+            const double dz = p / dp;
             z -= dz;
+            evaluate();
             if (std::abs(dz) < 1e-15) break;
         }
         x[i] = 0.5 * (1 - z);
