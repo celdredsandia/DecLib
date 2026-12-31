@@ -19,6 +19,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <thread>
@@ -34,6 +35,7 @@
 #include "ir/build_config.hpp"
 #include "ir/emit.hpp"
 #include "ir/evaluate.hpp"
+#include "ir/fingerprint.hpp"
 
 namespace declib::ir {
 
@@ -105,12 +107,23 @@ std::size_t max_source()
     return n > 0 ? static_cast<std::size_t>(n) : 0;
 }
 
-// Writes `text` to `path` unless it exists (under a temporary name, then
-// renamed). Returns an empty string on success, else what failed.
-std::string write_once(const fs::path& path, const std::string& text)
+// What the index of the kernel cache is used for (-declib_kernels_index): off, on, or `verify`, which writes the source
+// all the same and throws where the index names another kernel.
+enum class IndexUse { Off, On, Verify };
+IndexUse index_use()
+{
+    const char* const names[] = {"off", "on", "verify"};
+    PetscInt n = static_cast<PetscInt>(IndexUse::On);
+    PetscBool set = PETSC_FALSE;
+    DECLIB_PETSC(PetscOptionsGetEList(nullptr, nullptr, "-declib_kernels_index", names, 3, &n, &set));
+    return static_cast<IndexUse>(n);
+}
+
+// Writes `text` to `path` (under a temporary name, then renamed). Returns an
+// empty string on success, else what failed.
+std::string write_file(const fs::path& path, const std::string& text)
 {
     std::error_code ec;
-    if (fs::exists(path, ec)) return {};
     fs::create_directories(path.parent_path(), ec);
     if (ec) return "cannot create " + path.parent_path().string() + ": " + ec.message();
     const fs::path tmp = path.string() + "." + std::to_string(::getpid()) + ".tmp";
@@ -122,6 +135,13 @@ std::string write_once(const fs::path& path, const std::string& text)
     fs::rename(tmp, path, ec);
     if (ec) return "cannot write " + path.string() + ": " + ec.message();
     return {};
+}
+
+// The same unless `path` exists.
+std::string write_once(const fs::path& path, const std::string& text)
+{
+    std::error_code ec;
+    return fs::exists(path, ec) ? std::string() : write_file(path, text);
 }
 
 // The loops of kernels on the host (DeclibArgs::loop and reduce): Kokkos runs
@@ -192,6 +212,8 @@ std::string pch_flags(const KernelBuild& kb, const std::string& dir)
 }
 
 std::atomic<long> rejected{0}; // rejected_kernels()
+
+std::atomic<long> found_by_index{0}; // indexed_kernels()
 
 // Compiles `source` into the shared object `target` (written under a
 // temporary name and renamed, so that concurrent processes never load a
@@ -485,6 +507,8 @@ long launches_left_out() noexcept { return left_out; }
 void count_launch_left_out() noexcept { ++left_out; }
 
 long rejected_kernels() noexcept { return rejected; }
+
+long indexed_kernels() noexcept { return found_by_index; }
 
 namespace {
 
@@ -1029,10 +1053,51 @@ namespace {
 struct Obtained {
     Origin origin = Origin::Fallback;
     std::string key;       // the cache key, or the linked key
+    bool too_long = false; // no kernels: longer than -declib_kernels_max_source
     std::string message;   // the error (Fallback), or where the kernels are
     std::string collected; // where the source was collected for linking ("" if not)
     double seconds = 0;    // time spent compiling (rank 0)
 };
+
+// Sets the kernels `names` in cp from those linked into the application under `key`. False if a rank lacks one.
+// Collective on `comm`.
+bool find_linked(const std::string& key, const std::vector<std::string>& names, CompiledProgram& cp, MPI_Comm comm)
+{
+    int found = 1;
+    std::vector<DeclibStep> fn;
+    {
+        std::lock_guard<std::mutex> lock(linked_mutex);
+        auto it = linked().find(key);
+        found = it != linked().end() && it->second.abi == kernel_abi_version;
+        for (std::size_t k = 0; found && k < names.size(); ++k) {
+            auto f = it->second.kernels.find(names[k]);
+            found = f != it->second.kernels.end() && f->second;
+            if (found) fn.push_back(f->second);
+        }
+    }
+    MPI_Allreduce(MPI_IN_PLACE, &found, 1, MPI_INT, MPI_MIN, comm);
+    for (std::size_t k = 0; found && k < names.size(); ++k) assign_kernel(cp, names[k], fn[k]);
+    return found;
+}
+
+// How kernels are built, for the cache key and the index.
+std::string build_text(const KernelBuild& kb)
+{
+    return kb.identity() + " " + kb.libs + " abi " + std::to_string(kernel_abi_version);
+}
+
+// The cache key of a source.
+std::string kernel_key(const std::string& source, const KernelBuild& kb)
+{
+    return hex(fnv1a(source + "\n// " + build_text(kb)));
+}
+
+// Whether the kernel `key` is loaded in this process.
+bool is_loaded(const std::string& key)
+{
+    std::lock_guard<std::mutex> lock(loaded_mutex);
+    return loaded().count(key) > 0;
+}
 
 // The kernels of the unit `e`, set in cp (assign_kernel): written for
 // linking when collecting, then found linked into the application, loaded,
@@ -1054,43 +1119,22 @@ Obtained obtain(const Emitted& e, CompiledProgram& cp, MPI_Comm comm)
         o.collected = err.empty() ? cpath.string() : "not collected: " + err;
     }
     // Kernels linked into the application come first.
-    {
-        int found = 1;
-        std::vector<DeclibStep> fn;
-        {
-            std::lock_guard<std::mutex> lock(linked_mutex);
-            auto it = linked().find(e.linked_key);
-            found = it != linked().end() && it->second.abi == kernel_abi_version;
-            for (std::size_t k = 0; found && k < e.kernels.size(); ++k) {
-                auto f = it->second.kernels.find(e.kernels[k]);
-                found = f != it->second.kernels.end() && f->second;
-                if (found) fn.push_back(f->second);
-            }
-        }
-        MPI_Allreduce(MPI_IN_PLACE, &found, 1, MPI_INT, MPI_MIN, comm);
-        if (found) {
-            for (std::size_t k = 0; k < e.kernels.size(); ++k) assign_kernel(cp, e.kernels[k], fn[k]);
-            o.origin = Origin::Linked;
-            o.key = e.linked_key;
-            o.message = e.linked_key;
-            return o;
-        }
+    if (find_linked(e.linked_key, e.kernels, cp, comm)) {
+        o.origin = Origin::Linked;
+        o.key = e.linked_key;
+        o.message = e.linked_key;
+        return o;
     }
     const KernelBuild kb = kernel_build();
     if (!kb.available) {
         o.message = "run-time compilation for a device needs Kokkos as a shared library";
         return o;
     }
-    o.key = hex(fnv1a(e.source + "\n// " + kb.identity() + " " + kb.libs + " abi " +
-                      std::to_string(kernel_abi_version)));
+    o.key = kernel_key(e.source, kb);
     const std::string name = "declib_" + o.key;
     const std::string dir = kernel_cache_dir();
     const fs::path path = fs::path(dir) / (name + ".so");
-    bool here;
-    {
-        std::lock_guard<std::mutex> lock(loaded_mutex);
-        here = loaded().count(o.key) > 0;
-    }
+    const bool here = is_loaded(o.key);
     // Rank 0 compiles what the cache does not have; the others wait.
     int origin = static_cast<int>(here ? Origin::Loaded : Origin::Cache);
     std::string err;
@@ -1119,6 +1163,152 @@ Obtained obtain(const Emitted& e, CompiledProgram& cp, MPI_Comm comm)
     }
     o.origin = static_cast<Origin>(origin);
     o.message = path.string();
+    return o;
+}
+
+// What the index of the kernel cache says about a program: the kernels that its source gave.
+struct IndexEntry {
+    bool too_long = false; // a source longer than -declib_kernels_max_source: no kernels
+    std::string key;       // the cache key
+    std::string linked_key;
+    std::vector<std::string> kernels;
+
+    [[nodiscard]] std::string text() const
+    {
+        std::ostringstream out;
+        if (too_long) out << "too_long";
+        else out << key << " " << linked_key;
+        for (const auto& k : kernels) out << " " << k;
+        out << " end\n";
+        return out.str();
+    }
+    // False if `text` is not that of an entry (a file that was cut off).
+    bool read(const std::string& text)
+    {
+        std::istringstream in(text);
+        std::vector<std::string> words;
+        for (std::string w; in >> w;) words.push_back(w);
+        if (words.empty() || words.back() != "end") return false;
+        words.pop_back();
+        too_long = words == std::vector<std::string>{"too_long"};
+        if (too_long) return true;
+        if (words.size() < 3) return false;
+        key = words[0];
+        linked_key = words[1];
+        kernels.assign(words.begin() + 2, words.end());
+        return true;
+    }
+};
+
+// The entries read and written by this process, by file name (rank 0's are used).
+std::mutex index_mutex;
+std::map<std::string, std::string>& index_entries()
+{
+    static std::map<std::string, std::string> m;
+    return m;
+}
+
+// The name of p's entry, "index_<fingerprint>", or "" where the ranks do not have the same program. Collective.
+std::string index_name(const Program& p, EmitPart part, std::size_t most, MPI_Comm comm)
+{
+    const Fingerprint f = fingerprint(p, part, most, build_text(kernel_build()));
+    std::uint64_t range[4] = {f[0], f[1], ~f[0], ~f[1]};
+    MPI_Allreduce(MPI_IN_PLACE, range, 4, MPI_UINT64_T, MPI_MIN, comm);
+    if (range[0] != ~range[2] || range[1] != ~range[3]) return {};
+    return "index_" + hex(f[0]) + hex(f[1]);
+}
+
+// The kernels of the entry `name`, set in cp, without their source: linked into the application, loaded or in the
+// cache on every rank. Nothing if there is no entry or a rank does not find them. Collective on `comm`.
+std::optional<Obtained> find_indexed(const std::string& name, CompiledProgram& cp, std::size_t most, IndexEntry& entry,
+                                     MPI_Comm comm)
+{
+    int rank = 0;
+    MPI_Comm_rank(comm, &rank);
+    const fs::path dir = kernel_cache_dir();
+    std::string text;
+    if (rank == 0) {
+        std::lock_guard<std::mutex> lock(index_mutex);
+        if (const auto it = index_entries().find(name); it != index_entries().end()) {
+            text = it->second;
+        } else if (std::ifstream in(dir / (name + ".txt")); in) {
+            std::stringstream all;
+            all << in.rdbuf();
+            text = all.str();
+        }
+    }
+    int n = static_cast<int>(text.size());
+    MPI_Bcast(&n, 1, MPI_INT, 0, comm);
+    text.resize(static_cast<std::size_t>(n));
+    MPI_Bcast(text.data(), n, MPI_CHAR, 0, comm);
+    if (!entry.read(text)) return std::nullopt;
+    if (rank == 0) {
+        std::lock_guard<std::mutex> lock(index_mutex);
+        index_entries()[name] = text;
+    }
+    Obtained o;
+    if (entry.too_long) {
+        o.too_long = true;
+        o.message = "a source of more than " + std::to_string(most) + " bytes (-declib_kernels_max_source)";
+        return o;
+    }
+    if (find_linked(entry.linked_key, entry.kernels, cp, comm)) {
+        o.origin = Origin::Linked;
+        o.key = entry.linked_key;
+        o.message = entry.linked_key;
+        ++found_by_index;
+        return o;
+    }
+    const fs::path path = dir / ("declib_" + entry.key + ".so");
+    std::error_code ec;
+    int origin = static_cast<int>(is_loaded(entry.key) ? Origin::Loaded : Origin::Cache);
+    int found = kernel_build().available && (origin == static_cast<int>(Origin::Loaded) || fs::exists(path, ec));
+    MPI_Allreduce(MPI_IN_PLACE, &found, 1, MPI_INT, MPI_MIN, comm);
+    if (!found) return std::nullopt;
+    MPI_Bcast(&origin, 1, MPI_INT, 0, comm);
+    if (!first_error(load(entry.key, path, cp, entry.kernels), comm).empty()) {
+        for (const auto& k : entry.kernels) assign_kernel(cp, k, nullptr);
+        return std::nullopt;
+    }
+    o.origin = static_cast<Origin>(origin);
+    o.key = entry.key;
+    o.message = path.string();
+    ++found_by_index;
+    return o;
+}
+
+// The kernels of cp's program for `part`, set in cp. By the index of the kernel cache where it has them; else the source
+// is written, obtain() finds or builds its kernels, and the index gets an entry. Collective on `comm`.
+Obtained obtain_kernels(CompiledProgram& cp, EmitPart part, MPI_Comm comm)
+{
+    const Program& p = cp.program;
+    const std::size_t most = max_source();
+    // Collecting for linking ahead of time takes the source.
+    const IndexUse use = collect_dir().empty() ? index_use() : IndexUse::Off;
+    const std::string name = use == IndexUse::Off ? std::string() : index_name(p, part, most, comm);
+    IndexEntry entry;
+    const auto indexed = name.empty() ? std::nullopt : find_indexed(name, cp, most, entry, comm);
+    if (indexed && use == IndexUse::On) return *indexed;
+    const Emitted e = emit(p, part, most);
+    Obtained o;
+    o.too_long = e.too_long || (most > 0 && e.source.size() > most);
+    if (o.too_long) o.message = "a source of more than " + std::to_string(most) + " bytes (-declib_kernels_max_source)";
+    else o = obtain(e, cp, comm);
+    IndexEntry now{o.too_long, {}, {}, {}};
+    if (!o.too_long) now = {false, kernel_key(e.source, kernel_build()), e.linked_key, e.kernels};
+    if (indexed && now.text() != entry.text())
+        throw Error("ir::compile: the index of the kernel cache names other kernels for " + p.name() + " (" + name +
+                    "): ir::fingerprint() leaves out something that the source depends on");
+    if (name.empty() || (!o.too_long && o.origin == Origin::Fallback)) return o;
+    int rank = 0;
+    MPI_Comm_rank(comm, &rank);
+    if (rank != 0) return o;
+    {
+        std::lock_guard<std::mutex> lock(index_mutex);
+        index_entries()[name] = now.text();
+    }
+    // Where the cache cannot be written, the next process writes the source again.
+    (void)write_file(fs::path(kernel_cache_dir()) / (name + ".txt"), now.text());
     return o;
 }
 
@@ -1233,9 +1423,8 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
     if (moved)
         for (const auto& s : prog.steps()) cp->node_order.push_back(s.node);
     // Before emit(), which takes as much memory again: a second derivative leaves gigabytes behind.
-    cp->program.compact();
-    const std::size_t most = max_source();
-    const Emitted e = emit(prog, EmitPart::Evaluation, most);
+    cp->program.compact(true);
+    const Emitted e = outline(prog, EmitPart::Evaluation);
     cp->reason = e.reasons;
     cp->lowered = e.compiled;
     cp->share_reductions();
@@ -1279,14 +1468,9 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
         DECLIB_PETSC(DMCreateLocalVector(fd.dm, &cp->local[f]));
         DECLIB_PETSC(VecSet(cp->local[f], 0));
     }
-    if (e.too_long || (most > 0 && e.source.size() > most)) {
-        cp->origin = Origin::Fallback;
-        cp->too_long = true;
-        cp->message = "a source of more than " + std::to_string(most) + " bytes (-declib_kernels_max_source)";
-        return cp;
-    }
-    const Obtained o = obtain(e, *cp, comm);
+    const Obtained o = obtain_kernels(*cp, EmitPart::Evaluation, comm);
     cp->origin = o.origin;
+    cp->too_long = o.too_long;
     cp->key = o.key;
     cp->message = o.message;
     cp->collected = o.collected;
@@ -1302,14 +1486,7 @@ void CompiledProgram::ensure_step_kernels()
     bool any = false;
     for (bool c : lowered) any = any || c;
     if (!any) return;
-    const std::size_t most = max_source();
-    const Emitted e = emit(program, EmitPart::Steps, most);
-    if (e.too_long || (most > 0 && e.source.size() > most)) {
-        step_origin = Origin::Fallback;
-        step_message = "a source of more than " + std::to_string(most) + " bytes (-declib_kernels_max_source)";
-        return;
-    }
-    const Obtained o = obtain(e, *this, comm);
+    const Obtained o = obtain_kernels(*this, EmitPart::Steps, comm);
     step_origin = o.origin;
     step_message = o.message;
     step_seconds = o.seconds;

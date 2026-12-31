@@ -2147,6 +2147,20 @@ PYBIND11_MODULE(_core, m)
             return PyExpr{L.p->blend(alpha.e, low.e, high.e, dt.s, flux_carrier(flux, carrier),
                                      FluxReference{reference.e, reference_flux.e})};
         })
+        .def("node_walls_reference", [](const PyLimitedFlux& L, const PyExpr& alpha, const PyExpr& low, const PyExpr& high,
+                                        const PyScalarExpr& dt, const std::optional<PyExpr>& flux,
+                                        const std::optional<PyExpr>& carrier, const WallFluxes& walls, const PyExpr& reference,
+                                        const PyExpr& reference_flux, const WallFluxes& reference_walls) {
+            return fluxes_tuple((*L.p)(alpha.e, low.e, high.e, dt.s, flux_carrier(flux, carrier), walls,
+                                       FluxReference{reference.e, reference_flux.e, reference_walls}));
+        })
+        .def("blend_node_walls_reference",
+             [](const PyLimitedFlux& L, const PyExpr& alpha, const PyExpr& low, const PyExpr& high, const PyScalarExpr& dt,
+                const std::optional<PyExpr>& flux, const std::optional<PyExpr>& carrier, const WallFluxes& walls,
+                const PyExpr& reference, const PyExpr& reference_flux, const WallFluxes& reference_walls) {
+            return fluxes_tuple(L.p->blend(alpha.e, low.e, high.e, dt.s, flux_carrier(flux, carrier), walls,
+                                           FluxReference{reference.e, reference_flux.e, reference_walls}));
+        })
         .def("apply", [](const PyLimitedFlux& L, const PyForm& alpha, const PyForm& low, const PyForm& high, double dt,
                          const std::optional<PyForm>& flux, const std::optional<PyForm>& carrier, PyForm& out) {
             if (flux) L.p->apply(*alpha.p, *low.p, *high.p, dt, *flux->p, carrier ? carrier->p.get() : nullptr, *out.p);
@@ -2205,6 +2219,10 @@ PYBIND11_MODULE(_core, m)
         .def("fluxes", [](const PyWallFlux& W, const PyExpr& X, const PyExpr& alpha, const PyExpr& t,
                           const std::optional<PyExpr>& carrier, const std::optional<PyExpr>& flux) {
             return carrier ? W.p->fluxes(X.e, alpha.e, t.e, carrier->e, flux->e) : W.p->fluxes(X.e, alpha.e, t.e);
+        })
+        .def("reference", [](const PyWallFlux& W, const PyExpr& X, const PyExpr& alpha, const PyExpr& reference,
+                             const PyExpr& reference_flux, const WallFluxes& walls) {
+            return W.p->reference(X.e, alpha.e, FluxReference{reference.e, reference_flux.e}, walls).walls;
         });
     m.def("apply_essential", [](const PySpace& s, const py::object& A, PyForm& x, PyForm& b) {
         apply_essential(*s.p, as_mat(A), *x.p, *b.p);

@@ -3421,19 +3421,27 @@ std::string no_kernel(const Program& p, const Step& s)
     return {};
 }
 
+Emitted outline(const Program& p, EmitPart part)
+{
+    Emitted e;
+    for (const auto& s : p.steps()) {
+        const std::string why = no_kernel(p, s);
+        e.compiled.push_back(why.empty());
+        e.reasons.push_back(why);
+    }
+    e.plan = plan_groups(p, e.compiled, host_kernels);
+    e.fill = part == EmitPart::Evaluation && p.fill_field() >= 0;
+    return e;
+}
+
 namespace {
 
 // Writes the source of e, with the formulas found so far. False if it has to be written again with those that this
 // time found.
 bool emit(Emitted& e, const Program& p, EmitPart part, std::size_t most, Formulas& formulas)
 {
-    for (const auto& s : p.steps()) {
-        const std::string why = no_kernel(p, s);
-        e.compiled.push_back(why.empty());
-        e.reasons.push_back(why);
-    }
+    e = outline(p, part);
     constexpr bool host = host_kernels;
-    e.plan = plan_groups(p, e.compiled, host);
     const int dim = p.dimension();
     std::string pro = prologue;
     replace_all(pro, "SCALAR_TYPE", sizeof(Scalar) == sizeof(double) ? "double" : "float");
@@ -3627,7 +3635,6 @@ bool emit(Emitted& e, const Program& p, EmitPart part, std::size_t most, Formula
     if (part == EmitPart::Evaluation && p.fill_field() >= 0) {
         write_fill_kernel(ksrc, p, l);
         e.kernels.push_back("declib_fill");
-        e.fill = true;
     }
     if (formulas.collecting() && formulas.find()) return false;
     pieces = share_kernels(pieces);
@@ -3688,10 +3695,7 @@ Emitted emit(const Program& p, EmitPart part, std::size_t most)
     Emitted e;
     try {
         Formulas formulas(host_kernels);
-        if (!emit(e, p, part, most, formulas)) {
-            e = Emitted{};
-            emit(e, p, part, most, formulas);
-        }
+        if (!emit(e, p, part, most, formulas)) emit(e, p, part, most, formulas);
     } catch (const TooLong&) {
         e.too_long = true;
         e.kernels.clear();

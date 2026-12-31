@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstdlib>
 #include <charconv>
 #include <cstring>
@@ -407,7 +408,7 @@ Ref Program::read(int field, unsigned stratum, int component, Offset offset)
     return access(field, stratum, component, offset, false);
 }
 
-void Program::compact()
+void Program::compact(bool share_divisions)
 {
     passes_.clear();
     std::vector<Ref*> roots;
@@ -437,7 +438,46 @@ void Program::compact()
         for (Ref c : operands(nodes_[static_cast<std::size_t>(r)]))
             if (c >= 0 && used.insert(c)) stack.push_back(c);
     }
+    // The values that a condition depends on, through the temporaries of the steps too.
+    std::vector<bool> decides(share_divisions ? nodes_.size() : 0, false);
+    if (share_divisions) {
+        std::map<int, std::vector<Ref>> locals; // values by temporary
+        const auto locals_of = [&](const Step& s) {
+            for (const auto& t : s.locals) locals[t.field].push_back(t.value);
+        };
+        for (const auto& s : steps_) locals_of(s);
+        const auto push = [&](Ref r) {
+            if (r < 0 || decides[static_cast<std::size_t>(r)]) return;
+            decides[static_cast<std::size_t>(r)] = true;
+            stack.push_back(r);
+        };
+        for (std::size_t r = 0; r < nodes_.size(); ++r) {
+            if (to[r] != 0) continue;
+            const Node& n = nodes_[r];
+            if (n.op == Op::Select) push(n.index);
+            // The jumps of Step and Sign, the derivatives of a minimum, a maximum and an absolute value.
+            if (n.op == Op::Function && (n.index == static_cast<int>(PointwiseFunction::Step) ||
+                                         n.index == static_cast<int>(PointwiseFunction::Sign)))
+                push(n.a);
+        }
+        while (!stack.empty()) {
+            const Node& n = nodes_[static_cast<std::size_t>(stack.back())];
+            stack.pop_back();
+            for (Ref c : operands(n)) push(c);
+            if (n.op != Op::Read) continue;
+            if (const auto it = locals.find(accesses_[static_cast<std::size_t>(n.index)].field); it != locals.end())
+                for (Ref c : it->second) push(c);
+        }
+    }
+    const auto shares = [&](std::size_t r) {
+        return share_divisions && nodes_[r].op == Op::Divide && !decides[r];
+    };
+    // By denominator: how many quotients have it.
+    std::vector<int> quotients(share_divisions ? nodes_.size() : 0, 0);
+    for (std::size_t r = 0; r < quotients.size(); ++r)
+        if (to[r] == 0 && shares(r)) ++quotients[static_cast<std::size_t>(nodes_[r].b)];
     std::vector<Node> kept;
+    std::unordered_map<Ref, Ref> reciprocals; // by denominator, both in `kept`
     const auto moved = [&](Ref r) { return r >= 0 ? to[static_cast<std::size_t>(r)] : r; };
     for (std::size_t r = 0; r < nodes_.size(); ++r) {
         if (to[r] < 0) continue;
@@ -448,6 +488,28 @@ void Program::compact()
         if (n.op == Op::Select) n.index = moved(n.index);
         if (n.op == Op::Pack)
             for (Ref& c : packs_[static_cast<std::size_t>(n.index)]) c = moved(c); // where n.list points
+        if (shares(r)) {
+            const Node& d = kept[static_cast<std::size_t>(n.b)];
+            const bool number = d.op == Op::Constant && std::isnormal(PetscRealPart(Scalar(1) / d.value));
+            const bool reciprocal = kept[static_cast<std::size_t>(n.a)].op == Op::Constant && kept[static_cast<std::size_t>(n.a)].value == Scalar(1);
+            if (number || quotients[static_cast<std::size_t>(nodes_[r].b)] > 1) {
+                const auto [at, fresh] = reciprocals.try_emplace(n.b, static_cast<Ref>(kept.size()));
+                if (fresh && number) {
+                    kept.push_back(Node{Op::Constant, -1, -1, 0, Scalar(1) / d.value});
+                } else if (fresh) {
+                    // (The number 1 of every reciprocal is a node of its own: nothing is computed for it.)
+                    kept.push_back(Node{Op::Constant, -1, -1, 0, Scalar(1)});
+                    at->second = static_cast<Ref>(kept.size());
+                    kept.push_back(Node{Op::Divide, at->second - 1, n.b, 0, 0});
+                }
+                if (reciprocal) {
+                    to[r] = at->second;
+                    continue;
+                }
+                n.op = Op::Multiply;
+                n.b = at->second;
+            }
+        }
         to[r] = static_cast<Ref>(kept.size());
         kept.push_back(n);
     }

@@ -1094,6 +1094,31 @@ message in ``explain()``. A compiled program keeps ghosted copies of the
 coefficients given as global vectors and refreshes them when a
 coefficient's PETSc state changes.
 
+Writing the source takes longer than everything else once the kernels are in
+the cache: three quarters of the time of a test that builds thousands of
+graphs. So the cache has an index. ``ir::fingerprint``
+(``src/ir/fingerprint.cpp``) hashes what the emitter reads, 128 bits of it:
+the program (nodes, statements, tables, guards, schedules, names), the entries
+per element, slots, ghost layers and periodic axes of the fields' grids, the
+build of the kernels, and a digest of the files in ``src/ir/`` that CMake takes when it
+builds the library (``cmake/emitter_digest.cmake``). The file
+``index_<fingerprint>.txt`` beside the kernels names the cache key, the key among linked
+kernels and the kernels' names, or says that the source is longer than
+``-declib_kernels_max_source``. Where the entry and its kernels are there on
+every rank, ``ir::compile`` loads them and writes no source; the groups
+come from ``ir::outline``. Otherwise the source is written as before,
+found in the cache by its own hash or compiled, and the entry added. A change of
+``src/ir/`` therefore writes every source once more, and still finds the kernels
+whose text did not change. The values of run-time scalars do not count, and the
+extents of the grid only where tables along an axis depend on them (walls).
+
+What the emitter or ``plan_groups()`` read has to be in the fingerprint, or
+a program could get the kernels of another. The PETSc option
+``-declib_kernels_index verify`` writes the source all the same and throws where it differs
+from the one the index names; the weekly test run sets it. ``off`` does
+without the index, as does collecting sources for linking
+(`Kernels linked ahead of time`_), which needs the text.
+
 A kernel of one operator compiles in 0.2 to 0.7 s on the host (d, the
 diagonal stars, the cup products, the TRiSK operators and the simple
 extrusions in 2D; about 1 s per component of the form for a high-order star
@@ -1363,6 +1388,23 @@ A chain of selects that end in the same number (the cases of a wall row,
 one after the other) becomes one select with a joint condition, and a
 branch of at most four additions and products is computed whatever the
 condition, which takes less code and time than a branch around it.
+
+Shared divisions
+^^^^^^^^^^^^^^^^
+
+A division takes several times as long as a product and does not fuse with
+an addition. Before the emitter runs, ``Program::compact(true)`` replaces
+quotients with one denominator ``b`` by products with a single
+``1 / b``, and a quotient by a number by a product with its reciprocal: the
+nonlinear weights of a WENO reconstruction divide by their sum once, and so do
+their derivatives. A denominator with one quotient keeps its division, and so
+does a quotient that the condition of a ``Select`` or the argument of a ``Step``
+or ``Sign`` depends on (in a limiter, and in the derivative of a minimum or a
+maximum): ``x * (1 / x)`` is not always 1, and a value, its derivative, its
+transpose and its matrix must take the same branch. The
+generator does it and not the compiler (``-freciprocal-math``), so every
+compiler gives the same arithmetic. The results differ from those of the
+host evaluator, which divides, by round-off.
 
 Shared formulas
 ^^^^^^^^^^^^^^^
@@ -1685,6 +1727,12 @@ Adjoints in gather form
    in 3D 9 to 13 million operations and gigabytes, where the statements in
    terms of the stored partials have about 50,000. The transpose of a
    linear operator (``Transposed::lower()``) stores its partials only then.
+   Partials are also stored where the covector's data part, written out,
+   takes more than ``ir::max_outside_nodes`` operations. It runs on the
+   cells beyond the walls only, but recomputes there what the rows in the
+   domain read from buffers: with WENO5 and velocities of order 4 in 2D
+   90,000 operations a cell, more than the rest of the kernel on a grid of
+   64 by 64 cells, which stored partials make three times faster.
    Such an adjoint has
    its values only through what it stores, so a graph runs a derivative of
    it by itself, and it gives no matrix.

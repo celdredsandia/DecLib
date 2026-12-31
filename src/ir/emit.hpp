@@ -61,4 +61,8 @@ std::string no_kernel(const Program& p, const Step& s);
 // source.
 Emitted emit(const Program& p, EmitPart part = EmitPart::Evaluation, std::size_t most = 0);
 
+// The same without the source and the kernels' names: which steps have kernels, why the others have none, and the
+// groups. It takes a small part of the time.
+Emitted outline(const Program& p, EmitPart part = EmitPart::Evaluation);
+
 } // namespace declib::ir

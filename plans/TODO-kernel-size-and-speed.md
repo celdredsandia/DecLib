@@ -92,6 +92,25 @@ Progress (section D):
     (3.0 against 8.1 ms on 32^3). Where every state sees one application,
     `-declib_keep_partials false` gives the direct kernels back.
 
+- Step 4, shared divisions
+  (`tools/studies/stencil-dsl/results-shared-divisions.txt`), WENO5-Z in the density:
+  - The direct derivative runs 1.2 to 1.7 times faster in 2D and 3D, the
+    value 1.15 to 1.2 times in 2D (0.24 ms periodic, 0.45 between walls); in
+    3D the value stays within the noise. Storing derivatives and transposes at a
+    new state gain 1.15 to 1.3 times.
+  - Of the third column of A.2, the values and the derivatives are reached
+    (0.24 for 0.23, 0.56 for 0.54, 0.45 for 0.50 and 0.70 for 0.78 ms). The
+    transpose between walls takes 1.4 ms for 8.0, after step 3; the periodic one
+    1.39 for 1.2, since it now stores its partials for the next application.
+  - The generator shares only equal denominators and numbers. The compiler
+    flags of that column also reorder sums, which is not done.
+- Step 5, cached kernels found without their source:
+  - With its kernels in the cache, `Contract.InteriorProducts1D` with compiled
+    kernels takes 32 in place of 122 s. Writing the source to hash it was three
+    quarters of such a test. `Contract.WedgeProducts`, whose sources are
+    small, gains nothing (2.64 for 2.74 s).
+  - Users gain the same at start-up, once per operator and dimension.
+
 ## A. What was measured
 
 One core of an Intel Xeon (AVX-512), GCC, `main` with pull request #236.
@@ -252,6 +271,10 @@ and its documentation (`docs/developer/stencil-representation.rst`).
    between walls costs at most 1.5 times the periodic one.
 4. **Shared divisions** (B.6). Done when the times are at the third column
    of A.2 without the flags that reorder arithmetic.
+5. **Cached kernels without their source.** An index of the kernel cache by a
+   hash of the lowered program, so that a source is written on a miss only
+   (asked for by Chris on 2026-12-29, for the test suite). Done when a warm run
+   writes no source and finds the kernels that writing it would find.
 
 ## E. Decisions
 
@@ -265,3 +288,10 @@ and its documentation (`docs/developer/stencil-representation.rst`).
    application at a state on (Chris, 2026-12-28). Rejected: a direct kernel for
    the first applications and a storing one once a state repeats, which
    compiles two kernels.
+5. The divisions are shared by the generator for every program it compiles, without
+   an option: the results change by round-off once, and the same way with every
+   compiler (step 4). Rejected: `-freciprocal-math`, which gives each compiler its own
+   arithmetic.
+6. The index is on by default and holds a digest of the generator's own sources, so
+   a changed generator never finds the kernels of an older one (step 5).
+   `-declib_kernels_index verify` writes the sources all the same and compares.
