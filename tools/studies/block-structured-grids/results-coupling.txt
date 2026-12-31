@@ -1,0 +1,93 @@
+ring of 4 blocks, 4 x 4 cells each
+glued:    dd = 0.0  range check = 0.0  Betti = [1, 1, 0]
+uncoupled: Betti = [4, 0, 0]
+glued Hodge Laplacians: zero eigenvalues [1, 1, 0]  smallest nonzero [2.4359, 2.4359, 9.3726]
+
+penalty coupling of the mixed form: tau * (jump)^2 on the traces of sigma = delta u and of u; eigenvalues against the block stars
+  k = 0, tau =   1e+00: zero eigenvalues 1 (glued 1),  smallest three [-1.101029e-14  2.307243e-01  2.307243e-01]
+  k = 0, tau =   1e+02: zero eigenvalues 1 (glued 1),  smallest three [1.459104e-13 2.258525e+00 2.258525e+00]
+  k = 0, tau =   1e+04: zero eigenvalues 1 (glued 1),  smallest three [2.552793e-12 2.433981e+00 2.433981e+00]
+  k = 0, tau =   1e+06: zero eigenvalues 1 (glued 1),  smallest three [5.197221e-11 2.435836e+00 2.435836e+00]
+  k = 1, tau =   1e+00: zero eigenvalues 0 (glued 1),  smallest three [4.467852 6.31807  6.31807 ]
+  k = 1, tau =   1e+02: zero eigenvalues 0 (glued 1),  smallest three [0.079404 2.512135 2.512135]
+  k = 1, tau =   1e+04: zero eigenvalues 0 (glued 1),  smallest three [7.999400e-04 2.436624e+00 2.436624e+00]
+  k = 1, tau =   1e+06: zero eigenvalues 0 (glued 1),  smallest three [8.000013e-06 2.435863e+00 2.435863e+00]
+
+duplicated dofs with a conforming projection P, d_h = d P (broken FEEC), stabilization alpha = 1e3
+  P = star-orthogonal average: d_h d_h = 0.0e+00
+    k = 0: zero eigenvalues 1; first nonzero 2.43585 (glued 2.43585, exact 2.46740); largest distance to (glued spectrum + alpha x 20): 1.7e-12
+    k = 1: zero eigenvalues 1; first nonzero 2.43585 (glued 2.43585, exact 2.46740); largest distance to (glued spectrum + alpha x 16): 1.3e-12
+    k = 2: zero eigenvalues 0; first nonzero 9.37258 (glued 9.37258, exact 9.86960); largest distance to (glued spectrum + alpha x 0): 0.0e+00
+  P = copy from the master side: d_h d_h = 0.0e+00
+    k = 0: zero eigenvalues 1; first nonzero 2.43511 (glued 2.43585, exact 2.46740); largest distance to (glued spectrum + alpha x 20): 1.1e+03
+    k = 1: zero eigenvalues 1; first nonzero 2.77059 (glued 2.43585, exact 2.46740); largest distance to (glued spectrum + alpha x 16): 1.0e+03
+    k = 2: zero eigenvalues 0; first nonzero 9.37258 (glued 9.37258, exact 9.86960); largest distance to (glued spectrum + alpha x 0): 2.9e+01
+
+Lagrange multipliers on the interface cells (pairwise constraints on the traces of sigma and u, mixed form)
+  ring, k = 0: constraints 20, rank 20; nullity of the saddle matrix 1 (Betti 1)
+  ring, k = 1: constraints 16, rank 16; nullity of the saddle matrix 1 (Betti 1)
+  2 x 2 square, k = 0: constraints 20, rank 19; nullity of the saddle matrix 2 (Betti 1)
+  2 x 2 square, k = 1: constraints 16, rank 16; nullity of the saddle matrix 1 (Betti 0)
+
+ring of 4 blocks, 8 x 8 cells each
+glued:    dd = 0.0  range check = 0.0  Betti = [1, 1, 0]
+uncoupled: Betti = [4, 0, 0]
+glued Hodge Laplacians: zero eigenvalues [1, 1, 0]  smallest nonzero [2.4595, 2.4595, 9.7434]
+
+penalty coupling of the mixed form: tau * (jump)^2 on the traces of sigma = delta u and of u; eigenvalues against the block stars
+  k = 0, tau =   1e+00: zero eigenvalues 1 (glued 1),  smallest three [1.354993e-13 1.199784e-01 1.199784e-01]
+  k = 0, tau =   1e+02: zero eigenvalues 1 (glued 1),  smallest three [-6.821210e-13  2.112673e+00  2.112673e+00]
+  k = 0, tau =   1e+04: zero eigenvalues 1 (glued 1),  smallest three [-6.368221e-12  2.455591e+00  2.455591e+00]
+  k = 0, tau =   1e+06: zero eigenvalues 1 (glued 1),  smallest three [2.393712e-10 2.459445e+00 2.459445e+00]
+  k = 1, tau =   1e+00: zero eigenvalues 0 (glued 1),  smallest three [6.324178 7.768658 7.768658]
+  k = 1, tau =   1e+02: zero eigenvalues 0 (glued 1),  smallest three [0.157825 2.615352 2.615352]
+  k = 1, tau =   1e+04: zero eigenvalues 0 (glued 1),  smallest three [1.599780e-03 2.461068e+00 2.461068e+00]
+  k = 1, tau =   1e+06: zero eigenvalues 0 (glued 1),  smallest three [1.60001e-05 2.45950e+00 2.45950e+00]
+
+duplicated dofs with a conforming projection P, d_h = d P (broken FEEC), stabilization alpha = 1e3
+  P = star-orthogonal average: d_h d_h = 0.0e+00
+    k = 0: zero eigenvalues 1; first nonzero 2.45948 (glued 2.45948, exact 2.46740); largest distance to (glued spectrum + alpha x 36): 2.0e-12
+    k = 1: zero eigenvalues 1; first nonzero 2.45948 (glued 2.45948, exact 2.46740); largest distance to (glued spectrum + alpha x 32): 2.8e-12
+    k = 2: zero eigenvalues 0; first nonzero 9.74342 (glued 9.74342, exact 9.86960); largest distance to (glued spectrum + alpha x 0): 0.0e+00
+  P = copy from the master side: d_h d_h = 0.0e+00
+    k = 0: zero eigenvalues 1; first nonzero 2.45911 (glued 2.45948, exact 2.46740); largest distance to (glued spectrum + alpha x 36): 1.5e+03
+    k = 1: zero eigenvalues 1; first nonzero 2.62060 (glued 2.45948, exact 2.46740); largest distance to (glued spectrum + alpha x 32): 1.2e+03
+    k = 2: zero eigenvalues 0; first nonzero 9.74342 (glued 9.74342, exact 9.86960); largest distance to (glued spectrum + alpha x 0): 9.5e+01
+
+Lagrange multipliers on the interface cells (pairwise constraints on the traces of sigma and u, mixed form)
+  ring, k = 0: constraints 36, rank 36; nullity of the saddle matrix 1 (Betti 1)
+  ring, k = 1: constraints 32, rank 32; nullity of the saddle matrix 1 (Betti 1)
+  2 x 2 square, k = 0: constraints 36, rank 35; nullity of the saddle matrix 2 (Betti 1)
+  2 x 2 square, k = 1: constraints 32, rank 32; nullity of the saddle matrix 1 (Betti 0)
+
+ring of 4 blocks, 16 x 16 cells each
+glued:    dd = 0.0  range check = 0.0  Betti = [1, 1, 0]
+uncoupled: Betti = [4, 0, 0]
+glued Hodge Laplacians: zero eigenvalues [1, 1, 0]  smallest nonzero [2.4654, 2.4654, 9.8379]
+
+penalty coupling of the mixed form: tau * (jump)^2 on the traces of sigma = delta u and of u; eigenvalues against the block stars
+  k = 0, tau =   1e+00: zero eigenvalues 1 (glued 1),  smallest three [2.538333e-12 6.122053e-02 6.122053e-02]
+  k = 0, tau =   1e+02: zero eigenvalues 1 (glued 1),  smallest three [1.235478e-11 1.840918e+00 1.840918e+00]
+  k = 0, tau =   1e+04: zero eigenvalues 1 (glued 1),  smallest three [-1.011853e-11  2.457568e+00  2.457568e+00]
+  k = 0, tau =   1e+06: zero eigenvalues 1 (glued 1),  smallest three [1.067283e-10 2.465341e+00 2.465341e+00]
+  k = 1, tau =   1e+00: zero eigenvalues 0 (glued 1),  smallest three [7.791402 8.726373 8.726373]
+  k = 1, tau =   1e+02: zero eigenvalues 0 (glued 1),  smallest three [0.311584 2.774481 2.774481]
+  k = 1, tau =   1e+04: zero eigenvalues 0 (glued 1),  smallest three [0.003199 2.468611 2.468611]
+  k = 1, tau =   1e+06: zero eigenvalues 0 (glued 1),  smallest three [3.200013e-05 2.465452e+00 2.465452e+00]
+
+duplicated dofs with a conforming projection P, d_h = d P (broken FEEC), stabilization alpha = 1e3
+  P = star-orthogonal average: d_h d_h = 0.0e+00
+    k = 0: zero eigenvalues 1; first nonzero 2.46542 (glued 2.46542, exact 2.46740); largest distance to (glued spectrum + alpha x 68): 1.3e-11
+    k = 1: zero eigenvalues 1; first nonzero 2.46542 (glued 2.46542, exact 2.46740); largest distance to (glued spectrum + alpha x 64): 1.9e-11
+    k = 2: zero eigenvalues 0; first nonzero 9.83794 (glued 9.83794, exact 9.86960); largest distance to (glued spectrum + alpha x 0): 0.0e+00
+  P = copy from the master side: d_h d_h = 0.0e+00
+    k = 0: zero eigenvalues 1; first nonzero 2.46523 (glued 2.46542, exact 2.46740); largest distance to (glued spectrum + alpha x 68): 2.4e+03
+    k = 1: zero eigenvalues 1; first nonzero 2.54429 (glued 2.46542, exact 2.46740); largest distance to (glued spectrum + alpha x 64): 1.2e+03
+    k = 2: zero eigenvalues 0; first nonzero 9.83794 (glued 9.83794, exact 9.86960); largest distance to (glued spectrum + alpha x 0): 3.5e+02
+
+Lagrange multipliers on the interface cells (pairwise constraints on the traces of sigma and u, mixed form)
+  ring, k = 0: constraints 68, rank 68; nullity of the saddle matrix 1 (Betti 1)
+  ring, k = 1: constraints 64, rank 64; nullity of the saddle matrix 1 (Betti 1)
+  2 x 2 square, k = 0: constraints 68, rank 67; nullity of the saddle matrix 2 (Betti 1)
+  2 x 2 square, k = 1: constraints 64, rank 64; nullity of the saddle matrix 1 (Betti 0)
+

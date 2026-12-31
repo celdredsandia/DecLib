@@ -1,0 +1,4 @@
+cubed sphere, Whitney stars: condition number of (Q star_b^-1 Q^T)(E^T star_b E), and of the Jacobi-preconditioned assembled star
+  N =  4   k = 0: 1.26 (Jacobi 9.08)   k = 1: 1.28 (Jacobi 3.60)
+  N =  8   k = 0: 1.24 (Jacobi 9.02)   k = 1: 1.32 (Jacobi 3.86)
+  N = 16   k = 0: 1.24 (Jacobi 9.01)   k = 1: 1.35 (Jacobi 4.09)

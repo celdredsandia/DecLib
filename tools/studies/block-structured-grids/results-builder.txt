@@ -1,0 +1,8 @@
+(3, 4) (False, False) dd 0.0 betti [1, 0, 0]
+(3, 4) (True, False) dd 0.0 betti [1, 1, 0]
+(2, 3, 4) (False, False, False) dd 0.0 betti [1, 0, 0, 0]
+(2, 3, 4) (False, True, False) dd 0.0 betti [1, 1, 0, 0]
+(3, 3, 3) (True, True, True) dd 0.0 betti [1, 3, 3, 1]
+traces and transfers commute; R P = I
+cubic/parabolic pair commutes: 0.0  R1 P1p = I: 0.0
+linear P0 with parabolic P1 commutes?: 0.0625

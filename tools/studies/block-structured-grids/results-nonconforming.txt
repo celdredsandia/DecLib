@@ -1,0 +1,53 @@
+Structure, N = 4.  'range' is the part of d(coupled space) outside the coupled space; 'ker L_k' counts zero eigenvalues (geometric stars, then stars scaled by random factors in [0.5, 2]).
+
+strip with walls, expected Betti (1, 1, 0)
+  interface condition                                         range       dd       Betti    ker L_k  random star
+  coarse trace = sum of the fine trace (fine side free)     0.0e+00  0.0e+00   (1, 1, 0)  (1, 1, 0)    (1, 1, 0)
+  fine trace = Whitney interpolant of the coarse trace      0.0e+00  0.0e+00   (1, 1, 0)  (1, 1, 0)    (1, 1, 0)
+  vertices interpolated, edges summed                       0.0e+00  0.0e+00   (1, 9, 0)  (1, 9, 0)    (1, 9, 0)
+  vertices injected, edges interpolated (not partners)      1.0e+00  1.0e+00  (1, -7, 0)  (1, 0, 0)    (1, 0, 0)
+
+torus, expected Betti (1, 2, 1)
+  interface condition                                         range       dd       Betti    ker L_k  random star
+  coarse trace = sum of the fine trace (fine side free)     0.0e+00  0.0e+00   (1, 2, 1)  (1, 2, 1)    (1, 2, 1)
+  fine trace = Whitney interpolant of the coarse trace      0.0e+00  0.0e+00   (1, 2, 1)  (1, 2, 1)    (1, 2, 1)
+  vertices interpolated, edges summed                       0.0e+00  0.0e+00  (1, 10, 1) (1, 10, 1)   (1, 10, 1)
+  cubic vertices with their parabolic edge partner          0.0e+00  0.0e+00   (1, 2, 1)  (1, 2, 1)    (1, 2, 1)
+  linear vertices with parabolic edges (not partners)       6.2e-02  6.2e-02   (1, 2, 1)  (1, 2, 1)    (1, 2, 1)
+  cubic vertices with halved edges (not partners)           6.2e-02  6.2e-02   (1, 2, 1)  (1, 2, 1)    (1, 2, 1)
+  vertices injected, edges interpolated (not partners)      1.0e+00  1.0e+00  (1, -6, 1)  (1, 1, 1)    (1, 0, 1)
+
+Accuracy on the strip with the assembled block stars (diagonal stars of each block, summed through E)
+
+  Poisson, 0-form on primal vertices: L2 error (rate), max error (rate), N = (8, 16, 32, 64)
+    conforming, both blocks N x N                           
+      L2  8.71e-03 (  -  )  2.17e-03 ( 2.01)  5.41e-04 ( 2.00)  1.35e-04 ( 2.00)
+      max 1.21e-02 (  -  )  3.06e-03 ( 1.98)  7.65e-04 ( 2.00)  1.91e-04 ( 2.00)
+    coarse trace = sum of the fine trace (fine side free)   
+      L2  2.27e-02 (  -  )  9.94e-03 ( 1.19)  4.61e-03 ( 1.11)  2.21e-03 ( 1.06)
+      max 8.96e-02 (  -  )  4.41e-02 ( 1.02)  2.18e-02 ( 1.02)  1.08e-02 ( 1.01)
+    fine trace = Whitney interpolant of the coarse trace    
+      L2  6.33e-03 (  -  )  1.57e-03 ( 2.01)  3.93e-04 ( 2.00)  9.83e-05 ( 2.00)
+      max 1.19e-02 (  -  )  3.04e-03 ( 1.97)  7.60e-04 ( 2.00)  1.90e-04 ( 2.00)
+
+  Poisson, 0-form on dual vertices (cell centres): L2 error (rate), max error (rate), N = (8, 16, 32, 64)
+    conforming, both blocks N x N                           
+      L2  8.71e-03 (  -  )  2.17e-03 ( 2.01)  5.41e-04 ( 2.00)  1.35e-04 ( 2.00)
+      max 1.21e-02 (  -  )  3.04e-03 ( 1.99)  7.63e-04 ( 1.99)  1.91e-04 ( 2.00)
+    coarse trace = sum of the fine trace (fine side free)   
+      L2  9.82e-03 (  -  )  4.18e-03 ( 1.23)  2.07e-03 ( 1.02)  1.05e-03 ( 0.98)
+      max 2.42e-02 (  -  )  1.22e-02 ( 1.00)  6.02e-03 ( 1.01)  2.99e-03 ( 1.01)
+    fine trace = Whitney interpolant of the coarse trace    
+      L2  6.56e-03 (  -  )  1.60e-03 ( 2.03)  3.97e-04 ( 2.01)  9.87e-05 ( 2.01)
+      max 1.23e-02 (  -  )  3.06e-03 ( 2.01)  7.64e-04 ( 2.00)  1.91e-04 ( 2.00)
+
+  First nonzero eigenvalue of the Hodge Laplacian (exact pi^2), error (rate), N = (8, 16, 32, 64)
+    conforming, both blocks N x N
+      k = 0: 1.26e-01 (  -  )  3.17e-02 ( 1.99)  7.92e-03 ( 2.00)  1.98e-03 ( 2.00)
+      k = 2: 1.26e-01 (  -  )  3.17e-02 ( 1.99)  7.92e-03 ( 2.00)  1.98e-03 ( 2.00)
+    coarse trace = sum of the fine trace (fine side free)
+      k = 0: 4.92e-01 (  -  )  2.33e-01 ( 1.08)  1.13e-01 ( 1.05)  5.55e-02 ( 1.02)
+      k = 2: 1.34e-01 (  -  )  8.81e-02 ( 0.60)  4.93e-02 ( 0.84)  2.60e-02 ( 0.93)
+    fine trace = Whitney interpolant of the coarse trace
+      k = 0: 7.97e-02 (  -  )  1.98e-02 ( 2.01)  4.96e-03 ( 2.00)  1.24e-03 ( 2.00)
+      k = 2: 7.89e-02 (  -  )  1.98e-02 ( 1.99)  4.95e-03 ( 2.00)  1.24e-03 ( 2.00)

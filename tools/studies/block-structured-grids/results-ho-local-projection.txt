@@ -1,0 +1,78 @@
+Blocks of N and 2N cells, N = (12, 24, 48, 96): eigenvalue error of the 1-form Laplacian (rate); last column: |local - exact| / |exact| of the inverse star at N = 96
+diagonal, order 2
+  uniform_primal  exact  1.44e-02          3.58e-03 ( 2.01)  8.93e-04 ( 2.00)  2.23e-04 ( 2.00)
+                  local  1.44e-02          3.58e-03 ( 2.01)  8.93e-04 ( 2.00)  2.23e-04 ( 2.00)   0.0e+00
+  uniform_dual    exact  3.13e-02          6.11e-03 ( 2.35)  1.24e-03 ( 2.31)  2.68e-04 ( 2.21)
+                  local  3.13e-02          6.11e-03 ( 2.35)  1.24e-03 ( 2.31)  2.68e-04 ( 2.21)   0.0e+00
+  shifted_dual    exact  2.44e-02          5.64e-03 ( 2.11)  1.18e-03 ( 2.26)  2.60e-04 ( 2.18)
+                  local  2.44e-02          5.64e-03 ( 2.11)  1.18e-03 ( 2.26)  2.60e-04 ( 2.18)   2.5e-16
+  shifted_both    exact  1.94e-02          4.38e-03 ( 2.15)  1.00e-03 ( 2.13)  2.37e-04 ( 2.08)
+                  local  1.94e-02          4.38e-03 ( 2.15)  1.00e-03 ( 2.13)  2.37e-04 ( 2.08)   2.6e-16
+pam, order 4
+  uniform_primal  exact  8.39e-03          1.94e-03 ( 2.11)  4.65e-04 ( 2.06)  1.14e-04 ( 2.03)
+                  local  8.39e-03          1.94e-03 ( 2.11)  4.65e-04 ( 2.06)  1.14e-04 ( 2.03)   0.0e+00
+  uniform_dual    exact  2.82e-02          4.94e-03 ( 2.51)  8.71e-04 ( 2.50)  1.66e-04 ( 2.39)
+                  local  2.82e-02          4.94e-03 ( 2.51)  8.71e-04 ( 2.50)  1.66e-04 ( 2.39)   0.0e+00
+  shifted_dual    exact  8.74e-03          2.53e-03 ( 1.79)  5.59e-04 ( 2.18)  1.26e-04 ( 2.15)
+                  local  8.74e-03          2.53e-03 ( 1.79)  5.59e-04 ( 2.18)  1.26e-04 ( 2.15)   2.5e-16
+  shifted_both    exact  8.99e-03          2.10e-03 ( 2.10)  4.88e-04 ( 2.10)  1.17e-04 ( 2.06)
+                  local  8.99e-03          2.10e-03 ( 2.10)  4.88e-04 ( 2.10)  1.17e-04 ( 2.06)   2.6e-16
+full, order 4
+  uniform_primal  exact  2.33e-03          2.83e-04 ( 3.04)  3.45e-05 ( 3.03)  4.25e-06 ( 3.02)
+                  local  2.33e-03          2.83e-04 ( 3.04)  3.45e-05 ( 3.03)  4.25e-06 ( 3.02)   5.2e-168
+  uniform_dual    exact  2.30e-02          3.33e-03 ( 2.78)  4.43e-04 ( 2.91)  5.71e-05 ( 2.96)
+                  local  2.30e-02          3.33e-03 ( 2.78)  4.43e-04 ( 2.91)  5.71e-05 ( 2.96)   3.9e-145
+  shifted_dual    exact  4.46e-03          1.01e-03 ( 2.15)  1.42e-04 ( 2.82)  1.84e-05 ( 2.95)
+                  local  4.46e-03          1.01e-03 ( 2.15)  1.42e-04 ( 2.82)  1.84e-05 ( 2.95)   2.4e-16
+  shifted_both    exact  2.21e-03          3.87e-04 ( 2.52)  5.27e-05 ( 2.88)  6.76e-06 ( 2.96)
+                  local  2.21e-03          3.87e-04 ( 2.52)  5.27e-05 ( 2.88)  6.76e-06 ( 2.96)   2.6e-16
+full, order 6
+  uniform_primal  exact  1.82e-03          2.30e-04 ( 2.99)  2.87e-05 ( 3.00)  3.59e-06 ( 3.00)
+                  local  1.82e-03          2.30e-04 ( 2.99)  2.87e-05 ( 3.00)  3.59e-06 ( 3.00)   4.0e-16
+  uniform_dual    exact  2.26e-02          3.28e-03 ( 2.79)  4.36e-04 ( 2.91)  5.62e-05 ( 2.96)
+                  local  2.26e-02          3.28e-03 ( 2.79)  4.36e-04 ( 2.91)  5.62e-05 ( 2.96)   2.6e-16
+  shifted_dual    exact  4.68e-03          1.02e-03 ( 2.19)  1.44e-04 ( 2.83)  1.85e-05 ( 2.96)
+                  local  4.68e-03          1.02e-03 ( 2.19)  1.44e-04 ( 2.83)  1.85e-05 ( 2.96)   3.6e-16
+  shifted_both    exact  2.44e-03          4.05e-04 ( 2.59)  5.38e-05 ( 2.91)  6.83e-06 ( 2.98)
+                  local  2.44e-03          4.05e-04 ( 2.59)  5.38e-05 ( 2.91)  6.83e-06 ( 2.98)   3.8e-16
+sbp, order 4
+  uniform_primal  exact  1.71e-03          7.63e-05 ( 4.49)  3.22e-06 ( 4.56)  1.47e-07 ( 4.45)
+                  local  1.71e-03          7.63e-05 ( 4.49)  3.22e-06 ( 4.56)  1.47e-07 ( 4.45)   0.0e+00
+  uniform_dual    exact  9.42e-03          5.50e-04 ( 4.10)  2.19e-05 ( 4.65)  7.84e-07 ( 4.80)
+                  local  9.42e-03          5.50e-04 ( 4.10)  2.19e-05 ( 4.65)  7.84e-07 ( 4.80)   2.6e-16
+  shifted_dual    not available: HodgeStar: the SBP high-order star needs the UniformPrimal or UniformDual layout
+  shifted_both    not available: HodgeStar: the SBP high-order star needs the UniformPrimal or UniformDual layout
+collocation, order 4
+  uniform_primal  exact  1.71e-03          7.63e-05 ( 4.49)  3.22e-06 ( 4.56)  1.47e-07 ( 4.45)
+                  local  1.71e-03          7.63e-05 ( 4.49)  3.22e-06 ( 4.56)  1.47e-07 ( 4.45)   0.0e+00
+  uniform_dual    exact  9.42e-03          5.50e-04 ( 4.10)  2.19e-05 ( 4.65)  7.84e-07 ( 4.80)
+                  local  9.42e-03          5.50e-04 ( 4.10)  2.19e-05 ( 4.65)  7.84e-07 ( 4.80)   2.6e-16
+  shifted_dual    not available: HodgeStar: the collocation scheme on a bounded axis needs the UniformPrimal or U
+  shifted_both    not available: HodgeStar: the collocation scheme on a bounded axis needs the UniformPrimal or U
+mgd, order 2
+  uniform_primal  exact  1.43e-02          3.57e-03 ( 2.00)  8.93e-04 ( 2.00)  2.23e-04 ( 2.00)
+                  local  1.71e-02          3.92e-03 ( 2.12)  9.37e-04 ( 2.07)  2.29e-04 ( 2.03)   9.6e-02
+  uniform_dual    exact  1.78e-02          4.17e-03 ( 2.10)  9.77e-04 ( 2.09)  2.34e-04 ( 2.06)
+                  local  2.03e-02          4.41e-03 ( 2.20)  1.00e-03 ( 2.14)  2.37e-04 ( 2.08)   9.2e-02
+  shifted_dual    exact  1.43e-02          3.57e-03 ( 2.00)  8.93e-04 ( 2.00)  2.23e-04 ( 2.00)
+                  local  1.71e-02          3.92e-03 ( 2.12)  9.37e-04 ( 2.07)  2.29e-04 ( 2.03)   9.6e-02
+  shifted_both    exact  1.49e-02          3.61e-03 ( 2.05)  8.99e-04 ( 2.00)  2.24e-04 ( 2.01)
+                  local  1.67e-02          3.82e-03 ( 2.13)  9.22e-04 ( 2.05)  2.27e-04 ( 2.02)   8.3e-02
+mgd, order 4
+  uniform_primal  exact  3.42e-05          5.30e-07 ( 6.01)  7.86e-09 ( 6.07)  1.18e-10 ( 6.05)
+                  local  3.89e-04          3.95e-05 ( 3.30)  4.73e-06 ( 3.06)  5.85e-07 ( 3.01)   5.8e-02
+  uniform_dual    exact  4.23e-05          8.13e-07 ( 5.70)  1.11e-08 ( 6.19)  1.47e-10 ( 6.24)
+                  local  2.82e-03          3.79e-04 ( 2.90)  4.97e-05 ( 2.93)  6.36e-06 ( 2.97)   4.7e-02
+  shifted_dual    exact  3.42e-05          5.30e-07 ( 6.01)  7.86e-09 ( 6.07)  1.18e-10 ( 6.05)
+                  local  3.89e-04          3.95e-05 ( 3.30)  4.73e-06 ( 3.06)  5.85e-07 ( 3.01)   5.8e-02
+  shifted_both    exact  3.62e-05          5.44e-07 ( 6.06)  8.01e-09 ( 6.09)  1.19e-10 ( 6.07)
+                  local  6.68e-05          7.80e-06 ( 3.10)  1.06e-06 ( 2.88)  1.36e-07 ( 2.96)   4.0e-02
+mgd, order 6
+  uniform_primal  exact  2.73e-07          1.59e-10 (10.75)  4.19e-13 ( 8.56)  2.69e-12 (-2.68)
+                  local  1.01e-03          1.33e-04 ( 2.92)  1.69e-05 ( 2.98)  2.12e-06 ( 2.99)   3.2e-02
+  uniform_dual    exact  4.00e-07          2.78e-10 (10.49)  3.71e-13 ( 9.55)  9.82e-13 (-1.40)
+                  local  2.60e-03          3.68e-04 ( 2.82)  4.88e-05 ( 2.92)  6.26e-06 ( 2.96)   1.5e-02
+  shifted_dual    exact  2.73e-07          1.59e-10 (10.75)  4.19e-13 ( 8.56)  2.69e-12 (-2.68)
+                  local  1.01e-03          1.33e-04 ( 2.92)  1.69e-05 ( 2.98)  2.12e-06 ( 2.99)   3.2e-02
+  shifted_both    exact  2.77e-07          1.59e-10 (10.76)  6.76e-13 ( 7.88)  3.15e-12 (-2.22)
+                  local  3.69e-04          4.94e-05 ( 2.90)  6.30e-06 ( 2.97)  7.91e-07 ( 2.99)   4.4e-02
