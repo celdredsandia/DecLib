@@ -72,15 +72,14 @@ on the boundary. The items below are what the audit found left.
 ### Next
 
 - **Fix: large and slow kernels.** `plans/TODO-kernel-size-and-speed.md`:
-  the kernels fold their constants and vectorize; next are one function per
-  repeated formula with the wall classes in tables (the second derivatives
-  of limited reconstructions in 3D and the bounds over blocks are too large
-  to compile today), transposes between walls from the partials of
-  each face (3 to 40 times the periodic cost today), and shared
-  divisions.
+  the kernels fold their constants, vectorize, and write a repeated formula
+  once, and derivatives and transposes keep the partials of each face while
+  the state stays the same. Next are shared divisions. Transposes with boundary data in 3D
+  still take ten times those without.
 - **New: point functions on devices.** C++ functions called in statements
   (`PointFunction`) run on the host only, which keeps GEMINA-DEC's cell and
-  face kernels off GPUs.
+  face kernels off GPUs. Plan: `plans/TODO-remaining-stencil-pieces.md`,
+  section B.
 
 - **Fix: operators that do not fuse in compiled graphs.** They run
   generated kernels of their own, one after the other
@@ -118,7 +117,8 @@ on the boundary. The items below are what the audit found left.
 ### Later
 
 - **Fix: the operator kernels still written by hand**
-  (`cmake/host-loop-allowlist.txt`, category `kernel`): block, directional
+  (`cmake/host-loop-allowlist.txt`, category `kernel`; plan:
+  `plans/TODO-remaining-stencil-pieces.md`, sections C to E): block, directional
   and sector stencils next to walls and cut cells (a statement per class of
   a face times every cell of its block is too large to generate; tables of
   weights per class would do), the closures of dual-hosted forms at walls,
@@ -430,15 +430,14 @@ WENO5 measures fifth order for every degree in
   fiber term on dual-hosted forms of an open grid, and with velocity
   interpolation of order 4 or 6 there; the fourth-order face density and
   the advected density for densities hosted on the dual complex of an open
-  grid. Local bounds there (`MixingRatio`, `LieOptions::flux_limiter`) with a
-  reference state, which no Lie derivative takes on these cells yet.
+  grid.
 
 ### Later
 
 - **New: well-balanced references in more places.** Limiters with a
-  reference on degrees below `n` and on forms with cut cells; supplied
-  faces and Lie derivatives with a reference on cut
-  cells or with the adjoint fiber term.
+  reference on degrees below `n`; Lie derivatives with a reference and the
+  adjoint fiber term; the carrier of a ratio reference as an input of a
+  graph (`InteriorProduct::with_carrier`).
 - **New: partially dry cells.** A shore inside a cell: the face rule keeps
   positivity and the lake at rest, not the sub-cell shoreline (the study's
   wet/dry momentum switch lives in its driver).

@@ -1315,9 +1315,34 @@ filled on points beside those of the rank, so its box stops where its loads
 would leave the ghost layers. A second body of more than 200 kB of code is
 left out, because it would take minutes to compile. The loops that store
 the partials of an adjoint (``declib_partials_<step>``) and the reductions
-over the cells are split the same way. The WENO5-Z interior product with walls on both axes went
+over the cells are split the same way. There the interior box leaves out the
+partials that are zero in it (the storage starts as zeros), and the rest of
+a row runs a loop for each wall class (`Wall classes`_). The WENO5-Z interior product with walls on both axes went
 from 1.9 to 1.15 times its periodic time (``results-step6d.txt`` in
 ``tools/studies/stencil-dsl``).
+
+Wall classes
+^^^^^^^^^^^^
+
+The formula of a face next to a wall depends on its class: a chain of
+selects compares an entry of a table of small whole numbers, or the flag
+that a form has exterior values. ``Known`` (``src/ir/known.hpp``) holds what
+is known of such entries and decides the conditions on them. Two places use
+it:
+
+- ``ir::gradient()`` differentiates the branches of these selects apart, in
+  each with the later conditions on the same entry decided, so that a point
+  computes the partials of its own class and not of all. It keeps the sweep
+  over all branches where the classes together take more than three times its
+  operations.
+- The kernels that store partials (``class_loops()`` in ``src/ir/emit.cpp``)
+  find the class of the points along a row and run a loop for each stretch
+  of one class, with a body that holds the formulas of this class only. Along
+  a wall such a stretch is a whole row, which vectorizes. The class is
+  that of the one entry that leaves out the most operations
+  (``ir::classes_of()``); points near two walls keep the conditions of the
+  second one. These bodies call shared formulas as the other loops next to
+  walls do (`Shared formulas`_).
 
 Folding
 ^^^^^^^
@@ -1333,6 +1358,66 @@ from. The results are those of the operations left out, bit for bit, with
 one exception that holds in interior boxes only: a zero weight gives zero
 also where the value it multiplies is not finite. The host evaluator
 (``src/ir/evaluate.cpp``) does not fold.
+
+A chain of selects that end in the same number (the cases of a wall row,
+one after the other) becomes one select with a joint condition, and a
+branch of at most four additions and products is computed whatever the
+condition, which takes less code and time than a branch around it.
+
+Shared formulas
+^^^^^^^^^^^^^^^
+
+A point next to a wall runs the same reconstruction once for each class of
+the faces around it, each upwind side and each face that reads the point: a
+source holds hundreds of copies of a few formulas, equal up to what they
+read. On host backends the emitter writes such a formula once, as a function
+(``DECLIB_FORMULA``, named ``g0``, ``g1``, ...), and a call for each copy.
+
+The formulas are found in the values of the loop bodies, not in their
+text (``ir::find_formulas()`` in ``src/ir/formulas.cpp``). The source is
+written twice. The first time each body hands its values to ``Formulas`` as a
+graph; then the search merges neighboring values into groups, always the
+pair that occurs most profitably as often as its two halves do, the way
+byte-pair encoding shortens a text, so that all copies of a formula grow
+together until they reach what they do not have in common. The second time
+the bodies write calls for the groups that pay. A group
+
+- is computed in one block, with the whole branches of the selects it holds,
+- never both feeds and needs another value, so that one call can compute it,
+- has at most 48 arguments (the values it reads, and the conditions of its
+  guards) and 800 lines; numbers are part of the formula.
+
+A formula is worth a function when the calls and the function are shorter
+than the copies. A call counts more in a short source than in a long one:
+calls take time (what they pass goes through memory), and only the
+compile of long sources needs them. Calls also keep a loop from
+vectorizing, so interior boxes and the loops of periodic grids keep their
+code inline unless they have more than 4,000 values; the points beside
+the boxes, those outside the domain and the rows of a fill take the calls.
+A call reads its arguments before it runs, also those that only one branch
+of the formula uses: the emitter computes these ahead of the branch and
+clamps their loads to the ghosted box. Programs that call C++ functions
+(``Stencil::call``) share nothing, because their calls run only where the
+value is used.
+
+The search takes about 10 seconds for a million values. A source that will be
+longer than ``-declib_kernels_max_source`` in any case is given up before it:
+an operation adds at least 20 bytes (``Formulas::bytes``), counted once for
+bodies that compute the same.
+
+The kernels of a source of more than 500 kB are divided among up to four
+files of about the same length (``cut_kernels()`` in ``src/ir/emit.cpp``):
+one text, in which ``#if`` keeps in each file the kernels of its number
+``DECLIB_PART``. They are compiled at the same time, as many as the machine
+has cores, and linked into the kernel's library. A kernel that is longer than
+500 kB itself is cut between its statements into kernels that run one
+after the other.
+
+The WENO5-Z interior product in 3D with walls, its derivatives and their
+transposes have a third of the code they had without shared formulas, the
+largest source a quarter (3.3 instead of 14 MB), and take 32 instead of 82
+seconds to compile, at about the same speed (``results-formulas.txt`` in
+``tools/studies/stencil-dsl``).
 
 Vector loops
 ^^^^^^^^^^^^
@@ -1363,9 +1448,11 @@ width of the vectors. For the pragma to help:
 A loop body of more than 4,000 values (``ir::longest_optimized``) is
 compiled with less optimization: the time of ``-O3`` grows much faster than
 the code, for no measurable gain in code that is one branch after another.
-Where it is the loop beside an interior box, that loop alone is a function
-at ``-O1`` (``DECLIB_LONG``; GCC only) and the interior box keeps ``-O3``;
-elsewhere the whole source gets ``-O1``.
+Such a loop is a function at ``-O1`` (``DECLIB_LONG``; GCC only), and the
+others of its kernel keep ``-O3`` (``long_loops()``), among them the interior
+box where the long loop is the one beside it. Loops beside an interior box
+that call shared formulas do not vectorize and are functions at ``-O2``
+(``DECLIB_CALLS``).
 
 Kernels with the same code
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -1488,19 +1575,69 @@ Adjoints in gather form
    (``declib_partials_<step>_1``) after another exchange. A stored step runs
    alone in its group, and ``explain()`` lists the temporaries::
 
-      stores u0 u1 u2 u3 u4 u5 first (kernel declib_partials_1)
+      stores u0 u1 u2 u3 u4 u5 first (kernel declib_partials_1, kept while the state stays the same)
+
+   Stored partials leave the cotangent out (``ir::take_out_cotangent()``):
+   :math:`u_j(q) = \partial e_{\sigma,c}/\partial a_j`, and the gather
+   multiplies them by :math:`w_{\sigma,c}` where it reads them. They then
+   depend on the state alone, and a launch computes them again only when
+   something they are read from has changed (``CompiledProgram::revision()``:
+   the identities and ``PetscObjectState`` of the vectors, and the values
+   of the run-time scalars; a value that the graph itself computes counts as
+   its arguments, and partials that call a C++ function are always computed
+   again). A transpose applied many times at one state, as in a
+   Krylov solve or a backward sweep, runs the gather alone; the ghost layers
+   of the partials are not exchanged again either, only those of the
+   cotangent. The storage is that of the forms the partials were written
+   to anyway. A temporary that reads the cotangent beside the point, or the
+   adjoint of another temporary, keeps it and is computed every time.
+   Reductions are kept the same way. The adjoint of a sum over the grid that the
+   values are scaled by (the size of the density in the WENO weights) is
+   itself a sum of the cotangent times partials: these are stored with the
+   others (``ir::store_reduced_term()``, ``Reduction::stored_terms``), one
+   more value per point, and such reductions run after the temporaries are
+   stored.
+
+   Kernels store the partials of the derivatives that could do without, too
+   (``NodeBuilder::set_keeps_partials()``): ``ir::stored_tangent()``
+   writes the tangent of a statement as the sum of its partials (one reverse
+   sweep) times the direction at the points it reads, plus those in the sums
+   over the grid times their tangents, and an adjoint that would be buffered or
+   inlined stores its partials instead. Partials of a few operations stay
+   written out, and a node whose derivative computes little (``ir::worth_storing()``)
+   keeps its direct form. So does the derivative of a derivative :math:`D n(x)[v]` in :math:`x`,
+   whose partials depend on the direction :math:`v`, which seldom stays; those
+   of :math:`D n(x)^T w` do stay in the products of a Hessian at one state. The exterior values of the direction, which it
+   seldom has, are multiplied by partials computed on the spot. For WENO5-Z the
+   first application at a state costs 0.8 to 1.7 times a direct one, up to twice
+   with boundary data, and the next ones a twentieth to a quarter.
+   A graph (``ensure_compiled()`` in ``composed.cpp``) and an operator's own
+   statements (``OwnStatements::run()``) build this form alone, and the direct one
+   where the source of the storing form is too long or the PETSc option
+   ``-declib_keep_partials false`` (``ir::keeps_partials()``) asks for it.
+   Generated assembly and the node-by-node evaluation use the direct form.
+
+   The temporaries are stored in passes (``ir::stored_passes()``), a kernel
+   each: those that others read before these, those that depend on the
+   cotangent apart from the others, and those that only the covector's
+   exterior values or data part need apart from the rest. A launch leaves the
+   last ones out when the output keeps no such values. The exterior values of a
+   covector are kept only at a state that has some, where the derivative in
+   them is zero otherwise (``ir::exterior_write()`` finds the forms it
+   depends on, through the stored temporaries too).
 
    The expanded statements stay in ``Step::statements`` for the other
    consumers (they check the reach: generated assembly refuses a step whose
    expanded statements read beyond the ghost layers). The covector's
-   exterior values and data part keep their expanded expressions: at walls
-   with three ghost layers the adjoint of WENO-Z5 in the density stays the
-   node's own.
+   exterior values and data part keep their expanded expressions unless the
+   partials are stored; then they are gathered from temporaries too.
 
    The reverse sweep routes the adjoint of a select into both branches
    (:math:`\operatorname{select}(c, \bar e, 0)` and
    :math:`\operatorname{select}(c, 0, \bar e)`), so the kernel computes both
-   branches' values. Differentiating the branches apart and selecting their
+   branches' values. The selects on wall classes and exterior flags are the
+   exception (`Wall classes`_): their conditions hold along whole rows. For
+   the others, differentiating the branches apart and selecting their
    partials computes only the branch taken, but measured 2.5 to 10 times
    slower (the positive bound, the mixing ratio, PPM): the loops branch and
    no longer vectorize. Products with such an adjoint keep its zero as a
@@ -1548,6 +1685,12 @@ Adjoints in gather form
    in 3D 9 to 13 million operations and gigabytes, where the statements in
    terms of the stored partials have about 50,000. The transpose of a
    linear operator (``Transposed::lower()``) stores its partials only then.
+   Partials are also stored where the covector's data part, written out,
+   takes more than ``ir::max_outside_nodes`` operations. It runs on the
+   cells beyond the walls only, but recomputes there what the rows in the
+   domain read from buffers: with WENO5 and velocities of order 4 in 2D
+   90,000 operations a cell, more than the rest of the kernel on a grid of
+   64 by 64 cells, which stored partials make three times faster.
    Such an adjoint has
    its values only through what it stores, so a graph runs a derivative of
    it by itself, and it gives no matrix.

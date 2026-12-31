@@ -18,10 +18,10 @@ entry on 1, 2 and 4 MPI ranks, ``declib_tests_np<N>/<Suite>`` (labels
 ``build/tests/suites/``. ``tests/cmake/MpiGTestSuites.cmake`` lists the
 suites after every link of ``declib_tests`` (``--gtest_list_tests``) and
 writes the entries, so a new suite needs no CMake change. The longest
-suites are split into GoogleTest shards (``SHARDS Contract=32 ...`` in
+suites are split into GoogleTest shards (``SHARDS Contract=92 ...`` in
 ``tests/CMakeLists.txt``): ``Contract`` becomes
-``declib_tests_np<N>/Contract/1of32`` to ``32of32``, each running every 32nd
-test of the suite (``GTEST_TOTAL_SHARDS``, ``GTEST_SHARD_INDEX``). Shard a
+``declib_tests_np<N>/Contract/1of92`` to ``92of92``, each running every 92nd
+test of the suite, so one test each (``GTEST_TOTAL_SHARDS``, ``GTEST_SHARD_INDEX``). Shard a
 suite there when one of its entries runs for many minutes. ``ctest -L np4``
 runs one rank count, ``ctest -R '/HodgeStar$'`` one suite on every rank
 count, ``ctest -R '/Contract/'`` all shards of a suite. Pass ``-DDECLIB_MPIEXEC_PREFLAGS=--oversubscribe`` on machines with
@@ -1169,7 +1169,25 @@ cores, so entries running side by side would share them.
    ranks where the velocity samples reach across it), and
    ``Kernels.AdjointsOfUntakenBranchesStayFinite`` the compiled adjoint of the TRiSK PV
    flux with APVM edge values in a walled box, where the branch not taken
-   divides by a zero velocity norm. Interior boxes at walls
+   divides by a zero velocity norm. What a transpose stores
+   (``Kernels.TransposesAtWallsKeepToTheirClass``,
+   ``Kernels.StoredPartialsStayWhileTheStateDoes``,
+   ``Kernels.TransposedSecondDerivativesStoreTheirOwnPartials``): the
+   partials that only exterior values need are not computed without them, a
+   second application at one state starts the gather alone, and after every
+   change of an input (its values, its exterior values, another form in its
+   place) the result is that of an operator built afresh. Derivatives that
+   store their partials (``Kernels.DerivativesStoreTheirPartials``,
+   ``Kernels.RepeatedDerivativesReuseTheirPartials``): the WENO5-Z
+   derivatives in both inputs, with ``-declib_keep_partials`` true and false, against
+   the node-by-node ones in 1D to 3D, as the state, the direction and their
+   exterior values change; and the number of kernels started shows that only
+   the first application at a state stores, for a graph and for an
+   operator's own linearization. ``PETSC_OPTIONS="-declib_keep_partials false"``
+   runs any suite with the direct derivatives. The transposed second derivative
+   of a transport with a ratio reference between walls
+   (``Kernels.PartialsBeyondWallsStayFinite``): the partials beyond the walls
+   are zero, and stay so next to a ratio that is 0 / 0 there. Interior boxes at walls
    (``Kernels.WallStatementsSplitOffAnInteriorBox``, 2D with walls on both
    axes and 3D with walls on two, WENO5-Z and MC interior products with and
    without exterior values, and d of their fluxes): the values agree with
@@ -2469,21 +2487,22 @@ petsc4py, caches the installation, then builds DecLib++ with the bindings
 The test suites run with compiled evaluation, the library's default
 (``-DDECLIB_TEST_KERNELS=compiled``), so every graph the tests build goes
 through the generated kernels and is checked against the tests' references.
-Sixteen jobs share them, each on its own runner: each builds DecLib++ and runs
+32 jobs share them, each on its own runner: each builds DecLib++ and runs
 the 1-, 2- and 4-rank entries of the same suites (``tools/ctest-part.py``,
-``ctest -j 4``; the runners have four cores), and the 2- and 4-rank entries
+``ctest -j 4``; the runners GitHub gives private repositories have two cores), and the 2- and 4-rank entries
 of a suite wait for its 1-rank entry (``DEPENDS``) and find the kernels it
 compiled in the build's kernel cache. The tests compile kernels with ``-O0``
 (``DECLIB_TEST_KERNEL_OPTIMIZATION``): their grids are small, and it takes a
 third of the time of ``-O1`` and up to a tenth of the library's ``-O3``. The
-second derivatives of limited reconstructions in 3D have sources of up to 60 MB
-that compile for minutes each, hundreds of them: the tests run what has more
-than 16 MB (``DECLIB_TEST_KERNEL_SOURCE``, the PETSc option
+longest sources, derivatives of 3D reconstructions with smooth switches, have
+17 MB. The tests would run what has more than 20 MB
+(``DECLIB_TEST_KERNEL_SOURCE``, the PETSc option
 ``-declib_kernels_max_source``) with the host evaluator, which reads the same
-statements. With the kernels of the last run
-restored the tests take about 100 minutes in all; with none, tens of hours. That
-happens in the first run after a change to what every kernel contains
-(``src/ir/emit.cpp``, the compiler).
+statements. The full sweeps with no kernels restored take about 40
+runner-hours, two thirds of it in the ``Contract`` suite; that happens in the
+first run after a change to what every kernel contains (``src/ir/emit.cpp``,
+the compiler). Restored kernels cut a job to about 40 % of that. A run on ``main`` finishes also when
+``main`` moves on meanwhile, so that the branches find its kernels.
 A test whose fixture another test requires also runs in that
 test's job. Each job caches its
 ``build/Testing/Temporary/CTestCostData.txt`` between runs so that CTest
@@ -2495,7 +2514,7 @@ way): it restores the last run's (its branch's, else ``main``'s), marks them
 unused (``tools/prune-kernel-cache.sh mark``), and after the tests, also after
 a failure or a timeout, drops the ones no test loaded (``prune``: loading a
 kernel moves its access time), strips the new ones, and saves them when the
-run compiled any. The cache key holds the
+run compiled any and ran the reduced sweeps (below). The cache key holds the
 kernel mode, the part, and a digest of the compiler version, and a kernel's file name hashes its source with the
 compiler, flags and libraries, so a restored kernel is the one the tests
 would build. CTest passes the library's default kernel flags without
@@ -2512,10 +2531,39 @@ pytest suite). After CTest, the ``Test summaries`` step runs
 passed, skipped or failed, with the names of skipped tests and pytest's skip
 reasons (``-rs``). Run it locally after ``ctest`` the same way.
 
+Reduced sweeps: the contract checks (``check_linear_contract()`` and the other checkers
+of ``operator_contract.hpp``) and the loops of the longest sweeps in
+``test_frozen_extrusion.cpp`` and ``test_reference_jacobians.cpp``
+(``DECLIB_SWEEP_COMBINATION()``) ask ``test::sweep_sample()``
+(``tests/sweep.hpp``) whether the next combination runs. With
+``DECLIB_TEST_SWEEP=reduced`` (CMake ``-DDECLIB_TEST_SWEEP=reduced``,
+default ``full``) every 7th combination of each test runs, counted from
+its first, which always runs; a whole number ``m`` runs every ``m``-th.
+The count restarts at every test (``tests/main.cpp``) and is the same on
+every rank, and a check called by another check runs whenever its caller
+does. 7 shares no factor with the lengths of the nested loops (2 to 6), so
+every value of every loop variable still comes up, though not every
+combination. A new sweep with a loop of 7 or 14 values should pick another
+stride. Put ``DECLIB_SWEEP_COMBINATION()`` after the ``continue``\ s that
+filter a loop, so that it samples only combinations that run.
+
+The CI runs pushes to a pull request and to ``main`` with the reduced
+sweeps, and the full sweeps every night on ``main``, in the weekly runs,
+when a pull request is marked ready for review, on every run of a pull
+request labelled ``full-tests`` (add the label before merging a change
+that a reduced run may not cover), and when started by hand. Only reduced
+runs save their kernels: a part's kernels then take about a seventh of the
+space of a full run's, so ``main``'s and those of a few pull requests fit
+in the 10 GB that all the caches of a repository share, where one full set
+(about 12 GB) does not; a full run starts with the reduced run's kernels.
+Draft pull requests, and pull requests that change only ``docs/``,
+``plans/`` or Markdown files, run no tests (the ``Docs`` workflow still
+builds the docs).
+
 The ``CI (weekly)`` workflow (``.github/workflows/weekly.yml``) runs the
 suites on ``main`` every Sunday in the two ways the usual run does not. Its
 ``cold`` jobs start with an empty kernel cache, so every kernel is generated
-and compiled again, with the library's own ``-O3`` (``parts: 32``). Its ``pernode`` jobs configure with
+and compiled again, with the library's own ``-O3``. Its ``pernode`` jobs configure with
 ``-DDECLIB_TEST_KERNELS=pernode``: composed operators run node by node, one
 kernel per operator. Both call the ``CI`` workflow and keep their CTest
 timings apart; both can be started by hand (``workflow_dispatch``).

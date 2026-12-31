@@ -1,0 +1,34 @@
+Shared formulas (plans/TODO-kernel-size-and-speed.md, step 2) against the
+kernels of step 1, 2026-12-26. WENO5-Z interior product of a density with
+walls on every axis or periodic, velocity samples of order 2; one core of an
+Intel Xeon at 2.1 GHz (AVX-512), GCC 13.3, the default flags. Best of up to 200
+applications in each of three runs, in ms. dform: the piecewise derivative in the
+form, ^T its transpose, dX the derivative in the velocity, asm the
+assembly of the linearization.
+
+                               value  dform  dform^T     dX    dX^T    asm
+2D, 128 x 128, walls      old  0.568  1.314   10.176  0.572   0.908   14.0
+                          new  0.570  1.320    7.755  0.575   0.910   14.1
+3D, 32^3, periodic        old  1.015  2.901    6.237  1.015   1.031   27.4
+                          new  1.014  2.908    6.194  1.012   1.031   27.0
+3D, 32^3, walls           old  4.173  8.540  255.788  4.299  17.961  108.1
+                          new  3.891  8.804  288.422  4.033  14.757  101.8
+
+The transpose at walls in 3D varies by 10 % between runs. Its 2D time fell
+because only the long loops of a kernel are compiled at -O1 now, not the whole
+source.
+
+Sources of the three cases: 33.1 MB before, 15.1 MB after, the largest
+(the transposed derivative in 3D with walls) 14.0 and 3.3 MB. The 3D case with
+walls took 82 s the first time before, 32 s after (four cores).
+
+Compile time of the largest sources of the tests, default flags (-O3), four
+cores:
+
+                                                       size  files  seconds
+derivatives with smooth upwind switches, 3D         17.3 MB      4       27
+derivatives of bounded densities next to cut cells   8.9 MB      4       18
+the longest of the kernel tests                      6.0 MB      4        9
+
+Before, the tests compiled no source above 16 MB and the first two were among
+those left out.

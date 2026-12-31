@@ -334,7 +334,7 @@ class LimitedFluxes(NamedTuple):
 class WallFluxes:
     """What passes through the walls of the cells that they cut, for the ``walls`` of a limiter.
 
-    Mirror of :cpp:class:`declib::WallFluxes`, made by :meth:`WallFlux.fluxes`.
+    Mirror of :cpp:class:`declib::WallFluxes`, made by :meth:`WallFlux.fluxes` and :meth:`WallFlux.reference`.
 
     Attributes
     ----------
@@ -423,6 +423,24 @@ class WallFlux:
         inputs = [e for e in (X, alpha, t, carrier, carrier_flux) if e is not None]
         moving = [None if e is None else e._impl for e in (carrier, carrier_flux)]
         return WallFluxes(self._impl.fluxes(X._impl, alpha._impl, t._impl, *moving), self.densities, (self,), inputs)
+
+    def reference(self, X, alpha, reference, reference_flux, walls: WallFluxes) -> WallFluxes:
+        r"""The fluxes of a reference state through the walls, for the ``reference_walls`` of :class:`LimitedFlux`.
+
+        They pass the walls that are open to ``alpha``, so where ``alpha`` is the reference they are its own fluxes to the
+        last digit. Mirror of :cpp:func:`declib::WallFlux::reference`.
+
+        Parameters
+        ----------
+        X, alpha : ~declib.composed.Expr
+            As for a call.
+        reference, reference_flux : ~declib.composed.Expr
+            The reference state, with exterior values where ``alpha`` has them, and its flux through the faces inside.
+        walls : WallFluxes
+            The fluxes of ``alpha``, from :meth:`fluxes`.
+        """
+        impl = self._impl.reference(X._impl, alpha._impl, reference._impl, reference_flux._impl, walls._impl)
+        return WallFluxes(impl, self.densities, (self,) + walls._refs, (X, alpha, reference, reference_flux))
 
 
 def _limited_fluxes(impls, density: FormSpace, fluxes: FormSpace, refs: tuple, inputs, walls: WallFluxes) -> LimitedFluxes:
@@ -548,7 +566,7 @@ class LimitedFlux:
         self.bounds = bounds
         self.neighbourhood = neighbourhood
 
-    def _call(self, name, alpha, low, high, dt, carrier_flux, carrier, walls, reference, reference_flux):
+    def _call(self, name, alpha, low, high, dt, carrier_flux, carrier, walls, reference, reference_flux, reference_walls):
         from declib.composed import Expr, ScalarExpr, component
 
         on_forms, on_expressions = ((self._impl.apply, self._impl.node) if name == "node"
@@ -558,8 +576,9 @@ class LimitedFlux:
         if (reference is None) != (reference_flux is None):
             raise TypeError("LimitedFlux: a reference state needs its flux, and the flux its state "
                             "(reference, reference_flux)")
-        if reference is not None and walls is not None:
-            raise TypeError("LimitedFlux: a reference state does not go with fluxes through the walls of cut cells")
+        if (reference_walls is None) != (reference is None or walls is None):
+            raise TypeError("LimitedFlux: a reference state needs its fluxes through the walls (reference_walls, "
+                            "WallFlux.reference) where the density has them (walls), and none elsewhere")
         moving = [None if e is None else e._impl for e in (carrier_flux, carrier)]
         if isinstance(alpha, Form):
             if walls is not None:
@@ -573,6 +592,10 @@ class LimitedFlux:
         inputs = [e for e in (alpha, low, high, step, carrier_flux, carrier, reference, reference_flux)
                   if e is not None]
         args = (alpha._impl, low._impl, high._impl, step._impl, *moving)
+        if reference_walls is not None:
+            node = getattr(self._impl, name + "_walls_reference")(*args, walls._impl, reference._impl, reference_flux._impl,
+                                                                  reference_walls._impl)
+            return _limited_fluxes(node, self.densities, self.fluxes, (self,) + reference_walls._refs, inputs, walls)
         if reference is not None:
             node = getattr(self._impl, name + "_reference")(*args, reference._impl, reference_flux._impl)
             return _node(node, self.fluxes, (self,), inputs)
@@ -581,7 +604,7 @@ class LimitedFlux:
         return _limited_fluxes(getattr(self._impl, name + "_walls")(*args, walls._impl), self.densities, self.fluxes, (self,), inputs, walls)
 
     def __call__(self, alpha, low, high, dt, carrier_flux=None, carrier=None, walls: WallFluxes | None = None,
-                 reference=None, reference_flux=None):
+                 reference=None, reference_flux=None, reference_walls: WallFluxes | None = None):
         r"""The limited flux; with ``walls`` a :class:`LimitedFluxes`.
 
         Parameters
@@ -601,16 +624,20 @@ class LimitedFlux:
             The fluxes through the walls of cut cells (:meth:`WallFlux.fluxes`), for expressions.
         reference, reference_flux : ~declib.composed.Expr, optional
             A reference state and the flux that moves it in the same step (:cpp:struct:`declib::FluxReference`), for
-            expressions: the bounds are those of the deviation from it. Not with ``walls``.
+            expressions: the bounds are those of the deviation from it.
+        reference_walls : WallFluxes, optional
+            With ``walls`` and a ``reference``, what the reference passes through them (:meth:`WallFlux.reference`).
         """
-        return self._call("node", alpha, low, high, dt, carrier_flux, carrier, walls, reference, reference_flux)
+        return self._call("node", alpha, low, high, dt, carrier_flux, carrier, walls, reference, reference_flux,
+                          reference_walls)
 
     def blend(self, alpha, low, high, dt, carrier_flux=None, carrier=None, walls: WallFluxes | None = None,
-              reference=None, reference_flux=None):
+              reference=None, reference_flux=None, reference_walls: WallFluxes | None = None):
         r"""The factors :math:`\theta`, one number per face, for the arguments of a call; with ``walls`` a
         :class:`LimitedFluxes` with one factor per cell for its walls too.
 
         A graph that needs the factors and the flux calls this once and takes
         ``low + valuewise.multiply(theta, high - low)``.
         """
-        return self._call("blend_node", alpha, low, high, dt, carrier_flux, carrier, walls, reference, reference_flux)
+        return self._call("blend_node", alpha, low, high, dt, carrier_flux, carrier, walls, reference, reference_flux,
+                          reference_walls)

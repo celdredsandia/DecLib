@@ -35,6 +35,62 @@ Progress (section D):
     keeps `-O3`.
   - Not vectorized: most loops beside interior boxes, whose wall classes are
     read from tables at every point.
+- Step 2, one function per formula
+  (`tools/studies/stencil-dsl/results-formulas.txt`):
+  - The formulas are found by merging neighboring values as long as the pair
+    repeats (byte-pair encoding on the graph of values), over all loops
+    of a source, in place of comparing statements as B.4 planned: that finds
+    parts that no statement names, and needs no wall classes in tables. A
+    formula is called next to walls only; the main loops stay inline.
+  - The WENO5-Z interior product with walls in 3D, its derivatives and
+    transposes: a third of the source, the largest one 3.3 in place of 14 MB, and
+    32 s in place of 82 s for everything the first time.
+  - The largest kernel of the test suite has 17 MB (derivatives with smooth
+    upwind switches in 3D). Long sources, and kernels, are cut into up to four
+    files compiled at the same time: 27 s for that one with `-O3`, 18 s for
+    the next, of 9 MB. The tests compile up to 20 MB now: all of them but a
+    second derivative of the Lie derivative with bounds over blocks in 3D,
+    on one of the wall layouts, whose graph then runs node by node.
+  - A kernel with a long loop is no longer compiled at `-O1` as a whole, only
+    that loop is. The transposed derivative with walls in 2D takes 7.8 in
+    place of 10.2 ms.
+  - Otherwise speed is unchanged on periodic grids and in 2D. In 3D with walls,
+    where most points of a small grid call the functions, the value, the
+    derivative in the velocity and its transpose are 6 to 18 % faster and
+    the derivative in the form 3 % slower; its transpose is about 10 %
+    slower, which step 3 rewrites.
+  - Finding the formulas and writing the source twice takes 0.1 to 1.8 s for
+    the sources above 1 MB, also when the kernel is in the cache.
+- Step 3, transposes at walls and partials kept between applications
+  (`tools/studies/stencil-dsl/results-wall-transposes.txt`), WENO5-Z in the
+  density:
+  - At a new state the transpose between walls takes 1.6 in place of 6.6 ms
+    in 2D and 8.8 in place of 223 ms in 3D (32^3). That is 1.2 times the
+    periodic time in 2D and 1.49 times on 64^3, within the 1.5 of
+    section D; on 32^3, where most faces are next to a wall, it is 1.9.
+  - Applied again at the same state it takes 0.21 ms in 2D and 2.1 ms in 3D
+    between walls, 0.12 and 0.57 ms on periodic grids: the partials stay in
+    storage, and only the gather runs.
+  - The reason for the cost was another than A.2 first said, so B.5 was built
+    differently (both corrected). No table of offsets was needed.
+  - Kept partials cost one more stored value per face, for the sums over the
+    grid; the storage of the others existed.
+  - The formulas by class are used where they are not longer in all, or
+    short. In second derivatives of limited reconstructions they would double
+    the largest kernel, to 2.2 million operations.
+  - Slower than the rest: with boundary data in 3D, 96 ms at a new state (241
+    before) and 44 applied again. Most of that gathers the exterior values.
+- Derivatives keep their partials too (after step 3;
+  `tools/studies/stencil-dsl/results-kept-derivatives.txt`), WENO5-Z in the density:
+  - Applied again at one state the derivative takes 0.16 in place of 1.5 ms
+    between walls in 2D, 1.1 in place of 8.3 ms in 3D (32^3), 0.13 in place of 1.0
+    and 0.86 in place of 3.1 ms on periodic grids. In the velocity it is 5 to 18
+    times faster, and its transpose 13 to 17.
+  - The first application at a state stores them (Chris, 2026-12-28), which costs
+    0.8 to 1.7 times one direct application (up to twice with boundary data in 3D). The
+    transpose in the velocity between walls in 3D is faster stored even once
+    (3.0 against 8.1 ms on 32^3). Where every state sees one application,
+    `-declib_keep_partials false` gives the direct kernels back.
 
 ## A. What was measured
 
@@ -85,8 +141,11 @@ WENO5-Z interior product of a density, 128 x 128, in ms:
   differ in the last digits.
 - The transposed derivative costs 3.4 times more between walls than on a
   periodic grid. Its first pass stores the partial derivatives of every
-  face, 26 of them at walls against 6 on a periodic grid, and it computes all
-  26 far from the walls too, where 20 are zero or repeat others.
+  face, 32 of them at walls against 6 on a periodic grid. (Corrected in step
+  3:) the 26 more are not partials of other wall classes but those in the
+  exterior values of the form, and copies of them. They are zero when
+  the form has none, and are computed on every face all the same. Next to
+  walls each face also computes the formulas of all wall classes.
 - Assembled matrices hardly gain: their time goes to the insertion.
 
 ## B. What to build
@@ -141,13 +200,25 @@ into several files, compiled at the same time.
 ### B.5 Transposes from the partials of each face
 
 The gather form of a transpose reads the stored partials of the faces
-around a point. A face has as many partials as its stencil has points.
-At walls the stencil differs by class, and today each class adds
-partials of its own at fixed offsets. Instead, the partials are stored by
-their position in the stencil of the face, and the gather reads through the
-class's table of offsets; far from walls both the storage and the arithmetic
-are those of a periodic grid. Second derivatives use the same pieces, or
-are assembled by coloring where they are wide.
+around a point. (Rewritten in step 3; the first version stored the partials by
+their position in the stencil, for a cause that turned out to be another,
+A.2.)
+
+- **Passes by purpose.** The partials that only exterior values or boundary
+  data need are stored by kernels of their own, which run only when the
+  covector keeps such values.
+- **A loop per wall class.** Along a wall the class of the faces is the same
+  for whole rows. The generator writes a loop for each class with
+  the formulas of that class only.
+- **Partials without the covector.** The stored partial is that of the
+  formula alone, and the gather multiplies by the covector. The partials
+  then depend on the state only, and stay in storage until the state changes
+  (asked by Chris, 2026-12-28). Every vector carries a counter of its
+  changes, which tells. Sums over the grid that the partials need
+  are kept too, and those that depend on the covector read stored partials.
+- **The derivative as well** (Chris, 2026-12-28). The derivative of a formula
+  is the sum of the same partials times the direction. The
+  first application at a state stores them, and the next ones multiply.
 
 ### B.6 Divisions
 
@@ -188,3 +259,9 @@ and its documentation (`docs/developer/stencil-representation.rst`).
    formulas, then the transposes (Chris, 2026-12-26).
 2. Kernels are compiled for the host's instruction set by default (Chris,
    2026-12-26, as part of the first step).
+3. Step 3 keeps the partials between applications at one state (Chris,
+   2026-12-28).
+4. The derivatives keep their partials as the transposes do, from the first
+   application at a state on (Chris, 2026-12-28). Rejected: a direct kernel for
+   the first applications and a storing one once a state repeats, which
+   compiles two kernels.

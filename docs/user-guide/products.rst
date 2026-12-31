@@ -3250,11 +3250,10 @@ offset and ratio references of face order 2, 4 and 6. Use ``face_order``
 balance and the motion matters.
 
 Face bounds and ratio bounds with a reference are described under
-`Limiters with a reference`_ below. Not implemented yet: the Lie derivative with a
-reference on forms with cut cells or with the adjoint fiber term, and limiters with a reference on
-forms other than :math:`n`-forms or on forms with cut cells (all
-throw ``TypeError``). The reference is held by reference, without natural
-boundary data.
+`Limiters with a reference`_ below. Not implemented yet (``TypeError``): the Lie derivative with a
+reference and the adjoint fiber term, and limiters with a reference on
+forms other than :math:`n`-forms. The
+reference is held by reference, without natural boundary data.
 
 Measured on shallow water in the velocity form
 (:math:`h_t = -d\, i_{\star u} h`, :math:`u_t = -d(g(\star h + b) + K)`,
@@ -3434,8 +3433,8 @@ The limiters of the extrusion blend a face value toward a low-order one,
 the upwind cell's value, which is not an equilibrium face value on a
 varying reference: an active limiter would undo the balance. With a
 reference they bound the face value of the total and blend toward a
-balanced low-order value (:math:`n`-forms on pencil and block stencils, without
-cut cells):
+balanced low-order value (:math:`n`-forms on pencil and block stencils; in cells cut by
+walls as :ref:`described there <references-in-cut-cells>`):
 
 - ``FaceBound::Positive`` with an offset reference. The low-order value is
   the upwind deviation carried to the face,
@@ -5038,6 +5037,29 @@ the loop that reads it (buffered), without a form of its own or a second
 kernel. The values inside a Lie derivative composite and the TRiSK PV
 flux's edge values are buffered or inlined the same way.
 
+The transpose of a derivative with a wide stencil (WENO, limited
+reconstructions) first stores the partial derivatives of every face, then sums
+them against the covector. The stored partials do not depend on the covector and
+are kept until the state changes, so further applications at one state, as in a
+Krylov solve or an adjoint sweep, run the sums alone: 0.2 in place of 1.6 ms for
+WENO5-Z between walls on :math:`128^2` cells. What counts as a change is the
+state counter that PETSc keeps for each vector. Code that writes into the
+memory of a vector through a pointer it kept has to raise it
+(``PetscObjectStateIncrease``). ``explain()`` lists what is stored and whether it
+is kept.
+
+The derivative itself, and the transposes that could do without, store their
+partials at the first application at a state in the same way. A Krylov solve at one
+state then takes 0.16 in place of 1.5 ms for each further application of the
+derivative in the density of WENO5-Z between walls on :math:`128^2` cells, and
+1.1 in place of 8.3 ms on :math:`32^3`. The first application costs about what
+one without stored partials does between walls, up to 1.7 times as much on
+periodic grids, and up to twice as much with boundary data. The stored partials
+take the memory of a form per point of the stencil (6 values per face for
+WENO5). Where each state sees one application, as in a tangent-linear run
+along a trajectory, the PETSc option ``-declib_keep_partials false`` is faster:
+these derivatives then store nothing. Derivatives of a few operations never do.
+
 ``ComposedOptions::schedule`` (Python: ``schedule=``) overrides the cost
 model for chosen nodes with :cpp:enumerator:`declib::Schedule::Inline`,
 :cpp:enumerator:`declib::Schedule::Materialize` or
@@ -5079,10 +5101,9 @@ that runs, and machines that differ keep kernels of their own in a shared
 cache; ``DECLIB_KERNEL_FLAGS`` replaces the flags. If a kernel cannot be compiled or loaded, every rank falls back to
 node-by-node evaluation and prints why once. It does the same for kernels
 whose source is longer than ``-declib_kernels_max_source <bytes>`` (default:
-100 MB; 0: no limit). The second derivatives of limited reconstructions in 3D
-have up to 60 MB, which take minutes to compile and pay off only after many
-evaluations or on large grids; those of the bounds over blocks have hundreds
-of megabytes and are not compiled.
+100 MB; 0: no limit). The derivatives of limited reconstructions in 3D have the
+longest sources, up to 17 MB. Such a source is compiled in parts at the same
+time, in about half a minute on four cores.
 
 Compiling takes seconds the first time a graph runs on a machine: 0.9 to
 5 s for the graphs of ``benchmarks/derivative_benchmark -part startup``
@@ -5952,9 +5973,69 @@ walls enter its bounds, but they are no part of its result, so :math:`d` of it c
 derivative, or ``RatioLimitedFlux`` with ``WallFlux``, for a step with open walls. The vector field has to be a flux here,
 and ``frozen_extrusion()``, ``fix_left()`` and the smooth switch of ``held_jacobian_left()`` throw ``TypeError``.
 
-*Limits.* There is no mixing ratio, flux limiter or face bound with a reference state in these cells. ``WallFlux`` needs a
+.. _references-in-cut-cells:
+
+*Reference states.* A Lie derivative takes a reference state (`Reference states`_) on cut cells as elsewhere,
+for forms of every degree: at :math:`\tilde\alpha = \tilde\alpha_{\mathrm{ref}}` it is the centered transport
+of the reference, through open walls too. Give the reference exterior values where the form has them. For
+densities the limits go with it:
+
+- finite bounds of a ratio reference, ``MixingRatio::lower`` or ``upper``, clip the ratio of the whole flux to that of the
+  carrier into the interval of the ratios. ``FaceBound::Positive`` then bounds the face values of the carrier: where it reduces
+  one, the deviation is blended toward its upwind value by the same factor, as on whole cells;
+- ``FaceBound::Positive`` keeps the flux between zero and :math:`\kappa` times the density that leaves, whatever the
+  reference is: a step that takes at most :math:`1 / \kappa` of a cell, through its walls included, leaves no negative density;
+- ``LieOptions::flux_limiter`` keeps the *deviation* in its range. The reference passes the walls with its own fluxes,
+  :math:`\bar W_b`, and the low-order flux through a wall is :math:`\bar W_b` plus the upwind flux of the deviation there. What
+  bounds a cell that inflow enters is the difference of the exterior values. The reference state itself moves as without the limiter,
+  to the last digit.
+
+Supplied face values (``ReferenceFace::Supplied``) go with all of these. They are numbers on the faces inside the domain: a
+wall that cuts cells has no face of its own, so what the reference sends out there is extrapolated from the fluxes inside, and
+what enters is its exterior value. At the reference state every face passes its value times the volume that crosses it, or times
+the flux of the carrier:
+
+.. code-block:: cpp
+
+   ExtrusionOptions o;                       // WENO, and a carrier that stays positive
+   o.bound = FaceBound::Positive;
+   LieOptions options;
+   options.reference = ReferenceState{&S_ref, ReferenceFace::Supplied, &h_ref, &secant};
+   options.mixing_ratio = MixingRatio{&h, 0.0};
+   const auto L = LieDerivative::create(X, V, ExtrusionScheme::create(o), options);
+
+.. code-block:: python
+
+   L = dl.LieDerivative(X, V, scheme, carrier=h, lower=0.0, reference=S_ref, reference_carrier=h_ref,
+                        reference_face_values=secant)
+
+In a graph ``WallFlux::reference()`` gives :math:`\bar W_b`, through the walls that are open to the density:
+
+.. code-block:: cpp
+
+   const auto walls = WallFlux::create(V);
+   const Expr r = Expr::parameter(ref, "ref"), balanced = (*centered)(X, r);
+   const Expr F = (*with_reference)(X, a);                        // InteriorProduct::create(W, V, weno, ReferenceState{&ref})
+   const WallFluxes w = walls->fluxes(X, a, F);
+   const FluxReference reference = walls->reference(X, a, {r, balanced}, w);
+   const LimitedFluxes f = (*limited)(a, low, F, dt, {X, {}}, w, reference);
+
+.. code-block:: python
+
+   walls = dl.WallFlux(V)
+   w = walls.fluxes(X, a, F)
+   f = limited(a, low, F, dt, carrier_flux=X, walls=w, reference=r, reference_flux=balanced,
+               reference_walls=walls.reference(X, a, r, balanced, w))
+
+All of them are stencil statements with the derivatives of the active branch in the density and its exterior values, and in
+such a graph in the velocity, the reference and the time step. On layouts with irregular cells next to the walls the extrusion
+interpolates the velocity between the faces, and the step that keeps a density nonnegative is that of the interpolated velocity.
+Where walls meet on those layouts the limited closure takes the velocity of the cut faces themselves, so there it differs
+from the closure without a limiter.
+
+*Limits.* ``MixingRatio::volume()`` with a reference throws ``TypeError``, as elsewhere. ``WallFlux`` needs a
 stencil width of 3, and three cells along each bounded axis; ``FaceBound::Monotone`` on a density with a carrier
-is ``Positive`` here. Tests: ``WallFlux.*``, ``RatioLimitedFlux.*``, ``CutCellBounds.*``.
+is ``Positive`` here. Tests: ``WallFlux.*``, ``RatioLimitedFlux.*``, ``CutCellBounds.*``, ``CutCellReferences.*``.
 
 .. _choosing-a-limiter:
 

@@ -499,32 +499,37 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                         }
                     }
         };
-        // The reductions, before the statements.
-        for (const auto& r : s.reductions) {
-            Scalar acc = r.op == Reduce::Max   ? -std::numeric_limits<Scalar>::infinity()
-                         : r.op == Reduce::Min ? std::numeric_limits<Scalar>::infinity()
-                                               : Scalar(0);
-            if (r.op == Reduce::Component) {
-                const PetscScalar* a = nullptr;
-                Vec l = form[static_cast<std::size_t>(r.field)]->local_vec();
-                DECLIB_PETSC(VecGetArrayRead(l, &a));
-                acc = a[r.index];
-                DECLIB_PETSC(VecRestoreArrayRead(l, &a));
+        // The reductions, before the statements (and those that read stored temporaries after these).
+        const auto reduce = [&](std::size_t from, std::size_t to) {
+            for (std::size_t ri = from; ri < to; ++ri) {
+                const Reduction& r = s.reductions[ri];
+                Scalar acc = r.op == Reduce::Max   ? -std::numeric_limits<Scalar>::infinity()
+                             : r.op == Reduce::Min ? std::numeric_limits<Scalar>::infinity()
+                                                   : Scalar(0);
+                if (r.op == Reduce::Component) {
+                    const PetscScalar* a = nullptr;
+                    Vec l = form[static_cast<std::size_t>(r.field)]->local_vec();
+                    DECLIB_PETSC(VecGetArrayRead(l, &a));
+                    acc = a[r.index];
+                    DECLIB_PETSC(VecRestoreArrayRead(l, &a));
+                    scalars[static_cast<std::size_t>(r.scalar)] = acc;
+                    continue;
+                }
+                for (std::size_t q = 0; q < r.terms.size(); ++q) {
+                    const Statement& t = r.terms[q];
+                    const stag::detail::Box box =
+                        stag::detail::owned_cells(fields[static_cast<std::size_t>(t.field)].dm, t.stratum);
+                    compute({{term_value(s, r, q), box, [&](int, int, int, Scalar v) {
+                                  acc = r.op == Reduce::Sum ? acc + v : r.op == Reduce::Max ? std::max(acc, v) : std::min(acc, v);
+                              }}});
+                }
+                MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(out.dm));
+                MPI_Op op = r.op == Reduce::Sum ? MPI_SUM : r.op == Reduce::Max ? MPI_MAX : MPI_MIN;
+                MPI_Allreduce(MPI_IN_PLACE, &acc, 1, MPIU_SCALAR, op, comm);
                 scalars[static_cast<std::size_t>(r.scalar)] = acc;
-                continue;
             }
-            for (const auto& t : r.terms) {
-                const stag::detail::Box box =
-                    stag::detail::owned_cells(fields[static_cast<std::size_t>(t.field)].dm, t.stratum);
-                compute({{t.value, box, [&](int, int, int, Scalar v) {
-                              acc = r.op == Reduce::Sum ? acc + v : r.op == Reduce::Max ? std::max(acc, v) : std::min(acc, v);
-                          }}});
-            }
-            MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(out.dm));
-            MPI_Op op = r.op == Reduce::Sum ? MPI_SUM : r.op == Reduce::Max ? MPI_MAX : MPI_MIN;
-            MPI_Allreduce(MPI_IN_PLACE, &acc, 1, MPIU_SCALAR, op, comm);
-            scalars[static_cast<std::size_t>(r.scalar)] = acc;
-        }
+        };
+        reduce(0, reductions_first(s));
         // Stored temporaries (Step::stored): computed at their owned points
         // first, their ghost layers exchanged, and read by the statements'
         // values in terms of them.
@@ -533,7 +538,7 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
             for (const auto& pass : p.passes_of(static_cast<int>(first))) {
                 std::map<int, std::pair<Vec, PetscScalar*>> local; // of the fields of the pass
                 std::vector<Item> items;
-                for (const auto& t : pass) {
+                for (const auto& t : pass.statements) {
                     DM tdm = fields[static_cast<std::size_t>(t.field)].dm;
                     auto& [tl, ta] = local[t.field];
                     if (!tl) {
@@ -559,6 +564,7 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                     readers[static_cast<std::size_t>(f)].open(tdm, stored[f]->local_vec(), dim);
                 }
             }
+        reduce(reductions_first(s), s.reductions.size());
         std::vector<Item> items;
         for (std::size_t sk = 0; sk < s.statements.size(); ++sk) {
             const Statement& st = s.statements[sk];
@@ -635,11 +641,9 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
         }
         DECLIB_PETSC(VecRestoreArray(ye, &yea));
         if (out.written_exterior) {
-            bool keep = out.exterior_always;
-            for (int f : out.exterior_triggers) keep = keep || form[static_cast<std::size_t>(f)]->has_exterior_values();
             bool fold = false;
             for (const auto& st : s.statements) fold = fold || st.region.kind == Region::Kind::ExteriorBoundary;
-            if (keep) {
+            if (keeps_exterior(out, [&](int f) { return form[static_cast<std::size_t>(f)]; })) {
                 DECLIB_PETSC(VecCopy(ye, y.exterior_vec_mut()));
                 // Exterior values at the boundary in gather form over the owned points: the copies summed.
                 if (fold) stag::detail::fold_exterior(out.dm, y.exterior_vec_mut());
@@ -703,6 +707,14 @@ bool keeps_data_part(const Field& out, const std::function<const Form*(int)>& fo
         keep = keep || (x && x->has_boundary_values());
     }
     return keep;
+}
+
+bool keeps_exterior(const Field& out, const std::function<const Form*(int)>& form_of)
+{
+    return out.exterior_always || std::any_of(out.exterior_triggers.begin(), out.exterior_triggers.end(), [&](int f) {
+               const Form* x = form_of(f);
+               return x && x->has_exterior_values();
+           });
 }
 
 void finish_data_part(const Field& out, Form& y, const std::function<const Form*(int)>& form_of)

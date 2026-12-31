@@ -748,6 +748,15 @@ bool chain_pays(const FormSpace& V)
     return dim < 3 || !walls;
 }
 
+// Whether p has no kernel for a derivative that stores its partials, whose direct form may have one.
+bool refuses_stored(const ir::CompiledProgram& p)
+{
+    const auto& steps = p.program.steps();
+    for (std::size_t s = 0; s < steps.size(); ++s)
+        if (steps[s].stored && (p.too_long || !p.lowered[s])) return true;
+    return false;
+}
+
 // Evaluation::Compiled: lowers the graph and builds its kernels, once.
 // Collective on the communicator of the output space.
 void ensure_compiled(const Impl& g)
@@ -758,13 +767,19 @@ void ensure_compiled(const Impl& g)
     if (!self) return;
     DM dm = g.nodes[static_cast<std::size_t>(g.out)]->space->dm();
     const MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(dm));
-    ir::Program prog = ir::lower(*self, false);
-    for (const auto& [node, sc] : g.schedule)
-        prog.set_schedule(node, sc == Schedule::Inline        ? ir::Schedule::Inline
-                                : sc == Schedule::Materialize ? ir::Schedule::Materialize
-                                : sc == Schedule::Buffer      ? ir::Schedule::Buffer
-                                                              : ir::Schedule::Auto);
-    g.compiled = ir::compile(std::move(prog), comm);
+    const auto kernels = [&](bool keep_partials) {
+        ir::Program prog = ir::lower(*self, false, keep_partials);
+        for (const auto& [node, sc] : g.schedule)
+            prog.set_schedule(node, sc == Schedule::Inline        ? ir::Schedule::Inline
+                                    : sc == Schedule::Materialize ? ir::Schedule::Materialize
+                                    : sc == Schedule::Buffer      ? ir::Schedule::Buffer
+                                                                  : ir::Schedule::Auto);
+        return ir::compile(std::move(prog), comm);
+    };
+    // The derivatives store their partials, for the next application at the same state.
+    const bool keep = ir::keeps_partials();
+    g.compiled = kernels(keep);
+    if (keep && refuses_stored(*g.compiled)) g.compiled = kernels(false);
     g.compiled->tile = g.row_tile;
     if (g.compiled->origin == ir::Origin::Fallback && g.compiled->kernel.size() > 0 &&
         g.compiled->message != "no step has a kernel")
@@ -2541,16 +2556,25 @@ std::string ComposedOperator::explain() const
             for (int s : G.steps) o << " " << c.program.steps()[static_cast<std::size_t>(s)].node;
             o << "\n    writes" << names(G.writes) << "\n    inlines" << names(G.inlined);
             if (!G.buffered.empty()) o << "\n    buffers" << names(G.buffered);
-            // Temporaries computed into storage by a kernel of their own first (ir::Step::stored).
-            std::vector<int> stored;
+            // Temporaries computed into storage by kernels of their own first (ir::Step::stored).
             for (int s : G.steps) {
-                const auto& st = c.program.steps()[static_cast<std::size_t>(s)];
-                if (!st.stored) continue;
-                for (const auto& t : st.locals)
-                    if (std::find(stored.begin(), stored.end(), t.field) == stored.end()) stored.push_back(t.field);
+                if (!c.program.steps()[static_cast<std::size_t>(s)].stored) continue;
+                const auto& passes = c.program.passes_of(s);
+                for (std::size_t q = 0; q < passes.size(); ++q) {
+                    std::vector<int> stored;
+                    for (const auto& t : passes[q].statements)
+                        if (std::find(stored.begin(), stored.end(), t.field) == stored.end()) stored.push_back(t.field);
+                    const unsigned serves = passes[q].serves;
+                    o << "\n    stores" << names(stored) << " first (kernel declib_partials_" << s;
+                    if (q > 0) o << "_" << q;
+                    o << (passes[q].varies ? "" : ", kept while the state stays the same");
+                    if (serves != ir::StoredPass::Owned)
+                        o << (serves == ir::StoredPass::Exterior  ? ", only for exterior values"
+                              : serves == ir::StoredPass::Outside ? ", only for boundary data"
+                                                                  : ", only for boundary data and exterior values");
+                    o << ")";
+                }
             }
-            if (!stored.empty())
-                o << "\n    stores" << names(stored) << " first (kernel declib_partials_" << G.steps.front() << ")";
             o << "\n    reads";
             for (const auto& [f, r] : G.reads) {
                 o << " " << fields[static_cast<std::size_t>(f)].name;
@@ -3416,6 +3440,26 @@ public:
     // stand-in renamed back.
     bool lower(ir::NodeBuilder& b) const override
     {
+        if (!b.keeps_partials() || varies_with_a_direction()) return lower_as(b, false);
+        std::vector<int> inputs;
+        for (int r = 0; r < b.inputs(); ++r) inputs.push_back(b.input(r));
+        ir::NodeBuilder storing(b.program(), inputs, b.output());
+        if (!lower_as(storing, true)) return lower_as(b, false);
+        b.take(storing);
+        return true;
+    }
+
+private:
+    // Whether the partials depend on the direction of a first derivative, which seldom stays from one application to
+    // the next: those of D n(x)[v] in x. (Those of D n(x)^T w stay in the products of a Hessian at one state.)
+    bool varies_with_a_direction() const
+    {
+        const auto* first = dynamic_cast<const LocalDerivative*>(node_->nary.get());
+        return first && !first->transpose_ && s_ < first->k_;
+    }
+    // lower(), or with keep_partials with the partials stored where that makes a second application at a state faster.
+    bool lower_as(ir::NodeBuilder& b, bool keep_partials) const
+    {
         if (rule_ == Linearization::Approximate || b.inputs() != k_ + 1) return false;
         // With data, the derivative carries those of the direction (or the covector).
         const bool data = node_reads_data(*node_, s_) || node_writes_data(*node_);
@@ -3424,10 +3468,9 @@ public:
         if (node_->kind == NodeKind::Nary && !node_->nary->lowers_derivative(s_)) return false;
         if (transpose_ && node_->kind == NodeKind::Nary && !node_->nary->lowers_adjoint(s_)) return false;
         if (transpose_ && node_->kind == NodeKind::Bilinear && !node_->bilinear->lowers_adjoint(s_)) return false;
-        const bool must_store = transpose_ && ((node_->kind == NodeKind::Bilinear &&
-                                                node_->bilinear->stores_adjoint_partials(s_)) ||
-                                               (node_->kind == NodeKind::Nary &&
-                                                node_->nary->stores_adjoint_partials(s_)));
+        bool must_store =
+            transpose_ && ((node_->kind == NodeKind::Bilinear && node_->bilinear->stores_adjoint_partials(s_)) ||
+                           (node_->kind == NodeKind::Nary && node_->nary->stores_adjoint_partials(s_)));
         const int field_s = b.input(s_), v = b.input(k_);
         ir::Program& p = b.program();
         bool shared = false;
@@ -3487,6 +3530,7 @@ public:
         for (const auto& r : red) {
             ir::Reduction fr = r;
             fr.terms = fix_all(fr.terms);
+            fr.stored_terms.clear(); // of the temporaries that the node stores itself, which this one does not have
             if (shared && fr.field == xs) fr.field = field_s;
             b.reduce(std::move(fr));
         }
@@ -3509,6 +3553,7 @@ public:
         std::function<std::size_t(const std::vector<ir::Statement>&)> expanded_size;
         constexpr std::size_t too_large = ir::max_expanded_nodes;
         bool written_out = true; // the statements' values in terms of the inputs are in st
+        std::optional<ir::StoredTangent> from_partials; // a tangent whose partials are stored
         bool in_passes = false; // stored partials read the node's temporaries, which are stored before them
         // The reads beyond the ghost layers at walls that a select never picks, where the node's lowering has such.
         std::map<unsigned, ir::RefMemo> clamped;
@@ -3664,6 +3709,7 @@ public:
                     Part q;
                     q.folded = fold;
                     q.locals.max_expanded = too_large;
+                    q.locals.at_point = keep_partials;
                     if (k == 0)
                         q.statements = ir::adjoint_statements(p, values, xs, v, b.output(), data, &q.locals, &q.folded);
                     else
@@ -3782,7 +3828,9 @@ public:
         };
         if (transpose_) {
             if (!chained()) {
-                gl = ir::GatherLocals{.max_expanded = too_large};
+                gl = {};
+                gl.max_expanded = too_large;
+                gl.at_point = keep_partials;
                 in_passes = false;
                 bool folded = false;
                 st = ir::adjoint_statements(p, fb.statements(), xs, v, b.output(),
@@ -3892,6 +3940,11 @@ public:
                 dr[r.scalar] = d;
             }
             st = ir::tangent_statements(p, fb.statements(), b.output(), dot, scalar_dot);
+            if (keep_partials) {
+                std::vector<int> active;
+                for (const auto& [q, d] : dr) active.push_back(q);
+                from_partials = ir::stored_tangent(p, fb.statements(), st, xs, v, node_->space, active, scalar_dot);
+            }
             // A lowering with temporaries (Step::locals): their tangents as temporaries too, computed once per
             // point of the temporary, and the statements' tangents in terms of both (forward mode through the
             // temporaries, where the expanded statements recompute them at every read).
@@ -3993,6 +4046,14 @@ public:
                     b.set_data_write(std::move(w));
                 }
             }
+            if (from_partials && from_partials->values.size() == st.size()) {
+                gl = {};
+                gl.fields = std::move(from_partials->fields);
+                gl.locals = std::move(from_partials->locals);
+                gl.values = std::move(from_partials->values);
+            } else {
+                from_partials.reset();
+            }
         }
         if (shared) {
             st = fix_all(std::move(st));
@@ -4006,6 +4067,24 @@ public:
         std::string why;
         for (const auto& r : b.reductions())
             if (!ir::reads_fit(p, r.terms, why)) return b.refuse(name() + ": " + why);
+        if (from_partials) {
+            std::vector<ir::Statement> gathered = st;
+            for (std::size_t k = 0; k < st.size(); ++k)
+                if (gl.values[k] >= 0) gathered[k].value = gl.values[k];
+            if (ir::reads_fit(p, st, why) && ir::reads_fit(p, gl.locals, why) && ir::reads_fit(p, gathered, why) &&
+                ir::size(p, gl.locals) + ir::size(p, gathered) <= ir::max_stored_nodes) {
+                b.set_stored(true);
+                b.set_direction(v);
+                for (const auto& t : gl.locals) b.define_local(t);
+                for (std::size_t k = 0; k < st.size(); ++k) {
+                    if (gl.values[k] >= 0) b.add(st[k], gl.values[k]);
+                    else b.add(st[k]);
+                }
+                return true;
+            }
+        }
+        if (keep_partials && !transpose_) return false;
+        must_store = must_store || (keep_partials && written_out && ir::worth_storing(p, st));
         bool stored = false;
         const bool reach = written_out && ir::reads_fit(p, st, why);
         if (!written_out) why = "more than " + std::to_string(too_large) + " operations";
@@ -4014,7 +4093,11 @@ public:
                                              [&](int f) { return forward_fields.count(f) > 0; });
         // Without partials to store, one large kernel.
         const bool fits = reach && nodes <= (no_partials ? ir::max_stored_nodes : ir::max_derivative_nodes);
-        if (!fits || (must_store && !gl.fields.empty())) {
+        std::vector<ir::Statement> beyond; // the data part, where it could gather from stored partials
+        for (std::size_t k = 0; transpose_ && k < st.size() && k < gl.stored_values.size(); ++k)
+            if (st[k].region.kind == ir::Region::Kind::Outside && gl.stored_values[k] >= 0) beyond.push_back(st[k]);
+        const bool heavy_outside = !gl.fields.empty() && !beyond.empty() && ir::size(p, beyond) > ir::max_outside_nodes;
+        if (!fits || heavy_outside || (must_store && !gl.fields.empty())) {
             // A gather-form adjoint reads further than the node, and
             // recomputes the node's expression at every point that reads a
             // value: its partials computed into storage first, their ghost
@@ -4086,7 +4169,18 @@ public:
             for (std::size_t k = 0; k < st.size(); ++k)
                 if (k < gl.values.size() && gl.values[k] >= 0) gathered[k].value = gl.values[k];
             if (!gl.fields.empty()) {
-                ir::relay_wide_reads(p, gl.fields, gl.locals, gathered);
+                if (transpose_) {
+                    ir::take_out_cotangent(p, v, gl.locals, gathered);
+                    std::vector<int> more;
+                    for (std::size_t k = 0; k < b.reductions().size(); ++k)
+                        for (std::size_t t = 0; t < b.reductions()[k].terms.size(); ++t)
+                            if (const ir::Ref r = ir::store_reduced_term(p, v, b.reductions()[k].terms[t], more,
+                                                                         gl.fields, gl.locals);
+                                r >= 0)
+                                b.store_term(k, t, r);
+                }
+                ir::relay_wide_reads(p, v, gl.fields, gl.locals, gathered);
+                b.set_direction(v);
                 for (std::size_t k = 0; k < st.size(); ++k)
                     if (k < gl.values.size() && gl.values[k] >= 0) gl.values[k] = gathered[k].value;
             }
@@ -4113,7 +4207,6 @@ public:
         return true;
     }
 
-private:
     const OpPtr& local(const std::vector<const Form*>& x) const
     {
         const std::vector<const Form*> xs(x.begin(), x.begin() + k_);
