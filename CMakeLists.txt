@@ -22,6 +22,12 @@ if(NOT DECLIB_TEST_KERNELS MATCHES "^(pernode|compiled)$")
   message(FATAL_ERROR "DECLIB_TEST_KERNELS must be pernode or compiled, not '${DECLIB_TEST_KERNELS}'")
 endif()
 
+set(DECLIB_TEST_SWEEP "full" CACHE STRING
+    "How much of the contract sweeps the C++ tests run: full (every combination), reduced (every 7th) or a whole number m (every m-th); CI's pushes to pull requests run reduced")
+if(NOT DECLIB_TEST_SWEEP MATCHES "^(full|reduced|[1-9][0-9]*)$")
+  message(FATAL_ERROR "DECLIB_TEST_SWEEP must be full, reduced or a whole number, not '${DECLIB_TEST_SWEEP}'")
+endif()
+
 set(DECLIB_TEST_KERNEL_OPTIMIZATION "-O0" CACHE STRING
     "Optimization of the kernels the tests compile at run time, in place of the library's -O3 (which compiles up to ten times longer)")
 

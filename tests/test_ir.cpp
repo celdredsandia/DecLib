@@ -2543,10 +2543,7 @@ TEST(IR, ReferencesAndCarriersAtWallsMatchTheNodeByNodeEvaluation)
             };
             std::vector<Case> cases;
             auto add = [&](const std::string& name, auto&& make) {
-                try {
-                    cases.push_back({name, make()});
-                } catch (const Error&) { // not on this grid (a mixing ratio with a reference state on cut cells)
-                }
+                cases.push_back({name, make()});
             };
             for (const auto& mc : mixing_extrusions()) {
                 if (n == 2 && mc.name != "weno5 positive relaxed u4" && mc.name != "mc positive kappa local u4") continue;
@@ -2588,12 +2585,17 @@ TEST(IR, ReferencesAndCarriersAtWallsMatchTheNodeByNodeEvaluation)
                 // In 2D a mixing ratio on cells that walls cut (fluxes, bounds and clip) reads up to eight cells away
                 // as one step, and is a graph of its own where the ghost layers do not reach: its steps, which
                 // with_carrier() gives, are statements.
-                const bool steps = n == 2 && c.I->mixing_ratio().carrier && V->cells().complex == Complex::Dual;
+                // So are the limits with a reference state, whose steps the graph of a Lie derivative has
+                // (tests/test_cut_cell_references.cpp).
+                const bool cut = n == 2 && V->cells().complex == Complex::Dual;
+                const bool referenced = c.I->reference().form != nullptr;
+                const bool steps = cut && c.I->mixing_ratio().carrier && !referenced;
+                const bool own_graph = cut && referenced && c.name.ends_with(" bounded");
                 const auto S = steps ? ComposedOperator::create({c.I->with_carrier(x, y, Expr::parameter(rho, "rho"))},
                                                                 {x, y}, "steps at walls")
                                      : nullptr;
                 auto check = [&](const std::vector<const Form*>& in, const std::string& data) {
-                    expect_equivalent(G, in, steps ? -1 : 0, grid_name + ", " + c.name + data);
+                    expect_equivalent(G, in, steps || own_graph ? -1 : 0, grid_name + ", " + c.name + data);
                     if (!steps) return;
                     expect_equivalent(S, in, 0, grid_name + ", " + c.name + ", steps" + data);
                     Form one_step = G->range()->zeros(), many = G->range()->zeros();
