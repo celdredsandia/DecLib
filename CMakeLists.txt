@@ -34,6 +34,10 @@ set(DECLIB_TEST_KERNEL_OPTIMIZATION "-O0" CACHE STRING
 set(DECLIB_TEST_KERNEL_SOURCE "20000000" CACHE STRING
     "Longest kernel source, in bytes, that the tests compile (0: any); the host evaluator runs the statements of longer ones")
 
+set(DECLIB_TEST_KERNEL_INDEX on CACHE STRING
+    "The index of the kernel cache in the tests (-declib_kernels_index): on, off, or verify, which checks every entry it uses")
+set_property(CACHE DECLIB_TEST_KERNEL_INDEX PROPERTY STRINGS on off verify)
+
 if(DECLIB_BUILD_LIBRARY)
   set(CMAKE_CXX_STANDARD 20)
   set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -158,6 +162,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/ir/evaluate.cpp
     src/ir/host_calls.cpp
     src/ir/emit.cpp
+    src/ir/fingerprint.cpp
     src/ir/formulas.cpp
     src/ir/known.cpp
     src/ir/group.cpp
@@ -281,6 +286,20 @@ if(DECLIB_BUILD_LIBRARY)
 #define DECLIB_KERNEL_AVAILABLE ${_declib_kernel_available}
 ")
   target_include_directories(declib PRIVATE ${PROJECT_BINARY_DIR}/generated)
+  # The files that decide what the kernels of a program look like, by which the
+  # kernel cache knows whether its index still holds (src/ir/fingerprint.hpp).
+  file(GLOB _declib_emitter CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/ir/*.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ir/*.hpp)
+  list(APPEND _declib_emitter ${CMAKE_CURRENT_SOURCE_DIR}/include/declib/operators/pointwise.hpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/stag/layout.cpp)
+  string(REPLACE ";" "|" _declib_emitter_files "${_declib_emitter}")
+  set(_declib_digest ${PROJECT_BINARY_DIR}/generated/ir/emitter_digest.hpp)
+  add_custom_command(OUTPUT ${_declib_digest}
+    COMMAND ${CMAKE_COMMAND} "-DFILES=${_declib_emitter_files}" -DOUTPUT=${_declib_digest}
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/emitter_digest.cmake
+    DEPENDS ${_declib_emitter} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/emitter_digest.cmake
+    VERBATIM)
+  target_sources(declib PRIVATE ${_declib_digest})
   if(DECLIB_HAVE_HDF5)
     target_compile_definitions(declib PRIVATE DECLIB_HAVE_HDF5=1)
     target_link_libraries(declib PRIVATE ${DECLIB_HDF5_LIBRARY})

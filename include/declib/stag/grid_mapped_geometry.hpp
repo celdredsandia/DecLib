@@ -134,6 +134,10 @@ public:
      * are sixth-order differences of \f$\Phi\f$ along the reference axes,
      * from the seven points \f$\hat x + m h_b e_b\f$ (centred, shifted
      * inside at non-periodic boundaries; reference spacing \f$h_b\f$).
+     * Next to a boundary, where the one-sided differences of a mesh with
+     * irregular vertices can turn \f$\det J\f$ over, points at which
+     * \f$\det J\f$ is not within a factor of two of that of the adjacent
+     * edges take five, three or two points along the axis instead.
      * @param xi Reference coordinates, \f$n\f$ per point.
      * @param J  Row-major \f$n \times n\f$ matrices, one per point.
      */
