@@ -433,8 +433,7 @@ struct LieOptions {
      *        reference, which needs mixing_ratio (twisted scalar \f$n\f$-forms):
      *        \f$L_X \alpha = d(\sigma_{\mathrm{ref},f}\, i_X \rho + i_X w)\f$.
      *        ReferenceFace::Supplied on \f$n\f$-forms only. Not with
-     *        LieFiber::Adjoint, a mixing ratio without a ratio reference, or
-     *        forms with cut cells (not implemented yet).
+     *        LieFiber::Adjoint or a mixing ratio without a ratio reference.
      */
     ReferenceState reference;
     /**
@@ -597,7 +596,9 @@ struct LieOptions {
  * and with supplied faces the reference's part uses ReferenceState::face_values. \f$d\alpha_{\mathrm{ref}}\f$ is recomputed by apply()
  * and the Jacobian methods when the reference changes. jacobian() is the
  * derivative at the deviation for differentiable schemes (exact), else the
- * linear part with the weights frozen at the deviation.
+ * linear part with the weights frozen at the deviation. In cells cut by walls the closure adds what the reference
+ * sends through them: exterior values of \f$\alpha_{\mathrm{ref}}\f$ belong to those of \f$\alpha\f$, and
+ * \f$d\alpha_{\mathrm{ref}}\f$ follows the velocity too, whose outflow walls carry its traces.
  *
  * **Bounds inside a time step.** With LieOptions::flux_limiter the flux of the scheme is limited so that an
  * Euler step \f$\alpha - \Delta t\, L_X \alpha\f$ of the size LieOptions::time_step, and every SSP Runge-Kutta
@@ -614,6 +615,10 @@ struct LieOptions {
  * exterior values beside a wall that lets something in. A carrier needs exterior values where the form has them.
  * Without inflow data the walls are closed. On mapped grids the scheme runs there with
  * ExtrusionOptions::geometric_carrier, whether it is set or not: the bounds are those of the physical density.
+ * With LieOptions::reference the bounds of a ratio reference, FaceBound::Positive (on mapped grids with the geometric
+ * carrier) and the flux limiter are such graphs too: the fluxes of the reference pass the walls as its transport without a
+ * limiter sends them (WallFlux::reference()), and the limits act on the whole density or, with the flux limiter, on the
+ * deviation.
  *
  * Holds @p X by reference: later changes of @p X are seen by apply() and by
  * Jacobians.
@@ -639,9 +644,9 @@ public:
      *         unless @p space holds twisted scalar \f$n\f$-forms without cut cells,
      *         and for a reference state not in @p space, with natural
      *         boundary data, with a scheme that is not an ExtrusionScheme or has
-     *         a face bound, with LieFiber::Adjoint, a mixing ratio without a ratio
-     *         reference (or a ratio reference without a mixing ratio), supplied face
-     *         values on degrees other than \f$n\f$, or on forms with cut cells; for a flux limiter
+     *         a face bound on degrees other than \f$n\f$, with LieFiber::Adjoint, a mixing ratio without a ratio
+     *         reference (or a ratio reference without a mixing ratio), or supplied face
+     *         values on degrees other than \f$n\f$; for a flux limiter
      *         without a time step, of another space, or with one of the options it excludes; and as
      *         InteriorProduct::create() with a MixingRatio and a ReferenceState.
      */
@@ -682,14 +687,15 @@ public:
     ///        exact: the cheaper operator for Picard iterations and preconditioners. Holds @p alpha by reference.
     [[nodiscard]] OpPtr approximate_jacobian(const Form& alpha) const override;
     /// @brief True when the graph has exact or active-branch derivatives (ComposedOperator::derivative_quality()
-    ///        Exact or Piecewise) and no limiter reads a reference state: the piecewise-smooth schemes (sharp
+    ///        Exact or Piecewise) and no limiter of the kernel reads a reference state (those in cells cut by walls
+    ///        and LieOptions::flux_limiter are statements with their derivatives): the piecewise-smooth schemes (sharp
     ///        TENO, limiters, MP5, PPM, THINC-BVD) through InteriorProduct::derivative_in_form().
     [[nodiscard]] bool has_piecewise_jacobian() const noexcept override;
     /// @brief jacobian() with Linearization::Piecewise: the derivative of the active branch. Holds @p alpha by
     ///        reference. @throws TypeError if has_piecewise_jacobian() is false.
     [[nodiscard]] OpPtr piecewise_jacobian(const Form& alpha) const override;
     /// @brief The graph's ComposedOperator::derivative_quality(), DerivativeQuality::Approximate at best when a
-    ///        limiter reads a reference state.
+    ///        limiter of the kernel reads a reference state.
     [[nodiscard]] DerivativeQuality differentiability(int order = 1) const noexcept override;
 
     /// @brief True when differentiability() of order 2 is DerivativeQuality::Exact or DerivativeQuality::Piecewise:
@@ -788,7 +794,8 @@ private:
     void check(const Form& alpha) const;
     // The limited flux of the scheme's flux of @p alpha along @p x, with LieOptions::flux_limiter.
     [[nodiscard]] Expr limited_flux(const Expr& x, const Expr& alpha, const Expr& high) const;
-    // Ratio bounds or a flux limiter on n-forms whose cells are cut by walls: the divergence of the limited fluxes
+    // Ratio bounds, a flux limiter or nonnegative densities with a reference on n-forms whose cells are cut by walls: the
+    // divergence of the limited fluxes
     // through the faces and the walls (WallFlux), and the forms it needs.
     [[nodiscard]] bool limits_cut_cells() const;
     void prepare_cut_cells();

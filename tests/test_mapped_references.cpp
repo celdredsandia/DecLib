@@ -420,7 +420,8 @@ TEST(GeometricCarrier, Validation)
             o.jacobian = P.jacobian();
         }, {8, 8, 8}, m, 3);
     };
-    // Dual-hosted n-forms with walls: limiters with a reference state are refused in the cells that the walls cut.
+    // Dual-hosted n-forms with walls: limiters with a reference state hold in the cells that the walls cut, too
+    // (their values are checked in test_cut_cell_references.cpp).
     {
         const mp::Terrain T{n};
         const auto M = mp::analytic_manifold(n, {true, false, true}, [&](auto& o) {
@@ -432,10 +433,16 @@ TEST(GeometricCarrier, Validation)
         const Form ref = unit_density(V);
         EXPECT_NO_THROW((void)InteriorProduct::create(M->space(n - 1, Orientation::Twisted), V,
                                                       geometric(ExtrusionScheme::weno(5)), ReferenceState{&ref}));
-        EXPECT_THROW((void)InteriorProduct::create(M->space(n - 1, Orientation::Twisted), V,
-                                                   geometric(ExtrusionScheme::weno(5), true, FaceBound::Positive),
-                                                   ReferenceState{&ref}),
-                     TypeError);
+        const auto XS = M->space(n - 1, Orientation::Twisted);
+        const auto limited = InteriorProduct::create(XS, V, geometric(ExtrusionScheme::weno(5), true, FaceBound::Positive),
+                                                     ReferenceState{&ref});
+        // The reference itself is transported as without the limiter.
+        const Form X = test::random_form(XS);
+        const Form plain = (*InteriorProduct::create(XS, V, geometric(ExtrusionScheme::weno(5)), ReferenceState{&ref}))(X, ref);
+        Form difference = (*limited)(X, ref);
+        difference.axpy(-1, plain);
+        EXPECT_GT(plain.norm_max(), 1e-3);
+        EXPECT_LT(difference.norm_max(), 1e-12 * plain.norm_max());
         // Lower degrees keep the reference path: no error.
         EXPECT_NO_THROW((void)InteriorProduct::create(M->space(n - 1, Orientation::Twisted), M->space(1, Orientation::Twisted),
                                                       geometric(ExtrusionScheme::weno(5))));
