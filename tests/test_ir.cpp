@@ -2707,7 +2707,7 @@ TEST(IR, BoundaryDataNodesMatchTheNodeByNodeEvaluation)
                     expect_equivalent(N, {&xs}, 0, what + ", d(with_natural_values)");
                     const auto NW = ComposedOperator::create(with_natural_values(xn), {xn}, "natural values");
                     expect_equivalent(NW, {&xs}, 0, what + ", with_natural_values");
-                    // with_boundary_values(x, g): constant data lower, a parameter stays opaque.
+                    // with_boundary_values(x, g): data that are constant, and those of a parameter.
                     const Form gb = test::random_form(V->boundary_space());
                     const Expr xb = Expr::argument(V, "x");
                     const auto B = ComposedOperator::create(with_boundary_values(xb, Expr::constant(gb.copy(), "g")),
@@ -2715,7 +2715,7 @@ TEST(IR, BoundaryDataNodesMatchTheNodeByNodeEvaluation)
                     expect_equivalent(B, {&xv}, 0, what + ", with_boundary_values (constant)");
                     const auto BP = ComposedOperator::create(with_boundary_values(xb, Expr::parameter(gb, "g")), {xb},
                                                              "parameter data");
-                    expect_equivalent(BP, {&xv}, 1, what + ", with_boundary_values (parameter)");
+                    expect_equivalent(BP, {&xv}, 0, what + ", with_boundary_values (parameter)");
                 }
             // impose_inflow on 0-forms with the inflow data of a parameter, and its derivatives (the skew
             // Lie derivative needs three ghost layers for its exterior values).
