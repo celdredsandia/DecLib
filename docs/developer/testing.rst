@@ -765,7 +765,9 @@ cores, so entries running side by side would share them.
    physical state on a degree-2 map getting the linear weights (WENO5,
    WENO5-Z and TENO6 with a fixed tiny epsilon, block, directional; within
    1e-9); and the limited, MP5 and PPM reconstructions reading the
-   reference densities whatever the indicator space.
+   reference densities whatever the indicator space; and with the
+   geometric carrier the same values for every indicator space (the
+   densities are physical already, and are not scaled twice).
 ``test_curvilinear_extrusion.cpp``
    The extrusion interior product and the Lie derivative on structured
    mapped geometries (run on the reference grid): the identity map gives
