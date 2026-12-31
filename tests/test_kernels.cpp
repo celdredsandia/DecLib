@@ -2616,6 +2616,87 @@ TEST(Kernels, TransposedSecondDerivativesStoreTheirOwnPartials)
         }
 }
 
+TEST(Kernels, IndexFindsKernelsWithoutTheirSource)
+{
+    // The kernel cache has an index from the lowered program (ir::fingerprint()) to its kernels: a program it knows
+    // runs without its source being written. Any change of the program, the schedule or the build gives another entry, and
+    // an entry without its kernel does not count.
+    const auto M = test::make_manifold(2, 6, false);
+    const auto V0 = M->space(0, Orientation::Straight);
+    const auto d0 = ExteriorDerivative::create(V0);
+    const auto s1 = HodgeStar::create(d0->range());
+    const Expr u = Expr::argument(V0, "u");
+    const Form x = argument_form(V0, 0.2);
+    const auto outs = [&](const Expr& du, double c, double power) {
+        return std::vector<Expr>{(*s1)(du) + c * (*s1)((*d0)(pointwise::pow(u, power)))};
+    };
+    int rank = 0;
+    MPI_Comm_rank(PETSC_COMM_WORLD, &rank);
+    const std::string dir = fresh_cache("index");
+    const auto files = [&](const std::string& start) {
+        std::vector<std::filesystem::path> out;
+        MPI_Barrier(PETSC_COMM_WORLD);
+        if (!std::filesystem::exists(dir)) return out;
+        for (const auto& f : std::filesystem::directory_iterator(dir))
+            if (f.path().filename().string().rfind(start, 0) == 0) out.push_back(f.path());
+        MPI_Barrier(PETSC_COMM_WORLD);
+        return out;
+    };
+    {
+        ScopedEnv cache("DECLIB_KERNEL_CACHE", dir);
+        // A flag of its own: no earlier run loaded these kernels.
+        const std::string flags = ir::kernel_build().flags + " -DDECLIB_TEST_STAMP=" + dir.substr(dir.rfind('-') + 1);
+        ScopedEnv stamp("DECLIB_KERNEL_FLAGS", flags);
+        bool added = false; // the last run added an entry
+        const auto runs = [&](double c, double power, const std::string& what, bool stored = false) {
+            const Expr du = (*d0)(u);
+            ComposedOptions o{Evaluation::Compiled};
+            if (stored) o.schedule = {{du, Schedule::Materialize}};
+            const auto C = ComposedOperator::create(outs(du, c, power), {u}, "index", o);
+            // The kernels of C alone: d and the star, evaluated on their own below, have some too.
+            const long before = ir::indexed_kernels();
+            const std::size_t entries = files("index_").size();
+            const int kernels = kernel_count(*C); // (compiles)
+            const long found = ir::indexed_kernels() - before;
+            EXPECT_LE(files("index_").size() - entries, 1u) << what;
+            added = files("index_").size() > entries;
+            expect_same(C, per_node(outs(du, c, power), {u}, "index"), {&x}, kernels, what);
+            return found;
+        };
+        {
+            const PetscOption use("-declib_kernels_index", "on");
+            EXPECT_EQ(runs(0.125, 3, "first"), 0);
+            EXPECT_TRUE(added);
+            EXPECT_EQ(runs(0.125, 3, "again"), 1);
+            EXPECT_FALSE(added);
+            // A factor is a run-time scalar, an exponent a number of the code.
+            EXPECT_EQ(runs(0.25, 3, "another factor"), 1);
+            EXPECT_FALSE(added);
+            EXPECT_EQ(runs(0.125, 5, "another exponent"), 0);
+            EXPECT_TRUE(added);
+            EXPECT_EQ(runs(0.125, 3, "another schedule", true), 0);
+            EXPECT_TRUE(added);
+            ScopedEnv other("DECLIB_KERNEL_FLAGS", flags + "1");
+            EXPECT_EQ(runs(0.125, 3, "other flags"), 0);
+            EXPECT_TRUE(added);
+            EXPECT_EQ(runs(0.125, 3, "other flags, again"), 1);
+        }
+        {
+            // The source written all the same and compared, as the weekly run does.
+            const PetscOption use("-declib_kernels_index", "verify");
+            EXPECT_EQ(runs(0.125, 3, "verified"), 1);
+        }
+        {
+            const PetscOption use("-declib_kernels_index", "off");
+            EXPECT_EQ(runs(0.5, 7, "without the index"), 0);
+            EXPECT_FALSE(added);
+            EXPECT_EQ(runs(0.5, 7, "without the index, again"), 0);
+        }
+    }
+    MPI_Barrier(PETSC_COMM_WORLD);
+    if (rank == 0) std::filesystem::remove_all(dir);
+}
+
 TEST(Kernels, PartialsBeyondWallsStayFinite)
 {
     // The transposed second derivative of a mixing ratio's Lie derivative
@@ -2835,8 +2916,9 @@ TEST(Kernels, AdjointsWithLongDataPartsStoreTheirPartials)
 {
     // The covector of a vector field has a data part on the cells beyond the walls. Written out, that of a WENO5 flux along a vector field in the cells with
     // fourth-order velocities takes tens of thousands of operations a cell there, so this adjoint stores its partials
-    // (max_outside_nodes); with second-order velocities it is short and reads partials from buffers. Both against the
-    // nodes, and the transpose against the derivative.
+    // (max_outside_nodes); with second-order velocities it is short, and a single application reads partials from
+    // buffers. The compiled operators store them in both cases, to keep them between applications at one state. Both
+    // against the nodes, and the transpose against the derivative.
     const auto M = test::make_box_manifold(2, {16, 14, 1}, {1.0, 0.7, 1.0}, {false, false, false},
                                            GridMapping::twisted_on_primal(), 3);
     const auto XS = M->space(FormType{0, Orientation::Straight, Bundle::tangent(2)}), V = M->space(2, Orientation::Twisted);
@@ -2849,7 +2931,13 @@ TEST(Kernels, AdjointsWithLongDataPartsStoreTheirPartials)
         const Expr x = Expr::argument(XS, "X"), h = Expr::argument(V, "h");
         const auto C = compiled({(*I)(x, h)}, {x, h}, "flux"), R = per_node({(*I)(x, h)}, {x, h}, "flux");
         const auto A = C->adjoint_operator({x}, Linearization::Piecewise), B = R->adjoint_operator({x}, Linearization::Piecewise);
-        EXPECT_EQ(A->explain().find("    stores ") != std::string::npos, order == 4) << what << "\n" << A->explain();
+        const ir::Program once = ir::lower(*A, false), kept = ir::lower(*A, false, true);
+        const auto stores = [](const ir::Program& p) {
+            return std::any_of(p.steps().begin(), p.steps().end(), [](const auto& s) { return s.stored; });
+        };
+        EXPECT_EQ(stores(once), order == 4) << what << "\n" << A->explain();
+        EXPECT_TRUE(stores(kept)) << what << "\n" << A->explain();
+        EXPECT_NE(A->explain().find("    stores "), std::string::npos) << what << "\n" << A->explain();
         const Form w = test::random_form(I->range());
         expect_same(A, B, {&X, &hf, &w}, static_cast<int>(ir::lower(*A, false).steps().size()), what);
         Form g = XS->zeros(), Iv = I->range()->zeros();

@@ -2512,7 +2512,9 @@ way): it restores the last run's (its branch's, else ``main``'s), marks them
 unused (``tools/prune-kernel-cache.sh mark``), and after the tests, also after
 a failure or a timeout, drops the ones no test loaded (``prune``: loading a
 kernel moves its access time), strips the new ones, and saves them when the
-run compiled any and ran the reduced sweeps (below). The cache key holds the
+run compiled any and ran the reduced sweeps (below). The index of the cache, which finds the kernels of a program without
+writing their source, is kept the same way (:doc:`stencil-representation`): with the
+kernels of the last run most of the time went to those sources. The cache key holds the
 kernel mode, the part, and a digest of the compiler version, and a kernel's file name hashes its source with the
 compiler, flags and libraries, so a restored kernel is the one the tests
 would build. CTest passes the library's default kernel flags without
@@ -2561,7 +2563,10 @@ builds the docs).
 The ``CI (weekly)`` workflow (``.github/workflows/weekly.yml``) runs the
 suites on ``main`` every Sunday in the two ways the usual run does not. Its
 ``cold`` jobs start with an empty kernel cache, so every kernel is generated
-and compiled again, with the library's own ``-O3``. Its ``pernode`` jobs configure with
+and compiled again, with the library's own ``-O3``, and
+``-DDECLIB_TEST_KERNEL_INDEX=verify``: where the index of the kernel cache finds
+kernels, their source is written all the same and has to be the one the index
+names. Its ``pernode`` jobs configure with
 ``-DDECLIB_TEST_KERNELS=pernode``: composed operators run node by node, one
 kernel per operator. Both call the ``CI`` workflow and keep their CTest
 timings apart; both can be started by hand (``workflow_dispatch``).

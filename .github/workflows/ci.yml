@@ -152,6 +152,7 @@ jobs:
             -DDECLIB_BUILD_PYTHON=ON -DPython_EXECUTABLE="$(which python)" \
             -DDECLIB_MPIEXEC_PREFLAGS="--oversubscribe --bind-to none" -DDECLIB_ENABLE_HDF5=ON -DDECLIB_ENABLE_SLEPC=ON \
             -DDECLIB_TEST_KERNELS="$TEST_KERNELS" -DDECLIB_TEST_KERNEL_OPTIMIZATION="$TEST_KERNEL_OPTIMIZATION" \
+            -DDECLIB_TEST_KERNEL_INDEX="${{ inputs.cold && 'verify' || 'on' }}" \
             -DDECLIB_TEST_SWEEP="$TEST_SWEEP"
 
       - name: Build
