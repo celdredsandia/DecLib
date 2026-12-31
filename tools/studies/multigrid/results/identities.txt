@@ -1,0 +1,34 @@
+periodic=True order=2
+  d P = P d     : 0.0 0.0
+  d R = R d     : 0.0 0.0
+  R P = I       : [0.0, 0.0, 0.0]
+  d~ P~ = P~ d~ : 0.0 0.0
+  d~ P^T = P^T d~: 0.0 0.0
+  P0 keeps 1    : 0.0  P2 keeps the total: 0.0  P~0 keeps 1: 0.0  P~2 keeps the total: 0.0
+  P^T d^T*d P = d^T (P^T * P) d: 0.0
+  P0 order      : 1.899839917962968 1.975495309354338
+periodic=True order=4
+  d P = P d     : 0.0 0.0
+  d R = R d     : 0.0 0.0
+  R P = I       : [0.0, 0.0, 0.0]
+  d~ P~ = P~ d~ : 0.0 0.0
+  d~ P^T = P^T d~: 0.0 0.0
+  P0 keeps 1    : 0.0  P2 keeps the total: 0.0  P~0 keeps 1: 0.0  P~2 keeps the total: 0.0
+  P^T d^T*d P = d^T (P^T * P) d: 0.0
+  P0 order      : 3.8581038332500848 3.9650651075285626
+periodic=False order=2
+  d P = P d     : 0.0 0.0
+  d R = R d     : 0.0 0.0
+  R P = I       : [0.0, 0.0, 0.0]
+  d~ P~ = P~ d~ : 0.0 0.0
+  d~ P^T = P^T d~: 0.0 0.0
+  P0 keeps 1    : 0.0  P2 keeps the total: 0.0  P~0 keeps 1: 0.75  P~2 keeps the total: 0.0
+  P^T d^T*d P = d^T (P^T * P) d: 0.0
+periodic=False order=4
+  d P = P d     : 0.0 0.0
+  d R = R d     : 0.0 0.0
+  R P = I       : [0.0, 0.0, 0.0]
+  d~ P~ = P~ d~ : 0.0 0.0
+  d~ P^T = P^T d~: 0.0 0.0
+  P0 keeps 1    : 0.0  P2 keeps the total: 0.0  P~0 keeps 1: 0.75  P~2 keeps the total: 0.0
+  P^T d^T*d P = d^T (P^T * P) d: 0.0

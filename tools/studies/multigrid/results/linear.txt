@@ -1,0 +1,212 @@
+E1. 0-form Poisson d^T *1 d (vertex unknowns); factor per V-cycle at N = (32, 64, 128)
+  periodic; Jacobi(0.8) V(1,1); rediscretized               0.366  0.375  0.378
+  periodic; Jacobi(0.8) V(1,1); Galerkin                    0.366  0.375  0.378
+  periodic; Jacobi(0.8) V(2,2); rediscretized               0.177  0.165  0.166
+  periodic; Jacobi(0.8) V(2,2); Galerkin                    0.136  0.145  0.146
+  periodic; Chebyshev(2) V(1,1); rediscretized              0.164  0.160  0.159
+  periodic; Chebyshev(2) V(1,1); Galerkin                   0.099  0.100  0.099
+  periodic; Chebyshev(3) V(1,1); rediscretized              0.113  0.110  0.110
+  periodic; Chebyshev(3) V(1,1); Galerkin                   0.066  0.065  0.064
+  walls, essential; Jacobi(0.8) V(1,1); rediscretized       0.372  0.377  0.378
+  walls, essential; Jacobi(0.8) V(1,1); Galerkin            0.372  0.377  0.378
+  walls, essential; Jacobi(0.8) V(2,2); rediscretized       0.165  0.165  0.165
+  walls, essential; Jacobi(0.8) V(2,2); Galerkin            0.140  0.147  0.146
+  walls, essential; Chebyshev(2) V(1,1); rediscretized      0.153  0.158  0.157
+  walls, essential; Chebyshev(2) V(1,1); Galerkin           0.096  0.098  0.098
+  walls, essential; Chebyshev(3) V(1,1); rediscretized      0.108  0.109  0.109
+  walls, essential; Chebyshev(3) V(1,1); Galerkin           0.064  0.063  0.064
+  walls, natural; Jacobi(0.8) V(1,1); rediscretized         0.368  0.372  0.377
+  walls, natural; Jacobi(0.8) V(1,1); Galerkin              0.368  0.372  0.376
+  walls, natural; Jacobi(0.8) V(2,2); rediscretized         0.167  0.168  0.165
+  walls, natural; Jacobi(0.8) V(2,2); Galerkin              0.139  0.142  0.145
+  walls, natural; Chebyshev(2) V(1,1); rediscretized        0.161  0.158  0.157
+  walls, natural; Chebyshev(2) V(1,1); Galerkin             0.100  0.099  0.099
+  walls, natural; Chebyshev(3) V(1,1); rediscretized        0.110  0.111  0.110
+  walls, natural; Chebyshev(3) V(1,1); Galerkin             0.064  0.064  0.064
+  periodic; Jacobi(0.8) V(1,1); cubic P, R = P^T; rediscretized0.366  0.376  0.378
+  periodic; Jacobi(0.8) V(1,1); cubic P, R = linear^T; rediscretized0.366  0.375  0.378
+  periodic; Chebyshev(2) V(1,1); cubic P, R = P^T; rediscretized0.071  0.069  0.070
+  periodic; Chebyshev(2) V(1,1); cubic P, R = linear^T; rediscretized0.086  0.084  0.085
+  [e1: 3 s]
+
+E2. Cell-centred Poisson d *1^-1 d^T (dual 0-forms / n-forms); factor per V(1,1), Chebyshev(2), N = (32, 64, 128)
+  periodic; P constant, R = P^T, rediscretized              0.163  0.171  0.177
+  periodic; P constant, R = P^T, Galerkin                   0.738  0.848  0.882
+  periodic; P linear, R = constant^T, rediscretized         0.165  0.166  0.162
+  periodic; P linear, R = P^T, rediscretized                0.239  0.231  0.232
+  periodic; P linear, R = P^T, Galerkin                     0.072  0.069  0.070
+  walls, zero natural data; P constant, R = P^T, rediscretized0.155  0.188  0.217
+  walls, zero natural data; P constant, R = P^T, Galerkin   0.775  0.819  0.861
+  walls, zero natural data; P linear, R = constant^T, rediscretized0.153  0.158  0.160
+  walls, zero natural data; P linear, R = P^T, rediscretized0.237  0.232  0.234
+  walls, zero natural data; P linear, R = P^T, Galerkin     0.069  0.069  0.069
+  [e2: 1 s]
+
+E7. Anisotropic cells (hx / hy = rho), 0-form Poisson, Chebyshev(2) V(2,2); N = 32, 64
+  rho = 1: full coarsening / coarsening only along the short direction0.089/0.358  0.088/0.620
+  rho = 4: full coarsening / coarsening only along the short direction0.641/0.054  0.634/0.095
+  rho = 16: full coarsening / coarsening only along the short direction0.947/0.033  0.936/0.038
+  rho = 64: full coarsening / coarsening only along the short direction0.893/0.032  0.954/0.032
+  [e7: 0 s]
+
+E4. Hodge Laplacian of 1-forms plus the mass (nonsingular), periodic; factor per V(1,1) at N = 24, 48, 96
+  eliminated form d^T *2 d + *1 d *0^-1 d^T *1:
+    material none; Chebyshev(2) on Jacobi; P order 2; rediscretized0.156  0.161  0.165
+    material none; Chebyshev(2) on Jacobi; P order 2; Galerkin0.612  0.773  0.839
+    material none; Chebyshev(2) on Jacobi; P order 4; rediscretized0.195  0.219  0.228
+    material none; Chebyshev(2) on Jacobi; P order 4; Galerkin0.156  0.195  0.223
+    material conformal; Chebyshev(2) on Jacobi; P order 2; rediscretized0.249  0.258  0.272
+    material conformal; Chebyshev(2) on Jacobi; P order 2; Galerkin0.761  0.854  0.838
+    material conformal; Chebyshev(2) on Jacobi; P order 4; rediscretized0.339  0.348  0.352
+    material conformal; Chebyshev(2) on Jacobi; P order 4; Galerkin0.331  0.378  0.408
+    material smooth; Chebyshev(2) on Jacobi; P order 2; rediscretized2.274  3.403  5.332
+    material smooth; Chebyshev(2) on Jacobi; P order 2; Galerkin0.929  0.925  0.926
+    material smooth; Chebyshev(2) on Jacobi; P order 4; rediscretized1.350  1.413  1.447
+    material smooth; Chebyshev(2) on Jacobi; P order 4; Galerkin0.928  0.923  0.925
+    material smooth; vertex star, coloured multiplicative; P order 2; rediscretized0.773  0.889  1.203
+    material smooth; vertex star, coloured multiplicative; P order 2; Galerkin0.917  0.947  0.843
+    material jump; Chebyshev(2) on Jacobi; P order 2; rediscretized163495.521  166028.021  208124.627
+    material jump; Chebyshev(2) on Jacobi; P order 2; Galerkin0.996  0.996  0.998
+    material jump; Chebyshev(2) on Jacobi; P order 4; rediscretized7352823.260  90327509.835  1063943644.462
+    material jump; Chebyshev(2) on Jacobi; P order 4; Galerkin0.992  0.989  0.997
+    material jump; vertex star, coloured multiplicative; P order 2; rediscretized65654.102  159726.336  351986.803
+    material jump; vertex star, coloured multiplicative; P order 2; Galerkin0.998  0.998  0.998
+  mixed form on (sigma, u), vertex-star patches (the vertex and its edges), coloured multiplicative;
+  GMRES iterations (rtol 1e-8) with one V(1,1):
+    material none; rediscretized                            8  8  8
+    material none; Galerkin                                 8  8  8
+    material conformal; rediscretized                       8  8  8
+    material conformal; Galerkin                            8  8  8
+    material smooth; rediscretized                          8  8  8
+    material smooth; Galerkin                               8  8  8
+    material jump; rediscretized                            13  13  13
+    material jump; Galerkin                                 15  16  14
+  uniform grid: the x-edge block is the 5-point Laplacian, the off-diagonal block vanishes: 0.0 0.0
+  [e4: 18 s]
+
+E3. 1-forms, sigma *1 + d^T *2 d; factor per V(1,1) (>= 1: no convergence)
+  periodic; sigma = 1; Jacobi(0.8)                          0.999  1.000
+  periodic; sigma = 1; Chebyshev(2) on Jacobi               0.998  0.999
+  periodic; sigma = 1; Hiptmair (Jacobi + potential Jacobi) 0.368  0.377  0.375
+  periodic; sigma = 1; vertex star, additive, damping 1/2   0.749  0.751
+  periodic; sigma = 1; vertex star, additive, damping 2/3   0.679  0.681
+  periodic; sigma = 1; vertex star, Chebyshev(2) on the additive sum0.352  0.351
+  periodic; sigma = 1; vertex star, coloured multiplicative 0.244  0.245  0.245
+  periodic; sigma = 0.001; Hiptmair (Jacobi + potential Jacobi)0.368  0.377  0.375
+  periodic; sigma = 0.001; vertex star, additive, damping 1/20.750  0.750
+  periodic; sigma = 0.001; vertex star, additive, damping 2/30.680  0.681
+  periodic; sigma = 0.001; vertex star, Chebyshev(2) on the additive sum0.357  0.352
+  periodic; sigma = 0.001; vertex star, coloured multiplicative0.244  0.245  0.245
+  periodic; sigma = 1e-06; Hiptmair (Jacobi + potential Jacobi)0.368  0.377  0.375
+  periodic; sigma = 1e-06; vertex star, additive, damping 1/20.591  0.532
+  periodic; sigma = 1e-06; vertex star, additive, damping 2/30.662  0.599
+  periodic; sigma = 1e-06; vertex star, Chebyshev(2) on the additive sum0.357  0.352
+  periodic; sigma = 1e-06; vertex star, coloured multiplicative0.244  0.245  0.245
+  walls, essential; sigma = 1; Jacobi(0.8)                  0.999  1.000
+  walls, essential; sigma = 1; Chebyshev(2) on Jacobi       0.998  0.999
+  walls, essential; sigma = 1; Hiptmair (Jacobi + potential Jacobi)0.372  0.380  0.376
+  walls, essential; sigma = 1; vertex star, additive, damping 1/20.747  0.751
+  walls, essential; sigma = 1; vertex star, additive, damping 2/30.677  0.681
+  walls, essential; sigma = 1; vertex star, Chebyshev(2) on the additive sum0.346  0.352
+  walls, essential; sigma = 1; vertex star, coloured multiplicative0.243  0.244  0.245
+  walls, essential; sigma = 0.001; Hiptmair (Jacobi + potential Jacobi)0.372  0.380  0.376
+  walls, essential; sigma = 0.001; vertex star, additive, damping 1/20.747  0.750
+  walls, essential; sigma = 0.001; vertex star, additive, damping 2/30.678  0.681
+  walls, essential; sigma = 0.001; vertex star, Chebyshev(2) on the additive sum0.348  0.353
+  walls, essential; sigma = 0.001; vertex star, coloured multiplicative0.243  0.244  0.245
+  walls, essential; sigma = 1e-06; Hiptmair (Jacobi + potential Jacobi)0.372  0.380  0.376
+  walls, essential; sigma = 1e-06; vertex star, additive, damping 1/20.570  0.524
+  walls, essential; sigma = 1e-06; vertex star, additive, damping 2/30.651  0.601
+  walls, essential; sigma = 1e-06; vertex star, Chebyshev(2) on the additive sum0.348  0.353
+  walls, essential; sigma = 1e-06; vertex star, coloured multiplicative0.243  0.244  0.245
+  walls, natural; sigma = 1; Jacobi(0.8)                    0.999  1.000
+  walls, natural; sigma = 1; Chebyshev(2) on Jacobi         0.998  0.999
+  walls, natural; sigma = 1; Hiptmair (Jacobi + potential Jacobi)0.376  0.374  0.376
+  walls, natural; sigma = 1; vertex star, additive, damping 1/20.749  0.751
+  walls, natural; sigma = 1; vertex star, additive, damping 2/30.679  0.681
+  walls, natural; sigma = 1; vertex star, Chebyshev(2) on the additive sum0.348  0.352
+  walls, natural; sigma = 1; vertex star, coloured multiplicative0.244  0.245  0.245
+  walls, natural; sigma = 0.001; Hiptmair (Jacobi + potential Jacobi)0.376  0.374  0.376
+  walls, natural; sigma = 0.001; vertex star, additive, damping 1/20.749  0.751
+  walls, natural; sigma = 0.001; vertex star, additive, damping 2/30.679  0.682
+  walls, natural; sigma = 0.001; vertex star, Chebyshev(2) on the additive sum0.351  0.353
+  walls, natural; sigma = 0.001; vertex star, coloured multiplicative0.244  0.245  0.245
+  walls, natural; sigma = 1e-06; Hiptmair (Jacobi + potential Jacobi)0.376  0.374  0.376
+  walls, natural; sigma = 1e-06; vertex star, additive, damping 1/20.592  0.534
+  walls, natural; sigma = 1e-06; vertex star, additive, damping 2/30.654  0.609
+  walls, natural; sigma = 1e-06; vertex star, Chebyshev(2) on the additive sum0.351  0.353
+  walls, natural; sigma = 1e-06; vertex star, coloured multiplicative0.244  0.245  0.245
+  Galerkin instead of rediscretized, periodic, sigma = 1e-4:
+    Hiptmair (Jacobi + potential Jacobi)                    0.368  0.377
+    vertex star, Chebyshev(2) on the additive sum           0.346  0.347
+    vertex star, coloured multiplicative                    0.242  0.244
+  Krylov (CG, rtol 1e-8) iterations with one V(1,1), periodic, sigma = 1e-4:
+    Hiptmair (Jacobi + potential Jacobi)                    9  9  9
+    vertex star, additive, damping 1/2                      23  24  24
+    vertex star, additive, damping 2/3                      20  21  21
+    vertex star, Chebyshev(2) on the additive sum           9  9  9
+    vertex star, coloured multiplicative                    7  7  7
+  [e3: 48 s]
+
+E5. Saddle point system of the implicit midpoint rule, linear rotating shallow water, periodic;
+    GMRES iterations (rtol 1e-8) with one V(1,1); c = wave Courant number of dt/2, eps = f dt/2; N = (32, 64)
+  eps = 0; c = 1; cell (Vanka) patch, additive, damping 1/2 15  16
+  eps = 0; c = 1; cell (Vanka) patch, coloured multiplicative9  9
+  eps = 0; c = 1; vertex star (edges + cells), additive, damping 1/215  16
+  eps = 0; c = 1; vertex star (edges + cells), coloured multiplicative6  6
+  eps = 0; c = 1; point Jacobi(0.8)                         335  1554
+  eps = 0; c = 8; cell (Vanka) patch, additive, damping 1/2 31  35
+  eps = 0; c = 8; cell (Vanka) patch, coloured multiplicative15  15
+  eps = 0; c = 8; vertex star (edges + cells), additive, damping 1/222  25
+  eps = 0; c = 8; vertex star (edges + cells), coloured multiplicative7  7
+  eps = 0; c = 8; point Jacobi(0.8)                         1904  >3600
+  eps = 0; c = 64; cell (Vanka) patch, additive, damping 1/236  44
+  eps = 0; c = 64; cell (Vanka) patch, coloured multiplicative16  18
+  eps = 0; c = 64; vertex star (edges + cells), additive, damping 1/223  23
+  eps = 0; c = 64; vertex star (edges + cells), coloured multiplicative7  7
+  eps = 0; c = 64; point Jacobi(0.8)                        >3600  >3600
+  eps = 0.5; c = 1; cell (Vanka) patch, additive, damping 1/216  16
+  eps = 0.5; c = 1; cell (Vanka) patch, coloured multiplicative9  9
+  eps = 0.5; c = 1; vertex star (edges + cells), additive, damping 1/215  18
+  eps = 0.5; c = 1; vertex star (edges + cells), coloured multiplicative6  6
+  eps = 0.5; c = 1; point Jacobi(0.8)                       348  1454
+  eps = 0.5; c = 8; cell (Vanka) patch, additive, damping 1/231  36
+  eps = 0.5; c = 8; cell (Vanka) patch, coloured multiplicative15  16
+  eps = 0.5; c = 8; vertex star (edges + cells), additive, damping 1/222  22
+  eps = 0.5; c = 8; vertex star (edges + cells), coloured multiplicative7  7
+  eps = 0.5; c = 8; point Jacobi(0.8)                       1970  >3600
+  eps = 0.5; c = 64; cell (Vanka) patch, additive, damping 1/237  47
+  eps = 0.5; c = 64; cell (Vanka) patch, coloured multiplicative18  19
+  eps = 0.5; c = 64; vertex star (edges + cells), additive, damping 1/223  23
+  eps = 0.5; c = 64; vertex star (edges + cells), coloured multiplicative7  7
+  eps = 0.5; c = 64; point Jacobi(0.8)                      >3600  >3600
+  [e5: 50 s]
+
+E5 at N = 128, multiplicative patches only (GMRES iterations):
+  eps = 0; c = 1: cell 9, star 6
+  eps = 0; c = 8: cell 16, star 7
+  eps = 0; c = 64: cell 19, star 7
+  eps = 0.5; c = 1: cell 9, star 6
+  eps = 0.5; c = 8: cell 16, star 7
+  eps = 0.5; c = 64: cell 20, star 7
+E5b. The same step with the mass eliminated through its conservation law: sigma *1 (1 + eps Q) + d^T *2 d on the
+     flux, sigma = 1/a^2; Krylov iterations with one V(1,1): vertex star coloured multiplicative / Hiptmair; N = (32, 64, 128)
+  eps = 0; c = 1                                            6/9  6/9  6/9
+  eps = 0; c = 8                                            7/9  7/9  7/9
+  eps = 0; c = 64                                           7/9  7/9  7/9
+  eps = 0.5; c = 1                                          6/10  6/10  6/10
+  eps = 0.5; c = 8                                          7/10  7/10  7/10
+  eps = 0.5; c = 64                                         7/10  7/10  7/10
+  [e5b: 18 s]
+
+E6. High-order star in d^T *1 d (0-forms, periodic): low-order multigrid as the preconditioner
+  order 4: CG its on the low-order operator / on the high-order operator, same V(1,1)7/8  7/8  7/8
+  order 4: factor of the defect correction x -= V_lo(A_ho x)0.143  0.143  0.143
+  order 4: V(1,1) on the high-order operator, linear P      0.160  0.158  0.158
+  order 4: V(1,1) on the high-order operator, cubic P       0.048  0.048  0.048
+  order 6: CG its on the low-order operator / on the high-order operator, same V(1,1)7/8  7/9  7/9
+  order 6: factor of the defect correction x -= V_lo(A_ho x)0.212  0.213  0.213
+  order 6: V(1,1) on the high-order operator, linear P      0.163  0.164  0.165
+  order 6: V(1,1) on the high-order operator, cubic P       0.056  0.055  0.055
+  [e6: 1 s]
+
