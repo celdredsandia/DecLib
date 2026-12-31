@@ -1364,6 +1364,23 @@ one after the other) becomes one select with a joint condition, and a
 branch of at most four additions and products is computed whatever the
 condition, which takes less code and time than a branch around it.
 
+Shared divisions
+^^^^^^^^^^^^^^^^
+
+A division takes several times as long as a product and does not fuse with
+an addition. Before the emitter runs, ``Program::compact(true)`` replaces
+quotients with one denominator ``b`` by products with a single
+``1 / b``, and a quotient by a number by a product with its reciprocal: the
+nonlinear weights of a WENO reconstruction divide by their sum once, and so do
+their derivatives. A denominator with one quotient keeps its division, and so
+does a quotient that the condition of a ``Select`` or the argument of a ``Step``
+or ``Sign`` depends on (in a limiter, and in the derivative of a minimum or a
+maximum): ``x * (1 / x)`` is not always 1, and a value, its derivative, its
+transpose and its matrix must take the same branch. The
+generator does it and not the compiler (``-freciprocal-math``), so every
+compiler gives the same arithmetic. The results differ from those of the
+host evaluator, which divides, by round-off.
+
 Shared formulas
 ^^^^^^^^^^^^^^^
 

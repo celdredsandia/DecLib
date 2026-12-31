@@ -2797,6 +2797,78 @@ TEST(IR, DotsOfPacksPrintFoldDifferentiateAndEvaluate)
     EXPECT_NE(p.print().find("T0: matrix, 2 rows of 3, a test matrix"), std::string::npos);
 }
 
+TEST(IR, QuotientsShareTheirReciprocals)
+{
+    // Quotients with one denominator divide once (compact(true), before kernels are written), a number in the
+    // denominator never; a single quotient stays a division. The values change by round-off.
+    const auto M = test::make_box_manifold(2, {6, 6, 6}, {1.0, 0.7, 1.3}, {true, true, true},
+                                           GridMapping::straight_on_primal(), 2);
+    const auto V = M->space(2, Orientation::Straight);
+    const auto build = [&](bool share) {
+        ir::Program p("quotients", 2);
+        const int a = p.add_form_field(ir::Role::Argument, V, 0, -1, "cells");
+        const ir::Ref x = p.read(a, 3u, 0), y = p.read(a, 3u, 0, {1, 0, 0}), one = p.constant(1);
+        const ir::Ref d = p.add(p.constant(2), p.multiply(x, x)), e = p.add(p.constant(3), p.multiply(y, y));
+        const ir::Ref shared = p.add(p.add(p.divide(x, d), p.divide(y, d)), p.divide(one, d));
+        const ir::Ref rest = p.add(p.divide(y, e), p.divide(p.multiply(x, y), p.constant(3)));
+        add_lowered_step(p, V, {a}, 1,
+                         [&](int o) { return std::vector<ir::Statement>{{o, 3u, 0, {}, p.add(shared, rest)}}; });
+        p.compact(share);
+        return p;
+    };
+    const auto divisions = [](const ir::Program& p) {
+        int n = 0;
+        for (const ir::Node& v : p.nodes()) n += v.op == ir::Op::Divide;
+        return n;
+    };
+    const ir::Program plain = build(false), shared = build(true);
+    EXPECT_EQ(divisions(plain), 5);
+    EXPECT_EQ(divisions(shared), 2); // 1 / d and y / e
+    const Form x = test::random_form(V);
+    Form y = V->zeros(), z = V->zeros();
+    ir::evaluate(plain, {&x}, {&y});
+    ir::evaluate(shared, {&x}, {&z});
+    EXPECT_GT(y.norm2(), 0.1);
+    z.axpy(-1.0, y);
+    EXPECT_LT(z.norm2(), 1e-14 * y.norm2());
+}
+
+TEST(IR, ConditionsKeepTheirQuotients)
+{
+    // x / x is 1 and x * (1 / x) is not always: a quotient that a condition depends on stays a division, so that every
+    // program (a value, its derivative, its transpose, its matrix) takes the same branch.
+    const auto M = test::make_box_manifold(2, {16, 16, 6}, {1.0, 0.7, 1.3}, {true, true, true},
+                                           GridMapping::straight_on_primal(), 1);
+    const auto V = M->space(2, Orientation::Straight);
+    ir::Program p("conditions", 2);
+    const int a = p.add_form_field(ir::Role::Argument, V, 0, -1, "x"), b = p.add_form_field(ir::Role::Argument, V, 1, -1, "y");
+    const ir::Ref x = p.read(a, 3u, 0), y = p.read(b, 3u, 0), one = p.constant(1);
+    // Of two forms with the same values; the other quotients by y share their division.
+    const ir::Ref at_least_one = p.select(p.subtract(p.divide(x, y), one), one, p.constant(0));
+    const ir::Ref rest = p.add(p.divide(one, y), p.divide(p.multiply(x, x), y));
+    // The derivatives of max(2 x / y, 2) and of |3 x / y - 3| jump there too, through the functions Step and Sign.
+    const ir::Ref two = p.constant(2), three = p.constant(3);
+    const ir::Ref step = p.function(PointwiseFunction::Step, p.subtract(p.divide(p.multiply(two, x), y), two));
+    const ir::Ref sign = p.function(PointwiseFunction::Sign, p.subtract(p.divide(p.multiply(three, x), y), three));
+    int node = 0;
+    for (const ir::Ref e : {at_least_one, step, sign, rest})
+        add_lowered_step(p, V, {a, b}, ++node, [&](int o) { return std::vector<ir::Statement>{{o, 3u, 0, {}, e}}; });
+    p.compact(true);
+    int divisions = 0;
+    for (const ir::Node& v : p.nodes()) divisions += v.op == ir::Op::Divide;
+    EXPECT_EQ(divisions, 4); // x / y, 2 x / y, 3 x / y and 1 / y
+    Form v = test::random_form(V);
+    std::vector<Form> out;
+    for (int i = 0; i < 4; ++i) out.push_back(V->zeros());
+    const Form w = v.copy();
+    ir::evaluate(p, {&v, &w}, {&out[0], &out[1], &out[2], &out[3]});
+    for (int i = 0; i < 3; ++i) {
+        PetscReal least = 0;
+        VecMin(out[static_cast<std::size_t>(i)].global_vec(), nullptr, &least);
+        EXPECT_EQ(least, 1) << i;
+    }
+}
+
 TEST(IR, GuardsAndStopGradientsPrintAndEvaluate)
 {
     // inside(a0[x](p-x), a0[x](p-x)) on the vertices of a bounded 2D grid:

@@ -641,11 +641,11 @@ def test_second_derivatives_of_the_weights():
         rem.append(d.norm("max"))
     assert rem[1] < rem[0] / 12 and rem[2] < rem[1] / 12
     z = ip.apply_second_derivative_transpose(1, 1, X, a, v, w)
-    assert abs(y.vec.dot(w.vec) - z.vec.dot(u.vec)) < 1e-11 * (1 + y.norm("max") * w.norm("max"))
+    assert abs(y.vec.dot(w.vec) - z.vec.dot(u.vec)) < 1e-11 * (1 + y.vec.norm() * w.vec.norm())
     vx = random_form(XS, 6)
     y = ip.apply_second_derivative(0, 1, X, a, vx, u)
     z = ip.apply_second_derivative_transpose(0, 1, X, a, vx, w)
-    assert abs(y.vec.dot(w.vec) - z.vec.dot(u.vec)) < 1e-11 * (1 + y.norm("max") * w.norm("max"))
+    assert abs(y.vec.dot(w.vec) - z.vec.dot(u.vec)) < 1e-11 * (1 + y.vec.norm() * w.vec.norm())
     e = dl.Expr.argument(V, "alpha")
     G = dl.ComposedOperator(ip(dl.Expr.parameter(X), e), [e])
     assert G.derivative_quality(2) == Q.EXACT
@@ -680,7 +680,7 @@ def test_weight_derivatives_on_block_stencils(stencil):
         rem.append(d.norm("max"))
     assert rem[1] < rem[0] / 12 and rem[2] < rem[1] / 12
     z = ip.apply_second_derivative_transpose(1, 1, X, a, v, w)
-    assert abs(y.vec.dot(w.vec) - z.vec.dot(u.vec)) < 1e-11 * (1 + y.norm("max") * w.norm("max"))
+    assert abs(y.vec.dot(w.vec) - z.vec.dot(u.vec)) < 1e-11 * (1 + y.vec.norm() * w.vec.norm())
     assert ip.differentiability(1) == Q.EXACT and ip.differentiability(0) == Q.PIECEWISE
     e = dl.Expr.argument(V, "alpha")
     assert dl.ComposedOperator(ip(dl.Expr.parameter(X), e), [e]).derivative_quality(2) == Q.EXACT

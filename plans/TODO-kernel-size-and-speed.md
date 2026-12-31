@@ -92,6 +92,19 @@ Progress (section D):
     (3.0 against 8.1 ms on 32^3). Where every state sees one application,
     `-declib_keep_partials false` gives the direct kernels back.
 
+- Step 4, shared divisions
+  (`tools/studies/stencil-dsl/results-shared-divisions.txt`), WENO5-Z in the density:
+  - The direct derivative runs 1.2 to 1.7 times faster in 2D and 3D, the
+    value 1.15 to 1.2 times in 2D (0.24 ms periodic, 0.45 between walls); in
+    3D the value stays within the noise. Storing derivatives and transposes at a
+    new state gain 1.15 to 1.3 times.
+  - Of the third column of A.2, the values and the derivatives are reached
+    (0.24 for 0.23, 0.56 for 0.54, 0.45 for 0.50 and 0.70 for 0.78 ms). The
+    transpose between walls takes 1.4 ms for 8.0, after step 3; the periodic one
+    1.39 for 1.2, since it now stores its partials for the next application.
+  - The generator shares only equal denominators and numbers. The compiler
+    flags of that column also reorder sums, which is not done.
+
 ## A. What was measured
 
 One core of an Intel Xeon (AVX-512), GCC, `main` with pull request #236.
@@ -265,3 +278,7 @@ and its documentation (`docs/developer/stencil-representation.rst`).
    application at a state on (Chris, 2026-12-28). Rejected: a direct kernel for
    the first applications and a storing one once a state repeats, which
    compiles two kernels.
+5. The divisions are shared by the generator for every program it compiles, without
+   an option: the results change by round-off once, and the same way with every
+   compiler (step 4). Rejected: `-freciprocal-math`, which gives each compiler its own
+   arithmetic.

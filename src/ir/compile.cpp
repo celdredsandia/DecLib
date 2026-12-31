@@ -1233,7 +1233,7 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
     if (moved)
         for (const auto& s : prog.steps()) cp->node_order.push_back(s.node);
     // Before emit(), which takes as much memory again: a second derivative leaves gigabytes behind.
-    cp->program.compact();
+    cp->program.compact(true);
     const std::size_t most = max_source();
     const Emitted e = emit(prog, EmitPart::Evaluation, most);
     cp->reason = e.reasons;
