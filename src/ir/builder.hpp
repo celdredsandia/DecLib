@@ -198,7 +198,7 @@ private:
 bool lower_stencil(NodeBuilder& b, const detail::StencilOp& op, const std::string& scale_what = {});
 
 // output = diagonal * input0 on every value, with `diagonal` a global
-// vector on the output's DMStag (a coefficient field described by `what`).
+// vector of the output's space (a coefficient field described by `what`).
 bool lower_diagonal(NodeBuilder& b, Vec diagonal, const std::string& what);
 // The same on the boundary: `diagonal` a global vector of the boundary space `space`, one entry per value.
 bool lower_boundary_diagonal(NodeBuilder& b, const SpacePtr& space, Vec diagonal, const std::string& what);

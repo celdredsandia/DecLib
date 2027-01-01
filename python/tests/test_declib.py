@@ -1747,6 +1747,11 @@ def test_lie_derivative_of_bundle_valued_forms():
         r = L.jacobian(a)(a)
         r -= L(a)
         assert r.norm("max") < 1e-12
+        L4 = dl.LieDerivative(X, V, s, gradient_order=4)
+        r = L4.jacobian(a)(a)
+        r -= L4(a)
+        assert r.norm("max") < 1e-12
+    assert dl.VelocityGradient(X.space, M.space(1, dl.Orientation.STRAIGHT), order=4).range.type.bundle.rank == 4
     G = dl.VelocityGradient(X.space, M.space(1, dl.Orientation.STRAIGHT))
     assert G.range.type.bundle.rank == 4
     assert G(X).space is G.range

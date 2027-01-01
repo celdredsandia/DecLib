@@ -17,6 +17,8 @@
 
 # --- Operator kernels -----------------------------------------------------------------------------
 src/stag/interior.cpp 42 kernel block, directional and sector stencils at walls and cut cells: a statement per class of a face times every cell of its block is too large to generate
+src/stag/galerkin.cpp 3 kernel WeightedMass with a Galerkin star: the weight at the quadrature points, its action and its density, sums over points that are no cells
+src/operators/weighted_mass.cpp 3 kernel WeightedMass around that kernel, and where the star's squares lie at points that are no cells
 
 # --- Functions of the user ------------------------------------------------------------------------
 include/declib/operators/pointwise.hpp 5 function value-wise functors given as C++ lambdas
@@ -43,6 +45,7 @@ src/operators/skew.cpp 4 setup weights of the boundary closure of the skew-symme
 src/operators/pairing.cpp 1 setup signs of the topological pairing
 src/operators/collocation_chain.cpp 2 setup coefficients of the generated chain
 src/operators/derived.cpp 1 setup reads the constant signs of a pairing
+src/operators/velocity_gradient.cpp 1 setup reads the face measures of a flux for the rows of the fourth-order gradient
 src/operators/trisk.cpp 3 setup scaling of the matrix of the Hollingsworth average
 src/operators/trisk_closure.cpp 1 setup matrix of the mass flux ratio
 src/operators/trisk_closure.cpp 9 setup what each boundary datum of the wall circulation reads, found by applying the boundary derivative to numbered values

@@ -160,6 +160,17 @@ public:
     // The diagonal of s M (or M) into d (a global vector).
     void mass_diagonal(Vec d, bool row_signs) const;
 
+    // The mass matrix as a sum of squares at places of the grid
+    // (primal side, one component, Parts::Mass): M = (L G)^T (L G), with a
+    // row of L per square, and `V` (rows of L, columns the 0-forms of
+    // `vdm` on the primal vertices) the share of each vertex in the place
+    // of a square: nonnegative rows that sum to one. Without cross terms a
+    // square is a point. Collocated and Split have the squares of the
+    // factored kappa (kappa_r) at each point; Averaged those of
+    // dominant_squares(), which needs H T to be diagonally dominant.
+    // The caller owns the three matrices. Collective.
+    void squares(DM vdm, Mat* G, Mat* L, Mat* V) const;
+
     // y = s star x (Parts::Forward): x and y global vectors; the values on
     // the extended dual boundary cells are added to the ghosted local vector
     // `ylocal` of y (no ghost exchange; zero there before) unless it is null.
@@ -227,6 +238,26 @@ private:
     GalerkinBoundary boundary_;
     GalerkinBoundary lift_;
 };
+
+// A matrix from its entries (global rows and columns; repeated ones add up);
+// PETSc may reorder `ri`, `ci`. Collective.
+Mat coo_matrix(MPI_Comm comm, PetscInt rows, PetscInt cols, std::vector<PetscInt>& ri, std::vector<PetscInt>& ci,
+               std::vector<PetscScalar>& v, MatType type);
+
+// A symmetric matrix C (AIJ) as a sum of squares, C = L^T L, when
+// D^{-1/2} C D^{-1/2} (D its diagonal) is diagonally dominant: one square
+// |s| (g_a + sgn(s) g_b)^2 of the scaled unknowns per pair and what is left
+// of the diagonal. `P` holds the share of each vertex in the place of an
+// unknown (rows: unknowns); a pair takes the mean of its two (V, as in
+// CollocationOperators::squares()). Returns false, with nothing built,
+// where C is not dominant; `worst` is the largest scaled off-diagonal row
+// sum. The caller owns L and V. Collective.
+bool dominant_squares(Mat C, Mat P, Mat* L, Mat* V, Real& worst);
+
+// The share of each primal vertex in the k-cells of `dm` (primal, one
+// component): the mean of the vertices of a cell. Rows in the layout of
+// `dm`, columns in that of the 0-forms of `vdm`.
+Mat vertex_shares(DM dm, DM vdm, int k);
 
 // The assembled mass-form collocation star s M of CollocationOperators
 // (or M without `row_signs`).

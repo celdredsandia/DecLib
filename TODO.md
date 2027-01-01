@@ -157,6 +157,12 @@ boundary stars with several entries per row. The items below are what the audit 
 
 ### Later
 
+- **Fix: limiters that choose between cell weights.** The generated kernels
+  of PPM, the TVD limiters, the MP clip after a family, and MP5 with a face
+  bound select the five weights of a face with every comparison, though most
+  of them only need the face value. MP5 without a bound lowers to minima and
+  maxima of values (`lower_mp_value()`), which made it 3.5 to 6 times faster:
+  the loops vectorize. The others can go the same way.
 - **Fix: the `Sbp` star's fused sweep.** It applies its tensor product over
   the full stencil (9³ source cells per 3D cell at order 6, up to 15³ near
   `UniformDual` corners; Pam 5³): 4 to 5 times slower to apply and 9 to 20
@@ -229,15 +235,16 @@ and `plans/TODO-dual-collocation-star.md` record Chris's decisions.
   do not commute with the stencil; a symmetric `W^{1/2} S W^{1/2}` form is
   the likely answer. `Sbp` has no material version either (the collocation
   star covers scalar and tensor materials).
-- **New: the factors of a star's mass matrix.** The Galerkin and other
-  quadrature-based stars could give out the `R` and `Q` of `M = Rᵀ Q R`: the
-  map from cochains to field values at the quadrature points, and the
-  weights there. GEMINA-DEC's `dissipative-em` bracket needs them to put its
-  forces and the temperature at the points, the only way found to keep
-  symmetry, degeneracy and Ohm's law with a non-diagonal star
-  (`plans/maxwell-study.md` there, section E.2). Done when: `R` and `Q` are
-  operators usable in expression graphs, with a test that `Rᵀ Q R` is the
-  star's mass matrix to round-off.
+- **New: `WeightedMass` in generated kernels for the stars with quadrature
+  points.** The diagonal, metric-averaged and discrete geometric stars have
+  statements, which fuse with the rest of a graph. The collocation star
+  applies the two factors of its squares as matrices and the Galerkin star
+  its quadrature kernel, so both stay opaque nodes. Done when: their squares
+  are temporaries of the generated kernels, as the high-order stars' sums are.
+- **New: `WeightedMass` with the discrete geometric star in 3D.** Its mass
+  matrix is not diagonally dominant there (scaled row sums of 1.3 on a box
+  with walls), so it is no sum over pairs. A split by the element matrices of
+  the cells would do if those are positive semidefinite.
 - **Fix: the `Sbp` 1-form Hodge Laplacian with wall data.** With nonzero
   essential or natural data on the walls it converges at 2 (1.9 to 2.4) at
   order 4 and 3 at order 6 (`SbpAccuracy.OneFormHodgeLaplacian`); 0-form
@@ -369,10 +376,9 @@ WENO5 measures fifth order for every degree in
 - **Fix: full WENO order for every degree.** The Lie derivative of a
   top-degree form, d i_X α, converges more slowly than i_X α on coarse
   grids, because it differences the WENO error (try another splitting).
-  The fiber term on tangent and cotangent bundles (`VelocityGradient` at
-  the cell centre times the cochain value) is second order, which caps
-  WENO there for non-affine velocities; a fourth-order cell average of G T
-  is left.
+  The fiber term on tangent and cotangent bundles is fourth order with
+  `gradient_order = 4`; a flux velocity on mapped grids, the cells next to
+  walls and the adjoint fiber term are left at second order.
 - **Fix: inflow and outflow closures.** On dual-hosted forms the cut
   boundary cells are closed by boundary fluxes and are first order relative
   to the values of k-forms, k ≥ 1 (one-sided stencils on the cut cells
