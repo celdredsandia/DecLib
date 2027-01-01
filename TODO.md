@@ -42,7 +42,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | Category | Now | Next | Later | New | Fix |
 |---|---|---|---|---|---|
 | [1. Code generation](#1-code-generation) |  | 2 | 3 | 2 | 3 |
-| [2. Performance](#2-performance) |  | 3 | 15 |  | 18 |
+| [2. Performance](#2-performance) |  | 3 | 14 |  | 17 |
 | [3. Hodge stars](#3-hodge-stars) |  | 7 | 16 | 10 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
 | [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) |  | 8 | 17 | 11 | 14 |
@@ -185,11 +185,6 @@ boundary stars with several entries per row. The items below are what the audit 
   cells (23 ms on the periodic grid): every point near a wall evaluates the
   reverse sweeps of all wall classes at once. Loops per wall class would fix
   both.
-- **Fix: matrices of block rules at walls in 3D.** The kernel that fills the
-  matrix of WENO5 on blocks (frozen weights or the Jacobian) has 27 MB of
-  source, minutes to compile: every entry takes in the weights and the sums
-  along the axes. A product of the matrices of the sums, which the rule
-  stores anyway, would need a fraction of it.
 - **Fix: transposed WENO5 Jacobians of block rules at walls in 3D.** With the
   domain-mean epsilon the kernel of the transpose has 46 MB of source and
   takes over a minute to write (the forward one has 6 to 13 MB): the partials

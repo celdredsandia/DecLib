@@ -52,7 +52,7 @@ public:
     // this block. Collective.
     bool refill(const std::vector<const Form*>& x, Mat A) const;
 
-    // The program of the fill (its printed form shows the rows and columns), of a block built with kernels.
+    // The kernels of a block built with them. Its program has no expressions left (release_expressions()).
     [[nodiscard]] const CompiledProgram& compiled() const { return *cp_; }
 
 private:

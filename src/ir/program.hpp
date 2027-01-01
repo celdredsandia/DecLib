@@ -711,6 +711,9 @@ public:
     // The passes of step s's stored temporaries (stored_passes(), group.hpp), found once and dropped with any change
     // of the steps.
     const std::vector<StoredPass>& passes_of(int s) const;
+    // Frees the nodes. The fields, the accesses, and the points and regions of the statements and of passes_of() stay;
+    // what remains names no value (CompiledProgram::release_expressions()).
+    void release_expressions();
 
     // ---- schedule overrides, by graph node (Schedule::Auto when not set)
     void set_schedule(int node, Schedule s)

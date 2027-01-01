@@ -2521,7 +2521,7 @@ compiled in the build's kernel cache. The tests compile kernels with ``-O0``
 third of the time of ``-O1`` and up to a tenth of the library's ``-O3``. The
 longest sources, derivatives of 3D reconstructions with smooth switches, have
 17 MB; of WENO5 on 3D blocks at walls, the kernel that fills the matrix has
-27 MB and the transposed Jacobian 46 MB. The tests run what has more than 20 MB
+9 to 12 MB and the transposed Jacobian 46 MB. The tests run what has more than 20 MB
 (``DECLIB_TEST_KERNEL_SOURCE``, the PETSc option
 ``-declib_kernels_max_source``) with the host evaluator, which reads the same
 statements. The full sweeps with no kernels restored take about 40

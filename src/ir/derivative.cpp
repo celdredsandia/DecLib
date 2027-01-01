@@ -282,6 +282,14 @@ Ref ReadSets::partial(Program& p, std::size_t q) const
         });
 }
 
+std::size_t ReadSets::size_apart() const
+{
+    std::size_t n = 0;
+    for (const auto& [x, set] : sets_)
+        for (const std::uint64_t w : set) n += static_cast<std::size_t>(std::popcount(w));
+    return n;
+}
+
 namespace {
 
 // Of a select whose adjoint is `a`: its reverse sweeps by branch, added to `out`; false: swept with the rest.

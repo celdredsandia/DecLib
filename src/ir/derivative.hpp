@@ -39,6 +39,9 @@ public:
     const std::vector<Access>& reads() const { return reads_; }
     // The partial derivative of r in reads()[q] (-1 if it is zero).
     Ref partial(Program& p, std::size_t q) const;
+    // The number of values that partial() differentiates for all the reads together: a value counts once for each read
+    // that it depends on.
+    [[nodiscard]] std::size_t size_apart() const;
 
 private:
     Ref root_;

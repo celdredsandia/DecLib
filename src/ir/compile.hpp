@@ -119,6 +119,11 @@ public:
     // Fills same_reduction (after `lowered`).
     void share_reductions();
 
+    // Frees the expressions of `program`, hundreds of megabytes for a second derivative in 3D: for an owner that runs
+    // the group or fill kernels it has and nothing else. Afterwards the program does not print and the host evaluator
+    // does not run it, and there are no kernels of single steps.
+    void release_expressions();
+
     // Whether evaluation runs group kernels.
     [[nodiscard]] bool grouped() const { return !group_kernel.empty() && group_kernel.front() != nullptr; }
 
@@ -173,6 +178,8 @@ private:
         bool calls = false; // a PointFunction too, which may depend on anything: no two revisions are equal
     };
     Reads reads_of(const std::vector<Statement>& statements) const;
+    Reads reads_of(const Step& s, const Reduction& r) const;
+    Reads reads_of(const Step& s) const; // what its statements and reductions are computed from
     // The revision of `reads`, given the forms `inputs` of an evaluation. A
     // field that an earlier step computes counts as what it is computed from
     // where value_of gives the forms of the graph's nodes (evaluation

@@ -42,6 +42,13 @@ constexpr const char* tag_name = "declib::ir::GeneratedJacobian";
 // tag, but no longer the layout its values are set in.
 constexpr const char* state_name = "declib::ir::GeneratedJacobian::nonzero_state";
 
+// The largest row (ReadSets::size_apart()) whose entries are written one by one. Each is the shortest form of its
+// partial derivative, and a small fill is up to 30 % faster with them than with one sweep for the whole row, which
+// shares more. The rows of a limited order-5 reconstruction over blocks in 3D, with a thousand entries of 20,000 values
+// each, take gigabytes that way and are too long to compile. Rows without limiters stay below 20,000, those of
+// limited ones in 3D start at 600,000.
+constexpr std::size_t max_entries_apart = 100000;
+
 void compose_number(Mat A, const char* name, std::uintptr_t n)
 {
     PetscContainer c;
@@ -502,11 +509,17 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program
         r.stratum = sc.first;
         r.component = sc.second;
         // Exterior values are data, not columns of the matrix.
-        const ReadSets sets(p, e, [&](const Access& a) { return a.field == xf && !a.exterior; });
-        for (std::size_t q = 0; q < sets.reads().size(); ++q) {
-            const Access& a = sets.reads()[q];
-            Ref d = sets.partial(p, q);
-            if (d < 0 || beyond_walls(p, d, a)) continue;
+        std::map<Access, Ref> partials;
+        const auto wanted = [&](const Access& a) { return a.field == xf && !a.exterior; };
+        const ReadSets sets(p, e, wanted);
+        if (sets.size_apart() > max_entries_apart)
+            partials = gradient(p, e, p.constant(1), wanted);
+        else
+            for (std::size_t q = 0; q < sets.reads().size(); ++q)
+                if (const Ref d = sets.partial(p, q); d >= 0) partials.emplace(sets.reads()[q], d);
+        for (const auto& [a, partial] : partials) {
+            Ref d = partial;
+            if (beyond_walls(p, d, a)) continue;
             // From the row's point, a stencil of another wall class reaches farther than from the temporaries' points.
             if (clamps) {
                 entries.push_back(EntryTerm{r.stratum, a, d});
@@ -555,6 +568,7 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program
         }
     } else {
         add_entry_steps(p);
+        p.compact(); // the partial derivatives leave most of the nodes unused
         J->host_ = std::make_shared<const Program>(std::move(p));
     }
     const Program& fill = kernels ? J->cp_->program : *J->host_;
@@ -597,6 +611,7 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program
                     }
                 }
     }
+    if (kernels) J->cp_->release_expressions();
     return J;
 }
 

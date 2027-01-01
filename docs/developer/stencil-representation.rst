@@ -1951,7 +1951,13 @@ from the statements instead (``ir::GeneratedJacobian`` in
 2. Each distinct read :math:`a = x_{\tau,d}(p + o)` of the argument is a
    column of the row :math:`(\sigma, c, p)`; its coefficient is the tangent
    of the expression with the direction one at that read and zero at the
-   others (``ir::tangent``). Reads that land on the same column at a point
+   others (``ir::tangent``). Where a row has so many columns that writing
+   their coefficients one by one would take over 100,000 operations (a limited
+   reconstruction over blocks in 3D has about a thousand), all of them come from one reverse sweep
+   (``ir::gradient``), which shares what they have in common: for WENO5 with
+   bounds over the block of a cell, next to walls in 3D, 12 MB of source
+   instead of more than 20 MB, and a fifth of the memory to write it. Small
+   rows keep their tangents, whose fill is up to 30 % faster. Reads that land on the same column at a point
    (a periodic axis shorter than the stencil) are summed by the assembly.
    The program records the rows and their columns as its *matrix*
    (``Program::set_fill``), printed after the steps::
@@ -1965,7 +1971,9 @@ from the statements instead (``ir::GeneratedJacobian`` in
 3. A generated kernel ``declib_fill`` evaluates the coefficients of every
    point of the owned part and writes them in place, the columns of a row
    next to each other, with the operations of the inlined expressions in
-   the order of the scalar DAG. Coefficients whose reads leave the ghost
+   the order of the scalar DAG. Once the kernel is there, the block frees the
+   expressions, and so does an operator that runs its own statements
+   (``CompiledProgram::release_expressions()``). Coefficients whose reads leave the ghost
    layers keep the block on the products. Between walls, a read that is
    far only in a branch for another distance to the wall does not count.
    Next to another rank the branch is taken, so the build follows the
