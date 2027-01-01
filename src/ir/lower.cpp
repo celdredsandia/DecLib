@@ -461,6 +461,8 @@ bool lower_diagonal(NodeBuilder& b, Vec diagonal, const std::string& what)
     Program& p = b.program();
     const Field& out = b.field(b.output());
     if (!is_stag(out.dm) || out.strata == 0) return false;
+    // A vector of a boundary space has the values on the walls only, not those of the grid out.dm.
+    if (on_boundary(out)) return lower_boundary_diagonal(b, out.space, diagonal, what);
     const int d = p.add_coefficient(diagonal, out.dm, false, what);
     // VecPointwiseMult(y, d, x): y = d x.
     for_each_value(b, [&](unsigned axes, int comp) {
