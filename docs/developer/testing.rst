@@ -690,7 +690,19 @@ cores, so entries running side by side would share them.
    resolved extrema only, nothing clipped there (and something with
    ``Monotone``). Covariance under scaling and shifts, :math:`d L_X f = L_X
    df`, ``Monotone`` equal to ``Positive`` on densities of one sign, names
-   and the ``TypeError`` cases.
+   and the ``TypeError`` cases. With a reference state (``ReferenceBounds``):
+   the same range under every stage; a reference that the grid resolves
+   transported as the centered scheme does; a zero reference equal to none and
+   the face values in the interval of the total density, on forms of every
+   degree; the derivatives of the active branch in the form and the vector
+   field.
+``test_adjoint_fiber_reference.cpp``
+   The adjoint fiber term with a reference state (centered faces of order 2
+   and 4, supplied faces, face bounds, blocks): :math:`\langle L_u m, u
+   \rangle = 0` to round-off in 1D to 3D, the skew part of the transport from
+   ``vector_field_jacobian``, the centered operator at :math:`m =
+   m_{\mathrm{ref}}`, second-order distance to the velocity-gradient term, the
+   nonlinear contract and the derivatives in every input.
 ``test_block_limiters.cpp``
    Face bounds, mixing ratios and smooth upwind switches on the block and
    directional stencils: SSPRK3 runs of a 2D near-vacuum step keep the

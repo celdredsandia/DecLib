@@ -936,7 +936,7 @@ TEST(CutCellReferences, Refusals)
     const auto weno = scheme(Reconstruction::WENO);
     ExtrusionOptions bounded = dynamic_cast<const ExtrusionScheme&>(*weno).options();
     LieOptions o = with_reference({&t.s.ref});
-    bounded.bound = FaceBound::Monotone;
+    bounded.bound = FaceBound::SmoothExtrema; // (Monotone: tests/test_zero_form_bounds.cpp)
     refuse(ExtrusionScheme::create(bounded), o);
     o.mixing_ratio = MixingRatio::volume(0.0);
     refuse(weno, o);

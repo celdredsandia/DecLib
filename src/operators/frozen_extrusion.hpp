@@ -32,6 +32,8 @@ struct FrozenExtrusionTraits {
     // The epsilon is scaled by the domain mean of omega (EpsilonScale::DomainMean) and the derivatives in omega
     // carry its chain rule: they are dense.
     bool epsilon_chain = false;
+    // The kernel reads a reference state: E is affine in beta.
+    bool affine = false;
 };
 
 NaryPtr make_frozen_extrusion(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const InteriorKernel> kernel,
