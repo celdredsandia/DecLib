@@ -41,6 +41,16 @@ cores, so entries running side by side would share them.
 ``operators-have-contract-tests`` (label ``lint``)
    ``cmake/check_operator_tests.cmake``: every public operator class has a
    line in ``cmake/operator-tests.txt`` with its contract test.
+``kernel-headers/<namespace>`` (label ``lint``)
+   ``declib_embed_kernel_headers(... CHECK)`` compiles each header whose text
+   goes into generated kernels without exceptions, run-time types and the
+   standard library, so that nothing in it is missing on a device.
+``-DDECLIB_KERNEL_TARGET=device``
+   A CMake option that writes the kernels as for a device, on the CPU:
+   ``MDRangePolicy`` loops and ``KOKKOS_LAMBDA`` bodies, with the code of point
+   functions in them. The suites ``Kernels`` and ``StencilOperator`` run in such a build and
+   find what the generator gets wrong for devices without having one; what only a
+   device compiler rejects, they do not find.
 ``test_contract.cpp`` and ``operator_contract.hpp``
    The capability contract: ``check_linear_contract`` compares the action
    with the ``MATSHELL`` and the assembled matrix, the matrix-free transpose
@@ -832,7 +842,8 @@ cores, so entries running side by side would share them.
    that are polynomials of degree :math:`p` (map, Jacobian, measures); the
    grid Jacobian is the Jacobian on analytic maps, exact for the cubic maps
    of the degree-3 interpolant, and converges above order 4.5 at the
-   vertices of degree-1 interpolants (periodic and with walls);
+   vertices of degree-1 interpolants (periodic and with walls), and keeps
+   the orientation at the walls of meshes with irregular vertices;
    :math:`d` commutes with the de Rham map in 1D–3D for both dual placements;
    barycentric dual cells equal the rectilinear ones on the identity and tile
    a curved periodic grid; a closed annulus (zero shift across the seam) has
@@ -1035,10 +1046,12 @@ cores, so entries running side by side would share them.
    WENO5, the JS, Z and Z+ weights at orders 3–7, WENO-CU6, TENO 5, 6 and 8
    with sharp and smooth cutoffs, WENO-AO, CWENO-Z, the tanh and algebraic
    switches, a two-component fiber; the MC, Koren and Superbee limiters,
-   MP5, PPM, WENO-Z5 with the MP clip and with THINC-BVD, MC with BVD and
-   a tanh switch; the positivity bound with WENO5, MC and a tanh switch at
+   MP5 (with a tanh switch too), PPM, WENO-Z5 with the MP clip and with
+   THINC-BVD, MC with BVD and
+   a tanh switch; the positivity bound with WENO5, MC, MP5 and a tanh switch at
    velocity orders 2 and 4) on periodic grids in 1D–3D, every
-   degree and orientation, with no opaque step. Mixing ratios: WENO5, MC,
+   degree and orientation, with no opaque step; MP5 and its tangent on random
+   densities and densities with ties, periodic and between walls. Mixing ratios: WENO5, MC,
    WENO-Z5 with a tanh switch and upwind, every ``RatioBounds``, with and
    without the positivity bound, at velocity orders 2 and 4, a carrier with
    a few empty cells, in 1D–3D with no opaque step; the volume form as the
@@ -1395,7 +1408,8 @@ cores, so entries running side by side would share them.
    ``PointFunction`` (the real root of a cubic by Newton's method) against
    the same root written as statements (Cardano's formula): values, both
    derivatives, transposes, second derivatives and assembled Jacobians, by
-   the host evaluator and by generated kernels; a function that throws at
+   the host evaluator and by generated kernels, which call it or contain its code
+   (``KernelFunction``, with a table); a function that throws, or whose code returns an error, at
    one point throws its message on every rank; a function of positive
    arguments is not called beyond a wall when its values are recomputed,
    buffered or stored in a graph (values, Jacobian, transpose);
@@ -2175,7 +2189,9 @@ cores, so entries running side by side would share them.
    CMake project that calls ``find_package(DecLib)``, once against a copy
    installed with ``cmake --install`` and once against the build tree. It
    clears ``PKG_CONFIG_PATH`` and ``Kokkos_DIR`` first, so the package
-   configuration must find PETSc and Kokkos on its own.
+   configuration must find PETSc and Kokkos on its own. The project also
+   embeds a kernel header of its own (``declib_embed_kernel_headers()``) and
+   builds a ``KernelFunction`` from it.
    ``declib_package_kernels`` runs ``package/kernels/run_kernels.cmake``:
    it builds ``package/kernels`` against the build tree, runs it with a
    compiler that always fails and ``DECLIB_KERNEL_COLLECT`` (the operator
@@ -2183,7 +2199,9 @@ cores, so entries running side by side would share them.
    star, which run statements of their own), adds the collected
    sources with ``declib_add_kernels()``, builds again and runs with the
    failing compiler and an empty cache: the kernels must come linked, with
-   nothing compiled, and agree with node-by-node evaluation. Run them alone with
+   nothing compiled, and agree with node-by-node evaluation. One of its nodes
+   calls a function of the program, whose code the kernels contain. Run them
+   alone with
    ``ctest -L package``.
 
 Python tests

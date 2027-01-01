@@ -216,9 +216,8 @@ What is lowered
   Q runs as two nodes, the edge values and the flux with those edge values
   (`Operators run by their statements`_). The closure nodes of
   :cpp:class:`declib::TriskWallClosure` and
-  :cpp:class:`declib::TriskOpenBoundary` stay opaque (each wall site writes the data
-  of one outside cell from a few reads; lowered they would be statements
-  on the outside cells).
+  :cpp:class:`declib::TriskOpenBoundary` are statements on the outside cells
+  (`Forms on the boundary`_).
 - :cpp:class:`declib::DensityWeightedVelocity`: with the face density of
   order 2 :math:`F\,(i_E 1) / (i_E \rho)`, the statements of the centered
   interior product and :math:`i_E 1` as a coefficient; with order 4
@@ -256,8 +255,13 @@ What is lowered
   the coefficients and the numbers of a :cpp:class:`declib::GlobalSpace`,
   with the scalar arithmetic on them, see `Scalings by reductions`_.
 
-Everything else is opaque, and so is every node whose value is on a boundary
-space or a global space.
+- The operators on boundary spaces: :cpp:class:`declib::Trace`, d, the
+  diagonal star and :cpp:class:`declib::BoundaryMean`, sums and value-wise
+  maps of forms on the boundary, and the nodes that move natural data
+  between a form and its boundary space, see `Forms on the boundary`_.
+
+Everything else is opaque, and so is every node whose value is on a global
+space.
 
 Tables
 ------
@@ -359,8 +363,9 @@ scalar::
 
 A generated program gets a reduce kernel per such step
 (``declib_reduce_<step>``, a Kokkos parallel reduction per term), run before
-the step's kernel or its group's, and an ``MPI_Allreduce``; a step with
-reductions starts a group. A program has a generated matrix in an argument
+the step's kernel or its group's, and an ``MPI_Allreduce``. A step whose
+reductions read stored values joins the group of the steps before it; one that reduces a
+value of that group starts a new one, since the value has to exist first. A program has a generated matrix in an argument
 only if no reduction depends on that argument (a value scaled by a
 reduction of it is not a fixed stencil); the other reductions are numbers
 to the matrix, reduced again at every fill (`Generated assembly`_).
@@ -399,7 +404,12 @@ interval, the PPM extremum test, the BVD choice of the smaller total
 variation); with the lowering's number type each choice selects every
 weight of the form and its value (``lf_select``), and ``minmod`` of three
 or four arguments is a chain of two-argument ones, which picks the same
-argument. A select's derivative is the select of
+argument. MP5 without a face bound needs its value only: it is written with
+minima and maxima (``lower_mp_value``), whose operands are all computed, so
+the loop has no branches in the limiter and vectorizes, and it reads
+:math:`\operatorname{minmod}(x_i) = \max(0, \min x_i) + \min(0, \max x_i)`.
+A step of MP5 on discontinuous data takes about half as long as one of
+WENO5 this way, and a fifth of what it took with weights. A select's derivative is the select of
 the derivatives of its branches, the derivative of the branch that is
 taken: these derivatives are piecewise (``Linearization::Piecewise``), as
 the kernel's own. The tanh and algebraic switches blend the two sides
@@ -658,11 +668,13 @@ covector it reads, which must be in the domain::
    outputs t1
 
 A field whose step writes such statements reads its data beyond the walls
-(``outside the domain: data``), and so cannot be inlined into the steps that
-read it: a group of kernels ends there. Every rank writes every copy of an
-outside cell in its ghosted box with its full sum (the gather form needs no
-fold across ranks, unlike the node-by-node scatter), and the output form is
-marked as carrying data. That holds while each term reaches its forward
+(``outside the domain: data``). A step of the same group reads them from the
+statements that write them (`Groups`_). A rank writes the outside cells
+next to its own cells (``ir::outside_box``) with their full sums (the
+gather form needs no fold across ranks, unlike the node-by-node scatter),
+the copies on other ranks and periodic images then get these values
+(``stag::detail::share_outside()``, which communicates the cells outside
+the domain only), and the output form is marked as carrying data. That holds while each term reaches its forward
 point along one axis: beyond a wall along that axis the point is in the
 domain only if the cell's other coordinates are, so the reads stay in the
 ghost layers. The wall columns of a tensor-product basis (the MGD stars)
@@ -683,7 +695,12 @@ opposite of the usual one), next to the terms of the owned statements
 inside. A point beyond a wall has a copy on every rank whose ghosted box
 holds it. A sum on the cells outside the domain that is folded over the ranks
 counts each such point on one of them, the owner of the nearest cell of the
-domain.
+domain. The transposes of operators that write natural data (cup products, the
+TRiSK products and their closures) are lowered through the adjoint node of the
+operator in this way (``detail::lower_data_transpose()``). The corner cells that
+``Form::set_boundary_values()`` derives from the faces are reads of the faces,
+so in the transpose the faces also collect the covector's corner cells
+(``detail::corner_covector()``): two cells away, which takes two ghost layers.
 
 The sums with data of derivative graphs lower the
 same way: their owned statements are the sums, their outside statements
@@ -709,9 +726,7 @@ the extended boundary cells, as the faces of a boundary form rather than
 as gathered sums. Their outside statements carry two guards, one along
 the axes where the cell lies in the domain and one along the normal axis,
 one cell inward. The output field records how its data part ends
-(``ir::DataWrite``): with faces, each rank writes only the outside cells
-whose coordinates along the other axes it owns (``ir::outside_box``),
-then the ghost copies and corners are completed as
+(``ir::DataWrite``): with faces, the ghost copies and corners are completed as
 ``Form::set_boundary_values()`` does; when the operator writes data only
 if an argument carries some (the cup of a twisted form with natural data)
 and none does, the data part is cleared, as in the kernel.
@@ -719,14 +734,15 @@ and none does, the data part is cleared, as in the kernel.
 In generated kernels (kernel interface version 6 and later) the output of a step
 with outside statements also carries the ghosted local vector of the form
 (``DeclibOut::data`` with its ghosted box). The outside statements loop
-over their box (the ghosted box in gather form), skip the cells in the
+over their box (the ghosted box where the copies are summed), skip the cells in the
 domain (on host backends row by row, so that only the ends of a row
 inside the domain along the other axes are visited), and evaluate with
 every read clamped to the ghosted box and both walls checked in the
 guards. A step whose data live on the first layer beyond the walls alone
-says so (``DataWrite::layers``), and one whose reads fit only from the
-rank's own cells writes the copies next to those cells only
-(``DataWrite::owned``; the others get the value of their owner).
+says so (``DataWrite::layers``), and one that sums the copies of its cells
+but whose reads fit only from the rank's own cells writes the copies next
+to those cells only (``DataWrite::owned``; the others get the value of
+their owner).
 
 Chains of kernels
 -----------------
@@ -826,11 +842,52 @@ data nodes lower this way: ``with_exterior_values``,
 derived), ``impose_inflow`` (a select on the inflow cells between the
 value and its exterior values) and its Jacobian, the linear pieces of their
 derivatives and their transposes
-(``LinearOperator::lower_transpose()``). Still node by node:
-``with_boundary_values`` whose data are an argument or a parameter and
-``boundary_values`` (forms of the boundary space, off the grid), the transposes of natural data with
-corners derived from the faces, and the SAT forcing of
+(``LinearOperator::lower_transpose()``). Still node by node: the SAT forcing of
 :cpp:class:`declib::SkewLieDerivative`.
+
+Forms on the boundary
+---------------------
+
+A form of a boundary space stores the values on the boundary cells and
+nothing else. In the representation its field lies on the primal cells of
+the domain of the same dimension, with the value of a boundary cell at the
+cell itself and zero away from the walls (``ir::on_boundary()``,
+``ir::grid_of()``; ``src/forms/boundary_grid.hpp``). The kernels and the
+host evaluator read a form through ``detail::spread_boundary()`` into
+such a field, once per state of the form, and store one with
+``detail::gather_boundary()``. So the operators on the boundary are
+ordinary statements and fuse with those of the domain:
+
+- the trace is a copy, d on the boundary the rows of d on the domain between
+  cells in the walls, the diagonal star a coefficient, the mean one
+  reduction per component of the boundary;
+- every statement of such a value is under selects on tables that are one at
+  the walls (``Program::at_walls()``, which ``NodeBuilder::assign()`` adds):
+  a value-wise map such as a quotient would not be zero, or finite, away
+  from the walls;
+- it has no data part and no exterior values: the builder drops the
+  statements that would write one.
+
+Natural data meet these fields one cell apart. The dual cell that stores the
+data of a piece of the boundary lies outside the domain across a wall
+normal to axis :math:`a`; the boundary cell is next to it, at offset
+:math:`+1` from the low wall and :math:`0` from the high one.
+``with_boundary_values`` writes the outside cells from those reads, and
+``boundary_values`` of a dual-hosted form sums the pieces of each boundary cell
+(one per wall it lies in) under guards that the read is outside.
+
+The closures of :cpp:class:`declib::TriskWallClosure` and
+:cpp:class:`declib::TriskOpenBoundary` write the data of listed sites, each a
+polynomial of values near it (``src/operators/data_sites.cpp``). Their
+statements hold on every cell outside the domain: the union, over the sites of all
+ranks, of the products of reads by their offsets from the site, with the coefficients of
+each product as a form's data part (zero at the sites without it). A
+closure with a choice of branch is a select on the sum that picks it.
+
+Three things stay outside. The matrices of operators to or from a boundary
+space are assembled from the operators' own rows, boundary stars with
+several entries per row multiply by their matrix, and the derivative of a
+closure on its own (not in a graph) walks its sites.
 
 Writing a lowering
 ------------------
@@ -979,10 +1036,23 @@ programs, and with them their cached code, are therefore the same as
 without functions. ``ir::HostCalls`` (``src/ir/host_calls.hpp``) owns the
 array. Its entry points catch what a function throws, write NaN and keep
 the first message; ``check()`` after the launch throws it on every rank,
-with an ``MPI_Allreduce`` that only programs with functions make. Groups
-that call functions get kernels on host backends only. In the cost model
+with an ``MPI_Allreduce`` that only programs with functions make. In the cost model
 (`Groups`_) a call counts as 200 operations, so its values are stored
 rather than computed twice.
+
+A function that hands over its code (``PointFunction::code()``, made by
+:cpp:class:`declib::KernelFunction`) is part of the kernel instead. The source then holds the
+headers of ``include/declib/kernel`` (the function attribute, dual numbers,
+``declib::kernel::call<mode>()``), those the function names, each once, and its type as
+``Code<f>``; the kernel copies the object from ``DeclibFunction::object`` before its loops.
+The texts come from the build (``cmake/embed_kernel_headers.cmake``), so that a changed header
+changes the source and with it the key of the cached kernel; the fingerprint of the cache's index
+holds them too. The code returns the number of an error. A kernel for the host then calls the
+function at that point, which throws as above. A kernel for a device writes NaN, and the first
+point that fails leaves its arguments in ``DeclibFunction::at``, with which ``check()`` calls the
+function on the host for the message. Kernels for the host call code that iterates
+(``PointCode::iterates``) through the pointer. Steps that call a function without code have no
+kernel on a device.
 
 Values beyond a wall read as zero. The generated code computes most of them
 anyway and discards the result, since that costs less than a branch. A call
@@ -1194,9 +1264,36 @@ values: relative to the written point the offsets must stay within the
 field's ghost layers (its DMStag's stencil width), across ranks and
 periodic axes; at walls the guards cut inlined values off, so there only
 the wall-relative reach counts. When a step's inlined reads need more
-layers, or it reads a member whose exterior values are data (which a
-guard would zero), the step starts a new group, and the values it reads
-from the previous group are written and exchanged. ``explain()`` lists
+layers, the step starts a new group, and the values it reads
+from the previous group are written and exchanged.
+
+A member whose step writes data outside the domain is not zero there. Before
+the kernels are written, ``ir::join_member_data()`` (``src/ir/member_data.hpp``)
+rewrites the steps that read such data: with :math:`q` the point a step reads
+:math:`x` at,
+
+.. code-block:: text
+
+   inside(q) x(q) + outside(q) d(q)
+
+where ``d`` is the outside statement of the step that writes :math:`x`, and the same
+with its exterior statement for exterior values. The rewritten step reads no data of
+:math:`x` and joins the group. Corner cells that ``Form::set_boundary_values()``
+derives from the faces are read as that sum over the faces
+(``detail::corner_values()``). Away from the walls no point is outside, so the
+interior box of the kernel (`Interior boxes at walls`_) leaves the second term
+out. GEMINA-DEC's curl form runs one kernel between walls instead of seven.
+Data and exterior values that no later step reads, of values that are no outputs, are
+left out of the kernels (``MemberData::drop_unread()``); ``explain()`` prints the graph's
+program, with them.
+A step still starts a new group when the data it reads are summed over the
+ranks, lie on the first layer alone or are those of
+``Region::Kind::ExteriorBoundary``, when the step that writes them stores values
+first, and when the step itself stores values. An evaluation that keeps the value of
+every node (at the state of a linearization, for example) runs the steps one by
+one, as they were before the rewrite (``CompiledProgram::separate``).
+
+``explain()`` lists
 the groups, what each writes, inlines and reads (with the halo it needs),
 and why a group was split, for instance::
 
@@ -1240,7 +1337,8 @@ operation counts of the expressions with the members inlined
 (``ir::expression_cost``): 1 for an addition, multiplication, load or table
 entry, 4 for a division or square root, 8 for a select (a branch keeps the
 row loop from vectorizing), 16 for a transcendental function, 2K for a dot
-of K values. When materializing is cheaper over the members the step
+of K values. Of a select by the class of a point next to a wall only the branch away from
+the walls counts, which most points take. When materializing is cheaper over the members the step
 reads, the step starts a new group. ``Program::set_schedule`` (from
 ``ComposedOptions::schedule``, by graph node) overrides it per member:
 ``Schedule::Materialize`` starts a new group at any reader in the group,
@@ -1492,7 +1590,11 @@ compiled with less optimization: the time of ``-O3`` grows much faster than
 the code, for no measurable gain in code that is one branch after another.
 Such a loop is a function at ``-O1`` (``DECLIB_LONG``; GCC only), and the
 others of its kernel keep ``-O3`` (``long_loops()``), among them the interior
-box where the long loop is the one beside it. Loops beside an interior box
+box where the long loop is the one beside it. The attribute holds for the functions
+inside as well, so a loop over tiles is judged without the functions in it: the fills of
+rolling buffers, the rows, and the interior boxes, which get functions once they are too long
+together. (GEMINA-DEC's velocity-gradient advection between walls, one kernel of 14,000
+values: 13 ms with the attribute on the tiles, 4.5 without.) Loops beside an interior box
 that call shared formulas do not vectorize and are functions at ``-O2``
 (``DECLIB_CALLS``).
 

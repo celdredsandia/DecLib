@@ -63,9 +63,18 @@ struct DeclibTable {
 // of a program are the array that `v` of one more entry after its tables
 // points to, so that the arguments of the kernels of every other program
 // (and with them their cached code) are the same with and without functions.
+//
+// A function that hands over its code (PointFunction::code()) runs from the
+// object of its type at `object` (host memory: the kernel copies it before
+// its loops). On a device the first point at which the code fails sets
+// failed[0] to its mode + 1 and copies its arguments to `at`; kernels on the
+// host call f there.
 struct DeclibFunction {
     void (*f)(const void* context, int mode, const Scalar* x, Scalar* y);
     const void* context;
+    const void* object;
+    int* failed;
+    Scalar* at;
 };
 
 struct DeclibArgs {

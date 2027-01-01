@@ -1,6 +1,7 @@
 // petscvec_kokkos.hpp must precede every other PETSc header.
 #include <petscvec_kokkos.hpp>
 
+#include "forms/boundary_grid.hpp"
 #include "forms/boundary_writer.hpp"
 #include "ir/compile.hpp"
 
@@ -36,6 +37,7 @@
 #include "ir/emit.hpp"
 #include "ir/evaluate.hpp"
 #include "ir/fingerprint.hpp"
+#include "ir/kernel_target.hpp"
 
 namespace declib::ir {
 
@@ -147,8 +149,6 @@ std::string write_once(const fs::path& path, const std::string& text)
 // The loops of kernels on the host (DeclibArgs::loop and reduce): Kokkos runs
 // one iteration per thread, each a range of the indices, as its static
 // schedule divides them.
-constexpr bool host_kernels = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
-
 using HostSpace = Kokkos::DefaultHostExecutionSpace;
 
 struct Ranges {
@@ -458,6 +458,27 @@ CompiledProgram::~CompiledProgram()
         if (v) VecDestroy(&v);
     for (auto& [dm, v] : zero_exterior_)
         if (v) VecDestroy(&v);
+    for (auto& [f, s] : spread_) VecDestroy(&s.vec);
+}
+
+Vec CompiledProgram::local_of(int f, const Form& x) const
+{
+    const Field& fd = program.field(f);
+    if (!on_boundary(fd)) return x.local_vec();
+    Spread& s = spread_[f];
+    PetscObjectId id = 0;
+    PetscObjectState state = 0;
+    DECLIB_PETSC(PetscObjectGetId(reinterpret_cast<PetscObject>(x.global_vec()), &id));
+    DECLIB_PETSC(PetscObjectStateGet(reinterpret_cast<PetscObject>(x.global_vec()), &state));
+    if (s.vec && s.id == id && s.state == state) return s.vec;
+    if (!s.vec) {
+        DECLIB_PETSC(DMCreateLocalVector(fd.dm, &s.vec));
+        DECLIB_PETSC(VecSet(s.vec, 0));
+    }
+    detail::spread_boundary(*fd.space, x.global_vec(), s.vec);
+    s.id = id;
+    s.state = state;
+    return s.vec;
 }
 
 bool CompiledProgram::exterior_read(int f) const
@@ -526,7 +547,7 @@ const Form* form_among(const Program& p, const std::vector<std::pair<int, const 
 void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, const Form*>>& inputs,
                              const std::vector<std::pair<int, Form*>>& outs,
                              const std::vector<const Statement*>& statements, Scalar* fill_values,
-                             const long* fill_base, Scalar* reduce_result, int reduce_which) const
+                             const long* fill_base, Scalar* reduce_result, int reduce_which, const Separate* alone) const
 {
     ++launches;
     const auto& fields = program.fields();
@@ -556,11 +577,12 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
         std::copy(l.first.begin(), l.first.end(), d.g0);
         std::copy(l.second.begin(), l.second.end(), d.gn);
     }
-    for (const auto& [f, x] : inputs) open(f, x->local_vec(), x->exterior_vec());
+    for (const auto& [f, x] : inputs)
+        if (is_stag(fields[static_cast<std::size_t>(f)].dm)) open(f, local_of(f, *x), x->exterior_vec());
     // Forms the lowerings hold (Program::add_held_form()).
     for (std::size_t f = 0; f < fields.size(); ++f)
         if (fields[f].role == Role::Parameter && fields[f].node == -1 && fields[f].form)
-            open(static_cast<int>(f), fields[f].form->local_vec(), fields[f].form->exterior_vec());
+            open(static_cast<int>(f), local_of(static_cast<int>(f), *fields[f].form), fields[f].form->exterior_vec());
     for (std::size_t f = 0; f < fields.size(); ++f) {
         if (fields[f].role != Role::Coefficient) continue;
         if (uniform_state[f] != -1) {
@@ -599,10 +621,13 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
     // into the ghosted local vector (an owned-value scatter leaves them).
     // Opened before the global vectors (refreshing the local vector reads them).
     const auto input_of = [&](int f) { return form_among(program, inputs, f); };
+    const auto field_of = [&](int f) -> const Field& {
+        return alone && alone->output == f ? alone->out : fields[static_cast<std::size_t>(f)];
+    };
     std::vector<View> dv(outs.size());
     std::vector<Vec> dvec(outs.size(), nullptr);
     for (std::size_t o = 0; o < outs.size(); ++o) {
-        const Field& fd = fields[static_cast<std::size_t>(outs[o].first)];
+        const Field& fd = field_of(outs[o].first);
         out[o].data = nullptr;
         if (!fd.written_outside) continue;
         if (!keeps_data_part(fd, input_of)) {
@@ -623,7 +648,7 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
     std::vector<View> ev(outs.size());
     std::vector<Vec> evec(outs.size(), nullptr);
     for (std::size_t o = 0; o < outs.size(); ++o) {
-        const Field& fd = fields[static_cast<std::size_t>(outs[o].first)];
+        const Field& fd = field_of(outs[o].first);
         out[o].ext = nullptr;
         if (!fd.written_exterior) continue;
         if (!keeps_exterior(fd, input_of)) {
@@ -647,8 +672,12 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
             }
         }
     }
+    std::vector<Vec> yvec(outs.size(), nullptr); // their global values; those of a form on the boundary on the grid
     for (std::size_t o = 0; o < outs.size(); ++o) {
-        DM dm = fields[static_cast<std::size_t>(outs[o].first)].dm;
+        const Field& fd = fields[static_cast<std::size_t>(outs[o].first)];
+        DM dm = fd.dm;
+        if (on_boundary(fd)) DECLIB_PETSC(DMGetGlobalVector(dm, &yvec[o]));
+        else yvec[o] = outs[o].second->global_vec();
         const auto ol = stag::detail::owned_layout(dm);
         for (int i = 0; i < 3; ++i) {
             out[o].lo[i] = ol.lo[i];
@@ -658,7 +687,7 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
         out[o].row[0] = ol.row[0];
         out[o].row[1] = ol.row[1];
         out[o].plane = ol.plane;
-        DECLIB_PETSC(VecGetKokkosViewWrite(outs[o].second->global_vec(), &yv[o]));
+        DECLIB_PETSC(VecGetKokkosViewWrite(yvec[o], &yv[o]));
         out[o].y = yv[o].data();
     }
     a.out = out.data();
@@ -747,7 +776,12 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
                     break;
                 }
         }
-        DECLIB_PETSC(VecRestoreKokkosViewWrite(outs[o].second->global_vec(), &yv[o]));
+        DECLIB_PETSC(VecRestoreKokkosViewWrite(yvec[o], &yv[o]));
+        const Field& fd = fields[static_cast<std::size_t>(outs[o].first)];
+        if (on_boundary(fd)) {
+            detail::gather_boundary(*fd.space, yvec[o], outs[o].second->global_vec());
+            DECLIB_PETSC(DMRestoreGlobalVector(fd.dm, &yvec[o]));
+        }
     }
     for (auto& pv : views) DECLIB_PETSC(VecRestoreKokkosView(pv.first, &pv.second));
     views.clear();
@@ -759,7 +793,7 @@ void CompiledProgram::launch(DeclibStep fn, const std::vector<std::pair<int, con
         // (ir::finish_data_part).
         if (fields[static_cast<std::size_t>(outs[o].first)].outside_fold)
             stag::detail::fold_outside(fields[static_cast<std::size_t>(outs[o].first)].dm, dvec[o]);
-        finish_data_part(fields[static_cast<std::size_t>(outs[o].first)], *outs[o].second, input_of);
+        finish_data_part(field_of(outs[o].first), *outs[o].second, input_of);
     }
     calls.check(comm);
 }
@@ -989,7 +1023,9 @@ bool CompiledProgram::run(int node, const std::vector<const Form*>& x, Form& y) 
     if (node < 0 || static_cast<std::size_t>(node) >= step_of_node.size()) return false;
     const int s = step_of_node[static_cast<std::size_t>(node)];
     if (s < 0 || !kernel[static_cast<std::size_t>(s)]) return false;
-    const Step& st = program.steps()[static_cast<std::size_t>(s)];
+    const auto single = separate.find(s);
+    const Separate* alone = single == separate.end() ? nullptr : &single->second;
+    const Step& st = alone ? alone->step : program.steps()[static_cast<std::size_t>(s)];
     std::vector<std::pair<int, const Form*>> inputs;
     for (std::size_t c = 0; c < st.inputs.size(); ++c) inputs.emplace_back(st.inputs[c], x[c]);
     std::vector<const Statement*> sts;
@@ -997,7 +1033,7 @@ bool CompiledProgram::run(int node, const std::vector<const Form*>& x, Form& y) 
     reduce(s, inputs, nullptr, false);
     store_temporaries(s, inputs, nullptr);
     reduce(s, inputs, nullptr, true);
-    launch(kernel[static_cast<std::size_t>(s)], inputs, {{st.output, &y}}, sts);
+    launch(kernel[static_cast<std::size_t>(s)], inputs, {{st.output, &y}}, sts, nullptr, nullptr, nullptr, 0, alone);
     return true;
 }
 
@@ -1022,18 +1058,24 @@ void CompiledProgram::run_group(int g, const std::vector<const Form*>& val, cons
         if (std::find(G.writes.begin(), G.writes.end(), st.output) != G.writes.end())
             for (const auto& t : st.statements) sts.push_back(&t);
         std::vector<std::pair<int, const Form*>> rin;
-        // Only the first step of a group computes reductions (plan_groups). An argument that nothing reads may be
-        // null (OwnStatements).
+        // The reductions of all steps run before the kernel: they read no value of the group (plan_groups). An
+        // argument that nothing reads may be null (OwnStatements).
         if (!st.reductions.empty())
-            for (int f : st.inputs)
-                if (const Form* x = val[static_cast<std::size_t>(fields[static_cast<std::size_t>(f)].node)])
-                    rin.emplace_back(f, x);
+            for (int f : st.inputs) {
+                const bool member = std::any_of(G.steps.begin(), G.steps.end(), [&](int m) {
+                    return program.steps()[static_cast<std::size_t>(m)].output == f;
+                });
+                const Form* x = val[static_cast<std::size_t>(fields[static_cast<std::size_t>(f)].node)];
+                if (x && !member) rin.emplace_back(f, x);
+            }
         reduce(s, rin, value_of, false);
         const auto graph_inputs = static_cast<std::ptrdiff_t>(inputs.size());
         store_temporaries(s, inputs, value_of);
         rin.insert(rin.end(), inputs.begin() + graph_inputs, inputs.end());
         reduce(s, rin, value_of, true);
     }
+    // Nothing reads the values of a step whose data the steps after it compute themselves (MemberData).
+    if (outs.empty()) return;
     launch(group_kernel[static_cast<std::size_t>(g)], inputs, outs, sts);
 }
 
@@ -1390,7 +1432,9 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
 {
     find_uniform_coefficients(p, comm);
     const bool moved = gather_calls(p);
+    auto separate = join_member_data(p);
     auto cp = std::make_shared<CompiledProgram>(std::move(p));
+    for (auto& [s, x] : separate) cp->separate[s] = {x.first.output, std::move(x.first), std::move(x.second)};
     const Program& prog = cp->program;
     const std::size_t nsteps = prog.steps().size();
     cp->comm = comm;
@@ -1423,7 +1467,9 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
     if (moved)
         for (const auto& s : prog.steps()) cp->node_order.push_back(s.node);
     // Before emit(), which takes as much memory again: a second derivative leaves gigabytes behind.
-    cp->program.compact(true);
+    std::vector<Step*> also;
+    for (auto& [s, x] : cp->separate) also.push_back(&x.step);
+    cp->program.compact(true, also);
     const Emitted e = outline(prog, EmitPart::Evaluation);
     cp->reason = e.reasons;
     cp->lowered = e.compiled;
@@ -1486,7 +1532,19 @@ void CompiledProgram::ensure_step_kernels()
     bool any = false;
     for (bool c : lowered) any = any || c;
     if (!any) return;
+    // Each step by itself, as the node's operator gives it.
+    std::map<int, Separate> joined;
+    const auto exchange = [&](std::map<int, Separate>& to) {
+        for (auto& [s, x] : to) {
+            const auto i = static_cast<std::size_t>(s);
+            joined[s] = {x.output, program.steps()[i], program.field(x.output)};
+            program.replace_step(i, x.step, x.out);
+        }
+    };
+    exchange(separate);
     const Obtained o = obtain_kernels(*this, EmitPart::Steps, comm);
+    const std::map<int, Separate> back = joined;
+    for (const auto& [s, x] : back) program.replace_step(static_cast<std::size_t>(s), x.step, x.out);
     step_origin = o.origin;
     step_message = o.message;
     step_seconds = o.seconds;

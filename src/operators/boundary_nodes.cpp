@@ -1,5 +1,6 @@
 #include "declib/operators/boundary_nodes.hpp"
 
+#include <array>
 #include <string>
 #include <utility>
 
@@ -9,6 +10,7 @@
 #include "detail/petsc.hpp"
 #include "forms/boundary_space_data.hpp"
 #include "ir/builder.hpp"
+#include "stag/boundary.hpp"
 
 namespace declib {
 
@@ -52,6 +54,78 @@ void natural_faces(ir::NodeBuilder& b, const std::shared_ptr<const Form>& z, con
     w.faces = true;
     w.always = true;
     b.set_data_write(std::move(w));
+}
+
+std::array<bool, 3> walls_across(DM dm)
+{
+    DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    DECLIB_PETSC(DMStagGetBoundaryTypes(dm, &bt[0], &bt[1], &bt[2]));
+    return {bt[0] != DM_BOUNDARY_PERIODIC, bt[1] != DM_BOUNDARY_PERIODIC, bt[2] != DM_BOUNDARY_PERIODIC};
+}
+
+// The share of each piece of a boundary dual cell in the value of the cell, with its orientation: the natural data of
+// the boundary form that is 1 everywhere.
+std::shared_ptr<const Form> piece_shares(const SpacePtr& V)
+{
+    Form one = V->boundary_space()->zeros();
+    one.fill(1);
+    auto share = std::make_shared<Form>(V->zeros());
+    share->set_boundary_values(one);
+    return share;
+}
+
+// Natural boundary data on the face sites, the values of the form g on the boundary (field `g`) shared among the
+// pieces of each dual cell, as natural_faces() writes those of a held form (Form::set_boundary_values(g)).
+void natural_faces_of(ir::NodeBuilder& b, const SpacePtr& V, int g)
+{
+    ir::Program& p = b.program();
+    const int w = p.add_held_form(piece_shares(V), "shares of the boundary pieces");
+    DM dm = b.field(b.output()).dm;
+    const auto walls = walls_across(dm);
+    each_value(b, [&](unsigned axes, int c) {
+        // Beyond a wall across axis a, next to the boundary cell without that axis.
+        ir::Ref v = p.constant(0);
+        for (int a = 0; a < b.dimension(); ++a) {
+            if (!((axes >> a) & 1u) || !walls[static_cast<std::size_t>(a)]) continue;
+            const unsigned cell = axes & ~(1u << a);
+            for (const int step : {1, 0}) { // from beyond the low wall, and the high wall
+                ir::Offset at{0, 0, 0};
+                at[static_cast<std::size_t>(a)] = step;
+                v = p.add(v, p.guard(p.read(g, cell, c, at), g, cell, at));
+            }
+        }
+        v = p.multiply(p.read(w, axes, c), v);
+        b.assign_outside(axes, c, v);
+    });
+    ir::DataWrite dw;
+    dw.faces = true;
+    dw.always = true;
+    b.set_data_write(std::move(dw));
+}
+
+// output = by boundary cell, the sum over the pieces of its dual cell beyond the walls it lies in of the natural data of
+// field x there, times the orientation of the piece, or times the data of field `weight` when there is one.
+void sum_of_pieces(ir::NodeBuilder& b, int x, int weight)
+{
+    ir::Program& p = b.program();
+    const int n = b.dimension();
+    DM dm = b.field(b.output()).dm;
+    const auto walls = walls_across(dm);
+    each_value(b, [&](unsigned axes, int c) {
+        ir::Ref sum = p.constant(0);
+        for (int a = 0; a < n; ++a) {
+            if (((axes >> a) & 1u) || !walls[static_cast<std::size_t>(a)]) continue;
+            for (const bool high : {false, true}) {
+                ir::Offset at{0, 0, 0};
+                at[static_cast<std::size_t>(a)] = high ? 0 : -1;
+                const unsigned dual = axes | (1u << a);
+                const ir::Ref w = weight < 0 ? p.constant(stag::detail::boundary_piece_sign(axes, a, high, n))
+                                             : p.read(weight, dual, c, at);
+                sum = p.add(sum, p.guard(p.multiply(w, p.read(x, dual, c, at)), x, dual, at, ir::guard_outside));
+            }
+        }
+        b.assign(axes, c, sum);
+    });
 }
 
 // The zero matrix from `cols` to `rows`.
@@ -108,7 +182,7 @@ public:
         if (corners_) natural_faces(b, nullptr, "");
         return true;
     }
-    // The transpose of the derived corners sums them into the faces (natural_data_transpose()): not lowered.
+    // With derived corners, the transpose of the statements above.
     bool lower_transpose(ir::NodeBuilder& b) const override { return !corners_ && lower(b); }
 
 private:
@@ -133,6 +207,20 @@ public:
     bool has_data_transpose() const noexcept override { return true; }
     Mat assemble(MatType type) const override { return zero_matrix(*V_, *B_, type); }
     std::string name() const override { return "natural data lift"; }
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (b.inputs() != 1) return false;
+        owned_copy(b, -1);
+        natural_faces_of(b, V_, b.input(0));
+        return true;
+    }
+    // With derived corners, the transpose of the statements above.
+    bool lower_transpose(ir::NodeBuilder& b) const override
+    {
+        if (b.inputs() != 1 || detail::has_derived_corners(*V_)) return false;
+        sum_of_pieces(b, b.input(0), b.program().add_held_form(piece_shares(V_), "shares of the boundary pieces"));
+        return true;
+    }
 
 private:
     SpacePtr V_, B_;
@@ -153,6 +241,12 @@ public:
     bool has_data_transpose() const noexcept override { return true; }
     Mat assemble(MatType type) const override { return zero_matrix(*B_, *V_, type); }
     std::string name() const override { return "natural data"; }
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (b.inputs() != 1) return false;
+        sum_of_pieces(b, b.input(0), -1);
+        return true;
+    }
 
 private:
     SpacePtr V_, B_;
@@ -269,9 +363,8 @@ public:
     }
     // with_exterior_values: x with its natural data and the exterior values
     // of d. with_boundary_values: x with its exterior values and the natural
-    // data of g, for a g that is a constant of the graph (a form of the
-    // boundary space, off the grid: its face values are spread once into a
-    // held form).
+    // data of g; for a g that is a constant of the graph its data are
+    // computed once, into a held form.
     bool lower(ir::NodeBuilder& b) const override
     {
         if (b.inputs() != 2 || !same_layout(b, b.input(0))) return false;
@@ -284,7 +377,12 @@ public:
             return true;
         }
         const ir::Field& g = b.field(d);
-        if (g.role != ir::Role::Parameter || !g.fixed || !g.form) return false;
+        if (g.role != ir::Role::Parameter || !g.fixed || !g.form) {
+            owned_copy(b, x);
+            ir::pass_data(b, x, false, true);
+            natural_faces_of(b, in_[0], d);
+            return true;
+        }
         auto z = std::make_shared<Form>(in_[0]->zeros());
         z->set_boundary_values(*g.form);
         owned_copy(b, x);

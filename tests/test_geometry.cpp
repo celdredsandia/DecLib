@@ -2,10 +2,14 @@
 // grids with each axis layout, Stokes' theorem, and
 // second-order convergence of the Hodge Laplacian and the Poisson problem
 // with different spacings and layouts along each axis.
+#include <cmath>
+#include <limits>
+
 #include <petscdmstag.h>
 
 #include "common.hpp"
 #include "declib/stag/detail/layout.hpp"
+#include "stag/reference_grid.hpp"
 
 using namespace declib;
 
@@ -158,6 +162,22 @@ TEST(RectilinearGeometry, MeasuresAreProductsOfWidths)
                         }
                     }
             }
+}
+
+// The integrals of polynomials that the rules give exactly carry the rounding of a few operations and no more: every
+// cell volume and de Rham map takes them.
+TEST(RectilinearGeometry, QuadratureIsExactToRounding)
+{
+    constexpr double eps = std::numeric_limits<double>::epsilon();
+    for (int points = 1; points <= 12; ++points) {
+        std::vector<double> x, w;
+        stag::detail::gauss_legendre(points, x, w);
+        for (int k = 0; k < 2 * points; ++k) {
+            double integral = 0;
+            for (std::size_t q = 0; q < x.size(); ++q) integral += w[q] * std::pow(x[q], k);
+            EXPECT_NEAR(integral, 1.0 / (k + 1), 4 * eps) << points << " points, x^" << k;
+        }
+    }
 }
 
 // Vertex and dual vertex coordinates of every layout, with the periodic y

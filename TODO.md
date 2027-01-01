@@ -41,12 +41,12 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 
 | Category | Now | Next | Later | New | Fix |
 |---|---|---|---|---|---|
-| [1. Code generation](#1-code-generation) |  | 4 | 5 | 4 | 5 |
-| [2. Performance](#2-performance) |  | 4 | 13 |  | 17 |
+| [1. Code generation](#1-code-generation) |  | 2 | 5 | 3 | 4 |
+| [2. Performance](#2-performance) |  | 3 | 12 |  | 15 |
 | [3. Hodge stars](#3-hodge-stars) |  | 7 | 16 | 10 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
 | [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) |  | 8 | 17 | 11 | 14 |
-| [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) |  | 8 | 8 | 4 | 12 |
+| [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) |  | 8 | 8 | 6 | 10 |
 | [7. Differentiability](#7-differentiability) |  | 5 | 5 | 2 | 8 |
 | [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
 | [9. Operators, solvers and graphs](#9-operators-solvers-and-graphs) |  | 1 | 9 | 5 | 5 |
@@ -66,8 +66,8 @@ transposes, derivatives and matrices are generated, alone and fused in
 graphs. Three tests keep it so (label `lint`, and the contract checks of
 `tests/operator_contract.hpp`): no hand-written loops outside
 `cmake/host-loop-allowlist.txt`, a contract test for every public operator,
-and a generated kernel behind every operator but the solves and the forms
-on the boundary. The items below are what the audit found left.
+and a generated kernel behind every operator but the solves and the
+boundary stars with several entries per row. The items below are what the audit found left.
 
 ### Next
 
@@ -76,18 +76,13 @@ on the boundary. The items below are what the audit found left.
   once and share their divisions, and derivatives and transposes keep the
   partials of each face while the state stays the same. Transposes with
   boundary data in 3D still take ten times those without.
-- **New: point functions on devices.** C++ functions called in statements
-  (`PointFunction`) run on the host only, which keeps GEMINA-DEC's cell and
-  face kernels off GPUs. Plan: `plans/TODO-remaining-stencil-pieces.md`,
-  section B.
 
 - **Fix: operators that do not fuse in compiled graphs.** They run
   generated kernels of their own, one after the other
   (`ComposedOperator::explain()` names them and why); each costs a pass
   over the grid and a ghost exchange:
-  - transposes of operators that write natural boundary data: the cup
-    products, `TriskQ` and its derivatives at walls, and
-    `natural_data_transpose()` where two walls meet;
+  - the transpose of natural data where two walls meet, on grids with one
+    ghost layer (it reads two cells away);
   - derivatives that read beyond the ghost layers: the kinetic energies and
     `MassFlux` with the Hollingsworth average, the derivatives of
     `TriskQ` and `MassFluxRatio` with WENO weights at walls, and the
@@ -107,12 +102,6 @@ on the boundary. The items below are what the audit found left.
   - the derivatives of a maximum or minimum in the form it reads, of a node
     whose scaled form its scalar also reads, and the values of composed
     functionals (scalars, not forms).
-- **Fix: forms on the boundary in the representation.** Boundary spaces
-  have no fields there, so traces, d and the stars on the boundary, the
-  boundary mean, `with_boundary_values` with an argument as data and the
-  sites of `TriskWallClosure` and `TriskOpenBoundary` run node by node.
-  Done when `explain()` of GEMINA-DEC's curl form with walls shows no
-  node-by-node step but the solves.
 
 ### Later
 
@@ -122,8 +111,10 @@ on the boundary. The items below are what the audit found left.
   and sector stencils next to walls and cut cells (a statement per class of
   a face times every cell of its block is too large to generate; tables of
   weights per class would do), the closures of dual-hosted forms at walls,
-  the opt-in matrix-free Galerkin mass matrix, and the penalties, inflow
-  data and boundary sites of `SkewLieDerivative` and the TRiSK closures.
+  the opt-in matrix-free Galerkin mass matrix, the penalties and inflow
+  data of `SkewLieDerivative`, and the derivatives of the TRiSK closures
+  applied on their own. `plans/TODO-remaining-stencil-pieces.md` says how each
+  of them goes.
 - **New: data parts in the user stencil language.** `StencilOperator` reads
   natural boundary data, exterior values, tables and sums over the grid; it
   cannot write natural data yet (the internal statements can).
@@ -172,6 +163,12 @@ on the boundary. The items below are what the audit found left.
 
 ### Later
 
+- **Fix: limiters that choose between cell weights.** The generated kernels
+  of PPM, the TVD limiters, the MP clip after a family, and MP5 with a face
+  bound select the five weights of a face with every comparison, though most
+  of them only need the face value. MP5 without a bound lowers to minima and
+  maxima of values (`lower_mp_value()`), which made it 3.5 to 6 times faster:
+  the loops vectorize. The others can go the same way.
 - **Fix: the `Sbp` star's fused sweep.** It applies its tensor product over
   the full stencil (9³ source cells per 3D cell at order 6, up to 15³ near
   `UniformDual` corners; Pam 5³): 4 to 5 times slower to apply and 9 to 20
@@ -197,12 +194,6 @@ on the boundary. The items below are what the audit found left.
   3 300 nonzeros per row for 1-forms).
 - **Fix: matrix-free transpose of the sparse high-order star.** It uses the
   assembled matrix (`LinearOperator`'s default).
-- **Fix: derivatives of the TRiSK operators at walls.** Applied one at a
-  time they take 1.5 times, and transposed 4.4 times, as long as the stored
-  matrices they replaced (medians in 2D; on 128 x 128 cells the transpose of
-  `TriskQ` in the flux takes 1.8 ms instead of 0.2). `assemble()` is cheap
-  now, so a linear operator could keep its matrix after a few applications at
-  a fixed state.
 - **Fix: transposed WENO derivatives near walls.** In 3D with cut cells
   the kernel takes 73 s to compile the first time, and 450 ms on 32^3
   cells (23 ms on the periodic grid): every point near a wall evaluates the

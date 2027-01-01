@@ -1,14 +1,26 @@
 #include "stag/boundary.hpp"
 
 #include <bit>
+#include <cmath>
+#include <petscsf.h>
 
 #include "declib/stag/detail/layout.hpp"
 #include "declib/stag/orientation.hpp"
 #include "detail/petsc.hpp"
 #include <array>
+#include <map>
+#include <utility>
 #include <vector>
 
 namespace declib::stag::detail {
+
+Scalar boundary_piece_sign(unsigned axes, int nb, bool high, int n)
+{
+    // (-1)^k s_A from <a, d b>, times the sign of the boundary term of
+    // the dual derivative: -s on the low side, +s on the high side.
+    const Scalar s = ((std::popcount(axes) % 2) ? -1 : 1) * complement_sign(axes, n) * boundary_sign(complement(axes, n), nb);
+    return high ? s : -s;
+}
 
 std::vector<BoundaryPair> boundary_pairs(DM dm, int n, int k)
 {
@@ -21,10 +33,6 @@ std::vector<BoundaryPair> boundary_pairs(DM dm, int n, int k)
         if (bt[nb] == DM_BOUNDARY_PERIODIC) continue;
         for (unsigned axes = 0; axes < (1u << n); ++axes) {
             if (std::popcount(axes) != k || ((axes >> nb) & 1u)) continue;
-            // (-1)^k s_A from <a, d b>, times the sign of the boundary term of
-            // the dual derivative: -s on the low side, +s on the high side.
-            const Scalar s0 = ((k % 2) ? -1 : 1) * complement_sign(axes, n) *
-                              boundary_sign(complement(axes, n), nb);
             const Box box = owned_cells(dm, axes);
             for (bool high : {false, true}) {
                 const int plane = high ? static_cast<int>(N[nb]) : 0;
@@ -42,7 +50,7 @@ std::vector<BoundaryPair> boundary_pairs(DM dm, int n, int k)
                             bp.p[0] = i, bp.p[1] = j, bp.p[2] = kk;
                             for (int a = 0; a < 3; ++a) bp.q[a] = bp.p[a];
                             if (!high) bp.q[nb] = -1;
-                            bp.sign = high ? s0 : -s0;
+                            bp.sign = boundary_piece_sign(axes, nb, high, n);
                             pairs.push_back(bp);
                         }
             }
@@ -131,99 +139,7 @@ bool inside(const GridSides& g, unsigned st, int ax, int i)
     return i >= 0 && i <= static_cast<int>(g.N[ax]) - 1 + (((st >> ax) & 1u) ? 0 : 1);
 }
 
-// Copy the boundary data of the cells one layer out along every axis of O
-// (side per axis in `high`) into the ghost region along the other axes.
-void exchange_layer(DM dm, Vec local, const GridSides& g, unsigned O, unsigned high)
-{
-    const int n = g.n;
-    const LocalLayout lay = local_layout(dm);
-    const Slots slots = slots_of(dm, n);
-    int plane[3] = {0, 0, 0}, out[3] = {0, 0, 0};
-    bool here = true;
-    for (int a = 0; a < n; ++a) {
-        if (!((O >> a) & 1u)) continue;
-        const bool hi = (high >> a) & 1u;
-        plane[a] = hi ? static_cast<int>(g.N[a]) - 1 : 0;
-        out[a] = hi ? static_cast<int>(g.N[a]) : -1;
-        for (int v : {plane[a], out[a]})
-            if (v < g.gx[a] || v >= g.gx[a] + g.gm[a]) here = false;
-    }
-    Vec tmp, glob;
-    DECLIB_PETSC(DMGetLocalVector(dm, &tmp));
-    DECLIB_PETSC(DMGetGlobalVector(dm, &glob));
-    DECLIB_PETSC(VecSet(tmp, 0));
-    PetscScalar* t;
-    PetscScalar* l;
-    DECLIB_PETSC(VecGetArray(tmp, &t));
-    DECLIB_PETSC(VecGetArray(local, &l));
-    auto each = [&](bool owned_only, auto&& f) {
-        if (!here) return;
-        for (unsigned st = 0; st < (1u << n); ++st) {
-            if ((st & O) != O) continue;
-            const int si = stratum_index(st, n);
-            Box box;
-            if (owned_only)
-                box = owned_cells(dm, st);
-            else
-                for (int a = 0; a < n; ++a) {
-                    box.lo[a] = static_cast<int>(g.gx[a]);
-                    box.hi[a] = static_cast<int>(g.gx[a] + g.gm[a]);
-                }
-            bool empty = false;
-            for (int a = 0; a < n; ++a) {
-                if (!((O >> a) & 1u)) continue;
-                if (plane[a] < box.lo[a] || plane[a] >= box.hi[a]) empty = true;
-                box.lo[a] = plane[a];
-                box.hi[a] = plane[a] + 1;
-            }
-            if (empty) continue;
-            for (int k = box.lo[2]; k < box.hi[2]; ++k)
-                for (int j = box.lo[1]; j < box.hi[1]; ++j)
-                    for (int i = box.lo[0]; i < box.hi[0]; ++i) {
-                        const int idx[3] = {i, j, k};
-                        bool ok = true;
-                        for (int a = 0; a < n; ++a)
-                            if (!((O >> a) & 1u) && !inside(g, st, a, idx[a])) ok = false;
-                        if (!ok) continue;
-                        int q[3] = {i, j, k};
-                        for (int a = 0; a < n; ++a)
-                            if ((O >> a) & 1u) q[a] = out[a];
-                        for (int c = 0; c < max_components && slots.s[si][c] >= 0; ++c)
-                            f(lay.index(i, j, k, slots.s[si][c]), lay.index(q[0], q[1], q[2], slots.s[si][c]));
-                    }
-        }
-    };
-    each(true, [&](int p, int q) { t[p] = l[q]; });
-    DECLIB_PETSC(VecRestoreArray(tmp, &t));
-    DECLIB_PETSC(DMLocalToGlobal(dm, tmp, INSERT_VALUES, glob));
-    DECLIB_PETSC(DMGlobalToLocal(dm, glob, INSERT_VALUES, tmp));
-    DECLIB_PETSC(VecGetArray(tmp, &t));
-    each(false, [&](int p, int q) { l[q] = t[p]; });
-    DECLIB_PETSC(VecRestoreArray(tmp, &t));
-    DECLIB_PETSC(VecRestoreArray(local, &l));
-    DECLIB_PETSC(DMRestoreGlobalVector(dm, &glob));
-    DECLIB_PETSC(DMRestoreLocalVector(dm, &tmp));
-}
-
-void exchange_layers(DM dm, Vec local, const GridSides& g, bool corners)
-{
-    unsigned bounded = 0;
-    for (int a = 0; a < g.n; ++a)
-        if (!g.periodic[a]) bounded |= 1u << a;
-    for (unsigned O = 1; O < (1u << g.n); ++O) {
-        if ((O & ~bounded) || (std::popcount(O) >= 2) != corners) continue;
-        for (unsigned high = 0; high < (1u << g.n); ++high)
-            if (!(high & ~O)) exchange_layer(dm, local, g, O, high);
-    }
-}
-
 } // namespace
-
-void exchange_boundary_ghosts(DM dm, Vec local)
-{
-    const GridSides g = grid_sides(dm);
-    exchange_layers(dm, local, g, false);
-}
 
 static std::vector<CornerTerm> record_corner_fill(DM dm, int k, Vec measure)
 {
@@ -478,7 +394,7 @@ void fill_corner_ghosts(DM dm, Vec local, int k, Vec measure)
     }
     DECLIB_PETSC(VecRestoreArray(local, &l));
     // Collective: a rank that owns no corner takes part in the exchange too.
-    exchange_layers(dm, local, grid_sides(dm), true);
+    share_outside(dm, local);
 }
 
 void fill_corner_ghosts_transpose(DM dm, Vec local, int k, Vec measure)
@@ -496,28 +412,60 @@ void fill_corner_ghosts_transpose(DM dm, Vec local, int k, Vec measure)
     DECLIB_PETSC(VecRestoreArray(local, &l));
 }
 
+std::vector<CornerEntry> corner_ghosts_transpose(DM dm, int k, Vec measure)
+{
+    const std::vector<CornerTerm> terms = record_corner_fill(dm, k, measure);
+    std::vector<CornerEntry> entries;
+    for (std::size_t c = 0; c < terms.size(); ++c) {
+        // What the corner cell of term c alone passes back, through the corner cells it was computed from (terms
+        // before it).
+        std::map<PetscInt, Real> l{{terms[c].dst, 1}};
+        for (std::size_t t = c + 1; t-- > 0;) {
+            const auto it = l.find(terms[t].dst);
+            if (it == l.end()) continue;
+            const Real w = std::exchange(it->second, 0);
+            for (const auto& [j, a] : terms[t].src) l[j] += a * w;
+        }
+        l[terms[c].dst] -= 1;
+        for (const auto& [j, a] : l)
+            if (a != 0) entries.push_back({j, terms[c].dst, a});
+    }
+    return entries;
+}
+
+std::vector<CornerEntry> corner_ghosts(DM dm, int k, Vec measure)
+{
+    std::map<PetscInt, std::map<PetscInt, Real>> rows;
+    for (const CornerTerm& t : record_corner_fill(dm, k, measure)) {
+        std::map<PetscInt, Real> l;
+        for (const auto& [j, a] : t.src) {
+            if (const auto it = rows.find(j); it != rows.end())
+                for (const auto& [i, b] : it->second) l[i] += a * b;
+            else l[j] += a;
+        }
+        rows[t.dst] = std::move(l);
+    }
+    std::vector<CornerEntry> entries;
+    for (const auto& [i, l] : rows)
+        for (const auto& [j, a] : l) entries.push_back({i, j, a});
+    return entries;
+}
+
 // ---------------------------------------------------------------- cells outside the domain
 
 namespace {
 
 // The cells of the ghosted local vector of a DMStag that lie outside the
-// domain (beyond a non-periodic boundary): their local indices, an index
-// in an extended global grid that names each such cell once over all ranks
-// (copies on several ranks share it), and whether this rank's copy is the
-// one that counts. Built once per DM and kept on it.
+// domain (beyond a non-periodic boundary): their local indices, whether
+// this rank's copy is the one that counts, and where that one is for the
+// other copies (on several ranks, or periodic images). Built once per DM and
+// kept on it.
 struct OutsideCells {
     std::vector<PetscInt> loc;
     std::vector<char> canonical;
-    Vec seq = nullptr, ext = nullptr;
-    VecScatter scatter = nullptr;
-    bool copies = false; // some rank holds a non-canonical copy (a fold must communicate)
+    PetscSF copies = nullptr; // from the copy that counts to the others, by position in `loc`; null when there are none
 
-    ~OutsideCells()
-    {
-        VecScatterDestroy(&scatter);
-        VecDestroy(&ext);
-        VecDestroy(&seq);
-    }
+    ~OutsideCells() { PetscSFDestroy(&copies); }
 };
 
 // From PETSc 3.23 the destroy callback (PetscCtxDestroyFn) receives the
@@ -556,7 +504,8 @@ const OutsideCells& outside_cells(DM dm, bool plane = false)
         E[a] = g.periodic[a] ? g.N[a] : g.N[a] + 2 * (w + 1);
         shift[a] = g.periodic[a] ? 0 : w + 1;
     }
-    std::vector<PetscInt> ids;
+    int any = 0;               // whether this rank holds a copy of another one
+    std::vector<PetscInt> ids; // in the extended grid: one of each cell, the same for its copies
     // The ghosted box, padded to three axes.
     int lo[3] = {0, 0, 0}, hi[3] = {1, 1, 1};
     for (int a = 0; a < n; ++a) {
@@ -592,24 +541,59 @@ const OutsideCells& outside_cells(DM dm, bool plane = false)
                         oc->loc.push_back(lay.index(i, j, k, slots.s[si][c]));
                         oc->canonical.push_back(canon ? 1 : 0);
                         ids.push_back(((gidx[2] * E[1] + gidx[1]) * E[0] + gidx[0]) * lay.epe + slots.s[si][c]);
-                        if (!canon) oc->copies = true;
+                        if (!canon) any = 1;
                     }
                 }
     }
     MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(dm));
-    int any = oc->copies ? 1 : 0, all_any = 0;
+    int all_any = 0;
     DECLIB_PETSC(MPIU_Allreduce(&any, &all_any, 1, MPI_INT, MPI_LOR, comm));
-    oc->copies = all_any != 0;
-    if (oc->copies) {
+    if (all_any) {
+        // The ranks and positions of the copies that count, read through a vector over the extended grid.
         const auto m = static_cast<PetscInt>(oc->loc.size());
-        DECLIB_PETSC(VecCreateSeq(PETSC_COMM_SELF, m, &oc->seq));
-        DECLIB_PETSC(VecCreateMPI(comm, PETSC_DECIDE, E[0] * E[1] * E[2] * lay.epe, &oc->ext));
+        Vec seq, ext;
+        VecScatter scatter;
+        DECLIB_PETSC(VecCreateSeq(PETSC_COMM_SELF, m, &seq));
+        DECLIB_PETSC(VecCreateMPI(comm, PETSC_DECIDE, E[0] * E[1] * E[2] * lay.epe, &ext));
         IS from, to;
         DECLIB_PETSC(ISCreateStride(PETSC_COMM_SELF, m, 0, 1, &from));
         DECLIB_PETSC(ISCreateGeneral(PETSC_COMM_SELF, m, ids.data(), PETSC_COPY_VALUES, &to));
-        DECLIB_PETSC(VecScatterCreate(oc->seq, from, oc->ext, to, &oc->scatter));
+        DECLIB_PETSC(VecScatterCreate(seq, from, ext, to, &scatter));
+        int rank = 0;
+        MPI_Comm_rank(comm, &rank);
+        std::vector<PetscSFNode> root(static_cast<std::size_t>(m));
+        for (const bool position : {false, true}) {
+            PetscScalar* v;
+            DECLIB_PETSC(VecGetArray(seq, &v));
+            for (std::size_t i = 0; i < root.size(); ++i)
+                v[i] = !oc->canonical[i] ? 0 : position ? static_cast<Real>(i) : static_cast<Real>(rank);
+            DECLIB_PETSC(VecRestoreArray(seq, &v));
+            DECLIB_PETSC(VecSet(ext, 0));
+            DECLIB_PETSC(VecScatterBegin(scatter, seq, ext, ADD_VALUES, SCATTER_FORWARD));
+            DECLIB_PETSC(VecScatterEnd(scatter, seq, ext, ADD_VALUES, SCATTER_FORWARD));
+            DECLIB_PETSC(VecScatterBegin(scatter, ext, seq, INSERT_VALUES, SCATTER_REVERSE));
+            DECLIB_PETSC(VecScatterEnd(scatter, ext, seq, INSERT_VALUES, SCATTER_REVERSE));
+            DECLIB_PETSC(VecGetArray(seq, &v));
+            for (std::size_t i = 0; i < root.size(); ++i)
+                (position ? root[i].index : root[i].rank) = static_cast<PetscInt>(std::lround(PetscRealPart(v[i])));
+            DECLIB_PETSC(VecRestoreArray(seq, &v));
+        }
         DECLIB_PETSC(ISDestroy(&from));
         DECLIB_PETSC(ISDestroy(&to));
+        DECLIB_PETSC(VecScatterDestroy(&scatter));
+        DECLIB_PETSC(VecDestroy(&ext));
+        DECLIB_PETSC(VecDestroy(&seq));
+        std::vector<PetscInt> leaves;
+        std::vector<PetscSFNode> roots;
+        for (std::size_t i = 0; i < root.size(); ++i)
+            if (!oc->canonical[i]) {
+                leaves.push_back(static_cast<PetscInt>(i));
+                roots.push_back(root[i]);
+            }
+        DECLIB_PETSC(PetscSFCreate(comm, &oc->copies));
+        DECLIB_PETSC(PetscSFSetGraph(oc->copies, m, static_cast<PetscInt>(leaves.size()), leaves.data(), PETSC_COPY_VALUES,
+                                     roots.data(), PETSC_COPY_VALUES));
+        DECLIB_PETSC(PetscSFSetUp(oc->copies));
     }
     DECLIB_PETSC(PetscObjectContainerCompose(reinterpret_cast<PetscObject>(dm), key, oc, destroy_outside));
     return *oc;
@@ -619,45 +603,34 @@ const OutsideCells& outside_cells(DM dm, bool plane = false)
 
 namespace {
 
-void fold_cells(const OutsideCells& oc, Vec local)
+// Gives every copy of a cell the value of the one that counts, or with `sum` the sum of all copies.
+void share_cells(const OutsideCells& oc, Vec local, bool sum)
 {
+    if (!oc.copies) return;
     PetscScalar* l;
-    if (oc.copies) {
-        PetscScalar* s;
-        DECLIB_PETSC(VecGetArray(local, &l));
-        DECLIB_PETSC(VecGetArray(oc.seq, &s));
-        for (std::size_t i = 0; i < oc.loc.size(); ++i) s[i] = l[oc.loc[i]];
-        DECLIB_PETSC(VecRestoreArray(oc.seq, &s));
-        DECLIB_PETSC(VecRestoreArray(local, &l));
-        DECLIB_PETSC(VecSet(oc.ext, 0));
-        DECLIB_PETSC(VecScatterBegin(oc.scatter, oc.seq, oc.ext, ADD_VALUES, SCATTER_FORWARD));
-        DECLIB_PETSC(VecScatterEnd(oc.scatter, oc.seq, oc.ext, ADD_VALUES, SCATTER_FORWARD));
-        DECLIB_PETSC(VecScatterBegin(oc.scatter, oc.ext, oc.seq, INSERT_VALUES, SCATTER_REVERSE));
-        DECLIB_PETSC(VecScatterEnd(oc.scatter, oc.ext, oc.seq, INSERT_VALUES, SCATTER_REVERSE));
-        DECLIB_PETSC(VecGetArray(local, &l));
-        DECLIB_PETSC(VecGetArray(oc.seq, &s));
-        for (std::size_t i = 0; i < oc.loc.size(); ++i) l[oc.loc[i]] = s[i];
-        DECLIB_PETSC(VecRestoreArray(oc.seq, &s));
-        DECLIB_PETSC(VecRestoreArray(local, &l));
+    DECLIB_PETSC(VecGetArray(local, &l));
+    std::vector<PetscScalar> copy(oc.loc.size()), own;
+    for (std::size_t i = 0; i < copy.size(); ++i) copy[i] = l[oc.loc[i]];
+    own = copy;
+    if (sum) {
+        DECLIB_PETSC(PetscSFReduceBegin(oc.copies, MPIU_SCALAR, copy.data(), own.data(), MPIU_SUM));
+        DECLIB_PETSC(PetscSFReduceEnd(oc.copies, MPIU_SCALAR, copy.data(), own.data(), MPIU_SUM));
     }
+    DECLIB_PETSC(PetscSFBcastBegin(oc.copies, MPIU_SCALAR, own.data(), copy.data(), MPI_REPLACE));
+    DECLIB_PETSC(PetscSFBcastEnd(oc.copies, MPIU_SCALAR, own.data(), copy.data(), MPI_REPLACE));
+    for (std::size_t i = 0; i < copy.size(); ++i) l[oc.loc[i]] = oc.canonical[i] ? own[i] : copy[i];
+    DECLIB_PETSC(VecRestoreArray(local, &l));
 }
 
 } // namespace
 
-void fold_outside(DM dm, Vec local) { fold_cells(outside_cells(dm), local); }
+void fold_outside(DM dm, Vec local) { share_cells(outside_cells(dm), local, true); }
 
-void fold_exterior(DM dm, Vec local) { fold_cells(outside_cells(dm, true), local); }
+void share_outside(DM dm, Vec local) { share_cells(outside_cells(dm), local, false); }
 
-void share_exterior(DM dm, Vec local)
-{
-    const OutsideCells& oc = outside_cells(dm, true);
-    PetscScalar* v;
-    DECLIB_PETSC(VecGetArray(local, &v));
-    for (std::size_t i = 0; i < oc.loc.size(); ++i)
-        if (!oc.canonical[i]) v[oc.loc[i]] = 0;
-    DECLIB_PETSC(VecRestoreArray(local, &v));
-    fold_exterior(dm, local);
-}
+void fold_exterior(DM dm, Vec local) { share_cells(outside_cells(dm, true), local, true); }
+
+void share_exterior(DM dm, Vec local) { share_cells(outside_cells(dm, true), local, false); }
 
 void outside_canonical(DM dm, Vec dst, Vec src, bool plane)
 {

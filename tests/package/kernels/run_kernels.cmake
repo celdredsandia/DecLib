@@ -4,7 +4,7 @@
 #    DECLIB_KERNEL_COLLECT and a compiler that always fails: it evaluates
 #    node by node and collects the source of its kernels, and so do the
 #    operators, which run statements of their own (d on 0-forms and on
-#    twisted 1-forms, the star of 1-forms);
+#    twisted 1-forms, the star of 1-forms, the function of the program);
 # 2. configure it again with DECLIB_KERNEL_DIR, which adds the collected
 #    sources with declib_add_kernels(), build and run it with the failing
 #    compiler and an empty cache: the kernels must come linked, those of the
@@ -34,8 +34,8 @@ run("${WORK_DIR}/build/kernels_demo" collect)
 unset(ENV{DECLIB_KERNEL_COLLECT})
 file(GLOB collected "${WORK_DIR}/kernels/declib_linked_*.cpp")
 list(LENGTH collected n)
-if(NOT n EQUAL 4)
-  message(FATAL_ERROR "expected the kernel sources of the composed operator and of three operators in "
+if(NOT n EQUAL 5)
+  message(FATAL_ERROR "expected the kernel sources of the composed operator and of four operators in "
                       "${WORK_DIR}/kernels, found ${n}")
 endif()
 

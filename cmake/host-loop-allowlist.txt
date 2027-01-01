@@ -29,7 +29,7 @@ src/stag/trisk.cpp 4 kernel TRiSK boundary slots as lists of entries, over bound
 src/operators/trisk_closure.cpp 13 kernel TRiSK wall and open-boundary closures as lists of boundary sites
 src/stag/local_copy.hpp 1 kernel ghosted values read by those lists of boundary sites and by the tables of the TRiSK operators
 src/operators/trisk_open.cpp 3 kernel TRiSK open-boundary data as lists of boundary sites
-src/operators/data_sites.cpp 4 kernel graph node of those lists of boundary sites, its derivative and its transpose
+src/operators/data_sites.cpp 4 kernel derivative and transpose of those lists of boundary sites, applied alone (in graphs they are statements)
 
 # --- Functions of the user ------------------------------------------------------------------------
 include/declib/operators/pointwise.hpp 5 function value-wise functors given as C++ lambdas
@@ -57,14 +57,16 @@ src/operators/collocation_chain.cpp 2 setup coefficients of the generated chain
 src/operators/derived.cpp 1 setup reads the constant signs of a pairing
 src/operators/trisk.cpp 3 setup scaling of the matrix of the Hollingsworth average
 src/operators/trisk_closure.cpp 1 setup matrix of the mass flux ratio
+src/operators/data_sites.cpp 2 setup coefficients of the TRiSK closures as natural data and in the transposes
 
 # --- Storage, boundary data, input and output, solvers --------------------------------------------
 src/forms/form.cpp 2 storage values of a form
 src/forms/global_space.cpp 2 storage values of the scalars of a global space
 src/forms/multi_form.cpp 1 storage packs the parts of a multi-form
-src/stag/boundary.cpp 18 storage exchange, folds and algebra of the entries outside
+src/stag/boundary.cpp 13 storage exchange, folds and algebra of the entries outside
 src/operators/interior_product.cpp 5 data quotient of exterior values, for the reference states
 src/stag/boundary_star.cpp 1 data natural_load: integrals over a face of data given as a function of the coordinates
+src/forms/boundary_grid.cpp 6 storage values of a form on the boundary, to and from a field on the grid
 src/forms/boundary_space.cpp 16 data traces, extensions and boundary forms, stored without a grid of their own
 src/operators/essential.cpp 1 data rows of constrained entries
 src/io/checkpoint.cpp 4 io checkpoints

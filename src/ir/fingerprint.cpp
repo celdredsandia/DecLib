@@ -5,6 +5,7 @@
 
 #include "declib/stag/detail/layout.hpp"
 #include "ir/emitter_digest.hpp"
+#include "ir/kernel_target.hpp"
 
 namespace declib::ir {
 
@@ -124,7 +125,7 @@ Fingerprint fingerprint(const Program& p, EmitPart part, std::size_t most, const
 {
     Hash h;
     h.all(std::string(DECLIB_EMITTER_DIGEST), build, part, most, sizeof(Scalar),
-          std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>, p.dimension());
+          host_kernels, p.dimension());
     h.add(p.fields().size());
     for (const Field& f : p.fields()) {
         h.all(f.name, f.role, f.exterior, f.what, f.ncomp, f.strata, f.argument, f.node, f.fixed, f.local,
@@ -156,7 +157,13 @@ Fingerprint fingerprint(const Program& p, EmitPart part, std::size_t most, const
     h.add(p.dots().size());
     for (const DotRow& d : p.dots()) h.all(d.table, d.row);
     h.add(p.functions().size());
-    for (const auto& f : p.functions()) h.all(f->name(), f->num_inputs(), f->num_outputs());
+    for (const auto& f : p.functions()) {
+        h.all(f->name(), f->num_inputs(), f->num_outputs(), f->code() != nullptr);
+        if (const PointCode* c = f->code()) {
+            h.all(c->type, c->object.size(), c->iterates, c->headers.size());
+            for (const KernelHeader& x : c->headers) h.all(x.name, x.text);
+        }
+    }
     h.add(p.calls().size());
     for (const CallSpec& c : p.calls()) h.all(c.function, c.mode);
     h.add(p.steps().size());

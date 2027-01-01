@@ -1188,9 +1188,8 @@ The circulation tendency node takes the velocity tendency
 (as :cpp:func:`declib::Form::axpy` does), so the data go on last. The upwind choices (the side of :math:`q_w` and of :math:`q_e`) are
 picked by the sign of the flux, so in :math:`\tilde F` those nodes give
 the derivative of the active branch (``Linearization::Piecewise``); every
-other derivative is exact. The nodes run node by node: the generated
-kernels do not compute them yet (the wall sites would be statements on the
-outside cells).
+other derivative is exact. In compiled graphs they run in generated kernels
+(:doc:`../developer/stencil-representation`).
 
 .. code-block:: cpp
 
@@ -5418,11 +5417,60 @@ Third derivatives do not exist: evaluating one throws.
    }, "temperature");
 
 A function may throw at a point where it has no value. The loop finishes,
-and the evaluation then throws the first message on every rank. The code
-runs on the host: on device backends an operator that calls a function is
-evaluated on the host, outside the generated kernels. The class is for C++
+and the evaluation then throws the first message on every rank. The class is for C++
 only, since a Python function called at every point would hold the GIL in
 the innermost loop.
+
+The members of a ``PointFunction`` run on the host: on device backends an operator that
+calls one is evaluated on the host, outside the generated kernels, unless the function
+hands over its code. :cpp:class:`declib::KernelFunction` makes such a function from one
+template over the number type, in a header of its own:
+
+.. code-block:: cpp
+
+   // pressure.hpp
+   #include "declib/kernel/dual.hpp"
+
+   namespace model {
+   struct Pressure { // p(rho, e) of an ideal gas
+       static constexpr int inputs = 2, outputs = 1;
+       declib::Real gamma;
+       template <class S>
+       DECLIB_KERNEL_FUNCTION int operator()(const S* in, S* out) const
+       {
+           if (!(declib::kernel::value(in[0]) > 0)) return 1; // the number of an error
+           out[0] = (gamma - 1) * in[0] * in[1];
+           return 0;
+       }
+   };
+   } // namespace model
+
+.. code-block:: cmake
+
+   declib_embed_kernel_headers(my_model NAMESPACE model OUTPUT model_kernels.hpp HEADERS pressure.hpp CHECK)
+
+.. code-block:: cpp
+
+   #include "model_kernels.hpp" // model::pressure_header(), the text of pressure.hpp
+   #include "pressure.hpp"
+
+   KernelFunctionOptions o;
+   o.headers = {model::pressure_header()};
+   o.type = "model::Pressure";
+   o.message = [](int, const Scalar* x) { return "density " + std::to_string(x[0]); };
+   auto p = std::make_shared<KernelFunction<model::Pressure>>("pressure", model::Pressure{1.4}, o);
+
+The template runs in ``Real`` for the values and in the dual numbers of
+``declib/kernel/dual.hpp`` for both derivatives, on the host as in the generated kernels, which
+contain its text and a copy of the object. The members of the object are the parameters: one
+kernel serves all their values. The code branches on ``value(x)``,
+takes elementary functions without ``std::`` (``sqrt(x)`` with ``using namespace
+declib::kernel``), allocates nothing and throws nothing; ``CHECK`` adds a test for that. In place
+of an exception it returns the number of an error, for which ``message`` gives the
+text on the host. A :cpp:class:`declib::KernelTable` holds numbers it reads (a tabulated curve), in
+the memory of the host and of the device. For code that iterates until convergence set ``iterates``:
+kernels for the host then call it, since such a loop does not vectorize, and kernels for a device
+contain it.
 
 Scalar expressions and composed functionals
 -------------------------------------------

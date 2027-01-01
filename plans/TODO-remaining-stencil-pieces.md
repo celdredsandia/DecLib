@@ -8,7 +8,7 @@ Asked by Chris on 2026-12-29: "make a plan for tackling the remaining DecLib
 and gemina pieces. Can we inline the eos and face value calculations so that
 they run on GPU?"
 
-**Status: decided, not started.** Chris approved the plan on 2026-12-29 and took
+**Status: decided; step 1 of section H is done.** Chris approved the plan on 2026-12-29 and took
 the suggested answer to every question; section G records them. The order of
 work is section H.
 
@@ -90,19 +90,24 @@ stack. Four things keep them on the host:
 
 ### B.2 DecLib++: a point function that hands over its code
 
+Built as step 1; the text below says what it became. The proposal had a list
+of constants and a `fail(code)`; copying the object and returning a number did
+the same with less.
+
 ```cpp
-struct PointSource {
-    std::string code;              // C++ text: the headers the function needs, one after the other
-    std::string type;              // "gemina::kernels::CellThermodynamics<gemina::kernels::Nasg>"
-    std::vector<Scalar> constants; // passed to its constructor
-    std::vector<PointTable> tables; // arrays it reads (a tabulated cold curve), as kernel arguments
+struct PointCode {
+    std::vector<KernelHeader> headers; // the C++ text of the headers it needs, in order
+    std::string type;                  // "gemina::kernels::CellThermodynamics<gemina::kernels::Nasg>"
+    std::vector<std::byte> object;     // the bytes of an object of that type: its parameters
+    bool iterates = false;             // loops until convergence: called in kernels for the host
 };
-class PointFunction { /* ... */ virtual const PointSource* source() const { return nullptr; } };
+class PointFunction { /* ... */ virtual const PointCode* code() const { return nullptr; } };
 ```
 
-- The generated source holds `code` once per function type, builds the object
-  from the constants and calls `operator()(const S* in, S* out)` where it
-  calls the pointer today. A function without `source()` runs as it does now.
+- The generated source holds each header once, copies the object before its
+  loops and calls its template `operator()(const S* in, S* out)` where it called the pointer.
+  A function without `code()` runs as before. `KernelFunction<K>` makes the
+  whole `PointFunction`, host members included, from one such type.
 - **The text, not a path to a header.** The key of a kernel is a hash of its
   source. If the source said `#include <gemina/...>`, a changed header would
   leave the key as it is and the cache would hand out the old kernel. It also
@@ -110,22 +115,23 @@ class PointFunction { /* ... */ virtual const PointSource* source() const { retu
   turns the kernel headers into a string at build time
   (`declib_embed_kernel_headers()`), and the library compiles the same
   headers, so there is one copy of the code.
-- **Constants are arguments.** The heat capacity of a gas comes with the
-  launch, as the run-time scalars do, so one kernel serves every parameter
-  set.
+- **The parameters are the object.** Its bytes come with the launch, as the
+  run-time scalars do, so one kernel serves every parameter set. Tables are
+  pointers in it: a `KernelTable` keeps the numbers in the memory of the host
+  and of the device.
 - **Derivatives.** `Op::Call` has five modes: value, `f'(x)v`, Jacobian,
-  `f''(x)[v,w]` and Hessian. The generated code gets them from dual numbers of
-  its own (`Dual`, `HyperDual`: DecLib++ takes over GEMINA-DEC's
-  `core/dual.hpp`, 147 lines, and GEMINA-DEC uses it from there). The function
-  object is the same for all.
-- **Errors.** A function reports with `declib::kernel::fail(code)`, which sets
-  a flag of the launch: an atomic maximum of the code and the entry it
-  occurred at. After the loop the host reads it, runs the function once more
-  on that entry's values on the host, and throws the message it writes, on
-  every rank. The message is as good as today's, and a kernel never throws.
-- **Limits inside a kernel**: no allocation, no virtual call, no static data
-  that is not `constexpr`. A header that breaks them fails to compile for a
-  device; on the host the lint of B.4 finds it.
+  `f''(x)[v,w]` and Hessian. The kernel gets them from the dual numbers of
+  `declib/kernel/dual.hpp` (`Dual`, `HyperDual`, taken over from GEMINA-DEC's
+  `core/dual.hpp`) through `declib::kernel::call<mode>()`.
+- **Errors.** The code returns the number of an error, 0 for none. A kernel
+  for the host then calls the function at that point, which throws its
+  message. A kernel for a device writes NaN there, and the first point that fails
+  leaves its arguments; after the loop the host runs the function on them and
+  throws its message, on every rank. The message is as good as before, and a
+  kernel never throws.
+- **Limits inside a kernel**: no allocation, no virtual call, no function of
+  the standard library (the elementary functions are those of
+  `declib/kernel/config.hpp`). The lint of B.4 finds what breaks them.
 
 ### B.3 GEMINA-DEC: the equation of state as a type
 
@@ -136,10 +142,12 @@ class PointFunction { /* ... */ virtual const PointSource* source() const { retu
   interface and calls them, so configurations, initial conditions and checks
   do not change.
 - The kernels become `CellThermodynamics<Eos>` and so on. `EquationOfState`
-  names its type and its constants for `PointSource`. A type that a user adds
+  names its type and hands over its bytes for `PointCode`. A type that a user adds
   without a kernel struct runs on the host as today.
-- **The Mie-Grüneisen cold curve** is a table of Hermite cells: a table
-  argument.
+- **The Mie-Grüneisen cold curve** is a table of Hermite cells: a
+  `KernelTable`. The energy as an expression reads it through a chain of
+  value-wise maps with functors of their own (`e_c`, `e_c'`, `e_c''`), which
+  the generated loops do not contain: a step of its own, on a device too.
 - **The inversion** (density from chemical potential and temperature) is a
   safeguarded Newton iteration of up to 200 steps, usually below ten. Loops
   with a data-dependent count run on a GPU; the slowest point of a warp
@@ -163,9 +171,9 @@ There is no GPU in the CI or in the containers. So:
   what the generator gets wrong for devices, and `explain()` lists steps
   without a device kernel. It does not find a header that calls a host
   function.
-- A **lint** compiles every embedded header with only `<cmath>`,
-  `<type_traits>` and a stub for the function attribute, `-fno-exceptions
-  -fno-rtti`: no allocation, no throw, no virtual call gets through.
+- A **lint** (`kernel-headers/<namespace>`) compiles every embedded header
+  without the standard library, exceptions and run-time types: no allocation,
+  no throw, no host function gets through.
 - `clang -x cuda -fsyntax-only -nocudalib` checks host and device attributes
   without a GPU, where Clang is there.
 - The run on a real GPU is on Chris's machine: a script builds both libraries,
@@ -298,7 +306,7 @@ measurements in this file.
    interface, embedded headers, dual numbers, the error flag, the device
    generator on the CPU, the lint. Done when a test function with an
    iteration, a table and an error runs in every mode in both generators and
-   gives the values, derivatives and messages of the call.
+   gives the values, derivatives and messages of the call. **Done.**
 2. **GEMINA-DEC: closed-form equations of state** (B.3): cell thermodynamics,
    state weights, energy balance, wave speeds, entropy dissipation and viscous
    regularization. Done when `explain()` of the Euler models names no call

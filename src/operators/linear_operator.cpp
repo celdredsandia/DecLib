@@ -771,8 +771,8 @@ public:
     // input as its output. For an A that reads the natural boundary data of
     // its argument (d on dual forms at walls), the transpose also writes its
     // data part, the sums on the cells outside the domain, as
-    // apply_transpose() does. Not for an A that reads exterior values or
-    // writes data, whose transposes read the data part of the covector.
+    // apply_transpose() does. The transpose of an A that writes data reads
+    // the data part of the covector (detail::lower_data_transpose()).
     bool lower_transpose(ir::NodeBuilder& b) const override { return A_->lower(b); }
     ComposedPtr kernel_chain(bool transpose) const override { return A_->kernel_chain(!transpose); }
     bool lower(ir::NodeBuilder& b) const override
@@ -787,13 +787,14 @@ public:
                 return true;
             }
         }
-        DM dm = range()->is_boundary() ? nullptr : range()->dm();
+        DM dm = ir::grid_of(*range());
         if (!ir::is_stag(dm)) return false;
         // Periodic grids have no data beside the domain.
         if (!ir::is_periodic(dm) && (A_->writes_boundary_data() || A_->writes_exterior_values() ||
                                      ((A_->reads_boundary_data() || A_->reads_exterior_values()) &&
                                       !A_->has_data_transpose())))
-            return b.refuse("the transpose of data at walls");
+            return A_->has_data_transpose() ? detail::lower_data_transpose(*detail::own_node(*A_), 0, b)
+                                            : b.refuse("the transpose of data at walls");
         ir::Program& p = b.program();
         const int w = b.input(0);
         // A field of its own for the argument of A where A reads its exterior values: b's output has none before

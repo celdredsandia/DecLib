@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <map>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -12,6 +15,9 @@
 #include "declib/operators/exterior_derivative.hpp"
 #include "declib/operators/trace.hpp"
 #include "detail/petsc.hpp"
+#include "declib/stag/detail/layout.hpp"
+#include "ir/builder.hpp"
+#include "stag/stencil.hpp"
 
 namespace declib {
 
@@ -45,6 +51,39 @@ Mat primal_boundary_d(const DiscreteManifold& M, int j, Orientation o, const Bun
     MatDestroy(&TjT);
     if (ierr) detail::throw_petsc(ierr, "MatMatMult", __FILE__, __LINE__);
     return R;
+}
+
+// The rows of d on the boundary cells of dimension j, j + 1, as those of the primal d (a boundary cell has all its faces
+// in the boundary); `transposed`, those of its transpose. f(axes of the row, component, terms): the value of each row.
+struct IncidenceTerm {
+    unsigned axes = 0;
+    ir::Offset offset{0, 0, 0};
+    Scalar sign = 0;
+};
+void lower_incidence(ir::NodeBuilder& b, int j, bool transposed,
+                     const std::function<ir::Ref(const std::vector<std::pair<Scalar, ir::Ref>>&)>& f)
+{
+    const int n = b.dimension();
+    const ir::Field& out = b.field(b.output());
+    const auto op = detail::exterior_derivative_stencil(n, Complex::Primal, j, 1);
+    unsigned axes_of[stag::detail::max_strata] = {};
+    for (unsigned axes = 0; axes < (1u << n); ++axes) axes_of[stag::detail::stratum_index(axes, n)] = axes;
+    std::map<unsigned, std::vector<IncidenceTerm>> rows;
+    for (const auto& row : op.rows)
+        for (const auto& t : row.terms) {
+            const unsigned src = axes_of[t.src];
+            if (transposed) rows[src].push_back({row.dst_axes, {-t.off[0], -t.off[1], -t.off[2]}, t.coef});
+            else rows[row.dst_axes].push_back({src, {t.off[0], t.off[1], t.off[2]}, t.coef});
+        }
+    const int ncomp = out.ncomp; // (adding fields moves `out`)
+    const unsigned strata = out.strata;
+    for (unsigned axes = 0; axes < 8; ++axes)
+        for (int c = 0; c < ((strata >> axes) & 1u ? ncomp : 0); ++c) {
+            std::vector<std::pair<Scalar, ir::Ref>> terms;
+            for (const IncidenceTerm& t : rows[axes])
+                terms.emplace_back(t.sign, b.program().read(b.input(0), t.axes, c, t.offset));
+            b.assign(axes, c, f(terms));
+        }
 }
 
 } // namespace
@@ -104,6 +143,22 @@ Mat BoundaryExteriorDerivative::assemble(MatType type) const
     Mat A;
     DECLIB_PETSC(MatConvert(matrix_, type, MAT_INITIAL_MATRIX, &A));
     return A;
+}
+
+bool BoundaryExteriorDerivative::lower(ir::NodeBuilder& b) const
+{
+    if (b.inputs() != 1) return false;
+    ir::Program& p = b.program();
+    // Of a form hosted on the dual complex, (-1)^(j+1) D^T from the cells of dimension j + 1 to those of dimension j.
+    const bool primal = domain_->cells().complex == Complex::Primal;
+    const int k = domain_->type().degree, j = primal ? k : domain_->manifold().dimension() - 2 - k;
+    const Scalar sign = !primal && (j + 1) % 2 ? -1 : 1;
+    lower_incidence(b, j, !primal, [&](const auto& terms) {
+        ir::Ref sum = p.constant(0);
+        for (const auto& [s, x] : terms) sum = p.add(sum, p.multiply(p.constant(sign * s), x));
+        return sum;
+    });
+    return true;
 }
 
 std::string BoundaryExteriorDerivative::name() const { return "d_boundary" + std::to_string(domain_->type().degree); }
@@ -179,6 +234,25 @@ Mat BoundaryMean::assemble(MatType type) const
     Mat A;
     DECLIB_PETSC(MatConvert(matrix_, type, MAT_INITIAL_MATRIX, &A));
     return A;
+}
+
+bool BoundaryMean::lower(ir::NodeBuilder& b) const
+{
+    if (b.inputs() != 1) return false;
+    ir::Program& p = b.program();
+    const bool primal = domain_->cells().complex == Complex::Primal;
+    const int n = domain_->manifold().dimension();
+    const auto one = [](std::span<const Real>, std::span<Scalar> v) { std::fill(v.begin(), v.end(), Scalar(1)); };
+    const int o = p.add_held_form(std::make_shared<const Form>(domain_->from_function(one)), "orientation of the boundary");
+    lower_incidence(b, primal ? 0 : n - 2, !primal, [&](const auto& terms) {
+        ir::Ref sum = p.constant(0);
+        for (const auto& [s, x] : terms) {
+            const ir::Access a = p.accesses()[static_cast<std::size_t>(p.node(x).index)];
+            sum = p.add(sum, p.multiply(p.multiply(p.constant(0.5 * std::abs(s)), p.read_like(a, o)), x));
+        }
+        return sum;
+    });
+    return true;
 }
 
 std::string BoundaryMean::name() const { return "boundary mean"; }

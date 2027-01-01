@@ -291,14 +291,15 @@ public:
     std::string name() const override { return B_->name() + (first_ ? "^T(left)" : "^T(right)"); }
     // The statements of B transposed in gather form in the argument that this operator returns
     // (ir::adjoint_statements()): B lowered with this operator's output in the place of that argument and w
-    // as its output. A product that touches data at walls has a transpose that does too: not lowered there.
+    // as its output. A product that touches data at walls has a transpose that does too
+    // (detail::lower_data_transpose()).
     bool lower(ir::NodeBuilder& b) const override
     {
         const int s = first_ ? 0 : 1;
         if (b.inputs() != 2 || !B_->lowers_adjoint(s) || B_->stores_adjoint_partials(s)) return false;
-        DM dm = range()->is_boundary() ? nullptr : range()->dm();
+        DM dm = ir::grid_of(*range());
         if (!ir::is_stag(dm)) return false;
-        if (touches() && !ir::is_periodic(dm)) return b.refuse("the transpose of data at walls");
+        if (touches() && !ir::is_periodic(dm)) return detail::lower_data_transpose(*detail::own_node(*B_), s, b);
         ir::Program& p = b.program();
         const int z = b.output(), other = b.input(0), w = b.input(1);
         ir::NodeBuilder fb(p, first_ ? std::vector<int>{z, other} : std::vector<int>{other, z}, w);

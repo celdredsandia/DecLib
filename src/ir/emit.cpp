@@ -23,7 +23,10 @@
 #include "declib/stag/detail/layout.hpp"
 #include "ir/formulas.hpp"
 #include "ir/group.hpp"
+#include "ir/member_data.hpp"
+#include "declib_kernel_headers.hpp"
 #include "ir/kernel_abi.hpp"
+#include "ir/kernel_target.hpp"
 #include "ir/known.hpp"
 
 namespace declib::ir {
@@ -48,7 +51,6 @@ std::string literal(Scalar v)
 // library (DeclibArgs::loop, declib_for() below) and the source includes no
 // Kokkos header, which would take most of the time of compiling a kernel of
 // ordinary size (1.5 to 2 s; without it, a few tenths).
-constexpr bool host_kernels = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
 
 // The start of a parallel loop over [0, count), whose body follows and ends
 // with "});". `index` declares the loop's variable.
@@ -83,11 +85,12 @@ std::string few_captures(std::string src)
 // The source `src` of kernels for the host with the loops whose code is too long to optimize in functions of their own
 // (DECLIB_LONG): beyond longest_optimized values the time of -O2 and -O3 grows much faster than the code (the transposed
 // WENO5 derivative on a 3D grid with cut cells, loops of 20,000 values: 400 s against 80) and buys nothing measurable
-// in code that is one branch after another. Functions in a loop count for themselves.
+// in code that is one branch after another. Functions in a loop (rows, fills of buffers) count for themselves: the mark
+// also holds for the functions inside, whose interior boxes would no longer vectorize.
 std::string long_loops(const std::string& src)
 {
     if (!host_kernels) return src;
-    const std::string value = "const Scalar v", body = ") {\n", row = "const auto row";
+    const std::string value = "const Scalar v", body = ") {\n", row = "const auto row", fill = "auto fill_";
     const auto loop = [&](std::size_t from) {
         for (std::size_t at = src.find("declib_", from); at != std::string::npos; at = src.find("declib_", at + 1))
             if (src.compare(at, 11, "declib_for(") == 0 || src.compare(at, 14, "declib_reduce(") == 0) return at;
@@ -100,7 +103,8 @@ std::string long_loops(const std::string& src)
         const std::string_view text(src.data(), next);
         int n = 0;
         for (std::size_t from = at; from < next;) {
-            const std::size_t apart = text.find(long_function, from), local = text.find(row, from);
+            const std::size_t apart = text.find(long_function, from);
+            const std::size_t local = std::min(text.find(row, from), text.find(fill, from));
             const std::size_t skip = std::min({apart, local, next});
             for (std::size_t v = text.find(value, from); v < skip; v = text.find(value, v + 1)) ++n;
             if (skip == next) break;
@@ -118,6 +122,75 @@ std::string long_loops(const std::string& src)
         }
     }
     return r.append(src, done);
+}
+
+// Whether the kernels contain the code of a function (PointFunction::code()) instead of a call.
+bool contains_code(const PointFunction& f)
+{
+    const PointCode* c = f.code();
+    return c && !(host_kernels && c->iterates);
+}
+
+// The code of the functions of p that its kernels contain, and what calls it: declib_point<mode>(). An error (the number
+// the code returns) goes to the library: on the host by a call of the function, which throws there; from a device by the
+// arguments of the first point that failed (HostCalls::check()).
+std::string function_code(const Program& p)
+{
+    std::vector<KernelHeader> headers{kernel_text::config_header(), kernel_text::dual_header(), kernel_text::call_header()};
+    std::string types;
+    for (std::size_t f = 0; f < p.functions().size(); ++f) {
+        if (!contains_code(*p.functions()[f])) continue;
+        const PointCode& c = *p.functions()[f]->code();
+        for (const KernelHeader& h : c.headers) {
+            const auto same = std::find_if(headers.begin(), headers.end(), [&](const auto& x) { return x.name == h.name; });
+            if (same == headers.end())
+                headers.push_back(h);
+            else if (same->text != h.text)
+                throw Error(p.functions()[f]->name() + ": another function of the graph has other code named " + h.name);
+        }
+        const std::string type = "Code" + std::to_string(f);
+        types += "using " + type + " = " + c.type + ";\nstatic_assert(sizeof(" + type + ") == " + std::to_string(c.object.size()) +
+                 ", \"the object of a point function\");\n";
+    }
+    if (types.empty()) return {};
+    std::string r;
+    if (!host_kernels)
+        r += "\n#undef DECLIB_KERNEL_FUNCTION\n#define DECLIB_KERNEL_FUNCTION KOKKOS_INLINE_FUNCTION\n"
+             "#undef DECLIB_KERNEL_MATH\n#define DECLIB_KERNEL_MATH Kokkos\n";
+    r += "\nnamespace declib {\nusing Real = Scalar;\nusing Scalar = Real;\n} // namespace declib\n";
+    for (const KernelHeader& h : headers) r += "\n// " + h.name + "\n" + h.text;
+    r += "\n" + types;
+    r += host_kernels ? R"code(
+template <int mode, class K>
+inline void declib_point(const DeclibFunction& h, const K& k, const Scalar* x, Scalar* y, int, int)
+{
+    if (__builtin_expect(declib::kernel::call<static_cast<declib::kernel::Mode>(mode)>(k, x, y) != 0, 0))
+        h.f(h.context, mode, x, y);
+}
+)code"
+                      : R"code(
+template <int mode, class K>
+KOKKOS_INLINE_FUNCTION void declib_point(const DeclibFunction& h, const K& k, const Scalar* x, Scalar* y, int nx, int ny)
+{
+    if (declib::kernel::call<static_cast<declib::kernel::Mode>(mode)>(k, x, y) == 0) return;
+    for (int i = 0; i < ny; ++i) y[i] = Kokkos::Experimental::quiet_NaN_v<Scalar>;
+    if (Kokkos::atomic_compare_exchange(h.failed, 0, mode + 1) == 0)
+        for (int i = 0; i < nx; ++i) h.at[i] = x[i];
+}
+)code";
+    return r;
+}
+
+// The functions of p at the start of a kernel.
+void write_functions(std::ostringstream& src, const Program& p)
+{
+    for (std::size_t f = 0; f < p.functions().size(); ++f) {
+        src << "    const DeclibFunction call" << f << " = reinterpret_cast<const DeclibFunction*>(a.tables["
+            << p.tables().size() << "].v)[" << f << "];\n    (void)call" << f << ";\n";
+        if (contains_code(*p.functions()[f]))
+            src << "    const Code" << f << " code" << f << " = *static_cast<const Code" << f << "*>(call" << f
+                << ".object);\n    (void)code" << f << ";\n";
+    }
 }
 
 // The start of a call of the function `name` of <cmath>.
@@ -648,6 +721,8 @@ public:
     // Whether the code is so long that optimizing it takes minutes (long_function), or calls formulas, which keeps its
     // loop from vectorizing.
     [[nodiscard]] bool is_long() const { return count_ > longest_optimized || !calls_.empty(); }
+    // The number of values the code computes.
+    [[nodiscard]] int count() const { return count_; }
     // The attributes of the function such code is in.
     [[nodiscard]] std::string attributes() const
     {
@@ -1459,8 +1534,12 @@ private:
             }
             code_ << indent << "Scalar " << v << "[" << call_shape(f, c.mode).values << "]"
                   << (where.empty() ? "" : " = {}") << ";\n";
-            code_ << indent << (where.empty() ? "" : "if (" + where + ") ") << h << ".f(" << h << ".context, "
-                  << static_cast<int>(c.mode) << ", " << from[0] << ", " << v << ");\n";
+            code_ << indent << (where.empty() ? "" : "if (" + where + ") ");
+            if (contains_code(f))
+                code_ << "declib_point<" << static_cast<int>(c.mode) << ">(" << h << ", code" << c.function << ", " << from[0]
+                      << ", " << v << ", " << call_shape(f, c.mode).arguments << ", " << call_shape(f, c.mode).values << ");\n";
+            else
+                code_ << h << ".f(" << h << ".context, " << static_cast<int>(c.mode) << ", " << from[0] << ", " << v << ");\n";
             return;
         }
         if (n.op == Op::Pack) {
@@ -2324,14 +2403,20 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
         // One copy of the loop (the compiler would otherwise vectorize one per call).
         const Code& fill = fills.at(g);
         const std::string guard = fill.body->domain_guard(bf, bstratum);
+        // (long: optimized less, the points beside an interior box in a function of their own)
+        const bool split = fill.inner && fill.inner->body, beside_long = split && fill.body->is_long();
+        const std::string attributes = (split ? fill.inner->body.get() : fill.body.get())->count() > longest_optimized
+                                           ? "DECLIB_LONG {"
+                                           : "__attribute__((noinline)) {";
         if (dim == 3) {
-            src << "                auto fill_" << n << " = [&](const int k) __attribute__((noinline)) {\n";
+            src << "                auto fill_" << n << " = [&](const int k) " << attributes << "\n";
             src << "                    for (int j = " << n << "_j0; j < " << n << "_j0 + " << n << "_nj; ++j) {\n";
         } else {
-            src << "                auto fill_" << n << " = [&](const int j, const int k) __attribute__((noinline)) {\n";
+            src << "                auto fill_" << n << " = [&](const int j, const int k) " << attributes << "\n";
             src << "                    (void)j; (void)k;\n                    {\n";
         }
         src << "                    const int i0 = " << n << "_i0, i1 = " << n << "_i0 + " << n << "_ni;\n";
+        if (fill.body->wall_distance().owned_guard) src << "                    const DeclibOut o = o0;\n";
         const auto store = [&](const std::vector<std::string>& v, const std::string& where) {
             for (std::size_t q = 0; q < ks.size(); ++q) {
                 src << "                        " << buffer_entry(uses.at(ks[q]), dim, Offset{0, 0, 0}) << " = ";
@@ -2341,21 +2426,24 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
                     src << "(" << where << ") ? " << v[q] << " : Scalar(0);\n";
             }
         };
-        if (fill.inner && fill.inner->body) {
+        if (split) {
             write_interior_row(src, "                    ", *fill.inner, uniform_rows, "i0", "i1");
             src << "                    DECLIB_INDEPENDENT\n                    for (int i = a0; i < a1; ++i) { // interior box\n";
             src << fill.inner->body->code();
             store(fill.inner->values, "");
             src << "                    }\n";
         }
-        if (fill.inner && fill.inner->body)
+        if (beside_long)
+            src << "                    if (a0 > i0 || a1 < i1) [&]() " << fill.body->attributes() << long_function << "\n";
+        if (split)
             write_loop_beside(src, "                    ", "i0", "i1");
         else
             src << "                    DECLIB_INDEPENDENT\n                    for (int i = i0; i < i1; ++i) {\n";
         src << fill.body->code();
         store(fill.values, guard);
         src << "                    }\n";
-        if (fill.inner && fill.inner->body) src << "                    }\n";
+        if (split) src << "                    }\n";
+        if (beside_long) src << "                    }();" << long_function_end << "\n";
         src << "                    }\n";
         src << "                };\n";
         if (dim == 3) {
@@ -2408,6 +2496,11 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
         src << "                for (int j = j0; j < j1; ++j) {\n";
         src << fill_ahead;
     }
+    // The interior boxes of many statements: each in a function, if they are long together (long_loops).
+    int interior = 0;
+    for (const Code& code : row_codes)
+        if (code.inner && code.inner->body) interior += code.inner->body->count();
+    const bool interior_apart = interior > longest_optimized;
     for (std::size_t c = 0; c < sets.size(); ++c) {
         const std::vector<std::size_t>& set = sets[c];
         const Body& row = *row_codes[c].body;
@@ -2446,10 +2539,15 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
             << "[m];\n";
         if (inner && inner->body) {
             write_interior_row(src, "                ", *inner, uniform_rows, "l0", "l0 + nreg");
+            if (interior_apart)
+                src << "                const auto row" << qs << "_interior = [=](Scalar* const __restrict yr) "
+                    << (inner->body->count() > longest_optimized ? "DECLIB_LONG {" : "__attribute__((noinline)) {") << "\n";
             src << "                DECLIB_INDEPENDENT\n                for (int i = a0; i < a1; ++i) { // interior box\n";
             src << inner->body->code();
             src << "                    yr[(i - l0) * " << stride << "] = " << inner->values.front() << ";\n";
             src << "                }\n";
+            if (interior_apart)
+                src << "                };\n                if (a1 > a0) row" << qs << "_interior(yr);\n";
             src << "                if (a0 > l0) " << call << "l0, a0, yr, ys);\n";
             src << "                if (a1 < l0 + nreg) " << call << "a1, l0 + nreg, yr + (a1 - l0) * ys, ys);\n";
         } else {
@@ -2506,9 +2604,7 @@ void write_partials_kernel(std::ostringstream& src, const Program& p, const Layo
     for (int k : scalars) src << "    const Scalar s" << k << " = a.scalars[" << k << "];\n";
     for (std::size_t t = 0; t < p.tables().size(); ++t)
         src << "    const DeclibTable T" << t << " = a.tables[" << t << "];\n    (void)T" << t << ";\n";
-    for (std::size_t f = 0; f < p.functions().size(); ++f)
-        src << "    const DeclibFunction call" << f << " = reinterpret_cast<const DeclibFunction*>(a.tables["
-            << p.tables().size() << "].v)[" << f << "];\n    (void)call" << f << ";\n";
+    write_functions(src, p);
     // The statements by (stratum, component), in their order.
     std::map<std::pair<unsigned, int>, std::vector<std::size_t>> by;
     for (std::size_t t = 0; t < locals.size(); ++t) by[{locals[t].stratum, locals[t].component}].push_back(t);
@@ -2703,9 +2799,7 @@ bool write_kernel(std::ostringstream& src, const Program& p, const Layouts& l, c
     for (int k : scalars) src << "    const Scalar s" << k << " = a.scalars[" << k << "];\n";
     for (std::size_t t = 0; t < p.tables().size(); ++t)
         src << "    const DeclibTable T" << t << " = a.tables[" << t << "];\n    (void)T" << t << ";\n";
-    for (std::size_t f = 0; f < p.functions().size(); ++f)
-        src << "    const DeclibFunction call" << f << " = reinterpret_cast<const DeclibFunction*>(a.tables["
-            << p.tables().size() << "].v)[" << f << "];\n    (void)call" << f << ";\n";
+    write_functions(src, p);
     // With buffers (host backends), the owned statements run in one loop
     // nest that fills the buffers once for all of them.
     std::vector<std::size_t> owned;
@@ -3199,9 +3293,7 @@ void write_fill_kernel(std::ostringstream& src, const Program& p, const Layouts&
     for (int k : scalars) src << "    const Scalar s" << k << " = a.scalars[" << k << "];\n";
     for (std::size_t t = 0; t < p.tables().size(); ++t)
         src << "    const DeclibTable T" << t << " = a.tables[" << t << "];\n    (void)T" << t << ";\n";
-    for (std::size_t f = 0; f < p.functions().size(); ++f)
-        src << "    const DeclibFunction call" << f << " = reinterpret_cast<const DeclibFunction*>(a.tables["
-            << p.tables().size() << "].v)[" << f << "];\n    (void)call" << f << ";\n";
+    write_functions(src, p);
     src << "    Scalar* const values = fa.v;\n";
     for (std::size_t t = 0; t < p.fill().size(); ++t) {
         const FillRow& r = p.fill()[t];
@@ -3277,9 +3369,7 @@ void write_reduce_kernel(std::ostringstream& src, const Program& p, const Layout
     for (int k : scalars) src << "    const Scalar s" << k << " = a.scalars[" << k << "];\n";
     for (std::size_t t = 0; t < p.tables().size(); ++t)
         src << "    const DeclibTable T" << t << " = a.tables[" << t << "];\n    (void)T" << t << ";\n";
-    for (std::size_t f = 0; f < p.functions().size(); ++f)
-        src << "    const DeclibFunction call" << f << " = reinterpret_cast<const DeclibFunction*>(a.tables["
-            << p.tables().size() << "].v)[" << f << "];\n    (void)call" << f << ";\n";
+    write_functions(src, p);
     src << "    switch (ra.which) {\n";
     for (std::size_t ri = 0; ri < s.reductions.size(); ++ri) {
         const Reduction& r = s.reductions[ri];
@@ -3385,7 +3475,7 @@ void write_reduce_kernel(std::ostringstream& src, const Program& p, const Layout
 
 } // namespace
 
-// Whether a step calls a PointFunction.
+// Whether a step calls a PointFunction whose code the kernels do not contain.
 [[maybe_unused]] bool calls_functions(const Program& p, const Step& s)
 {
     std::vector<char> seen(p.nodes().size(), 0);
@@ -3399,7 +3489,9 @@ void write_reduce_kernel(std::ostringstream& src, const Program& p, const Layout
         if (r < 0 || seen[static_cast<std::size_t>(r)]) continue;
         seen[static_cast<std::size_t>(r)] = 1;
         const Node& n = p.node(r);
-        if (n.op == Op::Call) return true;
+        if (n.op == Op::Call &&
+            !contains_code(*p.functions()[static_cast<std::size_t>(p.calls()[static_cast<std::size_t>(n.index)].function)]))
+            return true;
         for (Ref c : operands(n)) stack.push_back(c);
     }
     return false;
@@ -3411,7 +3503,7 @@ std::string no_kernel(const Program& p, const Step& s)
     const Field& out = p.field(s.output);
     if (!is_stag(out.dm)) return "output not on the grid";
     if constexpr (!host_kernels)
-        if (calls_functions(p, s)) return "calls a function, which runs on the host only";
+        if (calls_functions(p, s)) return "calls a function without code, which runs on the host only";
     std::set<std::pair<unsigned, int>> written;
     for (const auto& st : s.statements) written.emplace(st.stratum, st.component);
     for (unsigned axes = 0; axes < 8; ++axes)
@@ -3419,6 +3511,18 @@ std::string no_kernel(const Program& p, const Step& s)
             for (int c = 0; c < out.ncomp; ++c)
                 if (!written.count({axes, c})) return "does not write every value of its output";
     return {};
+}
+
+std::map<int, std::pair<Step, Field>> join_member_data(Program& p)
+{
+    std::map<int, std::pair<Step, Field>> before;
+    MemberData data(p);
+    if (!data.any()) return before;
+    std::vector<bool> compiled;
+    for (const auto& s : p.steps()) compiled.push_back(no_kernel(p, s).empty());
+    data.drop_unread(compiled);
+    (void)plan_groups(p, compiled, host_kernels, &data);
+    return data.take_joined();
 }
 
 Emitted outline(const Program& p, EmitPart part)
@@ -3453,7 +3557,8 @@ bool emit(Emitted& e, const Program& p, EmitPart part, std::size_t most, Formula
         // kernels, of the others stays as it was).
         replace_all(pro, "struct DeclibArgs {\n",
                     "struct DeclibFunction {\n    void (*f)(const void* context, int mode, const Scalar* x, Scalar* y);\n"
-                    "    const void* context;\n};\n\nstruct DeclibArgs {\n");
+                    "    const void* context;\n    const void* object;\n    int* failed;\n    Scalar* at;\n};\n\nstruct DeclibArgs {\n");
+        pro += function_code(p);
     }
     std::ostringstream src;
     src << pro;
@@ -3649,6 +3754,8 @@ bool emit(Emitted& e, const Program& p, EmitPart part, std::size_t most, Formula
     // points that the loader looks up by name.
     std::string includes = host_kernels ? "" : "#include <Kokkos_Core.hpp>\n";
     if (host_kernels && buffers) includes = "#include <vector>\n"; // declib_buffer()
+    if (host_kernels && std::any_of(p.functions().begin(), p.functions().end(), [](const auto& f) { return contains_code(*f); }))
+        includes = "#include <cmath>\n" + includes;
     std::ostringstream rt;
     rt << head << includes << "\nnamespace {\n" << body << "\n} // namespace\n\nextern \"C\" {\n\n";
     const std::string end = e.parts > 1 ? "#endif\n" : "";
@@ -3680,9 +3787,9 @@ bool emit(Emitted& e, const Program& p, EmitPart part, std::size_t most, Formula
     std::ostringstream ln;
     ln << head << includes << "#include <declib/core/linked_kernels.hpp>\n\n// Collected by DecLib++ for declib_add_kernels() "
        << "(see the CMake package); do not edit.\nnamespace " << e.linked_key << " {\n"
-       << body << "\nconst declib::LinkedKernel kernels[] = {\n";
+       << body << "\nconst ::declib::LinkedKernel kernels[] = {\n";
     for (const auto& k : e.kernels) ln << "    {\"" << k << "\", &" << k << "},\n";
-    ln << "};\n\n[[maybe_unused]] const bool registered = declib::register_linked_kernels(\"" << e.linked_key << "\", "
+    ln << "};\n\n[[maybe_unused]] const bool registered = ::declib::register_linked_kernels(\"" << e.linked_key << "\", "
        << kernel_abi_version << ", kernels, " << e.kernels.size() << ");\n\n} // namespace " << e.linked_key << "\n";
     e.linked_source = ln.str();
     return true;

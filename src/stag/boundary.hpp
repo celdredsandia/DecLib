@@ -28,15 +28,13 @@ struct BoundaryPair {
     Scalar sign = 1;
 };
 
+// The orientation of such a piece (BoundaryPair::sign), of a primal cell spanning `axes` beyond the low or high wall
+// across `nb`.
+Scalar boundary_piece_sign(unsigned axes, int nb, bool high, int n);
+
 // The pairs whose cells this rank owns, for primal k-cells (0 <= k < n), on
 // every non-periodic face. `dm` is any DMStag of the topology.
 std::vector<BoundaryPair> boundary_pairs(DM dm, int n, int k);
-
-// Copy the natural boundary data (one layer outside the domain) of the
-// ghosted local vector `local` into its ghost region along the other axes
-// (periodic images and neighbouring ranks), from the ranks that own the
-// boundary cells. Collective.
-void exchange_boundary_ghosts(DM dm, Vec local);
 
 // Fill the boundary data of a dual-hosted k-form on the extended cells that
 // lie outside the domain along two or more axes (where walls meet), so that
@@ -53,6 +51,17 @@ void fill_corner_ghosts(DM dm, Vec local, int k, Vec measure);
 // cells. Fold the result with fold_outside() and DMLocalToGlobal(ADD_VALUES).
 void fill_corner_ghosts_transpose(DM dm, Vec local, int k, Vec measure);
 
+// The same as entries: local[row] += coef * (the covector before) [column], the columns the corner cells this rank owns
+// (their own entries take them to zero).
+struct CornerEntry {
+    PetscInt row = 0, column = 0;
+    Real coef = 0;
+};
+std::vector<CornerEntry> corner_ghosts_transpose(DM dm, int k, Vec measure);
+// fill_corner_ghosts() as entries: local[row] = the sum of coef * local[column], the rows the corner cells this rank owns
+// and the columns other cells.
+std::vector<CornerEntry> corner_ghosts(DM dm, int k, Vec measure);
+
 // Cells of a ghosted local vector outside the domain (natural boundary data
 // one layer out, exterior values on the ghost layers beyond the walls). Each
 // such cell is owned by one rank (the rank that owns its neighbour inside
@@ -62,6 +71,10 @@ void fill_corner_ghosts_transpose(DM dm, Vec local, int k, Vec measure);
 // copying an owned cell to its copies) and gives every copy the sum, so the
 // copies agree again. Collective.
 void fold_outside(DM dm, Vec local);
+
+// Gives every copy of an outside cell the value of the rank that owns it: natural boundary data written on the cells
+// next to the rank's own cells, copied to the neighbouring ranks and the periodic images. Collective.
+void share_outside(DM dm, Vec local);
 
 // dst = src on the owned outside cells, 0 on their copies (other cells of dst untouched); with `plane` on the
 // exterior cells.

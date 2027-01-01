@@ -268,6 +268,17 @@ OpPtr with_fixed_argument(BilinearPtr B, int s, const Form& fixed, std::string n
     return std::make_shared<const FixedArgument>(std::move(B), s, fixed, std::move(name), std::move(writes));
 }
 
+std::shared_ptr<const ExprNode> own_node(const LinearOperator& op)
+{
+    ExprNode n;
+    n.kind = NodeKind::Linear;
+    n.linear = OpPtr(OpPtr(), &op);
+    n.space = op.range();
+    n.inputs = {argument(op.domain(), "x")};
+    n.name = op.name();
+    return std::make_shared<const ExprNode>(std::move(n));
+}
+
 std::shared_ptr<const ExprNode> own_node(const BilinearOperator& op)
 {
     ExprNode n;
@@ -299,6 +310,22 @@ std::shared_ptr<const ExprNode> own_node(const NaryOperator& op)
     for (int s = 0; s < op.num_inputs(); ++s) n.inputs.push_back(argument(op.input(s), "x" + std::to_string(s)));
     n.name = op.name();
     return std::make_shared<const ExprNode>(std::move(n));
+}
+
+bool lower_data_transpose(const ExprNode& node, int s, ir::NodeBuilder& b)
+{
+    const auto n = std::make_shared<const ExprNode>(node);
+    const auto adjoint = derivative_node(n, s, Linearization::Exact, true);
+    std::vector<int> inputs;
+    for (int r = 0; r + 1 < b.inputs(); ++r) inputs.push_back(b.input(r));
+    // The point in input s, which nothing reads.
+    const SpacePtr& V = node.inputs[static_cast<std::size_t>(s)]->space;
+    inputs.insert(inputs.begin() + s, b.program().add_temporary(V, "the argument of " + node.name));
+    inputs.push_back(b.input(b.inputs() - 1));
+    ir::NodeBuilder a(b.program(), inputs, b.output());
+    if (!adjoint->nary->lower(a)) return b.refuse(a.why().empty() ? node.name + " has no adjoint statements" : a.why());
+    b.take(a);
+    return true;
 }
 
 } // namespace declib::detail

@@ -594,10 +594,12 @@ std::map<Access, Ref> sweep(Program& p, Ref r, Ref seed, const std::function<boo
 }
 
 // Expression r with every read replaced by read(access moved by o) and every guard and table access moved by o,
-// and with the selects whose condition is `decided` replaced by the branch taken.
+// and with the selects whose condition is `decided` replaced by the branch taken. `guarded` gives the operand of a guard
+// where it is not -1.
 Ref rebuild(Program& p, Ref r, const Offset& o, const std::function<Ref(const Access&)>& read,
             const std::function<Ref(Ref)>& scalar = nullptr, RefMemo* kept = nullptr,
-            const std::function<int(Ref)>& decided = nullptr)
+            const std::function<int(Ref)>& decided = nullptr,
+            const std::function<Ref(const GuardSpec&, Ref)>& guarded = nullptr)
 {
     RefMemo own;
     RefMemo& memo = kept ? *kept : own;
@@ -631,7 +633,8 @@ Ref rebuild(Program& p, Ref r, const Offset& o, const std::function<Ref(const Ac
         case Op::Binary: y = p.binary(static_cast<PointwiseBinary>(n.index), walk(n.a), walk(n.b)); break;
         case Op::Guard: {
             const GuardSpec g = p.guards()[static_cast<std::size_t>(n.index)];
-            y = p.guard(walk(n.a), g.field, g.stratum, plus(g.offset), g.axes);
+            const Ref a = guarded ? guarded(g, n.a) : Ref(-1);
+            y = p.guard(a >= 0 ? a : walk(n.a), g.field, g.stratum, plus(g.offset), g.axes);
             break;
         }
         case Op::StopGradient: y = p.stop_gradient(walk(n.a)); break;
@@ -805,6 +808,12 @@ Ref substituted(Program& p, Ref r, const std::function<Ref(const Access&)>& read
         nullptr, memo);
 }
 
+Ref rewritten(Program& p, Ref r, const std::function<Ref(const Access&)>& read, const std::function<Ref(Ref)>& scalar,
+              const std::function<Ref(const GuardSpec&, Ref)>& guarded, RefMemo& memo)
+{
+    return rebuild(p, r, Offset{0, 0, 0}, read, scalar, &memo, nullptr, guarded);
+}
+
 bool always_inside(int dim, unsigned stratum, unsigned reader, const Offset& o)
 {
     for (int ax = 0; ax < dim; ++ax) {
@@ -826,6 +835,30 @@ std::vector<Statement> tangent_statements(Program& p, const std::vector<Statemen
         s.push_back(Statement{out, st.stratum, st.component, st.region, t < 0 ? p.constant(0) : t});
     }
     return s;
+}
+
+namespace {
+
+// Whether offset o from a point of the domain on `stratum` reaches beyond the ghost layers behind a high wall, whose
+// last vertex lies next to them.
+bool beyond_last_ghosts(const Field& f, unsigned stratum, const Offset& o)
+{
+    const auto per = periodic_axes(f.dm);
+    const int w = stencil_width(f);
+    for (std::size_t ax = 0; ax < 3; ++ax)
+        if (!per[ax] && o[ax] > w - ((stratum >> ax) & 1u ? 0 : 1)) return true;
+    return false;
+}
+
+} // namespace
+
+bool beyond_ghosts(const Field& f, const Offset& o)
+{
+    const auto per = periodic_axes(f.dm);
+    const int w = stencil_width(f);
+    for (std::size_t ax = 0; ax < 3; ++ax)
+        if (!per[ax] && std::abs(o[ax]) > w) return true;
+    return false;
 }
 
 namespace {
@@ -926,7 +959,9 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                 if (a.exterior)
                     throw Error("ir::adjoint_statements: exterior values read outside the domain (adjoint_fits())");
                 if (!always_inside(p.dimension(), st.stratum, a.stratum, m)) {
-                    const Ref term = p.guard(raw, gf, st.stratum, m, guard_outside);
+                    // (From the last vertex the next cell but one beyond the wall, which is not written.)
+                    const Ref read = beyond_last_ghosts(p.field(gf), a.stratum, m) ? p.guard(raw, gf, st.stratum, m, guard_ghosted) : raw;
+                    const Ref term = p.guard(read, gf, st.stratum, m, guard_outside);
                     Ref& acc = sum.try_emplace({a.stratum, a.component}, -1).first->second;
                     acc = acc < 0 ? term : p.add(acc, term);
                 }
