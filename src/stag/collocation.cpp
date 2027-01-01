@@ -285,6 +285,8 @@ private:
     std::vector<PetscInt> offset_;
 };
 
+} // namespace
+
 Mat coo_matrix(MPI_Comm comm, PetscInt rows, PetscInt cols, std::vector<PetscInt>& ri, std::vector<PetscInt>& ci,
                std::vector<PetscScalar>& v, MatType type)
 {
@@ -296,6 +298,8 @@ Mat coo_matrix(MPI_Comm comm, PetscInt rows, PetscInt cols, std::vector<PetscInt
     DECLIB_PETSC(MatSetValuesCOO(A, v.data(), INSERT_VALUES));
     return A;
 }
+
+namespace {
 
 // The owned rows of A, re-emitted with global COO indices between two DMStag layouts.
 Mat reemit(Mat A, DM rdm, DM cdm, MatType type)
@@ -1331,6 +1335,276 @@ void CollocationOperators::point_metric(const std::vector<unsigned>& strata, con
                                         std::vector<Real>& kappa, std::vector<Real>& s) const
 {
     impl_->metric.at(strata, points, kappa, s);
+}
+
+bool dominant_squares(Mat C, Mat P, Mat* L, Mat* V, Real& worst)
+{
+    MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(C));
+    Vec d;
+    DECLIB_PETSC(MatCreateVecs(C, &d, nullptr));
+    DECLIB_PETSC(MatGetDiagonal(C, d));
+    DECLIB_PETSC(VecSqrtAbs(d));
+    Vec r;
+    DECLIB_PETSC(VecDuplicate(d, &r));
+    DECLIB_PETSC(VecCopy(d, r));
+    DECLIB_PETSC(VecReciprocal(r));
+    Mat S;
+    DECLIB_PETSC(MatDuplicate(C, MAT_COPY_VALUES, &S));
+    DECLIB_PETSC(MatDiagonalScale(S, r, r));
+    VecDestroy(&r);
+    // The squares of the scaled unknowns: (row, column, value) of L, and the
+    // unknowns whose places a square takes.
+    PetscInt r0 = 0, r1 = 0, nl = 0;
+    DECLIB_PETSC(MatGetOwnershipRange(S, &r0, &r1));
+    std::vector<PetscInt> li, lj, pi, pj;
+    std::vector<PetscScalar> lv, pv;
+    Real sum_max = 0;
+    for (PetscInt a = r0; a < r1; ++a) {
+        PetscInt nc = 0;
+        const PetscInt* cols = nullptr;
+        const PetscScalar* v = nullptr;
+        DECLIB_PETSC(MatGetRow(S, a, &nc, &cols, &v));
+        Real sum = 0;
+        for (PetscInt e = 0; e < nc; ++e) {
+            const PetscInt b = cols[e];
+            const Real x = PetscRealPart(v[e]);
+            if (b == a || x == 0) continue;
+            sum += std::abs(x);
+            if (b < a) continue;
+            const Real w = std::sqrt(std::abs(x));
+            li.insert(li.end(), {nl, nl});
+            lj.insert(lj.end(), {a, b});
+            lv.insert(lv.end(), {w, x > 0 ? w : -w});
+            pi.insert(pi.end(), {nl, nl});
+            pj.insert(pj.end(), {a, b});
+            pv.insert(pv.end(), {0.5, 0.5});
+            ++nl;
+        }
+        DECLIB_PETSC(MatRestoreRow(S, a, &nc, &cols, &v));
+        sum_max = std::max(sum_max, sum);
+        li.push_back(nl);
+        lj.push_back(a);
+        lv.push_back(std::sqrt(std::max<Real>(1 - sum, 0)));
+        pi.push_back(nl);
+        pj.push_back(a);
+        pv.push_back(1);
+        ++nl;
+    }
+    MatDestroy(&S);
+    DECLIB_PETSC(MPI_Allreduce(&sum_max, &worst, 1, MPIU_REAL, MPI_MAX, comm));
+    if (!(worst <= 1 + 1e-12)) {
+        VecDestroy(&d);
+        return false;
+    }
+    PetscInt first = 0;
+    DECLIB_PETSC(MPI_Exscan(&nl, &first, 1, MPIU_INT, MPI_SUM, comm));
+    for (auto& i : li) i += first;
+    for (auto& i : pi) i += first;
+    const PetscInt n = r1 - r0;
+    *L = coo_matrix(comm, nl, n, li, lj, lv, MATAIJ);
+    DECLIB_PETSC(MatDiagonalScale(*L, nullptr, d));
+    VecDestroy(&d);
+    Mat R = coo_matrix(comm, nl, n, pi, pj, pv, MATAIJ);
+    DECLIB_PETSC(MatMatMult(R, P, MAT_INITIAL_MATRIX, PETSC_DEFAULT, V));
+    MatDestroy(&R);
+    return true;
+}
+
+namespace {
+
+// Adds the row `row` of a share matrix: the mean of the vertices of the
+// box [lo, hi] of vertex numbers.
+void add_shares(const stag::detail::GlobalIndex& gv, PetscInt row, const int* lo, const int* hi, std::vector<PetscInt>& ri,
+                std::vector<PetscInt>& ci, std::vector<PetscScalar>& v, const int* wrap_at)
+{
+    const int count = (hi[0] - lo[0] + 1) * (hi[1] - lo[1] + 1) * (hi[2] - lo[2] + 1);
+    for (int k = lo[2]; k <= hi[2]; ++k)
+        for (int j = lo[1]; j <= hi[1]; ++j)
+            for (int i = lo[0]; i <= hi[0]; ++i) {
+                int e[3] = {i, j, k};
+                for (int a = 0; a < 3; ++a)
+                    if (wrap_at[a] > 0) e[a] = wrapped(e[a], wrap_at[a]);
+                ri.push_back(row);
+                ci.push_back(gv(0u, e[0], e[1], e[2], 0));
+                v.push_back(Real(1) / static_cast<Real>(count));
+            }
+}
+
+PetscInt local_dofs(DM dm)
+{
+    Vec v;
+    PetscInt n = 0;
+    DECLIB_PETSC(DMGetGlobalVector(dm, &v));
+    DECLIB_PETSC(VecGetLocalSize(v, &n));
+    DECLIB_PETSC(DMRestoreGlobalVector(dm, &v));
+    return n;
+}
+
+} // namespace
+
+Mat vertex_shares(DM dm, DM vdm, int k)
+{
+    PetscInt dim = 0, N[3] = {1, 1, 1};
+    DECLIB_PETSC(DMGetDimension(dm, &dim));
+    DECLIB_PETSC(DMStagGetGlobalSizes(dm, &N[0], &N[1], &N[2]));
+    DMBoundaryType bt[3] = {DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE};
+    DECLIB_PETSC(DMStagGetBoundaryTypes(dm, &bt[0], &bt[1], &bt[2]));
+    const int n = static_cast<int>(dim);
+    int wrap_at[3] = {0, 0, 0};
+    for (int a = 0; a < n; ++a)
+        if (bt[a] == DM_BOUNDARY_PERIODIC) wrap_at[a] = static_cast<int>(N[a]);
+    const stag::detail::GlobalIndex gx(dm), gv(vdm);
+    std::vector<PetscInt> ri, ci;
+    std::vector<PetscScalar> v;
+    for (unsigned A = 0; A < (1u << n); ++A) {
+        if (std::popcount(A) != k) continue;
+        const stag::detail::Box b = stag::detail::owned_cells(dm, A);
+        int q[3];
+        for (q[2] = b.lo[2]; q[2] < b.hi[2]; ++q[2])
+            for (q[1] = b.lo[1]; q[1] < b.hi[1]; ++q[1])
+                for (q[0] = b.lo[0]; q[0] < b.hi[0]; ++q[0]) {
+                    int hi[3];
+                    for (int a = 0; a < 3; ++a) hi[a] = q[a] + static_cast<int>((A >> a) & 1u);
+                    add_shares(gv, gx(A, q[0], q[1], q[2], 0), q, hi, ri, ci, v, wrap_at);
+                }
+    }
+    return coo_matrix(PetscObjectComm(reinterpret_cast<PetscObject>(dm)), local_dofs(dm), local_dofs(vdm), ri, ci, v, MATAIJ);
+}
+
+void CollocationOperators::squares(DM vdm, Mat* G, Mat* L, Mat* V) const
+{
+    const Impl& I = *impl_;
+    if (!I.HT || I.dual || I.ncomp != 1)
+        throw Error("CollocationOperators::squares: needs the primal mass matrix of scalar-valued forms");
+    MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(I.xdm));
+    const PointIndex& E = *I.E;
+    const auto& ax = I.ax;
+    const auto& masks = I.masks;
+    const int n = I.n, m = static_cast<int>(masks.size());
+    const auto um = static_cast<std::size_t>(m);
+    int wrap_at[3] = {0, 0, 0};
+    for (int a = 0; a < n; ++a)
+        if (ax[static_cast<std::size_t>(a)].periodic) wrap_at[a] = ax[static_cast<std::size_t>(a)].N;
+    const stag::detail::GlobalIndex gv(vdm);
+    const PetscInt nv = local_dofs(vdm), np = E.local_size();
+    // The points this rank owns, in the order of their numbers.
+    std::vector<unsigned> pstrata;
+    std::vector<int> pq;
+    for (const unsigned A : masks) {
+        const stag::detail::Box b = E.box(A);
+        for (int k = b.lo[2]; k < b.hi[2]; ++k)
+            for (int j = b.lo[1]; j < b.hi[1]; ++j)
+                for (int i = b.lo[0]; i < b.hi[0]; ++i) {
+                    pstrata.push_back(A);
+                    pq.insert(pq.end(), {i, j, k});
+                }
+    }
+    // A point lies at a vertex along the axes its stratum does not span and
+    // on the walls, and between two vertices elsewhere.
+    auto shares = [&](std::size_t p, PetscInt row, std::vector<PetscInt>& ri, std::vector<PetscInt>& ci,
+                      std::vector<PetscScalar>& v) {
+        int lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
+        for (int a = 0; a < n; ++a) {
+            const Axis& g = ax[static_cast<std::size_t>(a)];
+            const int q = pq[p * 3 + static_cast<std::size_t>(a)];
+            if (!((pstrata[p] >> a) & 1u)) {
+                lo[a] = hi[a] = q;
+            } else if (g.wall(q)) {
+                lo[a] = hi[a] = q == 0 ? 0 : g.N;
+            } else {
+                lo[a] = g.point_cell(q);
+                hi[a] = lo[a] + 1;
+            }
+        }
+        add_shares(gv, row, lo, hi, ri, ci, v, wrap_at);
+    };
+    std::vector<PetscInt> li, lj, vi, vj;
+    std::vector<PetscScalar> lv, vv;
+    const bool blocks = I.metric.cross && I.metric.stencil != MetricStencil::Averaged;
+    if (blocks) {
+        // Per point C: the own-point square of Split, and the factored
+        // kappa of all components brought to the point (H_C / m times).
+        std::vector<Real> kappa, sdiag;
+        I.metric.at(pstrata, pq, kappa, sdiag);
+        PetscInt row = 0;
+        const PetscInt per = m + (sdiag.empty() ? 0 : 1);
+        PetscInt first = 0;
+        const PetscInt nl = np * per;
+        DECLIB_PETSC(MPI_Exscan(&nl, &first, 1, MPIU_INT, MPI_SUM, comm));
+        for (std::size_t p = 0; p < pstrata.size(); ++p) {
+            const unsigned C = pstrata[p];
+            const int* q = &pq[p * 3];
+            Real h = Real(1) / static_cast<Real>(m);
+            for (int a = 0; a < n; ++a) {
+                const Axis& g = ax[static_cast<std::size_t>(a)];
+                const auto qa = static_cast<std::size_t>(q[a]);
+                h *= (((C >> a) & 1u) ? g.hc[qa] : g.hn[qa]) * g.h;
+            }
+            const auto ic = static_cast<std::size_t>(std::find(masks.begin(), masks.end(), C) - masks.begin());
+            if (!sdiag.empty()) {
+                li.push_back(first + row);
+                lj.push_back(E(C, q, 0));
+                lv.push_back(std::sqrt(h * sdiag[p * um + ic]));
+                shares(p, first + row, vi, vj, vv);
+                ++row;
+            }
+            // kappa = R^T R by the Cholesky factor of a semidefinite matrix.
+            const Real* K = &kappa[p * um * um];
+            Real R[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0}, scale = 0;
+            for (int a = 0; a < m; ++a) scale = std::max(scale, K[a * m + a]);
+            for (int a = 0; a < m; ++a) {
+                Real d = K[a * m + a];
+                for (int c = 0; c < a; ++c) d -= R[c * m + a] * R[c * m + a];
+                if (d <= 1e-13 * scale) continue; // a null direction
+                R[a * m + a] = std::sqrt(d);
+                for (int b = a + 1; b < m; ++b) {
+                    Real x = K[a * m + b];
+                    for (int c = 0; c < a; ++c) x -= R[c * m + a] * R[c * m + b];
+                    R[a * m + b] = x / R[a * m + a];
+                }
+            }
+            for (int s = 0; s < m; ++s, ++row) {
+                shares(p, first + row, vi, vj, vv);
+                for (int b = s; b < m; ++b) {
+                    const Real w = std::sqrt(h) * R[s * m + b];
+                    if (w == 0) continue;
+                    const unsigned B = masks[static_cast<std::size_t>(b)];
+                    if (B == C) {
+                        li.push_back(first + row);
+                        lj.push_back(E(C, q, 0));
+                        lv.push_back(w);
+                        continue;
+                    }
+                    const int ap = std::countr_zero(C & ~B), ar = std::countr_zero(B & ~C);
+                    for (const auto& [v, wv] : ax[static_cast<std::size_t>(ap)].Ixc[static_cast<std::size_t>(q[ap])])
+                        for (const auto& [t, wt] : ax[static_cast<std::size_t>(ar)].Icx[static_cast<std::size_t>(q[ar])]) {
+                            int j[3] = {q[0], q[1], q[2]};
+                            j[ap] = v;
+                            j[ar] = t;
+                            li.push_back(first + row);
+                            lj.push_back(E(B, j, 0));
+                            lv.push_back(w * wv * wt);
+                        }
+                }
+            }
+        }
+        *L = coo_matrix(comm, nl, np, li, lj, lv, MATAIJ);
+        *V = coo_matrix(comm, nl, nv, vi, vj, vv, MATAIJ);
+    } else {
+        for (std::size_t p = 0; p < pstrata.size(); ++p) shares(p, E.rstart() + static_cast<PetscInt>(p), vi, vj, vv);
+        Mat P = coo_matrix(comm, np, nv, vi, vj, vv, MATAIJ), HT;
+        DECLIB_PETSC(MatConvert(I.HT, MATAIJ, MAT_INITIAL_MATRIX, &HT));
+        Real worst = 0;
+        const bool ok = dominant_squares(HT, P, L, V, worst);
+        MatDestroy(&HT);
+        MatDestroy(&P);
+        if (!ok)
+            throw TypeError("WeightedMass: the averaged metric stencil of the collocation star is not diagonally dominant on "
+                            "this grid (scaled off-diagonal row sum " +
+                            std::to_string(worst) + "), so it is no sum of squares with one weight each; use "
+                                                    "MetricStencil::Split or MetricStencil::Collocated");
+    }
+    DECLIB_PETSC(MatConvert(I.G, MATAIJ, MAT_INITIAL_MATRIX, G));
 }
 
 Mat CollocationOperators::mass(MatType type, bool row_signs) const

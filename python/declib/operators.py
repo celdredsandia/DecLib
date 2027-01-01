@@ -3143,6 +3143,39 @@ class TriskHalfCellFlux(LinearOperator):
         return _Wrapped(fluxes, fluxes, _core.TriskHalfCellFlux_correction(fluxes._impl))
 
 
+class WeightedMass(BilinearOperator):
+    """The mass matrix of a Hodge star with a weight at every vertex.
+
+    Mirror of :cpp:class:`declib::WeightedMass`:
+    ``W(w, a) = M[w] a = sum_v w_v M_v a`` for a 0-form ``w`` and a k-form
+    ``a`` on the primal complex, with symmetric positive semidefinite
+    ``M_v`` that add up to the star's mass matrix. So ``W(1, a) = M a``, and
+    the transpose in the weight, ``transpose_left(W)(a, b)_v = a^T M_v b``,
+    is a density at the vertices that sums to ``a^T M b`` and is nonnegative
+    for ``a = b``.
+
+    Parameters
+    ----------
+    space : FormSpace
+        Scalar-valued forms hosted on the primal complex.
+    scheme : HodgeScheme or HodgeOptions, default HodgeScheme.DIAGONAL
+        The star. ``HodgeScheme.HIGH_ORDER`` raises ``TypeError``, as does a
+        star whose matrix is no sum of squares of the kind needed (see the
+        user guide).
+    material : declib.material.Material, optional
+        Material coefficient inside the star.
+    """
+
+    def __init__(self, space: FormSpace, scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL,
+                 material: Material | None = None):
+        self.left = space.manifold.space(0, space.type.orientation)
+        self.right = space
+        self.range = space
+        self.scheme = scheme
+        self.material = material
+        self._impl = _core.WeightedMass(space._impl, _hodge(scheme), material._impl if material else None)
+
+
 class TriskPhi(BilinearOperator):
     """The TRiSK kinetic energy product of a straight and a twisted 1-form, a twisted 2-form.
 

@@ -59,6 +59,10 @@ struct SfAxis {
     Kokkos::View<int*, MemSpace> raw;  // [(c * 2 + kind) * p1 + l]
     Kokkos::View<int*, MemSpace> rowc; // [(c * 2 + kind) * p1 + l]
     Kokkos::View<int*, MemSpace> dof;  // [(c * 2 + kind) * p1 + l]
+    // Primal cells of the matrix-free kernel only: the two linear hats of
+    // the cell's end vertices at its points, and their storage indices.
+    Kokkos::View<Real*, MemSpace> hat; // [(c * pmax + pt) * 2 + e]
+    Kokkos::View<int*, MemSpace> end;  // [c * 2 + e]
 };
 
 // The matrix-free Galerkin mass matrix of galerkin_star() (the dof part):
@@ -87,6 +91,21 @@ struct GalerkinMassKernel {
     // DMLocalToGlobal(..., ADD_VALUES, ...).
     void apply(const Kokkos::View<const Scalar*, MemSpace>& in, const Kokkos::View<Scalar*, MemSpace>& out,
                bool transpose) const;
+    // The mass matrix weighted by a 0-form (WeightedMass), for primal
+    // sources without row signs; `vl` and `vslot` are the local layout and
+    // the slot of the 0-forms on the primal vertices.
+    //
+    // The weight at the points, per cell in the order of K: the multilinear
+    // interpolation of the vertex values `w`.
+    [[nodiscard]] Kokkos::View<Real*, MemSpace> point_weights(const Kokkos::View<const Scalar*, MemSpace>& w,
+                                                              const stag::detail::LocalLayout& vl, int vslot) const;
+    // out += M[weight] in: apply() with K at each point times its weight.
+    void apply_weighted(const Kokkos::View<const Real*, MemSpace>& weight, const Kokkos::View<const Scalar*, MemSpace>& in,
+                        const Kokkos::View<Scalar*, MemSpace>& out) const;
+    // out_v += the sum over the points of hat_v (e . K f), so that
+    // sum_v w_v out_v = e^T M[w] f (ghost entries to sum).
+    void density(const Kokkos::View<const Scalar*, MemSpace>& e, const Kokkos::View<const Scalar*, MemSpace>& f,
+                 const Kokkos::View<Scalar*, MemSpace>& out, const stag::detail::LocalLayout& vl, int vslot) const;
     // out += the diagonal of D M, in the range layout (ghost entries to sum).
     void diagonal(const Kokkos::View<Scalar*, MemSpace>& out) const;
 };

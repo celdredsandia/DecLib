@@ -1766,6 +1766,12 @@ PYBIND11_MODULE(_core, m)
         },
         py::arg("space"), py::arg("scheme"), py::arg("material") = py::none());
     m.def(
+        "WeightedMass",
+        [](const PySpace& s, const py::dict& sch, std::optional<PyMaterial> w) {
+            return PyBilinear{WeightedMass::create(s.p, hodge_options(sch), w ? w->p : nullptr)};
+        },
+        py::arg("space"), py::arg("scheme"), py::arg("material") = py::none());
+    m.def(
         "star_reduction",
         [](const PySpace& s, py::object omega, const std::string& kind, const py::dict& sch, int order) {
             return PyForm{std::make_shared<Form>(
