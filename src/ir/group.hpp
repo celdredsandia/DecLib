@@ -83,7 +83,9 @@ std::vector<StoredPass> stored_passes(const Program& p, const Step& s);
 
 // The weighted operations of one evaluation of expression `root`, each
 // distinct node counted once; a read of a field in `inlined` (field ->
-// (stratum, component) -> cost) counts the cost of the inlined value.
+// (stratum, component) -> cost) counts the cost of the inlined value. Of a
+// select by the class of the point next to a wall only the branch away from
+// the walls counts.
 using InlinedCosts = std::map<int, std::map<std::pair<unsigned, int>, double>>;
 double expression_cost(const Program& p, Ref root, const InlinedCosts& inlined = {});
 // The same for several expressions evaluated at the same point, the nodes

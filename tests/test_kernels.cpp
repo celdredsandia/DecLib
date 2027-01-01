@@ -3825,6 +3825,107 @@ TEST(Kernels, StepsThatReadDataJoinTheirKernel)
             }
 }
 
+TEST(Kernels, StepsWithReductionsJoinAGroup)
+{
+    // A step whose reductions read stored values joins the kernel of the steps before it, its reductions run first; one
+    // whose reductions read a value of the group starts a new one.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (const bool periodic : {true, false}) {
+                const std::string what = std::to_string(n) + "D, " + test::mapping_name(m) + (periodic ? "" : ", walls");
+                const auto M = test::make_box_manifold(n, {n == 1 ? 16 : 8, 6, 6}, {1.0, 0.7, 1.3},
+                                                       {periodic, periodic, periodic}, m, 3);
+                const auto V = M->space(0, Orientation::Straight);
+                const auto d = ExteriorDerivative::create(V);
+                const Expr x = Expr::argument(V, "x"), y = Expr::argument(V, "y");
+                const Form xv = argument_form(V, 0.3), yv = argument_form(V, 0.7);
+                const std::vector<const Form*> at{&xv, &yv};
+                const auto steps = [](const ComposedPtr& G) { // (the derivative of a maximum, a point covector, has no kernel)
+                    const ir::Program p = ir::lower(*G, false);
+                    return static_cast<int>(p.steps().size()) - p.opaque_steps();
+                };
+                const Expr dx = (*d)(valuewise::multiply(x, y));
+                const Expr z = inner(x, x) * dx, w = max_of(y) * z + (*d)(x);
+                const std::vector<Expr> ys{(*HodgeStar::create(d->range()))(w)};
+                const auto C = compiled(ys, {x, y}, "joins"), R = per_node(ys, {x, y}, "joins");
+                expect_same(C, R, at, steps(C), what);
+                EXPECT_EQ(group_count(*C), 1) << what << "\n" << C->explain();
+                expect_same(C->tangent_operator(), R->tangent_operator(), {&xv, &yv, &yv, &xv}, steps(C->tangent_operator()),
+                            what + ", tangent");
+                const Form c = argument_form(C->range(0), 0.2);
+                expect_same(C->adjoint_operator(), R->adjoint_operator(), {&xv, &yv, &c}, steps(C->adjoint_operator()),
+                            what + ", adjoint");
+                const std::vector<Expr> zs{inner(dx, dx) * dx};
+                const auto D = compiled(zs, {x, y}, "splits"), S = per_node(zs, {x, y}, "splits");
+                expect_same(D, S, at, steps(D), what + ", its own value");
+                EXPECT_EQ(group_count(*D), 2) << what << "\n" << D->explain();
+                EXPECT_NE(D->explain().find("it computes a reduction of "), std::string::npos) << D->explain();
+            }
+}
+
+TEST(Kernels, DataNobodyReadsAreNotWritten)
+{
+    // The statements for the data of a value that only the kernel reads, and no data of, are left out of the kernel;
+    // evaluations that keep every node's value write them, and so does a kernel with a reader of the data or with the
+    // value as an output.
+    const auto M = test::make_box_manifold(2, {8, 6, 1}, {1.0, 0.7, 1.0}, {false, false, false}, GridMapping::straight_on_primal(), 2);
+    const auto V = M->space(0, Orientation::Twisted);
+    ASSERT_EQ(V->cells().complex, Complex::Dual);
+    const auto star = HodgeStar::create(V);
+    const auto d = ExteriorDerivative::create(V);
+    const Expr x = Expr::argument(V, "x"), g = Expr::argument(V->boundary_space(), "g");
+    const Expr y = with_boundary_values(2.0 * x, g);
+    const Expr s = (*star)(valuewise::multiply(y, y));
+    const Form xv = argument_form(V, 0.3), gv = positive_boundary_form(V->boundary_space());
+    const auto written = [](const ComposedPtr& G) {
+        ir::Program p = ir::lower(*G, false);
+        (void)ir::join_member_data(p);
+        int r = 0;
+        for (const auto& st : p.steps()) r += p.field(st.output).written_outside;
+        return r;
+    };
+    int k = 0;
+    for (const std::vector<Expr>& ys : {std::vector<Expr>{s}, {s, (*d)(y)}, {s, y}}) {
+        const std::string what = "graph " + std::to_string(k++);
+        const auto C = compiled(ys, {x, g}, "unread"), R = per_node(ys, {x, g}, "unread");
+        expect_same(C, R, {&xv, &gv}, static_cast<int>(ir::lower(*C, false).steps().size()), what);
+        if (k == 1) EXPECT_EQ(written(C), 0) << C->explain();
+        if (k == 3) EXPECT_GT(written(C), 0) << C->explain();
+        if (ys.size() > 1) continue;
+        const std::vector<const Form*> at{&xv, &gv};
+        const Form dx = argument_form(V, 0.5);
+        const Form a = (*C->jacobian(at, 0))(dx), b = (*R->jacobian(at, 0))(dx);
+        EXPECT_LE(test::diff_max(a, b), tol * std::max<Real>(1, b.norm_max())) << what << ", jacobian";
+    }
+}
+
+TEST(Kernels, LoopsOfAFusedKernelAreJudgedAlone)
+{
+    // DECLIB_LONG on the loop over the tiles would hold for every loop inside: a kernel of many buffered values keeps
+    // its fills and interior boxes at the full optimization, however long they are together.
+    if (!std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>) GTEST_SKIP() << "host kernels only";
+    const auto M = test::make_box_manifold(2, {16, 12, 1}, {1.0, 0.7, 1.0}, {false, false, false}, GridMapping::twisted_on_primal(), 3);
+    const auto X = M->space(1, Orientation::Twisted), V = M->space(2, Orientation::Twisted);
+    const auto I = InteriorProduct::create(X, V, ExtrusionScheme::weno(5, WenoWeights::Z));
+    const auto d = ExteriorDerivative::create(I->range());
+    std::vector<Expr> args{Expr::argument(X, "X")}, outs;
+    ComposedOptions o{Evaluation::Compiled};
+    for (int i = 0; i < 8; ++i) {
+        args.push_back(Expr::argument(V, "h" + std::to_string(i)));
+        const Expr flux = (*I)(args.front(), args.back());
+        o.schedule.emplace_back(flux, Schedule::Buffer);
+        outs.push_back((*d)(flux));
+    }
+    const auto C = ComposedOperator::create(outs, args, "long", o);
+    const std::string source = ir::emit(ir::lower(*C, false)).source;
+    const std::string values = "const Scalar v", tiles = "ntj * ntk, [=](int t) ";
+    int n = 0;
+    for (auto at = source.find(values); at != std::string::npos; at = source.find(values, at + 1)) ++n;
+    EXPECT_GT(n, ir::longest_optimized) << C->explain();
+    EXPECT_NE(source.find(tiles), std::string::npos) << C->explain();
+    EXPECT_EQ(source.find(tiles + "DECLIB_LONG"), std::string::npos);
+}
+
 TEST(Kernels, MixingRatioExtrusionsRunGeneratedKernels)
 {
     // i_X alpha with alpha carried as a mixing ratio of a carrier rho (a

@@ -11,6 +11,7 @@
 #include "declib/core/error.hpp"
 #include "declib/operators/pointwise.hpp"
 #include "detail/petsc.hpp"
+#include "ir/known.hpp"
 #include "ir/member_data.hpp"
 
 namespace declib::ir {
@@ -214,9 +215,20 @@ double expression_cost(const Program& p, const std::vector<Ref>& roots, const In
 {
     RefSet seen;
     double cost = 0;
+    const Known none(p);
+    std::map<Ref, Known> interior; // by table entry: away from the walls
     std::function<void(Ref)> walk = [&](Ref x) {
         if (!seen.insert(x)) return;
         const Node& n = p.node(x);
+        // The wall classes have loops of their own: most points take the branch of the interior.
+        if (const Ref c = n.op == Op::Select ? none.subject(n.index) : -1; c >= 0 && !none.is_flag(c)) {
+            auto it = interior.find(c);
+            if (it == interior.end()) it = interior.emplace(c, none.where(c, none.interior_value(c))).first;
+            if (const int taken = it->second.decided(n.index); taken >= 0) {
+                walk(taken ? n.a : n.b);
+                return;
+            }
+        }
         cost += node_cost(p, n);
         if (n.op == Op::Read) {
             const Access& a = p.accesses()[static_cast<std::size_t>(n.index)];
@@ -601,10 +613,18 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, boo
         // inlined and the reads stay within the ghost layers.
         std::string why;
         bool joins = !cur.steps.empty();
-        // Its reductions run before the group's kernel and read stored values.
-        if (joins && !st.reductions.empty()) {
-            joins = false;
-            why = "it computes reductions";
+        // Its reductions run before the group's kernel and read stored values, none of the group's.
+        for (const auto& r : st.reductions) {
+            if (!joins) break;
+            for (const auto& kv : reaches) {
+                const bool reads = r.field == kv.first || std::any_of(r.terms.begin(), r.terms.end(), [&](const Statement& t) {
+                    return reads_field(p, t.value, kv.first);
+                });
+                if (!reads) continue;
+                joins = false;
+                why = "it computes a reduction of " + p.field(kv.first).name;
+                break;
+            }
         }
         // Steps that compute values into storage by a kernel of their own first run alone.
         if (joins && st.stored) {

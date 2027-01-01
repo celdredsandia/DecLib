@@ -84,11 +84,12 @@ std::string few_captures(std::string src)
 // The source `src` of kernels for the host with the loops whose code is too long to optimize in functions of their own
 // (DECLIB_LONG): beyond longest_optimized values the time of -O2 and -O3 grows much faster than the code (the transposed
 // WENO5 derivative on a 3D grid with cut cells, loops of 20,000 values: 400 s against 80) and buys nothing measurable
-// in code that is one branch after another. Functions in a loop count for themselves.
+// in code that is one branch after another. Functions in a loop (rows, fills of buffers) count for themselves: the mark
+// also holds for the functions inside, whose interior boxes would no longer vectorize.
 std::string long_loops(const std::string& src)
 {
     if (!host_kernels) return src;
-    const std::string value = "const Scalar v", body = ") {\n", row = "const auto row";
+    const std::string value = "const Scalar v", body = ") {\n", row = "const auto row", fill = "auto fill_";
     const auto loop = [&](std::size_t from) {
         for (std::size_t at = src.find("declib_", from); at != std::string::npos; at = src.find("declib_", at + 1))
             if (src.compare(at, 11, "declib_for(") == 0 || src.compare(at, 14, "declib_reduce(") == 0) return at;
@@ -101,7 +102,8 @@ std::string long_loops(const std::string& src)
         const std::string_view text(src.data(), next);
         int n = 0;
         for (std::size_t from = at; from < next;) {
-            const std::size_t apart = text.find(long_function, from), local = text.find(row, from);
+            const std::size_t apart = text.find(long_function, from);
+            const std::size_t local = std::min(text.find(row, from), text.find(fill, from));
             const std::size_t skip = std::min({apart, local, next});
             for (std::size_t v = text.find(value, from); v < skip; v = text.find(value, v + 1)) ++n;
             if (skip == next) break;
@@ -649,6 +651,8 @@ public:
     // Whether the code is so long that optimizing it takes minutes (long_function), or calls formulas, which keeps its
     // loop from vectorizing.
     [[nodiscard]] bool is_long() const { return count_ > longest_optimized || !calls_.empty(); }
+    // The number of values the code computes.
+    [[nodiscard]] int count() const { return count_; }
     // The attributes of the function such code is in.
     [[nodiscard]] std::string attributes() const
     {
@@ -2325,11 +2329,16 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
         // One copy of the loop (the compiler would otherwise vectorize one per call).
         const Code& fill = fills.at(g);
         const std::string guard = fill.body->domain_guard(bf, bstratum);
+        // (long: optimized less, the points beside an interior box in a function of their own)
+        const bool split = fill.inner && fill.inner->body, beside_long = split && fill.body->is_long();
+        const std::string attributes = (split ? fill.inner->body.get() : fill.body.get())->count() > longest_optimized
+                                           ? "DECLIB_LONG {"
+                                           : "__attribute__((noinline)) {";
         if (dim == 3) {
-            src << "                auto fill_" << n << " = [&](const int k) __attribute__((noinline)) {\n";
+            src << "                auto fill_" << n << " = [&](const int k) " << attributes << "\n";
             src << "                    for (int j = " << n << "_j0; j < " << n << "_j0 + " << n << "_nj; ++j) {\n";
         } else {
-            src << "                auto fill_" << n << " = [&](const int j, const int k) __attribute__((noinline)) {\n";
+            src << "                auto fill_" << n << " = [&](const int j, const int k) " << attributes << "\n";
             src << "                    (void)j; (void)k;\n                    {\n";
         }
         src << "                    const int i0 = " << n << "_i0, i1 = " << n << "_i0 + " << n << "_ni;\n";
@@ -2343,21 +2352,24 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
                     src << "(" << where << ") ? " << v[q] << " : Scalar(0);\n";
             }
         };
-        if (fill.inner && fill.inner->body) {
+        if (split) {
             write_interior_row(src, "                    ", *fill.inner, uniform_rows, "i0", "i1");
             src << "                    DECLIB_INDEPENDENT\n                    for (int i = a0; i < a1; ++i) { // interior box\n";
             src << fill.inner->body->code();
             store(fill.inner->values, "");
             src << "                    }\n";
         }
-        if (fill.inner && fill.inner->body)
+        if (beside_long)
+            src << "                    if (a0 > i0 || a1 < i1) [&]() " << fill.body->attributes() << long_function << "\n";
+        if (split)
             write_loop_beside(src, "                    ", "i0", "i1");
         else
             src << "                    DECLIB_INDEPENDENT\n                    for (int i = i0; i < i1; ++i) {\n";
         src << fill.body->code();
         store(fill.values, guard);
         src << "                    }\n";
-        if (fill.inner && fill.inner->body) src << "                    }\n";
+        if (split) src << "                    }\n";
+        if (beside_long) src << "                    }();" << long_function_end << "\n";
         src << "                    }\n";
         src << "                };\n";
         if (dim == 3) {
@@ -2410,6 +2422,11 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
         src << "                for (int j = j0; j < j1; ++j) {\n";
         src << fill_ahead;
     }
+    // The interior boxes of many statements: each in a function, if they are long together (long_loops).
+    int interior = 0;
+    for (const Code& code : row_codes)
+        if (code.inner && code.inner->body) interior += code.inner->body->count();
+    const bool interior_apart = interior > longest_optimized;
     for (std::size_t c = 0; c < sets.size(); ++c) {
         const std::vector<std::size_t>& set = sets[c];
         const Body& row = *row_codes[c].body;
@@ -2448,10 +2465,15 @@ void write_buffered_nest(std::ostringstream& src, const Program& p, const Layout
             << "[m];\n";
         if (inner && inner->body) {
             write_interior_row(src, "                ", *inner, uniform_rows, "l0", "l0 + nreg");
+            if (interior_apart)
+                src << "                const auto row" << qs << "_interior = [=](Scalar* const __restrict yr) "
+                    << (inner->body->count() > longest_optimized ? "DECLIB_LONG {" : "__attribute__((noinline)) {") << "\n";
             src << "                DECLIB_INDEPENDENT\n                for (int i = a0; i < a1; ++i) { // interior box\n";
             src << inner->body->code();
             src << "                    yr[(i - l0) * " << stride << "] = " << inner->values.front() << ";\n";
             src << "                }\n";
+            if (interior_apart)
+                src << "                };\n                if (a1 > a0) row" << qs << "_interior(yr);\n";
             src << "                if (a0 > l0) " << call << "l0, a0, yr, ys);\n";
             src << "                if (a1 < l0 + nreg) " << call << "a1, l0 + nreg, yr + (a1 - l0) * ys, ys);\n";
         } else {
@@ -3430,6 +3452,7 @@ std::map<int, std::pair<Step, Field>> join_member_data(Program& p)
     if (!data.any()) return before;
     std::vector<bool> compiled;
     for (const auto& s : p.steps()) compiled.push_back(no_kernel(p, s).empty());
+    data.drop_unread(compiled);
     (void)plan_groups(p, compiled, host_kernels, &data);
     return data.take_joined();
 }
