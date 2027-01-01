@@ -3748,6 +3748,10 @@ TEST(Kernels, BoundaryFormsRunGeneratedKernels)
                     if (k <= c.n - 2) ys.push_back((*BoundaryExteriorDerivative::create(B))(bx));
                     if (k == 0 && c.n >= 2) ys.push_back((*BoundaryMean::create(B))(h));
                     if (dual) ys.push_back((*ExteriorDerivative::create(V))(with_boundary_values(x, h)));
+                    // Diagonals with values on the walls only: a given one, and the signs in the gradient of a pairing.
+                    ys.push_back((*diagonal(positive_boundary_form(B)))(h));
+                    const Expr q = Expr::argument(B->dual_space(), "q");
+                    ys.push_back(ComposedFunctional::create(pair(h, q), {x, y, g, q})->gradient_expression(3));
                     const auto C = compiled(ys, {x, y, g}, "boundary forms"), R = per_node(ys, {x, y, g}, "boundary forms");
                     const Form xv = argument_form(V, 0.3), yv = argument_form(V, 0.8);
                     const Form gv = positive_boundary_form(B);
