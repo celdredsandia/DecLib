@@ -3,13 +3,17 @@
 // it only evaluates (with DECLIB_KERNEL_COLLECT set, the operator writes the
 // source of its kernels); run as `kernels_demo linked` it also requires that
 // the kernels were linked into the program ahead of time. Either way the
-// compiled evaluation must match the node-by-node one.
+// compiled evaluation must match the node-by-node one. The cube is a function
+// of this program, whose code the kernels contain.
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
 
 #include <declib/declib.hpp>
+
+#include "consumer_kernels.hpp"
+#include "cube.hpp"
 
 int main(int argc, char** argv)
 {
@@ -31,7 +35,13 @@ int main(int argc, char** argv)
         OpPtr s0i = inverse(s0);
         const Expr u = Expr::argument(V0, "u");
         const Expr lap = (*s0i)((*d1)((*s1)((*d0)(u))));
-        const Expr out = lap + pointwise::pow(u, 3);
+        KernelFunctionOptions options;
+        options.headers = {consumer::cube_header()};
+        const auto cube = std::make_shared<const KernelFunction<consumer_kernels::Cube>>("cube", consumer_kernels::Cube{1.0}, options);
+        const auto cubes = StencilOperator::create({V0}, V0, [cube](Stencil& s) {
+            s.assign(0, s.call(cube, {s.read(0, 0)})[0]);
+        }, "cube of the values");
+        const Expr out = lap + (*cubes)({u});
         auto C = ComposedOperator::create(out, {u}, "demo", ComposedOptions{Evaluation::Compiled});
         auto R = ComposedOperator::create(out, {u}, "demo", ComposedOptions{Evaluation::PerNode});
         const Form x = V0->from_function([](std::span<const Real> p, std::span<Scalar> v) {

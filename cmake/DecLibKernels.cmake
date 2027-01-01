@@ -26,3 +26,44 @@ function(declib_add_kernels target)
     target_sources(${target} PRIVATE ${sources})
   endforeach()
 endfunction()
+
+# declib_embed_kernel_headers(<target> NAMESPACE <namespace> OUTPUT <file>
+#                             HEADERS <header>... [CHECK])
+#
+# Gives <target> the generated header <file> (`#include "<file>"`) with the
+# text of each <header>, for the code that generated kernels contain
+# (declib::PointCode::headers, declib::KernelFunction):
+# `<namespace>::<name>_header()` for <name>.hpp. The build writes it again
+# when a header changes. A header includes others of the list and those of
+# declib/kernel only; its `#include` lines are left out of the text. CHECK
+# adds the CTest test kernel-headers/<namespace>, which compiles each header
+# without exceptions, run-time types and the standard library: what it
+# accepts allocates nothing, throws nothing and calls no host function.
+set(_declib_embed_script "${CMAKE_CURRENT_LIST_DIR}/embed_kernel_headers.cmake")
+function(declib_embed_kernel_headers target)
+  cmake_parse_arguments(_e "CHECK" "NAMESPACE;OUTPUT" "HEADERS" ${ARGN})
+  if(NOT TARGET ${target} OR NOT _e_NAMESPACE OR NOT _e_OUTPUT OR NOT _e_HEADERS)
+    message(FATAL_ERROR "declib_embed_kernel_headers: needs a target, NAMESPACE, OUTPUT and HEADERS")
+  endif()
+  set(files "")
+  foreach(header IN LISTS _e_HEADERS)
+    get_filename_component(header "${header}" ABSOLUTE)
+    list(APPEND files "${header}")
+  endforeach()
+  string(REPLACE ";" "|" list "${files}")
+  set(dir "${CMAKE_CURRENT_BINARY_DIR}/kernel-headers")
+  add_custom_command(OUTPUT "${dir}/${_e_OUTPUT}"
+    COMMAND ${CMAKE_COMMAND} "-DFILES=${list}" "-DNAMESPACE=${_e_NAMESPACE}" "-DOUTPUT=${dir}/${_e_OUTPUT}"
+      -P "${_declib_embed_script}"
+    DEPENDS ${files} "${_declib_embed_script}"
+    VERBATIM)
+  target_sources(${target} PRIVATE "${dir}/${_e_OUTPUT}")
+  target_include_directories(${target} PRIVATE "${dir}")
+  if(_e_CHECK)
+    add_test(NAME "kernel-headers/${_e_NAMESPACE}"
+      COMMAND ${CMAKE_CXX_COMPILER} -std=c++20 -fsyntax-only -fno-exceptions -fno-rtti -DDECLIB_KERNEL_CHECK
+        "-I$<JOIN:$<TARGET_PROPERTY:${target},INCLUDE_DIRECTORIES>,;-I>" -x c++ ${files}
+      COMMAND_EXPAND_LISTS)
+    set_tests_properties("kernel-headers/${_e_NAMESPACE}" PROPERTIES LABELS lint)
+  endif()
+endfunction()

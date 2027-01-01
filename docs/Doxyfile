@@ -33,6 +33,7 @@ PREDEFINED             = DOXYGEN_SHOULD_SKIP_THIS \
                          KOKKOS_INLINE_FUNCTION= \
                          KOKKOS_FUNCTION= \
                          KOKKOS_FORCEINLINE_FUNCTION= \
+                         DECLIB_KERNEL_FUNCTION= \
                          PETSC_EXTERN=
 
 GENERATE_XML           = YES

@@ -16,7 +16,9 @@
 namespace declib::ir {
 
 // An exception must not leave a parallel loop: a call that throws returns
-// NaN and keeps the first message, which check() throws on every rank.
+// NaN and keeps the first message, which check() throws on every rank. A
+// kernel on a device leaves the arguments of the call, which check() repeats
+// on the host for its message.
 class HostCalls {
 public:
     explicit HostCalls(const Program& p);
@@ -35,6 +37,9 @@ private:
     struct Context {
         std::shared_ptr<const PointFunction> f;
         const HostCalls* owner = nullptr;
+        // On device backends, for functions with code: where kernels write the arguments of the first point that failed.
+        Kokkos::View<int, MemSpace> failed;
+        Kokkos::View<Scalar*, MemSpace> at;
     };
     static void run(const void* context, int mode, const Scalar* x, Scalar* y) noexcept;
 

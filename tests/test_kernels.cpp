@@ -33,6 +33,7 @@
 #include "operators/own_statements.hpp"
 #include "operators/composed_impl.hpp"
 #include "ir/kernel_abi.hpp"
+#include "ir/kernel_target.hpp"
 
 using namespace declib;
 
@@ -784,7 +785,7 @@ TEST(Kernels, ScheduleInlinesOrMaterializesByCostOrOverride)
             // (with the values that hold it inlined, which the cost model
             // would materialize or buffer next).
             {
-                constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
+                constexpr bool host = ir::host_kernels;
                 const auto C = with(Le, {});
                 const std::string ec = C->explain();
                 expect_same(C, per_node({Le}, {u}, "schedule"), {&x}, kernel_count(*C), what + ", exp");
@@ -899,7 +900,7 @@ TEST(Kernels, BuffersMatchTheNodeByNodeEvaluation)
     // with walls (a buffered value is zero beyond a wall, as an inlined one),
     // against the node-by-node evaluation. On device backends the buffered
     // values are inlined.
-    constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
+    constexpr bool host = ir::host_kernels;
     for (int n = 1; n <= 3; ++n)
         for (const bool periodic : {true, false}) {
             // Three ghost layers (the flux's reach plus d's), at least three cells per rank on 4 ranks.
@@ -1001,7 +1002,7 @@ TEST(Kernels, GatherAdjointsBufferOrStoreTheirPartials)
     // node-by-node adjoint. (At walls the covector's exterior values at the
     // boundary keep their expanded expressions: with three ghost layers
     // that step stays node by node.)
-    constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
+    constexpr bool host = ir::host_kernels;
     struct Case {
         bool periodic;
         int width;
@@ -2358,7 +2359,7 @@ TEST(Kernels, WallStatementsSplitOffAnInteriorBox)
     // box is found at launch (from the tables, the extents), so on grids
     // large enough to have one the interior and the wall points both run,
     // on 1, 2 and 4 ranks.
-    constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
+    constexpr bool host = ir::host_kernels;
     for (int n = 2; n <= 3; ++n) {
         const PetscInt N = n == 2 ? 24 : 12;
         const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {false, false, n == 3},
@@ -2399,7 +2400,7 @@ TEST(Kernels, TransposesAtWallsKeepToTheirClass)
     // their own, which runs only at densities that have such values: the
     // covector has some there, and none otherwise. Against the
     // node-by-node adjoint, on 1, 2 and 4 ranks.
-    constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
+    constexpr bool host = ir::host_kernels;
     for (int n = 1; n <= 3; ++n) {
         const PetscInt N = n == 1 ? 24 : n == 2 ? 16 : 10;
         const std::string what = std::to_string(n) + "D";
@@ -2884,7 +2885,7 @@ TEST(Kernels, FormulasThatRepeatAreFunctions)
     // into files compiled at the same time. The values are those of the
     // node-by-node evaluation, with branches of limiters inside and around
     // the formulas, and data at the walls.
-    constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
+    constexpr bool host = ir::host_kernels;
     const auto M = test::make_box_manifold(3, {12, 12, 12}, {1.0, 0.7, 1.3}, {false, false, false},
                                            GridMapping::straight_on_primal(), 3);
     const auto XS = M->space(2, Orientation::Twisted), V = M->space(3, Orientation::Twisted);
@@ -2928,7 +2929,7 @@ TEST(Kernels, StoredPartialsSplitOffAnInteriorBox)
     // complex) and ghost layers for the flux alone, the adjoint of the
     // WENO5-Z flux in the density against that of the tangent, on a grid
     // whose interior and wall points both run on 1, 2 and 4 ranks.
-    constexpr bool host = std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>;
+    constexpr bool host = ir::host_kernels;
     const auto M = test::make_box_manifold(2, {32, 24, 1}, {1.0, 0.7, 1.0}, {false, false, false},
                                            GridMapping::straight_on_primal(), 3);
     const auto XS = M->space(1, Orientation::Twisted), V = M->space(2, Orientation::Twisted);
@@ -2996,7 +2997,7 @@ TEST(Kernels, OptimizedKernelsFoldConstantsAndVectorize)
     // The tests compile kernels with -O0; the library's default is -O3 for the host's instruction set, with the
     // loops over a row marked independent and the wall loops of a long kernel in functions of their own. The value
     // of a WENO5-Z flux between walls and its adjoint in the density with those flags, against the nodes.
-    if (!std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>) GTEST_SKIP() << "host kernels";
+    if (!ir::host_kernels) GTEST_SKIP() << "host kernels";
     std::string flags = ir::kernel_build().flags;
     if (const auto at = flags.find("-O0"); at != std::string::npos) flags.replace(at, 3, "-O3");
     if (flags.find("native") == std::string::npos) flags += " -march=native";
@@ -3776,7 +3777,7 @@ TEST(Kernels, StepsThatReadDataJoinTheirKernel)
     // the boundary, their corner cells derived from the faces and the owned values, passed on by a sum, read by d and by
     // a cup product with its own data; exterior values passed on. One kernel computes the graph, with the values and
     // data of the node-by-node evaluation, and so do its derivative operators; evaluations that keep every node's value
-    // run the steps by themselves.
+    // run the steps by themselves. Device kernels, which recompute instead of keeping rows, may take two.
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
             for (const bool channel : {false, true}) {
@@ -3798,12 +3799,14 @@ TEST(Kernels, StepsThatReadDataJoinTheirKernel)
                 ev.set_exterior_values(argument_form(V, 1.1));
                 const auto steps = [&](const ComposedPtr& G) { return static_cast<int>(ir::lower(*G, false).steps().size()); };
                 expect_same(C, R, {&xv, &ev, &gv}, steps(C), what);
-                EXPECT_NE(C->explain().find("groups: 1\n"), std::string::npos) << what << "\n" << C->explain();
+                if (ir::host_kernels)
+                    EXPECT_NE(C->explain().find("groups: 1\n"), std::string::npos) << what << "\n" << C->explain();
                 // The value with its data as an output, the cells where walls meet too.
                 ys.push_back(z);
                 const auto Cz = compiled(ys, {x, e, g}, "data out"), Rz = per_node(ys, {x, e, g}, "data out");
                 expect_same(Cz, Rz, {&xv, &ev, &gv}, steps(Cz), what + ", data out");
-                EXPECT_NE(Cz->explain().find("groups: 1\n"), std::string::npos) << what << "\n" << Cz->explain();
+                if (ir::host_kernels)
+                    EXPECT_NE(Cz->explain().find("groups: 1\n"), std::string::npos) << what << "\n" << Cz->explain();
                 const Form dx = argument_form(V, 0.5), de = argument_form(V, 1.7), dg = test::random_form(V->boundary_space());
                 expect_same(Cz->tangent_operator(), Rz->tangent_operator(), {&xv, &ev, &gv, &dx, &de, &dg},
                             steps(Cz->tangent_operator()), what + ", tangent");
@@ -3903,7 +3906,7 @@ TEST(Kernels, LoopsOfAFusedKernelAreJudgedAlone)
 {
     // DECLIB_LONG on the loop over the tiles would hold for every loop inside: a kernel of many buffered values keeps
     // its fills and interior boxes at the full optimization, however long they are together.
-    if (!std::is_same_v<ExecSpace, Kokkos::DefaultHostExecutionSpace>) GTEST_SKIP() << "host kernels only";
+    if (!ir::host_kernels) GTEST_SKIP() << "host kernels only";
     const auto M = test::make_box_manifold(2, {16, 12, 1}, {1.0, 0.7, 1.0}, {false, false, false}, GridMapping::twisted_on_primal(), 3);
     const auto X = M->space(1, Orientation::Twisted), V = M->space(2, Orientation::Twisted);
     const auto I = InteriorProduct::create(X, V, ExtrusionScheme::weno(5, WenoWeights::Z));

@@ -1036,10 +1036,23 @@ programs, and with them their cached code, are therefore the same as
 without functions. ``ir::HostCalls`` (``src/ir/host_calls.hpp``) owns the
 array. Its entry points catch what a function throws, write NaN and keep
 the first message; ``check()`` after the launch throws it on every rank,
-with an ``MPI_Allreduce`` that only programs with functions make. Groups
-that call functions get kernels on host backends only. In the cost model
+with an ``MPI_Allreduce`` that only programs with functions make. In the cost model
 (`Groups`_) a call counts as 200 operations, so its values are stored
 rather than computed twice.
+
+A function that hands over its code (``PointFunction::code()``, made by
+:cpp:class:`declib::KernelFunction`) is part of the kernel instead. The source then holds the
+headers of ``include/declib/kernel`` (the function attribute, dual numbers,
+``declib::kernel::call<mode>()``), those the function names, each once, and its type as
+``Code<f>``; the kernel copies the object from ``DeclibFunction::object`` before its loops.
+The texts come from the build (``cmake/embed_kernel_headers.cmake``), so that a changed header
+changes the source and with it the key of the cached kernel; the fingerprint of the cache's index
+holds them too. The code returns the number of an error. A kernel for the host then calls the
+function at that point, which throws as above. A kernel for a device writes NaN, and the first
+point that fails leaves its arguments in ``DeclibFunction::at``, with which ``check()`` calls the
+function on the host for the message. Kernels for the host call code that iterates
+(``PointCode::iterates``) through the pointer. Steps that call a function without code have no
+kernel on a device.
 
 Values beyond a wall read as zero. The generated code computes most of them
 anyway and discards the result, since that costs less than a branch. A call

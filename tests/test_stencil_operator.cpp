@@ -13,8 +13,12 @@
 #include "operator_contract.hpp"
 
 #include "declib/operators/exterior_derivative.hpp"
+#include "declib/operators/kernel_function.hpp"
 #include "declib/operators/stencil.hpp"
 #include "ir/assemble.hpp"
+#include "ir/kernel_target.hpp"
+#include "kernels/cubic_root.hpp"
+#include "test_kernel_headers.hpp"
 
 using namespace declib;
 
@@ -435,6 +439,20 @@ private:
     }
 };
 
+// The same from code that generated kernels contain, or call (`iterates`).
+std::shared_ptr<const PointFunction> cubic_root_code(bool iterates)
+{
+    const KernelTable t({0.25, 0.625, 0.125});
+    KernelFunctionOptions o;
+    o.headers = {test_kernels::cubic_root_header()};
+    o.iterates = iterates;
+    o.message = [](int, const Scalar*) { return std::string("no root wanted here"); };
+    o.tables = {t};
+    using test_kernels::CubicRoot;
+    return std::make_shared<const KernelFunction<CubicRoot>>("cubic root", CubicRoot{1e6, t.host(), t.size()},
+                                                             CubicRoot{1e6, t.device(), t.size()}, std::move(o));
+}
+
 // A logarithm that throws outside its domain.
 class PositiveLogarithm final : public PointFunction {
 public:
@@ -493,10 +511,13 @@ TEST(StencilOperator, CallsAFunctionAtEachPoint)
 {
     // A root found by an iteration, as a function that the loops call, against the same root in closed form
     // as statements: values, derivatives, transposes, assembled Jacobians and second derivatives in both
-    // inputs, by the host evaluator and by generated kernels.
-    const auto f = std::make_shared<const CubicRoot>();
+    // inputs, by the host evaluator and by generated kernels, which call the function or contain its code.
+    const std::shared_ptr<const PointFunction> functions[] = {std::make_shared<const CubicRoot>(), cubic_root_code(false),
+                                                              cubic_root_code(true)};
+    int k = 0;
     for (int n = 1; n <= 3; ++n)
         for (bool periodic : {true, false}) {
+            std::shared_ptr<const PointFunction> f;
             const auto M = test::make_manifold(n, 4, periodic);
             const auto V = M->space(0, Orientation::Straight);
             const auto def = [&](bool call) {
@@ -508,8 +529,13 @@ TEST(StencilOperator, CallsAFunctionAtEachPoint)
             };
             const Form u = test::random_form(V), q = test::random_form(V), v = test::random_form(V),
                        w = test::random_form(V), z = test::random_form(V);
-            for (Evaluation e : evaluations) {
-                const std::string what = std::to_string(n) + (periodic ? "D periodic " : "D bounded ") + evaluation_name(e);
+            // The code on every grid, the calls on every other one.
+            const int calls = 2 * (k++ % 2);
+            for (const auto& [which, e] : {std::pair{1, Evaluation::PerNode}, {1, Evaluation::Compiled}, {calls, Evaluation::PerNode},
+                                           {calls, Evaluation::Compiled}}) {
+                f = functions[which];
+                const std::string what = std::to_string(n) + (periodic ? "D periodic " : "D bounded ") + evaluation_name(e) +
+                                         ", function " + std::to_string(which);
                 SCOPED_TRACE(what);
                 const auto F = StencilOperator::create({V, V}, V, def(true), "call", {}, with(e));
                 const auto S = StencilOperator::create({V, V}, V, def(false), "statements", {}, with(e));
@@ -546,15 +572,62 @@ TEST(StencilOperator, CallsAFunctionAtEachPoint)
         }
 }
 
+TEST(StencilOperator, FunctionsWithValuesOnly)
+{
+    // Code of a template type, whose name the function finds by itself, that takes numbers but no dual numbers; and the
+    // Jacobian of a function as code.
+    using test_kernels::CubicRoot, test_kernels::Largest;
+    std::string name = kernel_type_name<kernel::JacobianOf<Largest<3>>>();
+    std::erase(name, ' ');
+    EXPECT_EQ(name, "declib::kernel::JacobianOf<test_kernels::Largest<3>>");
+    KernelFunctionOptions o;
+    o.headers = {test_kernels::cubic_root_header()};
+    const std::shared_ptr<const PointFunction> largest = std::make_shared<const KernelFunction<Largest<2>>>("largest", Largest<2>{}, o);
+    const KernelTable t({0.25, 0.625, 0.125});
+    o.tables = {t};
+    using J = kernel::JacobianOf<CubicRoot>;
+    const auto jacobian = std::make_shared<const KernelFunction<J>>("Jacobian", J{{1e6, t.host(), t.size()}},
+                                                                    J{{1e6, t.device(), t.size()}}, o);
+    const auto V = test::make_manifold(2, 6, true)->space(0, Orientation::Straight);
+    const Form u = test::random_form(V), v = test::random_form(V);
+    for (const Evaluation e : evaluations) {
+        SCOPED_TRACE(evaluation_name(e));
+        Form a = V->zeros(), b = V->zeros();
+        const auto F = StencilOperator::create({V, V}, V, [&](Stencil& s) {
+            s.assign(0, s.call(largest, {s.read(0, 0), s.read(1, 0)})[0]);
+        }, "largest", {}, with(e));
+        F->apply({&u, &v}, a);
+        VecPointwiseMax(b.global_vec(), u.global_vec(), v.global_vec());
+        EXPECT_EQ(test::diff_max(a, b), 0);
+        // d(r b)/dx + d(r b)/db + dr/db = r' b + r + 0 with r' = 1 / (3 r^2 + 1).
+        StencilOperator::create({V, V}, V, [&](Stencil& s) {
+            const auto d = s.call(jacobian, {s.read(0, 0), s.read(1, 0)});
+            s.assign(0, d[2] + d[3] + d[1]);
+        }, "Jacobian", {}, with(e))->apply({&u, &v}, a);
+        StencilOperator::create({V, V}, V, [](Stencil& s) {
+            const auto r = cubic_statements(s.read(0, 0), s.read(1, 0))[0];
+            s.assign(0, s.read(1, 0) / (3.0 * r * r + 1.0) + r);
+        }, "statements", {}, with(e))->apply({&u, &v}, b);
+        EXPECT_LT(test::diff_max(a, b), 1e-12);
+    }
+    const Scalar x[] = {1, 2};
+    Scalar y[2];
+    EXPECT_THROW(largest->jacobian(x, y), Error);
+    EXPECT_THROW(largest->second_derivative(x, x, x, y), Error);
+}
+
 TEST(StencilOperator, FunctionsFailOnEveryRank)
 {
     // A function that throws at one point of one rank: the application throws its message there and an error
-    // on the other ranks, and the next application, with a value it takes, works.
-    const auto f = std::make_shared<const CubicRoot>();
+    // on the other ranks, and the next application, with a value it takes, works. So does code that returns an error.
+    const std::shared_ptr<const PointFunction> functions[] = {std::make_shared<const CubicRoot>(), cubic_root_code(false),
+                                                              cubic_root_code(true)};
     const auto M = test::make_manifold(2, 6, true);
     const auto V = M->space(0, Orientation::Straight);
-    for (Evaluation e : evaluations) {
-        SCOPED_TRACE(evaluation_name(e));
+    for (int k = 0; k < 6; ++k) {
+        const std::shared_ptr<const PointFunction> f = functions[k % 3];
+        const Evaluation e = evaluations[k / 3];
+        SCOPED_TRACE(std::string(evaluation_name(e)) + ", function " + std::to_string(k % 3));
         const auto F = StencilOperator::create({V}, V, [&f](Stencil& s) {
             s.assign(0, s.call(f, {s.read(0, 0), s.constant(1)})[0]);
         }, "root", {}, with(e));
@@ -640,7 +713,7 @@ TEST(StencilOperator, FunctionsAreNotCalledBeyondWalls)
 TEST(StencilOperator, OutputsShareTheCallsOfAFunction)
 {
     // Three outputs of a graph from the two values of one call: a generated kernel makes the call once per
-    // point, also in a loop nest with a rolling buffer.
+    // point, also in a loop nest with a rolling buffer. (Kernels for a device make no calls: the steps run on the host.)
     for (int n = 1; n <= 3; ++n)
         for (bool periodic : {true, false}) {
             SCOPED_TRACE(std::to_string(n) + (periodic ? "D periodic" : "D bounded"));
@@ -675,7 +748,7 @@ TEST(StencilOperator, OutputsShareTheCallsOfAFunction)
             for (const auto how : {Schedule::Auto, Schedule::Buffer}) {
                 std::vector<Form> yc;
                 const PetscInt64 calls = run(Evaluation::Compiled, how, yc);
-                EXPECT_EQ(calls, static_cast<PetscInt64>(V->local_size()));
+                if (ir::host_kernels) EXPECT_EQ(calls, static_cast<PetscInt64>(V->local_size()));
                 for (std::size_t k = 0; k < 3; ++k)
                     EXPECT_LT(test::diff_max(yc[k], yp[k]), 1e-12 * std::max<Real>(1, yp[k].norm_max())) << k;
             }
@@ -725,7 +798,8 @@ TEST(StencilOperator, OutputsReadAtSeveralPointsShareTheirCalls)
             run(P, yp);
             for (int repeat = 0; repeat < 2; ++repeat) { // the second time with the storage of the first
                 std::vector<Form> yc;
-                EXPECT_EQ(run(C, yc), 2 * static_cast<PetscInt64>(V->local_size()));
+                const PetscInt64 calls = run(C, yc);
+                if (ir::host_kernels) EXPECT_EQ(calls, 2 * static_cast<PetscInt64>(V->local_size()));
                 for (std::size_t k = 0; k < 4; ++k)
                     EXPECT_LT(test::diff_max(yc[k], yp[k]), 1e-12 * std::max<Real>(1, yp[k].norm_max())) << k;
             }

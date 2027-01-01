@@ -4,13 +4,23 @@
 #include <limits>
 
 #include "declib/core/error.hpp"
+#include "ir/kernel_target.hpp"
 
 namespace declib::ir {
 
 HostCalls::HostCalls(const Program& p)
 {
-    for (const auto& f : p.functions()) contexts_.push_back({f, this});
-    for (const auto& c : contexts_) table_.push_back(DeclibFunction{&HostCalls::run, &c});
+    for (const auto& f : p.functions()) {
+        Context c{f, this, {}, {}};
+        if (!host_kernels && f->code()) {
+            c.failed = Kokkos::View<int, MemSpace>("declib::failed");
+            c.at = Kokkos::View<Scalar*, MemSpace>("declib::failed at", static_cast<std::size_t>(3 * f->num_inputs()));
+        }
+        contexts_.push_back(std::move(c));
+    }
+    for (const auto& c : contexts_)
+        table_.push_back(DeclibFunction{&HostCalls::run, &c, c.f->code() ? c.f->code()->object.data() : nullptr, c.failed.data(),
+                                        c.at.data()});
 }
 
 void HostCalls::run(const void* context, int mode, const Scalar* x, Scalar* y) noexcept
@@ -40,6 +50,19 @@ void HostCalls::call(int function, CallMode mode, const Scalar* x, Scalar* y) co
 void HostCalls::check(MPI_Comm comm) const
 {
     if (empty()) return;
+    for (const Context& c : contexts_) {
+        if (!c.failed.data()) continue;
+        int mode = 0;
+        Kokkos::deep_copy(mode, c.failed);
+        if (mode == 0) continue;
+        Kokkos::deep_copy(c.failed, 0);
+        const auto x = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), c.at);
+        std::vector<Scalar> y(static_cast<std::size_t>(call_shape(*c.f, static_cast<CallMode>(mode - 1)).values));
+        run(&c, mode - 1, x.data(), y.data());
+        if (failed_) continue;
+        failed_ = true; // it does not fail here: the numbers of the device differ in the last digits
+        message_ = c.f->name() + ": failed at a point";
+    }
     int bad = failed_ ? 1 : 0;
     MPI_Allreduce(MPI_IN_PLACE, &bad, 1, MPI_INT, MPI_MAX, comm);
     if (!bad) return;
