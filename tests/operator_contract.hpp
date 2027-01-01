@@ -429,7 +429,19 @@ inline void check_nonlinear_contract(const NonlinearOperator& F, const Form& x, 
         if (q2 == DerivativeQuality::Exact)
             detail::expect_quadratic(r.remainders, 1e-11 * std::max<Real>(1, jt.norm_max()),
                                      "second-derivative Taylor test");
-        EXPECT_LT(r.symmetry, o.tol) << "second-derivative symmetry";
+        // The symmetry is relative to the second derivatives. Where these vanish on the active branch and are computed
+        // as round-off of the Jacobian, that is what to check: the limited upwind reconstruction is piecewise linear,
+        // but its clips divide by the clipped correction, which is small at some faces of random data.
+        if (!(r.symmetry < o.tol)) {
+            Form z = F.domain()->zeros();
+            Real largest = 0;
+            for (const Form* d : {&v, &u}) {
+                F.apply_second_derivative_transpose(x, *d, w, z);
+                largest = std::max(largest, z.norm_max() / std::max<Real>(1, d->norm_max()));
+            }
+            EXPECT_LT(largest, o.tol * std::max<Real>(1, jt.norm_max()))
+                << "second-derivative symmetry: " << r.symmetry << ", tolerance " << o.tol;
+        }
     } else {
         EXPECT_TRUE(q2 == DerivativeQuality::Approximate || q2 == DerivativeQuality::None) << to_string(q2);
         Form y2 = F.range()->zeros();

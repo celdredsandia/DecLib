@@ -425,10 +425,9 @@ TEST(WellBalanced, Validation)
     bounded.reconstruction = Reconstruction::WENO5;
     bounded.bound = FaceBound::Positive;
     EXPECT_THROW((void)InteriorProduct::create(XS, V, ExtrusionScheme::weno(5), ReferenceState{&wrong}), TypeError);
-    // A FaceBound with a reference: n-forms only (see test_reference_limiters.cpp).
+    // A FaceBound with a reference: forms of every degree (see test_reference_limiters.cpp, test_zero_form_bounds.cpp).
     EXPECT_NO_THROW((void)InteriorProduct::create(XS, V, ExtrusionScheme::create(bounded), ReferenceState{&ref}));
-    EXPECT_THROW((void)InteriorProduct::create(XS, W, ExtrusionScheme::create(bounded), ReferenceState{&wrong}),
-                 TypeError);
+    EXPECT_NO_THROW((void)InteriorProduct::create(XS, W, ExtrusionScheme::create(bounded), ReferenceState{&wrong}));
     // Natural boundary data (on the extended dual cells of a dual-hosted form).
     const auto TD = M->space(2, Orientation::Twisted);
     Form with_data = test::random_form(TD);
@@ -440,7 +439,7 @@ TEST(WellBalanced, Validation)
     EXPECT_THROW((void)LieDerivative::create(X, V, ExtrusionScheme::weno(5), lo), TypeError);
     LieOptions lw;
     lw.reference.form = &wrong;
-    EXPECT_THROW((void)LieDerivative::create(X, W, ExtrusionScheme::create(bounded), lw), TypeError);
+    EXPECT_NO_THROW((void)LieDerivative::create(X, W, ExtrusionScheme::create(bounded), lw));
     lo.reference.form = &ref;
     EXPECT_NO_THROW((void)LieDerivative::create(X, V, ExtrusionScheme::create(bounded), lo));
     Form rho = test::random_form(V);

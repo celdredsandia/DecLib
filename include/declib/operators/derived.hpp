@@ -433,7 +433,7 @@ struct LieOptions {
      *        reference, which needs mixing_ratio (twisted scalar \f$n\f$-forms):
      *        \f$L_X \alpha = d(\sigma_{\mathrm{ref},f}\, i_X \rho + i_X w)\f$.
      *        ReferenceFace::Supplied on \f$n\f$-forms only. Not with
-     *        LieFiber::Adjoint or a mixing ratio without a ratio reference.
+     *        a mixing ratio without a ratio reference.
      */
     ReferenceState reference;
     /**
@@ -551,7 +551,9 @@ struct LieOptions {
  * moreover antisymmetric in \f$(u, w)\f$ at fixed \f$m\f$. The term is linear
  * in \f$m\f$ for the centered and upwind reconstructions; for the others
  * jacobian() differentiates its weights as those of the transport term, and
- * approximate_jacobian() freezes them. On a grid with a non-periodic axis it
+ * approximate_jacobian() freezes them. With LieOptions::reference \f$K_m\f$ holds
+ * the face values of the reference too, as the transport term does, so the
+ * operator does no work on \f$u\f$ whatever the reference is. On a grid with a non-periodic axis it
  * needs the form on the primal complex and second-order velocity
  * interpolation.
  *
@@ -687,15 +689,14 @@ public:
     ///        exact: the cheaper operator for Picard iterations and preconditioners. Holds @p alpha by reference.
     [[nodiscard]] OpPtr approximate_jacobian(const Form& alpha) const override;
     /// @brief True when the graph has exact or active-branch derivatives (ComposedOperator::derivative_quality()
-    ///        Exact or Piecewise) and no limiter of the kernel reads a reference state (those in cells cut by walls
-    ///        and LieOptions::flux_limiter are statements with their derivatives): the piecewise-smooth schemes (sharp
-    ///        TENO, limiters, MP5, PPM, THINC-BVD) through InteriorProduct::derivative_in_form().
+    ///        Exact or Piecewise): the piecewise-smooth schemes (sharp TENO, limiters, MP5, PPM, THINC-BVD, face bounds)
+    ///        through InteriorProduct::derivative_in_form(), limiters that read a reference state included, but for
+    ///        those on block stencils of a grid with walls.
     [[nodiscard]] bool has_piecewise_jacobian() const noexcept override;
     /// @brief jacobian() with Linearization::Piecewise: the derivative of the active branch. Holds @p alpha by
     ///        reference. @throws TypeError if has_piecewise_jacobian() is false.
     [[nodiscard]] OpPtr piecewise_jacobian(const Form& alpha) const override;
-    /// @brief The graph's ComposedOperator::derivative_quality(), DerivativeQuality::Approximate at best when a
-    ///        limiter of the kernel reads a reference state.
+    /// @brief The graph's ComposedOperator::derivative_quality().
     [[nodiscard]] DerivativeQuality differentiability(int order = 1) const noexcept override;
 
     /// @brief True when differentiability() of order 2 is DerivativeQuality::Exact or DerivativeQuality::Piecewise:
@@ -732,7 +733,9 @@ public:
      * So, for \f$X\f$ without exterior values, applying the map to \f$X\f$
      * gives apply() of \f$\alpha\f$ exactly for the centered reconstruction
      * and for the upwind and WENO reconstructions with the sign switch (the
-     * frozen reconstruction is the one apply() uses). With a smooth upwind
+     * frozen reconstruction is the one apply() uses; the adjoint fiber term of
+     * a bounded scheme at velocity orders above 2 differs by the derivative of
+     * the clips in the velocity). With a smooth upwind
      * switch the map also differentiates the switch
      * (InteriorProduct::approximate_jacobian_left()), which adds a term
      * where \f$|X|\f$ is below the switch width. The map is
@@ -804,7 +807,6 @@ private:
     void refresh_reference() const;
     [[nodiscard]] Linearization kind() const noexcept;
     [[nodiscard]] Linearization second_kind() const noexcept;
-    [[nodiscard]] bool limited_by_reference() const noexcept;
 
     const Form* X_;
     LieOptions options_;
