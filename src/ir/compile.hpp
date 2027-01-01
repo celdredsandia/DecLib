@@ -122,6 +122,15 @@ private:
     bool exterior_read(int f) const;
     // A ghosted local vector of zeros on dm: the exterior values of a form that has none.
     Vec zero_exterior(DM dm) const;
+    // The ghosted local values of the form x that field f reads: its own, or those of a form on the boundary spread
+    // over the grid (on_boundary()), kept until x changes.
+    Vec local_of(int f, const Form& x) const;
+    struct Spread {
+        Vec vec = nullptr;
+        PetscObjectId id = 0; // of the form's values, and their state
+        PetscObjectState state = -1;
+    };
+    mutable std::map<int, Spread> spread_; // by field
     mutable std::vector<char> exterior_read_;
     mutable std::map<DM, Vec> zero_exterior_;
 

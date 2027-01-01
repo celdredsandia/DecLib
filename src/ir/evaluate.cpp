@@ -15,6 +15,7 @@
 #include "declib/stag/detail/layout.hpp"
 #include "stag/boundary.hpp"
 #include "detail/petsc.hpp"
+#include "forms/boundary_grid.hpp"
 #include "forms/boundary_writer.hpp"
 #include "ir/group.hpp"
 #include "ir/host_calls.hpp"
@@ -54,6 +55,36 @@ struct Reader {
     }
 };
 
+// Opens the values of the form x of field f: those of a form on the boundary spread over the grid (on_boundary()).
+void open_form(Reader& r, const Field& f, const Form& x, int dim)
+{
+    if (!on_boundary(f)) {
+        r.open(f.dm, x.local_vec(), dim);
+        return;
+    }
+    r.close();
+    Vec v;
+    DECLIB_PETSC(DMGetLocalVector(f.dm, &v));
+    DECLIB_PETSC(VecSet(v, 0));
+    detail::spread_boundary(*f.space, x.global_vec(), v);
+    r.restore = true;
+    r.open(f.dm, v, dim);
+}
+
+// The owned values of the ghosted local vector `v` of field f into the form y.
+void store_form(const Field& f, Vec v, Form& y)
+{
+    if (!on_boundary(f)) {
+        DECLIB_PETSC(DMLocalToGlobal(f.dm, v, INSERT_VALUES, y.global_vec()));
+        return;
+    }
+    Vec g;
+    DECLIB_PETSC(DMGetGlobalVector(f.dm, &g));
+    DECLIB_PETSC(DMLocalToGlobal(f.dm, v, INSERT_VALUES, g));
+    detail::gather_boundary(*f.space, g, y.global_vec());
+    DECLIB_PETSC(DMRestoreGlobalVector(f.dm, &g));
+}
+
 void copy_output(const Form& src, Form& dst)
 {
     if (&src == &dst) return;
@@ -86,7 +117,7 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
             form[f] = fd.form;
             if (fd.node == -1) {
                 // A form a lowering holds: read by its steps without being an input.
-                readers[f].open(fd.dm, fd.form->local_vec(), dim);
+                open_form(readers[f], fd, *fd.form, dim);
                 Vec ev = fd.form->exterior_vec();
                 if (!ev) {
                     DECLIB_PETSC(DMGetLocalVector(fd.dm, &ev));
@@ -185,7 +216,7 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
         for (int f : distinct) {
             if (!is_stag(fields[static_cast<std::size_t>(f)].dm)) continue; // a GlobalSpace (read by Component)
             const Form* x = form[static_cast<std::size_t>(f)];
-            readers[static_cast<std::size_t>(f)].open(fields[static_cast<std::size_t>(f)].dm, x->local_vec(), dim);
+            open_form(readers[static_cast<std::size_t>(f)], fields[static_cast<std::size_t>(f)], *x, dim);
             // The exterior values (zero if the form has none).
             Reader& er = ext_readers[static_cast<std::size_t>(f)];
             DM fdm = fields[static_cast<std::size_t>(f)].dm;
@@ -559,9 +590,9 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                     DM tdm = fields[static_cast<std::size_t>(f)].dm;
                     stored[f] = std::make_unique<Form>(fields[static_cast<std::size_t>(f)].space);
                     DECLIB_PETSC(VecRestoreArray(tl, &ta));
-                    DECLIB_PETSC(DMLocalToGlobal(tdm, tl, INSERT_VALUES, stored[f]->global_vec()));
+                    store_form(fields[static_cast<std::size_t>(f)], tl, *stored[f]);
                     DECLIB_PETSC(DMRestoreLocalVector(tdm, &tl));
-                    readers[static_cast<std::size_t>(f)].open(tdm, stored[f]->local_vec(), dim);
+                    open_form(readers[static_cast<std::size_t>(f)], fields[static_cast<std::size_t>(f)], *stored[f], dim);
                 }
             }
         reduce(reductions_first(s), s.reductions.size());
@@ -619,11 +650,11 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
             const auto f = static_cast<std::size_t>(steps[first + 1 + o].output);
             auto& [tl, ta] = others[o];
             DECLIB_PETSC(VecRestoreArray(tl, &ta));
-            DECLIB_PETSC(DMLocalToGlobal(fields[f].dm, tl, INSERT_VALUES, own[f]->global_vec()));
+            store_form(fields[f], tl, *own[f]);
             DECLIB_PETSC(DMRestoreLocalVector(fields[f].dm, &tl));
         }
         DECLIB_PETSC(VecRestoreArray(yl, &ya));
-        DECLIB_PETSC(DMLocalToGlobal(out.dm, yl, INSERT_VALUES, y.global_vec()));
+        store_form(out, yl, y);
         if (out.written_outside) {
             // The data part: the cells outside the domain of y's local vector.
             y.clear_data();
@@ -677,7 +708,7 @@ stag::detail::Box outside_box(const Field& out)
         b.lo[a] = static_cast<int>(l.g0[a]);
         b.hi[a] = static_cast<int>(l.g0[a] + l.gn[a]);
     }
-    if (!out.outside_faces && !out.outside_owned && out.outside_layers == 0) return b;
+    if (out.outside_fold && !out.outside_owned && out.outside_layers == 0) return b;
     PetscInt dim;
     PetscInt x[3] = {0, 0, 0}, m[3] = {1, 1, 1}, N[3] = {1, 1, 1};
     DECLIB_PETSC(DMGetDimension(out.dm, &dim));
@@ -686,9 +717,8 @@ stag::detail::Box outside_box(const Field& out)
     // Owned along an axis, or beyond a wall the rank touches.
     const auto per = periodic_axes(out.dm);
     for (int a = 0; a < dim; ++a) {
-        // (Copies along a periodic axis count as ghosts where they are summed.)
-        const bool cut = out.outside_owned && per[static_cast<std::size_t>(a)];
-        const bool own = out.outside_faces || out.outside_owned;
+        // (Copies along a periodic axis count as ghosts: they are summed, or filled by finish_data_part().)
+        const bool own = !out.outside_fold || out.outside_owned, cut = own && per[static_cast<std::size_t>(a)];
         if ((x[a] > 0 && own) || cut) b.lo[a] = static_cast<int>(x[a]);
         if ((x[a] + m[a] < N[a] && own) || cut) b.hi[a] = static_cast<int>(x[a] + m[a]);
         if (out.outside_layers > 0) {
@@ -721,10 +751,13 @@ void finish_data_part(const Field& out, Form& y, const std::function<const Form*
 {
     const bool keep = keeps_data_part(out, form_of);
     if (!out.outside_faces) {
-        if (keep)
-            detail::FormBoundaryWriter::mark_gathered(y);
-        else
+        if (!keep) {
             y.clear_boundary_values();
+            return;
+        }
+        // Computed next to the rank's own cells (outside_box()); a fold gave the copies their values.
+        if (!out.outside_fold) stag::detail::share_outside(out.dm, y.local_vec());
+        detail::FormBoundaryWriter::mark_gathered(y);
         return;
     }
     if (keep)

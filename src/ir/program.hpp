@@ -151,7 +151,10 @@ struct Field {
     Exterior exterior = Exterior::Zero;
     std::string what;           // description: the type of the form, or what a coefficient is
     SpacePtr space;             // the form's space (null for coefficients)
-    DM dm = nullptr;            // the DMStag of the values
+    // The DMStag of the values. The values of a form on the boundary are those of a field on the primal cells of the
+    // domain here, zero away from the boundary; the form itself holds the boundary values only
+    // (forms/boundary_grid.hpp), and the evaluators convert where they read and write it.
+    DM dm = nullptr;
     int ncomp = 1;              // fiber components
     unsigned strata = 0;        // bit `axes` set for every stratum (axis mask) that carries values
     int argument = -1;          // Argument: its number
@@ -186,6 +189,12 @@ struct Field {
     bool exterior_always = false;
     std::vector<int> exterior_triggers;
 };
+
+// Whether f holds a form on the boundary.
+bool on_boundary(const Field& f);
+
+// The DMStag of the fields that hold forms of `space` (Field::dm).
+DM grid_of(const FormSpace& space);
 
 // Whether the exterior values of field f may be nonzero: arguments, the
 // parameters that may have them, the values of opaque steps, and the
@@ -380,9 +389,10 @@ struct Region {
 };
 
 // How a step writes the data part of its value (its statements on
-// Region::Kind::Outside). By default every copy of a cell outside the
-// domain in the ghosted box gets its full value (gather form; the data
-// part of a covector). With `faces`, the values are natural boundary data
+// Region::Kind::Outside). By default each cell outside the domain gets its
+// full value (gather form; the data part of a covector) on the rank whose
+// cells it is next to, and the copies on other ranks and periodic images
+// get that value (stag::detail::share_outside()). With `faces`, the values are natural boundary data
 // on the face sites (one layer beyond one wall); afterwards the ghost
 // copies are exchanged and the corner cells derived from the faces
 // (FormBoundaryWriter::mark()). The data are kept only when `always` or
@@ -395,9 +405,9 @@ struct DataWrite {
     // copies of each cell outside the domain are then summed over the ranks
     // (stag::detail::fold_outside()).
     bool fold = false;
-    // Only the outside cells next to the rank's own cells are computed (not
-    // the ghost copies, whose reads may lie beyond the ghost layers); with
-    // `fold` the copies then get the owner's value.
+    // With `fold`: only the outside cells next to the rank's own cells are
+    // computed, as without it (not the ghost copies, whose reads may lie
+    // beyond the ghost layers), and the copies then get the owner's value.
     bool owned = false;
     // Of the cells beyond a wall only those of the first `layers` layers are
     // computed (0: all of the ghosted box); the others hold no data.
@@ -610,6 +620,8 @@ public:
     // a where p + offset is in the domain of `stratum` of `field`'s grid
     // along the axes in `axes` (GuardSpec), else 0.
     Ref guard(Ref a, int field, unsigned stratum, Offset offset, unsigned axes = 7);
+    // a where the point is a cell of `stratum` in a boundary plane of `field`'s grid (a cell of the boundary), else 0.
+    Ref at_walls(Ref a, int field, unsigned stratum);
     // a, whose derivative is zero.
     Ref stop_gradient(Ref a);
     // cond >= 0 ? a : b (Op::Select).

@@ -257,6 +257,38 @@ TEST(Reconstructions, WeightRulesConverge)
                     }
 }
 
+TEST(Reconstructions, WideWenoNextToASideWithoutExteriorValues)
+{
+    // Faces with fewer than three cells upwind of them inside the domain take the candidates of order 5. Those of order 7
+    // that avoid the zeros outside are centred and downwind ones, with which the flow that enters amplifies round-off.
+    for (WenoWeights rule : {WenoWeights::JiangShu, WenoWeights::Z}) {
+        ExtrusionScheme::Options o;
+        o.reconstruction = Reconstruction::WENO;
+        o.recon.weights = rule;
+        o.recon.epsilon_scale = EpsilonScale::DomainMean;
+        const auto scheme = [&o](int order) {
+            o.recon.order = order;
+            return ExtrusionScheme::create(o);
+        };
+        const auto M = test::make_manifold(1, 32, false, GridMapping::twisted_on_primal(), 1, PETSC_COMM_SELF, 4);
+        const auto XS = M->space(0, Orientation::Twisted), V = M->space(1, Orientation::Twisted);
+        const Form a = test::from_components(V, [](std::span<const Real> x, std::span<Scalar> v) { v[0] = 1.0 + 0.2 * std::sin(6 * x[0]); });
+        const Form X = test::from_components(XS, [](std::span<const Real>, std::span<Scalar> v) { v[0] = 1.0; });
+        std::array<std::vector<Scalar>, 2> flux;
+        for (int i = 0; i < 2; ++i) {
+            Form f = XS->zeros();
+            InteriorProduct::create(XS, V, scheme(5 + 2 * i))->apply(X, a, f);
+            const Scalar* v = nullptr;
+            PetscCallAbort(PETSC_COMM_SELF, VecGetArrayRead(f.global_vec(), &v));
+            flux[static_cast<std::size_t>(i)].assign(v, v + 33);
+            PetscCallAbort(PETSC_COMM_SELF, VecRestoreArrayRead(f.global_vec(), &v));
+        }
+        const auto& [v5, v7] = flux;
+        for (std::size_t i = 0; i < 3; ++i) EXPECT_EQ(v7[i], v5[i]) << "face " << i;
+        EXPECT_NE(v7[6], v5[6]);
+    }
+}
+
 TEST(Reconstructions, WenoFamilyContract)
 {
     // Frozen linearization and Picard Jacobian of the Lie derivative: the

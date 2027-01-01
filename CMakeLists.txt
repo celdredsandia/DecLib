@@ -119,6 +119,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/detail/coloring.cpp
     src/detail/petsc.cpp
     src/forms/form.cpp
+    src/forms/boundary_grid.cpp
     src/forms/boundary_space.cpp
     src/forms/global_space.cpp
     src/forms/form_space.cpp

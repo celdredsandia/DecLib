@@ -73,6 +73,15 @@ Form positive_form(const SpacePtr& V)
     return x;
 }
 
+// A form on the boundary with coefficients in [0.5, 1.5].
+Form positive_boundary_form(const SpacePtr& B)
+{
+    Form x = test::random_form(B);
+    VecScale(x.global_vec(), 0.5);
+    VecShift(x.global_vec(), 1);
+    return x;
+}
+
 ComposedPtr compiled(const std::vector<Expr>& outputs, const std::vector<Expr>& args, const std::string& name)
 {
     return ComposedOperator::create(outputs, args, name, ComposedOptions{Evaluation::Compiled});
@@ -3671,6 +3680,60 @@ TEST(Kernels, BoundaryDataNodesRunGeneratedKernels)
     expect_same_matrix(A, B, "impose_inflow, assembly");
     MatDestroy(&A);
     MatDestroy(&B);
+}
+
+TEST(Kernels, BoundaryFormsRunGeneratedKernels)
+{
+    // Forms on the boundary as fields on the grid: the trace and the natural data of a form, d, the diagonal star and
+    // the mean on the boundary, value-wise maps there (a quotient, whose denominator is zero away from the boundary),
+    // and with_boundary_values with those values as data. Their derivative graphs run compiled too, but for the
+    // transpose of natural data with corners derived from the faces (0-forms and 1-forms in 3D and 0-forms in 2D where
+    // two walls meet).
+    struct Case {
+        int n;
+        std::array<bool, 3> periodic;
+    };
+    for (const Case& c : {Case{1, {false, false, false}}, Case{2, {false, false, false}}, Case{2, {false, true, true}},
+                          Case{2, {true, false, true}}, Case{3, {false, false, false}}, Case{3, {true, false, true}}})
+        for (const auto& m : mappings) {
+            const auto M = test::make_box_manifold(c.n, {8, 6, 4}, {1.0, 0.7, 1.3}, c.periodic, m, 1);
+            const int walls = static_cast<int>(std::count(c.periodic.begin(), c.periodic.begin() + c.n, false));
+            for (int k = 0; k < std::max(1, c.n - 1); ++k)
+                for (const Orientation o : {Orientation::Straight, Orientation::Twisted}) {
+                    const auto V = M->space(k, o);
+                    const auto B = V->boundary_space();
+                    const bool dual = V->cells().complex == Complex::Dual;
+                    const std::string what = std::to_string(c.n) + "D, " + std::to_string(walls) + " axes with walls, " +
+                                             (dual ? "dual " : "primal ") + std::to_string(k) + "-form";
+                    const Expr x = Expr::argument(V, "x"), y = Expr::argument(V, "y"), g = Expr::argument(B, "g");
+                    const Expr bx = boundary_values(x), by = boundary_values(y);
+                    const Expr h = 0.7 * bx + valuewise::divide(by, valuewise::multiply(g, g)) - g;
+                    std::vector<Expr> ys{h, (*BoundaryHodgeStar::create(B))(h)};
+                    if (k <= c.n - 2) ys.push_back((*BoundaryExteriorDerivative::create(B))(bx));
+                    if (k == 0 && c.n >= 2) ys.push_back((*BoundaryMean::create(B))(h));
+                    if (dual) ys.push_back((*ExteriorDerivative::create(V))(with_boundary_values(x, h)));
+                    const auto C = compiled(ys, {x, y, g}, "boundary forms"), R = per_node(ys, {x, y, g}, "boundary forms");
+                    const Form xv = argument_form(V, 0.3), yv = argument_form(V, 0.8);
+                    const Form gv = positive_boundary_form(B);
+                    const auto steps = [&](const ComposedPtr& G, const std::string& w) {
+                        const ir::Program p = ir::lower(*G, false);
+                        EXPECT_EQ(p.opaque_steps(), 0) << w << "\n" << G->explain();
+                        return static_cast<int>(p.steps().size());
+                    };
+                    expect_same(C, R, {&xv, &yv, &gv}, steps(C, what), what);
+                    const auto Ct = C->tangent_operator(), Rt = R->tangent_operator();
+                    const Form dx = argument_form(V, 0.5), dy = argument_form(V, 1.7), dg = test::random_form(B);
+                    expect_same(Ct, Rt, {&xv, &yv, &gv, &dx, &dy, &dg}, steps(Ct, what + ", tangent"), what + ", tangent");
+                    if (dual && k <= c.n - 2 && walls >= 2) continue;
+                    const auto Ca = C->adjoint_operator(), Ra = R->adjoint_operator();
+                    std::vector<Form> w;
+                    for (int i = 0; i < C->num_outputs(); ++i)
+                        w.push_back(C->range(i)->is_boundary() ? test::random_form(C->range(i)) : argument_form(C->range(i), 0.2 + i));
+                    std::vector<const Form*> in{&xv, &yv, &gv};
+                    for (const Form& f : w) in.push_back(&f);
+                    expect_same(Ca, Ra, in, steps(Ca, what + ", adjoint"), what + ", adjoint");
+                }
+        }
 }
 
 TEST(Kernels, MixingRatioExtrusionsRunGeneratedKernels)

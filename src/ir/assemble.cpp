@@ -189,6 +189,10 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program
         why = "the output or the argument is not on the grid";
         return nullptr;
     }
+    if (on_boundary(p.field(xf)) || on_boundary(p.field(yf))) {
+        why = "the output or the argument is a form on the boundary, whose entries are not numbered along the grid";
+        return nullptr;
+    }
     const Field& Y = p.field(yf);
     const Field& X = p.field(xf);
     // The statements of the output, inlined: one expression per value.

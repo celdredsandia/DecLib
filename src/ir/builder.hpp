@@ -38,16 +38,18 @@ public:
     [[nodiscard]] int output() const noexcept { return output_; }
     [[nodiscard]] const Field& field(int f) const { return program_.field(f); }
 
-    // output[stratum, component](p) = value over the owned cells.
+    // output[stratum, component](p) = value over the owned cells; of an output on the boundary, over its cells in
+    // the walls, and zero elsewhere.
     void assign(unsigned stratum, int component, Ref value)
     {
-        statements_.push_back(Statement{output_, stratum, component, Region{}, value});
+        statements_.push_back(Statement{output_, stratum, component, Region{}, in_place(stratum, value)});
     }
 
     // output[stratum, component](p) = value on the cells outside the domain
-    // (its data part, Region::Kind::Outside).
+    // (its data part, Region::Kind::Outside; a form on the boundary has none).
     void assign_outside(unsigned stratum, int component, Ref value)
     {
+        if (on_boundary(field(output_))) return;
         statements_.push_back(Statement{output_, stratum, component, Region{Region::Kind::Outside}, value});
     }
 
@@ -58,6 +60,7 @@ public:
     // from has some (ir::exterior_write()).
     void assign_exterior(unsigned stratum, int component, Ref value)
     {
+        if (on_boundary(field(output_))) return;
         statements_.push_back(Statement{output_, stratum, component, Region{Region::Kind::Exterior}, value});
     }
 
@@ -66,18 +69,20 @@ public:
     void keep_exterior_with(int field) { exterior_with_ = field; }
     [[nodiscard]] int exterior_with() const noexcept { return exterior_with_; }
 
-    // A statement as it is (its region included).
+    // A statement as it is (its region included; of an output on the boundary, as assign() writes it).
     void add(const Statement& s)
     {
-        statements_.push_back(Statement{output_, s.stratum, s.component, s.region, s.value});
+        if (on_boundary(field(output_)) && s.region.kind != Region::Kind::Owned) return; // it has no data
+        statements_.push_back(Statement{output_, s.stratum, s.component, s.region, in_place(s.stratum, s.value)});
     }
 
     // A statement as it is, with its value in terms of the temporaries
     // that define_local() defines (Step::local_values).
     void add(const Statement& s, Ref local_value)
     {
+        const std::size_t before = statements_.size();
         add(s);
-        local_values_[statements_.size() - 1] = local_value;
+        if (statements_.size() > before) local_values_[before] = local_value >= 0 ? in_place(s.stratum, local_value) : local_value;
     }
 
     [[nodiscard]] const std::vector<Statement>& statements() const noexcept { return statements_; }
@@ -163,6 +168,13 @@ public:
     [[nodiscard]] const std::string& why() const noexcept { return why_; }
 
 private:
+    // The value of a statement over the owned cells: of an output on the boundary, zero away from the walls. (Its other
+    // statements would write data, which such a form has none of.)
+    Ref in_place(unsigned stratum, Ref value)
+    {
+        return on_boundary(field(output_)) ? program_.at_walls(value, output_, stratum) : value;
+    }
+
     Program& program_;
     int exterior_with_ = -1;
     std::vector<int> inputs_;
@@ -188,6 +200,8 @@ bool lower_stencil(NodeBuilder& b, const detail::StencilOp& op, const std::strin
 // output = diagonal * input0 on every value, with `diagonal` a global
 // vector on the output's DMStag (a coefficient field described by `what`).
 bool lower_diagonal(NodeBuilder& b, Vec diagonal, const std::string& what);
+// The same on the boundary: `diagonal` a global vector of the boundary space `space`, one entry per value.
+bool lower_boundary_diagonal(NodeBuilder& b, const SpacePtr& space, Vec diagonal, const std::string& what);
 // y = x between two spaces of the same layout (the same DMStag): every value of the output read from the input
 // at the same stratum and component.
 bool lower_layout_identity(NodeBuilder& b);

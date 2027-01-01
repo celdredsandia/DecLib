@@ -66,8 +66,8 @@ transposes, derivatives and matrices are generated, alone and fused in
 graphs. Three tests keep it so (label `lint`, and the contract checks of
 `tests/operator_contract.hpp`): no hand-written loops outside
 `cmake/host-loop-allowlist.txt`, a contract test for every public operator,
-and a generated kernel behind every operator but the solves and the forms
-on the boundary. The items below are what the audit found left.
+and a generated kernel behind every operator but the solves and the
+boundary stars with several entries per row. The items below are what the audit found left.
 
 ### Next
 
@@ -107,12 +107,12 @@ on the boundary. The items below are what the audit found left.
   - the derivatives of a maximum or minimum in the form it reads, of a node
     whose scaled form its scalar also reads, and the values of composed
     functionals (scalars, not forms).
-- **Fix: forms on the boundary in the representation.** Boundary spaces
-  have no fields there, so traces, d and the stars on the boundary, the
-  boundary mean, `with_boundary_values` with an argument as data and the
-  sites of `TriskWallClosure` and `TriskOpenBoundary` run node by node.
-  Done when `explain()` of GEMINA-DEC's curl form with walls shows no
-  node-by-node step but the solves.
+- **Fix: a step that reads data starts a new kernel.** A value with
+  natural data beyond the walls is not inlined into the steps that read it, so
+  GEMINA-DEC's curl form runs one kernel on periodic grids and seven with
+  walls, 1.2 against 11 to 18 ms on 256 x 256 cells. Inlining the outside
+  statements next to the owned ones would fuse them. Done when the curl form
+  with walls takes at most three times the periodic one.
 
 ### Later
 
@@ -172,6 +172,12 @@ on the boundary. The items below are what the audit found left.
 
 ### Later
 
+- **Fix: limiters that choose between cell weights.** The generated kernels
+  of PPM, the TVD limiters, the MP clip after a family, and MP5 with a face
+  bound select the five weights of a face with every comparison, though most
+  of them only need the face value. MP5 without a bound lowers to minima and
+  maxima of values (`lower_mp_value()`), which made it 3.5 to 6 times faster:
+  the loops vectorize. The others can go the same way.
 - **Fix: the `Sbp` star's fused sweep.** It applies its tensor product over
   the full stencil (9³ source cells per 3D cell at order 6, up to 15³ near
   `UniformDual` corners; Pam 5³): 4 to 5 times slower to apply and 9 to 20

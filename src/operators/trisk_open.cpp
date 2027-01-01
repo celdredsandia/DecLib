@@ -120,7 +120,7 @@ public:
         }
 
         // The open wall edges whose boundary datum this rank owns (the owner of
-        // the cell next to it, as stag::detail::exchange_boundary_ghosts reads
+        // the cell next to it, as stag::detail::share_outside reads
         // them), with that cell and the slots at their two ends.
         const auto cells = stag::detail::owned_cells(t0_->dm(), 3u);
         for (int j = cells.lo[1]; j < cells.hi[1]; ++j)
@@ -175,7 +175,7 @@ public:
         DECLIB_PETSC(VecGetArray(loc, &a));
         for (std::size_t k = 0; k < edges_.size(); ++k) a[edges_[k].datum] = vals[k];
         DECLIB_PETSC(VecRestoreArray(loc, &a));
-        stag::detail::exchange_boundary_ghosts(t0_->dm(), loc);
+        stag::detail::share_outside(t0_->dm(), loc);
         FormBoundaryWriter::mark(q);
     }
 
@@ -196,7 +196,7 @@ public:
         DECLIB_PETSC(VecGetArray(loc, &a));
         for (std::size_t k = 0; k < slots_.size(); ++k) a[slots_[k].flux] = vals[k];
         DECLIB_PETSC(VecRestoreArray(loc, &a));
-        stag::detail::exchange_boundary_ghosts(t1_->dm(), loc);
+        stag::detail::share_outside(t1_->dm(), loc);
         FormBoundaryWriter::mark(F);
     }
 
