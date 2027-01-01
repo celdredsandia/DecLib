@@ -3841,6 +3841,9 @@ private:
                     out.fields.push_back(covector[u]);
                     for (const auto& [key, v] : at)
                         out.locals.push_back(ir::Statement{covector[u], key.first, key.second, ir::Region{}, v});
+                    // Each point takes the partials in input s at every offset: blocks in 3D with a tanh switch have
+                    // millions of operations there, more than a kernel takes. (Without the others, all that is left.)
+                    if (!add_targets && ir::too_large_to_expand(p, of.at(u), xs, ir::max_stored_nodes)) return std::nullopt;
                     bool this_folded = fold;
                     const auto from_u = ir::adjoint_statements(p, of.at(u), xs, b.output(), cotangent(u), u, nullptr, data,
                                                                &this_folded, sum_exterior);
@@ -4089,7 +4092,8 @@ private:
             if (!chained()) {
                 if (only_covectors) return false;
                 gl = {};
-                gl.max_expanded = ir::max_expanded_nodes;
+                // (Larger ones store their partials, below.)
+                gl.max_expanded = corners ? ir::max_expanded_nodes : 2 * ir::max_derivative_nodes;
                 gl.at_point = keep_partials;
                 in_passes = false;
                 bool folded = false;
