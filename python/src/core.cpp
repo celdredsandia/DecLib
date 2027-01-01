@@ -2670,8 +2670,9 @@ PYBIND11_MODULE(_core, m)
                          const PyForm* density, bool advected, int order, const PyForm* carrier, Real lower,
                          Real upper, const PyForm* reference, const PyForm* reference_carrier,
                          const PyForm* face_values, int face_order, bool single_pass, bool volume,
-                         const PyLimitedFlux* flux_limiter, const PyForm* time_step, bool moving_volume) {
+                         const PyLimitedFlux* flux_limiter, const PyForm* time_step, bool moving_volume, int gradient_order) {
             LieOptions o;
+            o.gradient_order = gradient_order;
             if (flux_limiter) o.flux_limiter = flux_limiter->p;
             std::shared_ptr<Form> dt = time_step ? time_step->p : nullptr;
             o.time_step = dt.get();
@@ -2705,7 +2706,7 @@ PYBIND11_MODULE(_core, m)
              py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr,
              py::arg("reference_carrier") = nullptr, py::arg("face_values") = nullptr, py::arg("face_order") = 2,
              py::arg("single_pass") = true, py::arg("volume") = false, py::arg("flux_limiter") = nullptr,
-             py::arg("time_step") = nullptr, py::arg("moving_volume") = true)
+             py::arg("time_step") = nullptr, py::arg("moving_volume") = true, py::arg("gradient_order") = 2)
         .def("velocity", [](const PyLie& L) { return new_form(L.p->velocity().copy()); })
         .def("apply", [](const PyLie& L, const PyForm& a, PyForm& y) { L.p->apply(*a.p, *y.p); })
         .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values, L.time_step}); })
@@ -3704,9 +3705,9 @@ PYBIND11_MODULE(_core, m)
         },
         py::arg("domain"), py::arg("kind"), py::arg("at"), py::arg("order") = 2);
 
-    m.def("VelocityGradient", [](const PySpace& xs, const PySpace& target) {
-        return PyOp{VelocityGradient::create(xs.p, target.p)};
-    });
+    m.def("VelocityGradient", [](const PySpace& xs, const PySpace& target, int order) {
+        return PyOp{VelocityGradient::create(xs.p, target.p, order)};
+    }, py::arg("xs"), py::arg("target"), py::arg("order") = 2);
 
     py::class_<PyCheckpoint>(m, "CheckpointFile")
         .def_static("available", &CheckpointFile::available)

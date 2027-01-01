@@ -391,6 +391,14 @@ struct LieOptions {
     /// @brief How the fiber term on tangent and cotangent bundles is built.
     LieFiber fiber = LieFiber::Gradient;
     /**
+     * @brief Order of the fiber term with LieFiber::Gradient: 2 or 4.
+     *
+     * With 4 the velocity gradient is the average over the cells to fourth order (VelocityGradient of order 4), and
+     * the product with the form has the correction for the average of a product, as in the extrusion with velocity
+     * order 4: smooth tangent- and cotangent-valued forms then converge with the order of that transport.
+     */
+    int gradient_order = 2;
+    /**
      * @brief Density \f$\rho\f$ (a twisted scalar \f$n\f$-form, held by
      *        reference), or null. When set, the vector field is a mass flux
      *        \f$F\f$ and the operator uses the velocity \f$F / \bar\rho\f$.
@@ -500,7 +508,9 @@ struct LieOptions {
  * discrete term is \f$G\f$ at the cell center (VelocityGradient) times the
  * cochain value: it is exact for affine \f$X\f$ (translations,
  * rotations, uniform strains) and second order otherwise, which caps the
- * order of the higher-order reconstructions at two for non-affine \f$X\f$.
+ * order of the higher-order reconstructions at two for non-affine \f$X\f$. With
+ * LieOptions::gradient_order 4 the term is fourth order (and third in the
+ * cells beside walls), on uniform and mapped grids.
  * It needs a uniform grid; on non-periodic axes VelocityGradient uses
  * one-sided stencils. Custom bundles have no Lie derivative and throw
  * TypeError.

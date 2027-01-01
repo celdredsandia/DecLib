@@ -1,7 +1,12 @@
 #include "declib/operators/velocity_gradient.hpp"
 
 #include <array>
+#include <algorithm>
 #include <bit>
+#include <cmath>
+#include <optional>
+#include <span>
+#include <string>
 #include <vector>
 
 #include "declib/core/error.hpp"
@@ -42,9 +47,10 @@ struct Term {
 
 } // namespace
 
-VelocityGradient::VelocityGradient(SpacePtr vector_space, SpacePtr target)
-    : domain_(std::move(vector_space))
+VelocityGradient::VelocityGradient(SpacePtr vector_space, SpacePtr target, int order)
+    : domain_(std::move(vector_space)), order_(order)
 {
+    if (order != 2 && order != 4) throw TypeError("VelocityGradient: the order is 2 or 4, got " + std::to_string(order));
     detail::require_domain_space(*domain_, "VelocityGradient");
     detail::require_domain_space(*target, "VelocityGradient");
     const DiscreteManifold& M = target->manifold();
@@ -56,11 +62,15 @@ VelocityGradient::VelocityGradient(SpacePtr vector_space, SpacePtr target)
     Real h[3] = {1, 1, 1};
     for (int a = 0; a < n; ++a) h[a] = G[a].h;
 
+    const FormType& t = target->type();
+    range_ = M.space(FormType{t.degree, t.orientation, n == 1 ? Bundle::scalar() : Bundle::trivial(n * n)});
+    if (order == 4) {
+        assemble_fourth_order(*target);
+        return;
+    }
     // X at the primal cell centers: n components, component a at slot a.
     const auto P = ProxyReconstruction::create(
         domain_, rep == VectorRepresentation::Flux ? FieldKind::NMinusOneForm : FieldKind::Components, ProxyLocation::Cells);
-    const FormType& t = target->type();
-    range_ = M.space(FormType{t.degree, t.orientation, n == 1 ? Bundle::scalar() : Bundle::trivial(n * n)});
 
     DM pdm = P->range()->dm(), ydm = range_->dm();
     PetscInt N[3] = {1, 1, 1};
@@ -171,12 +181,181 @@ VelocityGradient::VelocityGradient(SpacePtr vector_space, SpacePtr target)
     MatDestroy(&D);
 }
 
+namespace {
+
+// Where the values of a family of cells lie along one axis: at the centres of the primal cells (index 0 to N - 1) or
+// around its vertices (0 to N), as averages over the cells of their complex or as point values.
+struct Along {
+    bool centred, extends, dual;
+    void extent(const stag::AxisGrid& G, int i, Real& lo, Real& hi) const { sd::cell_extent(G, i, extends, dual, false, lo, hi); }
+};
+
+Along along_axis(unsigned stratum, int axis, Complex complex)
+{
+    const bool bit = ((stratum >> axis) & 1u) != 0, dual = complex == Complex::Dual;
+    return {bit, dual ? !bit : bit, dual};
+}
+
+// The values `from` that give a function (deriv false) or its derivative at index i of `to`: as an average over that
+// cell where it extends, or, with `at`, at that point.
+std::vector<Term> fourth_order(const stag::AxisGrid& G, const Along& from, const Along& to, int i, bool deriv, const Real* at)
+{
+    Real tlo = 0, thi = 0;
+    to.extent(G, i, tlo, thi);
+    if (at) tlo = thi = *at;
+    const bool on = from.centred == to.centred;
+    if (on && !deriv && !at && from.extends == to.extends && from.dual == to.dual) return {{i, 1}};
+    if (on && !deriv && !from.extends && tlo == thi) {
+        Real lo = 0, hi = 0;
+        from.extent(G, i, lo, hi);
+        if (lo == tlo) return {{i, 1}};
+    }
+    // Centred on the target: three values for a function read between averages and points, else four or five.
+    int cnt = !on ? 4 : deriv || at ? 5 : 3;
+    int first = on ? i - cnt / 2 : from.centred ? i - 2 : i - 1;
+    if (!G.periodic) {
+        const int last = G.N - (from.centred ? 1 : 0);
+        if (first < 0 || first + cnt - 1 > last) {
+            cnt = std::max(cnt, 4);
+            first = first < 0 ? 0 : last - cnt + 1;
+        }
+    }
+    Real lo[sd::max_moment_points], hi[sd::max_moment_points], w[sd::max_moment_points], v[sd::max_moment_points];
+    for (int q = 0; q < cnt; ++q) from.extent(G, first + q, lo[q], hi[q]);
+    bool ok = true;
+    if (!deriv) {
+        ok = sd::moment_weights(cnt, lo, hi, tlo, thi, 0, w);
+    } else if (tlo == thi) {
+        ok = sd::moment_weights(cnt, lo, hi, tlo, thi, 1, w);
+    } else {
+        // The average of a derivative is the difference of the values at the ends.
+        ok = sd::moment_weights(cnt, lo, hi, thi, thi, 0, w) && sd::moment_weights(cnt, lo, hi, tlo, tlo, 0, v);
+        for (int q = 0; q < cnt; ++q) w[q] = (w[q] - v[q]) / (thi - tlo);
+    }
+    if (!ok) throw Error("VelocityGradient: the positions of the values do not determine the gradient");
+    std::vector<Term> terms;
+    for (int q = 0; q < cnt; ++q)
+        if (std::abs(w[q]) > 1e-14 * (deriv ? 1 / G.h : Real(1))) terms.push_back({first + q, w[q]});
+    return terms;
+}
+
+} // namespace
+
+// The rows act on X itself: no proxy at the cell centres in between, whose averages are second order.
+void VelocityGradient::assemble_fourth_order(const FormSpace& target)
+{
+    const DiscreteManifold& M = target.manifold();
+    const int n = M.dimension();
+    const std::string who = "VelocityGradient of order 4";
+    const bool flux = representation_of(domain_->type(), n) == VectorRepresentation::Flux;
+    const auto* mapped = dynamic_cast<const MappedGeometry*>(&M.geometry());
+    if (mapped && flux)
+        throw TypeError(who + ": on a mapped geometry the velocity has to be a vector-valued 0-form; the reference velocity of a "
+                              "flux is second order there");
+    const std::array<stag::AxisGrid, 3> G = grids_of(M.geometry());
+    for (int a = 0; a < n; ++a)
+        if (G[a].N < 5) throw TypeError(who + ": needs at least 5 cells along each axis");
+    DM xdm = domain_->dm(), ydm = range_->dm();
+    const auto xl = sd::local_layout(xdm), yl = sd::local_layout(ydm);
+    const auto xs = sd::slots_of(xdm, n), ys = sd::slots_of(ydm, n);
+    PetscInt width = 0;
+    DECLIB_PETSC(DMStagGetStencilWidth(xdm, &width));
+    if (width < 2) throw TypeError(who + ": needs a topology stencil width of at least 2");
+    const unsigned all = (1u << n) - 1;
+    const Complex xc = domain_->cells().complex, yc = range_->cells().complex;
+    const int storage = yc == Complex::Primal ? target.type().degree : n - target.type().degree;
+
+    // A flux is divided by the measure of its face, with the sign of the unit velocity's flux through it.
+    std::optional<Form> unit;
+    const PetscScalar* measure = nullptr;
+    if (flux) {
+        unit.emplace(domain_->from_function([n](std::span<const Real>, std::span<Scalar> v) { std::fill_n(v.begin(), n, Scalar(1)); },
+                                            n == 1 ? FieldKind::Components : FieldKind::NMinusOneForm));
+        DECLIB_PETSC(VecGetArrayRead(unit->local_vec(), &measure));
+    }
+    // The values of component a: their stratum and slot.
+    const auto stratum_of = [&](int a) {
+        if (!flux) return xc == Complex::Primal ? 0u : all;
+        return xc == Complex::Primal ? all ^ (1u << a) : 1u << a;
+    };
+    std::vector<PetscInt> ri, ci;
+    std::vector<PetscScalar> vals;
+    const int gauss = mapped ? 2 : 1;
+    for (unsigned T = 0; T <= all; ++T) {
+        if (std::popcount(T) != storage) continue;
+        const int ystratum = sd::stratum_index(T, n);
+        std::array<Along, 3> to{};
+        for (int c = 0; c < n; ++c) to[c] = along_axis(T, c, yc);
+        const auto box = sd::owned_cells(ydm, T);
+        for (int kk = box.lo[2]; kk < box.hi[2]; ++kk)
+            for (int jj = box.lo[1]; jj < box.hi[1]; ++jj)
+                for (int ii = box.lo[0]; ii < box.hi[0]; ++ii) {
+                    const int tgt[3] = {ii, jj, kk};
+                    // On a mapped geometry the points of a Gauss rule on the reference cell, else the cell itself.
+                    int points[3] = {1, 1, 1};
+                    for (int c = 0; c < n; ++c) points[c] = to[c].extends ? gauss : 1;
+                    for (int q = 0; q < points[0] * points[1] * points[2]; ++q) {
+                        const int at[3] = {q % points[0], q / points[0] % points[1], q / (points[0] * points[1])};
+                        Real xi[3] = {0, 0, 0}, jinv[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, share = 1;
+                        if (mapped) {
+                            for (int c = 0; c < n; ++c) {
+                                Real lo = 0, hi = 0;
+                                to[c].extent(G[c], tgt[c], lo, hi);
+                                xi[c] = Real(0.5) * (lo + hi);
+                                if (points[c] == 2) {
+                                    xi[c] += (at[c] ? 1 : -1) * Real(0.5) * (hi - lo) * Real(0.57735026918962576451);
+                                    share *= Real(0.5);
+                                }
+                            }
+                            std::vector<Real> J(static_cast<std::size_t>(n * n));
+                            stag::grid_jacobian(*mapped, std::span<const Real>(xi, static_cast<std::size_t>(n)), J);
+                            if (!sd::inverse_jacobian(J.data(), n, jinv, mapped->is_orthogonal()))
+                                throw Error("VelocityGradient: singular Jacobian of the map");
+                        }
+                        for (int a = 0; a < n; ++a) {
+                            const unsigned S = stratum_of(a);
+                            const int slot = xs.s[sd::stratum_index(S, n)][flux ? 0 : a];
+                            for (int b = 0; b < n; ++b) {
+                                std::vector<Term> terms[3];
+                                for (int c = 0; c < 3; ++c) {
+                                    if (c >= n) {
+                                        terms[c] = {{0, 1}};
+                                        continue;
+                                    }
+                                    terms[c] = fourth_order(G[c], along_axis(S, c, xc), to[c], tgt[c], c == b, mapped ? &xi[c] : nullptr);
+                                    for (const auto& t : terms[c])
+                                        if (t.p < xl.g0[c] || t.p >= xl.g0[c] + xl.gn[c])
+                                            throw TypeError(who + ": a rank has too few cells for the stencils beside a wall");
+                                }
+                                for (const auto& tz : terms[2])
+                                    for (const auto& ty : terms[1])
+                                        for (const auto& tx : terms[0]) {
+                                            const PetscInt col = xl.index(tx.p, ty.p, tz.p, slot);
+                                            const Scalar w = share * tx.w * ty.w * tz.w / (flux ? measure[col] : Scalar(1));
+                                            for (int c = 0; c < n; ++c) {
+                                                if (!mapped && c != b) continue;
+                                                const Scalar wc = mapped ? w * jinv[b * n + c] : w;
+                                                if (wc == Scalar(0)) continue;
+                                                ri.push_back(yl.index(ii, jj, kk, ys.s[ystratum][a * n + c]));
+                                                ci.push_back(col);
+                                                vals.push_back(wc);
+                                            }
+                                        }
+                            }
+                        }
+                    }
+                }
+    }
+    if (flux) DECLIB_PETSC(VecRestoreArrayRead(unit->local_vec(), &measure));
+    A_ = detail::assemble_coo_local(ydm, xdm, ri, ci, vals, MATAIJKOKKOS);
+}
+
 VelocityGradient::~VelocityGradient() { MatDestroy(&A_); }
 
-std::shared_ptr<const VelocityGradient> VelocityGradient::create(SpacePtr vector_space, SpacePtr target)
+std::shared_ptr<const VelocityGradient> VelocityGradient::create(SpacePtr vector_space, SpacePtr target, int order)
 {
     if (!vector_space || !target) throw Error("VelocityGradient::create: null space");
-    return std::shared_ptr<const VelocityGradient>(new VelocityGradient(std::move(vector_space), std::move(target)));
+    return std::shared_ptr<const VelocityGradient>(new VelocityGradient(std::move(vector_space), std::move(target), order));
 }
 
 void VelocityGradient::apply(const Form& x, Form& y) const

@@ -55,6 +55,7 @@ src/operators/composed_functional.cpp 1 setup matrix of a diagonal operator
 src/operators/pairing.cpp 1 setup signs of the topological pairing
 src/operators/collocation_chain.cpp 2 setup coefficients of the generated chain
 src/operators/derived.cpp 1 setup reads the constant signs of a pairing
+src/operators/velocity_gradient.cpp 1 setup reads the face measures of a flux for the rows of the fourth-order gradient
 src/operators/trisk.cpp 3 setup scaling of the matrix of the Hollingsworth average
 src/operators/trisk_closure.cpp 1 setup matrix of the mass flux ratio
 src/operators/data_sites.cpp 2 setup coefficients of the TRiSK closures as natural data and in the transposes

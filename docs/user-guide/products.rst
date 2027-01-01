@@ -4300,6 +4300,17 @@ cotangent bundles. It needs a uniform grid; on a non-periodic one, give the
 velocity and the form exterior values (inflow data) as for scalar forms.
 Custom bundles have no Lie derivative and throw.
 
+``LieOptions::gradient_order = 4`` lifts the cap: the gradient is then the
+average over each target cell to fourth order (``VelocityGradient`` of
+order 4, from the values of :math:`X` directly), and the product with the
+form carries the correction for the average of a product,
+:math:`\tfrac{1}{12} \partial_i G\, \partial_i T\, h_i^2` per axis along which
+the cells extend, except in the cells next to a wall. The term converges at
+order 4 on periodic uniform and smoothly mapped grids, for forms of every
+degree on both complexes, and at 2.5 to 3 in the mean square with walls. It
+needs at least five cells per axis and two ghost layers, and on a mapped
+geometry a vector velocity: a flux is refused there.
+
 .. code-block:: cpp
 
    auto T = M->space(FormType{1, Orientation::Straight, Bundle::tangent(2)});

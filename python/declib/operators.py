@@ -1042,10 +1042,13 @@ class VelocityGradient(LinearOperator):
         Space of the vector field.
     target : FormSpace
         Space whose cells receive the gradient.
+    order : int
+        2 (the default), or 4 for the averages over the cells to fourth order. Order 4 needs at least five
+        cells per axis and two ghost layers, and a vector velocity on a mapped geometry.
     """
 
-    def __init__(self, vector_space: FormSpace, target: FormSpace):
-        self._impl = _core.VelocityGradient(vector_space._impl, target._impl)
+    def __init__(self, vector_space: FormSpace, target: FormSpace, order: int = 2):
+        self._impl = _core.VelocityGradient(vector_space._impl, target._impl, order)
         M = target.manifold
         n, t = M.dimension, target.type
         self.domain = vector_space
@@ -4168,6 +4171,9 @@ class LieDerivative(NonlinearOperator):
     moving_volume : bool
         With ``flux_limiter``, bound the density relative to the volume that ``X`` moves, so that a flow that
         compresses may raise it; ``False`` for the volume at rest.
+    gradient_order : int
+        2 (the default) or 4: the order of the fiber term of ``fiber="gradient"``
+        (:cpp:member:`declib::LieOptions::gradient_order`).
     """
 
     def __init__(self, X: Form, space: FormSpace, scheme: ExtrusionScheme, fiber: str = "gradient",
@@ -4176,7 +4182,7 @@ class LieDerivative(NonlinearOperator):
                  reference: Form | None = None, reference_carrier: Form | None = None,
                  reference_face_values: Form | None = None, reference_face_order: int = 2,
                  reference_single_pass: bool = True, volume: bool = False, flux_limiter=None,
-                 time_step: float | Form | None = None, moving_volume: bool = True):
+                 time_step: float | Form | None = None, moving_volume: bool = True, gradient_order: int = 2):
         self.domain = self.range = space
         self.scheme = scheme
         self._X = X
@@ -4199,7 +4205,8 @@ class LieDerivative(NonlinearOperator):
                                          reference_face_values._impl if reference_face_values is not None
                                          else None, reference_face_order, reference_single_pass, bool(volume),
                                          flux_limiter._impl if flux_limiter is not None else None,
-                                         time_step._impl if time_step is not None else None, bool(moving_volume))
+                                         time_step._impl if time_step is not None else None, bool(moving_volume),
+                                         gradient_order)
 
     def velocity(self) -> Form:
         """A copy of the velocity the operator uses: ``X``, or :math:`F / \\bar\\rho` with a density."""

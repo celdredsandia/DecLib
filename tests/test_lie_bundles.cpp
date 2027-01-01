@@ -1,5 +1,7 @@
 // The Lie derivative of bundle-valued forms and the velocity gradient.
 #include "common.hpp"
+#include "mapped_common.hpp"
+#include "operator_contract.hpp"
 
 using namespace declib;
 
@@ -389,6 +391,149 @@ TEST(LieDerivative, BundleJacobiansAndLinearOperatorAgree)
                     }
                 }
             }
+}
+
+namespace {
+
+// A k-form with values in `bundle`: component I of basis form and b of the fiber is a sine of its own.
+Real wave(int n, int I, int b, std::span<const Real> x)
+{
+    Real s = 0.4 * I + 1.1 * b;
+    for (int c = 0; c < n; ++c) s += (c == b % n ? 2 : 1) * 2 * test::pi * x[c];
+    return 1 + 0.5 * std::sin(s);
+}
+
+int binomial(int n, int k)
+{
+    int r = 1;
+    for (int i = 0; i < k; ++i) r = r * (n - i) / (i + 1);
+    return r;
+}
+
+FormFunction waves(int n, int k)
+{
+    return [n, k](std::span<const Real> x, std::span<Scalar> v) {
+        for (int I = 0; I < binomial(n, k); ++I)
+            for (int b = 0; b < n; ++b) v[I * n + b] = wave(n, I, b, x);
+    };
+}
+
+// -(grad X) T, or (grad X)^T omega for covectors, for T = waves(n, k).
+FormFunction dragged(int n, int k, const test::VectorField& U, bool cotangent)
+{
+    return [=](std::span<const Real> x, std::span<Scalar> v) {
+        const Real e = 1e-4; // fourth-order differences of the exact field
+        Real G[3][3];
+        for (int b = 0; b < n; ++b) {
+            Real u[4][3];
+            const Real at[4] = {-2 * e, -e, e, 2 * e};
+            for (int q = 0; q < 4; ++q) {
+                Real y[3] = {0, 0, 0};
+                for (int c = 0; c < n; ++c) y[c] = x[c] + (c == b ? at[q] : 0);
+                U(std::span<const Real>(y, n), u[q]);
+            }
+            for (int a = 0; a < n; ++a) G[a][b] = (u[0][a] - 8 * u[1][a] + 8 * u[2][a] - u[3][a]) / (12 * e);
+        }
+        for (int I = 0; I < binomial(n, k); ++I)
+            for (int a = 0; a < n; ++a) {
+                Real s = 0;
+                for (int b = 0; b < n; ++b) s += (cotangent ? G[b][a] : -G[a][b]) * wave(n, I, b, x);
+                v[I * n + a] = s;
+            }
+    };
+}
+
+// The fiber term alone: the Lie derivative of the bundle-valued form less that of its components.
+Form fiber_part(const Form& X, const SpacePtr& V, const Form& t, int order)
+{
+    LieOptions o;
+    o.gradient_order = order;
+    const auto s = ExtrusionScheme::centered();
+    Form with = V->zeros(), W = V->manifold().space(FormType{V->type().degree, V->type().orientation,
+                                                             Bundle::trivial(V->type().bundle.rank())})->zeros();
+    LieDerivative::create(X, V, s, o)->apply(t, with);
+    Form plain = W.copy();
+    VecCopy(t.global_vec(), W.global_vec());
+    LieDerivative::create(X, W.space_ptr(), s)->apply(W, plain);
+    VecAXPY(with.global_vec(), -1, plain.global_vec());
+    return with;
+}
+
+} // namespace
+
+TEST(LieDerivative, FiberTermOfFourthOrder)
+{
+    // Against the integrals of the exact product, for forms of every degree on both complexes: fourth order on periodic
+    // grids, uniform and mapped, and 2.5 or more in the mean square with walls, where the product has no correction.
+    const test::VectorField U = test::smooth_velocity();
+    for (const int grid : {0, 1, 2}) // periodic, with walls, mapped
+        for (int n = 1; n <= 2; ++n)
+            for (const auto& m : mappings)
+                for (Rep rep : reps)
+                    for (int k = 0; k <= n; ++k)
+                        for (const bool cotangent : {false, true}) {
+                            if (grid == 2 && (rep == Rep::Flux || n == 1)) continue;
+                            const FieldKind kind = n == 2 && k == 1 ? FieldKind::OneForm : FieldKind::Components;
+                            const auto error = [&](PetscInt N, int order) {
+                                const auto M = grid == 2
+                                                   ? test::mapped::analytic_manifold(n, {true, true, true},
+                                                                                     [&](auto& o) { const test::mapped::Perturbed pm{n}; o.map = pm.map(); o.jacobian = pm.jacobian(); },
+                                                                                     {N, N, N}, m, 3)
+                                                   : test::make_manifold(n, N, grid == 0, m, 1, PETSC_COMM_WORLD, 3);
+                                const Form X = velocity(vector_space(M, rep), U, rep);
+                                const auto V = M->space(FormType{k, Orientation::Straight,
+                                                                 cotangent ? Bundle::cotangent(n, Orientation::Straight) : Bundle::tangent(n)});
+                                const Form got = fiber_part(X, V, V->from_function(waves(n, k), kind, {6}), order);
+                                Form want = V->from_function(dragged(n, k, U, cotangent), kind, {6});
+                                const Real size = grid == 1 ? want.norm2() : want.norm_max();
+                                VecAXPY(want.global_vec(), -1, got.global_vec());
+                                return (grid == 1 ? want.norm2() : want.norm_max()) / size;
+                            };
+                            const Real e1 = error(16, 4), e2 = error(32, 4), low = error(32, 2);
+                            const std::string what = std::to_string(n) + "D k=" + std::to_string(k) + " " + test::mapping_name(m) +
+                                                     (rep == Rep::Flux ? " flux" : " vector") + (cotangent ? " covectors" : " vectors") +
+                                                     " grid " + std::to_string(grid);
+                            PetscPrintf(PETSC_COMM_WORLD, "  %-60s %.2e %.2e rate %.2f, order 2: %.2e\n", what.c_str(), double(e1), double(e2),
+                                        double(std::log2(e1 / e2)), double(low));
+                            EXPECT_GT(std::log2(e1 / e2), grid == 1 ? 2.4 : 3.4) << what;
+                            EXPECT_LT(e2, low) << what;
+                        }
+}
+
+TEST(LieDerivative, FiberTermOfFourthOrderIsDifferentiable)
+{
+    // The centered Lie derivative is bilinear in (X, T): its Jacobian in T is itself, and that in X at T applied to W is
+    // L_W T. Transposes and matrices agree with them, with walls too.
+    for (const bool periodic : {true, false})
+        for (Rep rep : reps)
+            for (const auto& bundle : {Bundle::tangent(2), Bundle::cotangent(2, Orientation::Straight)})
+                for (int k : {0, 1, 2}) {
+                    const auto M = test::make_manifold(2, 8, periodic, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
+                    const auto XS = vector_space(M, rep);
+                    const auto V = M->space(FormType{k, k == 2 ? Orientation::Twisted : Orientation::Straight, bundle});
+                    if (!periodic && V->cells().complex == Complex::Dual) continue;
+                    const Form X = test::random_form(XS), W = test::random_form(XS), T = test::random_form(V), S = test::random_form(V);
+                    LieOptions o;
+                    o.gradient_order = 4;
+                    const auto L = LieDerivative::create(X, V, ExtrusionScheme::centered(), o);
+                    const std::string what = (periodic ? "periodic k=" : "walls k=") + std::to_string(k) + (rep == Rep::Flux ? " flux" : " vector");
+                    Form want = V->zeros();
+                    L->apply(S, want);
+                    EXPECT_LT(test::diff_max((*L->jacobian(T))(S), want), 1e-12 * (1 + want.norm_max())) << what;
+                    test::check_linear_contract(L->jacobian(T), what + ", Jacobian in the form");
+                    LieDerivative::create(W, V, ExtrusionScheme::centered(), o)->apply(T, want);
+                    const OpPtr J = L->vector_field_jacobian(T);
+                    EXPECT_LT(test::diff_max((*J)(W), want), 1e-12 * (1 + want.norm_max())) << what;
+                    test::check_linear_contract(J, what + ", Jacobian in the velocity");
+                }
+}
+
+TEST(VelocityGradient, OrderFourNeedsItsGrid)
+{
+    const auto M = test::make_manifold(2, 4, true);
+    EXPECT_THROW((void)VelocityGradient::create(vector_space(M, Rep::Flux), M->space(0, Orientation::Straight), 4), TypeError);
+    const auto M8 = test::make_manifold(2, 8, true);
+    EXPECT_THROW((void)VelocityGradient::create(vector_space(M8, Rep::Flux), M8->space(0, Orientation::Straight), 3), TypeError);
 }
 
 TEST(LieDerivative, BundleValidation)
