@@ -1031,10 +1031,13 @@ class VelocityGradient(LinearOperator):
         Space of the vector field.
     target : FormSpace
         Space whose cells receive the gradient.
+    order : int
+        2 (the default), or 4 for the averages over the cells to fourth order. Order 4 needs at least five
+        cells per axis and two ghost layers, and a vector velocity on a mapped geometry.
     """
 
-    def __init__(self, vector_space: FormSpace, target: FormSpace):
-        self._impl = _core.VelocityGradient(vector_space._impl, target._impl)
+    def __init__(self, vector_space: FormSpace, target: FormSpace, order: int = 2):
+        self._impl = _core.VelocityGradient(vector_space._impl, target._impl, order)
         M = target.manifold
         n, t = M.dimension, target.type
         self.domain = vector_space
@@ -2361,8 +2364,9 @@ class InteriorProduct(BilinearOperator):
         \\alpha_{\\mathrm{ref}}`. Every :math:`\\alpha_{\\mathrm{ref}} + c\\mu` (:math:`\\mu` of constant
         density) then gets the centered face values from either upwind side. The map is affine in
         :math:`\\alpha`: ``fix_left`` raises, :meth:`linearization` is its linear part and
-        :meth:`linearization_lift` the rest. Extrusion schemes; with a face bound (:math:`n`-forms) the
-        limiter bounds the total face value and blends toward the balanced low-order value :math:`r_f + w_u`, clamped into :math:`[0, \\kappa a_u]` (the hydrostatic
+        :meth:`linearization_lift` the rest. Extrusion schemes; with a face bound (forms of any degree) the
+        limiter bounds the total face value and blends toward the balanced low-order value :math:`r_f + w_u`,
+        clamped into the interval of the bound, :math:`[0, \\kappa a_u]` for densities (the hydrostatic
         reconstruction with :math:`\\alpha_{\\mathrm{ref}} = -b`), see
         :cpp:struct:`declib::ReferenceState`. With a ``carrier`` it must be a ratio reference
         (``reference_carrier`` set). Held by reference.
@@ -2443,8 +2447,8 @@ class InteriorProduct(BilinearOperator):
         differentiation of the reconstruction, on block stencils of the weights in the indicators, the
         epsilon held fixed): the exact Jacobian in the form when :attr:`has_exact_jacobian_right`, the
         derivative of the active branch for the piecewise-smooth rules (also the block limiters, face bounds
-        and mixing ratios, with a ``carrier`` or ``volume``). Raises ``TypeError`` for bounded ratio
-        references and face bounds with a reference on block stencils. With a reference it is the derivative at the deviation. Follows later changes to
+        and mixing ratios, with a ``carrier`` or ``volume``). With a reference
+        it is the derivative at the deviation. Follows later changes to
         ``X`` and ``alpha``. See :cpp:func:`declib::InteriorProduct::derivative_in_form`.
         """
         return _Wrapped(self.right, self.range, self._impl.derivative_in_form(X._impl, alpha._impl))
@@ -3130,6 +3134,39 @@ class TriskHalfCellFlux(LinearOperator):
         no natural data.
         """
         return _Wrapped(fluxes, fluxes, _core.TriskHalfCellFlux_correction(fluxes._impl))
+
+
+class WeightedMass(BilinearOperator):
+    """The mass matrix of a Hodge star with a weight at every vertex.
+
+    Mirror of :cpp:class:`declib::WeightedMass`:
+    ``W(w, a) = M[w] a = sum_v w_v M_v a`` for a 0-form ``w`` and a k-form
+    ``a`` on the primal complex, with symmetric positive semidefinite
+    ``M_v`` that add up to the star's mass matrix. So ``W(1, a) = M a``, and
+    the transpose in the weight, ``transpose_left(W)(a, b)_v = a^T M_v b``,
+    is a density at the vertices that sums to ``a^T M b`` and is nonnegative
+    for ``a = b``.
+
+    Parameters
+    ----------
+    space : FormSpace
+        Scalar-valued forms hosted on the primal complex.
+    scheme : HodgeScheme or HodgeOptions, default HodgeScheme.DIAGONAL
+        The star. ``HodgeScheme.HIGH_ORDER`` raises ``TypeError``, as does a
+        star whose matrix is no sum of squares of the kind needed (see the
+        user guide).
+    material : declib.material.Material, optional
+        Material coefficient inside the star.
+    """
+
+    def __init__(self, space: FormSpace, scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL,
+                 material: Material | None = None):
+        self.left = space.manifold.space(0, space.type.orientation)
+        self.right = space
+        self.range = space
+        self.scheme = scheme
+        self.material = material
+        self._impl = _core.WeightedMass(space._impl, _hodge(scheme), material._impl if material else None)
 
 
 class TriskPhi(BilinearOperator):
@@ -4094,10 +4131,11 @@ class LieDerivative(NonlinearOperator):
         (:cpp:member:`declib::LieOptions::reference`): both interior products reconstruct the
         deviation and add the reference's centered face values (the second one with
         :math:`d\\alpha_{\\mathrm{ref}}`), so :math:`L_X \\alpha_{\\mathrm{ref}}` is the centered Lie
-        derivative of the reference for every scheme. Not with ``fiber="adjoint"``; a face bound on
-        :math:`n`-forms only; with a ``carrier`` only as a ratio reference (finite ``lower`` or ``upper``
-        limit the ratio). A limiter that reads the reference makes the Jacobian approximate, the upwind
-        scheme's too. In cells cut by walls the reference needs exterior values where the form has them, and the
+        derivative of the reference for every scheme. With ``fiber="adjoint"`` the fiber term reads the
+        same face values, so the operator does no work on ``X``. A face bound limits the total, of 0-forms its
+        slopes; with a ``carrier`` only as a ratio reference (finite ``lower`` or ``upper``
+        limit the ratio). A limiter that reads the reference has the derivative of its active branch
+        (``piecewise_jacobian``), the upwind scheme's too. In cells cut by walls the reference needs exterior values where the form has them, and the
         limits are those of :class:`InteriorProduct`, with the derivatives of their active branch. Held by reference.
     reference_carrier : Form, optional
         :math:`\\rho_{\\mathrm{ref}}` of a ratio reference (needs ``carrier``), as for
@@ -4124,6 +4162,9 @@ class LieDerivative(NonlinearOperator):
     moving_volume : bool
         With ``flux_limiter``, bound the density relative to the volume that ``X`` moves, so that a flow that
         compresses may raise it; ``False`` for the volume at rest.
+    gradient_order : int
+        2 (the default) or 4: the order of the fiber term of ``fiber="gradient"``
+        (:cpp:member:`declib::LieOptions::gradient_order`).
     """
 
     def __init__(self, X: Form, space: FormSpace, scheme: ExtrusionScheme, fiber: str = "gradient",
@@ -4132,7 +4173,7 @@ class LieDerivative(NonlinearOperator):
                  reference: Form | None = None, reference_carrier: Form | None = None,
                  reference_face_values: Form | None = None, reference_face_order: int = 2,
                  reference_single_pass: bool = True, volume: bool = False, flux_limiter=None,
-                 time_step: float | Form | None = None, moving_volume: bool = True):
+                 time_step: float | Form | None = None, moving_volume: bool = True, gradient_order: int = 2):
         self.domain = self.range = space
         self.scheme = scheme
         self._X = X
@@ -4155,7 +4196,8 @@ class LieDerivative(NonlinearOperator):
                                          reference_face_values._impl if reference_face_values is not None
                                          else None, reference_face_order, reference_single_pass, bool(volume),
                                          flux_limiter._impl if flux_limiter is not None else None,
-                                         time_step._impl if time_step is not None else None, bool(moving_volume))
+                                         time_step._impl if time_step is not None else None, bool(moving_volume),
+                                         gradient_order)
 
     def velocity(self) -> Form:
         """A copy of the velocity the operator uses: ``X``, or :math:`F / \\bar\\rho` with a density."""

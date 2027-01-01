@@ -308,6 +308,8 @@ node-by-node step but the solves.
   quadrature points or tensor factors, against the assembled matrix and the
   generated rows on 64³ between walls, one thread, ms per application
   (2026-12-29, a busy machine):
+  Its loop stays for `WeightedMass` (6 lines with its operator), where the
+  weight changes with every application, so that there is no matrix to keep.
 
   | Star | Matrix-free | Generated rows | Matrix |
   |---|---|---|---|

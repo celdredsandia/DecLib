@@ -93,6 +93,10 @@ public:
         int output = -1;
         Step step;
         Field out;
+        // Its own stored temporaries: it may write exterior values or outside cells that the step joined with the
+        // others leaves out, and then stores more.
+        std::vector<StoredPass> passes;
+        std::vector<DeclibStep> partials; // their kernels, by pass
     };
     std::map<int, Separate> separate; // by step
     bool steps_tried = false;
@@ -156,8 +160,11 @@ private:
     // Temporaries that nothing they are computed from has changed for since
     // they were stored stay as they are (Revision): the partials of a
     // transpose applied again at one state. value_of: as for revision().
-    void store_temporaries(int s, std::vector<std::pair<int, const Form*>>& inputs, const FormOf& value_of) const;
+    // alone: for the kernel of the step by itself, where that differs.
+    void store_temporaries(int s, std::vector<std::pair<int, const Form*>>& inputs, const FormOf& value_of,
+                           const Separate* alone = nullptr) const;
     mutable std::map<int, std::unique_ptr<Form>> stored_;
+    mutable std::map<int, std::unique_ptr<Form>> stored_alone_; // those of the steps in `separate`
 
     // Computes the reductions of step s (its inputs: the forms `inputs`, by
     // field) into `scalars`: the reduce kernel on each rank, then a
@@ -187,6 +194,7 @@ private:
     Revision revision(const Reads& reads, const std::vector<std::pair<int, const Form*>>& inputs,
                       const FormOf& value_of) const;
     mutable std::map<std::pair<int, std::size_t>, std::pair<Reads, Revision>> stored_at_;  // by step and pass
+    mutable std::map<std::pair<int, std::size_t>, std::pair<Reads, Revision>> stored_alone_at_; // those of `separate`
     mutable std::map<std::pair<int, std::size_t>, std::pair<Reads, Revision>> reduced_at_; // by step and reduction
     mutable std::uint64_t launch_with_calls_ = 0;
     mutable std::map<int, Reads> step_reads_;                                              // by step

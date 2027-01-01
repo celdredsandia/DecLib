@@ -16,6 +16,7 @@
 #include "declib/operators/flux_limiter.hpp"
 #include "declib/operators/pairing.hpp"
 #include "declib/operators/pointwise.hpp"
+#include "declib/operators/stencil.hpp"
 #include "declib/operators/velocity_gradient.hpp"
 #include "declib/operators/wall_flux.hpp"
 #include "declib/stag/detail/layout.hpp"
@@ -103,20 +104,115 @@ private:
     bool cotangent_, transpose_;
 };
 
+// The same to fourth order, with g the averages of the gradient over the cells (VelocityGradient of order 4): the
+// average of a product is the product of the averages plus, along each axis a on which the cells extend, w_a^2 / 12
+// times the product of the derivatives. With central differences of the averages that is
+//
+//   y_c = sum_b sign (g alpha_b + sum_a k_a (g_+ - g_-)(alpha_b+ - alpha_b-)),   k_a = 1/48,
+//
+// as in the extrusion's product correction, and left out where that leaves it out: where a neighbour along a is not a
+// whole cell of the same width (beside walls).
+class FiberContraction4 final : public detail::StatementNode {
+public:
+    FiberContraction4(const SpacePtr& form, const SpacePtr& gradient, bool transpose, std::function<void(Stencil&)> statements)
+        : StatementNode({{form, true}, {transpose ? form : gradient, true}}, transpose ? gradient : form,
+                        transpose ? "fiber contraction of order 4^T" : "fiber contraction of order 4"),
+          statements_(std::move(statements))
+    {
+    }
+    bool lower(ir::NodeBuilder& b) const override
+    {
+        if (b.inputs() != 2) return false;
+        const std::vector<std::shared_ptr<const Form>> none;
+        Stencil s(b, none);
+        statements_(s);
+        s.finish();
+        return true;
+    }
+
+private:
+    std::function<void(Stencil&)> statements_;
+};
+
+NaryPtr fiber_contraction4(const SpacePtr& form, const SpacePtr& gradient, bool transpose)
+{
+    const bool cotangent = form->type().bundle.kind() == BundleKind::Cotangent;
+    const int n = form->manifold().dimension();
+    const bool dual = form->cells().complex == Complex::Dual;
+    const Geometry& geometry = form->manifold().geometry();
+    auto grids = stag::axis_grids(geometry);
+    if (!grids) grids = stag::reference_axis_grids(geometry);
+    if (!grids) throw TypeError("fiber term of order 4: needs a rectilinear or structured mapped geometry");
+    // k_a by the index along a of cells that extend along it: primal cells, or dual cells around the vertices.
+    std::vector<std::vector<Scalar>> k(static_cast<std::size_t>(n));
+    for (int a = 0; a < n; ++a) {
+        const stag::AxisGrid& G = (*grids)[static_cast<std::size_t>(a)];
+        if (G.periodic) continue;
+        const auto width = [&](int i) { return dual ? G.centre(i) - G.centre(i - 1) : G.vertex(i + 1) - G.vertex(i); };
+        const int first = dual ? 1 : 0, last = G.N - 1; // the whole cells
+        for (int i = 0; i <= G.N; ++i) {
+            bool same = i > first && i < last;
+            for (int s = -1; s <= 1 && same; ++s) same = std::abs(width(i + s) - G.h) < 1e-12 * G.h;
+            k[static_cast<std::size_t>(a)].push_back(same ? Scalar(1) / 48 : Scalar(0));
+        }
+    }
+    const auto statements = [=](Stencil& s) {
+        const auto at = [](int a, int m) {
+            std::array<int, 3> o{};
+            o[static_cast<std::size_t>(a)] = m;
+            return o;
+        };
+        const auto weight = [&](int a, int shift) {
+            const auto& t = k[static_cast<std::size_t>(a)];
+            return t.empty() ? s.constant(Scalar(1) / 48) : s.table(a, t, shift);
+        };
+        const Scalar sign = cotangent ? 1 : -1;
+        for (const unsigned T : s.range_strata())
+            for (int c = 0; c < n; ++c) {
+                StencilValue y = s.constant(0);
+                for (int b = 0; b < n; ++b) {
+                    const int comp = cotangent ? b * n + c : c * n + b;
+                    // Input 1 is g, or with `transpose` the covector y, whose component c it is.
+                    const int from = transpose ? c : comp;
+                    StencilValue v = s.read(1, T, {0, 0, 0}, from) * s.read(0, T, {0, 0, 0}, b);
+                    for (int a = 0; a < n; ++a) {
+                        if ((((T >> a) & 1u) != 0) == dual) continue;
+                        const auto slope = [&](int m) { return s.read(0, T, at(a, m + 1), b) - s.read(0, T, at(a, m - 1), b); };
+                        if (transpose)
+                            v += weight(a, -1) * slope(-1) * s.read(1, T, at(a, -1), from) -
+                                 weight(a, 1) * slope(1) * s.read(1, T, at(a, 1), from);
+                        else
+                            v += weight(a, 0) * slope(0) * (s.read(1, T, at(a, 1), from) - s.read(1, T, at(a, -1), from));
+                    }
+                    if (transpose) s.assign(T, sign * v, comp);
+                    else y += v;
+                }
+                if (!transpose) s.assign(T, sign * y, c);
+            }
+    };
+    return std::make_shared<const FiberContraction4>(form, gradient, transpose, statements);
+}
+
+NaryPtr fiber_contraction(const SpacePtr& form, const SpacePtr& gradient, bool transpose, int order)
+{
+    if (order == 4) return fiber_contraction4(form, gradient, transpose);
+    return std::make_shared<const FiberContraction>(form, gradient, transpose);
+}
+
 // The fiber term of L_X on forms valued in the tangent or cotangent bundle,
 // in the global Cartesian frame: y_sigma = -G_sigma x_sigma for vectors and
 // y_sigma = G_sigma^T x_sigma for covectors, with G_sigma = grad X at the
-// center of sigma (G^a_b = d_b X^a). Holds X by reference.
+// center of sigma (G^a_b = d_b X^a), or to fourth order (fiber_contraction4()). Holds X by reference.
 class FiberTerm final : public LinearOperator {
 public:
-    FiberTerm(const Form& X, SpacePtr space)
-        : X_(&X), space_(std::move(space)), grad_(VelocityGradient::create(X.space_ptr(), space_))
+    FiberTerm(const Form& X, SpacePtr space, int order)
+        : X_(&X), space_(std::move(space)), grad_(VelocityGradient::create(X.space_ptr(), space_, order))
     {
         cotangent_ = space_->type().bundle.kind() == BundleKind::Cotangent;
-        if (!grad_->stencil()) {
+        // Order 4 reads the gradient at neighbouring cells too: as a form, not from the rows of the matrix.
+        if (order == 4 || !grad_->stencil()) {
             G_.emplace(grad_->range()->zeros());
-            C_ = std::make_shared<const FiberContraction>(space_, grad_->range(), false)
-                     ->derivative(0, {nullptr, &*G_});
+            C_ = fiber_contraction(space_, grad_->range(), false, order)->derivative(0, {nullptr, &*G_});
         }
     }
     const SpacePtr& domain() const noexcept override { return space_; }
@@ -146,7 +242,7 @@ public:
     // (a coefficient field, followed as X changes) by the velocity gradient's stencil rows.
     bool lower(ir::NodeBuilder& b) const override
     {
-        const ir::MatrixStencil* S = grad_->stencil();
+        const ir::MatrixStencil* S = C_ ? nullptr : grad_->stencil();
         if (!S || b.inputs() != 1) return false;
         ir::Program& p = b.program();
         const int n = space_->manifold().dimension();
@@ -206,13 +302,13 @@ private:
 
 // The fiber term for @p space, or null when L_X acts componentwise.
 // @throws TypeError for bundles without a natural Lie derivative.
-OpPtr fiber_term(const Form& X, const SpacePtr& space, const char* who)
+OpPtr fiber_term(const Form& X, const SpacePtr& space, const char* who, int order = 2)
 {
     switch (space->type().bundle.kind()) {
     case BundleKind::Scalar:
     case BundleKind::Trivial: return nullptr;
     case BundleKind::Tangent:
-    case BundleKind::Cotangent: return std::make_shared<const FiberTerm>(X, space);
+    case BundleKind::Cotangent: return std::make_shared<const FiberTerm>(X, space, order);
     case BundleKind::Custom: break;
     }
     throw TypeError(std::string(who) + ": the Lie derivative of forms valued in a custom bundle is not defined; "
@@ -962,10 +1058,9 @@ private:
 //   <K_m w, u>_V = (S_V D A_m w) . u = w . A_m^T c,   c = D^T (S_V u),
 //
 // so K_m^dagger u = S_W A_m^T c: A_m^T is the transpose in the velocity of the frozen extrusion E(u, m; ., m).
-// Its derivatives in m are those of E, the weights included; `rule` marks the node that Picard linearizations
-// freeze.
-Expr adjoint_fiber(const Expr& u, const Expr& m, const SpacePtr& V, const InteriorProduct& ik, const OpPtr& d,
-                   const std::function<Expr(const Expr&)>& rule)
+// Its derivatives in m are those of E, the weights included; with `picard` Picard linearizations freeze them. A
+// reference state is part of A_m, which is then affine in m.
+Expr adjoint_fiber(const Expr& u, const Expr& m, const SpacePtr& V, const InteriorProduct& ik, const OpPtr& d, bool picard)
 {
     const SpacePtr& U = u.space();
     const Form sv = pairing_signs(V);
@@ -974,11 +1069,7 @@ Expr adjoint_fiber(const Expr& u, const Expr& m, const SpacePtr& V, const Interi
     Expr c = (*transpose(d))((*diagonal(sv.copy()))((*layout_identity(U, V))(u)));
     // The cells beyond the boundary come from the exterior values of u.
     if (has_open_axis(*V)) c = c + (*std::make_shared<const OuterCells>(U, sv, ik.range()))(u);
-    // The approximation keeps the part linear in the form.
-    const NaryPtr E = detail::with_approximate_linear(ik.frozen_extrusion(FrozenExtrusionPart::TransposeInVelocity), 1u);
-    std::vector<Expr> in{u, m, m, c};
-    if (ik.mixing_ratio().carrier) in.push_back(Expr::parameter(*ik.mixing_ratio().carrier, "carrier"));
-    return (*layout_identity(U, V))((*diagonal(std::move(sw)))(rule((*E)(in))));
+    return (*layout_identity(U, V))((*diagonal(std::move(sw)))(ik.transpose_in_velocity(u, m, c, picard)));
 }
 
 } // namespace
@@ -1025,10 +1116,10 @@ namespace {
 // lowers it to the bilinear contraction node of (alpha, G w).
 class FiberVectorFieldJacobian final : public LinearOperator, public detail::Lowerable {
 public:
-    FiberVectorFieldJacobian(const Form& alpha, SpacePtr vector_space)
-        : alpha_(&alpha), grad_(VelocityGradient::create(std::move(vector_space), alpha.space_ptr())),
-          C_(std::make_shared<const FiberContraction>(alpha.space_ptr(), grad_->range(), false)),
-          Ct_(std::make_shared<const FiberContraction>(alpha.space_ptr(), grad_->range(), true))
+    FiberVectorFieldJacobian(const Form& alpha, SpacePtr vector_space, int order)
+        : alpha_(&alpha), grad_(VelocityGradient::create(std::move(vector_space), alpha.space_ptr(), order)),
+          C_(fiber_contraction(alpha.space_ptr(), grad_->range(), false, order)),
+          Ct_(fiber_contraction(alpha.space_ptr(), grad_->range(), true, order))
     {
     }
     const SpacePtr& domain() const noexcept override { return grad_->domain(); }
@@ -1078,7 +1169,7 @@ public:
 private:
     const Form* alpha_;
     std::shared_ptr<const VelocityGradient> grad_;
-    std::shared_ptr<const FiberContraction> C_, Ct_; // the contraction with alpha and its transpose
+    NaryPtr C_, Ct_; // the contraction with alpha and its transpose
 };
 
 // w -> d i_w alpha + i_w d alpha (+ the fiber term's derivative) with the
@@ -1087,7 +1178,7 @@ class LieVectorFieldJacobian final : public LinearOperator, public detail::Lower
 public:
     // With a reference state @p ref, @p dref is d of it (kept up to date by the caller).
     LieVectorFieldJacobian(const Form& X, const Form& alpha, const std::shared_ptr<const InteriorScheme>& scheme,
-                           LieFiber fiber, const MixingRatio& mixing_ratio = {}, ReferenceState ref = {},
+                           LieFiber fiber, int gradient_order = 2, const MixingRatio& mixing_ratio = {}, ReferenceState ref = {},
                            const Form* dref = nullptr, SwitchDerivative rule = SwitchDerivative::Included)
         : alpha_(&alpha), domain_(X.space_ptr()), range_(alpha.space_ptr())
     {
@@ -1106,7 +1197,7 @@ public:
             da_ = std::make_unique<Form>(d_->range()->zeros());
             ReferenceState dref_state{dref};
             dref_state.face_order = ref.face_order;
-            const auto ik1 = InteriorProduct::create(domain_, d_->range(), scheme, dref_state);
+            const auto ik1 = InteriorProduct::create_for_derivative(domain_, d_->range(), scheme, dref_state);
             const OpPtr t = frozen(*ik1, *da_);
             transport = transport ? transport + t : t;
         }
@@ -1116,7 +1207,7 @@ public:
             if (fiber == LieFiber::Adjoint)
                 op_ = transport - transport->pairing_adjoint();
             else
-                op_ = transport + std::make_shared<const FiberVectorFieldJacobian>(alpha, domain_);
+                op_ = transport + std::make_shared<const FiberVectorFieldJacobian>(alpha, domain_, gradient_order);
         }
     }
     const SpacePtr& domain() const noexcept override { return domain_; }
@@ -1303,13 +1394,13 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
                 L = (*d)(limited_flux(x, alpha, rule((*ik)(x, alpha))));
             else
                 L = (*d)(rule((*ik)(x, alpha)));
-            if (options_.fiber == LieFiber::Adjoint) adjoint = adjoint_fiber(x, alpha, space_, *ik, d, rule);
+            if (options_.fiber == LieFiber::Adjoint) adjoint = adjoint_fiber(x, alpha, space_, *ik, d, picard);
         }
         if (k < n) {
             const OpPtr d = derivative(space_);
             ReferenceState dref_state{dref_.get(), options_.reference.face};
             dref_state.face_order = options_.reference.face_order;
-            const auto ik1 = InteriorProduct::create(U.space_ptr(), d->range(), scheme_, dref_state);
+            const auto ik1 = InteriorProduct::create_for_derivative(U.space_ptr(), d->range(), scheme_, dref_state);
             Expr t;
             if (cut) {
                 Expr da = closed_cells ? detail::derivative_with_traces(x, alpha, *scheme_)
@@ -1327,7 +1418,7 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
         }
         if (adjoint)
             L = L + adjoint;
-        else if (const OpPtr fiber = fiber_term(U, space_, "LieDerivative"))
+        else if (const OpPtr fiber = fiber_term(U, space_, "LieDerivative", options_.gradient_order))
             L = L + (*fiber)(alpha);
         return ComposedOperator::create(L, {alpha}, name());
     };
@@ -1372,7 +1463,11 @@ bool limits_ratio(const LieOptions& o)
 bool LieDerivative::limits_cut_cells() const
 {
     if (!has_cut_cells(*space_)) return false;
-    return limits_ratio(options_) || options_.flux_limiter || detail::positive_with_reference(*scheme_, options_.reference);
+    const FormType& t = space_->type();
+    const bool density = t.degree == space_->manifold().dimension() && t.orientation == Orientation::Twisted &&
+                         t.bundle.kind() == BundleKind::Scalar;
+    return limits_ratio(options_) || options_.flux_limiter ||
+           (density && detail::positive_with_reference(*scheme_, options_.reference));
 }
 
 void LieDerivative::prepare_cut_cells()
@@ -1456,16 +1551,11 @@ std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpaceP
     if (const Form* ref = options.reference.form) {
         const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme.get());
         if (!e) throw TypeError("LieDerivative: a reference state needs an ExtrusionScheme, not " + scheme->name());
-        if (e->options().bound != FaceBound::None && space->type().degree != n)
-            throw TypeError("LieDerivative: a FaceBound with a reference state is for n-forms only, not " +
-                            to_string(space->type()));
         if (!ref->space().same_type_as(*space) || &ref->space().manifold() != &space->manifold())
             throw TypeError("LieDerivative: the reference state must be in the space of the form, " +
                             to_string(space->type()));
         if (ref->has_boundary_values())
             throw TypeError("LieDerivative: a reference state with natural boundary data is not supported");
-        if (options.fiber == LieFiber::Adjoint)
-            throw TypeError("LieDerivative: the adjoint fiber term with a reference state is not implemented yet");
         if (options.mixing_ratio.volume_form)
             throw TypeError("LieDerivative: the volume form as the carrier of a mixing ratio (MixingRatio::volume()) "
                             "with a reference state is not implemented yet");
@@ -1589,21 +1679,8 @@ bool LieDerivative::lower(ir::NodeBuilder& b) const
     return ir::lower_subgraph(b, *G_);
 }
 
-bool LieDerivative::limited_by_reference() const noexcept
-{
-    // A limiter that reads a reference state limits the upwind
-    // reconstruction too, and has no exact derivative.
-    // On cut cells the limits are graphs of their own, with their derivatives.
-    if (!options_.reference.form || limits_cut_cells()) return false;
-    const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
-    const MixingRatio& mr = options_.mixing_ratio;
-    return options_.reference.carrier ? std::isfinite(double(mr.lower)) || std::isfinite(double(mr.upper))
-                                      : e && e->options().bound != FaceBound::None;
-}
-
 bool LieDerivative::has_piecewise_jacobian() const noexcept
 {
-    if (limited_by_reference()) return false;
     const DerivativeQuality q = differentiability(1);
     return q == DerivativeQuality::Exact || q == DerivativeQuality::Piecewise;
 }
@@ -1613,26 +1690,23 @@ OpPtr LieDerivative::piecewise_jacobian(const Form& alpha) const
     check(alpha);
     if (has_exact_jacobian()) return jacobian_of(alpha, Linearization::Exact);
     if (!has_piecewise_jacobian())
-        throw TypeError(name() + "::piecewise_jacobian: no derivative of the active branch (a limiter reads the "
-                                 "reference state, or an interior product has none)");
+        throw TypeError(name() + "::piecewise_jacobian: no derivative of the active branch (an interior product "
+                                 "has none)");
     return jacobian_of(alpha, Linearization::Piecewise);
 }
 
 DerivativeQuality LieDerivative::differentiability(int order) const noexcept
 {
     if (order <= 0) return DerivativeQuality::Exact;
-    DerivativeQuality q = DerivativeQuality::None;
     try {
-        q = G_->derivative_quality(order);
+        return G_->derivative_quality(order);
     } catch (...) {
         return DerivativeQuality::None;
     }
-    return limited_by_reference() ? weakest(q, DerivativeQuality::Approximate) : q;
 }
 
 bool LieDerivative::has_exact_jacobian() const noexcept
 {
-    if (limited_by_reference()) return false;
     // The graph's: with an advected density the velocity depends on alpha,
     // and i_X alpha is linear in X for the centered reconstruction only; the
     // interior products need their exact derivative in the form
@@ -1739,7 +1813,8 @@ OpPtr LieDerivative::vector_field_jacobian(const Form& alpha, SwitchDerivative r
         const Expr L = (*derivative(ik->range()))(limited_flux(x, a, (*ik)(x, a)));
         return ComposedOperator::create(L, {x}, name() + " in X")->jacobian(*X_, Linearization::Approximate);
     }
-    return std::make_shared<const LieVectorFieldJacobian>(*X_, alpha, scheme_, options_.fiber, options_.mixing_ratio,
+    return std::make_shared<const LieVectorFieldJacobian>(*X_, alpha, scheme_, options_.fiber, options_.gradient_order,
+                                                          options_.mixing_ratio,
                                                           options_.reference, dref_.get(), rule);
 }
 

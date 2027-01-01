@@ -292,6 +292,92 @@ prints every rate.
 
 .. _trisk-operators:
 
+.. _weighted-mass-matrix:
+
+Weighted mass matrices
+----------------------
+
+:cpp:class:`declib::WeightedMass` puts a weight at every vertex into the mass
+matrix of a Hodge star. For a 0-form :math:`w` and a :math:`k`-form
+:math:`a`, both on the primal complex,
+
+.. math::
+
+   M[w]\, a = \sum_v w_v M_v\, a \approx \int w\, a \wedge \star\, \cdot\,,
+   \qquad M_v = M_v^T \ge 0, \qquad \sum_v M_v = M,
+
+with :math:`M` the star's own mass matrix. These hold to round-off for every
+star and weight:
+
+- :math:`M[1] = M`, and :math:`\sum_v T_v \tfrac{1}{T_v} M_v = M` for any
+  :math:`T`;
+- :math:`M[w]` is symmetric, and positive semidefinite for :math:`w \ge 0`;
+- the density :math:`\rho_v = a^T M_v b` (``density(a, b)``, the transpose of
+  :math:`w \mapsto M[w] a`, in graphs ``transpose_left(W)``) sums to
+  :math:`a^T M b`, and :math:`\rho(a, a) \ge 0` at every vertex.
+
+A diagonal mass matrix is easy to divide by a temperature that varies in
+space. One that couples neighbours is not: scaling its rows or columns loses
+the symmetry, averaging the weight between the two factors of the star loses
+its order. A dissipative bracket built with :math:`M[w]` has both.
+
+The split follows from :math:`M = \sum_q s_q s_q^T`, a sum of squares at
+places :math:`q` of the grid. The vertices around a place share it with
+weights :math:`\theta_{qv} \ge 0`, :math:`\sum_v \theta_{qv} = 1`, and
+:math:`M_v = \sum_q \theta_{qv} s_q s_q^T`:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 40 35
+
+   * - Star
+     - Squares
+     - Needs
+   * - ``Diagonal``
+     - the cells
+     - an orthogonal geometry, as the star
+   * - ``MetricAveraged``, ``DiscreteGeometric``
+     - cells, and pairs of cells that the metric couples
+     - a diagonally dominant mass matrix (not ``DiscreteGeometric`` in 3D)
+   * - ``Collocation``
+     - the points; with ``MetricStencil::Averaged`` also pairs of points
+     - with ``Averaged``: a diagonally dominant point stencil. ``Split`` and
+       ``Collocated`` work on every grid
+   * - ``Galerkin`` (every order)
+     - the quadrature points
+     - a topology stencil width of the order plus one
+
+``HodgeScheme::HighOrder``, and a star without the property it needs, throw
+``TypeError``. The matrix is on the primal side whatever
+``HodgeOptions::sparse_from`` says, and the forms must be scalar valued.
+
+:math:`a^T M[w] a` converges to :math:`\int w |a|^2` at second order with
+every star, because the weight is read as a piecewise linear function
+(measured on a wavy square with walls, 16 to 32 cells: rates 1.8 to 2.1; the
+test ``WeightedMass.ConvergesToTheWeightedIntegral`` prints them).
+The order of :math:`M[1]` is that of the star.
+
+The operator is linear in both arguments, with exact transposes and
+assembled partial applications, so graphs differentiate it exactly. The
+diagonal, metric-averaged and discrete geometric stars run generated kernels
+in graphs; the others are calls (two sparse matrices for the collocation star,
+the quadrature of the Galerkin star).
+
+.. code-block:: cpp
+
+   auto V1 = M->space(1, Orientation::Straight);
+   auto W  = WeightedMass::create(V1, HodgeOptions::collocation(4));
+   Form r  = (*W)(w, a);                 // M[w] a
+   Form rho = W->left()->zeros();
+   W->density(a, a, rho);                // >= 0 at every vertex
+
+.. code-block:: python
+
+   V1 = M.space(1, dl.Orientation.STRAIGHT)
+   W = dl.WeightedMass(V1, dl.HodgeOptions.collocation(4))
+   r = W(w, a)
+   rho = dl.transpose_left(W)(a, a)
+
 TRiSK operators
 ---------------
 
@@ -2350,8 +2436,8 @@ It has the order of the reconstruction on smooth data, and the bound of
 ``Monotone`` where the four slopes have one sign or their differences are not
 steady, and where one of the four edges has no value. It needs the 1-forms of
 :math:`L_X f` (or an interior product of 1-forms); other degrees, and a mixing
-ratio, throw ``TypeError``. Neither bound works with a reference state. The
-names get ``-monotone`` and ``-monotone-smooth``.
+ratio, throw ``TypeError``. With a reference state see `Limiters with a
+reference`_. The names get ``-monotone`` and ``-monotone-smooth``.
 
 Next to a wall the inflow data count among the neighbours, and the edges they
 sit on in the time step. On the dual complex of a bounded grid the edge between
@@ -3249,10 +3335,8 @@ offset and ratio references of face order 2, 4 and 6. Use ``face_order``
 balance and the motion matters.
 
 Face bounds and ratio bounds with a reference are described under
-`Limiters with a reference`_ below. Not implemented yet (``TypeError``): the Lie derivative with a
-reference and the adjoint fiber term, and limiters with a reference on
-forms other than :math:`n`-forms. The
-reference is held by reference, without natural boundary data.
+`Limiters with a reference`_ below, the reference in the `Adjoint fiber
+term`_ there. The reference is held by reference, without natural boundary data.
 
 Measured on shallow water in the velocity form
 (:math:`h_t = -d\, i_{\star u} h`, :math:`u_t = -d(g(\star h + b) + K)`,
@@ -3432,7 +3516,7 @@ The limiters of the extrusion blend a face value toward a low-order one,
 the upwind cell's value, which is not an equilibrium face value on a
 varying reference: an active limiter would undo the balance. With a
 reference they bound the face value of the total and blend toward a
-balanced low-order value (:math:`n`-forms on pencil and block stencils; in cells cut by
+balanced low-order value (on pencil and block stencils; for densities in cells cut by
 walls as :ref:`described there <references-in-cut-cells>`):
 
 - ``FaceBound::Positive`` with an offset reference. The low-order value is
@@ -3456,6 +3540,22 @@ walls as :ref:`described there <references-in-cut-cells>`):
   :math:`\eta - b_f` wherever its stencil is wet and zero behind dry
   cells. The upwind reconstruction is limited too, since :math:`r_f + w_u`
   is not bounded by the upwind cell.
+- ``FaceBound::Monotone`` and ``SmoothExtrema`` with an offset reference: the
+  same with the interval of either sign, between 0 and :math:`\kappa\, a_u`,
+  widened for ``SmoothExtrema`` by the differences of the total slopes. In
+  :math:`L_X f = i_X\, df` of a 0-form with the reference
+  :math:`f_{\mathrm{ref}}`, :math:`a_u` is the slope of :math:`f` itself, so
+  its new values stay in the range of their neighbours under the time step of
+  `Local bounds of a 0-form <local-bounds-of-a-0-form_>`_, while the reconstruction reads the deviation.
+  A state :math:`f_{\mathrm{ref}} + c` is transported as the centered scheme
+  transports :math:`f_{\mathrm{ref}}` wherever the centered slope at a vertex
+  lies between 0 and :math:`\kappa` times that of the upwind edge (with
+  ``SmoothExtrema`` also at the extrema that the grid resolves); elsewhere the bound acts
+  on the reference too, which the centered scheme would carry out of its range.
+
+  Forms of every degree take these bounds and ``Positive``, component by
+  component. Below degree :math:`n` a target has one face value per swept axis,
+  so the reference has too.
 - Bounds of a ratio reference (a finite ``MixingRatio::lower`` or
   ``upper`` turns them on, with the ``RatioBounds`` of the scheme). The
   bounds stay bounds of the ratio :math:`\sigma = \alpha / \rho` itself (the
@@ -3645,8 +3745,8 @@ epsilon are named as such. Recommendations by situation:
        and the exact Jacobian (`Exact Jacobians`_)
      - Newton 2.3 to 8 iterations per step against Picard's 3.2 to 24.5
        (Picard fails steps from CFL 4); the reference itself cuts Picard's
-       iterations by 10 to 39 %. Limiters that read the reference keep the
-       Picard Jacobian.
+       iterations by 10 to 39 %. Limiters that read the reference have the
+       derivative of their active branch (``Linearization::Piecewise``).
    * - Block stencils
      - The same options as on pencils (centered faces of order 2 only)
      - Bounds and positivity as on pencils; ``Directional`` and
@@ -3663,9 +3763,7 @@ a limited mixing ratio).
 What a reference does not do: moving equilibria (moving water,
 geostrophic balance) involve the kinetic energy and potential vorticity
 operators and are not balanced by a reconstruction; partially dry cells
-(a shoreline inside a cell) are left to the model; forms with cut cells,
-the adjoint fiber term and limiters on degrees below :math:`n` keep the
-restrictions listed in ``TODO.md``.
+(a shoreline inside a cell) are left to the model.
 
 Exact adjoint
 ~~~~~~~~~~~~~
@@ -4212,6 +4310,17 @@ cotangent bundles. It needs a uniform grid; on a non-periodic one, give the
 velocity and the form exterior values (inflow data) as for scalar forms.
 Custom bundles have no Lie derivative and throw.
 
+``LieOptions::gradient_order = 4`` lifts the cap: the gradient is then the
+average over each target cell to fourth order (``VelocityGradient`` of
+order 4, from the values of :math:`X` directly), and the product with the
+form carries the correction for the average of a product,
+:math:`\tfrac{1}{12} \partial_i G\, \partial_i T\, h_i^2` per axis along which
+the cells extend, except in the cells next to a wall. The term converges at
+order 4 on periodic uniform and smoothly mapped grids, for forms of every
+degree on both complexes, and at 2.5 to 3 in the mean square with walls. It
+needs at least five cells per axis and two ghost layers, and on a mapped
+geometry a vector velocity: a flux is refused there.
+
 .. code-block:: cpp
 
    auto T = M->space(FormType{1, Orientation::Straight, Bundle::tangent(2)});
@@ -4249,6 +4358,16 @@ reconstructions; for the others the Jacobian differentiates the WENO weights
 too, and ``approximate_jacobian()`` freezes them. It converges at
 second order for centered and WENO (first for upwind) and needs no uniform
 grid.
+
+With ``LieOptions::reference`` the reconstruction in :math:`K_m` is that of the
+transport term: the face values of the deviation plus those of the reference
+(centered of any ``face_order``, or supplied), limited together where a face
+bound reads both. So the operator does no work on :math:`u` whatever the
+reference, its face values and the limiter are, and at
+:math:`m = m_{\mathrm{ref}}` without a limiter it is the centered operator for
+every scheme. Its derivatives in :math:`m` are exact without a limiter that
+reads the reference, else those of the active branch.
+``tests/test_adjoint_fiber_reference.cpp`` checks this in 1D to 3D.
 
 On a grid with a non-periodic axis the form must be hosted on the primal
 complex (``GridMapping::twisted_on_primal()``, no cut cells) and the scheme
@@ -4292,7 +4411,9 @@ vectors) with ``LieFiber::Gradient``, and :math:`-K_m^\dagger` with
 ``LieFiber::Adjoint``, so that the map is then :math:`K_m - K_m^\dagger`,
 skew in the pairing. Applied to :math:`X` (without exterior values) it gives
 :math:`L_X \alpha` exactly for the centered reconstruction and for upwind and
-WENO with the sign switch; a smooth upwind switch is differentiated as well.
+WENO with the sign switch; a smooth upwind switch is differentiated as well,
+and so are the clips of a face bound at velocity orders above 2, which the
+adjoint fiber term of :math:`L_X` holds fixed.
 Its pairing adjoint is the "diamond" term of Lie–Poisson brackets,
 :math:`\langle L_w \alpha, \beta \rangle = \langle w, J^\dagger \beta \rangle`,
 so a bracket built from the map and its adjoint is skew for every scheme.

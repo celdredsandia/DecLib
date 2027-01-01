@@ -253,11 +253,14 @@ def test_positive_bound_with_reference(reconstruction):
     check_nonlinear(L, h)
     ip = dl.InteriorProduct(XS, T, scheme, reference=ref)
     check_linear(ip.linearization(X, h))
-    # Degrees other than n.
+    # Degrees other than n, whose bounds act on each component.
     M2 = manifold(2, 8, stencil_width=3)
     W = M2.space(1, dl.Orientation.STRAIGHT)
-    with pytest.raises(TypeError):
-        dl.InteriorProduct(M2.space(1, dl.Orientation.TWISTED), W, scheme, reference=random_form(W, seed=9))
+    X2, a, r = random_form(M2.space(1, dl.Orientation.TWISTED), seed=7), random_form(W, seed=8), random_form(W, seed=9)
+    ip = dl.InteriorProduct(X2.space, W, scheme, reference=r)
+    assert not ip.has_exact_jacobian_right
+    check_linear(ip.linearization(X2, a))
+    check_linear(ip.derivative_in_form(X2, a))
 
 
 @pytest.mark.parametrize("reconstruction", [dl.Reconstruction.UPWIND, dl.Reconstruction.WENO5,
@@ -366,3 +369,60 @@ def test_limiters_with_a_reference_on_blocks(stencil):
     L = dl.LieDerivative(X, T, wide, carrier=rho, lower=-1e3, upper=1e3, reference=ref, reference_carrier=ref_rho)
     assert not L.has_exact_jacobian
     check_nonlinear(L, a)
+
+
+@pytest.mark.parametrize("bound", [dl.FaceBound.MONOTONE, dl.FaceBound.SMOOTH_EXTREMA])
+def test_local_bounds_of_a_0_form_with_a_reference(bound):
+    # A forward Euler step of L_X f = i_X df, the slopes read as deviations from those of a reference: the new values
+    # stay in the range of f (strictly with MONOTONE), and leave it without the bound.
+    N = 24
+    M = manifold(1, N, stencil_width=4)
+    V, W = M.space(0, dl.Orientation.STRAIGHT), M.space(0, dl.Orientation.TWISTED)
+    X = W.from_function(lambda x: 1.0 + 0.0 * x)
+    f, ref = random_form(V, seed=2), random_form(V, seed=3)
+
+    def step(face_bound):
+        # The time step of the bound: kappa = 2 and one axis.
+        s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound=face_bound)
+        L = dl.LieDerivative(X, V, s, reference=ref)
+        g = f.copy()
+        g.axpy(-0.5 / N, L(f))
+        return L, max(g.vec.max()[1] - f.vec.max()[1], f.vec.min()[1] - g.vec.min()[1])
+
+    assert step(dl.FaceBound.NONE)[1] > 1e-3
+    L, outside = step(bound)
+    if bound == dl.FaceBound.MONOTONE:
+        assert outside < 1e-13
+    assert L.has_piecewise_jacobian and not L.has_exact_jacobian
+    check_linear(L.piecewise_jacobian(f))
+    v, h = random_form(V, seed=4), 1e-7
+    up, down = f.copy(), f.copy()
+    up.axpy(h, v)
+    down.axpy(-h, v)
+    d = L(up)
+    d.axpy(-1.0, L(down))
+    d.vec.scale(0.5 / h)
+    want = L.piecewise_jacobian(f)(v)
+    d.axpy(-1.0, want)
+    assert d.norm("max") < 1e-6 * want.norm("max")
+
+
+@pytest.mark.parametrize("bound", [dl.FaceBound.NONE, dl.FaceBound.MONOTONE])
+def test_adjoint_fiber_with_a_reference(bound):
+    # <L_u m, u> = 0 whatever the reference is, and at the reference the unlimited operator is the centered one.
+    M = manifold(2, 8, stencil_width=4)
+    V = M.space(2, dl.Orientation.TWISTED, dl.Bundle.cotangent(2))
+    u, m, ref = random_form(V.dual_space(), 1), random_form(V, 2), random_form(V, 3)
+    s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound=bound)
+    L = dl.LieDerivative(u, V, s, fiber="adjoint", reference=ref)
+    Lm = L(m)
+    assert abs(dl.TopologicalPairing(V)(Lm, u)) < 1e-11 * Lm.norm("max")
+    d = dl.LieDerivative(u, V, s, fiber="adjoint")(m)
+    d.axpy(-1.0, Lm)
+    assert d.norm("max") > 1e-3 * Lm.norm("max")
+    if bound == dl.FaceBound.NONE:
+        at_rest = dl.LieDerivative(u, V, dl.ExtrusionScheme(), fiber="adjoint")(ref)
+        r = L(ref)
+        r.axpy(-1.0, at_rest)
+        assert r.norm("max") < 1e-12 * at_rest.norm("max")
+    check_nonlinear(L, m)

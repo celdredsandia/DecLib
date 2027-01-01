@@ -73,6 +73,7 @@ add_executable(declib_tests
   test_advection.cpp
   test_checkpoint.cpp
   test_proxy.cpp
+  test_weighted_mass.cpp
   test_contract.cpp
   test_data_parts.cpp
   test_well_balanced.cpp
@@ -110,6 +111,7 @@ add_executable(declib_tests
   test_lie_flux_limiter.cpp
   test_wall_flux.cpp
   test_cut_cell_references.cpp
+  test_adjoint_fiber_reference.cpp
   test_limited_flux.cpp
   test_shared_budget.cpp
 )

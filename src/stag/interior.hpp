@@ -377,7 +377,7 @@ struct IxGrid {
     // A reference state read by the limiters (IxReference): its kind, the
     // reference's values (ghosted local layout of alpha) and exterior
     // values, those of its carrier (RefRatio), and the face values (ghosted
-    // local layout of the result). Bound per call.
+    // local layout of the result), or null (IxReference::faces). Bound per call.
     int refkind = RefNone;
     int vel_order = 0;     // highest velocity order index: 0, 1, 2 for orders 2, 4, 6
     // Average over the target of u^b times the density: 0 the product of the
@@ -424,7 +424,8 @@ struct IxLowerDensity {
     const Form* ratio_mul = nullptr;
 };
 // The reference's face values (ReferenceFaces): supplied (a form of the range, one number per face) or
-// the centered reconstruction of order `order` of num's densities over that of den's, at each face.
+// the centered reconstruction of order `order` of num's densities over that of den's (null: of num's alone), at
+// each face along each axis.
 struct IxLowerFaces {
     const Form* supplied = nullptr;
     const Form* num = nullptr;

@@ -1797,6 +1797,36 @@ void bound_positive_ref(Real kappa, const LNum* v, int up, const LNum& ru, const
     return;
 }
 
+// The face bound of weights lam at a face with an offset reference, for the bounds of either sign too: as
+// bound_positive_ref(), with the total upwind density a_u = w_u + ru in the interval [lo, hi] of face_interval(),
+// widened by `wider`. The low-order value rf + w_u is clamped into the interval, and the face value blended toward it.
+void bound_face_ref(const IxGrid& g, const LNum* v, const LNum& wider, int up, const LNum& ru,
+                    const LNum& rf, LNum* lam, LNum& k)
+{
+    if (g.bound == BoundPositive) {
+        bound_positive_ref(g.kappa, v, up, ru, rf, lam, k);
+        return;
+    }
+    const LNum wu = v[up], au = wu + ru, one(1), kap(Scalar(g.kappa));
+    LNum lo, hi;
+    face_interval(g, au, lo, hi);
+    lo = lo - wider;
+    hi = hi + wider;
+    const LNum x = rf + wu;
+    // The value of a branch: that of the balanced value inside the interval, at its lower and at its upper end.
+    const auto at = [&](const LNum& inside, const LNum& low, const LNum& high) {
+        return ad::select(x - lo, ad::select(hi - x, inside, high), low);
+    };
+    LNum f = rf;
+    for (int m = 0; m < ix_slots; ++m) f += lam[m] * v[m];
+    const LNum th = clip_theta(at(x, lo, hi), f, lo, hi), rest = one - th;
+    // The ends as multiples of a_u and the widening.
+    const LNum cl = ad::select(au, LNum(0), kap), ch = ad::select(au, kap, LNum(0));
+    k = at(rf, th * rf + rest * (cl * ru - wider), th * rf + rest * (ch * ru + wider));
+    const LNum lup = rest * at(one, cl, ch);
+    for (int m = 0; m < ix_slots; ++m) lam[m] = th * lam[m] + (m == up ? lup : LNum(0));
+}
+
 // True if g transports alpha as a mixing ratio.
 bool mixing(const IxGrid& g)
 {
@@ -3999,6 +4029,15 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         const LNum w = face_widening(g, cell.plain);
         return cell.two ? ad::select(cell.flag - LNum(0.5), face_widening(g, cell.with), w) : w;
     };
+    // The densities of two pencils in one layout, added.
+    auto summed = [](Pencil a, const Pencil& b) {
+        for (int m = 0; m < ix_slots; ++m) {
+            a.plain.v[m] += b.plain.v[m];
+            a.with.v[m] += b.with.v[m];
+            a.v[m] += b.v[m];
+        }
+        return a;
+    };
     auto dot_of = [](const LNum* lam, const LNum* v) {
         LNum s = 0;
         for (int m = 0; m < ix_slots; ++m) s += lam[m] * v[m];
@@ -4013,7 +4052,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     const int fref = reference_.kind != RefNone ? held(reference_.form, "the reference state") : -1;
     const int frcar = ratio_ref ? held(reference_.carrier, "the carrier of the reference state") : -1;
     const bool reads_faces = reference_.kind != RefNone || scaled;
-    if (reads_faces && !faces.supplied && !(faces.num && faces.den))
+    if (reads_faces && !faces.supplied && !faces.num)
         return refuse("the reference's face values are not given");
     if (scaled)
         for (const auto& gr : groups_)
@@ -4025,8 +4064,8 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     const int ffd = reads_faces && fsup < 0 ? held(faces.den, "the denominator of the reference's face values") : -1;
     // The face value of the reference at target t along d (ReferenceFaces):
     // supplied, or the centered reconstruction of order faces.order of num's
-    // densities over den's (up to the factor
-    // that the quotient cancels).
+    // densities over den's (up to the factor that the quotient cancels), or
+    // of num's alone.
     IxGrid gf = g;
     std::vector<RtEntry> face_tables;
     if (reads_faces && fsup < 0) {
@@ -4056,7 +4095,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             }
             return s;
         };
-        return centered(ffn) / centered(ffd);
+        return ffd < 0 ? centered(ffn) : centered(ffn) / centered(ffd);
     };
 
     // The face value at target t along d of component c, upwind for u, and
@@ -4071,10 +4110,13 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                           LNum* fw = nullptr) {
         const Pencil cell = pencil(data, c, d, t, frozen ? &weigh.flag : nullptr);
         const Pencil wc = frozen ? pencil(weigh, c, d, t) : cell;
+        // With an offset reference, its densities in the layout of the deviation's, and the total ones.
         LNum ru[2] = {0, 0};
+        Pencil total = wc;
         if (offset_ref) {
-            const Pencil rc = pencil(field_density(fref), c, d, t);
+            const Pencil rc = pencil(field_density(fref), c, d, t, &weigh.flag);
             for (int s = 0; s < 2; ++s) ru[s] = rc.v[ups[s]];
+            total = summed(wc, rc);
         }
         aup = ad::select(u, wc.v[ix_left] + ru[0], wc.v[ix_right] + ru[1]);
         const LNum k0 = offset_ref ? rf : LNum(0);
@@ -4085,11 +4127,11 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         LNum k[2] = {k0 + add[0], k0 + add[1]};
         // The face bound: the weights blended toward the
         // upwind cell, which the sign of u picks (with an offset reference
-        // toward the upwind total, bound_positive_ref()).
+        // toward the upwind total, bound_face_ref()).
         if (bounded && g.kind != ReconCentered) {
-            const LNum wider = widening(wc);
+            const LNum wider = widening(total);
             for (int s = 0; s < 2; ++s) {
-                if (offset_ref) bound_positive_ref(g.kappa, wc.v, ups[s], ru[s], rf, lam[s], k[s]);
+                if (offset_ref) bound_face_ref(g, wc.v, wider, ups[s], ru[s], rf, lam[s], k[s]);
                 else bound_face(g, wc.v, wider, ups[s], lam[s]);
             }
         }
@@ -5335,21 +5377,28 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         LNum a = wu, face, b0, lo, hi;
         face_interval(g, a, lo, hi);
         if (offset_ref) {
-            // bound_positive_ref on the block's weights: the upwind total
+            // bound_face_ref() on the block's weights: the upwind total
             // a = w_u + r_u, the face value blended toward r_f + w_u clamped
-            // into [0, kappa a]; nothing but u_0 a where a <= 0. In the frozen node the coefficients are
-            // those of omega (Fw, wu), the values those of beta.
+            // into its interval; nothing but u_0 a where a density a <= 0. In the frozen node the coefficients
+            // are those of omega (Fw, wu), the values those of beta.
             const LNum ru = upwind(field_density(fref));
             a = wu + ru;
             face_interval(g, a, lo, hi);
-            const LNum top = kap * a, x = rf0 + wu;
-            const LNum aL = ad::select(x, ad::select(top - x, x, top), LNum(0));
-            const LNum th = clip_theta(aL, Fw.a0 + rf0, LNum(0), top);
+            LNum bot = lo, top = positive ? kap * a : hi;
+            if (g.bound == BoundSmooth) {
+                const LNum w = widening(
+                    summed(pencil(frozen ? weigh : data, c, d, prep), pencil(field_density(fref), c, d, prep)));
+                bot = bot - w;
+                top = top + w;
+            }
+            const LNum x = rf0 + wu;
+            const LNum aL = ad::select(x - bot, ad::select(top - x, x, top), bot);
+            const LNum th = clip_theta(aL, Fw.a0 + rf0, bot, top);
             auto blended = [&](const LNum& at_face, const LNum& up) {
                 const LNum low = th * (at_face + rf0);
-                return ad::select(x, ad::select(top - x, th * at_face + (LNum(1) - th) * up + rf0,
-                                                low + (LNum(1) - th) * top),
-                                  low);
+                return ad::select(x - bot, ad::select(top - x, th * at_face + (LNum(1) - th) * up + rf0,
+                                                      low + (LNum(1) - th) * top),
+                                  low + (LNum(1) - th) * bot);
             };
             b0 = blended(Fw.a0, wu);
             face = frozen ? blended(F.a0, wd) : b0;
@@ -5380,7 +5429,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                                        clip_theta(b0, b0 + corr / us0, lo, hi));
             flux += tc * (frozen ? corrd : corr);
         }
-        if (offset_ref) flux = ad::select(-a, u[0] * a, flux);
+        if (offset_ref && positive) flux = ad::select(-a, u[0] * a, flux);
         return flux;
     };
 

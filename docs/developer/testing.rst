@@ -687,7 +687,19 @@ cores, so entries running side by side would share them.
    resolved extrema only, nothing clipped there (and something with
    ``Monotone``). Covariance under scaling and shifts, :math:`d L_X f = L_X
    df`, ``Monotone`` equal to ``Positive`` on densities of one sign, names
-   and the ``TypeError`` cases.
+   and the ``TypeError`` cases. With a reference state (``ReferenceBounds``):
+   the same range under every stage; a reference that the grid resolves
+   transported as the centered scheme does; a zero reference equal to none and
+   the face values in the interval of the total density, on forms of every
+   degree; the derivatives of the active branch in the form and the vector
+   field.
+``test_adjoint_fiber_reference.cpp``
+   The adjoint fiber term with a reference state (centered faces of order 2
+   and 4, supplied faces, face bounds, blocks): :math:`\langle L_u m, u
+   \rangle = 0` to round-off in 1D to 3D, the skew part of the transport from
+   ``vector_field_jacobian``, the centered operator at :math:`m =
+   m_{\mathrm{ref}}`, second-order distance to the velocity-gradient term, the
+   nonlinear contract and the derivatives in every input.
 ``test_block_limiters.cpp``
    Face bounds, mixing ratios and smooth upwind switches on the block and
    directional stencils: SSPRK3 runs of a 2D near-vacuum step keep the
@@ -1928,7 +1940,10 @@ cores, so entries running side by side would share them.
    on covector-valued 0-forms, Jacobians and the linear operator agree on
    tangent and cotangent bundles, and the velocity gradient is exact for
    affine fields (on bounded grids with every layout) and second order for
-   smooth ones.
+   smooth ones. The fiber term of ``gradient_order = 4`` converges at order 4
+   against exact integrals (periodic and mapped grids, every degree; 2.5 or
+   more in the mean square with walls), with exact derivatives, and refuses
+   grids that are too small and fluxes on mapped grids.
 ``test_wedge.cpp``
    The cup product: exact Leibniz rule, associativity of the plain variant,
    graded commutativity of the symmetrized one, convergence rates (1 and 2),
@@ -1956,6 +1971,14 @@ cores, so entries running side by side would share them.
    (commutes with d; the TRiSK R and C-grid average weights in 2D),
    convergence rates for every degree pair in 2D, fixed-argument assembly,
    the ``BoundaryValues`` policy and validation.
+``test_weighted_mass.cpp``
+   Mass matrices with a weight at every vertex (``WeightedMass``) for every
+   star, on uniform and wavy grids, periodic and with walls, in 1D–3D: the
+   weight 1 gives the star's mass matrix, symmetry, a density that is the
+   transpose in the weight, sums to the mass matrix and is nonnegative,
+   materials and twisted forms, the operator contract, tangent and adjoint
+   sweeps in a graph against central differences, second-order convergence to
+   the weighted integral, and the grids and stars it refuses.
 ``test_trisk.cpp``
    TRiSK operators in 2D with both mappings, on periodic grids, box and
    channel grids with every wall layout, a stretched box, a perturbed

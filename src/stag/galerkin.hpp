@@ -65,6 +65,46 @@ struct SfAxis {
     Kokkos::View<int*, MemSpace> raw;  // [(c * 2 + kind) * p1 + l]
     Kokkos::View<int*, MemSpace> rowc; // [(c * 2 + kind) * p1 + l]
     Kokkos::View<int*, MemSpace> dof;  // [(c * 2 + kind) * p1 + l]
+    // Primal cells of GalerkinMassKernel only: the two linear hats of
+    // the cell's end vertices at its points, and their storage indices.
+    Kokkos::View<Real*, MemSpace> hat; // [(c * pmax + pt) * 2 + e]
+    Kokkos::View<int*, MemSpace> end;  // [c * 2 + e]
+};
+
+// The Galerkin mass matrix of galerkin_star() with a weight (WeightedMass),
+// applied by its quadrature, as the weight changes with every application:
+// the basis tables of the primal cells this rank owns (each on one rank),
+// the metric and material factors K_AB at their quadrature points, and a
+// colouring of the cells so that cells of one colour write disjoint entries
+// of the local vector. Built by galerkin_star() with a non-null `kernel`.
+// The weight is a 0-form; `vl` and `vslot` are the local layout and the slot
+// of the 0-forms on the primal vertices.
+struct GalerkinMassKernel {
+    int n = 1, p = 1, ns = 1, npair = 1, ncomp = 1;
+    unsigned strata[3] = {0, 0, 0}; // source strata
+    int pair[3][3] = {};
+    int pmax[3] = {1, 1, 1};
+    SfAxis ax[3];
+    Kokkos::View<int*, MemSpace> cells; // three axis cell indices per cell, grouped by colour
+    std::vector<long> cstart;           // first cell of each colour, and the cell count
+    Kokkos::View<Real*, MemSpace> K;    // [cell][pt][pair]
+    long kstride = 1;
+    stag::detail::LocalLayout xl;       // the local layout of the forms
+    int xslot[3][stag::detail::max_components] = {};
+
+    // The weight at the points, per cell in the order of K: the multilinear
+    // interpolation of the vertex values `w`.
+    [[nodiscard]] Kokkos::View<Real*, MemSpace> point_weights(const Kokkos::View<const Scalar*, MemSpace>& w,
+                                                              const stag::detail::LocalLayout& vl, int vslot) const;
+    // out += M[weight] in on ghosted local arrays, with K at each point times
+    // its weight. Sum the ghost entries of `out` with
+    // DMLocalToGlobal(..., ADD_VALUES, ...).
+    void apply_weighted(const Kokkos::View<const Real*, MemSpace>& weight, const Kokkos::View<const Scalar*, MemSpace>& in,
+                        const Kokkos::View<Scalar*, MemSpace>& out) const;
+    // out_v += the sum over the points of hat_v (e . K f), so that
+    // sum_v w_v out_v = e^T M[w] f (ghost entries to sum).
+    void density(const Kokkos::View<const Scalar*, MemSpace>& e, const Kokkos::View<const Scalar*, MemSpace>& f,
+                 const Kokkos::View<Scalar*, MemSpace>& out, const stag::detail::LocalLayout& vl, int vslot) const;
 };
 
 // Assembled Galerkin star from k-forms hosted on `source` (dofs in the
@@ -109,9 +149,16 @@ struct SfAxis {
 // `natural_walls` is true: then its wall nodes read natural data as those
 // of the MGD bases do (the cross-paired star of order 2, whose cross
 // pairing must commute with the dual d).
+//
+// With a non-null `kernel` nothing is assembled (the result is null): the
+// data of the dof part go to `kernel`, for a primal source with `ydm` = `xdm`
+// and no row signs. Throws TypeError when the topology's ghost layers do not
+// cover the basis functions of the owned cells (a stencil width of p + 2 is
+// enough).
 Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int k, int ncomp, int q, int p,
                   const Material* material, GalerkinProxy proxy, MatType type, bool row_signs = true,
-                  GalerkinBoundary* boundary = nullptr, bool natural_walls = false);
+                  GalerkinBoundary* boundary = nullptr, bool natural_walls = false,
+                  GalerkinMassKernel* kernel = nullptr);
 
 // The 1D factor of galerkin_star() on a rectilinear axis without a
 // material: the dense matrix int psi_i psi_j over the axis between the dof

@@ -28,6 +28,8 @@ struct FrozenExtrusionTraits {
     // The epsilon is scaled by the domain mean of omega (EpsilonScale::DomainMean) and the derivatives in omega
     // carry its chain rule: they are dense.
     bool epsilon_chain = false;
+    // The kernel reads a reference state: E is affine in beta.
+    bool affine = false;
 };
 
 // The node E(s, omega; w, beta), with the carrier of a mixing ratio as input 4. `limiter`: what limits its face values,

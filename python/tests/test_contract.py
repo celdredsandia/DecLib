@@ -98,6 +98,22 @@ def test_frozen_products(n):
             check_linear(w.fix_right(random_form(Tl, 11)))
 
 
+@pytest.mark.parametrize("scheme", [dl.HodgeScheme.DIAGONAL, dl.HodgeOptions.metric_averaged(),
+                                    dl.HodgeOptions.collocation(4), dl.HodgeOptions.galerkin()])
+def test_weighted_mass(scheme):
+    M = manifold(2, 10, boundary=dl.Boundary.GHOSTED, stencil_width=3)
+    for k in range(3):
+        V = M.space(k, dl.Orientation.STRAIGHT)
+        W = dl.WeightedMass(V, scheme)
+        w, a = random_form(W.left, 1), random_form(V, 2)
+        check_linear(W.fix_left(w))
+        check_linear(W.fix_right(a))
+        # The density a^T M_v a: nonnegative, and the transpose in the weight.
+        rho = dl.transpose_left(W)(a, a)
+        assert rho.vec.min()[1] >= -1e-14 * rho.vec.norm()
+        assert abs(rho.vec.dot(w.vec) - W(w, a).vec.dot(a.vec)) < 1e-12 * rho.vec.norm() * w.vec.norm()
+
+
 @pytest.mark.parametrize("mapping", MAPPINGS)
 @pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
 def test_trisk_operators(mapping, boundary):

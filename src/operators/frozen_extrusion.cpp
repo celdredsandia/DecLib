@@ -157,7 +157,11 @@ public:
     void apply(const Inputs& x, Form& y) const override { psi_->run(out_slot_, point(x), {}, y); }
     bool lower(ir::NodeBuilder& b) const override { return psi_->lower(out_slot_, b); }
 
-    bool is_linear_in(int s) const noexcept override { return s == 2 || s == 3 || !depends_on(s); }
+    bool is_linear_in(int s) const noexcept override
+    {
+        if (s == 2 || s == 3) return !(t_.affine && slot(s) == Psi::Beta);
+        return !depends_on(s);
+    }
     bool depends_on(int s) const noexcept override
     {
         if (s == 0) return t_.reads_side;
@@ -302,6 +306,7 @@ NaryPtr with_approximate_linear(const NaryPtr& E, unsigned mask)
 NaryPtr make_frozen_extrusion(const InteriorProduct& ip, FrozenExtrusionPart part, FrozenExtrusionTraits traits,
                               const char* limiter)
 {
+    traits.affine = ip.kernel()->reads_reference();
     return std::make_shared<const StatementExtrusion>(ip, ip.statements(), part, traits,
                                                       ip.mixing_ratio().carrier != nullptr, ip.kernel()->periodic(), limiter);
 }
