@@ -2375,8 +2375,9 @@ class InteriorProduct(BilinearOperator):
         \\alpha_{\\mathrm{ref}}`. Every :math:`\\alpha_{\\mathrm{ref}} + c\\mu` (:math:`\\mu` of constant
         density) then gets the centered face values from either upwind side. The map is affine in
         :math:`\\alpha`: ``fix_left`` raises, :meth:`linearization` is its linear part and
-        :meth:`linearization_lift` the rest. Extrusion schemes; with a face bound (:math:`n`-forms) the
-        limiter bounds the total face value and blends toward the balanced low-order value :math:`r_f + w_u`, clamped into :math:`[0, \\kappa a_u]` (the hydrostatic
+        :meth:`linearization_lift` the rest. Extrusion schemes; with a face bound (forms of any degree) the
+        limiter bounds the total face value and blends toward the balanced low-order value :math:`r_f + w_u`,
+        clamped into the interval of the bound, :math:`[0, \\kappa a_u]` for densities (the hydrostatic
         reconstruction with :math:`\\alpha_{\\mathrm{ref}} = -b`), see
         :cpp:struct:`declib::ReferenceState`. With a ``carrier`` it must be a ratio reference
         (``reference_carrier`` set). Held by reference.
@@ -2458,7 +2459,8 @@ class InteriorProduct(BilinearOperator):
         epsilon held fixed): the exact Jacobian in the form when :attr:`has_exact_jacobian_right`, the
         derivative of the active branch for the piecewise-smooth rules (also the block limiters, face bounds
         and mixing ratios, with a ``carrier`` or ``volume``). Raises ``TypeError`` for bounded ratio
-        references and face bounds with a reference on block stencils. With a reference it is the derivative at the deviation. Follows later changes to
+        references and face bounds with a reference on block stencils of a grid with walls. With a reference
+        it is the derivative at the deviation. Follows later changes to
         ``X`` and ``alpha``. See :cpp:func:`declib::InteriorProduct::derivative_in_form`.
         """
         return _Wrapped(self.right, self.range, self._impl.derivative_in_form(X._impl, alpha._impl))
@@ -4141,10 +4143,11 @@ class LieDerivative(NonlinearOperator):
         (:cpp:member:`declib::LieOptions::reference`): both interior products reconstruct the
         deviation and add the reference's centered face values (the second one with
         :math:`d\\alpha_{\\mathrm{ref}}`), so :math:`L_X \\alpha_{\\mathrm{ref}}` is the centered Lie
-        derivative of the reference for every scheme. Not with ``fiber="adjoint"``; a face bound on
-        :math:`n`-forms only; with a ``carrier`` only as a ratio reference (finite ``lower`` or ``upper``
-        limit the ratio). A limiter that reads the reference makes the Jacobian approximate, the upwind
-        scheme's too. In cells cut by walls the reference needs exterior values where the form has them, and the
+        derivative of the reference for every scheme. With ``fiber="adjoint"`` the fiber term reads the
+        same face values, so the operator does no work on ``X``. A face bound limits the total, of 0-forms its
+        slopes; with a ``carrier`` only as a ratio reference (finite ``lower`` or ``upper``
+        limit the ratio). A limiter that reads the reference has the derivative of its active branch
+        (``piecewise_jacobian``), the upwind scheme's too. In cells cut by walls the reference needs exterior values where the form has them, and the
         limits are those of :class:`InteriorProduct`, with the derivatives of their active branch. Held by reference.
     reference_carrier : Form, optional
         :math:`\\rho_{\\mathrm{ref}}` of a ratio reference (needs ``carrier``), as for

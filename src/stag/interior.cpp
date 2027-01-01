@@ -2056,10 +2056,9 @@ KOKKOS_INLINE_FUNCTION bool recon_centered_high(const IxGrid& g, const IxCellMet
 // function through their averages; of order 4 or 6 where the cells around
 // the face are all inside (recon_centered_high()).
 template <class Num>
-KOKKOS_INLINE_FUNCTION void recon_centered(const IxGrid& g, const IxCellMeta& cell, Num* lam)
+KOKKOS_INLINE_FUNCTION void recon_centered_2(const IxGrid& g, const IxCellMeta& cell, Num* lam)
 {
     for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
-    if (g.order >= 4 && recon_centered_high(g, cell, lam)) return;
     lam[ix_left] = lam[ix_right] = Num(0.5);
     if (cell.irregular) {
         // On uniform cells the average of the two cells is the value at
@@ -2078,6 +2077,15 @@ KOKKOS_INLINE_FUNCTION void recon_centered(const IxGrid& g, const IxCellMeta& ce
             lam[ix_right] = E.cw2[1];
         }
     }
+}
+template <class Num>
+KOKKOS_INLINE_FUNCTION void recon_centered(const IxGrid& g, const IxCellMeta& cell, Num* lam)
+{
+    if (g.order >= 4) {
+        for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
+        if (recon_centered_high(g, cell, lam)) return;
+    }
+    recon_centered_2(g, cell, lam);
 }
 
 // True if the limiter (FaceBound, MixingRatio) runs for the reconstruction
@@ -2378,6 +2386,38 @@ KOKKOS_INLINE_FUNCTION void bound_positive_ref(Real kappa, const Num* v, int up,
         k += (Num(1) - th) * Num(Scalar(kappa) * ru);
     }
     }
+}
+
+// The face bound of weights lam at a face with an offset reference, for the bounds of either sign too: as
+// bound_positive_ref(), with the total upwind density a_u = w_u + ru in the interval [lo, hi] of face_interval(),
+// widened by `wider`. The low-order value rf + w_u is clamped into the interval, and the face value blended toward it.
+// (The statements' version; make_block_plan() has that of the block kernel.)
+template <class Num>
+KOKKOS_INLINE_FUNCTION void bound_face_ref(const IxGrid& g, const Num* v, const Num& wider, int up, const Num& ru,
+                                           const Num& rf, Num* lam, Num& k)
+{
+    if (g.bound == BoundPositive) {
+        bound_positive_ref(g.kappa, v, up, ru, rf, lam, k);
+        return;
+    }
+    const Num wu = v[up], au = wu + ru, one(1), kap(Scalar(g.kappa));
+    Num lo, hi;
+    face_interval(g, au, lo, hi);
+    lo = lo - wider;
+    hi = hi + wider;
+    const Num x = rf + wu;
+    // The value of a branch: that of the balanced value inside the interval, at its lower and at its upper end.
+    const auto at = [&](const Num& inside, const Num& low, const Num& high) {
+        return ad::select(x - lo, ad::select(hi - x, inside, high), low);
+    };
+    Num f = rf;
+    for (int m = 0; m < ix_slots; ++m) f += lam[m] * v[m];
+    const Num th = clip_theta(at(x, lo, hi), f, lo, hi), rest = one - th;
+    // The ends as multiples of a_u and the widening.
+    const Num cl = ad::select(au, Num(0), kap), ch = ad::select(au, kap, Num(0));
+    k = at(rf, th * rf + rest * (cl * ru - wider), th * rf + rest * (ch * ru + wider));
+    const Num lup = rest * at(one, cl, ch);
+    for (int m = 0; m < ix_slots; ++m) lam[m] = th * lam[m] + (m == up ? lup : Num(0));
 }
 
 // True if g transports alpha as a mixing ratio.
@@ -4448,7 +4488,16 @@ KOKKOS_INLINE_FUNCTION void make_block_plan(const IxGrid& g, const IxGroup& gr, 
     // difference of its neighbours' face values, as in the pencils'
     // correction (the centered reference).
     const int rslot = gr.out_slot[c];
-    auto rface_at = [&](const int* t) { return g.rface ? g.rface[g.tl.index(t[0], t[1], t[2], rslot)] : Scalar(0); };
+    auto rface_at = [&](const int* t) {
+        if (g.rface) return g.rface[g.tl.index(t[0], t[1], t[2], rslot)];
+        // Below degree n a target has one per axis: the centered face values of order 2.
+        IxCell rc;
+        density_slots(g, d, c, t, g.rref, g.rrefe, ma, ix_left - 1, ix_right + 1, rc);
+        Scalar lam[ix_slots], r = 0;
+        recon_centered_2(g, rc, lam);
+        for (int m = 0; m < ix_slots; ++m) r += lam[m] * rc.v[m];
+        return r;
+    };
     const Scalar rf0 = g.refkind != RefNone ? rface_at(p) : Scalar(0);
     Scalar rfd[2] = {0, 0};
     if (g.refkind == RefOffset)
@@ -4490,40 +4539,47 @@ KOKKOS_INLINE_FUNCTION void make_block_plan(const IxGrid& g, const IxGroup& gr, 
         reconstruct(c, A, AE, eps);
         Scalar a = P.v[P.mc];
         if (g.refkind == RefOffset) {
-            // FaceBound::Positive with an offset reference (bound_positive_ref
+            // A face bound with an offset reference (bound_face_ref()
             // on the block's weights): the densities are those of the
             // deviation w, the upwind total a_u = w_u + r_u, and the face value
             // is blended toward the upwind deviation carried to the face,
-            // r_f + w_u, clamped into [0, kappa a_u].
+            // r_f + w_u, clamped into the interval of the total.
             IxCell rc;
             density(g, d, c, p, g.rref, g.rrefe, ma, rc);
             const Scalar ru = rc.v[left ? ix_left : ix_right], wu = P.v[P.mc];
             a = wu + ru;
-            if (!(a > Scalar(0))) {
+            if (g.bound == BoundPositive && !(a > Scalar(0))) {
                 for (int m = 0; m < P.ncell; ++m) P.lam[m] = P.dlam[0][m] = P.dlam[1][m] = 0;
                 P.lam[P.mc] = 1;
                 P.k0 = ru;
                 return;
             }
-            const Scalar top = Scalar(g.kappa) * a;
-            Scalar aL = rf0 + wu;
-            int clamp = 0;
-            if (aL < Scalar(0)) {
-                aL = 0;
-                clamp = 1;
-            } else if (aL > top) {
-                aL = top;
-                clamp = 2;
+            // The interval, its ends as multiples of a_u and the widening at an extremum of a 0-form.
+            Scalar lo, hi, wider = 0;
+            face_interval(g, a, lo, hi);
+            if (g.bound == BoundSmooth) {
+                IxCell sum;
+                density(g, d, c, p, A, AE, ma, sum);
+                for (int m = 0; m < ix_slots; ++m) sum.v[m] += rc.v[m];
+                wider = face_widening(g, sum);
             }
-            const Scalar th = clip_theta(aL, dot(P.lam) + rf0, 0, Real(top));
+            const Scalar cl = lo < Scalar(0) ? Scalar(g.kappa) : Scalar(0);
+            const Scalar ch = hi > Scalar(0) ? Scalar(g.kappa) : Scalar(0);
+            lo -= wider;
+            hi += wider;
+            const Scalar x = rf0 + wu;
+            const Scalar aL = Kokkos::min(Kokkos::max(x, lo), hi);
+            const Scalar th = clip_theta(aL, dot(P.lam) + rf0, lo, hi);
             for (int m = 0; m < P.ncell; ++m) P.lam[m] *= th;
-            P.k0 = th * rf0;
-            if (clamp == 0) {
+            if (x < lo) {
+                P.lam[P.mc] += (Scalar(1) - th) * cl;
+                P.k0 = th * rf0 + (Scalar(1) - th) * (cl * ru - wider);
+            } else if (x > hi) {
+                P.lam[P.mc] += (Scalar(1) - th) * ch;
+                P.k0 = th * rf0 + (Scalar(1) - th) * (ch * ru + wider);
+            } else {
                 P.lam[P.mc] += Scalar(1) - th;
                 P.k0 = rf0;
-            } else if (clamp == 2) {
-                P.lam[P.mc] += (Scalar(1) - th) * Scalar(g.kappa);
-                P.k0 += (Scalar(1) - th) * Scalar(g.kappa) * ru;
             }
             for (int t = 0; t < P.nax; ++t) P.kd[t] = rfd[t];
         } else {
@@ -4535,7 +4591,11 @@ KOKKOS_INLINE_FUNCTION void make_block_plan(const IxGrid& g, const IxGroup& gr, 
         for (int t = 0; t < P.nax; ++t) corr += du(t) * (dot(P.dlam[t]) + P.kd[t]);
         Scalar tc = 1;
         if (u0 == Scalar(0)) tc = corr == Scalar(0) ? Scalar(1) : Scalar(0);
-        else tc = clip_theta(a0, a0 + corr / u0, 0, g.kappa * Real(Kokkos::max(a, Scalar(0))));
+        else {
+            Scalar lo, hi;
+            face_interval(g, a, lo, hi);
+            tc = clip_theta(a0, a0 + corr / u0, lo, hi);
+        }
         for (int t = 0; t < P.nax; ++t) {
             for (int m = 0; m < P.ncell; ++m) P.dlam[t][m] *= tc;
             P.kd[t] *= tc;
@@ -5318,7 +5378,7 @@ struct ReferenceAccess {
             g.rcar = bind(ref.carrier->local_vec());
             g.rcare = bind(ref.carrier->exterior_vec());
         }
-        g.rface = bind(ref.faces().local_vec());
+        if (ref.faces) g.rface = bind(ref.faces().local_vec());
     }
     const Scalar* bind(Vec v)
     {
@@ -5348,7 +5408,7 @@ struct ReferenceAccess {
 void InteriorKernel::set_reference(IxReference ref)
 {
     if (ref.kind == RefNone) return;
-    if (!ref.form || !ref.faces || (ref.kind == RefRatio && !ref.carrier))
+    if (!ref.form || (ref.kind == RefRatio && !(ref.carrier && ref.faces)))
         throw Error("interior product: incomplete reference state for the limiter");
     grid_.refkind = ref.kind;
     reference_ = std::move(ref);
@@ -8585,6 +8645,15 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         const LNum w = face_widening(g, cell.plain);
         return cell.two ? ad::select(cell.flag - LNum(0.5), face_widening(g, cell.with), w) : w;
     };
+    // The densities of two pencils in one layout, added.
+    auto summed = [](Pencil a, const Pencil& b) {
+        for (int m = 0; m < ix_slots; ++m) {
+            a.plain.v[m] += b.plain.v[m];
+            a.with.v[m] += b.with.v[m];
+            a.v[m] += b.v[m];
+        }
+        return a;
+    };
     auto dot_of = [](const LNum* lam, const LNum* v) {
         LNum s = 0;
         for (int m = 0; m < ix_slots; ++m) s += lam[m] * v[m];
@@ -8599,7 +8668,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     const int fref = reference_.kind != RefNone ? held(reference_.form, "the reference state") : -1;
     const int frcar = ratio_ref ? held(reference_.carrier, "the carrier of the reference state") : -1;
     const bool reads_faces = reference_.kind != RefNone || scaled;
-    if (reads_faces && !faces.supplied && !(faces.num && faces.den))
+    if (reads_faces && !faces.supplied && !faces.num)
         return refuse("the reference's face values are not given");
     if (scaled)
         for (const auto& gr : groups_)
@@ -8612,7 +8681,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     // The face value of the reference at target t along d (ReferenceFaces):
     // supplied, or the centered reconstruction of order faces.order of num's
     // densities over den's (the kernel of ReferenceFaces up to the factor
-    // that the quotient cancels).
+    // that the quotient cancels), or of num's alone.
     IxGrid gf = g;
     std::vector<RtEntry> face_tables;
     if (reads_faces && fsup < 0) {
@@ -8642,7 +8711,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             }
             return s;
         };
-        return centered(ffn) / centered(ffd);
+        return ffd < 0 ? centered(ffn) : centered(ffn) / centered(ffd);
     };
 
     // The face value at target t along d of component c, upwind for u, and
@@ -8657,10 +8726,13 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                           LNum* fw = nullptr) {
         const Pencil cell = pencil(data, c, d, t, frozen ? &weigh.flag : nullptr);
         const Pencil wc = frozen ? pencil(weigh, c, d, t) : cell;
+        // With an offset reference, its densities in the layout of the deviation's, and the total ones.
         LNum ru[2] = {0, 0};
+        Pencil total = wc;
         if (offset_ref) {
-            const Pencil rc = pencil(field_density(fref), c, d, t);
+            const Pencil rc = pencil(field_density(fref), c, d, t, &weigh.flag);
             for (int s = 0; s < 2; ++s) ru[s] = rc.v[ups[s]];
+            total = summed(wc, rc);
         }
         aup = ad::select(u, wc.v[ix_left] + ru[0], wc.v[ix_right] + ru[1]);
         const LNum k0 = offset_ref ? rf : LNum(0);
@@ -8671,11 +8743,11 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         LNum k[2] = {k0 + add[0], k0 + add[1]};
         // The face bound (limit_face()): the weights blended toward the
         // upwind cell, which the sign of u picks (with an offset reference
-        // toward the upwind total, bound_positive_ref()).
+        // toward the upwind total, bound_face_ref()).
         if (bounded && g.kind != ReconCentered) {
-            const LNum wider = widening(wc);
+            const LNum wider = widening(total);
             for (int s = 0; s < 2; ++s) {
-                if (offset_ref) bound_positive_ref(g.kappa, wc.v, ups[s], ru[s], rf, lam[s], k[s]);
+                if (offset_ref) bound_face_ref(g, wc.v, wider, ups[s], ru[s], rf, lam[s], k[s]);
                 else bound_face(g, wc.v, wider, ups[s], lam[s]);
             }
         }
@@ -9587,21 +9659,28 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         LNum a = wu, face, b0, lo, hi;
         face_interval(g, a, lo, hi);
         if (offset_ref) {
-            // bound_positive_ref on the block's weights: the upwind total
+            // bound_face_ref() on the block's weights: the upwind total
             // a = w_u + r_u, the face value blended toward r_f + w_u clamped
-            // into [0, kappa a]; nothing but u_0 a where a <= 0. In the frozen node the coefficients are
-            // those of omega (Fw, wu), the values those of beta.
+            // into its interval; nothing but u_0 a where a density a <= 0. In the frozen node the coefficients
+            // are those of omega (Fw, wu), the values those of beta.
             const LNum ru = ad::select(us0, cell_value(fref, jl), cell_value(fref, jr));
             a = wu + ru;
             face_interval(g, a, lo, hi);
-            const LNum top = kap * a, x = rf0 + wu;
-            const LNum aL = ad::select(x, ad::select(top - x, x, top), LNum(0));
-            const LNum th = clip_theta(aL, Fw.a0 + rf0, LNum(0), top);
+            LNum bot = lo, top = positive ? kap * a : hi;
+            if (g.bound == BoundSmooth) {
+                const LNum w = widening(
+                    summed(pencil(frozen ? weigh : data, c, d, origin), pencil(field_density(fref), c, d, origin)));
+                bot = bot - w;
+                top = top + w;
+            }
+            const LNum x = rf0 + wu;
+            const LNum aL = ad::select(x - bot, ad::select(top - x, x, top), bot);
+            const LNum th = clip_theta(aL, Fw.a0 + rf0, bot, top);
             auto blended = [&](const LNum& at_face, const LNum& up) {
                 const LNum low = th * (at_face + rf0);
-                return ad::select(x, ad::select(top - x, th * at_face + (LNum(1) - th) * up + rf0,
-                                                low + (LNum(1) - th) * top),
-                                  low);
+                return ad::select(x - bot, ad::select(top - x, th * at_face + (LNum(1) - th) * up + rf0,
+                                                      low + (LNum(1) - th) * top),
+                                  low + (LNum(1) - th) * bot);
             };
             b0 = blended(Fw.a0, wu);
             face = frozen ? blended(F.a0, wd) : b0;
@@ -9632,7 +9711,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                                        clip_theta(b0, b0 + corr / us0, lo, hi));
             flux += tc * (frozen ? corrd : corr);
         }
-        if (offset_ref) flux = ad::select(-a, u[0] * a, flux);
+        if (offset_ref && positive) flux = ad::select(-a, u[0] * a, flux);
         return true;
     };
 

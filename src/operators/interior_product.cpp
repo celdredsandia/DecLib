@@ -1242,14 +1242,9 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
                         std::to_string(scheme_->stencil_width()) + "; create the topology with a wider stencil_width");
     range_ = M.space(FormType{t.degree - 1, t.orientation, t.bundle});
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
-    if (e && (e->options().bound == FaceBound::Monotone || e->options().bound == FaceBound::SmoothExtrema)) {
-        if (reference_.form && !reference_.carrier)
-            throw TypeError("InteriorProduct: FaceBound::Monotone and FaceBound::SmoothExtrema with an offset reference "
-                            "are not implemented; FaceBound::Positive bounds the total density");
-        if (e->options().bound == FaceBound::SmoothExtrema && (t.degree != 1 || mixing_ratio_.active()))
-            throw TypeError("InteriorProduct: FaceBound::SmoothExtrema keeps the smooth extrema of a 0-form f in L_X f = "
-                            "i_X df: it needs a 1-form without a mixing ratio, not " + to_string(t));
-    }
+    if (e && e->options().bound == FaceBound::SmoothExtrema && (t.degree != 1 || mixing_ratio_.active()))
+        throw TypeError("InteriorProduct: FaceBound::SmoothExtrema keeps the smooth extrema of a 0-form f in L_X f = "
+                        "i_X df: it needs a 1-form without a mixing ratio, not " + to_string(t));
     // The volume form as the carrier of a mixing ratio takes the path of the geometric carrier.
     const bool geometric = (e && e->options().geometric_carrier) || mixing_ratio_.volume_form;
     const int velocity = rep == VectorRepresentation::Flux ? detail::VelocityFlux : detail::VelocityVector;
@@ -1327,13 +1322,15 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
                              (reference_.face == ReferenceFace::Centered || e->options().velocity_order == 2);
     kernel_reference_ = limited_reference_ || single_pass;
     if (kernel_reference_) {
-        faces_ = std::make_shared<const detail::ReferenceFaces>(reference_, form_space_, range_, !reference_.carrier,
-                                                                geometric);
+        // (Below degree n the kernel takes the face values itself: a target has one along each of its axes.)
+        if (t.degree == n)
+            faces_ = std::make_shared<const detail::ReferenceFaces>(reference_, form_space_, range_, !reference_.carrier,
+                                                                    geometric);
         detail::IxReference r;
         r.kind = reference_.carrier ? detail::RefRatio : detail::RefOffset;
         r.form = reference_.form;
         r.carrier = reference_.carrier;
-        r.faces = [f = faces_]() -> const Form& { return f->get(); };
+        if (faces_) r.faces = [f = faces_]() -> const Form& { return f->get(); };
         kernel->set_reference(std::move(r));
         kernel_ = std::move(kernel);
         return;
@@ -1438,6 +1435,21 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
                                                                std::shared_ptr<const InteriorScheme> scheme,
                                                                MixingRatio mixing_ratio, ReferenceState reference)
 {
+    return build(std::move(vector_space), std::move(form_space), std::move(scheme), mixing_ratio, reference, true);
+}
+
+std::shared_ptr<const InteriorProduct>
+InteriorProduct::create_for_derivative(SpacePtr vector_space, SpacePtr form_space,
+                                       std::shared_ptr<const InteriorScheme> scheme, ReferenceState reference)
+{
+    return build(std::move(vector_space), std::move(form_space), std::move(scheme), MixingRatio{}, reference, false);
+}
+
+std::shared_ptr<const InteriorProduct> InteriorProduct::build(SpacePtr vector_space, SpacePtr form_space,
+                                                              std::shared_ptr<const InteriorScheme> scheme,
+                                                              MixingRatio mixing_ratio, ReferenceState reference,
+                                                              bool limit_walls)
+{
     if (!vector_space || !form_space || !scheme) throw Error("InteriorProduct: null argument");
     if (!reference.form)
         return create(std::move(vector_space), std::move(form_space), std::move(scheme), mixing_ratio);
@@ -1492,24 +1504,27 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
     } else if (mixing_ratio.carrier) {
         throw TypeError("InteriorProduct: a mixing ratio with an offset reference is not supported; set "
                         "ReferenceState::carrier for a ratio reference");
-    } else if (e->options().bound != FaceBound::None) {
-        // FaceBound with an offset reference: the limiter reads the reference's face values, one per face.
-        if (t.degree != n)
-            throw TypeError("InteriorProduct: a FaceBound with a reference state is for n-forms only, not " +
-                            to_string(t));
+    } else if (e->options().bound != FaceBound::None && t.degree < n && open && reference.face_order != 2 &&
+               e->options().stencil != ExtrusionStencil::Pencil) {
+        throw TypeError("InteriorProduct: a FaceBound with a reference state on block stencils of a grid with a "
+                        "non-periodic axis takes centered reference faces of order 2 on forms below degree n, not " +
+                        std::to_string(reference.face_order));
     }
-    if (!reference.carrier && e->options().bound != FaceBound::None && !e->options().geometric_carrier &&
+    if (!reference.carrier && e->options().bound != FaceBound::None && t.degree == n && !e->options().geometric_carrier &&
         stag::reference_geometry(form_space->manifold().geometry()))
         throw TypeError("InteriorProduct: a FaceBound with an offset reference on a mapped geometry bounds physical "
                         "densities; it needs ExtrusionOptions::geometric_carrier");
-    const bool limited_in_cut_cells = cut && (reference.carrier ? bounded(mixing_ratio) : e->options().bound != FaceBound::None);
+    // Nonnegative densities and bounded ratios in cells cut by walls: the limited flux as a graph, whose fluxes through
+    // the walls are bounded too. Other forms have no such fluxes; the kernel bounds their face values.
+    const bool density = t.degree == n && t.orientation == Orientation::Twisted && t.bundle.kind() == BundleKind::Scalar;
+    const bool limited_in_cut_cells =
+        limit_walls && cut && density && (reference.carrier ? bounded(mixing_ratio) : e->options().bound == FaceBound::Positive);
     if (limited_in_cut_cells) {
         const FormType& x = vector_space->type();
-        if (t.orientation != Orientation::Twisted || t.bundle.kind() != BundleKind::Scalar || x.degree != n - 1 ||
-            x.orientation != Orientation::Twisted || x.bundle.kind() != BundleKind::Scalar)
-            throw TypeError("InteriorProduct: limiters with a reference state on forms hosted on the dual complex of a "
-                            "grid with a non-periodic axis (cut cells) need twisted scalar n-forms and the vector field "
-                            "as a flux, a twisted scalar (n-1)-form, not " + to_string(t) + " and " + to_string(x));
+        if (x.degree != n - 1 || x.orientation != Orientation::Twisted || x.bundle.kind() != BundleKind::Scalar)
+            throw TypeError("InteriorProduct: limiters with a reference state on densities in cells cut by walls (forms "
+                            "hosted on the dual complex of a grid with a non-periodic axis) need the vector field as a "
+                            "flux, a twisted scalar (n-1)-form, not " + to_string(x));
     }
     if (reference.face == ReferenceFace::Supplied) {
         if (t.degree != n)
@@ -1537,7 +1552,7 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
         throw TypeError("InteriorProduct: centered reference faces of order " + std::to_string(reference.face_order) +
                         " need a stencil width of at least " + std::to_string(reference.face_order / 2) +
                         "; create the topology with a wider stencil_width");
-    if (limited_in_cut_cells && (reference.carrier || e->options().bound == FaceBound::Positive)) {
+    if (limited_in_cut_cells) {
         // As without a reference: the plain product, and the graph that gives the values.
         std::shared_ptr<InteriorProduct> ik(
             new InteriorProduct(std::move(vector_space), std::move(form_space), std::move(scheme), MixingRatio{}));
@@ -1632,7 +1647,8 @@ OpPtr InteriorProduct::derivative_in_form(const Form& X, const Form& alpha) cons
     require(X, vector_space_, name(), "vector field");
     require(alpha, form_space_, name(), "form");
     if (limited_) return limited_jacobian(1, X, alpha, Linearization::Piecewise);
-    if (scheme_->is_linear_in_form()) return linearization(X, alpha);
+    // (A limiter that reads the reference limits the upwind reconstruction too.)
+    if (scheme_->is_linear_in_form() && !limited_reference_) return linearization(X, alpha);
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     if (!e) throw TypeError(name() + "::derivative_in_form: needs an extrusion scheme");
     auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
@@ -1666,7 +1682,12 @@ NaryPtr InteriorProduct::frozen_extrusion(FrozenExtrusionPart part) const
     if (reference_.form) throw TypeError(name() + "::frozen_extrusion: reference states are not supported");
     if (limited_)
         throw TypeError(name() + "::frozen_extrusion: a mixing ratio on cells that walls cut is not supported");
-    const auto& o = e->options();
+    return extrusion_node(part);
+}
+
+NaryPtr InteriorProduct::extrusion_node(FrozenExtrusionPart part) const
+{
+    const ExtrusionOptions& o = dynamic_cast<const ExtrusionScheme&>(*scheme_).options();
     // The statements carry the chain rule through an epsilon scaled by the domain mean of the data; the block
     // kernel at walls holds it fixed, which is not the derivative of any branch.
     const bool reads_epsilon = o.reconstruction != Reconstruction::Limited;
@@ -1686,7 +1707,8 @@ NaryPtr InteriorProduct::frozen_extrusion(FrozenExtrusionPart part) const
     }
     detail::FrozenExtrusionTraits t;
     t.reads_side = !scheme_->is_bilinear();
-    t.reads_weights = !scheme_->is_linear_in_form();
+    // (A limiter that reads the reference limits the upwind reconstruction too.)
+    t.reads_weights = !scheme_->is_linear_in_form() || limited_reference_;
     // The sign switch picks a side (zero is the active-branch derivative), except where a face bound's clip of the
     // product correction reads the side velocities; the block kernel at walls has no derivative of a smooth
     // switch.
@@ -1694,10 +1716,45 @@ NaryPtr InteriorProduct::frozen_extrusion(FrozenExtrusionPart part) const
     t.side_exact = o.upwind_switch != UpwindSwitch::Sign && statements() && !bound;
     t.side_clip = bound && t.side_piecewise;
     t.epsilon_chain = statements() && domain_mean;
-    t.weights_exact = scheme_->is_differentiable_in_form() || epsilon_chain();
+    t.weights_exact = !limited_reference_ && (scheme_->is_differentiable_in_form() || epsilon_chain());
     t.weights_piecewise = statements() || !domain_mean;
     return detail::make_frozen_extrusion(std::static_pointer_cast<const InteriorProduct>(shared_from_this()), kernel_,
                                          part, t);
+}
+
+Expr InteriorProduct::transpose_in_velocity(const Expr& X, const Expr& alpha, const Expr& c, bool approximate) const
+{
+    // The approximation keeps the part linear in the form (input 2).
+    const auto transposed = [&](const InteriorProduct& ip, const Expr& a) {
+        std::vector<Expr> in{X, a, a, c};
+        if (ip.mixing_ratio_.carrier) in.push_back(Expr::parameter(*ip.mixing_ratio_.carrier, "carrier"));
+        const Expr t = (*detail::with_approximate_linear(ip.extrusion_node(FrozenExtrusionPart::TransposeInVelocity), 1u))(in);
+        return approximate ? t.linearized(Linearization::Approximate) : t;
+    };
+    if (!dynamic_cast<const ExtrusionScheme*>(scheme_.get()))
+        throw TypeError(name() + ": the transpose in the vector field needs an extrusion scheme");
+    if (limited_ || reference_.carrier)
+        throw TypeError(name() + ": no transpose in the vector field with a ratio reference or limits in cut cells");
+    if (!reference_.form) return transposed(*this, alpha);
+    const Expr ref = Expr::parameter(*reference_.form, "reference");
+    const Expr deviation = detail::combination_with_data({1, -1}, {alpha, ref});
+    if (kernel_reference_) {
+        if (!statements())
+            throw TypeError(name() + ": no transpose in the vector field on block stencils next to walls with a "
+                                     "limiter that reads a reference state");
+        return transposed(*this, deviation);
+    }
+    // The deviation's part and the reference's: its centered transport, or that of the unit density times the
+    // supplied face values.
+    const auto plain = create(vector_space_, form_space_, scheme_);
+    const NaryPtr E = reference_product_->extrusion_node(FrozenExtrusionPart::TransposeInVelocity);
+    Expr held = ref, covector = c;
+    if (faces_) {
+        auto unit = std::make_shared<Form>(faces_->unit()->copy());
+        held = Expr::parameter(std::shared_ptr<const Form>(std::move(unit)), "unit density");
+        covector = valuewise::multiply(c, Expr::parameter(*reference_.face_values, "face values"));
+    }
+    return transposed(*plain, deviation) + (*E)({X, held, held, covector});
 }
 
 Expr InteriorProduct::with_carrier(const Expr& X, const Expr& alpha, const Expr& carrier) const
@@ -2067,7 +2124,8 @@ bool InteriorProduct::stores_adjoint_partials(int s) const
 }
 
 // The face values of ReferenceFaces: supplied, or the centered ones of the reference over those of its carrier (a
-// ratio reference) or of the unit density (an offset one), computed in the statements.
+// ratio reference) or of the unit density (an offset one; below degree n the centered ones as they are, on the
+// reference grid like the kernel's densities), computed in the statements.
 detail::IxLowerFaces InteriorProduct::lowered_faces() const
 {
     detail::IxLowerFaces f;

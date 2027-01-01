@@ -1019,7 +1019,7 @@ enum class ReferenceFace {
  * minus \f$\sigma_{\mathrm{ref}}\rho\f$ from the exterior values of the three other forms, which must then
  * have them.
  *
- * **Limiters with a reference** (\f$n\f$-forms on pencil and block stencils). The limiters
+ * **Limiters with a reference** (on pencil and block stencils). The limiters
  * bound the face values of the total, not of the deviation, and their low-order values are balanced:
  *
  * - FaceBound::Positive with an offset reference: the low-order value is the upwind deviation carried to the
@@ -1031,6 +1031,15 @@ enum class ReferenceFace {
  *   \f$0 \le \hat a_f \le \kappa\, a_u\f$, so it stands; at an equilibrium nothing is blended unless the clamp
  *   acts (a face above the water). The upwind reconstruction is limited too, since \f$r_f + w_u\f$ need not
  *   lie in the bounds.
+ * - FaceBound::Monotone and FaceBound::SmoothExtrema with an offset reference: the same with the interval of either
+ *   sign, between 0 and \f$\kappa\, a_u\f$ (widened by the differences of the total slopes). In
+ *   \f$L_X f = i_X\, df\f$ with the reference \f$f_{\mathrm{ref}}\f$ the slopes are those of \f$f\f$ itself, so
+ *   its new values stay in the range of their neighbours, while \f$f_{\mathrm{ref}} + c\f$ keeps the
+ *   transport of the reference wherever its centered slopes at the vertices lie in the interval.
+ *
+ *   Forms of every degree take these bounds, component by component; below degree \f$n\f$ each swept
+ *   axis has its own face value \f$r_f\f$ of the reference. On block stencils of a grid with walls those are
+ *   of order 2 (ReferenceState::face_order).
  * - Bounds of a ratio reference (a finite MixingRatio::lower or MixingRatio::upper turns them on, with the
  *   RatioBounds of the scheme): the bounds stay bounds of the ratio \f$\sigma = \alpha / \rho\f$ itself (the
  *   deviation obeys no maximum principle). The clip toward the admissible interval starts from the balanced
@@ -1051,7 +1060,8 @@ enum class ReferenceFace {
  * difference of its face values at the neighbours along each product axis (its centered correction); for a
  * ratio reference the reference's face ratio times the carrier's terms.
  *
- * In cells cut by walls (twisted scalar \f$n\f$-forms and a flux as the vector field) the same intervals clip the
+ * For densities in cells cut by walls (twisted scalar \f$n\f$-forms and a flux as the vector field) FaceBound::Positive
+ * and the bounds of a ratio clip the
  * whole flux of the unlimited product with the reference, as RatioLimitedFlux does without one (see MixingRatio):
  * between zero and \f$\kappa\f$ times the density that leaves, or in the interval of the ratio, what passes the walls
  * included. Where FaceBound::Positive reduces a face value of the carrier, the deviation there is blended toward its upwind
@@ -1280,11 +1290,11 @@ public:
      * fix_left() throws, linearization() is its linear part (the weights frozen at the deviation) and
      * linearization_lift() the rest.
      *
-     * @throws TypeError if @p scheme is not an ExtrusionScheme, if it has FaceBound::Monotone or
-     *         FaceBound::SmoothExtrema (FaceBound::Positive bounds the total density), if it has a FaceBound on
-     *         forms other than \f$n\f$-forms, or with cut cells other than twisted scalar ones with a flux as the
-     *         vector field (limiters with a reference, see ReferenceState), if the reference is not in @p form_space or has natural boundary
-     *         data, or if
+     * @throws TypeError if @p scheme is not an ExtrusionScheme, if it has a FaceBound on densities on a mapped
+     *         geometry without ExtrusionOptions::geometric_carrier, FaceBound::Positive on densities in cells cut by
+     *         walls with a vector field that is not a flux, or a FaceBound on block stencils of a grid with walls below
+     *         degree \f$n\f$ with ReferenceState::face_order other than 2, if the reference is not in @p form_space or has
+     *         natural boundary data, or if
      *         ReferenceState::carrier is set (a ratio reference needs the overload with a MixingRatio); and for
      *         the face values as the overload with a MixingRatio. A null ReferenceState::form gives the operator
      *         without a reference.
@@ -1665,6 +1675,12 @@ private:
                                const Form& u, Form& y) const;
     // The face values of the reference state as the statements read them.
     [[nodiscard]] detail::IxLowerFaces lowered_faces() const;
+    // create(); `limit_walls`: the limits of densities in cells cut by walls bound the fluxes through the walls too.
+    [[nodiscard]] static std::shared_ptr<const InteriorProduct>
+    build(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
+          MixingRatio mixing_ratio, ReferenceState reference, bool limit_walls);
+    // frozen_extrusion(); with a reference that the kernel reads, on deviations from it (omega and beta).
+    [[nodiscard]] NaryPtr extrusion_node(FrozenExtrusionPart part) const;
     // fix_right(alpha), at the vector field X when it has exterior values (the velocity stencils that read them).
     [[nodiscard]] OpPtr fix_right_at(const Form& alpha, const Form* X) const;
     InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
@@ -1721,6 +1737,15 @@ public:
     // give from the cells of a form of `from` in the boundary (detail::ReadsExterior::exterior_matrix()).
     [[nodiscard]] Mat assemble_exterior(const Form* X, const Form* alpha, const detail::StencilOp& S,
                                         const FormSpace& from, MatType type) const;
+    // create() with an offset reference that always bounds the face values one by one, also of densities in cells cut by
+    // walls: for the i_X d alpha term of a LieDerivative, whose d alpha has either sign and is no density.
+    [[nodiscard]] static std::shared_ptr<const InteriorProduct>
+    create_for_derivative(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
+                          ReferenceState reference);
+    // A^T c, the transpose of the linear map A: w -> i_w alpha with the reconstruction frozen at (X, alpha) (the
+    // upwind side, the weights and the limiter), an offset reference state included, as a differentiable node.
+    // `approximate`: Linearization::Approximate freezes the reconstruction and keeps the part linear in alpha.
+    [[nodiscard]] Expr transpose_in_velocity(const Expr& X, const Expr& alpha, const Expr& c, bool approximate) const;
     /// @endcond
 };
 
