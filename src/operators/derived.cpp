@@ -1802,8 +1802,8 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     // approximate_jacobian() is the Picard linearization also where the
     // interior products have an exact derivative: their nodes carry the
     // approximate rule (Linearization::Exact ignores it).
-    const bool picard = !scheme_->is_linear_in_form();
-    auto rule = [picard](const Expr& e) { return picard ? e.linearized(Linearization::Approximate) : e; };
+    bool picard = !scheme_->is_linear_in_form();
+    auto rule = [&picard](const Expr& e) { return picard ? e.linearized(Linearization::Approximate) : e; };
     Expr L;
     Expr adjoint;
     if (limits_cut_cells()) prepare_cut_cells();
@@ -1811,6 +1811,8 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
         const auto ik = InteriorProduct::create(U.space_ptr(), space_, scheme_,
                                                 cut && !options_.reference.form ? MixingRatio{} : options_.mixing_ratio,
                                                 options_.reference);
+        // (The bounds of a mixing ratio limit an upwind scheme's product correction.)
+        picard = picard || (options_.mixing_ratio.active() && !options_.reference.form && !ik->linear_in_form());
         const OpPtr d = derivative(ik->range());
         if (limits_cut_cells())
             L = limited_divergence(x, alpha, picard);

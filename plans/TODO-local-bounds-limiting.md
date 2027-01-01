@@ -700,7 +700,7 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
    - the volume carrier with a reference state is left out (`TODO.md`);
    - `Reconstruction::Upwind` gets no limiter in the library, so every
      bound holds for it at velocity order 2 only: its higher-order product
-     correction is not clipped (`TODO.md`).
+     correction is not clipped. *Clipped since (section Q).*
 2. **Smooth extrema, and the study with the library.** The study driver
    gains the limiter tokens; the three relaxations of F.2 are measured
    and one is added; `FINDINGS.md` sections 1 and 2. *Done in pull request
@@ -981,3 +981,20 @@ decision.
   (2019): communication-efficient property preservation.
 - Kuzmin, Comput. Methods Appl. Mech. Engrg. 361 (2020): monolithic
   convex limiting.
+
+## Q. What the plan left open, one pull request each
+
+Chris, 2027-01-01: "Let's do all of them!" (the items of this plan in
+`TODO.md`).
+
+1. **The upwind reconstruction above velocity order 2.** Its face values keep
+   every bound by themselves; its product correction did not, and `FaceBound`
+   and `MixingRatio` were ignored without a reference state. The correction
+   is now clipped as that of the other reconstructions. Notes:
+   - the scheme is then nonlinear in the form, with the derivative of the
+     active branch: `is_linear_in_form()` is false for the pair, and
+     `fix_left()` and `lie_derivative()` throw. In 1D and for 1-forms, which
+     have no correction, the operator stays linear;
+   - only the correction is clipped. Clipping the face value toward the
+     upwind value, which it equals, divides one round-off by another and left
+     noise up to 1e-6 in the second derivatives.

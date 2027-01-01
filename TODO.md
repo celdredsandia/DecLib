@@ -45,7 +45,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | [2. Performance](#2-performance) |  | 3 | 12 |  | 15 |
 | [3. Hodge stars](#3-hodge-stars) |  | 7 | 16 | 10 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
-| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) |  | 8 | 17 | 11 | 14 |
+| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) |  | 8 | 16 | 11 | 13 |
 | [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) |  | 8 | 8 | 6 | 10 |
 | [7. Differentiability](#7-differentiability) |  | 5 | 5 | 2 | 8 |
 | [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
@@ -461,11 +461,6 @@ WENO5 measures fifth order for every degree in
   in 2D. A limiter of the whole of `i_X df` at a vertex could use the range
   of all its neighbours, as `RatioNeighbourhood` does for densities. Done
   when: it is measured against `SmoothExtrema`.
-- **Fix: the upwind reconstruction above velocity order 2 with a limiter.**
-  No limiter runs for it and its fourth-order product correction is not
-  clipped, so `FaceBound` and `MixingRatio` do not bound it there (they do
-  at order 2). Done when: the correction is clipped, or the combination
-  throws.
 - **Fix: ratio references and their bounds.** A ratio reference with
   infinite bounds is not limited (unlike a plain mixing ratio); local ratio
   bounds see one neighbour at a wall, so a monotone reference ratio counts

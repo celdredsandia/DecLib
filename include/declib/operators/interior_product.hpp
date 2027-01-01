@@ -96,7 +96,9 @@ public:
      * @brief True if \f$\alpha \mapsto i_X \alpha\f$ is linear for every fixed \f$X\f$.
      *
      * Bilinear schemes are, and so is the upwind reconstruction, which
-     * depends on the sign of \f$X\f$ only. WENO reconstructions are not:
+     * depends on the sign of \f$X\f$ only; with a FaceBound above velocity order 2 it is not, because the
+     * limit of the product correction reads \f$\alpha\f$ (the bounds of a MixingRatio do the same, which
+     * the scheme does not know: see InteriorProduct::is_linear_in_right()). WENO reconstructions are not:
      * their weights depend on \f$\alpha\f$. InteriorProduct::fix_left()
      * and lie_derivative() need this; LieDerivative works with any scheme.
      */
@@ -652,7 +654,8 @@ enum class UpwindSwitch {
  * \f$w \mapsto d\, i_w \alpha\f$ with frozen weights stays linear, with an
  * exact adjoint. This is algebraic flux correction with a per-face,
  * time-step-free limiter (the low-order flux is the upwind one). The
- * upwind reconstruction keeps the bound already; the centered one is not
+ * face values of the upwind reconstruction keep the bound already, so only the product correction of its velocity
+ * orders above 2 is limited; the centered one is not
  * upwind-biased and cannot take it.
  */
 enum class FaceBound {
@@ -823,7 +826,7 @@ struct ExtrusionOptions {
     UpwindSwitch upwind_switch = UpwindSwitch::Sign;
     /// @brief The width \f$\delta > 0\f$ of a smooth upwind switch, in units of velocity.
     Real switch_width = 0;
-    /// @brief The bound the face values keep (upwind-biased reconstructions; a no-op for the upwind one).
+    /// @brief The bound the face values keep (upwind-biased reconstructions; a no-op for the upwind one at velocity order 2).
     FaceBound bound = FaceBound::None;
     /// @brief \f$\kappa \ge 1\f$ of a FaceBound: the largest ratio of a face value to its upwind density.
     Real bound_kappa = 2;
@@ -922,8 +925,8 @@ struct ExtrusionOptions {
  * is the physical one and the flux the physical flux, with the restrictions of
  * that path. A FaceBound has nothing to act on (lower = 0 keeps the
  * density nonnegative), and with velocity order 6 the product correction is of
- * fourth order, as with a face bound. Reconstruction::Upwind has no limiter: it
- * keeps the bounds at velocity order 2, without the product correction.
+ * fourth order, as with a face bound. Of Reconstruction::Upwind only that correction is limited: the face values
+ * keep the bounds by themselves.
  *
  * **Cells cut by walls** (twisted \f$n\f$-forms on the dual complex of a grid with walls). The product is the
  * extrusion of the scheme without a carrier, with its fluxes clipped by RatioLimitedFlux: the ratio of a cut cell is
@@ -1435,7 +1438,8 @@ public:
      * changes. With the upwind reconstruction the upwind side follows the
      * sign of @p X.
      * @throws TypeError if the scheme is not linear in the form
-     *         (InteriorScheme::is_linear_in_form()), that is for WENO, or with a
+     *         (InteriorScheme::is_linear_in_form()), that is for WENO, if limits act on an upwind scheme's
+     *         product correction, or with a
      *         reference state (the map is then affine; use linearization()).
      */
     [[nodiscard]] OpPtr fix_left(const Form& X) const override;
@@ -1649,6 +1653,9 @@ public:
     [[nodiscard]] bool has_data_derivative(int s) const noexcept override;
     [[nodiscard]] std::string name() const override;
     /// @cond INTERNAL
+    // True if the face values without a reference state are linear in the form: no nonlinear weights, and no limit
+    // (is_linear_in_right() is also false for the affine map of a reference state).
+    [[nodiscard]] bool linear_in_form() const noexcept;
     // The extrusion as statements (detail::InteriorKernel::lower_passes()).
     [[nodiscard]] bool lower(ir::NodeBuilder& b) const override;
     // True on block stencils with nonlinear weights: the gather form of
