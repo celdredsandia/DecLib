@@ -489,8 +489,9 @@ TEST(Contract, TriskClosureNodes)
 
 namespace {
 // `part`: one of the four pairs of a mapping and a kind of velocity (flux or vector field), or all of them (-1).
+// `degree`: the one degree of the form to check, or every one (0).
 template <class Select>
-void check_interior_products(int n, Select select, int part = -1)
+void check_interior_products(int n, Select select, int part = -1, int degree = 0)
 {
     int pair = 0;
     for (const auto& m : mappings)
@@ -503,7 +504,7 @@ void check_interior_products(int n, Select select, int part = -1)
                 const auto XS = flux ? M->space(n - 1, Orientation::Twisted)
                                      : M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
                 const Form X = test::random_form(XS);
-                for (int k = 1; k <= n; ++k)
+                for (int k = degree ? degree : 1; k <= (degree ? degree : n); ++k)
                     for (Orientation o : orientations) {
                         const auto V = M->space(k, o);
                         const Form a = test::random_form(V);
@@ -557,22 +558,31 @@ TEST(Contract, InteriorProducts3DPeriodic)
 {
     check_interior_products(3, [](bool periodic, stag::AxisLayout) { return periodic; });
 }
-// Between walls in 3D: an hour for each pair of a mapping and a kind of velocity.
-#define DECLIB_CONTRACT_INTERIOR_PRODUCTS(kind, part)                                                                  \
-    TEST(Contract, InteriorProducts3DBounded##kind##_##part)                                                           \
+// Between walls in 3D: one or two hours for each pair of a mapping and a kind of velocity, a third per degree.
+#define DECLIB_CONTRACT_INTERIOR_PRODUCTS(kind, part, degree)                                                          \
+    TEST(Contract, InteriorProducts3DBounded##kind##_##part##_##degree)                                                \
     {                                                                                                                  \
         check_interior_products(                                                                                       \
-            3, [](bool periodic, stag::AxisLayout l) { return !periodic && l == stag::AxisLayout::kind; }, part);      \
+            3, [](bool periodic, stag::AxisLayout l) { return !periodic && l == stag::AxisLayout::kind; }, part,       \
+            degree);                                                                                                   \
     }
-#define DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(part)                                                                \
-    DECLIB_CONTRACT_INTERIOR_PRODUCTS(UniformPrimal, part)                                                             \
-    DECLIB_CONTRACT_INTERIOR_PRODUCTS(UniformDual, part)                                                               \
-    DECLIB_CONTRACT_INTERIOR_PRODUCTS(ShiftedDual, part)                                                               \
-    DECLIB_CONTRACT_INTERIOR_PRODUCTS(ShiftedBoth, part)
-DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(0)
-DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(1)
-DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(2)
-DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(3)
+#define DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(part, degree)                                                        \
+    DECLIB_CONTRACT_INTERIOR_PRODUCTS(UniformPrimal, part, degree)                                                     \
+    DECLIB_CONTRACT_INTERIOR_PRODUCTS(UniformDual, part, degree)                                                       \
+    DECLIB_CONTRACT_INTERIOR_PRODUCTS(ShiftedDual, part, degree)                                                       \
+    DECLIB_CONTRACT_INTERIOR_PRODUCTS(ShiftedBoth, part, degree)
+DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(0, 1)
+DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(1, 1)
+DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(2, 1)
+DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(3, 1)
+DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(0, 2)
+DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(1, 2)
+DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(2, 2)
+DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(3, 2)
+DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(0, 3)
+DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(1, 3)
+DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(2, 3)
+DECLIB_CONTRACT_INTERIOR_PRODUCTS_BOUNDED(3, 3)
 
 // ExtrusionStencil::Block in n dimensions: the frozen and linear operators and
 // the Lie derivative on periodic grids (geom 0), with walls (1; forms hosted on
