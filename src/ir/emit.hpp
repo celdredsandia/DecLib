@@ -65,4 +65,8 @@ Emitted emit(const Program& p, EmitPart part = EmitPart::Evaluation, std::size_t
 // groups. It takes a small part of the time.
 Emitted outline(const Program& p, EmitPart part = EmitPart::Evaluation);
 
+// Rewrites the steps that read data outside the domain of values computed with them, where one kernel can then compute
+// both (member_data.hpp, plan_groups()). By step, what it was: its statements and the field it writes.
+std::map<int, std::pair<Step, Field>> join_member_data(Program& p);
+
 } // namespace declib::ir

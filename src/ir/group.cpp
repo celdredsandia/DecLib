@@ -11,6 +11,7 @@
 #include "declib/core/error.hpp"
 #include "declib/operators/pointwise.hpp"
 #include "detail/petsc.hpp"
+#include "ir/member_data.hpp"
 
 namespace declib::ir {
 
@@ -530,7 +531,7 @@ bool gather_calls(Program& p)
     return true;
 }
 
-GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, bool buffers)
+GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, bool buffers, MemberData* data)
 {
     GroupPlan plan;
     const auto& steps = p.steps();
@@ -615,12 +616,17 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, boo
             why = "node " + std::to_string(steps[static_cast<std::size_t>(cur.steps.back())].node) +
                   " computes values into storage first";
         }
-        if (joins)
+        bool joined = false; // `data` rewrote it
+        if (joins) {
+            std::set<int> with_data;
             for (int f : st.inputs)
-                if (reaches.count(f) && (p.field(f).exterior != Exterior::Zero || p.field(f).written_exterior)) {
-                    joins = false;
-                    why = "it reads " + p.field(f).name + ", which has data outside the domain";
-                }
+                if (reaches.count(f) && reads_data_of(p, st, f)) with_data.insert(f);
+            joined = data && !with_data.empty() && data->join(s, with_data);
+            if (!with_data.empty() && !joined) {
+                joins = false;
+                why = "it reads " + p.field(*with_data.begin()).name + ", which has data outside the domain";
+            }
+        }
         std::map<std::pair<unsigned, int>, Reaches> mine;
         if (joins)
             for (const auto& t : st.statements)
@@ -636,6 +642,22 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, boo
                         break;
                     }
                 }
+        if (joins)
+            for (const auto& t : st.statements) {
+                // Beyond a wall next to the rank's own cells: along the wall it reads as far as from these.
+                if (t.region.kind != Region::Kind::Outside) continue;
+                Reaches r = reach_of(p, t.value, t.stratum, reaches);
+                const Reaches own = reach_of(p, t.value, t.stratum, {});
+                std::erase_if(r, [&](const auto& kv) {
+                    const auto o = own.find(kv.first);
+                    return o != own.end() && o->second.lo == kv.second.lo && o->second.hi == kv.second.hi;
+                });
+                for (auto& kv : r) {
+                    kv.second.wlo = {0, 0, 0};
+                    kv.second.whi = {-1, -1, -1};
+                }
+                joins = joins && fits(p, r, why);
+            }
         if (joins) {
             mine = owned_reaches(p, st, reaches); // the other statements are guarded or pointwise, clamped
             for (const auto& kv : mine)
@@ -702,6 +724,7 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, boo
                 why = "recomputing " + acct.str() + " costs more than materializing";
             }
         }
+        if (!joins && joined) data->undo();
         if (!joins) {
             close(cur.steps.empty()
                       ? ""

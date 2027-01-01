@@ -41,7 +41,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 
 | Category | Now | Next | Later | New | Fix |
 |---|---|---|---|---|---|
-| [1. Code generation](#1-code-generation) |  | 4 | 5 | 4 | 5 |
+| [1. Code generation](#1-code-generation) |  | 3 | 5 | 4 | 4 |
 | [2. Performance](#2-performance) |  | 4 | 13 |  | 17 |
 | [3. Hodge stars](#3-hodge-stars) |  | 7 | 16 | 10 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
@@ -85,9 +85,8 @@ boundary stars with several entries per row. The items below are what the audit 
   generated kernels of their own, one after the other
   (`ComposedOperator::explain()` names them and why); each costs a pass
   over the grid and a ghost exchange:
-  - transposes of operators that write natural boundary data: the cup
-    products, `TriskQ` and its derivatives at walls, and
-    `natural_data_transpose()` where two walls meet;
+  - the transpose of natural data where two walls meet, on grids with one
+    ghost layer (it reads two cells away);
   - derivatives that read beyond the ghost layers: the kinetic energies and
     `MassFlux` with the Hollingsworth average, the derivatives of
     `TriskQ` and `MassFluxRatio` with WENO weights at walls, and the
@@ -107,12 +106,6 @@ boundary stars with several entries per row. The items below are what the audit 
   - the derivatives of a maximum or minimum in the form it reads, of a node
     whose scaled form its scalar also reads, and the values of composed
     functionals (scalars, not forms).
-- **Fix: a step that reads data starts a new kernel.** A value with
-  natural data beyond the walls is not inlined into the steps that read it, so
-  GEMINA-DEC's curl form runs one kernel on periodic grids and seven with
-  walls, 1.2 against 11 to 18 ms on 256 x 256 cells. Inlining the outside
-  statements next to the owned ones would fuse them. Done when the curl form
-  with walls takes at most three times the periodic one.
 
 ### Later
 
@@ -122,8 +115,10 @@ boundary stars with several entries per row. The items below are what the audit 
   and sector stencils next to walls and cut cells (a statement per class of
   a face times every cell of its block is too large to generate; tables of
   weights per class would do), the closures of dual-hosted forms at walls,
-  the opt-in matrix-free Galerkin mass matrix, and the penalties, inflow
-  data and boundary sites of `SkewLieDerivative` and the TRiSK closures.
+  the opt-in matrix-free Galerkin mass matrix, the penalties and inflow
+  data of `SkewLieDerivative`, and the derivatives of the TRiSK closures
+  applied on their own. `plans/TODO-remaining-stencil-pieces.md` says how each
+  of them goes.
 - **New: data parts in the user stencil language.** `StencilOperator` reads
   natural boundary data, exterior values, tables and sums over the grid; it
   cannot write natural data yet (the internal statements can).

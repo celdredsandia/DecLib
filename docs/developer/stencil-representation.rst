@@ -667,8 +667,8 @@ covector it reads, which must be in the domain::
    outputs t1
 
 A field whose step writes such statements reads its data beyond the walls
-(``outside the domain: data``), and so cannot be inlined into the steps that
-read it: a group of kernels ends there. A rank writes the outside cells
+(``outside the domain: data``). A step of the same group reads them from the
+statements that write them (`Groups`_). A rank writes the outside cells
 next to its own cells (``ir::outside_box``) with their full sums (the
 gather form needs no fold across ranks, unlike the node-by-node scatter),
 the copies on other ranks and periodic images then get these values
@@ -694,7 +694,12 @@ opposite of the usual one), next to the terms of the owned statements
 inside. A point beyond a wall has a copy on every rank whose ghosted box
 holds it. A sum on the cells outside the domain that is folded over the ranks
 counts each such point on one of them, the owner of the nearest cell of the
-domain.
+domain. The transposes of operators that write natural data (cup products, the
+TRiSK products and their closures) are lowered through the adjoint node of the
+operator in this way (``detail::lower_data_transpose()``). The corner cells that
+``Form::set_boundary_values()`` derives from the faces are reads of the faces,
+so in the transpose the faces also collect the covector's corner cells
+(``detail::corner_covector()``): two cells away, which takes two ghost layers.
 
 The sums with data of derivative graphs lower the
 same way: their owned statements are the sums, their outside statements
@@ -836,8 +841,7 @@ data nodes lower this way: ``with_exterior_values``,
 derived), ``impose_inflow`` (a select on the inflow cells between the
 value and its exterior values) and its Jacobian, the linear pieces of their
 derivatives and their transposes
-(``LinearOperator::lower_transpose()``). Still node by node: the transposes
-of natural data with corners derived from the faces, and the SAT forcing of
+(``LinearOperator::lower_transpose()``). Still node by node: the SAT forcing of
 :cpp:class:`declib::SkewLieDerivative`.
 
 Forms on the boundary
@@ -1246,9 +1250,33 @@ values: relative to the written point the offsets must stay within the
 field's ghost layers (its DMStag's stencil width), across ranks and
 periodic axes; at walls the guards cut inlined values off, so there only
 the wall-relative reach counts. When a step's inlined reads need more
-layers, or it reads a member whose exterior values are data (which a
-guard would zero), the step starts a new group, and the values it reads
-from the previous group are written and exchanged. ``explain()`` lists
+layers, the step starts a new group, and the values it reads
+from the previous group are written and exchanged.
+
+A member whose step writes data outside the domain is not zero there. Before
+the kernels are written, ``ir::join_member_data()`` (``src/ir/member_data.hpp``)
+rewrites the steps that read such data: with :math:`q` the point a step reads
+:math:`x` at,
+
+.. code-block:: text
+
+   inside(q) x(q) + outside(q) d(q)
+
+where ``d`` is the outside statement of the step that writes :math:`x`, and the same
+with its exterior statement for exterior values. The rewritten step reads no data of
+:math:`x` and joins the group. Corner cells that ``Form::set_boundary_values()``
+derives from the faces are read as that sum over the faces
+(``detail::corner_values()``). Away from the walls no point is outside, so the
+interior box of the kernel (`Interior boxes at walls`_) leaves the second term
+out. GEMINA-DEC's curl form runs one kernel between walls instead of seven.
+A step still starts a new group when the data it reads are summed over the
+ranks, lie on the first layer alone or are those of
+``Region::Kind::ExteriorBoundary``, when the step that writes them stores values
+first, and when the step itself stores values or has reductions. An evaluation that keeps the value of
+every node (at the state of a linearization, for example) runs the steps one by
+one, as they were before the rewrite (``CompiledProgram::separate``).
+
+``explain()`` lists
 the groups, what each writes, inlines and reads (with the halo it needs),
 and why a group was split, for instance::
 

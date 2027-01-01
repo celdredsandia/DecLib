@@ -522,8 +522,7 @@ TEST(IR, CupProductsMatchTheNodeByNodeEvaluation)
 TEST(IR, TransposedProductsMatchTheNodeByNodeEvaluation)
 {
     // The transposes of products in either argument (transpose_left(), transpose_right()), the nodes of brackets
-    // B(., x)^T D B(., x): the gather form of the products' rows. At walls those of products that touch natural
-    // boundary data stay opaque.
+    // B(., x)^T D B(., x): the gather form of the products' rows, at walls those of their natural boundary data too.
     for (int n = 1; n <= 3; ++n)
         for (const auto& g : test::grid_kinds)
             for (const auto& m : mappings) {
@@ -532,7 +531,6 @@ TEST(IR, TransposedProductsMatchTheNodeByNodeEvaluation)
                 const std::string at = label(n, g, m, Orientation::Straight);
                 std::vector<Expr> args, outs;
                 std::vector<Form> forms;
-                int opaque = 0;
                 const auto arg = [&](const SpacePtr& V) {
                     args.push_back(Expr::argument(V, "a" + std::to_string(args.size())));
                     forms.push_back(argument_form(V, 0.1 * static_cast<Real>(args.size())));
@@ -542,7 +540,6 @@ TEST(IR, TransposedProductsMatchTheNodeByNodeEvaluation)
                     const Expr a = arg(B->left()), b = arg(B->right()), w = arg(B->range());
                     outs.push_back((*transpose_left(B))(b, w));
                     outs.push_back((*transpose_right(B))(a, w));
-                    if (!g.periodic && (B->reads_data(0) || B->reads_data(1) || B->writes_data())) opaque += 2;
                 };
                 const auto S = Orientation::Straight, T = Orientation::Twisted;
                 for (int k = 0; k <= n; ++k) {
@@ -556,7 +553,7 @@ TEST(IR, TransposedProductsMatchTheNodeByNodeEvaluation)
                 const auto G = ComposedOperator::create(outs, args, "transposed products");
                 std::vector<const Form*> x;
                 for (const auto& f : forms) x.push_back(&f);
-                expect_equivalent(G, x, opaque, at);
+                expect_equivalent(G, x, 0, at);
             }
 }
 

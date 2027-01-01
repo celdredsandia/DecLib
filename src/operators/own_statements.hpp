@@ -102,9 +102,15 @@ private:
 };
 
 // The node of `op` with its inputs as arguments, which does not own op.
+std::shared_ptr<const ExprNode> own_node(const LinearOperator& op);
 std::shared_ptr<const ExprNode> own_node(const BilinearOperator& op);
 std::shared_ptr<const ExprNode> own_node(const NonlinearOperator& op);
 std::shared_ptr<const ExprNode> own_node(const NaryOperator& op);
+
+// The transpose of `node`, which is linear in input s, in that input, with the data parts of the covector and of the
+// result (those of its adjoint node, derivative_node()): the inputs of b are the other inputs of the node, then the
+// covector. False when the node has none (b.why()).
+bool lower_data_transpose(const ExprNode& node, int s, ir::NodeBuilder& b);
 
 // B(fixed, .) (s = 0) or B(., fixed) (s = 1) of a bilinear operator that
 // runs its own statements: B's apply(), and its transpose and matrix in the

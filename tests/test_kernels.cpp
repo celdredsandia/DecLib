@@ -1201,8 +1201,8 @@ TEST(Kernels, CupProductsRunGeneratedKernels)
     // the natural data the products write at walls equal to the node-by-node
     // ones. Then the operator B of the benchmark,
     // star0^-1 d star1 ((u u + 1) cup d u): its derivative operators and
-    // Jacobian products are compiled (where its cups touch no data) and its
-    // Jacobian is assembled by a generated kernel.
+    // Jacobian products are compiled and its Jacobian is assembled by a
+    // generated kernel (where its cups touch no data).
     for (int n = 1; n <= 3; ++n)
         for (const bool periodic : {true, false})
             for (const auto& m : mappings) {
@@ -1275,9 +1275,7 @@ TEST(Kernels, CupProductsRunGeneratedKernels)
                     const auto& [Cd, Rd] = pairs[i];
                     const int k = kernel_count(*Cd);
                     const auto st = static_cast<int>(ir::lower(*Cd, false).steps().size());
-                    // On the primal complex the cup touches no data; on the dual one at walls its derivatives
-                    // stay opaque.
-                    if (periodic || V0->cells().complex == Complex::Primal) EXPECT_EQ(k, st) << what << "\n" << Cd->explain();
+                    EXPECT_EQ(k, st) << what << "\n" << Cd->explain();
                     expect_same(Cd, Rd, dargs[i], k, what + (i ? ", B adjoint" : ", B tangent"));
                 }
                 if (periodic || V0->cells().complex == Complex::Primal) {
@@ -1290,6 +1288,42 @@ TEST(Kernels, CupProductsRunGeneratedKernels)
                     MatDestroy(&Bm);
                 }
             }
+}
+
+TEST(Kernels, TransposesOfWrittenDataRunGeneratedKernels)
+{
+    // The transposes of operators that write natural boundary data at walls (the adjoint and Whitney cups, bilinear and
+    // with one argument held, and TriskQ): they read the data part of the covector on the cells beyond the walls.
+    for (int n = 2; n <= 3; ++n)
+        for (const auto& m : mappings) {
+            const PetscInt N = n == 2 ? 6 : 4;
+            const auto M = test::make_box_manifold(n, {N, N, N}, {1.0, 0.7, 1.3}, {false, false, false}, m, 2);
+            const std::string what = std::to_string(n) + "D, " + test::mapping_name(m);
+            const auto s = [&](int k) { return M->space(k, Orientation::Straight); };
+            const auto t = [&](int k) { return M->space(k, Orientation::Twisted); };
+            std::vector<BilinearPtr> ops{Wedge::create(s(0), t(1), AdjointCup::create()),
+                                         Wedge::create(s(1), t(0), AdjointCup::create()),
+                                         Wedge::create(t(0), t(1), WhitneyCup::create()),
+                                         Wedge::create(s(0), s(1), CupProduct::create())};
+            if (n == 2) {
+                TriskQOptions o;
+                o.edge = QEdgeReconstruction::Centered;
+                ops.push_back(TriskQ::create(t(1), o));
+            }
+            for (const BilinearPtr& B : ops) {
+                const Form a = argument_form(B->left(), 0.3), b = argument_form(B->right(), 0.5);
+                Form w = argument_form(B->range(), 0.7);
+                if (!B->writes_data()) w.clear_data();
+                const Expr xa = Expr::argument(B->left(), "a"), xb = Expr::argument(B->right(), "b"),
+                           xw = Expr::argument(B->range(), "w");
+                const std::vector<Expr> outs{(*transpose_left(B))(xb, xw), (*transpose_right(B))(xa, xw),
+                                             (*transpose(B->fix_left(a)))(xw), (*transpose(B->fix_right(b)))(xw)};
+                const auto C = compiled(outs, {xa, xb, xw}, "transposes");
+                const auto R = per_node(outs, {xa, xb, xw}, "transposes");
+                const auto steps = static_cast<int>(ir::lower(*C, false).steps().size());
+                expect_same(C, R, {&a, &b, &w}, steps, what + ", " + B->name());
+            }
+        }
 }
 
 TEST(Kernels, HighOrderStarsRunGeneratedKernels)
@@ -3686,9 +3720,9 @@ TEST(Kernels, BoundaryFormsRunGeneratedKernels)
 {
     // Forms on the boundary as fields on the grid: the trace and the natural data of a form, d, the diagonal star and
     // the mean on the boundary, value-wise maps there (a quotient, whose denominator is zero away from the boundary),
-    // and with_boundary_values with those values as data. Their derivative graphs run compiled too, but for the
-    // transpose of natural data with corners derived from the faces (0-forms and 1-forms in 3D and 0-forms in 2D where
-    // two walls meet).
+    // and with_boundary_values with those values as data. Their derivative graphs run compiled too, with the transpose
+    // of natural data whose corners are derived from the faces (0-forms and 1-forms in 3D and 0-forms in 2D where two
+    // walls meet).
     struct Case {
         int n;
         std::array<bool, 3> periodic;
@@ -3696,8 +3730,9 @@ TEST(Kernels, BoundaryFormsRunGeneratedKernels)
     for (const Case& c : {Case{1, {false, false, false}}, Case{2, {false, false, false}}, Case{2, {false, true, true}},
                           Case{2, {true, false, true}}, Case{3, {false, false, false}}, Case{3, {true, false, true}}})
         for (const auto& m : mappings) {
-            const auto M = test::make_box_manifold(c.n, {8, 6, 4}, {1.0, 0.7, 1.3}, c.periodic, m, 1);
             const int walls = static_cast<int>(std::count(c.periodic.begin(), c.periodic.begin() + c.n, false));
+            // (The transpose of derived corners reads the cotangent two cells away.)
+            const auto M = test::make_box_manifold(c.n, {8, 6, 4}, {1.0, 0.7, 1.3}, c.periodic, m, walls >= 2 ? 2 : 1);
             for (int k = 0; k < std::max(1, c.n - 1); ++k)
                 for (const Orientation o : {Orientation::Straight, Orientation::Twisted}) {
                     const auto V = M->space(k, o);
@@ -3724,7 +3759,6 @@ TEST(Kernels, BoundaryFormsRunGeneratedKernels)
                     const auto Ct = C->tangent_operator(), Rt = R->tangent_operator();
                     const Form dx = argument_form(V, 0.5), dy = argument_form(V, 1.7), dg = test::random_form(B);
                     expect_same(Ct, Rt, {&xv, &yv, &gv, &dx, &dy, &dg}, steps(Ct, what + ", tangent"), what + ", tangent");
-                    if (dual && k <= c.n - 2 && walls >= 2) continue;
                     const auto Ca = C->adjoint_operator(), Ra = R->adjoint_operator();
                     std::vector<Form> w;
                     for (int i = 0; i < C->num_outputs(); ++i)
@@ -3734,6 +3768,61 @@ TEST(Kernels, BoundaryFormsRunGeneratedKernels)
                     expect_same(Ca, Ra, in, steps(Ca, what + ", adjoint"), what + ", adjoint");
                 }
         }
+}
+
+TEST(Kernels, StepsThatReadDataJoinTheirKernel)
+{
+    // Steps that read data outside the domain of values that the same kernel computes: natural data given by a form on
+    // the boundary, their corner cells derived from the faces and the owned values, passed on by a sum, read by d and by
+    // a cup product with its own data; exterior values passed on. One kernel computes the graph, with the values and
+    // data of the node-by-node evaluation, and so do its derivative operators; evaluations that keep every node's value
+    // run the steps by themselves.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (const bool channel : {false, true}) {
+                if (channel && n == 1) continue;
+                const std::string what = std::to_string(n) + "D, " + test::mapping_name(m) + (channel ? ", channel" : "");
+                const auto M = test::make_box_manifold(n, {n == 1 ? 16 : 8, 6, 6}, {1.0, 0.7, 1.3}, {false, channel, channel}, m, 3);
+                const auto o = m == GridMapping::straight_on_primal() ? Orientation::Twisted : Orientation::Straight;
+                const auto V = M->space(0, o);
+                ASSERT_EQ(V->cells().complex, Complex::Dual);
+                const Expr x = Expr::argument(V, "x"), e = Expr::argument(V, "e"), g = Expr::argument(V->boundary_space(), "g");
+                const auto d = ExteriorDerivative::create(V);
+                const Expr y = with_boundary_values(2.0 * x, 0.5 * boundary_values(x) + g);
+                const Expr z = 0.5 * y + x - 3.0 * with_exterior_values(y, e);
+                const Expr dz = (*d)(z);
+                std::vector<Expr> ys{dz, (*HodgeStar::create(d->range()))(dz + (*d)(y))};
+                const auto C = compiled(ys, {x, e, g}, "data"), R = per_node(ys, {x, e, g}, "data");
+                const Form xv = argument_form(V, 0.3), gv = positive_boundary_form(V->boundary_space());
+                Form ev = argument_form(V, 0.8);
+                ev.set_exterior_values(argument_form(V, 1.1));
+                const auto steps = [&](const ComposedPtr& G) { return static_cast<int>(ir::lower(*G, false).steps().size()); };
+                expect_same(C, R, {&xv, &ev, &gv}, steps(C), what);
+                EXPECT_NE(C->explain().find("groups: 1\n"), std::string::npos) << what << "\n" << C->explain();
+                // The value with its data as an output, the cells where walls meet too.
+                ys.push_back(z);
+                const auto Cz = compiled(ys, {x, e, g}, "data out"), Rz = per_node(ys, {x, e, g}, "data out");
+                expect_same(Cz, Rz, {&xv, &ev, &gv}, steps(Cz), what + ", data out");
+                EXPECT_NE(Cz->explain().find("groups: 1\n"), std::string::npos) << what << "\n" << Cz->explain();
+                const Form dx = argument_form(V, 0.5), de = argument_form(V, 1.7), dg = test::random_form(V->boundary_space());
+                expect_same(Cz->tangent_operator(), Rz->tangent_operator(), {&xv, &ev, &gv, &dx, &de, &dg},
+                            steps(Cz->tangent_operator()), what + ", tangent");
+                std::vector<Form> w;
+                for (int i = 0; i < Cz->num_outputs(); ++i) w.push_back(argument_form(Cz->range(i), 0.2 + i));
+                std::vector<const Form*> in{&xv, &ev, &gv};
+                for (const Form& f : w) in.push_back(&f);
+                expect_same(Cz->adjoint_operator(), Rz->adjoint_operator(), in, steps(Cz->adjoint_operator()), what + ", adjoint");
+                // The graph squared, whose linearization keeps the values of its nodes.
+                const Expr s = valuewise::multiply(dz, dz);
+                const auto Cs = compiled({s}, {x, e, g}, "squared"), Rs = per_node({s}, {x, e, g}, "squared");
+                const std::vector<const Form*> at{&xv, &ev, &gv};
+                expect_same(Cs, Rs, at, steps(Cs), what + ", squared");
+                expect_same(Cs->tangent_operator(), Rs->tangent_operator(), {&xv, &ev, &gv, &dx, &de, &dg},
+                            steps(Cs->tangent_operator()), what + ", squared, tangent");
+                const auto Jc = Cs->jacobian(at, 0), Jr = Rs->jacobian(at, 0);
+                const Form a = (*Jc)(dx), b = (*Jr)(dx);
+                EXPECT_LE(test::diff_max(a, b), tol * std::max<Real>(1, b.norm_max())) << what << ", jacobian";
+            }
 }
 
 TEST(Kernels, MixingRatioExtrusionsRunGeneratedKernels)

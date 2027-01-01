@@ -417,14 +417,14 @@ Ref Program::read(int field, unsigned stratum, int component, Offset offset)
     return access(field, stratum, component, offset, false);
 }
 
-void Program::compact(bool share_divisions)
+void Program::compact(bool share_divisions, const std::vector<Step*>& also)
 {
     passes_.clear();
     std::vector<Ref*> roots;
     const auto add = [&](Ref& r) {
         if (r >= 0) roots.push_back(&r);
     };
-    for (auto& s : steps_) {
+    const auto add_step = [&](Step& s) {
         for (auto* statements : {&s.statements, &s.locals})
             for (auto& t : *statements) add(t.value);
         for (auto& r : s.reductions)
@@ -432,7 +432,9 @@ void Program::compact(bool share_divisions)
         for (auto& r : s.reductions)
             for (Ref& t : r.stored_terms) add(t);
         for (auto& r : s.local_values) add(r);
-    }
+    };
+    for (auto& s : steps_) add_step(s);
+    for (Step* s : also) add_step(*s);
     for (auto& row : fill_)
         for (auto& t : row.terms) add(t.coef);
     RefSet used;
@@ -455,6 +457,7 @@ void Program::compact(bool share_divisions)
             for (const auto& t : s.locals) locals[t.field].push_back(t.value);
         };
         for (const auto& s : steps_) locals_of(s);
+        for (const Step* s : also) locals_of(*s);
         const auto push = [&](Ref r) {
             if (r < 0 || decides[static_cast<std::size_t>(r)]) return;
             decides[static_cast<std::size_t>(r)] = true;
@@ -835,6 +838,15 @@ const std::vector<StoredPass>& Program::passes_of(int s) const
     const auto [it, fresh] = passes_.try_emplace(s);
     if (fresh) it->second = stored_passes(*this, steps_.at(static_cast<std::size_t>(s)));
     return it->second;
+}
+
+void Program::replace_step(std::size_t i, Step s, Field out)
+{
+    Step& old = steps_.at(i);
+    if (s.output != old.output) throw Error("ir::Program: a step replaced by one of another output");
+    fields_.at(static_cast<std::size_t>(s.output)) = std::move(out);
+    old = std::move(s);
+    passes_.clear();
 }
 
 void Program::order_steps(const std::vector<int>& order)

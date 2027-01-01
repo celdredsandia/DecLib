@@ -167,6 +167,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/ir/formulas.cpp
     src/ir/known.cpp
     src/ir/group.cpp
+    src/ir/member_data.cpp
     src/ir/derivative.cpp
     src/ir/assemble.cpp
     src/ir/matrix.cpp

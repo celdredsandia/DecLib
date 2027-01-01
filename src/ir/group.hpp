@@ -29,6 +29,8 @@ struct Reach {
 // earlier step of the group are inlined (recomputed at the offsets it reads
 // them at, zero beyond a wall as the node-by-node evaluation reads them);
 // the values that a step outside the group or an output reads are written.
+class MemberData;
+
 struct Group {
     std::vector<int> steps;     // the program's steps, in order
     std::vector<int> writes;    // fields written, in step order (the kernel's output slots)
@@ -101,8 +103,9 @@ bool gather_calls(Program& p);
 // the group of the steps before it unless
 // - an inlined read would need more ghost layers than the field has (its
 //   DMStag's stencil width; the halo analysis of G.3),
-// - it reads a value of the group that cannot be inlined (one with data
-//   outside the domain),
+// - it reads data outside the domain of a value of the group, which is
+//   inlined without them (with `data`, the step computes them itself where
+//   it can: member_data.hpp),
 // - it reads a value of the group whose schedule (Program::schedule) is
 //   Materialize, or
 // - with Schedule::Auto, recomputing the values of the group that it reads
@@ -120,7 +123,9 @@ bool gather_calls(Program& p);
 // chooses. A value whose call of a PointFunction another step uses too is
 // not buffered with Schedule::Auto: materialized, the outputs of the call
 // come from one loop, and a buffer of each would repeat it.
-GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, bool buffers = false);
+GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, bool buffers = false,
+                      MemberData* data = nullptr);
+
 
 // The temporaries of step s (Step::locals) that the cost model buffers:
 // those whose inlined evaluations, at every offset they are read at, cost
