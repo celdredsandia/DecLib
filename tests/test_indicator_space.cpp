@@ -120,6 +120,29 @@ TEST(IndicatorSpace, DefaultIsPhysicalOnVertexGridsOnly)
     }
 }
 
+TEST(IndicatorSpace, NoSecondScalingWithTheGeometricCarrier)
+{
+    // The carrier path reconstructs the physical densities, so every choice reads the same ones. On a vertex
+    // grid the default used to scale them once more: the weights of a uniform density then followed the grid,
+    // and round-off grew from step to step.
+    const auto M = vertex_grid(jittered(2, 16, Real(0.25)), 16, 5);
+    const auto XS = M->space(1, Orientation::Twisted);
+    const auto V = M->space(2, Orientation::Twisted);
+    const test::TrigForm w{2, 2};
+    const Form X = XS->from_vector_field(test::vector_of(test::smooth_velocity(), 2), FieldKind::NMinusOneForm, {6});
+    const Form a = test::from_components(V, w.value(), {6});
+    for (Reconstruction r : {Reconstruction::WENO5, Reconstruction::WENO, Reconstruction::TENO}) {
+        const auto run = [&](IndicatorSpace ind) {
+            ExtrusionScheme::Options o = scheme(r, ind)->options();
+            o.geometric_carrier = true;
+            return (*InteriorProduct::create(XS, V, ExtrusionScheme::create(o)))(X, a);
+        };
+        const Form ref = run(IndicatorSpace::Reference);
+        EXPECT_LT(rel(run(IndicatorSpace::Auto), ref), 1e-14);
+        EXPECT_LT(rel(run(IndicatorSpace::Physical), ref), 1e-14);
+    }
+}
+
 TEST(IndicatorSpace, PhysicalIndicatorsKeepTheOrder)
 {
     // On the smooth analytic map, physical indicators keep the orders of the

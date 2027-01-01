@@ -775,7 +775,9 @@ cores, so entries running side by side would share them.
    physical state on a degree-2 map getting the linear weights (WENO5,
    WENO5-Z and TENO6 with a fixed tiny epsilon, block, directional; within
    1e-9); and the limited, MP5 and PPM reconstructions reading the
-   reference densities whatever the indicator space.
+   reference densities whatever the indicator space; and with the
+   geometric carrier the same values for every indicator space (the
+   densities are physical already, and are not scaled twice).
 ``test_curvilinear_extrusion.cpp``
    The extrusion interior product and the Lie derivative on structured
    mapped geometries (run on the reference grid): the identity map gives
@@ -840,7 +842,8 @@ cores, so entries running side by side would share them.
    that are polynomials of degree :math:`p` (map, Jacobian, measures); the
    grid Jacobian is the Jacobian on analytic maps, exact for the cubic maps
    of the degree-3 interpolant, and converges above order 4.5 at the
-   vertices of degree-1 interpolants (periodic and with walls);
+   vertices of degree-1 interpolants (periodic and with walls), and keeps
+   the orientation at the walls of meshes with irregular vertices;
    :math:`d` commutes with the de Rham map in 1D–3D for both dual placements;
    barycentric dual cells equal the rectilinear ones on the identity and tile
    a curved periodic grid; a closed annulus (zero shift across the seam) has
@@ -1043,10 +1046,12 @@ cores, so entries running side by side would share them.
    WENO5, the JS, Z and Z+ weights at orders 3–7, WENO-CU6, TENO 5, 6 and 8
    with sharp and smooth cutoffs, WENO-AO, CWENO-Z, the tanh and algebraic
    switches, a two-component fiber; the MC, Koren and Superbee limiters,
-   MP5, PPM, WENO-Z5 with the MP clip and with THINC-BVD, MC with BVD and
-   a tanh switch; the positivity bound with WENO5, MC and a tanh switch at
+   MP5 (with a tanh switch too), PPM, WENO-Z5 with the MP clip and with
+   THINC-BVD, MC with BVD and
+   a tanh switch; the positivity bound with WENO5, MC, MP5 and a tanh switch at
    velocity orders 2 and 4) on periodic grids in 1D–3D, every
-   degree and orientation, with no opaque step. Mixing ratios: WENO5, MC,
+   degree and orientation, with no opaque step; MP5 and its tangent on random
+   densities and densities with ties, periodic and between walls. Mixing ratios: WENO5, MC,
    WENO-Z5 with a tanh switch and upwind, every ``RatioBounds``, with and
    without the positivity bound, at velocity orders 2 and 4, a carrier with
    a few empty cells, in 1D–3D with no opaque step; the volume form as the
@@ -1927,7 +1932,10 @@ cores, so entries running side by side would share them.
    on covector-valued 0-forms, Jacobians and the linear operator agree on
    tangent and cotangent bundles, and the velocity gradient is exact for
    affine fields (on bounded grids with every layout) and second order for
-   smooth ones.
+   smooth ones. The fiber term of ``gradient_order = 4`` converges at order 4
+   against exact integrals (periodic and mapped grids, every degree; 2.5 or
+   more in the mean square with walls), with exact derivatives, and refuses
+   grids that are too small and fluxes on mapped grids.
 ``test_wedge.cpp``
    The cup product: exact Leibniz rule, associativity of the plain variant,
    graded commutativity of the symmetrized one, convergence rates (1 and 2),
@@ -1955,6 +1963,14 @@ cores, so entries running side by side would share them.
    (commutes with d; the TRiSK R and C-grid average weights in 2D),
    convergence rates for every degree pair in 2D, fixed-argument assembly,
    the ``BoundaryValues`` policy and validation.
+``test_weighted_mass.cpp``
+   Mass matrices with a weight at every vertex (``WeightedMass``) for every
+   star, on uniform and wavy grids, periodic and with walls, in 1D–3D: the
+   weight 1 gives the star's mass matrix, symmetry, a density that is the
+   transpose in the weight, sums to the mass matrix and is nonnegative,
+   materials and twisted forms, the operator contract, tangent and adjoint
+   sweeps in a graph against central differences, second-order convergence to
+   the weighted integral, and the grids and stars it refuses.
 ``test_trisk.cpp``
    TRiSK operators in 2D with both mappings, on periodic grids, box and
    channel grids with every wall layout, a stretched box, a perturbed

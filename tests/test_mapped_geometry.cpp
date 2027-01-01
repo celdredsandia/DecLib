@@ -662,6 +662,50 @@ TEST(PolynomialGeometry, GridJacobianIsSmooth)
         }
 }
 
+// Vertices moved at random by up to a quarter of a cell: the seven-point
+// one-sided differences turn det J over at some wall vertices, where fewer
+// points are taken. The orientation of every point is that of the grid.
+TEST(PolynomialGeometry, GridJacobianKeepsTheOrientationOnIrregularMeshes)
+{
+    for (int n = 2; n <= 3; ++n) {
+        const PetscInt N = n == 2 ? 32 : 10;
+        const MapFunction map = [n, N](std::span<const Real> xi, std::span<Real> x) {
+            for (std::size_t p = 0; p < xi.size() / n; ++p)
+                for (int a = 0; a < n; ++a) {
+                    const Real s = xi[p * n + a];
+                    Real phase = 12.9898 * a;
+                    for (int b = 0; b < n; ++b) phase += (78.233 + 37.719 * b) * std::round(xi[p * n + b] * N);
+                    const Real r = std::sin(phase) * 43758.5453;
+                    const bool wall = s < 1e-12 || s > 1 - 1e-12;
+                    x[p * n + a] = s + (wall ? 0 : (r - std::floor(r) - Real(0.5)) / (n * N));
+                }
+        };
+        const auto G = polynomial_manifold(n, {false, false, false}, map, [&](auto& o) { o.degree = 1; }, {N, N, N});
+        const auto axes = *stag::reference_axis_grids(G->geometry());
+        std::vector<Real> xi;
+        for (int k = 0; k <= (n == 3 ? N : 0); ++k)
+            for (int j = 0; j <= N; ++j)
+                for (int i = 0; i <= N; ++i) {
+                    const int idx[3] = {i, j, k};
+                    for (int a = 0; a < n; ++a) xi.push_back(axes[a].vertex(idx[a]));
+                }
+        const std::size_t P = xi.size() / n;
+        std::vector<Real> J(P * n * n);
+        stag::grid_jacobian(dynamic_cast<const MappedGeometry&>(G->geometry()), xi, J);
+        Real least = 1e9, most = -1e9;
+        for (std::size_t p = 0; p < P; ++p) {
+            const Real* M = &J[p * n * n];
+            const Real det = n == 2 ? M[0] * M[3] - M[1] * M[2]
+                                    : M[0] * (M[4] * M[8] - M[5] * M[7]) - M[1] * (M[3] * M[8] - M[5] * M[6]) +
+                                          M[2] * (M[3] * M[7] - M[4] * M[6]);
+            least = std::min(least, det);
+            most = std::max(most, det);
+        }
+        EXPECT_GT(least, 0.15) << "n=" << n;
+        EXPECT_LT(most, 4) << "n=" << n;
+    }
+}
+
 // Stokes' theorem on CG grids of every degree and on both dual placements:
 // cells are exact images of reference cells (or barycentric patches), so
 // d R(w) = R(dw) up to quadrature error.

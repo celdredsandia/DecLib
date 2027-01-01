@@ -51,6 +51,14 @@ namespace declib {
  * \f$J\f$ at the reference centre of the target cell: second order on smooth
  * maps, exact for affine \f$X\f$ on affine maps.
  *
+ * **Order 4.** The values are then **averages over the target cells** (still point values for 0-forms on their own
+ * points), what a term of a Lie derivative of fourth order needs. Along each axis they are those of the polynomial
+ * through the four or five nearest values of \f$X\f$, taken as what they are, averages over cells or point values, so
+ * nothing is averaged first; next to walls the stencils shift inward and keep four or five values. On a mapped
+ * geometry the gradient is that at two Gauss points along each axis of the reference cell, and \f$X\f$ has to be a
+ * vector: the reference velocity of a flux is second order there whatever this order. Every axis needs at least 5
+ * cells, the halo 2, and each rank next to a wall the cells of the shifted stencils (4 suffice).
+ *
  * Its matrix is assembled once at creation. Rectilinear and structured
  * mapped geometries are supported; a non-periodic axis needs at least 3
  * cells, and 2 on each rank.
@@ -59,12 +67,14 @@ class VelocityGradient final : public LinearOperator {
 public:
     /**
      * @brief \f$\nabla X\f$ for \f$X\f$ in @p vector_space at the cells of @p target.
+     * @param order 2, or 4 (see above).
      * @throws TypeError if @p vector_space does not hold a vector field (see
      *         representation_of()), the spaces are on different manifolds,
      *         either is a boundary space, the geometry is not uniform, or a
-     *         non-periodic axis has too few cells.
+     *         non-periodic axis has too few cells; with order 4 also if an axis has fewer than 5, or for a flux on a
+     *         mapped geometry; for another order.
      */
-    [[nodiscard]] static std::shared_ptr<const VelocityGradient> create(SpacePtr vector_space, SpacePtr target);
+    [[nodiscard]] static std::shared_ptr<const VelocityGradient> create(SpacePtr vector_space, SpacePtr target, int order = 2);
 
     ~VelocityGradient() override;
     VelocityGradient(const VelocityGradient&) = delete;
@@ -76,6 +86,8 @@ public:
     void apply_transpose(const Form& y, Form& x) const override;
     [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
     [[nodiscard]] std::string name() const override { return "velocity_gradient"; }
+    /// @brief The order of accuracy, 2 or 4.
+    [[nodiscard]] int order() const noexcept { return order_; }
 
     /// @cond INTERNAL
     // The rows of the matrix as stencil rows (built on first use; null when they do not fit the ghost layers).
@@ -84,9 +96,11 @@ public:
     /// @endcond
 
 private:
-    VelocityGradient(SpacePtr vector_space, SpacePtr target);
+    VelocityGradient(SpacePtr vector_space, SpacePtr target, int order);
+    void assemble_fourth_order(const FormSpace& target);
 
     SpacePtr domain_, range_;
+    int order_ = 2;
     Mat A_ = nullptr;
     mutable std::once_flag stencil_once_;
     mutable std::shared_ptr<const ir::MatrixStencil> stencil_;

@@ -292,6 +292,92 @@ prints every rate.
 
 .. _trisk-operators:
 
+.. _weighted-mass-matrix:
+
+Weighted mass matrices
+----------------------
+
+:cpp:class:`declib::WeightedMass` puts a weight at every vertex into the mass
+matrix of a Hodge star. For a 0-form :math:`w` and a :math:`k`-form
+:math:`a`, both on the primal complex,
+
+.. math::
+
+   M[w]\, a = \sum_v w_v M_v\, a \approx \int w\, a \wedge \star\, \cdot\,,
+   \qquad M_v = M_v^T \ge 0, \qquad \sum_v M_v = M,
+
+with :math:`M` the star's own mass matrix. These hold to round-off for every
+star and weight:
+
+- :math:`M[1] = M`, and :math:`\sum_v T_v \tfrac{1}{T_v} M_v = M` for any
+  :math:`T`;
+- :math:`M[w]` is symmetric, and positive semidefinite for :math:`w \ge 0`;
+- the density :math:`\rho_v = a^T M_v b` (``density(a, b)``, the transpose of
+  :math:`w \mapsto M[w] a`, in graphs ``transpose_left(W)``) sums to
+  :math:`a^T M b`, and :math:`\rho(a, a) \ge 0` at every vertex.
+
+A diagonal mass matrix is easy to divide by a temperature that varies in
+space. One that couples neighbours is not: scaling its rows or columns loses
+the symmetry, averaging the weight between the two factors of the star loses
+its order. A dissipative bracket built with :math:`M[w]` has both.
+
+The split follows from :math:`M = \sum_q s_q s_q^T`, a sum of squares at
+places :math:`q` of the grid. The vertices around a place share it with
+weights :math:`\theta_{qv} \ge 0`, :math:`\sum_v \theta_{qv} = 1`, and
+:math:`M_v = \sum_q \theta_{qv} s_q s_q^T`:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 40 35
+
+   * - Star
+     - Squares
+     - Needs
+   * - ``Diagonal``
+     - the cells
+     - an orthogonal geometry, as the star
+   * - ``MetricAveraged``, ``DiscreteGeometric``
+     - cells, and pairs of cells that the metric couples
+     - a diagonally dominant mass matrix (not ``DiscreteGeometric`` in 3D)
+   * - ``Collocation``
+     - the points; with ``MetricStencil::Averaged`` also pairs of points
+     - with ``Averaged``: a diagonally dominant point stencil. ``Split`` and
+       ``Collocated`` work on every grid
+   * - ``Galerkin`` (every order)
+     - the quadrature points
+     - a topology stencil width of the order plus one
+
+``HodgeScheme::HighOrder``, and a star without the property it needs, throw
+``TypeError``. The matrix is on the primal side whatever
+``HodgeOptions::sparse_from`` says, and the forms must be scalar valued.
+
+:math:`a^T M[w] a` converges to :math:`\int w |a|^2` at second order with
+every star, because the weight is read as a piecewise linear function
+(measured on a wavy square with walls, 16 to 32 cells: rates 1.8 to 2.1; the
+test ``WeightedMass.ConvergesToTheWeightedIntegral`` prints them).
+The order of :math:`M[1]` is that of the star.
+
+The operator is linear in both arguments, with exact transposes and
+assembled partial applications, so graphs differentiate it exactly. The
+diagonal, metric-averaged and discrete geometric stars run generated kernels
+in graphs; the others are calls (two sparse matrices for the collocation star,
+the kernel of ``HodgeOptions::matrix_free`` for the Galerkin star).
+
+.. code-block:: cpp
+
+   auto V1 = M->space(1, Orientation::Straight);
+   auto W  = WeightedMass::create(V1, HodgeOptions::collocation(4));
+   Form r  = (*W)(w, a);                 // M[w] a
+   Form rho = W->left()->zeros();
+   W->density(a, a, rho);                // >= 0 at every vertex
+
+.. code-block:: python
+
+   V1 = M.space(1, dl.Orientation.STRAIGHT)
+   W = dl.WeightedMass(V1, dl.HodgeOptions.collocation(4))
+   r = W(w, a)
+   rho = dl.transpose_left(W)(a, a)
+
 TRiSK operators
 ---------------
 
@@ -4213,6 +4299,17 @@ for a non-affine :math:`X` it caps WENO at second order on tangent and
 cotangent bundles. It needs a uniform grid; on a non-periodic one, give the
 velocity and the form exterior values (inflow data) as for scalar forms.
 Custom bundles have no Lie derivative and throw.
+
+``LieOptions::gradient_order = 4`` lifts the cap: the gradient is then the
+average over each target cell to fourth order (``VelocityGradient`` of
+order 4, from the values of :math:`X` directly), and the product with the
+form carries the correction for the average of a product,
+:math:`\tfrac{1}{12} \partial_i G\, \partial_i T\, h_i^2` per axis along which
+the cells extend, except in the cells next to a wall. The term converges at
+order 4 on periodic uniform and smoothly mapped grids, for forms of every
+degree on both complexes, and at 2.5 to 3 in the mean square with walls. It
+needs at least five cells per axis and two ghost layers, and on a mapped
+geometry a vector velocity: a flux is refused there.
 
 .. code-block:: cpp
 
