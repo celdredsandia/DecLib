@@ -144,6 +144,7 @@ struct IxCellMeta {
     Scalar ainv[ix_slots] = {};  // 1 / |T + b|
     unsigned valid = 0;          // bit m: slot m is a full cell inside the domain
     unsigned ext = 0;            // bit m: slot m holds exterior data (outside the domain, or a cut cell)
+    unsigned bare = 0;           // bit m: slot m lies outside and has no exterior values (order 7 and more)
     // Next to the boundary of an axis b with uniform dual cells: the extent
     // along b of the cell behind each slot and the position of the face, for
     // reconstructions from the actual cell widths.
@@ -440,6 +441,7 @@ void density_slots(const IxGrid& g, const IxDir& d, int c, const int* p, const S
 {
     cell.valid = 0;
     cell.ext = 0;
+    cell.bare = 0;
     cell.axis = d.b;
     const stag::AxisGrid& G = g.ax[d.b];
     const bool dual_uniform = d.b < g.n && G.dual_uniform();
@@ -537,6 +539,8 @@ void density_slots(const IxGrid& g, const IxDir& d, int c, const int* p, const S
     if (AE)
         for (int m = m0; m <= m1; ++m)
             slot_exterior_terms(g, d, c, p, m, ma, [&](int idx, Scalar w) { cell.v[m] += w * AE[idx]; });
+    else if (g.order > 6 && g.kind != ReconCentered)
+        cell.bare = cell.ext;
 }
 
 void density(const IxGrid& g, const IxDir& d, int c, const int* p, const Scalar* A, const Scalar* AE, const Scalar* ma,
@@ -705,6 +709,11 @@ void weno_weights(const IxGrid& g, int axis, int nk, const Real* d, const LNum* 
 // back as the presets do: if the fully upwind candidate is usable, the
 // usable candidates with renormalized linear weights; otherwise the family
 // of order 2r - 3, down to the upwind cell.
+// Upwind cells beyond the boundary without exterior values are zeros, a jump
+// from which the weights turn away, to the candidates inside. For r > 3 those
+// are centred and downwind stencils once fewer than r - 1 upwind cells lie
+// inside, and transport through that side is unstable: such a face takes a
+// smaller r, down to 3.
 // rstart overrides the starting candidate size (the fallback of the
 // candidate-set schemes, whose IxGrid::weights is Jiang-Shu).
 void recon_side_weno(const IxGrid& g, LNum eps, const IxCell& cell, bool right, LNum* lam, int rstart = 0)
@@ -717,6 +726,7 @@ void recon_side_weno(const IxGrid& g, LNum eps, const IxCell& cell, bool right, 
     for (int r = rstart > 0 ? rstart : (g.order + 1) / 2; r >= 2; --r) {
         bool upwind_ok = true;
         for (int j = 1 - r; j <= 0; ++j) upwind_ok = upwind_ok && ok(j);
+        for (int j = 2 - r; r > 3 && j <= 0; ++j) upwind_ok = upwind_ok && !((cell.bare >> S(j)) & 1u);
         if (!upwind_ok) continue;
         const RtLevel& L = T.lev[r - 2];
         unsigned use = 1u;
@@ -1496,6 +1506,7 @@ IxCell shifted_upwind(const IxCell& cell, bool right)
         for (int m = ix_slots - 1; m > 0; --m) s.aidx[m] = cell.aidx[m - 1];
         s.valid = (cell.valid << 1) & mask;
         s.ext = (cell.ext << 1) & mask;
+        s.bare = (cell.bare << 1) & mask;
     } else {
         for (int m = 0; m < ix_slots - 1; ++m) s.v[m] = cell.v[m + 1];
         s.v[ix_slots - 1] = 0;
@@ -1503,6 +1514,7 @@ IxCell shifted_upwind(const IxCell& cell, bool right)
         for (int m = 0; m < ix_slots - 1; ++m) s.aidx[m] = cell.aidx[m + 1];
         s.valid = cell.valid >> 1;
         s.ext = cell.ext >> 1;
+        s.bare = cell.bare >> 1;
     }
     return s;
 }
@@ -3651,7 +3663,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         // Whether both place the slots alike.
         [[nodiscard]] bool alike(const WallCell& o) const
         {
-            if (meta.valid != o.meta.valid || meta.ext != o.meta.ext || meta.irregular != o.meta.irregular) return false;
+            if (meta.valid != o.meta.valid || meta.ext != o.meta.ext || meta.bare != o.meta.bare || meta.irregular != o.meta.irregular) return false;
             for (int m = 0; m < ix_slots; ++m)
                 if ((meta.aidx[m] < 0) != (o.meta.aidx[m] < 0) || meta.ainv[m] != o.meta.ainv[m] || own[m] != o.own[m] ||
                     meta.lo[m] != o.meta.lo[m] || meta.hi[m] != o.meta.hi[m])
