@@ -235,6 +235,8 @@ cores, so entries running side by side would share them.
    codifferential on periodic, bounded and mixed grids of both uniform
    layouts, and the ``TypeError`` cases (shifted layouts, a dual sparse
    direction, too few cells, a narrow stencil).
+   The boundary star of ``Pam`` and ``Full`` equal to the domain star on the
+   cells of the walls, relative to the diagonal scheme, on every layout.
 ``test_galerkin_star.cpp``
    The Galerkin Hodge star on rectilinear grids (periodic, bounded with
    uniform dual cells) and mapped geometries (a periodic analytic sine
@@ -1774,13 +1776,15 @@ cores, so entries running side by side would share them.
    on the primal complex, :math:`3/2` and 1 for the half cells of the dual
    complex), with and without materials.
 ``test_natural_load.cpp``
-   ``natural_load`` for eight stars: wall integrals of constant forms, exact on
-   uniform grids, and the area of a domain with curved walls by Stokes' theorem;
+   ``natural_load`` for twelve stars (``Pam`` and ``Full`` of order 4 and 6 on
+   rectilinear grids of every layout only): wall integrals of constant forms, exact
+   on rectilinear grids, and the area of a domain with curved walls by Stokes' theorem;
    :math:`(d^T M_{j+1} d + M_j) u = M_j f + \text{load}` for every degree with
    natural data on all or half of the faces, in 1D and 2D on uniform, stretched,
    wavy and curved grids and in 3D up to order 4, with the rates of the largest
    error (first order for 1-forms with the second-order stars in 3D, next to the
-   edges of the box); the sum over the faces, twisted forms and refused arguments.
+   edges of the box, and for du with ``Pam`` and ``Full`` on uniform layouts);
+   the sum over the faces, twisted forms and refused arguments.
 ``test_sbp_star.cpp``
    The boundary star, natural data, dual reduction and accuracy of the
    ``Sbp`` variant: boundary :math:`\star\star = \pm 1`, symmetry and

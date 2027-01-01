@@ -404,12 +404,12 @@ matrix :math:`M_\partial`; the opposite direction is
        :math:`p` and :math:`q` of each face cell; the diagonal star on
        orthogonal grids, exact for uniform fields on affine faces
 
-The summation-by-parts variant of the high-order star, the Galerkin star of
-order 4 and 6 (MGD basis) and the collocation star have boundary stars of
+The high-order star in its three variants (``Pam`` and ``Full`` on rectilinear
+grids only), the Galerkin star of order 4 and 6 (MGD basis) and the collocation star have boundary stars of
 their own, the face versions of their mass stars on the reference grid of
 the face (see :ref:`sbp-hodge-star`, :ref:`mgd-hodge-star` and
 :ref:`collocation-hodge-star`); every degree is sparse there, the top one
-included.
+included, except the diagonal 0-forms of ``Pam``.
 
 The other cases (the top boundary degree :math:`k = n-1` for every scheme,
 0-forms for the discrete geometric and metric-averaged schemes, and so every

@@ -400,9 +400,21 @@ For third-order Poisson solutions on bounded grids, pick a shifted layout.
 The decoupled wall vertex row is first order, so a Neumann problem, whose
 wall vertex values are unknowns, stays second order; see ``TODO.md``.
 
+**Boundary star.** :cpp:class:`declib::BoundaryHodgeStar` with these options is
+on each face the star of the face: the same one-dimensional factors along the
+tangential axes, times :math:`|\sigma'_F| / |\sigma|`, with the same symmetric
+truncation or closures at the edges of the face. It is sparse, symmetric and
+positive definite from primal-hosted boundary forms, always in that direction
+(``sparse_from`` does not apply), and the diagonal ratio for the boundary
+0-forms of ``Pam`` and in 1D. The dual-hosted direction is its inverse, a CG
+solve. :cpp:func:`declib::natural_load` uses it, so weak forms take natural data
+with these stars: the largest error then falls as with essential data, first
+order in :math:`du` on uniform layouts, second order on shifted ones
+(``test_natural_load.cpp``). In such a weak form set ``sparse_from`` to
+``Complex::Primal`` for every pair, so that the star is the mass matrix.
+
 **Limits.** Order 6 needs a topology stencil width of 2. Materials have no
-high-order version yet, and neither has the boundary star of ``Pam`` and
-``Full`` (``Sbp`` has one). Order 2 is the diagonal star.
+high-order version yet. Order 2 is the diagonal star.
 
 .. code-block:: cpp
 

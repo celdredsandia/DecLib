@@ -93,7 +93,10 @@ Real det_small(const Real* g, int m)
 bool boundary_star_is_diagonal(const HodgeOptions& options, int n, int kc)
 {
     if (options.is_diagonal()) return true;
-    if (options.scheme == HodgeScheme::HighOrder && options.variant == HighOrderVariant::Sbp) return false;
+    // Pam leaves the point values of 0-forms as they are; the other factors couple the cells of a face.
+    if (options.scheme == HodgeScheme::HighOrder && options.variant != HighOrderVariant::Sbp)
+        return n == 1 || (kc == 0 && options.variant == HighOrderVariant::Pam);
+    if (options.scheme == HodgeScheme::HighOrder) return false;
     if (options.scheme == HodgeScheme::Collocation) return n == 1; // points on the boundary of a 1D box
     const bool mgd = options.scheme == HodgeScheme::Galerkin && options.effective_order() > 2;
     if (kc == n - 1) return n == 1 || !mgd; // the MGD functions of faces overlap
@@ -386,6 +389,44 @@ Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType t
                     if (w == 0) continue;
                     if (!inside) throw Error("BoundaryHodgeStar: an SBP wall row reaches beyond the wall");
                     add(row, index_of(b.axes, p), w);
+                }
+        }
+    } else if (options.scheme == HodgeScheme::HighOrder && !options.is_diagonal()) {
+        // Pam and Full, per face: the factors of the domain star along the
+        // tangential axes, times |sigma'_F| / |sigma|. The axis normal to the
+        // face takes no part.
+        if (mapped)
+            throw TypeError("BoundaryHodgeStar: the Pam and Full high-order stars need a rectilinear geometry");
+        const HighOrderStar S =
+            HighOrderStar::build(n, Complex::Primal, kc, 1, options.effective_order(), options.variant, G);
+        for (const auto& b : pairs) {
+            int t[2] = {0, 0};
+            tangential(b.nb, t);
+            const PetscInt row = index_of(b.axes, b.p);
+            const auto factors = std::ranges::find(S.rows, b.axes, &HighOrderStar::Row::axes);
+            if (factors == S.rows.end()) throw Error("BoundaryHodgeStar: no high-order row for a boundary cell");
+            // Along tangential axis t[j]: the cells read and their weights.
+            std::array<std::vector<std::pair<int, Scalar>>, 2> read;
+            read.fill({{0, Scalar(1)}});
+            for (int j = 0; j < m; ++j) {
+                const int a = t[j], R = factors->radius[a];
+                const bool spanned = (b.axes >> a) & 1u;
+                const int count = static_cast<int>(factors->host[a].extent(0));
+                const int i = G[a].periodic ? ((b.p[a] % count) + count) % count : b.p[a];
+                auto& list = read[static_cast<std::size_t>(j)];
+                list.clear();
+                for (int o = -R; o <= R; ++o) {
+                    const Scalar w = factors->host[a](i, o + R);
+                    if (w == Scalar(0)) continue; // also every cell beyond the face's edges
+                    list.emplace_back(b.p[a] + o, spanned ? w / G[a].primal_width(i + o) : w * G[a].dual_width(i));
+                }
+            }
+            for (const auto& [p1, w1] : read[1])
+                for (const auto& [p0, w0] : read[0]) {
+                    int p[3] = {b.p[0], b.p[1], b.p[2]};
+                    if (m > 0) p[t[0]] = p0;
+                    if (m > 1) p[t[1]] = p1;
+                    add(row, index_of(b.axes, p), w0 * w1);
                 }
         }
     } else if (options.scheme == HodgeScheme::Galerkin && mgd > 0) {
