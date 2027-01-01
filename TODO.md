@@ -42,7 +42,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | Category | Now | Next | Later | New | Fix |
 |---|---|---|---|---|---|
 | [1. Code generation](#1-code-generation) |  | 2 | 3 | 2 | 3 |
-| [2. Performance](#2-performance) |  | 3 | 14 |  | 17 |
+| [2. Performance](#2-performance) |  | 3 | 15 |  | 18 |
 | [3. Hodge stars](#3-hodge-stars) |  | 7 | 16 | 10 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
 | [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) |  | 8 | 17 | 11 | 14 |
@@ -150,6 +150,12 @@ boundary stars with several entries per row. The items below are what the audit 
 
 ### Later
 
+- **Fix: limiters that choose between cell weights.** The generated kernels
+  of PPM, the TVD limiters, the MP clip after a family, and MP5 with a face
+  bound select the five weights of a face with every comparison, though most
+  of them only need the face value. MP5 without a bound lowers to minima and
+  maxima of values (`lower_mp_value()`), which made it 3.5 to 6 times faster:
+  the loops vectorize. The others can go the same way.
 - **Fix: the `Sbp` star's fused sweep.** It applies its tensor product over
   the full stencil (9³ source cells per 3D cell at order 6, up to 15³ near
   `UniformDual` corners; Pam 5³): 4 to 5 times slower to apply and 9 to 20

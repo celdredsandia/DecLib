@@ -402,7 +402,12 @@ interval, the PPM extremum test, the BVD choice of the smaller total
 variation); with the lowering's number type each choice selects every
 weight of the form and its value (``lf_select``), and ``minmod`` of three
 or four arguments is a chain of two-argument ones, which picks the same
-argument. A select's derivative is the select of
+argument. MP5 without a face bound needs its value only: it is written with
+minima and maxima (``lower_mp_value``), whose operands are all computed, so
+the loop has no branches in the limiter and vectorizes, and it reads
+:math:`\operatorname{minmod}(x_i) = \max(0, \min x_i) + \min(0, \max x_i)`.
+A step of MP5 on discontinuous data takes about half as long as one of
+WENO5 this way, and a fifth of what it took with weights. A select's derivative is the select of
 the derivatives of its branches, the derivative of the branch that is
 taken: these derivatives are piecewise (``Linearization::Piecewise``), as
 the kernel's own. The tanh and algebraic switches blend the two sides
